@@ -31,12 +31,17 @@ class Viewport:
     scale: float = 1.
 
     @classmethod
-    def from_log(cls, log, expected):
-        match = re.search(r"Orbita OS: framebuffer (\d+)x(\d+) stride=", log)
-        assert match, "missing firmware framebuffer dimensions"
-        mode = f"{match[1]}x{match[2]}"
-        assert mode == expected, f"firmware selected {mode}, requested {expected}"
-        w, h = map(int, match.groups())
+    def from_log(cls, log, expected, backend="gop"):
+        if backend == "virgl-submit":
+            modes = re.findall(r"Orbita OS: gui renderer = virgl GPU (\d+)x(\d+)", log)
+            assert modes, "missing hardware renderer dimensions"
+            w, h = map(int, modes[-1])
+        else:
+            match = re.search(r"Orbita OS: framebuffer (\d+)x(\d+) stride=", log)
+            assert match, "missing firmware framebuffer dimensions"
+            w, h = map(int, match.groups())
+        mode = f"{w}x{h}"
+        assert mode == expected, f"{backend} selected {mode}, requested {expected}"
         # Keep these two verified layouts explicit. A new scale needs its
         # own image samples and cascade test before measuring performance.
         scale = {"1920x1080": 1., "3440x1440": 1.5}[mode]
@@ -86,17 +91,17 @@ class Viewport:
                         for row in range(top, bottom))
 
 
-def intervals(log):
+def intervals(log, backend="gop"):
     """Ignore a line that is still being written by the guest."""
-    return re.findall(r"gui timings backend=gop frame_samples=\d+ frame_p95_ms=[\d.]+ "
+    return re.findall(rf"gui timings backend={re.escape(backend)} frame_samples=\d+ frame_p95_ms=[\d.]+ "
                       r"input_samples=\d+ input_p95_ms=\d+\.\d+\r?(?=\n)", log)
 
 
-def reports(log, *, details=False):
+def reports(log, *, details=False, backend="gop"):
     """Pair one complete display budget with its own timing samples."""
     result = []
     for chunk in log.split("gui budget ")[1:]:
-        lines = intervals(chunk)
+        lines = intervals(chunk, backend)
         if not lines:
             continue
         head = chunk.splitlines()[0]
@@ -105,7 +110,16 @@ def reports(log, *, details=False):
                     "frame_p95_ms", "input_samples", "input_p95_ms"}
         if data.keys() >= required:
             entry = {k: float(v) if "." in v else int(v) for k, v in data.items()}
-            if details:
+            if details and backend == "virgl-submit":
+                queue = re.search(r"virgl queue ([^\n]+)\n", chunk)
+                if not queue:
+                    continue
+                counters = {k: float(v) if "." in v else int(v)
+                            for k, v in re.findall(r"(\w+)=([\d.]+)", queue[1])}
+                if not {"guest_encode_ms", "guest_submit_ms", "guest_finish_ms", "frame_drains"} <= counters.keys():
+                    continue
+                entry["queue"] = counters
+            elif details:
                 raster = re.search(r"gui raster ([^\n]+)\n", chunk)
                 phases = re.findall(r"gui phases (p95|slowest) ([^\n]+)\n", chunk)
                 if not raster or {kind for kind, _ in phases} != {"p95", "slowest"}:
@@ -155,6 +169,12 @@ def runner_clock(enabled):
     worker.start()
     try:
         yield wakeups
+    except Exception:
+        # A QMP timeout before the first sampled interval would otherwise
+        # lose our only independent observation of host scheduling delays.
+        end = time.monotonic()
+        print("runner wake-up delays on failure", runner_delays([*wakeups, end], 0., end), flush=True)
+        raise
     finally:
         done.set()
         worker.join()
@@ -372,7 +392,7 @@ def guest_qmp(argv, loopback=False):
 
 def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
              wallpaper=None, count=1, strict=False, pointer=False, delay_ms=3, transport="stdio", photo_fit=False,
-             wallpaper_roundtrips=0, resolution="1920x1080", workspaces=False, wakeups=()):
+             wallpaper_roundtrips=0, resolution="1920x1080", workspaces=False, wakeups=(), virgl=False):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
@@ -416,10 +436,11 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         assert (width, height) == (screen.width, screen.height), (name, width, height)
         return rgb
 
-    log = wait("gui timings backend=gop")
-    screen = Viewport.from_log(log, resolution)
+    backend = "virgl-submit" if virgl else "gop"
+    log = wait(f"gui timings backend={backend}")
+    screen = Viewport.from_log(log, resolution, backend)
     patch = screen.patch
-    print(f"confirmed {resolution} at {screen.scale:g}×", flush=True)
+    print(f"confirmed {backend} {resolution} at {screen.scale:g}×", flush=True)
     if smp:
         keys("ctrl", "alt", "t")
         time.sleep(.8)
@@ -530,8 +551,8 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         click(positions["images"][0] + 170, positions["images"][1] + 22)
         move(880, 90)
     print("windows", positions, flush=True)
-    arranged = capture("arranged")
-    original_background = visible_wallpaper(arranged, screen)
+    arranged = None if virgl else capture("arranged")
+    original_background = None if virgl else visible_wallpaper(arranged, screen)
     checked = 0
     if photo_fit:
         from PIL import Image
@@ -543,7 +564,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
     del arranged
     if measure:
         changes = []
-        timed = "gap_samples=" in log
+        timed = not virgl and "gap_samples=" in log
         if strict:
             assert timed, "strict measurement requires presentation gap telemetry"
 
@@ -560,6 +581,18 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                     return
                 time.sleep(.005)
             raise AssertionError(f"no matching presentation of {kind}={value}")
+
+        if virgl:
+            # EGL headless has no QMP screenshot surface. Prove movement
+            # with a real control outside the window's original right edge.
+            x, y = positions["preferences"]
+            place((x + 96, y + 22), (x + 120, y), 96)
+            for mode, control in [("light", 800), ("dark", 685)]:
+                offset = len(read_serial(serial))
+                click(x + 120 + control, y + 46 + 478)
+                wait(f"Orbita OS: appearance theme={mode}", offset)
+            place((x + 216, y + 22), (x, y), 96)
+            print("confirmed motion with relocated Settings controls", flush=True)
 
         if load or wallpaper:
             if workspaces:
@@ -603,7 +636,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         samples = []
 
         def complete_rows(log):
-            return reports(log, details=True)
+            return reports(log, details=True, backend=backend)
 
         def sample(label, step):
             previous = len(complete_rows(read_serial(serial)))
@@ -645,14 +678,14 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                         durations = dispatch_durations(dispatches)
                         result.update(durations)
                         print(label, durations, flush=True)
-                    if label == "pointer":
+                    if label == "pointer" and not virgl:
                         assert row["raster"].get("cursor_only", 0) > 0, row
                     if "gap_p95_ms" in result:
                         print(f"{label} gap p95={result['gap_p95_ms']} max={result['max_gap_ms']} "
                               f"over={result['gaps_over_60hz']}", flush=True)
                     dispatches.clear()
                     samples.append(result)
-                    print(f"{label} steps={steps} {intervals(log)[-1].strip()}", flush=True)
+                    print(f"{label} steps={steps} {intervals(log, backend)[-1].strip()}", flush=True)
                     print(f"{label} gui budget presented={row['presented']} per_s={row['per_s']} "
                           f"over_60hz={row['over_60hz']} max_ms={row['max_ms']}", flush=True)
                     steps = 0
@@ -663,18 +696,19 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             raise AssertionError(f"only {completed} complete timing intervals during {label}")
 
         sx, sy = positions["preferences" if workspaces else "settings"]
-        stationary = capture("stationary")
+        stationary = None if virgl else capture("stationary")
         if wallpaper:
             visible = visible_wallpaper(stationary, screen)
             changed = sum(a != b for a, b in zip(original_background, visible))
             assert changed > len(visible) // 2, "saved wallpaper was not presented on screen"
-        before_drag = patch(stationary, (sx, sy))
+        before_drag = None if virgl else patch(stationary, (sx, sy))
         del stationary
         move(sx + 96, sy + 21)
         button(True)
         move(sx + 216, sy + 21)
-        shifted = capture("shifted")
-        assert patch(shifted, (sx, sy)) != before_drag, "window stayed in place"
+        if not virgl:
+            shifted = capture("shifted")
+            assert patch(shifted, (sx, sy)) != before_drag, "window stayed in place"
         move(sx + 96, sy + 21)
         sample("drag", lambda i: move(sx + 96 + (60 - abs(i % 120 - 60)) * 2,
                                       sy + 21, delay_ms / 1000))
@@ -690,8 +724,8 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             if workspaces:
                 # Click the real Appearance segmented control. The worker
                 # authorizes this change before the theme reaches the GOP.
-                move(sx + (685 if i % 2 else 800), sy + 46 + 478, .045)
-                button(True, .055)
+                move(sx + (685 if i % 2 else 800), sy + 46 + 478, .12 if virgl else .045)
+                button(True, .12 if virgl else .055)
                 start = time.monotonic()
                 button(False, 0)
             else:
@@ -749,7 +783,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             updates = check_markers(log, requested)
             print(f"delivered {updates} monitor counters and {len(requested)} preference pairs")
         (out / "metrics.json").write_text(json.dumps({
-            "resolution": resolution, "scale": screen.scale,
+            "resolution": resolution, "scale": screen.scale, "backend": backend,
             "wallpaper": wallpaper, "load": load, "delay_ms": delay_ms,
             "wallpaper_roundtrips": wallpaper_roundtrips,
             "qmp": transport, "samples": samples, "changes": changes,
@@ -764,7 +798,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                       f"max={delays[-1]} ms", flush=True)
         if strict:
             check_deadlines(samples, changes)
-        print("desktop measurement passed")
+        print("VirGL guest submission measurement passed" if virgl else "desktop measurement passed")
         return
     x, y = positions["calculator"]
     click(x + 96, y + 21)
@@ -879,6 +913,8 @@ def main():
                         help="also move the pointer across windows and require cursor-only redraws")
     parser.add_argument("--workspaces", action="store_true",
                         help="start the current six apps on a normal kernel and click real Settings controls")
+    parser.add_argument("--virgl-submit", action="store_true",
+                        help="time VirGL command submission on an EGL headless device, requires --workspaces")
     parser.add_argument("--drag-delay-ms", type=int, choices=range(0, 21), default=3,
                         help="host delay after QMP moves, set to 0 to send as fast as QMP accepts")
     parser.add_argument("--strict-60", action="store_true",
@@ -891,6 +927,8 @@ def main():
     args = parser.parse_args()
     if args.resolution != "1920x1080" and not (args.measure or args.load):
         parser.error("custom resolution requires --measure or --load")
+    if args.virgl_submit and (not args.workspaces or args.photo_fit or args.wallpaper or args.strict_60):
+        parser.error("--virgl-submit requires --workspaces without --photo-fit, --wallpaper or --strict-60")
     if args.wallpaper_roundtrips and not args.wallpaper:
         parser.error("--wallpaper-roundtrips requires --wallpaper")
     if args.photo_fit and (args.smp or args.persistence):
@@ -909,7 +947,7 @@ def main():
             return exercise(qmp, args.serial, args.output, boot, args.smp, timed, args.load,
                             args.wallpaper, args.intervals, args.strict_60,
                             args.pointer, args.drag_delay_ms, transport, args.photo_fit,
-                            args.wallpaper_roundtrips, args.resolution, args.workspaces, wakeups)
+                            args.wallpaper_roundtrips, args.resolution, args.workspaces, wakeups, args.virgl_submit)
 
     if args.persistence:
         stock, personal = run(1)

@@ -80,6 +80,7 @@ pub const VB_POOL: usize = 128;
 /// Примитивов в одной порции вершин (4 вершины × 208 байт ≤ 32 КиБ).
 pub const CHUNK_INSTANCES: usize = (32 * 1024) / (4 * VERTEX_BYTES);
 const CHUNK_WORDS: usize = CHUNK_INSTANCES * QUAD_WORDS;
+mod blur;
 /// Сторона атласа спрайтов.
 pub const SPRITE_ATLAS: u32 = 2048;
 /// Maximum ordinary sprite scratch storage: 16 Ki pixels / 64 KiB.
@@ -92,6 +93,7 @@ const H_RAST: u32 = 3;
 const H_DSA: u32 = 4;
 const H_VE_UI: u32 = 5;
 const H_VE_BLIT: u32 = 6;
+const H_RAST_CLIPPED: u32 = 7;
 const H_VS_UI: u32 = 10;
 const H_FS_UI: u32 = 11;
 const H_VS_BLIT: u32 = 12;
@@ -221,6 +223,12 @@ pub struct GpuStats {
     pub baked: usize,
     /// Байт вершин отправлено.
     pub vertex_bytes: usize,
+    /// Number of 32-bit words in the draw command buffer, including vertices.
+    pub command_words: usize,
+    /// Source pixels copied for all glass captures in this frame.
+    pub capture_pixels: usize,
+    /// Target pixels covered by all downsample passes, after scissoring.
+    pub blur_pixels: usize,
     /// Время растеризации обоев, мс (если задан `clock`).
     pub wall_ms: f32,
     /// Время запекания спрайтов, мс.
@@ -325,6 +333,7 @@ impl GpuRenderer {
         e.blend_premultiplied(H_BLEND);
         e.blend_opaque(H_BLEND_COPY);
         e.rasterizer(H_RAST);
+        e.rasterizer_with_scissor(H_RAST_CLIPPED, true);
         e.dsa_off(H_DSA);
         e.vertex_elements_vec4(H_VE_UI, shaders::UI_ATTRS);
         e.vertex_elements_vec4(H_VE_BLIT, 1);
@@ -461,10 +470,15 @@ impl GpuRenderer {
     }
 
     /// Снимок сцены и пирамида размытия 1/2 → 1/4 → 1/8.
-    fn capture(&mut self) {
+    fn capture(&mut self, regions: Option<blur::Regions>) {
         let (w, h) = (self.w, self.h);
         let e = &mut self.enc;
-        e.copy_region(self.res_cap, 0, 0, self.res_scene, 0, 0, w, h);
+        let [x, y, right, bottom] = regions.map_or([0, 0, w, h], |r| r[0]);
+        e.copy_region(self.res_cap, x, y, self.res_scene, x, y, right - x, bottom - y);
+        self.stats.capture_pixels += (right - x) as usize * (bottom - y) as usize;
+        if regions.is_some() {
+            e.bind_object(obj::RASTERIZER, H_RAST_CLIPPED);
+        }
         e.bind_object(obj::BLEND, H_BLEND_COPY);
         e.bind_object(obj::VERTEX_ELEMENTS, H_VE_BLIT);
         e.bind_shader(H_VS_BLIT, SHADER_VERTEX);
@@ -478,12 +492,22 @@ impl GpuRenderer {
             let (dw, dh) = ((w / k).max(1), (h / k).max(1));
             e.framebuffer(H_SURF_PYR + i);
             e.viewport(dw as f32, dh as f32);
+            if let Some(bounds) = regions {
+                let target @ [l, t, r, b] = bounds[i as usize + 1];
+                e.scissor(target);
+                self.stats.blur_pixels += (r - l) as usize * (b - t) as usize;
+            } else {
+                self.stats.blur_pixels += dw as usize * dh as usize;
+            }
             e.set_sampler_views(SHADER_FRAGMENT, 0, &[src_view]);
             e.constants(SHADER_FRAGMENT, &[1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0]);
             e.draw(0, 6, false);
             src_view = H_VIEW_PYR + i;
             sw = dw;
             sh = dh;
+        }
+        if regions.is_some() {
+            e.bind_object(obj::RASTERIZER, H_RAST);
         }
         self.stats.captures += 1;
     }
@@ -725,7 +749,12 @@ impl GpuRenderer {
         for index in 0..self.ranges.len() {
             let (start, end, capture) = self.ranges[index];
             if capture && self.blur {
-                self.capture();
+                // A later batch can still sample this snapshot until the
+                // next capture. Include each such pane in the same bounds.
+                let until = self.ranges[index + 1..].iter()
+                    .find(|(_, _, take)| *take)
+                    .map_or(self.insts.len(), |&(next, _, _)| next);
+                self.capture(blur::regions(self.w, self.h, &self.insts[start..until]));
                 self.ui_state();
             }
             // Each resource stays below the 32 KiB QEMU/Windows boundary.
@@ -752,6 +781,7 @@ impl GpuRenderer {
         }
         let t_sub = t();
         self.stats.encode_ms = ((t_sub - t_encode) * 1000.0) as f32;
+        self.stats.command_words = self.enc.buf.len();
         if let Err(error) = dev.submit(&self.enc.buf)
             .and_then(|()| dev.present(self.res_scene, self.w, self.h))
         {
@@ -1039,6 +1069,10 @@ mod tests {
         }
         assert!(r.stats.instances > 50);
         assert!(r.stats.captures >= 2, "стекло окна и панелей должно снимать фон");
+        assert_eq!(r.stats.command_words, r.enc.buf.len());
+        assert!(r.stats.command_words > 0);
+        assert!((1..r.stats.captures * 640 * 400).contains(&r.stats.capture_pixels));
+        assert!((1..r.stats.captures * (320 * 200 + 160 * 100 + 80 * 50)).contains(&r.stats.blur_pixels));
         assert_eq!(dev.presents, 3);
         assert!((r.stats.encode_ms - 10.0).abs() < 0.001);
         assert!((r.stats.queue_ms - 10.0).abs() < 0.001);

@@ -1,4 +1,6 @@
 """Host checks for the timing parser and optional 60 Hz acceptance test."""
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import runpy
 import sys
@@ -13,6 +15,40 @@ TIMING = ("Orbita OS: gui timings backend=gop frame_samples=256 frame_p95_ms=4.6
 
 
 class TimingReports(unittest.TestCase):
+    def test_runner_preserves_timeouts_and_prints_delays_before_a_first_sample(self):
+        log = io.StringIO()
+        with redirect_stdout(log), self.assertRaisesRegex(TimeoutError, "QMP"):
+            with qmp["runner_clock"](True):
+                raise TimeoutError("QMP")
+        self.assertIn("runner wake-up delays on failure", log.getvalue())
+
+    def test_virgl_uses_the_scanout_size_and_a_complete_guest_queue_row(self):
+        backend = "virgl-submit"
+        boot = ("Orbita OS: framebuffer 1920x1080 stride=1920 bpp=32\n"
+                "Orbita OS: gui renderer = virgl GPU 3440x1440\n")
+        viewport = qmp["Viewport"]
+        self.assertEqual(viewport.from_log(boot, "3440x1440", backend), viewport(3440, 1440, 1.5))
+        self.assertEqual(viewport.from_log(boot, "1920x1080"), viewport())
+        with self.assertRaises(AssertionError):
+            viewport.from_log(boot, "1920x1080", backend)
+        queue = ("Orbita OS: virgl queue guest_encode_ms=0.15 guest_submit_ms=1.25 "
+                 "guest_finish_ms=6.00 instances=420 captures=2 frame_drains=48 "
+                 "vertex_bytes=832 command_words=1024 capture_pixels=430080 blur_pixels=168000\r\n")
+        timing = TIMING.replace("gop", backend)
+        log = BUDGET + timing + queue
+        self.assertEqual(reports(log), [])
+        self.assertEqual(reports(log[:-1], details=True, backend=backend), [])
+        self.assertEqual(reports(BUDGET + timing + queue.replace("frame_drains=48", ""),
+                                 details=True, backend=backend), [])
+        row, = reports(log, details=True, backend=backend)
+        self.assertEqual(row["queue"]["frame_drains"], 48)
+        self.assertEqual(row["queue"]["guest_submit_ms"], 1.25)
+        self.assertEqual(row["queue"]["vertex_bytes"], 832)
+        self.assertEqual(row["queue"]["command_words"], 1024)
+        self.assertEqual(row["queue"]["capture_pixels"], 430080)
+        self.assertEqual(row["queue"]["blur_pixels"], 168000)
+        self.assertNotIn("raster", row)
+
     def test_runner_delay_keeps_crossing_stalls_without_adjusting_guest_frames(self):
         delays = qmp["runner_delays"]
         self.assertEqual(delays([], 0, 10), {})
