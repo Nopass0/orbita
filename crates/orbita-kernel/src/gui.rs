@@ -454,6 +454,8 @@ fn calibrate_tsc() -> f64 {
 struct ReadbackProbe {
     scene: u32,
     last: Option<(usize, [i32; 4])>,
+    last_pointer: Option<[i32; 2]>,
+    pointer_proofs: u8,
     disabled: bool,
 }
 
@@ -497,8 +499,55 @@ struct VirglDevice {
     backing_upload_pending: bool,
     upload_drains: u64,
     throttle_drains: u64,
+    pointer_frames: u64,
     #[cfg(feature = "virgl-readback-smoke")]
     probe: ReadbackProbe,
+}
+
+#[cfg(feature = "virgl-readback-smoke")]
+impl VirglDevice {
+    fn check_pointer(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        frame: &orbita_ui::gfx::Frame,
+        atlas: &mut orbita_ui::gfx::text::Atlas,
+        cursor: Option<usize>,
+    ) {
+        if self.probe.disabled || self.probe.scene == 0 || self.probe.pointer_proofs >= 3 {
+            return;
+        }
+        let Some(command) = cursor.and_then(|i| frame.instances.get(i)) else {
+            self.probe.last_pointer = None;
+            return;
+        };
+        let point = [command.rect[0] as i32, command.rect[1] as i32];
+        let previous = self.probe.last_pointer.replace(point);
+        if !renderer.stats.pointer_only || previous.is_none_or(|old| old == point) {
+            return;
+        }
+        // The extra render and both BGRA transfers exist in test builds
+        // only. Reuse exactly the same recorded frame, including its cursor.
+        let scene = self.probe.scene;
+        let result = (|| {
+            let restored = self.gpu.fixture_scene(self.ctx, scene, frame.width, frame.height)?;
+            renderer.render(self, frame, atlas).map_err(|_| "reference")?;
+            let full = self.gpu.fixture_scene(self.ctx, scene, frame.width, frame.height)?;
+            if restored != full {
+                return Err("pixel mismatch");
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.probe.pointer_proofs += 1;
+                println!("Orbita OS: virgl pointer proof x={} y={} equal=true", point[0], point[1]);
+            }
+            Err(error) => {
+                self.probe.disabled = true;
+                println!("Orbita OS: virgl pointer proof error {error}");
+            }
+        }
+    }
 }
 
 fn err<E: core::fmt::Debug>(e: E) -> String {
@@ -618,7 +667,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
     println!("Orbita OS: virgl context ready");
     Some((VirglDevice {
         gpu, ctx: 1, frames_since_sync: 0, backing_upload_pending: false,
-        upload_drains: 0, throttle_drains: 0,
+        upload_drains: 0, throttle_drains: 0, pointer_frames: 0,
         #[cfg(feature = "virgl-readback-smoke")]
         probe: ReadbackProbe::default(),
     }, w, h))
@@ -1291,18 +1340,24 @@ pub(crate) fn run(
         let t1 = now();
         let updated = match gpu.as_mut() {
             Some((dev, r)) => {
+                let cursor = desktop.ui.p.cursor_start();
                 let frame: *const orbita_ui::gfx::Frame = desktop.ui.p.frame();
                 // SAFETY: кадр не меняется до следующего Desktop::frame.
-                let updated = match r.render(dev, unsafe { &*frame }, &mut desktop.ui.p.fonts.atlas) {
+                let frame = unsafe { &*frame };
+                let updated = match r.render_with_pointer(dev, frame, &mut desktop.ui.p.fonts.atlas, cursor) {
                     Ok(()) => true,
                     Err(e) => {
                         println!("Orbita OS: gpu frame error: {e}");
                         false
                     }
                 };
-                #[cfg(feature = "virgl-readback-smoke")]
                 if updated {
-                    dev.probe.inspect(&mut dev.gpu, dev.ctx, desktop.ui.p.frame());
+                    dev.pointer_frames += u64::from(r.stats.pointer_only);
+                    #[cfg(feature = "virgl-readback-smoke")]
+                    {
+                        dev.probe.inspect(&mut dev.gpu, dev.ctx, frame);
+                        dev.check_pointer(r, frame, &mut desktop.ui.p.fonts.atlas, cursor);
+                    }
                 }
                 if !logged_first && updated {
                     virgl_active.set(true);
@@ -1379,8 +1434,9 @@ pub(crate) fn run(
                 let (wall_uploads, wall_reuses) = r.take_wall_changes();
                 let uploads = core::mem::take(&mut dev.upload_drains);
                 let throttles = core::mem::take(&mut dev.throttle_drains);
+                let pointer_frames = core::mem::take(&mut dev.pointer_frames);
                 println!(
-                    "Orbita OS: virgl queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={} vertex_bytes={} command_words={} capture_pixels={} blur_pixels={} wall_uploads={} wall_reuses={} ready_batches={} reused_buffers={}",
+                    "Orbita OS: virgl queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={} vertex_bytes={} command_words={} capture_pixels={} blur_pixels={} wall_uploads={} wall_reuses={} ready_batches={} reused_buffers={} pointer_frames={pointer_frames}",
                     r.stats.encode_ms, r.stats.queue_ms, r.stats.finish_ms, r.stats.instances, r.stats.captures,
                     q.queued, q.kicks, q.frame_drains, uploads, throttles, q.pressure_drains, q.sync_drains,
                     r.stats.vertex_bytes, r.stats.command_words, r.stats.capture_pixels, r.stats.blur_pixels,

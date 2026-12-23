@@ -42,14 +42,23 @@ def verify_pixels(report, css):
     )
 
 
-def exercise(qmp, server, serial):
+def pointer_evidence(log):
+    """Require three different, pixel-identical restored pointer frames."""
+    if "virgl pointer proof error" in log or "equal=false" in log:
+        raise AssertionError(("pointer scene differed", log[-1200:]))
+    reports = re.findall(r"virgl pointer proof x=(-?\d+) y=(-?\d+) equal=true\b", log)
+    return len(set(reports)) >= 3
+
+
+def exercise(qmp, server, serial, *, pointer=False, pointer_only=False):
     def keys(*codes):
         qmp.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes],
                  **{"hold-time": 35})
         time.sleep(.13)
 
     def check(log):
-        for error in ("gpu frame error", "virgl proof error", "exit=139", "backend=gop"):
+        for error in ("gpu frame error", "virgl proof error", "exit=139", "backend=gop",
+                      "virgl pointer proof error", "virgl pointer proof mismatch"):
             if error in log:
                 raise AssertionError((error, log[-1200:]))
         if log.count("UEFI entry reached") > 1:
@@ -63,6 +72,28 @@ def exercise(qmp, server, serial):
 
     wait("gui renderer = virgl GPU 3440x1440", 120)
     wait("gui timings backend=virgl-submit")
+    if pointer or pointer_only:
+        # Alternate overlapping moves with jumps. Only frames that actually
+        # reused the underlay are accepted by the readback-enabled guest.
+        # A synchronous pair of full 3440x1440 GPU transfers can take
+        # several seconds on a busy WHPX host. Keep this correctness test
+        # separate from the frame-time benchmark.
+        for i in range(360):
+            x = 1190 + 8 * (i % 7) + 620 * ((i // 5) % 2)
+            y = 480 + 6 * (i % 9)
+            qmp.call("input-send-event", events=[
+                {"type": "abs", "data": {"axis": axis, "value": round(pos * 32767 / size)}}
+                for axis, pos, size in [("x", x, 3440), ("y", y, 1440)]])
+            time.sleep(.14)
+            log = ui["read_serial"](serial)
+            check(log)
+            if pointer_evidence(log):
+                print("VirGL pointer restoration matched three full renders", flush=True)
+                break
+        else:
+            raise AssertionError(("insufficient pointer evidence", log[-1800:]))
+        if pointer_only:
+            return
     keys("ctrl", "alt", "t")
     wait("desktop: workspace terminal pid=")
     time.sleep(1)
@@ -127,6 +158,10 @@ def exercise(qmp, server, serial):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", type=Path, required=True)
+    parser.add_argument("--pointer-proof", action="store_true",
+                        help="compare moving pointer with full GPU redraws before Servo")
+    parser.add_argument("--pointer-only", action="store_true",
+                        help="compare moving pointer only, no Servo package required")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
     if not args.qemu or args.serial.exists():
@@ -143,7 +178,8 @@ def main():
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)) as proc:
                 try:
-                    exercise(ui["Qmp"](proc.stdout, proc.stdin), server, args.serial)
+                    exercise(ui["Qmp"](proc.stdout, proc.stdin), server, args.serial,
+                             pointer=args.pointer_proof, pointer_only=args.pointer_only)
                 finally:
                     proc.terminate()
         finally:

@@ -19,6 +19,14 @@ pub struct FixturePixels {
     pub counts: [usize; 3],
 }
 
+/// Opaque equality comparison for a pair of finished test scenes. Width and
+/// every BGRA byte participate; callers cannot export the underlying pixels.
+#[derive(PartialEq, Eq)]
+pub struct FixtureScene {
+    width: u32,
+    pixels: Vec<u32>,
+}
+
 fn pixel_len(w: u32, h: u32) -> Option<usize> {
     if !(1..=4096).contains(&w) || !(1..=4096).contains(&h) || w * h > 4096 * 2160 {
         return None;
@@ -79,6 +87,19 @@ impl VirtioGpu {
         h: u32,
         colors: [u32; 3],
     ) -> Result<FixturePixels, &'static str> {
+        let frame = self.fixture_scene(ctx, res, w, h)?;
+        Ok(measure(&frame.pixels, w as usize, colors))
+    }
+
+    /// Capture one unbacked BGRA8 test scene for an exact comparison with
+    /// a subsequent reference render. Never retry after a failed transfer.
+    pub fn fixture_scene(
+        &mut self,
+        ctx: u32,
+        res: u32,
+        w: u32,
+        h: u32,
+    ) -> Result<FixtureScene, &'static str> {
         let n = pixel_len(w, h).ok_or("dimensions")?;
         self.wait().map_err(|_| "drain")?;
         let mut pixels = Vec::new();
@@ -106,7 +127,7 @@ impl VirtioGpu {
         }
         result?;
         core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-        Ok(measure(&pixels, w as usize, colors))
+        Ok(FixtureScene { width: w, pixels })
     }
 }
 
@@ -132,6 +153,17 @@ mod tests {
                 0x206, 1, 2, 1, 13, 0, 0, 0, 0, 3440, 1440, 1, 0, 0, 27, 0, 13760, 0
             ]
         );
+    }
+
+    #[test]
+    fn reference_comparison_covers_every_channel_order_and_dimensions() {
+        let scene = |width, pixels| FixtureScene { width, pixels };
+        let original = scene(2, vec![0x40112233, 0x40112244]);
+        assert!(original == scene(2, vec![0x40112233, 0x40112244]));
+        assert!(original != scene(1, vec![0x40112233, 0x40112244]));
+        assert!(original != scene(2, vec![0x40112244, 0x40112233]));
+        assert!(original != scene(2, vec![0x40112233, 0x41112244]));
+        assert!(original != scene(2, vec![0x40112233, 0x40112245]));
     }
 
     #[test]

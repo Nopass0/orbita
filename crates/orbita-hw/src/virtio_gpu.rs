@@ -34,7 +34,7 @@ mod queue;
 #[cfg(feature = "virgl-readback-smoke")]
 mod readback;
 #[cfg(feature = "virgl-readback-smoke")]
-pub use readback::FixturePixels;
+pub use readback::{FixturePixels, FixtureScene};
 
 /// Фича: устройство поддерживает 3D (virgl).
 pub const VIRTIO_GPU_F_VIRGL: u64 = 1 << 0;

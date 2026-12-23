@@ -8,6 +8,17 @@ probe = runpy.run_path(str(Path(__file__).with_name("qemu-virgl-media.py")))
 
 
 class ProofTests(unittest.TestCase):
+    def test_requires_distinct_and_exact_pointer_comparisons(self):
+        samples = ["virgl pointer proof x=%d y=50 equal=true\n" % x for x in (4, 17, -2)]
+        check = probe["pointer_evidence"]
+        self.assertTrue(check("".join(samples)))
+        self.assertFalse(check(samples[0] * 5))
+        self.assertFalse(check("".join(samples[:2])))
+        with self.assertRaises(AssertionError):
+            check("".join(samples) + "virgl pointer proof x=0 y=1 equal=false")
+        with self.assertRaises(AssertionError):
+            check("virgl pointer proof error transfer")
+
     def test_requires_background_css_and_script(self):
         line = ("Orbita OS: virgl proof page=3440x1314 bg=1977746 css=803958 "
                 "js=45878 card=3440x1314 source=1920x733")

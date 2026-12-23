@@ -82,6 +82,7 @@ pub const CHUNK_INSTANCES: usize = (32 * 1024) / (4 * VERTEX_BYTES);
 const CHUNK_WORDS: usize = CHUNK_INSTANCES * QUAD_WORDS;
 mod blur;
 mod media;
+mod pointer;
 /// Сторона атласа спрайтов.
 pub const SPRITE_ATLAS: u32 = 2048;
 /// Maximum ordinary sprite scratch storage: 16 Ki pixels / 64 KiB.
@@ -221,6 +222,8 @@ struct Targets {
 /// Статистика последнего кадра.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GpuStats {
+    /// True if only the previous and current pointer footprints were touched.
+    pub pointer_only: bool,
     /// Нарисовано примитивов.
     pub instances: usize,
     /// Снимков стекла (пирамид блюра).
@@ -283,6 +286,7 @@ pub struct GpuRenderer {
     insts: Vec<Instance>,
     /// Cached storage for one frame's ordered draw and capture ranges.
     ranges: Vec<(usize, usize, bool)>,
+    underlay: Option<pointer::Underlay>,
     /// Статистика последнего кадра.
     pub stats: GpuStats,
     /// Снимать фон для стекла (выключено — стекло без размытия).
@@ -391,6 +395,7 @@ impl GpuRenderer {
             enc: Encoder::new(),
             insts: Vec::new(),
             ranges: Vec::new(),
+            underlay: None,
             stats: GpuStats::default(),
             blur: true,
             clock: None,
@@ -434,6 +439,7 @@ impl GpuRenderer {
         if (w, h) == (self.w, self.h) || w == 0 || h == 0 {
             return Ok(());
         }
+        self.underlay = None;
         let t = Self::create_targets(dev, w, h)?;
         let mut e = Encoder::new();
         e.destroy_object(obj::SURFACE, H_SURF_SCENE);
@@ -564,6 +570,7 @@ impl GpuRenderer {
     }
 
     fn invalidate_uploads(&mut self) {
+        self.underlay = None;
         self.valid_words.fill(0);
         self.wall_key = 0;
         if let Some((_, key)) = &mut self.previous_wall {
@@ -819,7 +826,26 @@ impl GpuRenderer {
     ///
     /// Принимает: устройство, кадр и атлас глифов, на который ссылается кадр.
     pub fn render(&mut self, dev: &mut dyn GpuDevice, frame: &Frame, atlas: &mut Atlas) -> Result<(), String> {
+        self.render_with_pointer(dev, frame, atlas, None)
+    }
+
+    /// Render a frame with the optional final pointer index from
+    /// [`orbita_ui::gfx::Painter::cursor_start`]. Passing `None` forces
+    /// ordinary full rendering. Any earlier scene change, texture upload,
+    /// failed submission or resize also forces the full path.
+    pub fn render_with_pointer(
+        &mut self,
+        dev: &mut dyn GpuDevice,
+        frame: &Frame,
+        atlas: &mut Atlas,
+        cursor_start: Option<usize>,
+    ) -> Result<(), String> {
+        // Consume before any fallible operation. A failed transfer must
+        // never allow restoration from a possibly incomplete previous frame.
+        let previous = self.underlay.take();
         self.finish_standby(dev)?;
+        let cursor = pointer::start(frame, cursor_start, self.size());
+        let mut compare = previous.is_some() && cursor.is_some() && frame.batches.len() == self.ranges.len();
         self.stats = GpuStats::default();
         let clk = self.clock;
         let t = || clk.map(|f| f()).unwrap_or(0.0);
@@ -840,6 +866,7 @@ impl GpuRenderer {
                     self.wall_changes.1 += u32::from(view != self.wall_view);
                     self.wall_view = view;
                 } else {
+                    compare = false;
                     self.save_wall(dev)?;
                     self.wall_key = 0;
                     rasterize_range(frame, atlas, b.start as usize, b.end as usize, &mut self.wall, self.w, self.h);
@@ -856,6 +883,7 @@ impl GpuRenderer {
         // 2. Атлас глифов: только грязная область.
         let gen_changed = atlas.generation != self.atlas_gen;
         let dirty = atlas.take_dirty();
+        compare &= !gen_changed && dirty.is_none();
         if gen_changed {
             self.atlas_gen = atlas.generation;
             dev.upload(self.res_atlas, 0, 0, ATLAS_SIZE, ATLAS_SIZE, 0, ATLAS_SIZE)?;
@@ -864,11 +892,11 @@ impl GpuRenderer {
         }
 
         // 3. Список примитивов для GPU (пути → спрайты, обои → картинка).
-        let mut insts = core::mem::take(&mut self.insts);
-        insts.clear();
+        let mut insts = pointer::Overwrite::begin(core::mem::take(&mut self.insts), compare);
+        let mut ranges = pointer::Overwrite::begin(core::mem::take(&mut self.ranges), compare);
+        let mut split = None;
         let t_bake = t();
         self.sprites.prepare_media(&frame.previews);
-        self.ranges.clear();
         for b in &frame.batches {
             let start = insts.len();
             if b.cache_key != 0 {
@@ -885,7 +913,12 @@ impl GpuRenderer {
                     if insts.len() >= MAX_INSTANCES {
                         break;
                     }
-                    if let Ok(index) = frame.previews.binary_search_by_key(&(b.start as usize+i), |p| p.position) {
+                    let raw = b.start as usize + i;
+                    if cursor == Some(raw) {
+                        split = Some(insts.len());
+                        compare &= insts.prefix_matches();
+                    }
+                    if let Ok(index) = frame.previews.binary_search_by_key(&raw, |p| p.position) {
                         insts.push(self.preview_sprite(inst,&frame.previews[index]).unwrap_or(*inst));
                     } else if inst.params[0] as u32 == Kind::Path as u32 {
                         if let Some(s) = self.path_to_sprite(inst, frame, atlas) {
@@ -896,9 +929,11 @@ impl GpuRenderer {
                     }
                 }
             }
-            self.ranges.push((start, insts.len(), b.capture != 0));
+            ranges.push((start, insts.len(), b.capture != 0));
         }
-        self.insts = insts;
+        compare &= ranges.prefix_matches() && self.sprites.dirty.is_none();
+        self.ranges = ranges.finish();
+        self.insts = insts.finish();
         self.stats.bake_ms = ((t() - t_bake) * 1000.0) as f32;
         if let Some(d) = self.sprites.dirty {
             dev.upload(self.res_sprites, d[0], d[1], d[2] - d[0], d[3] - d[1], ((d[1] * SPRITE_ATLAS + d[0]) * 4) as u64, SPRITE_ATLAS * 4)?;
@@ -910,40 +945,39 @@ impl GpuRenderer {
         self.stats.instances = self.insts.len();
         self.enc.clear();
         self.ui_state();
-        self.enc.clear_color(frame.clear);
-        let mut chunk = 0usize;
-        for index in 0..self.ranges.len() {
-            let (start, end, capture) = self.ranges[index];
-            if capture && self.blur {
-                // A later batch can still sample this snapshot until the
-                // next capture. Include each such pane in the same bounds.
-                let until = self.ranges[index + 1..].iter()
-                    .find(|(_, _, take)| *take)
-                    .map_or(self.insts.len(), |&(next, _, _)| next);
-                self.capture(blur::regions(self.w, self.h, &self.insts[start..until]));
-                self.ui_state();
-            }
-            // Each resource stays below the 32 KiB QEMU/Windows boundary.
-            // INLINE_WRITE and DRAW execute in order, including when long
-            // frames cycle through the resource pool more than once.
-            let mut at = start;
-            while at < end {
-                let k = (end - at).min(CHUNK_INSTANCES);
-                let slot = chunk % self.res_vbufs.len();
-                let vb = self.res_vbufs[slot];
-                chunk += 1;
-                let offset = slot * CHUNK_WORDS;
-                let cached = &mut self.vbuf[offset..offset + k * QUAD_WORDS];
-                let dirty = update_vertices(&self.insts[at..at + k], cached, self.valid_words[slot]);
-                self.valid_words[slot] = cached.len();
-                if !dirty.is_empty() {
-                    self.stats.vertex_bytes += dirty.len() * 4;
-                    self.enc.inline_write_words(vb, (dirty.start * 4) as u32, &cached[dirty]);
+        let underlay = split.and_then(|at| pointer::Underlay::for_overlay(frame, &self.insts, at, self.blur));
+        let restore = previous.filter(|old| compare && underlay.as_ref().is_some_and(|new| old.compatible(new)));
+        if let Some(old) = restore {
+            // Restore first. The new footprint can overlap the old one.
+            let [x, y, w, h] = old.rect;
+            self.enc.copy_region(self.res_scene, x, y, self.res_cap, x, y, w, h);
+            self.stats.pointer_only = true;
+            self.stats.instances -= old.split;
+        } else {
+            self.enc.clear_color(frame.clear);
+            let mut chunk = 0usize;
+            let body_end = underlay.map_or(self.insts.len(), |pointer| pointer.split);
+            for index in 0..self.ranges.len() {
+                let (start, end, capture) = self.ranges[index];
+                if capture && self.blur {
+                    // A later batch can still sample this snapshot until the
+                    // next capture. Include each such pane in the same bounds.
+                    let until = self.ranges[index + 1..].iter()
+                        .find(|(_, _, take)| *take)
+                        .map_or(self.insts.len(), |&(next, _, _)| next);
+                    self.capture(blur::regions(self.w, self.h, &self.insts[start..until]));
+                    self.ui_state();
                 }
-                self.enc.vertex_buffer(VERTEX_BYTES as u32, 0, vb);
-                self.enc.draw(0, (k * 6) as u32, true);
-                at += k;
+                self.draw_range(start, end.min(body_end), &mut chunk);
             }
+        }
+        if let Some(current) = underlay {
+            // All blur passes have sampled res_cap by now. Preserve only
+            // the clean pixels hidden by the last overlay for next time.
+            let [x, y, w, h] = current.rect;
+            self.enc.copy_region(self.res_cap, x, y, self.res_scene, x, y, w, h);
+            let mut chunk = VB_POOL - 1;
+            self.draw_range(current.split, self.insts.len(), &mut chunk);
         }
         let t_sub = t();
         self.stats.encode_ms = ((t_sub - t_encode) * 1000.0) as f32;
@@ -960,11 +994,36 @@ impl GpuRenderer {
         let r = dev.finish();
         if r.is_err() {
             self.invalidate_uploads();
+        } else {
+            self.underlay = underlay;
         }
         let finished = t();
         self.stats.finish_ms = ((finished - t_finish) * 1000.0) as f32;
         self.stats.submit_ms = ((finished - t_sub) * 1000.0) as f32;
         r
+    }
+
+    // Each resource stays below the 32 KiB QEMU/Windows boundary.
+    // INLINE_WRITE and DRAW execute in order, including when long
+    // frames cycle through the resource pool more than once.
+    fn draw_range(&mut self, mut at: usize, end: usize, chunk: &mut usize) {
+        while at < end {
+            let k = (end - at).min(CHUNK_INSTANCES);
+            let slot = *chunk % self.res_vbufs.len();
+            let vb = self.res_vbufs[slot];
+            *chunk += 1;
+            let offset = slot * CHUNK_WORDS;
+            let cached = &mut self.vbuf[offset..offset + k * QUAD_WORDS];
+            let dirty = update_vertices(&self.insts[at..at + k], cached, self.valid_words[slot]);
+            self.valid_words[slot] = cached.len();
+            if !dirty.is_empty() {
+                self.stats.vertex_bytes += dirty.len() * 4;
+                self.enc.inline_write_words(vb, (dirty.start * 4) as u32, &cached[dirty]);
+            }
+            self.enc.vertex_buffer(VERTEX_BYTES as u32, 0, vb);
+            self.enc.draw(0, (k * 6) as u32, true);
+            at += k;
+        }
     }
 }
 
@@ -1407,6 +1466,111 @@ mod tests {
         assert_eq!(renderer.stats.vertex_bytes, CHUNK_WORDS * 4);
     }
 
+    fn glass_with_pointer() -> Frame {
+        use orbita_ui::gfx::Batch;
+        let panel = |rect, kind: Kind| Instance {
+            rect,
+            params: [kind as u32 as f32, 0., 0., 0.],
+            color0: [1., 1., 1., 1.],
+            clip: [0., 0., 640., 400.],
+            ..Default::default()
+        };
+        Frame {
+            width: 640,
+            height: 400,
+            instances: vec![
+                panel([1., 1., 320., 204.], Kind::Rect),
+                panel([5., 8., 50., 46.], Kind::Backdrop),
+                panel([20., 25., 24., 28.], Kind::Rect),
+            ],
+            batches: vec![
+                Batch { end: 1, ..Default::default() },
+                Batch { start: 1, end: 3, capture: 1, cache_key: 0 },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pointer_restores_before_copying_overlapping_bounds_and_skips_glass() {
+        let mut dev = Recorder::default();
+        let mut p = orbita_ui::gfx::Painter::new();
+        let atlas = &mut p.fonts.atlas;
+        let mut r = GpuRenderer::new(&mut dev, 640, 400, atlas).unwrap();
+        let mut f = glass_with_pointer();
+        r.render_with_pointer(&mut dev, &f, atlas, Some(2)).unwrap();
+        assert_eq!((r.stats.pointer_only, r.stats.captures), (false, 1));
+        let before = dev.draws;
+        let old = r.underlay.unwrap().rect;
+        dev.copies.clear();
+        f.instances[2].rect[0] += 6.;
+        r.render_with_pointer(&mut dev, &f, atlas, Some(2)).unwrap();
+        assert!(r.stats.pointer_only);
+        assert_eq!((r.stats.instances, r.stats.captures, dev.draws - before), (1, 0, 1));
+        assert_eq!(dev.copies, [(r.res_scene, r.res_cap), (r.res_cap, r.res_scene)]);
+        let new = r.underlay.unwrap().rect;
+        assert_eq!(new[0], old[0] + 6);
+        let mut commands = &r.enc.buf[..];
+        let mut rects = Vec::new();
+        while let Some(&head) = commands.first() {
+            if head & 255 == crate::encoder::ccmd::RESOURCE_COPY_REGION {
+                assert_eq!(&commands[3..5], &commands[8..10]);
+                rects.push([commands[3], commands[4], commands[11], commands[12]]);
+            }
+            commands = &commands[1 + (head >> 16) as usize..];
+        }
+        assert_eq!(rects, [old, new]);
+
+        for change in 0..6 {
+            match change {
+                0 => f.instances[0].color0[0] = 0.5,
+                1 => f.clear[2] = 0.4,
+                2 => r.blur = false,
+                3 => f.batches[1].capture = 0,
+                4 => r.sprites.mark(0, 0, 1, 1),
+                _ => atlas.generation += 1,
+            }
+            r.render_with_pointer(&mut dev, &f, atlas, Some(2)).unwrap();
+            assert!(!r.stats.pointer_only, "missed change {change}");
+            r.render_with_pointer(&mut dev, &f, atlas, Some(2)).unwrap();
+            assert!(r.stats.pointer_only);
+        }
+        r.render(&mut dev, &f, atlas).unwrap();
+        assert!(r.underlay.is_none());
+    }
+
+    #[test]
+    fn lost_pointer_history_forces_full_repaint_after_errors_and_resize() {
+        let mut dev = Recorder::default();
+        let mut p = orbita_ui::gfx::Painter::new();
+        let atlas = &mut p.fonts.atlas;
+        let mut r = GpuRenderer::new(&mut dev, 640, 400, atlas).unwrap();
+        let mut f = glass_with_pointer();
+        for fail in 0..3 {
+            r.render_with_pointer(&mut dev, &f, atlas, Some(2)).unwrap();
+            assert!(!r.stats.pointer_only);
+            assert!(r.underlay.is_some());
+            match fail {
+                0 => dev.fail_submit = true,
+                1 => dev.fail_finish = true,
+                _ => {
+                    r.sprites.mark(0, 0, 1, 1);
+                    dev.fail_upload = Some(r.res_sprites);
+                }
+            }
+            assert!(r.render_with_pointer(&mut dev, &f, atlas, Some(2)).is_err());
+            dev.fail_finish = false;
+            assert!(r.underlay.is_none());
+        }
+        r.render_with_pointer(&mut dev, &f, atlas, Some(2)).unwrap();
+        assert!(r.underlay.is_some());
+        r.resize(&mut dev, 641, 400).unwrap();
+        assert!(r.underlay.is_none());
+        f.width = 641;
+        r.render_with_pointer(&mut dev, &f, atlas, Some(2)).unwrap();
+        assert!(!r.stats.pointer_only);
+    }
+
     #[test]
     fn moving_pointer_reuses_sprites_at_equal_subpixel_phases() {
         use orbita_ui::{gfx::Painter, icons::Icon, tokens::DARK, Color, Rect};
@@ -1453,6 +1617,36 @@ mod tests {
         assert_eq!(gradient, key(&path));
         path.rect[2] += 1.;
         assert_ne!(gradient, key(&path));
+    }
+
+    #[test]
+    fn desktop_pointer_can_reuse_a_real_settled_frame_at_hidpi() {
+        let mut dev = Recorder::default();
+        let mut d = Desktop::new(orbita_ui::system::DemoSystem::boxed());
+        let mut r = GpuRenderer::new(&mut dev, 960, 600, &d.ui.p.fonts.atlas).unwrap();
+        let mut restored = 0;
+        for i in 0..15 {
+            let input = FrameInput {
+                width: 960,
+                height: 600,
+                scale: 1.5,
+                // Let launcher and panel animations settle, then freeze
+                // the clock so that only the pointer can change.
+                time: [1., 6., 10., 13.][i.min(3)],
+                mouse: Some(orbita_ui::Vec2::new(390. + 8. * i as f32, 180.)),
+                ..Default::default()
+            };
+            d.frame(&input);
+            let frame = d.ui.p.frame().clone();
+            let first = d.ui.p.cursor_start();
+            assert!(pointer::start(&frame, first, r.size()).is_some());
+            r.render_with_pointer(&mut dev, &frame, &mut d.ui.p.fonts.atlas, first).unwrap();
+            if r.stats.pointer_only {
+                assert_eq!((r.stats.baked, r.stats.captures), (0, 0));
+                restored += 1;
+            }
+        }
+        assert!(restored >= 8, "only {restored} overlays survived");
     }
 
     #[test]
