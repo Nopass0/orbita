@@ -242,7 +242,7 @@ impl TerminalApp {
                     for text in lines { self.output(&text, Tone::Ok); }
                 }
             }
-            "interpreter" => self.interpret(line, cx.sys),
+            "interpreter" => self.interpret(line, cx.sys, cx.settings),
             _ => self.output("error: invalid terminal response", Tone::Error),
         }
         self.trim_scrollback();
@@ -282,7 +282,7 @@ impl TerminalApp {
             "open" => self.launch(rest, requests),
             "notify" => Self::notify(rest, requests),
             "edit" | "nano" | "vim" => self.edit(rest, requests),
-            _ => self.interpret(trimmed, cx_sys),
+            _ => self.interpret(trimmed, cx_sys, settings),
         }
     }
 
@@ -293,7 +293,7 @@ impl TerminalApp {
                 requests.push(Request::Open(k, arg));
                 self.output(&format!("ok: открыто «{}»", k.title()), Tone::Ok);
             }
-            None => self.output("error: неизвестное приложение (files, terminal, editor, monitor, settings, calculator, about, images, video)", Tone::Error),
+            None => self.output("error: неизвестное приложение (files, terminal, editor, settings, calculator, browser, images, video)", Tone::Error),
         }
     }
 
@@ -307,8 +307,8 @@ impl TerminalApp {
         requests.push(Request::Open(AppKind::Editor, Some(path)));
     }
 
-    fn interpret(&mut self, trimmed: &str, cx_sys: &mut dyn SystemPort) {
-        let out = cx_sys.exec_at(&mut self.cwd, trimmed);
+    fn interpret(&mut self, trimmed: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings) {
+        let out = cx_sys.exec_session(&mut self.cwd, trimmed, settings);
         if out.clear {
             self.lines.clear();
         }

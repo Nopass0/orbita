@@ -15,7 +15,7 @@ read_serial, read_ppm, changed = media["read_serial"], media["read_ppm"], media[
 KEYS = {
     " ": ("spc",), "/": ("slash",), ".": ("dot",), "=": ("equal",),
     "$": ("shift", "4"), "(": ("shift", "9"), ")": ("shift", "0"),
-    "&": ("shift", "7"),
+    "&": ("shift", "7"), "|": ("shift", "backslash"),
 }
 
 
@@ -146,7 +146,14 @@ def exercise(qmp, serial, out):
 
     # With only Terminal in the background, Settings starts at (482,228).
     # Its first tab is centred at y=343, the remaining tabs have 38px pitch.
-    appearance = launch("preferences", "bg preferences appearance")
+    # The settings process may start only if the previous writes persisted
+    # across commands and an out-of-range volume took the failure branch.
+    for command in ("prefs previews show", "prefs volume 23", "prefs volume 101 || prefs previews hide"):
+        type_text(command)
+        keys("ret")
+        time.sleep(.5)
+    appearance = launch("preferences",
+                        "test $(prefs previews) = hide && test $(prefs volume) = 23 && bg preferences appearance")
     click(578, 343 + 2 * 38)
     network = shot("preferences-network")
     expect_change(appearance, network, "Appearance to Network")

@@ -101,6 +101,26 @@ impl ShellOutput for Collect {
     }
 }
 
+impl KernelPort {
+    fn execute_shell(&mut self, line: &str, preferences: Option<&mut orbita_ui::shell::Settings>) -> ExecOutput {
+        let mut out = Collect { lines: Vec::new(), clear: false };
+        // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
+        let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
+        let mut host = unsafe {
+            KernelShellHost {
+                preferences,
+                background: Some(false),
+                process_engine: &mut *self.k.procs,
+                net_stack: &mut *self.k.net,
+                live_nic: &mut *self.k.nic,
+                system_disk: (*self.k.disk).as_mut().map(|(fs, disk, _)| (fs, disk)),
+            }
+        };
+        self.runtime.execute_line(env, fs, &mut out, &mut host, line);
+        ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
+    }
+}
+
 impl SystemPort for KernelPort {
     fn start_window(&mut self, name: &str, arg: Option<&str>, reserved: u64) -> Option<Result<u32, String>> {
         // Take literal arguments to the loader. A path containing spaces or
@@ -135,20 +155,15 @@ impl SystemPort for KernelPort {
     }
 
     fn exec(&mut self, line: &str) -> ExecOutput {
-        let mut out = Collect { lines: Vec::new(), clear: false };
-        // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
-        let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
-        let mut host = unsafe {
-            KernelShellHost {
-                background: Some(false),
-                process_engine: &mut *self.k.procs,
-                net_stack: &mut *self.k.net,
-                live_nic: &mut *self.k.nic,
-                system_disk: (*self.k.disk).as_mut().map(|(fs, disk, _)| (fs, disk)),
-            }
-        };
-        self.runtime.execute_line(env, fs, &mut out, &mut host, line);
-        ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
+        self.execute_shell(line, None)
+    }
+
+    fn exec_session(&mut self, cwd: &mut String, line: &str, settings: &mut orbita_ui::shell::Settings) -> ExecOutput {
+        // SAFETY: the foreground shell owns this environment until the call returns.
+        unsafe { (*self.k.env).swap_cwd(cwd) };
+        let output = self.execute_shell(line, Some(settings));
+        unsafe { (*self.k.env).swap_cwd(cwd) };
+        output
     }
 
     /// Runs `line` in this window, returns command output, and preserves the

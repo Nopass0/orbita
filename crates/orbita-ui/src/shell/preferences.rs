@@ -1,4 +1,5 @@
 //! Versioned Live preferences. Decoding rejects unexpected values atomically.
+mod commands;
 use super::{AccentChoice, Settings, wallpaper};
 use crate::input::layout_shortcut::LayoutPreference;
 use orbita_abi::appearance::Snapshot;

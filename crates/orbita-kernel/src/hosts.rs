@@ -33,6 +33,7 @@ impl ProcessHost for ShellProcessHost<'_> {
 /// Adapter exposing kernel services (process execution, process table,
 /// networking) to the shell through the [`orbita_shell::ShellHost`] trait.
 pub(crate) struct KernelShellHost<'a> {
+    pub(crate) preferences: Option<&'a mut orbita_ui::shell::Settings>,
     pub(crate) background: Option<bool>,
     pub(crate) process_engine: &'a mut Option<ProcessEngine>,
     pub(crate) net_stack: &'a mut NetworkStack,
@@ -41,6 +42,10 @@ pub(crate) struct KernelShellHost<'a> {
 }
 
 impl orbita_shell::ShellHost for KernelShellHost<'_> {
+    fn preference(&mut self, key: &str, value: Option<&str>) -> Result<String, &'static str> {
+        self.preferences.as_deref_mut().ok_or("desktop session unavailable")?.preference(key, value)
+    }
+
     fn background(&mut self, enabled: bool) -> bool {
         if let Some(flag) = &mut self.background {
             *flag = enabled;

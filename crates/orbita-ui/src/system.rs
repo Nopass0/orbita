@@ -93,6 +93,11 @@ pub trait SystemPort {
     /// `cd`), and the system's default directory is unchanged. Output and
     /// exit status are returned even for a failed command.
     fn exec_at(&mut self, cwd: &mut String, line: &str) -> ExecOutput;
+    /// Run a command attached to the current graphical session. Backends
+    /// without preference services still execute ordinary shell commands.
+    fn exec_session(&mut self, cwd: &mut String, line: &str, _settings: &mut crate::shell::Settings) -> ExecOutput {
+        self.exec_at(cwd, line)
+    }
     /// Текущий каталог shell'а (для приглашения).
     fn cwd(&self) -> String;
     /// Содержимое каталога.

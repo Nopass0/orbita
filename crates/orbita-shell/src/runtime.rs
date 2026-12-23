@@ -176,6 +176,11 @@ pub trait ShellHost {
     /// Current native job or the most recently collected result.
     fn jobs(&self) -> String { String::from("idle") }
 
+    /// Get or modify a preference on the desktop that launched this shell.
+    fn preference(&mut self, _key: &str, _value: Option<&str>) -> Result<String, &'static str> {
+        Err("desktop session unavailable")
+    }
+
     /// Query the portable disk, or ask the desktop to flush its latest state.
     fn usb_profile(&self, _operation: &str) -> Result<String, &'static str> {
         Err("USB profile requires Orbita Live")
@@ -388,6 +393,11 @@ impl ShellRuntime {
             "svcrun" => command_config_file(fs, "/run/services/status.toml", "svcrun"),
             "events" => command_config_file(fs, "/run/events.log", "events"),
             "desktop" => command_config_file(fs, "/run/desktop/session.toml", "desktop"),
+            "prefs" if (1..=2).contains(&args.len()) => match host.preference(&args[0], args.get(1).map(String::as_str)) {
+                Ok(value) => CommandResult::ok(value, Some(String::from("ok"))),
+                Err(message) => CommandResult::err(&format!("prefs: {message}"), Some(String::from("prefs failed"))),
+            },
+            "prefs" => CommandResult::err("usage: prefs NAME [VALUE]", None),
             "launch" => command_launch(env, &args),
             "toolchains" => command_config_file(fs, "/etc/toolchains.toml", "toolchains"),
             "netcfg" => command_netcfg(fs, host),
@@ -571,7 +581,7 @@ fn help_text() -> CommandResult {
             "ports [--wait] source NAME [commit]   ports verify NAME",
             "ports [--wait] build node-libs [main|commit|--offline]   ports test node-libs",
             "cc file.c [-o output.orbexec] | cc --demo | cc --memory",
-            "ui path|edit|reset <shell|app>",
+            "ui path|edit|reset <shell|app>   prefs NAME [VALUE]",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
         ]
@@ -1162,7 +1172,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
-        "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ifconfig", "ping",
+        "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "ui", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "busybox", "chromium", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
@@ -1877,6 +1887,14 @@ mod file_command_tests {
     }
 
     impl ShellHost for ManualTestHost {
+        fn preference(&mut self, key: &str, value: Option<&str>) -> Result<String, &'static str> {
+            if key != "previews" { return Err("unknown preference"); }
+            if let Some(v) = value {
+                if !matches!(v, "hide" | "show") { return Err("unknown value"); }
+                self.images.insert("preview-value".into(), v.as_bytes().to_vec());
+            }
+            Ok(String::from_utf8_lossy(self.images.get("preview-value").map_or(&b"show"[..], Vec::as_slice)).into_owned())
+        }
         fn background(&mut self, enabled: bool) -> bool {
             self.background = enabled;
             true
@@ -1969,6 +1987,22 @@ mod file_command_tests {
         }
         host.images.insert(String::from("monitor"), b"installed by user".to_vec());
         assert_eq!(run_with_host(&mut fs, &mut host, "bg monitor").1.trim(), "installed by user");
+    }
+
+    #[test]
+    fn desktop_preferences_work_in_scripts_and_propagate_exit_status() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        fs.create_file_path("/work/prefs.sh", b"v=hide\nprefs previews $v > log && prefs previews\n").unwrap();
+        let (status, out) = run_with_host(&mut fs, &mut host, "sh prefs.sh");
+        assert_eq!(status, 0, "{out}");
+        assert_eq!(out.trim(), "hide");
+        assert_eq!(fs.read_file_path("/work/log").unwrap(), b"hide");
+        for bad in ["prefs", "prefs other", "prefs previews a b", "prefs previews 'show; echo bad'"] {
+            assert_ne!(run_with_host(&mut fs, &mut host, bad).0, 0);
+        }
+        assert_eq!(run_with_host(&mut fs, &mut host, "prefs previews").1.trim(), "hide");
+        assert_ne!(run(&mut fs, "prefs previews").0, 0);
     }
 
     #[test]
