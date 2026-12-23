@@ -19,6 +19,7 @@ use orbita_sdk::{
 fn cli(args: &[String]) -> Result<i32, String> {
     let mut args = args;
     let mut trace = false;
+    let mut offline = false;
     let mut overlay = store::Store::new();
     let mut exports = Vec::new();
     loop {
@@ -27,7 +28,8 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 println!(
                     "elf list | install NAME [DIR] | build tcc [DIR] | --test | [OPTIONS] PROGRAM [ARGS]"
                 );
-                println!("Options: --trace --root FILE.tgz --input FILE --export FILE");
+                println!("Options: --offline --trace --root FILE.tgz --input FILE --export FILE");
+                println!("Local compiler tests: elf selftest tcc-built");
                 return Ok(0);
             }
             [cmd] if cmd == "--test" => {
@@ -37,6 +39,16 @@ fn cli(args: &[String]) -> Result<i32, String> {
             [cmd] if cmd == "list" => {
                 ports::list();
                 return Ok(0);
+            }
+            [cmd, name] if cmd == "selftest" && name == "tcc-built" => {
+                let mut tests = store::Store::new();
+                bootstrap::mount(&mut tests)?;
+                ports::load(&mut tests, "tcc-source")?;
+                bootstrap::self_test(&mut tests, trace)?;
+                return Ok(0);
+            }
+            [cmd, ..] if offline && matches!(cmd.as_str(), "install" | "build") => {
+                return Err("--offline requires a local program".into());
             }
             [cmd, name, rest @ ..] if cmd == "build" && name == "tcc" && rest.len() <= 1 => {
                 bootstrap::build(rest.first().map(std::path::Path::new), trace)?;
@@ -48,6 +60,10 @@ fn cli(args: &[String]) -> Result<i32, String> {
             }
             [flag, rest @ ..] if flag == "--trace" => {
                 trace = true;
+                args = rest
+            }
+            [flag, rest @ ..] if flag == "--offline" => {
+                offline = true;
                 args = rest
             }
             [flag, file, rest @ ..] if flag == "--root" => {
@@ -93,7 +109,11 @@ fn cli(args: &[String]) -> Result<i32, String> {
         overlay.insert(&key, data);
         launch[0] = key;
     }
-    let code = runtime::run(&mut overlay, &launch, trace)?;
+    let code = if offline {
+        runtime::run_offline(&mut overlay, &launch, trace)?
+    } else {
+        runtime::run(&mut overlay, &launch, trace)?
+    };
     if code == 0 {
         for (key, path) in exports {
             use std::io::Write;
@@ -199,12 +219,20 @@ pub fn smoke() -> Result<(), String> {
         let code = if args[0] == "@build-tcc" {
             bootstrap::compile(&mut fs, fs_trace)?;
             0
+        } else if args[0] == "@test-tcc" && args.len() == 1 {
+            bootstrap::self_test(&mut fs, fs_trace)?;
+            0
         } else if args[0] == "@profile" && args.len() == 2 {
             ports::load_fixture(&mut fs, &args[1])?;
             0
         } else if args[0] == "@servo-page" && args.len() == 2 {
             graphics::probe(&fs, &args[1], fs_trace)?;
             0
+        } else if args[0] == "@servo-live" && args.len() == 1 {
+            graphics::live_probe(&fs, fs_trace)?;
+            0
+        } else if args[0] == "@offline" && args.len() > 1 {
+            runtime::run_offline(&mut fs, &args[1..], fs_trace)?
         } else if args[0] == "@elf" {
             cli(&args[1..])?
         } else {

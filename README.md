@@ -23,6 +23,12 @@
 [Servo в окне браузера](docs/browser-servo.md) открыл по HTTP тестовую
 страницу с внешними стилями и вычислил результат на JavaScript.
 Режим `servo:` пока показывает один кадр страницы.
+В [отдельной проверке движка](docs/elf-graphics.md) тот же выпуск Servo
+получил `https://example.com/` через DNS и TCP самой Orbita, проверил TLS
+и отрисовал страницу. Локальный тест WebDriver также проверил изменение
+заголовка по клику без перезапуска процесса.
+
+![Публичная HTTPS-страница, Servo без окна, 320×240, WHPX, 2 vCPU и 2 ГиБ](docs/media/orbita-servo-https.png)
 
 ![Страница Servo внутри браузера, QEMU, GOP 1920×1080, масштаб 100%](docs/media/orbita-browser-servo.png)
 

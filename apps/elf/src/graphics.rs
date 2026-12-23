@@ -11,11 +11,38 @@ const OUTPUT: &str = "/home/servo.png";
 const TEST_URL: &str = "file:///home/servo.html";
 
 /// An installed Servo release with a verified and unpacked userspace.
-/// Each navigation gets a fresh engine and private copy-on-write filesystem.
-/// Keep the session on its owning thread. This API does not share cookies,
-/// JavaScript globals, or a TLS session across navigations.
+/// Use [Servo::render] for one isolated frame or [Servo::start] to keep
+/// a live engine and DOM between WebDriver requests.
 pub struct Servo {
     root: Store,
+}
+
+/// A single private engine. It runs on its owning thread during each
+/// [Session::request] and remains suspended between calls. Drop it to
+/// release all mappings and allow another session in this process.
+pub struct Session {
+    driver: Option<Box<runtime::driver::Driver>>,
+}
+
+impl Session {
+    /// Send an HTTP operation to this Servo instance's private WebDriver
+    /// server. Use GET, DELETE or POST with an absolute path (e.g. /status).
+    /// The third argument is the JSON POST body or an empty string.
+    /// Returns HTTP status and the complete body, including 4xx/5xx replies.
+    /// A transport failure closes the session. No port is exposed externally.
+    pub fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        json: &str,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let driver = self.driver.as_mut().ok_or("Servo session closed")?;
+        let response = driver.request(method, path, json);
+        if response.is_err() {
+            self.driver = None;
+        }
+        response
+    }
 }
 
 impl Servo {
@@ -55,6 +82,41 @@ impl Servo {
     pub fn render(&mut self, url: &str, width: u32, height: u32) -> Result<Vec<u8>, String> {
         navigate(&self.root, url, width, height, false, false, run)
     }
+
+    /// Prepare a persistent headless Servo at the requested size, from
+    /// 16×16 through 1280×720. The first request starts its event loop.
+    /// This does not create a WebDriver session ID. Send POST /session
+    /// before navigating. Run it off the compositor thread.
+    pub fn start(&self, width: u32, height: u32) -> Result<Session, String> {
+        self.start_with_trace(width, height, false)
+    }
+
+    fn start_with_trace(&self, width: u32, height: u32, trace: bool) -> Result<Session, String> {
+        if !cfg!(target_os = "orbita") {
+            return Err("Servo is available only inside Orbita".into());
+        }
+        check_viewport(width, height)?;
+        let args = [
+            ports::entry("servo")
+                .ok_or("Servo profile is unavailable")?
+                .to_string(),
+            "--headless".into(),
+            format!("--webdriver={}", runtime::driver::PORT),
+            format!("--window-size={width}x{height}"),
+            "about:blank".into(),
+        ];
+        let driver = runtime::driver::Driver::new(self.root.clone(), &args, trace)?;
+        Ok(Session {
+            driver: Some(Box::new(driver)),
+        })
+    }
+}
+
+fn check_viewport(width: u32, height: u32) -> Result<(), String> {
+    if !(16..=1280).contains(&width) || !(16..=720).contains(&height) {
+        return Err("invalid Servo viewport".into());
+    }
+    Ok(())
 }
 
 fn archive_inputs(source: Store) -> Store {
@@ -112,9 +174,7 @@ fn navigate(
     if !(web_url(url) || probe && url == TEST_URL) {
         return Err("expected an HTTP(S) URL".into());
     }
-    if !(16..=1280).contains(&width) || !(16..=720).contains(&height) {
-        return Err("invalid Servo viewport".into());
-    }
+    check_viewport(width, height)?;
     let mut fs = root.clone();
     fs.files.remove(OUTPUT);
     fs.links.remove(OUTPUT);
@@ -151,16 +211,20 @@ fn navigate(
 /// Isolated boot proof. Emit only the bounded page from this invocation
 /// after Servo has exited. The test runner verifies CRCs and actual pixels.
 pub(super) fn probe(root: &Store, url: &str, trace: bool) -> Result<(), String> {
+    let image = navigate(root, url, 320, 240, true, trace, run)?;
+    emit("PNG", &image)
+}
+
+fn emit(kind: &str, image: &[u8]) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
-    let image = navigate(root, url, 320, 240, true, trace, run)?;
     if image.len() > 256 << 10 {
         return Err("probe frame too large for the serial channel".into());
     }
     println!(
-        "elf: servo PNG {} {:x}",
+        "elf: servo {kind} {} {:x}",
         image.len(),
-        Sha256::digest(&image)
+        Sha256::digest(image)
     );
     let mut line = String::with_capacity(192);
     for (index, chunk) in image.chunks(96).enumerate() {
@@ -173,9 +237,105 @@ pub(super) fn probe(root: &Store, url: &str, trace: bool) -> Result<(), String> 
     Ok(())
 }
 
+// The test only needs a UUID and a base64 string. Accept no escapes or
+// delimiters from those fields. The browser uses a complete JSON parser.
+fn probe_field<'a>(text: &'a str, field: &str) -> Option<&'a str> {
+    let (_, after) = text.split_once(field)?;
+    let value = after
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    let (raw, _) = value.split_once('"')?;
+    (!raw.is_empty()
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-+/= ".contains(&b)))
+    .then_some(raw)
+}
+
+/// Exercise several WebDriver requests on one real engine. A document
+/// installs a click handler via script. Only an input action can change
+/// its title, which is read back on a separate HTTP connection.
+pub(super) fn live_probe(root: &Store, trace: bool) -> Result<(), String> {
+    let mut engine = Servo { root: root.clone() }.start_with_trace(320, 240, trace)?;
+    let mut command = |method: &str, path: &str, json: &str| -> Result<String, String> {
+        let (code, body) = engine.request(method, path, json)?;
+        let reply = String::from_utf8(body).map_err(|_| "non-UTF8 WebDriver response")?;
+        println!(
+            "elf: WebDriver {method} {path} status={code} bytes={}",
+            reply.len()
+        );
+        if code != 200 {
+            return Err(format!(
+                "WebDriver status {code}: {}",
+                reply.chars().take(320).collect::<String>()
+            ));
+        }
+        Ok(reply)
+    };
+    let status = command("GET", "/status", "")?;
+    if !status.contains("\"ready\"") || !status.contains("true") {
+        return Err("WebDriver is not ready".into());
+    }
+    let session = command("POST", "/session", r#"{"capabilities":{"alwaysMatch":{}}}"#)?;
+    let id = probe_field(&session, "\"sessionId\"")
+        .filter(|v| v.len() <= 80 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+        .ok_or("missing WebDriver session id")?;
+    let path = format!("/session/{id}");
+    command(
+        "POST",
+        &format!("{path}/url"),
+        r#"{"url":"file:///home/servo.html"}"#,
+    )?;
+    let script = command(
+        "POST",
+        &format!("{path}/execute/sync"),
+        r#"{"script":"const o=document.querySelector('output.ready'); o.addEventListener('click',()=>document.title='Orbita 42'); return o.textContent.endsWith('42')?'loaded':null;","args":[]}"#,
+    )?;
+    if probe_field(&script, "\"value\"") != Some("loaded") {
+        return Err("WebDriver did not see the JS result".into());
+    }
+    command(
+        "POST",
+        &format!("{path}/actions"),
+        r#"{"actions":[{"type":"pointer","id":"orbita","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","origin":"viewport","x":150,"y":174,"duration":0},{"type":"pointerDown","button":0},{"type":"pointerUp","button":0}]}]}"#,
+    )?;
+    let title = command("GET", &format!("{path}/title"), "")?;
+    if probe_field(&title, "\"value\"") != Some("Orbita 42") {
+        return Err(format!(
+            "WebDriver click did not update the title: {}",
+            title.chars().take(128).collect::<String>()
+        ));
+    }
+    println!("elf: Servo click updated title Orbita 42");
+    let frame = command("GET", &format!("{path}/screenshot"), "")?;
+    let png = probe_field(&frame, "\"value\"")
+        .filter(|v| v.starts_with("iVBORw0KGgo"))
+        .ok_or("WebDriver screenshot missing")?;
+    emit("base64", png.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_only_extracts_unescaped_ascii_strings() {
+        assert_eq!(
+            probe_field(r#"{"value":{"sessionId": "abc-def"}}"#, "\"sessionId\""),
+            Some("abc-def")
+        );
+        for field in [
+            r#"{"value":true}"#,
+            r#"{"value":""}"#,
+            r#"{"value":"\""}"#,
+            r#"{"value":"ab"#,
+        ] {
+            assert_eq!(probe_field(field, "\"value\""), None);
+        }
+        assert!(Servo { root: Store::new() }.start(320, 240).is_err());
+    }
 
     #[test]
     fn desktop_fixture_cannot_supply_unverified_libraries_or_aliases() {

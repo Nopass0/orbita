@@ -19,6 +19,11 @@ SERVO_PAGES = ("servo-page", "servo-http")
 REQUIRED = {
     **{suite: ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
                "[app] elf: @servo-page exit=0"] for suite in SERVO_PAGES},
+    "servo-live": ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
+                   "[app] elf: WebDriver GET /status status=200",
+                   "[app] elf: WebDriver POST /session status=200",
+                   "[app] elf: Servo click updated title Orbita 42",
+                   "[app] elf: @servo-live exit=0"],
     "probe": ["elf: probe only"],
     "base": ["[app] BusyBox from Orbita", "[app] JS sum 5050", "[app] TCC guest result 42",
              "[app] signal result 42", "[app] local IPC result 42", "[app] fd transfer verified",
@@ -26,6 +31,9 @@ REQUIRED = {
     "node": ["[app] V8 ", "[app] sync abc", "[app] promise 42", "[app] timer ok", "[app] async abc"],
     "process": ["[app] fork exec wait pipe result 42", "[app] shell child 42"],
     "compiler": ["[app] Rebuilt compiler result 42", "[app] elf: @build-tcc exit=0"],
+    "compiler-offline": ["[app] Rebuilt compiler result 42", "[app] elf: @build-tcc exit=0",
+                         "[app] elf: TinyCC upstream tests2 passed 9", "[app] elf: @test-tcc exit=0",
+                         "[app] IP disabled and local socket pair ready", "[app] elf: @offline exit=0"],
     "tcp": ["[app] tcp round trip reply 42"],
     "bun": ["[app] Bun ", "[app] elf: /package/bin/bun exit=0"],
     "bootstrap": ["[app] Rebuilt compiler result 42", "[app] elf: built /home/.ports/tcc-built",
@@ -53,8 +61,8 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
-    if suite in SERVO_PAGES:
-        return graphics["verify"](log)
+    if suite in SERVO_PAGES or suite == "servo-live":
+        return graphics["verify"](log, live=suite == "servo-live")
 
 
 @contextlib.contextmanager

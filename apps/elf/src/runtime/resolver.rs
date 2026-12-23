@@ -17,6 +17,7 @@ const MAX_WIRE_SIZE: usize = 512;
 #[derive(Default)]
 pub(super) struct Resolver {
     pub(super) connected: bool,
+    pub(super) trace: bool,
     replies: VecDeque<Vec<u8>>,
 }
 
@@ -40,11 +41,24 @@ impl Resolver {
             return Err(11);
         }
         let answer = resolve(packet, |name| {
-            (name, 0)
-                .to_socket_addrs()
+            let lookup = (name, 0).to_socket_addrs();
+            if self.trace
+                && let Err(error) = &lookup
+            {
+                println!("elf: DNS lookup failed ({:?})", error.kind());
+            }
+            lookup
                 .ok()
                 .map(|records| records.map(|a| a.ip()).take(32).collect())
         })?;
+        if self.trace {
+            println!(
+                "elf: DNS response id={} code={} answers={}",
+                u16::from_be_bytes([answer[0], answer[1]]),
+                answer[3] & 15,
+                u16::from_be_bytes([answer[6], answer[7]])
+            );
+        }
         self.replies.push_back(answer);
         Ok(packet.len() as u64)
     }

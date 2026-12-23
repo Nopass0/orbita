@@ -370,6 +370,16 @@ impl Machine<'_> {
                 self.fd(fd)?.offset.set(pos);
                 Ok(pos as u64)
             }
+            16 if b as u32 == 0x5421 => {
+                // FIONBIO updates the open file description, like F_SETFL.
+                // Linux takes a pointer to a four-byte integer here.
+                let desc = self.fd(fd)?;
+                let mut flag = [0; 4];
+                self.vm.copy_out(c, &mut flag)?;
+                let nonblocking = if i32::from_le_bytes(flag) != 0 { 0x800 } else { 0 };
+                desc.flags.set((desc.status() & !0x800) | nonblocking);
+                Ok(0)
+            }
             16 => Err(25),
             17 => self.read(fd, b, c, Some(d as usize)),
             18 => self.write(fd, b, c, Some(d as usize)),
@@ -478,5 +488,29 @@ impl Machine<'_> {
             }
             _ => Err(38),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    #[test]
+    fn fionbio_changes_shared_flags_and_checks_a_four_byte_argument() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap() + 4092;
+        let fd = m.network(41, [2, 0x80001, 0, 0, 0, 0]).unwrap();
+        let alias = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        m.vm.write(p, &(-1i32).to_le_bytes()).unwrap();
+        assert_eq!(m.files(16, [fd, 0x5421, p + 1, 0, 0, 0]), Err(14));
+        assert_eq!(m.files(16, [fd, 0x5421, p, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(72, [alias, 3, 0, 0, 0, 0]), Ok(0x802));
+        assert_eq!(m.files(72, [fd, 1, 0, 0, 0, 0]), Ok(1));
+        m.vm.write(p, &[0; 4]).unwrap();
+        assert_eq!(m.files(16, [alias, 0x5421, p, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(72, [fd, 3, 0, 0, 0, 0]), Ok(2));
+        assert_eq!(m.files(16, [999, 0x5421, p, 0, 0, 0]), Err(9));
     }
 }

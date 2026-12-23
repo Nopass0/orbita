@@ -14,6 +14,11 @@ QEMU q35, WHPX, 4 vCPU, 2560 МиБ, e1000, 17 пакетов, GOP 1920×1080,
 320×240. Это отдельная [проверка WebRender и Mesa](elf-graphics.md)
 в WHPX на 2 vCPU и 2048 МиБ без масштабирования и оформления окна.
 
+[Кадр example.com по HTTPS](media/orbita-servo-https.png) получен 23 декабря
+2026 года в Servo 0.9.0, WHPX, 2 vCPU, 2048 МиБ, e1000, WebRender с Mesa
+softpipe, 320×240 при 100%. Гость сам выполнил DNS, TCP и TLS.
+[Условия и проверка PNG](elf-graphics.md#публичный-сайт-по-https).
+
 ## Поиск в интернете из Orbita, 23 декабря 2026
 
 ![Результаты поиска DuckDuckGo в Orbita](media/orbita-browser-search-results.png)

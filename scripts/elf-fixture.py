@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "apps/elf/ports.lock"
 SERVO_FIXTURE = ROOT / "scripts/fixtures/servo"
 SERVO_PAGES = {
+    "servo-live": "file:///home/servo.html",
     "servo-page": "file:///home/servo.html",
     "servo-http": "http://10.0.2.2:18165/servo.html",
 }
@@ -67,6 +68,8 @@ def download(folder: Path, length: int, digest: str, url: str) -> Path:
 
 
 def script(suite: str):
+    if suite == "servo-live":
+        return ["servo"], [["@profile", "servo"], ["@servo-live"]]
     if suite in SERVO_PAGES:
         return ["servo"], [["@profile", "servo"], ["@servo-page", SERVO_PAGES[suite]]]
     if suite in ("chromium", "servo"):
@@ -93,6 +96,10 @@ def script(suite: str):
         return ["busybox", "tcc"], [
             ["/usr/bin/tcc", "-run", "/process.c"],
             ["/bin/busybox", "sh", "-c", "/bin/busybox echo 'shell child 42' && exit 0"],
+        ]
+    if suite == "compiler-offline":
+        return ["tcc", "tcc-source"], [
+            ["@build-tcc"], ["@test-tcc"], ["@offline", "/tmp/tcc-built", "-run", "/tmp/no-net.c"],
         ]
     if suite == "compiler":
         return ["tcc", "tcc-source"], [["@build-tcc"]]
@@ -156,7 +163,20 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
         add("test.args", "".join("\t".join(args) + "\n" for args in commands).encode())
         if trace:
             add("debug.trace", b"")
-        if suite == "servo-page":
+        if suite == "compiler-offline":
+            add("tmp/no-net.c", br'''#include <errno.h>
+#include <stdio.h>
+#include <sys/socket.h>
+int main(void) {
+    if (socket(AF_INET, SOCK_STREAM, 0) >= 0 || errno != EAFNOSUPPORT) return 1;
+    if (socket(AF_INET6, SOCK_DGRAM, 0) >= 0 || errno != EAFNOSUPPORT) return 2;
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) return 3;
+    puts("IP disabled and local socket pair ready");
+    return 0;
+}
+''')
+        if suite in ("servo-page", "servo-live"):
             for name in ("servo.html", "servo.css", "servo.js"):
                 add("home/" + name, (SERVO_FIXTURE / name).read_bytes())
         if suite == "process":
@@ -314,7 +334,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "node", "bun", "online", "tcp", "compiler", "bootstrap", "node-online", "bun-online", "chromium", "servo", *SERVO_PAGES))
+    parser.add_argument("suite", choices=("base", "process", "node", "bun", "online", "tcp", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", *SERVO_PAGES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

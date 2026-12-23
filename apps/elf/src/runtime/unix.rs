@@ -376,10 +376,50 @@ impl Machine<'_> {
         (out, status)
     }
 
+    /// Linux sendmmsg reports the number of complete sends. A later fault
+    /// must not make the caller retransmit an already accepted DNS query.
+    pub(super) fn send_many(&mut self, fd: i32, base: u64, count: u32, flags: u64) -> Result<u64> {
+        let send = |vm: &mut Self, index: u64| -> Result<()> {
+            // x86-64 mmsghdr = msghdr + 4-byte msg_len + alignment.
+            let at = base.checked_add(index * 64).ok_or(14)?;
+            let len = at.checked_add(56).ok_or(14)?;
+            vm.vm.writable(len, 4)?;
+            let bytes = vm.message(fd, at, flags, true)? as u32;
+            vm.vm.write(len, &bytes.to_le_bytes())
+        };
+        let limit = u64::from(count.min(1024));
+        for i in 0..limit {
+            if let Err(e) = send(self, i) {
+                return if i == 0 { Err(e) } else { Ok(i) };
+            }
+        }
+        Ok(limit)
+    }
+
     /// sendmsg and recvmsg with x86_64 iovecs. All scatter destinations are
     /// checked before reading any packet. Never discard unhandled control data.
     pub(super) fn message(&mut self, fd: i32, msg: u64, flags: u64, send: bool) -> Result<u64> {
         let socket = self.events.socket(fd).ok_or(9)?;
+        if !send && flags & 0x2000 != 0 && flags & !0x2040 == 0 {
+            self.vm.writable(msg, 56)?;
+            let control = self.vm.word(msg + 32)?;
+            let size = self.vm.word(msg + 40)?.min(32) as usize;
+            if size > 0 {
+                self.vm.writable(control, size)?;
+            }
+            let data = socket.borrow().extended_error()?;
+            if size >= 16 {
+                self.vm.write(control, &data[..size])?;
+                self.vm.put(control, size as u64)?;
+            }
+            self.vm
+                .put(msg + 40, if size < 16 { 0 } else { size as u64 })?;
+            let status = 0x2000 | if size < 32 { MSG_CTRUNC } else { 0 };
+            self.vm.write(msg + 48, &status.to_le_bytes())?;
+            self.vm.write(msg + 8, &[0; 4])?;
+            self.events.reset_edge(fd);
+            return Ok(0);
+        }
         if flags & !(2 | 0x20 | 0x40 | 0x80 | 0x4000 | 0x8000 | MSG_CMSG_CLOEXEC) != 0 {
             return Err(95);
         }
@@ -390,9 +430,18 @@ impl Machine<'_> {
             return Err(90);
         }
         let local = socket.borrow().pair().is_some();
-        if send && (word(0) != 0 || word(40) != 0 && !local) {
+        if send && (local && word(0) != 0 || word(40) != 0 && !local) {
             return Err(95);
         }
+        let destination = if send && word(0) != 0 {
+            Some(super::sockets::parse(
+                &self.vm,
+                word(0),
+                word(8) & 0xffff_ffff,
+            )?)
+        } else {
+            None
+        };
         let capacity = (word(40) as usize).min(MAX_CONTROL);
         if !send {
             self.vm.writable(msg, 56)?;
@@ -427,7 +476,7 @@ impl Machine<'_> {
                 let rights = self.control_in(word(32), word(40))?;
                 socket.borrow().pair().unwrap().enqueue(&data, rights, pid)
             } else {
-                socket.borrow_mut().write(&data, None, pid)
+                socket.borrow_mut().write(&data, destination, pid)
             }
         } else {
             data.resize(total, 0);
@@ -464,6 +513,40 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn batched_udp_queries_update_lengths_and_stop_at_the_first_bad_message() {
+        let mut fs = Store::new();
+        let mut vm = Machine::new(&mut fs, false);
+        let p = vm.vm.allocate(4096, 4096, 3).unwrap();
+        let fd = vm.network(41, [2, 2, 0, 0, 0, 0]).unwrap() as i32;
+        let question = b"\x00\x01\x01\0\0\x01\0\0\0\0\0\0\x03192\x010\x012\x011\0\0\x01\0\x01";
+        let n = question.len() as u64;
+        vm.vm
+            .write(p + 640, b"\x02\0\0\x35\x7f\0\0\x35\0\0\0\0\0\0\0\0")
+            .unwrap();
+        vm.vm.write(p + 768, question).unwrap();
+        vm.vm.put(p + 512, p + 768).unwrap();
+        vm.vm.put(p + 520, n).unwrap();
+        for item in [p, p + 64] {
+            vm.vm.put(item, p + 640).unwrap();
+            vm.vm.put(item + 8, 16).unwrap();
+            vm.vm.put(item + 16, p + 512).unwrap();
+            vm.vm.put(item + 24, 1).unwrap();
+            vm.vm.put(item + 56, u64::MAX).unwrap();
+        }
+        vm.vm.put(p + 128 + 24, 1).unwrap(); // null iovec on the third send
+        assert_eq!(vm.send_many(fd, p, 3, 0), Ok(2));
+        for item in [p, p + 64] {
+            assert_eq!(vm.vm.word(item + 56), Ok(n | 0xffff_ffff_0000_0000));
+            assert_eq!(
+                vm.network(45, [fd as u64, p + 1024, 512, 0, 0, 0]),
+                Ok(n + 16)
+            );
+        }
+        assert_eq!(vm.send_many(fd, p + 128, 1, 0), Err(14));
+        assert_eq!(vm.send_many(fd, u64::MAX, 1, 0), Err(14));
+    }
 
     fn setup<'a>(fs: &'a mut Store) -> (Machine<'a>, u64) {
         let mut m = Machine::new(fs, false);

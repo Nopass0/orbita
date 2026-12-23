@@ -181,13 +181,13 @@ impl Tasks {
 }
 
 impl Machine<'_> {
-    /// AF_UNIX I/O suspends the guest thread without blocking the Orbita
+    /// Private I/O suspends the guest thread without blocking the Orbita
     /// process. F_SETFL and the per-message MSG_DONTWAIT take precedence.
     pub(super) fn defer_local_io(&mut self, n: u64, args: [u64; 6]) -> bool {
         let fd = args[0] as i32;
         let flags = match n {
-            0 | 1 => 0,
-            44 | 45 => args[3],
+            0 | 1 | 43 | 288 => 0,
+            44 | 45 | 307 => args[3],
             46 | 47 => args[2],
             _ => return false,
         };
@@ -197,10 +197,10 @@ impl Machine<'_> {
         let Some(socket) = self.events.socket(fd) else {
             return false;
         };
-        if socket.borrow().pair().is_none() {
+        if socket.borrow().pair().is_none() && !socket.borrow().is_private_stream() {
             return false;
         }
-        let mask = if matches!(n, 0 | 45 | 47) {
+        let mask = if matches!(n, 0 | 43 | 45 | 47 | 288) {
             super::events::IN
         } else {
             super::events::OUT

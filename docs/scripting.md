@@ -558,11 +558,18 @@ ports install qjs && qjs -e 'console.log(6 * 7)'
 ports install node && node --version
 ports install tcc && elf --input main.c tcc -run main.c
 ports build tcc && ports run tcc-built -version
-elf --input main.c tcc-built -run main.c
+elf selftest tcc-built
+elf --offline --input main.c tcc-built -run main.c
 ports install bun && bun -e 'console.log(Bun.version, 6 * 7)'
 ports install servo /home/mirror && servo --version
 ports install chromium /home/mirror && chromium --version
 ```
+
+`elf selftest tcc-built` запускает девять тестов из уже установленных
+исходников и сверяет stdout с файлами `.expect`. При первом несовпадении
+команда завершается ошибкой. Диагностический режим `elf --offline`
+запрещает IPv4 и IPv6 сокеты в адаптере ELF, сохраняя локальные пары
+сокетов. Права и память загрузчика по-прежнему доступны программе.
 
 `ports run ИМЯ аргументы` и `elf ИМЯ аргументы` запускают один и тот же
 профиль. Для офлайн-установки укажите каталог с файлами из `ports.lock`

@@ -44,7 +44,7 @@ fn integer(vm: &Memory, at: u64) -> Result<u32> {
     Ok(u32::from_le_bytes(bytes))
 }
 
-fn parse(vm: &Memory, at: u64, size: u64) -> Result<SocketAddr> {
+pub(super) fn parse(vm: &Memory, at: u64, size: u64) -> Result<SocketAddr> {
     if size < 4 {
         return Err(22);
     }
@@ -108,6 +108,8 @@ fn ready(result: io::Result<usize>, udp: bool) -> u32 {
 enum Endpoint {
     New,
     Local(super::unix::Local),
+    Control(super::driver::Listener),
+    Client(super::driver::Peer),
     Stream(TcpStream),
     Listener(TcpListener, Option<(TcpStream, SocketAddr)>),
     Datagram(UdpSocket),
@@ -117,11 +119,36 @@ pub(super) struct Socket {
     udp: bool,
     connected: Endpoint,
     reuse: bool,
+    receive_errors: bool,
     resolver: Resolver,
 }
 pub(super) type Shared = Rc<RefCell<Socket>>;
 
 impl Socket {
+    // The SDK exports a pending socket error, without a packet or ICMP
+    // metadata. Return a local sock_extended_err. Private resolver errors
+    // are reported in the DNS response itself.
+    pub(super) fn extended_error(&self) -> Result<[u8; 32]> {
+        if !self.udp || !self.receive_errors {
+            return Err(11);
+        }
+        let Endpoint::Datagram(udp) = &self.connected else {
+            return Err(11);
+        };
+        let error = udp.take_error().map_err(errno)?.ok_or(11)?;
+        let mut control = [0; 32];
+        control[..8].copy_from_slice(&32u64.to_le_bytes());
+        control[8] = if self.local.is_ipv4() { 0 } else { 41 };
+        control[12] = if self.local.is_ipv4() { 11 } else { 25 };
+        control[16..20].copy_from_slice(&errno(error).to_le_bytes());
+        control[20] = 1;
+        Ok(control)
+    }
+
+    pub(super) fn is_private_stream(&self) -> bool {
+        matches!(self.connected, Endpoint::Control(_) | Endpoint::Client(_))
+    }
+
     pub(super) fn pair(&self) -> Option<&super::unix::Local> {
         match &self.connected {
             Endpoint::Local(pair) => Some(pair),
@@ -145,6 +172,7 @@ impl Socket {
             udp,
             connected: Endpoint::New,
             reuse: false,
+            receive_errors: false,
             resolver: Resolver::default(),
         })
     }
@@ -159,6 +187,8 @@ impl Socket {
         match &mut self.connected {
             Endpoint::New => 0,
             Endpoint::Local(pair) => pair.ready(),
+            Endpoint::Control(listener) => listener.ready(),
+            Endpoint::Client(client) => client.ready(),
             Endpoint::Stream(stream) => OUT | ready(stream.peek(&mut byte), false),
             Endpoint::Datagram(udp) => OUT | ready(udp.peek_from(&mut byte).map(|p| p.0), true),
             Endpoint::Listener(listener, next) => {
@@ -174,6 +204,21 @@ impl Socket {
         }
     }
     fn accept(&mut self) -> Result<(Self, SocketAddr)> {
+        if let Endpoint::Control(listener) = &self.connected {
+            let peer = listener.accept(self.local)?;
+            let remote = peer.remote;
+            return Ok((
+                Self {
+                    local: self.local,
+                    udp: false,
+                    connected: Endpoint::Client(peer),
+                    reuse: self.reuse,
+                    receive_errors: false,
+                    resolver: Resolver::default(),
+                },
+                remote,
+            ));
+        }
         let Endpoint::Listener(listener, next) = &mut self.connected else {
             return Err(22);
         };
@@ -188,6 +233,7 @@ impl Socket {
                 udp: false,
                 connected: Endpoint::Stream(stream),
                 reuse: self.reuse,
+                receive_errors: false,
                 resolver: Resolver::default(),
             },
             peer,
@@ -242,6 +288,7 @@ impl Socket {
         }
         match &self.connected {
             Endpoint::Stream(s) => s.peer_addr().map_err(errno),
+            Endpoint::Client(client) => Ok(client.remote),
             Endpoint::Datagram(s) => s.peer_addr().map_err(errno),
             _ => Err(107),
         }
@@ -252,6 +299,7 @@ impl Socket {
         }
         match &mut self.connected {
             Endpoint::Local(pair) => pair.recv(bytes, peek),
+            Endpoint::Client(client) => client.read(bytes, peek),
             Endpoint::Stream(s) => if peek { s.peek(bytes) } else { s.read(bytes) }.map_err(errno),
             Endpoint::Datagram(s) => if peek {
                 s.peek_from(bytes)
@@ -295,6 +343,12 @@ impl Socket {
             return Ok(count as u64);
         }
         let count = match &mut self.connected {
+            Endpoint::Client(client) => {
+                if let Some((at, len)) = peer {
+                    output(vm, at, len, client.remote)?;
+                }
+                client.read(&mut buf, peek)?
+            }
             Endpoint::Local(pair) => {
                 if let Some((_, len)) = peer {
                     vm.write(len, &0u32.to_le_bytes())?;
@@ -336,6 +390,7 @@ impl Socket {
         }
         let count = match &mut self.connected {
             Endpoint::Local(pair) if addr.is_none() => return pair.enqueue(data, Vec::new(), pid),
+            Endpoint::Client(client) => return client.write(data),
             Endpoint::Stream(s) => s.write(data),
             Endpoint::Datagram(s) => {
                 if let Some(peer) = addr {
@@ -352,7 +407,8 @@ impl Socket {
 }
 
 impl Machine<'_> {
-    fn add_socket(&mut self, socket: Socket, flags: u64) -> Result<u64> {
+    fn add_socket(&mut self, mut socket: Socket, flags: u64) -> Result<u64> {
+        socket.resolver.trace = self.trace;
         self.socket_event(Rc::new(RefCell::new(socket)), flags & 0x80800 | 2)
     }
     pub(super) fn network(&mut self, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Result<u64> {
@@ -371,6 +427,7 @@ impl Machine<'_> {
                 udp: false,
                 connected: Endpoint::Local(pair),
                 reuse: false,
+                receive_errors: false,
                 resolver: Resolver::default(),
             };
             let x = self.add_socket(local_socket(left), b)?;
@@ -386,6 +443,9 @@ impl Machine<'_> {
             return Ok(0);
         }
         if n == 41 {
+            if self.offline && matches!(a, 2 | 10) {
+                return Err(97);
+            }
             return self.add_socket(Socket::new(a, b, c)?, b);
         }
         let shared = self
@@ -394,7 +454,15 @@ impl Machine<'_> {
             .ok_or(if self.fds.contains_key(&fd) { 88 } else { 9 })?;
         let mut s = shared.borrow_mut();
         let answer = match n {
-            42 => s.connect(parse(&self.vm, b, c)?).map(|_| 0),
+            42 => {
+                let address = parse(&self.vm, b, c)?;
+                let result = s.connect(address);
+                if self.trace {
+                    let kind = if s.udp { "UDP" } else { "TCP" };
+                    println!("elf: {kind} connect {address} -> {result:?}");
+                }
+                result.map(|_| 0)
+            }
             43 | 288 => {
                 let flags = if n == 43 { 0 } else { d };
                 if flags & !0x80800 != 0 {
@@ -451,6 +519,9 @@ impl Machine<'_> {
                 pair.shutdown(b)
             }
             48 => {
+                if let Endpoint::Client(client) = &s.connected {
+                    return client.shutdown(b);
+                }
                 let what = match b {
                     0 => Shutdown::Read,
                     1 => Shutdown::Write,
@@ -462,16 +533,29 @@ impl Machine<'_> {
                 };
                 stream.shutdown(what).map_err(errno).map(|_| 0)
             }
+            49 if !s.udp && self.driver.is_some() => {
+                let address = parse(&self.vm, b, c)?;
+                if !matches!(s.connected, Endpoint::New) || s.local.is_ipv4() != address.is_ipv4() {
+                    return Err(22);
+                }
+                let listener = self.driver.as_ref().ok_or(13)?.bind(address)?;
+                s.local = address;
+                s.connected = Endpoint::Control(listener);
+                Ok(0)
+            }
             49 => s.bind(parse(&self.vm, b, c)?).map(|_| 0),
             50 => {
                 if s.udp {
                     return Err(95);
                 }
                 if matches!(s.connected, Endpoint::New) {
+                    if self.driver.is_some() {
+                        return Err(13);
+                    }
                     let local = s.local;
                     s.bind(local)?;
                 }
-                if !matches!(s.connected, Endpoint::Listener(..)) {
+                if !matches!(s.connected, Endpoint::Listener(..) | Endpoint::Control(_)) {
                     return Err(22);
                 }
                 Ok(0)
@@ -496,9 +580,13 @@ impl Machine<'_> {
                 let enabled = integer(&self.vm, d)? != 0;
                 match (b, c) {
                     (1, 2) => s.reuse = enabled,
+                    (0, 11) if s.udp && s.local.is_ipv4() => s.receive_errors = enabled,
+                    (41, 25) if s.udp && s.local.is_ipv6() => s.receive_errors = enabled,
                     (1, 16) if s.pair().is_some() => {
                         s.pair().unwrap().set_passcred(enabled);
                     }
+                    // A control stream delivers each write immediately.
+                    (6, 1) if matches!(s.connected, Endpoint::Client(_)) => {}
                     (6, 1) => {
                         let Endpoint::Stream(stream) = &s.connected else {
                             return Err(107);
@@ -512,6 +600,8 @@ impl Machine<'_> {
             55 => {
                 let value: u32 = match (b, c) {
                     (1, 2) => s.reuse as u32,
+                    (0, 11) if s.udp && s.local.is_ipv4() => s.receive_errors as u32,
+                    (41, 25) if s.udp && s.local.is_ipv6() => s.receive_errors as u32,
                     (1, 3) => {
                         if let Endpoint::Local(pair) = &s.connected {
                             pair.kind as u32
@@ -543,7 +633,10 @@ impl Machine<'_> {
                         self.vm.write(e, &len.to_le_bytes())?;
                         return Ok(0);
                     }
-                    (1, 30) => u32::from(matches!(s.connected, Endpoint::Listener(..))),
+                    (1, 30) => u32::from(matches!(
+                        s.connected,
+                        Endpoint::Listener(..) | Endpoint::Control(_)
+                    )),
                     (1, 38) if matches!(s.connected, Endpoint::Local(_)) => 0,
                     (1, 38) => {
                         if s.udp {
@@ -582,11 +675,34 @@ mod tests {
     use crate::store::Store;
 
     #[test]
+    fn offline_blocks_both_ip_families_before_opening_descriptors_but_keeps_ipc() {
+        let mut fs = Store::new();
+        let mut vm = Machine::new(&mut fs, false);
+        vm.offline = true;
+        for domain in [2, 10] {
+            for kind in [1, 2, 0x80801, 0x80802] {
+                assert_eq!(vm.network(41, [domain, kind, 0, 0, 0, 0]), Err(97));
+            }
+        }
+        assert_eq!(vm.fds.len(), 3);
+        let p = vm.vm.allocate(4096, 4096, 3).unwrap();
+        assert_eq!(vm.network(53, [1, 1, 0, p, 0, 0]), Ok(0));
+        assert_eq!(vm.fds.len(), 5);
+    }
+
+    #[test]
     fn resolver_socket_signals_readiness_and_returns_the_source_to_recvfrom() {
         let mut store = Store::new();
         let mut m = Machine::new(&mut store, false);
         let p = m.vm.allocate(4096, 4096, 3).unwrap();
         let fd = m.network(41, [2, 0x80802, 0, 0, 0, 0]).unwrap();
+        m.vm.put(p, 1).unwrap();
+        assert_eq!(m.network(54, [fd, 0, 11, p, 4, 0]), Ok(0));
+        assert_eq!(m.network(54, [fd, 41, 25, p, 4, 0]), Err(92));
+        m.vm.put(p + 8, 4).unwrap();
+        assert_eq!(m.network(55, [fd, 0, 11, p + 16, p + 8, 0]), Ok(0));
+        assert_eq!(m.vm.word(p + 16), Ok(1));
+        assert_eq!(m.message(fd as i32, p + 32, 0x2040, false), Err(11));
         m.vm.put(p, 16).unwrap();
         output(&mut m.vm, p + 8, p, ADDRESS).unwrap();
         m.network(42, [fd, p + 8, 16, 0, 0, 0]).unwrap();

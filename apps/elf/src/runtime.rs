@@ -10,6 +10,7 @@ use std::{
     collections::BTreeMap,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
+pub(super) mod driver;
 mod events;
 mod files;
 mod locks;
@@ -24,8 +25,52 @@ use files::Descriptor;
 const BREAK_SIZE: u64 = 64 << 20;
 const MAX_IO: usize = 1 << 20;
 
+// CLI programs share the caller's overlay. A paused browser keeps a
+// private, owned overlay across successive requests on the same thread.
+enum Root<'a> {
+    Borrowed(&'a mut Store),
+    Owned(Box<Store>),
+}
+impl std::ops::Deref for Root<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s,
+        }
+    }
+}
+impl std::ops::DerefMut for Root<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s,
+        }
+    }
+}
+
+// Sparse ELF mappings belong to the calling Orbita process. Never let
+// another engine overwrite a paused browser's mappings.
+static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Permit;
+impl Permit {
+    fn enter() -> std::result::Result<Self, String> {
+        if ACTIVE.swap(true, std::sync::atomic::Ordering::Acquire) {
+            return Err("another ELF engine is active in this process".into());
+        }
+        Ok(Self)
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 struct Machine<'a> {
-    fs: &'a mut Store,
+    fs: Root<'a>,
+    driver: Option<driver::Bridge>,
+    offline: bool,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
     locks: locks::Registry,
@@ -49,8 +94,14 @@ struct Machine<'a> {
 }
 impl<'a> Machine<'a> {
     fn new(fs: &'a mut Store, trace: bool) -> Self {
+        Self::with_root(Root::Borrowed(fs), trace)
+    }
+
+    fn with_root(fs: Root<'a>, trace: bool) -> Self {
         Self {
             fs,
+            driver: None,
+            offline: false,
             output: Vec::new(),
             vm: Memory::default(),
             locks: locks::Registry::default(),
@@ -394,6 +445,7 @@ impl<'a> Machine<'a> {
                 Ok(0)
             }
             46 | 47 => self.message(a as i32, b, c, r.rax == 46),
+            307 => self.send_many(a as i32, b, c as u32, d),
             41..=45 | 48..=55 | 288 => self.network(r.rax, args),
             7 | 22 | 213 | 232 | 233 | 271 | 281 | 284 | 290 | 291 | 293 | 441 => {
                 self.event_syscall(r.rax, args)
@@ -409,28 +461,36 @@ impl<'a> Machine<'a> {
     }
 
     fn run(&mut self, mut regs: Registers) -> std::result::Result<i32, String> {
+        self.resume(&mut regs)?
+            .ok_or("unexpected ELF suspension".into())
+    }
+
+    fn resume(&mut self, regs: &mut Registers) -> std::result::Result<Option<i32>, String> {
         let mut previous = None;
         let mut repeats = 0u64;
         loop {
+            if self.driver.as_ref().is_some_and(driver::Bridge::completed) {
+                return Ok(None);
+            }
             if self.expires.is_some_and(|limit| Instant::now() >= limit) {
                 return Err("ELF execution deadline exceeded".into());
             }
             if !self.tasks.take_io_retry() {
-                self.deliver(&mut regs)
+                self.deliver(regs)
                     .map_err(|e| format!("invalid signal frame errno={e}"))?;
                 if let Some(code) = self.exit {
                     self.flush(true);
                     if self.family.pid() == 1 {
-                        return Ok(code);
+                        return Ok(Some(code));
                     }
-                    self.rotate(&mut regs, false)?;
+                    self.rotate(regs, false)?;
                     continue;
                 }
                 // SAFETY: only user-selected trusted programs, mapped into our
                 // private sparse area. The caller approves the binary and loader.
-                match unsafe { context::enter(&mut regs) } {
+                match unsafe { context::enter(regs) } {
                     Some(Stop::Timer) => {
-                        self.rotate(&mut regs, true)?;
+                        self.rotate(regs, true)?;
                         continue;
                     }
                     Some(Stop::Syscall) => {}
@@ -444,9 +504,9 @@ impl<'a> Machine<'a> {
             }
             let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
             let n = regs.rax;
-            let result = self.syscall(&mut regs, args);
+            let result = self.syscall(regs, args);
             if result == Err(11) && self.defer_local_io(n, args) {
-                self.rotate(&mut regs, false)?;
+                self.rotate(regs, false)?;
                 continue;
             }
             if self.trace && !matches!(n, 72 | 13 | 14 | 3 | 228 | 39 | 186) {
@@ -473,13 +533,13 @@ impl<'a> Machine<'a> {
             if let Some(code) = self.exit {
                 self.flush(true);
                 if self.family.pid() == 1 {
-                    return Ok(code);
+                    return Ok(Some(code));
                 }
-                self.rotate(&mut regs, false)?;
+                self.rotate(regs, false)?;
                 continue;
             }
             regs.rax = result.unwrap_or_else(|errno| (-i64::from(errno)) as u64);
-            self.rotate(&mut regs, false)?;
+            self.rotate(regs, false)?;
         }
     }
 }
@@ -525,8 +585,48 @@ pub(super) fn run_until(
     trace: bool,
     expires: Option<Instant>,
 ) -> std::result::Result<i32, String> {
+    execute(fs, args, trace, expires, false, None)
+}
+
+/// Disable IP sockets for the entire ELF family, including after exec.
+/// This is a diagnostic policy for the syscall adapter, not a sandbox.
+pub(super) fn run_offline(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+) -> std::result::Result<i32, String> {
+    execute(fs, args, trace, None, true, None)
+}
+
+/// Run a local compiler test with fd 1 pointing at a fresh overlay file.
+/// Keep stderr separate so diagnostics cannot satisfy a stdout expectation.
+pub(super) fn run_test(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+    stdout: &str,
+) -> std::result::Result<i32, String> {
+    let limit = Instant::now() + std::time::Duration::from_secs(30);
+    execute(fs, args, trace, Some(limit), true, Some(stdout))
+}
+
+fn execute(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+    expires: Option<Instant>,
+    offline: bool,
+    stdout: Option<&str>,
+) -> std::result::Result<i32, String> {
+    let _permit = Permit::enter()?;
     let env = environment(fs);
     let mut vm = Machine::new(fs, trace);
+    vm.offline = offline;
+    if let Some(path) = stdout {
+        vm.fs.links.remove(path);
+        vm.fs.insert(path, Vec::new());
+        vm.fds.insert(1, Descriptor::new(path.to_string(), 0, 1));
+    }
     vm.expires = expires;
     let r = vm.load(args, &env)?;
     vm.run(r)

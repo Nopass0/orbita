@@ -1,4 +1,5 @@
 """Offline contract tests for optional Servo and desktop profile proofs."""
+import base64
 import hashlib
 import io
 from pathlib import Path
@@ -14,6 +15,7 @@ scripts = Path(__file__).parent
 graphics = runpy.run_path(str(scripts / "elf_graphics.py"))
 fixture = runpy.run_path(str(scripts / "elf-fixture.py"))
 profile = runpy.run_path(str(scripts / "elf_profile.py"))
+runner = runpy.run_path(str(scripts / "qemu-elf.py"))
 
 
 def png(color="50bd79", extra=b"", method=0):
@@ -49,11 +51,11 @@ def archive(files):
 
 class ServoProof(unittest.TestCase):
     def test_local_and_http_suites_exercise_the_same_engine(self):
-        for suite in ("servo-page", "servo-http"):
+        for suite in ("servo-page", "servo-http", "servo-live"):
             profiles, commands = fixture["script"](suite)
             self.assertEqual(profiles, ["servo"])
             self.assertEqual(commands[0], ["@profile", "servo"])
-            self.assertEqual(commands[1][0], "@servo-page")
+            self.assertEqual(commands[1][0], "@servo-live" if suite == "servo-live" else "@servo-page")
             packages = list(fixture["catalog"](profiles))
             self.assertTrue({"deb-libegl-mesa0", "deb-ca-certificates",
                              "deb-fonts-dejavu-core", "servo"} <= {p[0] for p in packages})
@@ -64,8 +66,30 @@ class ServoProof(unittest.TestCase):
                 with tarfile.open(file) as tar:
                     names = tar.getnames()
                     for resource in ("servo.html", "servo.css", "servo.js"):
-                        self.assertEqual("home/" + resource in names, suite == "servo-page")
+                        self.assertEqual("home/" + resource in names, suite != "servo-http")
                     self.assertFalse(any(n.endswith(".png") for n in names))
+
+    def test_webdriver_screenshot_checks_encoded_data_and_actual_pixels(self):
+        data = png()
+        body = report(base64.b64encode(data)).replace("servo PNG", "servo base64")
+        self.assertEqual(graphics["verify"](body, live=True), data)
+        with self.assertRaises(ValueError):
+            graphics["verify"](body)
+        for invalid in [report(data), report(b"64!").replace("servo PNG", "servo base64"),
+                        report(base64.b64encode(png("f59852"))).replace("servo PNG", "servo base64")]:
+            with self.assertRaises(ValueError):
+                graphics["verify"](invalid, live=True)
+
+    def test_live_suite_needs_an_actual_action_on_the_running_page(self):
+        data = png()
+        log = "\n".join(["UEFI entry reached", "ring3: fault-kill ok=true",
+                         "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                         *runner["REQUIRED"]["servo-live"],
+                         report(base64.b64encode(data)).replace("servo PNG", "servo base64")])
+        self.assertEqual(runner["verify"]("servo-live", log), data)
+        for marker in ("click updated title", "GET /status", "POST /session", "Orbita Servo JS"):
+            with self.assertRaisesRegex(ValueError, "missing guest evidence"):
+                runner["verify"]("servo-live", log.replace(marker, ""))
 
     def test_frame_requires_complete_crc_checked_guest_data(self):
         data = png()

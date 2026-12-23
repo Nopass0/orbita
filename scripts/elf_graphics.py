@@ -1,6 +1,7 @@
 """Decode and verify a complete guest-produced Servo frame, using only stdlib."""
 from __future__ import annotations
 
+import base64
 import contextlib
 import hashlib
 import http.server
@@ -109,12 +110,14 @@ def pixels(blob: bytes):
     return out, channels
 
 
-def verify(log: str):
+def verify(log: str, *, live=False):
     """Reassemble exactly one length- and SHA-checked guest result."""
-    headers = re.findall(r"^\[app\] elf: servo PNG (\d+) ([\da-f]{64})\r?$", log, re.M)
+    headers = re.findall(r"^\[app\] elf: servo (PNG|base64) (\d+) ([\da-f]{64})\r?$", log, re.M)
     if len(headers) != 1:
         raise ValueError("expected a single Servo frame")
-    length, digest = headers[0]
+    kind, length, digest = headers[0]
+    if (kind == "base64") != live:
+        raise ValueError("unexpected Servo image transport")
     if not 0 < int(length) <= LIMIT:
         raise ValueError("invalid frame length")
     blob = bytearray()
@@ -124,6 +127,8 @@ def verify(log: str):
         blob.extend(bytes.fromhex(row[2]))
     if len(blob) != int(length) or hashlib.sha256(blob).hexdigest() != digest:
         raise ValueError("damaged or incomplete guest PNG")
+    if live:
+        blob = base64.b64decode(blob, validate=True)
     rgb, channels = pixels(bytes(blob))
     for x, y, color in ((6, 6, "101c34"), (30, 110, "1b3154"),
                         (55, 175, "50bd79"), (265, 175, "50bd79")):
