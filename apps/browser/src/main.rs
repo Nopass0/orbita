@@ -397,7 +397,13 @@ impl Browser {
             HOME | SAVED | HISTORY => self.local(value),
             _ if value.starts_with("servo:") => {
                 self.document.live.take();
-                match self.servo.open(value, self.lang) {
+                let result = self.servo.open(value, self.lang);
+                if self.servo.fixture {
+                    // Report delivery to the window, never the address or
+                    // input. A rendered frame can still be an error page.
+                    println!("browser: navigation delivered={}", result.is_ok());
+                }
+                match result {
                     Ok(page) => {
                         web = true;
                         page

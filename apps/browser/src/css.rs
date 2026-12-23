@@ -16,6 +16,7 @@ use selectors::{
 };
 use std::{collections::BTreeMap, rc::Rc};
 use url::Url;
+pub(crate) use values::canvas_color;
 pub(super) use values::{Computed, Display};
 
 const MAX_CSS: usize = 4 * 1024 * 1024;
@@ -275,9 +276,18 @@ fn depends_on_size(css: &str) -> bool {
         })
 }
 
+/// A batch is accepted only when the loader actually started both GETs.
+/// A rejected candidate remains in the DOM iterator for ordinary loading.
+pub(super) enum Loaded {
+    One(Option<Rc<str>>),
+    Pair(Option<Rc<str>>, Option<Rc<str>>),
+}
+
+type Loader<'a> = dyn FnMut(&Url, usize, Option<&str>, Option<&Url>) -> Loaded + 'a;
+
 struct Source<'a> {
     sheet: &'a mut Sheet,
-    load: &'a mut dyn FnMut(&Url, usize, Option<&str>) -> Option<Rc<str>>,
+    load: &'a mut Loader<'a>,
     base: Url,
     budget: usize,
     count: usize,
@@ -301,15 +311,46 @@ impl Source<'_> {
         let mut stream = StyleSheetParser::new(input, self);
         while stream.parser.sheet.count < MAX_SELECTORS && stream.next().is_some() {}
     }
-    fn external(&mut self, href: &str, integrity: Option<&str>) {
+    fn external(&mut self, href: &str, integrity: Option<&str>, following: Option<&str>) -> bool {
         if self.count >= MAX_SHEETS || self.depth >= 4 || self.budget == 0 || href.is_empty() {
-            return;
+            return false;
         }
         let Some(url) = crate::net::link(&self.base, href) else {
-            return;
+            return false;
         };
         self.count += 1;
-        if let Some(css) = (self.load)(&url, self.budget, integrity) {
+        let next = following
+            .filter(|s| !s.is_empty() && integrity.is_none() && self.count < MAX_SHEETS)
+            .and_then(|href| crate::net::link(&self.base, href));
+        match (self.load)(&url, self.budget, integrity, next.as_ref()) {
+            Loaded::One(css) => {
+                self.apply(url, css);
+                false
+            }
+            Loaded::Pair(first, second) => {
+                let Some(next) = next else {
+                    self.apply(url, first);
+                    return false;
+                };
+                self.count += 1;
+                let room = self
+                    .budget
+                    .saturating_sub(first.as_deref().map_or(0, str::len));
+                let second = second.filter(|s| s.len() <= room);
+                // Reserve bytes for the second response while processing the
+                // first one's @imports, without changing CSS cascade order.
+                let reserved = second.as_deref().map_or(0, str::len);
+                self.budget -= reserved;
+                self.apply(url, first);
+                self.budget += reserved;
+                self.apply(next, second);
+                true
+            }
+        }
+    }
+
+    fn apply(&mut self, url: Url, css: Option<Rc<str>>) {
+        if let Some(css) = css {
             let old = std::mem::replace(&mut self.base, url);
             self.depth += 1;
             self.inline(&css);
@@ -367,7 +408,7 @@ impl<'i> AtRuleParser<'i> for Source<'_> {
 
     fn rule_without_block(&mut self, prelude: Group, _: &ParserState) -> Result<(), ()> {
         if let Group::Import(url) = prelude {
-            self.external(&url, None);
+            self.external(&url, None, None);
             return Ok(());
         }
         Err(())
@@ -477,7 +518,7 @@ impl Sheet {
         base: &Url,
         viewport: Viewport,
         allow_base: bool,
-        mut load: impl FnMut(&Url, usize, Option<&str>) -> Option<Rc<str>>,
+        mut load: impl FnMut(&Url, usize, Option<&str>, Option<&Url>) -> Loaded,
     ) -> Self {
         let mut sheet = Self {
             viewport,
@@ -492,7 +533,13 @@ impl Sheet {
             depth: 0,
         };
         let mut base_set = false;
-        for node in tree.tree.root().descendants().filter_map(ElementRef::wrap) {
+        let mut elements = tree
+            .tree
+            .root()
+            .descendants()
+            .filter_map(ElementRef::wrap)
+            .peekable();
+        while let Some(node) = elements.next() {
             let name = node.value().name();
             if !source.sheet.responsive && node.attr("style").is_some_and(depends_on_size) {
                 source.sheet.responsive = true;
@@ -539,7 +586,26 @@ impl Sheet {
                         .split_ascii_whitespace()
                         .any(|s| s.eq_ignore_ascii_case("alternate"))
                 {
-                    source.external(attr("href"), node.attr("integrity"));
+                    // Batch only an immediate sibling without conditional
+                    // attributes. Keep SRI and media decisions in the
+                    // main path. Whitespace between links is irrelevant.
+                    let following = elements
+                        .peek()
+                        .filter(|next| {
+                            next.value().name() == "link"
+                                && next.parent().map(|p| p.id()) == node.parent().map(|p| p.id())
+                                && next
+                                    .attr("rel")
+                                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("stylesheet"))
+                                && ["disabled", "type", "integrity", "media", "style"]
+                                    .iter()
+                                    .all(|key| next.attr(key).is_none())
+                        })
+                        .and_then(|next| next.attr("href"))
+                        .map(str::trim);
+                    if source.external(attr("href"), node.attr("integrity"), following) {
+                        elements.next();
+                    }
                 }
             }
             if source.budget == 0 || source.sheet.count == MAX_SELECTORS {

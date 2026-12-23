@@ -27,6 +27,24 @@ function realm(html = "<!doctype html><html><head><title>Start</title></head><bo
   return run;
 }
 
+test("CharacterData splits and merges text without crossing comment boundaries",()=>{
+  const run=realm();
+  run(web,"web.js");
+  run("const p=document.querySelector('main'), n=new Text('a🌐c'); p.append(n); const tail=n.splitText(3)");
+  assert.equal(run("n.length"),3);
+  assert.equal(run("n.wholeText"),"a🌐c");
+  assert.equal(run("tail.data"),"c");
+  assert.equal(run("n instanceof CharacterData && tail instanceof Text"),true);
+  assert.throws(()=>run("tail.deleteData(-1,1)"),{name:"IndexSizeError"});
+  assert.throws(()=>run("tail.append('x')"),{name:"HierarchyRequestError"});
+  run("const note=new Comment('boundary');p.append(note,'d','e');p.normalize()");
+  assert.equal(run("p.firstChild===n && tail.parentNode===null && n.nextSibling===note"),true);
+  assert.equal(run("n.wholeText"),"a🌐c");
+  assert.equal(run("p.textContent"),"a🌐cde");
+  assert.equal(run("p.childNodes.length"),3);
+  assert.equal(run("note.cloneNode() instanceof Comment"),true);
+});
+
 test("legacy events must initialize before dispatch and preserve modifiers and cancellation",()=>{
   const run=realm();
   run(web,"web.js");

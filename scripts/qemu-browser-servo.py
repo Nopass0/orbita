@@ -125,6 +125,10 @@ def exercise(qmp, server, args):
     scale = 1 if display == (1920, 1080) else 1.5
     center_x = display[0] // 2 - round(28 * scale)
     center_y = display[1] // 2 + round(11 * scale)
+    diagnostic = "browser: navigation delivered="
+
+    def frames(log):
+        return log.count("browser: surface ")
 
     def keys(*codes):
         qmp.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes],
@@ -181,7 +185,8 @@ def exercise(qmp, server, args):
         # The renderer can spend time starting before the first request.
         # Keep one diagnostic frame, without writing a 6 MiB dump each second.
         now = time.monotonic()
-        if not set(FILES) <= server.paths and now < min(next_probe, deadline):
+        waiting = not set(FILES) <= server.paths or (args.servo_fixture and diagnostic not in log)
+        if waiting and now < min(next_probe, deadline):
             time.sleep(.5)
             continue
         rgb = capture("servo")
@@ -195,7 +200,10 @@ def exercise(qmp, server, args):
         assert time.monotonic() < deadline, (server.paths, colors, log[-1200:])
         time.sleep(1)
     if args.resize:
+        seen = 0
+
         def verify_size(name, expected):
+            nonlocal seen
             # Compare JS dimensions with the real background on the GOP
             # display, accounting for the shared 1920x1080 renderer cap.
             since = time.monotonic()
@@ -206,6 +214,10 @@ def exercise(qmp, server, args):
                 ui["media"]["parallel"]["helpers"]["check_panic"](log)
                 assert "desktop job browser exit=" not in log, log[-1200:]
                 if not server.sizes or not expected(*server.sizes[-1]):
+                    continue
+                # Avoid writing 15 MiB per poll when the renderer has only
+                # resized the DOM so far and the earlier frame is still up.
+                if args.servo_fixture and frames(log) <= seen:
                     continue
                 width, height, image = screen(name)
                 marker = bytes.fromhex("101c34") * 8
@@ -221,6 +233,7 @@ def exercise(qmp, server, args):
                 css = server.sizes[-1]
                 fit = min(1., 1920 / measured[0], 1080 / measured[1])
                 if all(abs(a-b*fit) <= 1 for a, b in zip(css, measured)):
+                    seen = frames(log)
                     print(name, "inner", css, "painted", measured,
                           "seconds", round(time.monotonic()-since, 1), flush=True)
                     return css
@@ -240,8 +253,10 @@ def exercise(qmp, server, args):
         assert server.loads == 1, "resizing replayed the page navigation"
         rgb = capture("servo")
     if args.interactive:
+        seen = 0 if args.form_first else frames(ui["read_serial"](args.serial))
+
         def ready(path, name, color, timeout=80):
-            nonlocal rgb
+            nonlocal rgb, seen
             started = time.monotonic()
             next_probe = started + 12
             while True:
@@ -249,11 +264,13 @@ def exercise(qmp, server, args):
                 log = ui["read_serial"](args.serial)
                 ui["media"]["parallel"]["helpers"]["check_panic"](log)
                 assert "desktop job browser exit=" not in log, log[-1200:]
-                if path not in server.paths and time.monotonic() < min(next_probe, started + timeout):
+                waiting = path not in server.paths or (args.servo_fixture and frames(log) <= seen)
+                if waiting and time.monotonic() < min(next_probe, started + timeout):
                     continue
                 rgb = capture(name)
                 next_probe = time.monotonic() + 12
                 if path in server.paths and rgb.count(bytes.fromhex(color)) > 1000:
+                    seen = frames(log)
                     print(name, path, round(time.monotonic()-started, 1), flush=True)
                     return
                 assert time.monotonic() - started < timeout, (name, server.paths, log[-1200:])
@@ -289,20 +306,27 @@ def exercise(qmp, server, args):
         # This probe is intentionally opt-in. A client error page may also
         # change pixels, so it cannot certify a successful public navigation.
         first = args.start_site and index == 0
+        prior = 0 if first else ui["read_serial"](args.serial).count(diagnostic)
         if not first:
             keys("ctrl", "l")
             enter("servo:" + SITES[site])
         started = time.monotonic()
         previous = rgb
-        for _ in range(44):
-            time.sleep(4)
+        while time.monotonic() - started < 176:
+            time.sleep(1 if args.servo_fixture else 4)
             log = ui["read_serial"](args.serial)
             ui["media"]["parallel"]["helpers"]["check_panic"](log)
             assert "desktop job browser exit=" not in log, log[-1200:]
+            if args.servo_fixture and log.count(diagnostic) <= prior:
+                continue
             current = capture(site)
-            if current != previous and (not first or time.monotonic() - started > 16):
+            if current != previous and (args.servo_fixture or not first or time.monotonic() - started > 16):
                 rgb = current
                 break
+        else:
+            capture(site)
+            if args.servo_fixture and log.count(diagnostic) <= prior:
+                raise AssertionError(("Servo navigation did not finish", site, log[-1200:]))
         print(site, "elapsed", round(time.monotonic()-started, 1),
               "document changed", rgb != previous, "inspect the screenshot", flush=True)
     keys("ctrl", "w")

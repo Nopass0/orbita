@@ -160,14 +160,45 @@ LEGACY_SEARCH = """<!doctype html><html lang=ru>
 <button>Найти</button></form><script>
 document.forms[0].onsubmit=()=>document.characterSet==="windows-1251";
 </script></body></html>"""
-PARALLEL = """<!doctype html><meta charset=utf-8><title>Parallel scripts</title>
-<a href="/wrong">Continue</a>
+PARALLEL = """<!doctype html><meta charset=utf-8><title>Parallel resources</title>
+<link rel="stylesheet" href="/left.css"><link rel="stylesheet" href="/right.css">
+<a id="bad" href="/css-wrong">Out of order</a>
+<a id="keep" href="/wrong">Continue</a>
 <script>const order = [];</script>
 <script defer id="left" src="/left.js"></script>
 <script defer id="right" src="/right.js"></script>
 <script>document.addEventListener("DOMContentLoaded",()=>{
-    if(order.join("/") === "left/right") document.querySelector("a").href="/parallel-ok";
+    if(order.join("/") === "left/right") document.querySelector("#keep").href="/parallel-ok";
 });</script>"""
+CANVAS = """<!doctype html><html lang="ru"><meta charset=utf-8>
+<title>Наблюдения за звёздами</title>
+<style>
+body { background:#0f1d35; color:#d5e4ff; }
+main { max-width:790px; margin:0 auto; padding:40px 24px; }
+.label { color:#82b5fc; font-size:14px; font-weight:bold; }
+h1 { color:white; font-size:40px; }
+section { background:#162844; padding:22px; border-radius:18px; }
+.note { color:#9ab8e1; }
+a { color:#91d8eb; }
+</style>
+<main><div class="label">ОБСЕРВАТОРИЯ   /   01</div><h1>Пульс звезды</h1>
+<p>Пример графика яркости. Наблюдение разбито на равные промежутки времени.</p>
+<section><canvas width="336" height="128">No canvas</canvas>
+<p class="note">Продолжительность наблюдения</p></section>
+<p><a href="/wrong">Продолжить</a></p></main>
+<script>
+const ctx=document.querySelector("canvas").getContext("2d");
+ctx.fillStyle="#162844";ctx.fillRect(0,0,336,128);
+for(let i=0;i<32;i++) {
+  const h=12+Math.round(87*Math.pow(Math.sin(i*.25),6));
+  ctx.fillStyle=i<16 ? "#4cdeba" : "#99baf7";
+  ctx.fillRect(10*i+8,114-h,6,h);
+}
+const note=document.querySelector(".note").firstChild;
+note.appendData(" — 32 минуты");
+if(note instanceof CharacterData && ctx.getImageData(9,112,1,1).data[0]===76)
+  document.querySelector("a").href="/canvas-ok";
+</script></html>"""
 HISTORY = """<!doctype html><meta charset=utf-8><title>Local route</title>
 <button>Open a section</button><p id=label>Start</p>
 <script>
@@ -275,7 +306,23 @@ class Site(http.server.BaseHTTPRequestHandler):
             except threading.BrokenBarrierError:
                 body = b"order.push('serial')"
             mime = "text/javascript"
+        elif path in ("/left.css", "/right.css"):
+            # The first response arrives last but the second rule must win.
+            try:
+                self.server.style_pair.wait(timeout=7)
+                if path == "/left.css":
+                    time.sleep(.2)
+                    body = b"#keep {display:none} #bad {display:block}"
+                else:
+                    body = b"#keep {display:block} #bad {display:none}"
+            except threading.BrokenBarrierError:
+                body = b"#keep {display:none}"
+            mime = "text/css"
         elif path == "/parallel-ok":
+            body, mime = ROUTE.encode(), "text/html; charset=utf-8"
+        elif path == "/canvas":
+            body, mime = CANVAS.encode(), "text/html; charset=utf-8"
+        elif path == "/canvas-ok":
             body, mime = ROUTE.encode(), "text/html; charset=utf-8"
         elif path == "/history":
             body, mime = HISTORY.encode(), "text/html; charset=utf-8"
@@ -446,15 +493,32 @@ def exercise(qmp, server, serial, out):
     if server.parallel:
         keys("ctrl", "l")
         enter(f"http://10.0.2.2:{server.server_port}/retry")
-        received("/left.js", "parallel")
+        received("/left.js", "parallel-js")
+        received("/left.css", "parallel")
         assert "/right.js" in server.completed
+        assert "/right.css" in server.completed
         assert server.paths.count("/retry") == 2, server.paths
-        assert server.connections["/left.js"] != server.connections["/right.js"]
+        for kind, barrier in [("css", server.style_pair), ("js", server.pair)]:
+            left, right = f"/left.{kind}", f"/right.{kind}"
+            assert not barrier.broken
+            assert server.paths.count(left) == server.paths.count(right) == 1, server.paths
+            assert server.connections[left] != server.connections[right]
         keys("tab")
         keys("ret")
         received("/parallel-ok", "parallel-ok")
+        assert "/wrong" not in server.paths and "/css-wrong" not in server.paths
+        print("Retry before first byte, concurrent GET, CSS cascade and deferred script order passed")
+    if server.canvas:
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/canvas")
+        frame = received("/canvas", "canvas")
+        for color in ("4cdeba", "99baf7"):
+            assert frame.count(bytes.fromhex(color)) > 40, ("canvas paint missing", color)
+        keys("tab")
+        keys("ret")
+        received("/canvas-ok", "canvas-ok")
         assert "/wrong" not in server.paths
-        print("Retry before first byte, concurrent GET and ordered deferred scripts passed")
+        print("Canvas 2D pixel reads, typed character data and actual GOP output passed")
     if server.history:
         keys("ctrl", "l")
         enter(f"http://10.0.2.2:{server.server_port}/history")
@@ -600,8 +664,9 @@ def main():
     parser.add_argument("--modules", action="store_true", help="verify modules, timer and console")
     parser.add_argument("--components", action="store_true", help="exercise custom elements and CSP")
     parser.add_argument("--fallback", action="store_true", help="verify noscript and fallback links")
-    parser.add_argument("--parallel", action="store_true", help="verify early retry and overlapping script GETs")
+    parser.add_argument("--parallel", action="store_true", help="verify early retry and overlapping CSS and JS GETs")
     parser.add_argument("--history", action="store_true", help="verify same-document navigation")
+    parser.add_argument("--canvas", action="store_true", help="verify rasterized Canvas 2D pixels and text mutations")
     parser.add_argument("--assets", action="store_true", help="verify SVG, responsive images and SRI")
     parser.add_argument("--styles", action="store_true", help="verify CSS layout and reader toggle")
     parser.add_argument("--zoom", action="store_true", help="also check Ctrl+= and Ctrl+- in the page")
@@ -624,8 +689,10 @@ def main():
         server.fallback = args.fallback
         server.parallel = args.parallel
         server.history = args.history
+        server.canvas = args.canvas
         server.completed = set()
         server.pair = threading.Barrier(2)
+        server.style_pair = threading.Barrier(2)
         server.assets = args.assets
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

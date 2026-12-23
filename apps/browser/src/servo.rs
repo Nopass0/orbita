@@ -8,13 +8,57 @@ use std::{io::Cursor, time::Instant};
 
 mod driver;
 
-impl driver::Transport for elf::graphics::Session {
+/// Time the private transport only in an explicitly selected test profile.
+/// Keep URLs, actions, script bodies, cookies and session IDs out of serial.
+struct Connection {
+    session: elf::graphics::Session,
+    diagnostics: bool,
+}
+
+fn operation(path: &str) -> &'static str {
+    match path.rsplit('/').next() {
+        Some("session") => "session",
+        Some("url") => "url",
+        Some("rect") => "window/rect",
+        Some("sync") => "execute/sync",
+        Some("timeouts") => "timeouts",
+        Some("screenshot") => "screenshot",
+        Some("title") => "title",
+        Some("source") => "source",
+        Some("actions") => "actions",
+        _ => "other",
+    }
+}
+
+impl driver::Transport for Connection {
     fn advance(&mut self, milliseconds: u32) -> Result<(), String> {
-        self.advance(milliseconds)
+        if !self.diagnostics {
+            return self.session.advance(milliseconds);
+        }
+        let started = Instant::now();
+        let result = self.session.advance(milliseconds);
+        println!(
+            "browser: advance slice={milliseconds} ms={}",
+            started.elapsed().as_millis()
+        );
+        result
     }
 
     fn request(&mut self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String> {
-        self.request(method, path, body)
+        if !self.diagnostics {
+            return self.session.request(method, path, body);
+        }
+        let started = Instant::now();
+        let result = self.session.request(method, path, body);
+        let elapsed = started.elapsed().as_millis();
+        let (status, bytes) = result
+            .as_ref()
+            .map_or((0, 0), |(status, data)| (*status, data.len()));
+        println!(
+            "browser: driver {method} {} status={status} bytes={bytes} ms={elapsed}",
+            operation(path)
+        );
+        result
     }
 }
 
@@ -63,7 +107,7 @@ pub(super) fn address(value: &str) -> Option<Url> {
 /// renderer and its navigation state until the user leaves Servo.
 #[derive(Default)]
 pub(super) struct Session {
-    driver: Option<driver::Driver<elf::graphics::Session>>,
+    driver: Option<driver::Driver<Connection>>,
     engine: Option<Servo>,
     pub(super) fixture: bool,
     pub(super) interactive: bool,
@@ -121,7 +165,11 @@ impl Session {
         let Size(w, h) = self.size;
         if self.interactive {
             if self.driver.is_none() {
-                self.driver = Some(driver::Driver::connect(engine.start(w, h)?, self.size)?);
+                let connection = Connection {
+                    session: engine.start(w, h)?,
+                    diagnostics: self.fixture,
+                };
+                self.driver = Some(driver::Driver::connect(connection, self.size)?);
             }
             let driver = self.driver.as_mut().unwrap();
             driver.set_size(self.size)?;
@@ -187,6 +235,9 @@ impl Session {
             .as_ref()
             .is_ok_and(|frame| self.last_frame.as_ref() == Some(frame))
         {
+            if self.fixture {
+                println!("browser: unchanged ms={}", started.elapsed().as_millis());
+            }
             return None;
         }
         Some(result.and_then(|frame| {
@@ -208,7 +259,22 @@ impl Session {
         present: impl FnOnce(&[u8], u32, u32) -> bool,
     ) -> Result<Document, String> {
         self.last_frame = None;
-        let doc = publish(&frame, lang, true, started, present)?;
+        let doc = if self.fixture {
+            let decode = Instant::now();
+            publish(&frame, lang, true, started, |rgb, w, h| {
+                let decode_ms = decode.elapsed().as_millis();
+                let submit = Instant::now();
+                let accepted = present(rgb, w, h);
+                let submit_ms = submit.elapsed().as_millis();
+                let total_ms = started.elapsed().as_millis();
+                println!(
+                    "browser: surface {w}x{h} decoded={decode_ms} submitted={submit_ms} ms={total_ms} accepted={accepted}"
+                );
+                accepted
+            })?
+        } else {
+            publish(&frame, lang, true, started, present)?
+        };
         self.last_frame = Some(frame);
         Ok(doc)
     }
@@ -332,6 +398,18 @@ fn packed_rgb(frame: image::DynamicImage) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixture_metrics_use_static_labels_only() {
+        assert_eq!(
+            operation("/session/private-id/execute/sync"),
+            "execute/sync"
+        );
+        assert_eq!(operation("/session/private-id/screenshot"), "screenshot");
+        assert_eq!(operation("/session/private-id"), "other");
+        assert_eq!(operation("/session/private-id/url?private"), "other");
+        assert_eq!(operation("/session/private-id/actions"), "actions");
+    }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Cursor::new(Vec::new());

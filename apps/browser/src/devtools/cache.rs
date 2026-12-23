@@ -29,7 +29,7 @@ struct Asset<'a> {
     start: Instant,
 }
 
-type ScriptPair = (Option<Rc<str>>, Option<Rc<str>>);
+type AssetPair = (Option<Rc<str>>, Option<Rc<str>>);
 
 fn asset_key(page: &Url, url: &Url, kind: &str, integrity: Option<&str>) -> String {
     format!(
@@ -168,15 +168,17 @@ impl Cache {
     /// Overlap adjacent, independent parser requests on separate connections.
     /// Execution, cache insertion, and inspector entries stay in source order.
     /// No thread survives the turn or owns any part of the QuickJS realm.
-    pub(crate) fn script_pair(
+    pub(crate) fn asset_pair(
         &mut self,
+        kind: &'static str,
         page: &Url,
         first: &Url,
         second: &Url,
         max: usize,
         network: &mut Network,
-    ) -> Option<ScriptPair> {
-        if !net::valid(first)
+    ) -> Option<AssetPair> {
+        if !matches!(kind, "style" | "script")
+            || !net::valid(first)
             || !net::valid(second)
             || first.origin() != page.origin()
             || second.origin() != page.origin()
@@ -185,8 +187,8 @@ impl Cache {
         {
             return None;
         }
-        let second_key = asset_key(page, second, "script", None);
-        let first_key = asset_key(page, first, "script", None);
+        let second_key = asset_key(page, second, kind, None);
+        let first_key = asset_key(page, first, kind, None);
         if self.assets.items.iter().any(|e| {
             e.expires > Instant::now() && (e.url == key(&first_key) || e.url == key(&second_key))
         }) {
@@ -204,7 +206,7 @@ impl Cache {
                 (client, reply)
             })
             .ok()?;
-        let left = self.asset(page, first.clone(), "script", None, max, network);
+        let left = self.asset(page, first.clone(), kind, None, max, network);
         let Ok((client, response)) = job.join() else {
             return Some((left, None));
         };
@@ -212,7 +214,7 @@ impl Cache {
         let limit = max.saturating_sub(left.as_ref().map_or(0, |s| s.len()));
         let right = self.accept_asset(
             Asset {
-                kind: "script",
+                kind,
                 key: second_key,
                 url: second.clone(),
                 integrity: Default::default(),

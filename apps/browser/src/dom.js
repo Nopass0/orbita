@@ -290,11 +290,6 @@
       this.childNodes = [];
     }
     get baseURI() { return href; }
-    getRootNode() {
-      let current=this;
-      while(current.parentNode)current=current.parentNode;
-      return current;
-    }
     isSameNode(other){return this===other;}
     get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
     get isConnected() { return doc.contains(this); }
@@ -315,7 +310,30 @@
       return false;
     }
     hasChildNodes() { return this.childNodes.length !== 0; }
+    normalize() {
+      // Merge maximal runs in one data mutation. Comments break a run.
+      const parents=[this];
+      for (let at=0; at<parents.length; at++) {
+        if (at>=3500) limit();
+        const parent=parents[at], children=parent.childNodes.slice();
+        for (let i=0; i<children.length; i++) {
+          const node=children[i];
+          if (node.nodeType!==3) {
+            if (node.childNodes.length) parents.push(node);
+            continue;
+          }
+          if (!node.length) { node.remove(); continue; }
+          const start=i+1;
+          let extra="";
+          while(children[i+1]?.nodeType===3) extra=text(extra+children[++i].data);
+          if (extra) node.appendData(extra);
+          for(let j=start; j<=i; j++) children[j].remove();
+        }
+      }
+    }
     insertBefore(n, before) {
+      if (this.nodeType===3 || this.nodeType===8)
+        throw definitionError("HierarchyRequestError","Character data has no children");
       if (!(n instanceof Node) || n.contains(this) || (before != null && before.parentNode !== this))
         throw new TypeError("Invalid insertion");
       if (n === before) return n;
@@ -369,7 +387,9 @@
     }
     cloneNode(deep) {
       const n = this.nodeType === 1 ? doc.createElementNS(this.namespaceURI,this.localName) :
-        this.nodeType === 11 ? doc.createDocumentFragment() : new Data(this.nodeType,this.nodeValue);
+        this.nodeType === 11 ? doc.createDocumentFragment() :
+        this.nodeType === 3 ? doc.createTextNode(this.data) :
+        this.nodeType === 8 ? doc.createComment(this.data) : new Node(this.nodeType,this.nodeName);
       if (this._attrs) n._attrs = Object.assign(Object.create(null),this._attrs);
       if(startedScripts.has(this))startedScripts.add(n);
       if(deep && this instanceof HTMLTemplateElement){
@@ -404,8 +424,17 @@
   }
   Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11});
   const asNode = v => v instanceof Node ? v : doc.createTextNode(v);
-  class Data extends Node {
-    constructor(type, s) { super(type, type === 3 ? "#text" : "#comment"); this._value = text(s); }
+  function offsetIn(node, value) {
+    const offset=value>>>0;
+    if(offset>node.length)throw definitionError("IndexSizeError","Offset exceeds the data length");
+    return offset;
+  }
+  class CharacterData extends Node {
+    constructor(type, s) {
+      if(new.target===CharacterData)throw new TypeError("Illegal constructor");
+      super(type, type === 3 ? "#text" : "#comment");
+      this._value = text(s);
+    }
     get data() { return this._value; }
     set data(s) {
       const next = text(s);
@@ -420,8 +449,35 @@
     get nodeValue() { return this.data; }
     set nodeValue(s) { this.data = s ?? ""; }
     get length() { return this.data.length; }
+    substringData(offset,count) {
+      const start=offsetIn(this,offset);
+      return this.data.slice(start,start+(count>>>0));
+    }
+    replaceData(offset,count,value) {
+      const start=offsetIn(this,offset);
+      this.data=this.data.slice(0,start)+text(value)+this.data.slice(start+(count>>>0));
+    }
+    appendData(value) { this.replaceData(this.length,0,value); }
+    insertData(offset,value) { this.replaceData(offset,0,value); }
+    deleteData(offset,count) { this.replaceData(offset,count,""); }
   }
-  class Text extends Data { constructor(s="") { super(3,s); } }
+  class Comment extends CharacterData { constructor(s="") { super(8,s); } }
+  class Text extends CharacterData {
+    constructor(s="") { super(3,s); }
+    splitText(offset) {
+      const start=offsetIn(this,offset), tail=doc.createTextNode(this.data.slice(start));
+      this.parentNode?.insertBefore(tail,this.nextSibling);
+      this.deleteData(start,this.length-start);
+      return tail;
+    }
+    get wholeText() {
+      let first=this;
+      while(first.previousSibling?.nodeType===3) first=first.previousSibling;
+      let out="";
+      for(let node=first;node?.nodeType===3;node=node.nextSibling) out=text(out+node.data);
+      return out;
+    }
+  }
   class DocumentFragment extends Node { constructor() { super(11, "#document-fragment"); } }
   const dash = s => s.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
   class Element extends Node {
@@ -768,16 +824,19 @@
   }
   Image.prototype=HTMLImageElement.prototype;
   Object.assign(win,{Image,HTMLImageElement});
+  const canvas=win.__installCanvas?.(HTMLElement,changed,definitionError,entityParser);
+  delete win.__installCanvas;
   class SVGElement extends Element {}
   class Document extends Node {
     constructor() { super(9,"#document"); this.readyState="loading"; this.defaultView=win; this.URL=href; }
     createTextNode(s) { return new Text(s); }
-    createComment(s) { return new Data(8,s); }
+    createComment(s) { return new Comment(s); }
     createElement(name) {
       name=String(name).toLowerCase();
       if (name==="textarea") return new HTMLTextAreaElement(name);
       if (name==="template") return new HTMLTemplateElement(name);
       if (name==="img") return new HTMLImageElement(name);
+      if (name==="canvas" && canvas) return canvas.create();
       if (name==="script") return new HTMLScriptElement(name);
       const node=name==="iframe" ? new HTMLIFrameElement(name) : new HTMLElement(name);
       if(name.includes("-") && customName(name)){
@@ -917,7 +976,10 @@
         const name=n.localName;
         // The reader resolves inline and embedded CSS together, after mutations.
         if (snapshot && (name==="script" || name==="noscript" || name==="template" || n.hidden)) return;
-        add("<"+name);
+        // The live DOM and outerHTML keep the real canvas and fallback
+        // children. Only the reader snapshot carries an embedded bitmap.
+        const raster=snapshot && name==="canvas" && canvas?.encode(n);
+        add(raster ? '<img src="'+raster+'"' : "<"+name);
         if (snapshot && win.__mark) {
           const id = win.__mark(n);
           if (id) add(' data-oid="'+id+'"');
@@ -929,10 +991,11 @@
         }
         for (const key of n.getAttributeNames()) {
           if (snapshot && (key.startsWith("on") || key==="data-oid" || key==="data-option")) continue;
+          if (raster && (key==="src" || key==="srcset" || key==="integrity")) continue;
           add(" "+key+'="'+escape(n.getAttribute(key)).replace(/"/g,"&quot;")+'"');
         }
         add(">");
-        if (!empty.has(name)) {
+        if (!raster && !empty.has(name)) {
           if (snapshot && name==="textarea") add(escape(n.value));
           else for (const c of (n instanceof HTMLTemplateElement?n.content:n).childNodes) write(c,depth+1);
           add("</"+name+">");
@@ -1071,7 +1134,7 @@
     Object.defineProperty(doc,key,{value:charset,enumerable:true});
   Object.assign(win,{
     window:win, self:win, top:win, parent:win, document:doc, location,
-    Node,Element,HTMLElement,SVGElement,HTMLIFrameElement,Document,DocumentFragment,Text,
+    Node,Element,HTMLElement,SVGElement,HTMLIFrameElement,Document,DocumentFragment,CharacterData,Text,Comment,
     Event,CustomEvent,EventTarget,MutationObserver,
     navigator:{userAgent:"OrbitaBrowser/1.0",language:"ru",languages:["ru","en"]},
     performance,

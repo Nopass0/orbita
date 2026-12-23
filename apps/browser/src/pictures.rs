@@ -13,6 +13,34 @@ const MAX_ITEM: usize = 128 * 1024;
 const MAX_TOTAL: usize = 384 * 1024;
 const MAX_ITEMS: usize = 32;
 
+/// Encode renderer-owned pixels only. There is no filesystem or URL lookup
+/// and no drawImage from a foreign origin. The result must also fit inside
+/// the same per-item budget as a page's embedded raster.
+pub(super) fn canvas(size: &str, data: &str) -> Option<String> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    let (w, h) = size.split_once('x')?;
+    let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
+    if !(1..=2048).contains(&w) || !(1..=2048).contains(&h) || w * h > 65536 {
+        return None;
+    }
+    let len = (w * h * 4) as usize;
+    if data.len() != len.div_ceil(3) * 4 {
+        return None;
+    }
+    let rgba = STANDARD.decode(data).ok()?;
+    if rgba.len() != len {
+        return None;
+    }
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&rgba, w, h, ExtendedColorType::Rgba8)
+        .ok()?;
+    if png.len() > MAX_ITEM {
+        return None;
+    }
+    Some(format!("data:image/png;base64,{}", STANDARD.encode(png)))
+}
+
 /// Read dimensions only after the shared decoder has accepted the file.
 pub(super) fn svg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     use resvg::usvg::roxmltree::{Document, ParsingOptions};

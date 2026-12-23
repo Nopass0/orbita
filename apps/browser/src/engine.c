@@ -200,7 +200,11 @@ static JSValue web_parse(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     if (!head) return JS_EXCEPTION;
     const char *body = JS_ToCStringLen(ctx, &body_len, argv[1]);
     JSValue result = body ? JS_NULL : JS_EXCEPTION;
-    if (body && head_len <= 4120 && body_len <= 4096 &&
+    /* Only the in-memory PNG encoder accepts the base64 representation of
+       up to 65536 RGBA pixels. URL, entity and CSS limits stay unchanged. */
+    size_t max_body = head_len >= 7 && !memcmp(head, "canvas\n", 7)
+        ? 4 * ((4 * 65536 + 2) / 3) : 4096;
+    if (body && head_len <= 4120 && body_len <= max_body &&
         head_len == strlen(head) && body_len == strlen(body)) {
         const char *value = parser->parse(parser->host, head, body);
         if (value) result = JS_NewString(ctx, value);

@@ -1,7 +1,7 @@
 //! Bounded HTML5 layout. Only semantic runs, numeric style hints and opaque
 //! form indices cross into the desktop. Web markup stays in the browser.
 use crate::{
-    css::{Computed, Display, MAX_SHEETS, Sheet, Visibility},
+    css::{Computed, Display, Loaded, MAX_SHEETS, Sheet, Visibility},
     devtools::{Cache, Snapshot},
     net,
     scripts::{Destination, Outcome, Session},
@@ -346,23 +346,34 @@ impl Document {
             url,
             network.viewport,
             !self.fixed_base,
-            |src, limit, integrity| {
+            |src, limit, integrity, following| {
                 if !external || self.live.as_ref().is_some_and(Session::loading) {
-                    return None;
+                    return Loaded::One(None);
                 }
                 let key = format!("{}:{src}", integrity.unwrap_or(""));
                 if let Some(text) = self.styles.get(&key) {
-                    return text.clone();
+                    return Loaded::One(text.clone());
                 }
                 if self.styles.len() >= MAX_SHEETS {
-                    return None;
+                    return Loaded::One(None);
                 }
                 // Parsed pages depending on a stylesheet may outlive its cache
                 // lifetime. Rebuild those on navigation, reusing fresh resources.
                 self.expires = None;
+                if let Some(next) = following
+                    && integrity.is_none()
+                    && self.styles.len() + 1 < MAX_SHEETS
+                    && !self.styles.contains_key(&format!(":{next}"))
+                    && let Some((left, right)) =
+                        cache.asset_pair("style", url, src, next, limit, network)
+                {
+                    self.styles.insert(key, left.clone());
+                    self.styles.insert(format!(":{next}"), right.clone());
+                    return Loaded::Pair(left, right);
+                }
                 let text = cache.asset(url, src.clone(), "style", integrity, limit, network);
                 self.styles.insert(key, text.clone());
-                text
+                Loaded::One(text)
             },
         );
         self.responsive = sheet.responsive.then(|| (Rc::from(input), external));

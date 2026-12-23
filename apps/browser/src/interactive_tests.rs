@@ -39,6 +39,32 @@ fn index(page: &Page, role: Role) -> String {
 }
 
 #[test]
+fn character_data_preserves_utf16_offsets_and_text_identity_after_normalize() {
+    let b = fixture(
+        r#"<p></p><script>
+        const root=document.querySelector("p"), s=document.createTextNode("A🌐B");
+        root.appendChild(s);
+        const watch=new MutationObserver(()=>{});
+        watch.observe(s,{characterData:true,characterDataOldValue:true});
+        const t=s.splitText(3), first=s.substringData(1,2);
+        t.appendData("C"); t.insertData(1,"*");t.deleteData(1,1);t.replaceData(1,10,"!");
+        const note=document.createComment("boundary");
+        root.append(note,new Text("D"));
+        let error;
+        try { t.deleteData(-1,1); } catch(e) { error=e.name; }
+        const ok=s instanceof CharacterData && t instanceof Text && note instanceof Comment &&
+          t.cloneNode() instanceof Text && note.cloneNode() instanceof Comment &&
+          s.wholeText==="A🌐B!" && t.wholeText===s.wholeText && first==="🌐" &&
+          error==="IndexSizeError" && watch.takeRecords()[0].oldValue==="A🌐B";
+        root.normalize();
+        if(!ok || root.firstChild!==s || s.length!==5 || root.childNodes.length!==3)
+          root.textContent="wrong result";
+        </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "A🌐B!D");
+}
+
+#[test]
 fn legacy_dispatch_and_modern_pointer_events_share_the_dom_path() {
     let b = fixture(
         r#"<p></p><button>Press</button><script>
@@ -838,8 +864,12 @@ fn server(files: Vec<(&'static str, &'static str, String)>) -> (String, thread::
     (origin, worker)
 }
 
-#[test]
-fn deferred_scripts_overlap_network_io_but_execute_in_source_order() {
+fn concurrent_assets(
+    document: &'static str,
+    mime: &'static str,
+    first: &'static str,
+    second: &'static str,
+) -> Page {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
@@ -863,11 +893,7 @@ fn deferred_scripts_overlap_network_io_but_execute_in_source_order() {
         };
         let (path, stream) = read();
         assert_eq!(path, "/");
-        reply(
-            stream,
-            "text/html",
-            r#"<p></p><script defer id="a" src="/a"></script><script defer id="b" src="/b"></script>"#,
-        );
+        reply(stream, "text/html", document);
         // Withhold the first response until the other GET has arrived.
         // A serial client cannot pass this barrier.
         listener.set_nonblocking(true).unwrap();
@@ -893,18 +919,44 @@ fn deferred_scripts_overlap_network_io_but_execute_in_source_order() {
             );
         }
         assert_eq!(requests.len(), 2);
-        for path in ["/b", "/a"] {
-            reply(
-                requests.remove(path).unwrap(),
-                "text/javascript",
-                "document.querySelector('p').append(document.currentScript.id);",
-            );
+        for (path, body) in [("/b", second), ("/a", first)] {
+            reply(requests.remove(path).unwrap(), mime, body);
         }
     });
     let mut b = Browser::new(None, Language::English);
     let output = page(&mut b, "open", &url);
     server.join().unwrap();
+    output
+}
+
+#[test]
+fn deferred_scripts_overlap_network_io_but_execute_in_source_order() {
+    let js = "document.querySelector('p').append(document.currentScript.id);";
+    let output = concurrent_assets(
+        r#"<p></p><script defer id="a" src="/a"></script><script defer id="b" src="/b"></script>"#,
+        "text/javascript",
+        js,
+        js,
+    );
     assert_eq!(text(&output), "ab");
+}
+
+#[test]
+fn stylesheets_overlap_network_io_but_cascade_in_source_order() {
+    let output = concurrent_assets(
+        r#"<link rel=stylesheet href="/a"><link rel="STYLESHEET" href="/b">
+            <p id=keep>ordered</p><p id=hide>out of order</p>"#,
+        "text/css",
+        "#keep {display:none} #hide {display:block} p {color:#418}",
+        "#keep {display:block} #hide {display:none}",
+    );
+    assert_eq!(text(&output), "ordered");
+    let i = output
+        .runs
+        .iter()
+        .position(|run| run.text == "ordered")
+        .unwrap();
+    assert_eq!(output.appearance.text(i).ink, 0x441188ff);
 }
 
 #[test]
@@ -1081,6 +1133,71 @@ fn navigation_timing_uses_the_measured_response_and_user_marks() {
         </script>"#.to_vec()
     },Language::English);
     assert_eq!(text(&doc.page), "43|91|217|91|true|true|true|52|0|1");
+}
+
+#[test]
+fn canvas_composites_pixels_into_the_embedded_reader_and_preserves_live_markup() {
+    let b = fixture(
+        r##"<p>failed</p><canvas width=24 height=12>fallback</canvas><script>
+        const c=document.querySelector("canvas"), ctx=c.getContext("2d");
+        const off=document.createElementNS("http://www.w3.org/1999/xhtml","canvas");
+        off.width=off.height=1;
+        const probe=off.getContext("2d");
+        probe.fillStyle="hsl(120,100%,50%)";probe.fillRect(0,0,1,1);
+        const green=probe.getImageData(0,0,1,1);
+        ctx.fillStyle="#113355";ctx.fillRect(0,0,4,2);
+        ctx.save();ctx.globalAlpha=.5;ctx.fillStyle="rgb(255,255,255)";
+        ctx.fillRect(2,0,2,1);ctx.restore();
+        ctx.putImageData(green,1,0);
+        const pixels=ctx.getImageData(-1,0,4,1).data;
+        const test=c instanceof HTMLCanvasElement && ctx instanceof CanvasRenderingContext2D &&
+          c.getContext("2d")===ctx && c.getContext("webgl")===null &&
+          c.toDataURL().startsWith("data:image/png;base64,") && c.outerHTML.startsWith("<canvas") &&
+          green instanceof ImageData && ctx.fillStyle==="#113355" &&
+          pixels.join(",")==="0,0,0,0,17,51,85,255,0,255,0,255,136,153,170,255";
+        if(test)document.querySelector("p").textContent="painted";
+        </script>"##,
+    );
+    let page = &b.document.page;
+    assert!(text(page).contains("painted"), "{page:?}");
+    let image = page.runs.iter().find(|r| r.role == Role::Image).unwrap();
+    let raster = b.document.embedded.raster(&image.target).unwrap();
+    assert_eq!((raster.width, raster.height), (24, 12));
+    let (w, h, pixels) = workspace::document::read_picture(&raster.encoded).unwrap();
+    assert_eq!((w, h), (24, 12));
+    assert_eq!(&pixels[..9], &[17, 51, 85, 0, 255, 0, 136, 153, 170]);
+}
+
+#[test]
+fn canvas_size_reset_clipping_and_invalid_buffers_obey_shared_limits() {
+    let b = fixture(
+        r##"<p>failed</p><script>
+        const c=document.createElement("canvas");
+        const ok=c.width===300 && c.height===150;
+        c.width=8;c.height=3;
+        const ctx=c.getContext("2d");
+        ctx.fillStyle="red";ctx.fillRect(9,4,-3,-3);ctx.clearRect(6,1,1,1);
+        const pixels=ctx.getImageData(6,1,2,1).data;
+        c.width=8;
+        const reset=ctx.fillStyle==="#000000" && ctx.getImageData(7,1,1,1).data[3]===0;
+        let err;
+        try { ctx.getImageData(0,0,1024,1024); }catch(e){err=e.name}
+        c.width=2049;
+        if (ok && pixels.join(",")==="0,0,0,0,255,0,0,255" && reset && err==="IndexSizeError" &&
+            c.getContext("2d")===null && c.toDataURL()==="data:,")
+          document.querySelector("p").textContent="ok";
+        </script>"##,
+    );
+    assert_eq!(text(&b.document.page), "ok");
+    for (size, data) in [
+        ("0x1", ""),
+        ("1x1", "AAAA"),
+        ("2049x1", "A==="),
+        ("512x512", ""),
+        ("1x1", "AAAAAAA!"),
+    ] {
+        assert!(pictures::canvas(size, data).is_none());
+    }
 }
 
 #[test]

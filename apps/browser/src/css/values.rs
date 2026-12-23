@@ -303,6 +303,11 @@ fn once<T>(value: &str, parse: impl FnOnce(&mut Parser<'_>) -> Option<T>) -> Opt
     parser.is_exhausted().then_some(result)
 }
 
+/// Canvas paint styles use exactly the same sRGB parser as element colors.
+pub(crate) fn canvas_color(value: &str) -> Option<u32> {
+    once(value, |input| color(input, 0x000000ff))
+}
+
 fn ident(value: &str) -> Option<String> {
     once(value, |p| Some(p.expect_ident().ok()?.to_ascii_lowercase()))
 }

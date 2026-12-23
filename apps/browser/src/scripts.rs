@@ -17,12 +17,18 @@ const MAX_SCRIPT: usize = 4 * 1024 * 1024;
 const MAX_SOURCES: usize = 64;
 const MAX_EXTERNAL: usize = 12;
 
-/// Pure parsing for the JS URL and media-query APIs. Parsing an address
+/// Pure transformations for DOM, CSS and canvas APIs. Parsing an address
 /// grants no permission to fetch it. All I/O still crosses the origin checks.
 pub(crate) fn parse_web(head: &str, input: &str) -> Option<String> {
     use crate::css::{MediaQuery, Viewport};
     use url::quirks as q;
     let (kind, base) = head.split_once('\n')?;
+    if kind == "canvas" {
+        return crate::pictures::canvas(base, input);
+    }
+    if kind == "color" {
+        return Some(format!("{:08x}", crate::css::canvas_color(input)?));
+    }
     if kind == "entity" {
         // Use the same HTML5 character table as the static document. Only
         // accept one bounded reference, never a fragment of arbitrary markup.
@@ -393,7 +399,7 @@ impl Quota {
                         && self.external > 0
                         && let Some((_, Source::Url(other, None, true))) = input.peek()
                         && let Some((first, second)) =
-                            cache.script_pair(page, &src, other, self.bytes, network)
+                            cache.asset_pair("script", page, &src, other, self.bytes, network)
                     {
                         following = Some(second);
                         first
@@ -577,6 +583,7 @@ impl Session {
                 mode: Mode::Document,
             },
             Script::strict(include_str!("trusted.js")),
+            Script::strict(include_str!("canvas.js")),
             Script::strict(include_str!("dom.js")),
             Script::strict(include_str!("web.js")),
             Script::strict(include_str!("traversal.js")),

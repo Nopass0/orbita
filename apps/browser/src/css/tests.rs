@@ -149,7 +149,9 @@ fn stylesheet_limits_reject_whole_rules_without_partial_identifiers() {
     );
     let tree = Html::parse_document(&format!("{markup}<p class=a>test</p>"));
     let base = Url::parse("https://example.org/").unwrap();
-    let sheet = Sheet::with_links(&tree, &base, Viewport::default(), true, |_, _, _| None);
+    let sheet = Sheet::with_links(&tree, &base, Viewport::default(), true, |_, _, _, _| {
+        Loaded::One(None)
+    });
     let p = tree
         .select(&scraper::Selector::parse("p").unwrap())
         .next()
@@ -246,15 +248,15 @@ fn linked_styles_and_imports_obey_base_url_media_and_budget() {
     );
     let url = Url::parse("https://example.org/news/").unwrap();
     let mut requested = Vec::new();
-    let sheet = Sheet::with_links(&tree, &url, Viewport::default(), true, |u, budget, _| {
+    let sheet = Sheet::with_links(&tree, &url, Viewport::default(), true, |u, budget, _, _| {
         requested.push((u.path().to_owned(), budget));
-        Some(match u.path() {
+        Loaded::One(Some(match u.path() {
             "/static/theme/site.css" => {
                 Rc::from("@import url('../colors.css') screen; p { font-weight:bold }")
             }
             "/static/colors.css" => Rc::from("p { color:#abc }"),
             _ => panic!("unexpected URL {u}"),
-        })
+        }))
     });
     assert_eq!(requested.len(), 2);
     assert!(requested[1].1 < requested[0].1);
@@ -266,6 +268,104 @@ fn linked_styles_and_imports_obey_base_url_media_and_budget() {
         .resolve(&Computed::default(), p, &mut SelectorCaches::default())
         .text;
     assert_eq!((text.ink, text.weight), (0xaabbccff, 2));
+}
+
+#[test]
+fn linked_pair_reserves_both_responses_before_nested_imports() {
+    let tree = Html::parse_document(
+        r#"<base href="/cdn/"><link rel=stylesheet href="theme/first.css">
+        <link rel=stylesheet href="last.css"><link rel=stylesheet media=print href="print.css">
+        <p>article</p>"#,
+    );
+    let base = Url::parse("https://example.org/news/").unwrap();
+    let first = "@import 'nested.css'; p {color:#abc}";
+    let second = "p {color:#123}";
+    let mut calls = Vec::new();
+    let sheet = Sheet::with_links(
+        &tree,
+        &base,
+        Viewport::default(),
+        true,
+        |url, budget, sri, next| {
+            assert!(sri.is_none());
+            calls.push(url.path().to_owned());
+            match url.path() {
+                "/cdn/theme/first.css" => {
+                    assert_eq!(next.unwrap().path(), "/cdn/last.css");
+                    assert_eq!(budget, MAX_CSS);
+                    Loaded::Pair(Some(Rc::from(first)), Some(Rc::from(second)))
+                }
+                "/cdn/theme/nested.css" => {
+                    assert!(next.is_none());
+                    assert_eq!(budget, MAX_CSS - first.len() - second.len());
+                    Loaded::One(Some(Rc::from("p {font-weight:bold}")))
+                }
+                _ => panic!("unexpected URL {url}"),
+            }
+        },
+    );
+    assert_eq!(calls, ["/cdn/theme/first.css", "/cdn/theme/nested.css"]);
+    let p = tree
+        .select(&scraper::Selector::parse("p").unwrap())
+        .next()
+        .unwrap();
+    let text = sheet
+        .resolve(&Computed::default(), p, &mut SelectorCaches::default())
+        .text;
+    assert_eq!((text.ink, text.weight), (0x112233ff, 2));
+}
+
+#[test]
+fn following_link_still_obeys_sri_type_media_and_inert_ancestors() {
+    for attr in [
+        "disabled",
+        "media=print",
+        "type=text/plain",
+        "integrity=malformed",
+    ] {
+        let tree = Html::parse_document(&format!(
+            "<link rel=stylesheet href=/a><link rel=stylesheet {attr} href=/hidden>
+             <template><link rel=stylesheet href=/inert></template>
+             <link rel='alternate stylesheet' href=/off><link rel=stylesheet href=/b>"
+        ));
+        let base = Url::parse("https://example.org/").unwrap();
+        let mut calls = Vec::new();
+        Sheet::with_links(
+            &tree,
+            &base,
+            Viewport::default(),
+            true,
+            |url, _, _, next| {
+                assert!(next.is_none(), "improper prefetch of {next:?}");
+                calls.push(url.path().to_owned());
+                Loaded::One(None)
+            },
+        );
+        assert_eq!(calls, ["/a", "/b"]);
+    }
+}
+
+#[test]
+fn unavailable_parallel_loader_keeps_the_next_stylesheet() {
+    let tree =
+        Html::parse_document(r#"<link rel=stylesheet href=/a><link rel=stylesheet href=/b>"#);
+    let base = Url::parse("https://example.org/").unwrap();
+    let mut calls = Vec::new();
+    Sheet::with_links(
+        &tree,
+        &base,
+        Viewport::default(),
+        true,
+        |url, _, _, next| {
+            assert_eq!(
+                next.map(Url::path),
+                if url.path() == "/a" { Some("/b") } else { None }
+            );
+            calls.push(url.path().to_owned());
+            Loaded::One(None)
+        },
+    );
+    assert_eq!(calls, ["/a", "/b"]);
 }
 
 #[test]
