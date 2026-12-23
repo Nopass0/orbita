@@ -105,6 +105,7 @@ const H_VIEW_SPRITES: u32 = 31;
 const H_VIEW_WALL: u32 = 33;
 const H_VIEW_CAP: u32 = 34;
 const H_VIEW_PYR: u32 = 35; // + 0..2
+const H_VIEW_PREVIOUS_WALL: u32 = 38;
 const H_SAMP_LINEAR: u32 = 40;
 
 struct Shelf {
@@ -267,6 +268,9 @@ pub struct GpuRenderer {
     blit: Vec<f32>,
     wall: Vec<u32>,
     wall_key: u32,
+    previous_wall: Option<(u32, u32)>,
+    wall_view: u32,
+    wall_changes: (u32, u32),
     sprites: Sprites,
     atlas_gen: u32,
     enc: Encoder,
@@ -372,6 +376,9 @@ impl GpuRenderer {
             blit,
             wall,
             wall_key: 0,
+            previous_wall: None,
+            wall_view: H_VIEW_WALL,
+            wall_changes: (0, 0),
             sprites,
             atlas_gen: 0,
             enc: Encoder::new(),
@@ -427,6 +434,9 @@ impl GpuRenderer {
             e.destroy_object(obj::SAMPLER_VIEW, H_VIEW_PYR + i);
         }
         e.destroy_object(obj::SAMPLER_VIEW, H_VIEW_WALL);
+        if self.previous_wall.is_some() {
+            e.destroy_object(obj::SAMPLER_VIEW, H_VIEW_PREVIOUS_WALL);
+        }
         e.destroy_object(obj::SAMPLER_VIEW, H_VIEW_CAP);
         Self::encode_target_objects(&mut e, t.scene, t.cap, t.pyr, t.wall_res);
         dev.submit(&e.buf)?;
@@ -440,6 +450,10 @@ impl GpuRenderer {
         self.res_pyr = t.pyr;
         self.res_wall = t.wall_res;
         self.wall = t.wall;
+        if let Some((resource, _)) = self.previous_wall.take() {
+            let _ = dev.destroy_resource(resource);
+        }
+        self.wall_view = H_VIEW_WALL;
         self.wall_key = 0;
         self.valid_words.fill(0);
         self.w = w;
@@ -450,6 +464,55 @@ impl GpuRenderer {
     /// Размер экрана.
     pub fn size(&self) -> (u32, u32) {
         (self.w, self.h)
+    }
+
+    /// Return wallpaper uploads and switches to an already resident texture
+    /// since the previous call. Unchanged frames increment neither count.
+    pub fn take_wall_changes(&mut self) -> (u32, u32) {
+        core::mem::take(&mut self.wall_changes)
+    }
+
+    // The primary is the only wallpaper texture backed by guest RAM.
+    // Before replacing a visible primary, keep a device-local copy. Both
+    // commands travel down the same ordered queue. A second replacement
+    // while sampling the copy must leave that copy intact.
+    fn save_wall(&mut self, dev: &mut dyn GpuDevice) -> Result<(), String> {
+        if self.wall_view != H_VIEW_WALL || self.wall_key == 0 {
+            return Ok(());
+        }
+        let mut e = Encoder::new();
+        let resource = if let Some((res, key)) = &mut self.previous_wall {
+            *key = 0;
+            *res
+        } else {
+            let Ok(id) = dev.create_resource(ResourceDesc {
+                target: 2, format: fmt::B8G8R8A8_UNORM, bind: bind::SAMPLER_VIEW,
+                width: self.w, height: self.h,
+            }) else {
+                // No spare video memory. Rendering with just the upload
+                // surface remains valid, including on a later resize.
+                return Ok(());
+            };
+            e.sampler_view(H_VIEW_PREVIOUS_WALL, id, fmt::B8G8R8A8_UNORM);
+            id
+        };
+        e.copy_region(resource, 0, 0, self.res_wall, 0, 0, self.w, self.h);
+        if let Err(error) = dev.submit(&e.buf) {
+            if self.previous_wall.is_none() {
+                let _ = dev.destroy_resource(resource);
+            }
+            return Err(error);
+        }
+        self.previous_wall = Some((resource, self.wall_key));
+        Ok(())
+    }
+
+    fn invalidate_uploads(&mut self) {
+        self.valid_words.fill(0);
+        self.wall_key = 0;
+        if let Some((_, key)) = &mut self.previous_wall {
+            *key = 0;
+        }
     }
 
     /// Состояние для отрисовки примитивов интерфейса в сцену.
@@ -463,7 +526,7 @@ impl GpuRenderer {
         e.bind_shader(H_VS_UI, SHADER_VERTEX);
         e.bind_shader(H_FS_UI, SHADER_FRAGMENT);
         e.index_buffer(self.res_ibuf);
-        e.set_sampler_views(SHADER_FRAGMENT, 0, &[H_VIEW_ATLAS, H_VIEW_SPRITES, H_VIEW_PYR + 2, H_VIEW_WALL]);
+        e.set_sampler_views(SHADER_FRAGMENT, 0, &[H_VIEW_ATLAS, H_VIEW_SPRITES, H_VIEW_PYR + 2, self.wall_view]);
         e.bind_sampler_states(SHADER_FRAGMENT, 0, &[H_SAMP_LINEAR; 4]);
         e.constants(SHADER_VERTEX, &[2.0 / w, 2.0 / h, -1.0, -1.0]);
         e.constants(SHADER_FRAGMENT, &[1.0 / w, 1.0 / h, 8.0 / w, 8.0 / h]);
@@ -679,10 +742,24 @@ impl GpuRenderer {
         // 1. Статичный пакет (обои) → текстура, только при смене ключа.
         for b in &frame.batches {
             if b.cache_key != 0 {
-                if b.cache_key != self.wall_key {
+                let resident = if b.cache_key == self.wall_key {
+                    Some(H_VIEW_WALL)
+                } else if self.previous_wall.is_some_and(|(_, key)| key == b.cache_key) {
+                    Some(H_VIEW_PREVIOUS_WALL)
+                } else {
+                    None
+                };
+                if let Some(view) = resident {
+                    self.wall_changes.1 += u32::from(view != self.wall_view);
+                    self.wall_view = view;
+                } else {
+                    self.save_wall(dev)?;
+                    self.wall_key = 0;
                     rasterize_range(frame, atlas, b.start as usize, b.end as usize, &mut self.wall, self.w, self.h);
                     dev.upload(self.res_wall, 0, 0, self.w, self.h, 0, self.w * 4)?;
                     self.wall_key = b.cache_key;
+                    self.wall_view = H_VIEW_WALL;
+                    self.wall_changes.0 += 1;
                 }
                 break;
             }
@@ -785,7 +862,7 @@ impl GpuRenderer {
         if let Err(error) = dev.submit(&self.enc.buf)
             .and_then(|()| dev.present(self.res_scene, self.w, self.h))
         {
-            self.valid_words.fill(0);
+            self.invalidate_uploads();
             return Err(error);
         }
         let _ = (&self.ibuf, &self.blit, self.res_cap);
@@ -793,7 +870,7 @@ impl GpuRenderer {
         self.stats.queue_ms = ((t_finish - t_sub) * 1000.0) as f32;
         let r = dev.finish();
         if r.is_err() {
-            self.valid_words.fill(0);
+            self.invalidate_uploads();
         }
         let finished = t();
         self.stats.finish_ms = ((finished - t_finish) * 1000.0) as f32;
@@ -874,15 +951,21 @@ mod tests {
         words: usize,
         presents: usize,
         fail_submit: bool,
+        fail_create: bool,
+        wall_view: u32,
+        copies: Vec<(u32, u32)>,
+        destroyed: Vec<u32>,
         draws: usize,
     }
 
     impl GpuDevice for Recorder {
         fn create_resource(&mut self, _d: ResourceDesc) -> Result<u32, String> {
+            if self.fail_create { return Err(String::from("no spare texture")); }
             self.next += 1;
             Ok(self.next)
         }
-        fn destroy_resource(&mut self, _r: u32) -> Result<(), String> {
+        fn destroy_resource(&mut self, resource: u32) -> Result<(), String> {
+            self.destroyed.push(resource);
             Ok(())
         }
         fn attach_backing(&mut self, _r: u32, addr: u64, len: u32) -> Result<(), String> {
@@ -902,6 +985,12 @@ mod tests {
             let mut i = 0;
             while i < cmds.len() {
                 self.draws += usize::from(cmds[i] & 255 == crate::encoder::ccmd::DRAW_VBO);
+                if cmds[i] & 255 == crate::encoder::ccmd::SET_SAMPLER_VIEWS && cmds[i] >> 16 == 6 {
+                    self.wall_view = cmds[i + 6];
+                }
+                if cmds[i] & 255 == crate::encoder::ccmd::RESOURCE_COPY_REGION {
+                    self.copies.push((cmds[i + 1], cmds[i + 6]));
+                }
                 i += 1 + (cmds[i] >> 16) as usize;
             }
             assert_eq!(i, cmds.len());
@@ -919,6 +1008,75 @@ mod tests {
         fn finish(&mut self) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    fn wallpaper(renderer: &mut GpuRenderer, dev: &mut Recorder, painter: &mut orbita_ui::gfx::Painter,
+                 key: u32) -> Result<(), String> {
+        use orbita_ui::{Color, Rect, gfx::Paint};
+        let (w, h) = renderer.size();
+        painter.begin_frame(w, h, 1., Color::BLACK);
+        painter.begin_cached(key);
+        painter.rect(Rect::new(0., 0., w as f32, h as f32), 0., Paint::Solid(Color::rgb_hex(key)));
+        painter.end_cached();
+        painter.end_frame();
+        renderer.render(dev, &painter.frame().clone(), &mut painter.fonts.atlas)
+    }
+
+    #[test]
+    fn two_wallpaper_textures_keep_the_last_selection_and_release_on_resize() {
+        let mut p = orbita_ui::gfx::Painter::new();
+        let mut dev = Recorder::default();
+        let mut r = GpuRenderer::new(&mut dev, 63, 33, &p.fonts.atlas).unwrap();
+        wallpaper(&mut r, &mut dev, &mut p, 1).unwrap();
+        assert!(r.previous_wall.is_none());
+        wallpaper(&mut r, &mut dev, &mut p, 2).unwrap();
+        let previous = r.previous_wall.unwrap().0;
+        assert_eq!(dev.copies, [(previous, r.res_wall)]);
+        let uploads = dev.uploads;
+        for (key, view) in [(1, H_VIEW_PREVIOUS_WALL), (2, H_VIEW_WALL),
+                            (2, H_VIEW_WALL), (1, H_VIEW_PREVIOUS_WALL)] {
+            wallpaper(&mut r, &mut dev, &mut p, key).unwrap();
+            assert_eq!(dev.wall_view, view);
+        }
+        assert_eq!(r.take_wall_changes(), (2, 3));
+        assert_eq!(dev.uploads, uploads);
+        wallpaper(&mut r, &mut dev, &mut p, 3).unwrap();
+        assert_eq!(r.previous_wall, Some((previous, 1)));
+        assert_eq!(dev.copies.len(), 1);
+        wallpaper(&mut r, &mut dev, &mut p, 4).unwrap();
+        assert_eq!(r.previous_wall, Some((previous, 3)));
+        assert_eq!(dev.copies.len(), 2);
+        r.resize(&mut dev, 127, 77).unwrap();
+        assert!(dev.destroyed.contains(&previous));
+        assert!(r.previous_wall.is_none());
+        wallpaper(&mut r, &mut dev, &mut p, 3).unwrap();
+        assert_eq!(dev.wall_view, H_VIEW_WALL);
+        assert_eq!(r.take_wall_changes(), (3, 0));
+    }
+
+    #[test]
+    fn a_missing_spare_or_an_interrupted_copy_never_selects_a_stale_background() {
+        let mut p = orbita_ui::gfx::Painter::new();
+        let mut dev = Recorder::default();
+        let mut r = GpuRenderer::new(&mut dev, 32, 32, &p.fonts.atlas).unwrap();
+        dev.fail_create = true;
+        for key in [1, 2, 1] {
+            wallpaper(&mut r, &mut dev, &mut p, key).unwrap();
+            assert_eq!(dev.wall_view, H_VIEW_WALL);
+        }
+        assert_eq!(r.take_wall_changes(), (3, 0));
+        dev.fail_create = false;
+        dev.fail_submit = true;
+        assert!(wallpaper(&mut r, &mut dev, &mut p, 2).is_err());
+        assert!(dev.destroyed.contains(&dev.next));
+        assert!(r.previous_wall.is_none());
+        wallpaper(&mut r, &mut dev, &mut p, 2).unwrap();
+        dev.fail_submit = true;
+        assert!(wallpaper(&mut r, &mut dev, &mut p, 3).is_err());
+        assert_eq!(r.previous_wall.unwrap().1, 0);
+        wallpaper(&mut r, &mut dev, &mut p, 1).unwrap();
+        assert_eq!(dev.wall_view, H_VIEW_WALL);
+        assert_eq!(r.take_wall_changes(), (2, 0));
     }
 
     #[test]
