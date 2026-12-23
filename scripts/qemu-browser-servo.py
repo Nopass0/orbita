@@ -7,6 +7,7 @@ to the loopback server. Neither HTML rendering nor JS runs on the host.
 """
 import argparse
 import http.server
+import json
 import math
 import re
 from pathlib import Path
@@ -52,6 +53,13 @@ INPUT_HTML = """<!doctype html><meta charset="utf-8"><title>Servo input</title>
 </form>
 <script>
 const q=document.querySelector('#q'), feedback=document.querySelector('#feedback');
+let expected = [...'orbita'].flatMap(ch => ['keydown:'+ch,'keyup:'+ch]);
+let typed = 0, ordered = true;
+for(const name of ['keydown', 'keyup']) q.addEventListener(name, event=>{
+  if(event.key.length!==1) return;
+  ordered = ordered && event.isTrusted && expected[typed] === name+':'+event.key;
+  if(++typed === expected.length) fetch(ordered ? '/keys-ok' : '/keys-failed');
+});
 q.addEventListener('click',()=>{feedback.textContent='Input focused'; fetch('/clicked')});
 q.addEventListener('input',()=>{feedback.textContent='Search: '+q.value;
   if(q.value==='orbita'){document.body.style.background='#193d43'; fetch('/typed')}});
@@ -102,7 +110,7 @@ class Site(http.server.BaseHTTPRequestHandler):
                 data += REPORT_SIZE
             if self.path == "/servo.html":
                 self.server.loads += 1
-        elif media and self.path == "/browser-media.html":
+        elif media and self.path in {"/browser-media.html", "/browser-media.html?steps"}:
             data, mime = (FIXTURES / "browser-media.html").read_bytes(), "text/html"
         elif media and self.path == "/orbit.webm":
             data, mime = (FIXTURES / "orbit.webm").read_bytes(), "video/webm"
@@ -118,6 +126,7 @@ class Site(http.server.BaseHTTPRequestHandler):
                 extent = f"bytes {start}-{stop - 1}/{len(data)}"
                 data = data[start:stop]
         elif media and self.path in {"/playback/playing", "/playback/advancing",
+                                     "/playback/paused", "/playback/advanced",
                                      "/playback/ended", "/playback/error"}:
             data, mime = b"ok", "text/plain"
         elif media and re.fullmatch(r"/clock/[-0-9NaInfity]{1,96}", self.path):
@@ -128,16 +137,22 @@ class Site(http.server.BaseHTTPRequestHandler):
                 return self.send_error(400)
             self.server.sizes.append((int(w), int(h)))
             data, mime = b"ok", "text/plain"
+        elif self.path == "/recover.html":
+            data, mime = (b"<!doctype html><title>Orbita</title><h1>Orbita engine</h1>"
+                          b"<p>Local rendering is ready.</p><script>fetch('/recovered')</script>"), "text/html"
         elif self.path == "/events.html":
             data, mime = INPUT_ONLY_HTML.encode(), "text/html"
         elif self.path == "/input.html":
             data, mime = INPUT_HTML.encode(), "text/html"
         elif self.path.startswith("/result?"):
             data, mime = RESULT_HTML.encode(), "text/html"
-        elif self.path in {"/clicked", "/typed", "/submitted", "/scrolled"}:
+        elif self.path in {"/clicked", "/typed", "/submitted", "/scrolled",
+                           "/keys-ok", "/keys-failed", "/recovered"}:
             data, mime = b"ok", "text/plain"
         else:
             return self.send_error(404)
+        if hasattr(self.server, "received"):
+            self.server.received[self.path] = time.monotonic()
         self.server.paths.add(self.path)
         self.send_response(response)
         if mime == "video/webm":
@@ -194,9 +209,11 @@ def exercise(qmp, server, args):
         return log.count("browser: surface ")
 
     def keys(*codes):
+        started = time.monotonic()
         qmp.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes],
                  **{"hold-time": 35})
         time.sleep(.13)
+        return started
 
     def wait(marker, timeout=45):
         log = ui["wait_for"](args.serial, timeout, lambda text: marker in text, marker)
@@ -207,7 +224,7 @@ def exercise(qmp, server, args):
     def enter(text):
         for char in text:
             keys(*KEYS.get(char, (char,)))
-        keys("ret")
+        return keys("ret")
 
     def move(x, y):
         qmp.call("input-send-event", events=[
@@ -216,10 +233,12 @@ def exercise(qmp, server, args):
         time.sleep(.2)
 
     def button(name):
+        started = time.monotonic()
         for down in (True, False):
             qmp.call("input-send-event", events=[
                 {"type": "btn", "data": {"button": name, "down": down}}])
             time.sleep(.2)
+        return started
 
     def screen(name):
         path = (args.output / (name + ".ppm")).resolve()
@@ -241,7 +260,7 @@ def exercise(qmp, server, args):
     keys("ctrl", "alt", "t")
     wait("desktop: workspace terminal pid=")
     time.sleep(1)
-    if args.media:
+    if args.media or args.missing_profile:
         prefix = "--servo-live-media-fixture " if args.servo_fixture else "--servo-live-media "
     elif (args.interactive or args.live or args.resize) and not args.menu:
         prefix = "--servo-live-fixture " if args.servo_fixture else "--servo-live "
@@ -250,8 +269,31 @@ def exercise(qmp, server, args):
     base = f"http://10.0.2.2:{server.server_port}"
     form = "/events.html" if args.input_only else "/input.html"
     url = SITES[args.start_site] if args.start_site else base + (form if args.form_first else "/servo.html")
-    enter("bg browser " + prefix + url)
+    if args.missing_profile:
+        url = base + "/recover.html"
+    launched = enter("bg browser " + prefix + url)
     wait("desktop: workspace browser pid=")
+    if args.missing_profile:
+        # Deliberately boot a base-only image without servo-media.tgz. No
+        # document request or automatic engine downgrade before selection.
+        wait("browser: profile unavailable")
+        wait("browser: navigation delivered=false")
+        time.sleep(.8)
+        prior = capture("unavailable")
+        assert not server.paths, server.paths
+        move(center_x + round(404 * scale), center_y - round(380 * scale))
+        button("left")
+        keys("ret")
+        until = time.monotonic()+20
+        while "/recovered" not in server.paths and time.monotonic() < until:
+            time.sleep(.15)
+        time.sleep(.4)
+        assert {"/recover.html", "/recovered"} <= server.paths, server.paths
+        assert ui["changed"](prior, capture("recovered")) > 1000
+        keys("ctrl", "w")
+        wait("desktop job browser exit=0")
+        print("Missing media profile stayed offline until Orbita was selected", flush=True)
+        return
     deadline = time.monotonic() + 155
     next_probe = time.monotonic() + 12
     rgb = capture("starting") if args.start_site else b""
@@ -357,46 +399,68 @@ def exercise(qmp, server, args):
     if args.interactive:
         seen = 0 if args.form_first else frames(ui["read_serial"](args.serial))
 
-        def ready(path, name, color, timeout=80):
+        observations = []
+
+        def ready(path, name, color, started, timeout=80):
             nonlocal rgb, seen
-            started = time.monotonic()
             next_probe = started + 12
             while True:
-                time.sleep(1)
+                time.sleep(.05 if args.benchmark_input else .5)
                 log = ui["read_serial"](args.serial)
                 ui["media"]["parallel"]["helpers"]["check_panic"](log)
                 assert "desktop job browser exit=" not in log, log[-1200:]
-                waiting = path not in server.paths or (args.servo_fixture and frames(log) <= seen)
+                received = server.received.get(path, 0)
+                waiting = received < started or (args.servo_fixture and frames(log) <= seen)
                 if waiting and time.monotonic() < min(next_probe, started + timeout):
                     continue
                 rgb = capture(name)
                 next_probe = time.monotonic() + 12
-                if path in server.paths and rgb.count(bytes.fromhex(color)) > 1000:
+                if received >= started and rgb.count(bytes.fromhex(color)) > 1000:
                     seen = frames(log)
-                    print(name, path, round(time.monotonic()-started, 1), flush=True)
+                    end = time.monotonic()
+                    observation = {"event": name, "pass": iteration + 1,
+                                   "request_ms": round(1000*(received-started)),
+                                   "visible_ms": round(1000*(end-started))}
+                    observations.append(observation)
+                    print("Servo timing", json.dumps(observation), flush=True)
                     return
                 assert time.monotonic() - started < timeout, (name, server.paths, log[-1200:])
 
-        if not args.form_first:
-            keys("ctrl", "l")
-            enter(base + form)
-        ready(form, "servo-form", "162643", 155 if args.form_first else 80)
-        move(center_x - round(155 * scale), center_y)
-        button("left")
-        ready("/clicked", "servo-click", "244c53")
-        for char in "orbita":
-            keys(char)
-        ready("/typed", "servo-input", "193d43")
-        keys("ret")
-        ready("/submitted" if args.input_only else "/result?q=orbita", "servo-result", "2e4163")
-        button("wheel-down")
-        ready("/scrolled", "servo-scroll", "235852")
+        for iteration in range(args.benchmark_input or 1):
+            if iteration or not args.form_first:
+                keys("ctrl", "l")
+                launched = enter(base + form)
+            ready(form, "servo-form", "162643", launched, 180 if args.form_first else 80)
+            move(center_x - round(155 * scale), center_y)
+            ready("/clicked", "servo-click", "244c53", button("left"))
+            first = time.monotonic()
+            for char in "orbita":
+                last = keys(char)
+            ready("/typed", "servo-input", "193d43", last)
+            observations[-1]["burst_ms"] = round(1000*(time.monotonic()-first))
+            if args.benchmark_input:
+                until = time.monotonic()+3
+                while (max(server.received.get("/keys-ok", 0),
+                           server.received.get("/keys-failed", 0)) < first
+                       and time.monotonic() < until):
+                    time.sleep(.05)
+                observations[-1]["trusted_order"] = server.received.get("/keys-ok", 0) >= first
+            ready("/submitted" if args.input_only else "/result?q=orbita", "servo-result",
+                  "2e4163", keys("ret"))
+            ready("/scrolled", "servo-scroll", "235852", button("wheel-down"))
+            if args.benchmark_input:
+                (args.output / "input-timings.json").write_text(
+                    json.dumps(observations, indent=2) + "\n", encoding="utf-8")
         action = "submit handler" if args.input_only else "form navigation"
+        if args.benchmark_input:
+            assert all(row.get("trusted_order", True) for row in observations), (
+                "Trusted key order not confirmed", observations)
         print(f"Servo pointer, keyboard, {action} and document scrolling passed", flush=True)
     if args.media and not args.start_site:
         prior = ui["read_serial"](args.serial).count(diagnostic)
         keys("ctrl", "l")
-        enter(base + "/browser-media.html")
+        media_path = "/browser-media.html?steps" if args.steps else "/browser-media.html"
+        enter(base + media_path)
         until = time.monotonic() + 85
         while time.monotonic() < until:
             time.sleep(.8)
@@ -404,7 +468,7 @@ def exercise(qmp, server, args):
             ui["media"]["parallel"]["helpers"]["check_panic"](log)
             if args.servo_fixture and log.count(diagnostic) <= prior:
                 continue
-            if "/browser-media.html" in server.paths:
+            if media_path in server.paths:
                 rgb = capture("webm-ready")
                 if rgb.count(bytes.fromhex("172945")) > 1000:
                     break
@@ -427,6 +491,10 @@ def exercise(qmp, server, args):
                 break
             if "/playback/playing" not in server.paths or time.monotonic() < next_screen:
                 continue
+            if args.steps:
+                step = "paused" if initial is None else "advanced"
+                if "/playback/" + step not in server.paths:
+                    continue
             next_screen = time.monotonic() + 1
             name = "webm-first" if initial is None else "webm-next"
             w, _, raw = screen(name)
@@ -440,6 +508,10 @@ def exercise(qmp, server, args):
             if initial is None:
                 initial = clip
                 print("WebM initial decoded frame", round(time.monotonic()-started, 1), flush=True)
+                if args.steps:
+                    move(center_x, center_y)
+                    button("left")
+                    move(center_x - round(420 * scale), center_y)
             elif ui["changed"](initial, clip) > 1000:
                 different = True
             if ((different or not args.motion) and "/playback/advancing" in server.paths
@@ -503,6 +575,10 @@ def main():
                         help="use the servo-media profile and probe a clicked local WebM")
     parser.add_argument("--motion", action="store_true",
                         help="also require two different decoded WebM frames in the guest")
+    parser.add_argument("--steps", action="store_true",
+                        help="require distinct paused WebM frames with a click to resume")
+    parser.add_argument("--missing-profile", action="store_true",
+                        help="switch to Orbita after the optional media profile fails to open")
     parser.add_argument("--audio", action="store_true",
                         help="require emulated AC97 output containing the WebM tones")
     parser.add_argument("--resolution", choices=("1920x1080", "3440x1440"), default="1920x1080")
@@ -515,16 +591,23 @@ def main():
                         help="verify real Servo input, navigation and scrolling")
     parser.add_argument("--form-first", action="store_true",
                         help="start the input test on a fresh browser before any other navigation")
+    parser.add_argument("--benchmark-input", type=int, choices=range(1, 6), metavar="N",
+                        help="measure 1–5 form runs and verify ordered trusted keyboard events")
     parser.add_argument("--input-only", action="store_true",
                         help="isolate pointer, typing, submission and scrolling in a single document")
     parser.add_argument("--site", choices=tuple(SITES), default=[], action="append",
                         help="after the local test capture a live public URL for inspection")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
-    if args.input_only:
+    if args.steps:
+        args.media = args.motion = True
+    if args.input_only or args.benchmark_input:
         args.form_first = True
     if args.form_first:
         args.interactive = True
+    if args.missing_profile and (not args.servo_fixture or args.interactive or args.live
+                                 or args.menu or args.media or args.resize or args.start_site or args.site):
+        parser.error("--missing-profile needs a standalone --servo-fixture run without servo-media.tgz")
     if args.menu and (args.start_site or args.form_first or args.resize or args.media):
         parser.error("--menu requires the local one-shot Servo demo")
     if (args.audio or args.motion) and (not args.media or args.start_site):
@@ -540,6 +623,7 @@ def main():
                           "-device", "AC97,audiodev=web"])
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         server.paths = set()
+        server.received = {}
         server.media = args.media
         server.resize = args.resize
         server.sizes = []

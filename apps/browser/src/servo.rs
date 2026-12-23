@@ -113,6 +113,7 @@ pub(super) struct Session {
     pub(super) fixture: bool,
     pub(super) interactive: bool,
     pub(super) media: bool,
+    audio_ready: bool,
     size: Size,
     pending: Option<String>,
     started: Option<Instant>,
@@ -159,6 +160,7 @@ impl Session {
         self.last_frame = None;
         self.driver = None;
         self.engine = None;
+        self.audio_ready = false;
         self.pending = None;
         self.started = None;
     }
@@ -211,23 +213,35 @@ impl Session {
                 (false, true) => Servo::from_fixture(),
                 (false, false) => Servo::new(),
             };
-            self.engine = Some(engine.map_err(|e| {
-                let package = if self.media { "servo-media" } else { "servo" };
-                let hint = lang.text(
-                    "Не удалось открыть профиль Servo. Установите его в терминале командой",
-                    "Could not load the Servo profile. Install it in Terminal with",
-                );
-                format!("{hint} elf install {package}. {e}")
+            self.engine = Some(engine.map_err(|error| {
+                if self.fixture {
+                    println!("browser: profile unavailable");
+                }
+                profile_error(self.media, lang, &error)
             })?);
+            self.audio_ready = self.media && media::browser_audio_pending().is_some();
+            if self.fixture {
+                println!(
+                    "browser: profile loaded ms={}",
+                    started.elapsed().as_millis()
+                );
+                if self.media {
+                    println!("browser: audio available={}", self.audio_ready);
+                }
+            }
         }
         let engine = self.engine.as_mut().unwrap();
         let Size(w, h) = self.size;
         if self.interactive {
             if self.driver.is_none() {
+                let bootstrap = Instant::now();
                 let connection = Connection {
                     session: engine.start(w, h)?,
                     diagnostics: self.fixture,
                 };
+                if self.fixture {
+                    println!("browser: ELF mapped ms={}", bootstrap.elapsed().as_millis());
+                }
                 let mut driver = driver::Driver::connect(connection, self.size)?;
                 if self.media {
                     driver.enable_media();
@@ -339,10 +353,28 @@ impl Session {
         } else {
             publish(&frame, lang, true, started, present)?
         };
+        if self.media && !self.audio_ready {
+            doc.page
+                .status
+                .push_str(lang.text(" · Звук недоступен", " · Audio output unavailable"));
+        }
         doc.page.next_tick = self.next_tick(true);
         self.last_frame = Some(frame);
         Ok(doc)
     }
+}
+
+fn profile_error(media: bool, lang: Language, detail: &str) -> String {
+    let package = if media { "servo-media" } else { "servo" };
+    let begin = lang.text(
+        "Профиль Servo недоступен. Установите его в терминале командой",
+        "The Servo profile is unavailable. In Terminal, run",
+    );
+    let switch = lang.text(
+        "Для просмотра без установки нажмите значок планеты и выберите «Движок Орбита».",
+        "To continue without installing, open the planet menu and select Orbita engine.",
+    );
+    format!("{begin} elf install {package}. {switch} ({detail})")
 }
 
 fn loading_document(url: &Url, lang: Language) -> Document {
@@ -485,6 +517,16 @@ fn packed_rgb(frame: image::DynamicImage) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_profiles_offer_the_right_installer_and_a_local_engine() {
+        let media = profile_error(true, Language::Russian, "unavailable");
+        assert!(media.contains("elf install servo-media."));
+        assert!(media.contains("Движок Орбита"));
+        let normal = profile_error(false, Language::English, "unavailable");
+        assert!(normal.contains("elf install servo."));
+        assert!(normal.contains("Orbita engine"));
+    }
 
     #[test]
     fn pending_navigation_carries_no_stale_pixels_or_confidential_query() {

@@ -41,6 +41,7 @@ class FixtureTests(unittest.TestCase):
         clip = (probe["FIXTURES"] / "orbit.webm").read_bytes()
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), probe["Site"]) as server:
             server.paths = set()
+            server.received = {}
             server.media = True
             server.resize = False
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -67,8 +68,17 @@ class FixtureTests(unittest.TestCase):
                 self.assertEqual(request("/../orbit.webm")[0], 404)
                 self.assertEqual(request("/clock/160-90-4-10-2400-0-0")[0], 200)
                 self.assertEqual(request("/browser-media.html")[0], 200)
+                self.assertEqual(request("/browser-media.html?steps")[0], 200)
+                self.assertEqual(request("/playback/paused")[0], 200)
+                self.assertEqual(request("/playback/advanced")[0], 200)
+                self.assertEqual(request("/keys-ok")[0], 200)
+                self.assertEqual(request("/keys-failed")[0], 200)
+                self.assertLess(server.received["/keys-ok"], server.received["/keys-failed"])
+                self.assertIn(b"event.isTrusted", request("/input.html")[2])
+                self.assertIn(b"/recovered", request("/recover.html")[2])
                 server.media = False
                 self.assertEqual(request("/orbit.webm")[0], 404)
+                self.assertEqual(request("/browser-media.html?steps")[0], 404)
             finally:
                 server.shutdown()
                 thread.join(timeout=5)

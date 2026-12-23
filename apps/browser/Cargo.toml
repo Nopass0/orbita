@@ -45,6 +45,17 @@ opt-level = "z"
 codegen-units = 1
 lto = true
 
+# The in-guest Servo profile verifies and inflates over 100 MiB on its
+# first use. Optimize these loops without changing the app or sysroot profile.
+[profile.release.package.lzma-rust2]
+opt-level = 3
+
+[profile.release.package."miniz_oxide:0.9.1"]
+opt-level = 3
+
+[profile.release.package."sha2:0.10.9"]
+opt-level = 3
+
 [package.metadata.orbita]
 auto = false
 rust_std = true

@@ -132,15 +132,6 @@ impl<'a> Input<'a> {
         }
     }
     fn actions(self) -> Value {
-        fn keys(chars: impl IntoIterator<Item = char>) -> Value {
-            let mut actions = Vec::new();
-            for key in chars {
-                let value = key.to_string();
-                actions.push(json!({"type":"keyDown","value":value}));
-                actions.push(json!({"type":"keyUp","value":value}));
-            }
-            json!({"type":"key","id":"keyboard","actions":actions})
-        }
         let source = match self {
             Self::Click(x, y) => {
                 json!({"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[
@@ -151,8 +142,29 @@ impl<'a> Input<'a> {
             Self::Scroll(x, y, dx, dy) => json!({"type":"wheel","id":"wheel","actions":[
                 {"type":"scroll","origin":"viewport","x":x,"y":y,"deltaX":dx,"deltaY":dy,"duration":0}
             ]}),
-            Self::Text(text) => keys(text.chars()),
-            Self::Key(key) => keys([key]),
+            Self::Text(text) => {
+                // Each string request is one already-coalesced text burst.
+                // Servo transposes the sequences into ticks. Reusing the
+                // keyboard ID with one item per sequence preserves ordered
+                // down/up pairs (including repeated letters) and waits for
+                // delivery once. Do not assign .value or synthesize DOM input.
+                let mut actions = Vec::with_capacity(text.chars().count() * 2);
+                for ch in text.chars() {
+                    let value = ch.to_string();
+                    for kind in ["keyDown", "keyUp"] {
+                        actions.push(json!({"type":"key","id":"keyboard","actions":[
+                            {"type":kind,"value":value}
+                        ]}));
+                    }
+                }
+                return json!({"actions":actions});
+            }
+            Self::Key(key) => {
+                let value = key.to_string();
+                json!({"type":"key","id":"keyboard","actions":[
+                    {"type":"keyDown","value":value},{"type":"keyUp","value":value}
+                ]})
+            }
         };
         json!({"actions":[source]})
     }
@@ -905,7 +917,7 @@ mod tests {
             .unwrap()
             .actions();
         assert_eq!(actions["actions"][0]["actions"][0]["value"], "Я");
-        assert_eq!(actions["actions"][0]["actions"][3]["value"], "\"");
+        assert_eq!(actions["actions"][3]["actions"][0]["value"], "\"");
         let scroll = Input::parse("scroll\n21 34 -23 45", Size::default())
             .unwrap()
             .actions();
@@ -921,5 +933,26 @@ mod tests {
         assert!(unpack(200, br#"{"value":{"error":"bad"}}"#.to_vec(), META_LIMIT).is_err());
         assert!(unpack(200, b"{}".to_vec(), META_LIMIT).is_err());
         assert!(unpack(200, vec![b'x'; META_LIMIT + 1], META_LIMIT).is_err());
+    }
+
+    #[test]
+    fn text_tick_keeps_every_down_and_up_ordered_on_one_keyboard() {
+        for text in ["oo", "её еЁ 👋", "🙂".repeat(128).as_str()] {
+            let data = Input::Text(text).actions();
+            assert!(data.to_string().len() <= META_LIMIT);
+            let bursts = data["actions"].as_array().unwrap();
+            assert_eq!(bursts.len(), text.chars().count() * 2);
+            for (pair, ch) in bursts.chunks_exact(2).zip(text.chars()) {
+                for (event, kind) in pair.iter().zip(["keyDown", "keyUp"]) {
+                    assert_eq!(event["type"], "key");
+                    assert_eq!(event["id"], "keyboard");
+                    let tick = event["actions"].as_array().unwrap();
+                    assert_eq!(
+                        tick.as_slice(),
+                        [json!({"type":kind,"value":ch.to_string()})]
+                    );
+                }
+            }
+        }
     }
 }
