@@ -1306,6 +1306,9 @@ pub(crate) fn run(
                     wall_uploads, wall_reuses,
                 );
             }
+            // The interval report may already hold COM1 on an AP. Enqueue
+            // confirmations behind it only after the actual disk write.
+            // Waiting for the UART here would block the next input poll.
             unsafe {
                 if let Some((diskfs, disk, _)) = (*k.disk).as_mut() {
                     if !cfg!(feature = "live-usb")
@@ -1317,21 +1320,21 @@ pub(crate) fn run(
                         )
                     {
                         persisted_wallpaper = Some(committed_wallpaper);
-                        println!("Orbita OS: wallpaper saved={}", committed_wallpaper.key());
+                        raster::log_desktop(format_args!("Orbita OS: wallpaper saved={}", committed_wallpaper.key()));
                     }
                     let value = desktop.settings.appearance();
                     if value != persisted_appearance
                         && diskfs.write_file(disk, crate::appearance::PATH, &crate::appearance::persist(value))
                     {
                         persisted_appearance = value;
-                        println!("Orbita OS: appearance saved");
+                        raster::log_desktop(format_args!("Orbita OS: appearance saved"));
                     }
                     let preference = LayoutPreference { layout, shortcut: desktop.settings.layout_shortcut };
                     if !cfg!(feature = "live-usb") && preference != persisted_layout
                         && diskfs.write_file(disk, KEYBOARD_LAYOUT_PATH, &preference.encode())
                     {
                         persisted_layout = preference;
-                        println!("Orbita OS: keyboard layout saved={}", layout.label());
+                        raster::log_desktop(format_args!("Orbita OS: keyboard layout saved={}", layout.label()));
                     }
                     #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
                     if let Some(saved) = desktop.take_installed_preference() {
@@ -1340,9 +1343,9 @@ pub(crate) fn run(
                         let same = diskfs.read_file_checked(disk, InstalledPreference::PATH, InstalledPreference::SIZE)
                             .is_ok_and(|previous| previous.as_slice() == bytes);
                         if same || diskfs.write_file(disk, InstalledPreference::PATH, &bytes) {
-                            println!("Orbita OS: keyboard choice saved={}", saved.custom_id().unwrap_or("built-in"));
+                            raster::log_desktop(format_args!("Orbita OS: keyboard choice saved={}", saved.custom_id().unwrap_or("built-in")));
                         } else {
-                            println!("Orbita OS: keyboard choice save failed");
+                            raster::log_desktop(format_args!("Orbita OS: keyboard choice save failed"));
                         }
                     }
                     mirror.begin(&*k.fs, crate::disk::SYNCED_TREES, crate::disk::generic_sync_path);
@@ -1361,7 +1364,7 @@ pub(crate) fn run(
                     ok
                 });
                 if !mirror.pending() && mirrored > 0 {
-                    println!("Orbita OS: vfs sync wrote {mirrored} file(s) to disk");
+                    raster::log_desktop(format_args!("Orbita OS: vfs sync wrote {mirrored} file(s) to disk"));
                     mirrored = 0;
                 }
             }

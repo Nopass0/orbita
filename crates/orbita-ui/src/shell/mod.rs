@@ -143,6 +143,10 @@ impl Default for Settings {
 }
 
 impl Settings {
+    fn next_theme(&self) -> ThemeMode {
+        if self.mode == ThemeMode::Dark { ThemeMode::Light } else { ThemeMode::Dark }
+    }
+
     /// Return a coherent copy of theme and language without other settings.
     pub fn appearance(&self) -> Appearance {
         let theme = if self.mode == ThemeMode::Light { Theme::Light } else { Theme::Dark };
@@ -385,6 +389,7 @@ pub struct Desktop {
     /// Открытое меню верхней панели (индекс «Файл/Правка/Вид»).
     pub topbar_menu: Option<usize>,
     panel_choice: Option<panel::Pending>,
+    theme_key_held: bool,
     welcomed: bool,
     raise: Option<u64>,
     /// Время старта анимации загрузки (`None` — загрузчик завершён).
@@ -484,6 +489,7 @@ impl Desktop {
             requests: Vec::new(),
             topbar_menu: None,
             panel_choice: None,
+            theme_key_held: false,
             welcomed: false,
             raise: None,
             intro_start: None,
@@ -798,7 +804,35 @@ impl Desktop {
         self.build_frame(input, false)
     }
 
+    // Resolve the system chord before Ui::begin selects the clear colour.
+    // A repeated make code must not keep alternating themes. Release belongs
+    // to us even if the user lets go of the modifiers before the letter.
+    fn theme_shortcut(&mut self, input: &FrameInput) -> Option<FrameInput> {
+        let chord = crate::input::Modifiers { ctrl: true, alt: true, ..Default::default() };
+        let key = Key::Char('m');
+        if !input.keys.iter().any(|k| k.key == key && (self.theme_key_held || (k.down && k.mods == chord))) {
+            return None;
+        }
+        let mut filtered = input.clone();
+        filtered.keys.retain(|k| {
+            if k.key != key { return true; }
+            if self.theme_key_held {
+                if !k.down { self.theme_key_held = false; }
+                return false;
+            }
+            if k.down && k.mods == chord {
+                self.theme_key_held = true;
+                self.settings.mode = self.settings.next_theme();
+                return false;
+            }
+            true
+        });
+        Some(filtered)
+    }
+
     fn build_frame(&mut self, input: &FrameInput, draw_cursor: bool) -> &Frame {
+        let filtered = self.theme_shortcut(input);
+        let input = filtered.as_ref().unwrap_or(input);
         self.apply_settings();
         if self.start_time.is_none() {
             self.start_time = Some(input.time);
@@ -1322,9 +1356,7 @@ impl Desktop {
                 settings.mode = match arg {
                     "light" | "светлая" => ThemeMode::Light,
                     "dark" | "тёмная" | "темная" => ThemeMode::Dark,
-                    _ => {
-                        if settings.mode == ThemeMode::Dark { ThemeMode::Light } else { ThemeMode::Dark }
-                    }
+                    _ => settings.next_theme(),
                 };
                 format!("тема: {}", if settings.mode == ThemeMode::Dark { "тёмная" } else { "светлая" })
             }
@@ -1403,6 +1435,51 @@ pub fn status_badge(ui: &mut Ui, r: Rect, s: Status, icon: Icon) {
 
 #[cfg(all(test, feature = "system"))]
 mod focus_tests {
+    #[test]
+    fn theme_chord_uses_the_new_palette_on_press_keeps_drag_and_filters_repeat() {
+        use super::*;
+        use crate::input::{KeyEvent, Modifiers, MouseButtons};
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.settings.look.animations = false;
+        d.welcomed = true;
+        d.open(AppKind::Files, None);
+        let area = d.windows[0].rect;
+        let chord = Modifiers { ctrl: true, alt: true, ..Default::default() };
+        let press = KeyEvent { key: Key::Char('m'), down: true, mods: chord };
+        let release = KeyEvent { down: false, mods: Modifiers::default(), ..press };
+        let mut input = FrameInput {
+            width: 1280, height: 800, scale: 1., time: 1.,
+            mouse: Some(Vec2::new(area.x + 96., area.y + 22.)), ..Default::default()
+        };
+        let initial = d.frame(&input).clear;
+        input.buttons = MouseButtons(MouseButtons::LEFT);
+        input.time += 0.1;
+        d.frame(&input);
+        assert!(d.dragging_window());
+        input.mouse = Some(Vec2::new(area.x + 110., area.y + 32.));
+        input.keys = alloc::vec![press, press];
+        input.time += 0.1;
+        assert!(d.frame(&input).clear != initial);
+        assert_eq!(d.settings.mode, ThemeMode::Light);
+        assert_eq!(d.ui.theme.mode, d.settings.mode);
+        assert_eq!(d.windows[0].rect.x, area.x + 14.);
+        assert_eq!(d.windows[0].rect.y, area.y + 10.);
+        assert!(d.dragging_window() && d.ui.input.keys.is_empty());
+        input.keys = alloc::vec![press, release];
+        input.time += 0.1;
+        d.frame(&input);
+        assert_eq!(d.settings.mode, ThemeMode::Light);
+        input.keys = alloc::vec![press, release];
+        input.time += 0.1;
+        assert_eq!(d.frame(&input).clear, initial);
+        assert_eq!(d.settings.mode, ThemeMode::Dark);
+        for mods in [Modifiers::default(), Modifiers { alt: false, ..chord },
+                     Modifiers { shift: true, ..chord }, Modifiers { logo: true, ..chord }] {
+            input.keys = alloc::vec![KeyEvent { mods, ..press }, release];
+            assert!(d.theme_shortcut(&input).is_none());
+        }
+    }
+
     #[test]
     fn workspace_registration_is_idempotent_and_process_scoped() {
         let mut desktop = super::Desktop::new(crate::system::DemoSystem::boxed());

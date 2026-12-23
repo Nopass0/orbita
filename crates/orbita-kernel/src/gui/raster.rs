@@ -33,6 +33,7 @@ struct Work {
     damage: Vec<Rect>,
     switched: bool,
     switched_photo: bool,
+    switched_layers: bool,
     pixels: usize,
     recorded: f64,
     queued: f64,
@@ -172,6 +173,10 @@ fn background(work: &mut Work) {
                     *slot = Background::Ready(scene);
                     work.switched = true;
                 }
+            }
+            if work.switched && let Background::Ready(scene) = &mut *slot {
+                work.switched_layers = scene.exchange_layers(&mut work.bands, |band| &mut band.get_mut().scratch,
+                    || crate::ALLOCATOR.stats().free_bytes);
             }
         }
         work.switched_photo = work.switched;
@@ -338,6 +343,7 @@ struct RasterStats {
     parallel: usize,
     pointer_only: usize,
     exchanges: usize,
+    layer_exchanges: usize,
     exchange_pixels: usize,
     full_exchanges: usize,
     preview_checks: usize,
@@ -363,6 +369,7 @@ pub(super) struct Pipeline {
     warmed: bool,
     settled: Option<u64>,
     last_preview_check: f64,
+    last_trim_check: f64,
     wallpaper_timer: SelectionTimer<Wallpaper>,
     theme_timer: SelectionTimer<ThemeMode>,
 }
@@ -395,6 +402,7 @@ impl Pipeline {
             damage: Vec::new(),
             switched: false,
             switched_photo: false,
+            switched_layers: false,
             pixels: 0,
             recorded: 0.,
             queued: 0.,
@@ -407,7 +415,7 @@ impl Pipeline {
         Some(Self { idle: Some(work), pending: None, recorded: 0., timings: Box::default(),
             stats: RasterStats::default(),
             logged_parallel: 1, warmed: false,
-            settled: None, last_preview_check: -1.,
+            settled: None, last_preview_check: -1., last_trim_check: -1.,
             wallpaper_timer: SelectionTimer::new(desktop.settings.wallpaper),
             theme_timer: SelectionTimer::new(desktop.settings.mode) })
     }
@@ -436,6 +444,12 @@ impl Pipeline {
             *slot = Background::Idle;
         }
         let Some(mut slot) = (if photo { &PHOTO_THEME } else { &BACKGROUND }).try_lock() else { return; };
+        if photo && now - self.last_trim_check >= 1.
+            && let Background::Ready(scene) = &mut *slot
+        {
+            self.last_trim_check = now;
+            scene.trim_layers(|| crate::ALLOCATOR.stats().free_bytes);
+        }
         let alternate = Alternate {
             preset,
             mode: match desktop.settings.mode {
@@ -525,13 +539,17 @@ impl Pipeline {
             }
         }
         let displayed = super::now_s();
+        // Even a completely empty photo scene can be exchanged. Always
+        // consume its flags before returning this work slot to the queue.
+        let switched = core::mem::take(&mut work.switched);
+        let layers = core::mem::take(&mut work.switched_layers);
         if !work.damage.is_empty() {
             self.stats.frames += 1;
-            if work.switched {
+            if switched {
                 self.stats.exchanges += 1;
+                self.stats.layer_exchanges += usize::from(layers);
                 self.stats.exchange_pixels += work.damage.iter().map(|r| (r.w * r.h) as usize).sum::<usize>();
                 self.stats.full_exchanges += usize::from(work.pixels >= work.frame.width as usize * work.frame.height as usize);
-                work.switched = false;
             }
             self.stats.pointer_only += usize::from(work.pointer_only);
             self.stats.parallel += usize::from(painters > 1);

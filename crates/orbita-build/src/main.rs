@@ -14,7 +14,8 @@
 //! - `orbita-build pack-all --exit-smoke` — make a ring-3-only C/C++ termination test image
 //! - `orbita-build pack-all --terminal-smoke` — create a test-only terminal fixture image
 //! - `orbita-build pack-all --smp-smoke` — create the isolated user-worker test image
-//! - `orbita-build pack-all --load-smoke` — stock desktop plus the I/O workload
+//! - `orbita-build pack-all --load-smoke` — desktop, SDK demos and the I/O workload
+//! - `orbita-build pack-all --workspace-smoke` — stock desktop plus the I/O workload
 //!
 //! The `.orbpkg` files are staged into the ESP (`target/orbita-esp/pkg/`)
 //! by the `dm` build; inside the OS `pkg install <name>` copies them to
@@ -78,6 +79,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--terminal-smoke" => cmd_pack_all(Some(Smoke::Terminal)),
         Some("pack-all") if args.len() == 2 && args[1] == "--smp-smoke" => cmd_pack_all(Some(Smoke::Smp)),
         Some("pack-all") if args.len() == 2 && args[1] == "--load-smoke" => cmd_pack_all(Some(Smoke::Load)),
+        Some("pack-all") if args.len() == 2 && args[1] == "--workspace-smoke" => cmd_pack_all(Some(Smoke::Workspaces)),
         Some("pack-all") if args.len() == 2 && args[1] == "--exit-smoke" => cmd_pack_all(Some(Smoke::ExitHandlers)),
         Some("pack-all") if args.len() == 1 => cmd_pack_all(None),
         Some("pack-all") if args.len() == 2 && args[1] == "--c-smoke" => cmd_pack_all(Some(Smoke::C)),
@@ -85,7 +87,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -279,19 +281,19 @@ fn build_orbexec(name: &str, auto: bool, ring3: bool, elf: &[u8], extra: &str) -
 
 fn pack_one(dir: &Path) {
     let mut collected = Vec::new();
-    pack_one_into(dir, &mut collected);
+    pack_one_into(dir, Some("orbita-pkg"), &mut collected);
 }
 
 /// Pack one app, collecting the bundle bytes for the delivery image.
-fn pack_one_into(dir: &Path, collected: &mut Vec<(String, Vec<u8>)>) {
+fn pack_one_into(dir: &Path, output_subdir: Option<&str>, collected: &mut Vec<(String, Vec<u8>)>) {
     let name = app_name(dir);
     let manifest = fs::read_to_string(dir.join("Cargo.toml")).expect("read app manifest");
     if manifest.lines().any(|line| line.trim() == "rust_std = true") {
-        pack_std(dir, &name, wants_auto_run(dir), Some("orbita-pkg"), collected);
+        pack_std(dir, &name, wants_auto_run(dir), output_subdir, collected);
         return;
     }
     let elf_path = build_app(dir);
-    pack_elf(&name, &elf_path, wants_auto_run(dir), false, Some("orbita-pkg"), collected);
+    pack_elf(&name, &elf_path, wants_auto_run(dir), false, output_subdir, collected);
 }
 
 /// Builds a validated declarative source port. `auto` must remain false for
@@ -432,7 +434,25 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke<'a> { Elf(Option<&'a Path>), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Layout, ExitHandlers }
+enum Smoke<'a> { Elf(Option<&'a Path>), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
+
+// Compact windows are fixtures launched by their exact package paths.
+// Never install the demos into a regular desktop or its I/O benchmark.
+fn sdk_demos(smoke: Option<Smoke<'_>>) -> &'static [&'static str] {
+    match smoke {
+        Some(Smoke::Ui | Smoke::Load) => &["about", "files", "monitor", "settings"],
+        _ => &[],
+    }
+}
+
+fn benchmark_image(smoke: Smoke<'_>) -> &'static str {
+    match smoke {
+        Smoke::Load => "orbita-load-smoke-pkg.img",
+        Smoke::Workspaces => "orbita-workspace-smoke-pkg.img",
+        Smoke::Smp => "orbita-smp-smoke-pkg.img",
+        _ => unreachable!("not a cpu-probe profile"),
+    }
+}
 
 fn profile_names(name: &str, lock: &str) -> Option<(String, String)> {
     if name.is_empty() || name.len() > 32
@@ -491,12 +511,9 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         }
     }
 
-    // Compact layout demos are opt-in fixtures. Only the two legacy
-    // desktop test profiles launch them by an explicit /apps/*.orbpkg path.
-    if matches!(smoke, Some(Smoke::Ui | Smoke::Load)) {
-        for name in ["about", "files", "monitor", "settings"] {
-            candidates.push(root.join("examples/sdk-demos").join(name));
-        }
+    let demos = root.join("examples/sdk-demos");
+    for name in sdk_demos(smoke) {
+        candidates.push(demos.join(name));
     }
 
     // Directory enumeration order is unspecified. Keep the FAT layout stable
@@ -525,7 +542,10 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     }
     if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers)) {
         for dir in candidates {
-            pack_one_into(&dir, &mut packed_files);
+            // Neither the workspace benchmark nor the individual demo
+            // binaries should overwrite the installed stock package directory.
+            let separate = matches!(smoke, Some(Smoke::Workspaces)) || dir.starts_with(&demos);
+            pack_one_into(&dir, (!separate).then_some("orbita-pkg"), &mut packed_files);
             packed += 1;
         }
     }
@@ -583,10 +603,10 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             packed += 1;
             "orbita-layout-smoke-pkg.img"
         }
-        Some(kind @ (Smoke::Smp | Smoke::Load)) => {
+        Some(kind @ (Smoke::Smp | Smoke::Load | Smoke::Workspaces)) => {
             pack_std(&root.join("tests/apps/cpu-probe"), "cpu-probe", false, None, &mut packed_files);
             packed += 1;
-            if matches!(kind, Smoke::Load) { "orbita-load-smoke-pkg.img" } else { "orbita-smp-smoke-pkg.img" }
+            benchmark_image(kind)
         }
         Some(Smoke::Terminal) => {
             pack_std(
@@ -622,7 +642,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::Elf(_) | Smoke::Profile(..) | Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Load | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
+                Smoke::Elf(_) | Smoke::Profile(..) | Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Load | Smoke::Workspaces | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;
@@ -657,6 +677,20 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
 #[cfg(test)]
 mod elf_fixture_tests {
     use super::{profile_names, read_elf_fixture};
+
+    #[test]
+    fn workspace_benchmark_uses_stock_windows_and_a_separate_delivery_image() {
+        use super::{Smoke::*, benchmark_image, sdk_demos};
+        for profile in [None, Some(Workspaces), Some(Smp)] {
+            assert!(sdk_demos(profile).is_empty());
+        }
+        for profile in [Load, Ui] {
+            assert_eq!(sdk_demos(Some(profile)), ["about", "files", "monitor", "settings"]);
+        }
+        assert_eq!(benchmark_image(Workspaces), "orbita-workspace-smoke-pkg.img");
+        assert_eq!(benchmark_image(Load), "orbita-load-smoke-pkg.img");
+        assert_eq!(benchmark_image(Smp), "orbita-smp-smoke-pkg.img");
+    }
 
     #[test]
     fn test_profiles_use_catalog_groups_and_separate_safe_output_paths() {

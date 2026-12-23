@@ -15,6 +15,33 @@ TIMING = ("Orbita OS: gui timings backend=gop frame_samples=256 frame_p95_ms=4.6
 
 
 class TimingReports(unittest.TestCase):
+    def test_diagonal_motion_reverses_and_returns_to_the_captured_title(self):
+        trajectory = qmp["drag_offset"]
+        self.assertEqual([trajectory(i, True) for i in range(0, 121, 30)],
+                         [(0, 0), (60, 60), (120, 0), (60, 60), (0, 0)])
+        for i in range(120):
+            x, y = trajectory(i, True)
+            self.assertEqual(trajectory(i), (x, 0))
+            self.assertEqual(trajectory(i + 120, True), (x, y))
+            nx, ny = trajectory(i + 1, True)
+            self.assertEqual((abs(nx - x), abs(ny - y)), (2, 2))
+
+    def test_switches_while_dragging_require_complete_presentation_and_revision_order(self):
+        def transition(i):
+            mode = "light" if i % 2 else "dark"
+            return (f"Orbita OS: appearance theme={mode} lang=ru revision={i}\r\n"
+                    f"gui change kind=theme value={mode} changed=true "
+                    "prepare_ms=0.1 display_ms=2.0 total_ms=2.1\r\n")
+        timed = qmp["mixed_changes"]
+        log = "".join(transition(i) for i in range(1, 9))
+        changes = timed(log, 2)
+        self.assertEqual([e["phase"] for e in changes], ["drag"] * 8)
+        for bad in [log[:-1], log.replace("changed=true", "changed=false", 1),
+                    log.replace("revision=4", "revision=5"), log + transition(9),
+                    log.replace("value=light", "value=dark", 1)]:
+            with self.assertRaises(AssertionError):
+                timed(bad, 2)
+
     def test_a_late_input_before_the_p95_ring_still_fails_the_strict_gate(self):
         counters = (" frames_over_two=0 frames_over_three=0 gaps_over_two=0 input_batches=300"
                     " inputs_over_one=1 inputs_over_two=1 max_input_ms=48.52 coalesced=72")
@@ -94,6 +121,9 @@ class TimingReports(unittest.TestCase):
         log = "\n".join(instances)
         identities = {name: qmp["workspace_identity"](log, name) for name in qmp["WORKSPACES"]}
         qmp["check_workspaces"](log, identities)
+        for demo in ("monitor", "files", "about", "settings"):
+            with self.assertRaisesRegex(AssertionError, "SDK demo"):
+                qmp["check_workspaces"](log + f"\ndesktop: native window opened {demo} pid=22", identities)
         self.assertIsNone(qmp["workspace_identity"]("desktop: workspace editor pid=3 window=None", "editor"))
         for invalid in [log + "\ndesktop job editor exit=0", log.replace("window=Some(9)", "window=None"),
                         log.replace("calculator pid=4", "calculator pid=2")]:
@@ -309,6 +339,7 @@ for line in reader:
                      [drag, theme, dict(theme, over_60hz=1)],
                      [drag, theme, dict(drag, scenario="pointer", per_s=59.9)],
                      [dict(drag, gap_samples=256, gaps_over_60hz=1), theme],
+                     [dict(drag, boundary_ms=48.12, boundary_late=1), theme],
                      [drag, dict(theme, input_samples=0)]):
             with self.assertRaises(AssertionError):
                 check(rows)

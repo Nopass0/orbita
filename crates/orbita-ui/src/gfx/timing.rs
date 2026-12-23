@@ -247,6 +247,8 @@ pub struct FrameTimings {
     inputs: Samples,
     gaps: Samples,
     last_presentation: Option<f64>,
+    previous_interval: Option<f64>,
+    boundary_gap: f64,
     long_gaps: u32,
     worst_gap: f64,
     total: u32,
@@ -301,6 +303,10 @@ pub struct FrameReport {
     pub gaps_over_60hz: u32,
     /// Longest interval between presentations in ms.
     pub max_gap_ms: f64,
+    /// Seconds from the prior interval's last presentation to this interval's
+    /// first one. Zero before two valid samples. Excluded from the p95 ring
+    /// to keep each period independent, reported for continuous-motion tests.
+    pub boundary_gap: f64,
 }
 
 impl FrameTimings {
@@ -311,11 +317,14 @@ impl FrameTimings {
         let (gaps_over_60hz, max_gap_ms) = (self.long_gaps, self.worst_gap * 1000.);
         let gap = self.gaps.take();
         let tails = core::mem::take(&mut self.tails);
+        let previous = self.last_presentation.or(self.previous_interval);
+        let boundary_gap = self.boundary_gap;
         let (frame, input) = self.take();
+        self.previous_interval = previous;
         let per_second = if elapsed > 0. && elapsed.is_finite() { presented as f64 / elapsed } else { 0. };
         FrameReport {
             tails, presented, per_second, over_60hz, max_ms, frame, input,
-            gap, gaps_over_60hz, max_gap_ms,
+            gap, gaps_over_60hz, max_gap_ms, boundary_gap,
         }
     }
 
@@ -327,6 +336,9 @@ impl FrameTimings {
         if elapsed.is_finite() && elapsed >= 0.0 {
             // A fast frame after a long pause still missed a display
             // opportunity. Measure the gap independently of the frame cost.
+            if let Some(last) = self.previous_interval.take() && end > last {
+                self.boundary_gap = end - last;
+            }
             if let Some(previous) = self.last_presentation.replace(end) && end > previous {
                 let gap = end - previous;
                 self.gaps.push(gap);
@@ -365,6 +377,8 @@ impl FrameTimings {
         self.tails = FrameTails::default();
         self.total = 0;
         self.last_presentation = None;
+        self.previous_interval = None;
+        self.boundary_gap = 0.;
         self.gaps.count = 0;
         self.gaps.cursor = 0;
         self.long_gaps = 0;
@@ -453,6 +467,25 @@ mod tests {
         assert_eq!(queue.submit(19, || true), Ok(()));
         assert_eq!(queue.take_next(), Some(19));
         assert_eq!(queue.take_next(), None);
+    }
+
+    #[test]
+    fn gap_crossing_a_report_boundary_survives_an_empty_report_and_fast_followups() {
+        let mut t = FrameTimings::default();
+        t.presented(FrameStamp::new(1., None), 1.001);
+        assert_eq!(t.close_interval(1.).boundary_gap, 0.);
+        assert_eq!(t.close_interval(1.).boundary_gap, 0.);
+        t.presented(FrameStamp::new(2., None), f64::NAN);
+        for i in 0..300 {
+            let start = 2.1 + i as f64 * 0.008;
+            t.presented(FrameStamp::new(start, None), start + 0.001);
+        }
+        let report = t.close_interval(3.);
+        assert_eq!(report.gaps_over_60hz, 0);
+        assert!((report.boundary_gap - 1.1).abs() < 0.000001);
+        t.take();
+        t.presented(FrameStamp::new(5., None), 5.001);
+        assert_eq!(t.close_interval(1.).boundary_gap, 0.);
     }
 
     #[test]

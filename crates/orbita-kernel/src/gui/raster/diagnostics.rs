@@ -127,7 +127,7 @@ impl Report {
     fn write(self) {
         let f = self.frame;
         orbita_std::println!(
-            "Orbita OS: gui budget presented={} per_s={:.1} over_60hz={} max_ms={:.2} gap_samples={} gap_p95_ms={:.2} gaps_over_60hz={} max_gap_ms={:.2} frames_over_two={} frames_over_three={} gaps_over_two={} input_batches={} inputs_over_one={} inputs_over_two={} max_input_ms={:.2} coalesced={}",
+            "Orbita OS: gui budget presented={} per_s={:.1} over_60hz={} max_ms={:.2} gap_samples={} gap_p95_ms={:.2} gaps_over_60hz={} max_gap_ms={:.2} frames_over_two={} frames_over_three={} gaps_over_two={} input_batches={} inputs_over_one={} inputs_over_two={} max_input_ms={:.2} coalesced={} boundary_ms={:.2} boundary_late={}",
             f.presented,
             f.per_second,
             f.over_60hz,
@@ -143,7 +143,9 @@ impl Report {
             f.tails.inputs_over_one,
             f.tails.inputs_over_two,
             f.tails.max_input_ms,
-            f.tails.coalesced
+            f.tails.coalesced,
+            f.boundary_gap * 1000.,
+            u8::from(f.boundary_gap > 1. / 60.)
         );
         orbita_std::println!(
             "Orbita OS: gui stats updates_per_s={:.0} ui_ms={:.2} guest_render_ms={:.2}",
@@ -162,7 +164,7 @@ impl Report {
         let stats = self.stats;
         if stats.frames != 0 {
             orbita_std::println!(
-                "Orbita OS: gui raster frames={} parallel={} window_hits={} window_misses={} pixels_avg={} pixels_max={} cursor_only={} exchanges={} full_exchanges={} preview_checks={} preview_jobs={} preview_free_kib={} exchange_pixels_avg={}",
+                "Orbita OS: gui raster frames={} parallel={} window_hits={} window_misses={} pixels_avg={} pixels_max={} cursor_only={} exchanges={} full_exchanges={} preview_checks={} preview_jobs={} preview_free_kib={} exchange_pixels_avg={} layer_exchanges={}",
                 stats.frames,
                 stats.parallel,
                 stats.hits,
@@ -178,7 +180,8 @@ impl Report {
                 stats
                     .exchange_pixels
                     .checked_div(stats.exchanges)
-                    .unwrap_or(0)
+                    .unwrap_or(0),
+                stats.layer_exchanges
             );
         }
         if let Some((p95, worst)) = self.phases {

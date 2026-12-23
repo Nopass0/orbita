@@ -9,6 +9,35 @@ struct Command {
     bounds: Rect,
 }
 
+// Changing distant controls (for example a title glyph and a sidebar
+// switch) must not dirty every pixel between them. Keep a small, bounded
+// set of regions on the stack. A miss can still use the full replay.
+#[derive(Default)]
+struct Repairs {
+    regions: [Rect; 4],
+    count: usize,
+}
+
+impl Repairs {
+    fn add(&mut self, r: Rect) {
+        let area = |r: Rect| r.w * r.h;
+        let mut best = (0, f32::MAX);
+        for (i, &old) in self.regions[..self.count].iter().enumerate() {
+            let extra = area(old.union(&r)) - area(old) - area(r);
+            if extra < best.1 { best = (i, extra); }
+        }
+        if self.count < self.regions.len() && best.1 > 512. {
+            self.regions[self.count] = r;
+            self.count += 1;
+        } else {
+            let old = &mut self.regions[best.0];
+            *old = old.union(&r);
+        }
+    }
+
+    fn areas(&self) -> &[Rect] { &self.regions[..self.count] }
+}
+
 pub(super) struct Surface {
     pub start: usize,
     pub end: usize,
@@ -136,21 +165,49 @@ pub(super) struct Cache {
     content: Vec<Command>,
     atlas: u32,
     rows: Range<usize>,
+    width: usize,
     pixels: Vec<u32>,
+    #[cfg(test)]
+    written: usize,
     pub(super) hits: usize,
     pub(super) misses: usize,
 }
 
 impl Cache {
+    // Window-local row j always lives in slot j % capacity. During vertical
+    // motion the visible rows form a sliding interval. Its two ends can
+    // wrap, but no two rows in that interval share a slot. Populate new
+    // rows only after reading all the old ones needed by this frame.
+    fn save(
+        &mut self,
+        target: &[u32],
+        rows: Rows,
+        (x, y): (usize, usize),
+        vertical: Range<usize>,
+        horizontal: Range<usize>,
+    ) {
+        if vertical.is_empty() || horizontal.is_empty() { return; }
+        let slots = self.pixels.len() / self.width;
+        let start = horizontal.start;
+        let count = horizontal.len();
+        for j in vertical {
+            let src = rows.at(y + j) + x + start;
+            let dst = (j % slots) * self.width + start;
+            self.pixels[dst..dst + count].copy_from_slice(&target[src..src + count]);
+            #[cfg(test)]
+            { self.written += count; }
+        }
+    }
+
     // A subpixel icon position or a changing clock can alter just a few
     // primitives during translation. Replay their old and new bounds on top
     // of the opaque fill. Leave translucent corner pixels to the normal pass.
-    fn repair(&self, s: &Surface, first: usize, end: usize) -> Option<Rect> {
+    fn repair(&self, s: &Surface, first: usize, end: usize) -> Option<Repairs> {
         if self.content.len() != s.content.len() || self.content[0].key != s.content[0].key {
             return None;
         }
         let band = Rect::new(0., first as f32, s.rect.w, (end - first) as f32);
-        let mut dirty = Rect::ZERO;
+        let mut dirty = Repairs::default();
         for (old, new) in self.content.iter().zip(&s.content) {
             if old.key == new.key {
                 continue;
@@ -163,15 +220,11 @@ impl Cache {
                 if r.is_empty() {
                     continue;
                 }
-                dirty = if dirty.is_empty() { r } else { dirty.union(&r) };
+                dirty.add(r);
             }
         }
-        let c = s.corner as f32;
-        if !dirty.is_empty()
-            && (dirty.w * dirty.h > band.w * band.h * 0.5
-                || ((dirty.x < c || dirty.right() > s.rect.w - c)
-                    && (dirty.y < c || dirty.bottom() > s.rect.h - c)))
-        {
+        let area: f32 = dirty.areas().iter().map(|r| r.w * r.h).sum();
+        if area > band.w * band.h * 0.5 {
             return None;
         }
         Some(dirty)
@@ -197,21 +250,24 @@ impl Cache {
         let current = visible.y as usize - y..visible.bottom() as usize - y;
         let first = self.rows.start.max(current.start);
         let end = self.rows.end.min(current.end);
-        let len = current.len() * w;
-        if self
-            .pixels
-            .try_reserve_exact(len.saturating_sub(self.pixels.len()))
-            .is_err()
-            || self
-                .content
-                .try_reserve_exact(s.content.len().saturating_sub(self.content.len()))
-                .is_err()
-        {
+        let slots = if self.width == w { self.pixels.len() / w } else { 0 };
+        // Grow the two partial boundary bands in small increments. The
+        // upper bound is still one window-width strip per visible band.
+        let mut capacity = if slots < current.len() {
+            (current.len() + 15).min(h).min(band.h as usize)
+        } else { slots };
+        if self.pixels.try_reserve_exact((capacity * w).saturating_sub(self.pixels.len())).is_err() {
+            capacity = current.len();
+            if self.pixels.try_reserve_exact((capacity * w).saturating_sub(self.pixels.len())).is_err() {
+                return false;
+            }
+        }
+        if self.content.try_reserve_exact(s.content.len().saturating_sub(self.content.len())).is_err() {
             return false;
         }
         paint(target, damage, from..s.start + 1);
         let fill = s.start + 1..s.end;
-        if first < end
+        if slots != 0 && first < end
             && self.atlas == atlas
             && let Some(repair) = self.repair(s, first, end)
         {
@@ -222,7 +278,7 @@ impl Cache {
                 } else {
                     0
                 };
-                let src = (j - self.rows.start) * w;
+                let src = (j % slots) * w;
                 let dst = rows.at(y + j) + x;
                 target[dst + inset..dst + w - inset]
                     .copy_from_slice(&self.pixels[src + inset..src + w - inset]);
@@ -248,27 +304,28 @@ impl Cache {
                 patch(0, a, s.corner, b);
                 patch(w - s.corner, a, w, b);
             }
-            if !repair.is_empty() {
-                patch(
-                    repair.x as usize,
-                    repair.y as usize,
-                    repair.right() as usize,
-                    repair.bottom() as usize,
-                );
+            for r in repair.areas() {
+                let (l, t, right, bottom) = (r.x as usize, r.y as usize,
+                    r.right() as usize, r.bottom() as usize);
+                // Translucent corners were already replayed over the lower
+                // scene. Repair only the opaque core, even if a changed
+                // primitive straddles both the corner and a straight edge.
+                let (a, b) = (l.max(s.corner), right.min(w - s.corner));
+                patch(a, t, b, bottom.min(s.corner));
+                patch(l, t.max(s.corner), right, bottom.min(h - s.corner));
+                patch(a, t.max(h - s.corner), b, bottom);
             }
-            if self.rows == current {
-                if !repair.is_empty() {
-                    // Unchanged vertical extent means all rows are already
-                    // cached. Refresh only the label or icon that changed.
-                    let start = repair.x as usize;
-                    let width = repair.w as usize;
-                    for j in repair.y as usize..repair.bottom() as usize {
-                        let src = rows.at(y + j) + x + start;
-                        let dst = (j - current.start) * w + start;
-                        self.pixels[dst..dst + width].copy_from_slice(&target[src..src + width]);
-                    }
+            if slots == capacity {
+                self.save(target, rows, (x, y), current.start..first, 0..w);
+                self.save(target, rows, (x, y), end..current.end, 0..w);
+                for r in repair.areas() {
+                    self.save(target, rows, (x, y), r.y as usize..r.bottom() as usize,
+                              r.x as usize..r.right() as usize);
+                }
+                if self.rows != current || !repair.areas().is_empty() {
                     self.content.clone_from(&s.content);
                 }
+                self.rows = current;
                 return true;
             }
         } else {
@@ -277,12 +334,9 @@ impl Cache {
         }
         self.content.clone_from(&s.content);
         self.atlas = atlas;
-        self.pixels.resize(len, 0);
-        for j in current.clone() {
-            let src = rows.at(y + j) + x;
-            let dst = (j - current.start) * w;
-            self.pixels[dst..dst + w].copy_from_slice(&target[src..src + w]);
-        }
+        self.width = w;
+        self.pixels.resize(capacity * w, 0);
+        self.save(target, rows, (x, y), current.clone(), 0..w);
         self.rows = current;
         true
     }
@@ -299,6 +353,42 @@ mod tests {
         tokens::text,
     };
     use alloc::{vec, vec::Vec};
+
+    #[test]
+    fn vertical_motion_wraps_rows_and_writes_only_new_scanlines_in_each_direction() {
+        let (width, height, first, lines, stride) = (300u32, 260u32, 100usize, 41usize, 311usize);
+        let mut renderer = SoftRenderer::new(width, height);
+        let mut scratch = RasterScratch::default();
+        let mut painter = Painter::new();
+        let mut actual = vec![42; stride * lines];
+        let mut expected = vec![42; stride * height as usize];
+        let mut previous = None;
+        for (step, y) in [8usize, 11, 30, 54, 68, 59, 29, 11, 8, 8].into_iter().enumerate() {
+            let x = 17. + step as f32 * 2.;
+            let panel = Rect::new(x, y as f32, 236., 174.);
+            painter.begin_frame(width, height, 1., Color::BLACK);
+            let start = painter.instance_count();
+            painter.shadow(panel, 9., Shadow::new(0., 4., 12., -4., Color::BLACK));
+            painter.rect(panel, 9., Paint::Solid(Color::WHITE));
+            for i in 0..16 {
+                let stripe = Rect::new(x + 9., y as f32 + 8. + i as f32 * 10., 189., 7.);
+                painter.rect(stripe, 2., Paint::Solid(Color::rgb_hex(0x0f0309 * i)));
+            }
+            painter.window_surface(start);
+            painter.end_frame();
+            let (frame, atlas) = (painter.frame(), &painter.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            scratch.window.written = 0;
+            renderer.paint_rows(frame, atlas, &damage, first, &mut actual, stride, &mut scratch);
+            SoftRenderer::new(width, height).render(frame, atlas, &mut expected, stride);
+            assert!(actual == expected[first * stride..(first + lines) * stride], "step {step}");
+            let added = previous.map_or(lines, |old| y.abs_diff(old));
+            assert_eq!(scratch.window.written, 236 * added, "step {step}");
+            assert_eq!(scratch.window.pixels.len(), 236 * lines);
+            previous = Some(y);
+        }
+        assert_eq!(scratch.take_window_stats(), (9, 1));
+    }
 
     #[test]
     fn translated_photos_reuse_only_matching_media_in_each_band() {
@@ -384,6 +474,38 @@ mod tests {
                 assert_eq!(first, icon);
             }
         }
+    }
+
+    #[test]
+    fn distant_edits_near_translucent_corners_never_replay_the_whole_window_twice() {
+        let mut p = Painter::new();
+        let (w, h) = (492usize, 298usize);
+        let mut renderer = SoftRenderer::new(w as u32, h as u32);
+        let mut actual = vec![0; w * h];
+        let mut reference = actual.clone();
+        let mut scratch = RasterScratch::default();
+        for i in 0..5 {
+            let dx = 20. + 5. * i as f32;
+            let panel = Rect::new(dx, 29., 415., 206.);
+            p.begin_frame(w as u32, h as u32, 1., Color::rgb_hex(0x2353a2));
+            let start = p.instance_count();
+            p.shadow(panel, 16., Shadow::new(0., 4., 14., -3., Color::BLACK));
+            p.rect(panel, 16., Paint::Solid(Color::WHITE));
+            let shade = Color::hex(if i % 2 == 0 { 0x80e55a70 } else { 0x2176de93 });
+            for (x, y) in [(1., 1.), (385., 2.), (1., 178.), (385., 178.), (197., 107.)] {
+                p.rect(Rect::new(dx + x, panel.y + y, 27., 25.), 3., Paint::Solid(shade));
+            }
+            p.window_surface(start);
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            scratch.window.written = 0;
+            renderer.paint_rows(frame, atlas, &damage, 0, &mut actual, w, &mut scratch);
+            SoftRenderer::new(w as u32, h as u32).render(frame, atlas, &mut reference, w);
+            assert!(actual == reference, "moving frame {i}");
+            if i > 0 { assert!(scratch.window.written < 415 * 206 / 2); }
+        }
+        assert_eq!(scratch.take_window_stats(), (4, 1));
     }
 
     #[test]

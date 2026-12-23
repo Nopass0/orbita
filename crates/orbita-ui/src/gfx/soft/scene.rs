@@ -9,8 +9,27 @@ use core::mem::swap;
 pub struct SavedScene {
     pub(super) renderer: SoftRenderer,
     pixels: Vec<Vec<u32>>,
+    layers: Vec<Layers>,
     pub(super) displayed: bool,
     completed_layout: Option<u64>,
+}
+
+// Keep scene-dependent rows with their owning display list. Brush, grain,
+// shadow and stroke scratch remain with the worker, as do its counters.
+#[derive(Default)]
+struct Layers {
+    lower: super::layer::Retained,
+    window: super::window::Cache,
+}
+
+impl Layers {
+    fn exchange(&mut self, scratch: &mut RasterScratch) {
+        let (hits, misses) = scratch.take_window_stats();
+        swap(&mut self.lower, &mut scratch.layer);
+        swap(&mut self.window, &mut scratch.window);
+        scratch.window.hits = hits;
+        scratch.window.misses = misses;
+    }
 }
 
 /// Immutable inputs for a requested wallpaper or a predicted opposite theme.
@@ -506,6 +525,81 @@ mod tests {
     }
 
     #[test]
+    fn alternating_photo_drag_preserves_band_rows_edits_and_counters_within_budget() {
+        use crate::{gfx::bitmap::BitmapWallpaper, tokens::{DARK, LIGHT}};
+        use alloc::sync::Arc;
+        const W: usize = 493;
+        const H: usize = 303;
+        let photo = Arc::new(BitmapWallpaper::from_rgb24(1, 1, &[21, 65, 155]).unwrap());
+        let mut p = Painter::new();
+        let draw = |p: &mut Painter, theme: Theme, i: f32| {
+            p.begin_frame(W as u32, H as u32, 1., theme.surface_base);
+            p.begin_cached(16);
+            p.bitmap_background(photo.clone());
+            p.end_cached();
+            let shadow = crate::shell::window_shadow(theme.mode, 1.);
+            let lower = Rect::new(95., 51., 334., 205.);
+            p.shadow(lower, 13., shadow);
+            p.rect(lower, 13., Paint::Solid(theme.surface_sunken));
+            let start = p.instance_count();
+            let front = Rect::new(34. + 13. * i, 19. + 8. * i, 313., 214.);
+            p.shadow(front, 12., shadow);
+            p.rect(front, 12., Paint::Solid(theme.surface_raised));
+            p.rect(Rect::new(front.x + 52. + i, front.y + 38., 41., 14.),
+                3., Paint::Solid(theme.ink));
+            p.window_surface(start);
+            p.end_frame();
+        };
+        let plan = Bands::new(H, 2);
+        for retain in [false, true] {
+            let mut active = SoftRenderer::new(W as u32, H as u32);
+            let mut bands = (0..plan.count())
+                .map(|i| (vec![0; plan.rows(i).len() * W], RasterScratch::default()))
+                .collect::<Vec<_>>();
+            let paint = |r: &mut SoftRenderer, p: &Painter, bands: &mut [(Vec<u32>, RasterScratch)]| {
+                let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+                let damage = r.prepare_frame(frame, atlas);
+                let mut reference = vec![0; W * H];
+                SoftRenderer::new(W as u32, H as u32).render(frame, atlas, &mut reference, W);
+                for (i, (pixels, scratch)) in bands.iter_mut().enumerate() {
+                    let rows = plan.rows(i);
+                    r.paint_rows(frame, atlas, &damage, rows.start, pixels, W, scratch);
+                    assert!(pixels[..] == reference[rows.start * W..rows.end * W]);
+                }
+            };
+            draw(&mut p, DARK, 0.);
+            paint(&mut active, &p, &mut bands);
+            let mut spare = SavedScene::for_bitmap(&active, p.frame(), LIGHT).unwrap();
+            let snap = spare.preview(p.frame(), &p.fonts.atlas, DARK, LIGHT, 16, usize::MAX).unwrap();
+            let free = if retain { usize::MAX } else { HEAP_RESERVE + 4 * W * H };
+            assert!(spare.precompose(snap, 2, free, || false));
+            assert_eq!(spare.layers.len() == plan.count(), retain);
+            for i in 1..=6 {
+                draw(&mut p, if i % 2 == 0 { DARK } else { LIGHT }, i as f32);
+                assert!(spare.exchange(16, &mut active, &mut bands, |b| &mut b.0, 0));
+                let swapped = spare.exchange_layers(&mut bands, |b| &mut b.1, || {
+                    assert!(!retain, "warm switches must not walk the heap");
+                    0
+                });
+                assert_eq!(swapped, retain);
+                paint(&mut active, &p, &mut bands);
+            }
+            for (_, scratch) in &mut bands {
+                assert_eq!(scratch.take_window_stats(), if retain { (6, 1) } else { (0, 7) });
+            }
+            spare.trim_layers(|| HEAP_RESERVE);
+            assert_eq!(spare.layers.len() == plan.count(), retain);
+            spare.trim_layers(|| HEAP_RESERVE - 1);
+            spare.trim_layers(|| panic!("no cache left"));
+            assert!(spare.layers.is_empty());
+            draw(&mut p, LIGHT, 7.);
+            assert!(spare.exchange(16, &mut active, &mut bands, |b| &mut b.0, 0));
+            assert!(!spare.exchange_layers(&mut bands, |b| &mut b.1, || 0));
+            paint(&mut active, &p, &mut bands);
+        }
+    }
+
+    #[test]
     fn cold_photo_switch_survives_busy_workers_and_preserves_the_back_buffer_on_failure() {
         use crate::{gfx::bitmap::BitmapWallpaper, tokens::{DARK, LIGHT}};
         use alloc::sync::Arc;
@@ -681,6 +775,7 @@ impl SavedScene {
         Self {
             renderer,
             pixels: Vec::new(),
+            layers: Vec::new(),
             displayed: false,
             completed_layout: None,
         }
@@ -750,24 +845,32 @@ impl SavedScene {
         let plan = Bands::new(preview.frame.height as usize, workers);
         let width = preview.frame.width as usize;
         let lengths = (0..plan.count()).map(|i| plan.rows(i).len() * width);
-        if !self.pixels.iter().map(Vec::len).eq(lengths.clone())
-            && !self.allocate(lengths, free_bytes)
-        {
+        let alloc = !self.pixels.iter().map(Vec::len).eq(lengths.clone());
+        if alloc && !self.allocate(lengths, free_bytes) {
             return false;
         }
         // A complete projection already has matching history and band
         // pixels. Reconcile only changed windows when their positions move.
         // Fresh allocations and interrupted work retain force_full.
         self.completed_layout = None;
+        let opposite = preview.palette.is_some();
         preview.recolor();
         let (frame, atlas) = (&preview.frame, &preview.atlas);
-        let damage = self.renderer.prepare(frame, atlas, false, |_| {});
+        let size = width * frame.height as usize;
+        let retain = opposite && frame.bitmap_background.is_some()
+            && frame.foreground.is_some()
+            && self.reserve_layers(|| free_bytes.saturating_sub(if alloc { 4 * size } else { 0 }));
+        let damage = self.renderer.prepare(frame, atlas, retain, |_| {});
         let mut scratch = RasterScratch::default();
+        if retain {
+            scratch.layer_budget = Some(size);
+        }
         for (i, pixels) in self.pixels.iter_mut().enumerate() {
             if cancel() {
                 self.renderer.force_full = true;
                 return false;
             }
+            if retain { self.layers[i].exchange(&mut scratch); }
             self.renderer.paint_rows(
                 frame,
                 atlas,
@@ -777,6 +880,7 @@ impl SavedScene {
                 width,
                 &mut scratch,
             );
+            if retain { self.layers[i].exchange(&mut scratch); }
         }
         self.completed_layout = ThemePreview::layout_key(frame);
         true
@@ -787,6 +891,7 @@ impl SavedScene {
         lengths: impl ExactSizeIterator<Item = usize>,
         free_bytes: usize,
     ) -> bool {
+        self.layers.clear();
         self.pixels.clear();
         self.completed_layout = None;
         self.renderer.force_full = true;
@@ -811,6 +916,51 @@ impl SavedScene {
             self.pixels.clear();
         }
         ok
+    }
+
+    fn reserve_layers(&mut self, free_bytes: impl FnOnce() -> usize) -> bool {
+        let count = self.pixels.len();
+        if count == 0 { return false; }
+        if self.layers.len() == count { return true; }
+        // At most one screen for the lower windows and one for the
+        // foreground, divided into non-overlapping strips. The pixels
+        // themselves use fallible allocation on demand, as on first draw.
+        let size = self.renderer.width as usize * self.renderer.height as usize;
+        if size > MAX_CACHE_PIXELS || free_bytes() < HEAP_RESERVE + 512 * 1024 + 8 * size
+            || self.layers.try_reserve_exact(count).is_err()
+        {
+            return false;
+        }
+        self.layers.resize_with(count, Layers::default);
+        true
+    }
+
+    /// Drop inactive window rows on a low-memory idle check. The scene's
+    /// display pixels and history remain usable on the very next exchange.
+    pub fn trim_layers(&mut self, free_bytes: impl FnOnce() -> usize) {
+        if !self.layers.is_empty() && free_bytes() < HEAP_RESERVE {
+            self.layers.clear();
+        }
+    }
+
+    /// After a successful photo theme exchange, also exchange retained
+    /// window rows for all bands in the same order. Only the first use
+    /// consults the heap, and a failed reservation keeps single-scene
+    /// caching. Returns whether the caches were exchanged. Every reused
+    /// row is still checked against the real frame.
+    pub fn exchange_layers<B>(
+        &mut self,
+        bands: &mut [B],
+        scratch: fn(&mut B) -> &mut RasterScratch,
+        free_bytes: impl FnOnce() -> usize,
+    ) -> bool {
+        if bands.len() != self.pixels.len() || !self.reserve_layers(free_bytes) {
+            return false;
+        }
+        for (saved, band) in self.layers.iter_mut().zip(bands) {
+            saved.exchange(scratch(band));
+        }
+        true
     }
 
     /// Switch to a prepared scene, storing the old surface without copying.

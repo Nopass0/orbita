@@ -268,9 +268,11 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
         (renderer.background_key(), SavedScene::new(renderer))
     };
     let mut last_clear = None;
-    let prewarm = std::env::args().any(|arg| arg == "--prewarm");
+    let diagonal = std::env::args().any(|arg| arg == "--diagonal");
+    let mixed = std::env::args().any(|arg| arg == "--switch-during-drag");
+    let prewarm = mixed || std::env::args().any(|arg| arg == "--prewarm");
     let verify = std::env::args().any(|arg| arg == "--verify");
-    let tablet = std::env::args().any(|arg| arg == "--tablet");
+    let tablet = diagonal || mixed || std::env::args().any(|arg| arg == "--tablet");
     let capture = tablet || std::env::args().any(|arg| arg == "--capture");
     let updates = std::env::args().any(|arg| arg == "--updates");
     let mut reference =
@@ -304,12 +306,15 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
                 origin
             };
             let mut event = input(time, x + 96.);
+            let dy = if name == "drag" && diagonal {
+                (30 - (i % 60 - 30i32).abs()) as f32 * 2.
+            } else { 0. };
             if tablet {
                 // QMP abs axis -> virtio tablet -> logical screen coordinates.
                 let abs = |v: f32, size: usize| {
                     (v * scale * 32767. / size as f32).round() / 32767. * size as f32 / scale
                 };
-                event.mouse = Some(Vec2::new(abs(x + 96., WIDTH), abs(89., HEIGHT)));
+                event.mouse = Some(Vec2::new(abs(x + 96., WIDTH), abs(89. + dy, HEIGHT)));
             }
             if name == "pointer" {
                 event.mouse = Some(Vec2::new(305. + i as f32 * 8., 190. + i as f32 * 4.));
@@ -321,11 +326,18 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
             } else {
                 desktop.windows.last_mut().unwrap().rect.x = x;
             }
-            desktop.settings.mode = if name == "theme" && i % 2 != 0 {
-                ThemeMode::Light
+            if mixed && name == "drag" && i > 0 {
+                if i % 15 == 0 {
+                    let mods = orbita_ui::Modifiers { ctrl: true, alt: true, ..Default::default() };
+                    for down in [true, false] {
+                        event.keys.push(orbita_ui::KeyEvent { key: orbita_ui::Key::Char('m'), down, mods });
+                    }
+                }
             } else {
-                ThemeMode::Dark
-            };
+                desktop.settings.mode = if name == "theme" && i % 2 != 0 {
+                    ThemeMode::Light
+                } else { ThemeMode::Dark };
+            }
             if name != "pointer"
                 && let App::Native(monitor) = &mut desktop.windows[0].app
             {
@@ -336,10 +348,9 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
             desktop.frame(&event);
             let recorded = Instant::now();
             if capture {
-                assert!(
-                    (desktop.windows.last().unwrap().rect.x - x).abs() <= 0.06,
-                    "pointer capture lost on frame {i}"
-                );
+                let rect = desktop.windows.last().unwrap().rect;
+                assert!((rect.x - x).abs() <= 0.06 && (rect.y - 68. - dy).abs() <= 0.06,
+                        "pointer capture lost on frame {i}, window at {rect:?}");
             }
             time += period;
             let p = &desktop.ui.p;
@@ -365,6 +376,9 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
                     |band| &mut band.get_mut().unwrap().0,
                     usize::MAX
                 ));
+                if frame.bitmap_background.is_some() {
+                    other.exchange_layers(&mut bands, |band| &mut band.get_mut().unwrap().1, || usize::MAX);
+                }
                 switched += 1;
             }
             let damage = current.prepare_frame(frame, atlas);
@@ -488,6 +502,9 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
         if name == "theme" && prewarm {
             assert_eq!(switched, frames, "each warm switch must reuse its scene");
             println!("exchange_pixels_avg={}", switch_pixels / switched as usize);
+        }
+        if name == "drag" && mixed {
+            assert_eq!(switched, frames / 15, "every theme chord should switch the active scene");
         }
         let (mut hits, mut misses) = (0, 0);
         for b in &mut bands {

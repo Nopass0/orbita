@@ -268,6 +268,7 @@ def check_deadlines(samples, changes=()):
             assert row["input_batches"] >= row["input_samples"] and row["inputs_over_one"] == 0, row
         if row["scenario"] in ("drag", "pointer"):
             assert row["per_s"] >= 60, row
+            assert not row.get("boundary_late"), row
             if "gaps_over_60hz" in row:
                 assert row["gap_samples"] and row["gaps_over_60hz"] == 0, row
 
@@ -298,6 +299,23 @@ def check_appearance(changes, requested):
     assert [mode for mode, _ in changes] == requested, (changes, requested)
     for (_, previous), (_, current) in zip(changes, changes[1:]):
         assert current == (previous + 1) % (1 << 32), (previous, current)
+
+
+def drag_offset(i, diagonal=False):
+    """Horizontal motion plus two vertical direction reversals per 120 moves."""
+    dx = (60 - abs(i % 120 - 60)) * 2
+    dy = (30 - abs(i % 60 - 30)) * 2 if diagonal else 0
+    return dx, dy
+
+
+def mixed_changes(log, count):
+    """Require all four hotkeys per interval to have reached the GOP in order."""
+    expected = ["light", "dark", "light", "dark"] * count
+    check_appearance(appearance_changes(log), expected)
+    events = displayed_changes(log)
+    assert [(e["kind"], e["value"], e["changed"]) for e in events] == [
+        ("theme", mode, True) for mode in expected], events
+    return [dict(event, phase="drag") for event in events]
 
 
 def check_markers(log, requested):
@@ -334,6 +352,8 @@ def check_workspaces(log, identities):
     windows = [identity[1] for identity in identities.values() if len(identity) > 1]
     assert min(pids) > 0 and len(set(pids)) == len(pids), identities
     assert len(set(windows)) == len(windows), identities
+    assert not re.search(r"desktop: native window opened (?:monitor|about|settings|files) ", log), (
+        "SDK demo was mounted during workspace measurement")
     for name, identity in identities.items():
         assert workspace_identity(log, name) == identity, (name, identity)
         assert f"desktop job {name} exit=" not in log, f"{name} exited during measurement"
@@ -394,7 +414,8 @@ def guest_qmp(argv, loopback=False):
 
 def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
              wallpaper=None, count=1, strict=False, pointer=False, delay_ms=3, transport="stdio", photo_fit=False,
-             wallpaper_roundtrips=0, resolution="1920x1080", workspaces=False, wakeups=(), virgl=False):
+             wallpaper_roundtrips=0, resolution="1920x1080", workspaces=False, wakeups=(), virgl=False,
+             diagonal=False, mixed=False):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
@@ -655,12 +676,18 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                                          lambda: len(complete_rows(read_serial(serial))))
             start = next_poll = interval_start = time.monotonic()
             dispatches = []
-            steps = completed = 0
+            steps = completed = toggles = 0
             while time.monotonic() - start < 30 + 5 * count:
                 dispatches.append(time.monotonic())
                 step(n)
                 n += 1
                 steps += 1
+                # Keep the button down. Sending a key is asynchronous and
+                # must never pause motion to wait for the new scene.
+                if (mixed and label == "drag" and toggles < 4
+                        and time.monotonic() - interval_start >= .35 + .7 * toggles):
+                    keys("ctrl", "alt", "m", delay=0)
+                    toggles += 1
                 # Reading and reparsing a long UTF-8 serial log after every
                 # mouse event can become the bottleneck on a busy host.
                 now = time.monotonic()
@@ -674,6 +701,10 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                     row = rows[number]
                     assert row["input_samples"] and "panic" not in log.lower(), row
                     result = dict(row, scenario=label, steps=steps, interval=completed + 1)
+                    if mixed and label == "drag":
+                        assert toggles == 4, f"timing interval ended after {toggles} theme hotkeys"
+                        result["theme_hotkeys"] = toggles
+                        toggles = 0
                     result["runner_wakeup_delay"] = runner_delays(wakeups, interval_start, now)
                     interval_start = now
                     if label != "theme":
@@ -716,8 +747,26 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             shifted = capture("shifted")
             assert patch(shifted, (sx, sy)) != before_drag, "window stayed in place"
         move(sx + 96, sy + 21)
-        sample("drag", lambda i: move(sx + 96 + (60 - abs(i % 120 - 60)) * 2,
-                                      sy + 21, delay_ms / 1000))
+        mixed_start = len(read_serial(serial))
+
+        def drag(i):
+            dx, dy = drag_offset(i, diagonal)
+            move(sx + 96 + dx, sy + 21 + dy, delay_ms / 1000)
+
+        sample("drag", drag)
+        if mixed:
+            log = wait_for(serial, 8, lambda s: len(displayed_changes(s[mixed_start:])) >= count * 4,
+                           "theme presentation during drag")
+            events = mixed_changes(log[mixed_start:], count)
+            changes.extend(events)
+            print("switches during drag", [e["total_ms"] for e in events], flush=True)
+        if (mixed or diagonal) and not virgl:
+            # The chord must not cancel pointer capture. Require motion in
+            # both directions after the sample, before releasing the button.
+            move(sx + 96, sy + 21)
+            home = patch(capture("drag-home"), (sx, sy))
+            move(sx + 216, sy + 21 + (60 if diagonal else 0))
+            assert patch(capture("drag-far"), (sx, sy)) != home, "lost title capture after motion"
         move(sx + 96, sy + 21)
         button(False)
 
@@ -791,6 +840,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         (out / "metrics.json").write_text(json.dumps({
             "resolution": resolution, "scale": screen.scale, "backend": backend,
             "wallpaper": wallpaper, "load": load, "delay_ms": delay_ms,
+            "diagonal": diagonal, "switch_during_drag": mixed,
             "wallpaper_roundtrips": wallpaper_roundtrips,
             "qmp": transport, "samples": samples, "changes": changes,
             "monitor_updates": updates, "photo_samples": checked,
@@ -853,7 +903,9 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
     wait("lang=en", offset)
     command("run hello")
     wait("app hello exited with code 0", offset)
-    command("bg settings")
+    # The short name launches the full Preferences workspace. This part
+    # of the SDK smoke deliberately exercises the compact test fixture.
+    command("bg /apps/settings.orbpkg")
     wait("desktop: native window opened settings pid=", offset)
     capture("reopened")
     keys("ctrl", "w")
@@ -882,7 +934,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
     keys("ctrl", "alt", "t")
     time.sleep(.7)
     offset = len(read_serial(serial))
-    command("bg settings")
+    command("bg /apps/settings.orbpkg")
     wait("desktop: native window opened settings pid=", offset)
     time.sleep(.6)
     keys("i")
@@ -906,7 +958,7 @@ def main():
     mode.add_argument("--smp", action="store_true",
                       help="verify two cpu-probe processes on a normal kernel")
     mode.add_argument("--load", action="store_true",
-                      help="measure with two concurrent 64 KiB readers, requires --load-smoke image")
+                      help="measure with two concurrent 64 KiB readers, use --workspace-smoke for workspaces")
     mode.add_argument("--persistence", action="store_true",
                         help="boot a normal kernel twice on the same disposable disk")
     parser.add_argument("--wallpaper", choices=("lagoon", "dawn", "orbit", "alpine"),
@@ -919,6 +971,10 @@ def main():
                         help="also move the pointer across windows and require cursor-only redraws")
     parser.add_argument("--workspaces", action="store_true",
                         help="start the current six apps on a normal kernel and click real Settings controls")
+    parser.add_argument("--diagonal", action="store_true",
+                        help="cross raster bands while dragging the window")
+    parser.add_argument("--switch-during-drag", action="store_true",
+                        help="switch the theme four times in every GOP drag interval using Ctrl+Alt+M")
     parser.add_argument("--virgl-submit", action="store_true",
                         help="time VirGL command submission on an EGL headless device, requires --workspaces")
     parser.add_argument("--drag-delay-ms", type=int, choices=range(0, 21), default=3,
@@ -931,6 +987,8 @@ def main():
                         help="use a local socket for Windows timing runs, stdio otherwise")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
+    if args.switch_during_drag and (not args.workspaces or args.virgl_submit):
+        parser.error("--switch-during-drag requires --workspaces on a GOP desktop")
     if args.resolution != "1920x1080" and not (args.measure or args.load):
         parser.error("custom resolution requires --measure or --load")
     if args.virgl_submit and (not args.workspaces or args.photo_fit or args.wallpaper or args.strict_60):
@@ -941,7 +999,7 @@ def main():
         parser.error("--photo-fit requires the six-window desktop")
     if args.load and args.pointer and args.intervals > 3:
         parser.error("at most three --pointer intervals fit within the I/O workload")
-    if (args.wallpaper or args.strict_60 or args.pointer or args.workspaces or args.drag_delay_ms != 3
+    if (args.wallpaper or args.strict_60 or args.pointer or args.workspaces or args.diagonal or args.drag_delay_ms != 3
             or args.intervals != 1) and not (args.load or args.measure):
         parser.error("measurement options require --load or --measure")
     args.output.mkdir(exist_ok=True, parents=True)
@@ -953,7 +1011,8 @@ def main():
             return exercise(qmp, args.serial, args.output, boot, args.smp, timed, args.load,
                             args.wallpaper, args.intervals, args.strict_60,
                             args.pointer, args.drag_delay_ms, transport, args.photo_fit,
-                            args.wallpaper_roundtrips, args.resolution, args.workspaces, wakeups, args.virgl_submit)
+                            args.wallpaper_roundtrips, args.resolution, args.workspaces, wakeups, args.virgl_submit,
+                            args.diagonal, args.switch_during_drag)
 
     if args.persistence:
         stock, personal = run(1)
