@@ -1,5 +1,5 @@
 //! Pair the inactive theme's display-list history with its actual pixels.
-use super::{Atlas, Frame, Kind, RasterScratch, SoftRenderer, Vec};
+use super::{Atlas, Frame, HEAP_RESERVE, Kind, MAX_CACHE_PIXELS, RasterScratch, SoftRenderer, Vec};
 use crate::{gfx::bands::Bands, tokens::Theme};
 use core::mem::swap;
 
@@ -82,7 +82,7 @@ impl ThemePreview {
 
     fn capture(frame: &Frame, atlas: &Atlas, free_bytes: usize, new_bands: bool) -> Option<Self> {
         let size = frame.width.checked_mul(frame.height)? as usize;
-        if size == 0 || size > 2 * 1024 * 1024
+        if size == 0 || size > MAX_CACHE_PIXELS
             || frame.instances.len() > 8192
             || frame.segments.len() > 32768
             || frame.batches.len() > 512
@@ -94,7 +94,7 @@ impl ThemePreview {
         // rows and command arrays, not another full atlas for every check.
         // The worker independently checks the 16 MiB floor before it
         // allocates any missing bands, accounting for concurrent app loads.
-        let reserve = 16 * 1024 * 1024 + 512 * 1024;
+        let reserve = HEAP_RESERVE + 512 * 1024;
         let bands = if new_bands { size * 4 } else { 0 };
         if free_bytes < reserve + bands { return None; }
         let snapshot = atlas.snapshot_len(frame)
@@ -211,6 +211,24 @@ mod tests {
         gfx::{Paint, Painter},
     };
     use alloc::vec;
+
+    #[test]
+    fn ultrawide_preview_accounts_for_missing_bands_and_rejects_oversized_modes() {
+        let mut p = Painter::new();
+        for (w, h, free, bands, fits) in [
+            (3440, 1440, 32, false, true),
+            (3440, 1440, 32, true, false),
+            (3440, 1440, 40, true, true),
+            (4096, 2160, 64, true, true),
+            (4097, 2160, 128, true, false),
+        ] {
+            p.begin_frame(w, h, 1.5, Color::BLACK);
+            p.rect(Rect::new(12., 32., 20., 20.), 1., Paint::Solid(Color::WHITE));
+            p.end_frame();
+            let snapshot = ThemePreview::capture(p.frame(), &p.fonts.atlas, free << 20, bands);
+            assert_eq!(snapshot.is_some(), fits, "{w}×{h}, {free} MiB, fresh bands {bands}");
+        }
+    }
 
     #[test]
     fn idle_snapshot_keeps_uploaded_glyphs_and_handles_nonstandard_uvs() {
@@ -631,7 +649,7 @@ impl SavedScene {
             || batch.start != batch.end
             || batch.cache_key != current.cache_key
             || (frame.width, frame.height) != (current.width, current.height)
-            || size == 0 || size > 2 * 1024 * 1024
+            || size == 0 || size > MAX_CACHE_PIXELS
             || current.cache.len() != size
             || current.previous_clear.is_none()
         {
@@ -774,7 +792,7 @@ impl SavedScene {
         self.renderer.force_full = true;
         let size = (self.renderer.width as usize).saturating_mul(self.renderer.height as usize);
         let reserve = || {
-            if size == 0 || size > 2 * 1024 * 1024 || free_bytes < 16 * 1024 * 1024 + 4 * size {
+            if size == 0 || size > MAX_CACHE_PIXELS || free_bytes < HEAP_RESERVE + 4 * size {
                 return None;
             }
             let mut left = size;

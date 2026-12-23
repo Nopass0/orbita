@@ -19,6 +19,10 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    pub(super) fn pixels(&self) -> usize {
+        self.rect.w as usize * self.rect.h as usize
+    }
+
     pub fn identify(frame: &Frame) -> Option<Self> {
         let range = frame.foreground.as_ref()?;
         let start = range.start;
@@ -48,7 +52,7 @@ impl Surface {
                 .all(|&v| (0.0..=65_536.).contains(&v) && math::floor(v) == v)
             || rect.right() > frame.width as f32
             || rect.bottom() > frame.height as f32
-            || w * h > 2_097_152.
+            || w * h > super::MAX_CACHE_PIXELS as f32
             || w < 32.
             || h < 32.
         {

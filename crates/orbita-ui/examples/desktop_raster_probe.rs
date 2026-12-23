@@ -13,9 +13,6 @@ use orbita_ui::{
 };
 use std::{path::Path, time::Instant};
 
-const WIDTH: usize = 1920;
-const HEIGHT: usize = 1080;
-
 fn field(packet: &mut Vec<u8>, contents: &[u8]) {
     packet.extend_from_slice(&(contents.len() as u32).to_le_bytes());
     packet.extend_from_slice(contents);
@@ -80,6 +77,15 @@ fn view(name: &str) -> NativeView {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--ultrawide") {
+        probe::<3440, 1440>(1.5);
+    } else {
+        probe::<1920, 1080>(1.);
+    }
+}
+
+fn probe<const WIDTH: usize, const HEIGHT: usize>(scale: f32) {
+    println!("software {WIDTH}x{HEIGHT} scale={scale}");
     let mut desktop = Desktop::new(DemoSystem::boxed());
     desktop.settings.look.animations = false;
     if std::env::args().any(|arg| arg == "--image") {
@@ -88,7 +94,7 @@ fn main() {
     let input = |time| FrameInput {
         width: WIDTH as u32,
         height: HEIGHT as u32,
-        scale: 1.0,
+        scale,
         time,
         ..Default::default()
     };
@@ -108,11 +114,11 @@ fn main() {
         desktop.windows.last_mut().unwrap().app = App::Native(view(name));
     }
     if std::env::args().any(|arg| arg == "--bands") {
-        return measure_bands(desktop);
+        return measure_bands::<WIDTH, HEIGHT>(desktop, scale);
     }
     let mut target = vec![0; WIDTH * HEIGHT];
-    let mut upper = RasterScratch::default();
-    let mut lower = RasterScratch::default();
+    let mut upper = RasterScratch::for_desktop(256 << 20);
+    let mut lower = RasterScratch::for_desktop(256 << 20);
     let mut paint = |p: &Painter, renderer: &mut SoftRenderer| {
         let (frame, atlas) = (p.frame(), &p.fonts.atlas);
         let damage = renderer.prepare_frame(frame, atlas);
@@ -181,13 +187,13 @@ fn main() {
 
 // Exercise the same work queue as a four-vCPU guest, including changes
 // outside the moving window and theme switches with both wallpapers ready.
-fn measure_bands(mut desktop: Desktop) {
+fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, scale: f32) {
     use orbita_ui::{Vec2, gfx::bands::Bands};
     use std::sync::Mutex;
     let input = |time, x| FrameInput {
         width: WIDTH as u32,
         height: HEIGHT as u32,
-        scale: 1.,
+        scale,
         time,
         mouse: Some(Vec2::new(x, 89.)),
         ..Default::default()
@@ -202,17 +208,19 @@ fn measure_bands(mut desktop: Desktop) {
         .map(|i| {
             Mutex::new((
                 vec![0; WIDTH * plan.rows(i).len()],
-                RasterScratch::default(),
+                RasterScratch::for_desktop(256 << 20),
             ))
         })
         .collect();
     let mut front = vec![0; WIDTH * HEIGHT];
+    let full = orbita_ui::Rect::new(0., 0., WIDTH as f32, HEIGHT as f32);
+    let lower = 533f32.min(HEIGHT as f32 / scale - 436.);
     for (window, (x, y)) in desktop.windows.iter_mut().zip([
-        (780., 533.),
+        (780., lower),
         (780., 68.),
         (1200., 68.),
-        (360., 533.),
-        (1200., 533.),
+        (360., lower),
+        (1200., lower),
         (360., 68.),
     ]) {
         window.rect.x = x;
@@ -273,8 +281,9 @@ fn measure_bands(mut desktop: Desktop) {
             let mut event = input(time, x + 96.);
             if tablet {
                 // QMP abs axis -> virtio tablet -> logical screen coordinates.
-                let abs =
-                    |v: f32, size: usize| (v * 32767. / size as f32).round() / 32767. * size as f32;
+                let abs = |v: f32, size: usize| {
+                    (v * scale * 32767. / size as f32).round() / 32767. * size as f32 / scale
+                };
                 event.mouse = Some(Vec2::new(abs(x + 96., WIDTH), abs(89., HEIGHT)));
             }
             if name == "pointer" {
@@ -358,7 +367,7 @@ fn measure_bands(mut desktop: Desktop) {
                 draw();
             });
             if changed {
-                display_damage = other.photo_display_regions(&current).unwrap_or_else(|| vec![p.screen]);
+                display_damage = other.photo_display_regions(&current).unwrap_or_else(|| vec![full]);
                 switch_pixels += display_damage.iter().map(|r| (r.w * r.h) as usize).sum::<usize>();
             } else {
                 display_damage.clone_from(&damage);
@@ -383,7 +392,7 @@ fn measure_bands(mut desktop: Desktop) {
                 let (src, _) = b.get_mut().unwrap();
                 let rows = plan.rows(j);
                 let dst = &mut front[rows.start * WIDTH..rows.end * WIDTH];
-                if display_damage == [p.screen] {
+                if display_damage == [full] {
                     dst.copy_from_slice(src);
                 } else {
                     for rect in &display_damage {
@@ -455,6 +464,13 @@ fn measure_bands(mut desktop: Desktop) {
             assert_eq!(switched, frames, "each warm switch must reuse its scene");
             println!("exchange_pixels_avg={}", switch_pixels / switched as usize);
         }
+        let (mut hits, mut misses) = (0, 0);
+        for b in &mut bands {
+            let (h, m) = b.get_mut().unwrap().1.take_window_stats();
+            hits += h;
+            misses += m;
+        }
+        println!("foreground_hits={hits} misses={misses}");
         if name == "pointer" {
             println!("cursor_only={cursor_only} inline={inline}");
             if !inline {

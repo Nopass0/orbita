@@ -13,6 +13,46 @@ TIMING = ("Orbita OS: gui timings backend=gop frame_samples=256 frame_p95_ms=4.6
 
 
 class TimingReports(unittest.TestCase):
+    def test_runner_delay_keeps_crossing_stalls_without_adjusting_guest_frames(self):
+        delays = qmp["runner_delays"]
+        self.assertEqual(delays([], 0, 10), {})
+        wakeups = [1, 1.05, 1.10, 2.20, 2.25, 2.30]
+        # A scheduler pause that starts before the selected boundary is still relevant.
+        self.assertEqual(delays(wakeups, 1.8, 2.24), {"samples": 2, "p95_ms": 1050., "max_ms": 1050.})
+        self.assertEqual(delays(wakeups, 2.20, 2.30)["max_ms"], 0.)
+
+    def test_workspace_placement_reaches_terminal_and_keeps_the_viewer_clear(self):
+        for screen in [qmp["Viewport"](), qmp["Viewport"](3440, 1440, 1.5)]:
+            positions = {}
+            for i, (name, (w, h)) in enumerate(qmp["WORKSPACES"].items()):
+                initial, target, anchor = screen.workspace(i, name)
+                x, y = target
+                positions[name] = target
+                self.assertLessEqual(screen.physical(x + w), screen.width)
+                self.assertLessEqual(screen.physical(y + h), screen.height)
+                self.assertLessEqual(screen.physical(initial[0] - anchor + w), screen.width)
+                self.assertLessEqual(screen.physical(initial[1] - 22 + h), screen.height)
+                if name != "terminal":
+                    tx, ty = positions["terminal"]
+                    self.assertFalse(x <= tx + 560 <= x + w and y <= ty + 22 <= y + h)
+            self.assertGreater(positions["images"][0], positions["preferences"][0] + 900 + 91)
+
+    def test_workspace_identities_require_remote_windows_and_living_processes(self):
+        instances = []
+        for pid, name in enumerate(qmp["WORKSPACES"], 1):
+            if name in ("calculator", "images"):
+                instances.append(f"desktop: native window opened {name} pid={pid} mount_ms=12")
+            else:
+                instances.append(f"desktop: workspace {name} pid={pid} window=Some({8 + pid})")
+        log = "\n".join(instances)
+        identities = {name: qmp["workspace_identity"](log, name) for name in qmp["WORKSPACES"]}
+        qmp["check_workspaces"](log, identities)
+        self.assertIsNone(qmp["workspace_identity"]("desktop: workspace editor pid=3 window=None", "editor"))
+        for invalid in [log + "\ndesktop job editor exit=0", log.replace("window=Some(9)", "window=None"),
+                        log.replace("calculator pid=4", "calculator pid=2")]:
+            with self.assertRaises(AssertionError):
+                qmp["check_workspaces"](invalid, identities)
+
     def test_firmware_resolution_must_match_requested_mode(self):
         viewport = qmp["Viewport"]
         mode = "Orbita OS: framebuffer 3440x1440 stride=3440 bpp=32"

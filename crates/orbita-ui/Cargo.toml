@@ -27,3 +27,7 @@ orbita-fs = { path = "../orbita-fs", optional = true }
 
 [dev-dependencies]
 png = "0.17"
+
+[[example]]
+name = "snapshot"
+required-features = ["system"]

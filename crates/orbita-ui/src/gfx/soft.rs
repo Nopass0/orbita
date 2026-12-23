@@ -756,6 +756,7 @@ fn surface_for_rebuild(pixels: &mut Arc<Vec<u32>>) -> &mut Vec<u32> {
 /// and blur are shared read-only while each worker paints its own rows.
 #[derive(Default)]
 pub struct RasterScratch {
+    layer_budget: Option<usize>,
     stroke: Vec<f32>,
     backdrop_rows: BackdropRows,
     layer: layer::Retained,
@@ -764,7 +765,24 @@ pub struct RasterScratch {
     shadow: shadow_mask::Cache,
 }
 
+// Optional scene allocations are checked against the caller's live heap
+// budget as well as this absolute bound. Keep the original per-screen limit
+// when the caller cannot report a memory budget.
+const MAX_CACHE_PIXELS: usize = 4096 * 2160;
+const DEFAULT_LAYER_PIXELS: usize = 2 * 1024 * 1024;
+const HEAP_RESERVE: usize = 16 * 1024 * 1024;
+
 impl RasterScratch {
+    /// Set the optional layer budget from the free heap before allocating
+    /// any screen bands. Use the same snapshot for every band. Each worker
+    /// stores only its own rows. Allow for active and inactive bands, two
+    /// retained layers, wallpaper and scratch pixels, plus application space.
+    /// Actual cache reservations remain fallible.
+    pub fn for_desktop(free_bytes: usize) -> Self {
+        let pixels = free_bytes.saturating_sub(HEAP_RESERVE) / (6 * size_of::<u32>());
+        Self { layer_budget: Some(pixels.min(MAX_CACHE_PIXELS)), ..Self::default() }
+    }
+
     /// Return and reset the counts of reused and fully replayed eligible
     /// foreground bands. Ineligible surfaces contribute to neither count.
     pub fn take_window_stats(&mut self) -> (usize, usize) {
@@ -1100,7 +1118,8 @@ impl SoftRenderer {
         let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
-        let RasterScratch { layer, backdrop_rows, stroke, grain, window, shadow } = scratch;
+        let RasterScratch { layer_budget, layer, backdrop_rows, stroke, grain, window, shadow } = scratch;
+        let layer_budget = layer_budget.unwrap_or(DEFAULT_LAYER_PIXELS);
         let mut paint = |target: &mut [u32], d: Rect, commands: core::ops::Range<usize>| {
             let (x0, y0) = (d.x as u32, d.y as u32);
             let (x1, y1) = ((d.right() as u32).min(self.width), (d.bottom() as u32).min(self.height));
@@ -1183,6 +1202,7 @@ impl SoftRenderer {
         let mut compose = |target: &mut [u32], d: Rect, range: core::ops::Range<usize>| {
             if let Some(surface) = &self.foreground {
                 if range.start <= surface.start && range.end >= surface.end
+                    && surface.pixels() <= layer_budget
                     && window.draw(surface, range.start, d, band, rows, self.atlas_gen, target, &mut paint)
                 {
                     paint(target, d, surface.end..range.end);
@@ -1194,7 +1214,7 @@ impl SoftRenderer {
         for d in damage {
             let d = d.intersect(&band);
             if !d.is_empty() {
-                layer.compose(self, d, target, rows, height, &mut compose, frame.instances.len());
+                layer.compose(self, d, target, rows, height, layer_budget, &mut compose, frame.instances.len());
             }
         }
     }
@@ -1253,8 +1273,8 @@ impl SoftRenderer {
         width: u32, height: u32, free_bytes: usize, record: impl FnOnce(&mut super::Painter),
     ) -> Option<Self> {
         let len = width.checked_mul(height)? as usize;
-        let reserve = 16 * 1024 * 1024 + (ATLAS_SIZE * ATLAS_SIZE) as usize;
-        if len == 0 || len > 2 * 1024 * 1024 || free_bytes < reserve + len * 8 {
+        let reserve = HEAP_RESERVE + (ATLAS_SIZE * ATLAS_SIZE) as usize;
+        if len == 0 || len > MAX_CACHE_PIXELS || free_bytes < reserve + len * 8 {
             return None;
         }
         let mut painter = super::Painter::try_new()?;
@@ -2423,7 +2443,7 @@ mod tests {
     fn optional_wallpaper_warmup_obeys_budget_and_matches_normal_path() {
         use crate::{shell::wallpaper::{self, Wallpaper}, tokens::LIGHT};
         for (w, h, free) in [(0, 72, usize::MAX), (1920, 1080, 30 * 1024 * 1024),
-            (3840, 2160, usize::MAX), (u32::MAX, 2, usize::MAX)] {
+            (3440, 1440, 48 * 1024 * 1024), (4097, 2160, usize::MAX), (u32::MAX, 2, usize::MAX)] {
             assert!(SoftRenderer::prewarm_background(w, h, free, |_| panic!("must skip")).is_none());
         }
         let render = |p: &mut Painter| {

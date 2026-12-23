@@ -6,7 +6,6 @@ use super::{Frame, Kind, Rect, Rows, SoftRenderer, Vec, outside_core};
 use core::ops::Range;
 
 const MIN_AREA: f32 = 48.0 * 1024.0;
-const PIXEL_BUDGET: usize = 2 * 1024 * 1024;
 
 /// Pick a split only when at least two large shadowed surfaces overlap the
 /// display list. The shadow marks where to start redrawing the front surface.
@@ -59,6 +58,7 @@ impl Retained {
         target: &mut [u32],
         rows: Rows,
         height: usize,
+        pixel_budget: usize,
         mut paint: impl FnMut(&mut [u32], Rect, Range<usize>),
         total: usize,
     ) {
@@ -71,7 +71,7 @@ impl Retained {
         let width = renderer.width as usize;
         // Thin bands at the ends of a large shadow still overlap several
         // lower windows. Keep them cached even for short exposed strips.
-        if area.w * area.h < 8192. || width.saturating_mul(renderer.height as usize) > PIXEL_BUDGET
+        if area.w * area.h < 8192. || width.saturating_mul(renderer.height as usize) > pixel_budget
         {
             paint(target, area, 0..total);
             return;
@@ -226,6 +226,39 @@ mod tests {
         tokens::text,
     };
     use alloc::vec;
+
+    #[test]
+    fn ultrawide_band_caches_follow_heap_budget_without_changing_pixels() {
+        let (width, height, stride, lines) = (3440, 1440, 3447, 31);
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(width, height);
+        let mut cached = RasterScratch::for_desktop(192 << 20);
+        let mut limited = RasterScratch::for_desktop(32 << 20);
+        let mut actual = vec![0xdeadbeef; stride * lines];
+        let mut expected = actual.clone();
+        let shadow = Shadow::new(0., 4., 18., -2., Color::BLACK);
+        for x in [150., 180., 320., 151.] {
+            p.begin_frame(width, height, 1., Color::BLACK);
+            let back = Rect::new(24., 15., 2900., 1100.);
+            p.shadow(back, 12., shadow);
+            p.rect(back, 12., Paint::Solid(Color::rgb_hex(0x264154)));
+            let start = p.instance_count();
+            let front = Rect::new(x, 60., 2400., 920.);
+            p.shadow(front, 12., shadow);
+            p.rect(front, 12., Paint::Solid(Color::WHITE));
+            p.window_surface(start);
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            renderer.paint_rows(frame, atlas, &damage, 180, &mut actual, stride, &mut cached);
+            renderer.paint_rows(frame, atlas, &damage, 180, &mut expected, stride, &mut limited);
+            assert!(expected == actual);
+            assert_eq!(cached.layer.pixels.len(), width as usize * lines);
+            assert!(limited.layer.pixels.is_empty());
+        }
+        assert!(cached.take_window_stats().0 > 0);
+        assert_eq!(limited.take_window_stats(), (0, 0));
+    }
 
     #[test]
     fn newly_exposed_strips_replay_hidden_edits_on_moves_fades_and_reversals() {

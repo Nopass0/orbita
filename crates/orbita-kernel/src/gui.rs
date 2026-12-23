@@ -1132,6 +1132,12 @@ pub(crate) fn run(
             desktop.intro_start = Some(input.time);
         }
         desktop.frame(&input);
+        // The full Settings workspace may accept a selection while the
+        // current frame is already using the previous palette. Record the
+        // new one on the next poll without waiting for an animation tick.
+        if desktop.ui.theme.mode != desktop.settings.mode {
+            pacer.invalidate();
+        }
         animating = desktop.animating();
         if !animating && !changed && input.buttons.0 == 0 && pacer.quiet(now()) {
             if let Some(pipeline) = &mut pipeline {

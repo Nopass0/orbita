@@ -6,9 +6,11 @@
 use super::{Rect, SavedScene, SoftRenderer, Vec};
 use alloc::sync::Arc;
 
-const ROWS: usize = 128;
+type TileRow = u128;
+const COLUMNS: usize = TileRow::BITS as usize;
 const TILE_W: usize = 32;
 const TILE_H: usize = 16;
+const ROWS: usize = 2160 / TILE_H;
 const MAX_RECTS: usize = 256;
 
 impl SavedScene {
@@ -43,10 +45,10 @@ impl SavedScene {
 }
 
 fn regions(w: usize, h: usize, rects: impl Iterator<Item = Rect>) -> Option<Vec<Rect>> {
-    if w == 0 || h == 0 || w > 64 * TILE_W || h > ROWS * TILE_H {
+    if w == 0 || h == 0 || w > COLUMNS * TILE_W || h > ROWS * TILE_H {
         return None;
     }
-    let mut tiles = [0u64; ROWS];
+    let mut tiles = [0 as TileRow; ROWS];
     for rect in rects {
         if rect.is_empty() {
             continue;
@@ -59,7 +61,7 @@ fn regions(w: usize, h: usize, rects: impl Iterator<Item = Rect>) -> Option<Vec<
         if x0 >= x1 || y0 >= y1 {
             continue;
         }
-        let columns = (!0u64 << x0) & (!0u64 >> (64 - x1));
+        let columns = (TileRow::MAX << x0) & (TileRow::MAX >> (COLUMNS - x1));
         for row in &mut tiles[y0..y1] {
             *row |= columns;
         }
@@ -89,10 +91,10 @@ fn regions(w: usize, h: usize, rects: impl Iterator<Item = Rect>) -> Option<Vec<
                 width as f32,
                 height as f32,
             ));
-            if end == 64 {
+            if end == COLUMNS {
                 break;
             }
-            row &= !0u64 << end;
+            row &= TileRow::MAX << end;
         }
     }
     (!areas.is_empty()).then_some(areas)
@@ -125,8 +127,28 @@ mod tests {
             assert!(seen[y * 2047 + x]);
         }
         assert!(!seen[400 * 2047 + 600]);
-        assert!(regions(2049, 1, source.into_iter()).is_none());
+        assert!(regions(4097, 1, source.into_iter()).is_none());
+        assert!(regions(300, 2161, source.into_iter()).is_none());
         let dense = Rect::new(0., 0., 2048., 2048.);
         assert_eq!(regions(2048, 2048, [dense].into_iter()).unwrap(), [dense]);
+    }
+
+    #[test]
+    fn clips_wide_tiles_through_the_word_boundary_and_last_column() {
+        let overlays = [
+            Rect::new(2047., 10., 2., 2.),
+            Rect::new(3437., 1437., 11., 10.),
+        ];
+        assert_eq!(regions(3440, 1440, overlays.into_iter()).unwrap(), [
+            Rect::new(2016., 0., 64., 16.),
+            Rect::new(3424., 1424., 16., 16.),
+        ]);
+        for area in [Rect::new(0., 0., 4096., 2160.), Rect::new(4094., 2158., 1., 1.)] {
+            let damage = regions(4096, 2160, [area].into_iter()).unwrap();
+            assert_eq!(damage.len(), 1);
+            assert_eq!(damage[0].intersect(&area), area);
+            assert_eq!(damage[0].right(), 4096.);
+            assert_eq!(damage[0].bottom(), 2160.);
+        }
     }
 }

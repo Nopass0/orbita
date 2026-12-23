@@ -440,6 +440,13 @@ impl FramePacer {
         now >= self.active_until
     }
 
+    /// Render once on the next poll when a change arrived during recording.
+    /// This does not invent input, alter keyboard polling or extend the
+    /// high-frequency animation period.
+    pub fn invalidate(&mut self) {
+        self.last = None;
+    }
+
     /// Decide whether to compose at monotonic time in seconds.
     pub fn due(&mut self, now: f64, input: bool, animating: bool) -> bool {
         if input { self.active_until = now + 0.3; }
@@ -461,6 +468,22 @@ impl FramePacer {
 #[cfg(test)]
 mod pacing_tests {
     use super::FramePacer;
+
+    #[test]
+    fn changes_during_recording_skip_one_wait_and_preserve_idle_cadence() {
+        let mut p = FramePacer::default();
+        assert!(p.due(1., true, false));
+        assert!(!p.due(1.001, false, true));
+        p.invalidate();
+        assert!(p.due(1.001, false, true));
+        assert!(!p.due(1.002, false, true));
+        assert!(p.quiet(1.31));
+        p.invalidate();
+        assert!(p.due(1.31, false, false));
+        assert!(p.quiet(1.31));
+        assert!(!p.due(1.4, false, false));
+        assert!(p.due(1.44, false, false));
+    }
 
     #[test]
     fn idle_keyboard_polling_is_bounded_and_a_backlog_never_waits() {

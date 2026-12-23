@@ -10,12 +10,17 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
+import threading
 import time
 
 helpers = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
 Qmp, wait_for = helpers["Qmp"], helpers["wait_for"]
 read_serial, read_ppm = helpers["read_serial"], helpers["read_ppm"]
 APPS = {"calculator", "monitor", "about", "files", "images", "settings"}
+WORKSPACES = {
+    "terminal": (760, 460), "explorer": (860, 540), "editor": (760, 520),
+    "calculator": (360, 420), "images": (640, 444), "preferences": (900, 600),
+}
 
 
 @dataclass(frozen=True)
@@ -50,6 +55,27 @@ class Viewport:
         x = (self.width / self.scale - w) / 2 - 60 + index * 32
         y = (self.height / self.scale - h) / 2 - 40 + index * 28
         return x + (200 if photo else 100), y + 22
+
+    def workspace(self, index, name):
+        """Locate each new window with the same cascade wrap as Desktop.attach."""
+        width, height = self.width / self.scale, self.height / self.scale
+        w, h = WORKSPACES[name]
+        x = max(20, (width - w) / 2 - 60)
+        y = max(56, (height - h) / 2 - 40)
+        available = max(0, int(min((width - x - w - 16) / 32, (height - y - h - 16) / 28)))
+        n = index % (available + 1)
+        # Keep Terminal's right title edge accessible between launches and
+        # leave the image completely clear of the foreground window's shadow.
+        target = {
+            "terminal": (1100, height - 474),
+            "explorer": (550, height - 560),
+            "editor": (520, height - 540),
+            "calculator": (860, height - 440),
+            "images": (1264, 56),
+            "preferences": (272, 68),
+        }[name]
+        anchor = 200 if name == "images" else 96
+        return (x + n * 32 + anchor, y + n * 28 + 22), target, anchor
 
     def patch(self, rgb, where):
         x, y = where
@@ -100,6 +126,38 @@ def dispatch_durations(times):
               for p in (50, 95)}
     values["dispatch_max_ms"] = round(ordered[-1], 3)
     return values
+
+
+def runner_delays(wakeups, start, end):
+    """Measure late wake-ups of the test process independently of QMP traffic."""
+    delays = sorted(max(0., (b - a - .05) * 1000) for a, b in zip(wakeups, wakeups[1:])
+                    if a < end and b > start)
+    if not delays:
+        return {}
+    return {"samples": len(delays), "p95_ms": round(delays[(95 * len(delays) - 1) // 100], 3),
+            "max_ms": round(delays[-1], 3)}
+
+
+@contextmanager
+def runner_clock(enabled):
+    """A 20 Hz heartbeat reads only our clock. It never filters guest samples."""
+    if not enabled:
+        yield []
+        return
+    wakeups = [time.monotonic()]
+    done = threading.Event()
+
+    def tick():
+        while not done.wait(.05):
+            wakeups.append(time.monotonic())
+
+    worker = threading.Thread(target=tick, daemon=True)
+    worker.start()
+    try:
+        yield wakeups
+    finally:
+        done.set()
+        worker.join()
 
 
 def prime_motion(previous, step, row_count, clock=time.monotonic):
@@ -237,6 +295,29 @@ def check_markers(log, requested):
     return len(counts)
 
 
+def workspace_identity(log, name):
+    """Require a real process and a successfully attached window."""
+    if name in ("images", "calculator"):
+        pattern = rf"desktop: native window opened {name} pid=(\d+) "
+    else:
+        pattern = rf"desktop: workspace {name} pid=(\d+) window=Some\((\d+)\)"
+    match = re.search(pattern, log)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def check_workspaces(log, identities):
+    """Every distinct worker must survive the full timed interval."""
+    assert identities.keys() == WORKSPACES.keys(), identities
+    pids = [identity[0] for identity in identities.values()]
+    windows = [identity[1] for identity in identities.values() if len(identity) > 1]
+    assert min(pids) > 0 and len(set(pids)) == len(pids), identities
+    assert len(set(windows)) == len(windows), identities
+    for name, identity in identities.items():
+        assert workspace_identity(log, name) == identity, (name, identity)
+        assert f"desktop job {name} exit=" not in log, f"{name} exited during measurement"
+    assert "native slot busy" not in log and "panic" not in log.lower()
+
+
 def check_overlap(log):
     """Require intersecting user intervals and real timer stops on both workers."""
     match = re.search(
@@ -291,7 +372,7 @@ def guest_qmp(argv, loopback=False):
 
 def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
              wallpaper=None, count=1, strict=False, pointer=False, delay_ms=3, transport="stdio", photo_fit=False,
-             wallpaper_roundtrips=0, resolution="1920x1080"):
+             wallpaper_roundtrips=0, resolution="1920x1080", workspaces=False, wakeups=()):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
@@ -300,10 +381,11 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         if delay:
             time.sleep(delay)
 
-    def button(down):
+    def button(down, delay=.22):
         qmp.call("input-send-event", events=[
             {"type": "btn", "data": {"button": "left", "down": down}}])
-        time.sleep(.22)
+        if delay:
+            time.sleep(delay)
 
     def click(x, y):
         move(x, y)
@@ -383,38 +465,64 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         assert "panic" not in log.lower()
         return before, after
 
-    order = re.findall(r"desktop: native window opened (\w+) pid=", log)
-    assert len(order) == 6 and set(order) == APPS, order
-    assert "native slot busy" not in log and "desktop job " not in log
-    if not measure:
-        assert re.search(r"gui parallel raster complete \([2-8] APs, \d+ bands\)", log)
-    assert log.count("desktop: label updated updates ") >= 2
-    assert "desktop: media image 1280x720" in log
     # The very first timing line precedes the initial disk writeback.
     # Keep pointer edges separate from provisioning a fresh guest.
     wait("vfs sync wrote")
     time.sleep(.6)
     positions = {}
-    # Move the top window first so every title bar is reachable.
-    for i in reversed(range(6)):
-        # Reserve the wide top-right slot for the image viewer. Stage About
-        # at the left edge to keep the centre of the cascade accessible.
-        lower = min(533, int(screen.height / screen.scale) - 436)
-        target = {"images": (1200, 68), "calculator": (1200, lower),
-                  "settings": (360, 68), "files": (360, lower),
-                  "monitor": (780, lower), "about": (0, 68)}[order[i]]
-        positions[order[i]] = target
-        photo = order[i] == "images"
-        anchor = 200 if photo else 100
-        move(*screen.cascade(i, photo))
+    identities = {}
+
+    def focus_terminal():
+        x, y = positions["terminal"]
+        click(x + 560, y + 22)
+
+    def place(initial, target, anchor):
+        move(*initial)
         button(True)
         move(target[0] + anchor, target[1] + 22)
         button(False)
-    move(100, 90)
-    button(True)
-    move(880, 90)
-    button(False)
-    positions["about"] = (780, 68)
+
+    if workspaces:
+        assert "desktop: native window opened " not in log, "use a normal kernel without autorun windows"
+        assert "pointer = virtio-tablet" in log, "absolute tablet required for workspace controls"
+        for i, name in enumerate(WORKSPACES):
+            offset = len(read_serial(serial))
+            if name == "terminal":
+                keys("ctrl", "alt", "t")
+            else:
+                focus_terminal()
+                command("bg " + name + (" appearance" if name == "preferences" else ""))
+            log = wait_for(serial, 45, lambda s: workspace_identity(s[offset:], name),
+                           f"process and visible {name} window")
+            identities[name] = workspace_identity(log[offset:], name)
+            if name == "images":
+                wait("desktop: media image 1280x720", offset)
+            time.sleep(.7)
+            initial, target, anchor = screen.workspace(i, name)
+            positions[name] = target
+            place(initial, target, anchor)
+            print("mounted", name, identities[name], flush=True)
+        check_workspaces(log, identities)
+    else:
+        order = re.findall(r"desktop: native window opened (\w+) pid=", log)
+        assert len(order) == 6 and set(order) == APPS, order
+        assert "native slot busy" not in log and "desktop job " not in log
+        if not measure:
+            assert re.search(r"gui parallel raster complete \([2-8] APs, \d+ bands\)", log)
+        assert log.count("desktop: label updated updates ") >= 2
+        assert "desktop: media image 1280x720" in log
+        # Move the top window first so every title bar is reachable. Stage
+        # About at the left edge to keep the centre of the cascade accessible.
+        for i in reversed(range(6)):
+            lower = min(533, int(screen.height / screen.scale) - 436)
+            target = {"images": (1200, 68), "calculator": (1200, lower),
+                      "settings": (360, 68), "files": (360, lower),
+                      "monitor": (780, lower), "about": (0, 68)}[order[i]]
+            positions[order[i]] = target
+            photo = order[i] == "images"
+            place(screen.cascade(i, photo), target, 200 if photo else 100)
+        positions["about"] = (780, 68)
+        place((100, 90), positions["about"], 100)
     if photo_fit:
         # The shadow of the last raised window reaches the two leftmost
         # columns of the photograph. Raise the viewer before comparing
@@ -454,7 +562,10 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             raise AssertionError(f"no matching presentation of {kind}={value}")
 
         if load or wallpaper:
-            keys("ctrl", "alt", "t")
+            if workspaces:
+                focus_terminal()
+            else:
+                keys("ctrl", "alt", "t")
             time.sleep(.9)
             if wallpaper:
                 history = {}
@@ -478,8 +589,13 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                 command("bg cpu-probe io; bg cpu-probe io")
                 log = wait_for(serial, 15, lambda s: s.count("desktop: load cpu-probe pid=") >= 2,
                                "two concurrent file readers")
-            keys("ctrl", "w")
-            wait("desktop job terminal exit=0")
+            if workspaces:
+                if photo_fit:
+                    click(positions["images"][0] + 170, positions["images"][1] + 22)
+                click(positions["preferences"][0] + 96, positions["preferences"][1] + 22)
+            else:
+                keys("ctrl", "w")
+                wait("desktop job terminal exit=0")
             time.sleep(.7)
             assert "desktop job cpu-probe exit=" not in log
         # Start on a fresh reporting interval so launcher, boot and arranging
@@ -502,7 +618,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                 # this boundary would count the tester's idle time as a gap.
                 number, n = prime_motion(previous, step,
                                          lambda: len(complete_rows(read_serial(serial))))
-            start = next_poll = time.monotonic()
+            start = next_poll = interval_start = time.monotonic()
             dispatches = []
             steps = completed = 0
             while time.monotonic() - start < 30 + 5 * count:
@@ -523,6 +639,8 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                     row = rows[number]
                     assert row["input_samples"] and "panic" not in log.lower(), row
                     result = dict(row, scenario=label, steps=steps, interval=completed + 1)
+                    result["runner_wakeup_delay"] = runner_delays(wakeups, interval_start, now)
+                    interval_start = now
                     if label != "theme":
                         durations = dispatch_durations(dispatches)
                         result.update(durations)
@@ -544,7 +662,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                         return
             raise AssertionError(f"only {completed} complete timing intervals during {label}")
 
-        sx, sy = positions["settings"]
+        sx, sy = positions["preferences" if workspaces else "settings"]
         stationary = capture("stationary")
         if wallpaper:
             visible = visible_wallpaper(stationary, screen)
@@ -569,11 +687,19 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         def toggle(i):
             offset = len(read_serial(serial))
             mode = "dark" if i % 2 else "light"
-            start = time.monotonic()
-            keys("d" if i % 2 else "l", delay=0 if timed else .11)
+            if workspaces:
+                # Click the real Appearance segmented control. The worker
+                # authorizes this change before the theme reaches the GOP.
+                move(sx + (685 if i % 2 else 800), sy + 46 + 478, .045)
+                button(True, .055)
+                start = time.monotonic()
+                button(False, 0)
+            else:
+                start = time.monotonic()
+                keys("d" if i % 2 else "l", delay=0 if timed else .11)
             if timed:
                 confirm(start, offset, "theme", mode)
-            wait("desktop: preference theme " + mode, offset)
+            wait(("Orbita OS: appearance theme=" if workspaces else "desktop: preference theme ") + mode, offset)
             requested.append(mode)
             time.sleep(max(0., start + .30 - time.monotonic()) if timed else .18)
 
@@ -614,14 +740,21 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             print("verified both Settings themes and photo edges", flush=True)
         log = read_serial(serial)
         assert log.count("UEFI entry reached") == 1
-        updates = check_markers(log, requested)
-        print(f"delivered {updates} monitor counters and {len(requested)} preference pairs")
+        if workspaces:
+            check_workspaces(log, identities)
+            check_appearance(appearance_changes(log[theme_start:]), requested)
+            updates = None
+            print(f"verified {len(identities)} active processes and {len(requested)} preference changes")
+        else:
+            updates = check_markers(log, requested)
+            print(f"delivered {updates} monitor counters and {len(requested)} preference pairs")
         (out / "metrics.json").write_text(json.dumps({
             "resolution": resolution, "scale": screen.scale,
             "wallpaper": wallpaper, "load": load, "delay_ms": delay_ms,
             "wallpaper_roundtrips": wallpaper_roundtrips,
             "qmp": transport, "samples": samples, "changes": changes,
             "monitor_updates": updates, "photo_samples": checked,
+            "workspaces": identities, "runner_wakeup_delay": runner_delays(wakeups, 0., time.monotonic()),
             "visual_change": visual_change,
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         for kind in ("theme", "wallpaper"):
@@ -744,6 +877,8 @@ def main():
                         help="consecutive five-second intervals for each measurement")
     parser.add_argument("--pointer", action="store_true",
                         help="also move the pointer across windows and require cursor-only redraws")
+    parser.add_argument("--workspaces", action="store_true",
+                        help="start the current six apps on a normal kernel and click real Settings controls")
     parser.add_argument("--drag-delay-ms", type=int, choices=range(0, 21), default=3,
                         help="host delay after QMP moves, set to 0 to send as fast as QMP accepts")
     parser.add_argument("--strict-60", action="store_true",
@@ -762,7 +897,7 @@ def main():
         parser.error("--photo-fit requires the six-window desktop")
     if args.load and args.pointer and args.intervals > 3:
         parser.error("at most three --pointer intervals fit within the I/O workload")
-    if (args.wallpaper or args.strict_60 or args.pointer or args.drag_delay_ms != 3
+    if (args.wallpaper or args.strict_60 or args.pointer or args.workspaces or args.drag_delay_ms != 3
             or args.intervals != 1) and not (args.load or args.measure):
         parser.error("measurement options require --load or --measure")
     args.output.mkdir(exist_ok=True, parents=True)
@@ -770,11 +905,11 @@ def main():
     transport = args.qmp_transport or ("loopback" if os.name == "nt" and timed else "stdio")
 
     def run(boot=None):
-        with guest_qmp(args.qemu, transport == "loopback") as qmp:
+        with runner_clock(timed) as wakeups, guest_qmp(args.qemu, transport == "loopback") as qmp:
             return exercise(qmp, args.serial, args.output, boot, args.smp, timed, args.load,
                             args.wallpaper, args.intervals, args.strict_60,
                             args.pointer, args.drag_delay_ms, transport, args.photo_fit,
-                            args.wallpaper_roundtrips, args.resolution)
+                            args.wallpaper_roundtrips, args.resolution, args.workspaces, wakeups)
 
     if args.persistence:
         stock, personal = run(1)

@@ -1,6 +1,6 @@
 //! Retain the shape of the active window's shadow, never its background.
-//! Coordinates are relative to an integral quad, with a ring of rows for
-//! vertical motion. Fractional scaling continues through the usual shader.
+//! Coordinates are relative to an integral pixel origin, with a ring of
+//! rows for vertical motion. The blur may extend beyond a pixel boundary.
 
 use super::{Instance, Px, Rect, Vec, pack, unpack};
 
@@ -30,16 +30,21 @@ impl Cache {
         if width < 64
             || height < 16
             || width.saturating_mul(height) > 524_288
+            || !inst.rect.iter().all(|&v| v.abs() <= 65_536.)
             || !inst
-                .rect
+                .uv
                 .iter()
-                .chain(&inst.uv)
                 .chain(&inst.grad0)
                 .all(|&v| v.abs() <= 65_536. && v == super::math::floor(v))
         {
             return false;
         }
-        let [x, y, _, _] = inst.rect;
+        // At 150% scale the standard shadow expands each integral shape
+        // by 157.5 pixels. Only the quad used for culling has this fraction.
+        // Both sampled shapes (uv and grad0) still require exact integer
+        // translation. Keep the cache key and row origin in device pixels.
+        let x = super::math::floor(inst.rect[0]);
+        let y = super::math::floor(inst.rect[1]);
         let mut key = *inst;
         key.rect[0] = area.x - x;
         key.rect[1] = 0.;
@@ -118,6 +123,30 @@ mod tests {
         *,
     };
     use crate::{gfx::Painter, tokens::ThemeMode};
+
+    #[test]
+    fn half_pixel_blur_padding_preserves_mask_on_integer_device_motion() {
+        let mut p = Painter::new();
+        let mut cache = Cache::default();
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let (stride, rows) = (1461, 92);
+        for (i, (x, y)) in [(100., 68.), (102., 68.), (140., 72.), (138.5, 72.)]
+            .into_iter().enumerate()
+        {
+            p.begin_frame(1440, 900, 1.5, crate::Color::BLACK);
+            p.shadow(Rect::new(x, y, 360., 420.), 18., crate::shell::window_shadow(ThemeMode::Dark, 1.));
+            p.end_frame();
+            let inst = &p.frame().instances[0];
+            let area = snap_out(inst_bounds(inst)).intersect(&Rect::new(0., 0., 1440., rows as f32));
+            let mut actual = alloc::vec![0xff23a957 + i as u32; stride * rows];
+            let mut expected = actual.clone();
+            let hits = cache.hits;
+            draw_window_shadow(inst, area, &mut actual, stride.into(), &mut a, Some(&mut cache));
+            draw_shadow_rows(inst, area, &mut expected, stride.into(), &mut b);
+            assert_eq!(actual.iter().zip(&expected).position(|(a, b)| a != b), None);
+            assert_eq!(cache.hits > hits, i == 1 || i == 2, "translation {i}");
+        }
+    }
 
     #[test]
     fn translated_masks_follow_vertical_rows_clipping_and_changing_backgrounds() {

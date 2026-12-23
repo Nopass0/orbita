@@ -16,8 +16,8 @@ struct Band {
 }
 
 impl Band {
-    fn new(len: usize) -> Self {
-        Self { pixels: vec![0; len], scratch: RasterScratch::default() }
+    fn new(len: usize, free_bytes: usize) -> Self {
+        Self { pixels: vec![0; len], scratch: RasterScratch::for_desktop(free_bytes) }
     }
 }
 
@@ -379,8 +379,9 @@ impl Pipeline {
             return None;
         }
         let plan = Bands::new(height, workers as usize);
+        let free = crate::ALLOCATOR.stats().free_bytes;
         let bands = (0..plan.count())
-            .map(|i| Mutex::new(Band::new(width * plan.rows(i).len())))
+            .map(|i| Mutex::new(Band::new(width * plan.rows(i).len(), free)))
             .collect();
         let work = Work {
             renderer: core::mem::replace(renderer, SoftRenderer::new(0, 0)),
@@ -565,7 +566,12 @@ impl Pipeline {
         } else { None };
         self.wallpaper_timer.record(preset, key, stamp, self.recorded);
         self.theme_timer.record(mode, key, stamp, self.recorded);
-        self.flush_pending(&mut desktop.ui.p);
+        // The pacer has already requested an immediate replacement when
+        // Settings selected another palette mid-frame. Keep its pending
+        // input timestamp and avoid rasterizing a superseded display list.
+        if desktop.ui.theme.mode == mode {
+            self.flush_pending(&mut desktop.ui.p);
+        }
     }
 
     // The renderer determines damage before it can claim helpers. A short
