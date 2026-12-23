@@ -13,6 +13,48 @@ TIMING = ("Orbita OS: gui timings backend=gop frame_samples=256 frame_p95_ms=4.6
 
 
 class TimingReports(unittest.TestCase):
+    def test_firmware_resolution_must_match_requested_mode(self):
+        viewport = qmp["Viewport"]
+        mode = "Orbita OS: framebuffer 3440x1440 stride=3440 bpp=32"
+        self.assertEqual(viewport.from_log(mode, "3440x1440"), viewport(3440, 1440, 1.5))
+        with self.assertRaisesRegex(AssertionError, "selected 3440"):
+            viewport.from_log(mode, "1920x1080")
+        with self.assertRaisesRegex(AssertionError, "missing firmware"):
+            viewport.from_log("3440x1440 stride=3440 format=bgr", "3440x1440")
+
+    def test_tablet_and_cascade_use_logical_coordinates(self):
+        screen = qmp["Viewport"]()
+        self.assertEqual(screen.cascade(0, False), (820, 312))
+        self.assertEqual(screen.cascade(5, True), (940, 440))
+        wide = qmp["Viewport"](3440, 1440, 1.5)
+        x, y = wide.cascade(0, False)
+        self.assertEqual((wide.physical(x), wide.physical(y)), (1510, 378))
+        events = wide.pointer(x, y)
+        self.assertEqual([e["data"]["value"] for e in events],
+                         [round(1510 * 32767 / 3440), round(378 * 32767 / 1440)])
+
+    def test_ultrawide_samples_use_physical_rows_and_fractional_source_coordinates(self):
+        class Source:
+            def __getitem__(self, pos):
+                x, y = pos
+                assert 0 <= x < 1280 and 0 <= y < 720
+                return (x % 2 * 255, y % 2 * 255, 0)
+
+        class Photo:
+            def __getitem__(self, region):
+                y, x = divmod(region.start // 3, 3440)
+                x, y = x - 1800, y - 171
+                assert 0 <= x < 960 and 0 <= y < 540
+                # A 3/4 reduction of alternating values repeats every three pixels.
+                component = [42, 128, 212]
+                return bytes((component[x % 3], component[y % 3], 0))
+
+        screen = qmp["Viewport"](3440, 1440, 1.5)
+        count = qmp["photo_samples"](Photo(), Source(), (1200, 68), screen=screen)
+        self.assertEqual(count, 97)
+        with self.assertRaises(AssertionError):
+            screen.patch(b"", (2200, 60))
+
     def test_only_finish_after_the_complete_timing_line(self):
         for end in range(len(TIMING)):
             self.assertEqual(reports(BUDGET + TIMING[:end]), [])

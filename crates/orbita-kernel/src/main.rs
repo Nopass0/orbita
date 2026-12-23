@@ -101,21 +101,6 @@ fn main() -> Status {
         halt_with_status(status)
     });
 
-    select_best_mode(&mut gop);
-
-    let framebuffer = framebuffer_from_gop(&mut gop).unwrap_or_else(|status| {
-        platform::log_line("Orbita OS: framebuffer mode unsupported");
-        halt_with_status(status)
-    });
-
-    println!(
-        "Orbita OS: framebuffer {}x{} stride={} bpp={}",
-        framebuffer.width,
-        framebuffer.height,
-        framebuffer.stride,
-        framebuffer.bytes_per_pixel * 8
-    );
-
     // Reserve the native-application load region (matches the orbita-build
     // linker base) BEFORE the heap allocation, so UEFI never hands these
     // pages to the kernel heap or anything else.
@@ -157,6 +142,21 @@ fn main() -> Status {
         halt_with_status(Status::OUT_OF_RESOURCES)
     });
     platform::log_line_fmt(format_args!("Orbita OS: heap reserved {heap_pages} pages"));
+
+    select_best_mode(&mut gop, heap_pages * PAGE_SIZE);
+
+    let framebuffer = framebuffer_from_gop(&mut gop).unwrap_or_else(|status| {
+        platform::log_line("Orbita OS: framebuffer mode unsupported");
+        halt_with_status(status)
+    });
+
+    println!(
+        "Orbita OS: framebuffer {}x{} stride={} bpp={}",
+        framebuffer.width,
+        framebuffer.height,
+        framebuffer.stride,
+        framebuffer.bytes_per_pixel * 8
+    );
 
     let heap_end = (heap_ptr.as_ptr() as usize).saturating_add(heap_pages * PAGE_SIZE);
     let network_dma32 = drivers::reserve_network_dma32(heap_end);

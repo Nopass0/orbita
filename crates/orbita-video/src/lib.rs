@@ -30,6 +30,6 @@ pub use framebuffer::{Framebuffer, FramebufferInfo};
 pub use gui::{BackBuffer, CursorKind, CursorStyle, DesktopTheme, GuiCanvas, inside_rounded_rect};
 pub use image::{ImageView, OwnedImage};
 pub use primitives::{Insets, Point, Rect, Size};
-pub use screen::{Connector, DisplayInfo, ModeInfo, MonitorInventory};
+pub use screen::{Connector, DisplayInfo, ModeInfo, MonitorInventory, boot_mode_key};
 pub use surface::Surface;
 pub use text::{TextAlign, TextMetrics, TextRenderer, TextStyle, TextWrap};

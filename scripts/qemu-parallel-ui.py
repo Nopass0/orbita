@@ -2,6 +2,7 @@
 """Exercise concurrent user execution, six SDK windows, or a persistent override."""
 import argparse
 from contextlib import contextmanager, ExitStack
+from dataclasses import dataclass
 import json
 import os
 import socket
@@ -15,6 +16,48 @@ helpers = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
 Qmp, wait_for = helpers["Qmp"], helpers["wait_for"]
 read_serial, read_ppm = helpers["read_serial"], helpers["read_ppm"]
 APPS = {"calculator", "monitor", "about", "files", "images", "settings"}
+
+
+@dataclass(frozen=True)
+class Viewport:
+    """Separate logical placement and tablet input from physical GOP samples."""
+    width: int = 1920
+    height: int = 1080
+    scale: float = 1.
+
+    @classmethod
+    def from_log(cls, log, expected):
+        match = re.search(r"Orbita OS: framebuffer (\d+)x(\d+) stride=", log)
+        assert match, "missing firmware framebuffer dimensions"
+        mode = f"{match[1]}x{match[2]}"
+        assert mode == expected, f"firmware selected {mode}, requested {expected}"
+        w, h = map(int, match.groups())
+        # Keep these two verified layouts explicit. A new scale needs its
+        # own image samples and cascade test before measuring performance.
+        scale = {"1920x1080": 1., "3440x1440": 1.5}[mode]
+        return cls(w, h, scale)
+
+    def physical(self, logical):
+        return int(logical * self.scale + .5)
+
+    def pointer(self, x, y):
+        return [{"type": "abs", "data": {"axis": axis, "value": round(v * 32767 * self.scale / size)}}
+                for axis, v, size in [("x", x, self.width), ("y", y, self.height)]]
+
+    def cascade(self, index, photo):
+        """Translate the initial native window layout to a draggable title point."""
+        w, h = (640, 444) if photo else (360, 420)
+        x = (self.width / self.scale - w) / 2 - 60 + index * 32
+        y = (self.height / self.scale - h) / 2 - 40 + index * 28
+        return x + (200 if photo else 100), y + 22
+
+    def patch(self, rgb, where):
+        x, y = where
+        left, right = self.physical(x + 35), self.physical(x + 325)
+        top, bottom = self.physical(y + 60), self.physical(y + 390)
+        assert 0 <= left < right <= self.width and 0 <= top < bottom <= self.height
+        return b"".join(rgb[(row * self.width + left) * 3:(row * self.width + right) * 3]
+                        for row in range(top, bottom))
 
 
 def intervals(log):
@@ -76,9 +119,10 @@ def prime_motion(previous, step, row_count, clock=time.monotonic):
     raise TimeoutError("no display interval while starting motion")
 
 
-def visible_wallpaper(rgb):
+def visible_wallpaper(rgb, screen=Viewport()):
     """Sample the clear strip between desktop icons and the Settings shadow."""
-    points = ((y * 1920 + x) * 3 for y in range(150, 941, 40) for x in range(175, 236, 20))
+    points = ((screen.physical(y) * screen.width + screen.physical(x)) * 3
+              for y in range(150, 941, 40) for x in range(175, 236, 20))
     return [rgb[p:p + 3] for p in points]
 
 
@@ -96,22 +140,33 @@ def check_wallpaper_switch(history, value, previous, visible):
     assert history.setdefault(value, visible) == visible, f"stale pixels on return to {value}"
 
 
-def photo_samples(rgb, source, position, title_height=46):
-    """Check an edge-to-edge 640 by 360 photo against the 1280 by 720 original."""
-    def mix(a, b):
-        return (a + b + 1) // 2
+def photo_samples(rgb, source, position, title_height=46, screen=Viewport()):
+    """Compare rendered pixels in physical coordinates with the original 1280×720 image."""
+    def axis(pixel, size, source_size):
+        # Source positions are pixel-centred. Quantise the mixing weight
+        # independently on both axes just like the software sampler.
+        scaled = ((2 * pixel + 1) * source_size - size) * 128 // size
+        index, weight = divmod(max(0, min(scaled, (source_size - 1) * 256)), 256)
+        return index, min(index + 1, source_size - 1), weight
 
-    left, top = position
+    def mix(a, b, weight):
+        return (a * (256 - weight) + b * weight + 128) // 256
+
+    left, top = map(screen.physical, position)
+    top += screen.physical(title_height)
+    width, height = screen.physical(640), screen.physical(360)
     checked = 0
     # Avoid rounded corners, include the first/last image rows and both sides.
-    for x in [0, 1, 36, 97, 173, 290, 439, 578, 607, 638, 639]:
-        for y in [0, 1, 18, 53, 111, 171, 257, 307, 341, 358, 359]:
-            if (x < 32 or x >= 608) and (y < 32 or y >= 328):
+    for x in [0, 1, *map(screen.physical, (36, 97, 173, 290, 439, 578, 607)), width-2, width-1]:
+        for y in [0, 1, *map(screen.physical, (18, 53, 111, 171, 257, 307, 341)), height-2, height-1]:
+            if min(x, width-1-x) < screen.physical(32) and min(y, height-1-y) < screen.physical(32):
                 continue
-            # Pixel-centred, bilinear sampling with rounding after each axis.
-            pixels = [source[2 * x + dx, 2 * y + dy] for dy in range(2) for dx in range(2)]
-            expected = bytes(mix(mix(a, b), mix(c, d)) for a, b, c, d in zip(*pixels))
-            start = 3 * ((top + title_height + y) * 1920 + left + x)
+            a, b, wx = axis(x, width, 1280)
+            c, d, wy = axis(y, height, 720)
+            pixels = (source[a, c], source[b, c], source[a, d], source[b, d])
+            expected = bytes(mix(mix(a, b, wx), mix(c, d, wx), wy)
+                             for a, b, c, d in zip(*pixels))
+            start = 3 * ((top + y) * screen.width + left + x)
             actual = rgb[start:start + 3]
             assert actual == expected, (x, y, actual, expected)
             checked += 1
@@ -207,7 +262,9 @@ def guest_qmp(argv, loopback=False):
             listener.settimeout(.2)
             endpoint = f"tcp:127.0.0.1:{listener.getsockname()[1]},server=off"
         pipe = subprocess.DEVNULL if loopback else subprocess.PIPE
-        with subprocess.Popen([*argv, "-qmp", endpoint], stdin=pipe, stdout=pipe) as proc:
+        priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        with subprocess.Popen([*argv, "-qmp", endpoint], stdin=pipe, stdout=pipe,
+                              creationflags=priority) as proc:
             try:
                 if loopback:
                     deadline = time.monotonic() + 30
@@ -234,14 +291,12 @@ def guest_qmp(argv, loopback=False):
 
 def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
              wallpaper=None, count=1, strict=False, pointer=False, delay_ms=3, transport="stdio", photo_fit=False,
-             wallpaper_roundtrips=0):
+             wallpaper_roundtrips=0, resolution="1920x1080"):
     def wait(marker, offset=0):
         return wait_for(serial, 45, lambda log: marker in log[offset:], marker)
 
     def move(x, y, delay=.22):
-        qmp.call("input-send-event", events=[
-            {"type": "abs", "data": {"axis": axis, "value": round(v * 32767 / size)}}
-            for axis, v, size in [("x", x, 1920), ("y", y, 1080)]])
+        qmp.call("input-send-event", events=screen.pointer(x, y))
         if delay:
             time.sleep(delay)
 
@@ -276,15 +331,13 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         path = (out / (name + ".ppm")).resolve()
         qmp.call("screendump", filename=str(path))
         width, height, rgb = read_ppm(path)
-        assert (width, height) == (1920, 1080)
+        assert (width, height) == (screen.width, screen.height), (name, width, height)
         return rgb
 
-    def patch(rgb, where):
-        x, y = map(int, where)
-        return b"".join(rgb[(i * 1920 + x + 35) * 3:(i * 1920 + x + 325) * 3]
-                        for i in range(y + 60, y + 390))
-
     log = wait("gui timings backend=gop")
+    screen = Viewport.from_log(log, resolution)
+    patch = screen.patch
+    print(f"confirmed {resolution} at {screen.scale:g}×", flush=True)
     if smp:
         keys("ctrl", "alt", "t")
         time.sleep(.8)
@@ -346,14 +399,14 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
     for i in reversed(range(6)):
         # Reserve the wide top-right slot for the image viewer. Stage About
         # at the left edge to keep the centre of the cascade accessible.
-        target = {"images": (1200, 68), "calculator": (1200, 533),
-                  "settings": (360, 68), "files": (360, 533),
-                  "monitor": (780, 533), "about": (0, 68)}[order[i]]
+        lower = min(533, int(screen.height / screen.scale) - 436)
+        target = {"images": (1200, 68), "calculator": (1200, lower),
+                  "settings": (360, 68), "files": (360, lower),
+                  "monitor": (780, lower), "about": (0, 68)}[order[i]]
         positions[order[i]] = target
         photo = order[i] == "images"
         anchor = 200 if photo else 100
-        move((580 if photo else 720) + 32 * i + anchor,
-             (278 if photo else 290) + 28 * i + 22)
+        move(*screen.cascade(i, photo))
         button(True)
         move(target[0] + anchor, target[1] + 22)
         button(False)
@@ -370,14 +423,14 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         move(880, 90)
     print("windows", positions, flush=True)
     arranged = capture("arranged")
-    original_background = visible_wallpaper(arranged)
+    original_background = visible_wallpaper(arranged, screen)
     checked = 0
     if photo_fit:
         from PIL import Image
         path = Path(__file__).resolve().parents[1] / "assets" / "wallpapers" / "alpine.png"
         with Image.open(path) as original:
             assert original.size == (1280, 720) and original.mode == "RGB"
-            checked = photo_samples(arranged, original.load(), positions["images"])
+            checked = photo_samples(arranged, original.load(), positions["images"], screen=screen)
             print(f"verified {checked} Alpine samples including edges", flush=True)
     del arranged
     if measure:
@@ -417,7 +470,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                     # before starting either the readers or the sampled input.
                     wait(f"wallpaper saved={value}", offset)
                     if wallpaper_roundtrips:
-                        visible = visible_wallpaper(capture(f"wallpaper-{i}-{value}"))
+                        visible = visible_wallpaper(capture(f"wallpaper-{i}-{value}"), screen)
                         check_wallpaper_switch(history, value, previous, visible)
                         previous = visible
                         print(f"wallpaper {value} displayed in {changes[-1]['total_ms']} ms", flush=True)
@@ -494,7 +547,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         sx, sy = positions["settings"]
         stationary = capture("stationary")
         if wallpaper:
-            visible = visible_wallpaper(stationary)
+            visible = visible_wallpaper(stationary, screen)
             changed = sum(a != b for a, b in zip(original_background, visible))
             assert changed > len(visible) // 2, "saved wallpaper was not presented on screen"
         before_drag = patch(stationary, (sx, sy))
@@ -555,7 +608,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                 snapshot = capture(f"theme-{mode}")
                 panels[mode] = patch(snapshot, (sx, sy))
                 with Image.open(path) as original:
-                    assert photo_samples(snapshot, original.load(), positions["images"]) == checked
+                    assert photo_samples(snapshot, original.load(), positions["images"], screen=screen) == checked
                 del snapshot
             check_theme_panels(panels)
             print("verified both Settings themes and photo edges", flush=True)
@@ -564,6 +617,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
         updates = check_markers(log, requested)
         print(f"delivered {updates} monitor counters and {len(requested)} preference pairs")
         (out / "metrics.json").write_text(json.dumps({
+            "resolution": resolution, "scale": screen.scale,
             "wallpaper": wallpaper, "load": load, "delay_ms": delay_ms,
             "wallpaper_roundtrips": wallpaper_roundtrips,
             "qmp": transport, "samples": samples, "changes": changes,
@@ -670,6 +724,8 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", type=Path, required=True)
+    parser.add_argument("--resolution", choices=("1920x1080", "3440x1440"), default="1920x1080",
+                        help="assert the actual firmware resolution and scale all input and pixel checks")
     parser.add_argument("--output", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--measure", action="store_true",
@@ -698,6 +754,8 @@ def main():
                         help="use a local socket for Windows timing runs, stdio otherwise")
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
     args = parser.parse_args()
+    if args.resolution != "1920x1080" and not (args.measure or args.load):
+        parser.error("custom resolution requires --measure or --load")
     if args.wallpaper_roundtrips and not args.wallpaper:
         parser.error("--wallpaper-roundtrips requires --wallpaper")
     if args.photo_fit and (args.smp or args.persistence):
@@ -716,7 +774,7 @@ def main():
             return exercise(qmp, args.serial, args.output, boot, args.smp, timed, args.load,
                             args.wallpaper, args.intervals, args.strict_60,
                             args.pointer, args.drag_delay_ms, transport, args.photo_fit,
-                            args.wallpaper_roundtrips)
+                            args.wallpaper_roundtrips, args.resolution)
 
     if args.persistence:
         stock, personal = run(1)

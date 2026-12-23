@@ -81,24 +81,27 @@ pub(crate) fn application_processors() -> ([u8; 7], usize) {
     (ids, used)
 }
 
-pub(crate) fn select_best_mode(gop: &mut GraphicsOutput) {
+pub(crate) fn select_best_mode(gop: &mut GraphicsOutput, heap_bytes: usize) {
     log_gop_modes(gop);
 
     let current = gop.current_mode_info().resolution();
-    let current_aspect = aspect_ratio(current.0, current.1);
+    println!("Orbita OS: firmware GOP mode {}x{}", current.0, current.1);
 
     let best_mode = gop
         .modes()
         .filter(|mode| is_direct_framebuffer_mode(mode))
-        .max_by_key(|mode| mode_score(mode, current_aspect));
+        .max_by_key(|mode| orbita_video::boot_mode_key(mode.info().resolution(), current, heap_bytes));
 
     if let Some(mode) = best_mode {
         let (width, height) = mode.info().resolution();
+        if let Err(error) = gop.set_mode(&mode) {
+            println!("Orbita OS: cannot set GOP mode {}x{}: {:?}", width, height, error.status());
+            return;
+        }
         println!(
             "Orbita OS: selected GOP mode {}x{}",
             width, height
         );
-        let _ = gop.set_mode(&mode);
     }
 }
 
@@ -124,34 +127,6 @@ pub(crate) fn log_gop_modes(gop: &GraphicsOutput) {
 
 pub(crate) fn is_direct_framebuffer_mode(mode: &Mode) -> bool {
     matches!(mode.info().pixel_format(), UefiPixelFormat::Rgb | UefiPixelFormat::Bgr)
-}
-
-pub(crate) fn mode_score(mode: &Mode, current_aspect: (usize, usize)) -> (u8, u8, u8, usize, usize) {
-    let (width, height) = mode.info().resolution();
-    let aspect = aspect_ratio(width, height);
-    let full_hd = if width == 1920 && height == 1080 { 1 } else { 0 };
-    let widescreen_16_9 = if aspect == (16, 9) { 1 } else { 0 };
-    let aspect_match = if aspect == current_aspect { 1 } else { 0 };
-    let non_square_area = if width != height { area_or_zero(width, height) } else { 0 };
-    (full_hd, widescreen_16_9, aspect_match, non_square_area, width)
-}
-
-pub(crate) fn area_or_zero(width: usize, height: usize) -> usize {
-    width.saturating_mul(height)
-}
-
-pub(crate) fn aspect_ratio(width: usize, height: usize) -> (usize, usize) {
-    let gcd = gcd(width.max(1), height.max(1));
-    (width / gcd, height / gcd)
-}
-
-pub(crate) fn gcd(mut a: usize, mut b: usize) -> usize {
-    while b != 0 {
-        let rem = a % b;
-        a = b;
-        b = rem;
-    }
-    a.max(1)
 }
 
 pub(crate) fn framebuffer_from_gop(gop: &mut GraphicsOutput) -> Result<FramebufferInfo, Status> {

@@ -35,7 +35,7 @@ for /f "tokens=1,2 delims=x" %%a in ("%ORBITA_RES%") do (
 if "%ORBITA_AUDIO%"=="" set "ORBITA_AUDIO=dsound"
 if not defined ORBITA_CPU set "ORBITA_CPU=max"
 set "GRAPHICS=-vga none -device virtio-vga-gl,xres=%RES_X%,yres=%RES_Y%"
-if /i "%ORBITA_DISPLAY%"=="none" set "GRAPHICS=-vga std -fw_cfg opt/ovmf/XResolution,string=%RES_X% -fw_cfg opt/ovmf/YResolution,string=%RES_Y%"
+if /i "%ORBITA_DISPLAY%"=="none" set "GRAPHICS=-vga none -device VGA,vgamem_mb=64,xres=%RES_X%,yres=%RES_Y% -fw_cfg opt/ovmf/XResolution,string=%RES_X% -fw_cfg opt/ovmf/YResolution,string=%RES_Y%"
 "%QEMU%" -name "Orbita OS" -machine q35,pcspk-audiodev=chord -audiodev %ORBITA_AUDIO%,id=chord -accel %ORBITA_ACCEL% -cpu %ORBITA_CPU% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
   -rtc base=utc ^
   %GRAPHICS% -display %ORBITA_DISPLAY% ^
