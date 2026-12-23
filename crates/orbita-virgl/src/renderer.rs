@@ -639,11 +639,24 @@ impl GpuRenderer {
         i.rect[1] -= dy;
         i.uv[0] -= dx;
         i.uv[1] -= dy;
-        i.grad0[1] -= dx;
-        i.grad0[2] -= dy;
-        if i.grad0[0] == 1.0 {
-            i.grad1[0] -= dx;
-            i.grad1[1] -= dy;
+        if i.grad0[0] == 0.0 {
+            // A solid fill has no gradient origin. Translating its unused
+            // zeroes makes every pointer position look like a new sprite.
+            i.grad0 = [0.0; 4];
+            i.grad1 = [0.0; 4];
+            // A path is shaded in its local UV transform. The bounding
+            // box only determines the integer texture extent. Retaining
+            // its fractional origin here picks up floating-point drift
+            // as an icon crosses e.g. x=64, x=128, ... .
+            i.rect[0] = libm::ceilf(inst.rect[0] + inst.rect[2]) - dx;
+            i.rect[1] = libm::ceilf(inst.rect[1] + inst.rect[3]) - dy;
+        } else {
+            i.grad0[1] -= dx;
+            i.grad0[2] -= dy;
+            if i.grad0[0] == 1.0 {
+                i.grad1[0] -= dx;
+                i.grad1[1] -= dy;
+            }
         }
         i.clip = [0.0; 4];
         i.extra[0] = 0.0;
@@ -666,8 +679,11 @@ impl GpuRenderer {
     /// Превращает путь в спрайт (запекая при первом появлении).
     fn path_to_sprite(&mut self, inst: &Instance, frame: &Frame, atlas: &Atlas) -> Option<Instance> {
         // Квантуем дробную позицию до 1/4 пикселя — меньше вариантов в кэше.
-        let fx = inst.rect[0] - libm::floorf(inst.rect[0]);
-        let fy = inst.rect[1] - libm::floorf(inst.rect[1]);
+        // Anchor solid layers to their common icon transform so every
+        // layer gets the same subpixel phase, including on a HiDPI screen.
+        let origin = if inst.grad0[0] == 0.0 { inst.uv } else { inst.rect };
+        let fx = origin[0] - libm::floorf(origin[0]);
+        let fy = origin[1] - libm::floorf(origin[1]);
         let sx = libm::roundf(fx * 4.0) / 4.0 - fx;
         let sy = libm::roundf(fy * 4.0) / 4.0 - fy;
         let mut p = *inst;
@@ -677,8 +693,10 @@ impl GpuRenderer {
             p.uv[x] += sx;
             p.uv[y] += sy;
         }
-        p.grad0[1] += sx;
-        p.grad0[2] += sy;
+        if p.grad0[0] != 0.0 {
+            p.grad0[1] += sx;
+            p.grad0[2] += sy;
+        }
         if p.grad0[0] == 1.0 {
             p.grad1[0] += sx;
             p.grad1[1] += sy;
@@ -1387,6 +1405,54 @@ mod tests {
         assert!(renderer.render(&mut dev, &frame, &mut p.fonts.atlas).is_err());
         renderer.render(&mut dev, &frame, &mut p.fonts.atlas).unwrap();
         assert_eq!(renderer.stats.vertex_bytes, CHUNK_WORDS * 4);
+    }
+
+    #[test]
+    fn moving_pointer_reuses_sprites_at_equal_subpixel_phases() {
+        use orbita_ui::{gfx::Painter, icons::Icon, tokens::DARK, Color, Rect};
+
+        let mut dev = Recorder::default();
+        let mut p = Painter::new();
+        let mut r = GpuRenderer::new(&mut dev, 640, 400, &p.fonts.atlas).unwrap();
+        for scale in [1.0, 1.5] {
+            for icon in [Icon::CArrow, Icon::CHand, Icon::CMove, Icon::CText] {
+                let before = r.sprites.map.len();
+                for i in 0..180 {
+                    let x = 56.0 + 2.0 * i as f32;
+                    let y = 55.0 + 2.0 * (i % 90) as f32;
+                    p.begin_frame(640, 400, scale, Color::BLACK);
+                    p.icon(icon, Rect::new(x, y, 32., 32.), DARK.cursor_fill, &DARK, 1.);
+                    let frame = p.end_frame().clone();
+                    r.render(&mut dev, &frame, &mut p.fonts.atlas).unwrap();
+                    if i > 0 {
+                        assert_eq!(r.stats.baked, 0, "{icon:?} at {scale}x move {i}");
+                    }
+                }
+                assert!(r.sprites.map.len() > before);
+            }
+        }
+    }
+
+    #[test]
+    fn sprite_key_preserves_active_gradient_anchors_colours_and_geometry() {
+        let key = |inst: &Instance| GpuRenderer::sprite_key(inst, &[], inst.rect[0], inst.rect[1], 1.);
+        let mut path = Instance::default();
+        path.rect = [4., 7., 8., 10.];
+        path.uv = [3., 6., 1., 1.];
+        let solid = key(&path);
+        path.color0[0] = 1.;
+        assert_ne!(solid, key(&path));
+        path.grad0 = [1., 4., 7., 0.];
+        path.grad1 = [3., 9., 0., 0.];
+        let gradient = key(&path);
+        path.rect[1] += 16.;
+        path.uv[1] += 16.;
+        path.grad0[2] += 16.;
+        assert_ne!(gradient, key(&path));
+        path.grad1[1] += 16.;
+        assert_eq!(gradient, key(&path));
+        path.rect[2] += 1.;
+        assert_ne!(gradient, key(&path));
     }
 
     #[test]
