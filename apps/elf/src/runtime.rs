@@ -21,6 +21,7 @@ mod process;
 mod resolver;
 mod signals;
 mod sockets;
+mod system;
 mod tasks;
 mod unix;
 use files::Descriptor;
@@ -145,7 +146,9 @@ impl<'a> Machine<'a> {
 
     fn load(&mut self, args: &[String], env: &[String]) -> std::result::Result<Registers, String> {
         let path = args.first().ok_or("missing command")?;
-        self.load_path(path, args, env)
+        let (path, args) = process::scripts::resolve(&self.fs, &self.cwd, path, args, env)
+            .map_err(|e| format!("cannot open {path} or its script interpreter errno={e}"))?;
+        self.load_path(&path, &args, env)
     }
 
     fn load_path(
@@ -365,6 +368,7 @@ impl<'a> Machine<'a> {
             63 => self.utsname(a),
             96 => self.clock(0, a, true),
             97 => self.limit(a, 0, b),
+            99 => self.sysinfo(a),
             160 => self.limit(a, b, 0),
             302 if a == 0 || a == self.family.pid() => self.limit(b, c, d),
             125 => {
@@ -568,6 +572,7 @@ impl<'a> Machine<'a> {
 }
 fn environment(fs: &mut Store) -> Vec<String> {
     fs.mkdir_all("/run/user/1000");
+    system::install(fs);
     if fs.file("/etc/resolv.conf").is_err() {
         fs.insert("/etc/resolv.conf", resolver::CONFIG.to_vec());
     }
@@ -601,7 +606,9 @@ fn environment(fs: &mut Store) -> Vec<String> {
     if fs.files.contains_key("/servo/servoshell") {
         env.push("GST_REGISTRY_FORK=no");
     }
-    env.into_iter().map(String::from).collect()
+    let mut env = env.into_iter().map(String::from).collect();
+    crate::toolchain::environment(fs, &mut env);
+    env
 }
 
 pub fn run(fs: &mut Store, args: &[String], trace: bool) -> std::result::Result<i32, String> {
@@ -648,17 +655,25 @@ fn execute(
     stdout: Option<&str>,
 ) -> std::result::Result<i32, String> {
     let _permit = Permit::enter()?;
-    let env = environment(fs);
+    let mut env = environment(fs);
+    if offline {
+        env.push("CARGO_NET_OFFLINE=true".into());
+    }
+    let args = crate::toolchain::direct(fs, args);
     let mut vm = Machine::new(fs, trace);
     vm.offline = offline;
     if let Some(path) = stdout {
         vm.fs.links.remove(path);
         vm.fs.insert(path, Vec::new());
-        vm.fds.insert(1, Descriptor::new(path.to_string(), 0, 1));
+        let mut output = Descriptor::new(path.to_string(), 0, 1);
+        output.lock = Some(vm.locks.open(path));
+        vm.fds.insert(1, output);
     }
     vm.expires = expires;
-    let r = vm.load(args, &env)?;
-    vm.run(r)
+    let r = vm.load(&args, &env)?;
+    let result = vm.run(r);
+    vm.locks.collect(&mut vm.fs, true);
+    result
 }
 
 #[cfg(test)]

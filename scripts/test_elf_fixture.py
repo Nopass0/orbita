@@ -20,6 +20,31 @@ class PortableFixture(unittest.TestCase):
         self.assertTrue(runner["finished"](success))
         self.assertTrue(runner["finished"](success.replace("=0", "=1")))
 
+    def test_rustc_opening_panic_runtime_is_not_a_guest_panic(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        trace = "[app] elf: open /usr/lib/rustlib/x86_64-alpine-linux-musl/lib/libpanic_unwind-abc.rlib flags=88000"
+        for length in range(len(trace) + 1):
+            self.assertFalse(runner["finished"](trace[:length]))
+        for marker in ["PANIC: kernel", "Orbita OS panic", "[app] thread 'rustc' panicked at x"]:
+            self.assertTrue(runner["finished"](trace + "\n" + marker))
+            self.assertTrue(runner["finished"](trace + marker))
+
+    def test_build_and_editor_require_observable_guest_results(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        for suite, expected in (("cargo", "Cargo build script and path dependency 42"),
+                                ("zed-spec", "Zed System Specs (from CLI):")):
+            marks = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                     "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                     "[app] Memory: 2.5 GiB", *runner["REQUIRED"][suite]]
+            good = "\n".join(marks)
+            runner["verify"](suite, good)
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, good.replace(expected, ""))
+            bad = (good.replace("2.5 GiB", "0 B") if suite == "zed-spec" else
+                   good + "\n[app] warning: failed to save last-use data")
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, bad)
+
     def test_bootstrap_has_no_prepared_compiler_or_library(self):
         for name in ("bootstrap", "node-online", "bun-online"):
             profiles, commands = fixture["script"](name)

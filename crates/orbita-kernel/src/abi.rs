@@ -331,8 +331,19 @@ pub(crate) fn monotonic_ms() -> u64 {
     abi_time_ms()
 }
 
-extern "sysv64" fn abi_os_info(buf: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
+// Keep the width stable between a length probe and the second call, even
+// when allocations change the number of digits. Report only unused frames.
+fn os_info_snapshot() -> String {
     let text = OS_INFO.lock().clone();
+    if !orbita_mm::persistent_frames_ready() {
+        return text;
+    }
+    let kib = orbita_mm::available_persistent_frames().saturating_mul(orbita_mm::PAGE_SIZE as u64 / 1024);
+    format!("{text} | free_kib={kib:>20}")
+}
+
+extern "sysv64" fn abi_os_info(buf: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
+    let text = os_info_snapshot();
     unsafe { *out_len = text.len() };
     if text.len() > cap {
         return AbiStatus::BufferTooSmall as i32;
@@ -2656,7 +2667,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 None => (-(AbiStatus::IoError as i64)) as u64,
             }
         }
-        op::OS_INFO => fill_text_buf(&OS_INFO.lock().clone(), &req),
+        op::OS_INFO => fill_text_buf(&os_info_snapshot(), &req),
         op::NET_INTERFACES => fill_text_buf(&NET_INFO.lock().clone(), &req),
         op::SOCKET_CONNECT => {
             let Some(stack) = net_stack() else {

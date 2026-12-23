@@ -1,12 +1,19 @@
 //! Linux x86-64 file descriptors backed by the process overlay.
-use super::{MAX_IO, Machine, Result};
+use super::{
+    MAX_IO, Machine, Result,
+    locks::{Record, Request},
+};
 use crate::store::{self, Bytes};
-use std::{cell::Cell, rc::Rc};
+use std::{borrow::Cow, cell::Cell, rc::Rc};
+
+mod directory;
+mod namespace;
 
 #[derive(Clone)]
 pub(super) struct Descriptor {
     pub(super) path: String,
     offset: Rc<Cell<usize>>,
+    directory: Option<directory::Cursor>,
     flags: Rc<Cell<u64>>,
     pub(super) cloexec: bool,
     pub(super) lock: Option<Rc<super::locks::Lease>>,
@@ -20,10 +27,23 @@ impl Descriptor {
             flags: Rc::new(Cell::new(flags & !CLOEXEC)),
             cloexec: flags & CLOEXEC != 0,
             lock: None,
+            directory: None,
         }
     }
     pub(super) fn status(&self) -> u64 {
         self.flags.get()
+    }
+    pub(super) fn release_pid(&self, pid: u64) {
+        if let Some(lock) = &self.lock {
+            lock.release_pid(pid);
+        }
+    }
+    fn current_path(&self) -> Cow<'_, str> {
+        self.lock
+            .as_ref()
+            .and_then(|lease| lease.redirected())
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(&self.path))
     }
     fn console(&self) -> bool {
         self.path == "/dev/tty"
@@ -51,7 +71,7 @@ impl Machine<'_> {
             if new == old {
                 return Ok(new as u64);
             }
-            self.events.close(new);
+            self.close_fd(new);
             self.fds.insert(new, desc);
             new as u64
         } else {
@@ -61,16 +81,60 @@ impl Machine<'_> {
         Ok(fd)
     }
 
+    fn close_fd(&mut self, fd: i32) -> bool {
+        self.events.close(fd);
+        let Some(desc) = self.fds.remove(&fd) else {
+            return false;
+        };
+        desc.release_pid(self.family.pid());
+        drop(desc);
+        self.locks.collect(&mut self.fs, false);
+        true
+    }
+
+    fn fcntl_lock(&mut self, fd: i32, cmd: u64, buf: u64) -> Result<u64> {
+        let desc = self.fd(fd)?;
+        let lease = desc.lock.as_ref().ok_or(9)?;
+        let mut raw = [0; 32];
+        self.vm.copy_out(buf, &mut raw)?;
+        let size = self.file_data(fd)?.len();
+        let wanted = Record::parse(
+            &raw,
+            self.family.pid(),
+            desc.offset.get(),
+            size,
+            desc.status(),
+            cmd == 5,
+        )?;
+        if cmd == 5 {
+            lease.query(wanted, &mut raw);
+            self.vm.write(buf, &raw)?;
+            return Ok(0);
+        }
+        match lease.record(wanted) {
+            Err(11) if cmd == 7 => {
+                self.wait_lock(fd, Rc::as_ptr(lease) as usize, Request::Bytes(wanted));
+                Ok(0)
+            }
+            result => result,
+        }
+    }
+
     fn key(&self, fd: i32, name: &str) -> Result<String> {
         if name.is_empty() {
-            return Ok(self.fd(fd)?.path.clone());
+            return Ok(self.fd(fd)?.current_path().into_owned());
         }
-        let base = if fd == CWD || name.starts_with('/') {
-            &self.cwd
-        } else {
-            &self.fd(fd)?.path
-        };
-        store::path(base, name)
+        if fd == CWD || name.starts_with('/') {
+            return store::path(&self.cwd, name);
+        }
+        let base = self.fd(fd)?.current_path();
+        if base.starts_with('\0') {
+            return Err(2);
+        }
+        if !self.fs.dirs.contains(base.as_ref()) {
+            return Err(20);
+        }
+        store::path(&base, name)
     }
     // Resolve the directory portion for readlink and lstat, leaving the
     // final component untouched even if it is a dangling relative link.
@@ -89,7 +153,11 @@ impl Machine<'_> {
         self.fds.get(&n).ok_or(9)
     }
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
-        self.fs.file(&self.fd(fd)?.path)
+        let key = self.fd(fd)?.current_path();
+        if let Some(data) = self.fs.files.get(key.as_ref()) {
+            return Ok(data.clone());
+        }
+        self.fs.file(&key)
     }
     pub(super) fn add(&mut self, desc: Descriptor, min: i32) -> Result<u64> {
         let n = (min.max(0)..self.limits[7].0 as i32)
@@ -115,6 +183,9 @@ impl Machine<'_> {
     fn open(&mut self, dir: i32, name: u64, flags: u64, mode: u64) -> Result<u64> {
         let raw = self.vm.string(name)?;
         let key = self.fs.resolve(&self.key(dir, &raw)?)?;
+        if key == "/proc/meminfo" {
+            super::system::refresh(&mut self.fs);
+        }
         if self.trace {
             println!("elf: open {key} flags={flags:x}")
         }
@@ -165,6 +236,9 @@ impl Machine<'_> {
         };
         let mut desc = Descriptor::new(key, offset, flags);
         desc.lock = Some(self.locks.open(&desc.path));
+        if directory {
+            desc.directory = Some(directory::Cursor::default());
+        }
         self.add(desc, 0)
     }
 
@@ -219,7 +293,8 @@ impl Machine<'_> {
                 return Err(9);
             }
             if f.path != "/dev/null" {
-                let bytes = Rc::make_mut(self.fs.files.get_mut(&f.path).ok_or(9)?);
+                let bytes =
+                    Rc::make_mut(self.fs.files.get_mut(f.current_path().as_ref()).ok_or(9)?);
                 let start = pos.unwrap_or(if f.status() & 1024 != 0 {
                     bytes.len()
                 } else {
@@ -322,13 +397,11 @@ impl Machine<'_> {
             .get(&name)
             .map_or(mode, |bits| mode & !0o777 | *bits);
         let mut b = [0; 144];
-        let inode = name.bytes().fold(1u64, |acc, b| {
-            acc.wrapping_mul(131).wrapping_add(u64::from(b))
-        });
+        let inode = self.locks.inode(&name);
         for (off, value) in [
             (0, 1u64),
             (8, inode),
-            (16, 1),
+            (16, u64::from(!name.starts_with('\0'))),
             (24, mode | 1000 << 32),
             (32, 1000),
             (48, size as u64),
@@ -340,67 +413,14 @@ impl Machine<'_> {
         self.vm.write(addr, &b)?;
         Ok(0)
     }
-    fn dirents(&mut self, n: i32, at: u64, len: u64) -> Result<u64> {
-        let f = self.fd(n)?;
-        if !self.fs.dirs.contains(&f.path) {
-            return Err(20);
-        }
-        let prefix = if f.path == "/" {
-            "/".into()
-        } else {
-            format!("{}/", f.path)
-        };
-        let mut items = vec![(".".to_string(), 4), ("..".to_string(), 4)];
-        for (k, t) in self
-            .fs
-            .dirs
-            .iter()
-            .map(|k| (k, 4))
-            .chain(self.fs.files.keys().map(|k| (k, 8)))
-            .chain(self.fs.links.keys().map(|k| (k, 10)))
-            .chain(self.domain.paths().map(|k| (k, 12)))
-        {
-            if let Some(s) = k.strip_prefix(&prefix)
-                && !s.is_empty()
-                && !s.contains('/')
-            {
-                items.push((s.to_owned(), t))
-            }
-        }
-        let mut pos = f.offset.get();
-        let mut buf = Vec::new();
-        for (item, t) in items.into_iter().skip(pos) {
-            let size = (item.len() + 27) & !7;
-            if buf.len() + size > len.min(MAX_IO as u64) as usize {
-                if buf.is_empty() {
-                    return Err(22);
-                }
-                break;
-            }
-            let idx = buf.len();
-            buf.resize(idx + size, 0);
-            pos += 1;
-            let rec = &mut buf[idx..];
-            rec[0..8].copy_from_slice(&(pos as u64).to_le_bytes());
-            rec[8..16].copy_from_slice(&(pos as u64).to_le_bytes());
-            rec[16..18].copy_from_slice(&(size as u16).to_le_bytes());
-            rec[18] = t;
-            rec[19..19 + item.len()].copy_from_slice(item.as_bytes());
-        }
-        self.vm.write(at, &buf)?;
-        self.fd(n)?.offset.set(pos);
-        Ok(buf.len() as u64)
-    }
-
-    pub(super) fn files(&mut self, n: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<u64> {
+    pub(super) fn files(&mut self, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<u64> {
         let fd = a as i32;
         match n {
             0 => self.read(fd, b, c, None),
             1 => self.write(fd, b, c, None),
             2 => self.open(CWD, a, b, c),
             3 => {
-                self.events.close(fd);
-                if self.fds.remove(&fd).is_some() {
+                if self.close_fd(fd) {
                     Ok(0)
                 } else {
                     Err(9)
@@ -411,7 +431,7 @@ impl Machine<'_> {
                 self.stat(&key, b, n == 4)
             }
             5 => {
-                let key = self.fd(fd)?.path.clone();
+                let key = self.fd(fd)?.current_path().into_owned();
                 self.stat(&key, b, true)
             }
             8 => {
@@ -468,6 +488,7 @@ impl Machine<'_> {
                     Ok(0)
                 }
                 3 => Ok(self.fd(fd)?.status()),
+                5..=7 => self.fcntl_lock(fd, b, c),
                 4 => {
                     let obj = self.fd(fd)?;
                     const MUTABLE: u64 = 0x4c00;
@@ -480,10 +501,21 @@ impl Machine<'_> {
                 let lock = self.fd(fd)?.lock.as_ref().ok_or(95)?;
                 match lock.request(b) {
                     Err(11) if b & 4 == 0 => {
-                        self.wait_lock(fd, Rc::as_ptr(lock) as usize, b);
+                        self.wait_lock(fd, Rc::as_ptr(lock) as usize, Request::Whole(b));
                         Ok(0)
                     }
                     result => result,
+                }
+            }
+            // The private overlay is immediately visible to all branches.
+            // There is no backing device to flush or host file to sync.
+            74 | 75 => {
+                let path = self.fd(fd)?.current_path();
+                if self.fs.files.contains_key(path.as_ref()) || self.fs.dirs.contains(path.as_ref())
+                {
+                    Ok(0)
+                } else {
+                    Err(22)
                 }
             }
             76 | 77 => {
@@ -496,7 +528,7 @@ impl Machine<'_> {
                     if desc.status() & 3 == 0 || desc.console() || self.events.has(fd) {
                         return Err(22);
                     }
-                    desc.path.clone()
+                    desc.current_path().into_owned()
                 };
                 if (b as i64) < 0 {
                     return Err(22);
@@ -533,6 +565,19 @@ impl Machine<'_> {
                 self.cwd = key;
                 Ok(0)
             }
+            81 => {
+                let key = self.fd(fd)?.current_path().into_owned();
+                if !self.fs.dirs.contains(&key) {
+                    return Err(20);
+                }
+                if key.starts_with('\0') {
+                    return Err(2);
+                }
+                self.check_owner(&key, 1)?;
+                self.cwd = key;
+                Ok(0)
+            }
+            82 | 264 | 316 => self.rename_at(n, a, b, c, d, e),
             83 | 258 => {
                 let (dir, p, mode) = if n == 83 { (CWD, a, b) } else { (fd, b, c) };
                 let key = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
@@ -578,8 +623,7 @@ impl Machine<'_> {
                 {
                     return Err(39);
                 }
-                self.fs.dirs.remove(&key);
-                self.fs.modes.remove(&key);
+                self.unlink_entry(&key);
                 Ok(0)
             }
             87 | 263 => {
@@ -590,14 +634,16 @@ impl Machine<'_> {
                 let key = self.key(dir, &self.vm.string(p)?)?;
                 let key = self.unfollowed(&key)?;
                 self.check_owner(store::parent(&key), 3)?;
+                if self.fs.dirs.contains(&key) {
+                    return Err(21);
+                }
                 if !self.domain.unlink(&key)
-                    && self.fs.files.remove(&key).is_none()
-                    && self.fs.links.remove(&key).is_none()
+                    && !self.fs.files.contains_key(&key)
+                    && !self.fs.links.contains_key(&key)
                 {
                     return Err(2);
                 }
-                self.locks.unlink(&key);
-                self.fs.modes.remove(&key);
+                self.unlink_entry(&key);
                 Ok(0)
             }
             88 | 266 => {
@@ -624,7 +670,7 @@ impl Machine<'_> {
             90 | 91 | 268 => {
                 let (path, mode) = match n {
                     90 => (self.key(CWD, &self.vm.string(a)?)?, b),
-                    91 => (self.fd(fd)?.path.clone(), b),
+                    91 => (self.fd(fd)?.current_path().into_owned(), b),
                     _ => (self.key(fd, &self.vm.string(b)?)?, c),
                 };
                 let key = self.fs.resolve(&path)?;
@@ -652,7 +698,7 @@ impl Machine<'_> {
                 // realpath(3) probes each directory with readlink, expecting
                 // EINVAL for an existing non-link and ENOENT for a missing path.
                 let target = match self.fs.links.get(&k) {
-                    Some(target) => target.as_str(),
+                    Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.files.contains_key(&k)
                         || self.fs.dirs.contains(&k)
                         || self.domain.contains(&k) =>
@@ -662,7 +708,13 @@ impl Machine<'_> {
                     None => {
                         let number = k.strip_prefix("/proc/self/fd/").ok_or(2)?;
                         let fd = number.parse::<i32>().ok().filter(|&n| n >= 0).ok_or(2)?;
-                        self.fds.get(&fd).ok_or(2)?.path.as_str()
+                        let path = self.fds.get(&fd).ok_or(2)?;
+                        let name = path.current_path();
+                        if name.starts_with('\0') {
+                            Cow::Owned(format!("{} (deleted)", path.path))
+                        } else {
+                            name
+                        }
                     }
                 };
                 let size = target.len().min(len as usize);
@@ -791,6 +843,16 @@ mod tests {
         assert_eq!(m.files(1, [private, p, 1, 0, 0, 0]), Ok(1));
         assert_eq!(m.files(87, [file, 0, 0, 0, 0, 0]), Ok(0));
         assert_eq!(m.files(263, [CWD as u64, p, 0x200, 0, 0, 0]), Ok(0));
+        // Directory entries are gone, but unlinked open files keep their
+        // distinct access bits and data until their final close.
+        assert!(!m.fs.modes.contains_key("/tmp/private/status"));
+        assert!(!m.fs.modes.contains_key("/tmp/private"));
+        m.files(5, [fd, stat, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.vm.word(stat + 24).unwrap() as u16, 0o100400);
+        assert!(m.file_data(fd as i32).unwrap().is_empty());
+        assert_eq!(m.file_data(private as i32).unwrap().len(), 1);
+        m.files(3, [fd, 0, 0, 0, 0, 0]).unwrap();
+        m.files(3, [private, 0, 0, 0, 0, 0]).unwrap();
         assert!(m.fs.modes.is_empty());
     }
 

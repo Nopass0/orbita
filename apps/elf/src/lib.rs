@@ -8,9 +8,11 @@ pub mod graphics;
 mod image;
 mod memory;
 mod ports;
+mod project;
 mod runtime;
 mod stack;
 mod store;
+mod toolchain;
 use orbita_sdk::{
     abi::{self, nr},
     context::{self, Registers, Stop},
@@ -22,13 +24,17 @@ fn cli(args: &[String]) -> Result<i32, String> {
     let mut offline = false;
     let mut overlay = store::Store::new();
     let mut exports = Vec::new();
+    let mut import = project::Import::default();
+    let mut profiles = Vec::new();
     loop {
         match args {
             [] => {
                 println!(
                     "elf list | install NAME [DIR] | build tcc [DIR] | --test | [OPTIONS] PROGRAM [ARGS]"
                 );
-                println!("Options: --offline --trace --root FILE.tgz --input FILE --export FILE");
+                println!("Options: --offline --trace --root FILE.tgz --with PROFILE --project DIR");
+                println!("Inputs: --input FILE --input-as FILE RELATIVE_PATH");
+                println!("Outputs: --export FILE --export-from RELATIVE_PATH FILE");
                 println!("Local compiler tests: elf selftest tcc-built");
                 return Ok(0);
             }
@@ -72,41 +78,59 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 args = rest;
             }
             [flag, file, rest @ ..] if flag == "--input" => {
-                let name = std::path::Path::new(file)
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .ok_or("invalid input filename")?;
-                overlay.insert(
-                    &format!("/home/{name}"),
-                    std::fs::read(file).map_err(|e| format!("{file}: {e}"))?,
-                );
+                import.file(&mut overlay, std::path::Path::new(file), &project::basename(file)?)?;
+                args = rest;
+            }
+            [flag, file, relative, rest @ ..] if flag == "--input-as" => {
+                import.file(&mut overlay, std::path::Path::new(file), &project::key(relative)?)?;
+                args = rest;
+            }
+            [flag, root, rest @ ..] if flag == "--project" => {
+                import.directory(&mut overlay, root)?;
+                args = rest;
+            }
+            [flag, name, rest @ ..] if flag == "--with" => {
+                if ports::entry(name).is_none() {
+                    return Err(format!("unknown tool profile: {name}"));
+                }
+                if !profiles.contains(&name.as_str()) { profiles.push(name.as_str()); }
+                args = rest;
+            }
+            [flag, relative, file, rest @ ..] if flag == "--export-from" => {
+                exports.push((project::key(relative)?, file));
                 args = rest;
             }
             [flag, file, rest @ ..] if flag == "--export" => {
-                let name = std::path::Path::new(file)
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .ok_or("invalid output filename")?;
-                if std::path::Path::new(file).exists() {
-                    return Err(format!("output already exists: {file}"));
-                }
-                exports.push((format!("/home/{name}"), file));
+                exports.push((project::basename(file)?, file));
                 args = rest;
+            }
+            [flag, ..] if flag.starts_with("--") => {
+                return Err(format!("missing argument or unknown option: {flag}"));
             }
             _ => break,
         }
     }
     let mut launch = args.to_vec();
     let program = &args[0];
+    for (i, (_, file)) in exports.iter().enumerate() {
+        if std::path::Path::new(file).exists() || exports[..i].iter().any(|(_, prev)| prev == file) {
+            return Err(format!("output already exists or requested twice: {file}"));
+        }
+    }
+    if ports::entry(program).is_some() && !profiles.contains(&program.as_str()) {
+        profiles.push(program);
+    }
+    ports::load_profiles(&mut overlay, &profiles, false)?;
     if program == "tcc-built" {
         launch[0] = bootstrap::mount(&mut overlay)?;
     } else if let Some(entry) = ports::entry(program) {
-        ports::load(&mut overlay, program)?;
         launch[0] = entry.to_string();
-    } else if !overlay.files.contains_key(program) && !overlay.links.contains_key(program) {
-        let data = std::fs::read(program).map_err(|e| format!("{program}: {e}"))?;
+    } else {
         let key = store::path("/home", program).map_err(|_| "invalid program name")?;
-        overlay.insert(&key, data);
+        if overlay.file(&key).is_err() {
+            let data = std::fs::read(program).map_err(|e| format!("{program}: {e}"))?;
+            overlay.insert(&key, data);
+        }
         launch[0] = key;
     }
     let code = if offline {
@@ -116,20 +140,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
     };
     if code == 0 {
         for (key, path) in exports {
-            use std::io::Write;
-            let bytes = overlay
-                .file(&key)
-                .map_err(|_| format!("missing output {key}"))?;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .map_err(|e| format!("{path}: {e}"))?;
-            if let Err(e) = f.write_all(&bytes) {
-                drop(f);
-                let _ = std::fs::remove_file(path);
-                return Err(format!("{path}: {e}"));
-            }
+            project::export(&overlay, &key, path)?;
         }
     }
     Ok(code)
@@ -222,8 +233,9 @@ pub fn smoke() -> Result<(), String> {
         } else if args[0] == "@test-tcc" && args.len() == 1 {
             bootstrap::self_test(&mut fs, fs_trace)?;
             0
-        } else if args[0] == "@profile" && args.len() == 2 {
-            ports::load_fixture(&mut fs, &args[1])?;
+        } else if args[0] == "@profile" && args.len() > 1 {
+            let profiles: Vec<_> = args[1..].iter().map(String::as_str).collect();
+            ports::load_profiles(&mut fs, &profiles, true)?;
             0
         } else if args[0] == "@servo-page" && args.len() == 2 {
             graphics::probe(&fs, &args[1], fs_trace)?;

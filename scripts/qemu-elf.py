@@ -60,6 +60,10 @@ REQUIRED = {
     "python3": ["[app] Python script 42", "[app] elf: /usr/bin/python3 exit=0"],
     "rustc": ["[app] Rust from source 42", "[app] elf: /tmp/rust-proof exit=0",
               "[app] elf: /usr/bin/cargo exit=0"],
+    "cargo": ["[app] script interpreter first", "[app] script interpreter second",
+              "[app] Cargo build script and path dependency 42", "[app] elf: @offline exit=0"],
+    "zed-spec": ["[app] elf: @profile exit=0", "[app] Zed System Specs (from CLI):",
+                 "[app] Zed: v1.33.0", "[app] Architecture: x86_64", "[app] elf: @offline exit=0"],
     "zed": ["[app] Zed 1.33.0", "[app] elf: /zed.app/bin/zed exit=0", "Usage: zed-editor",
             "[app] elf: /zed.app/libexec/zed-editor exit=0"],
     "chromium": ["[app] Chromium 142.0.7444.59", "[app] elf: /usr/lib/chromium/chromium exit=0"],
@@ -69,14 +73,30 @@ REQUIRED = {
 }
 
 
+def has_panic(log):
+    """Trace lines can include libpanic_unwind while rustc is still compiling."""
+    if "panic" not in log.lower():
+        return False
+    for line in log.splitlines():
+        if "panic" not in line.lower():
+            continue
+        if line.startswith("[app] elf: open /usr/lib/rustlib/"):
+            # A poll may end halfway through the library's name. Only drop
+            # this identifier. A separate panic on the same line still wins.
+            line = line.replace("/lib/libpanic", "/lib/library")
+        if "panic" in line.lower():
+            return True
+    return False
+
+
 def finished(log):
     """The serial device may make a partial status line visible to the host."""
     return (re.search(r"autorun3 elf-probe exit=-?\d+ ring3", log) is not None
-            or "panic" in log.lower() or "gui stats" in log)
+            or has_panic(log) or "gui stats" in log)
 
 
 def verify(suite, log):
-    if log.count("UEFI entry reached") != 1 or "panic" in log.lower():
+    if log.count("UEFI entry reached") != 1 or has_panic(log):
         raise ValueError("expected exactly one boot without a panic")
     for marker in ["ring3: fault-kill ok=true", "elf: x86_64 syscall FS SSE OK ticks=",
                    "autorun3 elf-probe exit=0 ring3", *REQUIRED[suite]]:
@@ -84,6 +104,11 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
+    if suite == "zed-spec" and not re.search(
+            r"(?m)^\[app\] Memory: [1-9]\d*(?:\.\d+)? [KMGT]iB\r?$", log):
+        raise ValueError("the editor did not find guest RAM")
+    if suite == "cargo" and "failed to save last-use data" in log:
+        raise ValueError("Cargo could not lock the cache database")
     if suite == "memory" and not re.search(
             r"(?m)^\[app\] mprotect transitions 2500 elapsed_us [1-9][0-9]{0,15}\r?$", log):
         raise ValueError("invalid guest memory timing")

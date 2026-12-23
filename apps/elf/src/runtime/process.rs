@@ -12,6 +12,8 @@ use std::{
     mem,
 };
 
+pub(super) mod scripts;
+
 const EXEC_SLOT: u32 = orbita_sdk::context::PARKED_SPACES as u32;
 const SIGCHLD: u64 = 17;
 const WNOHANG: u64 = 1;
@@ -118,6 +120,14 @@ impl Default for Family {
 }
 
 impl Family {
+    pub(super) fn process_count(&self) -> u16 {
+        (self.queue.len() + 1).min(u16::MAX as usize) as u16
+    }
+
+    pub(super) fn parked_dirs(&mut self) -> impl Iterator<Item = &mut String> {
+        self.queue.iter_mut().map(|b| &mut b.cwd)
+    }
+
     pub(super) fn pid(&self) -> u64 {
         self.active.pid
     }
@@ -381,6 +391,9 @@ impl Machine<'_> {
         if let Some(status) = dead {
             let id = b.identity.pid;
             let parent = b.identity.parent;
+            for desc in b.fds.values() {
+                desc.release_pid(id);
+            }
             self.family
                 .zombies
                 .insert(id, (parent, b.identity.group, status));
@@ -439,13 +452,13 @@ impl Machine<'_> {
         envp: u64,
     ) -> Result<u64> {
         let requested = self.vm.string(path)?;
-        let path = self.fs.resolve(&store::path(&self.cwd, &requested)?)?;
         let mut remaining = MAX_ARG_BYTES;
         let mut args = self.arguments(argv, &mut remaining)?;
         let env = self.arguments(envp, &mut remaining)?;
         if args.is_empty() {
             args.push(String::new());
         }
+        let (path, args) = scripts::resolve(&self.fs, &self.cwd, &requested, &args, &env)?;
         // Reserve a separate slot so malformed interpreters or allocation
         // failures can restore the entire calling image, including TLS.
         let image = self.fs.file(&path)?;
@@ -474,12 +487,15 @@ impl Machine<'_> {
         self.family.active.execed = true;
         self.tasks = Tasks::default();
         self.dispositions.iter_mut().for_each(Action::after_exec);
+        let owner = self.family.pid();
         self.fds.retain(|fd, desc| {
             if desc.cloexec {
+                desc.release_pid(owner);
                 self.events.close(*fd);
             }
             !desc.cloexec
         });
+        self.locks.collect(&mut self.fs, false);
         self.family.rotate = true;
         Ok(0)
     }
@@ -616,7 +632,9 @@ mod tests {
         m.vm.map(low, 4096, 3).unwrap();
         m.vm.put(low + 128, 42).unwrap();
         let mut r = Registers::default();
-        let pid = m.fork_process(&r, [VM | VFORK | SIGCHLD, p + 4096, 0, 0, 0, 0]).unwrap();
+        let pid = m
+            .fork_process(&r, [VM | VFORK | SIGCHLD, p + 4096, 0, 0, 0, 0])
+            .unwrap();
         r.rax = pid;
         m.rotate(&mut r, false).unwrap();
         assert_eq!((m.family.pid(), r.rsp), (pid, p + 4096));

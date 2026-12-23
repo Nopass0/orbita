@@ -267,6 +267,9 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
                 tree.links.entry(key).or_insert_with(|| "/bin/busybox".into());
             }
         }
+        if !tree.files.contains_key("/usr/bin/env") {
+            tree.links.entry("/usr/bin/env".into()).or_insert_with(|| "/bin/busybox".into());
+        }
         // A rustc-only installation has libgcc's runtime, not the large GCC
         // package that normally supplies the unversioned linker name.
         if tree.files.contains_key("/usr/lib/libgcc_s.so.1")
@@ -300,31 +303,69 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Same input and decoder as a normal installation. The temporary test
-/// package already holds the compressed files in memory. Consume them as
-/// we go, with no second copy in the kernel's persistent filesystem.
-pub(super) fn load_fixture(tree: &mut Store, profile: &str) -> Result<(), String> {
-    if entry(profile).is_none() {
-        return Err("unknown fixture profile".into());
-    }
-    for p in packages(profile) {
-        let key = format!("/archives/{}", p.id);
-        let data = tree
-            .files
-            .remove(&key)
-            .ok_or_else(|| format!("missing {key}"))?;
-        if data.len() as u64 != p.bytes || format!("{:x}", Sha256::digest(data.as_slice())) != p.sha
-        {
-            return Err(format!("{}: fixture checksum mismatch", p.id));
+// The same compressed archive may belong to several tools. Extract each one
+// only once and reject incompatible loader layouts before reading any files.
+fn dependency_union(profiles: &[&str]) -> Result<Vec<Artifact>, String> {
+    let mut ids = std::collections::BTreeSet::new();
+    let mut selected = Vec::new();
+    let mut debian = None;
+    for &profile in profiles {
+        if entry(profile).is_none() {
+            return Err(format!("unknown profile: {profile}"));
         }
-        p.unpack(tree, data.as_slice())?;
+        let glibc = matches!(profile, "servo" | "zed");
+        if debian.replace(glibc).is_some_and(|old| old != glibc) {
+            return Err("cannot combine Debian glibc and Alpine musl in one root".into());
+        }
+        for p in packages(profile) {
+            if ids.insert(p.id) {
+                selected.push(p);
+            }
+        }
     }
-    finish_root(tree, profile)
+    Ok(selected)
+}
+
+pub(super) fn load_profiles(tree: &mut Store, profiles: &[&str], fixture: bool) -> Result<(), String> {
+    for p in dependency_union(profiles)? {
+        if fixture {
+            let key = format!("/archives/{}", p.id);
+            let data = tree.files.remove(&key).ok_or_else(|| format!("missing {key}"))?;
+            if data.len() as u64 != p.bytes || format!("{:x}", Sha256::digest(data.as_slice())) != p.sha {
+                return Err(format!("{}: fixture checksum mismatch", p.id));
+            }
+            p.unpack(tree, data.as_slice())?;
+        } else {
+            let file = p.validate(&p.file()).map_err(|e| format!("{}: {e}, install required profiles first", p.id))?;
+            p.unpack(tree, file)?;
+        }
+    }
+    for &profile in profiles {
+        finish_root(tree, profile)?;
+    }
+    Ok(())
+}
+
+pub(super) fn load_fixture(tree: &mut Store, profile: &str) -> Result<(), String> {
+    load_profiles(tree, &[profile], true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tools_share_package_bytes_and_require_the_same_loader_layout() {
+        let tools = dependency_union(&["gcc", "make", "g++", "python3", "ninja"]).unwrap();
+        let count = |id| tools.iter().filter(|p| p.id == id).count();
+        assert_eq!(count("musl"), 1);
+        assert_eq!(count("gcc"), 1);
+        assert_eq!(count("python3"), 1);
+        assert_eq!(count("ninja-build"), 1);
+        assert!(dependency_union(&["zed", "rustc"]).is_err());
+        assert!(dependency_union(&["python3", "unknown"]).is_err());
+        assert_eq!(dependency_union(&["rustc", "cargo"]).unwrap().len(), packages("rustc").count());
+    }
+
     #[test]
     fn catalog_ids_hosts_and_integrity_fields_are_unambiguous() {
         let mut seen = std::collections::BTreeSet::new();

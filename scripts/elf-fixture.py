@@ -100,6 +100,19 @@ def script(suite: str):
             ["/tmp/rust-proof"],
             ["/usr/bin/cargo", "--version"],
         ]
+    if suite == "cargo":
+        return ["rustc"], [
+            ["@profile", "rustc"],
+            ["@offline", "/home/build.sh", "first"],
+            ["@offline", "/bin/sh", "-ec", "/home/build.sh second"],
+            ["@offline", "/usr/bin/cargo", "build", "--offline", "--manifest-path", "/home/Cargo.toml"],
+            ["@offline", "/home/target/debug/orbita-proof"],
+        ]
+    if suite == "zed-spec":
+        return ["zed"], [
+            ["@profile", "zed"],
+            ["@offline", "/zed.app/libexec/zed-editor", "--system-specs"],
+        ]
     if suite == "zed":
         return [suite], [
             ["@profile", suite],
@@ -209,7 +222,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
     raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS
-           or suite in ("chromium", "servo", "zed", "gcc", "python3", "rustc"))
+           or suite in ("chromium", "servo", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo"))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -257,6 +270,28 @@ int main() {
 }
 ''')
             add("home/Makefile", b"check:\n\t@/tmp/cxx-proof\n\t@echo 'Make recipe complete'\n")
+        if suite == "cargo":
+            add("home/build.sh", b'#!/usr/bin/env sh\nset -eu\nprintf "script interpreter %s\\n" "$1"\n')
+            add("home/Cargo.toml", b'''[package]
+name = "orbita-proof"
+version = "1.0.0"
+edition = "2021"
+[dependencies]
+helper = { path = "helper" }
+''')
+            add("home/helper/Cargo.toml", b'''[package]
+name = "helper"
+version = "1.0.0"
+edition = "2021"
+''')
+            add("home/helper/src/lib.rs", b'pub fn multiply(a: i32, b: i32) -> i32 { a * b }\n')
+            add("home/build.rs", b'fn main() { println!("cargo:rustc-env=ORB_FACTOR=7"); }\n')
+            add("home/src/main.rs", b'''fn main() {
+    let n = helper::multiply(6, env!("ORB_FACTOR").parse().unwrap());
+    assert_eq!(n, 42);
+    println!("Cargo build script and path dependency {n}");
+}
+''')
         if suite == "rustc":
             add("home/proof.rs", br'''fn main() {
     let n: u32 = [6, 7].iter().product();
@@ -421,7 +456,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "gcc", "python3", "rustc", *SERVO_PAGES, *SERVO_SESSIONS))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", *SERVO_PAGES, *SERVO_SESSIONS))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

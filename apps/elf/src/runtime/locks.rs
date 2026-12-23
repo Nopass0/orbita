@@ -2,11 +2,21 @@
 //! Closing one fd leaves the lock alive through duplicates, a fork or a
 //! pending SCM_RIGHTS transfer. The last reference releases it automatically.
 use super::Result;
+use crate::store::Store;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::{Rc, Weak},
 };
+
+mod records;
+pub(super) use records::Record;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Request {
+    Whole(u64),
+    Bytes(Record),
+}
 
 const SHARED: u64 = 1;
 const EXCLUSIVE: u64 = 2;
@@ -17,29 +27,90 @@ const UNLOCK: u64 = 8;
 struct State {
     readers: usize,
     exclusive: bool,
+    moved: Option<String>,
+    records: Vec<Record>,
 }
 
 #[derive(Default)]
-pub(super) struct Registry(BTreeMap<String, Weak<RefCell<State>>>);
+pub(super) struct Registry {
+    open: BTreeMap<String, Weak<RefCell<State>>>,
+    // Only stat'd or unlinked objects need an explicit identity. Give a
+    // newly created file a fresh inode even if it reuses a previous name.
+    inodes: BTreeMap<String, u64>,
+    next: u64,
+    retired: Vec<String>,
+}
 
 impl Registry {
     pub(super) fn open(&mut self, path: &str) -> Rc<Lease> {
-        let state = self.0.get(path).and_then(Weak::upgrade).unwrap_or_else(|| {
-            if self.0.len() >= 256 {
-                self.0.retain(|_, state| state.strong_count() != 0);
-            }
-            let state = Rc::new(RefCell::new(State::default()));
-            self.0.insert(path.to_owned(), Rc::downgrade(&state));
-            state
-        });
+        let state = self
+            .open
+            .get(path)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                if self.open.len() >= 256 {
+                    self.open.retain(|_, state| state.strong_count() != 0);
+                }
+                let state = Rc::new(RefCell::new(State::default()));
+                self.open.insert(path.to_owned(), Rc::downgrade(&state));
+                state
+            });
         Rc::new(Lease {
             state,
             held: Cell::new(UNLOCK),
         })
     }
 
+    pub(super) fn inode(&mut self, path: &str) -> u64 {
+        if let Some(&inode) = self.inodes.get(path) {
+            return inode;
+        }
+        self.next += 1;
+        self.inodes.insert(path.into(), self.next);
+        self.next
+    }
+
     pub(super) fn unlink(&mut self, path: &str) {
-        self.0.remove(path);
+        self.open.remove(path);
+        self.inodes.remove(path);
+    }
+
+    pub(super) fn rebind(&mut self, old: &str, new: &str) {
+        if let Some(id) = self.inodes.remove(old) {
+            self.inodes.insert(new.into(), id);
+        }
+        if let Some(live) = self.open.remove(old)
+            && let Some(s) = live.upgrade()
+        {
+            s.borrow_mut().moved = Some(new.into());
+            self.open.insert(new.into(), live);
+        }
+    }
+
+    // No guest pathname can refer to these private keys. An fd in another
+    // process or in an SCM_RIGHTS queue must keep the original file alive.
+    pub(super) fn retire(&mut self, path: &str) -> Option<String> {
+        if !self.open.get(path).is_some_and(|s| s.strong_count() > 0) {
+            self.unlink(path);
+            return None;
+        }
+        let hidden = format!("\0{}", self.inode(path));
+        self.retired.push(hidden.clone());
+        Some(hidden)
+    }
+
+    pub(super) fn collect(&mut self, fs: &mut Store, finish: bool) {
+        self.retired.retain(|key| {
+            if !finish && self.open.get(key).is_some_and(|s| s.strong_count() > 0) {
+                return true;
+            }
+            fs.files.remove(key);
+            fs.dirs.remove(key);
+            fs.modes.remove(key);
+            self.open.remove(key);
+            self.inodes.remove(key);
+            false
+        });
     }
 }
 
@@ -49,12 +120,23 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    pub(super) fn redirected(&self) -> Option<String> {
+        self.state.borrow().moved.clone()
+    }
+
     fn release(&self) {
         let mut state = self.state.borrow_mut();
         match self.held.replace(UNLOCK) {
             SHARED => state.readers -= 1,
             EXCLUSIVE => state.exclusive = false,
             _ => {}
+        }
+    }
+
+    pub(super) fn retry(&self, request: Request) -> Result<u64> {
+        match request {
+            Request::Whole(flags) => self.request(flags),
+            Request::Bytes(record) => self.record(record),
         }
     }
 

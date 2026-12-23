@@ -642,3 +642,26 @@ prefs theme light
 | `timezone` | смещение UTC в минутах от −720 до 840 с шагом 15 |
 | `previews` | `hide` или `show` для содержимого уведомлений |
 | `sound`, `dnd`, `fps`, `vsync`, `anim`, `noise` | `on` или `off` |
+
+### Локальные проекты и программы ELF
+
+Импортируйте каталог с `Cargo.toml`, исходниками, `build.rs` и зависимостями
+по относительным путям в одно временное дерево. В примере имя пакета
+и двоичного файла — `demo`. Для `--export-from` выберите новое имя.
+
+```sh
+ports install rustc
+elf --offline --project /home/user/demo --export-from target/debug/demo /home/user/demo.elf cargo build --offline
+elf --offline --with rustc /home/user/demo.elf
+elf --offline --input-as /home/user/main.rs src/main.rs --export demo-rs rustc src/main.rs -o demo-rs
+elf --offline --with rustc demo-rs
+elf --offline --with gcc --with python3 --project /home/user/cproject make
+ports install zed
+elf --offline --with zed /zed.app/libexec/zed-editor --system-specs
+```
+
+`--with` объединяет инструменты, общие архивы загружаются один раз.
+Смешивание зависимостей Debian glibc и Alpine musl в одном дереве
+отклоняется. `--input-as` и `--export-from` используют относительное
+имя в каталоге `/home` этого дерева. Для простых имён достаточно
+`--input` и `--export`. [Проверка сборки и границы поддержки](elf-runtime.md#сборка-проекта-в-гостевой-ос-через-cargo).

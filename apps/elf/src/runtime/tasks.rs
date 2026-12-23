@@ -16,7 +16,7 @@ enum Block {
     FileLock {
         fd: i32,
         id: usize,
-        flags: u64,
+        request: super::locks::Request,
     },
     Events(super::events::Waiting),
     LocalIo {
@@ -142,13 +142,13 @@ impl Tasks {
                     t.regs.rax = answer.unwrap_or_else(|errno| (-i64::from(errno)) as u64);
                     t.wait = None;
                 }
-                Some(Block::FileLock { fd, id, flags }) => {
+                Some(Block::FileLock { fd, id, request }) => {
                     let result = fds
                         .get(&fd)
                         .and_then(|d| d.lock.as_ref())
                         .filter(|lock| std::rc::Rc::as_ptr(lock) as usize == id)
                         .ok_or(9)
-                        .and_then(|lock| lock.request(flags));
+                        .and_then(|lock| lock.retry(request));
                     if result != Err(11) {
                         t.wait = None;
                         t.regs.rax = result.unwrap_or_else(|e| (-i64::from(e)) as u64);
@@ -517,8 +517,8 @@ impl Machine<'_> {
             deadline,
         });
     }
-    pub(super) fn wait_lock(&mut self, fd: i32, id: usize, flags: u64) {
-        self.tasks.wait = Some(Block::FileLock { fd, id, flags });
+    pub(super) fn wait_lock(&mut self, fd: i32, id: usize, request: super::locks::Request) {
+        self.tasks.wait = Some(Block::FileLock { fd, id, request });
     }
     pub(super) fn wait_events(&mut self, wait: super::events::Waiting) {
         self.tasks.wait = Some(Block::Events(wait));
