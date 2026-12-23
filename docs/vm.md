@@ -30,6 +30,17 @@ cargo run --locked -p orbita-vm -- new-disk target/orbita-vm-test.img 32
 права. `plan` не выделяет память и не стартует гость. На облачном
 Linux во время первого прогона узлы KVM, DRM render и VFIO не обнаружены.
 
+### Проверка Windows Hypervisor Platform
+
+Экспериментальная команда `orbita-vm probe whp` предназначена для Windows
+x86-64. Она отдельно запрашивает [WHvGetCapability](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/funcs/whvgetcapability)
+в системной `WinHvPlatform.dll`, не создаёт раздел гипервизора и не
+запускает гостя. `hypervisor_present=false` означает корректный ответ
+платформы об отсутствии гипервизора, а недоступная DLL, ошибочный ответ
+или другая ОС дают ненулевой код. `hypervisor_present=true` не доказывает
+запуск vCPU, WHPX, работу GPU или проброс устройств. Прежняя команда
+`probe` по-прежнему выводит только общие признаки.
+
 ## Запуск эталонного гостя
 
 Из корня репозитория на Linux или Windows:
@@ -96,6 +107,11 @@ QEMU 11.1.0 берётся из [указанного QEMU Windows-дистри�
 VMM или физическую видеокарту. Он не запускает `dm` или `dmx` и не
 создаёт постоянный диск обычного запуска. Статус Windows см. в Actions,
 а не в отчёте Linux.
+
+Для KVM/WHP команда `plan` только проверяет числа. Ни `run`, ни
+`build-run` не подменяют эти режимы эталонным QEMU: до сборки и открытия
+образов они возвращают явную ошибку. Для запуска QEMU укажите `qemu`
+явно.
 
 ## Не смешивать три режима
 
