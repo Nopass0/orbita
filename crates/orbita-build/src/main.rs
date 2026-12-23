@@ -629,9 +629,9 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         .iter()
         .map(|(name, data)| orbita_fs::fat_writer::PkgFile { name, data })
         .collect();
-    let image = orbita_fs::fat_writer::build_pkg_image(&pkg_files);
+    let image = orbita_fs::fat_writer::plan_pkg_image(&pkg_files);
     let img_path = root.join("target").join(image_name);
-    write_if_changed(&img_path, &image).expect("write orbita-pkg.img");
+    generated::write_image(&img_path, image.parts()).expect("write orbita-pkg.img");
     // Test-only and one-off packages may coexist in the build directory.
     // Publish only the ordered names actually included in the stock image.
     if smoke.is_none() {
@@ -642,7 +642,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     println!(
         "packed {packed} app(s) into {} ({} bytes)",
         img_path.display(),
-        image.len()
+        image.byte_len()
     );
 }
 

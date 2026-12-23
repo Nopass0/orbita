@@ -30,12 +30,39 @@ pub struct PkgFile<'a> {
     pub data: &'a [u8],
 }
 
+/// A delivery image that borrows its payloads. Only FAT metadata and a
+/// bounded set of slice descriptors need additional memory.
+pub struct PackageImage<'a> {
+    prefix: Vec<u8>,
+    body: Vec<&'a [u8]>,
+    size: usize,
+}
+
+impl PackageImage<'_> {
+    /// Total byte length, including FAT and unused clusters.
+    pub fn byte_len(&self) -> usize { self.size }
+
+    /// Ordered, contiguous parts suitable for comparison or sequential output.
+    pub fn parts(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        core::iter::once(self.prefix.as_slice()).chain(self.body.iter().copied())
+    }
+}
+
 /// Build a FAT16 image containing `files` under `/pkg`.
 ///
 /// Geometry: 512-byte sectors, 1 to 64 sectors per cluster, one reserved sector,
 /// two FAT copies, 224 root entries — the classic floppy-style layout
 /// scaled up, mountable by any FAT implementation.
 pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
+    let plan = plan_pkg_image(files);
+    let mut image = Vec::with_capacity(plan.byte_len());
+    for part in plan.parts() { image.extend_from_slice(part); }
+    image
+}
+
+/// Lay out a delivery image for streaming without allocating a second
+/// buffer the size of all packages. The returned plan borrows the payloads.
+pub fn plan_pkg_image<'a>(files: &[PkgFile<'a>]) -> PackageImage<'a> {
     // FAT16 needs 4085..65524 data clusters. Increase the power-of-two
     // cluster size for large optional runtimes. Leave room below the FAT16
     // reserved cluster numbers, including the two special entries.
@@ -60,7 +87,7 @@ pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
     let root_start = fat_start + FAT_COPIES * fat_sectors;
     let data_start = root_start + root_sectors as u64;
 
-    let mut image = vec![0u8; total_sectors as usize * SECTOR];
+    let mut image = vec![0u8; data_start as usize * SECTOR + directory_clusters as usize * cluster_bytes];
 
     // --- boot sector --------------------------------------------------------
     let boot = &mut image[..SECTOR];
@@ -136,18 +163,26 @@ pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
         }
         pkg_dir[dir_offset * 32] = DIR_END;
     }
-    // File data into cluster chains.
-    for (_name, chain, data) in &file_chains {
-        let mut offset = 0usize;
-        for cluster in chain {
-            let base = data_start as usize * SECTOR + (*cluster as usize - 2) * cluster_bytes;
-            let take = (data.len() - offset).min(cluster_bytes);
-            image[base..base + take].copy_from_slice(&data[offset..offset + take]);
-            offset += take;
-        }
+    // All chains were allocated in delivery order. Each needs at most one
+    // cluster of padding, including the allocated cluster of an empty file.
+    static ZERO: [u8; SECTOR * 64] = [0; SECTOR * 64];
+    let mut body = Vec::with_capacity(files.len() * 2);
+    let mut offset = image.len();
+    for (_, chain, data) in file_chains {
+        debug_assert_eq!(offset, data_start as usize * SECTOR + (chain[0] as usize - 2) * cluster_bytes);
+        if !data.is_empty() { body.push(data); }
+        let allocated = chain.len() * cluster_bytes;
+        let pad = allocated - data.len();
+        if pad != 0 { body.push(&ZERO[..pad]); }
+        offset += allocated;
     }
-
-    image
+    let size = total_sectors as usize * SECTOR;
+    while offset < size {
+        let count = (size - offset).min(ZERO.len());
+        body.push(&ZERO[..count]);
+        offset += count;
+    }
+    PackageImage { prefix: image, body, size }
 }
 
 /// LFN checksum over the 8.3 name (per FAT spec).
@@ -253,6 +288,28 @@ mod tests {
         fn write_sector(&mut self, _lba: u32, _data: &[u8; SECTOR]) -> bool {
             false // read-only usage in tests
         }
+    }
+
+    #[test]
+    fn streaming_layout_borrows_payloads_and_zero_pads_empty_and_partial_clusters() {
+        let a = vec![7u8; 2049];
+        let b = vec![9u8; SECTOR];
+        let files = [
+            PkgFile { name: "one.orbpkg", data: &a },
+            PkgFile { name: "empty", data: &[] },
+            PkgFile { name: "two.orbpkg", data: &b },
+        ];
+        let plan = plan_pkg_image(&files);
+        let parts: Vec<_> = plan.parts().collect();
+        assert_eq!(parts[1].as_ptr(), a.as_ptr());
+        assert_eq!(parts[2], &[0; SECTOR - 1]);
+        assert_eq!(parts[3], &[0; SECTOR]);
+        assert_eq!(parts[4].as_ptr(), b.as_ptr());
+        assert!(parts[5..].iter().all(|p| p.iter().all(|x| *x == 0)));
+        assert_eq!(plan.byte_len(), parts.iter().map(|p| p.len()).sum::<usize>());
+        assert_eq!(parts.concat(), build_pkg_image(&files));
+        let empty = plan_pkg_image(&[]);
+        assert_eq!(empty.byte_len(), empty.parts().map(<[u8]>::len).sum::<usize>());
     }
 
     #[test]
