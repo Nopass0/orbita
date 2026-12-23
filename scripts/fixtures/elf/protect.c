@@ -17,6 +17,30 @@ static long long micros(void) {
     return (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000;
 }
 
+static int sync_test(void) {
+    const char *path = "/tmp/sync-test";
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0 || ftruncate(fd, PAGE + 1)) return 34;
+    volatile unsigned char *rw = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                      MAP_SHARED, fd, PAGE);
+    if (rw == MAP_FAILED) return 35;
+    unsigned char value[2];
+    rw[0] = 77;
+    rw[1] = 88;
+    if (msync((void *)rw, 1, MS_SYNC) ||
+        pread(fd, value, 2, PAGE) != 1 || value[0] != 77) return 36;
+    rw[0] = 81;
+    if (mprotect((void *)rw, PAGE, PROT_NONE) ||
+        pread(fd, value, 2, PAGE) != 1 || value[0] != 81) return 37;
+    if (mprotect((void *)rw, PAGE, PROT_READ | PROT_WRITE)) return 38;
+    rw[0] = 92;
+    if (munmap((void *)rw, PAGE) ||
+        pread(fd, value, 2, PAGE) != 1 || value[0] != 92) return 39;
+    if (close(fd) || unlink(path)) return 40;
+    puts("shared mmap writeback verified");
+    return 0;
+}
+
 static int alias_test(void) {
     const char *path = "/tmp/shared-test";
     int writer = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -91,5 +115,6 @@ int main(void) {
     if (data[0] != 42 || data[PAGE] != 0 || data[2 * PAGE] != 23) return 13;
     if (munmap(area, 2 * BLOCK)) return 14;
     puts("mprotect boundary and hole verified");
-    return alias_test();
+    int rc = alias_test();
+    return rc ? rc : sync_test();
 }

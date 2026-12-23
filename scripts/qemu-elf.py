@@ -43,7 +43,7 @@ REQUIRED = {
     "process": ["[app] fork exec wait pipe result 42", "[app] shell child 42"],
     "memory": ["[app] mprotect transitions 2500 elapsed_us ",
                "[app] mprotect boundary and hole verified", "[app] shared mmap aliases and fork verified",
-               "[app] elf: @offline exit=0"],
+               "[app] shared mmap writeback verified", "[app] elf: @offline exit=0"],
     "process-local": ["[app] truncate and zero regrowth ok", "[app] Unix listener accepted child 42",
                       "[app] SIGCHLD and waitpid status 7", "[app] PI futex ownership transferred",
                       "[app] elf: @offline exit=0"],

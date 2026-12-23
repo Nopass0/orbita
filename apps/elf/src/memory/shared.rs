@@ -14,6 +14,32 @@ pub(super) struct Shared {
 }
 
 impl Memory {
+    /// Validate a page range before visiting its writable shared file spans.
+    /// Holes are valid for munmap and MAP_FIXED replacement only.
+    pub(crate) fn writebacks(
+        &self,
+        at: u64,
+        len: u64,
+        holes: bool,
+    ) -> Result<impl Iterator<Item = (u64, u64, u64, u64)> + '_> {
+        let end = extent(at, len)?;
+        if !holes {
+            self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        }
+        Ok(self.areas[self.first(at)..]
+            .iter()
+            .take_while(move |a| a.lo < end)
+            .filter_map(move |a| {
+                let s = a.shared?;
+                if s.inode == 0 || !s.writable || !a.backed || a.prot & 2 == 0 {
+                    return None;
+                }
+                let start = at.max(a.lo);
+                let size = end.min(a.hi) - start;
+                Some((s.inode, start.wrapping_add(s.bias), start, size))
+            }))
+    }
+
     /// Mark a fresh mapping shared and give any parts that overlap an
     /// existing mapping of the same inode the same underlying frames.
     /// On failure the caller discards the entire fresh mapping.

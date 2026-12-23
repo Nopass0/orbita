@@ -70,6 +70,14 @@ impl Registry {
         self.next
     }
 
+    /// Resolve the current overlay key for an inode held only by a mapping.
+    /// A recycled descriptor or a newly created file can never supply it.
+    pub(super) fn path_for_inode(&self, inode: u64) -> Option<&str> {
+        self.inodes
+            .iter()
+            .find_map(|(name, &id)| (inode == id).then_some(name.as_str()))
+    }
+
     pub(super) fn unlink(&mut self, path: &str) {
         self.open.remove(path);
         self.inodes.remove(path);

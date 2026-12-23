@@ -18,7 +18,7 @@ fn now() -> [u64; 2] {
 }
 
 impl Machine<'_> {
-    pub(super) fn changed(&mut self, key: &str, created: bool) {
+    pub(in crate::runtime) fn changed(&mut self, key: &str, created: bool) {
         let t = now();
         if let Some(times) = self.fs.times.get_mut(key) {
             if created {

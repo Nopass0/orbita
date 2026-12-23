@@ -24,6 +24,7 @@ mod sockets;
 mod system;
 mod tasks;
 mod unix;
+mod writeback;
 use files::Descriptor;
 
 const BREAK_SIZE: u64 = 64 << 20;
@@ -247,7 +248,7 @@ impl<'a> Machine<'a> {
         if rights > 7 || flags & 3 == 0 || offset % PAGE != 0 {
             return Err(22);
         }
-        let file = if flags & 32 == 0 {
+        let mut file = if flags & 32 == 0 {
             Some(self.file_data(fd as i32)?)
         } else {
             None
@@ -264,6 +265,13 @@ impl<'a> Machine<'a> {
         let initial = if file.is_some() || shared.is_some() { 3 } else { prot };
         let at = if flags & (0x10 | 0x100000) != 0 {
             if flags & 0x100000 == 0 {
+                // A fixed mapping may replace another offset of this very
+                // file. Reacquire its bytes after flushing the old pages.
+                let reload = file.take().is_some();
+                self.writeback(hint, len, true)?;
+                if reload {
+                    file = Some(self.file_data(fd as i32)?);
+                }
                 self.vm.release(hint, len)?;
             }
             self.vm.map(hint, len, initial)?
@@ -354,10 +362,14 @@ impl<'a> Machine<'a> {
         match r.rax {
             9 => self.mmap(args),
             10 => {
+                if c <= 7 && c & 2 == 0 {
+                    self.writeback(a, b, false)?;
+                }
                 self.vm.protect(a, b, c.try_into().map_err(|_| 22)?)?;
                 Ok(0)
             }
             11 => {
+                self.writeback(a, b, true)?;
                 self.vm.release(a, b)?;
                 Ok(0)
             }
@@ -367,6 +379,7 @@ impl<'a> Machine<'a> {
                 self.yield_thread();
                 Ok(0)
             }
+            26 => self.msync(a, b, c),
             35 => self.nanosleep(a, false, false),
             230 if a <= 1 && b <= 1 => self.nanosleep(c, b != 0, a == 0),
             // This runtime has no Linux namespace support. Report an invalid
