@@ -411,7 +411,7 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
             "run" => command_run(env, fs, host, &args, false),
-            "elf" | "node" | "bun" | "busybox" | "tcc" | "qjs" | "chromium" | "servo" | "zed"
+            "elf" | "node" | "bun" | "tcc" | "qjs" | "chromium" | "servo" | "zed"
             | "gcc" | "g++" | "make" | "ninja" | "python3" | "rustc" | "cargo" => {
                 let mut launch = Vec::from([String::from("elf")]);
                 if name.word != "elf" {
@@ -421,7 +421,7 @@ impl ShellRuntime {
                 command_run(env, fs, host, &launch, false)
             }
             "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes"))
-                || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && project=="tcc") => {
+                || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && matches!(project.as_str(), "tcc" | "node")) => {
                 let mut launch = Vec::from([String::from("elf")]);
                 match args[0].as_str() {
                     "install" | "build" => launch.push(args[0].clone()),
@@ -575,7 +575,8 @@ fn help_text() -> CommandResult {
             "run <app> [args]   bg <app> [args]   jobs   ps",
             "usb status | usb sync | usb eject | usb devices  (Live USB)",
             "ports runtimes | install NAME [DIR] | run NAME [ARGS] | build tcc [DIR]",
-            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs busybox tcc servo chromium zed",
+            "ports build node [--configure | --base] [DIR]",
+            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs tcc servo chromium zed",
             "gcc g++ make ninja python3 rustc cargo    tools installed by ports install NAME",
             "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
             "ports [--wait] source NAME [commit]   ports verify NAME",
@@ -1173,7 +1174,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "ui", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "busybox", "chromium", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "ui", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "chromium", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -2018,8 +2019,12 @@ mod file_command_tests {
             ("ports runtimes", "list"),
             ("ports build tcc", "build|tcc"),
             ("ports build tcc /home/src", "build|tcc|/home/src"),
+            ("ports build node --base /home/mirror", "build|node|--base|/home/mirror"),
+            ("ports build node --configure", "build|node|--configure"),
+            ("ports build node", "build|node"),
+            ("ports run node-built -v", "node-built|-v"),
             ("ports run tcc-built -version", "tcc-built|-version"),
-            ("ports run busybox echo 'two words'", "busybox|echo|two words"),
+            ("ports run qjs -e 'two words'", "qjs|-e|two words"),
             ("bun --version", "bun|--version"),
             ("servo --version", "servo|--version"),
             ("zed --version", "zed|--version"),

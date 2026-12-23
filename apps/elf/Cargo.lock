@@ -349,6 +349,7 @@ dependencies = [
  "getrandom 0.4.4",
  "lzma-rust2",
  "orbita-sdk",
+ "orbita-shell",
  "rustls",
  "rustls-rustcrypto",
  "sha2 0.10.9",
@@ -550,6 +551,10 @@ version = "0.1.0"
 dependencies = [
  "orbita-abi",
 ]
+
+[[package]]
+name = "orbita-shell"
+version = "0.1.0"
 
 [[package]]
 name = "p256"

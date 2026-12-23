@@ -148,6 +148,17 @@ impl<'a> Machine<'a> {
         let path = args.first().ok_or("missing command")?;
         let (path, args) = process::scripts::resolve(&self.fs, &self.cwd, path, args, env)
             .map_err(|e| format!("cannot open {path} or its script interpreter errno={e}"))?;
+        if let Some(name) = self.fs.command(&path) {
+            let plan = self.native(name, &args, env, 0)
+                .map_err(|e| format!("Orbita sh: {path} errno={e}"))?;
+            return match plan {
+                files::native::Launch::Exit(code) => {
+                    self.exit = Some(code);
+                    Ok(Registers::default())
+                }
+                files::native::Launch::Image(path, args, vars) => self.load_path(&path, &args, &vars),
+            };
+        }
         self.load_path(&path, &args, env)
     }
 
@@ -477,6 +488,10 @@ impl<'a> Machine<'a> {
     }
 
     fn run(&mut self, mut regs: Registers) -> std::result::Result<i32, String> {
+        if let Some(status) = self.exit {
+            self.flush(true);
+            return Ok(status);
+        }
         self.resume(&mut regs)?
             .ok_or("unexpected ELF suspension".into())
     }

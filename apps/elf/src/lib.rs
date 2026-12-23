@@ -7,6 +7,7 @@ mod download;
 pub mod graphics;
 mod image;
 mod memory;
+mod node_build;
 mod ports;
 mod project;
 mod runtime;
@@ -35,6 +36,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 println!("Options: --offline --trace --root FILE.tgz --with PROFILE --project DIR");
                 println!("Inputs: --input FILE --input-as FILE RELATIVE_PATH");
                 println!("Outputs: --export FILE --export-from RELATIVE_PATH FILE");
+                println!("elf [--offline] build node [--configure | --base] [DIR]");
                 println!("Local compiler tests: elf selftest tcc-built");
                 return Ok(0);
             }
@@ -51,6 +53,10 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 bootstrap::mount(&mut tests)?;
                 ports::load(&mut tests, "tcc-source")?;
                 bootstrap::self_test(&mut tests, trace)?;
+                return Ok(0);
+            }
+            [cmd, name, rest @ ..] if cmd == "build" && name == "node" => {
+                node_build::build(rest, trace, offline)?;
                 return Ok(0);
             }
             [cmd, ..] if offline && matches!(cmd.as_str(), "install" | "build") => {
@@ -123,11 +129,13 @@ fn cli(args: &[String]) -> Result<i32, String> {
     ports::load_profiles(&mut overlay, &profiles, false)?;
     if program == "tcc-built" {
         launch[0] = bootstrap::mount(&mut overlay)?;
+    } else if program == "node-built" {
+        launch[0] = node_build::mount(&mut overlay)?;
     } else if let Some(entry) = ports::entry(program) {
         launch[0] = entry.to_string();
     } else {
         let key = store::path("/home", program).map_err(|_| "invalid program name")?;
-        if overlay.file(&key).is_err() {
+        if overlay.command(&key).is_none() && overlay.file(&key).is_err() {
             let data = std::fs::read(program).map_err(|e| format!("{program}: {e}"))?;
             overlay.insert(&key, data);
         }
@@ -144,6 +152,13 @@ fn cli(args: &[String]) -> Result<i32, String> {
         }
     }
     Ok(code)
+}
+
+#[cfg(test)]
+#[test]
+fn cli_dispatches_orbita_shell_inside_the_overlay_without_an_executable_file() {
+    let line = ["--offline", "/bin/sh", "-ec", "mkdir -p tmp && cd tmp && touch a && test -f a"];
+    assert_eq!(cli(&line.map(String::from)), Ok(0));
 }
 
 /// Validate real SYSCALL instruction trapping, timer preemption, switching
@@ -229,6 +244,14 @@ pub fn smoke() -> Result<(), String> {
         println!("elf: starting {line}");
         let code = if args[0] == "@build-tcc" {
             bootstrap::compile(&mut fs, fs_trace)?;
+            0
+        } else if matches!(args[0].as_str(), "@node-base" | "@node-build") && args.len() == 1 {
+            let goal = if args[0] == "@node-base" {
+                node_build::Goal::Base
+            } else {
+                node_build::Goal::Node
+            };
+            node_build::compile(&mut fs, goal, fs_trace)?;
             0
         } else if args[0] == "@test-tcc" && args.len() == 1 {
             bootstrap::self_test(&mut fs, fs_trace)?;

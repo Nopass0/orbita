@@ -25,6 +25,9 @@ impl Machine<'_> {
         if let Some(mode) = self.fs.modes.remove(from) {
             self.fs.modes.insert(to.into(), mode);
         }
+        if let Some(times) = self.fs.times.remove(from) {
+            self.fs.times.insert(to.into(), times);
+        }
         self.locks.rebind(from, to);
     }
 
@@ -37,6 +40,7 @@ impl Machine<'_> {
             self.fs.dirs.remove(key);
             self.fs.links.remove(key);
             self.fs.modes.remove(key);
+            self.fs.times.remove(key);
         }
     }
 

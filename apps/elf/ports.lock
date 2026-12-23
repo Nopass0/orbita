@@ -2,7 +2,6 @@
 # id profiles bytes sha256 https-url
 ada-libs node 170395 183fd6d3164c8236b578b410d5ad9b19204d7d06f3dd60075c6a5466289fd483 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/ada-libs-2.9.2-r4.apk
 brotli-libs node,chromium,rustc 414571 9e52618457762f65bf273f42d71db8084633a1e9d938ff2611015ba20d44a8cf https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/brotli-libs-1.1.1-r0.apk
-busybox busybox,gcc,rustc 506482 1c3138a1842c863c899d5d5a4b49aef813eae37ebbe94649f3382cde0fdd86c1 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/busybox-1.37.0-r24.apk
 c-ares node,rustc 111865 9b23aa07901ed64bde0be7ec544f8d2b29de80d996277dc861218c54fff8bc97 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/c-ares-1.34.9-r0.apk
 icu-data-en node 1016028 bdb3507fd8eb21d0934ae2cc986f416d76d085dc27ca6b86b75643214eb5d0cb https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/icu-data-en-76.1-r1.apk
 icu-libs node 1929513 0d6d3b9173f388f7450b168f8a98647f21356d1d4e5ae414e160db2843c6a2c8 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/icu-libs-76.1-r1.apk
@@ -10,7 +9,7 @@ libcrypto3 node,chromium,python3,rustc 1988200 762d658b351f5854816a2586af41b0f26
 libgcc node,bun,chromium,gcc,python3,rustc 81560 04f3467bc967e705221a843fe4d3de5850db826e571686e0c0ed453d38cb5c59 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libgcc-14.2.0-r6.apk
 libssl3 node,chromium,python3,rustc 384901 15d086380f44305b1d40ebed3baeaa27985a7db03045dc0c0e3f586baac71da6 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libssl3-3.5.10-r0.apk
 libstdc++ node,bun,chromium,gcc,python3,rustc 942558 939f7c99898f3e8154207a17f4acbe8bc40437e1bb1b43f5525620ca9e452a2e https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libstdc++-14.2.0-r6.apk
-musl busybox,tcc,node,qjs,bun,chromium,gcc,python3,rustc 412387 359890bc7c4dc5fee7a85192de60a471c987e4664767288578beca60a44db2c8 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r13.apk
+musl tcc,node,qjs,bun,chromium,gcc,python3,rustc 412387 359890bc7c4dc5fee7a85192de60a471c987e4664767288578beca60a44db2c8 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r13.apk
 linux-headers gcc 1682182 b0d7184f0e8d926961b82dff3d8a6a1f85db100dfc97e3fa1e6a25bbe9fd0f71 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/linux-headers-6.14.2-r0.apk
 musl-dev tcc,gcc,rustc 3428787 2ca496dd68c0b340b50cf9940bc2f3312eac8b56ec2d3284a621be6f0c09ffb1 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/musl-dev-1.2.5-r13.apk
 nghttp2-libs node,rustc 63198 d6ee515d30d703e94b55ef9c0a02aea053313f654acbd2c655d18e3907ecb66a https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/nghttp2-libs-1.69.0-r0.apk

@@ -107,6 +107,7 @@ impl Registry {
             fs.files.remove(key);
             fs.dirs.remove(key);
             fs.modes.remove(key);
+            fs.times.remove(key);
             self.open.remove(key);
             self.inodes.remove(key);
             false

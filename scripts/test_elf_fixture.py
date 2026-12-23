@@ -79,6 +79,21 @@ class PortableFixture(unittest.TestCase):
         self.assertTrue(all(c[0] == "@offline" for c in commands[1:]))
         self.assertEqual(commands[-1][-3:], ["-t", "query", "node"])
 
+    def test_node_base_build_cannot_satisfy_the_node_executable_check(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        head = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3"]
+        for suite, other in [("node-build", "node-base"), ("node-base", "node-build")]:
+            profiles, commands = fixture["script"](suite)
+            self.assertEqual(profiles, ["gcc", "python3", "node-source"])
+            self.assertEqual(commands, [["@profile", *profiles], ["@" + suite]])
+            good = "\n".join(head + runner["REQUIRED"][suite])
+            runner["verify"](suite, good)
+            with self.assertRaises(ValueError):
+                runner["verify"](other, good)
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, good.replace("[app] elf: verified", "unverified"))
+
     def test_native_build_checks_require_executing_new_outputs(self):
         for name, tool, target in [
             ("gcc", "/usr/bin/gcc", "/tmp/c-proof"),

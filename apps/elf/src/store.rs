@@ -50,6 +50,8 @@ pub struct Store {
     // Explicit owner/group/other permission bits for the private overlay.
     // Never import privilege bits from an archive or change the host mode.
     pub(crate) modes: BTreeMap<String, u64>,
+    // Sparse Linux stat timespec pairs for atime, mtime and ctime.
+    pub(crate) times: BTreeMap<String, [[u64; 2]; 3]>,
 }
 impl Store {
     pub fn new() -> Self {
@@ -87,6 +89,9 @@ impl Store {
     pub fn insert(&mut self, key: &str, data: Vec<u8>) {
         self.mkdir_all(parent(key));
         self.links.remove(key);
+        if !self.files.contains_key(key) {
+            self.times.remove(key);
+        }
         self.files.insert(key.into(), Rc::new(data));
     }
     pub fn resolve(&self, key: &str) -> Result<String> {
@@ -114,6 +119,19 @@ impl Store {
         }
         Err(40)
     }
+    // Virtual executable names backed by Orbita's command interpreter.
+    // A real file, directory or symbolic link always takes precedence.
+    pub(crate) fn command<'a>(&self, key: &'a str) -> Option<&'a str> {
+        let name = key.strip_prefix("/bin/").or_else(|| key.strip_prefix("/usr/bin/"))?;
+        if !matches!(name, "sh" | "env" | "echo" | "printf" | "true" | "false" | "test"
+            | "pwd" | "dirname" | "basename" | "mkdir" | "touch" | "rm" | "cp" | "cat" | "uname")
+            || self.files.contains_key(key) || self.dirs.contains(key) || self.links.contains_key(key)
+        {
+            return None;
+        }
+        Some(name)
+    }
+
     pub fn file(&self, key: &str) -> Result<Bytes> {
         let key = self.resolve(key)?;
         self.files

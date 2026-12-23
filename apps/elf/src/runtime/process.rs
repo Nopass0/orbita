@@ -459,6 +459,20 @@ impl Machine<'_> {
             args.push(String::new());
         }
         let (path, args) = scripts::resolve(&self.fs, &self.cwd, &requested, &args, &env)?;
+        let (path, args, env) = if let Some(name) = self.fs.command(&path) {
+            match self.native(name, &args, &env, 0)? {
+                super::files::native::Launch::Exit(code) => {
+                    self.family.active.execed = true;
+                    self.exit = Some(code);
+                    return Ok(0);
+                }
+                super::files::native::Launch::Image(key, words, vars) => {
+                    (key, std::borrow::Cow::Owned(words), vars)
+                }
+            }
+        } else {
+            (path, args, env)
+        };
         // Reserve a separate slot so malformed interpreters or allocation
         // failures can restore the entire calling image, including TLS.
         let image = self.fs.file(&path)?;

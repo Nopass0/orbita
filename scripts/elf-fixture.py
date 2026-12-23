@@ -71,6 +71,9 @@ def download(folder: Path, length: int, digest: str, url: str) -> Path:
 
 
 def script(suite: str):
+    if suite in ("node-base", "node-build"):
+        profiles = ["gcc", "python3", "node-source"]
+        return profiles, [["@profile", *profiles], ["@" + suite]]
     if suite == "node-configure":
         return ["gcc", "python3", "node-source"], [
             ["@profile", "gcc", "python3", "node-source"],
@@ -88,6 +91,9 @@ def script(suite: str):
             ["/tmp/c-proof"],
             ["/usr/bin/g++", "-std=c++17", "-o", "/tmp/cxx-proof", "/home/proof.cc"],
             ["/tmp/cxx-proof"],
+            ["@offline", "/bin/touch", "/tmp/torque.actions_depends.stamp"],
+            ["@offline", "/bin/touch", "/tmp/torque.actions_depends.stamp"],
+            ["@offline", "/bin/test", "-f", "/tmp/torque.actions_depends.stamp"],
             ["/usr/bin/make", "-f", "/home/Makefile"],
             ["/usr/bin/ninja", "--version"],
         ]
@@ -161,9 +167,9 @@ def script(suite: str):
     if suite == "memory":
         return ["tcc"], [["@offline", "/usr/bin/tcc", "-run", "/tmp/protect.c"]]
     if suite == "process":
-        return ["busybox", "tcc"], [
+        return ["tcc"], [
             ["/usr/bin/tcc", "-run", "/process.c"],
-            ["/bin/busybox", "sh", "-c", "/bin/busybox echo 'shell child 42' && exit 0"],
+            ["/bin/sh", "-c", "/bin/echo 'shell child 42' && exit 0"],
         ]
     if suite == "compiler":
         return ["tcc", "tcc-source"], [["@build-tcc"]]
@@ -213,10 +219,8 @@ def script(suite: str):
         ]
     if suite != "base":
         raise ValueError("not a test suite")
-    return ["busybox", "qjs", "tcc"], [
-        ["/bin/busybox", "echo", "BusyBox from Orbita"],
-        ["/bin/busybox", "uname", "-a"],
-        ["/bin/busybox", "ls", "-l", "/bin"],
+    return ["qjs", "tcc"], [
+        ["/bin/sh", "-ec", "mkdir -p /tmp/build && cd /tmp/build && touch ready && test -f ready && echo 'Orbita build shell ready'"],
         ["/usr/bin/qjs", "-e",
          'console.log("JS sum",Array.from({length:100},(_,i)=>i+1).reduce((x,y)=>x+y,0))'],
         ["/usr/bin/tcc", "-version"],
@@ -235,7 +239,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
     raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS
-           or suite in ("chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure"))
+           or suite in ("chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build"))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -284,7 +288,7 @@ int main() {
 ''')
             add("home/Makefile", b"check:\n\t@/tmp/cxx-proof\n\t@echo 'Make recipe complete'\n")
         if suite == "cargo":
-            add("home/build.sh", b'#!/usr/bin/env sh\nset -eu\nprintf "script interpreter %s\\n" "$1"\n')
+            add("home/build.sh", b"""#!/usr/bin/env sh\nset -eu\nprintf 'script interpreter %s\\n' "$1"\n""")
             add("home/Cargo.toml", b'''[package]
 name = "orbita-proof"
 version = "1.0.0"
@@ -333,10 +337,10 @@ int main(void) {
         close(p[0]);
         if (dup2(p[1], STDOUT_FILENO) < 0) _exit(4);
         close(p[1]);
-        char *args[] = {"busybox", "echo", "child 42", NULL};
+        char *args[] = {"echo", "child 42", NULL};
         execve("/bin/absent", args, environ);
         if (errno != ENOENT) _exit(5);
-        execve("/bin/busybox", args, environ);
+        execve("/bin/echo", args, environ);
         _exit(6);
     }
     close(p[1]);
@@ -469,7 +473,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", *SERVO_PAGES, *SERVO_SESSIONS))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", *SERVO_PAGES, *SERVO_SESSIONS))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

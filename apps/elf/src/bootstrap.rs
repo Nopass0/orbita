@@ -2,7 +2,7 @@
 //! The seed compiler, new binary and smoke source run in fresh ELF contexts.
 //! Publish only after the rebuilt compiler itself compiles and runs C.
 use crate::{ports, runtime, store::Store};
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
 
 const ROOT: &str = "/tinycc-f6385c0";
 const PRODUCT: &str = "/tmp/tcc-built";
@@ -68,22 +68,7 @@ pub(super) fn build(from: Option<&Path>, trace: bool) -> Result<(), String> {
     compile(&mut tree, trace)?;
     let product = tree.file(PRODUCT).map_err(|_| "missing compiler output")?;
     let out = Path::new(ports::CACHE).join("tcc-built");
-    let (tmp, mut file) = ports::temporary(&out).map_err(|e| e.to_string())?;
-    let result = (|| {
-        file.write_all(&product)?;
-        file.flush()?;
-        drop(file);
-        if fs::read(&tmp)? != *product {
-            return Err(std::io::Error::other("compiler output changed"));
-        }
-        fs::rename(&tmp, &out)
-    })();
-    if let Err(e) = result {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("compiler publication: {e}"));
-    }
-    println!("elf: built {} ({} bytes)", out.display(), product.len());
-    Ok(())
+    ports::publish(&out, &product)
 }
 
 pub(super) fn mount(tree: &mut Store) -> Result<String, String> {

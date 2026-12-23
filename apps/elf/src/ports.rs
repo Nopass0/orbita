@@ -38,7 +38,6 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("node", "/usr/bin/node"),
     ("qjs", "/usr/bin/qjs"),
     ("tcc", "/usr/bin/tcc"),
-    ("busybox", "/bin/busybox"),
     ("bun", "/package/bin/bun"),
     ("chromium", "/usr/lib/chromium/chromium"),
     ("servo", "/servo/servoshell"),
@@ -207,6 +206,52 @@ pub(crate) fn orbita_pid() -> u32 {
     }
 }
 
+/// Validate output in bounded chunks before replacing any installed build.
+pub(super) fn publish(out: &Path, product: &[u8]) -> Result<(), String> {
+    if product.is_empty() {
+        return Err("refusing to publish an empty build".into());
+    }
+    let (tmp, mut file) = temporary(out).map_err(|e| e.to_string())?;
+    let result = (|| {
+        for chunk in product.chunks(65536) {
+            file.write_all(chunk)?;
+        }
+        file.flush()?;
+        drop(file);
+        let mut input = File::open(&tmp)?;
+        let mut buf = vec![0; 65536];
+        for chunk in product.chunks(buf.len()) {
+            input.read_exact(&mut buf[..chunk.len()])?;
+            if chunk != &buf[..chunk.len()] {
+                return Err(io::Error::other("build output changed"));
+            }
+        }
+        if input.read(&mut buf[..1])? != 0 {
+            return Err(io::Error::other("trailing data in build output"));
+        }
+        drop(input);
+        fs::rename(&tmp, out)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("build publication: {e}"));
+    }
+    println!("elf: built {} ({} bytes)", out.display(), product.len());
+    Ok(())
+}
+
+/// Only the runtime libraries already shipped with GCC are needed to
+/// launch the local executable. Never mount the binary Node profile.
+pub(super) fn load_node_runtime(tree: &mut Store) -> Result<(), String> {
+    for name in ["musl", "libstdc++", "libgcc", "libatomic", "zlib"] {
+        let p = packages("gcc").find(|p| p.id == name)
+            .ok_or_else(|| format!("{name} missing from compiler profile"))?;
+        let file = p.validate(&p.file()).map_err(|e| format!("{name}: {e}"))?;
+        p.unpack(tree, file)?;
+    }
+    Ok(())
+}
+
 pub fn list() {
     for &(profile, _) in PROGRAMS {
         let files: Vec<_> = packages(profile).collect();
@@ -263,21 +308,6 @@ pub fn load(fs: &mut Store, profile: &str) -> Result<(), String> {
 
 fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
     if matches!(profile, "gcc" | "g++" | "make" | "ninja" | "rustc" | "cargo") {
-        // Alpine normally creates these links in its post-install scripts.
-        // Do not execute package scripts in the installer.
-        for applet in [
-            "sh", "cat", "chmod", "cp", "cut", "date", "dirname", "echo", "env", "grep",
-            "head", "install", "ln", "ls", "mkdir", "mv", "printf", "pwd", "rm", "sed",
-            "sort", "tail", "test", "touch", "tr", "true", "uname", "wc", "xargs",
-        ] {
-            let key = format!("/bin/{applet}");
-            if !tree.files.contains_key(&key) {
-                tree.links.entry(key).or_insert_with(|| "/bin/busybox".into());
-            }
-        }
-        if !tree.files.contains_key("/usr/bin/env") {
-            tree.links.entry("/usr/bin/env".into()).or_insert_with(|| "/bin/busybox".into());
-        }
         // A rustc-only installation has libgcc's runtime, not the large GCC
         // package that normally supplies the unversioned linker name.
         if tree.files.contains_key("/usr/lib/libgcc_s.so.1")
@@ -378,6 +408,18 @@ mod tests {
     }
 
     #[test]
+    fn published_product_spans_multiple_chunks_and_empty_update_keeps_previous_build() {
+        let dst = std::env::temp_dir().join(format!("orbita-built-{}", orbita_pid()));
+        let mut product = vec![8; 2 * 65536 + 3];
+        product[65536] = 9;
+        product[2 * 65536] = 1;
+        publish(&dst, &product).unwrap();
+        assert!(publish(&dst, &[]).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), product);
+        fs::remove_file(dst).unwrap();
+    }
+
+    #[test]
     fn node_source_pulls_no_existing_node_or_v8_executable() {
         let inputs = dependency_union(&["gcc", "python3", "node-source", "node-source"]).unwrap();
         assert_eq!(inputs.iter().filter(|p| p.id == "node-source").count(), 1);
@@ -450,7 +492,7 @@ mod tests {
         );
         assert!(load_fixture(&mut fs, "not-a-port").is_err());
         fs.insert("/archives/musl", b"incomplete".to_vec());
-        assert!(load_fixture(&mut fs, "busybox").is_err());
+        assert!(load_fixture(&mut fs, "tcc").is_err());
     }
 
     #[test]
@@ -465,11 +507,11 @@ mod tests {
         assert!(!ids("python3").contains(&"gcc"));
         let mut tree = Store::new();
         tree.insert("/usr/lib/ninja-build/bin/ninja", b"build".to_vec());
-        tree.insert("/bin/busybox", b"busy".to_vec());
         tree.insert("/bin/ls", b"existing".to_vec());
         finish_root(&mut tree, "ninja").unwrap();
         assert_eq!(&*tree.file("/usr/bin/ninja").unwrap(), b"build");
-        assert_eq!(&*tree.file("/bin/sh").unwrap(), b"busy");
+        assert_eq!(tree.command("/bin/sh"), Some("sh"));
+        assert_eq!(tree.command("/bin/ls"), None);
         assert_eq!(&*tree.file("/bin/ls").unwrap(), b"existing");
     }
 

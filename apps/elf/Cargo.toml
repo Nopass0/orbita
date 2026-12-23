@@ -17,6 +17,8 @@ rustls-rustcrypto = "=0.1.0-pre.0"
 webpki-roots = "1"
 sha2 = "0.10"
 orbita-sdk = { path = "../../crates/orbita-sdk" }
+# Use the same command grammar as the native terminal for build recipes.
+orbita-shell = { path = "../../crates/orbita-shell", default-features = false }
 
 [profile.release]
 panic = "abort"

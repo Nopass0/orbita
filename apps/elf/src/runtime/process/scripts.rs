@@ -52,6 +52,9 @@ pub(in crate::runtime) fn resolve<'a>(
     let mut argv = Cow::Borrowed(args);
     for depth in 0..=MAX_SCRIPTS {
         let path = fs.resolve(&store::path(cwd, &requested)?)?;
+        if fs.command(&path).is_some() {
+            return Ok((path, argv));
+        }
         let bytes = fs.file(&path)?;
         let Some((program, flag)) = interpreter(&bytes)? else {
             return Ok((path, argv));
@@ -81,19 +84,19 @@ mod tests {
     #[test]
     fn script_arguments_keep_quotes_spaces_and_the_callers_path() {
         let mut fs = Store::new();
-        fs.insert("/usr/bin/busybox", vec![0x7f]);
+        fs.insert("/usr/bin/test-interpreter", vec![0x7f]);
         fs.links
-            .insert("/bin/sh".into(), "../usr/bin/busybox".into());
+            .insert("/bin/sh".into(), "../usr/bin/test-interpreter".into());
         fs.insert(
             "/home/run me",
             b"#! \t/bin/sh  -u -e \t\r\nignored".to_vec(),
         );
         let original = ["alias".to_owned(), "a b".to_owned(), "$HOME".to_owned()];
         let (path, args) = resolve(&fs, "/home", "./run me", &original, &[]).unwrap();
-        assert_eq!(path, "/usr/bin/busybox");
+        assert_eq!(path, "/usr/bin/test-interpreter");
         assert_eq!(&*args, ["/bin/sh", "-u -e", "./run me", "a b", "$HOME"]);
         let (path, args) = resolve(&fs, "/", "/bin/sh", &original, &[]).unwrap();
-        assert_eq!(path, "/usr/bin/busybox");
+        assert_eq!(path, "/usr/bin/test-interpreter");
         assert!(matches!(args, Cow::Borrowed(_)));
         assert_eq!(&*args, &original);
     }

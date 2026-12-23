@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["runtime"]
+runtime = ["dep:orbita-core", "dep:orbita-fs"]
+
 [dependencies]
-orbita-core = { path = "../orbita-core" }
-orbita-fs = { path = "../orbita-fs" }
+orbita-core = { path = "../orbita-core", optional = true }
+orbita-fs = { path = "../orbita-fs", optional = true }

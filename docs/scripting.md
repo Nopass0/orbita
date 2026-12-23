@@ -554,7 +554,7 @@ edit /home/user/ui/apps/calculator/style.css
 ## ELF и установка инструментов x86‑64
 
 [Исполнение ELF](elf-runtime.md) доступно и из сценариев. Команды
-`node`, `bun`, `tcc`, `qjs`, `busybox`, `servo`, `chromium`, `zed`, `gcc`, `g++`,
+`node`, `bun`, `tcc`, `qjs`, `servo`, `chromium`, `zed`, `gcc`, `g++`,
 `make`, `ninja`, `python3`, `rustc` и `cargo` передают аргументы штатному
 приложению `elf`. Они используют проверенные двоичные пакеты.
 
@@ -678,3 +678,19 @@ elf --offline --with gcc --with node-source python3 -B /node-v22.24.0/configure.
 Команда запускает подготовку сборки в памяти. После завершения процесса
 его временное дерево удаляется. Для проверки графа той же сборки есть
 [единый сценарий `node-configure`](elf-runtime.md#подготовка-nodejs-из-официального-архива).
+
+В терминале доступны команды с готовыми параметрами сборки.
+
+```sh
+ports build node --configure
+ports build node --base
+elf --offline build node --base
+ports build node --base /home/mirror
+```
+
+Режим `--base` компилирует и проверяет четыре библиотеки из исходников.
+Для продолжительного запуска в фоне используйте `bg elf build node --base`
+и `jobs`. Без флага этапа команда `ports build node` запрашивает сборку
+всего исполняемого файла. Этот вариант ещё не прошёл полный тест. Только
+после успешной проверки доступна команда `ports run node-built -v`.
+[Команды, зависимости и результаты](elf-runtime.md#команды-сборки-orbita).

@@ -13,6 +13,8 @@ use std::{
 mod audio;
 mod directory;
 mod namespace;
+pub(super) mod native;
+mod timestamps;
 
 #[derive(Clone)]
 pub(super) struct Descriptor {
@@ -183,6 +185,9 @@ impl Machine<'_> {
         if requested & !7 != 0 {
             return Err(22);
         }
+        if requested & 2 != 0 && self.fs.command(key).is_some() {
+            return Err(13);
+        }
         if self
             .fs
             .modes
@@ -233,6 +238,7 @@ impl Machine<'_> {
                 self.fs.modes.insert(key.clone(), self.family.mode(mode));
             }
             self.fs.insert(&key, Vec::new());
+            self.changed(&key, true);
         } else if flags & 0x20_0000 == 0 {
             self.check_owner(
                 &key,
@@ -243,8 +249,9 @@ impl Machine<'_> {
                 },
             )?;
         }
-        if flags & 512 != 0 && flags & 3 != 0 {
-            self.fs.insert(&key, Vec::new())
+        if exists && flags & 512 != 0 && flags & 3 != 0 {
+            self.fs.insert(&key, Vec::new());
+            self.changed(&key, false);
         }
         let offset = if flags & 1024 != 0 {
             self.fs.file(&key)?.len()
@@ -304,18 +311,21 @@ impl Machine<'_> {
             return output.borrow_mut().write(&self.vm, at, want);
         }
         let data = self.vm.read(at, want.min(MAX_IO as u64) as usize)?;
+        self.write_bytes(n, &data, pos)
+    }
+    fn write_bytes(&mut self, n: i32, data: &[u8], pos: Option<usize>) -> Result<u64> {
         if self.events.has(n) {
-            return self.events.write(n, &data, self.family.pid() as u32);
+            return self.events.write(n, data, self.family.pid() as u32);
         }
         if self.fd(n)?.console() && self.fd(n)?.status() & 3 != 0 {
-            self.output.extend_from_slice(&data);
+            self.output.extend_from_slice(data);
             self.flush(false);
         } else {
             let f = self.fd(n)?.clone();
             if f.status() & 3 == 0 {
                 return Err(9);
             }
-            if f.path != "/dev/null" {
+            if f.path != "/dev/null" && !data.is_empty() {
                 let bytes =
                     Rc::make_mut(self.fs.files.get_mut(f.current_path().as_ref()).ok_or(9)?);
                 let start = pos.unwrap_or(if f.status() & 1024 != 0 {
@@ -331,7 +341,8 @@ impl Machine<'_> {
                     bytes.try_reserve(end - bytes.len()).map_err(|_| 12)?;
                     bytes.resize(end, 0);
                 }
-                bytes[start..end].copy_from_slice(&data);
+                bytes[start..end].copy_from_slice(data);
+                self.changed(f.current_path().as_ref(), false);
                 if pos.is_none() {
                     self.fd(n)?.offset.set(end)
                 }
@@ -412,6 +423,8 @@ impl Machine<'_> {
             "/dev/null" | "/dev/zero" | "/dev/urandom" | "/dev/random" | "/dev/tty"
         ) {
             (0o20666, 0)
+        } else if self.fs.command(&name).is_some() {
+            (0o100555, 0)
         } else if let Some(data) = self.fs.files.get(&name) {
             (0o100755, data.len())
         } else {
@@ -435,6 +448,11 @@ impl Machine<'_> {
             (64, size.div_ceil(512) as u64),
         ] {
             b[off..off + 8].copy_from_slice(&value.to_le_bytes())
+        }
+        if let Some(times) = self.fs.times.get(&name) {
+            for (dst, word) in b[72..120].chunks_exact_mut(8).zip(times.iter().flatten()) {
+                dst.copy_from_slice(&word.to_le_bytes());
+            }
         }
         self.vm.write(addr, &b)?;
         Ok(0)
@@ -499,6 +517,7 @@ impl Machine<'_> {
                 if self.fs.dirs.contains(&key)
                     || self.fs.files.contains_key(&key)
                     || self.domain.contains(&key)
+                    || self.fs.command(&key).is_some()
                 {
                     self.check_owner(&key, if n == 21 { b } else { c })?;
                     Ok(0)
@@ -576,6 +595,7 @@ impl Machine<'_> {
                 }
                 // Truncation never seeks the calling description or its aliases.
                 bytes.resize(size, 0);
+                self.changed(&key, false);
                 Ok(0)
             }
             79 => {
@@ -758,6 +778,7 @@ impl Machine<'_> {
                 self.vm.write(buf, &target.as_bytes()[..size])?;
                 Ok(size as u64)
             }
+            132 | 235 | 261 | 280 => self.set_times(n, a, b, c, d),
             217 => self.dirents(fd, b, c),
             257 => self.open(fd, b, c, d),
             262 => {
