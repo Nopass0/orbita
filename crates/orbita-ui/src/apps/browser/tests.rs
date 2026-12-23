@@ -66,6 +66,47 @@ fn inspection(tab: &str, text: &str, forward: bool) -> Vec<u8> {
 }
 
 #[test]
+fn servo_frame_is_paired_with_its_reply_and_never_painted_for_another_document() {
+    let mut page = Page {
+        url: "servo:https://example.org/".into(),
+        runs: alloc::vec![Run {
+            role: Role::Image,
+            target: "servo:surface".into(),
+            text: "Servo".into(),
+        }],
+        ..Page::default()
+    };
+    let mut app = BrowserApp::connect(Some(&page.url));
+    let mut ui = Ui::new();
+    let image = Arc::new(BitmapWallpaper::from_rgb24(640, 360, &alloc::vec![83; 640*360*3]).unwrap());
+    assert!(app.remote.as_mut().unwrap().take().is_some());
+    assert!(app.present_frame(image.clone()));
+    assert!(!app.present_frame(image.clone()));
+    assert!(app.frame.is_none());
+    app.remote.as_mut().unwrap().reply(page.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert!(Arc::ptr_eq(app.frame.as_ref().unwrap(), &image));
+    assert!(app.pending_frame.is_none());
+    assert!(app.remote.as_mut().unwrap().idle(), "must not fetch an image preview");
+    assert!(!app.page.secure);
+
+    app.command("bookmark".into());
+    assert!(app.remote.as_mut().unwrap().take().is_some());
+    app.remote.as_mut().unwrap().reply(page.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert!(app.frame.is_some());
+    app.command("open\nhttps://example.org/".into());
+    assert!(app.remote.as_mut().unwrap().take().is_some());
+    page.url = "https://example.org/".into();
+    assert!(app.present_frame(image));
+    app.remote.as_mut().unwrap().reply(page.encode().unwrap().into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert!(app.frame.is_none());
+    assert!(app.pending_frame.is_none());
+    assert_eq!(app.remote.as_mut().unwrap().take().unwrap(), b"image\n0");
+}
+
+#[test]
 fn inspector_mouse_tabs_copy_filter_pagination_and_close_preserve_document() {
     let (mut app, mut ui) = with_page(alloc::vec![
         Run {

@@ -41,10 +41,35 @@ enum Source {
         _end: Rc<()>,
         peer: Weak<()>,
     },
-    Queue(BTreeMap<i32, Watch>),
+    Queue(Rc<RefCell<BTreeMap<i32, Watch>>>),
 }
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub(super) struct Events(BTreeMap<i32, Source>);
+
+impl Clone for Events {
+    fn clone(&self) -> Self {
+        // Watch keys are process-local descriptors. Preserve aliases within
+        // each table, but let a forked helper close and reuse its own numbers.
+        let mut queues = BTreeMap::new();
+        Self(
+            self.0
+                .iter()
+                .map(|(&fd, source)| {
+                    let copy = match source {
+                        Source::Queue(q) => Source::Queue(
+                            queues
+                                .entry(Rc::as_ptr(q))
+                                .or_insert_with(|| Rc::new(RefCell::new(q.borrow().clone())))
+                                .clone(),
+                        ),
+                        other => other.clone(),
+                    };
+                    (fd, copy)
+                })
+                .collect(),
+        )
+    }
+}
 
 /// An open description retained while a message is in flight. Descriptor
 /// numbers belong to each process and must never be passed as object IDs.
@@ -119,7 +144,7 @@ impl Events {
         self.0.remove(&n);
         for fd in self.0.values_mut() {
             if let Source::Queue(map) = fd {
-                map.remove(&n);
+                map.borrow_mut().remove(&n);
             }
         }
     }
@@ -137,7 +162,7 @@ impl Events {
         let ready = self.0.get(&fd).map(Source::ready).unwrap_or(0);
         for obj in self.0.values_mut() {
             if let Source::Queue(map) = obj
-                && let Some(w) = map.get_mut(&fd)
+                && let Some(w) = map.borrow_mut().get_mut(&fd)
             {
                 w.last &= ready;
             }
@@ -234,9 +259,13 @@ impl Events {
         if !self.has(fd) {
             return Err(1);
         }
-        let Source::Queue(watches) = self.0.get_mut(&ep).ok_or(9)? else {
+        let Source::Queue(watches) = self.0.get(&ep).ok_or(9)? else {
             return Err(22);
         };
+        if matches!(self.0.get(&fd), Some(Source::Queue(other)) if Rc::ptr_eq(other, watches)) {
+            return Err(22);
+        }
+        let mut watches = watches.borrow_mut();
         if op == 2 {
             watches.remove(&fd).ok_or(2)?;
             return Ok(0);
@@ -295,7 +324,7 @@ impl Events {
             return Err(22);
         };
         let mut ready = Vec::new();
-        for (&n, w) in watches {
+        for (&n, w) in watches.borrow().iter() {
             let Some(source) = self.0.get(&n) else {
                 continue;
             };
@@ -314,9 +343,7 @@ impl Events {
         if !ready.is_empty() {
             let size = ready.len() * 12;
             vm.writable(wait.address, size)?;
-            let Some(Source::Queue(watches)) = self.0.get_mut(&wait.ep) else {
-                unreachable!()
-            };
+            let mut watches = watches.borrow_mut();
             for (i, (fd, mask, data, generation)) in ready.iter().enumerate() {
                 let at = wait.address + 12 * i as u64;
                 vm.write(at, &mask.to_le_bytes())?;
@@ -435,7 +462,7 @@ impl Machine<'_> {
                 if (n == 213 && a == 0) || (n == 291 && a & !0x80000 != 0) {
                     return Err(22);
                 }
-                self.event(Source::Queue(BTreeMap::new()), if n == 291 { a } else { 0 })
+                self.event(Source::Queue(Rc::default()), if n == 291 { a } else { 0 })
             }
             233 => self.events.control(&self.vm, a as i32, b, c as i32, d),
             7 | 271 => {
@@ -525,6 +552,27 @@ mod tests {
             assert_eq!(m.vm.word(p + 48), Ok(i));
         }
     }
+    #[test]
+    fn epoll_duplicate_shares_registration_and_edge_state_with_waiter() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let fd = m.event_syscall(290, [1, 0, 0, 0, 0, 0]).unwrap();
+        m.events.duplicate(ep as i32, 77);
+        m.vm.put(p, (IN | EDGE) as u64).unwrap();
+        assert_eq!(m.event_syscall(233, [77, 1, ep, p, 0, 0]), Err(22));
+        assert_eq!(m.event_syscall(233, [77, 1, fd, p, 0, 0]), Ok(0));
+        let mut child = m.events.clone();
+        child.close(fd as i32);
+        assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(m.event_syscall(232, [77, p + 24, 1, 0, 0, 0]), Ok(0));
+        assert_eq!(m.event_syscall(233, [ep, 3, fd, p, 0, 0]), Ok(0));
+        assert_eq!(m.event_syscall(232, [77, p + 24, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(m.event_syscall(233, [77, 2, fd, p, 0, 0]), Ok(0));
+        assert_eq!(m.event_syscall(233, [ep, 2, fd, p, 0, 0]), Err(2));
+    }
+
     #[test]
     fn edge_eventfd_writes_wake_tokio_without_an_intermediate_read() {
         let mut fs = Store::new();

@@ -152,6 +152,7 @@ files=$(ls /etc | wc)       # пайп внутри подстановки
 | `run <имя> [аргументы]` | запустить приложение и дождаться его завершения (ring 3, syscall ABI v2) |
 | `bg <имя> [аргументы]` | запустить приложение фоновой задачей рабочего стола с нативным окном |
 | `js -e '6 * 7'`, `js /home/user/example.js` | вычислить выражение JavaScript или выполнить файл и вывести строки `print` и `console.log` |
+| `elf install servo`, затем `bg browser servo:http://example.org/` | установить графический профиль и запросить [снимок страницы в Servo](browser-servo.md) |
 | `ports list`, `ports check [имя]`, `ports get имя` | вывести доступные проекты, проверить версии или загрузить исходные материалы |
 | `ports source имя [коммит]`, `ports verify имя` | получить версию набора исходников и проверить файлы на диске |
 | `ports build node-libs [--offline]`, `ports test node-libs` | собрать и проверить библиотеки path, querystring и punycode для QuickJS |

@@ -17,6 +17,11 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "apps/elf/ports.lock"
+SERVO_FIXTURE = ROOT / "scripts/fixtures/servo"
+SERVO_PAGES = {
+    "servo-page": "file:///home/servo.html",
+    "servo-http": "http://10.0.2.2:18165/servo.html",
+}
 
 
 def catalog(profiles):
@@ -62,6 +67,8 @@ def download(folder: Path, length: int, digest: str, url: str) -> Path:
 
 
 def script(suite: str):
+    if suite in SERVO_PAGES:
+        return ["servo"], [["@profile", "servo"], ["@servo-page", SERVO_PAGES[suite]]]
     if suite in ("chromium", "servo"):
         program = "/servo/servoshell" if suite == "servo" else "/usr/lib/chromium/chromium"
         return [suite], [["@profile", suite], [program, "--version"]]
@@ -139,7 +146,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     cache.mkdir(parents=True, exist_ok=True)
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
-    raw = suite in ("chromium", "servo")
+    raw = suite in SERVO_PAGES or suite in ("chromium", "servo")
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -149,6 +156,9 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
         add("test.args", "".join("\t".join(args) + "\n" for args in commands).encode())
         if trace:
             add("debug.trace", b"")
+        if suite == "servo-page":
+            for name in ("servo.html", "servo.css", "servo.js"):
+                add("home/" + name, (SERVO_FIXTURE / name).read_bytes())
         if suite == "process":
             add("process.c", br'''#include <sys/wait.h>
 #include <unistd.h>
@@ -304,7 +314,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "node", "bun", "online", "tcp", "compiler", "bootstrap", "node-online", "bun-online", "chromium", "servo"))
+    parser.add_argument("suite", choices=("base", "process", "node", "bun", "online", "tcp", "compiler", "bootstrap", "node-online", "bun-online", "chromium", "servo", *SERVO_PAGES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

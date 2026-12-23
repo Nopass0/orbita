@@ -32,6 +32,7 @@ struct Machine<'a> {
     brk_max: u64,
     brk: u64,
     start: Instant,
+    expires: Option<Instant>,
     trace: bool,
     exit: Option<i32>,
     family: process::Family,
@@ -57,6 +58,7 @@ impl<'a> Machine<'a> {
             brk_max: 0,
             brk: 0,
             start: Instant::now(),
+            expires: None,
             trace,
             exit: None,
             family: process::Family::default(),
@@ -193,6 +195,8 @@ impl<'a> Machine<'a> {
             if initial != prot {
                 self.vm.protect(at, len, prot)?;
             }
+        } else if flags & 3 == 2 {
+            self.vm.anonymous(at, len)?;
         }
         Ok(at)
     }
@@ -284,7 +288,8 @@ impl<'a> Machine<'a> {
                 Ok(0)
             }
             202 => self.futex(args),
-            28 if matches!(c, 0..=4 | 8 | 14 | 15 | 16) => Ok(0),
+            28 if c == 4 => self.vm.discard(a, b).map(|_| 0),
+            28 if matches!(c, 0..=3 | 8 | 14 | 15 | 16) => Ok(0),
             39 => Ok(self.family.pid()),
             231 => {
                 self.exit = Some((a & 255) as i32);
@@ -383,6 +388,9 @@ impl<'a> Machine<'a> {
         let mut previous = None;
         let mut repeats = 0u64;
         loop {
+            if self.expires.is_some_and(|limit| Instant::now() >= limit) {
+                return Err("ELF execution deadline exceeded".into());
+            }
             if !self.tasks.take_io_retry() {
                 self.deliver(&mut regs)
                     .map_err(|e| format!("invalid signal frame errno={e}"))?;
@@ -481,8 +489,18 @@ fn environment(fs: &mut Store) -> Vec<String> {
 }
 
 pub fn run(fs: &mut Store, args: &[String], trace: bool) -> std::result::Result<i32, String> {
+    run_until(fs, args, trace, None)
+}
+
+pub(super) fn run_until(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+    expires: Option<Instant>,
+) -> std::result::Result<i32, String> {
     let env = environment(fs);
     let mut vm = Machine::new(fs, trace);
+    vm.expires = expires;
     let r = vm.load(args, &env)?;
     vm.run(r)
 }

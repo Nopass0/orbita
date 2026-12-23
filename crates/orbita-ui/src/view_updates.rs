@@ -1,5 +1,6 @@
 //! Validated updates and wakeups exchanged with a single SDK window.
-use alloc::{string::String, vec::Vec};
+use alloc::{string::String, sync::Arc, vec::Vec};
+use crate::gfx::bitmap::BitmapWallpaper;
 
 /// Maximum OP01 packet including the magic, lengths and 32 UTF-8 pairs.
 pub const PATCH_LIMIT: usize = 4 + 32 * (8 + 48 + 256);
@@ -278,8 +279,8 @@ enum Phase {
     #[default]
     Idle,
     Pending(Vec<u8>),
-    Awaiting,
-    Replied(Vec<u8>),
+    Awaiting(Option<Arc<BitmapWallpaper>>),
+    Replied(Vec<u8>, Option<Arc<BitmapWallpaper>>),
 }
 
 impl Exchange {
@@ -303,29 +304,76 @@ impl Exchange {
         let Phase::Pending(data) = &mut self.0 else { return None };
         if data.len() > capacity { return None; }
         let data = core::mem::take(data);
-        self.0 = Phase::Awaiting;
+        self.0 = Phase::Awaiting(None);
         Some(data)
+    }
+
+    /// Only the registered browser may supply one RGB surface for a consumed
+    /// request. The name comes from the kernel launch record, never the URL.
+    pub fn accepts_frame(&self, workspace: Option<&str>) -> bool {
+        workspace == Some("browser") && matches!(self.0, Phase::Awaiting(None))
+    }
+
+    /// Hold the immutable surface until its text response is acknowledged.
+    /// This also rechecks the state after an application processor yields.
+    pub fn stage_frame(&mut self, workspace: Option<&str>, image: Arc<BitmapWallpaper>) -> bool {
+        if !self.accepts_frame(workspace) { return false; }
+        self.0 = Phase::Awaiting(Some(image));
+        true
     }
 
     /// Accept exactly one response to a consumed request.
     pub fn reply(&mut self, packet: &[u8]) -> bool {
-        if !matches!(self.0, Phase::Awaiting) || !Self::valid(packet) { return false; }
-        self.0 = Phase::Replied(packet.to_vec());
+        let Phase::Awaiting(frame) = &mut self.0 else { return false };
+        if !Self::valid(packet) { return false; }
+        self.0 = Phase::Replied(packet.to_vec(), frame.take());
         true
     }
 
-    /// Hand the response to the original sender and release the slot.
-    pub fn collect(&mut self) -> Option<Vec<u8>> {
-        let Phase::Replied(data) = &mut self.0 else { return None };
-        let data = core::mem::take(data);
+    /// Hand text and its optional surface to the original sender in one operation.
+    pub fn collect_with_frame(&mut self) -> Option<(Vec<u8>, Option<Arc<BitmapWallpaper>>)> {
+        let Phase::Replied(data, frame) = &mut self.0 else { return None };
+        let reply = (core::mem::take(data), frame.take());
         self.0 = Phase::Idle;
-        Some(data)
+        Some(reply)
+    }
+
+    /// Consume only the text response and release the slot.
+    pub fn collect(&mut self) -> Option<Vec<u8>> {
+        self.collect_with_frame().map(|(packet, _)| packet)
     }
 }
 
 #[cfg(test)]
 mod exchange_tests {
     use super::*;
+
+    #[test]
+    fn one_surface_follows_its_reply_and_never_another_request() {
+        let mut e = Exchange::default();
+        let frame = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[9; 6]).unwrap());
+        assert!(!e.stage_frame(Some("browser"), frame.clone()));
+        assert!(e.send(b"open\nservo:https://example.org".to_vec()));
+        assert!(!e.accepts_frame(Some("browser")));
+        e.receive(128).unwrap();
+        for other in [None, Some("editor"), Some("preferences"), Some("Browser")] {
+            assert!(!e.stage_frame(other, frame.clone()));
+        }
+        assert!(e.stage_frame(Some("browser"), frame.clone()));
+        assert!(!e.stage_frame(Some("browser"), frame.clone()));
+        assert!(!e.reply(&[0xff]));
+        assert!(e.collect_with_frame().is_none());
+        assert!(e.reply(b"page"));
+        assert!(!e.accepts_frame(Some("browser")));
+        let (data, image) = e.collect_with_frame().unwrap();
+        assert_eq!(data, b"page");
+        assert!(Arc::ptr_eq(&frame, &image.unwrap()));
+        assert!(e.send(b"reload".to_vec()));
+        e.receive(128).unwrap();
+        assert!(e.reply(b"error"));
+        assert!(e.collect_with_frame().unwrap().1.is_none());
+        assert_eq!(Arc::strong_count(&frame), 1);
+    }
 
     #[test]
     fn exchange_preserves_order_and_short_reads() {

@@ -42,7 +42,7 @@ pub fn parent(p: &str) -> &str {
         .unwrap_or("/")
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Store {
     pub files: BTreeMap<String, Bytes>,
     pub links: BTreeMap<String, String>,

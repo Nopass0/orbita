@@ -12,6 +12,7 @@ mod pictures;
 mod policy;
 mod ports;
 mod scripts;
+mod servo;
 
 use html::{Document, Form};
 use orbita_sdk::{
@@ -151,6 +152,7 @@ type Entries = Vec<(String, String)>;
 
 struct Browser {
     document: Document,
+    servo: servo::Session,
     cache: devtools::Cache,
     network: devtools::Network,
     lang: Language,
@@ -159,6 +161,16 @@ struct Browser {
     future: Vec<String>,
     history: Entries,
     bookmarks: Entries,
+}
+
+// Unlike a normal link supplied by a site, a saved address was explicitly
+// selected by the user and may include the local engine selector.
+fn saved_address(value: &str) -> Option<String> {
+    if let Some(url) = servo::address(value) {
+        Some(format!("servo:{url}"))
+    } else {
+        Url::parse(value).ok().filter(net::valid).map(Into::into)
+    }
 }
 
 fn read_list(root: Option<&PathBuf>, name: &str) -> Entries {
@@ -170,8 +182,7 @@ fn read_list(root: Option<&PathBuf>, name: &str) -> Entries {
     data.lines()
         .filter_map(|line| {
             let (address, title) = line.split_once('\t')?;
-            let u = Url::parse(address).ok().filter(net::valid)?;
-            Some((u.into(), html::short(title, 512)))
+            Some((saved_address(address)?, html::short(title, 512)))
         })
         .take(MAX_ITEMS)
         .collect()
@@ -226,6 +237,7 @@ impl Browser {
             root,
             lang,
             document: Document::default(),
+            servo: servo::Session::default(),
             cache: devtools::Cache::default(),
             network: devtools::Network::default(),
             past: vec![],
@@ -378,8 +390,21 @@ impl Browser {
         let value = if value.is_empty() { HOME } else { value };
         let current = &self.document.page.url;
         let mut web = false;
+        if !value.starts_with("servo:") {
+            self.servo.leave();
+        }
         let mut next = match value {
             HOME | SAVED | HISTORY => self.local(value),
+            _ if value.starts_with("servo:") => {
+                self.document.live.take();
+                match self.servo.open(value, self.lang) {
+                    Ok(page) => {
+                        web = true;
+                        page
+                    }
+                    Err(message) => self.error(value, &message),
+                }
+            }
             _ => match net::address(value) {
                 Some(url) => {
                     if value != current
@@ -458,7 +483,7 @@ impl Browser {
 
     fn bookmark(&mut self) {
         let page = &self.document.page;
-        if Url::parse(&page.url).ok().filter(net::valid).is_none() {
+        if saved_address(&page.url).is_none() {
             return;
         }
         if let Some(index) = self.bookmarks.iter().position(|(url, _)| url == &page.url) {
@@ -822,11 +847,27 @@ fn main() {
         return;
     }
     let mut browser = Browser::new(Some("/home/user".into()), lang);
+    let mut initial = None;
+    if first == "--servo-fixture" {
+        let value = format!("servo:{}", args.next().unwrap_or_default());
+        if servo::address(&value).is_none() || args.next().is_some() {
+            println!("browser --servo-fixture http://host/path");
+            std::process::exit(2);
+        }
+        browser.servo.fixture = true;
+        initial = Some(value);
+    }
     workspace::run(|event, value| {
         if let Some(s) = appearance::snapshot() {
             browser.lang = s.appearance.language;
         }
-        browser.handle(event, value)
+        if event == "open"
+            && let Some(url) = initial.take()
+        {
+            browser.handle("open", &url)
+        } else {
+            browser.handle(event, value)
+        }
     });
 }
 

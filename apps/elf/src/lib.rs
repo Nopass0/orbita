@@ -4,6 +4,7 @@
 mod bootstrap;
 mod debian;
 mod download;
+pub mod graphics;
 mod image;
 mod memory;
 mod ports;
@@ -200,6 +201,9 @@ pub fn smoke() -> Result<(), String> {
             0
         } else if args[0] == "@profile" && args.len() == 2 {
             ports::load_fixture(&mut fs, &args[1])?;
+            0
+        } else if args[0] == "@servo-page" && args.len() == 2 {
+            graphics::probe(&fs, &args[1], fs_trace)?;
             0
         } else if args[0] == "@elf" {
             cli(&args[1..])?

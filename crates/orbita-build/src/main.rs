@@ -36,7 +36,7 @@ const APP_BASE: u64 = 0x1000_0000;
 const ORBEXEC_MAGIC: [u8; 8] = *b"ORBEXEC\0";
 const ORBEXEC_API_VERSION: u32 = 1;
 
-// Only the opt-in ELF smoke disk carries large third-party test inputs.
+// Only opt-in fixture disks carry large third-party test inputs.
 fn read_elf_fixture(mut input: impl std::io::Read, size: u64) -> std::io::Result<Vec<u8>> {
     use std::io::{Error, ErrorKind};
     let invalid = || Error::new(ErrorKind::InvalidData, "invalid ELF fixture");
@@ -56,6 +56,9 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("pack-std") if args.len() == 3 => {
             pack_std(Path::new(&args[1]), &args[2], false, Some("orbita-pkg"), &mut Vec::new());
+        }
+        Some("pack-all") if args.len() == 4 && args[1] == "--profile-fixture" => {
+            cmd_pack_all(Some(Smoke::Profile(&args[2], Path::new(&args[3]))));
         }
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--elf-smoke") && args.len()<=3 => cmd_pack_all(Some(Smoke::Elf(args.get(2).map(Path::new)))),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
@@ -82,7 +85,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke]>");
             std::process::exit(2);
         }
     }
@@ -429,7 +432,37 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke<'a> { Elf(Option<&'a Path>), Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Layout, ExitHandlers }
+enum Smoke<'a> { Elf(Option<&'a Path>), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Layout, ExitHandlers }
+
+fn profile_names(name: &str, lock: &str) -> Option<(String, String)> {
+    if name.is_empty() || name.len() > 32
+        || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        || !lock.lines().filter(|line| !line.starts_with('#')).any(|line| {
+            line.split_whitespace().nth(1).is_some_and(|field| field.split(',').any(|p| p == name))
+        })
+    {
+        return None;
+    }
+    Some((format!("{name}.tgz"), format!("orbita-{name}-fixture-pkg.img")))
+}
+
+/// Check exactly the bytes that will be written to FAT. The guest must
+/// also verify its own catalog before using any of the bundled libraries.
+fn profile_archive(root: &Path, name: &str, path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::{io::{Error, Write}, process::Stdio};
+    let input = fs::File::open(path)?;
+    let size = input.metadata()?.len();
+    let bytes = read_elf_fixture(input, size)?;
+    let mut validator = python_host::command().map_err(Error::other)?
+        .arg("-B").arg(root.join("scripts/elf_profile.py")).arg(name)
+        .stdin(Stdio::piped()).spawn()?;
+    let sent = validator.stdin.take().unwrap().write_all(&bytes);
+    if !validator.wait()?.success() {
+        return Err(Error::other("profile fixture rejected"));
+    }
+    sent?;
+    Ok(bytes)
+}
 
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
@@ -463,6 +496,20 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     candidates.sort();
     let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut profile_image = String::new();
+    if let Some(Smoke::Profile(name, path)) = smoke {
+        let lock = fs::read_to_string(root.join("apps/elf/ports.lock")).expect("read port catalog");
+        let Some((file_name, image_name)) = profile_names(name, &lock) else {
+            eprintln!("unknown profile fixture");
+            std::process::exit(2);
+        };
+        let data = profile_archive(&root, name, path).unwrap_or_else(|error| {
+            eprintln!("profile fixture {name}: {error}");
+            std::process::exit(1);
+        });
+        packed_files.push((file_name, data));
+        profile_image = image_name;
+    }
     // These reduced images exercise the GUI terminal on a fresh disk.
     if matches!(smoke, Some(Smoke::Smp | Smoke::Terminal | Smoke::Layout)) {
         pack_std(&root.join("apps/terminal"), "terminal", false, None, &mut packed_files);
@@ -477,6 +524,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
 
     let image_name = match smoke {
         None => "orbita-pkg.img",
+        Some(Smoke::Profile(..)) => profile_image.as_str(),
         Some(Smoke::Ui) => {
             pack_std(&root.join("sdk/ui-template"), "orbit-note", false, Some("orbita-pkg"), &mut packed_files);
             packed += 1;
@@ -566,7 +614,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             let (manifest, output) = match kind {
                 Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
                 Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::Elf(_) | Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Load | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
+                Smoke::Elf(_) | Smoke::Profile(..) | Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Load | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
             };
             pack_port_into(&root.join(manifest), true, &mut packed_files);
             packed += 1;
@@ -600,7 +648,20 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
 
 #[cfg(test)]
 mod elf_fixture_tests {
-    use super::read_elf_fixture;
+    use super::{profile_names, read_elf_fixture};
+
+    #[test]
+    fn test_profiles_use_catalog_groups_and_separate_safe_output_paths() {
+        let catalog = "# ignored debug\nlib-a servo,zed 4 hash url\nlib-b chromium 2 hash url";
+        for name in ["", "debug", "lib-a", "ed", "Servo", "../servo", "servo.tgz", "pkg", "none"] {
+            assert!(profile_names(name, catalog).is_none());
+        }
+        for name in ["servo", "zed", "chromium"] {
+            assert_eq!(profile_names(name, catalog), Some((
+                format!("{name}.tgz"), format!("orbita-{name}-fixture-pkg.img")
+            )));
+        }
+    }
 
     #[test]
     fn large_image_check_precedes_allocation_and_checks_actual_data() {

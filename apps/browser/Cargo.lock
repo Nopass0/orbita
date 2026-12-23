@@ -202,6 +202,7 @@ dependencies = [
  "cssparser",
  "cssparser-color",
  "ego-tree",
+ "elf",
  "encoding_rs",
  "flate2",
  "getrandom 0.4.4",
@@ -639,6 +640,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7bd50d24b1b75aa817bb0339cb9f2e0e664bdfab1e160a69a0fda9145b77fab2"
 
 [[package]]
+name = "elf"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "getrandom 0.4.4",
+ "lzma-rust2",
+ "orbita-sdk",
+ "rustls",
+ "rustls-rustcrypto",
+ "sha2 0.10.9",
+ "webpki-roots",
+]
+
+[[package]]
 name = "elliptic-curve"
 version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1074,6 +1089,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+dependencies = [
+ "sha2 0.11.3",
+]
 
 [[package]]
 name = "markup5ever"

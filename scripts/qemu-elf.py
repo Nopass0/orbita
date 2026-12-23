@@ -14,7 +14,11 @@ import tempfile
 import time
 
 helper = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
+graphics = runpy.run_path(str(Path(__file__).with_name("elf_graphics.py")))
+SERVO_PAGES = ("servo-page", "servo-http")
 REQUIRED = {
+    **{suite: ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
+               "[app] elf: @servo-page exit=0"] for suite in SERVO_PAGES},
     "probe": ["elf: probe only"],
     "base": ["[app] BusyBox from Orbita", "[app] JS sum 5050", "[app] TCC guest result 42",
              "[app] signal result 42", "[app] local IPC result 42", "[app] fd transfer verified",
@@ -49,6 +53,8 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
+    if suite in SERVO_PAGES:
+        return graphics["verify"](log)
 
 
 @contextlib.contextmanager
@@ -105,13 +111,17 @@ def boot(args):
     print("Guest log", serial, flush=True)
     start = time.monotonic()
     peer = echo_server() if args.suite == "tcp" else contextlib.nullcontext()
+    if args.suite == "servo-http":
+        peer = graphics["serve"]()
     priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
     with peer, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 creationflags=priority) as proc:
         try:
             helper["Qmp"](proc.stdout, proc.stdin)
             log = helper["wait_for"](serial, args.timeout, finished, args.suite)
-            verify(args.suite, log)
+            png = verify(args.suite, log)
+            if png is not None:
+                (out / "servo.png").write_bytes(png)
         finally:
             if proc.poll() is None:
                 proc.terminate()

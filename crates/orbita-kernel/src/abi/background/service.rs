@@ -9,7 +9,8 @@ use orbita_ui::gfx::bitmap::BitmapWallpaper;
 pub(super) struct Port {
     pub launch: Arc<Startup>,
     pub labels: Labels,
-    pub media: bool,
+    pub workspace: bool,
+    pub accepts_frame: bool,
     pub update: Option<Update>,
     pub count: u64,
     pub files: orbita_fs::WorkerFiles,
@@ -41,7 +42,7 @@ pub(super) fn reclaim(slot: usize) -> Box<Port> {
 
 impl Port {
     pub fn new(launch: &Startup) -> Self {
-        Self { launch: Arc::new(launch.clone()), labels: Labels::default(), media: false,
+        Self { launch: Arc::new(launch.clone()), labels: Labels::default(), workspace: false, accepts_frame: false,
             update: None, count: 0, files: Default::default(), write: None }
     }
 
@@ -96,12 +97,15 @@ impl Port {
                 unsafe { ptr::copy_nonoverlapping(data.as_ptr(), r.a2 as *mut u8, data.len()) };
                 n
             }
-            nr::VIEW_SHOW if r.a2 <= 512 * 1024 => {
+            nr::VIEW_SHOW if !self.workspace && r.a2 <= 512 * 1024 => {
                 let view = NativeView::parse(bytes(r.a1, r.a2)?)?;
                 self.update = Some(Update::Mount(view));
                 0
             }
-            nr::VIEW_FRAME if self.media => {
+            nr::VIEW_FRAME if self.accepts_frame => {
+                // Another VIEW_FRAME can arrive within this same AP quantum,
+                // before the BSP has had a chance to collect the first one.
+                if self.workspace && self.update.is_some() { return Some(u64::MAX); }
                 if nr::frame_len(r.a3, r.a4)? as u64 != r.a2 { return Some(u64::MAX); }
                 let image = BitmapWallpaper::from_rgb24(r.a3, r.a4, bytes(r.a1, r.a2)?)?;
                 self.update = Some(Update::Frame(Arc::new(image)));

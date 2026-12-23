@@ -25,6 +25,7 @@ struct Area {
     hi: u64,
     prot: u32,
     backed: bool,
+    anonymous: bool,
 }
 
 #[derive(Default)]
@@ -139,7 +140,11 @@ impl Memory {
     }
     fn merge(&mut self) {
         self.areas.dedup_by(|a, b| {
-            if a.lo == b.hi && a.prot == b.prot && a.backed == b.backed {
+            if a.lo == b.hi
+                && a.prot == b.prot
+                && a.backed == b.backed
+                && a.anonymous == b.anonymous
+            {
                 b.hi = a.hi;
                 true
             } else {
@@ -211,6 +216,7 @@ impl Memory {
                 hi: end,
                 prot,
                 backed: prot != 0,
+                anonymous: false,
             },
         );
         self.merge();
@@ -245,6 +251,66 @@ impl Memory {
             }
         }
         self.areas.drain(first..last);
+        Ok(())
+    }
+
+    /// Only anonymous private mmap allocations have zero-filled backing.
+    /// Never erase a loaded executable or replace a file mapping with zeros.
+    pub(super) fn anonymous(&mut self, at: u64, len: u64) -> Result<()> {
+        let end = extent(at, len)?;
+        self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        let first = self.split(at);
+        let last = self.split(end);
+        for area in &mut self.areas[first..last] {
+            area.anonymous = true;
+        }
+        self.merge();
+        Ok(())
+    }
+
+    /// MADV_DONTNEED on private allocator pages. Visible writable pages
+    /// must stay mapped because this ABI has no demand-fault handler.
+    /// Inaccessible reservations may release their backing immediately.
+    pub(super) fn discard(&mut self, at: u64, len: u64) -> Result<()> {
+        if self.parked != 0 || at % PAGE != 0 {
+            return Err(EINVAL);
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let end = extent(at, len)?;
+        self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        if self.areas[self.first(at)..]
+            .iter()
+            .take_while(|a| a.lo < end)
+            .any(|a| !a.anonymous || a.prot != 0 && a.prot & 2 == 0)
+        {
+            return Err(EINVAL);
+        }
+        let first = self.split(at);
+        let last = self.split(end);
+        for i in first..last {
+            let a = self.areas[i];
+            if !a.backed {
+                continue;
+            }
+            if a.prot == 0 {
+                self.change(RELEASE, a.lo, a.hi, 0)?;
+                self.areas[i].backed = false;
+                continue;
+            }
+            #[cfg(target_os = "orbita")]
+            // SAFETY: the range is a committed, writable, private guest
+            // mapping. All of its guest threads are stopped during this call.
+            unsafe {
+                core::ptr::write_bytes(a.lo as *mut u8, 0, (a.hi - a.lo) as usize);
+            }
+            #[cfg(not(target_os = "orbita"))]
+            for (_, bytes) in self.pages.range_mut(a.lo..a.hi) {
+                bytes.fill(0);
+            }
+        }
+        self.merge();
         Ok(())
     }
     pub fn protect(&mut self, at: u64, len: u64, prot: u32) -> Result<()> {
@@ -453,6 +519,28 @@ mod tests {
         drop(child);
         assert_eq!(live.word(base), Ok(42));
         assert!(live.fork(0).is_err() && live.fork(8).is_err());
+    }
+
+    #[test]
+    fn private_discard_resets_only_selected_pages_and_preserves_reservations() {
+        let mut m = Memory::default();
+        let p = m.allocate(PAGE * 4, PAGE, 3).unwrap();
+        assert_eq!(m.discard(p, 1), Err(EINVAL));
+        m.anonymous(p, PAGE * 3).unwrap();
+        for i in 0..4 {
+            m.put(p + PAGE * i, 42).unwrap();
+        }
+        assert_eq!(m.discard(p + 1, 1), Err(EINVAL));
+        assert_eq!(m.discard(p + PAGE * 2, PAGE * 2), Err(EINVAL));
+        assert_eq!(m.word(p + PAGE * 2), Ok(42));
+        m.protect(p + PAGE * 2, PAGE, 0).unwrap();
+        m.discard(p + PAGE, PAGE + 1).unwrap();
+        assert_eq!(m.pages.len(), 3);
+        assert_eq!(m.word(p + PAGE * 2), Err(EFAULT));
+        m.protect(p + PAGE * 2, PAGE, 3).unwrap();
+        for (index, expected) in [42u64, 0, 0, 42].into_iter().enumerate() {
+            assert_eq!(m.word(p + PAGE * index as u64), Ok(expected));
+        }
     }
 
     #[test]

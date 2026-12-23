@@ -9,6 +9,7 @@ edition = "2024"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"))'] }
 
 [dependencies]
+elf = { path = "../elf" }
 orbita-sdk = { path = "../../crates/orbita-sdk" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 brotli-decompressor = "6.4"

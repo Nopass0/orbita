@@ -367,6 +367,9 @@ impl Machine<'_> {
         let mut checked = 0;
         loop {
             let now = Instant::now();
+            if self.expires.is_some_and(|limit| now >= limit) {
+                return Err("ELF execution deadline exceeded".into());
+            }
             if let Some(i) = self
                 .tasks
                 .poll(now, &mut self.events, &mut self.vm, &mut self.family)

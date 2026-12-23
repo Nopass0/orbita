@@ -1,5 +1,6 @@
 //! Host end of a process-bound SDK workspace. No synchronous IPC in the UI loop.
-use alloc::{collections::VecDeque, string::String, vec::Vec};
+use alloc::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
+use crate::gfx::bitmap::BitmapWallpaper;
 use orbita_sdk::view::workspace::LIMIT;
 use super::App;
 use crate::system::SystemPort;
@@ -37,6 +38,26 @@ mod tests {
         e.reply(alloc::vec![0xff]);
         assert_eq!(e.received().unwrap().1, "error\ninvalid UTF-8");
         assert!(e.take().is_none());
+    }
+
+    #[test]
+    fn surfaces_cannot_replace_an_unsent_or_completed_reply() {
+        let mut app = App::remote("browser", None, &mut crate::system::NullSystem).unwrap();
+        let image = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[0; 6]).unwrap());
+        assert!(!app.workspace_reply(b"unsolicited".to_vec(), Some(image.clone())));
+        assert_eq!(Arc::strong_count(&image), 1);
+        assert!(app.endpoint_mut().unwrap().take().is_some());
+        assert!(app.workspace_reply(b"page".to_vec(), Some(image.clone())));
+        assert!(!app.workspace_reply(b"new".to_vec(), Some(image.clone())));
+        assert_eq!(Arc::strong_count(&image), 2);
+        assert_eq!(app.endpoint_mut().unwrap().received().unwrap().1, "page");
+        drop(app);
+        assert_eq!(Arc::strong_count(&image), 1);
+        let mut editor = App::remote("editor", None, &mut crate::system::NullSystem).unwrap();
+        assert!(editor.endpoint_mut().unwrap().take().is_some());
+        assert!(!editor.workspace_reply(b"ok".to_vec(), Some(image.clone())));
+        assert!(editor.workspace_reply(b"ok".to_vec(), None));
+        assert_eq!(Arc::strong_count(&image), 1);
     }
 
     #[test]
@@ -132,6 +153,26 @@ impl App {
             }
             _ => return None,
         })
+    }
+
+    /// Deliver a workspace response without displaying a surface under the
+    /// previous address. A surface belongs only to a pending browser request.
+    pub fn workspace_reply(&mut self, reply: Vec<u8>, image: Option<Arc<BitmapWallpaper>>) -> bool {
+        let Some(channel) = self.endpoint_mut() else { return false };
+        if !channel.pending || channel.response.is_some() || reply.len() > LIMIT {
+            return false;
+        }
+        let payload = match (image, &mut *self) {
+            (Some(image), Self::Browser(browser)) => {
+                if browser.present_frame(image) { reply }
+                else { b"error\ninvalid browser surface".to_vec() }
+            }
+            (Some(_), _) => return false,
+            (None, _) => reply,
+        };
+        let Some(channel) = self.endpoint_mut() else { return false };
+        channel.reply(payload);
+        true
     }
 
     /// Private mailbox for this window, absent for ordinary OV01 views.

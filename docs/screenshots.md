@@ -1,5 +1,19 @@
 # Галерея Orbita OS
 
+## Servo в окне браузера, 23 декабря 2026
+
+![HTML со стилями и результатом JS внутри Orbita](media/orbita-browser-servo.png)
+
+QEMU q35, WHPX, 4 vCPU, 2560 МиБ, e1000, 17 пакетов, GOP 1920×1080,
+масштаб 100%, тёмная тема. Кадр получен через QMP после трёх HTTP-ответов
+200 на HTML, CSS и JS с локального сервера. Проверены сообщение JavaScript
+`Orbita Servo JS 42`, цвета карточки и результата, одна загрузка без паники
+и завершение браузера с кодом 0. [Как повторить тест](browser-servo.md).
+
+[Выходное изображение самого Servo](media/orbita-servo-page.png) имеет размер
+320×240. Это отдельная [проверка WebRender и Mesa](elf-graphics.md)
+в WHPX на 2 vCPU и 2048 МиБ без масштабирования и оформления окна.
+
 ## Поиск в интернете из Orbita, 23 декабря 2026
 
 ![Результаты поиска DuckDuckGo в Orbita](media/orbita-browser-search-results.png)

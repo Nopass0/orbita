@@ -263,7 +263,8 @@ impl Job {
         let pid = bridge.owner;
         let mut port = self.port.take().unwrap();
         port.files.refresh(&self.files, fs);
-        port.media = bridge.media && !bridge.inbox.closed();
+        port.workspace = bridge.workspace;
+        port.accepts_frame = bridge.accepts_frame();
         port.labels = core::mem::take(&mut bridge.labels);
         service::deliver(slot, port);
         // SAFETY: worker ownership excludes this job from all BSP entry
@@ -284,7 +285,7 @@ impl Job {
         b.labels = core::mem::take(&mut port.labels);
         match port.update.take() {
             Some(service::Update::Mount(view)) if !b.workspace => b.mount(view),
-            Some(service::Update::Frame(image)) if !b.inbox.closed() => b.frame = Some(image),
+            Some(service::Update::Frame(image)) => { b.stage_frame(image); },
             _ => {}
         }
         self.port = Some(port);
@@ -464,6 +465,26 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
 }
 
 impl Bridge {
+    // A browser workspace can publish only while processing one request.
+    // Granting this capability must never grant the media mixer as well.
+    fn accepts_frame(&self) -> bool {
+        !self.inbox.closed() && if self.workspace {
+            self.exchange.accepts_frame(self.workspace_name)
+        } else {
+            self.media
+        }
+    }
+
+    fn stage_frame(&mut self, image: Arc<BitmapWallpaper>) -> bool {
+        if !self.accepts_frame() { return false; }
+        if self.workspace {
+            self.exchange.stage_frame(self.workspace_name, image)
+        } else {
+            self.frame = Some(image);
+            true
+        }
+    }
+
     fn mount(&mut self, view: NativeView) {
         self.labels = Labels::new(view.label_ids());
         self.media = view.accepts_frame();
@@ -520,13 +541,12 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             crate::drivers::pcm_clear(b.owner);
             0
         }
-        nr::VIEW_FRAME if b.media && !b.inbox.closed()
+        nr::VIEW_FRAME if b.accepts_frame()
             && nr::frame_len(r.a3, r.a4) == Some(r.a2 as usize) && user_range_ok(r.a1, r.a2) => {
             // SAFETY: copy checked caller data to private storage before returning.
             let bytes = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
             let Some(pixels) = BitmapWallpaper::from_rgb24(r.a3, r.a4, bytes) else { return u64::MAX };
-            b.frame = Some(Arc::new(pixels));
-            0
+            if b.stage_frame(Arc::new(pixels)) { 0 } else { u64::MAX }
         }
         nr::VIEW_COPY if b.clicked && b.copy.is_none() && !b.inbox.closed()
             && r.a2 <= nr::VIEW_COPY_LIMIT as u64 && r.a3 == 0 && r.a4 == 0 => {
@@ -710,11 +730,10 @@ pub(crate) fn sync_windows(
                 dirty = true;
                 continue;
             }
+            if let Some((reply, image)) = b.exchange.collect_with_frame() {
+                dirty |= window.app.workspace_reply(reply, image);
+            }
             if let Some(endpoint) = window.app.endpoint_mut() {
-                if let Some(reply) = b.exchange.collect() {
-                    endpoint.reply(reply);
-                    dirty = true;
-                }
                 if b.exchange.idle() && let Some(packet) = endpoint.take() {
                     if b.exchange.send(packet) {
                         b.inbox.poll_timed(true, input, || Some(1));

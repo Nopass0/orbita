@@ -2,6 +2,7 @@
 //! must match the same catalog. A partial download is never an executable.
 use crate::{download, store::Store};
 use sha2::{Digest, Sha256};
+mod graphics;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Seek, Write},
@@ -245,6 +246,9 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
         for (old, target) in [("/lib64", "/usr/lib64"), ("/lib", "/usr/lib")] {
             tree.links.insert(old.into(), target.into());
         }
+    }
+    if profile == "servo" {
+        graphics::prepare(tree)?;
     }
     if let Some(path) = entry(profile)
         && tree.file(path).is_err()

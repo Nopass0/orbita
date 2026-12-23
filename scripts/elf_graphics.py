@@ -1,0 +1,133 @@
+"""Decode and verify a complete guest-produced Servo frame, using only stdlib."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.server
+from pathlib import Path
+import re
+import struct
+import threading
+import zlib
+
+ROOT = Path(__file__).resolve().parent / "fixtures/servo"
+FILES = {"servo.html": "text/html", "servo.css": "text/css", "servo.js": "text/javascript"}
+LIMIT = 256 << 10
+SIZE = (320, 240)
+
+
+@contextlib.contextmanager
+def serve():
+    """Only expose the same three resources used in the local-file proof."""
+    served = set()
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            filename = self.path.removeprefix("/")
+            if filename not in FILES:
+                self.send_error(404)
+                return
+            data = (ROOT / filename).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", FILES[filename] + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            served.add(filename)
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 18165), Page) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield
+            if set(FILES) != served:
+                raise ValueError("missing guest HTTP requests: " + str(set(FILES) - served))
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def pixels(blob: bytes):
+    """Decode bounded non-interlaced RGB8/RGBA8 data. Reject damaged chunks."""
+    if len(blob) > LIMIT or not blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("invalid PNG signature or size")
+    pos = 8
+    channels = 0
+    compressed = bytearray()
+    while pos + 12 <= len(blob):
+        length, tag = struct.unpack_from(">I4s", blob, pos)
+        end = pos + length + 8
+        if end + 4 > len(blob) or zlib.crc32(blob[pos + 4:end]) != int.from_bytes(blob[end:end+4], "big"):
+            raise ValueError("incomplete PNG chunk or CRC error")
+        data = blob[pos + 8:end]
+        if tag == b"IHDR":
+            if pos != 8 or length != 13:
+                raise ValueError("invalid PNG header")
+            width, height, depth, mode, comp, filtering, interlace = struct.unpack(">IIBBBBB", data)
+            if (width, height) != SIZE or depth != 8 or mode not in (2, 6) or comp or filtering or interlace:
+                raise ValueError("invalid Servo image geometry or format")
+            channels = 4 if mode == 6 else 3
+        elif not channels:
+            raise ValueError("missing PNG header")
+        elif tag == b"IDAT":
+            compressed.extend(data)
+        elif tag == b"IEND":
+            if data or end + 4 != len(blob):
+                raise ValueError("invalid PNG end")
+            break
+        elif not tag[0] & 32:
+            raise ValueError("unexpected critical PNG chunk")
+        pos = end + 4
+    else:
+        raise ValueError("missing PNG end")
+    stride = width * channels
+    total = (stride + 1) * height
+    stream = zlib.decompressobj()
+    raw = stream.decompress(compressed, total + 1)
+    if len(raw) != total or not stream.eof or stream.unused_data or stream.unconsumed_tail:
+        raise ValueError("invalid or oversized PNG data")
+    out = bytearray(stride * height)
+    pos = 0
+    for y in range(height):
+        method = raw[pos]
+        pos += 1
+        if method > 4:
+            raise ValueError("invalid PNG filter")
+        for x in range(stride):
+            i = y * stride + x
+            a = out[i - channels] if x >= channels else 0
+            b = out[i - stride] if y else 0
+            c = out[i - channels - stride] if x >= channels and y else 0
+            if method == 4:
+                p = a + b - c
+                da, db, dc = abs(p - a), abs(p - b), abs(p - c)
+                delta = a if da <= db and da <= dc else b if db <= dc else c
+            else:
+                delta = (0, a, b, (a + b) // 2)[method]
+            out[i] = (raw[pos] + delta) & 255
+            pos += 1
+    return out, channels
+
+
+def verify(log: str):
+    """Reassemble exactly one length- and SHA-checked guest result."""
+    headers = re.findall(r"^\[app\] elf: servo PNG (\d+) ([\da-f]{64})\r?$", log, re.M)
+    if len(headers) != 1:
+        raise ValueError("expected a single Servo frame")
+    length, digest = headers[0]
+    if not 0 < int(length) <= LIMIT:
+        raise ValueError("invalid frame length")
+    blob = bytearray()
+    for index, row in enumerate(re.finditer(r"^\[app\] elf: servo row (\d+) ([\da-f]{2,192})\r?$", log, re.M)):
+        if int(row[1]) != index or len(blob) + len(row[2]) // 2 > int(length):
+            raise ValueError("out of order or oversized frame")
+        blob.extend(bytes.fromhex(row[2]))
+    if len(blob) != int(length) or hashlib.sha256(blob).hexdigest() != digest:
+        raise ValueError("damaged or incomplete guest PNG")
+    rgb, channels = pixels(bytes(blob))
+    for x, y, color in ((6, 6, "101c34"), (30, 110, "1b3154"),
+                        (55, 175, "50bd79"), (265, 175, "50bd79")):
+        i = (SIZE[0] * y + x) * channels
+        if rgb[i:i + 3].hex() != color or channels == 4 and rgb[i + 3] != 255:
+            raise ValueError(f"incorrect CSS/JS pixel at {x},{y}: {rgb[i:i+channels].hex()}")
+    return bytes(blob)
