@@ -7,6 +7,8 @@ to the loopback server. Neither HTML rendering nor JS runs on the host.
 """
 import argparse
 import http.server
+import math
+import re
 from pathlib import Path
 import runpy
 import subprocess
@@ -20,6 +22,7 @@ FILES = {"/servo.html": "text/html", "/servo.css": "text/css",
 SITES = {"example": "https://example.org/", "example-http": "http://example.org/",
          "google": "https://www.google.com/",
          "youtube": "https://www.youtube.com/"}
+FIXTURES = Path(__file__).parent / "fixtures" / "servo"
 REPORT_SIZE = b"""
 ;(() => {
   let last;
@@ -89,13 +92,36 @@ addEventListener('scroll',()=>{ if(scrollY>0){
 
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        media = getattr(self.server, "media", False)
+        response = 200
+        extent = None
         if self.path in FILES:
-            data = (Path(__file__).parent / "fixtures" / "servo" / self.path[1:]).read_bytes()
+            data = (FIXTURES / self.path[1:]).read_bytes()
             mime = FILES[self.path]
             if self.path == "/servo.js" and self.server.resize:
                 data += REPORT_SIZE
             if self.path == "/servo.html":
                 self.server.loads += 1
+        elif media and self.path == "/browser-media.html":
+            data, mime = (FIXTURES / "browser-media.html").read_bytes(), "text/html"
+        elif media and self.path == "/orbit.webm":
+            data, mime = (FIXTURES / "orbit.webm").read_bytes(), "video/webm"
+            if request := self.headers.get("Range"):
+                match = re.fullmatch(r"bytes=([0-9]{1,9})-([0-9]{0,9})", request)
+                if not match:
+                    return self.send_error(416)
+                start = int(match[1])
+                stop = min(len(data), int(match[2]) + 1 if match[2] else len(data))
+                if not start < stop:
+                    return self.send_error(416)
+                response = 206
+                extent = f"bytes {start}-{stop - 1}/{len(data)}"
+                data = data[start:stop]
+        elif media and self.path in {"/playback/playing", "/playback/advancing",
+                                     "/playback/ended", "/playback/error"}:
+            data, mime = b"ok", "text/plain"
+        elif media and re.fullmatch(r"/clock/[-0-9NaInfity]{1,96}", self.path):
+            data, mime = b"ok", "text/plain"
         elif self.path.startswith("/viewport/") and self.server.resize:
             w, sep, h = self.path.removeprefix("/viewport/").partition("x")
             if not (sep and w.isdecimal() and h.isdecimal() and max(len(w), len(h)) <= 5):
@@ -113,11 +139,48 @@ class Site(http.server.BaseHTTPRequestHandler):
         else:
             return self.send_error(404)
         self.server.paths.add(self.path)
-        self.send_response(200)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_response(response)
+        if mime == "video/webm":
+            self.send_header("Accept-Ranges", "bytes")
+            if extent:
+                self.send_header("Content-Range", extent)
+        self.send_header("Content-Type", mime if mime == "video/webm" else mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def clip_frame(crop):
+    """Reject the solid poster, start button and any blank player frame.
+
+    The decoded local clip is a textured scene. Its sampled area has more
+    than 20,000 distinct colours at 100%, vs under 200 with the start button.
+    """
+    return (len(crop) >= 3 * 2048
+            and crop.count(bytes.fromhex("172945")) * 6 < len(crop)
+            and len({crop[i:i+3] for i in range(0, len(crop), 3)}) >= 2048)
+
+
+def clip_tones(samples):
+    """Detect several notes from orbit.webm in 48 kHz stereo AC97 samples."""
+    # 100 ms of the left channel at 12 kHz. Goertzel measures the expected
+    # notes directly; unrelated samples, silence and a lone click do not pass.
+    coefficients = {hz: 2 * math.cos(2 * math.pi * hz / 12000)
+                    for hz in (294, 440, 554, 660, 247)}
+    detected = set()
+    for offset in range(0, len(samples) - 9600 + 1, 9600):
+        mono = samples[offset:offset+9600:8]
+        energy = sum(x*x for x in mono)
+        if energy < len(mono) * 32**2:
+            continue
+        for hz, coefficient in coefficients.items():
+            a = b = 0.
+            for value in mono:
+                a, b = value + coefficient*a - b, a
+            power = a*a + b*b - coefficient*a*b
+            if power > energy * len(mono) * .035:
+                detected.add(hz)
+    return sorted(detected)
 
 
 def exercise(qmp, server, args):
@@ -146,6 +209,18 @@ def exercise(qmp, server, args):
             keys(*KEYS.get(char, (char,)))
         keys("ret")
 
+    def move(x, y):
+        qmp.call("input-send-event", events=[
+            {"type": "abs", "data": {"axis": axis, "value": round(pos * 32767 / size)}}
+            for axis, pos, size in [("x", x, display[0]), ("y", y, display[1])]])
+        time.sleep(.2)
+
+    def button(name):
+        for down in (True, False):
+            qmp.call("input-send-event", events=[
+                {"type": "btn", "data": {"button": name, "down": down}}])
+            time.sleep(.2)
+
     def screen(name):
         path = (args.output / (name + ".ppm")).resolve()
         qmp.call("screendump", filename=str(path))
@@ -166,7 +241,9 @@ def exercise(qmp, server, args):
     keys("ctrl", "alt", "t")
     wait("desktop: workspace terminal pid=")
     time.sleep(1)
-    if args.interactive or args.live or args.resize:
+    if args.media:
+        prefix = "--servo-live-media-fixture " if args.servo_fixture else "--servo-live-media "
+    elif (args.interactive or args.live or args.resize) and not args.menu:
         prefix = "--servo-live-fixture " if args.servo_fixture else "--servo-live "
     else:
         prefix = "--servo-fixture " if args.servo_fixture else "servo:"
@@ -199,6 +276,31 @@ def exercise(qmp, server, args):
             break
         assert time.monotonic() < deadline, (server.paths, colors, log[-1200:])
         time.sleep(1)
+    if args.menu:
+        # Begin with a one-shot surface. Select interactive Servo in the
+        # trusted engine picker and use only ordinary addresses thereafter.
+        assert server.loads == 1
+        move(center_x + round(404 * scale), center_y - round(380 * scale))
+        button("left")
+        time.sleep(.5)
+        capture("engine-picker")
+        keys("down")
+        keys("ret")
+        if args.servo_fixture:
+            wait("browser: surface ", 160)
+        deadline = time.monotonic() + 160
+        while time.monotonic() < deadline:
+            time.sleep(.5)
+            if server.loads == 2 and capture("engine-live").count(bytes.fromhex("50bd79")) > 1000:
+                break
+        else:
+            raise AssertionError(("Engine picker did not start live Servo", server.loads))
+        move(center_x + round(404 * scale), center_y - round(380 * scale))
+        button("left")
+        time.sleep(.5)
+        capture("engine-selected")
+        keys("esc")
+        print("Browser engine picker started an interactive session", flush=True)
     if args.resize:
         seen = 0
 
@@ -275,21 +377,11 @@ def exercise(qmp, server, args):
                     return
                 assert time.monotonic() - started < timeout, (name, server.paths, log[-1200:])
 
-        def button(name):
-            for down in (True, False):
-                qmp.call("input-send-event", events=[
-                    {"type": "btn", "data": {"button": name, "down": down}}])
-                time.sleep(.2)
-
         if not args.form_first:
             keys("ctrl", "l")
-            enter("servo:" + base + form)
+            enter(base + form)
         ready(form, "servo-form", "162643", 155 if args.form_first else 80)
-        qmp.call("input-send-event", events=[
-            {"type": "abs", "data": {"axis": axis, "value": round(pos * 32767 / size)}}
-            for axis, pos, size in [("x", center_x - round(155*scale), display[0]),
-                                    ("y", center_y, display[1])]])
-        time.sleep(.2)
+        move(center_x - round(155 * scale), center_y)
         button("left")
         ready("/clicked", "servo-click", "244c53")
         for char in "orbita":
@@ -301,6 +393,68 @@ def exercise(qmp, server, args):
         ready("/scrolled", "servo-scroll", "235852")
         action = "submit handler" if args.input_only else "form navigation"
         print(f"Servo pointer, keyboard, {action} and document scrolling passed", flush=True)
+    if args.media and not args.start_site:
+        prior = ui["read_serial"](args.serial).count(diagnostic)
+        keys("ctrl", "l")
+        enter(base + "/browser-media.html")
+        until = time.monotonic() + 85
+        while time.monotonic() < until:
+            time.sleep(.8)
+            log = ui["read_serial"](args.serial)
+            ui["media"]["parallel"]["helpers"]["check_panic"](log)
+            if args.servo_fixture and log.count(diagnostic) <= prior:
+                continue
+            if "/browser-media.html" in server.paths:
+                rgb = capture("webm-ready")
+                if rgb.count(bytes.fromhex("172945")) > 1000:
+                    break
+        else:
+            raise AssertionError(("Servo media page unavailable", sorted(server.paths), log[-900:]))
+        move(center_x, center_y)
+        if args.audio:
+            args.wave_start = args.wave.stat().st_size
+        button("left")
+        move(center_x - round(420 * scale), center_y)
+        started = time.monotonic()
+        initial = None
+        different = False
+        next_screen = started + 3
+        while time.monotonic() - started < 125:
+            time.sleep(.6)
+            log = ui["read_serial"](args.serial)
+            ui["media"]["parallel"]["helpers"]["check_panic"](log)
+            if "/playback/error" in server.paths or "desktop job browser exit=" in log:
+                break
+            if "/playback/playing" not in server.paths or time.monotonic() < next_screen:
+                continue
+            next_screen = time.monotonic() + 1
+            name = "webm-first" if initial is None else "webm-next"
+            w, _, raw = screen(name)
+            # Only compare video content. Exclude controls, cursor, panel,
+            # status labels and all pixels outside the video rectangle.
+            dx, dy = round(270 * scale), round(135 * scale)
+            clip = b"".join(raw[(y*w + center_x - dx)*3:(y*w + center_x + dx)*3]
+                            for y in range(center_y - dy, center_y + dy, 3))
+            if not clip_frame(clip):
+                continue
+            if initial is None:
+                initial = clip
+                print("WebM initial decoded frame", round(time.monotonic()-started, 1), flush=True)
+            elif ui["changed"](initial, clip) > 1000:
+                different = True
+            if ((different or not args.motion) and "/playback/advancing" in server.paths
+                    and time.monotonic()-started > 4):
+                break
+        if args.audio:
+            args.wave_end = args.wave.stat().st_size
+        reports = sorted(p for p in server.paths if p.startswith(("/playback/", "/clock/")))
+        print("WebM decoded frame", initial is not None, "changed frames", different,
+              "reports", reports, flush=True)
+        capture("webm-final")
+        assert initial and {"/orbit.webm", "/playback/advancing", "/playback/playing"} <= server.paths, (
+            "Expected a decoded 160x90 WebM with advancing media time", reports, log[-1000:])
+        if args.motion:
+            assert different, ("Expected two distinct decoded frames", reports, log[-1000:])
     sites = ([args.start_site] if args.start_site else []) + args.site
     for index, site in enumerate(sites):
         # This probe is intentionally opt-in. A client error page may also
@@ -309,16 +463,21 @@ def exercise(qmp, server, args):
         prior = 0 if first else ui["read_serial"](args.serial).count(diagnostic)
         if not first:
             keys("ctrl", "l")
-            enter("servo:" + SITES[site])
+            live = args.interactive or args.live or args.media or args.resize or args.menu
+            enter(("" if live else "servo:") + SITES[site])
         started = time.monotonic()
         previous = rgb
-        while time.monotonic() - started < 176:
+        while time.monotonic() - started < (217 if first else 170):
             time.sleep(1 if args.servo_fixture else 4)
             log = ui["read_serial"](args.serial)
             ui["media"]["parallel"]["helpers"]["check_panic"](log)
             assert "desktop job browser exit=" not in log, log[-1200:]
             if args.servo_fixture and log.count(diagnostic) <= prior:
                 continue
+            if args.servo_fixture:
+                # The worker logs submission before the UI consumes the
+                # response. Let the desktop finish replacing its loading view.
+                time.sleep(.6)
             current = capture(site)
             if current != previous and (args.servo_fixture or not first or time.monotonic() - started > 16):
                 rgb = current
@@ -338,6 +497,14 @@ def main():
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--servo-fixture", action="store_true")
+    parser.add_argument("--menu", action="store_true",
+                        help="select interactive Servo in the Orbita engine picker")
+    parser.add_argument("--media", action="store_true",
+                        help="use the servo-media profile and probe a clicked local WebM")
+    parser.add_argument("--motion", action="store_true",
+                        help="also require two different decoded WebM frames in the guest")
+    parser.add_argument("--audio", action="store_true",
+                        help="require emulated AC97 output containing the WebM tones")
     parser.add_argument("--resolution", choices=("1920x1080", "3440x1440"), default="1920x1080")
     parser.add_argument("--live", action="store_true", help="use a live session without requiring the input test")
     parser.add_argument("--resize", action="store_true",
@@ -358,13 +525,22 @@ def main():
         args.form_first = True
     if args.form_first:
         args.interactive = True
+    if args.menu and (args.start_site or args.form_first or args.resize or args.media):
+        parser.error("--menu requires the local one-shot Servo demo")
+    if (args.audio or args.motion) and (not args.media or args.start_site):
+        parser.error("--audio and --motion require the local --media test")
     if args.start_site and (args.interactive or args.resize):
         parser.error("--start-site skips local checks and cannot be combined with them")
     if args.form_first and args.resize:
         parser.error("--resize requires the local CSS/JS page before the input form")
     args.output.mkdir(exist_ok=True, parents=True)
+    if args.audio:
+        args.wave = args.output / "servo-line-out.wav"
+        args.qemu.extend(["-audiodev", f"wav,id=web,path={args.wave},out.frequency=48000",
+                          "-device", "AC97,audiodev=web"])
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         server.paths = set()
+        server.media = args.media
         server.resize = args.resize
         server.sizes = []
         server.loads = 0
@@ -373,7 +549,16 @@ def main():
             with subprocess.Popen([*args.qemu, "-qmp", "stdio"],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
                 try:
-                    exercise(ui["Qmp"](proc.stdout, proc.stdin), server, args)
+                    qmp = ui["Qmp"](proc.stdout, proc.stdin)
+                    exercise(qmp, server, args)
+                    if args.audio:
+                        qmp.call("quit")
+                        proc.wait(timeout=10)
+                        window = args.wave_start, args.wave_end
+                        ui["media"]["check_wave"](args.wave, window)
+                        tones = clip_tones(ui["media"]["sample_window"](args.wave, window))
+                        print("WebM AC97 tone matches (Hz)", tones, flush=True)
+                        assert len(tones) >= 2, "WebM tones not detected in AC97 line-out"
                 finally:
                     proc.terminate()
         finally:

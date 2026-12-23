@@ -14,6 +14,9 @@ use url::Url;
 
 const MAX_DOCUMENT: usize = 1536 * 1024;
 const MAX_SCRIPT: usize = 4 * 1024 * 1024;
+// Large documents drain parser batches independently, so a later bundle
+// need not share one evaluation's allowance with already released sources.
+const MAX_STAGED_SCRIPTS: usize = 2 * MAX_SCRIPT;
 const MAX_SOURCES: usize = 64;
 const MAX_EXTERNAL: usize = 12;
 
@@ -360,12 +363,31 @@ impl Prepared {
 
 /// Document-level quotas. Partial turns cannot reset any of the limits.
 struct Quota {
+    maximum: usize,
     bytes: usize,
     external: usize,
     ran: usize,
 }
 
 impl Quota {
+    fn new(staged: bool) -> Self {
+        let maximum = if staged {
+            MAX_STAGED_SCRIPTS
+        } else {
+            MAX_SCRIPT
+        };
+        Self {
+            maximum,
+            bytes: maximum,
+            external: MAX_EXTERNAL,
+            ran: 0,
+        }
+    }
+
+    fn processed(&self) -> usize {
+        self.maximum - self.bytes
+    }
+
     fn prepare(
         &mut self,
         page: &Url,
@@ -375,6 +397,7 @@ impl Quota {
         log: &mut String,
     ) -> Vec<Prepared> {
         let mut scripts = vec![];
+        let mut batch = self.bytes.min(MAX_SCRIPT);
         let mut input = input.into_iter().peekable();
         let mut following = None;
         while let Some((position, source)) = input.next() {
@@ -389,7 +412,7 @@ impl Quota {
                     (Rc::<str>::from(s), url.to_string())
                 }
                 Source::Url(src, integrity, _) | Source::Module(src, integrity) => {
-                    if self.external == 0 || self.bytes == 0 {
+                    if self.external == 0 || batch == 0 {
                         continue;
                     }
                     self.external -= 1;
@@ -399,7 +422,7 @@ impl Quota {
                         && self.external > 0
                         && let Some((_, Source::Url(other, None, true))) = input.peek()
                         && let Some((first, second)) =
-                            cache.asset_pair("script", page, &src, other, self.bytes, network)
+                            cache.asset_pair("script", page, &src, other, batch, network)
                     {
                         following = Some(second);
                         first
@@ -409,7 +432,7 @@ impl Quota {
                             src.clone(),
                             "script",
                             integrity.as_deref(),
-                            self.bytes,
+                            batch,
                             network,
                         )
                     };
@@ -424,11 +447,12 @@ impl Quota {
                     (text, src.to_string())
                 }
             };
-            if text.len() > self.bytes || text.contains('\0') {
+            if text.len() > batch || text.contains('\0') {
                 log.push_str("warn  Skipped oversized or malformed script\n");
                 continue;
             }
             self.bytes -= text.len();
+            batch -= text.len();
             self.ran += 1;
             scripts.push(Prepared {
                 text,
@@ -449,7 +473,7 @@ impl Quota {
                 log,
                 "info  Processed {} page scripts ({} bytes)",
                 self.ran,
-                MAX_SCRIPT - self.bytes
+                self.processed()
             );
         }
     }
@@ -568,12 +592,8 @@ impl Session {
             html
         };
         let mut log = String::new();
-        let mut quota = Quota {
-            bytes: MAX_SCRIPT,
-            external: MAX_EXTERNAL,
-            ran: 0,
-        };
         let pending = Pending::split(html, &mut list);
+        let mut quota = Quota::new(pending.is_some());
         let scripts = quota.prepare(page, list, network, cache, &mut log);
         let mut batch = vec![
             Script::strict(&bootstrap),
@@ -599,7 +619,7 @@ impl Session {
         let mib = if pending.is_some() {
             24
         } else {
-            match html.len() + MAX_SCRIPT - quota.bytes {
+            match html.len() + quota.processed() {
                 0..=393_216 => 6,
                 393_217..=1_048_576 => 12,
                 _ => 24,
@@ -832,7 +852,14 @@ impl Session {
             {
                 return None;
             }
-            let src = cache.asset(&self.page, url, "script", None, self.quota.bytes, network)?;
+            let src = cache.asset(
+                &self.page,
+                url,
+                "script",
+                None,
+                self.quota.bytes.min(MAX_SCRIPT),
+                network,
+            )?;
             self.quota.bytes = self.quota.bytes.checked_sub(src.len())?;
             Some(src.to_string())
         };
@@ -963,14 +990,21 @@ impl Session {
         {
             return None;
         }
-        let source = cache.asset(
+        let Some(source) = cache.asset(
             &self.page,
             url.clone(),
             "script",
             integrity,
             self.quota.bytes,
             network,
-        )?;
+        ) else {
+            let _ = writeln!(
+                self.log,
+                "error  Dynamic script unavailable  {}",
+                crate::html::short(url.path(), 256)
+            );
+            return None;
+        };
         if source.contains('\0') {
             return None;
         }
@@ -1066,6 +1100,44 @@ fn execute(page: &Url, html: &str, network: &mut Network) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_scripts_reuse_batch_space_but_not_the_document_allowance() {
+        let page = Url::parse("https://example.org/").unwrap();
+        let mut cache = Cache::default();
+        let mut net = Network::default();
+        let mut log = String::new();
+        let mut normal = Quota::new(false);
+        let mut staged = Quota::new(true);
+        for quota in [&mut normal, &mut staged] {
+            assert_eq!(quota.processed(), 0);
+            quota.bytes -= MAX_SCRIPT - 2;
+            let prepared = quota.prepare(
+                &page,
+                [(0, Source::Inline("1+2".into()))],
+                &mut net,
+                &mut cache,
+                &mut log,
+            );
+            assert_eq!(prepared.len(), (quota.maximum > MAX_SCRIPT) as usize);
+        }
+        assert_eq!(staged.processed(), MAX_SCRIPT + 1);
+        staged.bytes = 3;
+        let prepared = staged.prepare(
+            &page,
+            [
+                (0, Source::Inline("3+4".into())),
+                (1, Source::Inline("0".into())),
+            ],
+            &mut net,
+            &mut cache,
+            &mut log,
+        );
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(staged.bytes, 0);
+        assert_eq!(staged.processed(), MAX_STAGED_SCRIPTS);
+        assert_eq!(staged.external, MAX_EXTERNAL);
+    }
     #[test]
     fn inert_unverified_and_cross_origin_scripts_do_not_execute() {
         let page = Url::parse("https://example.org/").unwrap();

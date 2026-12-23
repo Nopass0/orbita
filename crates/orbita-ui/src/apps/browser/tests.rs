@@ -66,6 +66,57 @@ fn inspection(tab: &str, text: &str, forward: bool) -> Vec<u8> {
 }
 
 #[test]
+fn localized_engine_actions_remain_window_owned_and_wait_for_a_checked_page() {
+    let (mut app, mut ui) = with_page(alloc::vec![Run {
+        role: Role::Paragraph,
+        text: "engine:servo-media\nhttps://example.org/".into(),
+        target: String::new(),
+    }]);
+    assert_eq!(app.engine, "native");
+    for mode in ["native", "servo", "servo-media"] {
+        let ru = app.panel.control_label(mode, Language::Russian).unwrap();
+        let en = app.panel.control_label(mode, Language::English).unwrap();
+        assert_ne!(ru.0, en.0);
+        assert!(ru.1.is_some() && en.1.is_some());
+        assert!(CONTROLS.iter().any(|(name, action)|
+            *name == format!("browser.{mode}") && matches!(action, Action::Engine(token) if token == &mode)));
+    }
+
+    app.activate(&mut AppCx {
+        ui: &mut ui,
+        focused: true,
+        wid: 1,
+        sys: &mut NullSystem,
+        settings: &mut Settings::default(),
+        stats: &Stats::default(),
+        requests: &mut Vec::new(),
+    }, Action::Engine("servo-media"));
+    let endpoint = app.remote.as_mut().unwrap();
+    assert_eq!(endpoint.take().unwrap(), b"engine\nservo-media");
+    endpoint.reply(b"servo-measure".to_vec());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.engine, "native");
+    let endpoint = app.remote.as_mut().unwrap();
+    assert_eq!(endpoint.take().unwrap(), b"servo-view\n980,640,0,0");
+    let page = Page {
+        url: "servo:https://example.org/".into(),
+        next_tick: Some(32),
+        ..Page::default()
+    };
+    endpoint.reply(format!("engine:servo-media\n{}", page.encode().unwrap()).into_bytes());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.engine, "servo-media");
+    assert_eq!(app.address.edit.text, "https://example.org/");
+    assert_eq!(app.session_arg().as_deref(), Some("servo:https://example.org/"));
+    frame(&mut app, &mut ui, FrameInput::default());
+    let endpoint = app.remote.as_mut().unwrap();
+    assert_eq!(endpoint.take().unwrap(), b"tick");
+    endpoint.reply(b"engine:servo\nnot a document".to_vec());
+    frame(&mut app, &mut ui, FrameInput::default());
+    assert_eq!(app.engine, "servo-media");
+}
+
+#[test]
 fn servo_initial_measurement_and_settled_resize_use_the_visible_document() {
     let address = "servo:https://example.org/";
     let mut app = BrowserApp::connect(Some(address));

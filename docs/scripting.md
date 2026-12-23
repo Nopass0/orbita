@@ -694,3 +694,21 @@ ports build node --base /home/mirror
 всего исполняемого файла. Этот вариант ещё не прошёл полный тест. Только
 после успешной проверки доступна команда `ports run node-built -v`.
 [Команды, зависимости и результаты](elf-runtime.md#команды-сборки-orbita).
+
+### Движок браузера для следующих запусков
+
+```sh
+run browser --engine
+run browser --engine native
+elf install servo
+run browser --engine servo
+bg browser --servo-live https://example.org/
+elf install servo-media
+run browser --engine servo-media
+bg browser --servo-live-media https://example.org/
+```
+
+Первая команда читает текущий выбор. Обозначение `native` включает
+встроенный движок, `servo` и `servo-media` выбирают отдельные профили
+Servo через адаптер ELF. Параметры `--servo-live` и `--servo-live-media`
+меняют режим одного окна. [Проверка работы и ограничения](browser-servo.md).

@@ -39,6 +39,141 @@ fn index(page: &Page, role: Role) -> String {
 }
 
 #[test]
+fn a_script_shell_with_only_unlabelled_vectors_retains_images_and_its_real_description() {
+    let b = fixture(
+        r#"<title>Gallery</title><meta name="description" content="Open an exhibit">
+        <svg width="20" height="20"><circle cx="10" cy="10" r="8"></circle></svg>
+        <script>setInterval(()=>{},60000)</script>"#,
+    );
+    assert!(
+        text(&b.document.page).contains("Open an exhibit"),
+        "{:?}",
+        b.document.page
+    );
+    assert!(text(&b.document.page).contains("Servo"));
+    assert!(b.document.page.runs.iter().any(|r| r.role == Role::Image));
+    assert!(b.document.page.encode().is_some());
+    let article = fixture(
+        r#"<meta name="description" content="Private summary"><p>Visible</p>
+        <svg width="24" height="24"></svg><script>void 0</script>"#,
+    );
+    assert!(!text(&article.document.page).contains("Private summary"));
+}
+
+#[test]
+fn a_blank_live_document_keeps_its_metadata_until_the_site_renders_content() {
+    let mut b = fixture(
+        r#"<head><title>Channel</title><meta name="description" content="Real description"></head>
+        <body><div id="root"></div><script>
+        const root = document.getElementById('root');
+        setInterval(() => {}, 60000);
+        window.addEventListener('resize', () => {root.textContent="Arrived"});
+        </script></body>"#,
+    );
+    assert!(b.document.live.is_some() && b.document.page.next_tick.is_some());
+    assert!(text(&b.document.page).contains("Real description"));
+    assert!(text(&b.document.page).contains("Servo"));
+    assert!(b.document.page.runs.iter().all(|run| run.target.is_empty()));
+    assert_eq!(b.preferred, Engine::Native);
+    let painted = page(&mut b, "viewport", "996,641,0,0");
+    assert!(text(&painted).contains("Arrived"));
+    assert!(!text(&painted).contains("Real description"));
+    assert!(painted.next_tick.is_some());
+}
+
+#[test]
+fn a_timer_that_empties_the_body_cannot_leave_an_invisible_workspace() {
+    let mut b = fixture(
+        r#"<p>Start</p><script>
+        setInterval(() => {}, 60000);
+        window.addEventListener("resize", () => {document.body.innerHTML='<div id="empty"></div>'});
+        </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "Start");
+    let blank = page(&mut b, "viewport", "996,641,0,0");
+    assert!(
+        blank
+            .runs
+            .iter()
+            .any(|r| r.role == Role::Note && r.text.contains("F12"))
+    );
+    assert!(blank.next_tick.is_some());
+}
+
+#[test]
+fn window_uses_its_event_target_prototype_and_document_view() {
+    let b = fixture(
+        r#"<p>failed</p><script>
+        const out=[];
+        Window.prototype.addEventListener.call(window,"probe",e=>out.push(e.target===window));
+        dispatchEvent(new Event("probe"));
+        try {new Window()} catch(e){out.push(e.name)}
+        out.push(window===document.defaultView,window instanceof Window,window instanceof EventTarget,
+                 Object.prototype.toString.call(window));
+        document.querySelector("p").textContent=out.join("|");
+        </script>"#,
+    );
+    assert_eq!(
+        text(&b.document.page),
+        "true|TypeError|true|true|true|[object Window]"
+    );
+}
+
+#[test]
+fn programmatic_xml_nodes_keep_character_data_distinct_from_processing_instructions() {
+    let b = fixture(
+        r#"<p>failed</p><script>
+        const api=document.implementation, type=api.createDocumentType("catalog");
+        const xml=api.createDocument(null,"catalog",type), root=xml.documentElement;
+        const c=xml.createCDATASection("<hello>"),pi=xml.createProcessingInstruction("index","active");
+        root.append(pi,c,"!");
+        const clone=xml.importNode(root,true);
+        const flags=[xml instanceof XMLDocument,type.ownerDocument===xml,pi instanceof ProcessingInstruction,
+          c instanceof CDATASection,c instanceof Text,c.wholeText,root.textContent,clone.innerHTML];
+        for(const f of [()=>document.createCDATASection("a"),()=>xml.createCDATASection("a]]>"),
+            ()=>xml.createProcessingInstruction("index","?>")]){
+          try{f()}catch(e){flags.push(e.name)}
+        }
+        document.querySelector("p").textContent=flags.join("|");
+        </script>"#,
+    );
+    assert_eq!(
+        text(&b.document.page),
+        "true|true|true|true|true|<hello>!|<hello>!|<?index active?><![CDATA[<hello>]]>!|NotSupportedError|InvalidCharacterError|InvalidCharacterError"
+    );
+}
+
+#[test]
+fn inert_documents_keep_url_ownership_and_do_not_issue_resource_requests() {
+    let b = fixture(
+        r#"<p>failed</p><script>
+        const other=document.implementation.createHTMLDocument("Inert <title>");
+        const script=other.createElement("script");script.src="/not-run.js";
+        const image=other.createElement("img");image.src="/not-requested.png";
+        other.body.innerHTML='<a href="/unused"><b>Transferred</b></a>';
+        const anchor=other.links[0], child=anchor.firstChild;
+        const copy=document.importNode(anchor,true);
+        const reserved=anchor.ownerDocument===other && anchor.isConnected &&
+            child.firstChild.ownerDocument===other && child.baseURI==="about:blank" &&
+            anchor.href==="/unused" && copy.href==="https://example.org/unused" &&
+            copy.firstChild.firstChild.ownerDocument===document && copy.parentNode===null;
+        other.body.append(script,image);
+        const moved=document.adoptNode(anchor);
+        let err;
+        try {other.adoptNode(document)}catch(e){err=e.name}
+        const state=[other.title, other.doctype.name, other.body.ownerDocument===other,
+           other.ownerDocument===null, other.location===null,other.defaultView===null,
+           reserved,child.ownerDocument===document,moved===anchor,!moved.isConnected,err];
+        document.querySelector("p").textContent=state.join("|");
+        </script>"#,
+    );
+    assert_eq!(
+        text(&b.document.page),
+        "Inert <title>|html|true|true|true|true|true|true|true|true|NotSupportedError"
+    );
+}
+
+#[test]
 fn character_data_preserves_utf16_offsets_and_text_identity_after_normalize() {
     let b = fixture(
         r#"<p></p><script>

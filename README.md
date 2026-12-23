@@ -33,7 +33,15 @@
 показала логотип и кнопки YouTube за 51,977 с с учётом старта ОС.
 Воспроизведение ролика и звук на YouTube пока не подтверждены.
 
-![Начало страницы YouTube в Servo, Mesa softpipe, 320×240, 100%](docs/media/orbita-servo-youtube.png)
+В меню браузера можно выбрать встроенный движок, Servo и Servo с
+медиапакетом. В окне 1920×1080 первое отображение YouTube заняло
+58 с, часть текста диалога отсутствует. У [локального WebM](docs/browser-servo.md)
+проверены кадр 160×90, движение таймера и пять частот в сигнале AC’97.
+Передача кадра через WebDriver занимает до 21,9 с в этом тесте.
+
+| Выбор движка | YouTube по HTTPS | Локальный WebM со звуком |
+| --- | --- | --- |
+| ![Меню браузера, GOP 100%](docs/media/orbita-browser-engines.png) | ![Первое отображение YouTube, GOP 100%](docs/media/orbita-browser-servo-youtube.png) | ![Кадр WebM в Servo, GOP 100%](docs/media/orbita-browser-servo-webm.png) |
 
 В [отдельной проверке движка](docs/elf-graphics.md) тот же выпуск Servo
 получил `https://example.com/` через DNS и TCP самой Orbita, проверил TLS

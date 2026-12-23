@@ -400,6 +400,7 @@
   const setValue=Object.getOwnPropertyDescriptor(Element.prototype,"value").set;
   const setChecked=Object.getOwnPropertyDescriptor(Element.prototype,"checked").set;
   function submit(form,button) {
+    if (form.ownerDocument!==document) return;
     if(!form.dispatchEvent(new SubmitEvent("submit",{...options,submitter:button}))) return;
     if((button?.getAttribute("formmethod")||form.getAttribute("method")||"get").toLowerCase()!=="get") return;
     const action=button?.getAttribute("formaction")||form.getAttribute("action")||location.href;
@@ -449,7 +450,7 @@
   }
   const clicking=new WeakSet();
   Element.prototype.click=function(){
-    if(clicking.has(this)) return;
+    if(clicking.has(this) || this.ownerDocument!==document) return;
     clicking.add(this);
     try {activate(this);} finally {clicking.delete(this);}
   };

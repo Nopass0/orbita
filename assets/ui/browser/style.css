@@ -13,6 +13,7 @@ button { height: 28px; font-size: 16px; color: var(--ink); border-radius: 8px; t
 #search { width: 28px; }
 #tools { width: 28px; }
 #reader { width: 28px; }
+#engine { width: 28px; color: var(--accent-text); }
 #more { width: 28px; }
 #workspace { font-size: 15px; padding: 0px; background: var(--surface-base); border-radius: 0px; }
 widget { color: var(--ink); font-size: 15px; font-weight: 400; }
@@ -50,6 +51,7 @@ widget { color: var(--ink); font-size: 15px; font-weight: 400; }
 #next { font-size: 14px; }
 #copy { font-size: 14px; color: var(--accent-text); }
 #close { font-size: 14px; }
+#engines { width: 254px; }
 #options { width: 262px; }
 menu button { icon-color: var(--accent-text); }
 #scale { color: var(--accent-text); }

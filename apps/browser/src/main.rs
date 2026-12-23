@@ -11,6 +11,7 @@ mod net;
 mod pictures;
 mod policy;
 mod ports;
+mod preference;
 mod scripts;
 mod servo;
 
@@ -19,6 +20,7 @@ use orbita_sdk::{
     sys::appearance::{self, Language},
     view::workspace::{self, document::Role},
 };
+use preference::Engine;
 use std::{fs, io::Read, path::PathBuf, time::Instant};
 use url::Url;
 
@@ -153,6 +155,7 @@ type Entries = Vec<(String, String)>;
 struct Browser {
     document: Document,
     servo: servo::Session,
+    preferred: Engine,
     cache: devtools::Cache,
     network: devtools::Network,
     lang: Language,
@@ -231,13 +234,17 @@ fn entries(doc: &mut Document, entries: &Entries, limit: usize) {
 
 impl Browser {
     fn new(root: Option<PathBuf>, lang: Language) -> Self {
+        let preferred = Engine::load(root.as_deref());
+        let mut servo = servo::Session::default();
+        servo.select(preferred);
         Self {
             history: read_list(root.as_ref(), HIST_FILE),
             bookmarks: read_list(root.as_ref(), BOOK_FILE),
             root,
             lang,
             document: Document::default(),
-            servo: servo::Session::default(),
+            preferred,
+            servo,
             cache: devtools::Cache::default(),
             network: devtools::Network::default(),
             past: vec![],
@@ -398,14 +405,14 @@ impl Browser {
             _ if value.starts_with("servo:") => {
                 self.document.live.take();
                 let result = self.servo.open(value, self.lang);
-                if self.servo.fixture {
+                if self.servo.fixture && !self.servo.loading() {
                     // Report delivery to the window, never the address or
                     // input. A rendered frame can still be an error page.
                     println!("browser: navigation delivered={}", result.is_ok());
                 }
                 match result {
                     Ok(page) => {
-                        web = true;
+                        web = !self.servo.loading();
                         page
                     }
                     Err(message) => {
@@ -577,6 +584,38 @@ impl Browser {
                 .preview(value)
                 .unwrap_or_else(|| String::from("unavailable"));
         }
+        let requested;
+        let (event, value) = match event {
+            "engine" => {
+                let Some(preferred) = Engine::parse(value) else {
+                    return "error\ninvalid browser engine".into();
+                };
+                if preferred.save(self.root.as_deref()) {
+                    self.preferred = preferred;
+                    self.servo.select(preferred);
+                    let current = self.document.page.url.as_str();
+                    requested = preferred.reopen(current).unwrap_or_else(|| {
+                        if matches!(current, HOME | HISTORY | SAVED) {
+                            current.to_owned()
+                        } else {
+                            HOME.to_owned()
+                        }
+                    });
+                    ("open", requested.as_str())
+                } else {
+                    self.write_error();
+                    ("status", "")
+                }
+            }
+            "open" => match self.preferred.address(value) {
+                Some(address) => {
+                    requested = address;
+                    ("open", requested.as_str())
+                }
+                None => (event, value),
+            },
+            _ => (event, value),
+        };
         if event == "open" && self.servo.measure(value) {
             return "servo-measure".into();
         }
@@ -622,6 +661,7 @@ impl Browser {
         }
         if event == "tick"
             && !servo
+            && !self.servo.loading()
             && !self
                 .document
                 .tick(self.lang, &mut self.network, &mut self.cache)
@@ -641,6 +681,20 @@ impl Browser {
         }
         let current = self.document.page.url.clone();
         match event {
+            "tick" if self.servo.loading() => {
+                let result = self.servo.resume(self.lang);
+                if self.servo.fixture && !self.servo.loading() {
+                    println!("browser: navigation delivered={}", result.is_ok());
+                }
+                match result {
+                    Ok(None) => return format!("idle\n{}", servo::RESUME_MS),
+                    Ok(Some(doc)) => self.show_document(doc, false, true),
+                    Err(message) => {
+                        self.servo.leave();
+                        self.document = self.error(&current, &message);
+                    }
+                }
+            }
             "servo" | "tick" if servo => {
                 let input = (event == "servo").then_some(value);
                 if input.is_none() && self.document.page.next_tick.is_none() {
@@ -649,7 +703,7 @@ impl Browser {
                 match self.servo.update(input, self.lang) {
                     None => {
                         self.document.inspector.invalidate_dom();
-                        let next = input.is_some().then_some(servo::SETTLE_MS);
+                        let next = self.servo.next_tick(input.is_some());
                         self.document.page.next_tick = next;
                         return format!("idle\n{}", next.unwrap_or(0));
                     }
@@ -753,7 +807,16 @@ impl Browser {
                                     self.write_error();
                                 }
                             }
-                            _ => self.navigate(&run.target.clone(), true),
+                            _ => {
+                                let target = run.target.clone();
+                                if matches!(current.as_str(), HOME | HISTORY | SAVED)
+                                    && let Some(url) = self.preferred.address(&target)
+                                    && self.servo.measure(&url)
+                                {
+                                    return "servo-measure".into();
+                                }
+                                self.navigate(&target, true);
+                            }
                         }
                     }
                 }
@@ -766,6 +829,12 @@ impl Browser {
                     .and_then(|i| self.document.forms.get(i))
                     .and_then(|f| f.submit(data))
                 {
+                    if current == HOME
+                        && let Some(target) = self.preferred.address(url.as_str())
+                        && self.servo.measure(&target)
+                    {
+                        return "servo-measure".into();
+                    }
                     self.navigate(url.as_str(), true);
                 } else {
                     self.document.page.status = self
@@ -881,6 +950,31 @@ fn main() {
     };
     let mut args = std::env::args().skip(1);
     let first = args.next().unwrap_or_default();
+    if first == "--engine" {
+        let root = cfg!(target_os = "orbita").then(|| std::path::Path::new("/home/user"));
+        let selected = match args.next() {
+            None => Engine::load(root),
+            Some(value) => {
+                let Some(engine) = Engine::parse(&value).filter(|_| args.next().is_none()) else {
+                    println!("browser --engine [native|servo|servo-media]");
+                    std::process::exit(2);
+                };
+                if root.is_none() || !engine.save(root) {
+                    println!(
+                        "{}",
+                        lang.text(
+                            "Не удалось записать настройки браузера в Orbita.",
+                            "Could not save Orbita browser preferences.",
+                        )
+                    );
+                    std::process::exit(1);
+                }
+                engine
+            }
+        };
+        println!("{}", selected.token());
+        return;
+    }
     if first == "--ports" {
         if !ports::cli(args) {
             std::process::exit(1);
@@ -940,7 +1034,11 @@ fn main() {
     let mut initial = None;
     if matches!(
         first.as_str(),
-        "--servo-fixture" | "--servo-live-fixture" | "--servo-live"
+        "--servo-fixture"
+            | "--servo-live-fixture"
+            | "--servo-live"
+            | "--servo-live-media"
+            | "--servo-live-media-fixture"
     ) {
         let value = format!("servo:{}", args.next().unwrap_or_default());
         if servo::address(&value).is_none() || args.next().is_some() {
@@ -948,20 +1046,28 @@ fn main() {
             std::process::exit(2);
         }
         browser.servo.fixture = first.ends_with("-fixture");
-        browser.servo.interactive = first.starts_with("--servo-live");
+        browser.preferred = if first.starts_with("--servo-live-media") {
+            Engine::Media
+        } else if first.starts_with("--servo-live") {
+            Engine::Servo
+        } else {
+            Engine::Native
+        };
+        browser.servo.select(browser.preferred);
         initial = Some(value);
     }
     workspace::run(|event, value| {
         if let Some(s) = appearance::snapshot() {
             browser.lang = s.appearance.language;
         }
-        if event == "open"
+        let reply = if event == "open"
             && let Some(url) = initial.take()
         {
             browser.handle("open", &url)
         } else {
             browser.handle(event, value)
-        }
+        };
+        browser.preferred.reply(reply)
     });
 }
 

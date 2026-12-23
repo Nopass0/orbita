@@ -19,7 +19,10 @@ mod tests;
 
 const MAX_BODY: usize = 1536 * 1024;
 const MAX_MP4: usize = 8 * 1024 * 1024;
-const MAX_ASSET: usize = 4 * 1024 * 1024;
+// A dynamically added script runs alone in a 6 MiB QuickJS input batch.
+// Reserve space for its request wrappers. Parser scripts, stylesheets
+// and module imports apply their own smaller limits before calling here.
+const MAX_ASSET: usize = 6 * 1024 * 1024 - 64 * 1024;
 const MAX_HEADER: usize = 64 * 1024;
 const MAX_LINE: usize = 8192;
 const TOTAL_TIME: Duration = Duration::from_secs(40);

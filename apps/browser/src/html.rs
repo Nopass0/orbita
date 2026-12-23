@@ -397,8 +397,24 @@ impl Document {
         }
         .parse(&tree, &sheet);
         self.clipped |= end < input.len();
-        if !self.clipped && self.page.next_tick.is_none() && self.no_visible_content() {
-            self.empty_document(&tree, lang);
+        // A periodic timer can outlive every parser script. Keep the live
+        // realm, but never let a rebuild replace the last explanation with
+        // an empty layout just because another turn has been scheduled.
+        if !self.clipped {
+            if self.no_visible_content() {
+                self.empty_document(&tree, lang, false);
+            } else if self.live.is_some()
+                && self.page.runs.iter().all(|run| {
+                    run.text.trim().is_empty()
+                        && match run.role {
+                            Role::Image => run.target.starts_with("embedded:v:"),
+                            Role::Field | Role::Submit | Role::Link => false,
+                            _ => true,
+                        }
+                })
+            {
+                self.empty_document(&tree, lang, true);
+            }
         }
     }
 
@@ -411,7 +427,7 @@ impl Document {
     /// Some sites send an empty client-side root and publish their public
     /// title and description in the head. Mark these as metadata explicitly.
     /// Never execute a script or initiate an extra request to fill the gap.
-    fn empty_document(&mut self, tree: &Html, lang: Language) {
+    fn empty_document(&mut self, tree: &Html, lang: Language, artwork: bool) {
         let Some(head) = tree
             .root_element()
             .child_elements()
@@ -445,14 +461,43 @@ impl Document {
                 *slot = normalized(&short(content, 1024)).trim().into();
             }
         }
-        if title.is_empty() && description.is_empty() {
+        // A client shell can contain only unlabelled SVG icons and no text.
+        // Preserve the artwork and its actions. Only add an explanation
+        // if the author provided an actual text description.
+        if artwork {
+            if description.is_empty() {
+                return;
+            }
+            self.gap(Role::Gap);
+            self.push(Role::Paragraph, &description, "");
+            self.gap(Role::Gap);
+            self.push(Role::Note, lang.text(
+                "Описание взято из HTML. Для интерактивного просмотра выберите Servo в меню движка.",
+                "Showing the HTML description. Try Servo in the engine menu for an interactive view.",
+            ), "");
             return;
         }
         // A hidden placeholder can reserve a full screen or paint invisible
-        // text. Use the reader palette for the browser's own explanation.
+        // text. Drop the empty blocks and their hit targets together. Do not
+        // insert the browser's own explanation into the site's actual DOM.
+        self.page.runs.clear();
+        self.controls.clear();
+        self.forms.clear();
+        self.used = 0;
         self.page.appearance.blocks.clear();
         self.page.appearance.spans.clear();
         self.page.appearance.canvas = 0;
+        if title.is_empty() && description.is_empty() {
+            self.push(Role::Note, if self.live.as_ref().is_some_and(Session::loading) {
+                lang.text("Загружаются скрипты страницы…", "Loading page scripts…")
+            } else {
+                lang.text(
+                    "На странице нет видимого содержимого. Можно выбрать Servo в меню движка или открыть диагностику по F12.",
+                    "No visible content. Try Servo in the engine menu or press F12 for diagnostics.",
+                )
+            }, "");
+            return;
+        }
         if !title.is_empty() {
             self.page.title = short(&title, 512);
             self.push(Role::Heading, &title, "");
@@ -474,8 +519,8 @@ impl Document {
             return;
         }
         self.push(Role::Note, lang.text(
-            "Показано описание из HTML. Содержимое страницы не отобразилось. Откройте F12 для диагностики.",
-            "Showing HTML metadata. The page did not render any content. Press F12 for diagnostics.",
+            "Показано описание из HTML. Содержимое страницы не отобразилось. Можно выбрать Servo в меню движка или открыть диагностику по F12.",
+            "Showing HTML metadata. The page did not render any content. Try Servo in the engine menu or press F12 for diagnostics.",
         ), "");
     }
     /// Allocated buffer capacities plus a small allowance for each URL.

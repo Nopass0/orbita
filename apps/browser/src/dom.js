@@ -19,7 +19,7 @@
   win.__installScriptLoader=fn=>{loadScript=fn;};
   function connectedScript(node) {
     if (node.localName !== "script" || startedScripts.has(node) ||
-        !node.hasAttribute("src") || !node.isConnected || !loadScript) return;
+        !node.hasAttribute("src") || !doc.contains(node) || !loadScript) return;
     startedScripts.add(node);
     loadScript(node);
   }
@@ -279,20 +279,36 @@
     }
   }
 
+  // A detached HTML document has no browsing context. Transfer ownership
+  // recursively only when the root actually crosses a document boundary.
+  const owners=new WeakMap();
+  function own(node, owner) {
+    if (owners.get(node)===owner) return node;
+    const stack=[node];
+    for(let i=0;i<stack.length;i++){
+      if(i>=3500)limit();
+      const current=stack[i];
+      owners.set(current,owner);
+      if(current instanceof HTMLTemplateElement)stack.push(current.content);
+      for(const child of current.childNodes)stack.push(child);
+    }
+    return node;
+  }
   class Node extends EventTarget {
     constructor(type, name) {
       super();
       if (++created > 3500) limit();
       this.nodeType = type;
       this.nodeName = name;
-      this.ownerDocument = doc || null;
+      owners.set(this,type===9 ? null : doc || null);
       this.parentNode = null;
       this.childNodes = [];
     }
-    get baseURI() { return href; }
+    get ownerDocument() { return owners.get(this); }
+    get baseURI() { return (this.ownerDocument || this).URL || href; }
     isSameNode(other){return this===other;}
     get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
-    get isConnected() { return doc.contains(this); }
+    get isConnected() { return this.getRootNode()?.nodeType===9; }
     get firstChild() { return this.childNodes[0] || null; }
     get lastChild() { return this.childNodes.at(-1) || null; }
     get nextSibling() { const a = this.parentNode?.childNodes; return a?.[a.indexOf(this)+1] || null; }
@@ -332,23 +348,26 @@
       }
     }
     insertBefore(n, before) {
-      if (this.nodeType===3 || this.nodeType===8)
+      if (this instanceof CharacterData)
         throw definitionError("HierarchyRequestError","Character data has no children");
       if (!(n instanceof Node) || n.contains(this) || (before != null && before.parentNode !== this))
         throw new TypeError("Invalid insertion");
+      if (n.nodeType===9 || (n.nodeType===10 && this.nodeType!==9))
+        throw definitionError("HierarchyRequestError","Invalid document child");
       if (n === before) return n;
       if (n.nodeType === 11) {
         for (const child of n.childNodes.slice()) this.insertBefore(child, before);
         return n;
       }
       n.remove();
+      own(n,this.ownerDocument || this);
       if (before == null) this.childNodes.push(n);
       else this.childNodes.splice(this.childNodes.indexOf(before), 0, n);
       n.parentNode = this;
       changed(this);
       if(observers.size)publish(this,"childList",{addedNodes:[n],
         previousSibling:n.previousSibling,nextSibling:n.nextSibling});
-      if(definitions.size && n.nodeType===1 && n.isConnected)react(n,"attach");
+      if(definitions.size && n.nodeType===1 && doc.contains(n))react(n,"attach");
       if (loadScript && n.nodeType===1) {
         if (n.localName==="script") connectedScript(n);
         else if (n.childNodes.length && n.isConnected) visit(n,connectedScript);
@@ -385,22 +404,27 @@
       if(removed)for(const child of removed)react(child,"detach");
       this.append(...values);
     }
-    cloneNode(deep) {
-      const n = this.nodeType === 1 ? doc.createElementNS(this.namespaceURI,this.localName) :
-        this.nodeType === 11 ? doc.createDocumentFragment() :
-        this.nodeType === 3 ? doc.createTextNode(this.data) :
-        this.nodeType === 8 ? doc.createComment(this.data) : new Node(this.nodeType,this.nodeName);
+    cloneNode(deep) { return this._copy(this.ownerDocument || doc,deep); }
+    _copy(owner,deep) {
+      const n = this.nodeType === 1 ? owner.createElementNS(this.namespaceURI,this.localName) :
+        this.nodeType === 11 ? owner.createDocumentFragment() :
+        this.nodeType === 3 ? owner.createTextNode(this.data) :
+        this.nodeType === 4 ? own(new CDATASection(xmlFactory,this.data),owner) :
+        this.nodeType === 7 ? owner.createProcessingInstruction(this.target,this.data) :
+        this.nodeType === 8 ? owner.createComment(this.data) :
+        this.nodeType === 10 ? owner.implementation.createDocumentType(this.name,this.publicId,this.systemId) :
+        new Node(this.nodeType,this.nodeName);
       if (this._attrs) n._attrs = Object.assign(Object.create(null),this._attrs);
       if(startedScripts.has(this))startedScripts.add(n);
       if(deep && this instanceof HTMLTemplateElement){
-        for(const child of this.content.childNodes)n.content.appendChild(child.cloneNode(true));
+        for(const child of this.content.childNodes)n.content.appendChild(child._copy(owner,true));
       }
-      if (deep) for (const c of this.childNodes) n.appendChild(c.cloneNode(true));
+      if (deep) for (const c of this.childNodes) n.appendChild(c._copy(owner,true));
       return n;
     }
     get textContent() {
       let out = "";
-      visit(this, n => { if (n.nodeType === 3) out = text(out + n.nodeValue); });
+      visit(this, n => { if (n instanceof Text) out = text(out + n.nodeValue); });
       return out;
     }
     set textContent(s) {
@@ -410,9 +434,9 @@
     get innerText() { return this.textContent; }
     set innerText(s) { this.textContent = s; }
     get innerHTML() { return serialize(this, false); }
-    set innerHTML(s) { this.replaceChildren(parse(text(check("TrustedHTML",s??"","Element innerHTML")))); }
+    set innerHTML(s) { this.replaceChildren(parse(text(check("TrustedHTML",s??"","Element innerHTML")),false,this.ownerDocument||this)); }
     get outerHTML() { return serialize(this, true); }
-    set outerHTML(s) { this.replaceWith(parse(text(check("TrustedHTML",s??"","Element outerHTML")))); }
+    set outerHTML(s) { this.replaceWith(parse(text(check("TrustedHTML",s??"","Element outerHTML")),false,this.ownerDocument||this)); }
     querySelector(s) { return visit(this, n => matches(n,String(s))); }
     querySelectorAll(s) {
       const out = [];
@@ -422,7 +446,8 @@
     getElementsByTagName(name) { return this.querySelectorAll(String(name)); }
     getElementsByClassName(name) { return this.querySelectorAll("." + String(name).trim().split(/\s+/).join(".")); }
   }
-  Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11});
+  Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,CDATA_SECTION_NODE:4,PROCESSING_INSTRUCTION_NODE:7,
+    COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_TYPE_NODE:10,DOCUMENT_FRAGMENT_NODE:11});
   const asNode = v => v instanceof Node ? v : doc.createTextNode(v);
   function offsetIn(node, value) {
     const offset=value>>>0;
@@ -465,17 +490,33 @@
   class Text extends CharacterData {
     constructor(s="") { super(3,s); }
     splitText(offset) {
-      const start=offsetIn(this,offset), tail=doc.createTextNode(this.data.slice(start));
+      const start=offsetIn(this,offset), tail=this.ownerDocument.createTextNode(this.data.slice(start));
       this.parentNode?.insertBefore(tail,this.nextSibling);
       this.deleteData(start,this.length-start);
       return tail;
     }
     get wholeText() {
       let first=this;
-      while(first.previousSibling?.nodeType===3) first=first.previousSibling;
+      while(first.previousSibling instanceof Text) first=first.previousSibling;
       let out="";
-      for(let node=first;node?.nodeType===3;node=node.nextSibling) out=text(out+node.data);
+      for(let node=first;node instanceof Text;node=node.nextSibling) out=text(out+node.data);
       return out;
+    }
+  }
+  const xmlFactory=Symbol();
+  class CDATASection extends Text {
+    constructor(key,value) {
+      if(key!==xmlFactory)throw new TypeError("Illegal constructor");
+      super(value);
+      this.nodeType=4;
+      this.nodeName="#cdata-section";
+    }
+  }
+  class ProcessingInstruction extends CharacterData {
+    constructor(key,target,value) {
+      if(key!==xmlFactory)throw new TypeError("Illegal constructor");
+      super(7,value);
+      this.target=this.nodeName=target;
     }
   }
   class DocumentFragment extends Node { constructor() { super(11, "#document-fragment"); } }
@@ -563,7 +604,7 @@
       });
     }
     insertAdjacentHTML(where, html) {
-      this._adjacent(where,parse(text(check("TrustedHTML",html,"Element insertAdjacentHTML"))));
+      this._adjacent(where,parse(text(check("TrustedHTML",html,"Element insertAdjacentHTML")),false,this.ownerDocument));
     }
     insertAdjacentText(where, value) { this._adjacent(where,doc.createTextNode(value)); }
     insertAdjacentElement(where, node) {
@@ -581,7 +622,7 @@
       return n;
     }
     focus() {
-      if(doc.activeElement===this || !this.isConnected || this.disabled)return;
+      if(doc.activeElement===this || !doc.contains(this) || this.disabled)return;
       doc.activeElement?.blur();
       doc.activeElement=this;
       this.dispatchEvent(new Event("focus"));
@@ -628,7 +669,7 @@
     }
   }
   function connected(entry,node) {
-    if(entry.connected || !node.isConnected) return;
+    if(entry.connected || !doc.contains(node)) return;
     entry.connected=true;
     invoke(entry.definition.connect,node,[]);
   }
@@ -703,7 +744,7 @@
       byConstructor.set(ctor,definition);
       const candidates=missing.get(name)||[];
       missing.delete(name);
-      for(const node of candidates)if(node.isConnected)upgrade(node,definition);
+      for(const node of candidates)if(doc.contains(node))upgrade(node,definition);
       const task=waiting.get(name);
       waiting.delete(name);
       task?.resolve(ctor);
@@ -769,7 +810,7 @@
     get innerHTML(){return serialize(this.content,false);}
     set innerHTML(html){
       const value=check("TrustedHTML",html??"","HTMLTemplateElement innerHTML");
-      this.content.replaceChildren(parse(text(value)));
+      this.content.replaceChildren(parse(text(value),false,this.ownerDocument));
     }
   }
   win.HTMLTemplateElement=HTMLTemplateElement;
@@ -780,6 +821,7 @@
     return definitionError("EncodingError","Image unavailable or unsupported");
   }
   function refreshImage(node){
+    if(node.ownerDocument!==doc)return;
     const previous=decodedImages.get(node);
     if(previous)for(const waiter of previous.waiters)waiter.reject(imageError());
     const state={width:0,height:0,complete:!node.getAttribute("src"),waiters:[]};
@@ -827,19 +869,79 @@
   const canvas=win.__installCanvas?.(HTMLElement,changed,definitionError,entityParser);
   delete win.__installCanvas;
   class SVGElement extends Element {}
+  class DocumentType extends Node {
+    constructor(name,publicId,systemId) {
+      super(10,name);
+      this.name=name;this.publicId=publicId;this.systemId=systemId;
+    }
+  }
+  class DOMImplementation {
+    constructor(owner) { this._document=owner; }
+    createDocument(namespace,name="",doctype=null) {
+      const owner=new XMLDocument(), ns=namespace==null ? null : text(namespace) || null;
+      owner.contentType=ns===htmlNS ? "application/xhtml+xml" :
+          ns==="http://www.w3.org/2000/svg" ? "image/svg+xml" : "application/xml";
+      if(doctype!==null && !(doctype instanceof DocumentType))
+        throw new TypeError("Expected a DocumentType");
+      const root=name ? owner.createElementNS(ns,text(name)) : null;
+      if(doctype)owner.appendChild(doctype);
+      if(root)owner.documentElement=owner.appendChild(root);
+      return owner;
+    }
+    createDocumentType(name,publicId="",systemId="") {
+      name=text(name);
+      if (!name || !validName(name)) throw definitionError("InvalidCharacterError","Invalid document type");
+      return own(new DocumentType(name,text(publicId),text(systemId)),this._document);
+    }
+    createHTMLDocument(title) {
+      const owner=new Document();
+      owner.appendChild(owner.implementation.createDocumentType("html"));
+      owner.documentElement=owner.appendChild(owner.createElement("html"));
+      owner.head=owner.documentElement.appendChild(owner.createElement("head"));
+      if(title!==undefined)owner.title=String(title);
+      owner.body=owner.documentElement.appendChild(owner.createElement("body"));
+      return owner;
+    }
+  }
   class Document extends Node {
-    constructor() { super(9,"#document"); this.readyState="loading"; this.defaultView=win; this.URL=href; }
-    createTextNode(s) { return new Text(s); }
-    createComment(s) { return new Comment(s); }
+    constructor() {
+      super(9,"#document");
+      this.implementation=new DOMImplementation(this);
+      this.readyState=doc?"complete":"loading";
+      this.defaultView=doc?null:win;
+      this.URL=doc?"about:blank":href;
+      this.contentType="text/html";
+      this.location=null;
+      this.currentScript=null;
+      this.documentElement=this.head=this.body=null;
+      if(doc)this.charset=this.characterSet=this.inputEncoding="UTF-8";
+    }
+    get doctype() { return this.childNodes.find(node=>node.nodeType===10) || null; }
+    get documentURI() { return this.URL; }
+    createCDATASection(value) {
+      if(!(this instanceof XMLDocument))
+        throw definitionError("NotSupportedError","CDATA requires an XML document");
+      value=text(value);
+      if(value.includes("]]>"))throw definitionError("InvalidCharacterError","Invalid CDATA");
+      return own(new CDATASection(xmlFactory,value),this);
+    }
+    createProcessingInstruction(target,data) {
+      target=text(target); data=text(data);
+      if(!/^[A-Za-z_:][\w:.-]*$/.test(target) || data.includes("?>"))
+        throw definitionError("InvalidCharacterError","Invalid processing instruction");
+      return own(new ProcessingInstruction(xmlFactory,target,data),this);
+    }
+    createTextNode(s) { return own(new Text(s),this); }
+    createComment(s) { return own(new Comment(s),this); }
     createElement(name) {
       name=String(name).toLowerCase();
-      if (name==="textarea") return new HTMLTextAreaElement(name);
-      if (name==="template") return new HTMLTemplateElement(name);
-      if (name==="img") return new HTMLImageElement(name);
-      if (name==="canvas" && canvas) return canvas.create();
-      if (name==="script") return new HTMLScriptElement(name);
-      const node=name==="iframe" ? new HTMLIFrameElement(name) : new HTMLElement(name);
-      if(name.includes("-") && customName(name)){
+      if (name==="textarea") return own(new HTMLTextAreaElement(name),this);
+      if (name==="template") return own(new HTMLTemplateElement(name),this);
+      if (name==="img") return own(new HTMLImageElement(name),this);
+      if (name==="canvas" && canvas) return own(canvas.create(),this);
+      if (name==="script") return own(new HTMLScriptElement(name),this);
+      const node=own(name==="iframe" ? new HTMLIFrameElement(name) : new HTMLElement(name),this);
+      if(this===doc && name.includes("-") && customName(name)){
         const definition=definitions.get(name);
         if(definition)upgrade(node,definition);
         else{
@@ -849,33 +951,54 @@
       }
       return node;
     }
-    createElementNS(ns,name) { return ns===htmlNS ? this.createElement(name) : new SVGElement(name,ns); }
-    createDocumentFragment() { return new DocumentFragment(); }
+    createElementNS(ns,name) { return ns===htmlNS ? this.createElement(name) : own(new SVGElement(name,ns),this); }
+    createDocumentFragment() { return own(new DocumentFragment(),this); }
+    adoptNode(node) {
+      if(!(node instanceof Node))throw new TypeError("Expected a node");
+      if(node.nodeType===9)throw definitionError("NotSupportedError","Cannot adopt a document");
+      node.remove();
+      return own(node,this);
+    }
     importNode(node,deep=false) {
       if(!(node instanceof Node))throw new TypeError("Expected a node");
       if(node.nodeType===9)throw definitionError("NotSupportedError","Cannot import a document");
-      return node.cloneNode(!!deep);
+      return node._copy(this,!!deep);
     }
     getElementById(id) { return visit(this,n=>n.nodeType===1 && n.getAttribute("id")===String(id)); }
     get scripts() { return this.getElementsByTagName("script"); }
     get links() { return this.querySelectorAll("a[href]"); }
-    get title() { return this.head.querySelector("title")?.textContent||""; }
+    get title() { return this.head?.querySelector("title")?.textContent||""; }
     set title(v) {
+      if(!this.head)return;
       let title=this.head.querySelector("title");
       if (!title) this.head.appendChild(title=this.createElement("title"));
       title.textContent=v;
     }
     write(...parts) {
-      const fragment=parse(text(parts.map(v=>check("TrustedHTML",v,"Document write")).join("")));
+      const fragment=parse(text(parts.map(v=>check("TrustedHTML",v,"Document write")).join("")),false,this);
       if (this.currentScript?.parentNode) this.currentScript.after(fragment);
       else this.body.appendChild(fragment);
     }
     writeln(...parts) { this.write(...parts); this.body.append("\n"); }
   }
 
+  class XMLDocument extends Document {
+    constructor() {super(); this.contentType="application/xml";}
+    createElement(name) {return this.createElementNS(null,name);}
+    createElementNS(namespace,name) {
+      const ns=namespace==null ? null : text(namespace) || null;
+      name=text(name);
+      if(!/^[A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?$/.test(name))
+        throw definitionError("InvalidCharacterError","Invalid qualified name");
+      if(!ns && name.includes(":"))throw definitionError("NamespaceError","Prefix without namespace");
+      const node=ns==="http://www.w3.org/2000/svg" ? new SVGElement(name,ns) : new Element(name,ns);
+      return own(node,this);
+    }
+  }
+
   const parsedScripts=[];
-  function parse(input,initial=false) {
-    const root = doc.createDocumentFragment();
+  function parse(input,initial=false,owner=doc) {
+    const root = owner.createDocumentFragment();
     const stack = [root];
     let at = 0;
     const tags = /<(\/?)([a-zA-Z][\w:.-]*)\b/y;
@@ -893,7 +1016,7 @@
       if (input.startsWith("<!--",at)) {
         const close=input.indexOf("-->",at+4);
         if (close<0) break;
-        parent.appendChild(doc.createComment(input.slice(at+4,close)));
+        parent.appendChild(owner.createComment(input.slice(at+4,close)));
         at=close+3;
         continue;
       }
@@ -921,7 +1044,7 @@
       }
       // Option end tags are optional in HTML.
       if (name==="option" && stack.at(-1).localName==="option") stack.pop();
-      const node=doc.createElement(name);
+      const node=owner.createElement(name);
       // Initial sources were handled by the parser. A script parsed inside
       // innerHTML must remain inert if its container is connected later.
       if (name==="script") {
@@ -970,6 +1093,10 @@
       if (depth>82 || ++count>3600) limit();
       if (n.nodeType===3) {
         add(rawText.has(n.parentNode?.localName) ? n.data : escape(n.data));
+      } else if (n.nodeType===4) {
+        add(snapshot ? escape(n.data) : "<![CDATA["+n.data+"]]>");
+      } else if (n.nodeType===7) {
+        if(!snapshot)add("<?"+n.target+(n.data ? " "+n.data : "")+"?>");
       } else if (n.nodeType===8) {
         if (!snapshot) add("<!--"+n.data+"-->");
       } else if (n.nodeType===1) {
@@ -1007,6 +1134,7 @@
   }
 
   doc=new Document();
+  if(/^\s*<!doctype\s+html[\s>]/i.test(source))doc.appendChild(doc.implementation.createDocumentType("html"));
   const parsed=parse(source,true);
   const html=parsed.children.find(e=>e.localName==="html") || doc.createElement("html");
   doc.documentElement=html;
@@ -1132,9 +1260,19 @@
   delete win.__charset;
   for(const key of ["characterSet","charset","inputEncoding"])
     Object.defineProperty(doc,key,{value:charset,enumerable:true});
+  class Window extends EventTarget {
+    constructor(){throw new TypeError("Illegal constructor");}
+    get [Symbol.toStringTag](){return "Window";}
+  }
+  Object.setPrototypeOf(win,Window.prototype);
+  // Some JS hosts put an own "global" tag on the global object.
+  if(Object.getOwnPropertyDescriptor(win, Symbol.toStringTag)?.configurable)
+    delete win[Symbol.toStringTag];
   Object.assign(win,{
     window:win, self:win, top:win, parent:win, document:doc, location,
-    Node,Element,HTMLElement,SVGElement,HTMLIFrameElement,Document,DocumentFragment,CharacterData,Text,Comment,
+    Window,Node,Element,HTMLElement,SVGElement,HTMLIFrameElement,Document,HTMLDocument:Document,
+    DocumentType,DOMImplementation,XMLDocument,DocumentFragment,CharacterData,Text,Comment,
+    CDATASection,ProcessingInstruction,
     Event,CustomEvent,EventTarget,MutationObserver,
     navigator:{userAgent:"OrbitaBrowser/1.0",language:"ru",languages:["ru","en"]},
     performance,

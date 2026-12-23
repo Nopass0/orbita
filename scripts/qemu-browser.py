@@ -196,7 +196,13 @@ for(let i=0;i<32;i++) {
 }
 const note=document.querySelector(".note").firstChild;
 note.appendData(" — 32 минуты");
-if(note instanceof CharacterData && ctx.getImageData(9,112,1,1).data[0]===76)
+const detached=document.implementation.createHTMLDocument("Offscreen");
+detached.body.innerHTML="<span>Отчёт</span>";
+const imported=document.importNode(detached.body.firstChild,true);
+if(window instanceof Window && document.defaultView===window &&
+   !detached.defaultView && detached.body.firstChild.ownerDocument===detached &&
+   imported.ownerDocument===document && imported.textContent==="Отчёт" &&
+   note instanceof CharacterData && ctx.getImageData(9,112,1,1).data[0]===76)
   document.querySelector("a").href="/canvas-ok";
 </script></html>"""
 HISTORY = """<!doctype html><meta charset=utf-8><title>Local route</title>

@@ -11,6 +11,7 @@
 <button id="search" data-action="browser.search" icon="i-search" data-en="Find · Ctrl+F">Найти · Ctrl+F</button>
 <button id="reader" data-action="browser.reader" icon="i-file" data-en="Reader view · F9">Режим чтения · F9</button>
 <button id="tools" data-action="browser.tools" icon="i-code" data-en="Developer tools · F12">Инструменты разработчика · F12</button>
+<button id="engine" data-popup="engines" icon="i-orbit" data-en="Select browser engine">Выбрать движок страницы</button>
 <button id="more" data-popup="options" icon="i-tune" data-en="Browser menu">Меню браузера</button>
 </row>
 <slot id="workspace">
@@ -50,6 +51,11 @@
 <button id="copy" data-action="inspect.copy" icon="i-copy" data-en="Copy visible section">Копировать раздел</button>
 <button id="close" data-action="browser.tools" icon="i-close" data-en="Close tools · F12">Закрыть инструменты · F12</button>
 </row>
+<menu id="engines">
+<button id="native" data-action="browser.native" icon="i-orbit" data-en="Orbita engine">Движок Орбита</button>
+<button id="servo" data-action="browser.servo" icon="i-globe" data-en="Servo engine">Движок Servo</button>
+<button id="servo-media" data-action="browser.servo-media" icon="i-display" data-en="Servo with media">Servo с мультимедиа</button>
+</menu>
 <menu id="options">
 <button id="menu-home" data-action="browser.home" icon="i-home" data-en="Home">Домой</button>
 <button id="menu-history" data-action="browser.history" icon="i-history" data-en="History">История</button>

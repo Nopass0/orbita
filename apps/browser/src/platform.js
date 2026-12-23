@@ -47,9 +47,10 @@
   delete win.__fixedBase;
   Object.defineProperty(Node.prototype,"baseURI",{
     get() {
-      if(fixedBase) return document.URL;
-      const base=document.querySelector("base[href]")?.getAttribute("href");
-      return base ? URL.parse(base,document.URL)?.href || document.URL : document.URL;
+      const owner=this.ownerDocument || this;
+      if(fixedBase) return owner.URL;
+      const base=owner.querySelector("base[href]")?.getAttribute("href");
+      return base ? URL.parse(base,owner.URL)?.href || owner.URL : owner.URL;
     }
   });
   for(const name of ["href","src","action","formAction","poster"]) {

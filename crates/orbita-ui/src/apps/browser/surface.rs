@@ -53,12 +53,14 @@ impl Input {
 #[derive(Default)]
 pub(super) struct Queue {
     entries: VecDeque<Input>,
+    dispatch_at: Option<f64>,
     pub(super) measure: bool,
 }
 
 impl Queue {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
+        self.dispatch_at = None;
         self.measure = false;
     }
 
@@ -80,6 +82,23 @@ impl Queue {
         if self.entries.len() < MAX_EVENTS {
             self.entries.push_back(event);
         }
+    }
+
+    pub(super) fn has_input(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// Bundle a short text burst into one actions request and one screenshot.
+    /// Anchor the deadline at the first key. Enter, pointer and wheel events
+    /// flush the preceding text without waiting or crossing its boundary.
+    fn ready(&mut self, now: f64) -> bool {
+        if self.entries.len() == 1
+            && matches!(self.entries.front(), Some(Input::Text(_, n)) if *n < 128)
+        {
+            return now >= *self.dispatch_at.get_or_insert(now + 0.075);
+        }
+        self.dispatch_at = None;
+        true
     }
 
     fn text(&mut self, input: &str) {
@@ -194,6 +213,12 @@ impl BrowserApp {
             }
             cx.ui.keys_taken = true;
         }
+        if !self.surface.ready(cx.ui.now) {
+            if !self.automatic {
+                cx.ui.anims.mark_active();
+            }
+            return;
+        }
         if !self.automatic
             && let Some(next) = self.surface.entries.front()
             && let Some(channel) = &mut self.remote
@@ -201,6 +226,7 @@ impl BrowserApp {
             && channel.post(next.message())
         {
             self.surface.entries.pop_front();
+            self.surface.dispatch_at = None;
             self.automatic = true;
         }
     }
@@ -252,6 +278,25 @@ mod tests {
             map_pointer(area, (1280, 720), Vec2::new(f32::NAN, 200.)),
             None
         );
+    }
+
+    #[test]
+    fn typing_coalesces_until_a_fixed_deadline_or_a_non_text_event() {
+        let mut queue = Queue::default();
+        queue.text("О");
+        assert!(!queue.ready(1.));
+        queue.text("рб");
+        assert!(!queue.ready(1.05));
+        queue.text("ита");
+        assert!(queue.ready(1.08));
+        assert_eq!(queue.entries.front().unwrap().message(), "servo\ntext\nОрбита");
+        queue.clear();
+        assert!(!queue.has_input());
+        queue.text("name");
+        assert!(!queue.ready(2.));
+        queue.push(Input::Key("enter"));
+        assert!(queue.ready(2.01));
+        assert_eq!(queue.entries.len(), 2);
     }
 
     #[test]

@@ -22,6 +22,7 @@ mod tests;
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
+    Engine(&'static str),
     Back,
     Forward,
     Reload,
@@ -47,6 +48,9 @@ pub(super) enum Action {
 }
 
 const CONTROLS: &[(&str, Action)] = &[
+    ("browser.native", Action::Engine("native")),
+    ("browser.servo", Action::Engine("servo")),
+    ("browser.servo-media", Action::Engine("servo-media")),
     ("browser.back", Action::Back),
     ("browser.forward", Action::Forward),
     ("browser.reload", Action::Reload),
@@ -156,6 +160,7 @@ pub struct BrowserApp {
     pending_frame: Option<Arc<BitmapWallpaper>>,
     frame: Option<Arc<BitmapWallpaper>>,
     surface: surface::Queue,
+    engine: &'static str,
     page: Page,
     flow: Flow,
     language: Option<Language>,
@@ -197,6 +202,7 @@ impl BrowserApp {
             pending_frame: None,
             frame: None,
             surface: surface::Queue::default(),
+            engine: "native",
             page: Page::default(),
             flow: Flow::default(),
             language: None,
@@ -349,7 +355,8 @@ impl BrowserApp {
         } else {
             self.pending_view = None;
         }
-        if self.tick_at.is_some_and(|t| t <= cx.ui.now)
+        if !self.surface.has_input()
+            && self.tick_at.is_some_and(|t| t <= cx.ui.now)
             && let Some(channel) = &mut self.remote
             && channel.idle()
             && channel.post("tick".into())
@@ -391,7 +398,9 @@ impl BrowserApp {
         }
         self.busy = channel.has_work();
         self.automatic = false;
-        if request.starts_with("open\n") && value == "servo-measure" {
+        if matches!(request.split('\n').next(), Some("open" | "engine" | "submit" | "event" | "link"))
+            && value == "servo-measure"
+        {
             // The browser retains the validated URL. Measure only once the
             // inspector and the active layout have reserved their space.
             self.surface.measure = true;
@@ -414,7 +423,16 @@ impl BrowserApp {
             self.schedule(cx.ui.now);
             return;
         }
-        let Some(page) = Page::decode(&value) else {
+        // Only the private response envelope carries a preference. Page
+        // titles, status lines, links and scripts cannot select an engine.
+        let (engine, encoded) = if let Some(page) = value.strip_prefix("engine:servo\n") {
+            ("servo", page)
+        } else if let Some(page) = value.strip_prefix("engine:servo-media\n") {
+            ("servo-media", page)
+        } else {
+            ("native", value.as_str())
+        };
+        let Some(page) = Page::decode(encoded) else {
             self.page.status = cx
                 .settings
                 .language
@@ -422,6 +440,7 @@ impl BrowserApp {
                 .into();
             return;
         };
+        self.engine = engine;
         // Never paint a previous URL's frame under the new address, even if
         // a malformed page, failed navigation or stale worker omitted pixels.
         if page.url != self.page.url || !Self::interactive_surface(&page) {
@@ -430,7 +449,7 @@ impl BrowserApp {
             self.surface.remap(previous.dimensions(), current.dimensions());
         }
         if Self::uses_surface(&page) {
-            if pending_frame.is_some() || request != "bookmark" || self.page.url != page.url {
+            if pending_frame.is_some() || (request != "bookmark" && !request.starts_with("engine\n")) || self.page.url != page.url {
                 self.frame = pending_frame;
             }
         } else {
@@ -439,6 +458,8 @@ impl BrowserApp {
         if !self.busy && cx.ui.focus != Some(cx.id("address")) {
             self.address.edit.set(if page.url == "orbita:home" {
                 ""
+            } else if engine != "native" {
+                page.url.strip_prefix("servo:").unwrap_or(&page.url)
             } else {
                 &page.url
             });
@@ -525,6 +546,11 @@ impl BrowserApp {
     fn activate(&mut self, cx: &mut AppCx, action: Action) {
         let old_zoom = self.zoom;
         match action {
+            Action::Engine(mode) if !self.busy => {
+                self.search = None;
+                cx.ui.focus = None;
+                self.command(format!("engine\n{mode}"));
+            }
             Action::Tools
             | Action::Source
             | Action::Console
@@ -651,6 +677,8 @@ impl BrowserApp {
             cx.ui.focus = None;
             self.address.edit.set(if self.page.url == "orbita:home" {
                 ""
+            } else if self.engine != "native" {
+                self.page.url.strip_prefix("servo:").unwrap_or(&self.page.url)
             } else {
                 &self.page.url
             });
@@ -693,6 +721,7 @@ impl BrowserApp {
         self.poll(cx);
         self.navigate_keys(cx);
         for (id, min) in [
+            ("engine", 162.),
             ("back", 122.),
             ("forward", 240.),
             ("reload", 185.),
@@ -708,6 +737,11 @@ impl BrowserApp {
             self.panel.compact(id, area.w < min);
         }
         self.panel.active("tools", self.inspector.open);
+        self.panel.active("engine", self.engine != "native");
+        for id in ["native", "servo", "servo-media"] {
+            self.panel.active(id, id == self.engine);
+            self.panel.enabled(id, !self.busy);
+        }
         self.panel.enabled("smaller", self.zoom > 60);
         self.panel.enabled("larger", self.zoom < 200);
         self.panel.active("search", self.search.is_some());

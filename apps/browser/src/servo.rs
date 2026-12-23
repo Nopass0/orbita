@@ -66,6 +66,7 @@ const WIDTH: u32 = media::MAX_PICTURE_WIDTH;
 const HEIGHT: u32 = media::MAX_HEIGHT;
 const MAX_PNG: usize = 4 << 20;
 pub(super) const SETTLE_MS: u32 = 240;
+pub(super) const RESUME_MS: u32 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Size(u32, u32);
@@ -111,12 +112,25 @@ pub(super) struct Session {
     engine: Option<Servo>,
     pub(super) fixture: bool,
     pub(super) interactive: bool,
+    pub(super) media: bool,
     size: Size,
     pending: Option<String>,
+    started: Option<Instant>,
     last_frame: Option<driver::Snapshot>,
 }
 
 impl Session {
+    pub(super) fn select(&mut self, preferred: crate::preference::Engine) {
+        use crate::preference::Engine;
+        if self.media != (preferred == Engine::Media)
+            || self.interactive != (preferred != Engine::Native)
+        {
+            self.leave();
+        }
+        self.interactive = preferred != Engine::Native;
+        self.media = preferred == Engine::Media;
+    }
+
     /// Let the UI measure the visible area once, before loading any content.
     /// The second message can only specify dimensions, never a replacement URL.
     pub(super) fn measure(&mut self, value: &str) -> bool {
@@ -146,20 +160,65 @@ impl Session {
         self.driver = None;
         self.engine = None;
         self.pending = None;
+        self.started = None;
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.driver.as_ref().is_some_and(driver::Driver::loading)
+    }
+
+    pub(super) fn next_tick(&self, settle: bool) -> Option<u32> {
+        self.driver
+            .as_ref()
+            .and_then(|driver| driver.next_tick(settle))
+    }
+
+    pub(super) fn resume(&mut self, lang: Language) -> Result<Option<Document>, String> {
+        let driver = self.driver.as_mut().ok_or("No pending Servo navigation")?;
+        let Some(frame) = driver.resume().map_err(|message| {
+            if message == driver::NAVIGATION_TIMEOUT {
+                lang.text(
+                    "Истекло время ожидания страницы Servo. Попробуйте обновить её.",
+                    "The Servo page timed out. Try reloading it.",
+                )
+                .to_owned()
+            } else {
+                message
+            }
+        })?
+        else {
+            return Ok(None);
+        };
+        let start = self.started.take().unwrap_or_else(Instant::now);
+        self.present_live(frame, lang, start, media::present_browser)
+            .map(Some)
     }
 
     pub(super) fn open(&mut self, address: &str, lang: Language) -> Result<Document, String> {
         let url = web_url(address, lang)?;
         let started = Instant::now();
+        if self.loading() {
+            // A new address supersedes the old one. Do not let a late
+            // redirect, POST or screenshot from the old session survive.
+            self.driver = None;
+        }
+        self.started = None;
+        self.last_frame = None;
         if self.engine.is_none() {
-            let engine = if self.fixture {
-                Servo::from_fixture()
-            } else {
-                Servo::new()
+            let engine = match (self.media, self.fixture) {
+                (true, true) => Servo::from_media_fixture(),
+                (true, false) => Servo::with_media(),
+                (false, true) => Servo::from_fixture(),
+                (false, false) => Servo::new(),
             };
-            self.engine = Some(engine.map_err(|e| format!("{} {e}",
-                    lang.text("Не удалось открыть профиль Servo. Установите его командой elf install servo.",
-                        "Could not load the Servo profile. Install it with elf install servo.")))?);
+            self.engine = Some(engine.map_err(|e| {
+                let package = if self.media { "servo-media" } else { "servo" };
+                let hint = lang.text(
+                    "Не удалось открыть профиль Servo. Установите его в терминале командой",
+                    "Could not load the Servo profile. Install it in Terminal with",
+                );
+                format!("{hint} elf install {package}. {e}")
+            })?);
         }
         let engine = self.engine.as_mut().unwrap();
         let Size(w, h) = self.size;
@@ -169,11 +228,18 @@ impl Session {
                     session: engine.start(w, h)?,
                     diagnostics: self.fixture,
                 };
-                self.driver = Some(driver::Driver::connect(connection, self.size)?);
+                let mut driver = driver::Driver::connect(connection, self.size)?;
+                if self.media {
+                    driver.enable_media();
+                }
+                self.driver = Some(driver);
             }
             let driver = self.driver.as_mut().unwrap();
             driver.set_size(self.size)?;
-            let frame = driver.open(&url)?;
+            let Some(frame) = driver.begin(&url)? else {
+                self.started = Some(started);
+                return Ok(loading_document(&url, lang));
+            };
             self.present_live(frame, lang, started, media::present_browser)
         } else {
             let png = engine.render(url.as_str(), w, h)?;
@@ -212,13 +278,13 @@ impl Session {
         self.size = size;
         let frame = driver.refresh()?;
         let mut doc = self.present_live(frame, lang, started, media::present_browser)?;
-        doc.page.next_tick = None;
+        doc.page.next_tick = self.next_tick(false);
         Ok(Some(doc))
     }
 
     /// One extra capture gives delayed navigation, fetch and paint callbacks
     /// a turn after an action. The UI only requests this for an idle,
-    /// foreground window. A refresh never schedules another one.
+    /// foreground window. Only active media schedules continuous refreshes.
     pub(super) fn update(
         &mut self,
         payload: Option<&str>,
@@ -242,9 +308,7 @@ impl Session {
         }
         Some(result.and_then(|frame| {
             let mut doc = self.present_live(frame, lang, started, media::present_browser)?;
-            if payload.is_none() {
-                doc.page.next_tick = None;
-            }
+            doc.page.next_tick = self.next_tick(payload.is_some());
             Ok(doc)
         }))
     }
@@ -259,7 +323,7 @@ impl Session {
         present: impl FnOnce(&[u8], u32, u32) -> bool,
     ) -> Result<Document, String> {
         self.last_frame = None;
-        let doc = if self.fixture {
+        let mut doc = if self.fixture {
             let decode = Instant::now();
             publish(&frame, lang, true, started, |rgb, w, h| {
                 let decode_ms = decode.elapsed().as_millis();
@@ -275,9 +339,30 @@ impl Session {
         } else {
             publish(&frame, lang, true, started, present)?
         };
+        doc.page.next_tick = self.next_tick(true);
         self.last_frame = Some(frame);
         Ok(doc)
     }
+}
+
+fn loading_document(url: &Url, lang: Language) -> Document {
+    let mut doc = Document::default();
+    doc.page.url = format!("servo:{url}");
+    doc.page.title = lang.text("Загрузка…", "Loading…").into();
+    doc.page.status = lang
+        .text("Servo · Загрузка страницы…", "Servo · Loading page…")
+        .into();
+    doc.page.next_tick = Some(RESUME_MS);
+    doc.push(Role::Note, "Servo", "");
+    doc.push(Role::Break, "", "");
+    doc.push(
+        Role::Heading,
+        lang.text("Загрузка страницы…", "Loading page…"),
+        "",
+    );
+    doc.push(Role::Gap, "", "");
+    doc.push(Role::Note, url.host_str().unwrap_or_default(), "");
+    doc
 }
 
 fn web_url(value: &str, lang: Language) -> Result<Url, String> {
@@ -366,7 +451,9 @@ fn publish(
     } else {
         title.trim()
     };
-    doc.page.title = format!("{label} · Servo");
+    const SUFFIX: &str = " · Servo";
+    let title = crate::html::short(label, 512 - SUFFIX.len());
+    doc.page.title = format!("{title}{SUFFIX}");
     // The renderer can also paint an error page. The frame alone does not
     // establish HTTP status, a final URL, or successful certificate checks.
     doc.page.status = format!("Servo · {w}×{h} · {} ms", started.elapsed().as_millis());
@@ -398,6 +485,23 @@ fn packed_rgb(frame: image::DynamicImage) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_navigation_carries_no_stale_pixels_or_confidential_query() {
+        let target = Url::parse("https://example.org/path?private=value").unwrap();
+        let page = loading_document(&target, Language::English).page;
+        assert_eq!(page.url, "servo:https://example.org/path?private=value");
+        assert_eq!(page.next_tick, Some(RESUME_MS));
+        assert!(!page.secure);
+        assert!(page.appearance.viewport.is_none());
+        assert!(page.runs.iter().any(|r| r.text == "example.org"));
+        assert!(
+            page.runs.iter().all(|r| r.role != Role::Image
+                && r.target.is_empty()
+                && !r.text.contains("private"))
+        );
+        assert!(page.encode().is_some());
+    }
 
     #[test]
     fn fixture_metrics_use_static_labels_only() {
@@ -600,6 +704,26 @@ mod tests {
         assert_eq!(doc.page.runs[0].target, "servo:surface");
         assert!(!doc.page.secure);
         assert!(doc.page.encode().unwrap().len() < 1024);
+    }
+
+    #[test]
+    fn long_multibyte_titles_still_fit_the_workspace_when_labelled_servo() {
+        let doc = publish(
+            &driver::Snapshot {
+                title: "Тест".repeat(80),
+                url: Url::parse("https://example.org/").unwrap(),
+                png: png(16, 16),
+                size: Size(16, 16),
+            },
+            Language::English,
+            true,
+            Instant::now(),
+            |_, _, _| true,
+        )
+        .unwrap();
+        assert!(doc.page.title.ends_with(" · Servo"));
+        assert!(doc.page.title.len() <= 512);
+        assert!(doc.page.encode().is_some());
     }
 
     #[test]

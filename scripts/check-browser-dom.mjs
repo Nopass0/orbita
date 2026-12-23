@@ -27,6 +27,31 @@ function realm(html = "<!doctype html><html><head><title>Start</title></head><bo
   return run;
 }
 
+test("inert HTML documents keep their own tree and cannot activate script resources",()=>{
+  const run=realm();
+  run(`
+    let scripts=0,images=0;
+    __installScriptLoader(()=>scripts++);
+    __installImageLoader(()=>images++);
+    const aux=document.implementation.createHTMLDocument("plain <em>title</em>");
+    aux.body.innerHTML="<p>first</p>";
+    const p=aux.body.firstChild;
+    const tag=aux.createElement("script"), img=aux.createElement("img");
+    tag.setAttribute("src","/no.js");
+    img.setAttribute("src","/no.png");
+    aux.body.append(tag,img);
+  `);
+  assert.equal(run("aux.title"),"plain <em>title</em>");
+  assert.equal(run("aux instanceof HTMLDocument && aux.implementation instanceof DOMImplementation"),true);
+  assert.equal(run("aux.doctype instanceof DocumentType && aux.doctype.name==='html'"),true);
+  assert.equal(run("aux.defaultView===null && aux.location===null && p.ownerDocument===aux"),true);
+  assert.equal(run("scripts+images"),0);
+  assert.equal(run("document.importNode(p,true).firstChild.ownerDocument===document"),true);
+  assert.equal(run("document.adoptNode(p)===p && p.firstChild.ownerDocument===document"),true);
+  assert.equal(run("aux.querySelector('p')===null && !p.isConnected"),true);
+  assert.equal(run("__render()"),"");
+});
+
 test("CharacterData splits and merges text without crossing comment boundaries",()=>{
   const run=realm();
   run(web,"web.js");

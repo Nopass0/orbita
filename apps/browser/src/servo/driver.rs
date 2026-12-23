@@ -10,11 +10,34 @@ use url::Url;
 
 const META_LIMIT: usize = 64 * 1024;
 const SCREEN_LIMIT: usize = (MAX_PNG + 2) / 3 * 4 + 1024;
-const READY: &str =
-    "return [location.href,document.readyState,!!document.body,performance.timeOrigin]";
+// A completed static page has no script or animation callback awaiting a
+// second paint. Missing metadata always retains the conservative refresh.
+const READY: &str = r#"
+    const state = document.readyState;
+    let inert = false;
+    try {
+        inert = state === 'complete' && !document.scripts.length &&
+            !document.querySelector('audio,video,iframe,canvas,embed,object,svg,[onclick],[onload],[oninput],[onkeydown],[onchange]') &&
+            (!document.getAnimations || !document.getAnimations().length) &&
+            Array.prototype.every.call(document.images, image => image.complete);
+    } catch (_) {}
+    return [location.href,state,!!document.body,performance.timeOrigin,inert];
+"#;
+
+// Keep the event loop advancing only while an opted-in page has active
+// media. No source URLs, user input, cookies or media data are returned.
+const MEDIA: &str = r#"
+    const active = Array.prototype.some.call(document.querySelectorAll('audio,video'),
+        media => !media.paused && !media.ended && !media.error);
+    return [String(document.title).slice(0,512),active];
+"#;
 const MAX_READY_CHECKS: usize = 96;
-// Cold navigation with an instrumented ELF profile can already exceed 11 s.
-const PAGE_WAIT_MS: u64 = 20_000;
+// Servo can wait for every subresource before handling any command. Bound
+// each wait separately so the mailbox can process a replacement navigation.
+const PAGE_WAIT_MS: u64 = 4_000;
+const NAVIGATION_BUDGET: Duration = Duration::from_secs(128);
+pub(super) const NAVIGATION_TIMEOUT: &str = "Servo did not commit the requested document";
+const READY_PER_TURN: usize = 3;
 
 pub(super) trait Transport {
     fn request(&mut self, method: &str, path: &str, body: &str) -> Result<(u16, Vec<u8>), String>;
@@ -27,6 +50,17 @@ pub(super) struct Driver<T: Transport> {
     size: Size,
     previous: Option<Url>,
     origin: Option<f64>,
+    loading: Option<Navigation>,
+    media: bool,
+    playing: bool,
+    inert: bool,
+}
+
+struct Navigation {
+    requested: Url,
+    previous: Option<Url>,
+    since: Instant,
+    checks: usize,
 }
 
 #[derive(PartialEq, Eq)]
@@ -176,7 +210,7 @@ impl<T: Transport> Driver<T> {
         // usable page from ever being painted. Observe readiness separately.
         // Some Servo builds echo "none" even though they still wait for
         // document load before each command. Bound that wait independently.
-        let timeouts = json!({"pageLoad":PAGE_WAIT_MS,"script":PAGE_WAIT_MS,"implicit":0});
+        let timeouts = json!({"pageLoad":PAGE_WAIT_MS,"script":20_000,"implicit":0});
         let options = json!({"capabilities":{"alwaysMatch":{
             "pageLoadStrategy":"none","timeouts":timeouts,"acceptInsecureCerts":false
         }}});
@@ -199,6 +233,10 @@ impl<T: Transport> Driver<T> {
             size,
             previous: None,
             origin: None,
+            loading: None,
+            media: false,
+            playing: false,
+            inert: false,
         };
         let capabilities = &value["capabilities"];
         if capabilities["acceptInsecureCerts"] == true {
@@ -212,6 +250,11 @@ impl<T: Transport> Driver<T> {
         Ok(driver)
     }
     fn command(&mut self, op: &str, data: Option<Value>) -> Result<Value, String> {
+        self.attempt(op, data)?
+            .ok_or_else(|| "Servo command timed out".into())
+    }
+
+    fn attempt(&mut self, op: &str, data: Option<Value>) -> Result<Option<Value>, String> {
         let method = if data.is_some() { "POST" } else { "GET" };
         let payload = data.map(|v| v.to_string()).unwrap_or_default();
         if payload.len() > META_LIMIT {
@@ -229,7 +272,7 @@ impl<T: Transport> Driver<T> {
             && serde_json::from_slice::<Value>(&body)
                 .is_ok_and(|v| v["value"]["error"] == "timeout")
         {
-            return Ok(Value::Null);
+            return Ok(None);
         }
         unpack(
             status,
@@ -239,9 +282,22 @@ impl<T: Transport> Driver<T> {
                 _ => META_LIMIT,
             },
         )
+        .map(Some)
     }
     pub fn size(&self) -> Size {
         self.size
+    }
+
+    pub fn enable_media(&mut self) {
+        self.media = true;
+    }
+
+    pub fn next_tick(&self, settle: bool) -> Option<u32> {
+        if self.playing {
+            Some(16)
+        } else {
+            (settle && !self.inert).then_some(super::SETTLE_MS)
+        }
     }
 
     pub fn set_size(&mut self, size: Size) -> Result<(), String> {
@@ -263,44 +319,94 @@ impl<T: Transport> Driver<T> {
         Ok(())
     }
 
-    pub fn open(&mut self, url: &Url) -> Result<Snapshot, String> {
+    pub fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// Begin once. A slow document continues on visible-window ticks, with
+    /// no repeat POST to the URL or replay of a user action.
+    pub fn begin(&mut self, url: &Url) -> Result<Option<Snapshot>, String> {
         if !net::valid(url) {
             return Err("Invalid Servo address".into());
         }
-        self.command("url", Some(json!({"url":url.as_str()})))?;
-        let previous = self.previous.clone();
+        if self.loading() {
+            return Err("Servo navigation already pending".into());
+        }
+        self.inert = false;
+        self.playing = false;
         let since = Instant::now();
-        for check in 0..MAX_READY_CHECKS {
+        let pending = self
+            .attempt("url", Some(json!({"url":url.as_str()})))?
+            .is_none();
+        self.loading = Some(Navigation {
+            requested: url.clone(),
+            previous: self.previous.clone(),
+            since,
+            checks: 0,
+        });
+        if pending {
+            return Ok(None);
+        }
+        self.resume()
+    }
+
+    /// Check readiness in a finite slice. Taking the pending state first
+    /// ensures a rejected command cannot be repeated by a later tick.
+    pub fn resume(&mut self) -> Result<Option<Snapshot>, String> {
+        let mut nav = self.loading.take().ok_or("No pending Servo navigation")?;
+        for _ in 0..READY_PER_TURN {
+            if nav.since.elapsed() >= NAVIGATION_BUDGET || nav.checks >= MAX_READY_CHECKS {
+                return Err(NAVIGATION_TIMEOUT.into());
+            }
+            nav.checks += 1;
             // The private ELF event loop runs only inside a request or
             // advance(). Sleeping on the UI worker would freeze its timers.
             self.transport.advance(40)?;
-            let state = self.command("execute/sync", Some(json!({"script":READY,"args":[]})))?;
+            let Some(state) =
+                self.attempt("execute/sync", Some(json!({"script":READY,"args":[]})))?
+            else {
+                break;
+            };
             let current = state[0]
                 .as_str()
                 .and_then(|s| Url::parse(s).ok())
                 .filter(net::valid);
             let stamp = state[3].as_f64();
             let changed = current.is_some()
-                && (current != previous
+                && (current != nav.previous
                     || stamp.zip(self.origin).is_some_and(|(new, old)| new != old)
-                    || (current.as_ref() == Some(url) && self.origin.is_none()));
+                    || (current.as_ref() == Some(&nav.requested) && self.origin.is_none()));
             let ready = matches!(state[1].as_str(), Some("interactive" | "complete"))
-                || (check >= 8 && state[2] == true && since.elapsed() >= Duration::from_secs(2));
+                || (nav.checks > 8
+                    && state[2] == true
+                    && nav.since.elapsed() >= Duration::from_secs(2));
             if changed && ready {
                 // The script is only a readiness hint. The displayed URL
                 // comes from the WebDriver endpoint on both sides of capture.
                 let frame = self.snapshot()?;
-                if Some(&frame.url) == previous.as_ref() && current != previous {
+                if Some(&frame.url) == nav.previous.as_ref() && current != nav.previous {
                     continue;
                 }
                 self.origin = stamp;
-                return Ok(frame);
-            }
-            if since.elapsed() >= Duration::from_secs(25) {
-                break;
+                self.inert = current.as_ref() == Some(&frame.url)
+                    && state[1] == "complete"
+                    && state[4] == true;
+                return Ok(Some(frame));
             }
         }
-        Err("Servo did not commit the requested document".into())
+        self.loading = Some(nav);
+        Ok(None)
+    }
+
+    #[cfg(test)]
+    fn open(&mut self, url: &Url) -> Result<Snapshot, String> {
+        let mut result = self.begin(url)?;
+        loop {
+            if let Some(frame) = result {
+                return Ok(frame);
+            }
+            result = self.resume()?;
+        }
     }
     pub fn input(&mut self, event: Input<'_>) -> Result<Snapshot, String> {
         self.command("actions", Some(event.actions()))?;
@@ -308,7 +414,7 @@ impl<T: Transport> Driver<T> {
         self.snapshot()
     }
     pub fn refresh(&mut self) -> Result<Snapshot, String> {
-        self.transport.advance(80)?;
+        self.transport.advance(if self.playing { 16 } else { 80 })?;
         self.snapshot()
     }
 
@@ -339,7 +445,19 @@ impl<T: Transport> Driver<T> {
         // the screenshot. Try once more against the final location.
         let mut url = self.address()?;
         for _ in 0..2 {
-            let title = self.command("title", None)?;
+            // Replace GET /title with one metadata request for media pages.
+            // As with the normal title, never use script output as the URL.
+            let (title, playing) = if self.media {
+                let mut value =
+                    self.command("execute/sync", Some(json!({"script":MEDIA,"args":[]})))?;
+                if value[0].is_string() && value[1].is_boolean() {
+                    (value[0].take(), value[1] == true)
+                } else {
+                    (self.command("title", None)?, false)
+                }
+            } else {
+                (self.command("title", None)?, false)
+            };
             let path = format!("{}/screenshot", self.session);
             let (status, body) = self.transport.request("GET", &path, "")?;
             let current = self.address()?;
@@ -350,7 +468,9 @@ impl<T: Transport> Driver<T> {
             let png = screenshot_png(status, body)?;
             if self.previous.as_ref() != Some(&url) {
                 self.origin = None;
+                self.inert = false;
             }
+            self.playing = playing;
             self.previous = Some(url.clone());
             return Ok(Snapshot {
                 url,
@@ -475,6 +595,63 @@ mod tests {
         assert_eq!(event["actions"][0]["actions"][2]["type"], "pointerUp");
         assert_eq!(log.last().unwrap().0, "DELETE");
         assert_eq!(log.last().unwrap().1, "/session/a-b_c");
+    }
+
+    #[test]
+    fn static_pages_skip_the_duplicate_capture_after_a_complete_load() {
+        let target = Url::parse("https://example.org/").unwrap();
+        let url = target.as_str();
+        let transport = mock(vec![
+            session("static"),
+            Value::Null,
+            json!([url, "complete", true, 1, true]),
+            json!(url),
+            json!("Reference"),
+            json!(STANDARD.encode(b"\x89PNG\r\n\x1a\nrendered")),
+            json!(url),
+            Value::Null,
+        ]);
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
+        driver.open(&target).unwrap();
+        assert_eq!(driver.next_tick(true), None);
+        assert_eq!(driver.next_tick(false), None);
+    }
+
+    #[test]
+    fn active_media_pumps_visible_ticks_until_pause_without_an_extra_title_request() {
+        let target = Url::parse("https://example.org/").unwrap();
+        let url = target.as_str();
+        let shot = json!(STANDARD.encode(b"\x89PNG\r\n\x1a\nrendered"));
+        let transport = mock(vec![
+            session("movie"),
+            Value::Null,
+            json!([url, "complete", true, 1, false]),
+            json!(url),
+            json!(["Playback", true]),
+            shot.clone(),
+            json!(url),
+            json!(url),
+            json!(["Paused", false]),
+            shot,
+            json!(url),
+            Value::Null,
+        ]);
+        let log = transport.log.clone();
+        let turns = transport.turns.clone();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
+        driver.enable_media();
+        assert_eq!(driver.open(&target).unwrap().title, "Playback");
+        assert_eq!(driver.next_tick(true), Some(16));
+        assert_eq!(driver.next_tick(false), Some(16));
+        assert_eq!(driver.refresh().unwrap().title, "Paused");
+        assert_eq!(driver.next_tick(true), Some(crate::servo::SETTLE_MS));
+        assert_eq!(driver.next_tick(false), None);
+        assert_eq!(&*turns.borrow(), &[40, 16]);
+        assert!(
+            !log.borrow()
+                .iter()
+                .any(|(_, path, _)| path.ends_with("/title"))
+        );
     }
 
     #[test]
@@ -658,7 +835,16 @@ mod tests {
         }
         let log = transport.log.clone();
         let mut driver = Driver::connect(transport, Size::default()).unwrap();
-        let frame = driver.open(&Url::parse(url).unwrap()).unwrap();
+        let target = Url::parse(url).unwrap();
+        assert!(driver.begin(&target).unwrap().is_none());
+        assert_eq!(log.borrow().len(), 3);
+        assert!(driver.loading());
+        assert!(driver.begin(&target).is_err());
+        assert!(driver.resume().unwrap().is_none());
+        assert_eq!(log.borrow().len(), 4);
+        let frame = driver.resume().unwrap().unwrap();
+        assert!(!driver.loading());
+        assert!(driver.resume().is_err());
         assert_eq!(frame.url.as_str(), url);
         assert!(driver.input(Input::Key('a')).is_err());
         let log = log.borrow();
@@ -680,6 +866,23 @@ mod tests {
         let mut unsafe_caps = session("wrong");
         unsafe_caps["capabilities"]["acceptInsecureCerts"] = Value::Bool(true);
         assert!(Driver::connect(mock(vec![unsafe_caps, Value::Null]), Size::default()).is_err());
+    }
+
+    #[test]
+    fn a_navigation_turn_has_a_time_and_command_limit() {
+        let target = Url::parse("https://example.org/").unwrap();
+        let mut replies = vec![session("busy"), Value::Null];
+        replies.extend((0..READY_PER_TURN).map(|_| json!(["about:blank", "loading", false, 1])));
+        replies.push(Value::Null);
+        let transport = mock(replies);
+        let log = transport.log.clone();
+        let mut driver = Driver::connect(transport, Size::default()).unwrap();
+        assert!(driver.begin(&target).unwrap().is_none());
+        assert_eq!(log.borrow().len(), READY_PER_TURN + 2);
+        driver.loading.as_mut().unwrap().since -= NAVIGATION_BUDGET;
+        assert!(matches!(driver.resume(), Err(message) if message == NAVIGATION_TIMEOUT));
+        assert_eq!(log.borrow().len(), READY_PER_TURN + 2);
+        assert!(!driver.loading());
     }
 
     #[test]
