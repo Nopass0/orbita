@@ -501,9 +501,9 @@ impl Sheet {
                 || node
                     .ancestors()
                     .filter_map(ElementRef::wrap)
-                    .any(|ancestor| {
-                        matches!(ancestor.value().name(), "template" | "noscript" | "svg")
-                    })
+                    // A noscript element only has children in the static
+                    // tree. In that case its fallback styles apply normally.
+                    .any(|ancestor| matches!(ancestor.value().name(), "template" | "svg"))
             {
                 continue;
             }

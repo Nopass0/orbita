@@ -155,6 +155,24 @@ root.render(e(Journal));
 
 ASSET_CSS = b".invisible { display: none }"
 ASSET_JS = b"document.querySelector('#details').href='/asset-ok'"
+FALLBACK = """<!doctype html><html lang=ru><meta charset=utf-8>
+<title>Страница без сценариев</title><body>
+<noscript><style>div,span,p{display:none}</style>
+<meta content="30;url=/next?a=1&amp;b=2" http-equiv="refresh">
+<div style="display:block">&#1053;&#1072;&#1078;&#1084;&#1080;&#1090;&#1077;
+<a href="/next?a=1&amp;b=2">&#1079;&#1076;&#1077;&#1089;&#1100;</a>,
+чтобы продолжить.</div></noscript><p><a href="/wrong">Неверная ссылка</a></p>
+</body></html>"""
+LIVE = """<!doctype html><html lang=ru><meta charset=utf-8>
+<title>Живая страница</title><body>
+<noscript><meta http-equiv="refresh" content="0;url=/wrong">
+<a href="/wrong">Неактивно</a><script>window.inert=true</script></noscript>
+<a href="/wrong">Продолжить</a><script id="run">
+if(!window.inert && document.currentScript.id==="run" &&
+    document.querySelector("noscript").children.length===0){
+  document.querySelector("a").href="/script-ok";
+}
+</script></body></html>"""
 
 
 def integrity(data):
@@ -186,6 +204,12 @@ class Site(http.server.BaseHTTPRequestHandler):
         if path == "/movie.mp4":
             body = self.server.video_file.read_bytes()
             mime = "video/mp4"
+        elif path == "/fallback":
+            body, mime = FALLBACK.encode(), "text/html; charset=utf-8"
+        elif path == "/next?a=1&b=2":
+            body, mime = LIVE.encode(), "text/html; charset=utf-8"
+        elif path == "/script-ok":
+            body, mime = ROUTE.encode(), "text/html; charset=utf-8"
         elif path == "/styles":
             body, mime = STYLES.encode(), "text/html; charset=utf-8"
         elif path == "/assets":
@@ -313,6 +337,18 @@ def exercise(qmp, server, serial, out):
     keys("ctrl", "b")
     fourth = shot("bookmarks")
     assert ui["changed"](third, fourth) > 3000, "bookmarks did not open"
+    if server.fallback:
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/fallback")
+        received("/fallback", "fallback")
+        keys("tab")
+        keys("ret")
+        received("/next?a=1&b=2", "fallback-active")
+        keys("tab")
+        keys("ret")
+        received("/script-ok", "fallback-done")
+        assert "/wrong" not in server.paths, "a noscript subtree leaked into the active DOM"
+        print("Static fallback, HTML entities, active noscript and currentScript passed")
     if server.styles:
         keys("ctrl", "l")
         enter(f"http://10.0.2.2:{server.server_port}/styles")
@@ -440,6 +476,7 @@ def main():
     parser.add_argument("--react", type=Path, help="node_modules containing React and ReactDOM 18")
     parser.add_argument("--modules", action="store_true", help="verify modules, timer and console")
     parser.add_argument("--components", action="store_true", help="exercise custom elements and CSP")
+    parser.add_argument("--fallback", action="store_true", help="verify noscript and fallback links")
     parser.add_argument("--assets", action="store_true", help="verify SVG, responsive images and SRI")
     parser.add_argument("--styles", action="store_true", help="verify CSS layout and reader toggle")
     parser.add_argument("--zoom", action="store_true", help="also check Ctrl+= and Ctrl+- in the page")
@@ -459,6 +496,7 @@ def main():
         server.zoom = args.zoom
         server.modules = args.modules
         server.components = args.components
+        server.fallback = args.fallback
         server.assets = args.assets
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

@@ -8,8 +8,9 @@ use crate::{
 };
 use ego_tree::iter::Edge;
 use encoding_rs::{Encoding, UTF_8};
+use html5ever::{driver, tendril::TendrilSink};
 use html5gum::{
-    Span, Tokenizer,
+    Span, State, Tokenizer,
     emitters::callback::{CallbackEmitter, CallbackEvent},
 };
 use orbita_sdk::{
@@ -18,7 +19,7 @@ use orbita_sdk::{
         Block, MAX_RUNS, Page, Role, Run, Span as StyledRange, TextAppearance,
     },
 };
-use scraper::{ElementRef, Html};
+use scraper::{ElementRef, Html, HtmlTreeSink};
 use selectors::matching::SelectorCaches;
 use std::{collections::BTreeMap, rc::Rc};
 use url::Url;
@@ -282,8 +283,15 @@ impl Document {
         network: &mut crate::devtools::Network,
         cache: &mut Cache,
     ) {
-        let end = inspect_html(input, &mut self.inspector);
-        let tree = Html::parse_document(&input[..end]);
+        // The inspector, HTML5 tree builder and renderer must agree about
+        // noscript. In a static document its fallback is ordinary markup.
+        // In a live document its contents are one inert raw-text node.
+        let scripting = self.live.is_some();
+        let end = inspect_html(input, &mut self.inspector, scripting);
+        let mut options = driver::ParseOpts::default();
+        options.tree_builder.scripting_enabled = scripting;
+        let tree = driver::parse_document(HtmlTreeSink::new(Html::new_document()), options)
+            .one(&input[..end]);
         let sheet = Sheet::with_links(
             &tree,
             url,
@@ -1214,7 +1222,11 @@ impl Tag {
 /// Preserve the source inspector's token order (no synthetic html/head/body)
 /// and bound DOM work before tree construction. Stop at a token boundary,
 /// never by cutting in the middle of a tag, UTF-8 sequence or URL.
-fn inspect_html(input: &str, snapshot: &mut Snapshot) -> usize {
+fn inspect_html(input: &str, snapshot: &mut Snapshot, scripting: bool) -> usize {
+    enum Boundary {
+        Fallback,
+        Limit(usize),
+    }
     let mut tag = Tag::default();
     let mut attr = false;
     let mut ancestors = Vec::<String>::new();
@@ -1222,13 +1234,13 @@ fn inspect_html(input: &str, snapshot: &mut Snapshot) -> usize {
     let mut attrs = 0;
     let mut current = 0;
     let mut emitter = CallbackEmitter::new(
-        |event: CallbackEvent<'_>, span: Span<usize>| -> Option<usize> {
+        |event: CallbackEvent<'_>, span: Span<usize>| -> Option<Boundary> {
             match event {
                 CallbackEvent::OpenStartTag { name } => {
                     current = span.start;
                     tags += 1;
                     if tags > 12288 || ancestors.len() >= 256 {
-                        return Some(current);
+                        return Some(Boundary::Limit(current));
                     }
                     tag.name = short(std::str::from_utf8(name).unwrap_or_default(), 64);
                     tag.attrs.clear();
@@ -1236,7 +1248,7 @@ fn inspect_html(input: &str, snapshot: &mut Snapshot) -> usize {
                 CallbackEvent::AttributeName { name } => {
                     attrs += 1;
                     if attrs > 32768 {
-                        return Some(current);
+                        return Some(Boundary::Limit(current));
                     }
                     attr = name.len() <= 32 && tag.attrs.len() < 64;
                     if attr {
@@ -1251,6 +1263,7 @@ fn inspect_html(input: &str, snapshot: &mut Snapshot) -> usize {
                 }
                 CallbackEvent::CloseStartTag { self_closing } => {
                     let name = tag.name.as_str();
+                    let fallback = !scripting && name == "noscript";
                     if matches!(name, "p" | "li" | "tr" | "td" | "th" | "option")
                         && ancestors.last().is_some_and(|s| s == name)
                     {
@@ -1278,6 +1291,9 @@ fn inspect_html(input: &str, snapshot: &mut Snapshot) -> usize {
                     {
                         ancestors.push(std::mem::take(&mut tag.name));
                     }
+                    if fallback {
+                        return Some(Boundary::Fallback);
+                    }
                 }
                 CallbackEvent::EndTag { name } => {
                     if let Some(i) = ancestors.iter().rposition(|s| s.as_bytes() == name) {
@@ -1290,12 +1306,20 @@ fn inspect_html(input: &str, snapshot: &mut Snapshot) -> usize {
         },
     );
     emitter.naively_switch_states(true);
-    if let Some(Ok(stop)) = Tokenizer::new_with_emitter(input, emitter).next() {
-        snapshot.clipped();
-        input.floor_char_boundary(stop)
-    } else {
-        input.len()
+    let mut tokens = Tokenizer::new_with_emitter(input, emitter);
+    while let Some(Ok(boundary)) = tokens.next() {
+        match boundary {
+            // html5gum assumes scripting is enabled. Restore Data after a
+            // static noscript start tag so the same tag/attribute caps apply.
+            Boundary::Fallback => tokens.set_state(State::Data),
+            Boundary::Limit(stop) => {
+                drop(tokens);
+                snapshot.clipped();
+                return input.floor_char_boundary(stop);
+            }
+        }
     }
+    input.len()
 }
 
 #[cfg(test)]

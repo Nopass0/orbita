@@ -11,10 +11,13 @@ ui = runpy.run_path(str(Path(__file__).with_name("qemu-workspaces.py")))
 SITES = {
     "example": "https://example.org/",
     "google": "https://www.google.com/",
+    "google-search": "https://www.google.com/search?q=orbita",
+    "search": "https://html.duckduckgo.com/html/?q=orbita",
     "youtube": "https://www.youtube.com/",
     "mdn": "https://developer.mozilla.org/",
 }
-KEYS = {**ui["KEYS"], "-": ("minus",), ":": ("shift", "semicolon")}
+KEYS = {**ui["KEYS"], "-": ("minus",), ":": ("shift", "semicolon"),
+        "?": ("shift", "slash")}
 
 
 def has_content(path):

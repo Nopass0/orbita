@@ -12,7 +12,8 @@
   const href = String(win.__url || "about:blank");
   const htmlNS = "http://www.w3.org/1999/xhtml";
   const empty = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
-  const raw = new Set(["script", "style", "title", "textarea"]);
+  const rawText = new Set(["script", "style", "noscript", "iframe", "xmp", "noembed", "noframes"]);
+  const raw = new Set([...rawText, "title", "textarea"]);
   const startedScripts = new WeakSet();
   let loadScript;
   win.__installScriptLoader=fn=>{loadScript=fn;};
@@ -853,7 +854,7 @@
         close.lastIndex=at;
         const endTag=close.exec(input);
         const content=input.slice(at,endTag ? endTag.index : input.length);
-        node.append(name==="script"||name==="style" ? content :
+        node.append(rawText.has(name) ? content :
           decode(name==="textarea" ? content.replace(/^\r?\n/,"") : content));
         at=endTag ? close.lastIndex : input.length;
       } else if (!empty.has(name) && !attrs.endsWith("/")) {
@@ -875,7 +876,7 @@
     function write(n,depth) {
       if (depth>82 || ++count>3600) limit();
       if (n.nodeType===3) {
-        add(["script","style"].includes(n.parentNode?.localName) ? n.data : escape(n.data));
+        add(rawText.has(n.parentNode?.localName) ? n.data : escape(n.data));
       } else if (n.nodeType===8) {
         if (!snapshot) add("<!--"+n.data+"-->");
       } else if (n.nodeType===1) {

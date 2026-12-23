@@ -98,6 +98,48 @@ fn passive_policy_mentions_do_not_cancel_a_valid_script_and_real_meta_stays_iner
 }
 
 #[test]
+fn noscript_fallback_is_markup_with_decoded_links_and_a_bounded_tree() {
+    let browser = fixture(
+        r#"<html><head><title>Search</title></head><body>
+           <noscript><style>table,div,span,p{display:none}</style>
+           <meta content="0;url=/retry?a=1&amp;b=2" http-equiv="refresh">
+           <div style="display:block">&#1053;&#1072;&#1078;&#1084;&#1080;&#1090;&#1077;
+           <a href="/retry?a=1&amp;b=2">&#1079;&#1076;&#1077;&#1089;&#1100;</a>.</div>
+           </noscript><p>Hidden by the fallback style</p></body></html>"#,
+    );
+    let page = &browser.document.page;
+    assert!(browser.document.live.is_none());
+    assert_eq!(text(page), "Нажмитездесь.");
+    let link = page.runs.iter().find(|r| r.role == Role::Link).unwrap();
+    assert_eq!(link.target, "https://example.org/retry?a=1&b=2");
+    assert_eq!(page.url, "https://example.org/demo");
+
+    let many = fixture(&format!(
+        "<body><noscript>{}tail</noscript></body>",
+        "<i></i>".repeat(13_000)
+    ));
+    assert!(!text(&many.document.page).contains("tail"));
+}
+
+#[test]
+fn noscript_is_inert_raw_text_when_scripts_run() {
+    let browser = fixture(
+        r#"<body><noscript><style>p{display:none}</style>
+           <meta http-equiv="refresh" content="0;url=/unwanted">
+           <a href="/retry">A&amp;B</a><script>window.inert=1</script></noscript>
+           <p>pending</p>
+           <script id="run">const fallback=document.querySelector('noscript');
+              document.querySelector('p').textContent=[
+                fallback.children.length,fallback.textContent.includes('A&amp;B'),
+                document.querySelectorAll('meta').length,typeof inert,document.currentScript.id
+              ].join('|');</script></body>"#,
+    );
+    assert!(browser.document.live.is_some());
+    assert_eq!(text(&browser.document.page), "0|true|0|undefined|run");
+    assert!(browser.document.page.next_tick.is_none());
+}
+
+#[test]
 fn large_documents_load_data_without_compiling_html_as_script() {
     let data = "x".repeat(760 * 1024);
     let scripts = "<script>globalThis.n=(globalThis.n||0)+1;</script>".repeat(44);
