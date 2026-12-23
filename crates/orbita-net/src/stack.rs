@@ -191,13 +191,16 @@ struct PendingArp {
     packet: Vec<u8>,
 }
 
+// Backpressure can now return a suffix from the NIC's DMA and retry
+// queues. Bound extra storage to two complete 128-frame RX rounds.
+const MAX_PENDING_TX: usize = 256;
+
 /// The kernel network stack.
 #[derive(Debug)]
 pub struct NetworkStack {
     pub interfaces: Vec<NetworkInterface>,
     pub arp: ArpCache,
-    /// Echo replies awaiting transmission (destination MAC is resolved via
-    /// the ARP cache by the driver).
+    /// Ordered Ethernet frames waiting for the NIC or its retry FIFO.
     pub pending_tx: VecDeque<Vec<u8>>,
     /// IPv4 packets held until their next hop answers ARP.
     pending_arp: Vec<PendingArp>,
@@ -383,7 +386,7 @@ impl NetworkStack {
                     &buf[..len],
                     &mut frame_buf,
                 ) {
-                    self.pending_tx.push_back(frame_buf[..total].to_vec());
+                    self.enqueue_tx(frame_buf[..total].to_vec());
                 }
             }
         }
@@ -530,7 +533,7 @@ impl NetworkStack {
             &packet,
             &mut frame_buf,
         )?;
-        self.pending_tx.push_back(frame_buf[..total].to_vec());
+        if !self.enqueue_tx(frame_buf[..total].to_vec()) { return None; }
         Some(StackEvent::IcmpEchoReply {
             source: request_header.destination,
             sequence: seq,
@@ -556,7 +559,7 @@ impl NetworkStack {
                 &pending.packet,
                 &mut frame_buf,
             ) {
-                self.pending_tx.push_back(frame_buf[..total].to_vec());
+                self.enqueue_tx(frame_buf[..total].to_vec());
             }
         }
     }
@@ -585,8 +588,7 @@ impl NetworkStack {
         else {
             return false;
         };
-        self.pending_tx.push_back(frame_buf[..total].to_vec());
-        true
+        self.enqueue_tx(frame_buf[..total].to_vec())
     }
 
     /// Queue an ICMP echo request to `target` after resolving the next-hop MAC
@@ -634,7 +636,12 @@ impl NetworkStack {
         let Some(total) = EthernetFrame::build(dst_mac, src_mac, EtherType::Ipv4, &packet, &mut frame_buf) else {
             return false;
         };
-        self.pending_tx.push_back(frame_buf[..total].to_vec());
+        self.enqueue_tx(frame_buf[..total].to_vec())
+    }
+
+    fn enqueue_tx(&mut self, frame: Vec<u8>) -> bool {
+        if self.pending_tx.len() >= MAX_PENDING_TX { return false; }
+        self.pending_tx.push_back(frame);
         true
     }
 
@@ -870,10 +877,10 @@ impl NetworkStack {
         let frame = frame_buf[..total].to_vec();
         if loopback {
             self.loopback_rx.push(frame);
+            true
         } else {
-            self.pending_tx.push_back(frame);
+            self.enqueue_tx(frame)
         }
-        true
     }
 
     // -----------------------------------------------------------------------
@@ -934,8 +941,7 @@ impl NetworkStack {
         ) else {
             return false;
         };
-        self.pending_tx.push_back(frame_buf[..total].to_vec());
-        true
+        self.enqueue_tx(frame_buf[..total].to_vec())
     }
 
     /// Queues (or loops back) a unicast UDP datagram from a bound endpoint.
@@ -1001,11 +1007,11 @@ impl NetworkStack {
                 return false;
             };
             let frame = frame_buf[..total].to_vec();
+            if self.pending_tx.len() >= MAX_PENDING_TX { return false; }
             if multicast_loop {
                 self.loopback_rx.push(frame.clone());
             }
-            self.pending_tx.push_back(frame);
-            return true;
+            return self.enqueue_tx(frame);
         }
         let loopback = self.interfaces.iter().any(|i| i.address == destination_ip);
         if loopback {
@@ -1033,7 +1039,7 @@ impl NetworkStack {
                 else {
                     return false;
                 };
-                self.pending_tx.push_back(frame_buf[..total].to_vec());
+                return self.enqueue_tx(frame_buf[..total].to_vec());
             }
             None => {
                 if self.pending_arp.len() >= 8 {
@@ -1837,6 +1843,25 @@ impl NetworkStack {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn nic_backpressure_bounds_new_work_and_preserves_the_entire_accepted_prefix() {
+        let mut stack = stack_with_nic();
+        let peer = Ipv4Address::new([10, 0, 2, 2]);
+        for i in 0..MAX_PENDING_TX {
+            assert!(stack.enqueue_tx(vec![i as u8; 60]));
+        }
+        assert!(!stack.send_arp_request(peer));
+        assert_eq!(stack.pending_tx.len(), MAX_PENDING_TX);
+        assert_eq!(stack.take_tx_frame(), Some(vec![0; 60]));
+        assert!(stack.send_arp_request(peer));
+        for i in 1..MAX_PENDING_TX {
+            assert_eq!(stack.take_tx_frame(), Some(vec![i as u8; 60]));
+        }
+        let request = stack.take_tx_frame().unwrap();
+        assert_eq!(EthernetFrame::parse(&request).unwrap().ether_type, EtherType::Arp);
+        assert!(stack.pending_tx.is_empty());
+    }
 
     pub(super) fn nic() -> NicInfo {
         NicInfo {

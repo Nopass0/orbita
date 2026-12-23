@@ -687,9 +687,7 @@ fn service_network(
         println!("Orbita OS: dhcp6 bound ok (gui)");
     }
     crate::tcp_echo_service(net);
-    while let Some(frame) = net.take_tx_frame() {
-        nic.send(&frame);
-    }
+    nic.send_queued(&mut net.pending_tx);
 }
 
 // ------------------------------------------------------------------ цикл

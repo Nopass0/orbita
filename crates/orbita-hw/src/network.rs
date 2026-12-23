@@ -124,6 +124,23 @@ impl Controller {
 struct TxQueue(VecDeque<Vec<u8>>);
 
 impl TxQueue {
+    // Move a blocked frame directly into the retry FIFO. If both the NIC
+    // and the FIFO are full, leave the rest in the caller's queue in order.
+    fn drain(&mut self, frames: &mut VecDeque<Vec<u8>>, mut send: impl FnMut(&[u8]) -> bool) {
+        self.flush(&mut send);
+        while let Some(frame) = frames.front() {
+            if !(14..=FRAME_MAX).contains(&frame.len()) {
+                frames.pop_front();
+            } else if self.0.is_empty() && send(frame) {
+                frames.pop_front();
+            } else if self.0.len() < BACKLOG {
+                self.0.push_back(frames.pop_front().unwrap());
+            } else {
+                break;
+            }
+        }
+    }
+
     fn flush(&mut self, mut send: impl FnMut(&[u8]) -> bool) {
         while let Some(frame) = self.0.front() {
             if !send(frame) {
@@ -315,7 +332,12 @@ impl NetworkDevice {
 
     /// Dispatch a bounded receive batch and retry previously blocked transmissions.
     pub fn drain_rx_with(&mut self, consume: impl FnMut(&[u8])) {
-        self.tx.flush(|frame| self.controller.send(frame));
+        if !self.tx.0.is_empty() {
+            match &mut *self.controller {
+                Controller::Intel(nic) => nic.send_burst(|send| self.tx.flush(send)),
+                nic => self.tx.flush(|frame| nic.send(frame)),
+            }
+        }
         match &mut *self.controller {
             Controller::Intel(nic) => nic.drain_rx_with(consume),
             Controller::Virtio(nic) => nic.drain(consume),
@@ -328,6 +350,22 @@ impl NetworkDevice {
     /// Queue a frame without spinning. A small FIFO absorbs short DMA stalls.
     pub fn send(&mut self, packet: &[u8]) -> bool {
         self.link_up() && self.tx.submit(packet, |frame| self.controller.send(frame))
+    }
+
+    /// Drain a FIFO of complete Ethernet frames while the link is up.
+    /// On Intel controllers a single tail write can publish several frames.
+    /// A full ring and full retry FIFO leave the remaining frames in `frames`.
+    /// Invalid frame lengths and traffic for a lost link are discarded.
+    pub fn send_queued(&mut self, frames: &mut VecDeque<Vec<u8>>) {
+        if frames.is_empty() { return; }
+        if !self.link_up() {
+            frames.clear();
+            return;
+        }
+        match &mut *self.controller {
+            Controller::Intel(nic) => nic.send_burst(|send| self.tx.drain(frames, send)),
+            nic => self.tx.drain(frames, |frame| nic.send(frame)),
+        }
     }
 
     /// Hardware packet, byte, drop and backpressure counters.
@@ -362,6 +400,36 @@ impl Drop for NetworkDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_transmit_fifo_returns_the_unsent_suffix_without_reordering_control_frames() {
+        let mut queue = TxQueue::default();
+        let mut frames = VecDeque::new();
+        frames.push_back(vec![0; 8]);
+        frames.push_back(vec![0; FRAME_MAX + 1]);
+        for i in 0..BACKLOG + 6 {
+            let mut frame = vec![0u8; 60];
+            frame[13] = i as u8;
+            frame[47] = [0x10, 0x50, 0x18, 0x11][i % 4];
+            frame[48] = i.wrapping_mul(41) as u8;
+            frames.push_back(frame);
+        }
+        let expected: Vec<_> = frames.iter().skip(2).cloned().collect();
+        let mut wire = Vec::new();
+        queue.drain(&mut frames, |packet| {
+            if wire.len() == 3 { return false; }
+            wire.push(packet.to_vec());
+            true
+        });
+        assert_eq!(queue.0.len(), BACKLOG);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames.front(), Some(&expected[BACKLOG + 3]));
+        queue.drain(&mut frames, |_| false);
+        assert_eq!(frames.len(), 3);
+        queue.drain(&mut frames, |packet| { wire.push(packet.to_vec()); true });
+        assert_eq!(wire, expected);
+        assert!(frames.is_empty() && queue.0.is_empty());
+    }
     use alloc::vec;
 
     #[test]

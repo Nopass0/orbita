@@ -327,6 +327,13 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "public, max-age=120")
         self.end_headers()
         self.wfile.write(body)
+        self.server.completed.add(path)
+
+
+def navigation_busy(w, rgb):
+    """Detect the Orbit-blue loading stripe of the stock 100% test window."""
+    row = rgb[(194*w+356)*3:(194*w+1505)*3]
+    return 3 <= row.count(bytes.fromhex("2f5fe8")) <= 375
 
 
 def exercise(qmp, server, serial, out):
@@ -346,18 +353,27 @@ def exercise(qmp, server, serial, out):
     def shot(name):
         time.sleep(.95)
         path = (out / (name + ".ppm")).resolve()
-        qmp.call("screendump", filename=str(path))
-        w, h, rgb = ui["read_ppm"](path)
-        assert (w, h) == (1920, 1080)
+        until = time.monotonic() + 20
+        while True:
+            qmp.call("screendump", filename=str(path))
+            w, h, rgb = ui["read_ppm"](path)
+            assert (w, h) == (1920, 1080)
+            # A request can reach the server before the new page is painted.
+            # Never send Tab/Enter to the old document during a slow render.
+            if not navigation_busy(w, rgb):
+                break
+            ui["media"]["parallel"]["helpers"]["check_panic"](ui["read_serial"](serial))
+            assert time.monotonic() < until, ("navigation still pending", name)
+            time.sleep(.3)
         return b"".join(rgb[(row*w+440)*3:(row*w+1440)*3] for row in range(205, 790))
 
     def received(path, name):
         until = time.monotonic() + 20
-        while path not in server.paths and time.monotonic() < until:
+        while path not in server.completed and time.monotonic() < until:
             ui["media"]["parallel"]["helpers"]["check_panic"](ui["read_serial"](serial))
             time.sleep(.2)
         frame = shot(name)
-        assert path in server.paths, (path, server.paths)
+        assert path in server.completed, (path, server.paths, server.completed)
         return frame
 
     wait("gui timings backend=gop")
@@ -409,7 +425,8 @@ def exercise(qmp, server, serial, out):
     if server.parallel:
         keys("ctrl", "l")
         enter(f"http://10.0.2.2:{server.server_port}/retry")
-        received("/right.js", "parallel")
+        received("/left.js", "parallel")
+        assert "/right.js" in server.completed
         assert server.paths.count("/retry") == 2, server.paths
         assert server.connections["/left.js"] != server.connections["/right.js"]
         keys("tab")
@@ -567,6 +584,7 @@ def main():
         server.components = args.components
         server.fallback = args.fallback
         server.parallel = args.parallel
+        server.completed = set()
         server.pair = threading.Barrier(2)
         server.assets = args.assets
         threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -53,6 +53,9 @@ const TCTL_PSP: u32 = 1 << 3;
 
 const RX_RING_LEN: usize = 128;
 const TX_RING_LEN: usize = 64;
+// Notify the adapter during long bursts, including before running out
+// of descriptors. Never wait for a second packet before publishing.
+const TX_BURST: usize = 16;
 // RCTL.BSIZE = 00, BSEX = 0. The DMA slot must fit the programmed
 // size even when a received frame will be rejected by the stack.
 const RX_BUFFER_LEN: usize = 2048;
@@ -438,6 +441,35 @@ impl E1000 {
     /// is no reclaimable slot. On backpressure it does not touch the
     /// pending DMA buffers. A `true` result means queued, not delivered.
     pub fn send(&mut self, frame: &[u8]) -> bool {
+        if !self.stage_tx(frame) { return false; }
+        self.publish_tx();
+        true
+    }
+
+    /// Submit ordered Ethernet frames without changing their bytes or
+    /// boundaries. One tail write publishes up to `TX_BURST` descriptors.
+    /// Returning early (including a full ring) still publishes the prefix.
+    pub(crate) fn send_burst(&mut self, submit: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool)) {
+        let mut staged = 0;
+        submit(&mut |frame| {
+            if !self.stage_tx(frame) { return false; }
+            staged += 1;
+            if staged == TX_BURST {
+                self.publish_tx();
+                staged = 0;
+            }
+            true
+        });
+        if staged != 0 { self.publish_tx(); }
+    }
+
+    fn publish_tx(&self) {
+        // All descriptor and buffer writes precede the MMIO tail update.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+        self.write32(REG_TDT, self.tx_tail as u32);
+    }
+
+    fn stage_tx(&mut self, frame: &[u8]) -> bool {
         if frame.is_empty() || frame.len() > MAX_FRAME {
             return false;
         }
@@ -462,9 +494,6 @@ impl E1000 {
         descriptor.special = 0;
 
         self.tx_tail = next;
-        // Memory barrier: descriptor writes must land before the tail bump.
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-        self.write32(REG_TDT, self.tx_tail as u32);
         self.stats.tx_frames += 1;
         self.stats.tx_bytes += frame.len() as u64;
         true
@@ -526,6 +555,54 @@ mod tx_tests {
 #[cfg(test)]
 mod rx_tests {
     use super::*;
+
+    #[test]
+    fn transmit_publishes_every_prefix_on_flush_and_never_reuses_a_busy_descriptor() {
+        let mut mmio = vec![0u32; REG_TDT / 4 + 1];
+        let tail = mmio.as_mut_ptr().wrapping_add(REG_TDT / 4);
+        let mut nic = E1000 {
+            base: mmio.as_mut_ptr(), mac: [0; 6],
+            rx_descriptors: Vec::new(), rx_buffers: Vec::new(),
+            rx_addrs: [0; RX_RING_LEN], rx_tail: 0, discarding: false,
+            tx_descriptors: vec![TxDescriptor::default(); TX_RING_LEN],
+            tx_buffers: Vec::new(), tx_addrs: [0; TX_RING_LEN],
+            tx_tail: 0, tx_next_cleanup: 0, stats: E1000Stats::default(),
+        };
+        for addr in &mut nic.tx_addrs {
+            let (buffer, address) = aligned_buffer(MAX_FRAME);
+            nic.tx_buffers.push(buffer);
+            *addr = address;
+        }
+        // SAFETY: the fake MMIO vector remains live and unresized for this test.
+        let published = || unsafe { tail.read_volatile() } as usize;
+        nic.send_burst(|send| {
+            for i in 0..TX_RING_LEN - 1 {
+                assert!(send(&[i as u8; 64]));
+                assert_eq!(published(), (i + 1) / TX_BURST * TX_BURST);
+            }
+            assert!(!send(&[0xee; 64]));
+        });
+        assert_eq!(published(), TX_RING_LEN - 1);
+        for (index, descriptor) in nic.tx_descriptors[..TX_RING_LEN - 1].iter().enumerate() {
+            assert_eq!(descriptor.length, 64);
+            assert_eq!(descriptor.cmd, TxDescriptor::CMD_EOP | TxDescriptor::CMD_IFCS | TxDescriptor::CMD_RS);
+            // SAFETY: each descriptor refers to an owned tx_buffers allocation.
+            assert_eq!(unsafe { core::slice::from_raw_parts(descriptor.buffer as *const u8, 64) }, [index as u8; 64]);
+        }
+        nic.tx_descriptors[1].status = TxDescriptor::STATUS_DD;
+        assert!(!nic.send(&[0xdd; 64]));
+        nic.tx_descriptors[0].status = TxDescriptor::STATUS_DD;
+        nic.send_burst(|send| {
+            assert!(send(&[0xcc; 60]));
+            assert!(send(&[0xbb; 60]));
+            assert!(!send(&[0xaa; 60]));
+        });
+        assert_eq!(published(), 1);
+        assert_eq!(nic.tx_descriptors[0].length, 60);
+        assert_eq!(nic.tx_descriptors[1].length, 64);
+        assert_eq!(nic.stats().tx_frames, (TX_RING_LEN + 1) as u64);
+        assert_eq!(nic.stats().tx_backpressure, 3);
+    }
 
     #[test]
     fn callback_borrows_completed_frame_before_returning_the_slot() {

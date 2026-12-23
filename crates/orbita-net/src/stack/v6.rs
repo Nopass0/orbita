@@ -445,8 +445,7 @@ fn send_router_solicitation(stack: &mut super::NetworkStack, index: usize) -> bo
     ) else {
         return false;
     };
-    stack.pending_tx.push_back(frame[..total].to_vec());
-    true
+    stack.enqueue_tx(frame[..total].to_vec())
 }
 
 impl super::NetworkStack {
@@ -747,10 +746,10 @@ fn emit_ipv6(
     };
     if own_link == Some(destination) && !destination.is_multicast() {
         stack.loopback_rx.push(frame[..total].to_vec());
+        true
     } else {
-        stack.pending_tx.push_back(frame[..total].to_vec());
+        stack.enqueue_tx(frame[..total].to_vec())
     }
-    true
 }
 
 fn send_neighbor_solicitation(stack: &mut super::NetworkStack, index: usize, target: Ipv6Addr) {
@@ -781,7 +780,7 @@ fn send_neighbor_solicitation(stack: &mut super::NetworkStack, index: usize, tar
     ) else {
         return;
     };
-    stack.pending_tx.push_back(frame[..total].to_vec());
+    stack.enqueue_tx(frame[..total].to_vec());
 }
 
 fn flush_pending6(stack: &mut super::NetworkStack, next_hop: Ipv6Addr, mac: MacAddress) {
@@ -818,7 +817,7 @@ fn flush_pending6(stack: &mut super::NetworkStack, next_hop: Ipv6Addr, mac: MacA
             &ip[..ip_len],
             &mut frame,
         ) {
-            stack.pending_tx.push_back(frame[..total].to_vec());
+            stack.enqueue_tx(frame[..total].to_vec());
         }
     }
 }
@@ -857,7 +856,7 @@ fn send_neighbor_advertisement(
     ) else {
         return;
     };
-    stack.pending_tx.push_back(frame[..total].to_vec());
+    stack.enqueue_tx(frame[..total].to_vec());
 }
 
 fn send_mld(
@@ -895,7 +894,7 @@ fn send_mld(
     ) else {
         return;
     };
-    stack.pending_tx.push_back(frame[..total].to_vec());
+    stack.enqueue_tx(frame[..total].to_vec());
 }
 
 fn emit_loopback_frame(

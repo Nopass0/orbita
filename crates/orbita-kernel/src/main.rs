@@ -355,7 +355,7 @@ fn kernel_main(
         .and_then(|driver| driver.take_nic());
     if let Some(nic) = live_nic.as_mut() {
         LIVE_NIC.store(nic as *mut orbita_hw::network::NetworkDevice, Ordering::Relaxed);
-        abi::install_net_transmit(transmit_live_frame);
+        abi::install_net_transmit(transmit_live_batch);
         abi::install_net_poll(poll_live_network);
         let (vendor, device) = nic.pci_id();
         // Preserve the Q35/e1000 bootstrap address for its early IRQ probe.
@@ -1277,9 +1277,7 @@ fn kernel_main(
                     .unwrap_or_default();
                 println!("Orbita OS: dhcp6 bound ok ({global})");
             }
-            while let Some(frame) = net_stack.take_tx_frame() {
-                nic.send(&frame);
-            }
+            nic.send_queued(&mut net_stack.pending_tx);
         }
 
         // Drain the whole PS/2 queue each iteration so typed characters
@@ -1541,16 +1539,16 @@ static ECHO_CONN: core::sync::atomic::AtomicUsize =
 /// The bound boot NIC, reachable from socket syscalls.
 static LIVE_NIC: AtomicPtr<orbita_hw::network::NetworkDevice> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Transmits one frame during a syscall. The desktop loop owns the NIC at all
+/// Transmits queued frames during a syscall. The desktop loop owns the NIC at all
 /// other times; this runs only while that loop is blocked in ring-3 execution.
-fn transmit_live_frame(frame: &[u8]) {
+fn transmit_live_batch(stack: &mut orbita_net::NetworkStack) {
     let nic = LIVE_NIC.load(Ordering::Relaxed);
     if nic.is_null() {
         return;
     }
     // SAFETY: single-threaded boot; the NIC lives for the whole run and is
     // not accessed by the desktop loop while the application is running.
-    unsafe { (*nic).send(frame); }
+    unsafe { (*nic).send_queued(&mut stack.pending_tx); }
 }
 
 /// Drains received NIC frames during a syscall so ARP replies and TCP
@@ -1560,7 +1558,7 @@ fn poll_live_network(stack: &mut orbita_net::NetworkStack) {
     if nic.is_null() {
         return;
     }
-    // SAFETY: same single-threaded reentrancy argument as transmit_live_frame.
+    // SAFETY: same single-threaded reentrancy argument as transmit_live_batch.
     unsafe {
         net_irq::poll_link(&mut *nic, stack, crate::abi::monotonic_ms());
         (*nic).drain_rx_with(|frame| {

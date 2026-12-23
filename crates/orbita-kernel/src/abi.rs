@@ -780,12 +780,12 @@ static NET_STACK: core::sync::atomic::AtomicPtr<orbita_net::NetworkStack> =
 pub(crate) static TCP_SERVICE: core::sync::atomic::AtomicPtr<()> =
     core::sync::atomic::AtomicPtr::new(ptr::null_mut());
 
-/// Transmits one Ethernet frame from the syscall context. Registered by
+/// Drains one batch of Ethernet frames from the syscall context. Registered by
 /// kernel_main with access to the live NIC; empty until then.
 static NET_TRANSMIT: core::sync::atomic::AtomicPtr<()> =
     core::sync::atomic::AtomicPtr::new(ptr::null_mut());
 
-pub(crate) fn install_net_transmit(send: fn(&[u8])) {
+pub(crate) fn install_net_transmit(send: fn(&mut orbita_net::NetworkStack)) {
     NET_TRANSMIT.store(send as *mut (), Ordering::Relaxed);
 }
 
@@ -835,13 +835,11 @@ fn tcp_progress(stack: &mut orbita_net::NetworkStack) {
     // The application runs synchronously inside the syscall, so the desktop
     // loop cannot drain the transmit queue for it.
     let transmit = NET_TRANSMIT.load(Ordering::Relaxed);
-    if !transmit.is_null() {
-        let transmit: fn(&[u8]) =
+    if !transmit.is_null() && !stack.pending_tx.is_empty() {
+        let transmit: fn(&mut orbita_net::NetworkStack) =
             // SAFETY: installed as a fn pointer by kernel_main.
             unsafe { core::mem::transmute(transmit) };
-        while let Some(frame) = stack.take_tx_frame() {
-            transmit(&frame);
-        }
+        transmit(stack);
     }
 }
 
