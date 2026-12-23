@@ -1,9 +1,36 @@
 //! Input for a renderer-owned surface. Convert the painted viewport back to
 //! CSS pixels and keep only unsent user actions for this document.
-use super::{AppCx, BrowserApp, Key, Page, Rect, Vec2};
+use super::{AppCx, BrowserApp, Key, Page, Rect, Vec2, document::Viewport};
 use alloc::{collections::VecDeque, format, string::String};
+use orbita_sdk::view::media::{MAX_BROWSER_HEIGHT, MAX_BROWSER_WIDTH};
 
 const MAX_EVENTS: usize = 32;
+
+/// At 100% zoom one Servo pixel maps to one physical display pixel unless
+/// the surface budget is exhausted. Limit both axes with the same factor.
+pub(super) fn viewport(area: Rect, scale: f32, zoom: i32) -> Viewport {
+    let max_width = MAX_BROWSER_WIDTH as f32;
+    let max_height = MAX_BROWSER_HEIGHT as f32;
+    let fit = (scale * 100. / zoom.max(1) as f32)
+        .min(max_width / area.w)
+        .min(max_height / area.h);
+    Viewport {
+        width: (area.w * fit + 0.5).clamp(16., max_width) as u16,
+        height: (area.h * fit + 0.5).clamp(16., max_height) as u16,
+        dark: false,
+        reduced_motion: false,
+    }
+}
+
+pub(super) fn bounds(area: Rect, size: (usize, usize)) -> Rect {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let fit = (area.w / w).min(area.h / h);
+    if area.w - w * fit <= 1. && area.h - h * fit <= 1. {
+        area
+    } else {
+        area.center_box(w * fit, h * fit)
+    }
+}
 
 enum Input {
     Click(u32, u32),
@@ -26,11 +53,27 @@ impl Input {
 #[derive(Default)]
 pub(super) struct Queue {
     entries: VecDeque<Input>,
+    pub(super) measure: bool,
 }
 
 impl Queue {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
+        self.measure = false;
+    }
+
+    /// A pointer event may have arrived while an earlier resize was still
+    /// in flight. Keep its relative position in the visible page.
+    pub(super) fn remap(&mut self, from: (usize, usize), to: (usize, usize)) {
+        if from == to || from.0 == 0 || from.1 == 0 {
+            return;
+        }
+        for event in &mut self.entries {
+            if let Input::Click(x, y) | Input::Scroll(x, y, ..) = event {
+                *x = (*x as usize * to.0 / from.0) as u32;
+                *y = (*y as usize * to.1 / from.1) as u32;
+            }
+        }
     }
 
     fn push(&mut self, event: Input) {
@@ -166,6 +209,35 @@ impl BrowserApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_uses_physical_pixels_zoom_and_a_single_full_hd_limit() {
+        let area = Rect::new(0., 44., 1160., 714.);
+        let size = |area, scale, zoom| {
+            let v = viewport(area, scale, zoom);
+            (v.width, v.height)
+        };
+        assert_eq!(size(area, 1., 100), (1160, 714));
+        assert_eq!(size(area, 1.5, 100), (1740, 1071));
+        assert_eq!(size(area, 1.5, 150), (1160, 714));
+        assert_eq!(size(area, 2., 100), (1755, 1080));
+        assert_eq!(size(Rect::new(0., 0., 2560., 1280.), 1., 100), (1920, 960));
+        assert_eq!(size(Rect::new(0., 0., 8., 8.), 1., 200), (16, 16));
+        assert_eq!(bounds(area, (1740, 1071)), area);
+        assert_eq!(bounds(area, (1755, 1080)), area);
+    }
+
+    #[test]
+    fn input_in_flight_follows_a_completed_viewport_resize() {
+        let mut q = Queue::default();
+        q.push(Input::Click(480, 270));
+        q.text("Я");
+        q.wheel(959, 539, 0, 52);
+        q.remap((960, 540), (1920, 1080));
+        assert_eq!(q.entries[0].message(), "servo\nclick\n960 540");
+        assert_eq!(q.entries[1].message(), "servo\ntext\nЯ");
+        assert_eq!(q.entries[2].message(), "servo\nscroll\n1918 1078 0 52");
+    }
 
     #[test]
     fn viewport_keeps_letterbox_bars_out_of_pointer_coordinates() {

@@ -736,10 +736,36 @@ pub mod nr {
     }
     /// Exact size of a supported RGB24 frame, in bytes.
     pub const fn frame_len(width: u64, height: u64) -> Option<usize> {
-        if width == 0 || height == 0 || width > 1280 || height > 720 {
+        rgb24_len(width, height, 1280, 720)
+    }
+
+    /// Maximum physical width of a browser workspace frame.
+    pub const BROWSER_FRAME_WIDTH: u32 = 1920;
+    /// Maximum physical height of a browser workspace frame.
+    pub const BROWSER_FRAME_HEIGHT: u32 = 1080;
+
+    /// Byte length of the single surface paired with a browser workspace reply.
+    /// Call only after identifying the receiving workspace. Other media uses
+    /// [`frame_len`] and retains its smaller bound.
+    pub const fn browser_frame_len(width: u64, height: u64) -> Option<usize> {
+        rgb24_len(width, height, BROWSER_FRAME_WIDTH, BROWSER_FRAME_HEIGHT)
+    }
+
+    const fn rgb24_len(width: u64, height: u64, max_w: u32, max_h: u32) -> Option<usize> {
+        if width == 0 || height == 0 || width > max_w as u64 || height > max_h as u64 {
             None
         } else {
             Some((width * height * 3) as usize)
+        }
+    }
+
+    #[test]
+    fn browser_reply_surface_has_a_distinct_checked_budget() {
+        assert_eq!(browser_frame_len(1920, 1080), Some(6_220_800));
+        assert_eq!(browser_frame_len(1740, 1071), Some(5_590_620));
+        assert_eq!(frame_len(1920, 1080), None);
+        for (w, h) in [(0, 1), (1, 0), (1921, 1), (1, 1081), (u64::MAX, u64::MAX)] {
+            assert_eq!(browser_frame_len(w, h), None);
         }
     }
 }

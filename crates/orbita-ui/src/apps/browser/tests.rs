@@ -66,6 +66,59 @@ fn inspection(tab: &str, text: &str, forward: bool) -> Vec<u8> {
 }
 
 #[test]
+fn servo_initial_measurement_and_settled_resize_use_the_visible_document() {
+    let address = "servo:https://example.org/";
+    let mut app = BrowserApp::connect(Some(address));
+    let mut ui = Ui::new();
+    let endpoint = app.remote.as_mut().unwrap();
+    assert_eq!(endpoint.take().unwrap(), b"open\nservo:https://example.org/");
+    endpoint.reply(b"servo-measure".to_vec());
+    frame(&mut app, &mut ui, FrameInput::default());
+    let endpoint = app.remote.as_mut().unwrap();
+    assert_eq!(endpoint.take().unwrap(), b"servo-view\n980,640,0,0");
+    let mut page = Page {
+        url: address.into(),
+        runs: alloc::vec![Run {
+            role: Role::Image,
+            target: "servo:live".into(),
+            text: "Servo".into(),
+        }],
+        ..Page::default()
+    };
+    page.appearance.viewport = document::Viewport::decode("980,640,0,0");
+    endpoint.reply(page.encode().unwrap().into_bytes());
+    let frame = Arc::new(BitmapWallpaper::from_browser_rgb24(
+        980, 640, &alloc::vec![0x73; 980 * 640 * 3],
+    ).unwrap());
+    assert!(app.present_frame(frame.clone()));
+    for w in [980., 1370., 1490., 1920.] {
+        sized(&mut app, &mut ui, FrameInput::default(), w, 640., 560.);
+        assert!(app.remote.as_mut().unwrap().idle());
+    }
+    sized(&mut app, &mut ui, FrameInput::default(), 1920., 640., 560.);
+    let endpoint = app.remote.as_mut().unwrap();
+    assert_eq!(endpoint.take().unwrap(), b"viewport\n1920,640,0,0");
+    endpoint.reply(b"idle\n0".to_vec());
+    for _ in 0..3 {
+        sized(&mut app, &mut ui, FrameInput::default(), 1920., 640., 560.);
+        assert!(app.remote.as_mut().unwrap().idle());
+    }
+    assert!(Arc::ptr_eq(app.frame.as_ref().unwrap(), &frame));
+}
+
+#[test]
+fn servo_workspace_accepts_full_hd_without_copying_or_replacing_pending_pixels() {
+    let mut app = BrowserApp::connect(Some("servo:https://example.org/"));
+    let image = Arc::new(BitmapWallpaper::from_browser_rgb24(
+        1920, 1080, &alloc::vec![0x73; 1920 * 1080 * 3],
+    ).unwrap());
+    assert!(app.present_frame(image.clone()));
+    assert!(Arc::ptr_eq(app.pending_frame.as_ref().unwrap(), &image));
+    assert!(!app.present_frame(image.clone()));
+    assert!(!BrowserApp::new(None).present_frame(image));
+}
+
+#[test]
 fn servo_frame_is_paired_with_its_reply_and_never_painted_for_another_document() {
     let mut page = Page {
         url: "servo:https://example.org/".into(),

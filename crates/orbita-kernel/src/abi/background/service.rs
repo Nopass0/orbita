@@ -106,8 +106,10 @@ impl Port {
                 // Another VIEW_FRAME can arrive within this same AP quantum,
                 // before the BSP has had a chance to collect the first one.
                 if self.workspace && self.update.is_some() { return Some(u64::MAX); }
-                if nr::frame_len(r.a3, r.a4)? as u64 != r.a2 { return Some(u64::MAX); }
-                let image = BitmapWallpaper::from_rgb24(r.a3, r.a4, bytes(r.a1, r.a2)?)?;
+                if super::frame_len(self.workspace, r.a3, r.a4)? as u64 != r.a2 {
+                    return Some(u64::MAX);
+                }
+                let image = super::copy_frame(self.workspace, r.a3, r.a4, bytes(r.a1, r.a2)?)?;
                 self.update = Some(Update::Frame(Arc::new(image)));
                 0
             }

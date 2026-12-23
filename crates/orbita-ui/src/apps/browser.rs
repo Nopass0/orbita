@@ -232,14 +232,14 @@ impl BrowserApp {
     /// Stage one native-size RGB frame for the next workspace response.
     /// Its pixels remain hidden until the matching document is committed.
     pub fn present_frame(&mut self, image: Arc<BitmapWallpaper>) -> bool {
-        use orbita_sdk::view::media::{MAX_HEIGHT, MAX_PICTURE_WIDTH};
+        use orbita_sdk::view::media::{MAX_BROWSER_HEIGHT, MAX_BROWSER_WIDTH};
         let (w, h) = image.dimensions();
         if self.remote.is_none()
             || self.pending_frame.is_some()
             || w == 0
             || h == 0
-            || w > MAX_PICTURE_WIDTH as usize
-            || h > MAX_HEIGHT as usize
+            || w > MAX_BROWSER_WIDTH as usize
+            || h > MAX_BROWSER_HEIGHT as usize
         {
             return false;
         }
@@ -319,11 +319,15 @@ impl BrowserApp {
         // match media queries or dispatch JavaScript resize callbacks.
         if let Some(old) = self.page.appearance.viewport {
             let logical = |px: f32| (px * 100. / self.zoom as f32).clamp(1., 32768.) as u16;
-            let actual = document::Viewport {
-                width: logical(rect.w),
-                height: logical(rect.h),
-                dark: cx.settings.mode == crate::tokens::ThemeMode::Dark,
-                reduced_motion: !cx.ui.look.animations,
+            let actual = if Self::interactive_surface(&self.page) {
+                surface::viewport(rect, cx.ui.p.scale, self.zoom)
+            } else {
+                document::Viewport {
+                    width: logical(rect.w),
+                    height: logical(rect.h),
+                    dark: cx.settings.mode == crate::tokens::ThemeMode::Dark,
+                    reduced_motion: !cx.ui.look.animations,
+                }
             };
             if actual == old {
                 self.pending_view = None;
@@ -387,6 +391,13 @@ impl BrowserApp {
         }
         self.busy = channel.has_work();
         self.automatic = false;
+        if request.starts_with("open\n") && value == "servo-measure" {
+            // The browser retains the validated URL. Measure only once the
+            // inspector and the active layout have reserved their space.
+            self.surface.measure = true;
+            self.busy = true;
+            return;
+        }
         let editing = request
             .strip_prefix("input\n")
             .and_then(|s| s.split_once('\n'))
@@ -415,6 +426,8 @@ impl BrowserApp {
         // a malformed page, failed navigation or stale worker omitted pixels.
         if page.url != self.page.url || !Self::interactive_surface(&page) {
             self.surface.clear();
+        } else if let (Some(previous), Some(current)) = (&self.frame, &pending_frame) {
+            self.surface.remap(previous.dimensions(), current.dimensions());
         }
         if Self::uses_surface(&page) {
             if pending_frame.is_some() || request != "bookmark" || self.page.url != page.url {
@@ -814,6 +827,14 @@ impl BrowserApp {
         if rect.w < 8. || rect.h < 8. {
             return;
         }
+        if self.surface.measure
+            && let Some(channel) = &mut self.remote
+            && channel.idle()
+        {
+            let view = surface::viewport(rect, cx.ui.p.scale, self.zoom);
+            self.busy = channel.post(format!("servo-view\n{view}"));
+            self.surface.measure = false;
+        }
         let mut styles = Styles::new(&self.panel, cx.ui, self.zoom);
         let bg = styles
             .web(&self.panel, cx.ui, &self.page, self.reader)
@@ -831,8 +852,7 @@ impl BrowserApp {
         if Self::uses_surface(&self.page) {
             if let Some(frame) = &self.frame {
                 let (w, h) = frame.dimensions();
-                let fit = (rect.w / w as f32).min(rect.h / h as f32);
-                let bounds = rect.center_box(w as f32 * fit, h as f32 * fit);
+                let bounds = surface::bounds(rect, (w, h));
                 cx.ui.p.media_card(
                     bounds,
                     0.,

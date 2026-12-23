@@ -88,6 +88,17 @@ impl BitmapWallpaper {
     /// pixel format. No pointers to user memory survive this operation.
     pub fn from_rgb24(width: u64, height: u64, data: &[u8]) -> Option<Self> {
         if orbita_abi::nr::frame_len(width, height)? != data.len() { return None; }
+        Self::copy_rgb24(width, height, data)
+    }
+
+    /// Copy a checked browser workspace frame directly to native BGRA storage.
+    /// The workspace exchange owns exactly one such immutable surface per reply.
+    pub fn from_browser_rgb24(width: u64, height: u64, data: &[u8]) -> Option<Self> {
+        if orbita_abi::nr::browser_frame_len(width, height)? != data.len() { return None; }
+        Self::copy_rgb24(width, height, data)
+    }
+
+    fn copy_rgb24(width: u64, height: u64, data: &[u8]) -> Option<Self> {
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(data.len() / 3).ok()?;
         pixels.extend(data.chunks_exact(3).map(|p| u32::from_be_bytes([255, p[0], p[1], p[2]])));
@@ -483,6 +494,19 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_rgb24_rows_have_separate_limits_and_owned_pixels() {
+        use super::BitmapWallpaper;
+        let mut data = [0x33; 1920 * 3];
+        assert!(BitmapWallpaper::from_rgb24(1920, 1, &data).is_none());
+        assert!(BitmapWallpaper::from_browser_rgb24(1920, 1, &data[..5759]).is_none());
+        assert!(BitmapWallpaper::from_browser_rgb24(1, 1920, &data).is_none());
+        let image = BitmapWallpaper::from_browser_rgb24(1920, 1, &data).unwrap();
+        data.fill(0);
+        assert_eq!(image.dimensions(), (1920, 1));
+        assert_eq!(image.pixels[1919], 0xff333333);
+    }
+
     #[test]
     fn media_preserves_rgb_order_clip_and_row_padding() {
         let data = [0x11, 0x22, 0x33, 0xff, 0, 0, 0, 0, 0xff, 0, 0xff, 0];

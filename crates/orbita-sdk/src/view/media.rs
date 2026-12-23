@@ -8,6 +8,10 @@ pub const MAX_WIDTH: u32 = 960;
 pub const MAX_PICTURE_WIDTH: u32 = 1280;
 /// Largest supported frame height in pixels.
 pub const MAX_HEIGHT: u32 = 720;
+/// Physical width limit for a dedicated browser workspace surface.
+pub const MAX_BROWSER_WIDTH: u32 = nr::BROWSER_FRAME_WIDTH;
+/// Physical height limit for a dedicated browser workspace surface.
+pub const MAX_BROWSER_HEIGHT: u32 = nr::BROWSER_FRAME_HEIGHT;
 
 /// Queue a short mono signed PCM block. Returns false if the device is absent,
 /// the queue is full or the rate is outside 8000..=48000 Hz. Never waits for DMA.
@@ -38,19 +42,48 @@ pub fn present(rgb: &[u8], width: u32, height: u32) -> bool {
     submit(rgb, width, height, call)
 }
 
+/// Attach one tightly packed RGB24 frame to the pending browser reply.
+/// Only the registered browser workspace can publish a Full HD surface.
+/// The kernel exposes the pixels and their matching response together.
+pub fn present_browser(rgb: &[u8], width: u32, height: u32) -> bool {
+    submit_frame(rgb, width, height, nr::browser_frame_len, call)
+}
+
 fn submit(
     rgb: &[u8],
     width: u32,
     height: u32,
     send: impl FnOnce(u64, u64, u64, u64, u64) -> u64,
 ) -> bool {
-    nr::frame_len(width as u64, height as u64) == Some(rgb.len())
+    submit_frame(rgb, width, height, nr::frame_len, send)
+}
+
+fn submit_frame(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    frame_len: fn(u64, u64) -> Option<usize>,
+    send: impl FnOnce(u64, u64, u64, u64, u64) -> u64,
+) -> bool {
+    frame_len(width as u64, height as u64) == Some(rgb.len())
         && send(nr::VIEW_FRAME, rgb.as_ptr() as u64, rgb.len() as u64, width as u64, height as u64) == 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_row_is_forwarded_once_without_enlarging_video_frames() {
+        let row = [0; MAX_BROWSER_WIDTH as usize * 3];
+        assert!(submit_frame(&row, 1920, 1, nr::browser_frame_len, |op, ptr, len, w, h| {
+            assert_eq!((op, ptr, len, w, h), (nr::VIEW_FRAME, row.as_ptr() as u64, 5760, 1920, 1));
+            0
+        }));
+        assert!(!submit(&row, 1920, 1, |_, _, _, _, _| unreachable!()));
+        assert!(!submit_frame(&row[..5759], 1920, 1, nr::browser_frame_len, |_, _, _, _, _| unreachable!()));
+        assert!(!submit_frame(&row, 1, 1920, nr::browser_frame_len, |_, _, _, _, _| unreachable!()));
+    }
 
     #[test]
     fn validates_dimensions_and_tightly_packed_rows_before_sending() {

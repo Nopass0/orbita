@@ -464,6 +464,18 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
     Some((line, window, status))
 }
 
+// Only the registered browser may accept a frame in workspace mode. Check
+// sizes before mapping caller memory on both the BSP and worker paths.
+fn frame_len(workspace: bool, width: u64, height: u64) -> Option<usize> {
+    use orbita_abi::nr;
+    if workspace { nr::browser_frame_len(width, height) } else { nr::frame_len(width, height) }
+}
+
+fn copy_frame(workspace: bool, width: u64, height: u64, data: &[u8]) -> Option<BitmapWallpaper> {
+    if workspace { BitmapWallpaper::from_browser_rgb24(width, height, data) }
+    else { BitmapWallpaper::from_rgb24(width, height, data) }
+}
+
 impl Bridge {
     // A browser workspace can publish only while processing one request.
     // Granting this capability must never grant the media mixer as well.
@@ -542,10 +554,10 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             0
         }
         nr::VIEW_FRAME if b.accepts_frame()
-            && nr::frame_len(r.a3, r.a4) == Some(r.a2 as usize) && user_range_ok(r.a1, r.a2) => {
+            && frame_len(b.workspace, r.a3, r.a4) == Some(r.a2 as usize) && user_range_ok(r.a1, r.a2) => {
             // SAFETY: copy checked caller data to private storage before returning.
             let bytes = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
-            let Some(pixels) = BitmapWallpaper::from_rgb24(r.a3, r.a4, bytes) else { return u64::MAX };
+            let Some(pixels) = copy_frame(b.workspace, r.a3, r.a4, bytes) else { return u64::MAX };
             if b.stage_frame(Arc::new(pixels)) { 0 } else { u64::MAX }
         }
         nr::VIEW_COPY if b.clicked && b.copy.is_none() && !b.inbox.closed()
