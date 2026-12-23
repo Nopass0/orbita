@@ -16,6 +16,7 @@ import time
 helper = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
 graphics = runpy.run_path(str(Path(__file__).with_name("elf_graphics.py")))
 SERVO_PAGES = ("servo-page", "servo-http")
+SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https")
 REQUIRED = {
     **{suite: ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
                "[app] elf: @servo-page exit=0"] for suite in SERVO_PAGES},
@@ -24,6 +25,15 @@ REQUIRED = {
                    "[app] elf: WebDriver POST /session status=200",
                    "[app] elf: Servo click updated title Orbita 42",
                    "[app] elf: @servo-live exit=0"],
+    "servo-navigation": ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
+                         "[app] elf: WebDriver POST /session status=200",
+                         "[app] elf: Servo navigation 1 ready http://10.0.2.2:18165/servo.html",
+                         "[app] elf: Servo navigation 2 ready http://10.0.2.2:18165/next.html",
+                         "[app] elf: Servo navigation 3 ready http://10.0.2.2:18165/servo.html",
+                         "[app] elf: @servo-navigation exit=0"],
+    "servo-https": ["[app] elf: @profile exit=0", "[app] elf: WebDriver POST /session status=200",
+                    "[app] elf: Servo navigation 1 ready https://example.com/",
+                    "[app] elf: @servo-https exit=0"],
     "probe": ["elf: probe only"],
     "base": ["[app] BusyBox from Orbita", "[app] JS sum 5050", "[app] TCC guest result 42",
              "[app] signal result 42", "[app] local IPC result 42", "[app] fd transfer verified",
@@ -37,6 +47,7 @@ REQUIRED = {
                          "[app] elf: TinyCC upstream tests2 passed 9", "[app] elf: @test-tcc exit=0",
                          "[app] IP disabled and local socket pair ready", "[app] elf: @offline exit=0"],
     "tcp": ["[app] tcp round trip reply 42"],
+    "tcp-parallel": ["[app] parallel TCP verified 16384", "[app] elf: /usr/bin/node exit=0"],
     "bun": ["[app] Bun ", "[app] elf: /package/bin/bun exit=0"],
     "bootstrap": ["[app] Rebuilt compiler result 42", "[app] elf: built /home/.ports/tcc-built",
                   "[app] tcc version 0.9.28rc-orbita-"],
@@ -70,8 +81,40 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
-    if suite in SERVO_PAGES or suite == "servo-live":
-        return graphics["verify"](log, live=suite == "servo-live")
+    if suite in SERVO_PAGES or suite in SERVO_SESSIONS:
+        return graphics["verify"](log, live=suite in SERVO_SESSIONS, public=suite == "servo-https")
+
+
+@contextlib.contextmanager
+def parallel_server(port=18166):
+    """Neither reply is sent until both connections have delivered their requests."""
+    requests = set()
+    lock = threading.Lock()
+    ready = threading.Event()
+
+    class Answer(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(15)
+            data = self.rfile.read(8192)
+            if data not in (b"A" * 8192, b"B" * 8192):
+                return
+            with lock:
+                requests.add(data[0])
+                if len(requests) == 2:
+                    ready.set()
+            if ready.wait(15):
+                self.wfile.write(bytes([data[0] + 1]) * 8192)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", port), Answer) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server.server_address[1]
+            if not ready.is_set():
+                raise ValueError("two distinct overlapping guest requests required")
+        finally:
+            server.shutdown()
+            worker.join()
 
 
 @contextlib.contextmanager
@@ -128,8 +171,10 @@ def boot(args):
     print("Guest log", serial, flush=True)
     start = time.monotonic()
     peer = echo_server() if args.suite == "tcp" else contextlib.nullcontext()
-    if args.suite == "servo-http":
-        peer = graphics["serve"]()
+    if args.suite == "tcp-parallel":
+        peer = parallel_server()
+    if args.suite in ("servo-http", "servo-navigation"):
+        peer = graphics["serve"](navigation=args.suite == "servo-navigation")
     priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
     with peer, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 creationflags=priority) as proc:

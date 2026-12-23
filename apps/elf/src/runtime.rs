@@ -15,6 +15,8 @@ pub(super) mod driver;
 mod events;
 mod files;
 mod locks;
+#[cfg(any(test, target_os = "orbita"))]
+mod outbound;
 mod process;
 mod resolver;
 mod signals;
@@ -83,6 +85,8 @@ struct Machine<'a> {
     brk: u64,
     start: Instant,
     expires: Option<Instant>,
+    slice_deadline: Option<Instant>,
+    scheduler_parked: bool,
     trace: bool,
     exit: Option<i32>,
     family: process::Family,
@@ -117,6 +121,8 @@ impl<'a> Machine<'a> {
             brk: 0,
             start: Instant::now(),
             expires: None,
+            slice_deadline: None,
+            scheduler_parked: false,
             trace,
             exit: None,
             family: process::Family::default(),
@@ -471,15 +477,26 @@ impl<'a> Machine<'a> {
             .ok_or("unexpected ELF suspension".into())
     }
 
+    fn should_pause(&self) -> bool {
+        self.driver.as_ref().is_some_and(driver::Bridge::completed)
+            || self
+                .slice_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
     fn resume(&mut self, regs: &mut Registers) -> std::result::Result<Option<i32>, String> {
         let mut previous = None;
         let mut repeats = 0u64;
         loop {
-            if self.driver.as_ref().is_some_and(driver::Bridge::completed) {
+            if self.should_pause() {
                 return Ok(None);
             }
             if self.expires.is_some_and(|limit| Instant::now() >= limit) {
                 return Err("ELF execution deadline exceeded".into());
+            }
+            if self.scheduler_parked {
+                self.poll_runnable(regs)?;
+                continue;
             }
             if !self.tasks.take_io_retry() {
                 self.deliver(regs)

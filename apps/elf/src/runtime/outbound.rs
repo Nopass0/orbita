@@ -1,0 +1,241 @@
+//! Nonblocking IPv4 connects. std::net::TcpStream::connect_timeout waits
+//! for SYN/ACK before returning, which would suspend every ELF thread.
+//! The Orbita ABI already separates creating a socket from polling it.
+use super::{
+    Result,
+    events::{ERR, HUP, IN, OUT},
+};
+use orbita_sdk::abi::AbiStatus;
+use std::time::{Duration, Instant};
+
+fn status(raw: u64) -> Result<u64> {
+    if (raw as i64) >= 0 {
+        return Ok(raw);
+    }
+    Err(match 0u64.wrapping_sub(raw) {
+        n if n == AbiStatus::Busy as u64 => 11,
+        n if n == AbiStatus::BadDescriptor as u64 => 9,
+        n if n == AbiStatus::Unsupported as u64 => 95,
+        n if n == AbiStatus::InvalidArgument as u64 => 22,
+        n if n == AbiStatus::DescriptorLimit as u64 => 24,
+        n if n == AbiStatus::ConnectionReset as u64 => 104,
+        n if n == AbiStatus::TimedOut as u64 => 110,
+        n if n == AbiStatus::PermissionDenied as u64 => 13,
+        _ => 5,
+    })
+}
+
+struct State {
+    until: Option<Instant>,
+    failed: bool,
+    error: Option<i32>,
+}
+
+impl State {
+    fn start(now: Instant) -> Self {
+        Self {
+            until: Some(now + Duration::from_secs(8)),
+            failed: false,
+            error: None,
+        }
+    }
+
+    fn observe(&mut self, raw: u64, now: Instant) -> u32 {
+        if self.failed {
+            return HUP | OUT | if self.error.is_some() { ERR } else { 0 };
+        }
+        let ready = status(raw);
+        let error = match ready {
+            Ok(bits) if self.until.is_some() && bits & 7 == 0 => {
+                if now < self.until.unwrap() {
+                    return 0;
+                }
+                110
+            }
+            Ok(bits) => {
+                self.until = None;
+                let mut events = 0;
+                if bits & 1 != 0 {
+                    events |= IN;
+                }
+                if bits & 2 != 0 {
+                    events |= OUT;
+                }
+                if bits & 4 != 0 {
+                    events |= IN | HUP | 0x2000;
+                }
+                if bits & 8 != 0 {
+                    events |= 2;
+                }
+                return events;
+            }
+            Err(9 | 104) if self.until.is_some() => 111,
+            Err(error) => error,
+        };
+        self.until = None;
+        self.failed = true;
+        self.error = Some(error);
+        ERR | HUP | OUT
+    }
+}
+
+#[cfg(target_os = "orbita")]
+use {
+    orbita_sdk::abi::{call, nr},
+    std::net::{Ipv4Addr, SocketAddrV4},
+};
+
+#[cfg(target_os = "orbita")]
+pub(super) struct Tcp {
+    id: u64,
+    peer: SocketAddrV4,
+    state: State,
+}
+
+#[cfg(target_os = "orbita")]
+impl Drop for Tcp {
+    fn drop(&mut self) {
+        call(nr::SOCKET_CLOSE, self.id, 0, 0, 0);
+    }
+}
+
+#[cfg(target_os = "orbita")]
+impl Tcp {
+    pub(super) fn open(peer: SocketAddrV4) -> Result<(Self, SocketAddrV4)> {
+        let id = status(call(
+            nr::SOCKET_CONNECT,
+            u32::from(*peer.ip()).into(),
+            peer.port().into(),
+            0,
+            0,
+        ))?;
+        let socket = Self {
+            id,
+            peer,
+            state: State::start(Instant::now()),
+        };
+        let mut bytes = [0u8; 6];
+        if status(call(nr::SOCKET_LOCAL, id, bytes.as_mut_ptr() as u64, 6, 0))? != 6 {
+            return Err(5);
+        }
+        let local = SocketAddrV4::new(
+            Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]),
+            u16::from_be_bytes([bytes[4], bytes[5]]),
+        );
+        Ok((socket, local))
+    }
+    pub(super) fn ready(&mut self) -> u32 {
+        self.state
+            .observe(call(nr::SOCKET_TCP_POLL, self.id, 0, 0, 0), Instant::now())
+    }
+    pub(super) fn take_error(&mut self) -> u32 {
+        self.ready();
+        self.state.error.take().unwrap_or(0) as u32
+    }
+    pub(super) fn connected(&mut self) -> Result<()> {
+        if self.state.until.is_some() {
+            self.ready();
+        }
+        if self.state.until.is_some() {
+            return Err(115);
+        }
+        if self.state.failed {
+            return Err(self.state.error.unwrap_or(107));
+        }
+        Ok(())
+    }
+    pub(super) fn peer(&mut self) -> Result<SocketAddrV4> {
+        self.connected().map_err(|_| 107)?;
+        Ok(self.peer)
+    }
+    fn can_transfer(&mut self) -> Result<()> {
+        self.connected().map_err(|e| if e == 115 { 11 } else { e })
+    }
+    pub(super) fn read(&mut self, out: &mut [u8], peek: bool) -> Result<usize> {
+        self.can_transfer()?;
+        let raw = call(
+            nr::SOCKET_READ,
+            self.id,
+            out.as_mut_ptr() as u64,
+            out.len() as u64,
+            peek as u64,
+        );
+        let n = status(raw)? as usize;
+        if n > out.len() {
+            return Err(5);
+        }
+        Ok(n)
+    }
+    pub(super) fn write(&mut self, bytes: &[u8]) -> Result<u64> {
+        self.can_transfer()?;
+        let mut sent = 0;
+        // Kernel accepts at most 512 per call. Batch a TLS record while
+        // leaving a scheduling point for other transfers.
+        let len = bytes.len().min(16384);
+        while sent < len {
+            let part = &bytes[sent..len];
+            let raw = call(
+                nr::SOCKET_SEND,
+                self.id,
+                part.as_ptr() as u64,
+                part.len() as u64,
+                0,
+            );
+            match status(raw) {
+                Ok(n) if n > 0 && n <= part.len() as u64 => sent += n as usize,
+                _ if sent != 0 => break,
+                Err(e) => return Err(e),
+                Ok(0) => return Err(11),
+                _ => return Err(5),
+            }
+        }
+        Ok(sent as u64)
+    }
+    pub(super) fn nodelay(&mut self, set: bool) -> Result<()> {
+        status(call(nr::SOCKET_TCP_CONTROL, self.id, 1, set as u64, 0)).map(|_| ())
+    }
+    pub(super) fn shutdown(&mut self, how: u64) -> Result<u64> {
+        if how > 2 {
+            return Err(22);
+        }
+        status(call(nr::SOCKET_SHUTDOWN, self.id, how + 1, 0, 0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn handshake_does_not_signal_writable_before_syn_ack() {
+        let now = Instant::now();
+        let mut connection = State::start(now);
+        assert_eq!(connection.observe(0, now), 0);
+        assert!(connection.until.is_some());
+        assert_eq!(connection.observe(2, now), OUT);
+        assert!(connection.until.is_none());
+        assert_eq!(connection.observe(0, now + Duration::from_secs(12)), 0);
+        assert_eq!(connection.observe(3, now), IN | OUT);
+        assert_eq!(connection.observe(4, now), IN | HUP | 0x2000);
+        assert_eq!(connection.observe(8, now), 2);
+        assert!(!connection.failed);
+    }
+    #[test]
+    fn refused_and_timed_out_connections_expose_one_pending_socket_error() {
+        let now = Instant::now();
+        for (raw, expected) in [((-11i64) as u64, 111), ((-10i64) as u64, 110), (0, 110)] {
+            let mut connection = State::start(now);
+            assert_eq!(
+                connection.observe(raw, now + Duration::from_secs(8)),
+                ERR | HUP | OUT
+            );
+            assert_eq!(connection.error.take(), Some(expected));
+            assert_eq!(connection.observe(raw, now), HUP | OUT);
+            assert!(connection.error.is_none());
+        }
+        let mut established = State::start(now);
+        assert_eq!(established.observe(2, now), OUT);
+        assert_eq!(established.observe((-11i64) as u64, now), ERR | HUP | OUT);
+        assert_eq!(established.error, Some(104));
+        assert_eq!(status((-8i64) as u64), Err(11));
+    }
+}

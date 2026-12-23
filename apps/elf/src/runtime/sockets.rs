@@ -113,10 +113,15 @@ enum Endpoint {
     Control(super::driver::Listener),
     Client(super::driver::Peer),
     Stream(TcpStream),
+    #[cfg(target_os = "orbita")]
+    Outbound(super::outbound::Tcp),
     Listener(TcpListener, Option<(TcpStream, SocketAddr)>),
     Datagram(UdpSocket),
 }
 pub(super) struct Socket {
+    // Shared by dup, fork and descriptor passing. An EAGAIN is itself
+    // evidence of an edge even if another packet arrives before a poll.
+    pub(super) stalled: (u64, u64),
     local: SocketAddr,
     named: Option<Named>,
     udp: bool,
@@ -180,6 +185,7 @@ impl Socket {
             _ => return Err(93),
         };
         Ok(Self {
+            stalled: (0, 0),
             local,
             named,
             udp,
@@ -203,6 +209,8 @@ impl Socket {
             Endpoint::Control(listener) => listener.ready(),
             Endpoint::Client(client) => client.ready(),
             Endpoint::Stream(stream) => OUT | ready(stream.peek(&mut byte), false),
+            #[cfg(target_os = "orbita")]
+            Endpoint::Outbound(stream) => stream.ready(),
             Endpoint::Datagram(udp) => OUT | ready(udp.peek_from(&mut byte).map(|p| p.0), true),
             Endpoint::Listener(listener, next) => {
                 if next.is_none() {
@@ -222,6 +230,7 @@ impl Socket {
             let remote = peer.remote;
             return Ok((
                 Self {
+                    stalled: (0, 0),
                     local: self.local,
                     named: None,
                     udp: false,
@@ -243,6 +252,7 @@ impl Socket {
         stream.set_nonblocking(true).map_err(errno)?;
         Ok((
             Self {
+                stalled: (0, 0),
                 local: self.local,
                 named: None,
                 udp: false,
@@ -271,7 +281,7 @@ impl Socket {
         }
         Ok(())
     }
-    fn connect(&mut self, addr: SocketAddr) -> Result<()> {
+    fn connect(&mut self, addr: SocketAddr, _nonblocking: bool) -> Result<()> {
         if addr.is_ipv4() != self.local.is_ipv4() {
             return Err(97);
         }
@@ -288,8 +298,24 @@ impl Socket {
             };
             return s.connect(addr).map_err(errno);
         }
+        #[cfg(target_os = "orbita")]
+        if let Endpoint::Outbound(stream) = &mut self.connected {
+            return match stream.connected() {
+                Err(115) => Err(114),
+                Ok(()) => Err(106),
+                Err(e) => Err(e),
+            };
+        }
         if !matches!(self.connected, Endpoint::New) {
             return Err(106);
+        }
+        #[cfg(target_os = "orbita")]
+        if _nonblocking && let SocketAddr::V4(peer) = addr {
+            let (mut stream, local) = super::outbound::Tcp::open(peer)?;
+            self.local = local.into();
+            let handshake = stream.connected();
+            self.connected = Endpoint::Outbound(stream);
+            return handshake;
         }
         let s = TcpStream::connect_timeout(&addr, Duration::from_secs(8)).map_err(errno)?;
         s.set_nonblocking(true).map_err(errno)?;
@@ -297,12 +323,14 @@ impl Socket {
         self.connected = Endpoint::Stream(s);
         Ok(())
     }
-    fn peer(&self) -> Result<SocketAddr> {
+    fn peer(&mut self) -> Result<SocketAddr> {
         if self.resolver.connected {
             return Ok(ADDRESS);
         }
-        match &self.connected {
+        match &mut self.connected {
             Endpoint::Stream(s) => s.peer_addr().map_err(errno),
+            #[cfg(target_os = "orbita")]
+            Endpoint::Outbound(s) => s.peer().map(SocketAddr::V4),
             Endpoint::Client(client) => Ok(client.remote),
             Endpoint::Datagram(s) => s.peer_addr().map_err(errno),
             _ => Err(107),
@@ -315,6 +343,8 @@ impl Socket {
         match &mut self.connected {
             Endpoint::Local(pair) => pair.recv(bytes, peek),
             Endpoint::Client(client) => client.read(bytes, peek),
+            #[cfg(target_os = "orbita")]
+            Endpoint::Outbound(stream) => stream.read(bytes, peek),
             Endpoint::Stream(s) => if peek { s.peek(bytes) } else { s.read(bytes) }.map_err(errno),
             Endpoint::Datagram(s) => if peek {
                 s.peek_from(bytes)
@@ -370,6 +400,8 @@ impl Socket {
                 }
                 pair.recv(&mut buf, peek)?
             }
+            #[cfg(target_os = "orbita")]
+            Endpoint::Outbound(stream) => stream.read(&mut buf, peek)?,
             Endpoint::Stream(s) => if peek {
                 s.peek(&mut buf)
             } else {
@@ -406,6 +438,8 @@ impl Socket {
         let count = match &mut self.connected {
             Endpoint::Local(pair) if addr.is_none() => return pair.enqueue(data, Vec::new(), pid),
             Endpoint::Client(client) => return client.write(data),
+            #[cfg(target_os = "orbita")]
+            Endpoint::Outbound(stream) => return stream.write(data),
             Endpoint::Stream(s) => s.write(data),
             Endpoint::Datagram(s) => {
                 if let Some(peer) = addr {
@@ -482,6 +516,7 @@ impl Machine<'_> {
             self.vm.writable(d, 8)?;
             let (left, right) = super::unix::Local::pair_for(b & !0x80800, self.family.pid())?;
             let local_socket = |pair| Socket {
+                stalled: (0, 0),
                 local: (Ipv4Addr::UNSPECIFIED, 0).into(),
                 named: None,
                 udp: false,
@@ -517,7 +552,8 @@ impl Machine<'_> {
             42 | 43 | 49..=52 | 288 if s.named.is_some() => self.named_call(&mut s, n, b, c, d),
             42 => {
                 let address = parse(&self.vm, b, c)?;
-                let result = s.connect(address);
+                let nonblocking = self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 != 0);
+                let result = s.connect(address, nonblocking);
                 if self.trace {
                     let kind = if s.udp { "UDP" } else { "TCP" };
                     println!("elf: {kind} connect {address} -> {result:?}");
@@ -572,6 +608,13 @@ impl Machine<'_> {
                     d & 2 != 0,
                     (e != 0).then_some((e, f)),
                 )
+            }
+            #[cfg(target_os = "orbita")]
+            48 if matches!(s.connected, Endpoint::Outbound(_)) => {
+                let Endpoint::Outbound(stream) = &mut s.connected else {
+                    unreachable!()
+                };
+                stream.shutdown(b)
             }
             48 if matches!(s.connected, Endpoint::Local(_)) => {
                 let Endpoint::Local(pair) = &mut s.connected else {
@@ -649,6 +692,13 @@ impl Machine<'_> {
                     (1, 16) if s.named.is_some() => s.named.as_mut().unwrap().passcred = enabled,
                     // A control stream delivers each write immediately.
                     (6, 1) if matches!(s.connected, Endpoint::Client(_)) => {}
+                    #[cfg(target_os = "orbita")]
+                    (6, 1) if matches!(s.connected, Endpoint::Outbound(_)) => {
+                        let Endpoint::Outbound(stream) = &mut s.connected else {
+                            unreachable!()
+                        };
+                        stream.nodelay(enabled)?;
+                    }
                     (6, 1) => {
                         let Endpoint::Stream(stream) = &s.connected else {
                             return Err(107);
@@ -679,7 +729,9 @@ impl Machine<'_> {
                             1
                         }
                     }
-                    (1, 4) => match &s.connected {
+                    (1, 4) => match &mut s.connected {
+                        #[cfg(target_os = "orbita")]
+                        Endpoint::Outbound(stream) => stream.take_error(),
                         Endpoint::Stream(stream) => {
                             stream.take_error().map_err(errno)?.map_or(0, errno) as u32
                         }

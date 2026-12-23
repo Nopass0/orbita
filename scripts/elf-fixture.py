@@ -21,8 +21,8 @@ SERVO_FIXTURE = ROOT / "scripts/fixtures/servo"
 SERVO_PAGES = {
     "servo-page": "file:///home/servo.html",
     "servo-http": "http://10.0.2.2:18165/servo.html",
-    "servo-live": "file:///home/servo.html",
 }
+SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https")
 
 
 def catalog(profiles):
@@ -106,8 +106,8 @@ def script(suite: str):
             ["/zed.app/bin/zed", "--version"],
             ["/zed.app/libexec/zed-editor", "--help"],
         ]
-    if suite == "servo-live":
-        return ["servo"], [["@profile", "servo"], ["@servo-live"]]
+    if suite in SERVO_SESSIONS:
+        return ["servo"], [["@profile", "servo"], ["@" + suite]]
     if suite in SERVO_PAGES:
         return ["servo"], [["@profile", "servo"], ["@servo-page", SERVO_PAGES[suite]]]
     if suite in ("chromium", "servo"):
@@ -143,6 +143,19 @@ def script(suite: str):
         return ["tcc", "tcc-source"], [
             ["@build-tcc"], ["@test-tcc"], ["@offline", "/tmp/tcc-built", "-run", "/tmp/no-net.c"],
         ]
+    if suite == "tcp-parallel":
+        return ["node"], [[
+            "/usr/bin/node", "-e",
+            'const net = require("node:net");let count=0;'
+            'for(const tag of [65,66]){'
+            'const s=net.createConnection({host:"10.0.2.2",port:18166});let got=0;'
+            's.on("connect",()=>s.write(Buffer.alloc(8192,tag)));'
+            's.on("data",buf=>{if(!buf.equals(Buffer.alloc(buf.length,tag+1)))process.exit(2);'
+            'got+=buf.length;if(got>8192)process.exit(3);});'
+            's.on("end",()=>{if(got!==8192)process.exit(4);'
+            'if(++count===2)console.log("parallel TCP verified",count*got);});'
+            's.setTimeout(15000,()=>process.exit(5));}',
+        ]]
     if suite == "tcp":
         return ["node"], [
             ["/usr/bin/node", "-e",
@@ -193,7 +206,8 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     cache.mkdir(parents=True, exist_ok=True)
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
-    raw = suite in SERVO_PAGES or suite in ("chromium", "servo", "zed", "gcc", "python3", "rustc")
+    raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS
+           or suite in ("chromium", "servo", "zed", "gcc", "python3", "rustc"))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -403,7 +417,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "node", "bun", "online", "tcp", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "gcc", "python3", "rustc", *SERVO_PAGES))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "gcc", "python3", "rustc", *SERVO_PAGES, *SERVO_SESSIONS))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

@@ -18,13 +18,29 @@ pub struct Servo {
 }
 
 /// A single private engine. It runs on its owning thread during each
-/// [Session::request] and remains suspended between calls. Drop it to
+/// [Session::request] or [Session::advance] and pauses between calls. Drop it to
 /// release all mappings and allow another session in this process.
 pub struct Session {
     driver: Option<Box<runtime::driver::Driver>>,
 }
 
 impl Session {
+    /// Let the same page run timers, animations and asynchronous fetches
+    /// for a cooperative slice of 0 to 100 ms without sending a command.
+    /// The deadline is checked at VM stops, so a blocking system call can
+    /// take longer. Call on a worker thread. No CPU is used while paused.
+    pub fn advance(&mut self, milliseconds: u32) -> Result<(), String> {
+        if milliseconds > 100 {
+            return Err("Servo slice must be at most 100 ms".into());
+        }
+        let driver = self.driver.as_mut().ok_or("Servo session closed")?;
+        let result = driver.advance(milliseconds);
+        if result.is_err() {
+            self.driver = None;
+        }
+        result
+    }
+
     /// Send an HTTP operation to this Servo instance's private WebDriver
     /// server. Use GET, DELETE or POST with an absolute path (e.g. /status).
     /// The third argument is the JSON POST body or an empty string.
@@ -77,14 +93,14 @@ impl Servo {
     }
 
     /// Navigate to an HTTP(S) address and return Servo's encoded PNG.
-    /// The supported viewport is 16×16 through 1280×720. Call on a worker,
+    /// The supported viewport is 16×16 through 1920×1080. Call on a worker,
     /// outside the compositor. A returned image can be a network error page.
     pub fn render(&mut self, url: &str, width: u32, height: u32) -> Result<Vec<u8>, String> {
         navigate(&self.root, url, width, height, false, false, run)
     }
 
     /// Prepare a persistent headless Servo at the requested size, from
-    /// 16×16 through 1280×720. The first request starts its event loop.
+    /// 16×16 through 1920×1080. The first request or advance starts its event loop.
     /// This does not create a WebDriver session ID. Send POST /session
     /// before navigating. Run it off the compositor thread.
     pub fn start(&self, width: u32, height: u32) -> Result<Session, String> {
@@ -113,7 +129,7 @@ impl Servo {
 }
 
 fn check_viewport(width: u32, height: u32) -> Result<(), String> {
-    if !(16..=1280).contains(&width) || !(16..=720).contains(&height) {
+    if !(16..=1920).contains(&width) || !(16..=1080).contains(&height) {
         return Err("invalid Servo viewport".into());
     }
     Ok(())
@@ -254,41 +270,55 @@ fn probe_field<'a>(text: &'a str, field: &str) -> Option<&'a str> {
     .then_some(raw)
 }
 
+impl Session {
+    fn probe_command(&mut self, method: &str, path: &str, json: &str) -> Result<String, String> {
+        let start = Instant::now();
+        let (code, body) = self.request(method, path, json)?;
+        let reply = String::from_utf8(body).map_err(|_| "non-UTF8 WebDriver response")?;
+        println!(
+            "elf: WebDriver {method} {path} status={code} bytes={} ms={}",
+            reply.len(),
+            start.elapsed().as_millis()
+        );
+        if code != 200 {
+            return Err(format!("WebDriver {method} {path} status {code}"));
+        }
+        Ok(reply)
+    }
+
+    fn probe_start(&mut self, options: &str) -> Result<String, String> {
+        let status = self.probe_command("GET", "/status", "")?;
+        if !status.contains("\"ready\"") || !status.contains("true") {
+            return Err("WebDriver is not ready".into());
+        }
+        let session = self.probe_command("POST", "/session", options)?;
+        let id = probe_field(&session, "\"sessionId\"")
+            .filter(|v| v.len() <= 80 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+            .ok_or("missing WebDriver session id")?;
+        Ok(format!("/session/{id}"))
+    }
+
+    fn probe_frame(&mut self, path: &str) -> Result<String, String> {
+        let frame = self.probe_command("GET", &format!("{path}/screenshot"), "")?;
+        let png = probe_field(&frame, "\"value\"")
+            .filter(|v| v.starts_with("iVBORw0KGgo") && v.len() <= 256 << 10)
+            .ok_or("WebDriver screenshot missing or too large")?;
+        Ok(png.to_string())
+    }
+}
+
 /// Exercise several WebDriver requests on one real engine. A document
 /// installs a click handler via script. Only an input action can change
 /// its title, which is read back on a separate HTTP connection.
 pub(super) fn live_probe(root: &Store, trace: bool) -> Result<(), String> {
     let mut engine = Servo { root: root.clone() }.start_with_trace(320, 240, trace)?;
-    let mut command = |method: &str, path: &str, json: &str| -> Result<String, String> {
-        let (code, body) = engine.request(method, path, json)?;
-        let reply = String::from_utf8(body).map_err(|_| "non-UTF8 WebDriver response")?;
-        println!(
-            "elf: WebDriver {method} {path} status={code} bytes={}",
-            reply.len()
-        );
-        if code != 200 {
-            return Err(format!(
-                "WebDriver status {code}: {}",
-                reply.chars().take(320).collect::<String>()
-            ));
-        }
-        Ok(reply)
-    };
-    let status = command("GET", "/status", "")?;
-    if !status.contains("\"ready\"") || !status.contains("true") {
-        return Err("WebDriver is not ready".into());
-    }
-    let session = command("POST", "/session", r#"{"capabilities":{"alwaysMatch":{}}}"#)?;
-    let id = probe_field(&session, "\"sessionId\"")
-        .filter(|v| v.len() <= 80 && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
-        .ok_or("missing WebDriver session id")?;
-    let path = format!("/session/{id}");
-    command(
+    let path = engine.probe_start(r#"{"capabilities":{"alwaysMatch":{}}}"#)?;
+    engine.probe_command(
         "POST",
         &format!("{path}/url"),
         r#"{"url":"file:///home/servo.html"}"#,
     )?;
-    let script = command(
+    let script = engine.probe_command(
         "POST",
         &format!("{path}/execute/sync"),
         r#"{"script":"const o=document.querySelector('output.ready'); o.addEventListener('click',()=>document.title='Orbita 42'); return o.textContent.endsWith('42')?'loaded':null;","args":[]}"#,
@@ -296,12 +326,12 @@ pub(super) fn live_probe(root: &Store, trace: bool) -> Result<(), String> {
     if probe_field(&script, "\"value\"") != Some("loaded") {
         return Err("WebDriver did not see the JS result".into());
     }
-    command(
+    engine.probe_command(
         "POST",
         &format!("{path}/actions"),
         r#"{"actions":[{"type":"pointer","id":"orbita","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","origin":"viewport","x":150,"y":174,"duration":0},{"type":"pointerDown","button":0},{"type":"pointerUp","button":0}]}]}"#,
     )?;
-    let title = command("GET", &format!("{path}/title"), "")?;
+    let title = engine.probe_command("GET", &format!("{path}/title"), "")?;
     if probe_field(&title, "\"value\"") != Some("Orbita 42") {
         return Err(format!(
             "WebDriver click did not update the title: {}",
@@ -309,16 +339,80 @@ pub(super) fn live_probe(root: &Store, trace: bool) -> Result<(), String> {
         ));
     }
     println!("elf: Servo click updated title Orbita 42");
-    let frame = command("GET", &format!("{path}/screenshot"), "")?;
-    let png = probe_field(&frame, "\"value\"")
-        .filter(|v| v.starts_with("iVBORw0KGgo"))
-        .ok_or("WebDriver screenshot missing")?;
-    emit("base64", png.as_bytes())
+    emit("base64", engine.probe_frame(&path)?.as_bytes())
+}
+
+/// Navigate within a single session, requiring the new DOM, script result
+/// and frame at each step. Only these fixed test resources are requested.
+pub(super) fn navigation_probe(root: &Store, trace: bool, online: bool) -> Result<(), String> {
+    const CARD: (&str, &str) = (
+        "http://10.0.2.2:18165/servo.html",
+        "document.querySelector('output.ready')?.textContent.endsWith('42')",
+    );
+    const SECOND: (&str, &str) = (
+        "http://10.0.2.2:18165/next.html",
+        "document.title==='Orbita two'&&document.querySelector('output')?.textContent==='42'",
+    );
+    const PUBLIC: (&str, &str) = (
+        "https://example.com/",
+        "document.title==='Example Domain'&&document.body?.textContent.includes('documentation')",
+    );
+    let mut engine = Servo { root: root.clone() }.start_with_trace(320, 240, trace)?;
+    let path =
+        engine.probe_start(r#"{"capabilities":{"alwaysMatch":{"pageLoadStrategy":"none"}}}"#)?;
+    let pages: &[(&str, &str)] = if online {
+        &[PUBLIC]
+    } else {
+        &[CARD, SECOND, CARD]
+    };
+    let mut previous = String::new();
+    for (index, &(url, ready)) in pages.iter().enumerate() {
+        // Both strings above are fixed literals with no JSON escapes.
+        engine.probe_command(
+            "POST",
+            &format!("{path}/url"),
+            &format!(r#"{{"url":"{url}"}}"#),
+        )?;
+        let script = format!(
+            r#"{{"script":"return location.href==='{url}'&&document.readyState==='complete'&&({ready})?'loaded':'pending';","args":[]}}"#
+        );
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            engine.advance(40)?;
+            let reply = engine.probe_command("POST", &format!("{path}/execute/sync"), &script)?;
+            match probe_field(&reply, "\"value\"") {
+                Some("loaded") => break,
+                Some("pending") if Instant::now() < deadline => (),
+                _ => return Err(format!("Servo did not load the expected DOM for {url}")),
+            }
+        }
+        let frame = engine.probe_frame(&path)?;
+        if previous == frame {
+            return Err("Servo returned the previous document's frame".into());
+        }
+        previous = frame;
+        println!("elf: Servo navigation {} ready {url}", index + 1);
+    }
+    emit("base64", previous.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suspended_session_limits_cooperative_slices() {
+        let mut session = Session { driver: None };
+        for ms in [0, 1, 100] {
+            assert_eq!(session.advance(ms), Err("Servo session closed".into()));
+        }
+        for ms in [101, u32::MAX] {
+            assert_eq!(
+                session.advance(ms),
+                Err("Servo slice must be at most 100 ms".into())
+            );
+        }
+    }
 
     #[test]
     fn probe_only_extracts_unescaped_ascii_strings() {
@@ -368,7 +462,9 @@ mod tests {
         ] {
             assert!(navigate(&root, url, 320, 240, false, false, |_, _, _| panic!()).is_err());
         }
-        for (w, h) in [(0, 100), (300, 0), (1281, 720), (640, 721)] {
+        assert_eq!(check_viewport(1920, 1080), Ok(()));
+        assert_eq!(check_viewport(16, 16), Ok(()));
+        for (w, h) in [(0, 100), (300, 0), (1921, 1080), (640, 1081)] {
             assert!(
                 navigate(
                     &root,

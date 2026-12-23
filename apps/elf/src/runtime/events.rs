@@ -103,6 +103,8 @@ impl Source {
         if let Self::Counter { count, .. } = self {
             let count = count.borrow();
             (count.writes, count.reads)
+        } else if let Self::Socket(s) = self {
+            s.borrow().stalled
         } else {
             (0, 0)
         }
@@ -176,12 +178,15 @@ impl Events {
         self.0.values().any(|s| matches!(s, Source::Socket(_)))
     }
     pub(super) fn reset_edge(&mut self, fd: i32) {
-        let ready = self.0.get(&fd).map(Source::ready).unwrap_or(0);
-        for obj in self.0.values_mut() {
+        // A peek on every syscall can be as expensive as a read. Only
+        // inspect the endpoint if a watch actually has a latched edge.
+        let mut ready = None;
+        for obj in self.0.values() {
             if let Source::Queue(map) = obj
                 && let Some(w) = map.borrow_mut().get_mut(&fd)
+                && w.last != 0
             {
-                w.last &= ready;
+                w.last &= *ready.get_or_insert_with(|| self.0.get(&fd).map_or(0, Source::ready));
             }
         }
     }
@@ -341,14 +346,18 @@ impl Events {
             return Err(22);
         };
         let mut ready = Vec::new();
-        for (&n, w) in watches.borrow().iter() {
+        for (&n, w) in watches.borrow_mut().iter_mut() {
             let Some(source) = self.0.get(&n) else {
                 continue;
             };
             let generation = source.generation();
             let fresh = u32::from(generation.0 != w.generation.0) * IN
                 | u32::from(generation.1 != w.generation.1) * OUT;
-            let mask = source.ready() & w.mask & (!w.last | fresh);
+            let current = source.ready();
+            // The peer or a duplicate descriptor can drain the endpoint
+            // without passing through this descriptor's reset_edge.
+            w.last &= current;
+            let mask = current & w.mask & (!w.last | fresh);
             if mask == 0 {
                 continue;
             }
@@ -591,6 +600,35 @@ mod tests {
     }
 
     #[test]
+    fn drained_aliased_socket_and_unobserved_read_race_rearm_epollet() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.network(53, [1, 1 | 0x800, 0, p, 0, 0]).unwrap();
+        let pair = m.vm.word(p).unwrap();
+        let (reader, writer) = (pair as u32 as i32, (pair >> 32) as i32);
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        m.events.duplicate(reader, 77);
+        m.vm.put(p, (IN | EDGE) as u64).unwrap();
+        assert_eq!(m.event_syscall(233, [ep, 1, reader as u64, p, 0, 0]), Ok(0));
+        let args = [ep, p + 24, 4, 0, 0, 0];
+        for i in 0..3 {
+            m.events.write(writer, b"X", 1).unwrap();
+            assert_eq!(m.event_syscall(232, args), Ok(1));
+            assert_eq!(m.event_syscall(232, args), Ok(0));
+            m.events.read(&mut m.vm, 77, p + 50, 1).unwrap();
+            if i == 0 {
+                // This poll sees the empty queue.
+                assert_eq!(m.event_syscall(232, args), Ok(0));
+            } else {
+                // No poll between the EAGAIN and a new arrival.
+                assert_eq!(m.events.read(&mut m.vm, 77, p + 50, 1), Err(11));
+                assert!(!m.defer_local_io(0, [77, p + 50, 1, 0, 0, 0]));
+            }
+        }
+    }
+
+    #[test]
     fn edge_eventfd_writes_wake_tokio_without_an_intermediate_read() {
         let mut fs = Store::new();
         let mut m = Machine::new(&mut fs, false);
@@ -621,7 +659,12 @@ mod tests {
         let pair = m.vm.word(p).unwrap();
         let (reader, writer) = (pair as u32 as u64, pair >> 32);
         let args = [reader, p, 1, 0, 0, 0];
-        let mut regs = super::super::Registers { rdi: reader, rsi: p, rdx: 1, ..Default::default() };
+        let mut regs = super::super::Registers {
+            rdi: reader,
+            rsi: p,
+            rdx: 1,
+            ..Default::default()
+        };
         assert_eq!(m.files(0, args), Err(11));
         m.files(72, [reader, 4, 0x800, 0, 0, 0]).unwrap();
         assert!(!m.defer_local_io(0, args));

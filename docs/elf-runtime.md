@@ -442,3 +442,40 @@ sequenceDiagram
 в режиме `--offline`. Она проверяет нулевое заполнение, вызовы
 `accept4` и `connect`, обе стороны `SO_PEERCRED`, передачу 42 и два
 независимых способа получить код завершения дочернего процесса 7.
+
+## Неблокирующие подключения IPv4
+
+Для клиентского TCP с `O_NONBLOCK` первый `connect` начинает установку
+соединения через `SOCKET_CONNECT`. Если стек ещё не подтвердил
+готовность, вызов возвращает `EINPROGRESS`. Другие потоки той же
+программы могут запускать свои соединения. `poll` и `epoll` получают
+состояние через `SOCKET_TCP_POLL`, включая доступное место для записи,
+закрытие и сброс. Код ошибки доступен через `SO_ERROR`. На ожидание
+готовности отведено восемь секунд. Блокирующие соединения, IPv6 и
+сокеты, полученные через `accept`, продолжают использовать `std::net`.
+
+```mermaid
+sequenceDiagram
+    participant App as Node или Servo
+    participant ELF as Адаптер сокетов
+    participant TCP as Стек Orbita
+    App->>ELF: connect A
+    ELF->>TCP: SOCKET_CONNECT
+    ELF-->>App: EINPROGRESS
+    App->>ELF: connect B
+    ELF->>TCP: SOCKET_CONNECT
+    ELF-->>App: EINPROGRESS
+    loop Обслуживание событий
+        App->>ELF: epoll_wait
+        ELF->>TCP: SOCKET_TCP_POLL для A и B
+        TCP-->>ELF: Готовность отдельных сокетов
+        ELF-->>App: Маски событий
+    end
+    App->>ELF: SO_ERROR, запись и чтение
+```
+
+Сценарий `tcp-parallel` загружает Node.js в одноразовой ВМ. Два
+соединения отправляют разные блоки по 8192 байта. Сервер на порту 18166
+локального интерфейса ждёт оба полных блока и затем отвечает обоим
+клиентам. Node.js проверяет длину и каждый байт ответа до вывода
+`parallel TCP verified 16384`.

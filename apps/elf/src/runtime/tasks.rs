@@ -209,13 +209,25 @@ impl Machine<'_> {
             46 | 47 => args[2],
             _ => return false,
         };
+        let reading = matches!(n, 0 | 19 | 43 | 45 | 47 | 288);
+        if flags & 0x2000 == 0
+            && let Some(socket) = self.events.socket(fd)
+        {
+            let mut socket = socket.borrow_mut();
+            let epoch = if reading {
+                &mut socket.stalled.0
+            } else {
+                &mut socket.stalled.1
+            };
+            *epoch = epoch.wrapping_add(1);
+        }
         if flags & 0x40 != 0 || !self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 == 0) {
             return false;
         }
         let Some(endpoint) = self.events.local_endpoint(fd) else {
             return false;
         };
-        let mask = if matches!(n, 0 | 19 | 43 | 45 | 47 | 288) {
+        let mask = if reading {
             super::events::IN
         } else {
             super::events::OUT
@@ -397,8 +409,20 @@ impl Machine<'_> {
         if dead.is_some() || swap && self.family.count() != 0 {
             self.switch_process(dead)?;
         }
+        self.poll_runnable(r)
+    }
+
+    // A cooperative browser slice may end with every thread parked in a
+    // syscall. Keep its wait record in the queue. Re-entering stale CPU
+    // registers at this point would skip the pending operation.
+    pub(super) fn poll_runnable(&mut self, r: &mut Registers) -> std::result::Result<(), String> {
+        self.scheduler_parked = false;
         let mut checked = 0;
         loop {
+            if self.should_pause() {
+                self.scheduler_parked = true;
+                return Ok(());
+            }
             let now = Instant::now();
             if self.expires.is_some_and(|limit| now >= limit) {
                 return Err("ELF execution deadline exceeded".into());
@@ -446,6 +470,7 @@ impl Machine<'_> {
                     Some(Block::Futex { timeout, .. }) => timeout,
                     _ => None,
                 })
+                .chain(self.slice_deadline)
                 .min()
                 .ok_or_else(|| {
                     format!(
@@ -486,6 +511,28 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn sliced_execution_keeps_a_blocked_thread_parked_until_ready() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let mut r = Registers {
+            rip: 1234,
+            ..Registers::default()
+        };
+        m.wait_signal(1 << 9, 0, None);
+        m.slice_deadline = Some(Instant::now());
+        m.rotate(&mut r, false).unwrap();
+        assert!(m.scheduler_parked);
+        assert_eq!(m.tasks.pending.len(), 1);
+        assert_eq!(m.resume(&mut r), Ok(None));
+        m.tasks.notify(1, 1 << 9);
+        m.slice_deadline = None;
+        m.poll_runnable(&mut r).unwrap();
+        assert_eq!((r.rax, r.rip), (10, 1234));
+        assert!(!m.scheduler_parked);
+        assert!(m.tasks.pending.is_empty());
+    }
     #[test]
     fn clone_rotates_tls_waits_for_value_and_clears_tid() {
         let mut fs = Store::new();

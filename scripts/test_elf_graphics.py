@@ -18,13 +18,15 @@ profile = runpy.run_path(str(scripts / "elf_profile.py"))
 runner = runpy.run_path(str(scripts / "qemu-elf.py"))
 
 
-def png(color="50bd79", extra=b"", method=0):
+def png(color="50bd79", extra=b"", method=0, shades=0):
     def chunk(tag, payload):
         return (len(payload).to_bytes(4, "big") + tag + payload +
                 zlib.crc32(tag + payload).to_bytes(4, "big"))
     header = struct.pack(">IIBBBBB", 320, 240, 8, 2, 0, 0, 0)
     data = bytearray((1 + 320 * 3) * 240)
     data[0] = method
+    for i in range(shades):
+        data[1+3*i:4+3*i] = bytes([i] * 3)
     for x, y, rgb in ((6, 6, "101c34"), (30, 110, "1b3154"), (55, 175, color), (265, 175, color)):
         i = y * 961 + 1 + 3 * x
         data[i:i + 3] = bytes.fromhex(rgb)
@@ -51,11 +53,12 @@ def archive(files):
 
 class ServoProof(unittest.TestCase):
     def test_local_and_http_suites_exercise_the_same_engine(self):
-        for suite in ("servo-page", "servo-http", "servo-live"):
+        for suite in ("servo-page", "servo-http", "servo-live", "servo-navigation", "servo-https"):
             profiles, commands = fixture["script"](suite)
             self.assertEqual(profiles, ["servo"])
             self.assertEqual(commands[0], ["@profile", "servo"])
-            self.assertEqual(commands[1][0], "@servo-live" if suite == "servo-live" else "@servo-page")
+            command = "@servo-page" if suite in ("servo-page", "servo-http") else "@" + suite
+            self.assertEqual(commands[1][0], command)
             packages = list(fixture["catalog"](profiles))
             self.assertTrue({"deb-libegl-mesa0", "deb-ca-certificates",
                              "deb-fonts-dejavu-core", "servo"} <= {p[0] for p in packages})
@@ -66,7 +69,9 @@ class ServoProof(unittest.TestCase):
                 with tarfile.open(file) as tar:
                     names = tar.getnames()
                     for resource in ("servo.html", "servo.css", "servo.js"):
-                        self.assertEqual("home/" + resource in names, suite != "servo-http")
+                        self.assertEqual("home/" + resource in names, suite in ("servo-page", "servo-live"))
+                    self.assertNotIn("home/next.html", names)
+                    self.assertNotIn("home/answer.txt", names)
                     self.assertFalse(any(n.endswith(".png") for n in names))
 
     def test_webdriver_screenshot_checks_encoded_data_and_actual_pixels(self):
@@ -79,6 +84,31 @@ class ServoProof(unittest.TestCase):
                         report(base64.b64encode(png("f59852"))).replace("servo PNG", "servo base64")]:
             with self.assertRaises(ValueError):
                 graphics["verify"](invalid, live=True)
+
+    def test_https_checks_new_dom_and_rejects_almost_blank_frames(self):
+        def verify(data, url="https://example.com/"):
+            log = "\n".join(["UEFI entry reached", "ring3: fault-kill ok=true",
+                             "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                             *runner["REQUIRED"]["servo-https"],
+                             report(base64.b64encode(data)).replace("servo PNG", "servo base64")])
+            return runner["verify"]("servo-https", log.replace("https://example.com/", url))
+        sample = png("000000", shades=16)
+        self.assertEqual(verify(sample), sample)
+        with self.assertRaisesRegex(ValueError, "empty public page"):
+            verify(png())
+        with self.assertRaisesRegex(ValueError, "missing guest evidence"):
+            verify(sample, "http://example.com/")
+
+    def test_repeat_navigation_needs_the_intermediate_document(self):
+        data = png()
+        log = "\n".join(["UEFI entry reached", "ring3: fault-kill ok=true",
+                         "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                         *runner["REQUIRED"]["servo-navigation"],
+                         report(base64.b64encode(data)).replace("servo PNG", "servo base64")])
+        self.assertEqual(runner["verify"]("servo-navigation", log), data)
+        for marker in ("navigation 1", "navigation 2", "navigation 3", "next.html"):
+            with self.assertRaisesRegex(ValueError, "missing guest evidence"):
+                runner["verify"]("servo-navigation", log.replace(marker, ""))
 
     def test_live_suite_needs_an_actual_action_on_the_running_page(self):
         data = png()

@@ -18,19 +18,22 @@ SIZE = (320, 240)
 
 
 @contextlib.contextmanager
-def serve():
-    """Only expose the same three resources used in the local-file proof."""
+def serve(*, navigation=False):
+    """Serve just the allowlisted resources of the selected local test."""
     served = set()
+    files = FILES.copy()
+    if navigation:
+        files.update({"next.html": "text/html", "answer.txt": "text/plain"})
 
     class Page(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             filename = self.path.removeprefix("/")
-            if filename not in FILES:
+            if filename not in files:
                 self.send_error(404)
                 return
             data = (ROOT / filename).read_bytes()
             self.send_response(200)
-            self.send_header("Content-Type", FILES[filename] + "; charset=utf-8")
+            self.send_header("Content-Type", files[filename] + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -41,8 +44,8 @@ def serve():
         thread.start()
         try:
             yield
-            if set(FILES) != served:
-                raise ValueError("missing guest HTTP requests: " + str(set(FILES) - served))
+            if set(files) != served:
+                raise ValueError("missing guest HTTP requests: " + str(set(files) - served))
         finally:
             server.shutdown()
             thread.join()
@@ -110,7 +113,7 @@ def pixels(blob: bytes):
     return out, channels
 
 
-def verify(log: str, *, live=False):
+def verify(log: str, *, live=False, public=False):
     """Reassemble exactly one length- and SHA-checked guest result."""
     headers = re.findall(r"^\[app\] elf: servo (PNG|base64) (\d+) ([\da-f]{64})\r?$", log, re.M)
     if len(headers) != 1:
@@ -130,6 +133,16 @@ def verify(log: str, *, live=False):
     if live:
         blob = base64.b64decode(blob, validate=True)
     rgb, channels = pixels(bytes(blob))
+    if public:
+        # The public document can change its style. The guest has already
+        # checked its URL, title and body. Reject blank or transparent frames.
+        colors = set()
+        for i in range(0, len(rgb), channels):
+            if channels == 3 or rgb[i+3] == 255:
+                colors.add(bytes(rgb[i:i+3]))
+            if len(colors) >= 8:
+                return bytes(blob)
+        raise ValueError("empty public page")
     for x, y, color in ((6, 6, "101c34"), (30, 110, "1b3154"),
                         (55, 175, "50bd79"), (265, 175, "50bd79")):
         i = (SIZE[0] * y + x) * channels

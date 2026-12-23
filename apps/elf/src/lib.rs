@@ -231,6 +231,11 @@ pub fn smoke() -> Result<(), String> {
         } else if args[0] == "@servo-live" && args.len() == 1 {
             graphics::live_probe(&fs, fs_trace)?;
             0
+        } else if matches!(args[0].as_str(), "@servo-navigation" | "@servo-https")
+            && args.len() == 1
+        {
+            graphics::navigation_probe(&fs, fs_trace, args[0] == "@servo-https")?;
+            0
         } else if args[0] == "@offline" && args.len() > 1 {
             runtime::run_offline(&mut fs, &args[1..], fs_trace)?
         } else if args[0] == "@elf" {

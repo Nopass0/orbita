@@ -273,6 +273,21 @@ pub(crate) struct Driver {
 }
 
 impl Driver {
+    pub(crate) fn advance(&mut self, milliseconds: u32) -> Result<(), String> {
+        if milliseconds == 0 {
+            return Ok(());
+        }
+        self.vm.expires = None;
+        self.vm.slice_deadline =
+            Some(Instant::now() + Duration::from_millis(u64::from(milliseconds)));
+        let stopped = self.vm.resume(&mut self.regs);
+        self.vm.slice_deadline = None;
+        if let Some(code) = stopped? {
+            return Err(format!("Servo exited with status {code} between commands"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(mut fs: Store, args: &[String], trace: bool) -> Result<Self, String> {
         let permit = super::Permit::enter()?;
         let env = environment(&mut fs);
