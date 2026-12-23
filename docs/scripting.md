@@ -665,3 +665,16 @@ elf --offline --with zed /zed.app/libexec/zed-editor --system-specs
 отклоняется. `--input-as` и `--export-from` используют относительное
 имя в каталоге `/home` этого дерева. Для простых имён достаточно
 `--input` и `--export`. [Проверка сборки и границы поддержки](elf-runtime.md#сборка-проекта-в-гостевой-ос-через-cargo).
+
+### Исходники Node.js
+
+```sh
+ports install gcc
+ports install python3
+ports install node-source
+elf --offline --with gcc --with node-source python3 -B /node-v22.24.0/configure.py --ninja --without-npm --without-corepack --without-node-snapshot --without-node-code-cache --with-intl=none
+```
+
+Команда запускает подготовку сборки в памяти. После завершения процесса
+его временное дерево удаляется. Для проверки графа той же сборки есть
+[единый сценарий `node-configure`](elf-runtime.md#подготовка-nodejs-из-официального-архива).

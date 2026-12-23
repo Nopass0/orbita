@@ -32,7 +32,7 @@ def catalog(profiles):
         key, groups, length, digest, url = row.split()
         if set(groups.split(",")) & set(profiles):
             parts = urlparse(url)
-            if parts.scheme != "https" or parts.netloc not in {"dl-cdn.alpinelinux.org", "registry.npmjs.org", "distfiles.alpinelinux.org", "deb.debian.org", "github.com"}:
+            if parts.scheme != "https" or parts.netloc not in {"dl-cdn.alpinelinux.org", "registry.npmjs.org", "distfiles.alpinelinux.org", "deb.debian.org", "github.com", "nodejs.org"}:
                 raise ValueError("unexpected download endpoint")
             yield key, int(length), digest, url
 
@@ -68,6 +68,14 @@ def download(folder: Path, length: int, digest: str, url: str) -> Path:
 
 
 def script(suite: str):
+    if suite == "node-configure":
+        return ["gcc", "python3", "node-source"], [
+            ["@profile", "gcc", "python3", "node-source"],
+            ["@offline", "/usr/bin/python3", "-B", "/node-v22.24.0/configure.py", "--ninja",
+             "--without-npm", "--without-corepack", "--without-node-snapshot",
+             "--without-node-code-cache", "--with-intl=none"],
+            ["@offline", "/usr/bin/ninja", "-C", "/node-v22.24.0/out/Release", "-t", "query", "node"],
+        ]
     if suite == "gcc":
         return [suite], [
             ["@profile", suite],
@@ -222,7 +230,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
     raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS
-           or suite in ("chromium", "servo", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo"))
+           or suite in ("chromium", "servo", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure"))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -456,7 +464,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", *SERVO_PAGES, *SERVO_SESSIONS))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", *SERVO_PAGES, *SERVO_SESSIONS))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

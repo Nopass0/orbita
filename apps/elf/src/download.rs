@@ -25,6 +25,7 @@ pub fn location(url: &str) -> io::Result<(&str, &str)> {
             | "registry.npmjs.org"
             | "distfiles.alpinelinux.org"
             | "github.com"
+            | "nodejs.org"
             | "deb.debian.org"
     ) || path.is_empty()
         || path

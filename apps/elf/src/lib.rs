@@ -90,7 +90,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 args = rest;
             }
             [flag, name, rest @ ..] if flag == "--with" => {
-                if ports::entry(name).is_none() {
+                if name != "node-source" && ports::entry(name).is_none() {
                     return Err(format!("unknown tool profile: {name}"));
                 }
                 if !profiles.contains(&name.as_str()) { profiles.push(name.as_str()); }

@@ -254,7 +254,7 @@ Windows или Linux, других архитектур и серверного 
 | Компиляция внутри Orbita | `█░░░░░░░░░` **11% · 1/9** | [Подмножество C](docs/native-compiler.md) собрано в ORBEXEC и запущено в чистой ВМ. Отдельно проверена пересборка TinyCC из исходников. |
 | Приоритетные Rust-крейты | `██████░░░░` **60% · 3/5** | [Serde + Postcard](docs/rust-crate-ports.md) проверены в профилях `no_std + alloc` и upstream `std`; `serde_json` подтверждён с `std`. Rayon и wgpu не зачтены. |
 | Готовые программы Linux и Windows | `█████░░░░░` **50% · 1/2** | [Linux ELF x86‑64](docs/elf-runtime.md) через адаптер системных вызовов, включая Node.js и Bun. Поддержка PE/Win32 отсутствует. |
-| Полная сборка веб-платформ внутри Orbita | `░░░░░░░░░░` **0/5** | [Статус Node.js, Bun, Servo, V8 и Chromium](docs/web-ports.md). Отдельно проверены запуск бинарных выпусков в ELF-среде и сборка модулей `path`, `querystring`, `punycode` для QuickJS. Работает [каталог исходников](docs/ports-catalog.md). |
+| Полная сборка веб-платформ внутри Orbita | `░░░░░░░░░░` **0/5** | [Статус Node.js, Bun, Servo, V8 и Chromium](docs/web-ports.md). Отдельно проверены запуск бинарных выпусков в ELF-среде и сборка модулей `path`, `querystring`, `punycode` для QuickJS. Работает [каталог исходников](docs/ports-catalog.md). Из [дерева Node.js 22.24.0](docs/elf-runtime.md#подготовка-nodejs-из-официального-архива) внутри Orbita получены граф Ninja и первые библиотеки V8. |
 
 [Критерии этапов и как обновлять шкалы](docs/compatibility-progress.md) ·
 [Матрица языков и портов](docs/porting-matrix.md) ·

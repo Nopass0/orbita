@@ -687,3 +687,31 @@ Cargo сообщил 17,70 с, полная проверка от запуска
 `orbita-build pack-all --elf-smoke target/cargo.tgz` и
 `scripts/qemu-elf.py cargo` с путями к прошивке и собранным файлам.
 Для второго запуска замените `cargo` на `zed-spec`.
+
+## Подготовка Node.js из официального архива
+
+Профиль `node-source` содержит [исходники Node.js 22.24.0](https://nodejs.org/dist/v22.24.0/node-v22.24.0.tar.xz).
+Размер составляет 52 372 000 байт, SHA-256 в `apps/elf/ports.lock`
+сверен с [опубликованной суммой](https://nodejs.org/dist/v22.24.0/SHASUMS256.txt).
+Установщик проверяет оба поля перед распаковкой, ограничивает память
+декодера XZ и читает tar потоком. Для заголовка `linux/auxvec.h`
+профиль GCC дополнен `linux-headers`. Готовый пакет `nodejs` в список
+зависимостей сборки не входит.
+
+```mermaid
+flowchart LR
+    Cache["Архивы в /home/.ports или /pkg"] --> Check["Размер и SHA-256"]
+    Check --> Tree["GCC, Python, Ninja, дерево Node.js"]
+    Tree --> GYP["Python 3 запускает configure.py и GYP"]
+    GYP --> Build["out/Release/build.ninja"]
+    Build --> Query["ninja -t query node"]
+```
+
+Повторите [прогон](#воспроизводимый-прогон) с набором
+`node-configure` и 4096 МиБ. Python и Ninja выполняются без IP-сокетов.
+24 декабря 2026 года в WHPX с двумя vCPU конфигурация и запрос графа
+`node` завершились за 35,40 с. Отдельно в этой же конфигурации Ninja
+собрала архивы `libhistogram.a`, `libllhttp.a`, `libv8_libbase.a` и
+`libtorque_base.a`. При сборке зависимостей `node_main.o` команда
+`touch` завершилась с ошибкой. Проверка готового исполняемого файла
+Node.js из этих исходников остаётся открытой.

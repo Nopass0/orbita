@@ -11,6 +11,7 @@ libgcc node,bun,chromium,gcc,python3,rustc 81560 04f3467bc967e705221a843fe4d3de5
 libssl3 node,chromium,python3,rustc 384901 15d086380f44305b1d40ebed3baeaa27985a7db03045dc0c0e3f586baac71da6 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libssl3-3.5.10-r0.apk
 libstdc++ node,bun,chromium,gcc,python3,rustc 942558 939f7c99898f3e8154207a17f4acbe8bc40437e1bb1b43f5525620ca9e452a2e https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/libstdc++-14.2.0-r6.apk
 musl busybox,tcc,node,qjs,bun,chromium,gcc,python3,rustc 412387 359890bc7c4dc5fee7a85192de60a471c987e4664767288578beca60a44db2c8 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/musl-1.2.5-r13.apk
+linux-headers gcc 1682182 b0d7184f0e8d926961b82dff3d8a6a1f85db100dfc97e3fa1e6a25bbe9fd0f71 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/linux-headers-6.14.2-r0.apk
 musl-dev tcc,gcc,rustc 3428787 2ca496dd68c0b340b50cf9940bc2f3312eac8b56ec2d3284a621be6f0c09ffb1 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/musl-dev-1.2.5-r13.apk
 nghttp2-libs node,rustc 63198 d6ee515d30d703e94b55ef9c0a02aea053313f654acbd2c655d18e3907ecb66a https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/nghttp2-libs-1.69.0-r0.apk
 nodejs node 19385184 fd91e2e15c9bb9ac43a7d390624de691145a2410e0582b0eb150f110dd8211fc https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/nodejs-22.24.0-r0.apk
@@ -25,6 +26,7 @@ tcc-libs-static tcc 11383 2aab7f70b8f8918ebe431f9b77193a6f43b72c9206b0e5c7b35fe3
 zlib node,bun,chromium,gcc,python3,rustc 56274 a271d6491037f7037010ac98b40f7d2b81c733f425b20294ee771b6ed7571038 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/zlib-1.4-r0.apk
 zstd-libs node,chromium,gcc,rustc 347800 104620bbdad7095d3849b79c6b3acdff656c4699b83a6fba79adbe26e1cc65b6 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/zstd-libs-1.6.0-r1.apk
 bun bun 73191705 7d0f8c2642f7ccff84c2c71f950a6c2ba9e53762f4d5409781bd0bfea8a52e6b https://registry.npmjs.org/@oven/bun-linux-x64-musl-baseline/-/bun-linux-x64-musl-baseline-1.5.0.tgz
+node-source node-source 52372000 96126a642227a60dc2c2b30d8ded771141da9e126903618e6ce2a6ac6d452102 https://nodejs.org/dist/v22.24.0/node-v22.24.0.tar.xz
 tcc-source tcc-source 975222 fa807a4987e8867435fda584b89f6fa39e8f1ba1c029de97a486365f62f90463 https://distfiles.alpinelinux.org/distfiles/v3.22/tcc-f6385c05308f715bdd2c06336801193a21d69b50.tar.gz
 alsa-lib chromium 467605 adab6ff082d6e2536a27b27b545651a2d24851ba0a4125d812eab392699ac07a https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/alsa-lib-1.2.14-r0.apk
 aom-libs chromium 2928715 2b12c03d6c6ab6d073f0d411f68d38cfc1687c8fdc83b1cefb694310b9ad2296 https://dl-cdn.alpinelinux.org/alpine/v3.22/main/x86_64/aom-libs-3.12.1-r0.apk

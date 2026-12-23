@@ -92,6 +92,11 @@ impl Artifact {
         let reader = BufReader::with_capacity(65536, source);
         if self.url.ends_with(".deb") {
             crate::debian::unpack(tree, reader)
+        } else if self.url.ends_with(".tar.xz") {
+            // Validate the catalog length and hash before streaming the tar.
+            // Keep the dictionary budget independent of the file budget.
+            let decoder = lzma_rust2::XzReader::new_mem_limit(reader, false, 96 << 10);
+            tree.tar(BufReader::with_capacity(65536, decoder))
         } else {
             tree.archive(reader)
         }
@@ -213,7 +218,7 @@ pub fn list() {
 }
 
 pub fn install(profile: &str, from: Option<&Path>) -> Result<(), String> {
-    if profile != "tcc-source" {
+    if !matches!(profile, "tcc-source" | "node-source") {
         entry(profile).ok_or("unknown profile, use elf list")?;
     }
     fs::create_dir_all(CACHE).map_err(|e| format!("{CACHE}: {e}"))?;
@@ -310,11 +315,11 @@ fn dependency_union(profiles: &[&str]) -> Result<Vec<Artifact>, String> {
     let mut selected = Vec::new();
     let mut debian = None;
     for &profile in profiles {
-        if entry(profile).is_none() {
+        if profile != "node-source" && entry(profile).is_none() {
             return Err(format!("unknown profile: {profile}"));
         }
         let glibc = matches!(profile, "servo" | "zed");
-        if debian.replace(glibc).is_some_and(|old| old != glibc) {
+        if profile != "node-source" && debian.replace(glibc).is_some_and(|old| old != glibc) {
             return Err("cannot combine Debian glibc and Alpine musl in one root".into());
         }
         for p in packages(profile) {
@@ -367,6 +372,18 @@ mod tests {
     }
 
     #[test]
+    fn node_source_pulls_no_existing_node_or_v8_executable() {
+        let inputs = dependency_union(&["gcc", "python3", "node-source", "node-source"]).unwrap();
+        assert_eq!(inputs.iter().filter(|p| p.id == "node-source").count(), 1);
+        assert!(inputs.iter().any(|p| p.id == "python3"));
+        assert!(inputs.iter().any(|p| p.id == "g++"));
+        assert!(!inputs.iter().any(|p| p.id == "nodejs" || p.id == "node"));
+        let src = inputs.iter().find(|p| p.id == "node-source").unwrap();
+        assert!(src.url.ends_with("/node-v22.24.0.tar.xz"));
+        assert!(src.unpack(&mut Store::new(), &b"bad archive"[..]).is_err());
+    }
+
+    #[test]
     fn catalog_ids_hosts_and_integrity_fields_are_unambiguous() {
         let mut seen = std::collections::BTreeSet::new();
         for p in catalog() {
@@ -380,7 +397,7 @@ mod tests {
             assert!(
                 p.groups
                     .split(',')
-                    .all(|name| name == "tcc-source" || entry(name).is_some())
+                    .all(|name| matches!(name, "tcc-source" | "node-source") || entry(name).is_some())
             );
             assert!(seen.insert(p.id));
         }

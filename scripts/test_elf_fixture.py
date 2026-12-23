@@ -70,6 +70,15 @@ class PortableFixture(unittest.TestCase):
             self.assertLess(sum(p[1] for p in refs), 192 << 20)
             self.assertGreater(len(refs), 10)
 
+    def test_node_source_is_an_offline_build_input_without_prebuilt_node(self):
+        profiles, commands = fixture["script"]("node-configure")
+        refs = {p[0] for p in fixture["catalog"](profiles)}
+        self.assertTrue({"linux-headers", "g++", "python3", "ninja-build", "node-source"} <= refs)
+        self.assertFalse({"node", "nodejs", "v8"} & refs)
+        self.assertEqual(commands[0], ["@profile", *profiles])
+        self.assertTrue(all(c[0] == "@offline" for c in commands[1:]))
+        self.assertEqual(commands[-1][-3:], ["-t", "query", "node"])
+
     def test_native_build_checks_require_executing_new_outputs(self):
         for name, tool, target in [
             ("gcc", "/usr/bin/gcc", "/tmp/c-proof"),

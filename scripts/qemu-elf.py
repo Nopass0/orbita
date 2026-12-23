@@ -60,6 +60,8 @@ REQUIRED = {
     "python3": ["[app] Python script 42", "[app] elf: /usr/bin/python3 exit=0"],
     "rustc": ["[app] Rust from source 42", "[app] elf: /tmp/rust-proof exit=0",
               "[app] elf: /usr/bin/cargo exit=0"],
+    "node-configure": ["[app] elf: @profile exit=0", "configure completed successfully",
+                       "[app] node:", "[app] elf: @offline exit=0"],
     "cargo": ["[app] script interpreter first", "[app] script interpreter second",
               "[app] Cargo build script and path dependency 42", "[app] elf: @offline exit=0"],
     "zed-spec": ["[app] elf: @profile exit=0", "[app] Zed System Specs (from CLI):",
