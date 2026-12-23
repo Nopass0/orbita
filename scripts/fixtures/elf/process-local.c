@@ -2,17 +2,57 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 static const char *path = "/tmp/orbita.sock";
 static const char *alias = "/tmp/orbita.link";
+
+/* musl's installed headers include the syscall numbers, not linux/futex.h. */
+enum { LOCK_PI = 6, UNLOCK_PI = 7, TRYLOCK_PI = 8, PRIVATE = 128 };
+static volatile unsigned pi;
+
+static int futex(int op) {
+    return syscall(SYS_futex, &pi, op | PRIVATE, 0, NULL, NULL, 0);
+}
+
+static void *contender(void *unused) {
+    (void)unused;
+    if (futex(TRYLOCK_PI) != -1 || errno != EAGAIN) return (void *)1;
+    if (futex(LOCK_PI)) return (void *)2;
+    if ((pi & 0x3fffffffU) != (unsigned)syscall(SYS_gettid)) return (void *)3;
+    if (futex(UNLOCK_PI)) return (void *)4;
+    return NULL;
+}
+
+static int check_pi(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutex_t mutex;
+    if (pthread_mutexattr_init(&attr) ||
+        pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT) ||
+        pthread_mutex_init(&mutex, &attr) || pthread_mutexattr_destroy(&attr)) return 31;
+    if (pthread_mutex_lock(&mutex) || pthread_mutex_unlock(&mutex) ||
+        pthread_mutex_destroy(&mutex)) return 32;
+
+    pthread_t thread;
+    if (futex(LOCK_PI) || pi != (unsigned)syscall(SYS_gettid)) return 33;
+    if (pthread_create(&thread, NULL, contender, NULL)) return 34;
+    for (int i = 0; i < 1000 && !(pi & 0x80000000U); ++i) sched_yield();
+    if (!(pi & 0x80000000U) || futex(UNLOCK_PI)) return 35;
+    void *result;
+    if (pthread_join(thread, &result) || result || pi) return 36;
+    puts("PI futex ownership transferred");
+    return 0;
+}
 
 static int client(int server) {
     close(server);
@@ -73,5 +113,5 @@ int main(void) {
     int status;
     if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 7) return 16;
     puts("SIGCHLD and waitpid status 7");
-    return 0;
+    return check_pi();
 }

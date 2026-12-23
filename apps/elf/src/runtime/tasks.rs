@@ -3,6 +3,8 @@
 use super::{Instant, Machine, Registers, Result, SystemTime, UNIX_EPOCH};
 use std::{collections::VecDeque, time::Duration};
 
+mod pi;
+
 #[derive(Debug, Clone, Copy)]
 enum Block {
     Child(super::process::Wait),
@@ -26,6 +28,10 @@ enum Block {
     Futex {
         key: u64,
         mask: u32,
+        timeout: Option<Instant>,
+    },
+    Pi {
+        key: u64,
         timeout: Option<Instant>,
     },
 }
@@ -182,9 +188,14 @@ impl Tasks {
                     t.wait = None;
                     t.regs.rax = 0;
                 }
-                Some(Block::Futex {
-                    timeout: Some(d), ..
-                }) if d <= now => {
+                Some(
+                    Block::Futex {
+                        timeout: Some(d), ..
+                    }
+                    | Block::Pi {
+                        timeout: Some(d), ..
+                    },
+                ) if d <= now => {
                     t.wait = None;
                     t.regs.rax = (-110i64) as u64;
                 }
@@ -333,6 +344,15 @@ impl Machine<'_> {
         if mask == 0 {
             return Err(22);
         }
+        if matches!(method, 6 | 7 | 8 | 13) {
+            return self.pi_futex(key, method, timeout, op & 256 != 0);
+        }
+        if self.tasks.pending.iter().any(|t| {
+            matches!(t.wait, Some(Block::Pi { key: k, .. })
+                if key == k || (matches!(method, 3 | 4) && other == k))
+        }) {
+            return Err(22);
+        }
         match method {
             0 | 9 => {
                 if self.u32_at(key)? != n as u32 {
@@ -374,6 +394,7 @@ impl Machine<'_> {
         }
     }
     pub(super) fn exit_thread(&mut self, code: i32) {
+        self.release_pi();
         if self.clear_tid != 0 {
             let _ = self.vm.write(self.clear_tid, &[0; 4]);
             self.tasks.wake(self.clear_tid, 1, u32::MAX);
@@ -467,7 +488,7 @@ impl Machine<'_> {
                         Some(w.deadline.map_or(next, |v| v.min(next)))
                     }
                     Some(Block::Events(w)) => w.deadline,
-                    Some(Block::Futex { timeout, .. }) => timeout,
+                    Some(Block::Futex { timeout, .. } | Block::Pi { timeout, .. }) => timeout,
                     _ => None,
                 })
                 .chain(self.slice_deadline)
