@@ -22,7 +22,7 @@ SERVO_PAGES = {
     "servo-page": "file:///home/servo.html",
     "servo-http": "http://10.0.2.2:18165/servo.html",
 }
-SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https")
+SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
 
 
 def catalog(profiles):
@@ -136,6 +136,8 @@ def script(suite: str):
             ["/zed.app/bin/zed", "--version"],
             ["/zed.app/libexec/zed-editor", "--help"],
         ]
+    if suite == "servo-webm":
+        return ["servo-media"], [["@profile", "servo-media"], ["@servo-media"]]
     if suite == "servo-media":
         return [suite], [["@profile", suite], ["/servo/servoshell", "--version"]]
     if suite in SERVO_SESSIONS:
@@ -251,6 +253,9 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
             add("debug.trace", b"")
         if suite in ("servo-page", "servo-live"):
             for name in ("servo.html", "servo.css", "servo.js"):
+                add("home/" + name, (SERVO_FIXTURE / name).read_bytes())
+        if suite == "servo-webm":
+            for name in ("media.html", "orbit.webm"):
                 add("home/" + name, (SERVO_FIXTURE / name).read_bytes())
         if suite == "process-local":
             add("tmp/process-local.c", (ROOT / "scripts/fixtures/elf/process-local.c").read_bytes())

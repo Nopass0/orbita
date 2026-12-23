@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Orbita WebM test</title>
+<style>
+  body { margin: 0; background: #101c34 }
+  video { display: block; width: 320px; height: 180px; margin: 30px auto }
+</style>
+<video muted playsinline preload="auto"></video>
+<script>
+  const movie = document.querySelector("video")
+  movie.muted = true
+  window.playback = "pending"
+  window.ticks = 0
+  // Hold a decoded frame while the driver requests its PNG. Even a slow
+  // guest must capture two positions in this clip without seeking.
+  let next = 0.1
+  movie.addEventListener("timeupdate", () => {
+    window.ticks++
+    if (window.playback !== "playing" || movie.paused || movie.seeking ||
+        movie.ended || movie.readyState < 2 || !(movie.currentTime >= next)) return
+    movie.pause()
+    window.playback = "sample"
+  })
+  window.continuePlayback = () => {
+    next = movie.currentTime + 0.2
+    window.playback = "resuming"
+    movie.play().catch(e => { window.playback = e.name })
+  }
+  movie.addEventListener("playing", () => { window.playback = "playing" })
+  movie.addEventListener("error", () => { window.playback = "error" })
+  document.addEventListener("click", () => {
+    window.playback = "clicked"
+    movie.src = "orbit.webm"
+    movie.load()
+    movie.play().catch(e => { window.playback = e.name })
+  }, { once: true })
+</script>
+</html>

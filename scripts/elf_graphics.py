@@ -113,7 +113,7 @@ def pixels(blob: bytes):
     return out, channels
 
 
-def verify(log: str, *, live=False, public=False):
+def verify(log: str, *, live=False, public=False, media=False):
     """Reassemble exactly one length- and SHA-checked guest result."""
     headers = re.findall(r"^\[app\] elf: servo (PNG|base64) (\d+) ([\da-f]{64})\r?$", log, re.M)
     if len(headers) != 1:
@@ -133,6 +133,24 @@ def verify(log: str, *, live=False, public=False):
     if live:
         blob = base64.b64decode(blob, validate=True)
     rgb, channels = pixels(bytes(blob))
+    if media:
+        # The guest checks actual dimensions, playing state and two PNGs
+        # from different playback positions. Reject an empty video area
+        # even if a background, caption or browser chrome is visible.
+        markers = re.findall(
+            r"^\[app\] elf: Servo WebM two frames 160x90 ([1-9]\d{0,6}) ([1-9]\d{0,6})\r?$",
+            log, re.M)
+        if not live or len(markers) != 1 or abs(int(markers[0][0]) - int(markers[0][1])) < 100:
+            raise ValueError("invalid WebM playback positions")
+        colors = set()
+        for y in range(40, 200, 2):
+            for x in range(10, 310, 2):
+                i = (SIZE[0] * y + x) * channels
+                if channels == 3 or rgb[i+3] == 255:
+                    colors.add(bytes(rgb[i:i+3]))
+                if len(colors) >= 64:
+                    return bytes(blob)
+        raise ValueError("blank WebM frame")
     if public:
         # The public document can change its style. The guest has already
         # checked its URL, title and body. Reject blank or transparent frames.

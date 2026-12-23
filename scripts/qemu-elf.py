@@ -16,7 +16,7 @@ import time
 helper = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
 graphics = runpy.run_path(str(Path(__file__).with_name("elf_graphics.py")))
 SERVO_PAGES = ("servo-page", "servo-http")
-SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https")
+SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
 REQUIRED = {
     **{suite: ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
                "[app] elf: @servo-page exit=0"] for suite in SERVO_PAGES},
@@ -36,6 +36,8 @@ REQUIRED = {
                     "[app] elf: @servo-https exit=0"],
     "servo-media": ["[app] elf: @profile exit=0", "[app] elf: /servo/servoshell exit=0"],
     "probe": ["elf: probe only"],
+    "servo-webm": ["[app] elf: @profile exit=0", "[app] elf: WebDriver POST /session status=200",
+                   "[app] elf: Servo WebM two frames 160x90 ", "[app] elf: @servo-media exit=0"],
     "base": ["[app] Orbita build shell ready", "[app] JS sum 5050", "[app] TCC guest result 42",
              "[app] signal result 42", "[app] local IPC result 42", "[app] fd transfer verified",
              "[app] elf: /tmp/a exit=0"],
@@ -125,7 +127,8 @@ def verify(suite, log):
             r"(?m)^\[app\] mprotect transitions 2500 elapsed_us [1-9][0-9]{0,15}\r?$", log):
         raise ValueError("invalid guest memory timing")
     if suite in SERVO_PAGES or suite in SERVO_SESSIONS:
-        return graphics["verify"](log, live=suite in SERVO_SESSIONS, public=suite == "servo-https")
+        return graphics["verify"](log, live=suite in SERVO_SESSIONS,
+                                  public=suite == "servo-https", media=suite == "servo-webm")
 
 
 @contextlib.contextmanager

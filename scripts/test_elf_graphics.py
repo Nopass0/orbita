@@ -18,7 +18,7 @@ profile = runpy.run_path(str(scripts / "elf_profile.py"))
 runner = runpy.run_path(str(scripts / "qemu-elf.py"))
 
 
-def png(color="50bd79", extra=b"", method=0, shades=0):
+def png(color="50bd79", extra=b"", method=0, shades=0, video=False):
     def chunk(tag, payload):
         return (len(payload).to_bytes(4, "big") + tag + payload +
                 zlib.crc32(tag + payload).to_bytes(4, "big"))
@@ -27,6 +27,10 @@ def png(color="50bd79", extra=b"", method=0, shades=0):
     data[0] = method
     for i in range(shades):
         data[1+3*i:4+3*i] = bytes([i] * 3)
+    if video:
+        for i in range(80):
+            at = 100 * 961 + 1 + (50 + i * 2) * 3
+            data[at:at+3] = bytes([i, 42, 84])
     for x, y, rgb in ((6, 6, "101c34"), (30, 110, "1b3154"), (55, 175, color), (265, 175, color)):
         i = y * 961 + 1 + 3 * x
         data[i:i + 3] = bytes.fromhex(rgb)
@@ -59,15 +63,38 @@ class ServoProof(unittest.TestCase):
         self.assertEqual(len(ids), len(packages))
         self.assertTrue(baseline < ids)
         self.assertTrue({"deb-libvpx9", "deb-libopus0", "deb-gstreamer1_0-plugins-good"} <= ids - baseline)
-        profiles, commands = fixture["script"]("servo-media")
-        self.assertEqual(profiles, ["servo-media"])
-        self.assertEqual(commands[0], ["@profile", "servo-media"])
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(
-                fixture["archive"].__globals__, catalog=lambda _: []):
-            dst = Path(tmp) / "media.tgz"
-            fixture["archive"]("servo-media", dst, Path(tmp), False)
-            with tarfile.open(dst) as tar:
-                self.assertEqual(tar.getnames(), ["test.args"])
+        for suite in ("servo-media", "servo-webm"):
+            profiles, commands = fixture["script"](suite)
+            self.assertEqual(profiles, ["servo-media"])
+            self.assertEqual(commands[0], ["@profile", "servo-media"])
+            with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                    fixture["archive"].__globals__, catalog=lambda _: []):
+                dst = Path(tmp) / "media.tgz"
+                fixture["archive"](suite, dst, Path(tmp), False)
+                with tarfile.open(dst) as tar:
+                    items = {"test.args"}
+                    if suite == "servo-webm":
+                        items.update({"home/media.html", "home/orbit.webm"})
+                        self.assertEqual(commands[1], ["@servo-media"])
+                        clip = tar.extractfile("home/orbit.webm").read()
+                        self.assertIn(b"V_VP8", clip)
+                        self.assertIn(b"A_OPUS", clip)
+                        self.assertEqual(hashlib.sha256(clip).hexdigest(),
+                                         "3f7fc28adc725013f93b4fb1cd75f15f3d1ad6f8d475955cf2f05bc9f2043240")
+                    self.assertEqual(set(tar.getnames()), items)
+
+    def test_media_requires_different_positions_and_nonblank_video_pixels(self):
+        def verify(data, times):
+            marker = f"[app] elf: Servo WebM two frames 160x90 {times}\n"
+            log = marker + report(base64.b64encode(data)).replace("servo PNG", "servo base64")
+            return graphics["verify"](log, live=True, media=True)
+        sample = png(video=True)
+        self.assertEqual(verify(sample, "113 579"), sample)
+        for times in ("0 800", "333 333", "800 850", "none none"):
+            with self.assertRaisesRegex(ValueError, "playback positions"):
+                verify(sample, times)
+        with self.assertRaisesRegex(ValueError, "blank WebM"):
+            verify(png(shades=128), "110 460")
 
     def test_local_and_http_suites_exercise_the_same_engine(self):
         for suite in ("servo-page", "servo-http", "servo-live", "servo-navigation", "servo-https"):

@@ -263,6 +263,9 @@ pub fn smoke() -> Result<(), String> {
         } else if args[0] == "@servo-page" && args.len() == 2 {
             graphics::probe(&fs, &args[1], fs_trace)?;
             0
+        } else if args[0] == "@servo-media" && args.len() == 1 {
+            graphics::media_probe(&fs, fs_trace)?;
+            0
         } else if args[0] == "@servo-live" && args.len() == 1 {
             graphics::live_probe(&fs, fs_trace)?;
             0

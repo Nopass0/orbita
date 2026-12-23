@@ -9,6 +9,11 @@ use std::{
 const MAX_PNG: usize = 4 << 20;
 const OUTPUT: &str = "/home/servo.png";
 const TEST_URL: &str = "file:///home/servo.html";
+mod media;
+
+pub(super) fn media_probe(root: &Store, trace: bool) -> Result<(), String> {
+    media::run(root, trace)
+}
 
 /// An installed Servo release with a verified and unpacked userspace.
 /// Use [Servo::render] for one isolated frame or [Servo::start] to keep
