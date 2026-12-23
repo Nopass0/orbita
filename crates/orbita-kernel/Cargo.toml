@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+virgl-readback-smoke = ["orbita-hw/virgl-readback-smoke"]
 experimental-rtl816x = ["orbita-hw/experimental-rtl816x"]
 desktop-job-smoke = []
 desktop-calculator-smoke = []

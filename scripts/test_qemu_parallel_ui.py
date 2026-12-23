@@ -15,6 +15,17 @@ TIMING = ("Orbita OS: gui timings backend=gop frame_samples=256 frame_p95_ms=4.6
 
 
 class TimingReports(unittest.TestCase):
+    def test_cold_virgl_change_waits_for_a_complete_post_selection_sample(self):
+        wall = qmp["virgl_first_wall"]
+        marker = "Orbita OS: appearance theme=light lang=ru revision=1\r\n"
+        upload = "Orbita OS: virgl queue wall_uploads=1 wall_reuses=0\r\n"
+        idle = "Orbita OS: virgl queue wall_uploads=0 wall_reuses=0\r\n"
+        reuse = "Orbita OS: virgl queue wall_uploads=0 wall_reuses=3\r\n"
+        self.assertIsNone(wall(upload + marker + idle))
+        self.assertIsNone(wall(marker + upload.rstrip()))
+        self.assertEqual(wall(marker + idle + upload), upload.strip())
+        self.assertEqual(wall(upload + marker + reuse), reuse.strip())
+
     def test_diagonal_motion_reverses_and_returns_to_the_captured_title(self):
         trajectory = qmp["drag_offset"]
         self.assertEqual([trajectory(i, True) for i in range(0, 121, 30)],

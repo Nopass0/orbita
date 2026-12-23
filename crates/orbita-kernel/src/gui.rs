@@ -449,6 +449,46 @@ fn calibrate_tsc() -> f64 {
 
 // ------------------------------------------------------------------ GPU
 
+#[cfg(feature = "virgl-readback-smoke")]
+#[derive(Default)]
+struct ReadbackProbe {
+    scene: u32,
+    last: Option<(usize, [i32; 4])>,
+    disabled: bool,
+}
+
+#[cfg(feature = "virgl-readback-smoke")]
+impl ReadbackProbe {
+    fn inspect(&mut self, gpu: &mut VirtioGpu, ctx: u32, frame: &orbita_ui::gfx::Frame) {
+        if self.disabled || self.scene == 0 {
+            return;
+        }
+        let Some(photo) = frame.previews.iter().rev().find(|p| {
+            p.card[2] >= 1000 && p.card[3] >= 500
+                && frame.instances.get(p.position).is_some_and(|i| i.color0[3] >= 0.999)
+        }) else { return };
+        let key = (photo.identity, photo.card);
+        if self.last == Some(key) {
+            return;
+        }
+        self.last = Some(key);
+        // These exact colors come from scripts/fixtures/servo/{servo.css,servo.js}.
+        let markers = [0x101c34, 0x1b3154, 0x50bd79];
+        match gpu.probe_scene(ctx, self.scene, frame.width, frame.height, markers) {
+            Ok(info) => {
+                let [bg, css, js] = info.counts;
+                let (w, h) = photo.image.dimensions();
+                println!("Orbita OS: virgl proof page={}x{} bg={bg} css={css} js={js} card={}x{} source={w}x{h}",
+                    info.width, info.height, photo.card[2], photo.card[3]);
+            }
+            Err(error) => {
+                self.disabled = true;
+                println!("Orbita OS: virgl proof error {error}");
+            }
+        }
+    }
+}
+
 /// Адаптер драйвера virtio-gpu к трейту рендерера.
 struct VirglDevice {
     gpu: VirtioGpu,
@@ -457,6 +497,8 @@ struct VirglDevice {
     backing_upload_pending: bool,
     upload_drains: u64,
     throttle_drains: u64,
+    #[cfg(feature = "virgl-readback-smoke")]
+    probe: ReadbackProbe,
 }
 
 fn err<E: core::fmt::Debug>(e: E) -> String {
@@ -481,12 +523,23 @@ impl GpuDevice for VirglDevice {
         Ok(())
     }
     fn submit(&mut self, cmds: &[u32]) -> Result<(), String> {
+        // Retire completed submissions before pushing this one. Otherwise
+        // every third frame waits for itself even on an already idle GPU.
+        if self.frames_since_sync != 0 && !self.backing_upload_pending
+            && self.gpu.poll_complete().map_err(err)?
+        {
+            self.frames_since_sync = 0;
+        }
         self.gpu.submit_3d(self.ctx, cmds).map_err(err)
     }
     fn set_scanout(&mut self, res: u32, w: u32, h: u32) -> Result<(), String> {
         self.gpu.set_scanout(0, res, w, h).map_err(err)
     }
     fn present(&mut self, res: u32, w: u32, h: u32) -> Result<(), String> {
+        #[cfg(feature = "virgl-readback-smoke")]
+        {
+            self.probe.scene = res;
+        }
         self.gpu.flush(res, w, h).map_err(err)
     }
     fn finish(&mut self) -> Result<(), String> {
@@ -563,7 +616,12 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
         return None;
     }
     println!("Orbita OS: virgl context ready");
-    Some((VirglDevice { gpu, ctx: 1, frames_since_sync: 0, backing_upload_pending: false, upload_drains: 0, throttle_drains: 0 }, w, h))
+    Some((VirglDevice {
+        gpu, ctx: 1, frames_since_sync: 0, backing_upload_pending: false,
+        upload_drains: 0, throttle_drains: 0,
+        #[cfg(feature = "virgl-readback-smoke")]
+        probe: ReadbackProbe::default(),
+    }, w, h))
 }
 
 // ------------------------------------------------------------------ клавиатура
@@ -1238,6 +1296,10 @@ pub(crate) fn run(
                         false
                     }
                 };
+                #[cfg(feature = "virgl-readback-smoke")]
+                if updated {
+                    dev.probe.inspect(&mut dev.gpu, dev.ctx, desktop.ui.p.frame());
+                }
                 if !logged_first && updated {
                     virgl_active.set(true);
                     logged_first = true;
@@ -1314,11 +1376,12 @@ pub(crate) fn run(
                 let uploads = core::mem::take(&mut dev.upload_drains);
                 let throttles = core::mem::take(&mut dev.throttle_drains);
                 println!(
-                    "Orbita OS: virgl queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={} vertex_bytes={} command_words={} capture_pixels={} blur_pixels={} wall_uploads={} wall_reuses={}",
+                    "Orbita OS: virgl queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={} vertex_bytes={} command_words={} capture_pixels={} blur_pixels={} wall_uploads={} wall_reuses={} ready_batches={} reused_buffers={}",
                     r.stats.encode_ms, r.stats.queue_ms, r.stats.finish_ms, r.stats.instances, r.stats.captures,
                     q.queued, q.kicks, q.frame_drains, uploads, throttles, q.pressure_drains, q.sync_drains,
                     r.stats.vertex_bytes, r.stats.command_words, r.stats.capture_pixels, r.stats.blur_pixels,
                     wall_uploads, wall_reuses,
+                    q.ready_batches, q.reused_buffers,
                 );
             }
             // The interval report may already hold COM1 on an AP. Enqueue

@@ -142,6 +142,15 @@ def dispatch_durations(times):
     return values
 
 
+def virgl_first_wall(log):
+    """Wait for an acknowledged change and the matching GPU queue sample."""
+    _, marker, tail = log.partition("Orbita OS: appearance theme=light")
+    if marker:
+        for line in tail.splitlines(keepends=True):
+            if line.endswith("\n") and "virgl queue " in line and re.search(r"wall_(uploads|reuses)=[1-9]", line):
+                return line.strip()
+
+
 def runner_delays(wakeups, start, end):
     """Measure late wake-ups of the test process independently of QMP traffic."""
     delays = sorted(max(0., (b - a - .05) * 1000) for a, b in zip(wakeups, wakeups[1:])
@@ -614,6 +623,14 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                 offset = len(read_serial(serial))
                 click(x + 120 + control, y + 46 + 478)
                 wait(f"Orbita OS: appearance theme={mode}", offset)
+                if mode == "light":
+                    # The first procedural texture upload blocks the guest.
+                    # Observe the actual completion before clicking again,
+                    # and report the full cold frame outside warm samples.
+                    cold = wait_for(serial, 15, lambda s: virgl_first_wall(s[offset:]),
+                                    "VirGL cold wallpaper upload or reuse")
+                    print("VirGL first light frame interval", virgl_first_wall(cold[offset:]),
+                          flush=True)
             place((x + 216, y + 22), (x, y), 96)
             print("confirmed motion with relocated Settings controls", flush=True)
 
