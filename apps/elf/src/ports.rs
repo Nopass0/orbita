@@ -42,6 +42,7 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("bun", "/package/bin/bun"),
     ("chromium", "/usr/lib/chromium/chromium"),
     ("servo", "/servo/servoshell"),
+    ("servo-media", "/servo/servoshell"),
     ("zed", "/zed.app/bin/zed"),
     ("gcc", "/usr/bin/gcc"),
     ("g++", "/usr/bin/g++"),
@@ -85,7 +86,9 @@ fn packages(profile: &str) -> impl Iterator<Item = Artifact> + '_ {
         "cargo" => "rustc",
         other => other,
     };
-    catalog().filter(move |p| p.groups.split(',').any(|v| v == profile))
+    catalog().filter(move |p| {
+        p.groups.split(',').any(|v| v == profile || profile == "servo-media" && v == "servo")
+    })
 }
 impl Artifact {
     fn unpack(self, tree: &mut Store, source: impl Read) -> Result<(), String> {
@@ -287,15 +290,18 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
             tree.links.insert("/usr/bin/ninja".into(), "/usr/lib/ninja-build/bin/ninja".into());
         }
     }
-    if matches!(profile, "servo" | "zed") {
+    if matches!(profile, "servo" | "servo-media" | "zed") {
         // Debian uses a merged /usr layout. PT_INTERP has the traditional
         // /lib64 name, with its destination under /usr/lib64.
         for (old, target) in [("/lib64", "/usr/lib64"), ("/lib", "/usr/lib")] {
             tree.links.insert(old.into(), target.into());
         }
     }
-    if profile == "servo" {
+    if matches!(profile, "servo" | "servo-media") {
         graphics::prepare(tree)?;
+        if profile == "servo-media" {
+            graphics::media(tree)?;
+        }
     }
     if profile == "zed" && tree.file("/zed.app/libexec/zed-editor").is_err() {
         return Err("missing Zed editor executable".into());
@@ -318,7 +324,7 @@ fn dependency_union(profiles: &[&str]) -> Result<Vec<Artifact>, String> {
         if profile != "node-source" && entry(profile).is_none() {
             return Err(format!("unknown profile: {profile}"));
         }
-        let glibc = matches!(profile, "servo" | "zed");
+        let glibc = matches!(profile, "servo" | "servo-media" | "zed");
         if profile != "node-source" && debian.replace(glibc).is_some_and(|old| old != glibc) {
             return Err("cannot combine Debian glibc and Alpine musl in one root".into());
         }
@@ -402,7 +408,7 @@ mod tests {
             assert!(seen.insert(p.id));
         }
         for &(name, _) in PROGRAMS {
-            let crt = if matches!(name, "servo" | "zed") {
+            let crt = if matches!(name, "servo" | "servo-media" | "zed") {
                 "deb-libc6"
             } else {
                 "musl"
@@ -411,6 +417,20 @@ mod tests {
         }
         assert_eq!(packages("other").count(), 0);
     }
+    #[test]
+    fn media_is_opt_in_and_shares_the_verified_servo_runtime() {
+        let ordinary: std::collections::BTreeSet<_> = packages("servo").map(|p| p.id).collect();
+        let media: std::collections::BTreeSet<_> = packages("servo-media").map(|p| p.id).collect();
+        assert!(ordinary.is_subset(&media));
+        assert_eq!(entry("servo-media"), entry("servo"));
+        assert_eq!(dependency_union(&["servo-media", "servo"]).unwrap().len(), media.len());
+        for id in ["deb-libvpx9", "deb-libopus0", "deb-libvorbis0a",
+            "deb-gstreamer1_0-plugins-base", "deb-gstreamer1_0-plugins-good"] {
+            assert!(media.contains(id) && !ordinary.contains(id));
+        }
+        assert!(dependency_union(&["servo-media", "tcc"]).is_err());
+    }
+
     #[test]
     fn glibc_interpreter_uses_the_same_merged_usr_tree_as_its_dependencies() {
         let mut fs = Store::new();

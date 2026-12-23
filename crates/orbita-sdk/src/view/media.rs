@@ -25,6 +25,13 @@ pub fn audio_clear() {
     let _ = call(nr::MEDIA_SILENCE, 0, 0, 0, 0);
 }
 
+/// Return the current browser's pending output samples, excluding mixed DMA.
+/// A missing device or any process outside an active browser returns None.
+pub fn browser_audio_pending() -> Option<usize> {
+    let value = call(nr::BROWSER_AUDIO_PENDING, 0, 0, 0, 0);
+    (value != u64::MAX).then_some(value as usize)
+}
+
 #[test]
 fn audio_buffers_have_checked_lengths_and_supported_rates() {
     assert_eq!(nr::pcm_bytes(4096, 48000), Some(8192));

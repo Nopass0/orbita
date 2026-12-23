@@ -66,17 +66,28 @@ impl Servo {
     /// catalog archives are consumed. Extra files, overlay links and test
     /// commands cannot reach the engine. No installation or network access.
     pub fn from_fixture() -> Result<Self, String> {
+        Self::fixture("servo")
+    }
+
+    /// Load the optional verified `/pkg/servo-media.tgz` fixture. It must
+    /// include both the Servo base profile and the separate media packages.
+    pub fn from_media_fixture() -> Result<Self, String> {
+        Self::fixture("servo-media")
+    }
+
+    fn fixture(profile: &str) -> Result<Self, String> {
         if !cfg!(target_os = "orbita") {
             return Err("Servo is available only inside Orbita".into());
         }
-        let input = std::fs::File::open("/pkg/servo.tgz").map_err(|e| e.to_string())?;
+        let input =
+            std::fs::File::open(format!("/pkg/{profile}.tgz")).map_err(|e| e.to_string())?;
         if input.metadata().map_err(|e| e.to_string())?.len() > 192 << 20 {
             return Err("oversized Servo test package".into());
         }
         let mut source = Store::default();
         source.archive(std::io::BufReader::with_capacity(65536, input))?;
         let mut root = archive_inputs(source);
-        ports::load_fixture(&mut root, "servo")?;
+        ports::load_fixture(&mut root, profile)?;
         root.files.retain(|name, _| !name.starts_with("/archives/"));
         Ok(Self { root })
     }
@@ -84,11 +95,21 @@ impl Servo {
     /// Load the local `elf install servo` profile. Nothing is downloaded here.
     /// Unavailable on the development host.
     pub fn new() -> Result<Self, String> {
+        Self::installed("servo")
+    }
+
+    /// Load the local `elf install servo-media` profile, including pinned
+    /// WebM plugins. Missing or damaged media archives fail verification.
+    pub fn with_media() -> Result<Self, String> {
+        Self::installed("servo-media")
+    }
+
+    fn installed(profile: &str) -> Result<Self, String> {
         if !cfg!(target_os = "orbita") {
             return Err("Servo is available only inside Orbita".into());
         }
         let mut root = Store::new();
-        ports::load(&mut root, "servo")?;
+        ports::load(&mut root, profile)?;
         Ok(Self { root })
     }
 

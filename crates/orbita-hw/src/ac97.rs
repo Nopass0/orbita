@@ -37,6 +37,10 @@ impl Voice {
 struct Mixer(Vec<Voice>);
 
 impl Mixer {
+    fn pending(&self, pid: u32) -> usize {
+        self.0.iter().find(|v| v.pid == pid).map_or(0, |v| v.samples.len())
+    }
+
     fn enqueue(&mut self, pid: u32, rate: u32, bytes: &[u8]) -> bool {
         if !(8_000..=RATE).contains(&rate) || bytes.is_empty() || bytes.len() % 2 != 0
             || bytes.len() > 8192 { return false; }
@@ -136,6 +140,11 @@ impl Ac97 {
         self.mixer.enqueue(pid, rate, bytes)
     }
 
+    /// Samples owned by this process and not yet mixed into DMA buffers.
+    pub fn pending(&self, pid: u32) -> usize {
+        self.mixer.pending(pid)
+    }
+
     /// Discard one client's unplayed input. At most 50 ms is already mixed.
     pub fn clear(&mut self, pid: u32) {
         self.mixer.0.retain(|v| v.pid != pid);
@@ -207,6 +216,17 @@ mod tests {
         assert!(m.fill(&mut buf, 0));
         assert!(buf.iter().all(|&v| v == 0));
         assert!(!m.fill(&mut buf, 256));
+    }
+
+    #[test]
+    fn output_delay_counts_only_the_requested_clients_remaining_samples() {
+        let mut m = Mixer::default();
+        assert_eq!(m.pending(1), 0);
+        assert!(m.enqueue(1, 48000, &vec![0; 1200]));
+        assert!(m.enqueue(2, 24000, &vec![0; 1000]));
+        assert_eq!((m.pending(1), m.pending(2), m.pending(3)), (600, 500, 0));
+        assert!(m.fill(&mut [0; SAMPLES], 80));
+        assert_eq!((m.pending(1), m.pending(2), m.pending(3)), (120, 260, 0));
     }
 
     #[test]

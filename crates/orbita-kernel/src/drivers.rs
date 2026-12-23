@@ -61,6 +61,10 @@ pub(crate) fn pcm_clear(pid: u32) {
     if let Some(dev) = PCM.lock().as_mut() { dev.clear(pid); }
 }
 
+pub(crate) fn pcm_pending(pid: u32) -> Option<usize> {
+    PCM.lock().as_ref().map(|dev| dev.pending(pid))
+}
+
 pub(crate) fn pcm_poll(volume: f32) {
     use core::sync::atomic::{AtomicBool, Ordering};
     static REPORTED: AtomicBool = AtomicBool::new(false);

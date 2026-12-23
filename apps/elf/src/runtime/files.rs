@@ -4,8 +4,13 @@ use super::{
     locks::{Record, Request},
 };
 use crate::store::{self, Bytes};
-use std::{borrow::Cow, cell::Cell, rc::Rc};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
+mod audio;
 mod directory;
 mod namespace;
 
@@ -14,6 +19,7 @@ pub(super) struct Descriptor {
     pub(super) path: String,
     offset: Rc<Cell<usize>>,
     directory: Option<directory::Cursor>,
+    audio: Option<Rc<RefCell<audio::Output>>>,
     flags: Rc<Cell<u64>>,
     pub(super) cloexec: bool,
     pub(super) lock: Option<Rc<super::locks::Lease>>,
@@ -28,10 +34,14 @@ impl Descriptor {
             cloexec: flags & CLOEXEC != 0,
             lock: None,
             directory: None,
+            audio: None,
         }
     }
     pub(super) fn status(&self) -> u64 {
         self.flags.get()
+    }
+    pub(super) fn audio_id(&self) -> Option<usize> {
+        self.audio.as_ref().map(|output| output.borrow().id())
     }
     pub(super) fn release_pid(&self, pid: u64) {
         if let Some(lock) = &self.lock {
@@ -153,6 +163,9 @@ impl Machine<'_> {
         self.fds.get(&n).ok_or(9)
     }
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
+        if self.fd(fd)?.audio.is_some() {
+            return Err(9);
+        }
         let key = self.fd(fd)?.current_path();
         if let Some(data) = self.fs.files.get(key.as_ref()) {
             return Ok(data.clone());
@@ -182,12 +195,16 @@ impl Machine<'_> {
     }
     fn open(&mut self, dir: i32, name: u64, flags: u64, mode: u64) -> Result<u64> {
         let raw = self.vm.string(name)?;
-        let key = self.fs.resolve(&self.key(dir, &raw)?)?;
+        let path = self.key(dir, &raw)?;
+        let key = self.fs.resolve(&path)?;
         if key == "/proc/meminfo" {
             super::system::refresh(&mut self.fs);
         }
         if self.trace {
             println!("elf: open {key} flags={flags:x}")
+        }
+        if path == audio::PATH || key == audio::PATH {
+            return self.open_audio(flags);
         }
         if self.domain.contains(&key) {
             return Err(if flags & 192 == 192 { 17 } else { 6 });
@@ -280,6 +297,12 @@ impl Machine<'_> {
         Ok(size as u64)
     }
     fn write(&mut self, n: i32, at: u64, want: u64, pos: Option<usize>) -> Result<u64> {
+        if let Some(output) = self.fds.get(&n).and_then(|d| d.audio.as_ref()) {
+            if pos.is_some() {
+                return Err(29);
+            }
+            return output.borrow_mut().write(&self.vm, at, want);
+        }
         let data = self.vm.read(at, want.min(MAX_IO as u64) as usize)?;
         if self.events.has(n) {
             return self.events.write(n, &data, self.family.pid() as u32);
@@ -364,7 +387,10 @@ impl Machine<'_> {
         } else {
             self.unfollowed(key)?
         };
-        let (mode, size) = if name == "anon_inode:[socket]" || self.domain.contains(&name) {
+        let (mode, size) = if name == audio::PATH {
+            self.audio_permission()?;
+            (0o20200, 0)
+        } else if name == "anon_inode:[socket]" || self.domain.contains(&name) {
             (0o140777, 0)
         } else if name == "anon_inode:[pipe]" {
             (0o10600, 0)
@@ -458,6 +484,10 @@ impl Machine<'_> {
                 };
                 desc.flags.set((desc.status() & !0x800) | nonblocking);
                 Ok(0)
+            }
+            16 if self.fds.get(&fd).is_some_and(|d| d.audio.is_some()) => {
+                let output = self.fd(fd)?.audio.as_ref().ok_or(9)?.clone();
+                output.borrow_mut().ioctl(&mut self.vm, b as u32, c)
             }
             16 => Err(25),
             17 => self.read(fd, b, c, Some(d as usize)),
@@ -581,6 +611,9 @@ impl Machine<'_> {
             83 | 258 => {
                 let (dir, p, mode) = if n == 83 { (CWD, a, b) } else { (fd, b, c) };
                 let key = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
+                if key == audio::PATH {
+                    return Err(13);
+                }
                 if !self.fs.dirs.contains(store::parent(&key)) {
                     return Err(2);
                 }
@@ -653,6 +686,9 @@ impl Machine<'_> {
                 }
                 let (dir, p) = if n == 88 { (CWD, b) } else { (b as i32, c) };
                 let link = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
+                if link == audio::PATH {
+                    return Err(13);
+                }
                 if !self.fs.dirs.contains(store::parent(&link)) {
                     return Err(2);
                 }

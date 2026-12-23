@@ -605,6 +605,20 @@ fn environment(fs: &mut Store) -> Vec<String> {
     // and blocking the first media features behind a scanner pipe.
     if fs.files.contains_key("/servo/servoshell") {
         env.push("GST_REGISTRY_FORK=no");
+        if fs
+            .files
+            .contains_key("/usr/lib/orbita/gstreamer-1.0/libgstapp.so")
+        {
+            env.extend([
+                "GST_PLUGIN_SYSTEM_PATH_1_0=/usr/lib/orbita/gstreamer-1.0",
+                "GST_PLUGIN_PATH_1_0=",
+                // ORC's JIT publishes instructions through simultaneous
+                // RW and RX aliases. The ELF overlay currently maps copies.
+                // Use the plugins' upstream C implementations until guest
+                // file-backed aliases share the same physical pages.
+                "ORC_CODE=backup",
+            ]);
+        }
     }
     let mut env = env.into_iter().map(String::from).collect();
     crate::toolchain::environment(fs, &mut env);
@@ -679,6 +693,36 @@ fn execute(
 #[cfg(test)]
 mod environment_tests {
     use super::*;
+
+    #[test]
+    fn only_a_servo_media_overlay_selects_the_checked_plugins_and_portable_orc_code() {
+        let mut fs = Store::new();
+        fs.insert("/usr/lib/orbita/gstreamer-1.0/libgstapp.so", vec![7]);
+        assert!(
+            !environment(&mut fs)
+                .iter()
+                .any(|v| v.starts_with("GST_") || v.starts_with("ORC_"))
+        );
+        fs.insert("/servo/servoshell", vec![1]);
+        let values = environment(&mut fs);
+        for expected in [
+            "GST_REGISTRY_FORK=no",
+            "GST_PLUGIN_SYSTEM_PATH_1_0=/usr/lib/orbita/gstreamer-1.0",
+            "GST_PLUGIN_PATH_1_0=",
+            "ORC_CODE=backup",
+        ] {
+            assert!(values.iter().any(|item| item == expected));
+        }
+        fs.files
+            .remove("/usr/lib/orbita/gstreamer-1.0/libgstapp.so");
+        let values = environment(&mut fs);
+        assert!(values.iter().any(|v| v == "GST_REGISTRY_FORK=no"));
+        assert!(
+            !values
+                .iter()
+                .any(|v| v.starts_with("GST_PLUGIN") || v.starts_with("ORC_"))
+        );
+    }
 
     #[test]
     fn software_egl_is_selected_only_for_an_overlay_with_mesa() {

@@ -52,6 +52,23 @@ def archive(files):
 
 
 class ServoProof(unittest.TestCase):
+    def test_media_profile_excludes_the_local_test_page_from_browser_packages(self):
+        baseline = {p[0] for p in fixture["catalog"](["servo"])}
+        packages = list(fixture["catalog"](["servo-media"]))
+        ids = {p[0] for p in packages}
+        self.assertEqual(len(ids), len(packages))
+        self.assertTrue(baseline < ids)
+        self.assertTrue({"deb-libvpx9", "deb-libopus0", "deb-gstreamer1_0-plugins-good"} <= ids - baseline)
+        profiles, commands = fixture["script"]("servo-media")
+        self.assertEqual(profiles, ["servo-media"])
+        self.assertEqual(commands[0], ["@profile", "servo-media"])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                fixture["archive"].__globals__, catalog=lambda _: []):
+            dst = Path(tmp) / "media.tgz"
+            fixture["archive"]("servo-media", dst, Path(tmp), False)
+            with tarfile.open(dst) as tar:
+                self.assertEqual(tar.getnames(), ["test.args"])
+
     def test_local_and_http_suites_exercise_the_same_engine(self):
         for suite in ("servo-page", "servo-http", "servo-live", "servo-navigation", "servo-https"):
             profiles, commands = fixture["script"](suite)

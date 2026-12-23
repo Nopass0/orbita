@@ -19,6 +19,11 @@ enum Block {
         request: super::locks::Request,
     },
     Events(super::events::Waiting),
+    Audio {
+        fd: i32,
+        id: usize,
+        retry: Instant,
+    },
     LocalIo {
         fd: i32,
         endpoint: usize,
@@ -154,6 +159,14 @@ impl Tasks {
                         t.regs.rax = result.unwrap_or_else(|e| (-i64::from(e)) as u64);
                     }
                 }
+                Some(Block::Audio { fd, id, retry }) => {
+                    if fds.get(&fd).and_then(|d| d.audio_id()) != Some(id) {
+                        t.wait = None;
+                        t.regs.rax = (-9i64) as u64;
+                    } else if first.is_none() && now >= retry {
+                        first = Some(i);
+                    }
+                }
                 Some(Block::LocalIo { fd, endpoint, mask }) => {
                     if let Some(ready) = events.local_ready(fd, endpoint) {
                         // Keep the original syscall number and arguments
@@ -234,6 +247,17 @@ impl Machine<'_> {
         }
         if flags & 0x40 != 0 || !self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 == 0) {
             return false;
+        }
+        if let Some(id) = self.fds.get(&fd).and_then(|d| d.audio_id()) {
+            if !matches!(n, 1 | 20) {
+                return false;
+            }
+            self.tasks.wait = Some(Block::Audio {
+                fd,
+                id,
+                retry: Instant::now() + Duration::from_millis(4),
+            });
+            return true;
         }
         let Some(endpoint) = self.events.local_endpoint(fd) else {
             return false;
@@ -456,7 +480,8 @@ impl Machine<'_> {
                 &self.fds,
             ) {
                 let t = self.tasks.pending.remove(i).unwrap();
-                self.tasks.retry_io = matches!(t.wait, Some(Block::LocalIo { .. }));
+                self.tasks.retry_io =
+                    matches!(t.wait, Some(Block::LocalIo { .. } | Block::Audio { .. }));
                 self.tid = t.tid;
                 self.local = t.local;
                 self.clear_tid = t.clear_tid;
@@ -483,6 +508,7 @@ impl Machine<'_> {
                     Some(Block::Child(_)) => None,
                     Some(Block::Signal { deadline, .. }) => deadline,
                     Some(Block::Sleep(d)) => Some(d),
+                    Some(Block::Audio { retry, .. }) => Some(retry),
                     Some(Block::Events(w)) if self.events.has_socket() => {
                         let next = now + Duration::from_millis(1);
                         Some(w.deadline.map_or(next, |v| v.min(next)))

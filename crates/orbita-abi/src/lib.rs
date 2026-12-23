@@ -714,6 +714,25 @@ pub mod nr {
     pub const CONTEXT_RUN: u64 = 182;
     /// Commit, protect or unmap private user pages. See [`crate::context`].
     pub const USER_PAGES: u64 = 183;
+    /// Return the calling browser's queued mono samples, excluding mixed DMA
+    /// buffers. All arguments must be zero. Unavailable returns u64::MAX.
+    pub const BROWSER_AUDIO_PENDING: u64 = 184;
+
+    /// Only a live registered browser workspace may use the browser output.
+    /// This does not grant access to samples, recording or video surfaces.
+    pub fn browser_audio_allowed(active: bool, workspace: Option<&str>, closed: bool) -> bool {
+        active && !closed && workspace == Some("browser")
+    }
+
+    #[test]
+    fn browser_audio_is_separate_from_general_workspace_access() {
+        assert!(browser_audio_allowed(true, Some("browser"), false));
+        assert!(!browser_audio_allowed(false, Some("browser"), false));
+        assert!(!browser_audio_allowed(true, Some("browser"), true));
+        for name in [None, Some("editor"), Some("video"), Some("terminal"), Some("browserX")] {
+            assert!(!browser_audio_allowed(true, name, false));
+        }
+    }
     /// Length of one bounded audio buffer, after checking count and sample rate.
     pub const fn pcm_bytes(count: u64, rate: u64) -> Option<usize> {
         if count == 0 || count > 4096 || rate < 8000 || rate > 48000 {

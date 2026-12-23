@@ -263,6 +263,17 @@ fn parse(mut reply: Vec<u8>) -> Option<(u16, Vec<u8>)> {
     }
 }
 
+fn replaces_page(method: &str, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/session/") else {
+        return false;
+    };
+    match (method, rest.split_once('/')) {
+        ("DELETE", None) => !rest.is_empty(),
+        ("POST", Some((id, "url" | "back" | "forward" | "refresh"))) => !id.is_empty(),
+        _ => false,
+    }
+}
+
 pub(crate) struct Driver {
     vm: Machine<'static>,
     regs: Registers,
@@ -311,6 +322,14 @@ impl Driver {
         json: &str,
     ) -> Result<(u16, Vec<u8>), String> {
         self.bridge.submit(method, path, json)?;
+        // Navigation can block on network I/O before the previous document
+        // closes its sink. Do not leave an old PCM tail running then.
+        if cfg!(target_os = "orbita")
+            && replaces_page(method, path)
+            && self.vm.fds.values().any(|d| d.audio_id().is_some())
+        {
+            orbita_sdk::view::media::audio_clear();
+        }
         let seconds = if !self.started {
             120
         } else if path.ends_with("/url") {
@@ -333,6 +352,19 @@ impl Driver {
 mod tests {
     use super::*;
     use crate::runtime::events::IN;
+
+    #[test]
+    fn navigation_flushes_pcm_but_queries_and_pointer_actions_keep_it() {
+        for action in ["url", "back", "forward", "refresh"] {
+            assert!(replaces_page("POST", &format!("/session/ab/{action}")));
+        }
+        assert!(replaces_page("DELETE", "/session/ab"));
+        assert!(!replaces_page("DELETE", "/session/ab/actions"));
+        assert!(!replaces_page("GET", "/session/ab/url"));
+        for action in ["actions", "execute/sync", "element/foo/url", "url/extra"] {
+            assert!(!replaces_page("POST", &format!("/session/ab/{action}")));
+        }
+    }
 
     fn address() -> SocketAddr {
         (Ipv4Addr::LOCALHOST, PORT).into()

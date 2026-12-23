@@ -520,6 +520,7 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
     let Some(b) = guard.as_mut().filter(|b| b.owner == live_pid()) else {
         return u64::MAX;
     };
+    let browser_audio = nr::browser_audio_allowed(b.workspace, b.workspace_name, b.inbox.closed());
     match op {
         nr::WORKSPACE_SHOW if r.a1 | r.a2 | r.a3 | r.a4 == 0 && b.workspace_name.is_some()
             && !b.workspace && b.window.is_none() && b.view.is_none() => {
@@ -542,14 +543,17 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             let packet = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
             if b.exchange.reply(packet) { 0 } else { u64::MAX }
         }
-        nr::MEDIA_AUDIO if b.media && !b.inbox.closed() && r.a4 == 0 => {
+        nr::BROWSER_AUDIO_PENDING if browser_audio && r.a1 | r.a2 | r.a3 | r.a4 == 0 => {
+            crate::drivers::pcm_pending(b.owner).map_or(u64::MAX, |n| n as u64)
+        }
+        nr::MEDIA_AUDIO if (b.media || browser_audio) && !b.inbox.closed() && r.a4 == 0 => {
             let Some(n) = nr::pcm_bytes(r.a2, r.a3) else { return u64::MAX };
             if !user_range_ok(r.a1, n as u64) { return u64::MAX; }
             // SAFETY: stopped caller, bounded range. The mixer immediately copies it.
             let bytes = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, n) };
             if crate::drivers::pcm_push(b.owner, r.a3 as u32, bytes) { 0 } else { u64::MAX }
         }
-        nr::MEDIA_SILENCE if b.media && r.a1 | r.a2 | r.a3 | r.a4 == 0 => {
+        nr::MEDIA_SILENCE if (b.media || browser_audio) && r.a1 | r.a2 | r.a3 | r.a4 == 0 => {
             crate::drivers::pcm_clear(b.owner);
             0
         }

@@ -34,6 +34,7 @@ REQUIRED = {
     "servo-https": ["[app] elf: @profile exit=0", "[app] elf: WebDriver POST /session status=200",
                     "[app] elf: Servo navigation 1 ready https://example.com/",
                     "[app] elf: @servo-https exit=0"],
+    "servo-media": ["[app] elf: @profile exit=0", "[app] elf: /servo/servoshell exit=0"],
     "probe": ["elf: probe only"],
     "base": ["[app] BusyBox from Orbita", "[app] JS sum 5050", "[app] TCC guest result 42",
              "[app] signal result 42", "[app] local IPC result 42", "[app] fd transfer verified",

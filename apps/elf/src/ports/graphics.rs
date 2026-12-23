@@ -58,9 +58,91 @@ pub(super) fn prepare(tree: &mut Store) -> Result<(), String> {
     Ok(())
 }
 
+const PLUGINS: &[&str] = &[
+    "adder",
+    "alpha",
+    "app",
+    "audioconvert",
+    "audiomixer",
+    "audioparsers",
+    "audiorate",
+    "audioresample",
+    "autodetect",
+    "coreelements",
+    "deinterlace",
+    "isomp4",
+    "matroska",
+    "ogg",
+    "opus",
+    "ossaudio",
+    "pbtypes",
+    "playback",
+    "rawparse",
+    "typefindfunctions",
+    "videobox",
+    "videoconvertscale",
+    "videocrop",
+    "videofilter",
+    "videorate",
+    "volume",
+    "vorbis",
+    "vpx",
+    "wavparse",
+];
+const DEBIAN_PLUGINS: &str = "/usr/lib/x86_64-linux-gnu/gstreamer-1.0";
+const MEDIA_PLUGINS: &str = "/usr/lib/orbita/gstreamer-1.0";
+
+/// Register only plugins with a complete verified dependency set. Linking
+/// their existing byte buffers keeps the overlay independent of the host.
+pub(super) fn media(tree: &mut Store) -> Result<(), String> {
+    let mut verified = Vec::with_capacity(PLUGINS.len());
+    for plugin in PLUGINS {
+        let name = format!("libgst{plugin}.so");
+        let data = tree
+            .files
+            .get(&format!("{DEBIAN_PLUGINS}/{name}"))
+            .filter(|data| data.starts_with(b"\x7fELF"))
+            .ok_or_else(|| format!("missing media plugin {name}"))?;
+        verified.push((format!("{MEDIA_PLUGINS}/{name}"), data.clone()));
+    }
+    tree.mkdir_all(MEDIA_PLUGINS);
+    tree.files.extend(verified);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_plugins_require_a_complete_set_and_share_the_library_bytes() {
+        let mut fs = Store::new();
+        assert!(media(&mut fs).is_err());
+        for name in PLUGINS {
+            fs.insert(
+                &format!("{DEBIAN_PLUGINS}/libgst{name}.so"),
+                b"\x7fELF".to_vec(),
+            );
+        }
+        fs.insert(
+            &format!("{DEBIAN_PLUGINS}/libgstextra.so"),
+            b"\x7fELF".to_vec(),
+        );
+        let entry = format!("{DEBIAN_PLUGINS}/libgstvpx.so");
+        fs.insert(&entry, b"broken".to_vec());
+        assert!(media(&mut fs).is_err());
+        assert!(!fs.dirs.contains(MEDIA_PLUGINS));
+        fs.insert(&entry, b"\x7fELF".to_vec());
+        media(&mut fs).unwrap();
+        assert!(
+            !fs.files
+                .contains_key(&format!("{MEDIA_PLUGINS}/libgstextra.so"))
+        );
+        assert!(std::rc::Rc::ptr_eq(
+            &fs.files[&entry],
+            &fs.files[&format!("{MEDIA_PLUGINS}/libgstvpx.so")]
+        ));
+    }
 
     #[test]
     fn ca_bundle_is_stable_and_rejects_extra_or_replaced_trust_roots() {
