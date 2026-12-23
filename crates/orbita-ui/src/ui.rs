@@ -410,8 +410,22 @@ impl Default for Look {
     }
 }
 
+/// Menus have to remain legible across both a document and the wallpaper.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct PopupSurface {
+    pub radius: f32,
+    pub opacity: f32,
+}
+
+impl Default for PopupSurface {
+    fn default() -> Self {
+        Self { radius: 14., opacity: 0.96 }
+    }
+}
+
 /// Контекст интерфейса на кадр.
 pub struct Ui {
+    pub(crate) popup_surface: PopupSurface,
     pub(crate) files: crate::shell::transfer::DragState,
     /// Рисовальщик.
     pub p: Painter,
@@ -466,6 +480,7 @@ impl Ui {
     /// Создаёт контекст с тёмной темой.
     pub fn new() -> Ui {
         Ui {
+            popup_surface: PopupSurface::default(),
             p: Painter::new(),
             files: Default::default(),
             theme: tokens::DARK,
@@ -797,8 +812,8 @@ impl Ui {
         }
     }
 
-    /// Стиль плотного стекла меню и тостов (`ob-menu`, `ob-toast`).
-    pub fn menu_style(&self) -> GlassStyle {
+    /// Desktop material used by the dock and the window frame.
+    pub(crate) fn layer_style(&self) -> GlassStyle {
         let t = &self.theme;
         GlassStyle {
             blur: blur::LG * self.look.blur,
@@ -807,6 +822,20 @@ impl Ui {
             border: Color::TRANSPARENT,
             highlight: t.glass_highlight,
             noise: if self.look.noise { noise::DEFAULT } else { 0.0 },
+        }
+    }
+
+    /// Theme-coloured floating surfaces for popups, notifications and the calendar.
+    pub fn menu_style(&self) -> GlassStyle {
+        let t = &self.theme;
+        let opacity = self.popup_surface.opacity;
+        GlassStyle {
+            blur: if opacity >= 1. { 0. } else { blur::MD * self.look.blur },
+            saturate: 1.,
+            fill: t.surface_overlay.with_alpha(opacity),
+            border: t.stroke_default,
+            highlight: Color::TRANSPARENT,
+            noise: 0.,
         }
     }
 
@@ -1234,7 +1263,7 @@ impl Ui {
     }
 
     /// Пункт меню-поповера; возвращает true при клике.
-    fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32, keyboard_focus: bool) -> bool {
+    fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32, keyboard_focus: bool, gutter: bool) -> bool {
         let resp = self.interact(id, r);
         let t = self.theme;
         let h = if item.disabled { 0.0 } else { self.hover_t(id, resp.hovered || keyboard_focus) };
@@ -1248,12 +1277,13 @@ impl Ui {
         let mut x = r.x + 12.0;
         if item.checked {
             self.icon(Icon::ICheck, Rect::new(x, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), t.accent_text);
-            x += 28.0;
         } else if let Some(i) = item.icon {
             self.icon(i, Rect::new(x, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0), ic);
+        }
+        if gutter || item.checked || item.icon.is_some() {
             x += 30.0;
         }
-        self.p.text_in(Rect::new(x, r.y, r.right() - x - kbd_w - 12.0, r.h), &text::BODY_MD, &item.label, fg, 0.0);
+        self.p.text_in(Rect::new(x, r.y, (r.right() - x - kbd_w - 12.).max(0.), r.h), &text::BODY_MD, &item.label, fg, 0.0);
         if let Some(k) = item.kbd {
             let st = tokens::TextStyle { face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0 };
             self.p.text_in(Rect::new(r.right() - kbd_w - 12.0, r.y, kbd_w, r.h), &st, k, t.ink_muted, 1.0);
@@ -1274,13 +1304,14 @@ impl Ui {
         let mut label_w: f32 = 0.0;
         let mut kbd_w: f32 = 0.0;
         let mut h = 12.0_f32;
+        let gutter = self.app_popup_live.is_none() && popup.items.iter().any(|it| it.checked || it.icon.is_some());
         for it in &popup.items {
             if it.separator {
                 h += 9.0;
                 continue;
             }
             h += 36.0;
-            let extra = if it.icon.is_some() || it.checked { 30.0 } else { 0.0 };
+            let extra = if gutter || it.icon.is_some() || it.checked { 30.0 } else { 0.0 };
             label_w = math::max(label_w, self.p.measure(&text::BODY_MD, &it.label) + extra);
             if let Some(k) = it.kbd {
                 kbd_w = math::max(kbd_w, self.p.measure(&st_kbd, k));
@@ -1289,11 +1320,13 @@ impl Ui {
         let app_menu = self.app_popup_live.is_some();
         let mut row_h = 36.0_f32;
         let mut w = math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0));
-        if app_menu {
-            // Native menus contain only selectable rows and never separators.
-            w = popup.min_w.min((screen.w - 16.).max(1.));
-            h = h.min((screen.h - 16.).max(1.));
-            row_h = (h - 12.).max(0.) / popup.items.len().max(1) as f32;
+        if app_menu { w = popup.min_w; }
+        w = w.min((screen.w - 16.).max(1.));
+        if h > screen.h - 16. {
+            let rows = popup.items.iter().filter(|item| !item.separator).count();
+            let fixed = 12. + 9. * (popup.items.len() - rows) as f32;
+            h = (screen.h - 16.).max(1.);
+            row_h = (h - fixed).max(0.) / rows.max(1) as f32;
         }
         let mut x = popup.at.x;
         let mut y = popup.at.y;
@@ -1303,10 +1336,8 @@ impl Ui {
         if y + h > screen.bottom() - 8.0 {
             y = math::max(8.0, popup.at.y - h - 6.0);
         }
-        if app_menu {
-            x = x.clamp(0., (screen.w - w).max(0.));
-            y = y.clamp(0., (screen.h - h).max(0.));
-        }
+        x = x.clamp(0., (screen.w - w).max(0.));
+        y = y.clamp(0., (screen.h - h).max(0.));
         let r = Rect::new(x, y, w, h);
         self.layer(LAYER_POPUP, r);
         let k = self.anims.get(id2(popup.owner, 0x77), self.now).unwrap_or(1.0);
@@ -1318,7 +1349,7 @@ impl Ui {
         self.p.push_transform(Vec2::new(r.center().x, r.y), 0.97 + 0.03 * k, Vec2::new(0.0, 6.0 * (1.0 - k)));
         let style = self.menu_style();
         let shadow = self.menu_shadow();
-        self.p.glass(r, radius::LG, &style, &shadow);
+        self.p.glass(r, self.popup_surface.radius, &style, &shadow);
         let mut yy = r.y + 6.0;
         let mut chosen = None;
         for (i, it) in popup.items.iter().enumerate() {
@@ -1328,11 +1359,11 @@ impl Ui {
                 continue;
             }
             let row = Rect::new(r.x + 6.0, yy + 1.0, (r.w - 12.).max(0.), (row_h - 2.).max(0.));
-            if app_menu { self.push_clip(row, 0.); }
-            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row == Some(i)) {
+            self.push_clip(row, 0.);
+            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row == Some(i), gutter) {
                 chosen = Some(i);
             }
-            if app_menu { self.pop_clip(); }
+            self.pop_clip();
             yy += row_h;
         }
         self.p.pop_transform();
@@ -1391,7 +1422,7 @@ impl Ui {
         let t = self.theme;
         let w = self.p.measure(&text::LABEL_SM, &txt) + 20.0;
         let r = Rect::new(anchor.center().x - w * 0.5, anchor.y - 14.0 - 24.0, w, 24.0);
-        let style = GlassStyle { blur: blur::MD * self.look.blur, saturate: 1.6, fill: t.glass_fill_strong, border: Color::TRANSPARENT, highlight: Color::TRANSPARENT, noise: 0.0 };
+        let style = self.menu_style();
         let sh = self.menu_shadow();
         self.p.glass(r, radius::MD, &style, &sh);
         self.p.text_in(r, &text::LABEL_SM, &txt, t.ink, 0.5);
@@ -1526,6 +1557,35 @@ mod tests {
         i.keys.push(KeyEvent { key: Key::Char('v'), down: true, mods: ctrl });
         assert!(e.apply(&i, &mut clip));
         assert_eq!(e.text, "яб");
+    }
+
+    #[test]
+    fn popup_retains_contrast_across_a_dark_desktop_and_a_white_page() {
+        use crate::gfx::soft::SoftRenderer;
+        for theme in [tokens::DARK, tokens::LIGHT] {
+            for blur in [0., 1.] {
+                let mut ui = Ui::new();
+                ui.theme = theme;
+                ui.look.blur = blur;
+                ui.open_popup(id("file"), Vec2::new(16., 16.), 288.,
+                    alloc::vec![MenuItem::new("A", Some(Icon::IFolder))]);
+                ui.begin(&FrameInput { width: 320, height: 100, time: 1., scale: 1., ..Default::default() });
+                ui.p.rect(ui.screen(), 0., Paint::Solid(Color::BLACK));
+                ui.p.rect(Rect::new(160., 0., 160., 100.), 0., Paint::Solid(Color::WHITE));
+                ui.draw_popup();
+                ui.p.end_frame();
+                let mut pixels = alloc::vec![0; 320 * 100];
+                SoftRenderer::new(320, 100).render(ui.p.frame(), &ui.p.fonts.atlas, &mut pixels, 320);
+                let left = pixels[40 * 320 + 108] & 255;
+                let right = pixels[40 * 320 + 240] & 255;
+                assert!(left.abs_diff(right) <= 15, "blur={blur}, left={left}, right={right}");
+                if theme.mode == ThemeMode::Dark {
+                    assert!(right < 70 && left < 70);
+                } else {
+                    assert!(left > 225 && right > 225);
+                }
+            }
+        }
     }
 
     #[test]

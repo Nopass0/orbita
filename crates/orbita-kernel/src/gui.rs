@@ -1128,7 +1128,7 @@ pub(crate) fn run(
         let t0 = now();
         let stamp = FrameStamp::new(t0, poll_time);
         if raster::prepare_wallpaper(&mut desktop).is_some() { desktop.defer_wallpaper(); }
-        if gpu.is_some() && !logged_first && desktop.settings.look.animations {
+        if !logged_first && desktop.settings.look.animations {
             desktop.intro_start = Some(input.time);
         }
         desktop.frame(&input);
@@ -1375,32 +1375,6 @@ fn present_gop_rows(fb: &mut Framebuffer, back: &[u32], width: u32, first: usize
 
 // ------------------------------------------------------------------ заставка
 
-/// Draw the build-time logo once, respecting GOP channel order and pitch.
-pub(crate) fn splash_begin(fb: &mut Framebuffer) {
-    use orbita_video::Color;
-    const SIDE: usize = 240;
-    let tile = include_bytes!(concat!(env!("OUT_DIR"), "/boot-logo"));
-    fb.fill(Color::rgb(tile[2], tile[1], tile[0]));
-    let (w, h) = (SIDE.min(fb.width()), SIDE.min(fb.height()));
-    let (left, top) = ((fb.width() - w) / 2, (fb.height() - h) / 2);
-    let mut row = [Color::BLACK; SIDE];
-    for y in 0..h {
-        let offset = ((y + (SIDE - h) / 2) * SIDE + (SIDE - w) / 2) * 4;
-        for (dst, px) in row[..w].iter_mut().zip(tile[offset..].chunks_exact(4)) {
-            *dst = Color::rgb(px[2], px[1], px[0]);
-        }
-        fb.write_row(left, top + y, &row[..w]);
-    }
-}
-
-/// Advance the splash at real boot milestones without delaying startup.
-pub(crate) fn splash_progress(fb: &mut Framebuffer, percent: usize) {
-    use orbita_video::Color;
-    let w = fb.width().min(168);
-    let x = (fb.width() - w)/2;
-    let y = fb.height()/2 + 123;
-    if y + 3 > fb.height() { return; }
-    let mut row = [Color::rgb(49,57,78);168];
-    row[..w*percent.min(100)/100].fill(Color::rgb(109,183,255));
-    for dy in 0..3 { fb.write_row(x,y+dy,&row[..w]); }
-}
+// Keep the boot path allocation-free. Only the BSP owns the framebuffer.
+mod launch;
+pub(crate) use launch::splash_begin;

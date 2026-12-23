@@ -749,6 +749,7 @@ impl Desktop {
         let base = tokens::Theme::for_mode(self.settings.mode);
         self.ui.theme = base.with_accent(self.settings.accent);
         self.ui.look = self.settings.look;
+        self.ui.popup_surface = self.design.popup_surface;
     }
 
     /// Окно, которому принадлежит клавиатура.
@@ -1079,7 +1080,7 @@ impl Desktop {
 
         // Корпус окна: мягкая тень, стекло, контур, кромка.
         let fa = self.ui.anim(win_key(wid, 4), if focused { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
-        let mut style = self.ui.menu_style();
+        let mut style = self.ui.layer_style();
         style.border = t.stroke_subtle;
         style.noise *= self.design.window_grain;
         style.fill = t.glass_fill.mix(t.glass_fill_strong, fa);
@@ -1097,22 +1098,27 @@ impl Desktop {
             self.ui.p.glass(r, rad, &style, &[shadow]);
         } else {
             style.border = Color::TRANSPARENT;
-            if self.windows[idx].app.tinted_bg(&self.ui).is_none() {
-                style.fill = t.glass_fill_strong.mix(t.surface_base, 0.25);
-            }
+            style.fill = self.windows[idx].app.tinted_bg(&self.ui).unwrap_or(t.surface_base);
+            if style.fill.a == 1. { style.blur = 0.; }
             self.ui.p.glass(r, 0.0, &style, &[]);
         }
 
         // Строка заголовка.
-        let (bar, body) = r.split_top(self.design.title_height);
+        let extra_w = self.windows[idx].app.title_bar_width();
+        let (integrated, height) = self.design.header(maximized, self.settings.bottom, extra_w > 0.);
+        let (bar, body) = r.split_top(height);
         let title = self.windows[idx].app.title_in(self.settings.language);
         let kind = self.windows[idx].kind();
         let mut tx = bar.x + 16.0;
-        self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
+        if !integrated {
+            self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
+        }
         tx += 26.0;
         let title_color = t.ink_muted.mix(t.ink, fa);
         let tw = self.ui.p.measure(&text::TITLE_SM, &title);
-        self.ui.p.text_in(Rect::new(tx, bar.y, math::min(tw + 4.0, bar.w * 0.4), bar.h), &text::TITLE_SM, &title, title_color, 0.0);
+        if !integrated {
+            self.ui.p.text_in(Rect::new(tx, bar.y, math::min(tw + 4.0, bar.w * 0.4), bar.h), &text::TITLE_SM, &title, title_color, 0.0);
+        }
 
         // Кнопки окна.
         let ctrl_w = if resizable { 112.0 } else { 74.0 };
@@ -1120,7 +1126,7 @@ impl Desktop {
         let cy = bar.y + (bar.h - 30.0) * 0.5;
         // В развёрнутом виде кнопки окна живут в верхней панели (макет
         // FullscreenX) — в самом окне их не дублируем.
-        if max_t < 0.5 || !self.design.panel {
+        if !integrated && (max_t < 0.5 || !self.design.panel) {
             if window_controls::button(&mut self.ui, self.design.controls, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked {
                 self.set_minimized(wid, true);
             }
@@ -1134,10 +1140,12 @@ impl Desktop {
         }
 
         // Содержимое строки заголовка от приложения (адресная строка).
-        let extra_w = self.windows[idx].app.title_bar_width();
-        let extra = if extra_w > 0.0 {
+        let extra = if integrated && extra_w > 0. {
+            Some(bar.inset_xy(10., 5.))
+        } else if extra_w > 0.0 {
             let x0 = tx + tw + 20.0;
-            let w = math::min(extra_w, cx - 12.0 - x0);
+            let available = cx - 12.0 - x0;
+            let w = if kind == AppKind::Browser { available } else { math::min(extra_w, available) };
             Some(Rect::new(x0, bar.y + 6.0, math::max(0.0, w), bar.h - 12.0))
         } else {
             None

@@ -316,7 +316,7 @@ pub(super) fn draw(d: &mut Desktop) {
     let r = Rect::new((screen.w - w) * 0.5, y, w, h);
     d.ui.layer(LAYER, r.inset(-8.0));
     d.ui.p.push_opacity(rise);
-    let style = d.ui.menu_style();
+    let style = d.ui.layer_style();
     let shadows = d.ui.menu_shadow();
     d.ui.p.glass(r, d.design.dock_radius.min(h * 0.5), &style, &shadows);
     let over = d.ui.hovering(r.inset(-4.0));

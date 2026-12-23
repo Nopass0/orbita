@@ -1,6 +1,9 @@
 #panel { display: flex; height: 40px; }
+#panel:fullscreen { background: var(--surface-base); }
 #desktop { display: flex; }
 #desktop label { color: #ffffffff; background: #090d1bad; }
+#popup { border-radius: 14px; }
+#popup .surface { opacity: 96%; }
 #drag { max-width: 350px; height: 32px; border-radius: 12px; }
 #dock { display: flex; gap: 8px; margin-bottom: 12px; border-radius: 22px; }
 #dock button { width: 44px; transition-duration: 165ms; }
@@ -11,5 +14,7 @@
 #window { border-radius: 18px; animation-duration: 300ms; transition-duration: 220ms; }
 #window .grain { opacity: 0%; }
 #window header { height: 46px; }
+#window:fullscreen header { height: 44px; }
+#window:fullscreen header .caption { display: none; }
 #window header button { padding: 2px; border-radius: 9px; transition-duration: 125ms; }
 #window header button:active { padding: 4px; }

@@ -318,7 +318,7 @@ fn chip(d: &mut Desktop, key: u64, r: Rect, on: bool) -> crate::ui::Resp {
 }
 
 pub(crate) fn panel_tint(theme: &crate::tokens::Theme) -> Color {
-    theme.glass_fill_strong.percent(0.8)
+    theme.surface_base.with_alpha(if theme.mode == ThemeMode::Dark { 0.70 } else { 0.86 })
 }
 
 /// Верхняя или нижняя панель оболочки.
@@ -330,13 +330,15 @@ pub fn topbar(d: &mut Desktop) {
     let bar = Rect::new(0.0, if bottom { screen.h - height } else { 0. }, screen.w, height);
     d.ui.layer(10_000, bar);
     let k = d.ui.anim(id("topbar-in"), 1.0, 0.6, Ease::Soft);
+    let fi = d.focused_index();
+    let attached = fi.is_some_and(|i| d.windows[i].maximized);
     let style = GlassStyle {
-        blur: blur::LG * d.ui.look.blur,
-        saturate: 1.8,
-        fill: panel_tint(&t),
+        blur: if attached { 0. } else { blur::LG * d.ui.look.blur },
+        saturate: 1.,
+        fill: if attached { d.design.panel_surface.color(&t) } else { panel_tint(&t) },
         border: Color::TRANSPARENT,
         highlight: Color::TRANSPARENT,
-        noise: if d.ui.look.noise { 0.05 } else { 0.0 },
+        noise: if !attached && d.ui.look.noise { 0.03 } else { 0.0 },
     };
     d.ui.p.push_opacity(k);
     d.ui.p.glass(bar, 0.0, &style, &[]);
@@ -350,11 +352,10 @@ pub fn topbar(d: &mut Desktop) {
         d.toggle_launcher();
     }
     let theme = d.ui.theme;
-    super::logo::draw(&mut d.ui.p, logo_r.center(), 28.0, &theme, -0.45, 0.0);
+    super::logo::draw(&mut d.ui.p, logo_r.center(), 28.0, &theme, super::logo::START, 0.0);
     x += 36.0;
 
     // Имя активного приложения (полужирное) и меню.
-    let fi = d.focused_index();
     let language = d.settings.language;
     if bottom {
         let mut kinds = d.dock.pins().to_vec();
@@ -378,10 +379,12 @@ pub fn topbar(d: &mut Desktop) {
             x += 38.;
         }
     } else {
-    let app_name = fi.map(|i| d.windows[i].kind().title_in(language))
+    let document = fi.filter(|_| attached && !d.design.fullscreen_caption)
+        .map(|i| d.windows[i].app.title_in(language));
+    let app_name = document.as_deref().or_else(|| fi.map(|i| d.windows[i].kind().title_in(language)))
         .unwrap_or_else(|| language.text("Рабочий стол", "Desktop"));
     let st_app = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans700, size: 14.0, line: 20.0, tracking: 0.1 };
-    let w = d.ui.p.measure(&st_app, app_name) + 20.0;
+    let w = (d.ui.p.measure(&st_app, app_name) + 20.0).min((screen.w * 0.17).clamp(76., 280.));
     let r = Rect::new(x, cy, w, 30.0);
     chip(d, id("tb-app"), r, false);
     d.ui.p.text_in(r, &st_app, app_name, t.ink, 0.5);
@@ -689,6 +692,10 @@ pub fn dock(d: &mut Desktop) {
 // ------------------------------------------------------------------ лаунчер
 
 fn launch_icon(ui: &mut crate::ui::Ui, e: &LaunchEntry, r: Rect) {
+    if e.kind == AppKind::About {
+        crate::apps::draw_app_icon(ui, e.kind, r, false);
+        return;
+    }
     let t = ui.theme;
     let paint = match e.style {
         0 => Paint::Radial { cx: 0.3, cy: 0.2, rx: 0.8, ry: 0.8, c0: t.amb_cyan, c1: t.amb_blue, c2: t.accent_deep, mid: 0.55, end: 1.0 },
@@ -1156,8 +1163,7 @@ pub const INTRO_HOLD: f64 = 0.18;
 /// Длительность растворения заставки в рабочий стол.
 pub const INTRO_FADE: f64 = 0.28;
 
-/// Анимированный загрузчик: логотип Orbita на плавно переплетающихся
-/// ambient-градиентах, затем растворение в рабочий стол.
+/// The boot planet continues its orbit while the desktop fades in.
 ///
 /// Рисуется поверх всего (кроме курсора) в первые
 /// `INTRO_HOLD + INTRO_FADE` секунд после первого кадра. Первый кадр
@@ -1165,7 +1171,8 @@ pub const INTRO_FADE: f64 = 0.28;
 pub fn intro(d: &mut Desktop) {
     let Some(t0) = d.intro_start else { return };
     let t = d.ui.now - t0;
-    if t >= INTRO_HOLD + INTRO_FADE {
+    if t >= INTRO_HOLD + INTRO_FADE || !d.ui.look.animations ||
+        d.ui.input.buttons.0 != 0 || !d.ui.input.keys.is_empty() {
         d.intro_start = None;
         return;
     }
@@ -1176,15 +1183,10 @@ pub fn intro(d: &mut Desktop) {
     let fade = if t < INTRO_HOLD { 1.0 } else { 1.0 - crate::anim::Ease::Soft.apply(((t - INTRO_HOLD) / INTRO_FADE) as f32) };
     d.ui.layer(90_000, if fade > 0.5 { screen } else { Rect::ZERO });
     d.ui.p.push_opacity(fade);
-    d.ui.p.rect(screen, 0.0, Paint::Solid(th.surface_base));
-    let ph = t as f32;
-    // Логотип: лёгкое «дыхание», при растворении — увеличение.
-    let c = screen.center();
-    let breathe = 1.0 + 0.03 * math::sin(ph * 2.4);
-    let grow = 1.0 + 0.25 * (1.0 - fade);
-    // Спутник облетает планету — индикатор загрузки (≈1.6 с на круг).
-    let angle = -0.45 + ph * 3.9;
-    super::logo::draw(&mut d.ui.p, c, 128.0 * breathe * grow, &th, angle, 1.0);
+    d.ui.p.rect(screen, 0.0, Paint::Solid(super::logo::GROUND));
+    let size = super::logo::SIZE / d.ui.p.scale * (1. + 0.08 * (1. - fade));
+    let angle = super::logo::START + t as f32 * core::f32::consts::TAU;
+    super::logo::draw(&mut d.ui.p, screen.center(), size, &th, angle, 1.0);
     d.ui.p.pop_opacity();
 }
 

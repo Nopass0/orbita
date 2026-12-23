@@ -220,8 +220,8 @@ fn kernel_main(
     let mut framebuffer = Framebuffer::new(boot_info.framebuffer);
     platform::log_line("Orbita OS: drawing framebuffer scene");
     // Загрузочная заставка дизайн-системы Orbita (вместо старой сцены).
-    gui::splash_begin(&mut framebuffer);
-    gui::splash_progress(&mut framebuffer, 8);
+    let mut splash = gui::splash_begin(&mut framebuffer);
+    splash.advance(&mut framebuffer, 8);
     let _ = &summary;
     platform::log_line("Orbita OS: framebuffer scene ready");
 
@@ -277,6 +277,7 @@ fn kernel_main(
 
     // --- Runtime: real cooperative async executor smoke test. ---
     let mut executor = LocalExecutor::new();
+    splash.advance(&mut framebuffer, 16);
     let _ = executor.spawn_with_spec(TaskSpec::new("boot-smoke"), orbita_runtime::yield_now());
     executor.run_until_idle();
     println!(
@@ -345,7 +346,7 @@ fn kernel_main(
         bind_report.records.len() - bind_report.bound()
     );
 
-    gui::splash_progress(&mut framebuffer, 32);
+    splash.advance(&mut framebuffer, 32);
     // --- Network stack: loopback and the selected Ethernet controller. ---
     let mut net_stack = NetworkStack::new();
     let mut live_nic = driver_manager
@@ -501,6 +502,7 @@ fn kernel_main(
         });
     }
 
+    splash.advance(&mut framebuffer, 40);
     let timer_plan = bootstrap_plan();
     gui::init_clock();
     // Do not sum MMIO or pretend that the kernel heap is installed RAM.
@@ -656,6 +658,7 @@ fn kernel_main(
         platform::halt_forever()
     });
 
+    splash.advance(&mut framebuffer, 49);
     let mut console = BootConsole::new();
 
     let mut persistent_fs: Option<(OrbitaDiskFs, AhciSectorDisk, String)> = None;
@@ -682,12 +685,13 @@ fn kernel_main(
     if let Some(esp) = package_device {
         match orbita_fs::fat::FatVolume::mount(esp) {
             Ok(mut fat) => {
-                gui::splash_progress(&mut framebuffer, 55);
+                splash.advance(&mut framebuffer, 55);
                 println!("Orbita OS: esp fat mounted kind={:?}", fat.kind());
                 if let Ok(entries) = fat.list_dir("/pkg") {
                     let _ = shell_fs.create_dir_all("/pkg");
                     let mut staged = 0usize;
-                    for entry in &entries {
+                    for (index, entry) in entries.iter().enumerate() {
+                        splash.advance(&mut framebuffer, 56 + 17 * index / entries.len());
                         if entry.is_dir {
                             continue;
                         }
@@ -707,7 +711,9 @@ fn kernel_main(
                     // their manifest (proves the whole native pipeline
                     // boots-headless: build -> /pkg -> install -> exec).
                     if let Ok(entries) = shell_fs.list_path("/pkg") {
-                        for entry in entries.entries {
+                        let count = entries.entries.len();
+                        for (index, entry) in entries.entries.into_iter().enumerate() {
+                            splash.advance(&mut framebuffer, 73 + 9 * index / count);
                             let path = alloc::format!("/pkg/{}", entry.name);
                             let Ok(bytes) = shell_fs.file_version(&path) else {
                                 println!("Orbita OS: autorun skip {path}: unreadable");
@@ -895,6 +901,7 @@ fn kernel_main(
             );
             // Stage-A portion 4: switch CR3 to the kernel identity map.
             let fb = framebuffer.info;
+            splash.advance(&mut framebuffer, 83);
             let switched = paging_setup::maybe_switch_cr3(
                 &mut frame_allocator,
                 boot_info.memory_regions(),
@@ -1058,6 +1065,7 @@ fn kernel_main(
     let _ = shell_fs.create_file_path("/bin/orbita-shell.orbexec", &shell_binary);
     let mut process_engine = Some(ProcessEngine::new());
     let shell_exec = orbita_process::OrbExec::parse(&shell_binary).expect("valid orbexec");
+    splash.advance(&mut framebuffer, 89);
     let shell_pid = process_engine.as_mut().unwrap().spawn(shell_exec).expect("spawn shell");
     if let Some(process) = process_engine.as_ref().unwrap().process(shell_pid) {
         println!(
@@ -1136,7 +1144,7 @@ fn kernel_main(
         started_cpus,
     ));
     let mut keyboard = Ps2KeyboardDecoder::new();
-    gui::splash_progress(&mut framebuffer, 92);
+    splash.advance(&mut framebuffer, 92);
     let mut workspace = DesktopWorkspaceState::new();
     if let Some((_, _, conf)) = persistent_fs.as_ref() {
         workspace.set_graphics_backend(config::preferred_graphics_backend(conf));
@@ -1191,6 +1199,7 @@ fn kernel_main(
         .map(|(_, _, conf)| conf.lines().any(|l| l.trim() == "ui=classic"))
         .unwrap_or(false);
     if !classic {
+        splash.advance(&mut framebuffer, 100);
         let refs = gui::KernelRefs {
             fs: &mut shell_fs,
             env: &mut shell_env,

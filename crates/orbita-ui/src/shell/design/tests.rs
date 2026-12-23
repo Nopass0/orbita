@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn attached_headers_preserve_toolbars_and_support_old_styles() {
+    let stock = ShellDesign::bundled();
+    assert_eq!(stock.header(true, false, false), (true, 0.));
+    assert_eq!(stock.header(true, false, true), (true, 44.));
+    assert_eq!(stock.header(true, true, true), (false, 46.));
+    assert_eq!(stock.header(false, false, true), (false, 46.));
+    assert_eq!(stock.panel_surface, PanelSurface::Base);
+    let css = STYLE.replace("var(--surface-base)", "var(--surface-raised)");
+    let raised = ShellDesign::parse(LAYOUT, &css).unwrap();
+    assert_eq!(raised.panel_surface, PanelSurface::Raised);
+    for invalid in [
+        STYLE.replace("44px", "35px"),
+        STYLE.replace("44px", "65px"),
+        STYLE.replace("var(--surface-base)", "url(example)"),
+        STYLE.replace("display: none", "display: unknown"),
+    ] {
+        assert!(ShellDesign::parse(LAYOUT, &invalid).is_none());
+    }
+    let old = STYLE.lines().filter(|line| !line.contains(":fullscreen")).collect::<String>();
+    let legacy = ShellDesign::parse(LAYOUT, &old).unwrap();
+    assert_eq!(legacy.header(true, false, true), (false, legacy.title_height));
+}
+
+#[test]
+fn popup_fill_and_geometry_are_validated_without_breaking_old_designs() {
+    let css = STYLE.replace("opacity: 96%", "opacity: 100%");
+    let surface = ShellDesign::parse(LAYOUT, &css).unwrap().popup_surface;
+    assert_eq!((surface.radius, surface.opacity), (14., 1.));
+    for value in ["0%", "91%", "101%", "-1%", "0.5"] {
+        assert!(ShellDesign::parse(LAYOUT, &css.replace("opacity: 100%", &format!("opacity: {value}"))).is_none());
+    }
+    let old = STYLE.lines().filter(|line| !line.starts_with("#popup")).collect::<String>();
+    assert_eq!(ShellDesign::parse(LAYOUT, &old).unwrap().popup_surface, crate::ui::PopupSurface::default());
+}
+
+#[test]
 fn stock_resources_match_registered_actions_and_window_sizes() {
     let d = ShellDesign::bundled();
     assert_eq!(d.shortcuts.len(), 15);
@@ -173,6 +209,29 @@ mod desktop {
             d.dock.pins(),
             &[AppKind::About, AppKind::Files, AppKind::Calculator]
         );
+    }
+
+    #[test]
+    fn restore_in_top_panel_works_in_both_themes_and_after_opening_the_launcher() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.settings.look.animations = false;
+        let editor = d.open(AppKind::Editor, None);
+        for (n, mode) in [crate::tokens::ThemeMode::Dark, crate::tokens::ThemeMode::Light].into_iter().enumerate() {
+            d.settings.mode = mode;
+            let t = (n * 10 + 1) as f64;
+            let restore = (727., 20.);
+            frame(&mut d, t, restore, 0, Some(Key::F(11)));
+            assert_eq!(d.focused, Some(editor));
+            assert!(d.windows[0].maximized);
+            frame(&mut d, t + 1., restore, 0, Some(Key::Super));
+            assert!(d.launcher.open);
+            frame(&mut d, t + 2., restore, 0, Some(Key::Super));
+            assert!(!d.launcher.open);
+            frame(&mut d, t + 3., restore, 0, None);
+            frame(&mut d, t + 4., restore, MouseButtons::LEFT, None);
+            frame(&mut d, t + 5., restore, 0, None);
+            assert!(!d.windows[0].maximized);
+        }
     }
 
     #[test]

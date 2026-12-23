@@ -184,17 +184,7 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
     let t = ui.theme;
     let rad = if dock { 14.0 * r.w / 44.0 } else { r.w * 0.3 };
     let paint = match kind {
-        AppKind::About => Paint::Radial {
-            cx: 0.3,
-            cy: 0.2,
-            rx: 0.8,
-            ry: 0.8,
-            c0: t.amb_cyan,
-            c1: t.amb_blue,
-            c2: t.accent_deep,
-            mid: 0.55,
-            end: 1.0,
-        },
+        AppKind::About => Paint::Solid(crate::shell::logo::GROUND),
         AppKind::Files => Paint::linear(145.0, t.amb_cyan, t.amb_blue),
         AppKind::Terminal => Paint::linear(145.0, Color::rgb_hex(0x2a2d38), Color::rgb_hex(0x0d0e12)),
         AppKind::Editor => Paint::linear(145.0, t.amb_indigo, t.accent_deep),
@@ -215,8 +205,7 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
     ui.p.noise(r, rad, if dock { 0.06 } else { 0.14 });
     let g = if dock { r.w * 21.0 / 44.0 } else { r.w * 0.5 };
     if kind == AppKind::About {
-        // Логотип Orbita — ядро с орбитой (символ `logo`), белая версия.
-        ui.icon_w(Icon::IOrbit, r.center_box(g, g), Color::WHITE, 1.9 / 1.75);
+        ui.icon(Icon::Logo, r.center_box(0.82 * r.w, 0.82 * r.h), Color::WHITE);
     } else {
         ui.icon_w(kind.glyph(), r.center_box(g, g), Color::WHITE, if dock { 1.9 / 1.75 } else { 2.0 / 1.75 });
     }

@@ -155,16 +155,38 @@ pub(super) struct ControlStyle {
     pub duration: f32,
 }
 
+/// The system panel uses trusted, fully opaque theme surfaces when attached.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PanelSurface {
+    Base,
+    Raised,
+    Overlay,
+}
+
+impl PanelSurface {
+    pub fn color(self, theme: &crate::tokens::Theme) -> Color {
+        match self {
+            Self::Base => theme.surface_base,
+            Self::Raised => theme.surface_raised,
+            Self::Overlay => theme.surface_overlay,
+        }
+    }
+}
+
 pub(super) struct ShellDesign {
     pub icons: bool,
     pub label_ink: Color,
     pub label_background: Color,
+    pub popup_surface: crate::ui::PopupSurface,
     pub drag_width: f32,
     pub drag_height: f32,
     pub drag_radius: f32,
     pub panel: bool,
     pub panel_height: f32,
+    pub panel_surface: PanelSurface,
     pub title_height: f32,
+    pub fullscreen_height: f32,
+    pub fullscreen_caption: bool,
     pub window_radius: f32,
     pub window_open: f32,
     pub window_transition: f32,
@@ -256,6 +278,16 @@ fn layout(text: &str) -> Option<(Vec<AppKind>, Vec<Shortcut>)> {
 }
 
 impl ShellDesign {
+    /// Header layout must remain stable while focus moves to the launcher or a dialog.
+    /// A maximized document without a toolbar can use all pixels below the panel.
+    pub(super) fn header(&self, maximized: bool, bottom: bool, toolbar: bool) -> (bool, f32) {
+        if maximized && self.panel && !bottom && !self.fullscreen_caption {
+            (true, if toolbar { self.fullscreen_height } else { 0. })
+        } else {
+            (false, self.title_height)
+        }
+    }
+
     pub fn bundled() -> Self {
         Self::parse(LAYOUT, STYLE).expect("tested built-in shell resources")
     }
@@ -280,7 +312,7 @@ impl ShellDesign {
                 .unwrap_or(body.trim())
                 .split(';')
             {
-                if declarations.len() >= 32 {
+                if declarations.len() >= 64 {
                     return None;
                 }
                 let (key, value) = pair.split_once(':')?;
@@ -325,6 +357,7 @@ impl ShellDesign {
         let indicator = px(take("#dock .indicator", "width").unwrap_or("4px"), 2, 6)?;
         let active_indicator = take("#dock button:focus .indicator", "width")
             .map_or(Some(indicator), |v| px(v, indicator as u16, 24))?;
+        let title_height = px(take("#window header", "height")?, 36, 64)?;
         let design = Self {
             pins,
             shortcuts,
@@ -332,11 +365,24 @@ impl ShellDesign {
             icons: display(take("#desktop", "display")?)?,
             label_ink: rgba(take("#desktop label", "color")?)?,
             label_background: rgba(take("#desktop label", "background")?)?,
+            popup_surface: crate::ui::PopupSurface {
+                radius: px(take("#popup", "border-radius").unwrap_or("14px"), 0, 24)?,
+                opacity: number(take("#popup .surface", "opacity").unwrap_or("96%"), "%", 92, 100)? / 100.,
+            },
             drag_width: px(take("#drag", "max-width").unwrap_or("350px"), 160, 512)?,
             drag_height: px(take("#drag", "height").unwrap_or("32px"), 24, 64)?,
             drag_radius: px(take("#drag", "border-radius").unwrap_or("12px"), 0, 32)?,
             panel_height: px(take("#panel", "height")?, 34, 64)?,
-            title_height: px(take("#window header", "height")?, 36, 64)?,
+            panel_surface: match take("#panel:fullscreen", "background").unwrap_or("var(--surface-base)") {
+                "var(--surface-base)" => PanelSurface::Base,
+                "var(--surface-raised)" => PanelSurface::Raised,
+                "var(--surface-overlay)" => PanelSurface::Overlay,
+                _ => return None,
+            },
+            title_height,
+            fullscreen_height: take("#window:fullscreen header", "height")
+                .map_or(Some(title_height), |v| px(v, 36, 64))?,
+            fullscreen_caption: display(take("#window:fullscreen header .caption", "display").unwrap_or("flex"))?,
             window_radius: px(take("#window", "border-radius")?, 0, 32)?,
             window_open: duration(take("#window", "animation-duration").unwrap_or("420ms"))?,
             window_transition: duration(take("#window", "transition-duration").unwrap_or("240ms"))?,
