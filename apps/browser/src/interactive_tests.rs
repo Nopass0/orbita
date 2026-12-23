@@ -1948,3 +1948,49 @@ fn approved_subresources_are_verified_on_bytes_and_cache_entries_cannot_hide_a_c
     assert_eq!(doc.page.appearance.text(i).ink, 0x123abcff);
     worker.join().unwrap();
 }
+
+#[test]
+fn desktop_paints_styled_article_before_deferred_get_and_keeps_dom_ready_order() {
+    let source = r#"<link rel=stylesheet href="/first.css">
+      <script defer id=read src="/ready.js"></script>
+      <p>Article</p><p class=hide>Hidden</p>
+      <noscript><a href="/wrong">No JS</a></noscript>"#;
+    let (origin, worker) = server(vec![
+        ("/", "text/html", source.into()),
+        ("/first.css", "text/css", ".hide{display:none} p{color:#284870}".into()),
+        ("/ready.js", "text/javascript", r#"
+          const id = document.currentScript.id;
+          document.addEventListener("DOMContentLoaded", () => {
+            document.querySelector("p").textContent += " " + id;
+          });"#.into()),
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    b.network.interactive = true;
+    let first = page(&mut b, "open", &origin);
+    assert_eq!(text(&first), "Article");
+    let i = first.runs.iter().position(|r| r.text == "Article").unwrap();
+    assert_eq!(first.appearance.text(i).ink, 0x284870ff);
+    assert!(first.next_tick.is_some());
+    let requests = text(&page(&mut b, "devtools", "network\n0\n"));
+    assert!(requests.contains("/first.css") && !requests.contains("/ready.js"));
+    let complete = page(&mut b, "tick", "");
+    assert_eq!(text(&complete), "Article read");
+    assert!(complete.next_tick.is_none());
+    worker.join().unwrap();
+}
+
+#[test]
+fn early_article_does_not_change_blocking_scripts_or_fetch_after_leaving() {
+    let (origin, worker) = server(vec![
+        ("/", "text/html", r#"<p>Waiting</p><script defer src="/late.js"></script>"#.into()),
+        ("/next", "text/html", r#"<p>Second</p><script src="/now.js"></script>"#.into()),
+        ("/now.js", "text/javascript", r#"document.querySelector("p").textContent="Now""#.into()),
+    ]);
+    let mut b = Browser::new(None, Language::English);
+    b.network.interactive = true;
+    assert!(page(&mut b, "open", &origin).next_tick.is_some());
+    let next = page(&mut b, "open", &format!("{origin}/next"));
+    assert_eq!(text(&next), "Now");
+    assert!(next.next_tick.is_none());
+    worker.join().unwrap();
+}

@@ -1031,6 +1031,7 @@ fn main() {
         return;
     }
     let mut browser = Browser::new(Some("/home/user".into()), lang);
+    browser.network.interactive = true;
     let mut initial = None;
     if matches!(
         first.as_str(),

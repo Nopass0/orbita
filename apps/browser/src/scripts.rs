@@ -480,25 +480,38 @@ impl Quota {
 }
 
 struct Pending {
+    after_paint: bool,
     input: String,
     scripts: std::collections::VecDeque<(usize, Source)>,
 }
 
 impl Pending {
-    fn split(input: &str, list: &mut Vec<(usize, Source)>) -> Option<Self> {
-        // Keep small pages and common single-bundle apps on the fast path.
-        // Publish a static document first if serial HTTP would delay input.
+    fn split(input: &str, list: &mut Vec<(usize, Source)>, interactive: bool) -> Option<Self> {
+        // Large parser queues have their own bounded turns. For a small
+        // deferred batch, publish a styled document first and run the entire
+        // batch together on the next turn. Do not delay parser-blocking JS.
         let external = list
             .iter()
             .filter(|(_, s)| matches!(s, Source::Module(..) | Source::Url(..)))
             .count();
-        (external > 3 || (external > 0 && input.len() > 384 * 1024)).then(|| Self {
+        let large = external > 3 || (external > 0 && input.len() > 384 * 1024);
+        let after_paint = interactive
+            && !large
+            && external > 0
+            && list.iter().all(|(_, source)| matches!(
+                source, Source::Module(..) | Source::InlineModule(_) | Source::Url(_, _, true)
+            ));
+        (large || after_paint).then(|| Self {
+            after_paint,
             input: input.to_owned(),
             scripts: std::mem::take(list).into(),
         })
     }
 
     fn next(&mut self) -> Vec<(usize, Source)> {
+        if self.after_paint {
+            return self.scripts.drain(..).collect();
+        }
         if self
             .scripts
             .iter()
@@ -592,8 +605,8 @@ impl Session {
             html
         };
         let mut log = String::new();
-        let pending = Pending::split(html, &mut list);
-        let mut quota = Quota::new(pending.is_some());
+        let pending = Pending::split(html, &mut list, network.interactive);
+        let mut quota = Quota::new(pending.as_ref().is_some_and(|p| !p.after_paint));
         let scripts = quota.prepare(page, list, network, cache, &mut log);
         let mut batch = vec![
             Script::strict(&bootstrap),
@@ -743,6 +756,10 @@ impl Session {
 
     pub(crate) fn loading(&self) -> bool {
         self.pending.is_some()
+    }
+
+    pub(crate) fn blocks_styles(&self) -> bool {
+        self.pending.as_ref().is_some_and(|p| !p.after_paint)
     }
 
     pub(crate) fn failure(&self) -> &'static str {

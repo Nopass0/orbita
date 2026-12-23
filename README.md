@@ -52,6 +52,13 @@
 | --- | --- |
 | ![Развёрнутое окно, GOP 1920×1080 при 100%](docs/media/orbita-browser-servo-max.png) | ![Инспектор Servo, GOP 1920×1080 при 100%](docs/media/orbita-browser-servo-inspector.png) |
 
+[Первое отображение статьи со стилями](docs/browser.md#первое-отображение-статьи)
+в трёх прогонах локального теста с отложенным на 1,5 с скриптом ускорилось
+с 1675 до 121 мс по медиане. Время обновления страницы самим скриптом
+в первом запуске выросло с 1675 до 2088 мс.
+
+![Встроенный браузер до получения отложенного скрипта, GOP 1920×1080, 100%](docs/media/orbita-first-article.png)
+
 | Google в действующем окне Servo | Canvas 2D в штатном браузере |
 | --- | --- |
 | ![Диалог Google в госте при 100%, GOP](docs/media/orbita-browser-servo-google.png) | ![Проверка чтения пикселей и вывода Canvas при 100%, GOP](docs/media/orbita-browser-canvas.png) |

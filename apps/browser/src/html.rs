@@ -347,7 +347,7 @@ impl Document {
             network.viewport,
             !self.fixed_base,
             |src, limit, integrity, following| {
-                if !external || self.live.as_ref().is_some_and(Session::loading) {
+                if !external || self.live.as_ref().is_some_and(Session::blocks_styles) {
                     return Loaded::One(None);
                 }
                 let key = format!("{}:{src}", integrity.unwrap_or(""));

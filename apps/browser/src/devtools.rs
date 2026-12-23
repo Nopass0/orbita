@@ -129,6 +129,9 @@ impl Snapshot {
 /// bodies, form input, authorization or cookie headers are stored in this log.
 #[derive(Default)]
 pub(crate) struct Network {
+    // Desktop windows can present the article while deferred code is pending.
+    // A one-shot reader has no compositor to consume an intermediate frame.
+    pub(crate) interactive: bool,
     pub(crate) client: net::Client,
     parallel: net::Client,
     pub(crate) viewport: crate::css::Viewport,
