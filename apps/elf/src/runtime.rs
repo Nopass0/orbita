@@ -252,8 +252,16 @@ impl<'a> Machine<'a> {
         } else {
             None
         };
+        let shared = if flags & 3 == 2 {
+            None
+        } else if file.is_some() {
+            offset.checked_add(len).ok_or(22)?;
+            Some(self.shared_inode(fd as i32, rights)?)
+        } else {
+            Some((0, true))
+        };
         let prot = rights as u32;
-        let initial = if file.is_some() { 3 } else { prot };
+        let initial = if file.is_some() || shared.is_some() { 3 } else { prot };
         let at = if flags & (0x10 | 0x100000) != 0 {
             if flags & 0x100000 == 0 {
                 self.vm.release(hint, len)?;
@@ -270,11 +278,17 @@ impl<'a> Machine<'a> {
             if let Some(bytes) = data.get(offset as usize..) {
                 self.vm.write(at, &bytes[..bytes.len().min(len as usize)])?;
             }
-            if initial != prot {
-                self.vm.protect(at, len, prot)?;
-            }
         } else if flags & 3 == 2 {
             self.vm.anonymous(at, len)?;
+        }
+        if initial != prot {
+            self.vm.protect(at, len, prot)?;
+        }
+        if let Some((inode, writable)) = shared
+            && let Err(error) = self.vm.share(at, len, inode, offset, writable)
+        {
+            self.vm.release(at, len)?;
+            return Err(error);
         }
         Ok(at)
     }

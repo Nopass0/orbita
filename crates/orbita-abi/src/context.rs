@@ -36,8 +36,42 @@ pub const COPY_RANGE: u64 = 4;
 pub const EXCHANGE: u64 = 5;
 /// Release all private pages of a numbered inactive address space.
 pub const DISCARD: u64 = 6;
+/// Give existing target leaves the backing of an active sparse range.
+/// The target keeps its own protection. Arguments are target address,
+/// length and an encoded source address plus destination slot.
+pub const ALIAS: u64 = 7;
 /// Per-process inactive slots, numbered 1 through this inclusive bound.
 pub const PARKED_SPACES: usize = 7;
+
+/// Pack an aligned user source and destination slot for [ALIAS].
+/// Slot 0 means the currently stopped address space.
+pub fn alias_argument(source: u64, slot: u32) -> Option<u64> {
+    if source & 4095 != 0 || !(MAP_BASE..HIGH).contains(&source) || slot as usize > PARKED_SPACES {
+        return None;
+    }
+    Some(source | u64::from(slot))
+}
+
+/// Decode the third argument of [ALIAS], rejecting all reserved bits.
+pub fn alias_source(value: u64) -> Option<(u64, u32)> {
+    let source = value & !4095;
+    let slot = (value & 4095) as u32;
+    alias_argument(source, slot).map(|_| (source, slot))
+}
+
+#[test]
+fn aliases_only_name_sparse_memory_and_existing_slot_numbers() {
+    for slot in 0..=PARKED_SPACES as u32 {
+        let value = alias_argument(HIGH - 4096, slot).unwrap();
+        assert_eq!(alias_source(value), Some((HIGH - 4096, slot)));
+    }
+    for address in [0, FIXED_BASE, MAP_BASE - 4096, MAP_BASE + 1, HIGH, u64::MAX] {
+        assert!(alias_argument(address, 0).is_none());
+    }
+    assert!(alias_argument(MAP_BASE, PARKED_SPACES as u32 + 1).is_none());
+    assert!(alias_source(MAP_BASE | 8).is_none());
+    assert!(alias_source(MAP_BASE | 0x800).is_none());
+}
 
 /// User-visible x86-64 state. The caller cannot choose the page-table root,
 /// segment selectors or privileged flags. All fields accept every bit pattern.

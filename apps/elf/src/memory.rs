@@ -19,6 +19,11 @@ const EINVAL: i32 = 22;
 const EFAULT: i32 = 14;
 const ENOMEM: i32 = 12;
 
+mod shared;
+
+#[cfg(not(target_os = "orbita"))]
+type HostPage = std::rc::Rc<std::cell::RefCell<Box<[u8; 4096]>>>;
+
 #[derive(Clone, Copy, Debug)]
 struct Area {
     lo: u64,
@@ -26,6 +31,7 @@ struct Area {
     prot: u32,
     backed: bool,
     anonymous: bool,
+    shared: Option<shared::Shared>,
 }
 
 impl Area {
@@ -34,6 +40,7 @@ impl Area {
             && self.prot == next.prot
             && self.backed == next.backed
             && self.anonymous == next.anonymous
+            && self.shared == next.shared
     }
 }
 
@@ -47,7 +54,7 @@ pub struct Memory {
     // Keep the first hole even when a large or aligned request skips it.
     prefix_end: u64,
     #[cfg(not(target_os = "orbita"))]
-    pages: std::collections::BTreeMap<u64, Box<[u8; 4096]>>,
+    pages: std::collections::BTreeMap<u64, HostPage>,
     #[cfg(test)]
     budget: Option<usize>,
 }
@@ -90,12 +97,24 @@ impl Memory {
                 if !context::copy_range(slot, at, len) {
                     return Err(ENOMEM);
                 }
+                // SAFETY: this runtime holds the stopped active space and
+                // the fresh child slot, with no Rust borrows in either.
+                if area.shared.is_some() && !unsafe { context::alias_range(slot, at, at, len) } {
+                    return Err(ENOMEM);
+                }
                 at += len;
             }
         }
         #[cfg(not(target_os = "orbita"))]
         {
-            child.pages = self.pages.clone();
+            for (&at, bytes) in &self.pages {
+                let page = if self.areas[self.first(at)].shared.is_some() {
+                    bytes.clone()
+                } else {
+                    std::rc::Rc::new(std::cell::RefCell::new(bytes.borrow().clone()))
+                };
+                child.pages.insert(at, page);
+            }
         }
         Ok(child)
     }
@@ -205,7 +224,10 @@ impl Memory {
         }
         for at in (start..start + n).step_by(4096) {
             match op {
-                COMMIT => assert!(self.pages.insert(at, Box::new([0; 4096])).is_none()),
+                COMMIT => {
+                    let page = std::rc::Rc::new(std::cell::RefCell::new(Box::new([0; 4096])));
+                    assert!(self.pages.insert(at, page).is_none());
+                }
                 RELEASE => {
                     self.pages.remove(&at);
                 }
@@ -236,6 +258,7 @@ impl Memory {
                 prot,
                 backed: prot != 0,
                 anonymous: false,
+                shared: None,
             },
         );
         self.merge(index, index + 1);
@@ -340,7 +363,7 @@ impl Memory {
             }
             #[cfg(not(target_os = "orbita"))]
             for (_, bytes) in self.pages.range_mut(a.lo..a.hi) {
-                bytes.fill(0);
+                bytes.borrow_mut().fill(0);
             }
         }
         self.merge(first, last);
@@ -360,6 +383,14 @@ impl Memory {
             }
         } else {
             self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        }
+        if prot & 2 != 0
+            && self.areas[self.first(at)..]
+                .iter()
+                .take_while(|area| area.lo < end)
+                .any(|area| area.shared.is_some_and(|s| !s.writable))
+        {
+            return Err(13);
         }
         let first = self.split(at);
         let last = self.split(end);
@@ -422,7 +453,7 @@ impl Memory {
                 let base = at + n as u64;
                 let i = (base % PAGE) as usize;
                 let count = (out.len() - n).min(4096 - i);
-                out[n..n + count].copy_from_slice(&self.pages[&down(base)][i..i + count]);
+                out[n..n + count].copy_from_slice(&self.pages[&down(base)].borrow()[i..i + count]);
                 n += count;
             }
         }
@@ -453,7 +484,7 @@ impl Memory {
                 let base = at + n as u64;
                 let i = (base % PAGE) as usize;
                 let count = (bytes.len() - n).min(4096 - i);
-                self.pages.get_mut(&down(base)).unwrap()[i..i + count]
+                self.pages[&down(base)].borrow_mut()[i..i + count]
                     .copy_from_slice(&bytes[n..n + count]);
                 n += count;
             }

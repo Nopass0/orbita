@@ -1,0 +1,168 @@
+//! File-backed and inherited MAP_SHARED ranges of one ELF address space.
+//! Each area records an inode and file offset independently of the fd,
+//! so close, rename, dup and descriptor reuse do not change its backing.
+use super::{EINVAL, ENOMEM, MAP_BASE, MAP_CHUNK, Memory, PAGE, Result, extent};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Shared {
+    // Zero denotes an anonymous shared mapping, inherited only by fork.
+    inode: u64,
+    // At virtual address p the offset is p.wrapping_add(bias). The file
+    // extent is checked once and the relation survives splitting an area.
+    bias: u64,
+    pub(super) writable: bool,
+}
+
+impl Memory {
+    /// Mark a fresh mapping shared and give any parts that overlap an
+    /// existing mapping of the same inode the same underlying frames.
+    /// On failure the caller discards the entire fresh mapping.
+    pub(crate) fn share(
+        &mut self,
+        at: u64,
+        len: u64,
+        inode: u64,
+        offset: u64,
+        writable: bool,
+    ) -> Result<()> {
+        let end = extent(at, len)?;
+        if at < MAP_BASE || offset % PAGE != 0 || len % PAGE != 0 {
+            return Err(EINVAL);
+        }
+        let limit = offset.checked_add(len).ok_or(EINVAL)?;
+        self.checked(at, len, 0).map_err(|_| ENOMEM)?;
+        let first = self.split(at);
+        let last = self.split(end);
+        for a in &self.areas[first..last] {
+            if a.shared.is_some() || a.anonymous || !a.backed {
+                return Err(EINVAL);
+            }
+            if !writable && a.prot & 2 != 0 {
+                return Err(13);
+            }
+        }
+        if inode != 0 {
+            let mut cursor = offset;
+            while cursor < limit {
+                let mut next = limit;
+                let mut source = None;
+                for a in &self.areas {
+                    let Some(shared) = a.shared.filter(|s| s.inode == inode) else {
+                        continue;
+                    };
+                    let start = a.lo.wrapping_add(shared.bias);
+                    let stop = a.hi.wrapping_add(shared.bias);
+                    if start <= cursor && cursor < stop {
+                        source = Some(a.lo + (cursor - start));
+                        next = limit.min(stop);
+                        break;
+                    }
+                    if start > cursor {
+                        next = next.min(start);
+                    }
+                }
+                if let Some(source) = source {
+                    self.alias(source, at + (cursor - offset), next - cursor)?;
+                }
+                cursor = next;
+            }
+        }
+        for area in &mut self.areas[first..last] {
+            area.shared = Some(Shared {
+                inode,
+                bias: offset.wrapping_sub(at),
+                writable,
+            });
+        }
+        self.merge(first, last);
+        Ok(())
+    }
+
+    fn alias(&mut self, source: u64, target: u64, length: u64) -> Result<()> {
+        let mut copied = 0;
+        while copied < length {
+            let len = (length - copied).min(MAP_CHUNK);
+            #[cfg(target_os = "orbita")]
+            // SAFETY: this operation runs while every ELF thread is stopped.
+            // Both addresses are checked committed guest pages, disjoint
+            // from native allocations, and no Rust borrow enters them.
+            if !unsafe {
+                orbita_sdk::context::alias_range(0, source + copied, target + copied, len)
+            } {
+                return Err(ENOMEM);
+            }
+            #[cfg(not(target_os = "orbita"))]
+            for i in (copied..copied + len).step_by(PAGE as usize) {
+                let original = self.pages.get(&(source + i)).ok_or(ENOMEM)?.clone();
+                *self.pages.get_mut(&(target + i)).ok_or(ENOMEM)? = original;
+            }
+            copied += len;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn overlapping_offsets_share_bytes_without_sharing_rights_or_lifetime() {
+        let mut m = Memory::default();
+        let data = m.allocate(3 * PAGE, PAGE, 3).unwrap();
+        m.share(data, 3 * PAGE, 8, PAGE, true).unwrap();
+        let peer = m.allocate(3 * PAGE, PAGE, 1).unwrap();
+        m.share(peer, 3 * PAGE, 8, 0, false).unwrap();
+        let independent = m.allocate(PAGE, PAGE, 3).unwrap();
+        m.share(independent, PAGE, 9, PAGE, true).unwrap();
+        m.write(data + PAGE - 1, &[11, 12, 13]).unwrap();
+        assert_eq!(m.read(peer + 2 * PAGE - 1, 3).unwrap(), [11, 12, 13]);
+        assert_eq!(m.read(peer, 1).unwrap(), [0]);
+        assert_eq!(m.read(independent + PAGE - 1, 1).unwrap(), [0]);
+        assert!(m.write(peer + PAGE, &[5]).is_err());
+        assert_eq!(m.protect(peer, 3 * PAGE, 3), Err(13));
+        m.release(data, PAGE).unwrap();
+        assert_eq!(m.read(peer + 2 * PAGE - 1, 1).unwrap(), [11]);
+        m.map(data, PAGE, 3).unwrap();
+        assert_eq!(m.read(data + PAGE - 1, 1).unwrap(), [0]);
+        let third = m.allocate(3 * PAGE, PAGE, 3).unwrap();
+        m.share(third, 3 * PAGE, 8, PAGE, true).unwrap();
+        m.write(third + PAGE - 1, &[41, 42, 43]).unwrap();
+        assert_eq!(m.read(peer + 2 * PAGE - 1, 3).unwrap(), [41, 42, 43]);
+        assert_eq!(m.read(data + PAGE, 2).unwrap(), [42, 43]);
+    }
+
+    #[test]
+    fn child_writes_and_unmaps_only_the_shared_pages() {
+        let mut parent = Memory::default();
+        let a = parent.allocate(4 * PAGE, PAGE, 3).unwrap();
+        parent.share(a, PAGE, 0, 0, true).unwrap();
+        parent.share(a + PAGE, PAGE, 4, 0, true).unwrap();
+        parent.share(a + 2 * PAGE, PAGE, 4, 0, true).unwrap();
+        let mut child = parent.fork(1).unwrap();
+        parent.exchange(&mut child).unwrap();
+        parent.write(a, &[41]).unwrap();
+        parent.write(a + PAGE, &[42]).unwrap();
+        parent.write(a + 3 * PAGE, &[43]).unwrap();
+        parent.release(a, 4 * PAGE).unwrap();
+        parent.exchange(&mut child).unwrap();
+        drop(child);
+        assert_eq!(parent.read(a, 1).unwrap(), [41]);
+        assert_eq!(parent.read(a + 2 * PAGE, 1).unwrap(), [42]);
+        assert_eq!(parent.read(a + 3 * PAGE, 1).unwrap(), [0]);
+    }
+
+    #[test]
+    fn sharing_rejects_bad_offsets_holes_permissions_and_replacement() {
+        let mut m = Memory::default();
+        let a = m.allocate(PAGE, PAGE, 3).unwrap();
+        assert_eq!(m.share(a, PAGE, 1, 0, false), Err(13));
+        assert_eq!(m.share(a, PAGE, 1, 42, true), Err(EINVAL));
+        assert_eq!(
+            m.share(a, PAGE, 1, 0u64.wrapping_sub(PAGE), true),
+            Err(EINVAL)
+        );
+        assert_eq!(m.share(a, 2 * PAGE, 1, 0, true), Err(ENOMEM));
+        m.share(a, PAGE, 1, 0, true).unwrap();
+        assert_eq!(m.share(a, PAGE, 2, 0, true), Err(EINVAL));
+    }
+}

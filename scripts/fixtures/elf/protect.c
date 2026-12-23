@@ -1,10 +1,13 @@
 /* Run with TinyCC in the guest. The two middle pages straddle a PDE. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 enum { PAGE = 4096, BLOCK = 2 * 1024 * 1024, ROUNDS = 1250 };
 
@@ -12,6 +15,44 @@ static long long micros(void) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
     return (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+}
+
+static int alias_test(void) {
+    const char *path = "/tmp/shared-test";
+    int writer = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (writer < 0 || ftruncate(writer, 2 * PAGE)) return 21;
+    int reader = open(path, O_RDONLY);
+    if (reader < 0) return 22;
+    volatile unsigned char *rx = mmap(NULL, PAGE, PROT_READ | PROT_EXEC,
+                                      MAP_SHARED, reader, PAGE);
+    volatile unsigned char *copy = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE, reader, PAGE);
+    if (rx == MAP_FAILED || copy == MAP_FAILED || unlink(path)) return 23;
+    volatile unsigned char *rw = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE,
+                                      MAP_SHARED, writer, 0);
+    volatile unsigned char *anon = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (rw == MAP_FAILED || anon == MAP_FAILED || close(reader) || close(writer)) return 24;
+    rw[PAGE] = 42;
+    if (rx[0] != 42 || copy[0] != 0) return 25;
+    if (mprotect((void *)rx, PAGE, PROT_WRITE) != -1 || errno != EACCES) return 26;
+    pid_t pid = fork();
+    if (pid < 0) return 27;
+    if (pid == 0) {
+        rw[PAGE] = 73;
+        anon[0] = 41;
+        copy[0] = 39;
+        if (munmap((void *)rw, 2 * PAGE)) _exit(28);
+        _exit(rx[0] == 73 ? 0 : 29);
+    }
+    int status;
+    if (waitpid(pid, &status, 0) != pid || status != 0) return 30;
+    if (rx[0] != 73 || rw[PAGE] != 73 || anon[0] != 41 || copy[0] != 0) return 31;
+    if (munmap((void *)rw, 2 * PAGE) || rx[0] != 73) return 32;
+    if (munmap((void *)rx, PAGE) || munmap((void *)copy, PAGE) ||
+        munmap((void *)anon, PAGE)) return 33;
+    puts("shared mmap aliases and fork verified");
+    return 0;
 }
 
 int main(void) {
@@ -50,5 +91,5 @@ int main(void) {
     if (data[0] != 42 || data[PAGE] != 0 || data[2 * PAGE] != 23) return 13;
     if (munmap(area, 2 * BLOCK)) return 14;
     puts("mprotect boundary and hole verified");
-    return 0;
+    return alias_test();
 }

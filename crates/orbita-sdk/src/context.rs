@@ -66,6 +66,22 @@ pub fn copy_range(slot: u32, address: u64, len: u64) -> bool {
     ) == 1
 }
 
+/// Share an active sparse range with a second committed range of this
+/// runtime. Slot zero addresses another part of the current space. A
+/// nonzero slot addresses the same virtual range in a parked child.
+/// Target protections survive and its old bytes are discarded on success.
+///
+/// # Safety
+/// Both guest address spaces must be stopped. No live Rust reference can
+/// point into either range. The ranges must remain safe to alias until
+/// all mappings of their common backing have been released.
+pub unsafe fn alias_range(slot: u32, source: u64, target: u64, len: u64) -> bool {
+    let Some(argument) = orbita_abi::context::alias_argument(source, slot) else {
+        return false;
+    };
+    call(nr::USER_PAGES, orbita_abi::context::ALIAS, target, len, argument) == 1
+}
+
 /// Exchange both sparse and fixed mappings with a private slot, initially empty.
 /// Native runtime code, stack and heap outside both windows stay mapped.
 ///

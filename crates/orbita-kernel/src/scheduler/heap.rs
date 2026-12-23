@@ -2,6 +2,7 @@
 //! while changing its mappings. AP submissions resume only after a CR3 load.
 use super::*;
 use crate::abi::CloneFrames;
+use alloc::sync::Arc;
 use orbita_arch_x86_64::cpu::read_cr3;
 use orbita_mm::{
     PAGE_SIZE,
@@ -13,6 +14,9 @@ pub(super) struct PrivateHeap {
     root: u64,
     pages: usize,
     sparse_frames: usize,
+    // Counts *additional* references across every root in the family.
+    // A parked root can be discarded before or after its original owner.
+    aliases: Arc<Mutex<sparse::Aliases>>,
     parked: [Option<Parked>; orbita_abi::context::PARKED_SPACES],
     fixed: Option<fixed::Overlay>,
     // The lease outlives every active or parked low mapping in this runtime.
@@ -26,6 +30,7 @@ pub(super) struct PrivateHeap {
 struct Parked {
     root: u64,
     frames: usize,
+    aliases: Arc<Mutex<sparse::Aliases>>,
     fixed: Option<fixed::Overlay>,
 }
 
@@ -37,7 +42,12 @@ impl Drop for Parked {
             }
         }
         let mut mem = CloneFrames::new();
-        sparse::detach(&mut mem, self.root).release(&mem, free_frame);
+        let mut aliases = self.aliases.lock();
+        sparse::detach(&mut mem, self.root).release(&mem, |frame| {
+            if aliases.release(frame) {
+                free_frame(frame);
+            }
+        });
         free_frame(self.root);
     }
 }
@@ -73,7 +83,12 @@ impl Drop for PrivateHeap {
             let mut access = CloneFrames::new();
             let detached = sparse::detach(&mut access, self.root);
             flush(self.root);
-            detached.release(&access, free_frame);
+            let mut aliases = self.aliases.lock();
+            detached.release(&access, |frame| {
+                if aliases.release(frame) {
+                    free_frame(frame);
+                }
+            });
         }
         for frame in self.frames.drain(..) {
             free_frame(frame);
@@ -84,7 +99,7 @@ impl Drop for PrivateHeap {
 impl PrivateHeap {
     pub(super) fn releasable(&self) -> u64 {
         let saved = self.parked.iter().flatten().map(|p| 1 + p.frames).sum::<usize>();
-        (self.frames.len() + self.sparse_frames + saved) as u64
+        (self.frames.len() + self.sparse_frames + saved - self.aliases.lock().extra()) as u64
     }
 
     fn grow(&mut self, root: u64, bytes: u64, reserved: usize) -> Option<u64> {
@@ -212,14 +227,14 @@ fn flush(root: u64) {
 /// Mutate up to one 2 MiB chunk of a single process. The root and its
 /// process state remain pinned on the BSP until the final TLB invalidation.
 pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
-    use orbita_abi::context::{COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PROTECT, RELEASE};
+    use orbita_abi::context::{ALIAS, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PROTECT, RELEASE};
     const _: () = assert!(
         orbita_abi::context::MAP_BASE == sparse::BASE
             && orbita_abi::context::HIGH == sparse::END
             && orbita_abi::context::MAP_CHUNK == sparse::LIMIT
     );
     let root = read_cr3();
-    if !owns_context(root) || req.a4 > 7 {
+    if !owns_context(root) || (req.a1 != ALIAS && req.a4 > 7) {
         return None;
     }
     let mut guard = SCHEDULER.lock();
@@ -231,6 +246,28 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
     }
     let mut mem = CloneFrames::new();
     let (addr, len, prot) = (req.a2, req.a3, req.a4);
+    if req.a1 == ALIAS {
+        let (source, slot) = orbita_abi::context::alias_source(req.a4)?;
+        let target_root = if slot == 0 {
+            root
+        } else {
+            // Only a copied child range may inherit parent mappings.
+            if source != addr {
+                return None;
+            }
+            heap.parked.get(slot as usize - 1)?.as_ref()?.root
+        };
+        let displaced = heap.aliases.lock().share(
+            &mut mem, root, target_root, source, addr, len,
+        )?;
+        // A parked root has no live translations. Its next exchange always
+        // reloads CR3. In the active root flush before frame reuse.
+        flush(target_root);
+        for frame in displaced {
+            free_frame(frame);
+        }
+        return Some(());
+    }
     if matches!(req.a1, COPY_RANGE | EXCHANGE | DISCARD) {
         let position = req.a4.checked_sub(1)? as usize;
         let slot = heap.parked.get_mut(position)?;
@@ -244,7 +281,12 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
         if slot.is_none() {
             if available_frames() == 0 { return None; }
             let phys = orbita_mm::allocate_persistent_frame()?.start.0;
-            *slot = Some(Parked { root: phys, frames: 0, fixed: None });
+            *slot = Some(Parked {
+                root: phys,
+                frames: 0,
+                aliases: heap.aliases.clone(),
+                fixed: None,
+            });
         }
         heap.root = root;
         let parked = slot.as_mut()?;
@@ -376,13 +418,43 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
             }
         }
         RELEASE if prot == 0 => {
-            let n = sparse::unmap(&mut mem, root, addr, len, free_frame)?;
-            heap.sparse_frames -= n;
+            heap.sparse_frames -= release_sparse(&mut mem, root, addr, len, &heap.aliases)?;
+            return Some(());
         }
         _ => return None,
     }
     flush(root);
     Some(())
+}
+
+// A 2 MiB range touches at most 512 leaves and at most two tables at
+// each of the three intermediate levels. Reclamation must work even when
+// allocating another frame is impossible. Keep this scratch on the release
+// path only, and never recycle pages before the active root has been flushed.
+#[inline(never)]
+fn release_sparse(
+    mem: &mut CloneFrames,
+    root: u64,
+    addr: u64,
+    len: u64,
+    aliases: &Mutex<sparse::Aliases>,
+) -> Option<usize> {
+    let mut retired = [0u64; sparse::LIMIT as usize / PAGE_SIZE + 6];
+    let mut used = 0;
+    let count = sparse::unmap(mem, root, addr, len, |frame| {
+        retired[used] = frame;
+        used += 1;
+    })?;
+    if count != 0 {
+        flush(root);
+        let mut ledger = aliases.lock();
+        for &frame in &retired[..used] {
+            if ledger.release(frame) {
+                free_frame(frame);
+            }
+        }
+    }
+    Some(count)
 }
 
 fn new_overlay(

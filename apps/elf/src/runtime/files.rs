@@ -164,6 +164,16 @@ impl Machine<'_> {
     fn fd(&self, n: i32) -> Result<&Descriptor> {
         self.fds.get(&n).ok_or(9)
     }
+    pub(super) fn shared_inode(&mut self, fd: i32, rights: u64) -> Result<(u64, bool)> {
+        let desc = self.fd(fd)?;
+        let flags = desc.status();
+        let writable = flags & 3 == 2;
+        if flags & 0x20_0000 != 0 || flags & 3 == 1 || rights & 2 != 0 && !writable {
+            return Err(13);
+        }
+        let name = desc.current_path().into_owned();
+        Ok((self.locks.inode(&name), writable))
+    }
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
         if self.fd(fd)?.audio.is_some() {
             return Err(9);
@@ -851,6 +861,36 @@ mod tests {
         assert_eq!(m.vm.read(p + 128, 13).unwrap(), b"/home/main.rs");
         m.files(3, [fd, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(m.files(89, [p, p + 128, 128, 0, 0, 0]), Err(2));
+    }
+
+    #[test]
+    fn shared_mmap_keeps_inode_identity_after_unlink_and_fd_reuse() {
+        let mut fs = Store::new();
+        fs.insert("/home/clip", vec![7; 8192]);
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"clip\0").unwrap();
+        let rw = m.files(2, [p, 2, 0, 0, 0, 0]).unwrap();
+        let ro = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.mmap([0, 4096, 3, 1, ro, 0]), Err(13));
+        let rx = m.mmap([0, 4096, 5, 1, ro, 4096]).unwrap();
+        let private = m.mmap([0, 4096, 3, 2, ro, 4096]).unwrap();
+        assert_eq!(m.files(87, [p, 0, 0, 0, 0, 0]), Ok(0));
+        let mapped = m.mmap([0, 8192, 3, 1, rw, 0]).unwrap();
+        for fd in [rw, ro] {
+            assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
+        }
+        let new_fd = m.files(2, [p, 0x42, 0o600, 0, 0, 0]).unwrap();
+        assert_eq!(new_fd, rw);
+        assert_eq!(m.files(77, [new_fd, 8192, 0, 0, 0, 0]), Ok(0));
+        let other = m.mmap([0, 4096, 3, 1, new_fd, 4096]).unwrap();
+        m.vm.write(mapped + 4096, &[42]).unwrap();
+        assert_eq!(m.vm.read(rx, 1).unwrap(), [42]);
+        assert_eq!(m.vm.read(private, 1).unwrap(), [7]);
+        assert_eq!(m.vm.read(other, 1).unwrap(), [0]);
+        assert_eq!(m.vm.protect(rx, 4096, 3), Err(13));
+        m.vm.release(mapped, 8192).unwrap();
+        assert_eq!(m.vm.read(rx, 1).unwrap(), [42]);
     }
 
     #[test]
