@@ -64,7 +64,7 @@ impl Memory {
     }
 
     pub(super) fn fork(&self, slot: u32) -> Result<Self> {
-        if self.parked != 0 || self.areas.iter().any(|a| a.lo < MAP_BASE) {
+        if self.parked != 0 {
             return Err(95);
         }
         let mut child = Self::empty_slot(slot)?;
@@ -89,7 +89,7 @@ impl Memory {
 
     pub(super) fn exchange(&mut self, other: &mut Self) -> Result<()> {
         let slot = other.parked;
-        if self.parked != 0 || slot == 0 || self.areas.iter().any(|a| a.lo < MAP_BASE) {
+        if self.parked != 0 || slot == 0 {
             return Err(95);
         }
         #[cfg(target_os = "orbita")]

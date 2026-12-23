@@ -129,12 +129,10 @@ impl Tasks {
                     }
                 }
                 Some(Block::LocalIo { fd, endpoint, mask }) => {
-                    if let Some(socket) = events.socket(fd)
-                        && std::rc::Rc::as_ptr(&socket) as usize == endpoint
-                    {
+                    if let Some(ready) = events.local_ready(fd, endpoint) {
                         // Keep the original syscall number and arguments
                         // intact. Only the selected task may consume data.
-                        if first.is_none() && socket.borrow_mut().ready() & mask != 0 {
+                        if first.is_none() && ready & mask != 0 {
                             first = Some(i);
                         }
                     } else {
@@ -186,7 +184,7 @@ impl Machine<'_> {
     pub(super) fn defer_local_io(&mut self, n: u64, args: [u64; 6]) -> bool {
         let fd = args[0] as i32;
         let flags = match n {
-            0 | 1 | 43 | 288 => 0,
+            0 | 1 | 19 | 20 | 43 | 288 => 0,
             44 | 45 | 307 => args[3],
             46 | 47 => args[2],
             _ => return false,
@@ -194,20 +192,17 @@ impl Machine<'_> {
         if flags & 0x40 != 0 || !self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 == 0) {
             return false;
         }
-        let Some(socket) = self.events.socket(fd) else {
+        let Some(endpoint) = self.events.local_endpoint(fd) else {
             return false;
         };
-        if socket.borrow().pair().is_none() && !socket.borrow().is_private_stream() {
-            return false;
-        }
-        let mask = if matches!(n, 0 | 43 | 45 | 47 | 288) {
+        let mask = if matches!(n, 0 | 19 | 43 | 45 | 47 | 288) {
             super::events::IN
         } else {
             super::events::OUT
         };
         self.tasks.wait = Some(Block::LocalIo {
             fd,
-            endpoint: std::rc::Rc::as_ptr(&socket) as usize,
+            endpoint,
             mask: mask | super::events::ERR | super::events::HUP,
         });
         true

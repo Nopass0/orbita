@@ -32,7 +32,7 @@ pub const PROTECT: u64 = 2;
 pub const RELEASE: u64 = 3;
 /// Duplicate a bounded range into an inactive address space owned by this runtime.
 pub const COPY_RANGE: u64 = 4;
-/// Swap the sparse mappings with a numbered inactive address space.
+/// Swap both the sparse and fixed mappings with a numbered inactive address space.
 pub const EXCHANGE: u64 = 5;
 /// Release all private pages of a numbered inactive address space.
 pub const DISCARD: u64 = 6;

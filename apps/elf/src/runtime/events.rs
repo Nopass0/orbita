@@ -155,6 +155,23 @@ impl Events {
             None
         }
     }
+    // Local endpoints can be polled without a blocking host call. Keep
+    // their identity separate from descriptor numbers shared by dup/fork.
+    pub(super) fn local_endpoint(&self, fd: i32) -> Option<usize> {
+        match self.0.get(&fd)? {
+            Source::Pipe { _end, .. } => Some(Rc::as_ptr(_end) as usize),
+            Source::Socket(s) if s.borrow().pair().is_some() || s.borrow().is_private_stream() => {
+                Some(Rc::as_ptr(s) as usize)
+            }
+            _ => None,
+        }
+    }
+    pub(super) fn local_ready(&self, fd: i32, endpoint: usize) -> Option<u32> {
+        if self.local_endpoint(fd)? != endpoint {
+            return None;
+        }
+        Some(self.0.get(&fd)?.ready())
+    }
     pub(super) fn has_socket(&self) -> bool {
         self.0.values().any(|s| matches!(s, Source::Socket(_)))
     }
@@ -593,6 +610,57 @@ mod tests {
         assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(0));
         m.events.read(&mut m.vm, fd as i32, p + 48, 8).unwrap();
         assert_eq!(m.vm.word(p + 48), Ok(3));
+    }
+
+    #[test]
+    fn blocking_pipe_reader_sleeps_until_data_or_eof_and_nonblocking_stays_immediate() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.pipe(p, 0).unwrap();
+        let pair = m.vm.word(p).unwrap();
+        let (reader, writer) = (pair as u32 as u64, pair >> 32);
+        let args = [reader, p, 1, 0, 0, 0];
+        let mut regs = super::super::Registers { rdi: reader, rsi: p, rdx: 1, ..Default::default() };
+        assert_eq!(m.files(0, args), Err(11));
+        m.files(72, [reader, 4, 0x800, 0, 0, 0]).unwrap();
+        assert!(!m.defer_local_io(0, args));
+        m.files(72, [reader, 4, 0, 0, 0, 0]).unwrap();
+        assert!(m.defer_local_io(0, args));
+        let endpoint = m.events.local_endpoint(reader as i32).unwrap();
+        assert_eq!(m.events.local_ready(reader as i32, endpoint), Some(0));
+        assert_eq!(m.events.local_ready(writer as i32, endpoint), None);
+        assert_eq!(m.events.write(writer as i32, b"x", 1), Ok(1));
+        m.rotate(&mut regs, false).unwrap();
+        assert!(m.tasks.take_io_retry());
+        assert_eq!(m.files(0, args), Ok(1));
+        assert_eq!(m.vm.read(p, 1).unwrap(), b"x");
+        assert_eq!(m.files(0, args), Err(11));
+        assert!(m.defer_local_io(0, args));
+        m.files(3, [writer, 0, 0, 0, 0, 0]).unwrap();
+        m.rotate(&mut regs, false).unwrap();
+        assert!(m.tasks.take_io_retry());
+        assert_eq!(m.files(0, args), Ok(0));
+    }
+
+    #[test]
+    fn vector_pipe_reads_return_partial_progress_without_replaying_bytes() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.pipe(p, 0).unwrap();
+        let pair = m.vm.word(p).unwrap();
+        let (reader, writer) = (pair as u32 as u64, pair >> 32);
+        for offset in [0, 16] {
+            m.vm.put(p + offset, p + 64 + offset).unwrap();
+            m.vm.put(p + offset + 8, 1).unwrap();
+        }
+        let args = [reader, p, 2, 0, 0, 0];
+        assert_eq!(m.events.write(writer as i32, b"z", 1), Ok(1));
+        assert_eq!(m.files(19, args), Ok(1));
+        assert_eq!(m.vm.read(p + 64, 1).unwrap(), b"z");
+        assert_eq!(m.files(19, args), Err(11));
+        assert!(m.defer_local_io(19, args));
     }
 
     #[test]

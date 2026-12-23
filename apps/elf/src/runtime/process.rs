@@ -438,10 +438,7 @@ impl Machine<'_> {
         // Reserve a separate slot so malformed interpreters or allocation
         // failures can restore the entire calling image, including TLS.
         let image = self.fs.file(&path)?;
-        let parsed = super::Image::parse(&image).map_err(|_| 8)?;
-        if parsed.fixed_address() {
-            return Err(95);
-        }
+        super::Image::parse(&image).map_err(|_| 8)?;
         let mut old = Memory::empty_slot(EXEC_SLOT)?;
         self.vm.exchange(&mut old)?;
         let saved = (self.brk_min, self.brk_max, self.brk);
@@ -585,6 +582,49 @@ mod tests {
         m.rotate(&mut regs, false).unwrap();
         assert_eq!(m.wait4([id, 1, 0, 0, 0, 0]), Err(14));
         assert_eq!(m.wait4([id, 0, 0, 0, 0, 0]), Ok(id));
+    }
+
+    #[test]
+    fn spawn_replaces_an_image_at_the_same_address_without_changing_the_parent() {
+        let mut s = Store::new();
+        let low = 4u64 << 20;
+        let mut file = sample();
+        file[16] = 2;
+        file[24..32].copy_from_slice(&(low + 128).to_le_bytes());
+        file[80..88].copy_from_slice(&low.to_le_bytes());
+        s.insert("/bin/cc1", file.clone());
+        file[56] = 2;
+        file[120] = 3;
+        file[128..136].copy_from_slice(&240u64.to_le_bytes());
+        file[152..160].copy_from_slice(&8u64.to_le_bytes());
+        file[240..248].copy_from_slice(b"/no/ldx\0");
+        s.insert("/bin/invalid", file);
+        let mut m = Machine::new(&mut s, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/bin/cc1\0/bin/invalid\0").unwrap();
+        m.vm.map(low, 4096, 3).unwrap();
+        m.vm.put(low + 128, 42).unwrap();
+        let mut r = Registers::default();
+        let pid = m.fork_process(&r, [VM | VFORK | SIGCHLD, p + 4096, 0, 0, 0, 0]).unwrap();
+        r.rax = pid;
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!((m.family.pid(), r.rsp), (pid, p + 4096));
+        m.vm.put(low + 128, 17).unwrap();
+        assert_eq!(m.execve(&mut r, p + 9, 0, 0), Err(8));
+        assert_eq!(m.vm.word(low + 128), Ok(17));
+        assert_eq!(m.execve(&mut r, p, 0, 0), Ok(0));
+        assert_eq!(r.rip, low + 128);
+        assert_eq!(m.vm.read(r.rip, 1), Ok(vec![0xcc]));
+        assert!(m.vm.put(r.rip, 0).is_err());
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!((r.rax, m.family.pid()), (pid, 1));
+        assert_eq!(m.vm.word(low + 128), Ok(42));
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!(m.vm.read(r.rip, 1), Ok(vec![0xcc]));
+        m.exit = Some(0);
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.wait4([pid, p, 0, 0, 0, 0]), Ok(pid));
+        assert_eq!(m.vm.word(low + 128), Ok(42));
     }
 
     #[test]

@@ -14,19 +14,28 @@ pub(super) struct PrivateHeap {
     pages: usize,
     sparse_frames: usize,
     parked: [Option<Parked>; orbita_abi::context::PARKED_SPACES],
-    fixed: Option<(fixed::Lease, fixed::Overlay)>,
+    fixed: Option<fixed::Overlay>,
+    // The lease outlives every active or parked low mapping in this runtime.
+    lease: Option<fixed::Lease>,
     frames: Vec<u64>,
 }
 
-// A parked root has only sparse runtime slots. It is never loaded as CR3.
+// A parked root has only sparse runtime slots. Its fixed overlay targets
+// the live root's low directory, and is detached until EXCHANGE.
 // Keeping it in the process heap makes abnormal exits release all branches.
 struct Parked {
     root: u64,
     frames: usize,
+    fixed: Option<fixed::Overlay>,
 }
 
 impl Drop for Parked {
     fn drop(&mut self) {
+        if let Some(map) = self.fixed.take() {
+            for frame in map.into_frames() {
+                free_frame(frame);
+            }
+        }
         let mut mem = CloneFrames::new();
         sparse::detach(&mut mem, self.root).release(&mem, free_frame);
         free_frame(self.root);
@@ -49,14 +58,17 @@ impl Drop for PrivateHeap {
         if self.pages != 0 {
             replace(self.root, 0);
         }
-        if let Some((lease, map)) = self.fixed.take() {
+        if let Some(map) = self.fixed.take() {
             map.show(&mut CloneFrames::new(), false);
             flush(self.root);
             for frame in map.into_frames() {
                 free_frame(frame)
             }
-            drop(lease);
         }
+        for space in &mut self.parked {
+            drop(space.take());
+        }
+        drop(self.lease.take());
         if self.sparse_frames != 0 {
             let mut access = CloneFrames::new();
             let detached = sparse::detach(&mut access, self.root);
@@ -112,7 +124,7 @@ impl PrivateHeap {
     pub(super) fn fork(&self, child: u64, reserved: usize) -> Option<Self> {
         // clone_low_chain leaves the private slot empty. Never install a
         // child's heap in a root that already owns a mapping there.
-        if self.fixed.is_some()
+        if self.lease.is_some()
             || self.parked.iter().any(Option::is_some)
             || self.sparse_frames != 0
             || CloneFrames::new().frame(child)?[arena::SLOT] != 0
@@ -143,7 +155,7 @@ fn show_fixed(show: bool) {
         return;
     }
     let guard = SCHEDULER.lock();
-    if let Some((_, overlay)) = guard
+    if let Some(overlay) = guard
         .as_ref()
         .and_then(|s| s.states.first())
         .and_then(|s| s.heap.fixed.as_ref())
@@ -229,20 +241,35 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
             drop(slot.take());
             return Some(());
         }
-        if heap.fixed.is_some() {
-            return None;
-        }
         if slot.is_none() {
             if available_frames() == 0 { return None; }
             let phys = orbita_mm::allocate_persistent_frame()?.start.0;
-            *slot = Some(Parked { root: phys, frames: 0 });
+            *slot = Some(Parked { root: phys, frames: 0, fixed: None });
         }
         heap.root = root;
         let parked = slot.as_mut()?;
         if req.a1 == EXCHANGE {
             sparse::exchange(&mut mem, root, parked.root)?;
             core::mem::swap(&mut heap.sparse_frames, &mut parked.frames);
+            // Both overlays describe this same private directory. No
+            // allocations (and therefore no fallible steps) after exchange.
+            if let Some(next) = &parked.fixed {
+                next.show(&mut mem, true);
+            } else if let Some(prev) = &heap.fixed {
+                prev.show(&mut mem, false);
+            }
+            core::mem::swap(&mut heap.fixed, &mut parked.fixed);
             flush(root);
+        } else if (fixed::BASE..fixed::END).contains(&addr) {
+            let source = heap.fixed.as_ref()?;
+            if parked.fixed.is_none() {
+                parked.fixed = Some(new_overlay(&mut mem, root, heap.lease.as_ref()?, Some(source))?);
+            }
+            let map = parked.fixed.as_mut()?;
+            let count = map.branch_count(addr, len)?;
+            with_fresh_frames(count, |frames| {
+                map.populate(&mut mem, addr, len, frames, 0, Some(source))
+            })?;
         } else {
             let count = sparse::required(&mem, parked.root, addr, len)?;
             with_fresh_frames(count, |frames| {
@@ -253,7 +280,6 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
         return Some(());
     }
     if (fixed::BASE..fixed::END).contains(&addr) {
-        if heap.parked.iter().any(Option::is_some) { return None; }
         const _: () = assert!(
             orbita_abi::context::FIXED_BASE == fixed::BASE
                 && orbita_abi::context::FIXED_END == fixed::END
@@ -264,6 +290,15 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
             RELEASE if prot == 0 => fixed::Operation::Release,
             _ => return None,
         };
+        if heap.fixed.is_none() && let Some(lease) = heap.lease.as_ref() {
+            if req.a1 != COMMIT {
+                return None;
+            }
+            let map = new_overlay(&mut mem, root, lease, None)?;
+            map.show(&mut mem, true);
+            flush(root);
+            heap.fixed = Some(map);
+        }
         if heap.fixed.is_none() {
             if req.a1 != COMMIT
                 || (addr | len) & 0xfff != 0
@@ -293,10 +328,24 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
                 tables.release();
                 return None;
             };
-            heap.fixed = Some((lease, overlay));
+            heap.lease = Some(lease);
+            heap.fixed = Some(overlay);
             heap.root = root;
         }
-        heap.fixed.as_ref()?.1.set(&mut mem, addr, len, op)?;
+        let map = heap.fixed.as_mut()?;
+        if map.is_branch() && req.a1 == COMMIT {
+            let count = map.branch_count(addr, len)?;
+            with_fresh_frames(count, |frames| {
+                map.populate(&mut mem, addr, len, frames, prot, None)
+            })?;
+        } else if map.is_branch() && req.a1 == RELEASE {
+            let released = map.reclaim(&mut mem, addr, len)?;
+            flush(root);
+            for frame in released { free_frame(frame); }
+            return Some(());
+        } else {
+            map.set(&mut mem, addr, len, op)?;
+        }
         flush(root);
         return Some(());
     }
@@ -318,6 +367,20 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
     }
     flush(root);
     Some(())
+}
+
+fn new_overlay(
+    mem: &mut dyn FrameMemory,
+    root: u64,
+    lease: &fixed::Lease,
+    active: Option<&fixed::Overlay>,
+) -> Option<fixed::Overlay> {
+    let mut next = None;
+    with_fresh_frames(fixed::TABLES, |frames| {
+        next = Some(fixed::Overlay::branch(mem, root, lease, frames, active)?);
+        Some(())
+    })?;
+    next
 }
 
 /// Supply exactly one validated chunk, or release every unpublished frame.

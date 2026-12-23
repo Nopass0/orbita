@@ -66,12 +66,12 @@ pub fn copy_range(slot: u32, address: u64, len: u64) -> bool {
     ) == 1
 }
 
-/// Exchange the active sparse range with a private slot, initially empty.
-/// Code, stack and allocations outside the sparse window remain mapped.
+/// Exchange both sparse and fixed mappings with a private slot, initially empty.
+/// Native runtime code, stack and heap outside both windows stay mapped.
 ///
 /// # Safety
 /// No live references, other execution contexts or callbacks may refer to
-/// objects in the window while its page tables are not active.
+/// objects in either window while its page tables are not active.
 pub unsafe fn exchange(slot: u32) -> bool {
     call(
         nr::USER_PAGES,

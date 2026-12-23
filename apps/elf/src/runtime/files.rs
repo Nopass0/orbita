@@ -72,6 +72,19 @@ impl Machine<'_> {
         };
         store::path(base, name)
     }
+    // Resolve the directory portion for readlink and lstat, leaving the
+    // final component untouched even if it is a dangling relative link.
+    fn unfollowed(&self, path: &str) -> Result<String> {
+        if path == "/" || !path.starts_with('/') {
+            return Ok(path.to_owned());
+        }
+        let (dir, file) = path.rsplit_once('/').ok_or(2)?;
+        let base = self.fs.resolve(if dir.is_empty() { "/" } else { dir })?;
+        if self.fs.files.contains_key(&base) {
+            return Err(20);
+        }
+        store::path(&base, file)
+    }
     fn fd(&self, n: i32) -> Result<&Descriptor> {
         self.fds.get(&n).ok_or(9)
     }
@@ -222,11 +235,17 @@ impl Machine<'_> {
         for i in 0..count {
             let at = self.vm.word(v + 16 * i)?;
             let size = self.vm.word(v + 16 * i + 8)?;
-            let n = if write {
+            let result = if write {
                 self.write(n, at, size, None)
             } else {
                 self.read(n, at, size, None)
-            }?;
+            };
+            // A later EAGAIN must not restart vectors already consumed.
+            let n = match result {
+                Ok(n) => n,
+                Err(_) if sum != 0 => break,
+                Err(e) => return Err(e),
+            };
             sum += n;
             if n < size {
                 break;
@@ -238,7 +257,7 @@ impl Machine<'_> {
         let name = if follow {
             self.fs.resolve(key)?
         } else {
-            key.to_owned()
+            self.unfollowed(key)?
         };
         let (mode, size) = if name == "anon_inode:[socket]" {
             (0o140777, 0)
@@ -466,17 +485,26 @@ impl Machine<'_> {
                 } else {
                     (fd, b, c, d)
                 };
+                if len == 0 || len > i32::MAX as u64 {
+                    return Err(22);
+                }
                 let k = self.key(dir, &self.vm.string(p)?)?;
-                let target = self
-                    .fs
-                    .links
-                    .get(&k)
-                    .ok_or(if self.fs.files.contains_key(&k) {
-                        22
-                    } else {
-                        2
-                    })?;
+                let k = self.unfollowed(&k)?;
+                // realpath(3) probes each directory with readlink, expecting
+                // EINVAL for an existing non-link and ENOENT for a missing path.
+                let target = match self.fs.links.get(&k) {
+                    Some(target) => target.as_str(),
+                    None if self.fs.files.contains_key(&k) || self.fs.dirs.contains(&k) => {
+                        return Err(22);
+                    }
+                    None => {
+                        let number = k.strip_prefix("/proc/self/fd/").ok_or(2)?;
+                        let fd = number.parse::<i32>().ok().filter(|&n| n >= 0).ok_or(2)?;
+                        self.fds.get(&fd).ok_or(2)?.path.as_str()
+                    }
+                };
                 let size = target.len().min(len as usize);
+                // readlink never appends a terminating NUL, even when truncated.
                 self.vm.write(buf, &target.as_bytes()[..size])?;
                 Ok(size as u64)
             }
@@ -495,6 +523,58 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn canonicalize_cli_bundle_distinguishes_existing_directories_and_dangling_links() {
+        let mut fs = Store::new();
+        fs.insert("/example.app/bin/cli", vec![]);
+        fs.insert("/example.app/libexec/editor", vec![42]);
+        fs.links.insert("/proc/self/exe".into(), "/example.app/bin/cli".into());
+        fs.links.insert("/root_link".into(), "example.app".into());
+        fs.links.insert("/example.app/dangling".into(), "missing".into());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let dest = p + 512;
+        for (key, errno) in [
+            ("/", 22),
+            ("/example.app", 22),
+            ("/example.app/bin", 22),
+            ("/example.app/bin/../libexec", 22),
+            ("/example.app/bin/../libexec/editor", 22),
+            ("/example.app/bin/cli/child", 20),
+            ("/example.app/missing", 2),
+            ("/root_link/absent", 2),
+        ] {
+            m.vm.write(p, format!("{key}\0").as_bytes()).unwrap();
+            assert_eq!(m.files(89, [p, dest, 128, 0, 0, 0]), Err(errno), "{key}");
+        }
+        m.vm.write(p, b"/proc/self/exe\0").unwrap();
+        let n = m.files(89, [p, dest, 128, 0, 0, 0]).unwrap();
+        assert_eq!(m.vm.read(dest, n as usize).unwrap(), b"/example.app/bin/cli");
+        m.vm.write(p, b"/root_link/dangling\0").unwrap();
+        assert_eq!(m.files(89, [p, dest, 0, 0, 0, 0]), Err(22));
+        m.vm.write(dest, b"****").unwrap();
+        assert_eq!(m.files(267, [CWD as u64, p, dest, 3, 0, 0]), Ok(3));
+        assert_eq!(m.vm.read(dest, 4).unwrap(), b"mis*");
+        assert_eq!(m.files(6, [p, dest, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.word(dest + 24).unwrap() as u16, 0o120777);
+        assert_eq!(m.files(4, [p, dest, 0, 0, 0, 0]), Err(2));
+    }
+
+    #[test]
+    fn proc_fd_links_track_a_descriptor_until_close() {
+        let mut fs = Store::new();
+        fs.insert("/home/main.rs", vec![42]);
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"main.rs\0").unwrap();
+        let fd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        m.vm.write(p, format!("/proc/self/fd/{fd}\0").as_bytes()).unwrap();
+        assert_eq!(m.files(89, [p, p + 128, 128, 0, 0, 0]), Ok(13));
+        assert_eq!(m.vm.read(p + 128, 13).unwrap(), b"/home/main.rs");
+        m.files(3, [fd, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(89, [p, p + 128, 128, 0, 0, 0]), Err(2));
+    }
 
     #[test]
     fn fionbio_changes_shared_flags_and_checks_a_four_byte_argument() {

@@ -40,9 +40,6 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], &'stati
 }
 
 impl Image {
-    pub(super) fn fixed_address(&self) -> bool {
-        self.fixed.is_some()
-    }
     pub fn parse(file: &[u8]) -> Result<Self, &'static str> {
         let hdr = file.get(..64).ok_or("missing ELF header")?;
         if &hdr[..7] != b"\x7fELF\x02\x01\x01"

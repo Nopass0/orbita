@@ -19,6 +19,8 @@ const PRIVATE: u64 = 1 << 9;
 const MAP: u64 = PRESENT | WRITABLE | USER | PRIVATE;
 const MAX_SHADOW: u64 = 4 << 20;
 
+mod branch;
+
 impl PersistentFrameAllocator {
     /// Validate before altering the frame walk. Keep ACPI descriptors in
     /// place and move only still-unissued, page-aligned usable slices.
@@ -176,6 +178,9 @@ pub struct Overlay {
     dir: u64,
     slots: Vec<(u64, u64)>,
     shadows: Vec<(u64, u64)>,
+    // Only the first overlay may use the physical identity window. Further
+    // branches own every committed page, including normally usable RAM.
+    independent: bool,
 }
 
 impl Overlay {
@@ -233,6 +238,7 @@ impl Overlay {
             dir,
             slots,
             shadows,
+            independent: false,
         };
         map.show(mem, true);
         Some(map)
@@ -265,6 +271,9 @@ impl Overlay {
         len: u64,
         op: Operation,
     ) -> Option<()> {
+        if self.independent && matches!(op, Operation::Commit(_)) {
+            return None;
+        }
         if start < BASE || len == 0 || len > SIZE || (start | len) & (PAGE_SIZE as u64 - 1) != 0 {
             return None;
         }
@@ -439,6 +448,89 @@ mod tests {
             self.0.get(f as usize / PAGE_SIZE)
         }
     }
+    #[test]
+    fn fixed_branches_copy_only_mapped_leaves_and_never_share_writable_backing() {
+        let mut ram = Ram(vec![[0; ENTRIES]; 516]);
+        ram.0[0][0] = 4096 | 7;
+        ram.0[1][0] = 8192 | 7;
+        for i in FIRST..FIRST + TABLES {
+            ram.0[2][i] = i as u64 * SIZE | PRESENT | WRITABLE | HUGE;
+        }
+        let frames = |start| (start..start + TABLES).map(|i| (i * PAGE_SIZE) as u64).collect::<Vec<_>>();
+        let original = ram.0[2];
+        let parent = Overlay::build(&mut ram, 0, &frames(3), &[]).unwrap();
+        parent.set(&mut ram, BASE, 8192, Operation::Commit(3)).unwrap();
+        parent.set(&mut ram, BASE, 4096, Operation::Protect(1)).unwrap();
+        ram.0[512][0] = 123;
+        ram.0[513][0] = 234;
+        let saved = ram.0[2];
+        let mut child = Overlay::detached(&mut ram, 0, &frames(100), Some(&parent)).unwrap();
+        let data = [(301 * PAGE_SIZE) as u64, (302 * PAGE_SIZE) as u64];
+        assert_eq!(child.branch_count(BASE, 8192), Some(2));
+        assert_eq!(child.branch_count(BASE, 0), None);
+        assert_eq!(child.branch_count(END - 4096, 8192), None);
+        assert_eq!(child.branch_count(BASE, SIZE + 4096), None);
+        assert_eq!(child.branch_count(BASE + 1, 4096), None);
+        assert!(child.set(&mut ram, BASE, 4096, Operation::Commit(3)).is_none());
+        assert!(child.populate(&mut ram, BASE, 8192, &[data[0], BASE], 0, Some(&parent)).is_none());
+        assert!(child.populate(&mut ram, BASE + 4096, 8192, &data, 0, Some(&parent)).is_none());
+        assert_eq!(ram.0[100][0] & (USER | PRIVATE), 0);
+        assert_eq!(ram.0[100][1] & (USER | PRIVATE), 0);
+        assert_eq!(child.branch_count(BASE, 8192), Some(2));
+        child.populate(&mut ram, BASE, 8192, &data, 0, Some(&parent)).unwrap();
+        assert_eq!(child.branch_count(BASE, 4096), None);
+        assert_eq!(ram.0[2], saved);
+        assert_eq!(ram.0[301][0], 123);
+        assert_eq!(ram.0[302][0], 234);
+        assert_eq!(ram.0[100][0] & (WRITABLE | USER), USER);
+        assert_eq!(ram.0[100][1] & (WRITABLE | USER), WRITABLE | USER);
+        child.show(&mut ram, true);
+        assert!(accessible(&ram, 0, BASE));
+        ram.0[302][0] = 345;
+        assert_eq!(ram.0[513][0], 234);
+        assert!(child.reclaim(&mut ram, BASE, 1024).is_none());
+        assert_eq!(child.reclaim(&mut ram, BASE, 4096).unwrap(), &data[..1]);
+        assert!(!accessible(&ram, 0, BASE));
+        assert!(accessible(&ram, 0, BASE + 4096));
+        parent.show(&mut ram, true);
+        assert_eq!(ram.0[2], saved);
+        assert_eq!(ram.0[512][0], 123);
+        let mut returned = frames(100);
+        returned.push(data[1]);
+        assert_eq!(child.into_frames().collect::<Vec<_>>(), returned);
+        parent.show(&mut ram, false);
+        assert_eq!(ram.0[2], original);
+    }
+
+    #[test]
+    fn a_new_fixed_exec_never_zeros_firmware_or_an_inactive_program() {
+        let mut ram = Ram(vec![[0; ENTRIES]; 515]);
+        ram.0[0][0] = 4096 | 7;
+        ram.0[1][0] = 8192 | 7;
+        for i in FIRST..FIRST + TABLES {
+            ram.0[2][i] = i as u64 * SIZE | PRESENT | WRITABLE | HUGE;
+        }
+        let frames = (3..3 + TABLES).map(|i| (i * PAGE_SIZE) as u64).collect::<Vec<_>>();
+        let data = [(301 * PAGE_SIZE) as u64, (302 * PAGE_SIZE) as u64];
+        let mut next = Overlay::detached(&mut ram, 0, &frames, None).unwrap();
+        next.show(&mut ram, true);
+        ram.0[512].fill(123);
+        ram.0[513].fill(456);
+        ram.0[301].fill(789);
+        ram.0[302].fill(987);
+        next.populate(&mut ram, BASE + 4096, 4096, &data[1..], 3, None).unwrap();
+        next.populate(&mut ram, BASE, 4096, &data[..1], 0, None).unwrap();
+        assert_eq!(ram.0[301], [0; ENTRIES]);
+        assert_eq!(ram.0[302], [0; ENTRIES]);
+        assert!(!accessible(&ram, 0, BASE));
+        next.set(&mut ram, BASE, 4096, Operation::Protect(5)).unwrap();
+        assert!(accessible(&ram, 0, BASE));
+        assert_eq!(ram.0[512], [123; ENTRIES]);
+        assert_eq!(ram.0[513], [456; ENTRIES]);
+        assert_eq!(next.reclaim(&mut ram, BASE, 8192).unwrap(), data);
+        assert_eq!(next.into_frames().collect::<Vec<_>>(), frames);
+    }
+
     #[test]
     fn acpi_is_never_exposed_or_cleared_when_guest_commits_its_virtual_page() {
         let mut ram = Ram(vec![[0; ENTRIES]; 514]);
