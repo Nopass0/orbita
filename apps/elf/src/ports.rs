@@ -42,6 +42,14 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("bun", "/package/bin/bun"),
     ("chromium", "/usr/lib/chromium/chromium"),
     ("servo", "/servo/servoshell"),
+    ("zed", "/zed.app/bin/zed"),
+    ("gcc", "/usr/bin/gcc"),
+    ("g++", "/usr/bin/g++"),
+    ("make", "/usr/bin/make"),
+    ("ninja", "/usr/bin/ninja"),
+    ("python3", "/usr/bin/python3"),
+    ("rustc", "/usr/bin/rustc"),
+    ("cargo", "/usr/bin/cargo"),
 ];
 
 pub fn entry(profile: &str) -> Option<&'static str> {
@@ -70,7 +78,13 @@ fn catalog() -> impl Iterator<Item = Artifact> {
             }
         })
 }
-fn packages<'a>(profile: &'a str) -> impl Iterator<Item = Artifact> + 'a {
+fn packages(profile: &str) -> impl Iterator<Item = Artifact> + '_ {
+    // Several executables share one checked dependency closure on disk.
+    let profile = match profile {
+        "make" | "g++" | "ninja" => "gcc",
+        "cargo" => "rustc",
+        other => other,
+    };
     catalog().filter(move |p| p.groups.split(',').any(|v| v == profile))
 }
 impl Artifact {
@@ -240,7 +254,32 @@ pub fn load(fs: &mut Store, profile: &str) -> Result<(), String> {
 }
 
 fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
-    if profile == "servo" {
+    if matches!(profile, "gcc" | "g++" | "make" | "ninja" | "rustc" | "cargo") {
+        // Alpine normally creates these links in its post-install scripts.
+        // Do not execute package scripts in the installer.
+        for applet in [
+            "sh", "cat", "chmod", "cp", "cut", "date", "dirname", "echo", "env", "grep",
+            "head", "install", "ln", "ls", "mkdir", "mv", "printf", "pwd", "rm", "sed",
+            "sort", "tail", "test", "touch", "tr", "true", "uname", "wc", "xargs",
+        ] {
+            let key = format!("/bin/{applet}");
+            if !tree.files.contains_key(&key) {
+                tree.links.entry(key).or_insert_with(|| "/bin/busybox".into());
+            }
+        }
+        // A rustc-only installation has libgcc's runtime, not the large GCC
+        // package that normally supplies the unversioned linker name.
+        if tree.files.contains_key("/usr/lib/libgcc_s.so.1")
+            && !tree.files.contains_key("/usr/lib/libgcc_s.so")
+        {
+            tree.links.entry("/usr/lib/libgcc_s.so".into())
+                .or_insert_with(|| "/usr/lib/libgcc_s.so.1".into());
+        }
+        if tree.files.contains_key("/usr/lib/ninja-build/bin/ninja") {
+            tree.links.insert("/usr/bin/ninja".into(), "/usr/lib/ninja-build/bin/ninja".into());
+        }
+    }
+    if matches!(profile, "servo" | "zed") {
         // Debian uses a merged /usr layout. PT_INTERP has the traditional
         // /lib64 name, with its destination under /usr/lib64.
         for (old, target) in [("/lib64", "/usr/lib64"), ("/lib", "/usr/lib")] {
@@ -249,6 +288,9 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
     }
     if profile == "servo" {
         graphics::prepare(tree)?;
+    }
+    if profile == "zed" && tree.file("/zed.app/libexec/zed-editor").is_err() {
+        return Err("missing Zed editor executable".into());
     }
     if let Some(path) = entry(profile)
         && tree.file(path).is_err()
@@ -302,7 +344,11 @@ mod tests {
             assert!(seen.insert(p.id));
         }
         for &(name, _) in PROGRAMS {
-            let crt = if name == "servo" { "deb-libc6" } else { "musl" };
+            let crt = if matches!(name, "servo" | "zed") {
+                "deb-libc6"
+            } else {
+                "musl"
+            };
             assert!(packages(name).any(|p| p.id == crt));
         }
         assert_eq!(packages("other").count(), 0);
@@ -327,6 +373,56 @@ mod tests {
         assert!(load_fixture(&mut fs, "not-a-port").is_err());
         fs.insert("/archives/musl", b"incomplete".to_vec());
         assert!(load_fixture(&mut fs, "busybox").is_err());
+    }
+
+    #[test]
+    fn toolchain_profiles_share_exact_dependencies_and_never_run_package_scripts() {
+        let ids = |name: &str| packages(name).map(|p| p.id).collect::<Vec<_>>();
+        for alias in ["g++", "make", "ninja"] {
+            assert_eq!(ids(alias), ids("gcc"));
+        }
+        assert_eq!(ids("cargo"), ids("rustc"));
+        assert!(ids("gcc").contains(&"libstdc++-dev"));
+        assert!(ids("rustc").contains(&"binutils"));
+        assert!(!ids("python3").contains(&"gcc"));
+        let mut tree = Store::new();
+        tree.insert("/usr/lib/ninja-build/bin/ninja", b"build".to_vec());
+        tree.insert("/bin/busybox", b"busy".to_vec());
+        tree.insert("/bin/ls", b"existing".to_vec());
+        finish_root(&mut tree, "ninja").unwrap();
+        assert_eq!(&*tree.file("/usr/bin/ninja").unwrap(), b"build");
+        assert_eq!(&*tree.file("/bin/sh").unwrap(), b"busy");
+        assert_eq!(&*tree.file("/bin/ls").unwrap(), b"existing");
+    }
+
+    #[test]
+    fn rust_uses_the_runtime_linker_alias_without_replacing_a_development_package() {
+        let mut tree = Store::new();
+        tree.insert("/usr/bin/rustc", b"compiler".to_vec());
+        tree.insert("/usr/lib/libgcc_s.so.1", b"runtime".to_vec());
+        finish_root(&mut tree, "rustc").unwrap();
+        assert_eq!(&*tree.file("/usr/lib/libgcc_s.so").unwrap(), b"runtime");
+        let mut tree = Store::new();
+        tree.insert("/usr/bin/cargo", vec![]);
+        tree.insert("/usr/lib/libgcc_s.so.1", vec![1]);
+        tree.insert("/usr/lib/libgcc_s.so", vec![2]);
+        finish_root(&mut tree, "cargo").unwrap();
+        assert_eq!(&*tree.file("/usr/lib/libgcc_s.so").unwrap(), &[2]);
+    }
+
+    #[test]
+    fn zed_bundles_the_real_editor_and_uses_the_merged_usr_loader() {
+        let mut fs = Store::new();
+        assert_eq!(entry("zed"), Some("/zed.app/bin/zed"));
+        assert!(packages("zed").any(|p| p.id == "zed"));
+        assert!(packages("zed").any(|p| p.id == "deb-libasound2t64"));
+        assert!(!packages("zed").any(|p| p.id == "servo"));
+        fs.insert("/usr/lib64/ld-linux-x86-64.so.2", b"loader".to_vec());
+        fs.insert("/zed.app/bin/zed", b"cli".to_vec());
+        assert!(finish_root(&mut fs, "zed").is_err());
+        fs.insert("/zed.app/libexec/zed-editor", b"editor".to_vec());
+        finish_root(&mut fs, "zed").unwrap();
+        assert_eq!(&*fs.file("/lib64/ld-linux-x86-64.so.2").unwrap(), b"loader");
     }
 
     #[test]

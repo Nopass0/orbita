@@ -36,14 +36,35 @@ class PortableFixture(unittest.TestCase):
             self.assertLess(sum(p[1] for p in packages), 160 << 20)
 
     def test_engine_archives_use_the_unmodified_guest_installer_inputs(self):
-        for name in ("chromium", "servo"):
+        for name in ("chromium", "servo", "zed"):
             profiles, commands = fixture["script"](name)
             self.assertEqual(commands[0], ["@profile", name])
-            self.assertEqual(commands[-1][-1], "--version")
+            self.assertEqual(commands[1][-1], "--version")
             refs = list(fixture["catalog"](profiles))
             self.assertIn(name, {item[0] for item in refs})
             self.assertLess(sum(p[1] for p in refs), 192 << 20)
             self.assertGreater(len(refs), 10)
+
+    def test_native_build_checks_require_executing_new_outputs(self):
+        for name, tool, target in [
+            ("gcc", "/usr/bin/gcc", "/tmp/c-proof"),
+            ("gcc", "/usr/bin/g++", "/tmp/cxx-proof"),
+            ("rustc", "/usr/bin/rustc", "/tmp/rust-proof"),
+        ]:
+            profiles, commands = fixture["script"](name)
+            self.assertEqual(commands[0], ["@profile", name])
+            builds = [i for i, command in enumerate(commands) if command[0] == tool and target in command]
+            self.assertEqual(len(builds), 1)
+            self.assertGreater(commands.index([target]), builds[0])
+            self.assertLess(sum(p[1] for p in fixture["catalog"](profiles)), 192 << 20)
+
+    def test_zed_loads_the_editor_in_addition_to_the_cli(self):
+        profiles, commands = fixture["script"]("zed")
+        self.assertIn(["/zed.app/libexec/zed-editor", "--help"], commands)
+        self.assertIn(["/zed.app/bin/zed", "--version"], commands)
+        ids = {item[0] for item in fixture["catalog"](profiles)}
+        self.assertTrue({"deb-libc6", "deb-libasound2t64", "zed"} <= ids)
+        self.assertFalse(ids & {"servo", "chromium", "musl"})
 
     def test_network_cache_rejects_extra_bytes_and_never_publishes_partial_input(self):
         data = b"source" * 50000

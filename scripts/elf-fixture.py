@@ -19,9 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "apps/elf/ports.lock"
 SERVO_FIXTURE = ROOT / "scripts/fixtures/servo"
 SERVO_PAGES = {
-    "servo-live": "file:///home/servo.html",
     "servo-page": "file:///home/servo.html",
     "servo-http": "http://10.0.2.2:18165/servo.html",
+    "servo-live": "file:///home/servo.html",
 }
 
 
@@ -68,6 +68,44 @@ def download(folder: Path, length: int, digest: str, url: str) -> Path:
 
 
 def script(suite: str):
+    if suite == "gcc":
+        return [suite], [
+            ["@profile", suite],
+            ["/usr/bin/gcc", "--version"],
+            ["/usr/bin/g++", "--version"],
+            ["/usr/bin/gcc", "-o", "/tmp/c-proof", "/home/proof.c"],
+            ["/tmp/c-proof"],
+            ["/usr/bin/g++", "-std=c++17", "-o", "/tmp/cxx-proof", "/home/proof.cc"],
+            ["/tmp/cxx-proof"],
+            ["/usr/bin/make", "-f", "/home/Makefile"],
+            ["/usr/bin/ninja", "--version"],
+        ]
+    if suite == "python3":
+        return [suite], [
+            ["@profile", suite],
+            ["/usr/bin/python3", "-B", "/home/proof.py"],
+        ]
+    if suite == "rustc":
+        # The Alpine host compiler disables link-self-contained. Use its own
+        # start/end objects and the distribution's dynamic musl interpreter.
+        crt = "/usr/lib/rustlib/x86_64-alpine-linux-musl/lib/self-contained"
+        return [suite], [
+            ["@profile", suite],
+            ["/usr/bin/rustc", "--version"],
+            ["/usr/bin/rustc", "/home/proof.rs", "--edition=2021", "-C", "linker=/usr/bin/ld",
+             "-C", "linker-flavor=ld", "-L", "native=/usr/lib", "-C", "target-feature=-crt-static",
+             "-C", f"link-args={crt}/Scrt1.o {crt}/crti.o {crt}/crtbeginS.o {crt}/crtendS.o "
+             f"{crt}/crtn.o --dynamic-linker=/lib/ld-musl-x86_64.so.1 -lc -lgcc_s",
+             "-C", "codegen-units=1", "-o", "/tmp/rust-proof"],
+            ["/tmp/rust-proof"],
+            ["/usr/bin/cargo", "--version"],
+        ]
+    if suite == "zed":
+        return [suite], [
+            ["@profile", suite],
+            ["/zed.app/bin/zed", "--version"],
+            ["/zed.app/libexec/zed-editor", "--help"],
+        ]
     if suite == "servo-live":
         return ["servo"], [["@profile", "servo"], ["@servo-live"]]
     if suite in SERVO_PAGES:
@@ -97,12 +135,12 @@ def script(suite: str):
             ["/usr/bin/tcc", "-run", "/process.c"],
             ["/bin/busybox", "sh", "-c", "/bin/busybox echo 'shell child 42' && exit 0"],
         ]
+    if suite == "compiler":
+        return ["tcc", "tcc-source"], [["@build-tcc"]]
     if suite == "compiler-offline":
         return ["tcc", "tcc-source"], [
             ["@build-tcc"], ["@test-tcc"], ["@offline", "/tmp/tcc-built", "-run", "/tmp/no-net.c"],
         ]
-    if suite == "compiler":
-        return ["tcc", "tcc-source"], [["@build-tcc"]]
     if suite == "tcp":
         return ["node"], [
             ["/usr/bin/node", "-e",
@@ -153,7 +191,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     cache.mkdir(parents=True, exist_ok=True)
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
-    raw = suite in SERVO_PAGES or suite in ("chromium", "servo")
+    raw = suite in SERVO_PAGES or suite in ("chromium", "servo", "zed", "gcc", "python3", "rustc")
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -163,6 +201,9 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
         add("test.args", "".join("\t".join(args) + "\n" for args in commands).encode())
         if trace:
             add("debug.trace", b"")
+        if suite in ("servo-page", "servo-live"):
+            for name in ("servo.html", "servo.css", "servo.js"):
+                add("home/" + name, (SERVO_FIXTURE / name).read_bytes())
         if suite == "compiler-offline":
             add("tmp/no-net.c", br'''#include <errno.h>
 #include <stdio.h>
@@ -176,9 +217,33 @@ int main(void) {
     return 0;
 }
 ''')
-        if suite in ("servo-page", "servo-live"):
-            for name in ("servo.html", "servo.css", "servo.js"):
-                add("home/" + name, (SERVO_FIXTURE / name).read_bytes())
+        if suite == "gcc":
+            add("home/proof.c", br'''#include <stdio.h>
+int main(void) {
+    volatile int x = 6;
+    printf("C from source %d\n", x * 7);
+    return x * 7 != 42;
+}
+''')
+            add("home/proof.cc", br'''#include <array>
+#include <cstdio>
+int main() {
+    std::array<int, 2> values{6, 7};
+    const auto [a, b] = values;
+    std::printf("C++17 from source %d\n", a * b);
+    return a * b != 42;
+}
+''')
+            add("home/Makefile", b"check:\n\t@/tmp/cxx-proof\n\t@echo 'Make recipe complete'\n")
+        if suite == "rustc":
+            add("home/proof.rs", br'''fn main() {
+    let n: u32 = [6, 7].iter().product();
+    assert_eq!(n, 42);
+    println!("Rust from source {n}");
+}
+''')
+        if suite == "python3":
+            add("home/proof.py", b'import json, math\nprint("Python script", math.prod(json.loads("[6, 7]")))\n')
         if suite == "process":
             add("process.c", br'''#include <sys/wait.h>
 #include <unistd.h>
@@ -334,7 +399,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "node", "bun", "online", "tcp", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", *SERVO_PAGES))
+    parser.add_argument("suite", choices=("base", "process", "node", "bun", "online", "tcp", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "zed", "gcc", "python3", "rustc", *SERVO_PAGES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

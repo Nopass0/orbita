@@ -549,7 +549,8 @@ edit /home/user/ui/apps/calculator/style.css
 ## ELF и установка инструментов x86‑64
 
 [Исполнение ELF](elf-runtime.md) доступно и из сценариев. Команды
-`node`, `bun`, `tcc`, `qjs`, `busybox`, `servo` и `chromium` передают аргументы штатному
+`node`, `bun`, `tcc`, `qjs`, `busybox`, `servo`, `chromium`, `zed`, `gcc`, `g++`,
+`make`, `ninja`, `python3`, `rustc` и `cargo` передают аргументы штатному
 приложению `elf`. Они используют проверенные двоичные пакеты.
 
 ```sh
@@ -563,6 +564,12 @@ elf --offline --input main.c tcc-built -run main.c
 ports install bun && bun -e 'console.log(Bun.version, 6 * 7)'
 ports install servo /home/mirror && servo --version
 ports install chromium /home/mirror && chromium --version
+ports install zed /home/mirror && zed --version
+ports install python3 && python3 -c 'print(6 * 7)'
+ports install gcc && gcc --version && g++ --version && make --version && ninja --version
+ports install rustc && rustc --version && cargo --version
+elf --offline --input main.c --export proof gcc -static main.c -o proof
+elf --offline proof
 ```
 
 `elf selftest tcc-built` запускает девять тестов из уже установленных

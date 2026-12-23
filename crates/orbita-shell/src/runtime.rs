@@ -401,7 +401,8 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args)
             }
             "run" => command_run(env, fs, host, &args, false),
-            "elf" | "node" | "bun" | "busybox" | "tcc" | "qjs" | "chromium" | "servo" => {
+            "elf" | "node" | "bun" | "busybox" | "tcc" | "qjs" | "chromium" | "servo" | "zed"
+            | "gcc" | "g++" | "make" | "ninja" | "python3" | "rustc" | "cargo" => {
                 let mut launch = Vec::from([String::from("elf")]);
                 if name.word != "elf" {
                     launch.push(name.word.clone());
@@ -564,7 +565,8 @@ fn help_text() -> CommandResult {
             "run <app> [args]   bg <app> [args]   jobs   ps",
             "usb status | usb sync | usb eject | usb devices  (Live USB)",
             "ports runtimes | install NAME [DIR] | run NAME [ARGS] | build tcc [DIR]",
-            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs busybox tcc servo chromium",
+            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs busybox tcc servo chromium zed",
+            "gcc g++ make ninja python3 rustc cargo    tools installed by ports install NAME",
             "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
             "ports [--wait] source NAME [commit]   ports verify NAME",
             "ports [--wait] build node-libs [main|commit|--offline]   ports test node-libs",
@@ -1161,7 +1163,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ifconfig", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "ui", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "busybox", "chromium", "servo",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "ui", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "busybox", "chromium", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1944,6 +1946,15 @@ mod file_command_tests {
             ("ports run busybox echo 'two words'", "busybox|echo|two words"),
             ("bun --version", "bun|--version"),
             ("servo --version", "servo|--version"),
+            ("zed --version", "zed|--version"),
+            ("ports install zed", "install|zed"),
+            ("gcc --version", "gcc|--version"),
+            ("g++ --version", "g++|--version"),
+            ("make -v", "make|-v"),
+            ("ninja --version", "ninja|--version"),
+            ("python3 -V", "python3|-V"),
+            ("rustc -V", "rustc|-V"),
+            ("cargo --version", "cargo|--version"),
             ("chromium --version", "chromium|--version"),
             ("ports install servo /home/mirror", "install|servo|/home/mirror"),
         ] {
