@@ -6,6 +6,11 @@ use std::{collections::VecDeque, time::Duration};
 #[derive(Debug, Clone, Copy)]
 enum Block {
     Child(super::process::Wait),
+    FileLock {
+        fd: i32,
+        id: usize,
+        flags: u64,
+    },
     Events(super::events::Waiting),
     LocalIo {
         fd: i32,
@@ -106,10 +111,23 @@ impl Tasks {
         events: &mut super::events::Events,
         vm: &mut super::Memory,
         family: &mut super::process::Family,
+        fds: &std::collections::BTreeMap<i32, super::Descriptor>,
     ) -> Option<usize> {
         let mut first = None;
         for (i, t) in self.pending.iter_mut().enumerate() {
             match t.wait {
+                Some(Block::FileLock { fd, id, flags }) => {
+                    let result = fds
+                        .get(&fd)
+                        .and_then(|d| d.lock.as_ref())
+                        .filter(|lock| std::rc::Rc::as_ptr(lock) as usize == id)
+                        .ok_or(9)
+                        .and_then(|lock| lock.request(flags));
+                    if result != Err(11) {
+                        t.wait = None;
+                        t.regs.rax = result.unwrap_or_else(|e| (-i64::from(e)) as u64);
+                    }
+                }
                 Some(Block::LocalIo { fd, endpoint, mask }) => {
                     if let Some(socket) = events.socket(fd)
                         && std::rc::Rc::as_ptr(&socket) as usize == endpoint
@@ -370,10 +388,13 @@ impl Machine<'_> {
             if self.expires.is_some_and(|limit| now >= limit) {
                 return Err("ELF execution deadline exceeded".into());
             }
-            if let Some(i) = self
-                .tasks
-                .poll(now, &mut self.events, &mut self.vm, &mut self.family)
-            {
+            if let Some(i) = self.tasks.poll(
+                now,
+                &mut self.events,
+                &mut self.vm,
+                &mut self.family,
+                &self.fds,
+            ) {
                 let t = self.tasks.pending.remove(i).unwrap();
                 self.tasks.retry_io = matches!(t.wait, Some(Block::LocalIo { .. }));
                 self.tid = t.tid;
@@ -426,6 +447,9 @@ impl Machine<'_> {
     }
     pub(super) fn wait_child(&mut self, req: super::process::Wait) {
         self.tasks.wait = Some(Block::Child(req));
+    }
+    pub(super) fn wait_lock(&mut self, fd: i32, id: usize, flags: u64) {
+        self.tasks.wait = Some(Block::FileLock { fd, id, flags });
     }
     pub(super) fn wait_events(&mut self, wait: super::events::Waiting) {
         self.tasks.wait = Some(Block::Events(wait));

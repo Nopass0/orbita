@@ -4,6 +4,7 @@
 use super::{
     MAX_IO, Machine, Memory, Result,
     events::{ERR, HUP, IN, OUT},
+    resolver::{ADDRESS, Resolver},
 };
 use std::{
     cell::RefCell,
@@ -116,6 +117,7 @@ pub(super) struct Socket {
     udp: bool,
     connected: Endpoint,
     reuse: bool,
+    resolver: Resolver,
 }
 pub(super) type Shared = Rc<RefCell<Socket>>;
 
@@ -143,9 +145,16 @@ impl Socket {
             udp,
             connected: Endpoint::New,
             reuse: false,
+            resolver: Resolver::default(),
         })
     }
     pub(super) fn ready(&mut self) -> u32 {
+        if self.resolver.readable() {
+            return IN | OUT;
+        }
+        if self.resolver.connected {
+            return OUT;
+        }
         let mut byte = [0];
         match &mut self.connected {
             Endpoint::New => 0,
@@ -179,6 +188,7 @@ impl Socket {
                 udp: false,
                 connected: Endpoint::Stream(stream),
                 reuse: self.reuse,
+                resolver: Resolver::default(),
             },
             peer,
         ))
@@ -205,6 +215,10 @@ impl Socket {
             return Err(97);
         }
         if self.udp {
+            self.resolver.connected = addr == ADDRESS;
+            if self.resolver.connected {
+                return Ok(());
+            }
             if matches!(self.connected, Endpoint::New) {
                 self.bind(self.local)?;
             }
@@ -223,6 +237,9 @@ impl Socket {
         Ok(())
     }
     fn peer(&self) -> Result<SocketAddr> {
+        if self.resolver.connected {
+            return Ok(ADDRESS);
+        }
         match &self.connected {
             Endpoint::Stream(s) => s.peer_addr().map_err(errno),
             Endpoint::Datagram(s) => s.peer_addr().map_err(errno),
@@ -230,6 +247,9 @@ impl Socket {
         }
     }
     pub(super) fn read_into(&mut self, bytes: &mut [u8], peek: bool) -> Result<usize> {
+        if self.resolver.readable() || self.resolver.connected {
+            return self.resolver.read(bytes, peek);
+        }
         match &mut self.connected {
             Endpoint::Local(pair) => pair.recv(bytes, peek),
             Endpoint::Stream(s) => if peek { s.peek(bytes) } else { s.read(bytes) }.map_err(errno),
@@ -266,6 +286,14 @@ impl Socket {
             )?;
         }
         let mut buf = vec![0; size];
+        if self.resolver.readable() || self.resolver.connected {
+            let count = self.resolver.read(&mut buf, peek)?;
+            if let Some((at, len)) = peer {
+                output(vm, at, len, ADDRESS)?;
+            }
+            vm.write(p, &buf[..count])?;
+            return Ok(count as u64);
+        }
         let count = match &mut self.connected {
             Endpoint::Local(pair) => {
                 if let Some((_, len)) = peer {
@@ -297,6 +325,12 @@ impl Socket {
         Ok(count as u64)
     }
     pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>, pid: u32) -> Result<u64> {
+        if self.udp
+            && self.local.is_ipv4()
+            && (addr == Some(ADDRESS) || addr.is_none() && self.resolver.connected)
+        {
+            return self.resolver.request(data);
+        }
         if self.udp && matches!(self.connected, Endpoint::New) {
             self.bind(self.local)?;
         }
@@ -337,6 +371,7 @@ impl Machine<'_> {
                 udp: false,
                 connected: Endpoint::Local(pair),
                 reuse: false,
+                resolver: Resolver::default(),
             };
             let x = self.add_socket(local_socket(left), b)?;
             let y = match self.add_socket(local_socket(right), b) {
@@ -545,6 +580,34 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn resolver_socket_signals_readiness_and_returns_the_source_to_recvfrom() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let fd = m.network(41, [2, 0x80802, 0, 0, 0, 0]).unwrap();
+        m.vm.put(p, 16).unwrap();
+        output(&mut m.vm, p + 8, p, ADDRESS).unwrap();
+        m.network(42, [fd, p + 8, 16, 0, 0, 0]).unwrap();
+        let socket = m.events.socket(fd as i32).unwrap();
+        assert_eq!(socket.borrow_mut().ready(), OUT);
+        // Numeric address takes the local ToSocketAddrs path on the host.
+        let query = b"\x9a\x18\x01\0\0\x01\0\0\0\0\0\0\x03192\x010\x012\x011\0\0\x01\0\x01";
+        m.vm.write(p + 64, query).unwrap();
+        let n = query.len() as u64;
+        assert_eq!(m.network(44, [fd, p + 64, n, 0, 0, 0]), Ok(n));
+        assert_eq!(socket.borrow_mut().ready(), IN | OUT);
+        for flags in [2, 0] {
+            assert_eq!(
+                m.network(45, [fd, p + 128, 512, flags, p + 32, p]),
+                Ok(n + 16)
+            );
+            assert_eq!(parse(&m.vm, p + 32, 16), Ok(ADDRESS));
+            assert_eq!(m.vm.read(p + 128 + n + 12, 4).unwrap(), [192, 0, 2, 1]);
+        }
+        assert_eq!(socket.borrow_mut().ready(), OUT);
+    }
 
     #[test]
     fn sockaddr_in_and_v6_preserve_network_byte_order_and_lengths() {

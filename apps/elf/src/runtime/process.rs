@@ -66,6 +66,8 @@ impl ProcFiles {
 struct Identity {
     pid: u64,
     parent: u64,
+    group: u64,
+    session: u64,
     child_tid: u64,
     execed: bool,
     proc: ProcFiles,
@@ -88,7 +90,7 @@ struct Branch {
 pub(super) struct Family {
     active: Identity,
     queue: VecDeque<Branch>,
-    zombies: BTreeMap<u64, (u64, i32)>,
+    zombies: BTreeMap<u64, (u64, u64, i32)>,
     next: u32,
     pub(super) rotate: bool,
 }
@@ -99,6 +101,8 @@ impl Default for Family {
             active: Identity {
                 pid: 1,
                 parent: 0,
+                group: 1,
+                session: 1,
                 child_tid: 0,
                 execed: false,
                 proc: ProcFiles::default(),
@@ -117,6 +121,75 @@ impl Family {
     }
     pub(super) fn parent(&self) -> u64 {
         self.active.parent
+    }
+
+    fn member(&self, pid: u64) -> Result<&Identity> {
+        if pid == 0 || pid == self.pid() {
+            return Ok(&self.active);
+        }
+        self.queue
+            .iter()
+            .map(|b| &b.identity)
+            .find(|i| i.pid == pid)
+            .ok_or(3)
+    }
+
+    /// Sessions and process groups exist only inside this ELF invocation.
+    /// A detached helper remains a child that the same parent can reap.
+    pub(super) fn groups(&mut self, n: u64, pid: u64, group: u64) -> Result<u64> {
+        match n {
+            111 => Ok(self.active.group),
+            121 => Ok(self.member(pid)?.group),
+            124 => Ok(self.member(pid)?.session),
+            112 => {
+                let pid = self.pid();
+                if self.active.group == pid || self.queue.iter().any(|b| b.identity.group == pid) {
+                    return Err(1);
+                }
+                self.active.session = pid;
+                self.active.group = pid;
+                Ok(pid)
+            }
+            109 => {
+                if (group as i32) < 0 {
+                    return Err(22);
+                }
+                let target = self.member(pid)?;
+                let id = target.pid;
+                if id != self.pid() {
+                    if target.parent != self.pid() {
+                        return Err(3);
+                    }
+                    if target.execed {
+                        return Err(13);
+                    }
+                }
+                if target.session != self.active.session || target.session == id {
+                    return Err(1);
+                }
+                let requested = if group == 0 { id } else { group };
+                if requested != id
+                    && self.active.group != requested
+                    && !self.queue.iter().any(|b| {
+                        b.identity.group == requested && b.identity.session == self.active.session
+                    })
+                {
+                    return Err(1);
+                }
+                if id == self.pid() {
+                    self.active.group = requested;
+                } else {
+                    self.queue
+                        .iter_mut()
+                        .find(|b| b.identity.pid == id)
+                        .ok_or(3)?
+                        .identity
+                        .group = requested;
+                }
+                Ok(0)
+            }
+            _ => Err(38),
+        }
     }
     pub(super) fn id(&mut self) -> Result<u32> {
         let id = self
@@ -138,18 +211,29 @@ impl Family {
 
     pub(super) fn collect(&mut self, vm: &mut Memory, req: Wait) -> Result<Option<u64>> {
         let parent = self.pid();
-        let matches = |n: u64, p: u64| p == parent && (req.pid <= 0 || req.pid as u64 == n);
+        let group = self.active.group;
+        let matches = |n: u64, p: u64, g: u64| {
+            p == parent
+                && match req.pid {
+                    -1 => true,
+                    0 => g == group,
+                    id if id < -1 => u64::from(id.unsigned_abs()) == g,
+                    id => id as u64 == n,
+                }
+        };
         let alive = self
             .queue
             .iter()
-            .find(|b| matches(b.identity.pid, b.identity.parent));
+            .find(|b| matches(b.identity.pid, b.identity.parent, b.identity.group));
         if req.resume_on_exec {
             return Ok(alive
                 .is_none_or(|b| b.identity.execed)
                 .then_some(req.pid as u64));
         }
-        if let Some((&id, &(_, status))) =
-            self.zombies.iter().find(|&(&id, &(p, _))| matches(id, p))
+        if let Some((&id, &(_, _, status))) = self
+            .zombies
+            .iter()
+            .find(|&(&id, &(p, g, _))| matches(id, p, g))
         {
             // Do not reap a child if the status buffer is inaccessible.
             if req.status != 0 {
@@ -199,7 +283,7 @@ impl Machine<'_> {
             child.rsp = stack;
         }
         let mut proc = ProcFiles::default();
-        proc.save(self.fs);
+        proc.save(&self.fs);
         let tasks = Tasks::forked(
             child,
             self.local.forked(),
@@ -213,6 +297,8 @@ impl Machine<'_> {
             identity: Identity {
                 pid,
                 parent: self.family.pid(),
+                group: self.family.active.group,
+                session: self.family.active.session,
                 child_tid: if flags & CHILD_TID != 0 { ctid } else { 0 },
                 execed: false,
                 proc,
@@ -244,8 +330,8 @@ impl Machine<'_> {
         if options & !(1 | 2 | 8 | 0x20000000 | 0x40000000) != 0 {
             return Err(22);
         }
-        if (pid as i32) < -1 {
-            return Err(10);
+        if pid as i32 == i32::MIN {
+            return Err(3);
         }
         let req = Wait {
             pid: pid as i32,
@@ -269,9 +355,9 @@ impl Machine<'_> {
         self.vm
             .exchange(&mut b.vm)
             .map_err(|e| format!("switching address spaces errno={e}"))?;
-        self.family.active.proc.save(self.fs);
+        self.family.active.proc.save(&self.fs);
         mem::swap(&mut self.family.active, &mut b.identity);
-        self.family.active.proc.install(self.fs);
+        self.family.active.proc.install(&mut self.fs);
         mem::swap(&mut self.fds, &mut b.fds);
         mem::swap(&mut self.events, &mut b.events);
         mem::swap(&mut self.tasks, &mut b.tasks);
@@ -284,8 +370,10 @@ impl Machine<'_> {
         if let Some(status) = dead {
             let id = b.identity.pid;
             let parent = b.identity.parent;
-            self.family.zombies.insert(id, (parent, status));
-            for (p, _) in self.family.zombies.values_mut() {
+            self.family
+                .zombies
+                .insert(id, (parent, b.identity.group, status));
+            for (p, _, _) in self.family.zombies.values_mut() {
                 if *p == id {
                     *p = 1;
                 }
@@ -393,6 +481,51 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::image::tests::sample;
+
+    #[test]
+    fn a_helper_can_detach_without_changing_its_parent_or_other_groups() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let mut r = Registers::default();
+        assert_eq!(m.family.groups(112, 0, 0), Err(1));
+        let child = m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.family.groups(111, 0, 0), Ok(1));
+        assert_eq!(m.family.groups(112, 0, 0), Ok(child));
+        assert_eq!(m.family.groups(124, 0, 0), Ok(child));
+        assert_eq!(m.family.groups(124, 1, 0), Ok(1));
+        assert_eq!(m.family.groups(112, 0, 0), Err(1));
+        assert_eq!(m.family.groups(109, 0, 1), Err(1));
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!(m.family.groups(121, child, 0), Ok(child));
+        assert_eq!(m.family.groups(109, child, 1), Err(1));
+        assert_eq!(m.wait4([0, 0, WNOHANG, 0, 0, 0]), Err(10));
+        m.rotate(&mut r, true).unwrap();
+        m.exit = Some(0);
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.wait4([child.wrapping_neg(), 0, 0, 0, 0, 0]), Ok(child));
+    }
+
+    #[test]
+    fn credentials_are_unprivileged_and_validated_before_output() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        for n in [118, 120] {
+            let mut r = Registers {
+                rax: n,
+                ..Default::default()
+            };
+            m.vm.put(p, 0).unwrap();
+            assert_eq!(m.syscall(&mut r, [p, p + 4, 0, 0, 0, 0]), Err(14));
+            assert_eq!(m.vm.word(p), Ok(0));
+            assert_eq!(m.syscall(&mut r, [p, p + 4, p + 8, 0, 0, 0]), Ok(0));
+            assert_eq!(m.vm.read(p, 12).unwrap(), 1000u32.to_le_bytes().repeat(3));
+            r.rax = n - 1;
+            assert_eq!(m.syscall(&mut r, [1000, u64::MAX, 1000, 0, 0, 0]), Ok(0));
+            assert_eq!(m.syscall(&mut r, [0, u64::MAX, 1000, 0, 0, 0]), Err(1));
+        }
+    }
     #[test]
     fn fork_returns_in_both_branches_and_wait_preserves_parent_memory() {
         let mut store = Store::new();

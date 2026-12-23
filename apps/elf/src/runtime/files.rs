@@ -9,6 +9,7 @@ pub(super) struct Descriptor {
     offset: Rc<Cell<usize>>,
     flags: Rc<Cell<u64>>,
     pub(super) cloexec: bool,
+    pub(super) lock: Option<Rc<super::locks::Lease>>,
 }
 const CLOEXEC: u64 = 0x80000;
 impl Descriptor {
@@ -18,6 +19,7 @@ impl Descriptor {
             offset: Rc::new(Cell::new(offset)),
             flags: Rc::new(Cell::new(flags & !CLOEXEC)),
             cloexec: flags & CLOEXEC != 0,
+            lock: None,
         }
     }
     pub(super) fn status(&self) -> u64 {
@@ -118,7 +120,9 @@ impl Machine<'_> {
         } else {
             0
         };
-        self.add(Descriptor::new(key, offset, flags), 0)
+        let mut desc = Descriptor::new(key, offset, flags);
+        desc.lock = Some(self.locks.open(&desc.path));
+        self.add(desc, 0)
     }
 
     fn read(&mut self, n: i32, at: u64, want: u64, pos: Option<usize>) -> Result<u64> {
@@ -399,6 +403,16 @@ impl Machine<'_> {
                 }
                 _ => Err(22),
             },
+            73 => {
+                let lock = self.fd(fd)?.lock.as_ref().ok_or(95)?;
+                match lock.request(b) {
+                    Err(11) if b & 4 == 0 => {
+                        self.wait_lock(fd, Rc::as_ptr(lock) as usize, b);
+                        Ok(0)
+                    }
+                    result => result,
+                }
+            }
             79 => {
                 let mut name = self.cwd.as_bytes().to_vec();
                 name.push(0);
@@ -433,6 +447,7 @@ impl Machine<'_> {
                 if self.fs.files.remove(&key).is_none() && self.fs.links.remove(&key).is_none() {
                     return Err(2);
                 }
+                self.locks.unlink(&key);
                 Ok(0)
             }
             89 | 267 => {

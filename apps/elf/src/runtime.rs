@@ -12,7 +12,9 @@ use std::{
 };
 mod events;
 mod files;
+mod locks;
 mod process;
+mod resolver;
 mod signals;
 mod sockets;
 mod tasks;
@@ -26,6 +28,7 @@ struct Machine<'a> {
     fs: &'a mut Store,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
+    locks: locks::Registry,
     output: Vec<u8>,
     cwd: String,
     brk_min: u64,
@@ -50,6 +53,7 @@ impl<'a> Machine<'a> {
             fs,
             output: Vec::new(),
             vm: Memory::default(),
+            locks: locks::Registry::default(),
             fds: (0..=2)
                 .map(|n| (n, Descriptor::new("/dev/tty".into(), 0, u64::from(n != 0))))
                 .collect(),
@@ -332,8 +336,28 @@ impl<'a> Machine<'a> {
                 Ok(8)
             }
             102 | 104 | 107 | 108 => Ok(1000),
+            118 | 120 => {
+                for address in [a, b, c] {
+                    self.vm.writable(address, 4)?;
+                }
+                for address in [a, b, c] {
+                    self.vm.write(address, &1000u32.to_le_bytes())?;
+                }
+                Ok(0)
+            }
+            115 if (a as i32) >= 0 => Ok(0),
+            115 => Err(22),
+            117 | 119
+                if [a, b, c]
+                    .iter()
+                    .all(|&id| matches!(id as u32, 1000 | u32::MAX)) =>
+            {
+                Ok(0)
+            }
+            105 | 106 if a == 1000 => Ok(0),
+            105 | 106 | 116 | 117 | 119 => Err(1),
             110 => Ok(self.family.parent()),
-            121 | 111 | 124 => Ok(1),
+            109 | 111 | 112 | 121 | 124 => self.family.groups(r.rax, a, b),
             158 => match a {
                 0x1002 if b == 0 || (context::MAP_BASE..context::HIGH).contains(&b) => {
                     r.fs_base = b;
@@ -461,6 +485,9 @@ impl<'a> Machine<'a> {
 }
 fn environment(fs: &mut Store) -> Vec<String> {
     fs.mkdir_all("/run/user/1000");
+    if fs.file("/etc/resolv.conf").is_err() {
+        fs.insert("/etc/resolv.conf", resolver::CONFIG.to_vec());
+    }
     let mut env = vec![
         "HOME=/home",
         "USER=orbita",
