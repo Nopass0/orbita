@@ -10,6 +10,16 @@ use crate::{
     ui::{Id, Resp, Ui, id2},
 };
 
+impl super::Desktop {
+    /// Whether a title bar owns the current pointer capture. Its absolute
+    /// position is also applied on release. File drags, resize handles and
+    /// application controls are deliberately excluded.
+    pub fn dragging_window(&self) -> bool {
+        self.ui.active.is_some_and(|active|
+            self.windows.iter().any(|w| !w.closing && active == id2(super::win_key(w.id, 10), 4)))
+    }
+}
+
 /// Computes opaque background and glyph colors for a window control.
 ///
 /// `mode: ThemeMode` selects dark/light semantics, `close: bool` selects
@@ -84,6 +94,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn title_capture_applies_a_final_delta_on_release_but_controls_never_count_as_motion() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.welcomed = true;
+        d.settings.look.animations = false;
+        d.open(AppKind::Files, None);
+        let rect = d.windows[0].rect;
+        for (i, (x, buttons, dragging)) in [
+            (96., 0, false), (96., MouseButtons::LEFT, true), (112., 0, false),
+            (rect.w - 10., MouseButtons::LEFT, false),
+        ].into_iter().enumerate() {
+            d.frame(&FrameInput {
+                width: 1280, height: 800, scale: 1., time: 10. + i as f64,
+                mouse: Some(Vec2::new(rect.x + x, rect.y + 23.)),
+                buttons: MouseButtons(buttons), ..Default::default()
+            });
+            assert_eq!(d.dragging_window(), dragging);
+        }
+        assert_eq!(d.windows[0].rect.x, rect.x + 16.);
     }
 
     #[test]

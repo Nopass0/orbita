@@ -264,6 +264,8 @@ def check_deadlines(samples, changes=()):
     for row in samples:
         assert row["input_samples"] and row["presented"], row
         assert row["over_60hz"] == 0, row
+        if "inputs_over_one" in row:
+            assert row["input_batches"] >= row["input_samples"] and row["inputs_over_one"] == 0, row
         if row["scenario"] in ("drag", "pointer"):
             assert row["per_s"] >= 60, row
             if "gaps_over_60hz" in row:
@@ -688,6 +690,10 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                     print(f"{label} steps={steps} {intervals(log, backend)[-1].strip()}", flush=True)
                     print(f"{label} gui budget presented={row['presented']} per_s={row['per_s']} "
                           f"over_60hz={row['over_60hz']} max_ms={row['max_ms']}", flush=True)
+                    if "inputs_over_one" in row:
+                        print(f"{label} over_two={row['frames_over_two']} over_three={row['frames_over_three']} "
+                              f"input_late={row['inputs_over_one']}/{row['input_batches']} "
+                              f"max_input_ms={row['max_input_ms']} coalesced={row['coalesced']}", flush=True)
                     steps = 0
                     number += 1
                     completed += 1

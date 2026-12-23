@@ -15,6 +15,17 @@ TIMING = ("Orbita OS: gui timings backend=gop frame_samples=256 frame_p95_ms=4.6
 
 
 class TimingReports(unittest.TestCase):
+    def test_a_late_input_before_the_p95_ring_still_fails_the_strict_gate(self):
+        counters = (" frames_over_two=0 frames_over_three=0 gaps_over_two=0 input_batches=300"
+                    " inputs_over_one=1 inputs_over_two=1 max_input_ms=48.52 coalesced=72")
+        row, = reports(BUDGET.rstrip() + counters + "\r\n" + TIMING)
+        self.assertEqual(row["max_input_ms"], 48.52)
+        self.assertEqual(row["coalesced"], 72)
+        with self.assertRaises(AssertionError):
+            check([dict(row, scenario=label) for label in ("drag", "theme")])
+        check([dict(row, scenario=label, inputs_over_one=0, inputs_over_two=0, max_input_ms=11.)
+               for label in ("drag", "theme")])
+
     def test_runner_preserves_timeouts_and_prints_delays_before_a_first_sample(self):
         log = io.StringIO()
         with redirect_stdout(log), self.assertRaisesRegex(TimeoutError, "QMP"):

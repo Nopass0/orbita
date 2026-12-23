@@ -92,6 +92,32 @@ pub(super) struct Retained {
 }
 
 impl Retained {
+    // Only the old hole can contain unknown pixels within a valid lower
+    // layer. Do not discard the opposite edge on every direction change.
+    // If a translation exposes a narrow strip, prepare a few more columns
+    // or rows with the same display-list traversal, inside the opaque core.
+    fn uncovered_next(&self, covered: Rect, changed: bool) -> Rect {
+        if changed || covered.is_empty() || self.hidden.is_empty()
+            || self.valid.intersect(&covered) != covered
+        {
+            return covered;
+        }
+        let mut hole = covered.intersect(&self.hidden);
+        let step = |delta: f32, size: f32| {
+            if delta > 0. && delta < 24. && size > 96. { 24. } else { 0. }
+        };
+        if hole.is_empty() { return Rect::ZERO; }
+        let left = step(hole.x - self.hidden.x, hole.w);
+        let right = step(self.hidden.right() - hole.right(), hole.w);
+        let top = step(hole.y - self.hidden.y, hole.h);
+        let bottom = step(self.hidden.bottom() - hole.bottom(), hole.h);
+        hole.x += left;
+        hole.w -= left + right;
+        hole.y += top;
+        hole.h -= top + bottom;
+        hole
+    }
+
     pub(super) fn compose(
         &mut self,
         renderer: &SoftRenderer,
@@ -217,12 +243,13 @@ impl Retained {
                 outside_core(overlap, covered, restore);
             }
         }
+        let next_hole = self.uncovered_next(hidden, changed);
         let mut fill = |rect: Rect| {
             let mut visible = |r| {
                 paint(target, r, 0..split);
                 copy(r, &mut self.pixels, cache_rows, target, rows);
             };
-            let covered = rect.intersect(&hidden);
+            let covered = rect.intersect(&next_hole);
             if covered.is_empty() {
                 visible(rect);
             } else {
@@ -252,7 +279,7 @@ impl Retained {
         } else {
             area
         };
-        self.hidden = hidden;
+        self.hidden = next_hole;
         paint(target, area, split..total);
     }
 }
@@ -267,6 +294,26 @@ mod tests {
         tokens::text,
     };
     use alloc::vec;
+
+    #[test]
+    fn prefilled_strips_survive_reversal_until_a_lower_layer_changes() {
+        let mut cache = Retained {
+            valid: Rect::new(10., 20., 1200., 300.),
+            hidden: Rect::new(140., 40., 800., 220.),
+            ..Retained::default()
+        };
+        let first = Rect::new(143., 40., 800., 220.);
+        cache.hidden = cache.uncovered_next(first, false);
+        assert_eq!(cache.hidden, Rect::new(167., 40., 773., 220.));
+        for x in [149., 162., 151., 140.] {
+            assert_eq!(cache.uncovered_next(Rect::new(x, 40., 800., 220.), false), cache.hidden);
+        }
+        assert_eq!(cache.uncovered_next(first, true), first);
+        let outside = Rect::new(180., 40., 1200., 220.);
+        assert_eq!(cache.uncovered_next(outside, false), outside);
+        let below = cache.uncovered_next(Rect::new(143., 44., 800., 220.), false);
+        assert_eq!((below.y, below.bottom()), (68., 260.));
+    }
 
     #[test]
     fn only_an_unchanged_wallpaper_backdrop_can_hide_a_moving_lower_layer() {

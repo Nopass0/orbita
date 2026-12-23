@@ -5,6 +5,7 @@
 pub struct FrameStamp {
     started: f64,
     input: Option<f64>,
+    coalesced: u32,
 }
 
 impl FrameStamp {
@@ -14,7 +15,7 @@ impl FrameStamp {
     /// Record the start of UI composition and the poll time for user input,
     /// if any. Heartbeats and timer-only frames use `None`.
     pub fn new(started: f64, input: Option<f64>) -> Self {
-        Self { started, input }
+        Self { started, input, coalesced: 0 }
     }
 
     /// Coalesce a new snapshot with an earlier one still awaiting submission.
@@ -23,8 +24,32 @@ impl FrameStamp {
     pub fn replacing(self, pending: Option<Self>) -> Self {
         Self {
             input: pending.and_then(|old| old.input).or(self.input),
+            coalesced: pending.map_or(self.coalesced, |old|
+                self.coalesced.saturating_add(old.coalesced).saturating_add(1)),
             ..self
         }
+    }
+}
+
+/// Coalesce absolute window motion before recording while a raster is
+/// running and another recording is already waiting. Release after at
+/// most one quarter of a 60 Hz period, even if the renderer is stalled.
+#[derive(Default)]
+pub struct DragBatch(Option<f64>);
+
+impl DragBatch {
+    /// Pass `motion_only` only for a captured title drag without other input,
+    /// app updates, screen changes or button edges. A false result requires
+    /// the caller to consume [Self::take] immediately.
+    pub fn defer(&mut self, now: f64, motion_only: bool, backlogged: bool) -> bool {
+        if !motion_only || !backlogged || !now.is_finite() { return false; }
+        let first = *self.0.get_or_insert(now);
+        now >= first && now - first < 1. / 240.
+    }
+
+    /// First input poll in a deferred group, retained for end-to-end timing.
+    pub fn take(&mut self) -> Option<f64> {
+        self.0.take()
     }
 }
 
@@ -227,12 +252,37 @@ pub struct FrameTimings {
     total: u32,
     missed: u32,
     worst: f64,
+    tails: FrameTails,
+}
+
+/// Whole-interval counters for stalls which can disappear from the p95 ring.
+/// One period at 60 Hz is 16.67 ms. Thresholds use unrounded timestamps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FrameTails {
+    /// Presented frames which took more than two periods.
+    pub frames_over_two: u32,
+    /// Presented frames which took more than three periods.
+    pub frames_over_three: u32,
+    /// Intervals longer than two periods, including idle time.
+    pub gaps_over_two: u32,
+    /// Total input batches presented, including those outside the sample ring.
+    pub input_batches: u32,
+    /// Input batches that waited longer than one period for presentation.
+    pub inputs_over_one: u32,
+    /// Input batches that waited longer than two periods for presentation.
+    pub inputs_over_two: u32,
+    /// Worst age in ms of the first input in any presented batch.
+    pub max_input_ms: f64,
+    /// Pending recordings superseded by a newer snapshot before rasterization.
+    pub coalesced: u32,
 }
 
 /// Immutable interval copied to the diagnostics worker. All fields refer
 /// to the same completed interval even if printing overlaps the next one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FrameReport {
+    /// Complete stall and input counts, independent of the sample ring.
+    pub tails: FrameTails,
     /// Actual presentations, including those outside the sample ring.
     pub presented: u32,
     /// Number of presentations per second over the entire interval.
@@ -260,10 +310,11 @@ impl FrameTimings {
         let (presented, over_60hz, max_ms) = self.budget();
         let (gaps_over_60hz, max_gap_ms) = (self.long_gaps, self.worst_gap * 1000.);
         let gap = self.gaps.take();
+        let tails = core::mem::take(&mut self.tails);
         let (frame, input) = self.take();
         let per_second = if elapsed > 0. && elapsed.is_finite() { presented as f64 / elapsed } else { 0. };
         FrameReport {
-            presented, per_second, over_60hz, max_ms, frame, input,
+            tails, presented, per_second, over_60hz, max_ms, frame, input,
             gap, gaps_over_60hz, max_gap_ms,
         }
     }
@@ -280,14 +331,25 @@ impl FrameTimings {
                 let gap = end - previous;
                 self.gaps.push(gap);
                 self.long_gaps += u32::from(gap > 1.0 / 60.0);
+                self.tails.gaps_over_two += u32::from(gap > 2. / 60.);
                 self.worst_gap = self.worst_gap.max(gap);
             }
             self.total += 1;
+            self.tails.coalesced = self.tails.coalesced.saturating_add(stamp.coalesced);
+            self.tails.frames_over_two += u32::from(elapsed > 2. / 60.);
+            self.tails.frames_over_three += u32::from(elapsed > 3. / 60.);
             self.missed += u32::from(elapsed > 1.0 / 60.0);
             self.worst = self.worst.max(elapsed);
         }
         if let Some(input) = stamp.input {
-            self.inputs.push(end - input);
+            let age = end - input;
+            self.inputs.push(age);
+            if age.is_finite() && age >= 0. {
+                self.tails.input_batches += 1;
+                self.tails.inputs_over_one += u32::from(age > 1. / 60.);
+                self.tails.inputs_over_two += u32::from(age > 2. / 60.);
+                self.tails.max_input_ms = self.tails.max_input_ms.max(age * 1000.);
+            }
         }
     }
 
@@ -300,6 +362,7 @@ impl FrameTimings {
     /// Return (frames, inputs) then reset. Each pair is (sample count, p95
     /// milliseconds), with (0, 0) indicating a period without samples.
     pub fn take(&mut self) -> ((usize, f64), (usize, f64)) {
+        self.tails = FrameTails::default();
         self.total = 0;
         self.last_presentation = None;
         self.gaps.count = 0;
@@ -315,6 +378,23 @@ impl FrameTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_recordings_wait_only_for_a_short_backlog_and_never_swallow_a_release() {
+        let mut drag = DragBatch::default();
+        assert!(!drag.defer(1., true, false));
+        assert_eq!(drag.take(), None);
+        for (motion, busy, delay) in [(false, true, 0.002), (true, false, 0.002), (true, true, 0.005)] {
+            assert!(drag.defer(2., true, true));
+            assert!(drag.defer(2.001, true, true));
+            assert!(!drag.defer(2. + delay, motion, busy));
+            assert_eq!(drag.take(), Some(2.));
+            assert_eq!(drag.take(), None);
+        }
+        assert!(drag.defer(3., true, true));
+        assert!(!drag.defer(2.9, true, true));
+        assert_eq!(drag.take(), Some(3.));
+    }
 
     #[test]
     fn selection_delay_counts_decode_intermediate_frames_and_final_gop_wait() {
@@ -404,8 +484,31 @@ mod tests {
         assert_eq!(report, FrameReport {
             presented: 300, per_second: 60., over_60hz: 1, max_ms: 32.,
             frame: (256, 8.), input: (1, 32.),
+            tails: FrameTails { input_batches: 1, inputs_over_one: 1, max_input_ms: 32., ..Default::default() },
             ..FrameReport::default()
         });
+    }
+
+    #[test]
+    fn tail_counts_preserve_first_input_and_old_stalls_after_wrapping() {
+        let mut timings = FrameTimings::default();
+        let first = FrameStamp::new(0.001, Some(0.));
+        let middle = FrameStamp::new(0.002, None).replacing(Some(first));
+        let last = FrameStamp::new(0.003, Some(0.002)).replacing(Some(middle));
+        timings.presented(last, 0.062);
+        for i in 0..300 {
+            let start = 0.1 + i as f64 * 0.008;
+            timings.presented(FrameStamp::new(start, Some(start)), start + 0.001);
+        }
+        let report = timings.close_interval(3.);
+        assert_eq!(report.frame, (256, 1.));
+        assert_eq!(report.input, (256, 1.));
+        assert_eq!(report.tails, FrameTails {
+            frames_over_two: 1, frames_over_three: 1, gaps_over_two: 1, input_batches: 301,
+            inputs_over_one: 1, inputs_over_two: 1, max_input_ms: 62., coalesced: 2,
+        });
+        timings.presented(FrameStamp::new(3., Some(f64::NAN)), 3.001);
+        assert_eq!(timings.close_interval(1.).tails, FrameTails::default());
     }
 
     #[test]

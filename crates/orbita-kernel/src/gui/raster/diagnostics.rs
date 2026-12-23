@@ -127,7 +127,7 @@ impl Report {
     fn write(self) {
         let f = self.frame;
         orbita_std::println!(
-            "Orbita OS: gui budget presented={} per_s={:.1} over_60hz={} max_ms={:.2} gap_samples={} gap_p95_ms={:.2} gaps_over_60hz={} max_gap_ms={:.2}",
+            "Orbita OS: gui budget presented={} per_s={:.1} over_60hz={} max_ms={:.2} gap_samples={} gap_p95_ms={:.2} gaps_over_60hz={} max_gap_ms={:.2} frames_over_two={} frames_over_three={} gaps_over_two={} input_batches={} inputs_over_one={} inputs_over_two={} max_input_ms={:.2} coalesced={}",
             f.presented,
             f.per_second,
             f.over_60hz,
@@ -135,7 +135,15 @@ impl Report {
             f.gap.0,
             f.gap.1,
             f.gaps_over_60hz,
-            f.max_gap_ms
+            f.max_gap_ms,
+            f.tails.frames_over_two,
+            f.tails.frames_over_three,
+            f.tails.gaps_over_two,
+            f.tails.input_batches,
+            f.tails.inputs_over_one,
+            f.tails.inputs_over_two,
+            f.tails.max_input_ms,
+            f.tails.coalesced
         );
         orbita_std::println!(
             "Orbita OS: gui stats updates_per_s={:.0} ui_ms={:.2} guest_render_ms={:.2}",

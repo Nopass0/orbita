@@ -574,6 +574,12 @@ impl Pipeline {
         }
     }
 
+    // At most one recording can wait behind the active raster. When both
+    // slots are in use, ordinary title motion can be combined before layout.
+    pub(super) fn backlogged(&self) -> bool {
+        self.pending.is_some() && self.idle.is_none()
+    }
+
     // The renderer determines damage before it can claim helpers. A short
     // priority interval prevents continuous file readers from winning every
     // idle slot in that gap. The BSP continues to collect all completions.

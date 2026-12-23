@@ -869,6 +869,7 @@ pub(crate) fn run(
     let mut logged_first = false;
     let mut last_display_check = now();
     let mut pacer = orbita_ui::anim::FramePacer::default();
+    let mut drag_batch = orbita_ui::gfx::timing::DragBatch::default();
     let mut timings = FrameTimings::default();
     let mut pointer = None;
     let mut frame_input = None;
@@ -1096,10 +1097,25 @@ pub(crate) fn run(
         let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
             mouse != input.mouse || buttons != input.buttons.0
         }) || keyboard_input || input.wheel.y != 0.0 || !input.keys.is_empty() || !input.text.is_empty();
-        let changed = raster::take_redraw() || design_changed || window_changed || mounted
-            || pointer != Some(state) || user_input || completed.is_some();
-        pointer = Some(state);
+        let dirty = raster::take_redraw() || design_changed || window_changed || mounted || completed.is_some();
         present_ready!();
+        // Preserve the last recorded pointer until the next layout. A
+        // release carries its own final delta and always bypasses this gate.
+        let backlogged = pipeline.as_ref().is_some_and(|p| p.backlogged());
+        let motion_only = backlogged && !dirty && response.is_none()
+            && !keyboard_input && input.keys.is_empty() && input.text.is_empty()
+            && input.wheel.x == 0. && input.wheel.y == 0.
+            && input.mouse.is_some() && input.buttons.0 == MouseButtons::LEFT
+            && pointer.is_some_and(|(mouse, buttons, w, h)| mouse != input.mouse
+                && buttons == input.buttons.0 && (w, h) == (width, height))
+            && desktop.ui.theme.mode == desktop.settings.mode && desktop.dragging_window();
+        if drag_batch.defer(input.time, motion_only, backlogged) {
+            core::hint::spin_loop();
+            continue;
+        }
+        let deferred = drag_batch.take();
+        let changed = dirty || pointer != Some(state) || user_input || deferred.is_some();
+        pointer = Some(state);
         if !pacer.due(now(), changed, animating) {
             if let Some(pipeline) = &mut pipeline {
                 pipeline.flush_pending(&mut desktop.ui.p);
@@ -1116,8 +1132,11 @@ pub(crate) fn run(
         if let Some((line, _, _)) = completed.filter(|(_, id, status)| id.is_none() || *status != 0) {
             desktop.notify(orbita_ui::shell::Notice::new("jobs", &line, orbita_ui::shell::Status::Info));
         }
-        frame_input = user_input.then_some(input.time);
-        let poll_time = response.or(frame_input);
+        frame_input = deferred.or_else(|| user_input.then_some(input.time));
+        let poll_time = match (response, frame_input) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            _ => response.or(frame_input),
+        };
         input.time = now();
         input.fps = fps;
         input.cpu_ms = cpu_ms;
