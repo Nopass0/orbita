@@ -20,12 +20,19 @@ struct Watch {
     mask: u32,
     data: u64,
     last: u32,
+    generation: (u64, u64),
+}
+#[derive(Default)]
+struct Counter {
+    value: u64,
+    writes: u64,
+    reads: u64,
 }
 #[derive(Clone)]
 enum Source {
     Socket(super::sockets::Shared),
     Counter {
-        count: Rc<RefCell<u64>>,
+        count: Rc<RefCell<Counter>>,
         semaphore: bool,
     },
     Pipe {
@@ -39,6 +46,23 @@ enum Source {
 #[derive(Default, Clone)]
 pub(super) struct Events(BTreeMap<i32, Source>);
 
+/// An open description retained while a message is in flight. Descriptor
+/// numbers belong to each process and must never be passed as object IDs.
+#[derive(Clone)]
+pub(super) struct Passed {
+    descriptor: Descriptor,
+    source: Option<Source>,
+}
+
+impl Passed {
+    pub(super) fn socket(&self) -> Option<&super::sockets::Shared> {
+        match &self.source {
+            Some(Source::Socket(s)) => Some(s),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Waiting {
     pub(super) ep: i32,
@@ -47,11 +71,23 @@ pub(super) struct Waiting {
     pub(super) deadline: Option<Instant>,
 }
 impl Source {
+    // EPOLLET observes wakeups. Event loops such as mio can write again
+    // without first draining an eventfd. Keep generations on the shared
+    // description so dup, fork and SCM_RIGHTS all notify the same watches.
+    fn generation(&self) -> (u64, u64) {
+        if let Self::Counter { count, .. } = self {
+            let count = count.borrow();
+            (count.writes, count.reads)
+        } else {
+            (0, 0)
+        }
+    }
+
     fn ready(&self) -> u32 {
         match self {
             Self::Counter { count, .. } => {
                 let count = count.borrow();
-                u32::from(*count > 0) * IN | u32::from(*count < u64::MAX - 1) * OUT
+                u32::from(count.value > 0) * IN | u32::from(count.value < u64::MAX - 1) * OUT
             }
             Self::Pipe {
                 buf, output, peer, ..
@@ -119,12 +155,13 @@ impl Events {
                 if n < 8 {
                     return Err(22);
                 }
-                if *count == 0 {
+                if count.value == 0 {
                     return Err(11);
                 }
-                let v = if *semaphore { 1 } else { *count };
+                let v = if *semaphore { 1 } else { count.value };
                 vm.put(p, v)?;
-                *count -= v;
+                count.value -= v;
+                count.reads = count.reads.wrapping_add(1);
                 8
             }
             Source::Pipe {
@@ -147,9 +184,9 @@ impl Events {
         self.reset_edge(fd);
         Ok(size as u64)
     }
-    pub(super) fn write(&mut self, fd: i32, bytes: &[u8]) -> Result<u64> {
+    pub(super) fn write(&mut self, fd: i32, bytes: &[u8], pid: u32) -> Result<u64> {
         if let Some(s) = self.socket(fd) {
-            let result = s.borrow_mut().write(bytes, None);
+            let result = s.borrow_mut().write(bytes, None, pid);
             self.reset_edge(fd);
             return result;
         }
@@ -160,7 +197,12 @@ impl Events {
                 if n == u64::MAX {
                     return Err(22);
                 }
-                *count = count.checked_add(n).filter(|&v| v != u64::MAX).ok_or(11)?;
+                count.value = count
+                    .value
+                    .checked_add(n)
+                    .filter(|&v| v != u64::MAX)
+                    .ok_or(11)?;
+                count.writes = count.writes.wrapping_add(1);
                 8
             }
             Source::Pipe {
@@ -218,6 +260,7 @@ impl Events {
                 data,
                 mask,
                 last: 0,
+                generation: (0, 0),
             },
         );
         Ok(0)
@@ -256,11 +299,14 @@ impl Events {
             let Some(source) = self.0.get(&n) else {
                 continue;
             };
-            let mask = source.ready() & w.mask & !w.last;
+            let generation = source.generation();
+            let fresh = u32::from(generation.0 != w.generation.0) * IN
+                | u32::from(generation.1 != w.generation.1) * OUT;
+            let mask = source.ready() & w.mask & (!w.last | fresh);
             if mask == 0 {
                 continue;
             }
-            ready.push((n, mask, w.data));
+            ready.push((n, mask, w.data, generation));
             if ready.len() == wait.count {
                 break;
             }
@@ -271,13 +317,14 @@ impl Events {
             let Some(Source::Queue(watches)) = self.0.get_mut(&wait.ep) else {
                 unreachable!()
             };
-            for (i, (fd, mask, data)) in ready.iter().enumerate() {
+            for (i, (fd, mask, data, generation)) in ready.iter().enumerate() {
                 let at = wait.address + 12 * i as u64;
                 vm.write(at, &mask.to_le_bytes())?;
                 vm.put(at + 4, *data)?;
                 let w = watches.get_mut(fd).unwrap();
                 if w.mask & EDGE != 0 {
                     w.last |= mask;
+                    w.generation = *generation;
                 }
                 if w.mask & ONESHOT != 0 {
                     w.mask = 0
@@ -288,6 +335,30 @@ impl Events {
     }
 }
 impl Machine<'_> {
+    pub(super) fn capture(&self, fd: i32) -> Result<Passed> {
+        let descriptor = self.fds.get(&fd).ok_or(9)?.clone();
+        let src = self.events.0.get(&fd);
+        // An epoll set indexes a process-local table. Do not copy those
+        // watches into a different process where the numbers may be reused.
+        if matches!(src, Some(Source::Queue(_))) {
+            return Err(95);
+        }
+        Ok(Passed {
+            descriptor,
+            source: src.cloned(),
+        })
+    }
+
+    pub(super) fn install(&mut self, passed: Passed, cloexec: bool) -> Result<i32> {
+        let mut descriptor = passed.descriptor;
+        descriptor.cloexec = cloexec;
+        let fd = self.add(descriptor, 0)? as i32;
+        if let Some(source) = passed.source {
+            self.events.0.insert(fd, source);
+        }
+        Ok(fd)
+    }
+
     pub(super) fn socket_event(&mut self, s: super::sockets::Shared, flags: u64) -> Result<u64> {
         self.event(Source::Socket(s), flags)
     }
@@ -351,7 +422,10 @@ impl Machine<'_> {
                 }
                 self.event(
                     Source::Counter {
-                        count: Rc::new(RefCell::new(a & 0xffff_ffff)),
+                        count: Rc::new(RefCell::new(Counter {
+                            value: a & 0xffff_ffff,
+                            ..Counter::default()
+                        })),
                         semaphore: flags & 1 != 0,
                     },
                     flags | 2,
@@ -443,7 +517,7 @@ mod tests {
         m.vm.put(p + 4, 0x1122334455667788).unwrap();
         assert_eq!(m.event_syscall(233, [ep, 1, fd, p, 0, 0]), Ok(0));
         for i in 1..4u64 {
-            m.events.write(fd as i32, &i.to_le_bytes()).unwrap();
+            m.events.write(fd as i32, &i.to_le_bytes(), 1).unwrap();
             assert_eq!(m.event_syscall(232, [ep, p + 24, 4, 0, 0, 0]), Ok(1));
             assert_eq!(m.vm.word(p + 28), Ok(0x1122334455667788));
             assert_eq!(m.event_syscall(232, [ep, p + 24, 4, 0, 0, 0]), Ok(0));
@@ -451,6 +525,28 @@ mod tests {
             assert_eq!(m.vm.word(p + 48), Ok(i));
         }
     }
+    #[test]
+    fn edge_eventfd_writes_wake_tokio_without_an_intermediate_read() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let fd = m.event_syscall(290, [0, 0x80800, 0, 0, 0, 0]).unwrap();
+        m.vm.put(p, (IN | EDGE) as u64).unwrap();
+        assert_eq!(m.event_syscall(233, [ep, 1, fd, p, 0, 0]), Ok(0));
+        let mut peer = m.events.clone();
+        peer.duplicate(fd as i32, 123);
+        for _ in 0..3 {
+            assert_eq!(peer.write(123, &1u64.to_le_bytes(), 2), Ok(8));
+            assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(1));
+            assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(0));
+        }
+        assert_eq!(peer.write(123, &u64::MAX.to_le_bytes(), 2), Err(22));
+        assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(0));
+        m.events.read(&mut m.vm, fd as i32, p + 48, 8).unwrap();
+        assert_eq!(m.vm.word(p + 48), Ok(3));
+    }
+
     #[test]
     fn pipes_preserve_bytes_and_signal_peer_close() {
         let mut fs = Store::new();
@@ -460,7 +556,7 @@ mod tests {
         let fd = m.vm.word(p).unwrap();
         let (a, b) = (fd as i32, (fd >> 32) as i32);
         assert_eq!(m.events.read(&mut m.vm, a, p, 2), Err(11));
-        assert_eq!(m.events.write(b, b"ab"), Ok(2));
+        assert_eq!(m.events.write(b, b"ab", 1), Ok(2));
         m.events.close(b);
         assert_eq!(m.events.read(&mut m.vm, a, p, 8), Ok(2));
         assert_eq!(m.vm.read(p, 2).unwrap(), b"ab");

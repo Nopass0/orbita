@@ -380,37 +380,63 @@ impl<'a> Machine<'a> {
     }
 
     fn run(&mut self, mut regs: Registers) -> std::result::Result<i32, String> {
+        let mut previous = None;
+        let mut repeats = 0u64;
         loop {
-            self.deliver(&mut regs)
-                .map_err(|e| format!("invalid signal frame errno={e}"))?;
-            if let Some(code) = self.exit {
-                self.flush(true);
-                if self.family.pid() == 1 {
-                    return Ok(code);
-                }
-                self.rotate(&mut regs, false)?;
-                continue;
-            }
-            // SAFETY: only user-selected trusted programs, mapped into our
-            // private sparse area. The caller approves the binary and loader.
-            match unsafe { context::enter(&mut regs) } {
-                Some(Stop::Timer) => {
-                    self.rotate(&mut regs, true)?;
+            if !self.tasks.take_io_retry() {
+                self.deliver(&mut regs)
+                    .map_err(|e| format!("invalid signal frame errno={e}"))?;
+                if let Some(code) = self.exit {
+                    self.flush(true);
+                    if self.family.pid() == 1 {
+                        return Ok(code);
+                    }
+                    self.rotate(&mut regs, false)?;
                     continue;
                 }
-                Some(Stop::Syscall) => {}
-                None => {
-                    return Err(format!(
-                        "cannot resume ip={:#x} sp={:#x} fs={:#x}",
-                        regs.rip, regs.rsp, regs.fs_base
-                    ));
+                // SAFETY: only user-selected trusted programs, mapped into our
+                // private sparse area. The caller approves the binary and loader.
+                match unsafe { context::enter(&mut regs) } {
+                    Some(Stop::Timer) => {
+                        self.rotate(&mut regs, true)?;
+                        continue;
+                    }
+                    Some(Stop::Syscall) => {}
+                    None => {
+                        return Err(format!(
+                            "cannot resume ip={:#x} sp={:#x} fs={:#x}",
+                            regs.rip, regs.rsp, regs.fs_base
+                        ));
+                    }
                 }
             }
             let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
             let n = regs.rax;
             let result = self.syscall(&mut regs, args);
+            if result == Err(11) && self.defer_local_io(n, args) {
+                self.rotate(&mut regs, false)?;
+                continue;
+            }
             if self.trace && !matches!(n, 72 | 13 | 14 | 3 | 228 | 39 | 186) {
-                println!("elf: syscall {n} {args:x?} -> {result:x?}")
+                let key = (n, args, self.tid, result);
+                if previous != Some(key) {
+                    previous = Some(key);
+                    repeats = 0;
+                }
+                repeats = repeats.saturating_add(1);
+                // A busy timer or a userspace spin loop must not monopolize
+                // the serial console. Report repeated calls at powers of two.
+                if repeats.is_power_of_two() {
+                    let name = String::from_utf8_lossy(&self.local.name);
+                    println!(
+                        "elf: syscall {n} {args:x?} -> {result:x?} tid={} {:?} x{repeats}",
+                        self.tid,
+                        name.trim_end_matches('\0')
+                    );
+                }
+                if repeats == 128 {
+                    self.tasks.trace_waiters();
+                }
             }
             if let Some(code) = self.exit {
                 self.flush(true);
@@ -425,9 +451,9 @@ impl<'a> Machine<'a> {
         }
     }
 }
-pub fn run(fs: &mut Store, args: &[String], trace: bool) -> std::result::Result<i32, String> {
-    let mut vm = Machine::new(fs, trace);
-    let env = [
+fn environment(fs: &mut Store) -> Vec<String> {
+    fs.mkdir_all("/run/user/1000");
+    let mut env = vec![
         "HOME=/home",
         "USER=orbita",
         "PATH=/usr/bin:/bin",
@@ -435,8 +461,48 @@ pub fn run(fs: &mut Store, args: &[String], trace: bool) -> std::result::Result<
         "LANG=C",
         "TMPDIR=/tmp",
         "TZ=UTC",
-    ]
-    .map(String::from);
+        "XDG_RUNTIME_DIR=/run/user/1000",
+    ];
+    // Mesa's surfaceless platform can render in user space with no DRM node.
+    // Avoid launching a software rasterizer worker for every host CPU.
+    if fs
+        .files
+        .contains_key("/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+    {
+        env.extend([
+            "LIBGL_ALWAYS_SOFTWARE=1",
+            "EGL_PLATFORM=surfaceless",
+            "GALLIUM_DRIVER=softpipe",
+            "LP_NUM_THREADS=1",
+            "MESA_SHADER_CACHE_DISABLE=true",
+        ]);
+    }
+    env.into_iter().map(String::from).collect()
+}
+
+pub fn run(fs: &mut Store, args: &[String], trace: bool) -> std::result::Result<i32, String> {
+    let env = environment(fs);
+    let mut vm = Machine::new(fs, trace);
     let r = vm.load(args, &env)?;
     vm.run(r)
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+
+    #[test]
+    fn software_egl_is_selected_only_for_an_overlay_with_mesa() {
+        let mut fs = Store::new();
+        assert!(
+            !environment(&mut fs)
+                .iter()
+                .any(|v| v.starts_with("GALLIUM_DRIVER="))
+        );
+        assert!(fs.dirs.contains("/run/user/1000"));
+        fs.insert("/usr/share/glvnd/egl_vendor.d/50_mesa.json", vec![]);
+        let env = environment(&mut fs);
+        assert!(env.iter().any(|s| s == "EGL_PLATFORM=surfaceless"));
+        assert!(env.iter().any(|s| s == "LIBGL_ALWAYS_SOFTWARE=1"));
+    }
 }

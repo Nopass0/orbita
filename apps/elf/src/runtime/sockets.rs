@@ -120,6 +120,13 @@ pub(super) struct Socket {
 pub(super) type Shared = Rc<RefCell<Socket>>;
 
 impl Socket {
+    pub(super) fn pair(&self) -> Option<&super::unix::Local> {
+        match &self.connected {
+            Endpoint::Local(pair) => Some(pair),
+            _ => None,
+        }
+    }
+
     fn new(domain: u64, kind: u64, protocol: u64) -> Result<Self> {
         let local = match domain {
             2 => (Ipv4Addr::UNSPECIFIED, 0).into(),
@@ -289,12 +296,12 @@ impl Socket {
         vm.write(p, &buf[..count])?;
         Ok(count as u64)
     }
-    pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>) -> Result<u64> {
+    pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>, pid: u32) -> Result<u64> {
         if self.udp && matches!(self.connected, Endpoint::New) {
             self.bind(self.local)?;
         }
         let count = match &mut self.connected {
-            Endpoint::Local(pair) if addr.is_none() => return pair.send(data),
+            Endpoint::Local(pair) if addr.is_none() => return pair.enqueue(data, Vec::new(), pid),
             Endpoint::Stream(s) => s.write(data),
             Endpoint::Datagram(s) => {
                 if let Some(peer) = addr {
@@ -324,7 +331,7 @@ impl Machine<'_> {
                 return Err(93);
             }
             self.vm.writable(d, 8)?;
-            let (left, right) = super::unix::Local::pair(b & !0x80800)?;
+            let (left, right) = super::unix::Local::pair_for(b & !0x80800, self.family.pid())?;
             let local_socket = |pair| Socket {
                 local: (Ipv4Addr::UNSPECIFIED, 0).into(),
                 udp: false,
@@ -388,7 +395,7 @@ impl Machine<'_> {
                     return Err(90);
                 }
                 let bytes = self.vm.read(b, (c as usize).min(MAX_IO))?;
-                s.write(&bytes, target)
+                s.write(&bytes, target, self.family.pid() as u32)
             }
             45 => {
                 if d & !(2 | 0x40 | 0x100) != 0 {
@@ -454,6 +461,9 @@ impl Machine<'_> {
                 let enabled = integer(&self.vm, d)? != 0;
                 match (b, c) {
                     (1, 2) => s.reuse = enabled,
+                    (1, 16) if s.pair().is_some() => {
+                        s.pair().unwrap().set_passcred(enabled);
+                    }
                     (6, 1) => {
                         let Endpoint::Stream(stream) = &s.connected else {
                             return Err(107);
@@ -488,6 +498,15 @@ impl Machine<'_> {
                     // SO_SNDBUF and SO_RCVBUF describe capacity, not currently free bytes.
                     (1, 7 | 8) if matches!(s.connected, Endpoint::Local(_)) => {
                         super::unix::MAX_QUEUED as u32
+                    }
+                    (1, 16) if s.pair().is_some() => s.pair().unwrap().passcred() as u32,
+                    (1, 17) if s.pair().is_some() => {
+                        let len = integer(&self.vm, e)?.min(12);
+                        self.vm.writable(e, 4)?;
+                        let credentials = s.pair().unwrap().peer_credentials();
+                        self.vm.write(d, &credentials[..len as usize])?;
+                        self.vm.write(e, &len.to_le_bytes())?;
+                        return Ok(0);
                     }
                     (1, 30) => u32::from(matches!(s.connected, Endpoint::Listener(..))),
                     (1, 38) if matches!(s.connected, Endpoint::Local(_)) => 0,

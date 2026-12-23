@@ -17,7 +17,8 @@ helper = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
 REQUIRED = {
     "probe": ["elf: probe only"],
     "base": ["[app] BusyBox from Orbita", "[app] JS sum 5050", "[app] TCC guest result 42",
-             "[app] signal result 42", "[app] local IPC result 42", "[app] elf: /tmp/a exit=0"],
+             "[app] signal result 42", "[app] local IPC result 42", "[app] fd transfer verified",
+             "[app] elf: /tmp/a exit=0"],
     "node": ["[app] V8 ", "[app] sync abc", "[app] promise 42", "[app] timer ok", "[app] async abc"],
     "process": ["[app] fork exec wait pipe result 42", "[app] shell child 42"],
     "compiler": ["[app] Rebuilt compiler result 42", "[app] elf: @build-tcc exit=0"],

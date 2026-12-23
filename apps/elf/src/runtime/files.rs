@@ -161,7 +161,7 @@ impl Machine<'_> {
     fn write(&mut self, n: i32, at: u64, want: u64, pos: Option<usize>) -> Result<u64> {
         let data = self.vm.read(at, want.min(MAX_IO as u64) as usize)?;
         if self.events.has(n) {
-            return self.events.write(n, &data);
+            return self.events.write(n, &data, self.family.pid() as u32);
         }
         if self.fd(n)?.console() && self.fd(n)?.status() & 3 != 0 {
             self.output.extend_from_slice(&data);
@@ -236,8 +236,21 @@ impl Machine<'_> {
         } else {
             key.to_owned()
         };
-        let (mode, size) = if self.fs.dirs.contains(&name) {
-            (0o40755, 4096)
+        let (mode, size) = if name == "anon_inode:[socket]" {
+            (0o140777, 0)
+        } else if name == "anon_inode:[pipe]" {
+            (0o10600, 0)
+        } else if name == "anon_inode:[eventfd]" || name == "anon_inode:[eventpoll]" {
+            (0o600, 0)
+        } else if self.fs.dirs.contains(&name) {
+            (
+                if name == "/run/user/1000" {
+                    0o40700
+                } else {
+                    0o40755
+                },
+                4096,
+            )
         } else if let Some(link) = self.fs.links.get(&name) {
             (0o120777, link.len())
         } else if matches!(

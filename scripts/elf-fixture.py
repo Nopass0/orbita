@@ -203,7 +203,11 @@ int main(void) {
     return 0;
 }
 ''')
-            add("ipc.c", br'''#include <sys/socket.h>
+            add("ipc.c", br'''#define _GNU_SOURCE
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #include <string.h>
@@ -226,6 +230,54 @@ int main(void) {
     close(pair[0]);
     close(pair[1]);
     puts("local IPC result 42");
+
+    int chan[2], enabled = 1;
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, chan)) return 6;
+    if (setsockopt(chan[0], SOL_SOCKET, SO_PASSCRED, &enabled, sizeof enabled)) return 7;
+    union {
+        struct cmsghdr align;
+        char bytes[CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct ucred))];
+    } ctrl = {0};
+    m.msg_control = ctrl.bytes;
+    m.msg_controllen = sizeof ctrl.bytes;
+    pid_t child = fork();
+    if (child < 0) return 8;
+    if (child == 0) {
+        close(chan[0]);
+        int endpoint[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, endpoint)) _exit(9);
+        m.msg_controllen = CMSG_SPACE(sizeof(int));
+        struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+        c->cmsg_len = CMSG_LEN(sizeof(int));
+        c->cmsg_level = SOL_SOCKET;
+        c->cmsg_type = SCM_RIGHTS;
+        memcpy(CMSG_DATA(c), &endpoint[0], sizeof(int));
+        if (sendmsg(chan[1], &m, MSG_EOR) != 4) _exit(10);
+        close(endpoint[0]);
+        if (read(endpoint[1], data, 2) != 2 || memcmp(data, "42", 2)) _exit(11);
+        _exit(0);
+    }
+    close(chan[1]);
+    if (recvmsg(chan[0], &m, MSG_CMSG_CLOEXEC) != 4 || (m.msg_flags & MSG_CTRUNC)) return 12;
+    struct ucred cred = {0};
+    int received = -1;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
+        if (c->cmsg_level != SOL_SOCKET) return 13;
+        if (c->cmsg_type == SCM_CREDENTIALS && c->cmsg_len == CMSG_LEN(sizeof cred))
+            memcpy(&cred, CMSG_DATA(c), sizeof cred);
+        if (c->cmsg_type == SCM_RIGHTS && c->cmsg_len == CMSG_LEN(sizeof(int)))
+            memcpy(&received, CMSG_DATA(c), sizeof(int));
+    }
+    if (cred.pid != child || cred.uid != getuid() || cred.gid != getgid()) return 14;
+    if (received < 0 || fcntl(received, F_GETFD) != FD_CLOEXEC) return 15;
+    struct stat st;
+    if (fstat(received, &st) || !S_ISSOCK(st.st_mode)) return 16;
+    if (write(received, "42", 2) != 2) return 17;
+    int status;
+    if (waitpid(child, &status, 0) != child || status) return 18;
+    close(received);
+    close(chan[0]);
+    puts("fd transfer verified");
     return 0;
 }
 ''')

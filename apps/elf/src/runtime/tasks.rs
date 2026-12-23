@@ -7,6 +7,11 @@ use std::{collections::VecDeque, time::Duration};
 enum Block {
     Child(super::process::Wait),
     Events(super::events::Waiting),
+    LocalIo {
+        fd: i32,
+        endpoint: usize,
+        mask: u32,
+    },
     Sleep(Instant),
     Futex {
         key: u64,
@@ -18,6 +23,7 @@ enum Block {
 #[derive(Default)]
 pub(super) struct Tasks {
     wait: Option<Block>,
+    retry_io: bool,
     pending: VecDeque<Paused>,
     reschedule: bool,
     exiting: Option<i32>,
@@ -31,6 +37,23 @@ struct Paused {
 }
 
 impl Tasks {
+    pub(super) fn trace_waiters(&self) {
+        for t in &self.pending {
+            let name = String::from_utf8_lossy(&t.local.name);
+            println!(
+                "elf: waiting tid={} {:?} ip={:x} {:?}",
+                t.tid,
+                name.trim_end_matches('\0'),
+                t.regs.rip,
+                t.wait
+            );
+        }
+    }
+
+    pub(super) fn take_io_retry(&mut self) -> bool {
+        std::mem::take(&mut self.retry_io)
+    }
+
     pub(super) fn forked(
         regs: Registers,
         local: super::signals::Local,
@@ -87,6 +110,20 @@ impl Tasks {
         let mut first = None;
         for (i, t) in self.pending.iter_mut().enumerate() {
             match t.wait {
+                Some(Block::LocalIo { fd, endpoint, mask }) => {
+                    if let Some(socket) = events.socket(fd)
+                        && std::rc::Rc::as_ptr(&socket) as usize == endpoint
+                    {
+                        // Keep the original syscall number and arguments
+                        // intact. Only the selected task may consume data.
+                        if first.is_none() && socket.borrow_mut().ready() & mask != 0 {
+                            first = Some(i);
+                        }
+                    } else {
+                        t.regs.rax = (-9i64) as u64;
+                        t.wait = None;
+                    }
+                }
                 Some(Block::Child(w)) => match family.collect(vm, w) {
                     Ok(Some(result)) => {
                         t.regs.rax = result;
@@ -126,6 +163,38 @@ impl Tasks {
 }
 
 impl Machine<'_> {
+    /// AF_UNIX I/O suspends the guest thread without blocking the Orbita
+    /// process. F_SETFL and the per-message MSG_DONTWAIT take precedence.
+    pub(super) fn defer_local_io(&mut self, n: u64, args: [u64; 6]) -> bool {
+        let fd = args[0] as i32;
+        let flags = match n {
+            0 | 1 => 0,
+            44 | 45 => args[3],
+            46 | 47 => args[2],
+            _ => return false,
+        };
+        if flags & 0x40 != 0 || !self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 == 0) {
+            return false;
+        }
+        let Some(socket) = self.events.socket(fd) else {
+            return false;
+        };
+        if socket.borrow().pair().is_none() {
+            return false;
+        }
+        let mask = if matches!(n, 0 | 45 | 47) {
+            super::events::IN
+        } else {
+            super::events::OUT
+        };
+        self.tasks.wait = Some(Block::LocalIo {
+            fd,
+            endpoint: std::rc::Rc::as_ptr(&socket) as usize,
+            mask: mask | super::events::ERR | super::events::HUP,
+        });
+        true
+    }
+
     fn u32_at(&self, key: u64) -> Result<u32> {
         let mut word = [0; 4];
         self.vm.copy_out(key, &mut word)?;
@@ -303,6 +372,7 @@ impl Machine<'_> {
                 .poll(now, &mut self.events, &mut self.vm, &mut self.family)
             {
                 let t = self.tasks.pending.remove(i).unwrap();
+                self.tasks.retry_io = matches!(t.wait, Some(Block::LocalIo { .. }));
                 self.tid = t.tid;
                 self.local = t.local;
                 self.clear_tid = t.clear_tid;

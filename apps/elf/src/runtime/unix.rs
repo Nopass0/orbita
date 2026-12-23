@@ -3,39 +3,63 @@
 //! Queues own data, never the guest's raw pointers or the peer endpoint.
 use super::{
     Machine, Memory, Result,
-    events::{ERR, HUP, IN, OUT},
+    events::{ERR, HUP, IN, OUT, Passed},
 };
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     rc::{Rc, Weak},
 };
 
 /// Capacity in bytes of each independent direction of a local socket pair.
 pub(super) const MAX_QUEUED: usize = 256 * 1024;
 const MAX_PACKETS: usize = 1024;
+const MAX_RIGHTS: usize = 253;
+const MAX_IN_FLIGHT: usize = 1024;
 const STREAM: u64 = 1;
 const DGRAM: u64 = 2;
 const SEQPACKET: u64 = 5;
 
+struct Packet {
+    bytes: Vec<u8>,
+    rights: Vec<Passed>,
+    pid: u32,
+}
+
+#[derive(Default)]
+struct Received {
+    size: usize,
+    truncated: usize,
+    rights: Vec<Passed>,
+    pid: Option<u32>,
+}
+
 #[derive(Default)]
 struct Inbox {
-    packets: VecDeque<Vec<u8>>,
+    packets: VecDeque<Packet>,
     offset: usize,
     bytes: usize,
+    in_flight: usize,
     read_closed: bool,
     writer_closed: bool,
+    passcred: bool,
 }
 
 pub(super) struct Local {
     pub(super) kind: u64,
+    creator: u32,
     inbox: Rc<RefCell<Inbox>>,
     remote: Weak<RefCell<Inbox>>,
     write_closed: bool,
 }
 
 impl Local {
-    pub(super) fn pair(kind: u64) -> Result<(Self, Self)> {
+    #[cfg(test)]
+    fn pair(kind: u64) -> Result<(Self, Self)> {
+        Self::pair_for(kind, 1)
+    }
+
+    pub(super) fn pair_for(kind: u64, creator: u64) -> Result<(Self, Self)> {
         if !matches!(kind, STREAM | DGRAM | SEQPACKET) {
             return Err(94);
         }
@@ -43,17 +67,31 @@ impl Local {
         let right = Rc::new(RefCell::new(Inbox::default()));
         let a = Self {
             kind,
+            creator: creator as u32,
             inbox: left.clone(),
             remote: Rc::downgrade(&right),
             write_closed: false,
         };
         let b = Self {
             kind,
+            creator: creator as u32,
             inbox: right,
             remote: Rc::downgrade(&left),
             write_closed: false,
         };
         Ok((a, b))
+    }
+
+    pub(super) fn set_passcred(&self, enabled: bool) {
+        self.inbox.borrow_mut().passcred = enabled;
+    }
+
+    pub(super) fn passcred(&self) -> bool {
+        self.inbox.borrow().passcred
+    }
+
+    pub(super) fn peer_credentials(&self) -> [u8; 12] {
+        credentials(self.creator)
     }
 
     pub(super) fn ready(&self) -> u32 {
@@ -87,6 +125,7 @@ impl Local {
             q.read_closed = true;
             q.bytes = 0;
             q.offset = 0;
+            q.in_flight = 0;
             q.packets.clear();
         }
         if how != 0 {
@@ -98,8 +137,16 @@ impl Local {
         Ok(0)
     }
 
-    pub(super) fn send(&self, bytes: &[u8]) -> Result<u64> {
+    #[cfg(test)]
+    fn send(&self, bytes: &[u8]) -> Result<u64> {
+        self.enqueue(bytes, vec![], self.creator)
+    }
+
+    pub(super) fn enqueue(&self, bytes: &[u8], rights: Vec<Passed>, pid: u32) -> Result<u64> {
         let peer = self.remote.upgrade().ok_or(32)?;
+        if !rights.is_empty() {
+            check_graph(&peer, &rights)?;
+        }
         let mut q = peer.borrow_mut();
         if self.write_closed || q.read_closed {
             return Err(32);
@@ -117,48 +164,112 @@ impl Local {
         {
             return Err(11);
         }
-        q.packets.push_back(bytes[..n].to_vec());
+        if q.in_flight + rights.len() > MAX_IN_FLIGHT {
+            return Err(109);
+        }
+        q.in_flight += rights.len();
+        q.packets.push_back(Packet {
+            bytes: bytes[..n].to_vec(),
+            rights,
+            pid,
+        });
         q.bytes += n;
         Ok(n as u64)
     }
 
     pub(super) fn recv(&self, output: &mut [u8], peek: bool) -> Result<usize> {
+        self.receive(output, peek).map(|r| r.size)
+    }
+
+    fn receive(&self, output: &mut [u8], peek: bool) -> Result<Received> {
         let mut q = self.inbox.borrow_mut();
+        let mut result = Received::default();
         if q.read_closed || (self.kind == STREAM && output.is_empty()) {
-            return Ok(0);
+            return Ok(result);
         }
         if q.packets.is_empty() {
             return if q.writer_closed || self.remote.upgrade().is_none() {
-                Ok(0)
+                Ok(result)
             } else {
                 Err(11)
             };
         }
-        let mut used = 0;
         let mut cleared = 0;
-        let mut discarded = 0;
         let mut off = q.offset;
-        for part in &q.packets {
-            let n = (output.len() - used).min(part.len() - off);
-            output[used..used + n].copy_from_slice(&part[off..off + n]);
-            used += n;
+        let passcred = q.passcred;
+        for packet in &mut q.packets {
+            if result.size != 0
+                && (!packet.rights.is_empty() || result.pid.is_some_and(|p| p != packet.pid))
+            {
+                break;
+            }
+            if passcred {
+                result.pid = Some(packet.pid);
+            }
+            if !packet.rights.is_empty() {
+                result.rights = if peek {
+                    packet.rights.clone()
+                } else {
+                    std::mem::take(&mut packet.rights)
+                };
+            }
+            let part = &packet.bytes;
+            let n = (output.len() - result.size).min(part.len() - off);
+            output[result.size..result.size + n].copy_from_slice(&part[off..off + n]);
+            result.size += n;
             off += n;
             if self.kind != STREAM || off == part.len() {
                 cleared += 1;
-                discarded = part.len() - off;
+                result.truncated = part.len() - off;
                 off = 0;
             }
-            if used == output.len() || self.kind != STREAM {
+            if result.size == output.len() || self.kind != STREAM || !result.rights.is_empty() {
                 break;
             }
         }
         if !peek {
             q.packets.drain(..cleared);
             q.offset = off;
-            q.bytes -= used + discarded;
+            q.bytes -= result.size + result.truncated;
+            q.in_flight -= result.rights.len();
         }
-        Ok(used)
+        Ok(result)
     }
+}
+
+fn credentials(pid: u32) -> [u8; 12] {
+    let mut out = [0; 12];
+    out[..4].copy_from_slice(&pid.to_le_bytes());
+    out[4..8].copy_from_slice(&1000u32.to_le_bytes());
+    out[8..].copy_from_slice(&1000u32.to_le_bytes());
+    out
+}
+
+/// A packet retains each transferred endpoint even if its sender closes it.
+/// Reject cycles and unbounded descriptor chains rather than leaking queues.
+fn check_graph(destination: &Rc<RefCell<Inbox>>, rights: &[Passed]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut work: Vec<_> = rights.iter().filter_map(Passed::socket).cloned().collect();
+    while let Some(socket) = work.pop() {
+        let socket = socket.try_borrow().map_err(|_| 40)?;
+        let Some(local) = socket.pair() else { continue };
+        if Rc::ptr_eq(destination, &local.inbox) {
+            return Err(40);
+        }
+        if !seen.insert(Rc::as_ptr(&local.inbox)) {
+            continue;
+        }
+        if seen.len() > 64 {
+            return Err(40);
+        }
+        for packet in &local.inbox.borrow().packets {
+            work.extend(packet.rights.iter().filter_map(Passed::socket).cloned());
+            if work.len() > MAX_IN_FLIGHT {
+                return Err(40);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn scatter(vm: &mut Memory, vectors: &[(u64, usize)], data: &[u8]) -> Result<()> {
@@ -176,12 +287,100 @@ fn scatter(vm: &mut Memory, vectors: &[(u64, usize)], data: &[u8]) -> Result<()>
     Ok(())
 }
 
+const MSG_CTRUNC: u32 = 0x08;
+const MSG_TRUNC: u32 = 0x20;
+const MSG_CMSG_CLOEXEC: u64 = 0x40000000;
+const MAX_CONTROL: usize = 4096;
+
+fn append_control(out: &mut Vec<u8>, capacity: usize, kind: u32, payload: &[u8]) {
+    let len = 16 + payload.len();
+    out.extend_from_slice(&(len as u64).to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes()); // SOL_SOCKET
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(payload);
+    out.resize((out.len() + 7 & !7).min(capacity), 0);
+}
+
 impl Machine<'_> {
+    fn control_in(&self, addr: u64, size: u64) -> Result<Vec<Passed>> {
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        if size > MAX_CONTROL as u64 {
+            return Err(90);
+        }
+        let data = self.vm.read(addr, size as usize)?;
+        let mut rest = data.as_slice();
+        let mut rights = Vec::new();
+        if rest.len() < 16 {
+            return Err(22);
+        }
+        while rest.len() >= 16 {
+            let n = u64::from_le_bytes(rest[..8].try_into().unwrap()) as usize;
+            if !(16..=rest.len()).contains(&n) {
+                return Err(22);
+            }
+            let level = i32::from_le_bytes(rest[8..12].try_into().unwrap());
+            let kind = i32::from_le_bytes(rest[12..16].try_into().unwrap());
+            let body = &rest[16..n];
+            match (level, kind) {
+                (1, 1) => {
+                    if body.len() % 4 != 0 || rights.len() + body.len() / 4 > MAX_RIGHTS {
+                        return Err(22);
+                    }
+                    for fd in body.chunks_exact(4) {
+                        rights.push(self.capture(i32::from_le_bytes(fd.try_into().unwrap()))?);
+                    }
+                }
+                (1, 2) if body.len() != 12 => return Err(22),
+                (1, 2) if body != credentials(self.family.pid() as u32) => return Err(1),
+                (1, 2) => {}
+                _ => return Err(95),
+            }
+            rest = rest.get(n + 7 & !7..).unwrap_or_default();
+        }
+        Ok(rights)
+    }
+
+    fn control_out(&mut self, received: Received, capacity: usize, flags: u64) -> (Vec<u8>, u32) {
+        let mut out = Vec::new();
+        let mut status = if received.truncated != 0 {
+            MSG_TRUNC
+        } else {
+            0
+        };
+        if let Some(pid) = received.pid {
+            if capacity >= 28 {
+                append_control(&mut out, capacity, 2, &credentials(pid));
+            } else {
+                return (out, status | MSG_CTRUNC);
+            }
+        }
+        if !received.rights.is_empty() {
+            let available = capacity.saturating_sub(out.len() + 16) / 4;
+            let mut ids = Vec::new();
+            let count = received.rights.len();
+            for passed in received.rights.into_iter().take(available) {
+                let Ok(fd) = self.install(passed, flags & MSG_CMSG_CLOEXEC != 0) else {
+                    break;
+                };
+                ids.extend_from_slice(&fd.to_le_bytes());
+            }
+            if ids.len() / 4 < count {
+                status |= MSG_CTRUNC;
+            }
+            if !ids.is_empty() {
+                append_control(&mut out, capacity, 1, &ids);
+            }
+        }
+        (out, status)
+    }
+
     /// sendmsg and recvmsg with x86_64 iovecs. All scatter destinations are
     /// checked before reading any packet. Never discard unhandled control data.
     pub(super) fn message(&mut self, fd: i32, msg: u64, flags: u64, send: bool) -> Result<u64> {
         let socket = self.events.socket(fd).ok_or(9)?;
-        if flags & !(2 | 0x40 | 0x4000 | 0x8000 | 0x40000000) != 0 {
+        if flags & !(2 | 0x20 | 0x40 | 0x80 | 0x4000 | 0x8000 | MSG_CMSG_CLOEXEC) != 0 {
             return Err(95);
         }
         let header = self.vm.read(msg, 56)?;
@@ -190,11 +389,16 @@ impl Machine<'_> {
         if count > 1024 {
             return Err(90);
         }
-        if send && (word(0) != 0 || word(40) != 0) {
+        let local = socket.borrow().pair().is_some();
+        if send && (word(0) != 0 || word(40) != 0 && !local) {
             return Err(95);
         }
+        let capacity = (word(40) as usize).min(MAX_CONTROL);
         if !send {
             self.vm.writable(msg, 56)?;
+            if capacity > 0 {
+                self.vm.writable(word(32), capacity)?;
+            }
         }
         let table = self.vm.read(word(16), count as usize * 16)?;
         let mut list = Vec::with_capacity(count as usize);
@@ -218,14 +422,37 @@ impl Machine<'_> {
                     data.extend_from_slice(&self.vm.read(p, len)?);
                 }
             }
-            socket.borrow_mut().write(&data, None)
+            let pid = self.family.pid() as u32;
+            if local {
+                let rights = self.control_in(word(32), word(40))?;
+                socket.borrow().pair().unwrap().enqueue(&data, rights, pid)
+            } else {
+                socket.borrow_mut().write(&data, None, pid)
+            }
         } else {
             data.resize(total, 0);
-            let n = socket.borrow_mut().read_into(&mut data, flags & 2 != 0)?;
-            scatter(&mut self.vm, &list, &data[..n])?;
+            let peek = flags & 2 != 0;
+            let packet = if local {
+                socket.borrow().pair().unwrap().receive(&mut data, peek)?
+            } else {
+                Received {
+                    size: socket.borrow_mut().read_into(&mut data, peek)?,
+                    ..Default::default()
+                }
+            };
+            let n = if flags & u64::from(MSG_TRUNC) != 0 {
+                packet.size + packet.truncated
+            } else {
+                packet.size
+            };
+            scatter(&mut self.vm, &list, &data[..packet.size])?;
+            let (control, status) = self.control_out(packet, capacity, flags);
+            if !control.is_empty() {
+                self.vm.write(word(32), &control)?;
+            }
             self.vm.write(msg + 8, &[0; 4])?;
-            self.vm.put(msg + 40, 0)?;
-            self.vm.write(msg + 48, &[0; 4])?;
+            self.vm.put(msg + 40, control.len() as u64)?;
+            self.vm.write(msg + 48, &status.to_le_bytes())?;
             Ok(n as u64)
         };
         self.events.reset_edge(fd);
@@ -237,6 +464,130 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    fn setup<'a>(fs: &'a mut Store) -> (Machine<'a>, u64) {
+        let mut m = Machine::new(fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.network(53, [1, 5, 0, p + 256, 0, 0]).unwrap();
+        m.network(53, [1, 5, 0, p + 264, 0, 0]).unwrap();
+        m.vm.put(p + 16, p + 128).unwrap();
+        m.vm.put(p + 24, 1).unwrap();
+        m.vm.put(p + 32, p + 64).unwrap();
+        m.vm.put(p + 40, 24).unwrap();
+        m.vm.put(p + 64, 20).unwrap();
+        m.vm.put(p + 72, 1 | 1 << 32).unwrap();
+        m.vm.put(p + 80, 5).unwrap();
+        m.vm.put(p + 128, p + 144).unwrap();
+        m.vm.put(p + 136, 4).unwrap();
+        m.vm.write(p + 144, b"test").unwrap();
+        (m, p)
+    }
+
+    #[test]
+    fn receiver_obtains_a_new_socket_description_even_after_close_and_fd_reuse() {
+        let mut fs = Store::new();
+        let (mut m, p) = setup(&mut fs);
+        assert_eq!(m.message(3, p, 0x80, true), Ok(4));
+        m.files(3, [5, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(32, [1, 0, 0, 0, 0, 0]), Ok(5));
+        assert_eq!(m.message(4, p, MSG_CMSG_CLOEXEC, false), Ok(4));
+        assert_eq!(m.vm.word(p + 80).unwrap(), 7);
+        assert!(m.fds[&7].cloexec);
+        assert_eq!(m.files(5, [7, p + 512, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.word(p + 512 + 24).unwrap() & 0o170000, 0o140000);
+        assert_eq!(m.files(1, [7, p + 144, 4, 0, 0, 0]), Ok(4));
+        assert_eq!(m.files(0, [6, p + 200, 4, 0, 0, 0]), Ok(4));
+        assert_eq!(&m.vm.read(p + 200, 4).unwrap(), b"test");
+    }
+
+    #[test]
+    fn invalid_control_is_atomic_and_rejects_descriptor_cycles() {
+        let mut fs = Store::new();
+        let (mut m, p) = setup(&mut fs);
+        for (size, fd, error) in [(15, 5, 22), (25, 5, 22), (20, 77, 9), (20, 4, 40)] {
+            m.vm.put(p + 64, size).unwrap();
+            m.vm.put(p + 80, fd).unwrap();
+            assert_eq!(m.message(3, p, 0, true), Err(error));
+            assert_eq!(m.message(4, p, 0, false), Err(11));
+        }
+        m.vm.put(p + 80, 5).unwrap();
+        assert_eq!(m.message(3, p, 0, true), Ok(4));
+        m.vm.put(p + 80, 4).unwrap();
+        assert_eq!(m.message(6, p, 0, true), Err(40));
+        m.vm.put(p + 32, 0).unwrap();
+        assert_eq!(m.message(4, p, 0, false), Err(14));
+        m.vm.put(p + 32, p + 64).unwrap();
+        m.vm.put(p + 40, 16).unwrap();
+        assert_eq!(m.message(4, p, 0, false), Ok(4));
+        assert_eq!(m.vm.word(p + 40).unwrap(), 0);
+        assert_eq!(m.vm.word(p + 48).unwrap(), u64::from(MSG_CTRUNC));
+        assert_eq!(m.fds.len(), 7);
+    }
+
+    #[test]
+    fn peek_and_short_control_slots_only_install_fds_that_fit() {
+        let mut fs = Store::new();
+        let (mut m, p) = setup(&mut fs);
+        m.vm.put(p + 64, 24).unwrap();
+        m.vm.put(p + 80, 5 | (6 << 32)).unwrap();
+        assert_eq!(m.message(3, p, 0, true), Ok(4));
+        m.vm.put(p + 40, 20).unwrap();
+        m.vm.put(p + 136, 2).unwrap();
+        assert_eq!(m.message(4, p, 2 | 0x20, false), Ok(4));
+        assert_eq!(m.vm.word(p + 80).unwrap() as u32, 7);
+        assert_eq!(m.vm.word(p + 48).unwrap() as u32, MSG_CTRUNC | MSG_TRUNC);
+        m.vm.put(p + 40, 24).unwrap();
+        m.vm.put(p + 136, 4).unwrap();
+        assert_eq!(m.message(4, p, 0, false), Ok(4));
+        assert_eq!(m.vm.word(p + 80).unwrap(), 8 | (9 << 32));
+        assert_eq!(m.vm.word(p + 48).unwrap(), 0);
+        assert_eq!(m.message(4, p, 0, false), Err(11));
+    }
+
+    #[test]
+    fn credentials_are_derived_from_guest_process_and_cannot_be_forged() {
+        let mut fs = Store::new();
+        let (mut m, p) = setup(&mut fs);
+        m.vm.put(p + 192, 1).unwrap();
+        m.network(54, [4, 1, 16, p + 192, 4, 0]).unwrap();
+        m.vm.put(p + 192, 12).unwrap();
+        m.network(55, [4, 1, 17, p + 200, p + 192, 0]).unwrap();
+        assert_eq!(m.vm.read(p + 200, 12).unwrap(), credentials(1));
+        m.vm.put(p + 40, 32).unwrap();
+        m.vm.put(p + 64, 28).unwrap();
+        m.vm.put(p + 72, 1 | 2 << 32).unwrap();
+        m.vm.write(p + 80, &credentials(8)).unwrap();
+        assert_eq!(m.message(3, p, 0, true), Err(1));
+        m.vm.write(p + 80, &credentials(1)).unwrap();
+        assert_eq!(m.message(3, p, 0, true), Ok(4));
+        m.vm.put(p + 80, 0).unwrap();
+        assert_eq!(m.message(4, p, 0, false), Ok(4));
+        assert_eq!(m.vm.read(p + 80, 12).unwrap(), credentials(1));
+    }
+
+    #[test]
+    fn waiting_task_retries_after_a_peer_write_unless_nonblocking() {
+        let mut fs = Store::new();
+        let (mut m, p) = setup(&mut fs);
+        assert!(!m.defer_local_io(47, [4, p, 0x40, 0, 0, 0]));
+        m.files(72, [4, 4, 0x800, 0, 0, 0]).unwrap();
+        assert!(!m.defer_local_io(47, [4, p, 0, 0, 0, 0]));
+        m.files(72, [4, 4, 0, 0, 0, 0]).unwrap();
+        let mut regs = super::super::Registers {
+            rax: 47,
+            rdi: 4,
+            rsi: p,
+            ..Default::default()
+        };
+        assert_eq!(m.message(4, p, 0, false), Err(11));
+        assert!(m.defer_local_io(47, [4, p, 0, 0, 0, 0]));
+        assert_eq!(m.message(3, p, 0, true), Ok(4));
+        m.rotate(&mut regs, false).unwrap();
+        assert!(m.tasks.take_io_retry());
+        assert!(!m.tasks.take_io_retry());
+        assert_eq!(regs.rax, 47);
+        assert_eq!(m.message(4, p, 0, false), Ok(4));
+    }
 
     #[test]
     fn bidirectional_stream_and_half_close_keep_unread_data() {
