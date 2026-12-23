@@ -10,6 +10,7 @@ use std::{
     collections::BTreeMap,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
+mod domain;
 pub(super) mod driver;
 mod events;
 mod files;
@@ -70,6 +71,7 @@ impl Drop for Permit {
 struct Machine<'a> {
     fs: Root<'a>,
     driver: Option<driver::Bridge>,
+    domain: domain::Namespace,
     offline: bool,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
@@ -101,6 +103,7 @@ impl<'a> Machine<'a> {
         Self {
             fs,
             driver: None,
+            domain: domain::Namespace::default(),
             offline: false,
             output: Vec::new(),
             vm: Memory::default(),
@@ -325,13 +328,16 @@ impl<'a> Machine<'a> {
                 Ok(0)
             }
             12 => Ok(self.set_break(a)),
-            13..=15 | 62 | 127 | 131 | 157 | 200 | 234 => self.signal_call(r, args),
+            13..=15 | 62 | 127 | 128 | 131 | 157 | 200 | 234 => self.signal_call(r, args),
             24 => {
                 self.yield_thread();
                 Ok(0)
             }
             35 => self.nanosleep(a, false, false),
             230 if a <= 1 && b <= 1 => self.nanosleep(c, b != 0, a == 0),
+            // This runtime has no Linux namespace support. Report an invalid
+            // clone flag combination, never a child in a fictitious namespace.
+            56 if a & 0x7e02_0000 != 0 => Err(22),
             56 if a & 0x10000 == 0 => self.fork_process(r, args),
             56 => self.thread(r, args),
             57 => self.fork_process(r, [17, 0, 0, 0, 0, 0]),

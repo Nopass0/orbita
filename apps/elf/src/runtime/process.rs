@@ -382,14 +382,14 @@ impl Machine<'_> {
                 self.family.active.parent = 1;
             }
             if self.family.pid() == parent {
-                self.tasks.child_exit();
+                self.tasks.child_exit(id, status);
             }
             for branch in &mut self.family.queue {
                 if branch.identity.parent == id {
                     branch.identity.parent = 1;
                 }
                 if branch.identity.pid == parent {
-                    branch.tasks.child_exit();
+                    branch.tasks.child_exit(id, status);
                 }
             }
         } else {

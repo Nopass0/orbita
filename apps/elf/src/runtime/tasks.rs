@@ -6,6 +6,11 @@ use std::{collections::VecDeque, time::Duration};
 #[derive(Debug, Clone, Copy)]
 enum Block {
     Child(super::process::Wait),
+    Signal {
+        mask: u64,
+        info: u64,
+        deadline: Option<Instant>,
+    },
     FileLock {
         fd: i32,
         id: usize,
@@ -75,9 +80,9 @@ impl Tasks {
         });
         tasks
     }
-    pub(super) fn child_exit(&mut self) {
+    pub(super) fn child_exit(&mut self, pid: u64, status: i32) {
         if let Some(t) = self.pending.front_mut() {
-            t.local.queue(1 << 16);
+            t.local.child_exit(pid, status);
         }
     }
     pub(super) fn exists(&self, tid: u64) -> bool {
@@ -86,6 +91,7 @@ impl Tasks {
     pub(super) fn notify(&mut self, tid: u64, bit: u64) {
         if let Some(t) = self.pending.iter_mut().find(|t| t.tid == tid)
             && t.local.queue(bit)
+            && !matches!(t.wait, Some(Block::Signal { mask, .. }) if mask & bit != 0)
             && t.wait.take().is_some()
         {
             t.regs.rax = (-4i64) as u64;
@@ -116,6 +122,20 @@ impl Tasks {
         let mut first = None;
         for (i, t) in self.pending.iter_mut().enumerate() {
             match t.wait {
+                Some(Block::Signal {
+                    mask,
+                    info,
+                    deadline,
+                }) => {
+                    let answer = match t.local.consume(mask, info, family.pid(), vm) {
+                        Ok(Some(sig)) => Ok(sig),
+                        Ok(None) if deadline.is_some_and(|limit| now >= limit) => Err(11),
+                        Ok(None) => continue,
+                        Err(e) => Err(e),
+                    };
+                    t.regs.rax = answer.unwrap_or_else(|errno| (-i64::from(errno)) as u64);
+                    t.wait = None;
+                }
                 Some(Block::FileLock { fd, id, flags }) => {
                     let result = fds
                         .get(&fd)
@@ -416,6 +436,7 @@ impl Machine<'_> {
                 .iter()
                 .filter_map(|t| match t.wait {
                     Some(Block::Child(_)) => None,
+                    Some(Block::Signal { deadline, .. }) => deadline,
                     Some(Block::Sleep(d)) => Some(d),
                     Some(Block::Events(w)) if self.events.has_socket() => {
                         let next = now + Duration::from_millis(1);
@@ -442,6 +463,13 @@ impl Machine<'_> {
     }
     pub(super) fn wait_child(&mut self, req: super::process::Wait) {
         self.tasks.wait = Some(Block::Child(req));
+    }
+    pub(super) fn wait_signal(&mut self, mask: u64, info: u64, deadline: Option<Instant>) {
+        self.tasks.wait = Some(Block::Signal {
+            mask,
+            info,
+            deadline,
+        });
     }
     pub(super) fn wait_lock(&mut self, fd: i32, id: usize, flags: u64) {
         self.tasks.wait = Some(Block::FileLock { fd, id, flags });

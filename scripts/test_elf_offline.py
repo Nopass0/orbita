@@ -12,6 +12,21 @@ runner = runpy.run_path(str(scripts / "qemu-elf.py"))
 
 
 class OfflineCompiler(unittest.TestCase):
+    def test_local_ipc_probe_uses_the_guest_compiler_and_no_ip_sockets(self):
+        profiles, commands = fixture["script"]("process-local")
+        self.assertEqual(profiles, ["tcc"])
+        self.assertEqual(commands, [["@offline", "/usr/bin/tcc", "-run", "/tmp/process-local.c"]])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                fixture["archive"].__globals__, catalog=lambda _: []):
+            file = Path(tmp) / "local.tgz"
+            fixture["archive"]("process-local", file, Path(tmp), False)
+            with tarfile.open(file) as tar:
+                self.assertEqual(set(tar.getnames()), {"test.args", "tmp/process-local.c"})
+                source = tar.extractfile("tmp/process-local.c").read()
+                for token in (b"sigtimedwait", b"SO_PEERCRED", b"AF_UNIX", b"ftruncate", b"symlink"):
+                    self.assertIn(token, source)
+                self.assertNotIn(b"AF_INET", source)
+
     def test_first_rebuild_then_test_and_run_network_probe(self):
         profiles, commands = fixture["script"]("compiler-offline")
         self.assertEqual(profiles, ["tcc", "tcc-source"])

@@ -104,6 +104,9 @@ impl Machine<'_> {
         if self.trace {
             println!("elf: open {key} flags={flags:x}")
         }
+        if self.domain.contains(&key) {
+            return Err(if flags & 192 == 192 { 17 } else { 6 });
+        }
         let directory = self.fs.dirs.contains(&key);
         let exists = directory || self.fs.files.contains_key(&key);
         if exists && flags & 192 == 192 {
@@ -259,7 +262,7 @@ impl Machine<'_> {
         } else {
             self.unfollowed(key)?
         };
-        let (mode, size) = if name == "anon_inode:[socket]" {
+        let (mode, size) = if name == "anon_inode:[socket]" || self.domain.contains(&name) {
             (0o140777, 0)
         } else if name == "anon_inode:[pipe]" {
             (0o10600, 0)
@@ -323,6 +326,7 @@ impl Machine<'_> {
             .map(|k| (k, 4))
             .chain(self.fs.files.keys().map(|k| (k, 8)))
             .chain(self.fs.links.keys().map(|k| (k, 10)))
+            .chain(self.domain.paths().map(|k| (k, 12)))
         {
             if let Some(s) = k.strip_prefix(&prefix)
                 && !s.is_empty()
@@ -395,7 +399,11 @@ impl Machine<'_> {
                 let desc = self.fd(fd)?;
                 let mut flag = [0; 4];
                 self.vm.copy_out(c, &mut flag)?;
-                let nonblocking = if i32::from_le_bytes(flag) != 0 { 0x800 } else { 0 };
+                let nonblocking = if i32::from_le_bytes(flag) != 0 {
+                    0x800
+                } else {
+                    0
+                };
                 desc.flags.set((desc.status() & !0x800) | nonblocking);
                 Ok(0)
             }
@@ -406,7 +414,10 @@ impl Machine<'_> {
             21 | 269 | 439 => {
                 let (dir, p) = if n == 21 { (CWD, a) } else { (fd, b) };
                 let key = self.fs.resolve(&self.key(dir, &self.vm.string(p)?)?)?;
-                if self.fs.dirs.contains(&key) || self.fs.files.contains_key(&key) {
+                if self.fs.dirs.contains(&key)
+                    || self.fs.files.contains_key(&key)
+                    || self.domain.contains(&key)
+                {
                     Ok(0)
                 } else {
                     Err(2)
@@ -442,6 +453,34 @@ impl Machine<'_> {
                     result => result,
                 }
             }
+            76 | 77 => {
+                let key = if n == 76 {
+                    self.fs.resolve(&self.key(CWD, &self.vm.string(a)?)?)?
+                } else {
+                    let desc = self.fd(fd)?;
+                    if desc.status() & 3 == 0 || desc.console() || self.events.has(fd) {
+                        return Err(22);
+                    }
+                    desc.path.clone()
+                };
+                if (b as i64) < 0 {
+                    return Err(22);
+                }
+                if b > 512 << 20 {
+                    return Err(27);
+                }
+                if self.fs.dirs.contains(&key) {
+                    return Err(21);
+                }
+                let bytes = Rc::make_mut(self.fs.files.get_mut(&key).ok_or(2)?);
+                let size = b as usize;
+                if size > bytes.len() {
+                    bytes.try_reserve(size - bytes.len()).map_err(|_| 12)?;
+                }
+                // Truncation never seeks the calling description or its aliases.
+                bytes.resize(size, 0);
+                Ok(0)
+            }
             79 => {
                 let mut name = self.cwd.as_bytes().to_vec();
                 name.push(0);
@@ -465,7 +504,11 @@ impl Machine<'_> {
                 if !self.fs.dirs.contains(store::parent(&key)) {
                     return Err(2);
                 }
-                if !self.fs.dirs.insert(key) {
+                if self.domain.contains(&key)
+                    || self.fs.files.contains_key(&key)
+                    || self.fs.links.contains_key(&key)
+                    || !self.fs.dirs.insert(key)
+                {
                     return Err(17);
                 }
                 Ok(0)
@@ -473,10 +516,34 @@ impl Machine<'_> {
             87 | 263 => {
                 let (dir, p) = if n == 87 { (CWD, a) } else { (fd, b) };
                 let key = self.key(dir, &self.vm.string(p)?)?;
-                if self.fs.files.remove(&key).is_none() && self.fs.links.remove(&key).is_none() {
+                let key = self.unfollowed(&key)?;
+                if !self.domain.unlink(&key)
+                    && self.fs.files.remove(&key).is_none()
+                    && self.fs.links.remove(&key).is_none()
+                {
                     return Err(2);
                 }
                 self.locks.unlink(&key);
+                Ok(0)
+            }
+            88 | 266 => {
+                let target = self.vm.string(a)?;
+                if target.is_empty() {
+                    return Err(2);
+                }
+                let (dir, p) = if n == 88 { (CWD, b) } else { (b as i32, c) };
+                let link = self.unfollowed(&self.key(dir, &self.vm.string(p)?)?)?;
+                if !self.fs.dirs.contains(store::parent(&link)) {
+                    return Err(2);
+                }
+                if self.domain.contains(&link)
+                    || self.fs.dirs.contains(&link)
+                    || self.fs.files.contains_key(&link)
+                    || self.fs.links.contains_key(&link)
+                {
+                    return Err(17);
+                }
+                self.fs.links.insert(link, target);
                 Ok(0)
             }
             89 | 267 => {
@@ -494,7 +561,10 @@ impl Machine<'_> {
                 // EINVAL for an existing non-link and ENOENT for a missing path.
                 let target = match self.fs.links.get(&k) {
                     Some(target) => target.as_str(),
-                    None if self.fs.files.contains_key(&k) || self.fs.dirs.contains(&k) => {
+                    None if self.fs.files.contains_key(&k)
+                        || self.fs.dirs.contains(&k)
+                        || self.domain.contains(&k) =>
+                    {
                         return Err(22);
                     }
                     None => {
@@ -529,9 +599,11 @@ mod tests {
         let mut fs = Store::new();
         fs.insert("/example.app/bin/cli", vec![]);
         fs.insert("/example.app/libexec/editor", vec![42]);
-        fs.links.insert("/proc/self/exe".into(), "/example.app/bin/cli".into());
+        fs.links
+            .insert("/proc/self/exe".into(), "/example.app/bin/cli".into());
         fs.links.insert("/root_link".into(), "example.app".into());
-        fs.links.insert("/example.app/dangling".into(), "missing".into());
+        fs.links
+            .insert("/example.app/dangling".into(), "missing".into());
         let mut m = Machine::new(&mut fs, false);
         let p = m.vm.allocate(4096, 4096, 3).unwrap();
         let dest = p + 512;
@@ -550,7 +622,10 @@ mod tests {
         }
         m.vm.write(p, b"/proc/self/exe\0").unwrap();
         let n = m.files(89, [p, dest, 128, 0, 0, 0]).unwrap();
-        assert_eq!(m.vm.read(dest, n as usize).unwrap(), b"/example.app/bin/cli");
+        assert_eq!(
+            m.vm.read(dest, n as usize).unwrap(),
+            b"/example.app/bin/cli"
+        );
         m.vm.write(p, b"/root_link/dangling\0").unwrap();
         assert_eq!(m.files(89, [p, dest, 0, 0, 0, 0]), Err(22));
         m.vm.write(dest, b"****").unwrap();
@@ -569,7 +644,8 @@ mod tests {
         let p = m.vm.allocate(4096, 4096, 3).unwrap();
         m.vm.write(p, b"main.rs\0").unwrap();
         let fd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
-        m.vm.write(p, format!("/proc/self/fd/{fd}\0").as_bytes()).unwrap();
+        m.vm.write(p, format!("/proc/self/fd/{fd}\0").as_bytes())
+            .unwrap();
         assert_eq!(m.files(89, [p, p + 128, 128, 0, 0, 0]), Ok(13));
         assert_eq!(m.vm.read(p + 128, 13).unwrap(), b"/home/main.rs");
         m.files(3, [fd, 0, 0, 0, 0, 0]).unwrap();
@@ -592,5 +668,28 @@ mod tests {
         assert_eq!(m.files(16, [alias, 0x5421, p, 0, 0, 0]), Ok(0));
         assert_eq!(m.files(72, [fd, 3, 0, 0, 0, 0]), Ok(2));
         assert_eq!(m.files(16, [999, 0x5421, p, 0, 0, 0]), Err(9));
+    }
+
+    #[test]
+    fn truncate_preserves_positions_follows_links_and_zeroes_regrowth() {
+        let mut fs = Store::new();
+        fs.insert("/home/data", b"orbita".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"data\0alias\0").unwrap();
+        assert_eq!(m.files(88, [p, p + 5, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(266, [p, CWD as u64, p + 5, 0, 0, 0]), Err(17));
+        assert_eq!(m.files(89, [p + 5, p + 128, 32, 0, 0, 0]), Ok(4));
+        assert_eq!(m.vm.read(p + 128, 4).unwrap(), b"data");
+        let fd = m.files(2, [p, 2, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(8, [fd, 5, 0, 0, 0, 0]), Ok(5));
+        assert_eq!(m.files(76, [p + 5, 2, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(77, [fd, 4, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(5));
+        assert_eq!(m.files(77, [fd, u64::MAX, 0, 0, 0, 0]), Err(22));
+        assert_eq!(m.files(77, [fd, 513 << 20, 0, 0, 0, 0]), Err(27));
+        let ro = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(77, [ro, 0, 0, 0, 0, 0]), Err(22));
+        assert_eq!(&**m.fs.file("/home/alias").unwrap(), b"or\0\0");
     }
 }

@@ -30,6 +30,8 @@ REQUIRED = {
              "[app] elf: /tmp/a exit=0"],
     "node": ["[app] V8 ", "[app] sync abc", "[app] promise 42", "[app] timer ok", "[app] async abc"],
     "process": ["[app] fork exec wait pipe result 42", "[app] shell child 42"],
+    "process-local": ["[app] truncate and zero regrowth ok", "[app] Unix listener accepted child 42",
+                      "[app] SIGCHLD and waitpid status 7", "[app] elf: @offline exit=0"],
     "compiler": ["[app] Rebuilt compiler result 42", "[app] elf: @build-tcc exit=0"],
     "compiler-offline": ["[app] Rebuilt compiler result 42", "[app] elf: @build-tcc exit=0",
                          "[app] elf: TinyCC upstream tests2 passed 9", "[app] elf: @test-tcc exit=0",

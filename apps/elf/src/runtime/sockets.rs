@@ -1,8 +1,10 @@
-//! AF_INET / AF_INET6 descriptors backed by Orbita's own TCP and UDP stack.
+//! IP descriptors backed by Orbita's TCP and UDP stack, and family-local
+//! Unix-domain sockets backed by the ELF endpoint registry.
 //! Never pass a guest buffer to std::net. Check the complete destination
 //! first so a bad pointer cannot consume bytes from the socket.
 use super::{
     MAX_IO, Machine, Memory, Result,
+    domain::{Address, Named},
     events::{ERR, HUP, IN, OUT},
     resolver::{ADDRESS, Resolver},
 };
@@ -116,6 +118,7 @@ enum Endpoint {
 }
 pub(super) struct Socket {
     local: SocketAddr,
+    named: Option<Named>,
     udp: bool,
     connected: Endpoint,
     reuse: bool,
@@ -146,7 +149,7 @@ impl Socket {
     }
 
     pub(super) fn is_private_stream(&self) -> bool {
-        matches!(self.connected, Endpoint::Control(_) | Endpoint::Client(_))
+        self.named.is_some() || matches!(self.connected, Endpoint::Control(_) | Endpoint::Client(_))
     }
 
     pub(super) fn pair(&self) -> Option<&super::unix::Local> {
@@ -158,17 +161,27 @@ impl Socket {
 
     fn new(domain: u64, kind: u64, protocol: u64) -> Result<Self> {
         let local = match domain {
-            2 => (Ipv4Addr::UNSPECIFIED, 0).into(),
+            1 | 2 => (Ipv4Addr::UNSPECIFIED, 0).into(),
             10 => (Ipv6Addr::UNSPECIFIED, 0).into(),
             _ => return Err(97),
         };
+        let named = if domain == 1 {
+            if protocol != 0 {
+                return Err(93);
+            }
+            Some(Named::new(kind & !0x80800)?)
+        } else {
+            None
+        };
         let udp = match (kind & !0x80800, protocol) {
+            (_, _) if named.is_some() => false,
             (1, 0 | 6) => false,
             (2, 0 | 17) => true,
             _ => return Err(93),
         };
         Ok(Self {
             local,
+            named,
             udp,
             connected: Endpoint::New,
             reuse: false,
@@ -185,7 +198,7 @@ impl Socket {
         }
         let mut byte = [0];
         match &mut self.connected {
-            Endpoint::New => 0,
+            Endpoint::New => self.named.as_ref().map_or(0, Named::ready),
             Endpoint::Local(pair) => pair.ready(),
             Endpoint::Control(listener) => listener.ready(),
             Endpoint::Client(client) => client.ready(),
@@ -210,6 +223,7 @@ impl Socket {
             return Ok((
                 Self {
                     local: self.local,
+                    named: None,
                     udp: false,
                     connected: Endpoint::Client(peer),
                     reuse: self.reuse,
@@ -230,6 +244,7 @@ impl Socket {
         Ok((
             Self {
                 local: self.local,
+                named: None,
                 udp: false,
                 connected: Endpoint::Stream(stream),
                 reuse: self.reuse,
@@ -407,6 +422,50 @@ impl Socket {
 }
 
 impl Machine<'_> {
+    fn named_call(&mut self, s: &mut Socket, n: u64, b: u64, c: u64, d: u64) -> Result<u64> {
+        let named = s.named.as_mut().ok_or(97)?;
+        let pid = self.family.pid();
+        let output_name = |vm: &mut Memory, raw: &[u8]| -> Result<()> {
+            let length = (integer(vm, c)? as usize).min(raw.len());
+            vm.writable(c, 4)?;
+            if length != 0 {
+                vm.write(b, &raw[..length])?;
+            }
+            vm.write(c, &(raw.len() as u32).to_le_bytes())
+        };
+        match n {
+            42 => {
+                let dest = Address::read(&self.vm, &self.fs, &self.cwd, b, c, false)?;
+                let stream = named.connect(&self.domain, dest, pid)?;
+                s.connected = Endpoint::Local(stream);
+                Ok(0)
+            }
+            49 => {
+                let addr = Address::read(&self.vm, &self.fs, &self.cwd, b, c, true)?;
+                named.bind(&mut self.domain, addr, pid)
+            }
+            50 => named.listen(b, pid),
+            43 | 288 => {
+                let flags = if n == 43 { 0 } else { d };
+                if flags & !0x80800 != 0 {
+                    return Err(22);
+                }
+                let (host, pair) = named.accept(|raw| {
+                    if b != 0 {
+                        output_name(&mut self.vm, raw)?;
+                    }
+                    Ok(())
+                })?;
+                let mut socket = Socket::new(1, host.kind, 0)?;
+                socket.named = Some(host);
+                socket.connected = Endpoint::Local(pair);
+                self.add_socket(socket, flags)
+            }
+            51 | 52 => output_name(&mut self.vm, named.name(n == 52)?).map(|_| 0),
+            _ => Err(38),
+        }
+    }
+
     fn add_socket(&mut self, mut socket: Socket, flags: u64) -> Result<u64> {
         socket.resolver.trace = self.trace;
         self.socket_event(Rc::new(RefCell::new(socket)), flags & 0x80800 | 2)
@@ -424,6 +483,7 @@ impl Machine<'_> {
             let (left, right) = super::unix::Local::pair_for(b & !0x80800, self.family.pid())?;
             let local_socket = |pair| Socket {
                 local: (Ipv4Addr::UNSPECIFIED, 0).into(),
+                named: None,
                 udp: false,
                 connected: Endpoint::Local(pair),
                 reuse: false,
@@ -454,6 +514,7 @@ impl Machine<'_> {
             .ok_or(if self.fds.contains_key(&fd) { 88 } else { 9 })?;
         let mut s = shared.borrow_mut();
         let answer = match n {
+            42 | 43 | 49..=52 | 288 if s.named.is_some() => self.named_call(&mut s, n, b, c, d),
             42 => {
                 let address = parse(&self.vm, b, c)?;
                 let result = s.connect(address);
@@ -585,6 +646,7 @@ impl Machine<'_> {
                     (1, 16) if s.pair().is_some() => {
                         s.pair().unwrap().set_passcred(enabled);
                     }
+                    (1, 16) if s.named.is_some() => s.named.as_mut().unwrap().passcred = enabled,
                     // A control stream delivers each write immediately.
                     (6, 1) if matches!(s.connected, Endpoint::Client(_)) => {}
                     (6, 1) => {
@@ -599,6 +661,12 @@ impl Machine<'_> {
             }
             55 => {
                 let value: u32 = match (b, c) {
+                    (1, 3) if s.named.is_some() => s.named.as_ref().unwrap().kind as u32,
+                    (1, 30) if s.named.is_some() => {
+                        u32::from(s.named.as_ref().unwrap().listening())
+                    }
+                    (1, 38) if s.named.is_some() => 0,
+                    (1, 39) if s.named.is_some() => 1,
                     (1, 2) => s.reuse as u32,
                     (0, 11) if s.udp && s.local.is_ipv4() => s.receive_errors as u32,
                     (41, 25) if s.udp && s.local.is_ipv6() => s.receive_errors as u32,
@@ -621,10 +689,13 @@ impl Machine<'_> {
                         _ => 0,
                     },
                     // SO_SNDBUF and SO_RCVBUF describe capacity, not currently free bytes.
-                    (1, 7 | 8) if matches!(s.connected, Endpoint::Local(_)) => {
+                    (1, 7 | 8)
+                        if s.named.is_some() || matches!(s.connected, Endpoint::Local(_)) =>
+                    {
                         super::unix::MAX_QUEUED as u32
                     }
                     (1, 16) if s.pair().is_some() => s.pair().unwrap().passcred() as u32,
+                    (1, 16) if s.named.is_some() => s.named.as_ref().unwrap().passcred as u32,
                     (1, 17) if s.pair().is_some() => {
                         let len = integer(&self.vm, e)?.min(12);
                         self.vm.writable(e, 4)?;

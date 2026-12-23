@@ -60,6 +60,10 @@ impl Local {
     }
 
     pub(super) fn pair_for(kind: u64, creator: u64) -> Result<(Self, Self)> {
+        Self::connection(kind, creator as u32, creator as u32)
+    }
+
+    pub(super) fn connection(kind: u64, client: u32, server: u32) -> Result<(Self, Self)> {
         if !matches!(kind, STREAM | DGRAM | SEQPACKET) {
             return Err(94);
         }
@@ -67,14 +71,14 @@ impl Local {
         let right = Rc::new(RefCell::new(Inbox::default()));
         let a = Self {
             kind,
-            creator: creator as u32,
+            creator: server,
             inbox: left.clone(),
             remote: Rc::downgrade(&right),
             write_closed: false,
         };
         let b = Self {
             kind,
-            creator: creator as u32,
+            creator: client,
             inbox: right,
             remote: Rc::downgrade(&left),
             write_closed: false,
@@ -252,6 +256,11 @@ fn check_graph(destination: &Rc<RefCell<Inbox>>, rights: &[Passed]) -> Result<()
     let mut work: Vec<_> = rights.iter().filter_map(Passed::socket).cloned().collect();
     while let Some(socket) = work.pop() {
         let socket = socket.try_borrow().map_err(|_| 40)?;
+        // A listener may itself acquire queued endpoints after transfer.
+        // Unconnected private endpoints cannot be represented in this graph.
+        if socket.is_private_stream() && socket.pair().is_none() {
+            return Err(95);
+        }
         let Some(local) = socket.pair() else { continue };
         if Rc::ptr_eq(destination, &local.inbox) {
             return Err(40);

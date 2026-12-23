@@ -59,6 +59,7 @@ pub(super) struct Local {
     pub(super) name: [u8; 16],
     mask: u64,
     pending: u64,
+    child_status: Option<(u64, i32)>,
     alt: Alt,
     // Only a frame emitted by this runtime may be popped.
     frames: Vec<(u64, Alt)>,
@@ -81,6 +82,57 @@ impl Local {
     pub(super) fn queue(&mut self, bit: u64) -> bool {
         self.pending |= bit;
         self.mask & bit == 0
+    }
+
+    pub(super) fn child_exit(&mut self, pid: u64, status: i32) {
+        // Standard signals coalesce. Keep the first unconsumed siginfo.
+        if self.pending & (1 << 16) == 0 {
+            self.child_status = Some((pid, status));
+            self.queue(1 << 16);
+        }
+    }
+
+    fn info(&self, sig: u64, pid: u64) -> [u8; 128] {
+        let mut data = [0; 128];
+        data[..4].copy_from_slice(&(sig as u32).to_le_bytes());
+        let sender = if sig == 17
+            && let Some((child, status)) = self.child_status
+        {
+            data[8..12].copy_from_slice(&1u32.to_le_bytes()); // CLD_EXITED
+            data[24..28].copy_from_slice(&((status >> 8) & 255).to_le_bytes());
+            child
+        } else {
+            pid
+        };
+        data[16..20].copy_from_slice(&(sender as u32).to_le_bytes());
+        data[20..24].copy_from_slice(&1000u32.to_le_bytes());
+        data
+    }
+
+    fn clear(&mut self, sig: u64) {
+        self.pending &= !(1 << (sig - 1));
+        if sig == 17 {
+            self.child_status = None;
+        }
+    }
+
+    pub(super) fn consume(
+        &mut self,
+        mask: u64,
+        info: u64,
+        pid: u64,
+        vm: &mut Memory,
+    ) -> Result<Option<u64>> {
+        let ready = self.pending & mask;
+        if ready == 0 {
+            return Ok(None);
+        }
+        let sig = u64::from(ready.trailing_zeros()) + 1;
+        if info != 0 {
+            vm.write(info, &self.info(sig, pid))?;
+        }
+        self.clear(sig);
+        Ok(Some(sig))
     }
     pub(super) fn set_name(&mut self, bytes: &[u8]) {
         self.name.fill(0);
@@ -153,6 +205,27 @@ impl Machine<'_> {
                 self.local.mask = updated & !IMMUTABLE;
             }
             127 if b == 8 => vm.put(a, self.local.pending & self.local.mask)?,
+            128 if d == 8 => {
+                let mask = vm.word(a)? & !IMMUTABLE;
+                if c != 0 {
+                    vm.readable(c, 16)?;
+                }
+                let deadline = if c == 0 {
+                    None
+                } else {
+                    Some(self.deadline(c, false, false)?)
+                };
+                if let Some(sig) = self
+                    .local
+                    .consume(mask, b, self.family.pid(), &mut self.vm)?
+                {
+                    return Ok(sig);
+                }
+                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                    return Err(11);
+                }
+                self.wait_signal(mask, b, deadline);
+            }
             131 => {
                 let old = self.local.alt;
                 let new = if a == 0 {
@@ -245,7 +318,8 @@ impl Machine<'_> {
             let i = ready.trailing_zeros() as usize;
             let sig = i as u64 + 1;
             let act = self.dispositions[i];
-            self.local.pending &= !(1 << i);
+            let info = self.local.info(sig, self.family.pid());
+            self.local.clear(sig);
             if act.handler == 1 || (act.handler == 0 && matches!(sig, 17 | 18 | 23 | 28)) {
                 continue;
             }
@@ -305,8 +379,7 @@ impl Machine<'_> {
             }
             vm.put(sp + 304, self.local.mask)?;
             vm.write(sp + FP, &r.fpu)?;
-            vm.put(sp + INFO, sig)?;
-            vm.put(sp + INFO + 16, self.family.pid() | (1000 << 32))?;
+            vm.write(sp + INFO, &info)?;
             self.local.frames.push((sp + 8, alt));
             if switch && alt.flags == AUTO {
                 self.local.alt = Alt::default();
@@ -382,6 +455,69 @@ mod tests {
         r.rax = n;
         let [a, b, c, d] = args;
         m.signal_call(r, [a, b, c, d, 0, 0])
+    }
+
+    #[test]
+    fn zero_wait_consumes_only_a_matching_signal_and_preserves_child_status() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.put(p, 1 << 16).unwrap();
+        call(&mut m, &mut r, 14, [0, p, 0, 8]).unwrap();
+        assert_eq!(call(&mut m, &mut r, 128, [p, p + 32, p + 8, 8]), Err(11));
+        m.local.child_exit(123, 7 << 8);
+        m.local.child_exit(456, 5 << 8);
+        m.local.queue(1 << 9);
+        assert_eq!(call(&mut m, &mut r, 128, [p, 1, p + 8, 8]), Err(14));
+        assert_eq!(call(&mut m, &mut r, 128, [p, p + 32, p + 8, 8]), Ok(17));
+        assert_eq!(m.vm.word(p + 32), Ok(17));
+        assert_eq!(m.vm.word(p + 40), Ok(1));
+        assert_eq!(m.vm.word(p + 48), Ok(123 | 1000 << 32));
+        assert_eq!(m.vm.word(p + 56), Ok(7));
+        assert_eq!(m.local.pending, 1 << 9);
+        m.vm.put(p + 16, 1_000_000_000).unwrap();
+        assert_eq!(call(&mut m, &mut r, 128, [p, 0, p + 8, 8]), Err(22));
+        assert_eq!(call(&mut m, &mut r, 128, [p, 0, 0, 4]), Err(22));
+    }
+
+    #[test]
+    fn blocked_signal_wait_releases_the_cpu_until_a_sibling_notifies() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.put(p, 1 << 9).unwrap();
+        call(&mut m, &mut r, 14, [0, p, 0, 8]).unwrap();
+        let worker = m.thread(&r, [0x10100, p + 4096, 0, 0, 0, 0]).unwrap();
+        assert_eq!(call(&mut m, &mut r, 128, [p, p + 64, 0, 8]), Ok(0));
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.tid, worker);
+        call(&mut m, &mut r, 234, [1, 1, 10, 0]).unwrap();
+        m.exit_thread(0);
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.tid, 1);
+        assert_eq!(r.rax, 10);
+        assert_eq!(m.local.pending, 0);
+        assert_eq!(m.vm.word(p + 64), Ok(10));
+        assert_eq!(m.vm.word(p + 80), Ok(1 | 1000 << 32));
+    }
+
+    #[test]
+    fn namespace_flags_must_not_create_a_child_without_isolation() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        for bit in [17, 25, 26, 27, 28, 29, 30] {
+            let mut regs = Registers {
+                rax: 56,
+                ..Registers::default()
+            };
+            assert_eq!(
+                m.syscall(&mut regs, [17 | (1 << bit), 0, 0, 0, 0, 0]),
+                Err(22)
+            );
+        }
+        assert_eq!(m.family.count(), 0);
     }
     #[test]
     fn masked_raise_uses_signal_stack_and_sigreturn_restores_changed_context() {
