@@ -182,6 +182,14 @@ typedef struct Parser {
     void *host;
 } Parser;
 
+/* Drop only the sender's in-realm data after a successful structured copy.
+ * There are no external ArrayBuffers or shared memory in document realms. */
+static JSValue web_detach(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    if (argc) JS_DetachArrayBuffer(ctx, argv[0]);
+    return JS_UNDEFINED;
+}
+
 static JSValue web_parse(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     (void)self;
     Parser *parser = JS_GetContextOpaque(ctx);
@@ -268,6 +276,20 @@ static int report(JSContext *ctx, JSValue error, const char *name, Budget *budge
     return ok ? 0 : -1;
 }
 
+/* An entire web turn, including every callback, shares a single job budget. */
+static int checkpoint(JSRuntime *rt, Budget *budget, unsigned *jobs, size_t *result) {
+    while (JS_IsJobPending(rt)) {
+        JSContext *owner = NULL;
+        if (!*jobs) {
+            *result = SIZE_MAX - 3;
+            return -1;
+        }
+        --*jobs;
+        if (interrupt(rt, budget) || JS_ExecutePendingJob(rt, &owner) < 0) return -1;
+    }
+    return 0;
+}
+
 /* Scripts are NUL-terminated UTF-8. The final expression follows pending
  * promise jobs. No object or pointer to the Rust host escapes this call. */
 size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
@@ -289,6 +311,11 @@ size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
             JSValue fn = JS_NewCFunction(ctx, web_parse, "__parseWeb", 2);
             int ok = !JS_IsException(fn) &&
                 JS_SetPropertyStr(ctx, global, "__parseWeb", fn) >= 0;
+            if (ok) {
+                fn = JS_NewCFunction(ctx, web_detach, "__detachBuffer", 1);
+                ok = !JS_IsException(fn) &&
+                    JS_SetPropertyStr(ctx, global, "__detachBuffer", fn) >= 0;
+            }
             JS_FreeValue(ctx, global);
             if (!ok) goto done;
             realm->web = 1;
@@ -306,6 +333,30 @@ size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
             int ok = JS_SetPropertyStr(ctx, global, "__html", text) >= 0;
             JS_FreeValue(ctx, global);
             if (!ok) goto done;
+            continue;
+        }
+        if (script->kind == 4) {
+            if (!resolve || i == count - 1) goto done;
+            JSValue global = JS_GetGlobalObject(ctx);
+            JSValue fn = JS_GetPropertyStr(ctx, global, script->code);
+            JS_FreeValue(ctx, global);
+            if (JS_IsException(fn)) goto done;
+            /* Do not call back into QuickJS from a nested native function.
+             * Finish each task, then drain all reactions, including promises
+             * scheduled by other reactions, before starting the next one. */
+            int more = 1;
+            for (unsigned n = 0; more && n < 98; ++n) {
+                if (interrupt(rt, &budget)) { more = -1; break; }
+                JSValue step = JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL);
+                more = JS_IsException(step) ? -1 : JS_ToBool(ctx, step);
+                JS_FreeValue(ctx, step);
+                if (more < 0 || checkpoint(rt, &budget, &jobs, &result) < 0) {
+                    more = -1;
+                    break;
+                }
+            }
+            JS_FreeValue(ctx, fn);
+            if (more < 0) goto done;
             continue;
         }
         JSValue value;
@@ -332,18 +383,9 @@ size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
                 JS_FreeCString(ctx, text);
             }
         } else {
-            while (JS_IsJobPending(rt)) {
-                JSContext *owner = NULL;
-                if (!jobs) {
-                    result = SIZE_MAX - 3;
-                    JS_FreeValue(ctx, value);
-                    goto done;
-                }
-                --jobs;
-                if (interrupt(rt, &budget) || JS_ExecutePendingJob(rt, &owner) < 0) {
-                    JS_FreeValue(ctx, value);
-                    goto done;
-                }
+            if (checkpoint(rt, &budget, &jobs, &result) < 0) {
+                JS_FreeValue(ctx, value);
+                goto done;
             }
             if (script->kind == 2 && JS_IsObject(value) &&
                 JS_PromiseState(ctx, value) == JS_PROMISE_REJECTED &&

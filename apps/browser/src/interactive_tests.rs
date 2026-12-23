@@ -374,6 +374,190 @@ fn choice_controls_dispatch_events_and_revert_cancelled_clicks() {
 }
 
 #[test]
+fn messaging_clones_graphs_and_transfers_ports_between_async_listeners() {
+    let b = fixture(
+        r#"<p></p><script>
+        const log = value => document.querySelector("p").append(value);
+        const channel = new MessageChannel();
+        const payload = {name:"queued"};
+        payload.back = payload;
+        payload.list = new Map([[payload, new Set([payload])]]);
+        channel.port2.postMessage(payload);
+        payload.name="mutated";
+        channel.port1.addEventListener("message",e=>{
+            if(e.data.back===e.data && e.data.list.get(e.data).has(e.data))
+                log(e.data.name);
+            queueMicrotask(()=>log("+"));
+        });
+        const reply = new MessageChannel();
+        channel.port2.onmessage=e=>{
+            if (e.data===e.ports[0] && e.target===channel.port2 && e instanceof MessageEvent)
+                e.ports[0].postMessage("reply");
+        };
+        reply.port1.onmessage=e=>log(e.data);
+        setTimeout(()=>{
+            log("started");
+            channel.port1.start();
+            channel.port1.postMessage(reply.port2,[reply.port2]);
+            reply.port2.postMessage("detached");
+        },0);
+        log("ready");
+    </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "readystartedqueued+reply");
+    assert_eq!(b.document.page.next_tick, None);
+}
+
+#[test]
+fn window_post_message_checks_target_origin_and_preserves_sender_identity() {
+    let b = fixture(
+        r#"<p></p><script>
+        const log = value => document.querySelector("p").append(value);
+        addEventListener("message",e=>{
+            if(e.source===self && e.target===window && e.origin===location.origin) log(e.data);
+        });
+        window.postMessage("x","https://other.invalid");
+        window.postMessage("x","http://example.org");
+        postMessage("a");
+        self.postMessage("b",{targetOrigin:"https://example.org:443/path"});
+        window.postMessage("c","*");
+        try {postMessage("x","bad origin");} catch(e) {log(e.name);}
+        log(typeof __detachBuffer);
+    </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "SyntaxErrorundefinedabc");
+}
+
+#[test]
+fn binary_transfers_detach_only_after_a_successful_clone() {
+    let b = fixture(
+        r#"<p></p><script>
+        const log = value => document.querySelector("p").append(value);
+        const buffer = new Uint8Array([3,7,42]).buffer;
+        const first = new Uint8Array(buffer,1);
+        const second = new DataView(buffer,2);
+        for (const value of [document,()=>{},Symbol(),new MessageChannel().port1]) {
+            try {structuredClone({buffer,value},{transfer:[buffer]});}
+            catch(e) {if(e instanceof DOMException && e.name==="DataCloneError" && buffer.byteLength===3) log("+");}
+        }
+        const {port1,port2} = new MessageChannel();
+        port1.onmessage=({data})=>{
+            if(data.first.buffer===data.second.buffer && data.first.buffer===data.buffer)
+                log(data.first[0]+"="+data.second.getUint8(0));
+            port1.close();
+            port2.postMessage(null);
+        };
+        port2.postMessage({buffer,first,second},{transfer:[buffer]});
+        log(buffer.byteLength);
+    </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "++++07=42");
+}
+
+#[test]
+fn native_promise_queue_is_drained_between_individual_document_tasks() {
+    let b = fixture(
+        r#"<p></p><script>
+        const add = value => document.querySelector('p').append(value);
+        Promise.resolve().then(()=>add('a'));
+        queueMicrotask(()=>add('b'));
+        Promise.resolve().then(()=>add('c'));
+        document.addEventListener("DOMContentLoaded",()=>{
+            add('d');
+            queueMicrotask(()=>add('e'));
+        });
+        window.addEventListener("load",()=>{
+            add('f');
+            Promise.resolve().then(()=>add('g'));
+        });
+        setTimeout(()=>{
+            add('h');
+            Promise.resolve().then(()=>{add('i'); queueMicrotask(()=>add('k'));});
+            queueMicrotask(()=>add('j'));
+        },0);
+        setTimeout(()=>add('l'),0);
+    </script>"#,
+    );
+    assert_eq!(text(&b.document.page), "abcdefghijkl");
+    assert_eq!(b.document.page.next_tick, None);
+}
+
+#[test]
+fn legacy_search_forms_advertise_the_encoding_of_the_submitted_bytes() {
+    let form = r#"<form action="/search"><input type=hidden name=ie value=windows-1251>
+        <input type=hidden name=_charset_ value=unused><input name=q><button>Find</button></form>"#;
+    let script = r#"<script>
+        document.forms[0].onsubmit = () => true;
+        document.body.append(document.characterSet+" "+document.inputEncoding+" "+document.charset);
+    </script>"#;
+    for live in [false, true] {
+        let mut doc = html::render(
+            net::Response {
+                url: Url::parse("https://example.org/").unwrap(),
+                status: 200,
+                meta: Default::default(),
+                content_type: "text/html; charset=windows-1251".into(),
+                body: format!("{form}{}", if live { script } else { "" }).into_bytes(),
+            },
+            Language::English,
+        );
+        let submitted = if live {
+            assert!(text(&doc.page).contains("windows-1251 windows-1251 windows-1251"));
+            let field = index(&doc.page, Role::Field);
+            doc.event(
+                field.parse().unwrap(),
+                &format!("{field}\tось & 1"),
+                Language::English,
+                &mut devtools::Network::default(),
+                &mut devtools::Cache::default(),
+            )
+        } else {
+            doc.forms[0].submit("0\tось & 1")
+        };
+        assert_eq!(
+            submitted.unwrap().as_str(),
+            "https://example.org/search?ie=UTF-8&_charset_=UTF-8&q=%D0%BE%D1%81%D1%8C+%26+1"
+        );
+    }
+    let other =
+        fixture("<form><input type=hidden name=ie value=windows-1251><input name=note></form>");
+    assert_eq!(
+        other.document.forms[0].submit("0\ttest").unwrap().query(),
+        Some("ie=windows-1251&note=test")
+    );
+}
+
+#[test]
+fn static_search_page_collapses_options_and_keeps_the_selected_values() {
+    let b = fixture(
+        r#"<meta http-equiv=Content-Security-Policy content="script-src 'none'">
+        <form><input name=q>
+        <select name=region>
+            <option>All regions</option><option>Other</option>
+            <option selected value=en>English</option>
+        </select>
+        <select name=when><optgroup disabled><option>Old</option></optgroup>
+            <option value=day>Today</option><option>Yesterday</option>
+        </select>
+        <select disabled name=lang><option value=ru>Russian</option></select>
+        <select multiple name=filter><option selected>a<option>b<option selected>c</select>
+        <button>Find</button></form><h2>Top result</h2>"#,
+    );
+    assert!(b.document.live.is_none());
+    let rendered = text(&b.document.page);
+    for expected in ["English", "Today", "Russian", "Top result"] {
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+    for excluded in ["All regions", "Other", "Old", "Yesterday"] {
+        assert!(!rendered.contains(excluded), "{rendered}");
+    }
+    assert_eq!(
+        b.document.forms[0].submit("0\torbita").unwrap().query(),
+        Some("region=en&when=day&filter=a&filter=c&q=orbita")
+    );
+}
+
+#[test]
 fn scriptless_get_choices_keep_entered_text_and_submit_with_the_named_button() {
     let (origin, worker) = server(vec![
         ("/", "text/html",r#"<form action="/results?old=1">

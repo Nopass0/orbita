@@ -38,6 +38,7 @@ pub struct Document {
     pub(crate) expires: Option<std::time::Instant>,
     pub(crate) live: Option<Session>,
     controls: BTreeMap<usize, u32>,
+    charset: &'static str,
     styles: BTreeMap<String, Option<Rc<str>>>,
     fixed_base: bool,
     responsive: Option<(Rc<str>, bool)>,
@@ -49,6 +50,7 @@ pub struct Form {
     action: Url,
     names: Vec<String>,
     hidden: Vec<(String, String)>,
+    input_encoding: Option<usize>,
 }
 
 impl Form {
@@ -57,6 +59,7 @@ impl Form {
             action: Url::parse(net::SEARCH).unwrap(),
             names: vec!["q".into()],
             hidden: Vec::new(),
+            input_encoding: None,
         }
     }
 
@@ -76,8 +79,16 @@ impl Form {
         url.set_query(None);
         {
             let mut query = url.query_pairs_mut();
-            for (k, v) in &self.hidden {
-                query.append_pair(k, v);
+            let search = self.names.iter().any(|name| name == "q");
+            for (index, (k, v)) in self.hidden.iter().enumerate() {
+                // A legacy search page can echo its response charset as
+                // the input encoding. query_pairs_mut always writes UTF-8.
+                let value = if search && self.input_encoding == Some(index) {
+                    UTF_8.name()
+                } else {
+                    v.as_str()
+                };
+                query.append_pair(k, value);
             }
             for (k, v) in self.names.iter().zip(values) {
                 query.append_pair(k, v);
@@ -813,6 +824,10 @@ impl Reader<'_> {
                 return;
             }
         }
+        if name == "select" {
+            self.static_select(tag, element);
+            return;
+        }
         let role = match name {
             "h1" => Some(Role::Heading),
             "h2" | "h3" | "h4" | "h5" | "h6" => Some(Role::Section),
@@ -915,6 +930,7 @@ impl Reader<'_> {
                     action,
                     names: Vec::new(),
                     hidden: Vec::new(),
+                    input_encoding: None,
                 });
             }
             "input" if !tag.has("disabled") => {
@@ -927,9 +943,18 @@ impl Reader<'_> {
                     return;
                 }
                 match tag.get("type").to_ascii_lowercase().as_str() {
-                    "hidden" if !name.is_empty() => form
-                        .hidden
-                        .push((name.into(), short(tag.get("value"), 512))),
+                    "hidden" if !name.is_empty() => {
+                        let value = tag.get("value");
+                        if name == "ie" && value.eq_ignore_ascii_case(self.result.charset) {
+                            form.input_encoding = Some(form.hidden.len());
+                        }
+                        let value = if name.eq_ignore_ascii_case("_charset_") {
+                            UTF_8.name()
+                        } else {
+                            value
+                        };
+                        form.hidden.push((name.into(), short(value, 512)));
+                    }
                     "text" | "search" | "" if !name.is_empty() => {
                         let label = tag.placeholder();
                         let id = format!("{index}:{}", form.names.len());
@@ -948,6 +973,64 @@ impl Reader<'_> {
                 self.submit = Some(String::new())
             }
             _ => {}
+        }
+    }
+
+    // Without a realm (e.g. a static page under a restrictive CSP), a
+    // collapsed select still has a current value. Do not print the entire
+    // option catalogue ahead of the actual search results.
+    fn static_select(&mut self, tag: &Tag, element: ElementRef<'_>) {
+        let multiple = tag.has("multiple");
+        let options = || {
+            element
+                .descendent_elements()
+                .filter(|e| e.value().name() == "option")
+        };
+        let disabled = |opt: &ElementRef<'_>| {
+            opt.attr("disabled").is_some()
+                || opt
+                    .parent()
+                    .and_then(ElementRef::wrap)
+                    .is_some_and(|group| {
+                        group.value().name() == "optgroup" && group.attr("disabled").is_some()
+                    })
+        };
+        let selected = if multiple {
+            None
+        } else {
+            options()
+                .filter(|e| e.attr("selected").is_some())
+                .last()
+                .or_else(|| options().find(|e| !disabled(e)))
+        };
+        let name = tag.get("name");
+        let mut first = true;
+        for opt in options().filter(|e| {
+            if multiple {
+                e.attr("selected").is_some()
+            } else {
+                selected == Some(*e)
+            }
+        }) {
+            let text = normalized(&opt.text().collect::<String>());
+            let caption = opt.attr("label").unwrap_or(text.trim());
+            if !first {
+                self.text(", ");
+            }
+            first = false;
+            self.text(caption);
+            if let Some(index) = self.form
+                && !tag.has("disabled")
+                && !disabled(&opt)
+                && !name.is_empty()
+                && name.len() <= 128
+            {
+                let form = &mut self.result.forms[index];
+                if form.names.len() + form.hidden.len() < MAX_FORM_FIELDS {
+                    let value = opt.attr("value").unwrap_or(text.trim());
+                    form.hidden.push((name.into(), short(value, 512)));
+                }
+            }
         }
     }
 
@@ -1132,14 +1215,10 @@ impl Reader<'_> {
                             blocks.push(style.block);
                         }
                         self.start(&tag, element);
-                        if matches!(name, "svg" | "textarea") {
+                        if matches!(name, "svg" | "textarea" | "select") {
                             style.visibility = Visibility::Suppressed;
                         }
                         self.style(start, style.text);
-                        if name == "select" && self.result.live.is_some() && tag.has("data-option")
-                        {
-                            style.visibility = Visibility::Suppressed;
-                        }
                         if column {
                             gap = None;
                         }
@@ -1372,6 +1451,7 @@ pub fn render_page(
             })
             .unwrap_or(UTF_8);
         let (input, _, _) = encoding.decode(&body);
+        doc.charset = encoding.name();
         doc.inspector.source(&input);
         if html {
             // The inspector keeps the original response. Only the DOM
@@ -1391,7 +1471,7 @@ pub fn render_page(
             }
             let external = status == 200 && !from_meta && meta.policy.enabled();
             let rendered = if external {
-                match Session::open(&url, &input, network, cache, &meta) {
+                match Session::open(&url, &input, network, cache, &meta, doc.charset) {
                     Ok(Some((session, markup))) => {
                         doc.install(session);
                         doc.expires = None;

@@ -23,6 +23,8 @@ pub(crate) enum Mode {
     Module,
     /// Preload an HTML string as data, without JS quoting or compilation.
     Document,
+    /// Run document tasks with a native microtask checkpoint between tasks.
+    Tasks,
 }
 
 /// Source and origin label, copied into the engine for the current turn.
@@ -39,6 +41,14 @@ impl<'a> Script<'a> {
             code,
             name: "orbita:runtime",
             mode: Mode::Strict,
+        }
+    }
+
+    pub fn tasks() -> Self {
+        Self {
+            code: "__runTask",
+            name: "orbita:tasks",
+            mode: Mode::Tasks,
         }
     }
 }

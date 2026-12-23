@@ -1007,19 +1007,23 @@
     clearMarks:name=>clearEntries("mark",name),
     clearMeasures:name=>clearEntries("measure",name),
   };
-  let now=responseEnd, id=0, remaining=96, loaded=false;
-  const timers=new Map(), micro=[];
+  let now=responseEnd, id=0, remaining=96, phase=0;
+  const timers=new Map(), deferred=[];
+  // Use the engine's Promise job queue so a microtask never jumps ahead
+  // of an already queued reaction. Carry excess work to the next turn.
+  const enqueue=Promise.prototype.then.bind(Promise.resolve());
+  function queueMicrotask(fn) {
+    if(typeof fn!=="function") throw new TypeError("A callback is required");
+    if(remaining>0) {
+      remaining--;
+      enqueue(()=>invoke(fn,undefined,[]));
+    } else if(deferred.length<128) deferred.push(fn);
+  }
   function timer(fn,delay,args,repeat) {
     if (typeof fn!=="function" || timers.size>=128) return 0;
     const ms=Math.min(2147483647,Math.max(0,Number(delay)||0));
     timers.set(++id,{fn,args,at:now+ms,repeat:repeat?Math.max(ms,1):0,ticks:0});
     return id;
-  }
-  function flush() {
-    while (micro.length && remaining>0) {
-      remaining--;
-      invoke(micro.shift(),undefined,[]);
-    }
   }
   const cancel = token => {timers.delete(token);};
   const match=href.match(/^([a-z]+:)\/\/([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/i);
@@ -1027,6 +1031,10 @@
     hostname:match?.[2].replace(/:\d+$/,"")||"",origin:match?match[1]+"//"+match[2]:"null",
     pathname:match?.[3]||"/",search:match?.[4]||"",hash:match?.[5]||"",toString(){return href;}});
   doc.location=location;
+  const charset=String(win.__charset||"UTF-8");
+  delete win.__charset;
+  for(const key of ["characterSet","charset","inputEncoding"])
+    Object.defineProperty(doc,key,{value:charset,enumerable:true});
   Object.assign(win,{
     window:win, self:win, top:win, parent:win, document:doc, location,
     Node,Element,HTMLElement,SVGElement,HTMLIFrameElement,Document,DocumentFragment,Text,
@@ -1036,7 +1044,7 @@
     addEventListener:EventTarget.prototype.addEventListener.bind(win),
     removeEventListener:EventTarget.prototype.removeEventListener.bind(win),
     dispatchEvent:EventTarget.prototype.dispatchEvent.bind(win),
-    queueMicrotask(fn){if(typeof fn==="function"&&micro.length<128)micro.push(fn);},
+    queueMicrotask,
     setTimeout:(fn,ms,...args)=>timer(fn,ms,args,false),
     setInterval:(fn,ms,...args)=>timer(fn,ms,args,true),
     requestAnimationFrame:fn=>timer(()=>fn(now),16,[],false),
@@ -1091,23 +1099,28 @@
       typeof n["on"+name]==="function" || n.hasAttribute?.("on"+name));
     return active(win) || active(doc) || !!visit(doc,n=>n.nodeType===1 && active(n));
   };
-  let until=liveClock?0:1000;
-  win.__advance=()=>{remaining=96;until=liveClock?now:now+1000;};
+  let until=liveClock?now:now+1000;
+  win.__advance=()=>{
+    remaining=96;
+    until=liveClock?now:now+1000;
+    while(deferred.length && remaining>0) queueMicrotask(deferred.shift());
+  };
   win.__setTime=elapsed=>{
     if(liveClock) now+=Math.max(0,Math.min(Number(elapsed)||0,3600000));
     win.__advance();
   };
   win.__nextDelay=()=>{
-    if(micro.length)return 1;
+    if(deferred.length)return 1;
     let delay=Infinity;
     for(const t of timers.values()) delay=Math.min(delay,t.at-now);
     return Number.isFinite(delay)?Math.max(1,Math.ceil(delay)):0;
   };
   win.__dirty=()=>dirty;
-  win.__flush=()=>{
-    flush();
-    if (!loaded) {
-      loaded=true;
+  // The native driver drains Promise reactions after every individual
+  // task. Return true when it should ask for another ready task.
+  win.__runTask=()=>{
+    if (phase===0) {
+      phase=1;
       doc.currentScript=null;
       phases.domInteractive=stamp();
       doc.readyState="interactive";
@@ -1115,29 +1128,32 @@
       phases.domContentLoadedEventStart=stamp();
       doc.dispatchEvent(new Event("DOMContentLoaded",{bubbles:true}));
       phases.domContentLoadedEventEnd=stamp();
-      flush();
+      return true;
+    }
+    if(phase===1) {
+      phase=2;
       phases.domComplete=stamp();
       doc.readyState="complete";
       doc.dispatchEvent(new Event("readystatechange"));
       phases.loadEventStart=stamp();
       win.dispatchEvent(new Event("load"));
       phases.loadEventEnd=stamp();
-      flush();
+      return true;
     }
-    while (remaining>0 && timers.size) {
+    if(remaining>0 && timers.size) {
       let selected=null, key;
       for (const [k,t] of timers) if (!selected || t.at<selected.at) {key=k;selected=t;}
-      if (selected.at>until) break;
+      if (selected.at>until) return false;
       remaining--;
       if (!liveClock) now=selected.at;
       if (selected.repeat && (liveClock || ++selected.ticks<4)) selected.at=now+selected.repeat;
       else timers.delete(key);
       invoke(selected.fn,win,selected.args);
-      flush();
+      return true;
     }
+    return false;
   };
-  win.__render=(force=false, flushed=false)=>{
-    if (!flushed) win.__flush();
+  win.__render=(force=false)=>{
     if (!dirty && !force) return "";
     const result=serialize(doc,false,true);
     dirty=false;

@@ -9,10 +9,18 @@ import {createContext, runInContext} from "node:vm";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const dom = readFileSync(resolve(root,"apps/browser/src/dom.js"),"utf8");
+const messaging = readFileSync(resolve(root,"apps/browser/src/messaging.js"),"utf8");
 function realm(html = "<!doctype html><html><head><title>Start</title></head><body><main id='root'></main></body></html>") {
-  const context = createContext({__html:html,__url:"https://example.org/news?page=1#post"});
-  const run = (s,filename="document.js") => runInContext(s,context,{filename,timeout:2000});
+  const context = createContext({__html:html,__url:"https://example.org/news?page=1#post"},
+    {microtaskMode:"afterEvaluate"});
+  const run = (s,filename="document.js") => {
+    if (s==="__render()") {
+      for(let step=0;step<98 && run("__runTask()");step++) {}
+    }
+    return runInContext(s,context,{filename,timeout:2000});
+  };
   run(dom, "dom.js");
+  run(messaging, "messaging.js");
   return run;
 }
 
@@ -95,6 +103,26 @@ test("replacing children, fragments, template text and inline visibility",()=>{
   const html=run("__render()");
   assert.match(html,/<style>input { display: block !important }<\/style>/);
   assert.match(html,/<div><small><\/small>&lt;b&gt;escaped&lt;\/b&gt;<\/div><input [^>]*style="display: none"><span>done<\/span>/);
+});
+
+test("message ports retain FIFO order and drain Promise jobs between deliveries",()=>{
+  const run=realm();
+  run(`
+    const {port1,port2}=new MessageChannel();
+    const root=document.getElementById("root");
+    port1.onmessage=e=>{
+      root.append(e.data.name);
+      Promise.resolve().then(()=>root.append("+"));
+    };
+    const payload={name:"alpha"};
+    port2.postMessage(payload);
+    payload.name="beta";
+    port2.postMessage(payload);
+    root.append("ready ");
+  `);
+  assert.match(run("__render()"),/ready alpha\+beta\+/);
+  run("port1.close(); port2.postMessage(null)");
+  assert.equal(run("__render()"),"");
 });
 
 test("document limits bound repeated creation and self-scheduling",()=>{

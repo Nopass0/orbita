@@ -152,6 +152,14 @@ function Journal() {
 const root = ReactDOM.createRoot(document.getElementById('root'));
 root.render(e(Journal));
 </script></body></html>"""
+LEGACY_SEARCH = """<!doctype html><html lang=ru>
+<title>Поиск</title><body><form action="/search">
+<input type="hidden" name="ie" value="windows-1251">
+<input type="hidden" name="_charset_" value="old">
+<input type="search" name="q" value="ось &amp; 1">
+<button>Найти</button></form><script>
+document.forms[0].onsubmit=()=>document.characterSet==="windows-1251";
+</script></body></html>"""
 
 ASSET_CSS = b".invisible { display: none }"
 ASSET_JS = b"document.querySelector('#details').href='/asset-ok'"
@@ -170,7 +178,18 @@ LIVE = """<!doctype html><html lang=ru><meta charset=utf-8>
 <a href="/wrong">Продолжить</a><script id="run">
 if(!window.inert && document.currentScript.id==="run" &&
     document.querySelector("noscript").children.length===0){
-  document.querySelector("a").href="/script-ok";
+  const {port1,port2}=new MessageChannel(), stamp=[];
+  port1.onmessage=e=>{
+    stamp.push(e.data);
+    Promise.resolve().then(()=>stamp.push("+"));
+  };
+  window.onmessage=e=>{
+    if(e.source===self && e.origin===location.origin && e.data==="done" &&
+        stamp.join("")==="1+2+") document.querySelector("a").href="/script-ok";
+  };
+  port2.postMessage(1);
+  port2.postMessage(2);
+  setTimeout(()=>postMessage("done",location.origin),0);
 }
 </script></body></html>"""
 
@@ -209,6 +228,10 @@ class Site(http.server.BaseHTTPRequestHandler):
         elif path == "/next?a=1&b=2":
             body, mime = LIVE.encode(), "text/html; charset=utf-8"
         elif path == "/script-ok":
+            body, mime = ROUTE.encode(), "text/html; charset=utf-8"
+        elif path == "/legacy":
+            body, mime = LEGACY_SEARCH.encode("cp1251"), "text/html; charset=windows-1251"
+        elif path.startswith("/search?"):
             body, mime = ROUTE.encode(), "text/html; charset=utf-8"
         elif path == "/styles":
             body, mime = STYLES.encode(), "text/html; charset=utf-8"
@@ -348,7 +371,14 @@ def exercise(qmp, server, serial, out):
         keys("ret")
         received("/script-ok", "fallback-done")
         assert "/wrong" not in server.paths, "a noscript subtree leaked into the active DOM"
-        print("Static fallback, HTML entities, active noscript and currentScript passed")
+        print("Fallback, HTML entities, active noscript, currentScript and message ordering passed")
+        keys("ctrl", "l")
+        enter(f"http://10.0.2.2:{server.server_port}/legacy")
+        received("/legacy", "legacy")
+        keys("tab")
+        keys("ret")
+        received("/search?ie=UTF-8&_charset_=UTF-8&q=%D0%BE%D1%81%D1%8C+%26+1", "search-ok")
+        print("Legacy document, UTF-8 form data and input encoding passed")
     if server.styles:
         keys("ctrl", "l")
         enter(f"http://10.0.2.2:{server.server_port}/styles")

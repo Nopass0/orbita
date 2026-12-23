@@ -79,7 +79,7 @@
         const type=item.type.toLowerCase() || (item.localName==="button"?"submit":"text");
         if(toggles.includes(type)) { if(!item.checked) continue; }
         else if(type==="submit" ? item!==submitter : type!=="hidden" && !textTypes.includes(type)) continue;
-        this.append(item.name,item.value);
+        this.append(item.name,type==="hidden" && item.name.toLowerCase()==="_charset_"?"UTF-8":item.value);
       }
     }
   }
@@ -342,6 +342,12 @@
     if((button?.getAttribute("formmethod")||form.getAttribute("method")||"get").toLowerCase()!=="get") return;
     const action=button?.getAttribute("formaction")||form.getAttribute("action")||location.href;
     const data=new URLSearchParams(new FormData(form,button));
+    // Keep legacy GET search hints consistent with the UTF-8 query. Do
+    // not rewrite ordinary links, script-created URLs or existing queries.
+    if(data.has("q") && data.getAll("ie").length===1 &&
+        data.get("ie").toLowerCase()===document.characterSet.toLowerCase() &&
+        form.elements.some(e=>e.name==="ie" && e.type.toLowerCase()==="hidden" && !disabled(e)))
+      data.set("ie","UTF-8");
     const hash=action.indexOf("#");
     navigation=action.split(/[?#]/)[0]+"?"+data+(hash<0?"":action.slice(hash));
   }
@@ -463,7 +469,7 @@
       });
     const changed=!published || previous!==interactive || win.__dirty();
     if (changed) targets.clear();
-    const html=changed?win.__render(interactive,true):"";
+    const html=changed?win.__render(interactive):"";
     published=true;
     const delay=requests.length || loading.length || images.length ? 1 : win.__nextDelay();
     return "page\n"+delay+"\n"+win.__readConsole()+"\n"+html;

@@ -492,6 +492,7 @@ impl Session {
         network: &mut Network,
         cache: &mut Cache,
         meta: &net::Meta,
+        charset: &str,
     ) -> Result<Option<(Self, String)>, &'static str> {
         let policy = &meta.policy;
         if html.len() > MAX_DOCUMENT {
@@ -511,6 +512,8 @@ impl Session {
             policy.constrained()
         );
         quoted(page.as_str(), &mut bootstrap);
+        bootstrap.push_str(";globalThis.__charset=");
+        quoted(charset, &mut bootstrap);
         bootstrap.push(';');
         let cleaned;
         let markup = if html.contains('\0') {
@@ -538,6 +541,7 @@ impl Session {
             Script::strict(include_str!("dom.js")),
             Script::strict(include_str!("web.js")),
             Script::strict(include_str!("platform.js")),
+            Script::strict(include_str!("messaging.js")),
             Script::strict(include_str!("encoding.js")),
             Script::strict(include_str!("xhr.js")),
         ];
@@ -667,8 +671,12 @@ impl Session {
         network: &mut Network,
         cache: &mut Cache,
     ) -> Option<Outcome> {
-        let output = self.evaluate(batch, network, cache,
-            r#"globalThis.__readConsole()+"\n"+(globalThis.__dirty()?globalThis.__render(false,true):"")"#)?;
+        let output = self.evaluate(
+            batch,
+            network,
+            cache,
+            r#"globalThis.__readConsole()+"\n"+(globalThis.__dirty()?globalThis.__render():"")"#,
+        )?;
         let (log, html) = output.split_once('\n')?;
         self.console(log);
         self.next_tick = Some(16);
@@ -747,7 +755,7 @@ impl Session {
         let mut scripts = Vec::with_capacity(batch.len() + 2);
         scripts.push(Script::strict(&clock));
         scripts.extend(batch);
-        scripts.push(Script::strict("globalThis.__flush()"));
+        scripts.push(Script::tasks());
         // Publish the intermediate document after a burst instead of
         // discarding an otherwise healthy realm with more queued work.
         const BURST: usize = 8;
@@ -788,7 +796,7 @@ impl Session {
                     } else {
                         batch.push(Script::strict("globalThis.__resourceLoaded(false)"));
                     }
-                    batch.push(Script::strict("globalThis.__flush()"));
+                    batch.push(Script::tasks());
                     result = self.evaluate(&batch, network, cache, next(request + 1 < BURST))?;
                 }
                 "fetch" if request < BURST => {
@@ -796,10 +804,7 @@ impl Session {
                         .reply(payload, network)
                         .unwrap_or_else(|| "globalThis.__reply(null,null)".into());
                     result = self.evaluate(
-                        &[
-                            Script::strict(&code),
-                            Script::strict("globalThis.__flush()"),
-                        ],
+                        &[Script::strict(&code), Script::tasks()],
                         network,
                         cache,
                         next(request + 1 < BURST),
@@ -809,10 +814,7 @@ impl Session {
                     let size = self.image(payload, network, cache).unwrap_or_default();
                     let code = format!("globalThis.__imageLoaded({},{})", size.0, size.1);
                     result = self.evaluate(
-                        &[
-                            Script::strict(&code),
-                            Script::strict("globalThis.__flush()"),
-                        ],
+                        &[Script::strict(&code), Script::tasks()],
                         network,
                         cache,
                         next(request + 1 < BURST),
@@ -945,6 +947,7 @@ fn execute(page: &Url, html: &str, network: &mut Network) -> Option<String> {
         network,
         &mut Cache::default(),
         &Default::default(),
+        "UTF-8",
     )
     .ok()?
     .map(|(_, html)| html)
