@@ -510,6 +510,9 @@ fn measure_bands<const WIDTH: usize, const HEIGHT: usize>(mut desktop: Desktop, 
         }
         if name == "drag" && mixed {
             assert_eq!(switched, frames / 15, "every theme chord should switch the active scene");
+            let samples: Vec<_> = (14..times.len()).step_by(15)
+                .map(|i| (times[i], stages[2][i])).collect();
+            println!("drag switches (total, paint) ms={samples:.2?}");
         }
         let (mut hits, mut misses) = (0, 0);
         for b in &mut bands {

@@ -81,6 +81,7 @@ pub const VB_POOL: usize = 128;
 pub const CHUNK_INSTANCES: usize = (32 * 1024) / (4 * VERTEX_BYTES);
 const CHUNK_WORDS: usize = CHUNK_INSTANCES * QUAD_WORDS;
 mod blur;
+mod media;
 /// Сторона атласа спрайтов.
 pub const SPRITE_ATLAS: u32 = 2048;
 /// Maximum ordinary sprite scratch storage: 16 Ki pixels / 64 KiB.
@@ -121,6 +122,8 @@ struct Sprites {
     pixels: Vec<u32>,
     shelves: Vec<Shelf>,
     next_y: u32,
+    icon_limit: u32,
+    media: Vec<media::Slot>,
     map: HashMap<u64, [u32; 4]>,
     dirty: Option<[u32; 4]>,
     resets: u32,
@@ -133,6 +136,8 @@ impl Sprites {
             pixels: vec![0u32; (SPRITE_ATLAS * SPRITE_ATLAS) as usize],
             shelves: Vec::new(),
             next_y: 0,
+            icon_limit: SPRITE_ATLAS,
+            media: Vec::new(),
             map: HashMap::new(),
             dirty: None,
             resets: 0,
@@ -151,7 +156,7 @@ impl Sprites {
                 return Some(p);
             }
         }
-        if self.next_y + h > SPRITE_ATLAS {
+        if self.next_y + h > self.icon_limit {
             return None;
         }
         let y = self.next_y;
@@ -681,7 +686,30 @@ impl GpuRenderer {
 
     fn preview_sprite(&mut self, inst: &Instance, photo: &orbita_ui::gfx::PreviewDraw) -> Option<Instance> {
         let [x,y,width,height] = photo.card;
-        if !(1..=2048).contains(&width) || !(1..=2048).contains(&height) { return None; }
+        if !orbita_ui::gfx::bitmap::media_destination(width, height) { return None; }
+        let region = if width > 383 || height > 239 {
+            let (region, baked) = self.sprites.stream(photo)?;
+            self.stats.baked += usize::from(baked);
+            region
+        } else {
+            self.thumbnail(photo)?
+        };
+        let inv = 1.0 / SPRITE_ATLAS as f32;
+        let mut s = Instance::default();
+        s.rect = [x as f32, y as f32, width as f32, height as f32];
+        s.uv = [region[0] as f32 * inv, region[1] as f32 * inv, (region[0] + region[2]) as f32 * inv, (region[1] + region[3]) as f32 * inv];
+        // Parent opacity is per draw. Reuse the uploaded texture as the
+        // window fades in or out, just as when it moves.
+        s.color0 = [1.0, 1.0, 1.0, inst.color0[3]];
+        s.params[0] = 3.0;
+        s.clip = inst.clip;
+        s.extra[0] = inst.extra[0];
+        s.extra[1] = 1.0;
+        Some(s)
+    }
+
+    fn thumbnail(&mut self, photo: &orbita_ui::gfx::PreviewDraw) -> Option<[u32; 4]> {
+        let [_, _, width, height] = photo.card;
         let (w,h) = (width as u32,height as u32);
         let key = (photo.identity as u64).wrapping_mul(0x9e3779b97f4a7c15)
             ^ (u64::from(w)<<32) ^ (u64::from(h)<<16) ^ u64::from(photo.radius) ^ 0xdd27877afad48102;
@@ -715,18 +743,7 @@ impl GpuRenderer {
                 r
             }
         };
-        let inv = 1.0 / SPRITE_ATLAS as f32;
-        let mut s = Instance::default();
-        s.rect = [x as f32, y as f32, w as f32, h as f32];
-        s.uv = [region[0] as f32 * inv, region[1] as f32 * inv, (region[0] + region[2]) as f32 * inv, (region[1] + region[3]) as f32 * inv];
-        // Parent opacity is per draw. Reuse the uploaded texture as the
-        // window fades in or out, just as when it moves.
-        s.color0 = [1.0, 1.0, 1.0, inst.color0[3]];
-        s.params[0] = 3.0;
-        s.clip = inst.clip;
-        s.extra[0] = inst.extra[0];
-        s.extra[1] = 1.0;
-        Some(s)
+        Some(region)
     }
 
     /// Рисует кадр на GPU и показывает его на экране.
@@ -780,6 +797,7 @@ impl GpuRenderer {
         let mut insts = core::mem::take(&mut self.insts);
         insts.clear();
         let t_bake = t();
+        self.sprites.prepare_media(&frame.previews);
         self.ranges.clear();
         for b in &frame.batches {
             let start = insts.len();
@@ -812,8 +830,9 @@ impl GpuRenderer {
         }
         self.insts = insts;
         self.stats.bake_ms = ((t() - t_bake) * 1000.0) as f32;
-        if let Some(d) = self.sprites.dirty.take() {
+        if let Some(d) = self.sprites.dirty {
             dev.upload(self.res_sprites, d[0], d[1], d[2] - d[0], d[3] - d[1], ((d[1] * SPRITE_ATLAS + d[0]) * 4) as u64, SPRITE_ATLAS * 4)?;
+            self.sprites.dirty = None;
         }
 
         let t_encode = t();
@@ -952,6 +971,7 @@ mod tests {
         presents: usize,
         fail_submit: bool,
         fail_create: bool,
+        fail_upload: Option<u32>,
         wall_view: u32,
         copies: Vec<(u32, u32)>,
         destroyed: Vec<u32>,
@@ -974,6 +994,10 @@ mod tests {
         }
         fn upload(&mut self, _r: u32, _x: u32, _y: u32, w: u32, h: u32, _o: u64, _s: u32) -> Result<(), String> {
             assert!(w > 0 && h > 0);
+            if self.fail_upload == Some(_r) {
+                self.fail_upload = None;
+                return Err(String::from("failed upload"));
+            }
             self.uploads += 1;
             Ok(())
         }
@@ -1160,6 +1184,40 @@ mod tests {
         assert_eq!(second.uv, first.uv);
         assert_eq!(second.rect[0],42.);
         assert_eq!(r.stats.baked,1);
+    }
+
+    #[test]
+    fn wide_browser_preserves_its_clip_and_retries_a_failed_upload() {
+        use orbita_ui::{Color, Rect, gfx::{Paint, Painter, PreviewDraw, bitmap::BitmapWallpaper}};
+        let mut dev = Recorder::default();
+        let mut painter = Painter::new();
+        let mut renderer = GpuRenderer::new(&mut dev, 3440, 1440, &painter.fonts.atlas).unwrap();
+        let data = vec![127; 640 * 256 * 3];
+        let image = BitmapWallpaper::from_browser_rgb24(640, 256, &data).unwrap();
+        painter.begin_frame(3440, 1440, 1., Color::BLACK);
+        painter.push_clip(Rect::new(54., 10., 2660., 1200.), 0.);
+        painter.rect(Rect::new(-14., 32., 2880., 1152.), 0., Paint::Solid(Color::WHITE));
+        painter.pop_clip();
+        let mut frame = painter.end_frame().clone();
+        frame.previews.push(PreviewDraw {
+            position: 0, image: alloc::sync::Arc::new(image), identity: 123,
+            card: [-14, 32, 2880, 1152], radius: 0,
+        });
+        dev.fail_upload = Some(renderer.res_sprites);
+        assert!(renderer.render(&mut dev, &frame, &mut painter.fonts.atlas).is_err());
+        assert!(renderer.sprites.dirty.is_some());
+        let uploads = dev.uploads;
+        renderer.render(&mut dev, &frame, &mut painter.fonts.atlas).unwrap();
+        assert_eq!(dev.uploads, uploads + 1);
+        assert!(renderer.sprites.dirty.is_none());
+        assert_eq!(renderer.insts[0].rect, [-14., 32., 2880., 1152.]);
+        assert_eq!(renderer.insts[0].clip, frame.instances[0].clip);
+        assert_eq!(renderer.insts[0].params[0], 3.);
+        assert_eq!(renderer.stats.baked, 0);
+        frame.previews[0].card[0] = 170;
+        renderer.render(&mut dev, &frame, &mut painter.fonts.atlas).unwrap();
+        assert_eq!(renderer.insts[0].rect[0], 170.);
+        assert_eq!(dev.uploads, uploads + 1);
     }
 
     #[test]

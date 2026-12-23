@@ -2186,7 +2186,7 @@ fn draw_window_shadow(inst: &Instance, area: Rect, target: &mut [u32], rows: Row
     // have zero coverage. Keep the generic path for unusual coordinates.
     let bounded = el.iter().chain(&inst.grad1).all(|v| v.abs() <= 65_536.)
         && inst.grad1.iter().all(|&r| r >= 0.) && el[3] >= 0.;
-    if !plain_clip || !bounded || !mask_cache.as_mut().is_some_and(|cache| cache.begin(inst, area)) {
+    if !plain_clip || !bounded || !mask_cache.as_mut().is_some_and(|cache| cache.begin(inst, area, target.len() / rows.stride)) {
         mask_cache = None;
     }
     for y in y0..y1 {
@@ -2220,7 +2220,10 @@ fn draw_window_shadow(inst: &Instance, area: Rect, target: &mut [u32], rows: Row
         let row = ShadowRow::new(py, inst.uv, corner, sigma);
         // Horizontal coverage is at most one. With nonnegative weights and
         // step the same sum with full coverage bounds the entire row.
-        if row.step >= 0. && color.a >= 0. && color.a * row.weighted(1.) <= 0.0005 { continue; }
+        // A mask computed for a faint shadow may later be used by a darker
+        // palette. Cache every density that can be visible at full opacity.
+        let alpha_limit = if save.is_some() { 1. } else { color.a };
+        if row.step >= 0. && alpha_limit >= 0. && alpha_limit * row.weighted(1.) <= 0.0005 { continue; }
         if cache_columns && !columns_ready {
             columns.clear();
             columns.extend((x0..x1).map(|x| row.integral(x as f32 + 0.5, straight)));

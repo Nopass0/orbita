@@ -3,6 +3,7 @@
 //! Its optional hole is covered by the frontmost opaque window. Only newly
 //! exposed strips of that hole need the lower display list on the next move.
 use super::{Frame, Kind, Rect, Rows, SoftRenderer, Vec, outside_core};
+use super::window::{Repairs, changed_spans};
 use core::ops::Range;
 
 const MIN_AREA: f32 = 48.0 * 1024.0;
@@ -174,7 +175,7 @@ impl Retained {
             .map_or(Rect::ZERO, |s| area.intersect(&s.opaque));
         let exposed = overlap.intersect(&self.hidden);
         let changed = self.order != prefix;
-        let mut repair = Rect::ZERO;
+        let mut repair = Repairs::default();
         if changed {
             if self
                 .order
@@ -190,29 +191,27 @@ impl Retained {
             }
             let bounds = |key: &u64| renderer.prev[key].1;
             if !overlap.is_empty() {
-                let first = self
-                    .order
-                    .iter()
-                    .zip(prefix)
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let tail = self.order[first..]
-                    .iter()
-                    .rev()
-                    .zip(prefix[first..].iter().rev())
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                let old = self.bounds[first..self.order.len() - tail].iter().copied();
-                let new = prefix[first..count - tail].iter().map(bounds);
-                for r in old.chain(new).filter(|r| !r.is_empty()) {
+                let mut add = |r: Rect| {
+                    if r.is_empty() { return; }
                     let r = super::snap_out(r.inset(-1.)).intersect(&overlap);
-                    if !r.is_empty() {
-                        repair = if repair.is_empty() {
-                            r
-                        } else {
-                            repair.union(&r)
-                        };
+                    // changed=true records this entire hidden core as
+                    // missing until it is actually exposed again.
+                    if !r.is_empty() && r.intersect(&hidden) != r { repair.add(r); }
+                };
+                if self.order.len() == count {
+                    // Distant labels can change without altering any
+                    // intervening commands. A reorder is still covered by
+                    // the old AND new bounds at every changed index.
+                    for (i, (old, new)) in self.order.iter().zip(prefix).enumerate() {
+                        if old != new {
+                            add(self.bounds[i]);
+                            add(bounds(new));
+                        }
                     }
+                } else {
+                    let (old, new) = changed_spans(&self.order, prefix, |a, b| a == b);
+                    for &r in &self.bounds[old] { add(r); }
+                    for key in &prefix[new] { add(bounds(key)); }
                 }
             }
             self.order.clear();
@@ -263,9 +262,7 @@ impl Retained {
             if !exposed.is_empty() {
                 fill(exposed);
             }
-            if !repair.is_empty() {
-                fill(repair);
-            }
+            for &r in repair.areas() { fill(r); }
         }
         // Preserve previously exposed rows across direction reversals only
         // if the union is a solid rectangle without missing corner pixels.
@@ -437,6 +434,49 @@ mod tests {
                     assert_eq!(!band.layer.hidden.is_empty(), opaque, "frame {i}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn distant_lower_updates_skip_the_unchanged_middle_and_reveal_hidden_edits() {
+        let (w, h) = (748u32, 394u32);
+        let mut renderer = SoftRenderer::new(w, h);
+        let mut p = Painter::new();
+        let mut cache = Retained::default();
+        let mut scratch = RasterScratch::default();
+        let mut pixels = vec![0; w as usize * h as usize];
+        let mut expected = pixels.clone();
+        let mut mock = pixels.clone();
+        let shadow = Shadow::new(0., 2., 12., -1., Color::BLACK);
+        // Keep the foreground moving while changing the labels so its
+        // opaque core still hides the middle edit on the second frame.
+        for (i, x) in [197., 199., 386., 146., 197.].into_iter().enumerate() {
+            p.begin_frame(w, h, 1., Color::BLACK);
+            let back = Rect::new(10., 8., 723., 372.);
+            p.shadow(back, 12., shadow);
+            p.rect(back, 12., Paint::Solid(Color::WHITE));
+            let color = Color::rgb_hex(if i == 0 { 0x124838 } else { 0xfe7112 });
+            p.rect(Rect::new(27., 25., 14., 14.), 1., Paint::Solid(color));
+            p.rect(Rect::new(92., 56., 552., 274.), 12., Paint::Solid(Color::BLACK));
+            p.rect(Rect::new(247., 130., 28., 26.), 1., Paint::Solid(color));
+            p.rect(Rect::new(681., 353., 14., 14.), 1., Paint::Solid(color));
+            let start = p.instance_count();
+            let panel = Rect::new(x, 70., 305., 219.);
+            p.shadow(panel, 9., shadow);
+            p.rect(panel, 9., Paint::Solid(Color::WHITE));
+            p.window_surface(start);
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            let mut lower_area = 0.;
+            cache.compose(&renderer, p.screen, &mut mock, Rows { first: 0, stride: w as usize },
+                h as usize, usize::MAX, |_, r, commands| {
+                    if commands.start == 0 { lower_area += r.w * r.h; }
+                }, frame.instances.len());
+            if i == 1 { assert!(lower_area > 0. && lower_area < 4096., "area {lower_area}"); }
+            renderer.paint_rows(frame, atlas, &damage, 0, &mut pixels, w as usize, &mut scratch);
+            SoftRenderer::new(w, h).render(frame, atlas, &mut expected, w as usize);
+            assert!(pixels == expected, "step {i}");
         }
     }
 

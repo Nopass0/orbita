@@ -22,14 +22,16 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub(super) fn begin(&mut self, inst: &Instance, area: Rect) -> bool {
+    pub(super) fn begin(&mut self, inst: &Instance, area: Rect, band_rows: usize) -> bool {
         let width = area.w as usize;
         let height = area.h as usize;
         // Bound the extra storage of a worker, including untrusted shapes.
         // At 1080p a 4-vCPU worker owns only 180 rows of this mask.
         if width < 64
             || height < 16
+            || height > band_rows
             || width.saturating_mul(height) > 524_288
+            || !(0.0..=1.0).contains(&inst.color0[3])
             || !inst.rect.iter().all(|&v| v.abs() <= 65_536.)
             || !inst
                 .uv
@@ -46,6 +48,10 @@ impl Cache {
         let x = super::math::floor(inst.rect[0]);
         let y = super::math::floor(inst.rect[1]);
         let mut key = *inst;
+        // The cached mask contains geometry and coverage only. The caller
+        // populates it at unit opacity and blends the current colour on
+        // every visit, including the first frame after a theme switch.
+        key.color0 = [0.; 4];
         key.rect[0] = area.x - x;
         key.rect[1] = 0.;
         key.uv[0] -= x;
@@ -54,6 +60,10 @@ impl Cache {
         key.grad0[1] -= y;
         key.clip = [0.; 4]; // Caller already proved a full rectangular clip.
         if self.key != Some(key) || self.width != width || self.rows.len() < height {
+            // A shadow entering the last band can gain a couple of rows
+            // every frame. Reserve a bounded ring once instead of discarding
+            // every overlapping row after each such increase.
+            let height = band_rows.min(524_288 / width);
             let len = width * height;
             if self
                 .pixels
@@ -123,6 +133,41 @@ mod tests {
         *,
     };
     use crate::{gfx::Painter, tokens::ThemeMode};
+
+    #[test]
+    fn changing_alpha_and_growing_strip_reuse_exact_densities() {
+        let mut p = Painter::new();
+        let mut cache = Cache::default();
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let (width, height) = (992usize, 625usize);
+        p.begin_frame(width as u32, height as u32, 1., crate::Color::BLACK);
+        p.shadow(Rect::new(193., 134., 432., 239.), 16.,
+                 crate::shell::window_shadow(ThemeMode::Dark, 1.));
+        p.end_frame();
+        let mut inst = p.frame().instances[0];
+        let full = snap_out(inst_bounds(&inst));
+        let mut previous_rows = 0;
+        for (i, rgba) in [
+            [0., 0., 0., 0.0001],
+            [0.2, 0.7, 0.8, 1.],
+            [0.17, 0.3, 0.9, 0.25],
+            [0., 0., 0., 0.45],
+        ].into_iter().enumerate() {
+            inst.color0 = rgba;
+            let area = Rect::new(full.x, full.y + 55., full.w, 54. + 4. * i as f32);
+            let mut actual = alloc::vec![0xffc7dae3 + i as u32; width * height];
+            let mut expected = actual.clone();
+            let hits = cache.hits;
+            draw_window_shadow(&inst, area, &mut actual, width.into(), &mut a, Some(&mut cache));
+            draw_shadow_rows(&inst, area, &mut expected, width.into(), &mut b);
+            assert!(actual == expected, "colour {i}");
+            assert_eq!(cache.hits - hits, previous_rows, "reused rows for colour {i}");
+            assert!(cache.pixels.len() <= 524_288);
+            previous_rows = area.h as usize;
+        }
+        inst.color0[3] = 1.1;
+        assert!(!cache.begin(&inst, full, height));
+    }
 
     #[test]
     fn half_pixel_blur_padding_preserves_mask_on_integer_device_motion() {
@@ -203,6 +248,6 @@ mod tests {
             }
             assert!(cache.hits > previous + 600, "no vertical reuse in {mode:?}");
         }
-        assert!(!cache.begin(&Instance::default(), Rect::new(0., 0., 2048., 1080.)));
+        assert!(!cache.begin(&Instance::default(), Rect::new(0., 0., 2048., 1080.), 1080));
     }
 }

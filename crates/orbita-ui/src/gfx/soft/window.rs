@@ -13,13 +13,13 @@ struct Command {
 // switch) must not dirty every pixel between them. Keep a small, bounded
 // set of regions on the stack. A miss can still use the full replay.
 #[derive(Default)]
-struct Repairs {
+pub(super) struct Repairs {
     regions: [Rect; 4],
     count: usize,
 }
 
 impl Repairs {
-    fn add(&mut self, r: Rect) {
+    pub(super) fn add(&mut self, r: Rect) {
         let area = |r: Rect| r.w * r.h;
         let mut best = (0, f32::MAX);
         for (i, &old) in self.regions[..self.count].iter().enumerate() {
@@ -35,7 +35,20 @@ impl Repairs {
         }
     }
 
-    fn areas(&self) -> &[Rect] { &self.regions[..self.count] }
+    pub(super) fn areas(&self) -> &[Rect] { &self.regions[..self.count] }
+}
+
+// For insertions and deletions retain the matching ends. Relative order
+// within the middle may have changed, so replay both entire middle spans.
+pub(super) fn changed_spans<T>(
+    old: &[T],
+    new: &[T],
+    same: impl Fn(&T, &T) -> bool,
+) -> (Range<usize>, Range<usize>) {
+    let first = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+    let tail = old[first..].iter().rev().zip(new[first..].iter().rev())
+        .take_while(|(a, b)| same(a, b)).count();
+    (first..old.len() - tail, first..new.len() - tail)
 }
 
 pub(super) struct Surface {
@@ -248,25 +261,26 @@ impl Cache {
     // primitives during translation. Replay their old and new bounds on top
     // of the opaque fill. Leave translucent corner pixels to the normal pass.
     fn repair(&self, s: &Surface, first: usize, end: usize) -> Option<Repairs> {
-        if self.content.len() != s.content.len() || self.content[0].key != s.content[0].key {
+        if self.content.first()?.key != s.content.first()?.key {
             return None;
         }
         let band = Rect::new(0., first as f32, s.rect.w, (end - first) as f32);
         let mut dirty = Repairs::default();
-        for (old, new) in self.content.iter().zip(&s.content) {
-            if old.key == new.key {
-                continue;
-            }
-            for bounds in [old.bounds, new.bounds] {
-                if bounds.is_empty() {
-                    continue;
+        let mut add = |bounds: Rect| {
+            if bounds.is_empty() { return; }
+            let r = super::snap_out(bounds.inset(-1.)).intersect(&band);
+            if !r.is_empty() { dirty.add(r); }
+        };
+        if self.content.len() == s.content.len() {
+            for (old, new) in self.content.iter().zip(&s.content) {
+                if old.key != new.key {
+                    add(old.bounds);
+                    add(new.bounds);
                 }
-                let r = super::snap_out(bounds.inset(-1.)).intersect(&band);
-                if r.is_empty() {
-                    continue;
-                }
-                dirty.add(r);
             }
+        } else {
+            let (old, new) = changed_spans(&self.content, &s.content, |a, b| a.key == b.key);
+            for cmd in self.content[old].iter().chain(&s.content[new]) { add(cmd.bounds); }
         }
         let area: f32 = dirty.areas().iter().map(|r| r.w * r.h).sum();
         if area > band.w * band.h * 0.5 {
@@ -367,7 +381,7 @@ impl Cache {
                     self.save(target, rows, (x, y), r.y as usize..r.bottom() as usize,
                               r.x as usize..r.right() as usize);
                 }
-                if self.rows != current || !repair.areas().is_empty() {
+                if self.rows != current || !repair.areas().is_empty() || self.content.len() != s.content.len() {
                     self.content.clone_from(&s.content);
                 }
                 self.rows = current;
@@ -478,6 +492,37 @@ mod tests {
             previous = Some(y);
         }
         assert_eq!(scratch.take_window_stats(), (9, 1));
+    }
+
+    #[test]
+    fn inserting_and_removing_a_label_repairs_only_its_matching_middle_span() {
+        let (w, h) = (400u32, 266u32);
+        let mut renderer = SoftRenderer::new(w, h);
+        let mut scratch = RasterScratch::default();
+        let mut p = Painter::new();
+        let mut pixels = vec![0; w as usize * h as usize];
+        let mut reference = pixels.clone();
+        for (i, label) in ["", "12", "102", "1", ""].into_iter().enumerate() {
+            let x = 14. + 4. * i as f32;
+            let rect = Rect::new(x, 19., 306., 218.);
+            p.begin_frame(w, h, 1., Color::BLACK);
+            let start = p.instance_count();
+            p.shadow(rect, 9., Shadow::new(0., 4., 12., -4., Color::BLACK));
+            p.rect(rect, 9., Paint::Solid(Color::WHITE));
+            p.text(Vec2::new(x + 24., 37.), &text::BODY_MD, "012", Color::BLACK);
+            p.text(Vec2::new(x + 62., 171.), &text::BODY_MD, label, Color::BLACK);
+            p.rect(Rect::new(x + 14., 60., 267., 93.), 0., Paint::Solid(Color::BLACK));
+            p.window_surface(start);
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.prepare_frame(frame, atlas);
+            scratch.window.written = 0;
+            renderer.paint_rows(frame, atlas, &damage, 0, &mut pixels, w as usize, &mut scratch);
+            SoftRenderer::new(w, h).render(frame, atlas, &mut reference, w as usize);
+            assert!(pixels == reference, "step {i}");
+            if i > 0 { assert!(scratch.window.written < 4096, "step {i}"); }
+        }
+        assert_eq!(scratch.take_window_stats(), (4, 1));
     }
 
     #[test]
