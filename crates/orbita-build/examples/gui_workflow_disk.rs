@@ -35,6 +35,27 @@ fn main() {
     let path = args.next().expect("disk image path");
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+
+        "pack-std-buffered" => {
+            use orbita_fs::fat_writer::{PkgFile, build_pkg_image};
+            let app = std::fs::read("target/orbita-pkg/std-buffered-file.orbpkg").unwrap();
+            let image = build_pkg_image(&[PkgFile { name: "std-buffered-file.orbpkg", data: &app }]);
+            OpenOptions::new().create_new(true).write(true).open(&path)
+                .unwrap().write_all(&image).unwrap();
+        }
+        "verify-std-buffered" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (name, expected) in [
+                ("/home/std-buffered-seek.bin", &b"012\x00\xff56\r\n9xy"[..]),
+                ("/home/std-buffered-lines.bin", &b"ok \xf0\x9f\x99\x82\r\nbad \xff token\ngood\n"[..]),
+                ("/home/std-buffered-split.bin", &b";A\x00\xff;\r\n;;tail"[..]),
+            ] {
+                assert_eq!(fs.read_file(&mut image, name).as_deref(), Some(expected), "{name}");
+            }
+            println!("ORB_STD_BUFFERED_FILE_DISK_PASS");
+        }
+
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
