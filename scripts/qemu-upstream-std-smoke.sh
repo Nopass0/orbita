@@ -78,6 +78,13 @@ serial = out / "serial.log"
 deadline = time.monotonic() + 85
 while not serial.exists() or b"argv and environment from PROCESS_START passed" not in serial.read_bytes():
     if time.monotonic() >= deadline:
+        # Report bounded boot diagnostics even when no PS/2 prompt arrived.
+        for file in (out / "qemu.log", serial):
+            if file.is_file():
+                with file.open("rb") as log:
+                    log.seek(max(0, file.stat().st_size - 8192))
+                    print(f"--- {file.name} ---", file=sys.stderr)
+                    print(log.read(8192).decode(errors="replace"), file=sys.stderr)
         raise SystemExit("stdin probe did not start")
     time.sleep(.05)
 with socket.socket(socket.AF_UNIX) as monitor:

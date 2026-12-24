@@ -1,5 +1,38 @@
 # Галерея Orbita OS
 
+## 24 декабря 2026 года · Передача файла в приложение
+
+### Передача PNG с телефона в открытое Android-приложение
+
+В Проводнике удерживаем `Glacier.png` и выбираем Inspector.
+Оболочка запрашивает согласие перед выдачей копии. Окно получателя
+показывает результат проверки первых четырёх байт, длину и MIME.
+
+| Выбор приложения | Разрешение на копию | Результат DEX |
+| --- | --- | --- |
+| [![Получатель](media/orbita-dec24-67-arm-recipient.webp)](media/orbita-dec24-67-arm-recipient.webp) | [![Подтверждение](media/orbita-dec24-67-arm-consent.webp)](media/orbita-dec24-67-arm-consent.webp) | [![Префикс PNG](media/orbita-dec24-67-arm-received.webp)](media/orbita-dec24-67-arm-received.webp) |
+
+Три кадра QMP 480×1040 из ARM64-гостя с временным диском.
+[Сценарий с OCR](../scripts/qemu-arm-share.py) использует
+[Inspector из проекта](../crates/orbita-apk/tests/inspector/InspectorActivity.java).
+[Доступ к каталогу остаётся закрытым](apk-drop.md#выбор-на-телефоне-и-пк).
+
+### Перетащить PNG в работающее Android-приложение
+
+В гостевой Orbita на x86-64 сначала открыты «Файлы» и Inspector.
+Удержание подсвечивает область приёма. Отпускание открывает запрос.
+После отмены приложение по-прежнему ожидает файл. Только повторная
+передача с подтверждением возвращает в DEX тип, размер и префикс PNG.
+
+[![Граница области приёма и файл под указателем](media/orbita-dec24-66-android-hover.webp)](media/orbita-dec24-66-android-hover.webp)
+[![Проверка имени, типа, размера и получателя](media/orbita-dec24-66-android-approval.webp)](media/orbita-dec24-66-android-approval.webp)
+[![Ответ Inspector после явного разрешения](media/orbita-dec24-66-android-received.webp)](media/orbita-dec24-66-android-received.webp)
+
+Все три снимка получены через QMP с программной отрисовкой GOP
+1920×1080. Тест использует временный диск, APK из исходников проекта
+и штатные обои `Glacier.png`, без сетевого устройства. См.
+[ограничения передачи](apk-drop.md) и [проверку](../scripts/qemu-android-drop.py).
+
 <a id="native-vm-first"></a>
 
 ## 24 декабря 2026 года · Первая отрисовка в Orbita VM

@@ -27,11 +27,44 @@ def difference(before, after, rect, *, dx=0, dy=0):
     return changed / count
 
 
-def tile_difference(before, after, rect):
-    """Editing animates an icon by 0.93 px. Allow one rigid offset per tile
-    plus half a pixel of breathing, without accepting a different glyph."""
-    return min(difference(before, after, rect, dx=x, dy=y)
-               for x in (-1, 0, 1) for y in (-1, 0, 1))
+def tile_error(before, after, rect):
+    """Minimum mean absolute RGB error under one rigid offset per tile.
+
+    The edit animation resamples the icon at fractional pixel offsets. Its
+    sharp compass markings cross a binary threshold even when they match.
+    Compare all channels and verify exact positions again on leaving edit.
+    """
+    left, top, right, bottom = rect
+    samples = [3 * ((y + 28) * 1920 + x + 660) + channel
+               for y in range(top, bottom, 2) for x in range(left, right, 2)
+               for channel in range(3)]
+    return min(sum(abs(before[i] - after[i + delta]) for i in samples) / len(samples)
+               for delta in (3 * (1920 * y + x) for x in (-1, 0, 1) for y in (-1, 0, 1)))
+
+
+def bright_ink(data, rect):
+    """Foreground pixels only. A changed wallpaper is not evidence of text."""
+    left, top, right, bottom = rect
+    return sum(min(data[i:i+3]) >= 140 for y in range(top, bottom)
+               for i in range(3 * ((28 + y) * 1920 + 660 + left),
+                              3 * ((28 + y) * 1920 + 660 + right), 3))
+
+
+def active_tab(data, column):
+    """The selected card has two continuous accent rails in the 600×1024 GOP view."""
+    def edge(x):
+        hits = 0
+        for y in range(115, 283, 3):
+            start = 3 * ((y + 28) * 1920 + 660 + x - 1)
+            for offset in range(start, start + 12, 3):
+                r, g, b = data[offset:offset+3]
+                if b > 188 and b - r > 76 and b - g > 54:
+                    hits += 1
+                    break
+        return hits >= 48
+
+    left, right = ((14, 291), (307, 584))[column]
+    return edge(left) and edge(right)
 
 
 def echoed(data):
@@ -94,12 +127,17 @@ def exercise(qmp, out, serial):
         raise TimeoutError(f"visual check failed at {name}")
 
     home = capture("home")
-    touch(120, 344)
+    touch(95, 355)
     gui["wait_for_gui_cycles"](serial, count=2)
-    browser = capture("browser", lambda data: difference(home, data, GRID) > 0.12)
-    touch(560, 940)
+    browser = capture("browser", lambda data: difference(home, data, GRID) > 0.65)
+    touch(557, 936)
     gui["wait_for_gui_cycles"](serial, count=1)
-    overview = capture("browser-tabs", lambda data: difference(browser, data, (22, 66, 298, 325)) > 0.35)
+    # The start page and the overview share a dark gradient. Require the
+    # selected first card, its title and the browser glyph in the preview.
+    overview = capture("browser-tabs", lambda data:
+                       active_tab(data, 0) and not active_tab(data, 1)
+                       and bright_ink(data, (51, 75, 154, 96)) > 170
+                       and difference(browser, data, (130, 185, 181, 238)) > 0.30)
     touch(34, 936)
     gui["wait_for_gui_cycles"](serial, count=2)
     type_here = capture("browser-address", lambda data: difference(overview, data, (8, 736, 590, 955)) > 0.10)
@@ -114,14 +152,16 @@ def exercise(qmp, out, serial):
     gui["wait_for_gui_cycles"](serial, count=2)
     capture("browser-document", lambda data:
             difference(type_here, data, (8, 736, 590, 955)) > 0.10 and
-            difference(browser, data, (18, 64, 298, 202)) > 0.025)
-    touch(560, 940)
+            difference(browser, data, (18, 64, 298, 202)) > 0.50 and
+            bright_ink(data, (14, 66, 108, 85)) > 130 and
+            bright_ink(data, (14, 109, 474, 129)) > 650)
+    touch(557, 936)
     gui["wait_for_gui_cycles"](serial, count=1)
     # The dark card and its backdrop differ by only a few shades. Require
     # the new active border at both edges and the first line of the document.
     capture("browser-two-tabs", lambda data:
-            difference(overview, data, (305, 94, 309, 276)) > 0.35 and
-            difference(overview, data, (583, 98, 589, 279)) > 0.35 and
+            active_tab(data, 1) and not active_tab(data, 0) and
+            bright_ink(data, (319, 110, 430, 135)) > 130 and
             difference(overview, data, (319, 110, 445, 140)) > 0.05)
     touch(110, 174)
     gui["wait_for_gui_cycles"](serial, count=1)
@@ -173,7 +213,7 @@ def exercise(qmp, out, serial):
     # Require two independent changes and check that a third tile stays put.
     touch(300, 1000, -205)
     capture("second-return", lambda data: difference(home, data, GRID) < 0.03)
-    move(95, 343)
+    move(95, 355)
     qmp.call("input-send-event", events=[
         {"type": "btn", "data": {"button": "left", "down": True}}
     ])
@@ -186,13 +226,14 @@ def exercise(qmp, out, serial):
     origin = (62, 325, 130, 388)
     dest = (74, 912, 137, 976)
     fixed = (197, 319, 264, 391)
-    capture("arrange", lambda data: tile_difference(home, data, origin) > 0.25
-            and tile_difference(home, data, dest) > 0.25 and tile_difference(home, data, fixed) < 0.03)
+    capture("arrange", lambda data: tile_error(home, data, origin) > 30
+            and tile_error(home, data, dest) > 30 and tile_error(home, data, fixed) < 14)
     touch(210, 824)
-    capture("restored", lambda data: tile_difference(home, data, origin) < 0.03
-            and tile_difference(home, data, dest) < 0.03)
+    capture("restored", lambda data: tile_error(home, data, origin) < 14
+            and tile_error(home, data, dest) < 14)
     touch(387, 824)
-    capture("done", lambda data: difference(home, data, (180, 809, 420, 846)) < 0.03)
+    capture("done", lambda data: difference(home, data, (180, 809, 420, 846)) < 0.03
+            and all(difference(home, data, tile) < 0.03 for tile in (origin, dest, fixed)))
 
     # Open Settings and use the phone index instead of a desktop sidebar.
     touch(371, 905)
