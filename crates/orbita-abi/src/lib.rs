@@ -725,6 +725,38 @@ pub mod nr {
     /// buffers. All arguments must be zero. Unavailable returns u64::MAX.
     pub const BROWSER_AUDIO_PENDING: u64 = 184;
 
+    /// Fill a writable byte range (`a1`, `a2`) from the kernel CSPRNG.
+    /// Set `a3` to [`RANDOM_FILL_V1`] and `a4` to zero. Only an exact
+    /// [`RANDOM_FILL_V1`] reply indicates complete initialization. Neither
+    /// zero nor a status code from a kernel predating this call qualifies.
+    pub const RANDOM_FILL: u64 = 185;
+    /// Version tag shared by caller and kernel for [`RANDOM_FILL`].
+    pub const RANDOM_FILL_V1: u64 = 0x4f52_4252_4e47_0001;
+    /// Maximum bytes per [`RANDOM_FILL`] call. Larger buffers are chunked in user mode.
+    pub const RANDOM_MAX: usize = 256;
+
+    /// Validate the shape of a random request before mapping its output.
+    pub const fn random_fill_len(len: u64, version: u64, reserved: u64) -> Option<usize> {
+        if len == 0 || len > RANDOM_MAX as u64 || version != RANDOM_FILL_V1 || reserved != 0 {
+            return None;
+        }
+        Some(len as usize)
+    }
+
+    #[test]
+    fn random_fill_preserves_older_callers_and_bounds_each_request() {
+        assert_eq!(super::ABI_VERSION, 1);
+        assert_eq!(core::mem::size_of::<super::SyscallReq>(), 48);
+        assert_eq!((BROWSER_AUDIO_PENDING, RANDOM_FILL), (184, 185));
+        assert_eq!(random_fill_len(1, RANDOM_FILL_V1, 0), Some(1));
+        assert_eq!(random_fill_len(256, RANDOM_FILL_V1, 0), Some(256));
+        for len in [0, 257, u64::MAX] {
+            assert_eq!(random_fill_len(len, RANDOM_FILL_V1, 0), None);
+        }
+        assert_eq!(random_fill_len(1, 0, 0), None);
+        assert_eq!(random_fill_len(1, RANDOM_FILL_V1, 1), None);
+    }
+
     /// Only a live registered browser workspace may use the browser output.
     /// This does not grant access to samples, recording or video surfaces.
     pub fn browser_audio_allowed(active: bool, workspace: Option<&str>, closed: bool) -> bool {

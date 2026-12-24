@@ -20,13 +20,22 @@ class ApplicationEnvTests(unittest.TestCase):
         parent = {"RUSTFLAGS": "-D warnings"}
         env = TOOLS["application_env"](parent, "lib")
         self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"),
-                         ["-D", "warnings", "--cfg", 'getrandom_backend="rdrand"'])
+                         ["-D", "warnings", "--cfg", 'getrandom_backend="custom"'])
         self.assertEqual(parent, {"RUSTFLAGS": "-D warnings"})
 
     def test_encoded_flags_take_priority_and_keep_argument_boundaries(self):
         flags = '-Lpath with spaces\x1f--cfg\x1fgetrandom_backend="custom"'
         env = TOOLS["application_env"]({"CARGO_ENCODED_RUSTFLAGS": flags, "RUSTFLAGS": "-A warnings"}, "lib")
         self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"], flags)
+
+    def test_browser_and_elf_always_require_the_sdk_provider(self):
+        # Launching by absolute path from another directory also works.
+        settings = TOOLS["application_env"]({}, "lib", require_kernel_rng=True)
+        self.assertEqual(settings["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"),
+                         ["--cfg", 'getrandom_backend="custom"'])
+        for flags in ('--cfg=getrandom_backend="rdrand"', '--cfg getrandom_backend="rdrand"'):
+            with self.assertRaisesRegex(ValueError, "kernel getrandom"):
+                TOOLS["application_env"]({"RUSTFLAGS": flags}, "lib", require_kernel_rng=True)
 
     def test_use_project_config_in_normal_builds(self):
         self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", TOOLS["application_env"]({}, "lib"))

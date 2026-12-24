@@ -641,8 +641,7 @@ impl Session {
         let mut session = Self {
             pending,
             quota,
-            realm: Realm::new(mib)
-                .ok_or("error  Could not allocate the document JavaScript runtime")?,
+            realm: Realm::new(mib)?,
             page: page.clone(),
             back: false,
             forward: false,

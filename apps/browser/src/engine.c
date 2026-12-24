@@ -138,7 +138,7 @@ void orbita_js_close(Realm *realm) {
     free(realm);
 }
 
-Realm *orbita_js_open(size_t heap) {
+Realm *orbita_js_open(size_t heap, uint64_t seed) {
     if (heap < 3u * 1024 * 1024 || heap > 24u * 1024 * 1024 || heap % 16) return NULL;
     Realm *realm = malloc(sizeof(*realm));
     if (!realm) return NULL;
@@ -156,7 +156,7 @@ Realm *orbita_js_open(size_t heap) {
     if (!rt) { orbita_js_close(realm); return NULL; }
     JS_SetMemoryLimit(rt, heap);
     JS_SetMaxStackSize(rt, 192 * 1024);
-    realm->ctx = JS_NewContext(rt);
+    realm->ctx = JS_NewContextWithSeed(rt, seed);
     if (!realm->ctx) { orbita_js_close(realm); return NULL; }
     return realm;
 }

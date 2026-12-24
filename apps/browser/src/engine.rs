@@ -69,7 +69,7 @@ struct Turn<'a> {
 }
 
 unsafe extern "C" {
-    fn orbita_js_open(heap: usize) -> *mut c_void;
+    fn orbita_js_open(heap: usize, seed: u64) -> *mut c_void;
     fn orbita_js_close(realm: *mut c_void);
     fn orbita_js_eval(
         realm: *mut c_void,
@@ -167,7 +167,7 @@ pub fn execute(scripts: &[&str], result: &str) -> Option<String> {
         .iter()
         .map(|s| Script::strict(s))
         .collect::<Vec<_>>();
-    Realm::new(3)?.evaluate(&batch, result, None)
+    Realm::new(3).ok()?.evaluate(&batch, result, None)
 }
 
 /// An exclusively owned, thread-local QuickJS interpreter. Drop on evaluation
@@ -182,10 +182,23 @@ impl Drop for Realm {
 }
 
 impl Realm {
-    pub(crate) fn new(mib: usize) -> Option<Self> {
-        let bytes = mib.checked_mul(1024 * 1024)?;
+    pub(crate) fn new(mib: usize) -> Result<Self, &'static str> {
+        Self::open(mib, getrandom::u64())
+    }
+
+    fn open(mib: usize, seed: Result<u64, getrandom::Error>) -> Result<Self, &'static str> {
+        const MEMORY: &str = "error  Could not allocate the document JavaScript runtime";
+        // QuickJS requires a nonzero state for Math.random. It is distinct
+        // from the generator used for TLS and is never used for secrets.
+        let seed = seed
+            .ok()
+            .filter(|v| *v != 0)
+            .ok_or("error  JavaScript needs a secure random source")?;
+        let bytes = mib.checked_mul(1024 * 1024).ok_or(MEMORY)?;
         // SAFETY: engine.c validates the size and reports failure as NULL.
-        NonNull::new(unsafe { orbita_js_open(bytes) }).map(|raw| Self(raw, ""))
+        NonNull::new(unsafe { orbita_js_open(bytes, seed) })
+            .map(|raw| Self(raw, ""))
+            .ok_or(MEMORY)
     }
 
     pub(crate) fn failure(&self) -> &'static str {
@@ -302,6 +315,22 @@ mod tests {
         assert_eq!(execute(&["import x from './other.js'"], "x"), None);
         assert_eq!(execute(&["throw Error('no')"], "'partial'"), None);
         assert_eq!(execute(&["if ("], "'partial'"), None);
+    }
+
+    #[test]
+    fn math_random_is_seeded_per_realm_without_a_clock_fallback() {
+        for seed in [Ok(0), Err(getrandom::Error::UNSUPPORTED)] {
+            let error = Realm::open(3, seed).err().unwrap();
+            assert!(error.contains("secure random source"));
+        }
+        let sequence = |seed| {
+            Realm::open(3, Ok(seed))
+                .unwrap()
+                .evaluate(&[], "[Math.random(), Math.random()].join(',')", None)
+                .unwrap()
+        };
+        assert_eq!(sequence(42), sequence(42));
+        assert_ne!(sequence(42), sequence(43));
     }
 
     #[test]

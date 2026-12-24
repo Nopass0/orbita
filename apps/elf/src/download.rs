@@ -196,7 +196,7 @@ pub struct Client {
 }
 impl Client {
     pub fn new() -> io::Result<Self> {
-        getrandom::fill(&mut [0; 32]).map_err(|_| invalid("TLS needs hardware entropy"))?;
+        getrandom::fill(&mut [0; 32]).map_err(|_| invalid("TLS: secure random source unavailable"))?;
         let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let cfg = ClientConfig::builder_with_provider(rustls_rustcrypto::provider().into())
             .with_safe_default_protocol_versions()

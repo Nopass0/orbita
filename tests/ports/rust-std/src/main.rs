@@ -11,6 +11,8 @@ mod net_probe;
 mod child_contract;
 mod process_probe;
 mod postcard_probe;
+#[cfg(target_os = "orbita")]
+mod random_probe;
 mod replace_probe;
 mod sha256_probe;
 mod smallvec_probe;
@@ -25,7 +27,12 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::time::Instant;
 
+#[cfg(target_os = "orbita")]
+orbita_sdk::register_getrandom!();
+
 fn main() -> io::Result<()> {
+    #[cfg(target_os = "orbita")]
+    random_probe::verify();
     unsafe extern "C" {
         fn strtol(input: *const std::ffi::c_char, end: *mut *mut std::ffi::c_char, base: i32) -> std::ffi::c_long;
     }

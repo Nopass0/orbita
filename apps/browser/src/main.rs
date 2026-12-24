@@ -1,5 +1,8 @@
 //! Orbita's browser process. Network I/O, navigation, decoded documents and
 //! form actions stay private to one window. No network call runs in the UI.
+#[cfg(target_os = "orbita")]
+orbita_sdk::register_getrandom!();
+
 mod css;
 mod devtools;
 mod engine;

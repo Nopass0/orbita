@@ -548,10 +548,9 @@ fn connect(host: &str, port: u16, start: Instant, public: bool, retry: bool) -> 
 }
 
 fn tls(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
-    // On Orbita getrandom uses its checked x86 RDRAND backend. Never substitute
-    // a timestamp, weaker generator, or plaintext on a machine without entropy.
+    // Preflight the same provider as rustls before starting a handshake.
     getrandom::fill(&mut [0; 32])
-        .map_err(|_| invalid("TLS: random source unavailable (RDRAND)"))?;
+        .map_err(|_| invalid("TLS: secure random source unavailable"))?;
     let config = ClientConfig::builder_with_provider(rustls_rustcrypto::provider().into())
         .with_safe_default_protocol_versions()
         .map_err(io::Error::other)?
