@@ -7,7 +7,15 @@ import sys
 
 GATEWAY = bytes((10, 0, 2, 2))
 MAC = bytes.fromhex("525400f10002")
-DNS = runpy.run_path(str(Path(__file__).with_name("orbita-test-dns.py")))["reply"]
+DNS_FIXTURE = runpy.run_path(str(Path(__file__).with_name("orbita-test-dns.py")))
+DNS = DNS_FIXTURE["reply"]
+FIXTURE_NAMES = {
+    "orbita.test", "orbita.lab.test", "absolute", "absolute.lab.test",
+    "order.test", "order.test.lab.test", "ndots.test", "ndots.test.lab.test",
+    "cache-reset.test", "cache.test", "dnssec-edns.test", "neg-cache-reset.test",
+    "negcache.test", "negdata.test", "2.2.0.10.in-addr.arpa",
+    DNS_FIXTURE["PTR6"], DNS_FIXTURE["PTR6_7"],
+}
 MAX_FRAME = 1518
 
 def checksum(data):
@@ -47,6 +55,20 @@ def answer(frame):
     struct.pack_into("!H", header, 10, checksum(header))
     return peer + MAC + ethertype + header + udp
 
+def describe_reply(packet):
+    """Classify a fixture answer without logging arbitrary names or payloads."""
+    question = DNS_FIXTURE["parse_question"](packet)
+    if question is None:
+        return None
+    name, qtype, _ = question
+    name = name.lower()
+    if name not in FIXTURE_NAMES:
+        name = "<other>"
+    rcode = packet[3] & 15
+    answers = int.from_bytes(packet[6:8], "big")
+    return f"FD_FIXTURE_DNS_DETAIL {name} {qtype} {rcode} {answers}"
+
+
 def serve(ready):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
@@ -76,6 +98,9 @@ def serve(ready):
                         if transaction not in answered:
                             answered.add(transaction)
                             print("FD_FIXTURE_DNS_ANSWER", flush=True)
+                            detail = describe_reply(response[42:])
+                            if detail is not None:
+                                print(detail, flush=True)
 
 if __name__ == "__main__":
     serve(Path(sys.argv[1]))

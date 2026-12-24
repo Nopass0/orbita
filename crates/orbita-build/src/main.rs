@@ -646,6 +646,10 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
                 }
                 "orbita-mixed-smoke-pkg.img"
             } else {
+                // Keep the mixed image unchanged. The separate POSIX probe
+                // still needs the passive child for wait()/waitpid().
+                pack_port_into(&root.join("tests/ports/c/wait-child.orbport"), true, &mut packed_files);
+                packed += 1;
                 "orbita-fd-smoke-pkg.img"
             }
         }
