@@ -54,6 +54,10 @@ fn compile_compositor(out: &std::path::Path, path: &str, name: &str) {
 }
 
 fn main() {
+    // Keep the PE and CodeView directory timestamps independent of host time.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("uefi") {
+        println!("cargo:rustc-link-arg=/timestamp:0");
+    }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     compile_compositor(&out, "../orbita-sdk/src/compose.wgsl", "compose.spv");
     compile_compositor(&out, "../orbita-virgl/src/renderer/desktop.wgsl", "desktop.spv");

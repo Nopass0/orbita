@@ -13,7 +13,9 @@ use alloc::{
 };
 
 mod input;
+mod platform;
 pub use input::TextInput;
+pub use platform::Toast;
 pub(crate) const MAX_UNITS: u16 = 128;
 
 const STEPS: usize = 4096;
@@ -47,10 +49,16 @@ pub struct View {
     pub input: Option<TextInput>,
     /// Whether an Android listener can receive a click.
     pub interactive: bool,
+    /// Long press is dispatched separately. Short taps cannot invoke it.
+    pub long_press: bool,
     /// Current state of a CheckBox or Switch.
     pub checked: bool,
     /// Explicit Android text size in scaled pixels when provided.
     pub text_sp: Option<f32>,
+    /// Distance between consecutive baselines, in multiples of the line height.
+    pub spacing: f32,
+    /// Requested Android ARGB color. Renderers may adapt it for contrast.
+    pub color: Option<u32>,
     /// Requested horizontal alignment.
     pub centered: bool,
     /// Android left, top, right and bottom padding, in logical pixels.
@@ -81,6 +89,8 @@ impl Activity {
             fields: vec![Value::Int(0); program.fields.len()],
             objects: Vec::new(),
             inputs: Vec::new(),
+            private_clip: None,
+            toast: None,
             content: None,
             title: None,
             initialized: false,
@@ -135,7 +145,7 @@ impl Activity {
     pub fn click(&mut self, index: usize) -> Result<()> {
         let view = self.views.get(index).filter(|v| v.interactive).ok_or(Bad)?;
         let mut state = self.state.clone();
-        let mut budget = Budget::new();
+        let mut budget = Budget::new(&state)?;
         let p = &self.program;
         let target = view.object;
         if state.object(target)?.kind.checkable()
@@ -166,6 +176,13 @@ enum Value {
     Object(usize),
     String(u16),
     Number(i32),
+    Integer(i32),
+    Platform(&'static str),
+    Array(u8),
+    Clipboard,
+    Resolver,
+    Clip(u8),
+    Toast(u16, bool),
     Resource(u16),
     Editable(usize),
     Input(u16),
@@ -196,7 +213,8 @@ impl Value {
                 | (Self::Int(_), Field::Int)
                 | (Self::Object(_), Field::View)
                 | (
-                    Self::Number(_)
+                    Self::Platform(_)
+                        | Self::Number(_)
                         | Self::String(_)
                         | Self::Resource(_)
                         | Self::Input(_)
@@ -217,6 +235,7 @@ struct Object {
     max_units: u16,
     children: Vec<usize>,
     listener: bool,
+    long_listener: bool,
     change_listener: bool,
     checked: bool,
     broadcasting: bool,
@@ -224,6 +243,8 @@ struct Object {
     padding: [u16; 4],
     centered: bool,
     size: Option<f32>,
+    spacing: f32,
+    color: Option<u32>,
 }
 impl Object {
     fn new(kind: Node) -> Self {
@@ -236,6 +257,7 @@ impl Object {
             max_units: MAX_UNITS,
             children: Vec::new(),
             listener: false,
+            long_listener: false,
             change_listener: false,
             checked: false,
             broadcasting: false,
@@ -243,6 +265,8 @@ impl Object {
             padding: [0; 4],
             centered: kind == Node::Button,
             size: None,
+            spacing: 1.,
+            color: None,
         }
     }
 }
@@ -252,6 +276,8 @@ struct State {
     fields: Vec<Value>,
     objects: Vec<Object>,
     inputs: Vec<Arc<str>>,
+    private_clip: Option<String>,
+    toast: Option<Toast>,
     content: Option<usize>,
     title: Option<Value>,
     initialized: bool,
@@ -261,13 +287,19 @@ struct State {
 struct Budget {
     steps: usize,
     text_bytes: usize,
+    arrays: Vec<Vec<Value>>,
+    clips: Vec<Value>,
+    live: [bool; input::SLOTS],
 }
 impl Budget {
-    fn new() -> Self {
-        Self {
+    fn new(state: &State) -> Result<Self> {
+        Ok(Self {
             steps: STEPS,
             text_bytes: 64 * 1024,
-        }
+            arrays: Vec::new(),
+            clips: Vec::new(),
+            live: state.live_inputs()?,
+        })
     }
 }
 
@@ -317,17 +349,38 @@ impl State {
             return Err(Bad);
         }
         let root = self.content.ok_or(Bad)?;
-        let container = self.object(root)?;
-        let order = if container.kind == Node::Column {
-            container.children.as_slice()
-        } else {
-            core::slice::from_ref(&root)
-        };
+        // Flatten nested vertical LinearLayouts under one scrolling surface.
+        // Horizontal rows retain their explicit children and cell order.
+        let mut pending = vec![(root, 0usize)];
+        let mut seen = [false; NODES];
+        let mut order = Vec::new();
+        while let Some((index, depth)) = pending.pop() {
+            let object = self.object(index)?;
+            if depth > 8 || core::mem::replace(seen.get_mut(index).ok_or(Bad)?, true) {
+                return Err(Bad);
+            }
+            if matches!(object.kind, Node::Column | Node::Scroll) {
+                if object.children.is_empty()
+                    || (object.kind == Node::Scroll && (depth != 0 || object.children.len() != 1))
+                {
+                    return Err(Bad);
+                }
+                pending.extend(
+                    object
+                        .children
+                        .iter()
+                        .rev()
+                        .map(|child| (*child, depth + 1)),
+                );
+            } else {
+                order.push(index);
+            }
+        }
         if order.is_empty() {
             return Err(Bad);
         }
         let mut views = Vec::with_capacity(order.len());
-        for &index in order {
+        for index in order {
             let row = self.object(index)?;
             let children = if row.kind == Node::Row {
                 row.children.as_slice()
@@ -348,6 +401,9 @@ impl State {
                     _ => return Err(Bad),
                 };
                 let text = o.text.text(p, self)?;
+                if text.split('\n').count() > if kind == Widget::Text { 16 } else { 1 } {
+                    return Err(Bad);
+                }
                 let input = if kind == Widget::Edit {
                     let hint = o.hint.text(p, self)?;
                     if !input::valid(&text, o.max_units) || !input::valid(&hint, MAX_UNITS) {
@@ -367,8 +423,11 @@ impl State {
                     input,
                     interactive: o.enabled
                         && (o.kind.checkable() || o.listener && p.click.is_some()),
+                    long_press: o.enabled && o.long_listener && p.long_click.is_some(),
                     checked: o.checked,
                     text_sp: o.size,
+                    spacing: o.spacing,
+                    color: o.color,
                     centered: o.centered,
                     padding: o.padding,
                     object,
@@ -377,6 +436,9 @@ impl State {
             }
         }
         let title = self.title.unwrap_or(Value::Int(0)).text(p, self)?;
+        if title.contains('\n') {
+            return Err(Bad);
+        }
         Ok((views, title))
     }
 
@@ -396,6 +458,8 @@ impl State {
             o.hint = item.hint.map_or(Value::Int(0), Value::Resource);
             o.max_units = item.max_units;
             o.size = item.size;
+            o.spacing = item.spacing;
+            o.color = item.color;
             o.centered = item.centered;
             o.padding = item.padding;
             let next = self.objects.len();
@@ -564,6 +628,13 @@ impl State {
                         o.text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
                     }
                     SetOrientation if kind == Node::Column && arg(1)?.int()? == 1 => {}
+                    SetLongListener if matches!(kind, Node::Text | Node::Button) => {
+                        o.long_listener = match arg(1)? {
+                            Value::This if p.long_click.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
                     SetListener
                         if matches!(kind, Node::Text | Node::Button) || kind.checkable() =>
                     {
@@ -605,10 +676,12 @@ impl State {
     }
 
     fn event(&mut self, p: &Program, method: usize, args: &[Value]) -> Result<()> {
-        self.run(p, Frame::new(p, method, args)?, &mut Budget::new())
+        let mut budget = Budget::new(self)?;
+        self.run(p, Frame::new(p, method, args)?, &mut budget)
+            .map(|_| ())
     }
 
-    fn run(&mut self, p: &Program, first: Frame, budget: &mut Budget) -> Result<()> {
+    fn run(&mut self, p: &Program, first: Frame, budget: &mut Budget) -> Result<Option<Value>> {
         let mut stack = vec![first];
         while budget.steps > 0 {
             budget.steps -= 1;
@@ -623,6 +696,23 @@ impl State {
                 Op::Result(a) => frame.put(a, previous.ok_or(Bad)?),
                 Op::Const(a, n) => frame.put(a, Value::Int(n)),
                 Op::Label(a, s) => frame.put(a, Value::String(s)),
+                Op::Platform(a, s) => frame.put(a, Value::Platform(s)),
+                Op::ClipboardCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::Clipboard) {
+                        return Err(Bad);
+                    }
+                }
+                Op::NewArray(dst, count) => {
+                    let n = frame.get(count)?.int()?;
+                    frame.put(dst, budget.array(n)?);
+                }
+                Op::PutObject(value, array, index) => {
+                    budget.store(
+                        frame.get(array)?,
+                        frame.get(index)?.int()?,
+                        frame.get(value)?,
+                    )?;
+                }
                 Op::Neg(a, b) => frame.put(a, Value::Int(frame.get(b)?.int()?.wrapping_neg())),
                 Op::Cast(r, ty) => {
                     let value = frame.get(r)?;
@@ -633,7 +723,7 @@ impl State {
                             Some(Node::Text) => !kind.container(),
                             Some(Node::Button) => kind == Node::Button || kind.checkable(),
                             Some(Node::Compound) => kind.checkable(),
-                            Some(Node::Column) => kind.container(),
+                            Some(Node::Column) => matches!(kind, Node::Column | Node::Row),
                             Some(other) => other == kind,
                         } {
                             return Err(Bad);
@@ -725,6 +815,22 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::FilledArray
+                        | Call::Format
+                        | Call::ApplicationContext
+                        | Call::Resolver
+                        | Call::SecureSetting
+                        | Call::GetService
+                        | Call::CopyText
+                        | Call::NewClip
+                        | Call::SetClip
+                        | Call::MakeToast
+                        | Call::ShowToast
+                        | Call::Integer
+                        | Call::ObjectInit => {
+                            frame.result = self.platform(p, target, params, budget)?;
+                            None
+                        }
                         Call::SetChecked | Call::Toggle => {
                             let target_id = params.first().copied().ok_or(Bad)?.object()?;
                             let checked = if target == Call::SetChecked {
@@ -755,7 +861,7 @@ impl State {
                     if let Some(caller) = stack.last_mut() {
                         caller.result = value
                     } else {
-                        return Ok(());
+                        return Ok(value);
                     }
                 }
             }

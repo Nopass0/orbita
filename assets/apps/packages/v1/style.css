@@ -9,6 +9,8 @@
   --fact-height: 36px;
   --button-height: 52px;
   --android-edit-height: 50px;
+  --android-hold-ms: 500;
+  --android-toast-height: 58px;
   --android-compact-height: 44px;
   --android-compact-gap: 4px;
   --android-compact-inset: 8px;

@@ -32,10 +32,11 @@ struct Tree<'a> {
 
 impl Visitor for Tree<'_> {
     fn enter(&mut self, _: &str, tag: &str, attrs: Attrs<'_>, depth: usize) -> Result<()> {
-        if self.items.len() >= MAX_NODES || depth > 2 {
+        if self.items.len() >= MAX_NODES || depth > 8 {
             return Err(Error::Limit);
         }
         let kind = match tag {
+            "ScrollView" | "android.widget.ScrollView" if depth == 0 => Node::Scroll,
             "TextView" | "android.widget.TextView" => Node::Text,
             "CheckBox" | "android.widget.CheckBox" => Node::CheckBox,
             "Switch" | "android.widget.Switch" => Node::Switch,
@@ -53,7 +54,12 @@ impl Visitor for Tree<'_> {
         let parent = self.stack.last().copied();
         let row = match parent.map(|index| self.items[index].kind) {
             None => false,
-            Some(Node::Column) if kind != Node::Column => false,
+            Some(Node::Scroll)
+                if kind == Node::Column && !self.items.iter().any(|item| item.parent == parent) =>
+            {
+                false
+            }
+            Some(Node::Column) if kind != Node::Scroll => false,
             Some(Node::Row) if !kind.container() && kind != Node::Edit => {
                 if self
                     .items
@@ -80,7 +86,12 @@ impl Visitor for Tree<'_> {
                     | "orientation"
                     | "text"
                     | "textSize"
-            ) && !(kind.checkable() && *name == "checked")
+            ) && !(kind == Node::Text
+                && matches!(
+                    *name,
+                    "textAppearance" | "textColor" | "lineSpacingMultiplier"
+                ))
+                && !(kind.checkable() && *name == "checked")
                 && !(kind == Node::Edit
                     && matches!(*name, "hint" | "singleLine" | "maxLength" | "inputType"))
         }) {
@@ -153,12 +164,35 @@ impl Visitor for Tree<'_> {
         } else {
             0
         };
-        let size = dimension(&attrs, "textSize", 2)?.map(|v| v.clamp(10., 42.));
+        let fallback = match attrs.0.get("textAppearance") {
+            None => None,
+            Some(Value::Reference(0x01030042)) => Some(22.),
+            Some(Value::Reference(0x01030044)) => Some(18.),
+            Some(Value::Reference(0x01030046)) => Some(14.),
+            _ => return Err(Bad),
+        };
+        let color = match attrs.0.get("textColor") {
+            None => None,
+            Some(Value::Reference(id)) => Some(*self.res.colors.get(id).ok_or(Bad)?),
+            _ => return Err(Bad),
+        };
+        let spacing = match attrs.0.get("lineSpacingMultiplier") {
+            None => 1.,
+            Some(Value::Float(raw)) => f32::from_bits(*raw),
+            Some(Value::Integer(n)) => *n as f32,
+            _ => return Err(Bad),
+        };
+        if !(1.0..=3.0).contains(&spacing) {
+            return Err(Bad);
+        }
+        let size = dimension(&attrs, "textSize", 2)?
+            .map(|v| v.clamp(10., 42.))
+            .or(fallback);
         let padding = dimension(&attrs, "padding", 1)?
             .unwrap_or(0.)
             .clamp(0., 40.) as u16;
         if (kind.container() && (text.is_some() || size.is_some() || (depth > 0 && padding > 0)))
-            || (!kind.container() && attrs.0.contains_key("orientation"))
+            || (!matches!(kind, Node::Column | Node::Row) && attrs.0.contains_key("orientation"))
         {
             return Err(Bad);
         }
@@ -174,6 +208,8 @@ impl Visitor for Tree<'_> {
             hint,
             max_units,
             size,
+            spacing,
+            color,
             centered,
             enabled: attrs.yes("enabled"),
             checked: match attrs.0.get("checked") {

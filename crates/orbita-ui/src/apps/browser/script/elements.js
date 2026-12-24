@@ -89,25 +89,39 @@ function dataset(el) {
         getOwnPropertyDescriptor() { return {enumerable:true,configurable:true}; }
     });
 }
-function parseFragment(markup) {
-    const root = new DocumentFragment();
-    const stack = [root];
-    const pattern = /<!--[\s\S]*?-->|<\/?[\w:-]+(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+|</g;
-    for (const [token] of string(markup).matchAll(pattern)) {
-        const p=stack.at(-1);
-        if (token.startsWith("<!--")) continue;
-        if (token.startsWith("</")) {
+function parseFragment(markup,inert=false) {
+    const root=new DocumentFragment(),stack=[root];
+    const pattern=/<!--[\s\S]*?-->|<[!?][^>]*>|<\/?[\w:-]+(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+|</g;
+    let depth=0, count=0;
+    for(const [token] of string(markup).matchAll(pattern)) {
+        if(++count>16384 || stack.length>96) throw new DOMException("Fragment limit","QuotaExceededError");
+        const current=stack.at(-1), p=current instanceof HTMLTemplateElement?current.content:current;
+        if(token.startsWith("<!--")) p.appendChild(new Comment(token.slice(4,-3)));
+        else if(token.startsWith("<?") || token.startsWith("<!"))
+            p.appendChild(new Comment(token.slice(token[1]==="!"?2:1,-1)));
+        else if(token.startsWith("</")) {
             const tag=token.slice(2,-1).trim().toLowerCase();
-            for (let n=stack.length-1;n>0;--n)
-                if (stack[n].localName === tag) { stack.length=n; break; }
-        } else if (token.length>1 && token[0]==="<") {
+            for(let n=stack.length-1;n>0;--n) {
+                if(stack[n].localName===tag) {
+                    for(let i=n;i<stack.length;i++) if(stack[i] instanceof HTMLTemplateElement) depth--;
+                    stack.length=n;
+                    break;
+                }
+            }
+        } else if(token.length>1 && token[0]==="<") {
             const tag=token.match(/^<([\w:-]+)/)[1].toLowerCase();
-            const node=doc.createElement(tag);
+            const node=tag==="svg" || current.namespaceURI===svgNS && current.localName!=="foreignobject"?
+                new SVGElement(tag):tag==="math" || current.namespaceURI===mathNS?
+                new MathMLElement(tag):plainElement(tag);
             const attributes=token.slice(tag.length+1,-1);
-            for (const m of attributes.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g))
+            for(const m of attributes.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g))
                 node.setAttribute(m[1],decode(m[2] ?? m[3] ?? m[4] ?? ""));
+            if(!inert && !depth && definitions.size) upgrade(node);
             p.appendChild(node);
-            if (!empty.has(tag) && !token.endsWith("/>")) stack.push(node);
+            if(!empty.has(tag) && !token.endsWith("/>")) {
+                if(node instanceof HTMLTemplateElement) depth++;
+                stack.push(node);
+            }
         } else p.append(decode(token));
     }
     return root;
@@ -125,8 +139,18 @@ function field(el) {
 }
 class Element extends Node {
     constructor(tag,key) {
+        const def=byConstructor.size?byConstructor.get(new.target):null;
+        if(def) {
+            const pending=construction.at(-1);
+            if(pending?.def===def && !pending.claimed) {
+                pending.claimed=true;
+                return pending.node;
+            }
+            tag=def.name;
+        }
         tag=string(tag).toLowerCase();
         super(tag.toUpperCase(),1,key);
+        if(def) definitionsFor.set(this,def);
         this.localName=tag;
         this.tagName=this.nodeName;
         this._attrs=new Map();
@@ -138,6 +162,7 @@ class Element extends Node {
     set style(value) { this.style.cssText=value; }
     get attributes() { return list(Array.from(this._attrs,([name,value])=>({name,value,nodeName:name,nodeValue:value}))); }
     getAttributeNames() { return Array.from(this._attrs.keys()); }
+    hasAttributes() { return this._attrs.size!==0; }
     hasAttribute(k) { return this._attrs.has(string(k).toLowerCase()); }
     getAttribute(k) { return this._attrs.get(string(k).toLowerCase()) ?? null; }
     setAttribute(k,v) {
@@ -145,6 +170,7 @@ class Element extends Node {
         const old=this._attrs.get(k);
         if (old!==v) { this._attrs.set(k,v); mark(this); }
         mutation("attributes",this,k,old);
+        if(definitions.size) attributeReaction(this,k,old,v);
     }
     getAttributeNS(ns,k) { return this.getAttribute(k); }
     hasAttributeNS(ns,k) { return this.hasAttribute(k); }
@@ -152,7 +178,11 @@ class Element extends Node {
     removeAttribute(k) {
         k=string(k).toLowerCase();
         const old=this._attrs.get(k);
-        if (this._attrs.delete(k)) { mark(this); mutation("attributes",this,k,old); }
+        if (this._attrs.delete(k)) {
+            mark(this);
+            mutation("attributes",this,k,old);
+            if(definitions.size) attributeReaction(this,k,old,null);
+        }
     }
     removeAttributeNS(ns,k) { this.removeAttribute(k); }
     toggleAttribute(k,force) {
@@ -364,13 +394,13 @@ class Document extends Node {
     }
     get URL() { return this.location.href; }
     get baseURI() { return this.URL; }
-    createElement(tag) {
-        switch(string(tag).toLowerCase()) {
-            case "img": return new HTMLImageElement();
-            case "video": return new HTMLVideoElement();
-            case "audio": return new HTMLAudioElement();
-            default: return new Element(tag);
-        }
+    createElement(tag) { return registered(string(tag).toLowerCase()); }
+    createTreeWalker(root,show,filter) { return new TreeWalker(root,show,filter); }
+    importNode(node,deep=false) { return clone(node,!!deep,false); }
+    adoptNode(node) {
+        if(!(node instanceof Node) || node.nodeType===9) throw new DOMException("Cannot adopt node","NotSupportedError");
+        node.remove();
+        return node;
     }
     createElementNS(ns,tag) {
         if(ns===svgNS) return new SVGElement(tag);

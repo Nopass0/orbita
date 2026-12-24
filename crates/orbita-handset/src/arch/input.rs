@@ -2,6 +2,7 @@
 //! drain must still reach separate shell frames.
 use super::bus::{Memory, Port};
 use orbita_handset::panel::{Axis, MotionBatch, scan};
+use orbita_handset::scanout::Canvas;
 use orbita_ui::{Desktop, FrameInput, MouseButtons, Vec2, input::set1::KeyDecoder};
 use virtio_drivers::device::input::{InputEvent, VirtIOInput};
 
@@ -40,7 +41,7 @@ impl Input {
         })
     }
 
-    pub fn poll(&mut self, desktop: &mut Desktop, frame: &mut FrameInput) -> bool {
+    pub fn poll(&mut self, desktop: &mut Desktop, frame: &mut FrameInput, view: &Canvas) -> bool {
         let _ = self.dev.ack_interrupt();
         let mut motion = MotionBatch::default();
         for _ in 0..64 {
@@ -49,7 +50,7 @@ impl Input {
             };
             if e.event_type == 0 && e.code == 0 {
                 if self.overrun {
-                    self.used = 0;
+                    self.clear_report();
                     self.overrun = false;
                     if self.axes.is_some() {
                         self.buttons = 0;
@@ -64,8 +65,8 @@ impl Input {
                     continue;
                 }
                 let previous = (self.point, self.buttons, frame.wheel);
-                self.commit(desktop, frame);
-                self.used = 0;
+                self.commit(desktop, frame, view);
+                self.clear_report();
                 let edge =
                     self.axes.is_none() || self.buttons != previous.1 || frame.wheel != previous.2;
                 if motion.present(self.point != previous.0, edge) {
@@ -88,13 +89,20 @@ impl Input {
         motion.pending()
     }
 
-    fn commit(&mut self, desktop: &mut Desktop, frame: &mut FrameInput) {
-        let scale = frame.scale;
+    fn clear_report(&mut self) {
+        // Clear completed keyboard codes and touch coordinates. Never erase
+        // a deferred partial report before it reaches its matching SYN.
+        self.report[..self.used].fill(InputEvent::default());
+        self.used = 0;
+    }
+
+    fn commit(&mut self, desktop: &mut Desktop, frame: &mut FrameInput, view: &Canvas) {
+        let panel = view.physical();
         for e in &self.report[..self.used] {
             if let Some((x, y)) = self.axes {
                 match (e.event_type, e.code) {
-                    (3, 0) => self.point.x = x.pixel(e.value, frame.width) / scale,
-                    (3, 1) => self.point.y = y.pixel(e.value, frame.height) / scale,
+                    (3, 0) => self.point.x = x.pixel(e.value, panel.width),
+                    (3, 1) => self.point.y = y.pixel(e.value, panel.height),
                     (2, 8) => frame.wheel.y -= (e.value as i32).clamp(-16, 16) as f32 * 42.,
                     (1, 0x110 | 0x111 | 0x112 | 0x14a) => {
                         let bit = match e.code {
@@ -129,7 +137,9 @@ impl Input {
         }
         if self.axes.is_some() {
             frame.buttons = MouseButtons(self.buttons);
-            frame.mouse = Some(self.point);
+            frame.mouse = view
+                .pointer(self.point.x, self.point.y)
+                .map(|(x, y)| Vec2::new(x / frame.scale, y / frame.scale));
         }
     }
 }

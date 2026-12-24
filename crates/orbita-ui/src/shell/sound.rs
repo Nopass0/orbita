@@ -71,6 +71,9 @@ impl Source {
 pub struct Mixer {
     /// True only while an actual PCM sink is attached.
     pub pcm: bool,
+    // Physical output profile. The handset has no fallback PIT speaker.
+    // Hardware detection always wins over the saved user preferences.
+    virtio: bool,
     /// Mute without overwriting the master slider.
     pub muted: bool,
     pub(crate) levels: [u8; CHANNELS],
@@ -86,6 +89,7 @@ impl Default for Mixer {
     fn default() -> Self {
         Self {
             pcm: false,
+            virtio: false,
             muted: false,
             levels: [100; CHANNELS],
             playing: 0,
@@ -98,12 +102,12 @@ impl Default for Mixer {
 }
 
 impl Settings {
-    /// Whether the current master output is enabled. In speaker mode there
-    /// is only one channel and no independent volume control.
+    /// The preferred master state, including on a disconnected handset.
+    /// The PC speaker only has a single on/off channel.
     pub fn output_enabled(&self) -> bool {
         !self.mixer.muted
             && self.volume > 0.
-            && (self.mixer.pcm || (self.sounds && self.mixer.gain(Source::System) > 0))
+            && (self.mixer.volume_supported() || (self.sounds && self.mixer.gain(Source::System) > 0))
     }
 
     pub(crate) fn set_output_enabled(&mut self, on: bool) {
@@ -111,7 +115,7 @@ impl Settings {
         if on && self.volume == 0. {
             self.volume = 0.62;
         }
-        if on && !self.mixer.pcm {
+        if on && !self.mixer.volume_supported() {
             self.sounds = true;
             let level = &mut self.mixer.levels[Source::System as usize];
             *level &= 127;
@@ -123,12 +127,37 @@ impl Settings {
 }
 
 impl Mixer {
+    /// Select the VirtIO Sound output profile on a handset. Keep only
+    /// preferences when the device disappears, never stale stream state.
+    pub fn set_virtio_sound(&mut self, attached: bool) {
+        if !self.virtio || self.pcm != attached {
+            self.virtio = true;
+            self.pcm = attached;
+            self.playing = 0;
+            self.pending_test = 0;
+            self.streams.fill(0);
+            self.peaks.fill(0);
+            self.watch = 0;
+        }
+    }
+
+    /// A real attached PCM sink or the legacy PC speaker.
+    pub(crate) fn available(self) -> bool {
+        !self.virtio || self.pcm
+    }
+
+    /// A handset can save its preferred levels before attaching a device.
+    pub(crate) fn volume_supported(self) -> bool {
+        self.virtio || self.pcm
+    }
+
     /// Hardware-specific caption. The fallback supports only on/off cues.
     pub fn device(self, lang: Language) -> &'static str {
-        if self.pcm {
-            "AC’97 · 48 kHz"
-        } else {
-            lang.text("Динамик ПК", "PC speaker")
+        match (self.virtio, self.pcm) {
+            (true, true) => "VirtIO Sound · 48 kHz",
+            (true, false) => lang.text("Нет аудиовыхода", "No audio output"),
+            (false, true) => "AC’97 · 48 kHz",
+            (false, false) => lang.text("Динамик ПК", "PC speaker"),
         }
     }
     /// Current channel gain in percent, zero while muted.
@@ -171,7 +200,10 @@ pub(super) fn command(settings: &mut Settings, key: &str, value: &str) -> String
         return format!("{} · {help}", mixer.device(lang));
     }
     let master = key == "master";
-    if !mixer.pcm && (!master || !matches!(value, "" | "mute" | "unmute")) {
+    if !mixer.available() && value == "test" {
+        return mixer.device(lang).into();
+    }
+    if !mixer.volume_supported() && (!master || !matches!(value, "" | "mute" | "unmute")) {
         return lang
             .text(
                 "Динамик ПК · mixer master mute|unmute",
@@ -179,7 +211,7 @@ pub(super) fn command(settings: &mut Settings, key: &str, value: &str) -> String
             )
             .into();
     }
-    if !mixer.pcm {
+    if !mixer.volume_supported() {
         if !value.is_empty() {
             settings.set_output_enabled(value == "unmute");
         }
@@ -225,7 +257,10 @@ pub(super) fn command(settings: &mut Settings, key: &str, value: &str) -> String
     } else {
         mixer.levels[source as usize] = volume | (u8::from(muted) << 7);
     }
-    format!("{key} {volume}% · {}", if muted { "muted" } else { "on" })
+    let state = if muted { "muted" } else if !mixer.available() {
+        lang.text("сохранено", "saved")
+    } else { "on" };
+    format!("{key} {volume}% · {state}")
 }
 
 const STARTUP: &[(u16, u64)] = &[(523, 84), (659, 166), (784, 266), (1047, 422)];
@@ -444,6 +479,79 @@ impl Audio {
 }
 
 impl Desktop {
+    /// Return to a recording after browsing the library, preserving
+    /// the playhead and the existing decoder in either opening order.
+    pub(super) fn library_player(&self, path: &str) -> Option<u64> {
+        self.windows.iter().rev().find_map(|w| match &w.app {
+            super::App::Video(v) if !w.closing && v.recording_matches(path) => Some(w.id),
+            _ => None,
+        })
+    }
+
+    /// The trailing control in a library row can audition a recording
+    /// without taking focus away from Photos. Reuse one minimized player.
+    /// A different file must never replace a user's visible video window.
+    pub(super) fn play_recording(&mut self, owner: u64, path: &str) {
+        // AppCx uses the window's UI scope. Resolve it to the window id
+        // before testing actual focus or deciding which window to restore.
+        let Some(viewer) = self.windows.iter().find(|w| super::win_key(w.id, 0) == owner).map(|w| w.id)
+            else { return; };
+        if !self.settings.mixer.pcm || self.sign_in_active()
+            || ((self.phone.is_some() || self.ui.fullscreen.is_some()) && self.focused != Some(viewer))
+            || !self.windows.iter().any(|w| w.id == viewer && !w.closing && !w.minimized
+                && matches!(&w.app, super::App::Photos(p) if p.contains_recording(path)))
+        {
+            return;
+        }
+        let field = self.ui.focus.filter(|_| self.focused == Some(viewer));
+        let same = self.windows.iter().rposition(|w| !w.closing
+            && matches!(&w.app, super::App::Video(v) if v.recording_matches(path)));
+        let target = if let Some(index) = same {
+            let window = &mut self.windows[index];
+            if let super::App::Video(v) = &mut window.app {
+                v.suspend(false);
+                v.toggle_playback();
+            }
+            window.id
+        } else {
+            let free = self.windows.iter().rposition(|w| !w.closing && w.minimized
+                && matches!(&w.app, super::App::Video(v) if v.library_preview));
+            let id = if let Some(index) = free {
+                let window = &mut self.windows[index];
+                let id = window.id;
+                self.audio.video(super::win_key(id, 0), None);
+                window.app = super::App::new(AppKind::Video, Some(path), self.sys.as_mut());
+                id
+            } else {
+                self.open_window(AppKind::Video, Some(path))
+            };
+            let Some(window) = self.windows.iter_mut().find(|w| w.id == id) else { return };
+            window.minimized = true;
+            self.ui.anims.start(super::win_key(id, 3), 1., 1., 0., super::Ease::Out, self.ui.now);
+            if let super::App::Video(v) = &mut window.app && v.standalone() {
+                v.library_preview = true;
+            } else {
+                self.close(id);
+                self.focus(viewer);
+                self.ui.focus = field;
+                let l = self.settings.language;
+                self.notify(Notice::new(
+                    AppKind::Photos.title_in(l),
+                    l.text("Запись недоступна", "Recording unavailable"),
+                    Status::Warning,
+                ));
+                return;
+            }
+            id
+        };
+        // Keep the most recently used transport first among the media
+        // windows, while retaining the library as the actual foreground.
+        self.focus(target);
+        self.focus(viewer);
+        self.ui.focus = field;
+        self.ui.anims.mark_active();
+    }
+
     /// Reconcile after gestures, app requests and dock transitions. A phone
     /// keeps windows alive on Home. Only explicit audio files keep playing.
     pub(super) fn sync_video_visibility(&mut self) {
@@ -460,11 +568,16 @@ impl Desktop {
                 && v.playing_item().is_some_and(|(_, playing)| playing) => Some(w.id),
             _ => None,
         });
+        let state = self.windows.iter().rev().find_map(|w| match &w.app {
+            super::App::Video(v) if !w.closing && recording.is_none_or(|id| id == w.id) => v.library_position(),
+            _ => None,
+        });
         for window in &mut self.windows {
             let hidden = window.minimized
                 || window.closing
                 || ((self.phone.is_some() || self.ui.fullscreen.is_some()) && self.focused != Some(window.id));
             if let super::App::Photos(photos) = &mut window.app {
+                photos.set_recording(state);
                 if hidden { photos.suspend_camera(); }
                 continue;
             }
@@ -503,7 +616,7 @@ impl Desktop {
         let lang = self.settings.language;
         if !self.settings.mixer.pcm {
             return Err(lang
-                .text("Для WAV нужен выход AC’97", "WAV requires AC’97 output")
+                .text("Для WAV нужен выход PCM", "WAV requires PCM output")
                 .into());
         }
         let error = lang.text(

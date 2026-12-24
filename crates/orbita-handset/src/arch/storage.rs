@@ -1,10 +1,14 @@
 //! Private OrbitaFS volume. A disk without a recognized superblock stays
 //! untouched, including disks with an unsupported OrbitaFS revision.
-use super::bus::{Memory, Port};
+use super::{
+    accounts::{Record, store},
+    bus::{Memory, Port},
+};
 use orbita_fs::{
     MemoryVolume,
-    diskfs::{OrbitaDiskFs, SECTOR, SectorDevice},
+    diskfs::{OrbitaDiskFs, ReadFileError, SECTOR, SectorDevice},
 };
+use orbita_ui::shell::accounts::MAX_STORE;
 use virtio_drivers::device::blk::VirtIOBlk;
 
 pub struct Disk(VirtIOBlk<Memory, Port>);
@@ -41,6 +45,7 @@ pub struct Storage {
     device: Disk,
     commits: usize,
     failed: bool,
+    stopped: bool,
 }
 
 impl Storage {
@@ -60,6 +65,7 @@ impl Storage {
             device,
             commits: 0,
             failed: false,
+            stopped: false,
         })
     }
 
@@ -70,9 +76,7 @@ impl Storage {
     pub fn restore(&mut self, vol: &mut MemoryVolume) {
         let result = self
             .fs
-            .restore_mirror(&mut self.device, vol, &["/home"], |p| {
-                p == "/home" || p == "/home/user" || p.starts_with("/home/user/")
-            });
+            .restore_mirror(&mut self.device, vol, &["/home"], store::mirrored);
         log!(
             "ARM64 OrbitaFS restored={} failed={}",
             result.saved,
@@ -80,7 +84,48 @@ impl Storage {
         );
     }
 
+    pub(super) fn read_accounts(&mut self) -> Record {
+        if self.stopped {
+            return Record::Fault;
+        }
+        match self
+            .fs
+            .read_file_checked(&mut self.device, store::PATH, MAX_STORE)
+        {
+            Ok(bytes) => {
+                log!("ARM64 account record present");
+                Record::Saved(bytes)
+            }
+            Err(ReadFileError::NotFound) => Record::Empty,
+            Err(_) => Record::Fault,
+        }
+    }
+
+    pub(super) fn write_accounts(&mut self, bytes: &[u8]) -> bool {
+        if self.stopped {
+            return false;
+        }
+        let saved = store::publish(
+            &mut self.fs,
+            &mut self.device,
+            |disk| disk.0.flush().is_ok(),
+            bytes,
+            MAX_STORE,
+        );
+        if saved.io_failure {
+            self.stopped = true;
+            log!("ARM64 account disk error, write-back stopped");
+        }
+        if saved.published {
+            log!("ARM64 account record committed");
+        }
+        saved.published
+    }
+
     pub fn step(&mut self, vol: &mut MemoryVolume) {
+        if self.stopped {
+            return;
+        }
         let result = self.fs.poll_desktop_mirror(&mut self.device, vol, 16);
         self.commits += result.saved + result.removed;
         let mut error = result.failed != 0;

@@ -15,6 +15,7 @@ import threading
 
 from gui_fixture import gui, actions
 from orbita_disk import create
+from orbita_arm import peripheral_args
 
 mobile = runpy.run_path(str(Path(__file__).with_name("qemu-mobile.py")))
 fraction, contrast = mobile["fraction"], mobile["contrast"]
@@ -26,6 +27,7 @@ def arguments():
     cli.add_argument("--qemu", default=os.environ.get("QEMU_ARM_BIN", "qemu-system-aarch64"))
     cli.add_argument("--image", default="target/orbita-phone-arm64.Image", type=Path)
     cli.add_argument("--out", type=Path, default=Path("target/qemu-arm-phone"))
+    cli.add_argument("--cpus", type=int, choices=range(1, 5), default=1)
     cli.add_argument("--ram", type=int, choices=(384, 512, 768, 1024), default=768)
     cli.add_argument("--network", action="store_true",
                      help="Use user-mode networking for an HTTP fixture on the local host")
@@ -138,19 +140,20 @@ def probe_site(phone, server, root):
 
 
 @contextlib.contextmanager
-def boot(args, root, name, server=None, devices=()):
+def boot(args, root, name, server=None, devices=(), *, rng=True):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     log = root / "serial.log"
     command = [
         args.qemu, "-machine", "virt,gic-version=2,highmem=off", "-accel", "tcg",
-        "-cpu", "cortex-a72", "-smp", "1", "-m", str(args.ram), "-nodefaults",
+        "-cpu", "cortex-a72", "-smp", str(getattr(args, "cpus", 1)), "-m", str(args.ram), "-nodefaults",
         "-global", "virtio-mmio.force-legacy=false", "-no-reboot",
         "-kernel", str(args.image.resolve(strict=True)),
         "-display", "none", "-device", "virtio-gpu-device,xres=480,yres=1040",
         "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device",
         "-drive", "if=none,file=phone.img,format=raw,id=phone",
-        "-device", "virtio-blk-device,drive=phone", "-device", "virtio-rng-device",
+        "-device", "virtio-blk-device,drive=phone",
+        *(["-device", "virtio-rng-device"] if rng else []),
         "-nic", "none", "-serial", "file:serial.log", "-monitor", "none", "-qmp", "stdio",
     ]
     if server is not None:
@@ -166,7 +169,10 @@ def boot(args, root, name, server=None, devices=()):
     with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             qmp = gui["Qmp"](proc.stdout, proc.stdin)
-            yield Handset(qmp, out, root, proc)
+            guest = Handset(qmp, out, root, proc)
+            if hasattr(args, "cpus"):
+                guest.wait_for(f"ARM64 CPUs online={args.cpus}")
+            yield guest
             qmp.call("quit")
             proc.wait(timeout=8)
         finally:
@@ -181,11 +187,7 @@ def calls(args, root):
     radio = runpy.run_path(str(Path(__file__).with_name("qemu-devices.py")))
     station = radio["orbita_devices"].Modem()
     path = str(root / "modem.sock")
-    args_modem = [
-        "-device", "virtio-serial-device,id=handset,max_ports=2",
-        "-chardev", f"socket,id=at,path={path.replace(',', ',,')}",
-        "-device", "virtconsole,bus=handset.0,nr=0,chardev=at",
-    ]
+    args_modem = peripheral_args(root, f"socket,id=at,path={path.replace(',', ',,')}")
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(path)
         listener.listen(1)

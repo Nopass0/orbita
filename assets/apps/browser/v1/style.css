@@ -34,4 +34,9 @@
   --home-engine: show;
   --home-icon-size: 44px;
   --home-icon-style: auto;
+  --overview-preview: page;
+  --overview-columns: 4;
+  --overview-radius: 22px;
+  --overview-motion: 255;
+  --toolbar-motion: 180;
 }

@@ -1,10 +1,11 @@
-function initialize(rows,url,view,rects,stamp,compact=false,storage) {
+function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8") {
     hydrateStorage(storage);
     incremental=false;
     staged=compact===true;
     edits.clear();
     now=stamp;
     doc=win.document=new Document();
+    doc.characterSet=doc.charset=doc.inputEncoding=charset;
     handles.set(0,doc);
     // Rust already validated the preorder snapshot. Avoid replaying the
     // DOM's dynamic insertions and parent-chain checks for every text node.
@@ -32,6 +33,11 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage) {
             }else if(tag==="img"){
                 Object.setPrototypeOf(el,HTMLImageElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
+            }else if(tag==="template"){
+                Object.setPrototypeOf(el,HTMLTemplateElement.prototype);
+                el.namespaceURI="http://www.w3.org/1999/xhtml";
+                el._source=el._raw;
+                el._raw="";
             }else if(tag==="iframe"){
                 Object.setPrototypeOf(el,HTMLIFrameElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";

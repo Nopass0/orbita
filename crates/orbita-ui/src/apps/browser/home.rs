@@ -1,6 +1,7 @@
 //! Local start surface. Tiles consult only the installed design and profile.
 //! Neither typing here nor drawing recent sites contacts a search provider.
 use super::{Tab, chrome, location, profile};
+use crate::ui::Ui;
 use crate::{
     anim::Ease,
     apps::{AppCx, AppKind, Request},
@@ -12,7 +13,56 @@ use crate::{
     tokens::{motion, text},
     ui::{CursorKind, MenuItem, TextEdit, id2},
 };
+use alloc::string::String;
 use orbita_abi::shell_actions as sdk;
+
+fn recent_rows<'a>(
+    visits: &'a [String],
+    bookmarks: &'a [String],
+    visible: usize,
+    limit: usize,
+) -> impl Iterator<Item = &'a String> {
+    // A bookmark hidden by the current design is still useful in Recents.
+    let pinned = &bookmarks[bookmarks.len().saturating_sub(visible)..];
+    visits
+        .iter()
+        .rev()
+        .filter(move |url| !pinned.contains(url))
+        .take(limit)
+}
+
+fn path_label(url: &str) -> Option<&str> {
+    if url.starts_with('/') {
+        return url
+            .rsplit_once('/')
+            .map(|(dir, _)| dir)
+            .filter(|dir| !dir.is_empty());
+    }
+    let (_, rest) = url.split_once("://")?;
+    let resource = rest.split(['?', '#']).next()?;
+    let path = &resource[resource.find('/')?..];
+    (path.len() > 1).then_some(path)
+}
+
+fn site_label(ui: &mut Ui, area: Rect, url: &str, compact: bool) {
+    let t = ui.theme;
+    let label = if compact {
+        text::LABEL_13
+    } else {
+        text::LABEL_MD
+    };
+    let title = ui.p.ellipsize(&label, profile::short_title(url), area.w);
+    if let Some(path) = path_label(url)
+        && area.w > 80.
+    {
+        let (primary, secondary) = area.center_box(area.w, 36.).split_top(19.);
+        ui.p.text_in(primary, &label, &title, t.ink, 0.);
+        let route = ui.p.ellipsize(&text::LABEL_SM, path, area.w);
+        ui.p.text_in(secondary, &text::LABEL_SM, &route, t.ink_muted, 0.);
+    } else {
+        ui.p.text_in(area, &label, &title, t.ink, 0.);
+    }
+}
 
 impl Tab {
     pub(super) fn home(&mut self, cx: &mut AppCx, area: Rect) {
@@ -121,7 +171,13 @@ impl Tab {
         } else {
             0.
         };
-        let recent = d.recent && self.prefs.record && !self.visited.is_empty();
+        let recent_limit = if narrow { 4 } else { 3 };
+        let recent_count = if d.recent && self.prefs.record {
+            recent_rows(&self.visited, &self.bookmarks, favorite_count, recent_limit).count()
+        } else {
+            0
+        };
+        let recent = recent_count != 0;
         let cols = ((width / 78.) as usize)
             .clamp(1, 6)
             .min(d.home.iter().len().max(1));
@@ -139,11 +195,6 @@ impl Tab {
         };
         let brand = if area.h < 290. { 0. } else { 86. };
         let tools = if quick { rows as f32 * 96. + 20. } else { 0. };
-        let recent_count = if recent {
-            self.visited.len().min(if narrow { 4 } else { 3 })
-        } else {
-            0
-        };
         let history = if recent {
             50. + recent_count as f32 * 52.
         } else {
@@ -476,13 +527,7 @@ impl Tab {
                     circle.inset(6.),
                     t.accent_text,
                 );
-                ui.p.text_in(
-                    body.split_right(10.).0,
-                    &text::LABEL_13,
-                    profile::short_title(url),
-                    t.ink,
-                    0.,
-                );
+                site_label(ui, body.split_right(10.).0, url, true);
                 if hit.hovered {
                     ui.cursor = CursorKind::Hand;
                     if !ui.touch {
@@ -519,7 +564,10 @@ impl Tab {
             if hit.clicked {
                 selected = Some("history");
             }
-            for (i, url) in self.visited.iter().rev().take(recent_count).enumerate() {
+            for (i, url) in
+                recent_rows(&self.visited, &self.bookmarks, favorite_count, recent_limit)
+                    .enumerate()
+            {
                 let key = id2(scope, 100 + i as u64);
                 let r = line(y + 50. + i as f32 * 52., 48.);
                 let hit = ui.interact(key, r);
@@ -540,7 +588,7 @@ impl Tab {
                     lead.center_box(18., 18.),
                     t.ink_muted,
                 );
-                ui.p.text_in(name, &text::LABEL_MD, profile::short_title(url), t.ink, 0.);
+                site_label(ui, name, url, false);
                 ui.icon(Icon::IChevR, end.center_box(14., 14.), t.ink_faint);
                 if hit.hovered {
                     ui.show_tooltip(url, r);
@@ -574,5 +622,41 @@ impl Tab {
                 self.navigate(location::HELP, cx.sys);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn recents_omit_only_visible_pins_and_their_labels_omit_queries() {
+        let pinned = ["https://one.test/path", "https://two.test/harbor"].map(String::from);
+        let seen = [
+            "https://one.test/path",
+            "https://two.test/hiking",
+            "https://two.test/harbor",
+        ]
+        .map(String::from);
+        assert_eq!(
+            recent_rows(&seen, &pinned, 1, 4).collect::<Vec<_>>(),
+            [&seen[1], &seen[0]]
+        );
+        assert_eq!(
+            recent_rows(&seen, &pinned, 2, 4).collect::<Vec<_>>(),
+            [&seen[1]]
+        );
+        assert_eq!(
+            recent_rows(&seen, &pinned, 0, 2).collect::<Vec<_>>(),
+            [&seen[2], &seen[1]]
+        );
+        assert_eq!(
+            path_label("https://two.test/a/b?token=hidden#name"),
+            Some("/a/b")
+        );
+        assert_eq!(path_label("https://one.test/?draft=hidden"), None);
+        assert_eq!(path_label("https://one.test?route=/a"), None);
+        assert_eq!(path_label("/home/me/drafts/a.md"), Some("/home/me/drafts"));
     }
 }

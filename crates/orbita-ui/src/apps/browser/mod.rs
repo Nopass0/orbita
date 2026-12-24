@@ -1,6 +1,7 @@
 //! Native tabs, personal library and bounded HTTP(S) document reader.
 //! Downloads retain their own ticket when another tab is raised.
 
+mod charset;
 mod chrome;
 mod css;
 pub(crate) mod design;
@@ -90,6 +91,7 @@ enum Media {
 
 struct Source {
     kind: Media,
+    charset: charset::Charset,
     bytes: Vec<u8>,
 }
 
@@ -348,6 +350,7 @@ impl Tab {
         if bytes.len() > MAX_DOCUMENT {
             return Err(Problem::Limit);
         }
+        let ty = content_type;
         let content_type = content_type
             .split(';')
             .next()
@@ -364,8 +367,6 @@ impl Tab {
             || (content_type.is_empty() && (path.ends_with(".html") || path.ends_with(".htm")));
         let kind = if let Some(media) = resources::Preview::detect(&content_type, &path, &bytes) {
             Media::Preview(media)
-        } else if bytes.contains(&0) || core::str::from_utf8(&bytes).is_err() {
-            Media::Binary
         } else if html {
             Media::Html
         } else if content_type.is_empty()
@@ -376,8 +377,26 @@ impl Tab {
         } else {
             Media::Binary
         };
-        self.source = Some(Source { bytes, kind });
-        self.parse()
+        let charset = if matches!(kind, Media::Html | Media::Text) {
+            charset::Charset::document(&bytes, ty, html)
+        } else {
+            Default::default()
+        };
+        self.source = Some(Source {
+            bytes,
+            kind,
+            charset,
+        });
+        let result = self.parse();
+        // Preserve the exact original payload for saving, including a
+        // binary response erroneously labelled as text by its server.
+        if matches!(result, Err(Problem::Binary))
+            && let Some(source) = &mut self.source
+            && matches!(source.kind, Media::Html | Media::Text)
+        {
+            source.kind = Media::Binary;
+        }
+        result
     }
 
     fn parse(&mut self) -> Result<(), Problem> {
@@ -395,13 +414,17 @@ impl Tab {
                     .preview(media, &self.history[self.current], &source.bytes)?;
             return Ok(());
         }
-        let text = core::str::from_utf8(&source.bytes).map_err(|_| Problem::Binary)?;
-        let text = text.trim_start_matches('\u{feff}');
+        if source.kind == Media::Binary {
+            return Err(Problem::Binary);
+        }
+        let text = source.charset.read(&source.bytes, MAX_DOCUMENT)?;
         self.document = match source.kind {
-            Media::Html => Document::html(text, self.prefs.css)?,
-            Media::Text => Document::plain(text),
+            Media::Html => Document::html(&text, self.prefs.css)?,
+            Media::Text => Document::plain(&text),
             Media::Binary | Media::Preview(_) => return Err(Problem::Binary),
         };
+        drop(text);
+        self.document.charset = source.charset;
         if source.kind == Media::Html {
             self.session.configure(&self.document, self.prefs.scripts);
             self.resources

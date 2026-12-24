@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check live HLS, finite HLS or WebM on a private site in desktop or phone QEMU.
+"""Check live HLS, finite HLS, DASH or WebM on a private site in desktop or phone QEMU.
 
 Pillow verifies the actual framebuffer. The disposable WAV sink is inspected
 while QEMU runs and discarded with the guest disk. No host speaker is used.
@@ -60,6 +60,22 @@ FRAMES = {
                       "056049042e18353d1d2c43332a2b44325e0001152a00143e003e3d0000003e29"
                       "003b2c1027743f15b3010355511f4587305234822502a7920196951245368573"),
 }
+
+
+def dash_site():
+    """Serve two AVC and three AAC fragments from independent fMP4 files."""
+    root = FIXTURES.parent / "dash"
+    values = {
+        "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", b"playlist.mpd")),
+        "/v/playlist.mpd": ("application/dash+xml", (root / "playlist.mpd").read_bytes()),
+    }
+    # The first video group needs more than one AAC fragment. Holding the
+    # final AAC body proves the playable prefix is not waiting for EOF.
+    for name in ["init-0", "init-1", "part-0-1", "part-1-1", "part-1-2", "part-0-2", "part-1-3"]:
+        kind = "audio" if name.split("-")[1] == "1" else "video"
+        path = name + ".m4s"
+        values["/v/" + path] = (kind + "/iso.segment", (root / path).read_bytes())
+    return values
 
 
 def master_site():
@@ -356,6 +372,8 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--webm", choices=("vp8", "vp9"),
                         help="check a direct WebM clip with Opus instead of HLS")
+    source.add_argument("--dash", action="store_true",
+                        help="pair AVC and AAC from separate DASH representations")
     source.add_argument("--master", action="store_true",
                         help="choose an affordable HLS rendition before requesting segments")
     source.add_argument("--live", action="store_true",
@@ -367,7 +385,7 @@ def main():
                         help="require the first frame while the final HTTP body is incomplete")
     args = parser.parse_args()
     if (args.webm or args.live) and args.progressive:
-        parser.error("--progressive applies to finite HLS only")
+        parser.error("--progressive applies to finite HLS and DASH only")
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         server.kind = (args.webm.upper() + "/Opus") if args.webm else "HLS"
         server.adaptive = args.adaptive
@@ -375,6 +393,9 @@ def main():
         if args.live:
             server.kind = "live HLS"
             server.responses = live_site()
+        elif args.dash:
+            server.kind = "MPEG-DASH"
+            server.responses = dash_site()
         elif args.adaptive:
             server.kind = "adaptive HLS"
             server.responses = adaptive_site()

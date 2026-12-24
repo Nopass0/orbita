@@ -96,6 +96,43 @@ impl DecodeJob {
     }
 }
 
+/// One scheduling slice only. Decoders and packet caches belong to this
+/// temporary Movie. No stream is bound to the mixer and no AVC job runs.
+/// After 64 ms we discard all samples and retain just 32 quantized levels.
+pub(super) fn levels(movie: &Movie) -> Option<[u8; 32]> {
+    let _ = movie.audio_only?;
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    if !matches!(movie.audio.as_ref()?, super::pcm::Sound::Pcm(_)) {
+        let _ = DecodeJob {
+            tags: false,
+            stream: Stream::default(),
+            movie: movie.clone(),
+            index: None,
+            audio: Some(0),
+            revision: 0,
+        }
+        .run();
+    }
+    if !movie.has_audio() {
+        return None;
+    }
+    let mut track = movie.track(0., 1.)?;
+    track.coarsen();
+    let mut out = [0; 32];
+    for level in &mut out {
+        let mut average = 0u32;
+        // 24 frames sampled at a quarter of 48 kHz give two milliseconds.
+        for _ in 0..24 {
+            let Some([left, right]) = track.next_sample() else {
+                break;
+            };
+            average += u32::from(left.unsigned_abs().max(right.unsigned_abs()));
+        }
+        *level = libm::sqrtf(average as f32 / 12.) as u8;
+    }
+    out.iter().any(|&v| v > 0).then_some(out)
+}
+
 #[derive(Default)]
 pub(super) struct Pipeline {
     pub(super) want_tags: bool,

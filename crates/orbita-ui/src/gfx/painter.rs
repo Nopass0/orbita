@@ -485,6 +485,38 @@ impl Painter {
         });
     }
 
+    /// The symbol floats just below the glass. Retain a fixed tile, hit box,
+    /// shadow and atlas entry while its interior moves fractionally.
+    pub(crate) fn glass_symbol(&mut self, rect: Rect, radius: f32, fallback: Color, strength: f32,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
+        let pos = self.frame.instances.len();
+        self.bitmap_card(rect, radius, fallback, source);
+        if strength < 0.001 || self.frame.previews.last().is_none_or(|p| p.position != pos) {
+            return;
+        }
+        let dev = self.map_rect(rect);
+        let side = dev.w.min(dev.h);
+        let mut direction = Vec2::ZERO;
+        if let Some(sky) = self.sky {
+            direction = sky.sub(Vec2::new(-0.62, -0.785)).scale(0.88);
+        }
+        if let Some((at, level)) = self.illumination {
+            let d = at.scale(self.scale).sub(dev.center()).scale(1. / side);
+            let k = (1. - d.length() * 1.32).max(0.);
+            let pressure = k * (2. - k) * level;
+            direction = direction.add(Vec2::new(d.x * 2.8, d.y * 2.8 + 0.18).scale(pressure));
+        }
+        // A single distant pointer leaves the other sprites exactly at rest.
+        if direction == Vec2::ZERO { return; }
+        let reach = (side * 0.042).min(self.cur_k() * 3.4) * strength;
+        let drift = direction.scale(reach / direction.length().max(1.));
+        let stable = |v: f32| {
+            let n = math::round(v * 64.);
+            if n == 0. { 0. } else { n / 64. }
+        };
+        self.frame.instances[pos].uv = [stable(drift.x), stable(drift.y), 0., 0.];
+    }
+
     /// Present a full-resolution media frame. Unlike a card this is one
     /// frame of a changing stream. Its extent preserves the source aspect.
     pub(crate) fn media_frame(&mut self, owner:u64, r:Rect, identity:usize,

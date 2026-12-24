@@ -326,8 +326,16 @@ impl Session {
             ""
         };
         let snapshot = p.stores.open(url);
-        let env = serde_json::to_string(&(url, view, p.rects(), self.now, true, snapshot))
-            .map_err(|_| Fault::Capacity)?;
+        let env = serde_json::to_string(&(
+            url,
+            view,
+            p.rects(),
+            self.now,
+            true,
+            snapshot,
+            p.doc.charset.name(),
+        ))
+        .map_err(|_| Fault::Capacity)?;
         let init = format!("[0,{rows},{}", &env[1..]);
         if init.len() > orbita_js::MESSAGE_BYTES {
             return Err(Fault::Capacity);
@@ -432,7 +440,7 @@ impl Session {
         let reply = r
             .replies
             .pop_front()
-            .map(|m| (m.id, m.status, m.url, m.mime, m.text));
+            .map(|m| (m.id, m.status, m.url, m.mime, m.text, m.binary));
         let data = (
             3,
             self.now,
@@ -504,6 +512,13 @@ impl Session {
                 }
                 if r.blocking() {
                     return Ok(Poll::Pending);
+                }
+                // The final stylesheet (including @import) can arrive in
+                // this very poll. Wait for the renderer to commit new boxes
+                // before exposing geometry to author JS. Headless loads do
+                // not have a previous layout to invalidate.
+                if p.doc.needs_layout() && !p.layout.boxes.is_empty() {
+                    return Ok(Poll::Ready(None));
                 }
                 self.start(sys, r, p)?;
             } else if !self.next(r, p)? {

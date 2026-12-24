@@ -2,29 +2,41 @@
 // Keep only lists with active listeners, with a limit independent of the
 // number of transient query objects a script creates.
 const observations = new Set();
+const probeStyle=win.__orbitaStyle;
+delete win.__orbitaStyle;
 function mediaMatches(query) {
-    return query.split(",").some(group => {
-        group=group.toLowerCase().trim();
-        const negate=group.startsWith("not ");
-        const active=group.replace(/^(?:not|only)\s+/,"").split(/\s+and\s+/).every(part=>{
-            const match=/^\(\s*([\w-]+)\s*:\s*([\w.-]+)\s*\)$/.exec(part);
-            if (!match) return /^(all|screen)$/.test(part.trim());
-            const [,key,v]=match;
-            if (key==="prefers-color-scheme") return (env[2]?"dark":"light")===v;
-            if (key==="prefers-reduced-motion") return (env[4]?"reduce":"no-preference")===v;
-            if (key==="pointer" || key==="any-pointer") return (env[3]?"coarse":"fine")===v;
-            if (key==="hover" || key==="any-hover") return (env[3]?"none":"hover")===v;
-            if (key==="orientation") return (env[0]>env[1]?"landscape":"portrait")===v;
-            const compare=(n,target)=>key.startsWith("min-")?n>=target:key.startsWith("max-")?n<=target:Math.abs(n-target)<0.001;
-            if (/^((min|max)-)?(width|height)$/.test(key) && /^(\d*\.)?\d+(px|rem|em)?$/.test(v))
-                return compare(env[key.endsWith("width")?0:1],parseFloat(v)*(v.endsWith("em")?16:1));
-            if (/^((min|max)-)?resolution$/.test(key) && /^(\d*\.)?\d+(x|dppx|dpi|dpcm)$/.test(v))
-                return compare(win.devicePixelRatio,parseFloat(v)*(v.endsWith("dpi")?1/96:v.endsWith("dpcm")?2.54/96:1));
-            return false;
-        });
-        return active!==negate;
-    });
+    if (!query.trim()) return true;
+    const flags=(env[2]?1:0)|(env[3]?2:0)|(env[4]?4:0);
+    return query.length<=1024 && probeStyle(query,flags,env[0],env[1],env[6]||100);
 }
+const CSS={
+    supports(key,value) {
+        if(arguments.length===0) throw new TypeError("Expected CSS condition");
+        let condition=string(key);
+        if(arguments.length>1) {
+            if(!/^[-_a-zA-Z][-_a-zA-Z0-9]*$/.test(condition)) return false;
+            condition="("+condition+":"+string(value)+")";
+        } else if(/^[-_a-zA-Z][-_a-zA-Z0-9]*\s*:/.test(condition.trim())) {
+            condition="("+condition+")";
+        }
+        return condition.length<=1024 && probeStyle(condition,8,0,0,0);
+    },
+    escape(value) {
+        const text=string(value);
+        let encoded="";
+        for(let i=0;i<text.length;i++) {
+            const c=text.charCodeAt(i);
+            if(!c) encoded+="\uFFFD";
+            else if(c<32 || c===127 || c>=48&&c<=57&&(i===0||i===1&&text[0]==="-"))
+                encoded+="\\"+c.toString(16)+" ";
+            else if(c===45 && text.length===1) encoded+="\\-";
+            else if(c>=128||c===45||c===95||c>=48&&c<=57||c>=65&&c<=90||c>=97&&c<=122) encoded+=text[i];
+            else encoded+="\\"+text[i];
+        }
+        return encoded;
+    }
+};
+win.CSS=CSS;
 class MediaQueryListEvent extends Event {
     constructor(type,init={}) { super(type,init); this.matches=!!init.matches; this.media=init.media??""; }
 }

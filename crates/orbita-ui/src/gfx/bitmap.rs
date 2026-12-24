@@ -292,7 +292,7 @@ impl BitmapWallpaper {
         &self, target: &mut [u32], viewport: (usize, usize, usize),
         card:[i32;4], clip:[i32;4], radius:u16,
     ) -> bool {
-        self.blit_faded_preview(target, viewport, card, clip, radius, 1., None)
+        self.blit_faded_preview(target, viewport, card, clip, radius, 1., None, [0.; 2])
     }
 
     pub(super) fn blit_faded_preview(
@@ -304,6 +304,7 @@ impl BitmapWallpaper {
         radius: u16,
         opacity: f32,
         rounded_clip: Option<(&super::Instance, usize)>,
+        drift: [f32; 2],
     ) -> bool {
         let alpha = (opacity.clamp(0.,1.)*256. + 0.5) as u32;
         if alpha == 0 { return false; }
@@ -330,7 +331,7 @@ impl BitmapWallpaper {
         let radius = usize::from(radius).min(w / 2).min(h / 2);
         let scale = (w as f32 / self.width as f32).max(h as f32 / self.height as f32);
         let mut inner=y0..y0;
-        if alpha==256 && self.opaque && ((w,h)==self.dimensions() || x1-x0>=96) {
+        if alpha==256 && self.opaque && drift == [0.; 2] && ((w,h)==self.dimensions() || x1-x0>=96) {
             let mut low=y0.max(y+radius as i32);
             let mut high=y1.min(bottom-radius as i32);
             if let Some((inst,start))=rounded_clip{
@@ -366,13 +367,13 @@ impl BitmapWallpaper {
             large.as_mut_slice()
         };
         for (px,cache) in (x0..x1).zip(xs.iter_mut()) {
-            let (left,right,weight)=sample_axis((px-x) as usize,w,self.width,scale);
+            let (left,right,weight)=sample_position((px-x) as f32 - drift[0],w,self.width,scale);
             *cache=(left as u16,right as u16,weight as u16);
         }
         let mut written = !inner.is_empty();
         for py in (y0..inner.start).chain(inner.end..y1) {
             let local_y = (py - y) as usize;
-            let (top, bottom, wy) = sample_axis(local_y, h, self.height, scale);
+            let (top, bottom, wy) = sample_position(local_y as f32 - drift[1], h, self.height, scale);
             let a = &self.pixels[top * self.width..][..self.width];
             let b = &self.pixels[bottom * self.width..][..self.width];
             let row = py as usize * stride;
@@ -459,7 +460,12 @@ fn corner_weight(x: usize, y: usize, width: usize, height: usize, radius: usize)
 
 /// Converts a target pixel center to a clamped source pair plus fixed-point weight.
 fn sample_axis(p: usize, dest: usize, src: usize, scale: f32) -> (usize, usize, u32) {
-    let center = (p as f32 + 0.5 - dest as f32 * 0.5) / scale + src as f32 * 0.5 - 0.5;
+    sample_position(p as f32, dest, src, scale)
+}
+
+#[inline]
+fn sample_position(p: f32, dest: usize, src: usize, scale: f32) -> (usize, usize, u32) {
+    let center = (p + 0.5 - dest as f32 * 0.5) / scale + src as f32 * 0.5 - 0.5;
     let c = center.clamp(0.0, (src - 1) as f32);
     let left = c as usize;
     (left, (left + 1).min(src - 1), ((c - left as f32) * 256.0) as u32)
@@ -659,8 +665,29 @@ mod tests {
         assert_eq!(panel,[0xff0000ff,0xff00807f,0xff00ff00]);
         assert_eq!(atlas,[0,0x80008000,0xff00ff00]);
         assert_eq!(over(atlas[1],0xff0000ff),panel[1]);
-        assert!(icon.blit_faded_preview(&mut panel,(3,1,3),[0,0,3,1],[1,0,2,1],0,0.5,None));
+        assert!(icon.blit_faded_preview(&mut panel,(3,1,3),[0,0,3,1],[1,0,2,1],0,0.5,None,[0.; 2]));
         assert_eq!(panel,[0xff0000ff,0xff00a05f,0xff00ff00]);
+    }
+
+    #[test]
+    fn symbol_drift_moves_premultiplied_ink_without_moving_the_mask() {
+        let mut pixels = alloc::vec![0u32; 25];
+        pixels[2 * 5 + 2] = 0xffffffff;
+        let image = BitmapWallpaper {width: 5, height: 5, pixels, opaque: false};
+        let mut all = [0u32; 25];
+        let draw = |buf: &mut [u32], clip| {
+            image.blit_faded_preview(buf,(5,5,5),[0,0,5,5],clip,1,1.,None,[0.5,-0.5])
+        };
+        assert!(draw(&mut all,[0,0,5,5]));
+        for (i,px) in all.iter().enumerate() {
+            let expected = if [7,8,12,13].contains(&i) { 0x40404040 } else { 0 };
+            assert_eq!(*px,expected);
+        }
+        let mut split = [0u32; 25];
+        for clip in [[0,0,3,5],[3,0,5,5]] {
+            assert!(draw(&mut split,clip));
+        }
+        assert_eq!(all,split);
     }
 
     #[test]

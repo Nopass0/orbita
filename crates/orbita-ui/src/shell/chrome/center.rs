@@ -322,7 +322,7 @@ fn sound(d: &mut Desktop, p: &Panel) {
         t.stroke_subtle,
     );
     let btn = Rect::new(r.x + 5., y - 21., 42., 42.);
-    let pcm = d.settings.mixer.pcm;
+    let pcm = d.settings.mixer.volume_supported();
     let label = d.settings.mixer.device(l);
     let hit = if pcm {
         btn
@@ -332,10 +332,17 @@ fn sound(d: &mut Desktop, p: &Panel) {
     let resp = d.ui.interact(id("center-audio"), hit);
     if resp.hovered {
         d.ui.cursor = CursorKind::Hand;
-        d.ui.show_tooltip(l.text("Настройки звука", "Sound settings"), hit);
+        d.ui.show_tooltip(
+            &format!("{} · {label}", l.text("Настройки звука", "Sound settings")),
+            hit,
+        );
     }
     d.ui.icon(
-        Icon::IVolume,
+        if d.settings.mixer.available() && d.settings.output_enabled() {
+            Icon::IVolume
+        } else {
+            Icon::IMute
+        },
         btn.inset(10.),
         if resp.hovered { t.accent_text } else { t.ink },
     );

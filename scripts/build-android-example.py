@@ -22,6 +22,7 @@ EXAMPLES = {
     "counter": ("Counter", "CounterActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
+    "basket": ("Basket", "BasketActivity"),
 }
 
 
@@ -48,9 +49,12 @@ def build(tools, output, verify_only=False, example="counter"):
             "java", "-m", "jdk.compiler/com.sun.tools.javac.Main")
         run(*compiler, "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
+        classes_dir = root / "dev/orbita" / source.name
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example == "basket"
+                       else [classes_dir / f"{name}.class"])
         run("java", "-Xmx240m", "-cp", tools / "r8.jar", "com.android.tools.r8.D8",
             "--min-api", "26", "--lib", tools / "android.jar", "--output", root,
-            root / "dev/orbita" / source.name / f"{name}.class")
+            *dex_classes)
         with zipfile.ZipFile(app, "a") as apk:
             apk.writestr(zipfile.ZipInfo("classes.dex"), (root / "classes.dex").read_bytes(),
                          compress_type=zipfile.ZIP_DEFLATED)
@@ -69,6 +73,8 @@ if __name__ == "__main__":
                          help="compile Integer with Android XML resources")
     samples.add_argument("--words", action="store_const", dest="example", const="words",
                          help="compile Words with Android EditText")
+    samples.add_argument("--basket", action="store_const", dest="example", const="basket",
+                         help="compile Basket with helper classes, a scrolling list and long press")
     parser.set_defaults(example="counter")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--verify-only", action="store_true", help="verify an existing --out APK")

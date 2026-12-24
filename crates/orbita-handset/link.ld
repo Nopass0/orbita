@@ -34,6 +34,10 @@ SECTIONS
     . = ALIGN(2M);
     __guard = .;
     .stack (NOLOAD) : {
+        /* Cores 1..3 each have an unmapped 2 MiB guard and a separate
+           2 MiB stack. The primary stack is above all three. */
+        . += 12M;
+        __main_guard = .;
         . += 2M; /* unmapped guard page */
         . += 8M;
         __stack_top = .;

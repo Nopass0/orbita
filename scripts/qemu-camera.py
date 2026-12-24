@@ -286,6 +286,14 @@ def portrait(qmp, out, root, reader, source):
     helpers = runpy.run_path(str(Path(__file__).with_name("qemu-mobile.py")))
     phone = helpers["Phone"](qmp, out, root)
     _, _, _, persisted = actions(qmp, out, root, reader, "camera")
+    verify_portrait(phone, source, persisted, out, helpers)
+    text = phone.log.read_text(errors="replace")
+    if text.count("UEFI entry reached") != 1 or "photo offloaded to AP worker" not in text:
+        raise RuntimeError("guest restarted or failed to submit asynchronous decode")
+
+
+def verify_portrait(phone, source, persisted, out, helpers):
+    """Same touch-only capture workflow on both mobile CPU architectures."""
     home = phone.frame("camera-home")
     if source.requests:
         raise RuntimeError("camera started before the shortcut was tapped")
@@ -296,8 +304,8 @@ def portrait(qmp, out, root, reader, source):
         return all(min(data[3*(480*y+x):3*(480*y+x)+3]) >= 192
                    for y in (922, 932, 942) for x in (225, 240, 255))
 
-    def record_button(data):
-        p = 3 * (480 * 932 + 240)
+    def record_button(data, x=240):
+        p = 3 * (480 * 932 + x)
         r, g, b = data[p:p+3]
         return r > 185 and g < 130 and b < 130
 
@@ -312,8 +320,10 @@ def portrait(qmp, out, root, reader, source):
     moving = len(source.requests)
     source.motion = True
     source.wait(moving + 8, phone.log)
-    phone.settle(2)
-    phone.frame("camera-record", record_button)
+    # The live image never settles. Require the smaller red stop square
+    # instead of a second screenshot of the round start control.
+    phone.frame("camera-record", lambda frame: record_button(frame)
+                and not record_button(frame, 216) and not record_button(frame, 264))
     source.report("motion", moving)
     # Swiping home stops capture, commits the accepted clip and releases
     # the camera port. The regular Photos shortcut must not reconnect it.
@@ -326,13 +336,24 @@ def portrait(qmp, out, root, reader, source):
     count = len(source.requests)
     phone.tap(185, 330)
     phone.settle(2)
-    phone.frame("camera-library", lambda frame: helpers["fraction"](
-        frame, home, helpers["GRID"]) > 0.25)
+    def loaded(data):
+        # The home transition also changes most of GRID. Wait for both
+        # thumbnails, and for the full-size window to cover the bottom corners.
+        def rgb(x, y):
+            pos = (480 * y + x) * 3
+            return data[pos:pos + 3]
+        if max(rgb(6, 1010) + rgb(473, 1010)) > 54:
+            return False
+        for left in (6, 163):
+            colors = [rgb(left + x, y) for y in range(148, 265, 12)
+                      for x in range(14, 140, 12)]
+            if sum(max(c) - min(c) >= 65 for c in colors) < len(colors) // 2:
+                return False
+        return helpers["fraction"](data, home, helpers["GRID"]) > 0.25
+
+    phone.frame("camera-library", loaded)
     if len(source.requests) != count or source.error:
         raise RuntimeError(f"hidden camera requested another frame or failed: {source.error}")
-    text = phone.log.read_text(errors="replace")
-    if text.count("UEFI entry reached") != 1 or "photo offloaded to AP worker" not in text:
-        raise RuntimeError("guest restarted or failed to submit asynchronous decode")
     print(f"verified touch-only launch, capture, mode swipe, auto-stop and library after {count} requests")
 
 

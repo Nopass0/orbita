@@ -1,17 +1,22 @@
-//! Direct videos and HLS share the document's network permissions. The AP
+//! Direct videos, HLS and DASH share the document's network permissions. The AP
 //! gets immutable bytes only. Dropping a playlist also drops its work slot,
 //! so a late reply cannot replace a newer source in the same DOM element.
 mod adapt;
 mod options;
 use super::{Document, Embedded, MAX_VIDEO, Request, Resources, Role, Surface, SystemPort, Work};
-use crate::apps::video::hls::{Manifest, Prefix, Variants};
+use crate::apps::video::{
+    dash::Plan,
+    hls::{Manifest, Prefix, Variants},
+};
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use core::task::Poll;
 pub(in crate::apps::browser) use options::Quality;
 
+#[derive(Default)]
 pub(super) struct Playlist {
     pub(super) key: u32,
     pub(super) urls: VecDeque<String>,
+    dash: Option<Plan>,
     variants: Option<Variants>,
     quality: adapt::Adapt,
     selection: options::Selection,
@@ -28,15 +33,9 @@ impl Playlist {
     pub(super) fn single(request: Request, bytes: Vec<u8>) -> Self {
         Self {
             key: request.key,
-            urls: VecDeque::new(),
-            mapped: false,
-            variants: None,
-            seconds: 0.,
-            quality: adapt::Adapt::default(),
-            selection: options::Selection::default(),
-            chunks: Vec::new(),
             bytes: bytes.len(),
             pending: Some((request, Work::new(move |_| Prefix::complete(bytes)))),
+            ..Self::default()
         }
     }
 
@@ -45,13 +44,8 @@ impl Playlist {
             key,
             urls,
             mapped: manifest.mapped,
-            variants: None,
             seconds: manifest.seconds,
-            quality: adapt::Adapt::default(),
-            selection: options::Selection::default(),
-            chunks: Vec::new(),
-            bytes: 0,
-            pending: None,
+            ..Self::default()
         }
     }
 
@@ -60,13 +54,7 @@ impl Playlist {
             key,
             urls: VecDeque::from([variants.first()]),
             variants: Some(variants),
-            mapped: false,
-            seconds: 0.,
-            quality: adapt::Adapt::default(),
-            selection: options::Selection::default(),
-            chunks: Vec::new(),
-            bytes: 0,
-            pending: None,
+            ..Self::default()
         }
     }
 
@@ -80,6 +68,15 @@ impl Playlist {
         }
         self.bytes += bytes.len();
         self.chunks.push(Arc::new(bytes));
+        if let Some(plan) = &self.dash {
+            let Some(window) = plan.ready(self.chunks.len()) else {
+                return !self.urls.is_empty();
+            };
+            let parts = self.chunks.clone();
+            let token = Request::local(request.key, Role::Part, request.url.clone());
+            self.pending = Some((token, Work::new(move |_| window.index(&parts))));
+            return true;
+        }
         let mapped = self.mapped;
         if mapped && self.chunks.len() == 1 || self.replacing() && !self.urls.is_empty() {
             return true;
@@ -92,12 +89,41 @@ impl Playlist {
 }
 
 impl Resources {
+    fn media_viewport(&self) -> (u32, u32) {
+        let page = self.viewport.unwrap_or_default();
+        let physical = |css: f32| (css * page.ratio.clamp(0.5, 4.)).clamp(1., 8192.) as u32;
+        (physical(page.width), physical(page.height))
+    }
+
+    pub(super) fn begin_dash(&mut self, key: u32, url: &str, body: &[u8]) -> bool {
+        let budget = MAX_VIDEO.min(super::TOTAL.saturating_sub(self.used));
+        let Some(mut plan) = Plan::parse(
+            body,
+            url,
+            self.media_viewport(),
+            budget,
+            &super::same_origin,
+        ) else {
+            return false;
+        };
+        if self.attempts + plan.urls.len() > super::REQUESTS {
+            return false;
+        }
+        self.attempts += plan.urls.len();
+        self.playlist = Some(Playlist {
+            key,
+            urls: core::mem::take(&mut plan.urls),
+            seconds: plan.seconds,
+            dash: Some(plan),
+            ..Playlist::default()
+        });
+        self.next_part()
+    }
+
     /// Master and child addresses are resolved relative to the final
     /// origin-checked response URL. Only one rendition level is allowed.
     pub(super) fn begin_playlist(&mut self, key: u32, url: &str, body: &[u8]) -> bool {
-        let page = self.viewport.unwrap_or_default();
-        let physical = |css: f32| (css * page.ratio.clamp(0.5, 4.)).clamp(1., 8192.) as u32;
-        let size = (physical(page.width), physical(page.height));
+        let size = self.media_viewport();
         if self.playlist.is_none()
             && let Some(variants) = Variants::parse(body, size, |s| super::same_origin(url, s))
         {
@@ -210,7 +236,9 @@ impl Resources {
             },
             // An access unit may end in the following segment. Only an
             // index accepted by the full parser is exposed to the player.
-            Ok(None) => !last && trial.is_none(),
+            Ok(None) => {
+                !last && trial.is_none() && self.playlist.as_ref().is_some_and(|s| s.dash.is_none())
+            }
             Err(_) => false,
         };
         if valid

@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "encoding.c"
+
 #define EXPORT(name) __attribute__((export_name(#name)))
 static const uint8_t bootstrap[] = {
 #include "browser.inc"
@@ -28,6 +30,25 @@ WEB(url) int resolve_url(const char *base, int base_len, const char *name,
 WEB(request) int request_module(const char *name, int length);
 WEB(receive) int receive_module(char *dst, int length,
                               char *url, int url_capacity);
+
+WEB(style) int style_test(const char *text, int length, int flags,
+                          int width, int height, int density);
+
+// Declarative CSS feature tests. The browser supplies a pure parser.
+// A query cannot see platform state beyond the page's own viewport.
+static JSValue probe_style(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc != 5 || !JS_IsString(argv[0])) return JS_FALSE;
+    int args[4] = {0};
+    for (int i = 0; i < 4; i++) {
+        if (JS_ToInt32(ctx, args + i, argv[i+1])) return JS_EXCEPTION;
+    }
+    size_t len = 0;
+    const char *text = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!text) return JS_EXCEPTION;
+    int answer = len <= 1024 && style_test(text, len, args[0], args[1], args[2], args[3]);
+    JS_FreeCString(ctx, text);
+    return JS_NewBool(ctx, answer);
+}
 
 // Match the host's UTF-8 byte quotas without running an interpreted JS
 // loop for every code point. This helper never leaves private Wasm memory.
@@ -183,6 +204,12 @@ int evaluate(uint32_t length, int mode) {
         if (installed >= 0)
             installed = JS_DefinePropertyValueStr(context, global, "__orbitaBytes",
                 JS_NewCFunction(context, string_bytes, "stringBytes", 1), JS_PROP_CONFIGURABLE);
+        if (installed >= 0)
+            installed = JS_DefinePropertyValueStr(context, global, "__orbitaStyle",
+                JS_NewCFunction(context, probe_style, "styleTest", 5), JS_PROP_CONFIGURABLE);
+        if (installed >= 0)
+            installed = JS_DefinePropertyValueStr(context, global, "__orbitaCodec",
+                JS_NewCFunction(context, web_codec, "webCodec", 2), JS_PROP_CONFIGURABLE);
         JS_FreeValue(context, global);
         if (installed < 0) return -1;
         value = JS_ReadObject(context, bootstrap, sizeof(bootstrap), JS_READ_OBJ_BYTECODE);

@@ -130,7 +130,7 @@ def exercise(vm, port, log, remote, tls_dir, peers):
                 assert piece and len(data) < 4096
                 data.extend(piece)
             assert data.startswith(b"GET " + expected + b" HTTP/1.1\r\nHost: 10.0.2.100:%d\r\n" % at)
-            assert b"Accept-Encoding: gzip, deflate\r\n" in data
+            assert b"Accept-Encoding: gzip, deflate, br\r\n" in data
             if at == 81:
                 peer.sendall(b"HTTP/1.1 302 Found\r\nLocation: //10.0.2.100:82/final?x=2#local\r\n"
                              b"Content-Length: 0\r\n\r\n")

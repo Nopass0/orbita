@@ -416,11 +416,13 @@ pub struct Look {
     pub icon_tone: u8,
     /// Artwork size in percent. The click and touch targets remain unchanged.
     pub icon_size: u8,
+    /// Only the phone home grid hides names. Search results always retain them.
+    pub hide_phone_labels: bool,
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { blur: 1.0, glass: 100, noise: true, animations: true, accent_cursor: false, icon_style: 0, icon_tone: 0, icon_size: 100 }
+        Look { blur: 1.0, glass: 100, noise: true, animations: true, accent_cursor: false, icon_style: 0, icon_tone: 0, icon_size: 100, hide_phone_labels: false }
     }
 }
 

@@ -35,7 +35,7 @@ pub(crate) struct Design {
     pub(super) range: f64,
     pub(super) travel: f32,
     pub(super) dim: f32,
-    pub(super) waveform: bool,
+    pub(in crate::apps) waveform: bool,
     pub(super) audio_width: f32,
     pub(in crate::apps) artwork: bool,
     pub(in crate::apps) metadata: bool,

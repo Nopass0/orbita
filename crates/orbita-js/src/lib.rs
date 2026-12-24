@@ -11,6 +11,8 @@ extern crate alloc;
 
 mod limits;
 mod modules;
+mod style;
+pub use style::{StyleQuery, StyleTest};
 
 use alloc::string::String;
 use core::task::Poll;
@@ -89,6 +91,8 @@ struct Host {
     unix_ns: u64,
     monotonic_ns: u64,
     exchange: modules::Exchange,
+    style: Option<StyleTest>,
+    probes: u16,
 }
 
 impl Drop for Host {
@@ -152,6 +156,7 @@ fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
     linker.func_wrap(wasi, "random_get", random)?;
     linker.func_wrap("orbita", "resolve", modules::resolve)?;
     linker.func_wrap("orbita", "url", modules::url)?;
+    linker.func_wrap("orbita", "style", style::probe)?;
     linker.func_wrap("orbita", "request", modules::request)?;
     linker.func_wrap("orbita", "receive", modules::receive)?;
     Ok(linker)
@@ -203,6 +208,13 @@ impl Realm {
         Self::with_pool(seed, &limits::TOTAL)
     }
 
+    /// Use the browser's own bounded CSS parser for media queries and
+    /// feature tests. There is no document, filesystem or transport handle.
+    pub fn with_styles(mut self, test: StyleTest) -> Self {
+        self.store.data_mut().style = Some(test);
+        self
+    }
+
     fn with_pool(
         seed: [u8; SEED_BYTES],
         pool: &'static core::sync::atomic::AtomicUsize,
@@ -219,6 +231,8 @@ impl Realm {
                 unix_ns: 0,
                 monotonic_ns: 0,
                 exchange: Default::default(),
+                style: None,
+                probes: 0,
             },
         );
         store.limiter(|s| &mut s.limits);
@@ -299,6 +313,7 @@ impl Realm {
             Mode::Value => self.startup_credit = None,
             _ => {}
         }
+        self.store.data_mut().probes = 512;
         self.script = matches!(mode, Mode::Script | Mode::Module);
         // A large external library and its small initializer can be separate
         // scripts. Carry forward only the unspent source allowance within

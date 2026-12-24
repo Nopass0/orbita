@@ -152,10 +152,15 @@ impl Profile {
             ]);
         }
         if self.enabled() {
+            command.args(["-device", "virtio-serial-pci,id=handset,max_ports=4"]);
+            self.attach_modem(command);
+        }
+    }
+
+    pub(super) fn attach_modem(self, command: &mut Command) {
+        if self.enabled() {
             command
                 .args([
-                    "-device",
-                    "virtio-serial-pci,id=handset,max_ports=4",
                     "-chardev",
                     "stdio,id=at,signal=off",
                     "-device",

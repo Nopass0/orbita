@@ -13,16 +13,20 @@ except ModuleNotFoundError:
 
 HERE = Path(__file__).resolve().parent
 IMAGE = "orbita-phone-arm64.Image"
-write_archive = runpy.run_path(str(HERE / "package-uefi.py"))["write_archive"]
+common = runpy.run_path(str(HERE / "package-uefi.py"))
 
 
 def assemble(output, kernel):
     """Use an explicit manifest. No saved volumes, firmware, debug logs or host paths."""
-    return write_archive(output, {
+    return common["write_archive"](output, {
         IMAGE: orbita_arm.image(kernel),
         "run.py": HERE / "orbita_arm.py",
         "orbita_disk.py": HERE / "orbita_disk.py",
         "orbita_devices.py": HERE / "orbita_devices.py",
+        "orbita_port.py": HERE / "orbita_port.py",
+        "orbita_sensors.py": HERE / "orbita_sensors.py",
+        "orbita_camera.py": HERE / "orbita_camera.py",
+        "camera.mjpg": b"".join(common["camera_frames"](common["DEMO"])),
         "README.txt": HERE / "arm-readme.txt",
     })
 

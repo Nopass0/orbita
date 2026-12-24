@@ -8,6 +8,7 @@ value. The server has no routes that return the result in static HTML.
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import runpy
 import threading
 import time
 
@@ -49,7 +50,7 @@ def route_event(step):
     return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
 
 
-def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False):
+def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False):
     server.seen = []
     server.sources = dict(SOURCES)
     server.posts = {}
@@ -60,6 +61,31 @@ def prepare(server, post, app=None, pictures=False, motion=False, suggestions=Fa
     server.layers = layers
     server.persistent = persistent
     server.channels = []
+    server.bootstrap = bootstrap
+    server.lit = lit
+    if bootstrap:
+        server.sources = {
+            "/boarding": ("text/html; charset=utf-8", (TEST_SITE / "boarding.html").read_bytes()),
+            "/styles/boarding.css": ("text/css", (TEST_SITE / "boarding.css").read_bytes()),
+            "/styles/ports.css": ("text/css", (TEST_SITE / "ports.css").read_bytes()),
+            "/vendor/bootstrap.min.css": ("text/css", (TEST_SITE / "vendor/bootstrap-5.3.9/bootstrap.min.css").read_bytes()),
+            "/layout/wide": ("text/plain", b"ack"),
+            "/layout/narrow": ("text/plain", b"ack"),
+            "/show/cedar": ("text/plain", b"ack"),
+        }
+    if lit:
+        if not bootstrap:
+            server.sources = {}
+        server.sources.update({
+            "/pier": ("text/html; charset=utf-8", (TEST_SITE / "pier.html").read_bytes()),
+            "/pier.mjs": ("text/javascript", (TEST_SITE / "pier.mjs").read_bytes()),
+            "/lit-html.js": ("text/javascript", (TEST_SITE / "vendor/lit-html-3.3.3/lit-html.js").read_bytes()),
+            "/tides.bin": ("application/octet-stream", (TEST_SITE / "tides.bin").read_bytes()),
+            "/tide/96": ("text/plain", b"ack"),
+            "/tide/501": ("text/plain", b"ack"),
+        })
+    if bootstrap or lit:
+        return
     if layers or persistent:
         server.sources = {
             "/breakwater": ("text/html; charset=utf-8", (TEST_SITE / "persistent.html").read_bytes()),
@@ -167,13 +193,28 @@ class Site(BaseHTTPRequestHandler):
 
     def serve(self):
         self.server.seen.append(self.path)
+        if getattr(self.server, "bootstrap", False) and self.path == "/boarding.css":
+            self.send_response(302)
+            self.send_header("Location", "/styles/boarding.css")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path not in self.server.sources:
             self.send_error(404)
             return
         content_type, body = self.server.sources[self.path]
+        compressed = getattr(self.server, "brotli", False) and self.path == "/pier.mjs"
+        if compressed:
+            accepted = self.headers.get("Accept-Encoding", "").lower().split(",")
+            if "br" not in [name.strip() for name in accepted]:
+                return self.send_error(406)
         self.send_response(200)
         self.send_header("Content-Type", content_type)
-        if self.path.endswith((".js", ".mjs", ".css")):
+        if compressed:
+            self.send_header("Content-Encoding", "br")
+            body = (TEST_SITE / "pier.mjs.br").read_bytes()
+            self.server.sent_brotli = True
+        elif self.path.endswith((".js", ".mjs", ".css")):
             self.send_header("Content-Encoding", "gzip")
             body = gzip.compress(body)
         self.send_header("Content-Length", str(len(body)))
@@ -280,26 +321,108 @@ def check_connections(qmp, server, key, command, capture, serial, base):
         raise RuntimeError("guest rebooted")
 
 
-def exercise(qmp, out, root, server, verifier):
+def check_lit(tap, server, command, capture, serial, base):
+    """Observe a binary reading and a retained Lit event binding in the native page."""
+    start = len(server.seen)
+    command(base + "/pier")
+    wait_for(server, "/tide/96", serial, timeout=130)
+    gui["wait_for_gui_cycles"](serial, 4)
+    low = capture("ebb")
+    require_area(low, (22, 103, 102), 6000)
+    tap(*button_center(low, (54, 65, 136)))
+    wait_for(server, "/tide/501", serial)
+    gui["wait_for_gui_cycles"](serial, 5)
+    require_area(capture("flood"), (24, 75, 136), 6000)
+    expected = ["/pier", "/pier.mjs", "/lit-html.js", "/tides.bin", "/tide/96", "/tide/501"]
+    if server.seen[start:] != expected or serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError(f"unexpected component lifecycle {server.seen[start:]!r}")
+    if server.brotli:
+        if not server.sent_brotli:
+            raise RuntimeError("Brotli was not negotiated")
+        print("verified a Brotli ES module followed by a gzip import")
+    print("verified lit-html 3.3.3, custom element, inert template, binary fetch and click update")
+    return expected
+
+
+def exercise(qmp, out, root, server, verifier, portrait=False):
     serial = root / "serial.log"
-    gui["wait_ready"](serial, "software", 100)
-    gui["wait_for_gui_cycles"](serial, 1)
-    phone = "phone shell ready" in serial.read_text(errors="replace")
-    if phone:
-        enable_developer(qmp, serial)
+    key, command, capture, persisted = actions(qmp, out, root, verifier, "web")
+    if portrait:
+        mobile = runpy.run_path(str(Path(__file__).with_name("qemu-mobile.py")))
+        handset = mobile["Phone"](qmp, out, root)
+        phone = True
+        tap = handset.tap
+
+        def capture(name):
+            handset.settle(2)
+            return mobile["WIDTH"], mobile["HEIGHT"], handset.frame("web-" + name)
+
+        # Open the app through its launcher icon with developer mode off.
+        tap(78, 360)
+        handset.settle(2)
+        # The launcher icon overlaps the route button on the narrow
+        # page. Rest the tablet over the status bar before checking
+        # the base Bootstrap color independently of its hover style.
+        handset.move(24, 18)
+    else:
+        gui["wait_ready"](serial, "software", 100)
+        gui["wait_for_gui_cycles"](serial, 1)
+        phone = "phone shell ready" in serial.read_text(errors="replace")
+        if phone:
+            enable_developer(qmp, serial)
+
+        def tap(x, y):
+            touch(qmp, x, y)
+
+        key("ctrl", "alt", "t")
+        gui["wait_for_gui_cycles"](serial, 2)
+        command("open browser")
     if server.pictures:
         picture = "cove.svg" if phone else "ridge.svg"
         confirmed = "/ready/" + picture
         server.sources["/" + picture] = ("image/svg+xml", (TEST_SITE / picture).read_bytes())
         server.sources[confirmed] = ("text/plain", b"ack")
-    key, command, capture, persisted = actions(qmp, out, root, verifier, "web")
     base = f"http://10.0.2.2:{server.server_port}"
-    key("ctrl", "alt", "t")
-    gui["wait_for_gui_cycles"](serial, 2)
-    command("open browser")
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if server.lit and not server.bootstrap:
+        check_lit(tap, server, command, capture, serial, base)
+        return
+    if server.bootstrap:
+        command(base + "/boarding")
+        mode = "/layout/narrow" if phone else "/layout/wide"
+        wait_for(server, mode, serial, timeout=160)
+        gui["wait_for_gui_cycles"](serial, 4)
+        screen = capture("boarding")
+        require_area(screen, (17, 73, 105), 4400)
+        tap(*button_center(screen, (13, 110, 253)))
+        wait_for(server, "/show/cedar", serial)
+        gui["wait_for_gui_cycles"](serial, 4)
+        require_area(capture("selected"), (20, 104, 87), 4000)
+        key("ctrl", "d")
+        persisted(".orbita-bookmarks", (base + "/routes/cedar").encode())
+        # Open a fresh tab, expose both cards and touch the miniature
+        # rendered from real page geometry. No extra navigation is needed.
+        key("ctrl", "t")
+        gui["wait_for_gui_cycles"](serial, 3)
+        capture("pinned")
+        extra = check_lit(tap, server, command, capture, serial, base) if server.lit else []
+        key("ctrl", "shift", "a")
+        gui["wait_for_gui_cycles"](serial, 5)
+        overview = capture("overview")
+        require_area(overview, (17, 73, 105), 740)
+        tap(*button_center(overview, (17, 73, 105), covered=True))
+        gui["wait_for_gui_cycles"](serial, 4)
+        require_area(capture("resumed"), (20, 104, 87), 4000)
+        expected = ["/boarding", "/boarding.css", "/styles/boarding.css", "/styles/ports.css",
+                    "/vendor/bootstrap.min.css", mode, "/show/cedar"] + extra
+        if sorted(server.seen) != sorted(expected):
+            raise RuntimeError(f"unexpected requests on Bootstrap page {server.seen!r}")
+        if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+            raise RuntimeError("guest rebooted")
+        print(f"verified Bootstrap 5.3.9 {mode}, nested CSS, redirected imports, style probes, click, saved URL and retained tab preview")
+        return
     if server.persistent:
         check_connections(qmp, server, key, command, capture, serial, base)
         return
@@ -345,7 +468,7 @@ def exercise(qmp, out, root, server, verifier):
             # ornament is above. Only one of the three may consume the tap.
             before = button_center(reopened, (156, 57, 95), covered=True)
             old_heading = button_center(reopened, (25, 60, 101))
-            touch(qmp, *before)
+            tap(*before)
             wait_for(server, "/scrolled", serial)
             gui["wait_for_gui_cycles"](serial, 3)
             scrolled = capture("scrolled")
@@ -353,7 +476,7 @@ def exercise(qmp, out, root, server, verifier):
             new_heading = button_center(scrolled, (25, 60, 101))
             if max(abs(a - b) for a, b in zip(before, after)) > 3 or old_heading[1] - new_heading[1] < 136:
                 raise RuntimeError(f"wrong fixed or sticky position {before}, {after}, {old_heading}, {new_heading}")
-            touch(qmp, *after)
+            tap(*after)
             wait_for(server, "/chosen", serial)
             capture("chosen")
             key("ctrl", "d")
@@ -374,28 +497,28 @@ def exercise(qmp, out, root, server, verifier):
         wait_for(server, "/harbor-ready", serial, timeout=160)
         initial = capture("ready")
         before = button_center(initial, (6, 124, 108))
-        touch(qmp, *button_center(initial, (47, 82, 126)))
+        tap(*button_center(initial, (47, 82, 126)))
         wait_for(server, "/harbor-changed", serial)
         gui["wait_for_gui_cycles"](serial, 2)
         changed = capture("changed")
         after = button_center(changed, (185, 45, 83))
         if abs(after[0] - before[0] - 118) > 4 or abs(after[1] - before[1]) > 4:
             raise RuntimeError(f"unexpected painted animation displacement {before!r} -> {after!r}")
-        touch(qmp, *button_center(changed, (105, 66, 154)))
+        tap(*button_center(changed, (105, 66, 154)))
         wait_for(server, "/harbor-arrived", serial)
     elif server.pictures:
         wait_for(server, confirmed, serial, timeout=160)
         first = capture("ready")
         require_area(first, (195, 51, 80), 400)
         require_area(first, (49, 143, 153) if phone else (136, 99, 119), 1200)
-        touch(qmp, *button_center(first, (19, 105, 97)))
+        tap(*button_center(first, (19, 105, 97)))
         wait_for(server, "/saved", serial)
     elif server.app:
         # No HTML endpoint exists at either of the pushed URLs. Reloading
         # the document instead of dispatching popstate will fail the test.
         wait_for(server, route_event(1), serial, timeout=240)
         first = capture("ready")
-        touch(qmp, *button_center(first, (1, 114, 173)))
+        tap(*button_center(first, (1, 114, 173)))
         wait_for(server, route_event(2), serial)
         capture("changed")
         key("alt", "left")
@@ -406,10 +529,10 @@ def exercise(qmp, out, root, server, verifier):
     else:
         wait_for(server, "/ready?mean=22.5", serial)
         first = capture("ready")
-        touch(qmp, *button_center(first, (3, 120, 110)))
+        tap(*button_center(first, (3, 120, 110)))
         wait_for(server, "/ready?value=64", serial)
         updated = capture("changed")
-        touch(qmp, *button_center(updated, (100, 53, 173)))
+        tap(*button_center(updated, (100, 53, 173)))
         wait_for(server, server.final, serial)
     result = capture("result")
     if server.motion:
@@ -443,16 +566,29 @@ def main():
     scenario.add_argument("--motion", action="store_true", help="check keyframes and DOM observers")
     scenario.add_argument("--suggestions", action="store_true", help="check local URL completion and a saved shortcut")
     scenario.add_argument("--layers", action="store_true", help="check local URL completion with fixed and sticky layers")
+    scenario.add_argument("--bootstrap", action="store_true", help="check Bootstrap, CSS imports, support and media tests")
+    scenario.add_argument("--lit", action="store_true", help="check autonomous elements and binary responses with Lit")
+    scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
+    parser.add_argument("--phone", action="store_true", help="use a dedicated 480x1040 phone scanout")
+    parser.add_argument("--brotli", action="store_true", help="send the Lit app module compressed with Brotli")
     args = parser.parse_args()
-    handler = LayerSite if args.layers or args.persistent else Site
+    if not args.verifier.is_file():
+        parser.error("build gui_workflow_disk or provide --verifier")
+    if args.brotli and not (args.sites or args.lit):
+        parser.error("--brotli requires --sites or --lit")
+    if args.sites:
+        args.bootstrap = args.lit = True
+    handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent)
+        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit)
+        server.brotli = args.brotli
+        server.sent_brotli = False
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader),
-                network=True)
+            run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader, args.phone),
+                network=True, portrait=args.phone)
         finally:
             server.shutdown()
             worker.join(timeout=5)

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:orientation="vertical"
+        android:layout_width="match_parent" android:layout_height="wrap_content">
+        <TextView android:id="@+id/result" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:gravity="center"
+            android:lineSpacingMultiplier="1.4" android:textColor="@color/summary_ink"
+            android:textAppearance="@android:style/TextAppearance.Large" />
+        <TextView android:text="Удерживайте сумму для копирования"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:gravity="center" android:textSize="14sp" />
+        <LinearLayout android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <TextView android:text="Продукты" android:textSize="18sp" android:padding="8dp"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <Button android:id="@+id/bread" android:text="Хлеб · 2"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <Button android:id="@+id/apples" android:text="Яблоки · 5"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <Button android:id="@+id/beans" android:text="Фасоль · 3"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <Button android:id="@+id/carrots" android:text="Морковь · 4"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+        </LinearLayout>
+        <LinearLayout android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content">
+            <TextView android:text="Напитки" android:textSize="18sp" android:padding="8dp"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <Button android:id="@+id/tea" android:text="Чай · 8"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <Button android:id="@+id/water" android:text="Вода · 1"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <Button android:id="@+id/coffee" android:text="Кофе · 12"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+            <Button android:id="@+id/juice" android:text="Сок · 6"
+                android:layout_width="match_parent" android:layout_height="wrap_content" />
+        </LinearLayout>
+        <Button android:id="@+id/reset" android:text="Очистить"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+    </LinearLayout>
+</ScrollView>

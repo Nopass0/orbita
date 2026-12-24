@@ -82,7 +82,7 @@ pub const PHONE_BUTTONS: [&str; 7] = ["notifications", "display", "mute", "clock
 pub const PHONE_LEVELS: [&str; 2] = ["brightness", "volume"];
 
 /// Rows of the home screen customization sheet, in display order.
-pub const PHONE_CUSTOMIZE: [&str; 8] = ["icons", "tone", "accent", "size", "glass", "wallpaper", "spectrum", "sample-wallpaper"];
+pub const PHONE_CUSTOMIZE: [&str; 9] = ["icons", "tone", "accent", "size", "glass", "wallpaper", "spectrum", "sample-wallpaper", "labels"];
 
 /// Optional sections offered by the interactive control-center editor.
 pub const CENTER_EDITOR: [&str; 5] = ["controls", "buttons", "levels", "quick", "notices"];
@@ -278,6 +278,9 @@ pub const PHOTOS_ITEM: [&str; 6] = [
     "open", "favorite", "choose-album", "new-album", "folder", "copy",
 ];
 
+/// Ordered regions in a recording row. Only play toggles in place.
+pub const PHOTOS_RECORDING: [&str; 4] = ["artwork", "open", "time", "play"];
+
 /// Actions for the virtual camera viewfinder.
 pub const PHOTOS_CAMERA: [&str; 5] = ["back", "timer", "grid", "zoom", "video"];
 
@@ -408,6 +411,9 @@ pub const ANDROID_FACTS: [&str; 5] = ["version", "sdk", "dex", "activity", "perm
 /// Human actions. The review cannot omit confirmation or hide the back button.
 pub const ANDROID_REVIEW: [&str; 3] = ["back", "remove", "confirm"];
 
+/// Non-interactive rows of an app-local message. Scope always stays visible.
+pub const ANDROID_MESSAGE: [&str; 2] = ["scope", "message"];
+
 /// Fields of a local console program. No template value conveys trust.
 pub const COMPAT_FACTS: [&str; 4] = ["format", "size", "memory", "interfaces"];
 
@@ -464,6 +470,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "packages-tools" => &PACKAGES_TOOLS,
         "android-facts" => &ANDROID_FACTS,
         "android-review" => &ANDROID_REVIEW,
+        "android-message" => &ANDROID_MESSAGE,
         "compat-facts" => &COMPAT_FACTS,
         "compat-review" => &COMPAT_REVIEW,
         "compat-output" => &COMPAT_OUTPUT,
@@ -495,6 +502,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "photos-library" => &PHOTOS_LIBRARY,
         "photos-options" => &PHOTOS_OPTIONS,
         "photos-item" => &PHOTOS_ITEM,
+        "photos-recording" => &PHOTOS_RECORDING,
         "photos-camera" => &PHOTOS_CAMERA,
         "photos-capture" => &PHOTOS_CAPTURE,
         "photos-framing" => &PHOTOS_FRAMING,
@@ -545,7 +553,7 @@ mod tests {
     fn slots_cannot_gain_arbitrary_actions() {
         for slot in SLOTS.into_iter().chain([
             "settings-nav",
-            "packages-tabs", "packages-tools", "android-facts", "android-review",
+            "packages-tabs", "packages-tools", "android-facts", "android-review", "android-message",
             "account-cover", "account-methods", "account-keys", "account-options",
             "appearance",
             "desktop-options",

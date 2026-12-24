@@ -73,7 +73,7 @@ impl VideoApp {
                         cx.ui,
                         scope,
                         body,
-                        Some((&self.name, &bar, &mut self.edges)),
+                        Some((&self.name, &bar, &mut self.edges, lang)),
                     );
                 } else {
                     player.draw(cx.ui, scope, body, self.controls.cover);
@@ -91,15 +91,11 @@ impl VideoApp {
                     let m = &player.movie;
                     let info = if let Some(audio) = m.audio_only {
                         format!(
-                            "{}{}   ·   {} Hz   ·   {}",
+                            "{}{}   ·   {}   ·   {}",
                             m.codec(),
                             m.audio_description(),
-                            audio.rate,
-                            if audio.channels == 1 {
-                                "Mono"
-                            } else {
-                                "Stereo"
-                            }
+                            super::sample_rate(lang, audio.rate),
+                            super::channel_layout(lang, audio.channels)
                         )
                     } else {
                         format!(

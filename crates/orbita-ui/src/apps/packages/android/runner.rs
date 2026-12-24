@@ -2,12 +2,14 @@
 //! dispatches only its own numeric reference to the isolated interpreter.
 use super::*;
 mod choice;
+mod feedback;
 mod layout;
 use crate::ui::TextEdit;
 use orbita_apk::{View, Widget};
 
 #[derive(Default)]
 pub(super) struct Editors {
+    feedback: feedback::Feedback,
     fields: Vec<(usize, TextEdit)>,
     rejected_until: f64,
     previous: Option<(u64, f32)>,
@@ -18,6 +20,11 @@ fn field_key(cx: &AppCx, sequence: u64, view: &View) -> u64 {
 }
 
 impl Editors {
+    #[cfg(all(test, feature = "system"))]
+    pub(super) fn message(&self) -> Option<&str> {
+        self.feedback.message()
+    }
+
     /// Keep the caret in view while the soft keyboard changes the viewport.
     /// Once the size is stable the user's own scroll position takes priority.
     fn reveal(
@@ -111,10 +118,20 @@ fn line_height(view: &View) -> f32 {
     view.text_sp.map_or(24., |n| n * 1.24)
 }
 
+fn text_height(view: &View) -> f32 {
+    let gaps = view
+        .text
+        .as_bytes()
+        .iter()
+        .filter(|&&ch| ch == b'\n')
+        .count();
+    line_height(view) * (1. + view.spacing * gaps as f32)
+}
+
 pub(super) fn draw(
     cx: &mut AppCx,
     r: Rect,
-    app: &Activity,
+    app: &mut Activity,
     scroll: &mut f32,
     editors: &mut Editors,
     sequence: u64,
@@ -156,6 +173,12 @@ pub(super) fn draw(
     let [start, before, end, _] = app.insets().map(f32::from);
     let (metrics, h) = layout::Metrics::fit(s, app, area.h);
     editors.reveal(cx, sequence, app, metrics, area.h, scroll);
+    editors.feedback.begin(cx, app);
+    let overlay = editors.feedback.layout(cx, area);
+    // A press on a transient message must never activate a control below it.
+    let held = overlay
+        .filter(|(bounds, _)| bounds.contains(cx.ui.mouse))
+        .map(|_| cx.ui.hold_input());
     let offset = cx.ui.scroll(cx.id("android-content"), area, h, scroll);
     let card = area.center_box((area.w - 14.).clamp(1., 442.), h.min(area.h));
     cx.ui.p.rect(card, s.radius, Paint::Solid(s.sheet(t)));
@@ -196,13 +219,14 @@ pub(super) fn draw(
                 continue;
             }
             let hit = cx.ui.interact(key, clipped);
-            let hover = if v.interactive {
+            let can_press = v.interactive || v.long_press;
+            let hover = if can_press {
                 cx.ui.hover_t(key, hit.hovered)
             } else {
                 0.
             };
             let ink = if v.kind == Widget::Button {
-                let press = cx.ui.hover_t(id2(key, 1), v.interactive && hit.down);
+                let press = cx.ui.hover_t(id2(key, 1), can_press && hit.down);
                 let keypad = views.len() > 1;
                 let numeric = keypad && v.text.bytes().all(|c| c.is_ascii_digit());
                 let strength = if numeric { 0.065 } else { 0.115 } + hover * 0.075 + press * 0.09;
@@ -214,7 +238,7 @@ pub(super) fn draw(
                     radius.min(keycap.h * 0.5),
                     Paint::Solid(color.fade(strength)),
                 );
-                if !v.interactive {
+                if !can_press {
                     t.ink_muted
                 } else if numeric {
                     t.ink
@@ -235,11 +259,25 @@ pub(super) fn draw(
                 style.size = size;
                 style.line = line_height(v)
             }
-            let label = cx.ui.p.ellipsize(&style, &v.text, (row.w - 10.).max(1.));
-            cx.ui
-                .p
-                .text_in(row, &style, &label, ink, if v.centered { 0.5 } else { 0. });
-            if v.interactive && hit.clicked {
+            let ink = v.color.map_or(ink, |argb| {
+                let paper = s.sheet(t);
+                let wanted = paper.mix(Color::rgb_hex(argb & 0xffffff), (argb >> 24) as f32 / 255.);
+                crate::tokens::on_surface(wanted, paper)
+            });
+            let line = line_height(v);
+            let mut baseline = row.center().y - text_height(v) * 0.5;
+            let align = if v.centered { 0.5 } else { 0. };
+            for part in v.text.split('\n') {
+                let bounds = Rect::new(row.x, baseline, row.w, line);
+                if !bounds.intersect(&card).is_empty() {
+                    let label = cx.ui.p.ellipsize(&style, part, (row.w - 10.).max(1.));
+                    cx.ui.p.text_in(bounds, &style, &label, ink, align);
+                }
+                baseline += line * v.spacing;
+            }
+            if v.long_press && editors.feedback.long_press(cx, key, hit, clipped) {
+                event = Some(Event::LongClick(index))
+            } else if v.interactive && hit.clicked {
                 event = Some(Event::Click(index))
             }
         }
@@ -247,5 +285,13 @@ pub(super) fn draw(
         y += total + metrics.gap;
     }
     cx.ui.pop_clip();
+    if let Some(snapshot) = held {
+        cx.ui.resume_input(snapshot);
+    }
+    if let Some((bounds, opacity)) = overlay {
+        cx.ui.push_clip(area, 0.);
+        editors.feedback.draw(cx, bounds, opacity);
+        cx.ui.pop_clip();
+    }
     event
 }

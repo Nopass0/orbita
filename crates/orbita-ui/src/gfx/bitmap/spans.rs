@@ -124,6 +124,7 @@ mod tests {
                             round,
                             1.,
                             Some((&inst, 3)),
+                            [0.; 2],
                         );
                     }
                 }

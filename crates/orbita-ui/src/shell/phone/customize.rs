@@ -151,13 +151,16 @@ impl Sheet {
         }
         let sample = Rect::new(rect.x + 16., done.y, 44., 44.);
         let available = sampler::Picker::available(d);
+        let labels = d.skin.customize.contains(&8);
+        let names = if available { sample.translate(Vec2::new(44., 0.)) } else { sample };
         if !sampling && d.ui.left_pressed() && self.open && level > 0.92 {
             if !rect.contains(d.ui.mouse) {
                 self.open = false;
                 d.ui.anims.mark_active();
                 return;
             } else if header.contains(d.ui.mouse) && !done.contains(d.ui.mouse)
-                && !(available && sample.contains(d.ui.mouse)) {
+                && !(available && sample.contains(d.ui.mouse))
+                && !(labels && names.contains(d.ui.mouse)) {
                 self.drag = Some((d.ui.mouse.y, d.ui.now as f32));
             }
         }
@@ -192,13 +195,11 @@ impl Sheet {
         let grip = Rect::new(header.center().x - 19., header.y + 10., 38., 4.);
         d.ui.p.rect(grip, 2., Paint::Solid(t.ink.fade(0.37)));
         let liquid = d.ui.controls.liquid;
-        let title = if liquid || available {
-            Rect::new(
-                header.x + 56.,
-                header.y + 19.,
-                (header.w - 112.).max(0.),
-                44.,
-            )
+        let title = if liquid || available || labels {
+            let inset = if available && labels { 106. } else { 62. };
+            let right = if header.w >= 372. { inset } else { 62. };
+            Rect::new(header.x + inset, header.y + 19.,
+                (header.w - inset - right).max(0.), 44.)
         } else {
             Rect::new(
                 header.x + 20.,
@@ -219,6 +220,9 @@ impl Sheet {
             .text_in(title, &font, &label, t.ink, if liquid { 0.5 } else { 0. });
         if available {
             self.picker.button(d, sample);
+        }
+        if labels {
+            label_button(&mut d.ui, &mut d.settings.look, names);
         }
         let key = id("style-done");
         let accept = if liquid {
@@ -421,13 +425,37 @@ impl Sheet {
     }
 }
 
+fn label_button(ui: &mut Ui, look: &mut crate::ui::Look, rect: Rect) {
+    let key = id("phone-label-button");
+    let hit = ui.interact(key, rect);
+    let pressure = ui.hover_t(key, hit.down);
+    if hit.clicked {
+        look.hide_phone_labels = !look.hide_phone_labels;
+        ui.anims.mark_active();
+    }
+    let on = ui.anim(id("phone-label-caption"), if look.hide_phone_labels { 0. } else { 1. },
+                     0.20, Ease::Soft);
+    let face = rect.inset(4. + pressure * 2.);
+    let ink = ui.theme.ink;
+    ui.p.rect_ex(
+        face, crate::geom::Radii::all(face.h * 0.5),
+        Paint::linear(162., ink.fade(0.14 + pressure * 0.12), ink.fade(0.065)),
+        0.9, ink.fade(0.14),
+    );
+    ui.p.text_in(face.translate(Vec2::new(0., -on * 2.)), &text::LABEL_MD, "Aa", ink, 0.5);
+    if on > 0.01 {
+        let line = face.center_box(16. * on, 1.8).translate(Vec2::new(0., 8.));
+        ui.p.rect(line, 0.9, Paint::Solid(ink.fade(on)));
+    }
+}
+
 fn height(slot: usize, width: f32, spectrum: f32) -> f32 {
     match slot {
         0 => (width * 0.22).clamp(82., 106.),
         1 => 56.,
         2 => 58.,
         6 => 94. * spectrum,
-        7 => 0., // The eyedropper lives in the header.
+        7 | 8 => 0., // The eyedropper and label switch live in the header.
         _ => 52.,
     }
 }

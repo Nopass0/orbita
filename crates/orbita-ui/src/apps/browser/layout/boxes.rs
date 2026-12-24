@@ -162,7 +162,21 @@ pub(super) fn reflow(
             Vec2::ZERO
         };
         let left = origin.x + l.location.x + item.decor.translate[0];
-        let top = origin.y + l.location.y + item.decor.translate[1];
+        let mut top = origin.y + l.location.y + item.decor.translate[1];
+        // Native HTML buttons center their anonymous text container in
+        // the available content box. Flex/grid buttons use authored
+        // alignment, and wrapped text may need all of the available space.
+        if matches!(item.kind, Kind::Lines { .. })
+            && let Some(p) = parents[i]
+            && counts[p] == 1
+            && doc.boxes[p].kind == Kind::Label
+            && doc.boxes[p].layout.display == Display::Block
+        {
+            let content = output[p].content;
+            if content.h > l.size.height * scale {
+                top = content.center().y / scale - l.size.height * 0.5 + item.decor.translate[1];
+            }
+        }
         if ![left, top, l.size.width, l.size.height]
             .into_iter()
             .all(|n| n.is_finite() && n.abs() <= MAX_CSS_POSITION)

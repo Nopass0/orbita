@@ -46,23 +46,51 @@ class Headers {
     [Symbol.iterator]() { return this.entries(); }
 }
 class Response {
-    constructor(body="",init={}) {
+    constructor(body=null,init={}) {
         this.status=init.status ?? 200;
+        this.statusText=string(init.statusText??"");
         this.ok=this.status>=200 && this.status<300;
         this.url=init.url || "";
         this.headers=new Headers(init.headers);
         this.bodyUsed=false;
-        this._text=body;
+        this._empty=body==null;
+        this._text=body==null?"":typeof body==="string"?body:null;
+        this._bytes=this._text===null?dataPart(body).slice():null;
+        if (!this.headers.has("content-type")) {
+            if (typeof body==="string") this.headers.set("content-type","text/plain;charset=UTF-8");
+            else if(blobBytes.has(body) && body.type) this.headers.set("content-type",body.type);
+        }
+    }
+    _consume() {
+        if (this.bodyUsed) throw TypeError("Already read");
+        if (!this._empty) this.bodyUsed=true;
     }
     async text() {
-        if (this.bodyUsed) throw TypeError("Already read");
-        this.bodyUsed=true;
-        return this._text;
+        this._consume();
+        if (this._text!==null) return this._text.replace(/^\uFEFF/,"");
+        return new TextDecoder().decode(this._bytes);
+    }
+    async bytes() {
+        this._consume();
+        return this._bytes===null?encodeBytes(this._text):this._bytes.slice();
+    }
+    async arrayBuffer() { return (await this.bytes()).buffer; }
+    async blob() {
+        const value=new Blob([],{type:this.headers.get("content-type")??""});
+        blobBytes.set(value,await this.bytes());
+        return value;
     }
     async json() { return JSON.parse(await this.text()); }
     clone() {
         if (this.bodyUsed) throw TypeError("Already read");
-        return new Response(this._text,this);
+        return new Response(this._empty?null:this._bytes??this._text,this);
+    }
+    static json(data,init={}) {
+        const body=JSON.stringify(data);
+        if (body===undefined) throw TypeError("Value is not JSON");
+        const headers=new Headers(init.headers);
+        if(!headers.has("content-type")) headers.set("content-type","application/json");
+        return new Response(body,{...init,headers});
     }
 }
 class Request {
@@ -127,13 +155,16 @@ function fetch(resource, init={}) {
         requests.push(args);
     });
 }
-function receive([id,status,url,mime,text]) {
+function receive([id,status,url,mime,text,binary=false]) {
     const p=pending.get(id);
     if (!p) return;
     pending.delete(id);
     p.signal?.removeEventListener("abort",p.stop);
-    if (status) p.resolve(new Response(text,{status,url,headers:{"content-type":mime}}));
-    else p.reject(TypeError("Network error"));
+    if (!status) return p.reject(TypeError("Network error"));
+    try {
+        const data=binary?base64(text,5):text;
+        p.resolve(new Response(data,{status,url,headers:{"content-type":mime}}));
+    } catch(e) { p.reject(e); }
 }
 class XMLHttpRequest extends EventTarget {
     constructor() { super(); this.readyState=0; this.status=0; this.responseText=""; this.responseType=""; }
@@ -159,12 +190,14 @@ class XMLHttpRequest extends EventTarget {
             if (this._run!==run) return;
             this.status=response.status; this.responseURL=response.url; this._headers=response.headers;
             this._ready(2); this._ready(3);
-            const text=await response.text();
+            const kind=this.responseType;
+            const body=kind==="arraybuffer"?await response.arrayBuffer():
+                kind==="blob"?await response.blob():await response.text();
             if (this._run!==run) return;
-            this.responseText=text;
-            this.response=this.responseType==="json"?safe(()=>JSON.parse(text))??null:text;
+            this.responseText=typeof body==="string"?body:"";
+            this.response=kind==="json"?safe(()=>JSON.parse(body))??null:body;
             this._ready(4); this.dispatchEvent(new Event("load"));
-        },()=>{
+        }).catch(()=>{
             if (this._run!==run) return;
             this._ready(4); this.dispatchEvent(new Event("error"));
         }).finally(()=>{if(this._run===run)this.dispatchEvent(new Event("loadend"));});

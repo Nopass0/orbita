@@ -4,6 +4,7 @@
 
 extern crate alloc;
 pub mod camera;
+pub mod ports;
 pub mod sensors;
 mod power;
 pub use power::{Battery, Direction, Source};

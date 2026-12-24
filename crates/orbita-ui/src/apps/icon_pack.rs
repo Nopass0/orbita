@@ -26,6 +26,7 @@ pub(crate) struct Icons {
     pub(crate) scale: Option<f32>,
     night: f32,
     pub(crate) depth: f32,
+    pub(crate) parallax: f32,
     radius: Option<f32>,
     documents: Vec<Option<Tile>>,
     dark_documents: Vec<Option<Tile>>,
@@ -67,6 +68,15 @@ pub(crate) fn command<'a>(
 ) -> Option<String> {
     let extra = parts.next();
     if parts.next().is_some() { return None; }
+    if arg == "labels" {
+        let value = extra?;
+        look.hide_phone_labels = match value {
+            "off" => true,
+            "on" => false,
+            _ => return None,
+        };
+        return Some(format!("icons labels {value}"));
+    }
     if arg == "size" {
         let value = extra?.parse::<u8>().ok().filter(|v| (75..=115).contains(v))?;
         look.icon_size = value;
@@ -222,14 +232,20 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
         let color = crate::Color::rgb_hex(0x020a27).with_alpha(depth * (0.22 + 0.06 * clear));
         ui.p.shadow(r, radius, crate::gfx::Shadow::new(0., dy, r.w * 0.091, -dy * 0.29, color));
     }
+    // Day/night artwork and the clear symbol are separate foreground
+    // layers. Keep them registered during a material change. Painted
+    // artwork is closer to the base, so its travel is more restrained.
+    let motion = if ui.look.animations {
+        icons.parallax * depth * (0.64 + 0.36 * clear)
+    } else { 0. };
     if clear < 1. {
         if clear > 0. { ui.p.push_opacity(1. - clear); }
-        draw_pair(&mut ui.p, r, radius, ui.theme.accent, day, night, k);
+        draw_pair(&mut ui.p, r, radius, ui.theme.accent, [day, night], k, motion);
         if clear > 0. { ui.p.pop_opacity(); }
     }
     if clear > 0. {
         ui.p.push_opacity(clear);
-        ui.p.bitmap_card(r, radius, ui.theme.accent, || etched.cloned());
+        ui.p.glass_symbol(r, radius, ui.theme.accent, motion, || etched.cloned());
         ui.p.pop_opacity();
     }
     true
@@ -240,18 +256,18 @@ fn draw_pair(
     rect: Rect,
     radius: f32,
     fallback: crate::Color,
-    day: &Tile,
-    night: &Tile,
+    [day, night]: [&Tile; 2],
     k: f32,
+    motion: f32,
 ) {
     if k < 1. {
-        painter.bitmap_card(rect, radius, fallback, || Some(day.clone()));
+        painter.glass_symbol(rect, radius, fallback, motion, || Some(day.clone()));
     }
     if k > 0. {
         if k < 1. {
             painter.push_opacity(k);
         }
-        painter.bitmap_card(rect, radius, fallback, || Some(night.clone()));
+        painter.glass_symbol(rect, radius, fallback, motion, || Some(night.clone()));
         if k < 1. {
             painter.pop_opacity();
         }
@@ -381,6 +397,51 @@ mod tests {
             assert!(last[0] > 0.31);
             assert!(veil(255., 0., tone)[0] > 0.90);
         }
+    }
+
+    #[test]
+    fn glass_symbol_tracks_local_light_without_moving_other_hit_boxes() {
+        let mut ui = Ui::new();
+        ui.app_icons.restore(crate::system::DemoSystem::boxed().as_mut());
+        ui.app_icons.depth = 1.;
+        ui.app_icons.parallax = 1.;
+        ui.look.icon_style = 5;
+        ui.look.animations = true;
+        let spot = crate::Vec2::new(55., 41.);
+        let draw = |ui: &mut Ui, tilt: Option<crate::Vec2>| {
+            ui.begin(&crate::FrameInput {width: 320, height: 640, scale: 1., ..Default::default()});
+            prepare(ui, crate::tokens::ThemeMode::Light, 0.24);
+            ui.p.sky = tilt;
+            ui.p.illumination = Some((spot, 1.));
+            for x in [2., 140.] {
+                assert!(stock(ui,"browser",Rect::new(x,4.,72.,72.)));
+            }
+            let f = ui.p.frame();
+            assert_eq!(f.previews.len(), 2);
+            assert_eq!(f.previews[0].card, [2,4,72,72]);
+            assert!(Arc::ptr_eq(&f.previews[0].image, &f.previews[1].image));
+            let delta = |idx:usize| f.instances[f.previews[idx].position].uv[0];
+            [delta(0),delta(1)]
+        };
+        let [close,far] = draw(&mut ui,None);
+        assert!(close > 0.5 && close < 3.1 && far == 0.);
+        let mut painted = Ui::new();
+        painted.app_icons.restore(crate::system::DemoSystem::boxed().as_mut());
+        painted.app_icons.depth = 1.;
+        painted.app_icons.parallax = 1.;
+        painted.look.icon_style = 0;
+        painted.look.animations = true;
+        let [near, distant] = draw(&mut painted,None);
+        assert!(near > 0.25 && near < close && distant == 0.);
+        painted.app_icons.depth = 0.;
+        assert_eq!(draw(&mut painted,None),[0.,0.]);
+        let tilt = Some(crate::Vec2::new(-0.20,-0.98));
+        assert!(draw(&mut ui,tilt)[1] > 0.);
+        ui.app_icons.parallax = 0.;
+        assert_eq!(draw(&mut ui,tilt), [0.,0.]);
+        ui.app_icons.parallax = 1.;
+        ui.look.animations = false;
+        assert_eq!(draw(&mut ui,tilt), [0.,0.]);
     }
 
     #[test]

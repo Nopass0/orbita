@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Northline • Tide chart</title>
+  <style>
+    :root {
+      --background: #edf3fa;
+      --surface: white;
+      --color: #173550;
+      --detail: #385579;
+    }
+    body { margin: 0; background: var(--background); color: var(--color); }
+    main { width: 100%; max-width: 530px; padding: 28px; margin: 0 auto; box-sizing: border-box }
+    tide-card {
+      display: block; background: var(--surface); box-sizing: border-box;
+      padding: 20px; border: 1px solid #cee2ee; border-radius: 28px;
+      & p { margin: 0; font-size: 16px }
+      & .station { padding-left: 6px; font-weight: 700; font-size: 24px }
+      & .date { color: var(--detail); font-size: 15px; margin: 5px 0 20px 6px }
+      & .gauge {
+        color: white; background: #166766; padding: 24px;
+        border-radius: 19px; transition: background-color 240ms ease;
+      }
+      & .gauge[data-water=high] { background: #184b88 }
+      & h1 { font-size: 44px; margin: 8px 0 12px }
+      & button {
+        display: block; background: #364188; border: 0; border-radius: 23px;
+        color: white; min-height: 46px; width: 100%; font-size: 16px;
+        margin-top: 17px; font-weight: 600
+      }
+    }
+    @media (width < 420px) { main { padding: 17px } }
+    @media (prefers-color-scheme: dark) {
+      :root { --background: #111c2a; --surface: #1c2d40; --color: #eff6fb; --detail: #c1cfe0 }
+      tide-card { border-color: #2b415a }
+    }
+  </style>
+</head>
+<body>
+  <template id="heading">
+    <p class="station">South Pier</p>
+    <p class="date">Saturday, 6 June · Local time</p>
+  </template>
+  <main>
+    <tide-card reading="low"></tide-card>
+  </main>
+  <script type="module" src="/pier.mjs"></script>
+</body>
+</html>

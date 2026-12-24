@@ -677,3 +677,62 @@ fn recording_cards_share_embedded_art_and_drop_old_labels_on_refresh() {
     assert!(!v.app.labels.contains_key(&3));
     assert!(v.app.cards.get(&3).unwrap().is_none());
 }
+
+#[test]
+fn audio_row_opens_the_file_or_toggles_only_the_trailing_transport() {
+    let mut v = Viewer::new(true);
+    let song = "/home/user/roll/03.wav";
+    v.sys
+        .write_file(song, include_bytes!("../video/fixtures/spiral.wav"))
+        .unwrap();
+    v.settings.mixer.pcm = true;
+    v.app = Photos::new(Some(ALBUM), v.sys.as_mut());
+    v.app.album.scope = album::Scope::Audio;
+    v.app.album.rebuild();
+    for _ in 0..7 {
+        v.advance();
+    }
+    assert!(v.app.contains_recording(song));
+    assert_eq!(v.app.browse.columns, 1);
+    assert!(v.app.signals.get(&2).unwrap().levels.is_some());
+    v.pointer(293., 122., true);
+    v.pointer(300., 122., false);
+    assert!(v.requests.is_empty());
+    v.tap(326., 122.);
+    assert!(matches!(v.requests.pop(), Some(Request::PlayRecording(77, p)) if p == song));
+    v.tap(102., 122.);
+    assert!(matches!(v.requests.pop(), Some(Request::Open(AppKind::Video, Some(p))) if p == song));
+    v.settings.mixer.pcm = false;
+    v.tap(326., 122.);
+    assert!(matches!(v.requests.pop(), Some(Request::Open(AppKind::Video, Some(p))) if p == song));
+    v.app.browse.audio_grid = true;
+    v.advance();
+    assert_eq!(v.app.browse.columns, v.ui.views.photos.columns);
+    v.app.browse.audio_grid = false;
+    v.input.width = 1040;
+    v.input.height = 480;
+    v.advance();
+    assert_eq!(v.app.browse.columns, 2);
+}
+
+#[test]
+fn bounded_recording_previews_use_verified_audio_and_never_supply_a_fake_cover() {
+    for bytes in [
+        &include_bytes!("../video/fixtures/chart.mp3")[..],
+        include_bytes!("../video/fixtures/chart.opus"),
+        include_bytes!("../video/fixtures/chart.m4a"),
+        include_bytes!("../video/fixtures/spiral.flac"),
+        include_bytes!("../video/fixtures/spiral.wav"),
+    ] {
+        let Some(Output::Recording {
+            signal,
+            cover: None,
+            ..
+        }) = crate::apps::video::audio_card(bytes.to_vec())
+        else {
+            panic!()
+        };
+        assert!(signal.rate >= 8000 && matches!(signal.channels, 1 | 2));
+        assert!(signal.levels.is_some_and(|a| a.iter().any(|n| *n > 0)));
+    }
+}

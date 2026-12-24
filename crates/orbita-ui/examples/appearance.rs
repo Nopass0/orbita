@@ -140,7 +140,7 @@ fn main() {
                     _ => { desktop.open(AppKind::Photos, None); }
                 }
             }
-            "audio" | "audio-plain" | "photo-audio" | "audio-center" | "settings-mixer" => {
+            "audio" | "audio-plain" | "photo-audio" | "photo-playing" | "audio-center" | "settings-mixer" => {
                 let tagged = recording::chart();
                 let source = if page == "audio-plain" {
                     &include_bytes!("../src/apps/video/fixtures/chart.mp3")[..]
@@ -160,7 +160,11 @@ fn main() {
                 ] {
                     desktop.sys.write_file(path, bytes).unwrap();
                 }
-                if page == "photo-audio" {
+                if matches!(page, "photo-audio" | "photo-playing") {
+                    if page == "photo-playing" {
+                        let active = desktop.open(AppKind::Video, Some(recording));
+                        desktop.set_minimized(active, true);
+                    }
                     desktop.open(AppKind::Photos, Some("orbita:photos/audio"));
                 } else {
                     desktop.open(AppKind::Video, Some(recording));
@@ -430,7 +434,9 @@ fn main() {
                 _ => None,
             };
             for i in 0..20 {
-                input.time += 0.1;
+                // The test recording is two seconds long. Let thumbnail
+                // requests finish without advancing beyond its end.
+                input.time += if page == "photo-playing" { 0.025 } else { 0.1 };
                 if page == "camera-record" && i == 5 {
                     input.keys.push(KeyEvent { key: Key::Space, down:true, mods:input.mods });
                 }

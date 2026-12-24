@@ -36,11 +36,14 @@ fn tagged_recording_decodes_the_same_frames_and_shares_only_local_art() {
         duration,
         cover: Some((_, image)),
         labels: Some((title, artist)),
+        signal,
     }) = audio_card(source)
     else {
         panic!("missing library cover")
     };
     assert_eq!(duration, plain.duration());
+    assert!(signal.levels.is_none(), "artwork skips sample decoding");
+    assert_eq!((signal.rate, signal.channels), (44100, 2));
     assert_eq!(
         (title.as_str(), artist.as_str()),
         ("Проверка стерео", "Orbita Lab")

@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[dependencies]
+orbita-video = { path = "../orbita-video" }
+
 [[bin]]
 name = "orbita-handset"
 test = false
@@ -20,9 +23,13 @@ orbita-fs = { path = "../orbita-fs" }
 orbita-shell = { path = "../orbita-shell" }
 virtio-drivers = { version = "=0.14.0", default-features = false, features = ["alloc"] }
 spin.workspace = true
+bitflags = { version = "2.13", default-features = false }
 orbita-abi = { path = "../orbita-abi" }
 orbita-apk = { path = "../orbita-apk", features = ["storage"] }
 orbita-jvm = { path = "../orbita-jvm", features = ["storage"] }
 orbita-compat = { path = "../orbita-compat", features = ["storage"] }
 orbita-net = { path = "../orbita-net" }
 getrandom = { version = "0.2.17", features = ["custom"] }
+
+[dev-dependencies]
+orbita-fs = { path = "../orbita-fs" }

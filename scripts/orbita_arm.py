@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run Orbita Phone on QEMU virt. The Image in this bundle is for QEMU only."""
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import shutil
@@ -9,8 +10,14 @@ import subprocess
 import tempfile
 import time
 
-import orbita_devices
-from orbita_disk import create
+try:
+    import orbita_camera
+    import orbita_devices
+    import orbita_sensors
+    from orbita_disk import create
+except ModuleNotFoundError:
+    from scripts import orbita_camera, orbita_devices, orbita_sensors
+    from scripts.orbita_disk import create
 
 ROOT = Path(__file__).resolve().parent
 MIB = 1024 * 1024
@@ -35,9 +42,11 @@ def volume(folder):
     path = folder / VOLUME
     if folder.is_symlink() or path.is_symlink():
         raise ValueError("A saved session cannot be a symlink")
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(mode=0o700, exist_ok=True)
     if not path.exists():
         create(path, 64)
+        if os.name == "posix":
+            path.chmod(0o600)
     if not path.is_file() or path.stat().st_size != 64*MIB or path.stat().st_nlink != 1:
         raise ValueError("Unexpected phone volume")
     with path.open("rb") as f:
@@ -49,15 +58,17 @@ def volume(folder):
     return path
 
 
-def machine(qemu, ram, kernel, disk):
+def machine(qemu, ram, kernel, disk, cpus=1):
     executable = shutil.which(qemu)
     if not executable:
         raise FileNotFoundError(f"QEMU executable missing: {qemu}")
+    if cpus not in range(1, 5):
+        raise ValueError("ARM64 supports 1 to 4 CPUs")
     if not 384 <= ram <= 1024:
         raise ValueError("Expected 384..1024 MiB RAM")
     return [
         str(Path(executable).resolve()), "-machine", "virt,gic-version=2,highmem=off",
-        "-accel", "tcg", "-cpu", "cortex-a72", "-smp", "1", "-m", str(ram),
+        "-accel", "tcg", "-cpu", "cortex-a72", "-smp", str(cpus), "-m", str(ram),
         "-nodefaults", "-global", "virtio-mmio.force-legacy=false", "-no-reboot",
         "-kernel", str(image(kernel).resolve()), "-serial", "file:serial.log", "-monitor", "none",
         "-device", "virtio-gpu-device,xres=480,yres=1040",
@@ -67,9 +78,33 @@ def machine(qemu, ram, kernel, disk):
     ]
 
 
-def modem_args(device):
-    return ["-device", "virtio-serial-device,id=handset,max_ports=2", "-chardev", device,
-            "-device", "virtconsole,bus=handset.0,nr=0,chardev=at"]
+def peripheral_args(work, modem=None, sensors=None, camera=None):
+    """One MMIO controller with named nonzero ports. Never reuse UART 0."""
+    if not (modem or sensors or camera):
+        return []
+    args = ["-device", "virtio-serial-device,id=handset,max_ports=4"]
+    if modem:
+        args.extend(["-chardev", modem, "-device",
+                     f"virtserialport,bus=handset.0,nr=1,name={orbita_devices.NAME},chardev=at"])
+    for channel in (sensors, camera):
+        if channel:
+            args.extend(channel.arguments(work, True))
+    return args
+
+
+def camera_source(choice):
+    if not choice:
+        return None
+    if len(choice) != 1 or not choice[0]:
+        raise ValueError("expected one --camera or --camera=FILE")
+    if choice[0] is not True:
+        return Path(choice[0])
+    bundled = ROOT / "camera.mjpg"
+    if bundled.is_file():
+        return bundled
+    if Path(__file__).name == "orbita_arm.py":
+        return ROOT.parent / "crates/orbita-ui/src/apps/video/spiral.avi"
+    raise FileNotFoundError("bundled camera.mjpg missing")
 
 
 def network_args(enabled):
@@ -78,13 +113,21 @@ def network_args(enabled):
     return ["-nic", "none"]
 
 
-def smoke(guest, log, radio, network):
+def smoke(guest, log, radio, network, audio=False, sensors=None, camera=None, cpus=1):
     required = ["ARM64 first frame 480x1040", "ARM64 OrbitaFS restored=0 failed=0",
                 "WFI=true", "flushed=true", "ARM64 virtio-rng online=true", "abs=true", "abs=false"]
+    if sensors is not None:
+        required.append("ARM64 sensor samples available=true")
+    if camera is not None:
+        required.append("ARM64 camera connected=true")
+    if audio:
+        required.append("ARM64 VirtIO Sound PCM 48000 Hz stereo stream=")
     if radio.battery is not None:
         required.append("ARM64 battery Some")
     if radio.sim != "off":
         required.append("ARM64 radio sim=")
+        if radio.sim in ("2g", "3g", "4g", "5g"):
+            required.append(f"mode={radio.sim.upper()}")
     if network:
         required.append("ARM64 DHCP bound")
     until = time.monotonic() + 120
@@ -92,7 +135,9 @@ def smoke(guest, log, radio, network):
         data = log.read_text(errors="replace") if log.exists() else ""
         if guest.poll() is not None or any(s in data for s in ("panic", "fault", "incomplete")):
             raise RuntimeError(data[-2048:])
-        if all(s in data for s in required):
+        if audio and ("ARM64 no PCM output" in data or "VirtIO Sound disabled" in data):
+            raise RuntimeError(data[-2048:])
+        if f"ARM64 CPUs online={cpus}" in data.splitlines() and all(s in data for s in required):
             print(data.rstrip())
             print("ARM64_BUNDLE_PASS")
             return
@@ -106,21 +151,33 @@ def run(args, work):
     radio = orbita_devices.Modem(args.battery, args.sim, args.signal, args.ring)
     kernel = image(args.image)
     disk = volume(ROOT / "state" if args.save else work)
-    command = machine(args.qemu, args.ram, kernel, disk) + network_args(args.network)
+    command = machine(args.qemu, args.ram, kernel, disk, args.cpus) + network_args(args.network)
+    command += orbita_devices.audio_args(args.audio, args.smoke, arm=True)
     if args.smoke:
         command += ["-display", "none"]
-    streams = {}
-    if radio.enabled or args.devices:
-        command += modem_args("stdio,id=at,signal=off")
-        streams = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    with subprocess.Popen(command, cwd=work, **streams) as guest:
+    if args.sensors and len(args.sensors) != 1:
+        raise ValueError("choose a single --sensors mode")
+    sensors = orbita_sensors.Sensors(args.sensors[0]) if args.sensors else None
+    source = camera_source(args.camera)
+    camera = orbita_camera.Camera(source) if source else None
+    modem = "stdio,id=at,signal=off" if radio.enabled or args.devices else None
+    streams = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE) if modem else {}
+    with ExitStack() as stack:
+        for channel in (sensors, camera):
+            if channel:
+                stack.callback(channel.close)
+        command += peripheral_args(work, modem, sensors, camera)
+        guest = stack.enter_context(subprocess.Popen(command, cwd=work, **streams))
         try:
             if streams:
                 radio.start(guest)
+            for channel in (sensors, camera):
+                if channel:
+                    channel.start(guest)
             if args.devices:
-                orbita_devices.console(guest, radio, None)
+                orbita_devices.console(guest, radio, sensors)
             if args.smoke:
-                smoke(guest, work / "serial.log", radio, args.network)
+                smoke(guest, work / "serial.log", radio, args.network, args.audio, sensors, camera, args.cpus)
             elif guest.wait():
                 raise RuntimeError(f"QEMU stopped with {guest.returncode}")
         finally:
@@ -137,9 +194,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default=ROOT / "orbita-phone-arm64.Image", type=Path)
     parser.add_argument("--qemu", default=os.getenv("QEMU_ARM_BIN", "qemu-system-aarch64"))
+    parser.add_argument("--cpus", default=1, type=int, choices=range(1, 5))
     parser.add_argument("--ram", default=768, type=int, help="384..1024 MiB")
+    orbita_devices.audio_option(parser)
     parser.add_argument("--network", action="store_true", help="opt into QEMU user mode networking")
-    parser.add_argument("--devices", action="store_true", help="local modem controls on stdin")
+    parser.add_argument("--devices", action="store_true", help="local modem and sensor controls on stdin")
+    parser.add_argument("--sensors", action="append", nargs="?", const="portrait",
+                        choices=tuple(orbita_sensors.POSES), help="simulate phone sensors")
+    parser.add_argument("--camera", action="append", nargs="?", const=True, metavar="FILE",
+                        help="use the demo MJPEG or a specific local JPEG/MJPEG/AVI")
     parser.add_argument("--battery", default="87", help="none or 0..100, add + for charging")
     parser.add_argument("--sim", choices=orbita_devices.SLOTS, default="4g")
     parser.add_argument("--signal", type=int, default=18)
@@ -148,6 +211,8 @@ def main():
     mode.add_argument("--save", action="store_true", help="reuse the 64 MiB disk in state/")
     mode.add_argument("--smoke", action="store_true", help="test a temporary headless guest and stop")
     args = parser.parse_args()
+    if args.audio and len(args.audio) != 1:
+        parser.error("use one --audio option")
     with tempfile.TemporaryDirectory(prefix="orbita-arm64-") as tmp:
         try:
             run(args, Path(tmp))

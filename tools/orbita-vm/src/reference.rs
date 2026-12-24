@@ -391,9 +391,9 @@ impl Drop for Emulator {
 
 /// Polls a bounded serial capture until the selected renderer produces a frame.
 /// On error the caller-owned process guard terminates the emulator.
-fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest, sensors: bool) -> Result<(), String> {
+fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest, sensors: bool, audio: bool) -> Result<(), String> {
     let start = Instant::now();
-    let mut scan = BootLog::new(guest).with_sensors(sensors);
+    let mut scan = BootLog::new(guest).with_sensors(sensors).with_audio(audio);
     while start.elapsed() < BOOT_TIMEOUT {
         let ready = match fs::File::open(log) {
             Ok(mut file) => {
@@ -416,6 +416,9 @@ fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest, sensors: bool)
             println!("guest confirmed: {}", guest.marker());
             if sensors {
                 println!("guest confirmed: {}", boot_log::SAMPLE);
+            }
+            if audio {
+                println!("guest confirmed: {}", boot_log::PCM);
             }
             return Ok(());
         }
@@ -452,7 +455,7 @@ fn keep_usb(session: &Path, root: &Path) -> io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile, camera: Option<crate::camera::Choice>) -> Result<(), String> {
+pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile, camera: Option<crate::camera::Choice>, audio: Option<crate::audio::Output>) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
     let firmware = Firmware::locate(&root)?;
     let temp =
@@ -497,6 +500,9 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
     let sensor_worker;
     {
         let mut cmd = command(profile, &root, &temp.0, &child_temp, plan, guest, smoke, network);
+        if let Some(output) = audio {
+            output.attach(&mut cmd, smoke, false);
+        }
         let sensors = profile.sensors.map(|mode| {
             mode.attach(&mut cmd, &temp.0, profile.enabled())
         }).transpose()?;
@@ -513,7 +519,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
         sensor_worker = worker;
         devices::start(&mut emulator.0, profile, controls)?;
         if smoke {
-            verify_boot(&mut emulator, &temp.0.join("serial.log"), guest, profile.sensors.is_some())?;
+            verify_boot(&mut emulator, &temp.0.join("serial.log"), guest, profile.sensors.is_some(), audio.is_some())?;
         } else {
             let status = emulator.0.wait().map_err(|error| error.to_string())?;
             if !status.success() {
@@ -749,8 +755,8 @@ mod tests {
             assert_eq!(child.0.wait().unwrap().code(), Some(code));
             fs::write(&log, if marker { GUI_MARKER } else { "booting" }).unwrap();
             match expected {
-                Some(message) => assert!(verify_boot(&mut child, &log, Guest::Desktop, false).unwrap_err().contains(message)),
-                None => verify_boot(&mut child, &log, Guest::Desktop, false).unwrap(),
+                Some(message) => assert!(verify_boot(&mut child, &log, Guest::Desktop, false, false).unwrap_err().contains(message)),
+                None => verify_boot(&mut child, &log, Guest::Desktop, false, false).unwrap(),
             }
         }
     }

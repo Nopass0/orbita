@@ -6,11 +6,6 @@ use crate::input::KeyEvent;
 pub(super) const TOP: f32 = 50.;
 const BOTTOM: f32 = 54.;
 
-// Keep white status text readable as album colors blend into the safe area.
-fn player_edge(ui: &mut Ui, key: u64, target: Color) -> Color {
-    let mut channel = |i, value:f32| ui.anim(id2(key,i), value.clamp(0.,0.39), motion::BASE, Ease::Soft);
-    Color::rgba(channel(1,target.r),channel(2,target.g),channel(3,target.b),1.)
-}
 const KEYS: f32 = 244.;
 const HOLD_SECONDS: f64 = 0.46;
 const HOME_FILE: &str = "/home/user/.orbita-phone";
@@ -488,13 +483,12 @@ impl Desktop {
         let bar_color = if cinema { Color::BLACK } else {
             active.and_then(|i| self.windows[i].app.tinted_bg(&self.ui)).unwrap_or(t.surface_base)
         };
-        let (bar_color, bottom_color) = if cinema && self.skin.style.phone_player_edges
-            && let Some(index)=active && let App::Video(v)=&self.windows[index].app {
-            let (a,b)=v.phone_colors().unwrap_or((Color::BLACK,Color::BLACK));
-            let owner=self.windows[index].id;
-            (player_edge(&mut self.ui,id2(id("phone-player-top"),owner),a),
-             player_edge(&mut self.ui,id2(id("phone-player-bottom"),owner),b))
-        } else { (bar_color,bar_color) };
+        // Defer both player strips until its gradient has been painted.
+        // The artwork and theme already animate. Retargeting an independent
+        // animation for each channel would leave a visible one-frame seam.
+        let media = active.filter(|&i| {
+            self.skin.style.phone_player_edges && matches!(self.windows[i].app, App::Video(_))
+        });
         let bar_ink = if cinema { Color::WHITE } else { t.ink };
         let home = active.is_none() && !phone.recent && !phone.search;
         let home_margin = self.skin.style.phone_dock_inset.min(screen.h * 0.14);
@@ -505,8 +499,8 @@ impl Desktop {
             phone.icon_start = None;
         }
         self.ui.layer(600, bottom);
-        if !home {
-            self.ui.p.rect(bottom, 0., Paint::Solid(bottom_color));
+        if !home && media.is_none() {
+            self.ui.p.rect(bottom, 0., Paint::Solid(bar_color));
         }
         // Keep the home strip quiet. The whole strip still catches upward
         // swipes and a long hold on the handle opens the task switcher.
@@ -602,7 +596,9 @@ impl Desktop {
         } else {
             None
         };
-        self.phone_status(&time, top, home, bar_ink, bar_color, label.as_deref());
+        if media.is_none() {
+            self.phone_status(&time, top, home, bar_ink, bar_color, label.as_deref());
+        }
         // A soft-key press is on a different layer from the focused text field.
         // Preserve that field just as a physical keyboard would.
         let keyboard_focus = (self.ui.left_pressed() && self.ui.mouse.y >= area.bottom())
@@ -658,6 +654,11 @@ impl Desktop {
             }
         }
         self.ui.pop_clip();
+        if let Some(idx) = media && let App::Video(video) = &self.windows[idx].app {
+            let (upper, lower) = video.phone_colors().unwrap_or((bar_color, bar_color));
+            self.ui.p.rect(bottom, 0., Paint::Solid(lower));
+            self.phone_status(&time, top, false, crate::tokens::on_media(upper), upper, label.as_deref());
+        }
         if let Some(held) = held {
             self.ui.resume_input(held);
             phone.customize.draw(self, level);
@@ -1010,6 +1011,9 @@ impl Desktop {
             self.ui.anims.mark_active();
         }
         let mut launch = None;
+        let show_names = !self.settings.look.hide_phone_labels && ch >= 64.;
+        let labels = self.ui.anim(id("phone-label-ink"), if show_names { 1. } else { 0. },
+            0.21, Ease::Soft);
         let dock_cw = (dock.w - margin) / dock_count as f32;
         let mut held = None;
         let grid_items = self.skin.phone.len();
@@ -1042,12 +1046,12 @@ impl Desktop {
             let fit = self.ui.app_icons.scale.unwrap_or(1.);
             let size = (base * fit).min(view.w - 7.).min(view.h - if pinned { 8. } else { 31. }).max(18.)
                 * (1. - 0.09 * k);
-            let offset = if pinned || ch < 64. { 0. } else { 10. };
+            let offset = if pinned || !show_names { 0. } else { 10. };
             let aim = view.center_box(size, size).translate(Vec2::new(0., -offset));
             if grabbed {
                 if let Some(to) = drop_target {
                     let (dest, tile) = slot(to);
-                    let dy = if to < grid_items { -10. } else { 0. };
+                    let dy = if to < grid_items && show_names { -10. } else { 0. };
                     let outline = dest.center_box(tile + 5.,tile + 5.).translate(Vec2::new(0., dy));
                     self.ui.p.rect_ex(outline, (outline.h*0.27).into(),Paint::Solid(t.ink.fade(0.08)),
                         1.5,t.ink.fade(0.42));
@@ -1057,11 +1061,12 @@ impl Desktop {
             }
             let mut icon = tiles::settle(&mut self.ui,key,aim,phone.editing);
             if !pinned { icon.y -= preview.lift; }
-            let opacity = preview.opacity(icon.bottom() + if pinned { 0. } else { 28. }, ch);
+            let opacity = preview.opacity(icon.bottom() + if pinned { 0. } else { 28. * labels }, ch);
             if opacity <= 0. { continue; }
             if opacity < 1. { self.ui.p.push_opacity(opacity); }
             chrome::launch_icon(self, entry, icon);
-            if offset > 0. {
+            if !pinned && labels > 0.002 {
+                if labels < 1. { self.ui.p.push_opacity(labels); }
                 let name = entry.localized(lang, &locale);
                 let mut label = tokens::TextStyle {
                     size: skin.phone_label_size,
@@ -1082,6 +1087,7 @@ impl Desktop {
                 } else {
                     chrome::wallpaper_label(&mut self.ui,label_area,&label,&title);
                 }
+                if labels < 1. { self.ui.p.pop_opacity(); }
             }
             if opacity < 1. { self.ui.p.pop_opacity(); }
             if !phone.editing
@@ -1373,6 +1379,11 @@ mod tests {
         input(&mut d, (260., 700.), true, 0.6);
         input(&mut d, (260., 700.), false, 0.01);
         assert!(d.phone.as_ref().unwrap().customize.open);
+        let scale = d.settings.look.icon_size;
+        tap(&mut d, 112., 575.);
+        assert!(d.settings.look.hide_phone_labels);
+        assert_eq!(d.settings.look.icon_size, scale);
+        assert!(d.phone.as_ref().unwrap().customize.open && d.windows.is_empty());
         tap(&mut d, 236., 656.);
         assert_eq!(d.settings.look.icon_style, 5);
         tap(&mut d, 464., 733.);

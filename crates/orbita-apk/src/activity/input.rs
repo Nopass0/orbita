@@ -68,14 +68,15 @@ impl Activity {
     }
 }
 
+// Up to 128 fields, two strings per view and a title. Leave 64 extra
+// entries for transient formatted strings held in active registers/arrays.
+pub(super) const SLOTS: usize = 128 + 2 * NODES + 1 + 64;
+
 impl State {
-    /// This runs only between events, when no interpreter frames are live.
+    /// Called between events only. Keep all strings reachable from a field,
+    /// title or widget, then reserve any new strings for the entire event.
     /// Never overwrite a captured string still visible to the application.
-    fn capture(&mut self, text: &str) -> Result<Value> {
-        if text.is_empty() {
-            return Ok(Value::Empty);
-        }
-        const SLOTS: usize = 128 + 2 * NODES + 2;
+    pub(super) fn live_inputs(&self) -> Result<[bool; SLOTS]> {
         let mut used = [false; SLOTS];
         for value in self
             .fields
@@ -88,7 +89,19 @@ impl State {
                 *used.get_mut(usize::from(slot)).ok_or(Bad)? = true;
             }
         }
+        Ok(used)
+    }
+
+    fn capture(&mut self, text: &str) -> Result<Value> {
+        self.keep_text(text, &mut self.live_inputs()?)
+    }
+
+    pub(super) fn keep_text(&mut self, text: &str, used: &mut [bool; SLOTS]) -> Result<Value> {
+        if text.is_empty() {
+            return Ok(Value::Empty);
+        }
         let i = used.iter().position(|live| !live).ok_or(Error::Budget)?;
+        used[i] = true;
         let captured = Arc::from(text);
         if i == self.inputs.len() {
             self.inputs.push(captured);
@@ -161,6 +174,7 @@ impl Value {
             Self::Resource(i) => Cow::Borrowed(p.resources.text(i)?),
             Self::Number(i) => Cow::Owned(i.to_string()),
             Self::Empty => Cow::Borrowed(""),
+            Self::Platform(text) => Cow::Borrowed(text),
             Self::Input(i) => Cow::Borrowed(state.inputs.get(usize::from(i)).ok_or(Bad)?.as_ref()),
             _ => return Err(Bad),
         })

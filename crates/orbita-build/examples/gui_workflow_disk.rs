@@ -48,6 +48,34 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        _ if action.starts_with("seed-external-apk=") => {
+            // Public test release, verified by qemu-apk-release.py. Copy bytes
+            // only onto a new disposable volume. No APK code runs on the host.
+            let input = std::path::Path::new(action.strip_prefix("seed-external-apk=").unwrap());
+            assert!(input.is_absolute() && input.symlink_metadata().unwrap().is_file());
+            let mut bytes = Vec::new();
+            File::open(input).unwrap().take(120_513).read_to_end(&mut bytes).unwrap();
+            assert!(bytes.len() == 120_512 && bytes.starts_with(b"PK\x03\x04"));
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let file = "/home/user/Загрузки/Hello.apk";
+            assert!(fs.write_file(&mut image, file, &bytes));
+            assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(bytes.as_slice()));
+            image.0.sync_all().unwrap();
+        }
+        "seed-invalid-account" => {
+            // Newly created test volume only. Never alter an existing login.
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/.orbita-accounts.dat", b"truncated fixture"));
+            image.0.sync_all().unwrap();
+        }
         _ if action.starts_with("seed-sbase=") || action.starts_with("seed-gunzip=") || action.starts_with("seed-w64=") => {
             // Only the named fixtures on a fresh test disk. External programs
             // are copied as bytes. No host command runs on the input files.

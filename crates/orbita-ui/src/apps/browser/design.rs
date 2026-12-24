@@ -19,6 +19,11 @@ pub(crate) struct Design {
     pub(super) progress_height: f32,
     pub(super) motion: f32,
     pub(super) toolbar_glass: bool,
+    pub(super) toolbar_motion: f32,
+    pub(super) overview_preview: usize,
+    pub(super) overview_columns: usize,
+    pub(super) overview_radius: f32,
+    pub(super) overview_motion: f32,
     pub(super) suggestions: usize,
     pub(super) home_engine: bool,
     pub(super) home_icon_size: f32,
@@ -112,6 +117,31 @@ impl Design {
             },
             toolbar_glass: !s.has("--toolbar-fill")
                 || s.choice("--toolbar-fill", &["glass", "solid"])? == 0,
+            toolbar_motion: if s.has("--toolbar-motion") {
+                s.count("--toolbar-motion", 0, 480)? as f32 / 1000.
+            } else {
+                0.16
+            },
+            overview_preview: if s.has("--overview-preview") {
+                s.choice("--overview-preview", &["page", "text", "private"])?
+            } else {
+                1
+            },
+            overview_columns: if s.has("--overview-columns") {
+                s.count("--overview-columns", 1, 4)?
+            } else {
+                4
+            },
+            overview_radius: if s.has("--overview-radius") {
+                s.px("--overview-radius", 0, 32)?
+            } else {
+                18.
+            },
+            overview_motion: if s.has("--overview-motion") {
+                s.count("--overview-motion", 0, 600)? as f32 / 1000.
+            } else {
+                0.2
+            },
             suggestions: if s.has("--local-suggestions") {
                 s.count("--local-suggestions", 0, 8)?
             } else {
@@ -200,6 +230,15 @@ mod tests {
         assert_eq!(old.suggestions, 0);
         assert_eq!(old.home_icon_size, 47.);
         assert!(!old.home_engine);
+        assert_eq!(old.overview_preview, 1);
+        assert_eq!(old.overview_columns, 4);
+        assert_eq!(Design::parse(HTML, CSS).unwrap().overview_preview, 0);
+        assert_eq!(
+            Design::parse(HTML, &CSS.replace("preview: page", "preview: private"))
+                .unwrap()
+                .overview_preview,
+            2
+        );
         let style = CSS
             .replace("glass", "solid")
             .replace("--page-motion: 190", "--page-motion: 0");
@@ -212,6 +251,11 @@ mod tests {
         assert_eq!(current.home_icon_style, 0);
         assert!(current.home_engine);
         for (valid, bad) in [
+            ("overview-radius: 22px", "overview-radius: 34px"),
+            ("overview-columns: 4", "overview-columns: 0"),
+            ("overview-preview: page", "overview-preview: stream"),
+            ("overview-motion: 255", "overview-motion: 601"),
+            ("toolbar-motion: 180", "toolbar-motion: 500"),
             ("favorites: 4", "favorites: 9"),
             ("suggestions: 5", "suggestions: 9"),
             ("icon-size: 44px", "icon-size: 25px"),

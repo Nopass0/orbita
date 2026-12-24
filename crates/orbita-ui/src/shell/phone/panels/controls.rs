@@ -102,7 +102,7 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         1 => {
             let title = match transport {
                 Some(item) => item.title,
-                None if !wide => lang.text("Звук", "Sound"),
+                None if !wide || !d.settings.mixer.available() => lang.text("Звук", "Sound"),
                 None if muted => lang.text("Без звука", "Muted"),
                 None if d.settings.mixer.pcm => {
                     audio_label = format!("{:.0}%", d.settings.volume * 100.);
@@ -113,7 +113,7 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
             let glyph = match transport {
                 Some(Track { playing: true, .. }) => Icon::IPause,
                 Some(_) => Icon::IPlay,
-                None if muted => Icon::IMute,
+                None if muted || !d.settings.mixer.available() => Icon::IMute,
                 None => Icon::IVolume,
             };
             (
@@ -122,7 +122,7 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
                 transport
                     .and_then(|a| a.artist)
                     .unwrap_or_else(|| d.settings.mixer.device(lang)),
-                !muted || transport.is_some(),
+                (!muted && d.settings.mixer.available()) || transport.is_some(),
                 0xe94878,
             )
         }
@@ -567,7 +567,7 @@ fn level(d: &mut Desktop, r: Rect, volume: bool) {
         r,
     );
     let key = id2(id("phone-level"), volume as u64);
-    let slider = !volume || d.settings.mixer.pcm;
+    let slider = !volume || d.settings.mixer.volume_supported();
     let hit = d.ui.interact(key, r);
     if slider && (hit.down || hit.clicked) {
         let v = ((r.bottom() - d.ui.mouse.y) / r.h).clamp(0., 1.);

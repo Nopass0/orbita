@@ -1,4 +1,5 @@
 use super::*;
+mod basket;
 mod locale;
 
 const COUNTER: &[u8] = include_bytes!("../tests/counter/Counter.apk");

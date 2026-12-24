@@ -16,13 +16,21 @@ LOWER = (40, 575, 440, 980)
 COLOR = (59, 760, 419, 842)
 
 
-def check_record(root, tool):
+def captions(frame):
+    # First row, between the chosen 86% tiles and the row below. Names
+    # have a bright face on the dark Lumen wallpaper in this profile.
+    return sum(min(frame[i:i+3]) > 180 for y in range(409, 418)
+               for i in range(3 * (480*y+16), 3 * (480*y+462), 3))
+
+
+def check_record(root, tool, *, hidden):
+    head = b"OBDP" + bytes([7 if hidden else 6, 7])
     deadline = time.monotonic() + 35
     while time.monotonic() < deadline:
         result = subprocess.run([tool, "read", root / "disk.img", "/etc/orbita-desktop.dat"],
                                 check=False, capture_output=True, timeout=5)
         raw = result.stdout
-        if result.returncode == 0 and len(raw) == 72 and raw.startswith(b"OBDP\x06\x07") \
+        if result.returncode == 0 and len(raw) == 72 and raw.startswith(head) and raw[67] == int(hidden) \
                 and zlib.crc32(raw[:-4]) == int.from_bytes(raw[-4:], "little"):
             hue = int.from_bytes(raw[64:66], "little")
             if raw[16] == 1 and raw[62] == 2 and 289 <= hue <= 318 and 64 <= raw[66] <= 78 \
@@ -101,19 +109,35 @@ def exercise(qmp, out, root, verifier):
     p.swipe(297, 874, 198, 874)
     p.swipe(386, 926, 307, 926)
     p.settle(2)
+    check_record(root, verifier, hidden=False)
+    p.tap(95, 507)
+    p.settle(2)
+    check_record(root, verifier, hidden=True)
+    p.frame("no-names-preview")
     p.tap(428, 507)
     p.settle(2)
-    p.frame("selected", lambda f: fraction(home, f, ICONS, 32) > 0.47
+    p.frame("selected", lambda f: captions(f) < 20 and fraction(home, f, ICONS, 32) > 0.47
             and fraction(home, f, (49, 695, 431, 793), 20) < 0.025)
-    check_record(root, verifier)
+    check_record(root, verifier, hidden=True)
 
 
 def reboot(qmp, out, root, verifier):
     p = Phone(qmp, out, root)
     p.settle(2)
     saved = gui["read_ppm"](out / "selected.ppm")[2]
-    p.frame("reboot", lambda f: fraction(saved, f, ICONS, 30) < 0.03)
-    check_record(root, verifier)
+    p.frame("reboot", lambda f: captions(f) < 20 and fraction(saved, f, ICONS, 30) < 0.03)
+    check_record(root, verifier, hidden=True)
+    p.move(237, 706)
+    p.button(True)
+    p.settle(2)
+    p.button(False)
+    p.settle(2)
+    p.tap(95, 507)
+    p.settle(2)
+    check_record(root, verifier, hidden=False)
+    p.tap(428, 507)
+    p.settle(2)
+    p.frame("captions", lambda f: captions(f) > 200 and fraction(saved, f, ICONS, 30) > 0.1)
     print("PHONE_STYLE_PERSISTENCE_PASS", flush=True)
 
 

@@ -26,6 +26,8 @@ pub(crate) struct Item {
     pub hint: Option<u16>,
     pub max_units: u16,
     pub size: Option<f32>,
+    pub spacing: f32,
+    pub color: Option<u32>,
     pub centered: bool,
     pub enabled: bool,
     pub checked: bool,
@@ -37,11 +39,20 @@ pub(crate) struct Resources {
     text: Vec<String>,
     translations: locale::Translations,
     strings: BTreeMap<u32, u16>,
+    colors: BTreeMap<u32, u32>,
     layouts: BTreeMap<u32, Vec<Item>>,
 }
 
 pub(crate) fn supported_tag(tag: &str) -> bool {
     locale::Locale::parse(tag).is_some()
+}
+
+fn label(text: &str) -> bool {
+    text.len() <= 512
+        && text.split('\n').count() <= 16
+        && text
+            .split('\n')
+            .all(|line| line.is_empty() || xml::visible(line, 512))
 }
 
 impl Resources {
@@ -64,7 +75,7 @@ impl Resources {
     }
 
     fn literal(&mut self, text: &str) -> Result<u16> {
-        if !text.is_empty() && !xml::visible(text, 512) {
+        if !label(text) {
             return Err(Bad);
         }
         // At most one string per resource and a label plus a hint per node.

@@ -357,6 +357,7 @@ impl<'a> Tables<'a> {
                 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
                 avc,
                 audio: None,
+                playable_until: None,
                 audio_only: None,
                 webm: None,
                 fps,
@@ -375,9 +376,16 @@ struct Samples {
     offsets: Vec<i64>,
 }
 
-pub(super) fn parse(data: Cow<'static, [u8]>) -> R<Movie> {
-    let data = Arc::new(data);
-    let mut bytes = data.as_ref().as_ref();
+struct Layout<'a> {
+    metadata: &'a [u8],
+    ranges: Vec<Range<usize>>,
+    fragments: Vec<(usize, &'a [u8])>,
+}
+
+/// All offsets here are relative to one *file*. Two DASH streams may
+/// legitimately both use track 1 and offsets beginning at zero.
+fn layout(data: &[u8]) -> R<Layout<'_>> {
+    let mut bytes = data;
     let mut moov = None;
     let mut ranges = Vec::new();
     let mut fragments = Vec::new();
@@ -407,10 +415,29 @@ pub(super) fn parse(data: Cow<'static, [u8]>) -> R<Movie> {
     if ranges.is_empty() {
         return Err(Error::Format);
     }
-    let mut moov = moov.ok_or(Error::Format)?;
+    let moov = moov.ok_or(Error::Format)?;
     if lookup(moov, b"pssh")?.is_some() {
         return Err(Error::Codec);
     }
+    Ok(Layout {
+        metadata: moov,
+        ranges,
+        fragments,
+    })
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+pub(super) fn split_tracks(bytes: Vec<u8>, at: usize) -> R<Movie> {
+    fragments::split(Arc::new(Cow::Owned(bytes)), at)
+}
+
+pub(super) fn parse(data: Cow<'static, [u8]>) -> R<Movie> {
+    let data = Arc::new(data);
+    let Layout {
+        metadata: mut moov,
+        ranges,
+        fragments,
+    } = layout(&data)?;
     if !fragments.is_empty() {
         return fragments::read(data.clone(), moov, &fragments, &ranges);
     }

@@ -96,13 +96,18 @@ extern "C" fn arm_main(dtb: usize) -> ! {
     phone::start(board)
 }
 
+mod accounts;
 mod bus;
 mod input;
 mod network;
 mod phone;
 mod preferences;
-mod radio;
+mod peripherals;
+mod channels;
 mod screen;
+mod fanout;
+mod smp;
 mod services;
+mod sound;
 mod storage;
 mod time;

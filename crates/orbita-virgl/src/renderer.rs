@@ -652,7 +652,7 @@ impl GpuRenderer {
         };
         let inv = 1.0 / SPRITE_ATLAS as f32;
         let mut s = Instance::default();
-        s.rect = [x as f32, y as f32, w as f32, h as f32];
+        s.rect = [x as f32 + inst.uv[0], y as f32 + inst.uv[1], w as f32, h as f32];
         s.uv = [region[0] as f32 * inv, region[1] as f32 * inv, (region[0] + region[2]) as f32 * inv, (region[1] + region[3]) as f32 * inv];
         s.color0 = [1.0, 1.0, 1.0, inst.color0[3]];
         s.params[0] = 3.0;
@@ -1134,6 +1134,10 @@ mod tests {
         assert_eq!(second.color0[3], 0.42);
         assert_eq!(second.uv, first.uv);
         assert_eq!(second.rect[0],42.);
+        let drift = Instance { uv: [0.25, -0.75, 0., 0.], ..faded };
+        let lifted = r.preview_sprite(&drift, &photo).unwrap();
+        assert_eq!(lifted.rect, [42.25, -0.75, 64., 48.]);
+        assert_eq!(lifted.uv, first.uv);
         assert_eq!(r.stats.baked,1);
     }
 

@@ -92,6 +92,7 @@ enum Event {
     Remove,
     Confirm,
     Click(usize),
+    LongClick(usize),
     Input(usize, String),
 }
 
@@ -445,7 +446,16 @@ impl Android {
                     self.set(Page::Failed(e));
                 }
             }
-            Event::Click(i) if cx.ui.now >= self.armed_at => {
+            Event::LongClick(i) if cx.ui.now >= self.armed_at && cx.focused => {
+                if let Page::Running { activity, .. } = &mut self.page {
+                    match activity.long_click(i) {
+                        Ok(true) => cx.ui.active = None,
+                        Ok(false) => {}
+                        Err(e) => self.set(Page::Failed(e)),
+                    }
+                }
+            }
+            Event::Click(i) if cx.ui.now >= self.armed_at && cx.focused => {
                 if let Page::Running { activity, .. } = &mut self.page
                     && let Err(e) = activity.click(i)
                 {

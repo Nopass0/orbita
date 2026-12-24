@@ -308,6 +308,10 @@ function changedChildren(target,added,removed,prev,next) {
     }
     if (mutationJobs.size && (added.length || removed.length))
         mutation("childList",target,null,null,added,removed,prev,next);
+    if (definitions.size && target.isConnected) {
+        if(removed.length) reactions(removed,false);
+        if(added.length) reactions(added,true);
+    }
 }
 class Node extends EventTarget {
     constructor(name, type, key) {
@@ -402,17 +406,7 @@ class Node extends EventTarget {
         for (const n of items) {this.childNodes.push(n);n.parentNode=this;}
         changedChildren(this,items,removed);
     }
-    cloneNode(deep = false) {
-        if (this.nodeType === 3) return new Text(this._raw);
-        if (this.nodeType === 8) return new Comment(this._raw);
-        const out = this.nodeType === 11 ? new DocumentFragment() : doc.createElement(this.localName);
-        if (this._attrs) out._attrs = new Map(this._attrs);
-        if (deep) {
-            out._raw = this._raw;
-            for (const n of this.childNodes) out.appendChild(n.cloneNode(true));
-        }
-        return out;
-    }
+    cloneNode(deep=false) { return clone(this,deep,false); }
     get textContent() {
         if (this.nodeType === 3 || this.nodeType === 8) return this._raw;
         return this._raw + this.childNodes.map(n => n.nodeType === 8 ? "" : n.textContent).join("");

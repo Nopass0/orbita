@@ -6,6 +6,7 @@ mod read;
 use super::{Error, Result};
 use alloc::{string::String, vec::Vec};
 
+const CONTEXT: &str = "Landroid/content/Context;";
 const ACTIVITY: &str = "Landroid/app/Activity;";
 const VIEW: &str = "Landroid/view/View;";
 const TEXT: &str = "Landroid/widget/TextView;";
@@ -18,7 +19,9 @@ const SWITCH: &str = "Landroid/widget/Switch;";
 const COMPOUND: &str = "Landroid/widget/CompoundButton;";
 const CHECKED_LISTENER: &str = "Landroid/widget/CompoundButton$OnCheckedChangeListener;";
 const ONE_CHANGE: &str = "(Landroid/widget/CompoundButton;Z)V";
+const SCROLL: &str = "Landroid/widget/ScrollView;";
 const LAYOUT: &str = "Landroid/widget/LinearLayout;";
+const LONG_LISTENER: &str = "Landroid/view/View$OnLongClickListener;";
 const LISTENER: &str = "Landroid/view/View$OnClickListener;";
 const STRING: &str = "Ljava/lang/String;";
 const BUNDLE: &str = "(Landroid/os/Bundle;)V";
@@ -36,10 +39,11 @@ pub(super) enum Node {
     Compound,
     Column,
     Row,
+    Scroll,
 }
 impl Node {
     pub(super) fn container(self) -> bool {
-        matches!(self, Self::Column | Self::Row)
+        matches!(self, Self::Column | Self::Row | Self::Scroll)
     }
     pub(super) fn checkable(self) -> bool {
         matches!(self, Self::CheckBox | Self::Switch)
@@ -53,6 +57,7 @@ impl Node {
             SWITCH => Ok(Self::Switch),
             COMPOUND => Ok(Self::Compound),
             LAYOUT => Ok(Self::Column),
+            SCROLL => Ok(Self::Scroll),
             _ => Err(Error::Framework),
         }
     }
@@ -60,6 +65,8 @@ impl Node {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
+    Static(i32),
+    Label(&'static str),
     Int,
     View,
     String,
@@ -69,7 +76,21 @@ pub(super) enum Field {
 pub(super) enum Call {
     Local(usize),
     Construct(Node),
+    ObjectInit,
     BaseInit,
+    FilledArray,
+    Format,
+    Integer,
+    ApplicationContext,
+    Resolver,
+    SecureSetting,
+    GetService,
+    CopyText,
+    NewClip,
+    SetClip,
+    MakeToast,
+    ShowToast,
+    SetLongListener,
     BaseCreate,
     SetContent,
     Inflate,
@@ -115,6 +136,10 @@ pub(super) enum Op {
     Return(Option<u8>),
     Const(u8, i32),
     Label(u8, u16),
+    Platform(u8, &'static str),
+    NewArray(u8, u8),
+    PutObject(u8, u8, u8),
+    ClipboardCast(u8),
     New(u8, Node),
     Cast(u8, Option<Node>),
     Neg(u8, u8),
@@ -165,6 +190,7 @@ pub(super) struct Program {
     pub create: usize,
     pub click: Option<usize>,
     pub change: Option<usize>,
+    pub long_click: Option<usize>,
 }
 
 struct Ref {
@@ -191,6 +217,57 @@ impl Target {
         use Call::*;
         let (call, is_static) = match (owner, name, p.descriptor.as_str()) {
             (ACTIVITY, "<init>", "()V") => (BaseInit, false),
+            ("Ljava/lang/Object;", "<init>", "()V") => (ObjectInit, false),
+            ("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;") => (Integer, true),
+            (_, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;")
+                if own || matches!(owner, ACTIVITY | CONTEXT) =>
+            {
+                (Format, false)
+            }
+            (_, "getApplicationContext", "()Landroid/content/Context;")
+                if own || matches!(owner, ACTIVITY | CONTEXT) =>
+            {
+                (ApplicationContext, false)
+            }
+            (_, "getContentResolver", "()Landroid/content/ContentResolver;")
+                if own || matches!(owner, ACTIVITY | CONTEXT) =>
+            {
+                (Resolver, false)
+            }
+            (_, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;")
+                if own || matches!(owner, ACTIVITY | CONTEXT) =>
+            {
+                (GetService, false)
+            }
+            (
+                "Landroid/provider/Settings$Secure;",
+                "getString",
+                "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
+            ) => (SecureSetting, true),
+            ("Landroid/text/ClipboardManager;", "setText", "(Ljava/lang/CharSequence;)V") => {
+                (CopyText, false)
+            }
+            (
+                "Landroid/content/ClipboardManager;",
+                "setPrimaryClip",
+                "(Landroid/content/ClipData;)V",
+            ) => (SetClip, false),
+            (
+                "Landroid/content/ClipData;",
+                "newPlainText",
+                "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
+            ) => (NewClip, true),
+            (
+                "Landroid/widget/Toast;",
+                "makeText",
+                "(Landroid/content/Context;II)Landroid/widget/Toast;",
+            ) => (MakeToast, true),
+            ("Landroid/widget/Toast;", "show", "()V") => (ShowToast, false),
+            (
+                TEXT | BUTTON | VIEW,
+                "setOnLongClickListener",
+                "(Landroid/view/View$OnLongClickListener;)V",
+            ) => (SetLongListener, false),
             (ACTIVITY, "onCreate", BUNDLE) => (BaseCreate, false),
             (
                 TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | LAYOUT,
@@ -287,6 +364,14 @@ impl Target {
             returns: matches!(
                 call,
                 ToString
+                    | Integer
+                    | Format
+                    | ApplicationContext
+                    | Resolver
+                    | SecureSetting
+                    | GetService
+                    | NewClip
+                    | MakeToast
                     | FindView
                     | GetId
                     | GetString

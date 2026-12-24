@@ -1,5 +1,6 @@
 //! Host planner, bounded image, and explicit QEMU reference launcher.
 
+mod audio;
 mod camera;
 mod endpoint;
 mod sensors;
@@ -9,7 +10,7 @@ mod reference;
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm build-handset\norbita-vm <run|build-run> qemu 1 <384..1024> <1..256> --phone-arm64 [--network] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
+const USAGE: &str = "orbita-vm probe\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -123,11 +124,12 @@ fn run_text(args: &[String]) -> Result<(), String> {
                 let plan = parse_plan(CpuBackend::Software, cpus, ram, disk)?;
                 return reference::arm::launch(plan, cmd == "build-run", rest);
             }
-            let (camera, rest) = camera::Choice::extract(rest)?;
+            let (audio, rest) = audio::Output::extract(rest)?;
+            let (camera, rest) = camera::Choice::extract(&rest)?;
             let (profile, flags) = devices::Profile::parse(&rest, rest.iter().any(|f|f == "--phone"))?;
             let (guest, smoke, network) = launch_flags(&flags)?;
             let plan = parse_plan(CpuBackend::Software, cpus, ram, disk)?;
-            reference::launch(plan, cmd == "build-run", guest, smoke, network, profile, camera)
+            reference::launch(plan, cmd == "build-run", guest, smoke, network, profile, camera, audio)
         }
         [cmd, rest @ ..] if cmd == "modem" => {
             let (profile, other) = devices::Profile::parse(rest, true)?;

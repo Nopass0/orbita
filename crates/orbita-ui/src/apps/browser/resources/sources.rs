@@ -27,6 +27,7 @@ fn supported(raw: &str) -> bool {
         "audio/flac" | "audio/x-flac" if ACCELERATED => &["flac"],
         "audio/ogg" | "audio/opus" | "audio/webm" if ACCELERATED => &["opus"],
         "audio/mp4" | "audio/x-m4a" | "audio/aac" | "audio/aacp" if ACCELERATED => &["mp4a", "aac"],
+        "application/dash+xml" if ACCELERATED => &["avc1", "avc3", "mp4a"],
         "application/vnd.apple.mpegurl" | "application/x-mpegurl" if ACCELERATED => {
             &["avc1", "mp4a"]
         }
@@ -105,6 +106,12 @@ mod tests {
         assert_eq!(supported("audio/flac"), ACCELERATED);
         assert_eq!(supported("audio/x-flac; codecs=fLaC"), ACCELERATED);
         assert!(!supported("audio/flac; codecs=opus"));
+        assert_eq!(
+            supported("application/dash+xml; codecs=\"avc1.640020,mp4a.40.2\""),
+            ACCELERATED
+        );
+        assert_eq!(supported("application/dash+xml; codecs=avc3"), ACCELERATED);
+        assert!(!supported("application/dash+xml; codecs=vp09"));
         assert_eq!(
             supported("video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\""),
             ACCELERATED

@@ -266,7 +266,9 @@ fn history_events_state_and_url_update_as_one_document() {
 
 #[test]
 fn density_listener_and_attached_image_decode_follow_native_selection() {
-    let mut realm = Realm::new([0xd3; 64]).unwrap();
+    let mut realm = Realm::new([0xd3; 64])
+        .unwrap()
+        .with_styles(super::super::css::probe);
     let mut eval = |mode, input: &str| {
         let mut run = realm.start(input, mode, 1_800_000_000_000);
         while run.is_pending() {
@@ -281,6 +283,21 @@ fn density_listener_and_attached_image_decode_follow_native_selection() {
     eval(
         Mode::Message,
         r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],[4,3,"img",[["src","/base.png"],["srcset","/retina.png 2x"]],""]],"https://example.test/",[390,804,true,true,false,"en",100],[],17000]"#,
+    );
+    assert_eq!(
+        eval(
+            Mode::Value,
+            r#"[
+            typeof window.__orbitaStyle,
+            CSS.supports("display","grid"),
+            CSS.supports("(display: masonry) or (color: invalid)"),
+            CSS.supports("selector(:where(.light, .dark))"),
+            CSS.supports("width: calc(100% - 4px)"),
+            CSS.escape("1st:stop"),
+            matchMedia("(360px <= width < 42rem) and (pointer: coarse)").matches
+        ].join("|")"#
+        ),
+        "undefined|true|false|true|true|\\31 st\\:stop|true"
     );
     eval(
         Mode::Script,
@@ -533,4 +550,144 @@ fn text_clock_only_sends_the_changed_slots_and_reverts_to_full_on_reparent() {
         full.len()
     );
     assert!(brief.len() < 150 && small * 4 < large);
+}
+
+#[test]
+fn encoding_boundaries_streams_and_invalid_data_stay_in_the_realm() {
+    let mut q = Realm::new([0x26; 64]).unwrap();
+    let mut eval = |source: &str, mode: Mode| {
+        let mut p = q.start(source, mode, 1_733_000_000_000);
+        while p.is_pending() {
+            p = q.resume(1_733_000_000_000);
+        }
+        let Poll::Ready(result) = p else {
+            unreachable!()
+        };
+        result.unwrap()
+    };
+    eval("", Mode::Browser);
+    eval(
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"https://example.org/",[900,600,false,false,false,"en",0,0,0,0,true],[],0]"#,
+        Mode::Message,
+    );
+    assert_eq!(
+        eval(
+            r#"(()=>{
+      const check=(test,msg)=>{if(!test) throw Error(msg)};
+      const input="aв🌊\uDDEF";
+      const enc=new TextEncoder(),dec=new TextDecoder();
+      const bytes=enc.encode(input);
+      check(bytes.join()==="97,208,178,240,159,140,138,239,191,189","surrogates");
+      check(dec.decode(bytes)==="aв🌊\uFFFD","decode");
+      check(dec.decode(new DataView(bytes.buffer,1,2))==="в","DataView");
+      check(dec.decode(bytes.subarray(3,7))==="🌊","offset");
+      for(let i=0; i<=bytes.length; i++){
+        const tiny=new Uint8Array(i);
+        const result=enc.encodeInto(input,tiny);
+        check(result.written===[0,1,1,3,3,3,3,7,7,7,10][i],"write");
+        check(result.read===[0,1,1,2,2,2,2,4,4,4,5][i],"read");
+        check(tiny.subarray(0,result.written).join()===bytes.subarray(0,result.written).join(),"encoding");
+        const partial=dec.decode(bytes.subarray(0,i),{stream:true});
+        check(partial+dec.decode(bytes.subarray(i))==="aв🌊\uFFFD","stream");
+      }
+      const bom=new Uint8Array([239,187,191,97,239,187,191]);
+      check(dec.decode(bom.subarray(0,2),{stream:true})==="" &&
+            dec.decode(bom.subarray(2))==="a\uFEFF","BOM");
+      check(new TextDecoder("UTF-8",{ignoreBOM:true}).decode(bom)==="\uFEFFa\uFEFF","ignoreBOM");
+      const fatal=new TextDecoder("utf8",{fatal:true});
+      const invalid=new Uint8Array([0xe2,0x82,0x41,0xed,0xa0,0x80]);
+      check(dec.decode(invalid)==="\uFFFDA\uFFFD\uFFFD\uFFFD","bad prefix");
+      let errors=0;
+      try{fatal.decode(invalid)}catch(e){if(e instanceof TypeError) errors++}
+      try{fatal.decode(new Uint8Array([0xf4,0x90]),{stream:true})}catch(e){if(e instanceof TypeError) errors++}
+      check(errors===2 && fatal.decode(bytes)==="aв🌊\uFFFD","fatal");
+      check(btoa("\x00ÿ")==="AP8=" && atob("A P8\t")==="\x00ÿ" && btoa("")==="" && atob("")==="","base64");
+      for(const action of [()=>btoa("Ǝ"),()=>atob("A"),()=>atob("AA==Q"),()=>atob("AA=")]){
+        try{action()}catch(e){if(e.name==="InvalidCharacterError") errors++}
+      }
+      check(errors===6,"base64 errors");
+      check(typeof __orbitaCodec==="undefined" && typeof require==="undefined","ambient");
+      const player=document.createElement("video");
+      check(!!player.canPlayType('application/dash+xml; codecs="avc1.42E01E,mp4a.40.2"') &&
+            !player.canPlayType('application/dash+xml; codecs="vp09"'),"DASH codecs");
+      return "OK";
+    })()"#,
+            Mode::Value
+        ),
+        "OK"
+    );
+}
+
+#[test]
+fn templates_tree_walkers_and_connection_reactions_preserve_identities() {
+    let mut q = Realm::new([0x34; 64]).unwrap();
+    let mut eval = |source: &str, mode: Mode| {
+        let mut p = q.start(source, mode, 1_760_000_000_000);
+        while p.is_pending() {
+            p = q.resume(1_760_000_000_000);
+        }
+        let Poll::Ready(result) = p else {
+            unreachable!()
+        };
+        result.unwrap()
+    };
+    eval("", Mode::Browser);
+    eval(
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],[4,3,"light-box",[["id","reader"],["mode","low"]],""]],"https://example.org/",[390,648,false,true,false,"en"],[],0]"#,
+        Mode::Message,
+    );
+    assert_eq!(
+        eval(
+            r##"(()=>{
+        const trace=[],reader=document.querySelector("#reader");
+        const check=(yes,site)=>{if(!yes) throw Error(site+" "+trace)};
+        class Light extends HTMLElement {
+          static observedAttributes=["mode"];
+          #id=2;
+          constructor(){super();trace.push("build"+this.#id)}
+          connectedCallback(){trace.push("connect"+this.#id)}
+          disconnectedCallback(){trace.push("disconnect"+this.#id)}
+          attributeChangedCallback(name,old,value,ns){trace.push([name,old,value,ns].join("/"))}
+        }
+        customElements.define("light-box",Light);
+        check(customElements.get("light-box")===Light && customElements.getName(Light)==="light-box","lookup");
+        check(document.querySelector("#reader")===reader && reader instanceof Light,"upgrade");
+        reader.setAttribute("mode","high");
+        reader.setAttribute("lang","en");
+        reader.removeAttribute("mode");
+        reader.remove();
+        check(trace.join()==="build2,mode//low/,connect2,mode/low/high/,mode/high//,disconnect2","reactions");
+        const t=document.createElement("template"), frag=t.content;
+        t.innerHTML='<aside><light-box mode="warm"></light-box><template><light-box/></template><!--trace--><i>123</i></aside>';
+        check(t instanceof HTMLTemplateElement && t.content===frag && t.childNodes.length===0,"content");
+        check(trace.length===6 && !frag.querySelector("light-box").isConnected,"inert");
+        const copy=t.cloneNode(true);
+        check(copy.content!==frag && trace.length===6,"clone inert");
+        const imported=document.importNode(copy.content,true);
+        check(trace.join().endsWith("build2,mode//warm/"),"import");
+        document.body.appendChild(imported);
+        check(imported.childNodes.length===0 && trace.at(-1)==="connect2","append");
+        const nested=document.querySelector("aside template");
+        check(nested instanceof HTMLTemplateElement && !(nested.content.firstChild instanceof Light),"nested");
+        const walker=document.createTreeWalker(frag,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_COMMENT,
+            node=>node.localName==="light-box"?NodeFilter.FILTER_REJECT:node.localName==="aside"?NodeFilter.FILTER_SKIP:NodeFilter.FILTER_ACCEPT);
+        check(walker.firstChild().localName==="template" && walker.nextNode().data==="trace","walk");
+        check(walker.nextSibling().localName==="i" && walker.previousNode().data==="trace","reverse");
+        check(walker.previousSibling().localName==="template" && walker.parentNode()===null,"filtered");
+        const single=new Light();
+        check(single.localName==="light-box" && single.constructor===Light,"new");
+        const other=document.createElement("light-box");
+        check(other instanceof Light && !other.isConnected,"create");
+        const regular=document.createElementNS("http://www.w3.org/2000/svg","template");
+        check(regular.cloneNode(true) instanceof SVGElement,"namespaces");
+        let bad=0;
+        try{customElements.define("light-box",Light)}catch(e){if(e.name==="NotSupportedError") bad++}
+        try{customElements.define("name",Light)}catch(e){if(e.name==="SyntaxError") bad++}
+        check(bad===2,"invalid");
+        return "OK";
+    })()"##,
+            Mode::Value
+        ),
+        "OK"
+    );
 }

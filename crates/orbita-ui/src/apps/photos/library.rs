@@ -24,6 +24,8 @@ pub(super) struct Library {
     pub form: Option<Form>,
     pub albums: bool,
     pub compact: bool,
+    pub audio_grid: bool,
+    pub recording: Option<(u64, bool, f32)>,
     pub columns: usize,
     pub rail_offset: f32,
     pub album_offset: f32,
@@ -71,6 +73,13 @@ impl Photos {
             "source" => (l.text("По папкам", "By folder"), IFolder),
             "name" => (l.text("По имени", "By name"), IList),
             "clips-first" => (l.text("Сначала видео", "Videos first"), IFilmstrip),
+            "density" if self.album.scope == Scope::Audio => {
+                if self.browse.audio_grid {
+                    (l.text("Список", "List"), IList)
+                } else {
+                    (l.text("Плитки", "Grid"), IGrid)
+                }
+            }
             "density" => {
                 if self.browse.compact {
                     (l.text("Увеличить миниатюры", "Larger thumbnails"), IZoomIn)
@@ -422,7 +431,11 @@ impl Photos {
                 self.changed(cx);
             }
             "density" => {
-                self.browse.compact = !self.browse.compact;
+                if self.album.scope == Scope::Audio {
+                    self.browse.audio_grid = !self.browse.audio_grid;
+                } else {
+                    self.browse.compact = !self.browse.compact;
+                }
                 self.browse.jump = Some(cx.ui.now);
                 self.reveal = true;
             }

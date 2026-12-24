@@ -214,6 +214,35 @@ python3 scripts/qemu-compat.py --phone --efi "$PHONE_EFI" --out target/compat-ph
 `Hello from Windows` с CRLF и возвращает 27. Коды выбраны намеренно,
 чтобы отличить ответ программы от стандартного нуля оболочки.
 
+### Запуск x86-64 в госте AArch64
+
+[Сценарий ARM64](../scripts/qemu-arm-apps.py) запускает два примера
+архитектуры x86-64 на образе Orbita Phone для AArch64. У QEMU `virt`
+одно ядро Cortex-A72, 384 МиБ ОЗУ, экран VirtIO GPU 480×1040, временный
+диск и нет сети. Команды исполняет интерпретатор инструкций x86-64
+внутри процесса оболочки Orbita.
+
+```sh
+python3 -B scripts/qemu-arm-apps.py --suite compat --image "$ARM_IMAGE" \
+  --out target/compat-arm64
+```
+
+Получен `ARM64_COMPAT_PASS`. На диске проверены точные байты
+`Hello from Linux` с LF и `Hello from Windows` с CRLF, на экране
+терминала коды 23 и 27. Команда `compat open hello.exe` показала
+карточку PE32+ и импорты `KERNEL32`. После отдельного нажатия приложение
+вывело `Hello from Windows` за 22 инструкции. Это проверка двух программ
+из репозитория с ограниченным ABI. Для оценки сторонних утилит ниже
+описаны отдельные сценарии.
+
+| Результаты в терминале | Окно с выводом hello.exe |
+|---|---|
+| ![Терминал с выводом ELF и PE](media/orbita-dec24-arm64-compat-transcripts.webp) | ![Результат Windows PE32+](media/orbita-dec24-arm64-compat-run.webp) |
+
+Кадры этого теста сохранены с VirtIO GPU в исходном разрешении,
+масштаб интерфейса 1. Содержимое файлов дополнительно проверено
+через чтение временного тома.
+
 ## Дополнительная проверка утилитой sbase
 
 [Сценарий сборки](../scripts/build-compat-sbase.py) использует исходные

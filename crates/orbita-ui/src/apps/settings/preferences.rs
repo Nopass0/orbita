@@ -331,7 +331,7 @@ impl SettingsApp {
                 }
                 "sounds" => {
                     let label = lang.text("Системные звуки", "System sounds");
-                    if cx.settings.mixer.pcm {
+                    if cx.settings.mixer.volume_supported() {
                         toggle(cx.ui, key, g, y, label, &mut cx.settings.sounds);
                     } else {
                         let mut value = cx.settings.output_enabled();

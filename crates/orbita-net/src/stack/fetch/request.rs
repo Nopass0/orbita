@@ -31,7 +31,7 @@ impl Wire {
     fn encode(url: &Address, post: Option<Post>, connection: &'static str) -> Self {
         let method = if post.is_some() { "POST" } else { "GET" };
         let mut bytes=Zeroizing::new(format!(
-            "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Orbita/0.1\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate\r\nConnection: {connection}\r\n",
+            "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Orbita/0.1\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate, br\r\nConnection: {connection}\r\n",
             url.target(),url.authority()
         ).into_bytes());
         if let Some(body) = post.as_ref() {

@@ -36,6 +36,9 @@ pub struct Board {
     pub clock: bool,
     /// A GICv2 interrupt controller is present for timer wakeup.
     pub timer: bool,
+    /// Secondary Cortex-A72 targets suitable for PSCI CPU_ON over HVC.
+    /// Bit zero is never set. Unsupported topologies remain single-core.
+    pub secondaries: u8,
 }
 
 fn word(data: &[u8], at: usize) -> Option<usize> {
@@ -68,7 +71,39 @@ struct Device<'a> {
     kind: &'a [u8],
     reg: &'a [u8],
     memory: bool,
+    psci: bool,
+    hvc: bool,
+    cpu_on: bool,
+    cpus: bool,
+    cells: u8,
     disabled: bool,
+}
+
+#[derive(Default)]
+struct Cpu {
+    possible: bool,
+    class: bool,
+    a72: bool,
+    psci: bool,
+    index: Option<u8>,
+}
+
+impl Cpu {
+    fn property(&mut self, key: &[u8], data: &[u8]) {
+        match key {
+            b"device_type" => self.class = data == b"cpu\0",
+            b"compatible" => self.a72 = data == b"arm,cortex-a72\0",
+            b"enable-method" => self.psci = data == b"psci\0",
+            b"status" => self.possible &= matches!(data, b"okay\0" | b"ok\0"),
+            b"reg" => {
+                self.index = match data {
+                    [0, 0, 0, id @ 0..=3] => Some(*id),
+                    _ => None,
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Board {
@@ -93,6 +128,9 @@ impl Board {
         let mut depth = 0usize;
         let mut board = Self::default();
         let mut dev = Device::default();
+        let mut psci = false;
+        let mut cpu = Cpu::default();
+        let mut cores = 0u8;
         let mut root = false;
         let mut uart = false;
         let mut cells = 0u8;
@@ -110,15 +148,40 @@ impl Board {
                             return None;
                         }
                         dev = Device::default();
+                        dev.psci = name == b"psci";
+                        dev.cpus = name == b"cpus";
+                    } else if depth == 2 && dev.cpus {
+                        cpu = Cpu {
+                            possible: name.starts_with(b"cpu@"),
+                            ..Default::default()
+                        };
                     }
                     seen = true;
                     depth += 1;
                 }
                 2 => {
                     depth = depth.checked_sub(1)?;
+                    if depth == 2
+                        && dev.cpus
+                        && !dev.disabled
+                        && dev.cells == 3
+                        && cpu.possible
+                        && cpu.a72
+                        && cpu.class
+                        && cpu.psci
+                        && let Some(id) = cpu.index
+                    {
+                        if cores & (1 << id) != 0 {
+                            return None;
+                        }
+                        cores |= 1 << id;
+                    }
                     if depth == 1 && !dev.disabled {
                         let has =
                             |label: &[u8]| dev.kind.split(|&b| b == 0).any(|name| name == label);
+                        if dev.psci && has(b"arm,psci-0.2") && dev.hvc && dev.cpu_on {
+                            psci = true;
+                        }
                         if has(b"arm,cortex-a15-gic") {
                             board.timer = dev.reg.len() == 32
                                 && [GICD, GICC].into_iter().enumerate().all(|(n, expected)| {
@@ -179,6 +242,11 @@ impl Board {
                         (2, b"compatible") => dev.kind = value,
                         (2, b"status") => dev.disabled = !matches!(value, b"okay\0" | b"ok\0"),
                         (2, b"reg") => dev.reg = value,
+                        (2, b"#address-cells") if value == 1u32.to_be_bytes() => dev.cells |= 1,
+                        (2, b"#size-cells") if value == 0u32.to_be_bytes() => dev.cells |= 2,
+                        (2, b"method") => dev.hvc = value == b"hvc\0",
+                        (2, b"cpu_on") => dev.cpu_on = value == 0xc4000003u32.to_be_bytes(),
+                        (3, key) if dev.cpus => cpu.property(key, value),
                         _ => {}
                     }
                 }
@@ -190,6 +258,9 @@ impl Board {
                     && board.ram > 0
                     && board.slots != 0 =>
                 {
+                    if board.timer && psci && cores & 1 != 0 {
+                        board.secondaries = cores & !1;
+                    }
                     return Some(board);
                 }
                 _ => return None,

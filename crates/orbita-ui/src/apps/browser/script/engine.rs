@@ -89,7 +89,7 @@ impl Engine {
         Work::new(move |worker| match Realm::new(seed) {
             Ok(realm) => Box::new(Self {
                 _lease: lease,
-                realm,
+                realm: realm.with_styles(super::super::css::probe),
                 batch,
             })
             .run(worker, epoch),

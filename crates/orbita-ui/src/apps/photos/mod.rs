@@ -9,6 +9,7 @@ mod library;
 mod paging;
 mod playback;
 mod rails;
+mod recordings;
 #[cfg(all(test, feature = "system"))]
 mod tests;
 mod tiles;
@@ -64,6 +65,7 @@ pub struct Photos {
     image: Option<Arc<Picture>>,
     cards: BTreeMap<usize, Option<Thumbnail>>,
     durations: BTreeMap<usize, f64>,
+    signals: BTreeMap<usize, crate::gfx::bitmap::photos::Signal>,
     labels: BTreeMap<usize, (String, String)>,
     accessed: BTreeMap<usize, u64>,
     access: u64,
@@ -102,6 +104,7 @@ impl Photos {
             image: None,
             cards: BTreeMap::new(),
             durations: BTreeMap::new(),
+            signals: BTreeMap::new(),
             labels: BTreeMap::new(),
             accessed: BTreeMap::new(),
             access: 0,
@@ -268,6 +271,7 @@ impl Photos {
             self.accessed.remove(&old);
             self.cards.remove(&old);
             self.durations.remove(&old);
+            self.signals.remove(&old);
             self.labels.remove(&old);
         }
         self.touch_card(index);
@@ -340,10 +344,12 @@ impl Photos {
                 Some(Output::Recording {
                     duration,
                     cover,
+                    signal,
                     labels,
                 }),
             ) => {
                 self.durations.insert(i, duration);
+                self.signals.insert(i, signal);
                 if let Some(labels) = labels {
                     self.labels.insert(i, labels);
                 }

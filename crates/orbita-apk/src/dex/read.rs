@@ -1,3 +1,4 @@
+mod classes;
 use super::*;
 use Error::Dex as Bad;
 use alloc::{collections::BTreeMap, format};
@@ -126,7 +127,7 @@ impl<'a> File<'a> {
         {
             return Err(Error::Integrity);
         }
-        if self.word(96)? != 1 || self.word(44)? != 0 || self.word(48)? != 0 {
+        if self.word(96)? == 0 || self.word(44)? != 0 || self.word(48)? != 0 {
             return Err(Error::Version);
         }
         let mut end = 112;
@@ -136,7 +137,7 @@ impl<'a> File<'a> {
             (72, 12, 512),
             (80, 8, 128),
             (88, 8, 512),
-            (96, 32, 1),
+            (96, 32, classes::MAX_CLASSES),
         ] {
             let mut r = self.section(pos, width, limit)?;
             if let Some(start) = r.next() {
@@ -217,45 +218,6 @@ impl Program {
                 count: count as u8,
             });
         }
-        let def = d.word(100)?;
-        let owner = d.word(def)?;
-        if class(owner)? != format!("L{};", launcher.replace('.', "/"))
-            || class(d.word(def + 8)?)? != ACTIVITY
-        {
-            return Err(Error::Framework);
-        }
-        let interfaces = d.word(def + 12)?;
-        let (mut has_click, mut has_change) = (false, false);
-        if interfaces != 0 {
-            d.data(interfaces, 4)?;
-            let count = d.word(interfaces)?;
-            if !(1..=2).contains(&count) {
-                return Err(Error::Framework);
-            }
-            for i in 0..count {
-                match class(d.u16(interfaces + 4 + 2 * i)?)? {
-                    LISTENER if !has_click => has_click = true,
-                    CHECKED_LISTENER if !has_change => has_change = true,
-                    _ => return Err(Error::Framework),
-                }
-            }
-        }
-        if d.word(def + 28)? != 0 {
-            return Err(Error::Version);
-        }
-        let mut fields = Vec::new();
-        for p in d.section(80, 8, 128)? {
-            if d.u16(p)? != owner {
-                return Err(Error::Framework);
-            }
-            string(d.word(p + 4)?)?;
-            fields.push(match class(d.u16(p + 2)?)? {
-                "I" | "Z" => Field::Int,
-                TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | COMPOUND | LAYOUT | VIEW => Field::View,
-                STRING | CHAR_SEQUENCE => Field::String,
-                _ => return Err(Error::Framework),
-            });
-        }
         let mut methods = Vec::new();
         for p in d.section(88, 8, 512)? {
             let m = Ref {
@@ -269,44 +231,17 @@ impl Program {
             methods.push(m);
         }
 
-        let mut p = d.data(d.word(def + 24)?, 1)?;
-        let (static_fields, instance_fields, direct, virtual_count) = (
-            d.leb(&mut p)?,
-            d.leb(&mut p)?,
-            d.leb(&mut p)?,
-            d.leb(&mut p)?,
-        );
-        if static_fields != 0
-            || instance_fields != fields.len()
-            || direct > 128
-            || virtual_count > 128
-        {
-            return Err(Error::Version);
-        }
-        for index in 0..instance_fields {
-            if d.leb(&mut p)? != usize::from(index != 0) || d.leb(&mut p)? & 8 != 0 {
-                return Err(Bad);
-            }
-        }
-        let mut bodies = BTreeMap::new();
-        for count in [direct, virtual_count] {
-            let mut index = 0usize;
-            for _ in 0..count {
-                index = index.checked_add(d.leb(&mut p)?).ok_or(Bad)?;
-                let access = d.leb(&mut p)?;
-                let code = d.leb(&mut p)?;
-                if methods.get(index).ok_or(Bad)?.class != owner || access & 0x520 != 0 || code == 0
-                {
-                    return Err(Error::Framework);
-                }
-                d.data(code, 4)?;
-                if bodies.insert(index, Body { code, access }).is_some() {
-                    return Err(Bad);
-                }
-            }
-        }
+        let classes::Symbols {
+            owner,
+            fields,
+            bodies,
+            click: has_click,
+            change: has_change,
+            long_click: has_long,
+        } = classes::read(&d, launcher, &strings, &types, &methods)?;
         let mut targets = Vec::new();
-        let (mut init, mut create, mut click, mut change) = (None, None, None, None);
+        let (mut init, mut create, mut click, mut change, mut long_click) =
+            (None, None, None, None, None);
         for (i, m) in methods.iter().enumerate() {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
@@ -324,12 +259,17 @@ impl Program {
             if argc > 5 || name == "<clinit>" {
                 return Err(Error::Version);
             }
-            let special = match (name, proto.descriptor.as_str()) {
-                ("<init>", "()V") => Some(&mut init),
-                ("onCreate", BUNDLE) => Some(&mut create),
-                ("onClick", ONE_VIEW) if has_click => Some(&mut click),
-                ("onCheckedChanged", ONE_CHANGE) if has_change => Some(&mut change),
-                _ => None,
+            let special = if m.class != owner {
+                None
+            } else {
+                match (name, proto.descriptor.as_str()) {
+                    ("<init>", "()V") => Some(&mut init),
+                    ("onCreate", BUNDLE) => Some(&mut create),
+                    ("onClick", ONE_VIEW) if has_click => Some(&mut click),
+                    ("onCheckedChanged", ONE_CHANGE) if has_change => Some(&mut change),
+                    ("onLongClick", "(Landroid/view/View;)Z") if has_long => Some(&mut long_click),
+                    _ => None,
+                }
             };
             if let Some(role) = special
                 && (is_static || role.replace(i).is_some())
@@ -343,7 +283,10 @@ impl Program {
                 returns: !proto.descriptor.ends_with(")V"),
             });
         }
-        if has_click != click.is_some() || has_change != change.is_some() {
+        if has_click != click.is_some()
+            || has_change != change.is_some()
+            || has_long != long_click.is_some()
+        {
             return Err(Error::Framework);
         }
         let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
@@ -391,6 +334,7 @@ impl Program {
             create: create.ok_or(Error::Launcher)?,
             click,
             change,
+            long_click,
         })
     }
 }

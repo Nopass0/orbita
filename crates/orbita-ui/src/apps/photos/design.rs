@@ -20,6 +20,11 @@ pub(crate) struct Design {
     pub(super) landscape_columns: usize,
     pub(super) landscape_header: bool,
     pub(super) media_radius: f32,
+    pub(super) row_height: f32,
+    pub(super) recording: Order<4>,
+    pub(super) audio_button: f32,
+    pub(super) audio_progress: bool,
+    pub(super) audio_time: usize,
     pub(super) captions: bool,
     pub(super) lift: f32,
     pub(super) glass: f32,
@@ -64,6 +69,19 @@ impl Design {
             library: doc.nav("photos-library", sdk::PHOTOS_LIBRARY, &["all"])?,
             options: doc.optional_nav("photos-options", sdk::PHOTOS_OPTIONS)?,
             item: doc.optional_nav("photos-item", sdk::PHOTOS_ITEM)?,
+            recording: doc.nav_or_default("photos-recording", sdk::PHOTOS_RECORDING, &["open"])?,
+            audio_button: if style.has("--audio-button-size") {
+                style.px("--audio-button-size", 28, 44)?
+            } else {
+                36.
+            },
+            audio_progress: !style.has("--audio-progress")
+                || style.choice("--audio-progress", &["on", "off"])? == 0,
+            audio_time: if style.has("--audio-time") {
+                style.choice("--audio-time", &["remaining", "elapsed", "duration"])?
+            } else {
+                0
+            },
             camera: crate::apps::camera::Design::parse(&mut doc, &mut style)?,
             sidebar: if style.has("--library-sidebar") {
                 style.px("--library-sidebar", 144, 248)?
@@ -82,6 +100,11 @@ impl Design {
             },
             landscape_header: !style.has("--landscape-tabs")
                 || style.choice("--landscape-tabs", &["header", "bottom"])? == 0,
+            row_height: if style.has("--audio-row-height") {
+                style.px("--audio-row-height", 68, 112)?
+            } else {
+                84.
+            },
             media_radius: if style.has("--media-radius") {
                 style.px("--media-radius", 0, 30)?
             } else {
@@ -154,6 +177,25 @@ mod tests {
         let parsed = Design::parse(&old, CSS).unwrap();
         assert_eq!(parsed.options.iter().len(), 0);
         assert_eq!(parsed.item.iter().len(), 0);
+        assert_eq!(parsed.recording.iter().len(), 4);
+        assert_eq!(parsed.audio_time, 0);
+        let labels_only = HTML.replace("<button data-action=\"artwork\"></button>", "");
+        let tuned = Design::parse(
+            &labels_only,
+            &CSS.replace("--audio-time: remaining", "--audio-time: elapsed"),
+        )
+        .unwrap();
+        assert!(!tuned.recording.contains(0));
+        assert_eq!(tuned.audio_time, 1);
+        assert!(Design::parse(&HTML.replace("\"artwork\"", "\"run-shell\""), CSS).is_err());
+        assert!(Design::parse(&HTML.replace("\"open\"", "\"play\""), CSS).is_err());
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace("--audio-button-size: 36px", "--audio-button-size: 54px")
+            )
+            .is_err()
+        );
         assert!(Design::parse(&HTML.replace("\"new-album\"", "\"run-shell\""), CSS).is_err());
         assert!(
             Design::parse(

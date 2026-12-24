@@ -3,8 +3,12 @@
 //! No rules from these documents enter the trusted Orbita design loader.
 pub(super) mod animation;
 mod computed;
+mod conditions;
 mod curve;
 mod grid;
+mod grouping;
+pub(super) mod imports;
+mod layers;
 mod selector;
 mod syntax;
 mod values;
@@ -15,15 +19,16 @@ pub(super) use values::Units;
 use super::dom::Tree;
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use selector::Selector;
-use syntax::{boundary, pairs, split, uncomment};
+use syntax::{boundary, split, uncomment};
 
 const STYLES: usize = 4_096;
 const DECLARATIONS: usize = 32_768;
 const CANDIDATES: usize = 512;
 const VARIABLES: usize = 512;
 const VALUE: usize = 4_096;
-const INLINE: u32 = 1 << 30;
-const IMPORTANT: u32 = 1 << 31;
+const AUTHOR: u64 = 1 << 61;
+const INLINE: u64 = 1 << 62;
+const IMPORTANT: u64 = 1 << 63;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Viewport {
@@ -61,6 +66,8 @@ pub(super) struct Sheet {
     rules: Vec<Rule>,
     frames: Vec<animation::Definition>,
     defaults: usize,
+    layers: layers::Layers,
+    expanded: usize,
     declarations: Vec<Declaration>,
     blocks: Vec<Block>,
     media: Vec<Condition>,
@@ -74,6 +81,7 @@ struct Rule {
 }
 
 struct Block {
+    layer: Option<layers::Id>,
     query: Option<usize>,
     start: usize,
     end: usize,
@@ -146,74 +154,51 @@ pub(super) fn image_size(raw: &str, view: Viewport, width: &str) -> f32 {
     view.width.max(1.)
 }
 
-pub(super) fn media(query: &str, view: Viewport) -> bool {
-    split(query, b',').any(|query| {
-        let negate = query.starts_with("not ");
-        let q = query.trim_start_matches("not ").trim_start_matches("only ");
-        let ok = q.split(" and ").all(|feature| {
-            let f = feature.trim();
-            if matches!(f, "screen" | "all" | "") {
-                return true;
-            }
-            let f = f.strip_prefix('(').unwrap_or(f);
-            let f = f.strip_suffix(')').unwrap_or(f).trim();
-            let Some((key, value)) = f.split_once(':') else {
-                if let Some((key, value)) = f.split_once(">=") {
-                    return key.trim() == "width" && pixels(value).is_some_and(|n| view.width >= n);
-                }
-                if let Some((key, value)) = f.split_once("<=") {
-                    return key.trim() == "width" && pixels(value).is_some_and(|n| view.width <= n);
-                }
-                return false;
-            };
-            let v = value.trim();
-            match key.trim() {
-                "min-width" | "min-device-width" => pixels(v).is_some_and(|n| view.width >= n),
-                "max-width" | "max-device-width" => pixels(v).is_some_and(|n| view.width <= n),
-                "min-height" => pixels(v).is_some_and(|n| view.height >= n),
-                "width" => pixels(v).is_some_and(|n| view.width == n),
-                "height" => pixels(v).is_some_and(|n| view.height == n),
-                "resolution" => resolution(v).is_some_and(|n| (view.ratio - n).abs() < 0.001),
-                "min-resolution" => resolution(v).is_some_and(|n| view.ratio >= n),
-                "max-resolution" => resolution(v).is_some_and(|n| view.ratio <= n),
-                "-webkit-min-device-pixel-ratio" => {
-                    values::number(v).is_some_and(|n| view.ratio >= n)
-                }
-                "-webkit-max-device-pixel-ratio" => {
-                    values::number(v).is_some_and(|n| view.ratio <= n)
-                }
-                "max-height" => pixels(v).is_some_and(|n| view.height <= n),
-                "orientation" => {
-                    v == if view.width > view.height {
-                        "landscape"
-                    } else {
-                        "portrait"
-                    }
-                }
-                "prefers-color-scheme" => v == if view.dark { "dark" } else { "light" },
-                "prefers-reduced-motion" => {
-                    v == if view.reduced_motion {
-                        "reduce"
-                    } else {
-                        "no-preference"
-                    }
-                }
-                "pointer" | "any-pointer" => v == if view.coarse { "coarse" } else { "fine" },
-                "hover" | "any-hover" => v == if view.coarse { "none" } else { "hover" },
-                _ => false,
-            }
-        });
-        negate != ok
-    })
+pub(super) use conditions::media;
+
+pub(super) fn probe(query: &str, test: orbita_js::StyleQuery) -> bool {
+    use orbita_js::StyleQuery;
+    match test {
+        StyleQuery::Supports => conditions::supports(query),
+        StyleQuery::Media {
+            width,
+            height,
+            density,
+            dark,
+            coarse,
+            reduced_motion,
+        } => media(
+            &query.to_ascii_lowercase(),
+            Viewport {
+                width: f32::from(width),
+                height: f32::from(height),
+                ratio: f32::from(density) / 100.,
+                dark,
+                coarse,
+                reduced_motion,
+                ..Viewport::default()
+            },
+        ),
+    }
 }
 
 impl Sheet {
+    #[cfg(test)]
     pub fn load(tree: &Tree, external: &BTreeMap<u32, String>, enabled: bool) -> Self {
+        Self::with_imports(tree, external, &BTreeMap::new(), enabled)
+    }
+
+    pub fn with_imports(
+        tree: &Tree,
+        external: &BTreeMap<u32, String>,
+        imports: &BTreeMap<u32, imports::Included>,
+        enabled: bool,
+    ) -> Self {
         let mut sheet = Self::default();
         sheet.compile(
             include_str!("../../../../../../assets/apps/browser/v1/content.css"),
             None,
-            0,
+            &[],
         );
         sheet.defaults = sheet.rules.len();
         if !enabled {
@@ -234,8 +219,16 @@ impl Sheet {
                 .attr("media")
                 .filter(|s| !s.is_empty())
                 .and_then(|v| sheet.condition(None, v));
-            sheet.compile(&uncomment(source), query, 0);
+            let nested = imports
+                .get(&n.key)
+                .filter(|included| match &included.inline {
+                    Some(text) => n.tag == "style" && *text == *source,
+                    None => n.tag == "link",
+                })
+                .map_or(&[][..], |included| included.rules.as_slice());
+            sheet.compile(&uncomment(source), query, nested);
         }
+        sheet.layers.finish();
         for (i, n) in tree.nodes.iter().enumerate() {
             if let Some(inline) = n.attr("style")
                 && let Some(block) = sheet.block(&uncomment(inline), None)
@@ -256,58 +249,6 @@ impl Sheet {
             query: raw.trim().to_ascii_lowercase(),
         });
         Some(self.media.len() - 1)
-    }
-
-    fn compile(&mut self, source: &str, condition: Option<usize>, depth: u8) {
-        if depth > 6 {
-            return;
-        }
-        for (header, body) in pairs(source) {
-            if self.rules.len() >= STYLES || self.declarations.len() >= DECLARATIONS {
-                return;
-            }
-            if let Some(q) = header.strip_prefix("@media") {
-                if let Some(condition) = self.condition(condition, q) {
-                    self.compile(body, Some(condition), depth + 1);
-                }
-                continue;
-            }
-            if header.starts_with("@layer")
-                || header.starts_with("@supports") && !header.contains(" not ")
-            {
-                self.compile(body, condition, depth + 1);
-                continue;
-            }
-            if let Some(name) = header
-                .strip_prefix("@keyframes")
-                .or_else(|| header.strip_prefix("@-webkit-keyframes"))
-            {
-                if name.starts_with(char::is_whitespace) {
-                    self.keyframes(name, body, condition);
-                }
-                continue;
-            }
-            if header.starts_with('@') {
-                continue;
-            }
-            let Some(block) = self.block(body, condition) else {
-                continue;
-            };
-            for v in split(header, b',').take(96) {
-                if self.rules.len() >= STYLES {
-                    return;
-                }
-                let Some(selector) = Selector::parse(v) else {
-                    continue;
-                };
-                self.dynamic |= selector.dynamic;
-                self.index
-                    .entry(selector.bucket())
-                    .or_default()
-                    .push(self.rules.len());
-                self.rules.push(Rule { selector, block });
-            }
-        }
     }
 
     fn block(&mut self, body: &str, query: Option<usize>) -> Option<usize> {
@@ -353,7 +294,12 @@ impl Sheet {
         if end == start {
             return None;
         }
-        self.blocks.push(Block { query, start, end });
+        self.blocks.push(Block {
+            query,
+            start,
+            end,
+            layer: None,
+        });
         Some(self.blocks.len() - 1)
     }
 
@@ -383,7 +329,7 @@ pub(super) struct Cascade<'a> {
     view: Viewport,
     matches: Vec<bool>,
     vars: Vec<(&'a str, &'a str)>,
-    declarations: Vec<(u32, usize)>,
+    declarations: Vec<(u64, usize)>,
     candidates: Vec<usize>,
     budget: usize,
     animated: usize,
@@ -399,7 +345,7 @@ impl<'a> Cascade<'a> {
             self.candidates.extend(entries.iter().copied().take(room));
         }
     }
-    fn include(&mut self, id: usize, priority: u32) {
+    fn include(&mut self, id: usize, priority: u64) {
         let block = &self.sheet.blocks[id];
         for idx in block.start..block.end {
             if self.declarations.len() >= 1024 || self.budget == 0 {
@@ -407,12 +353,15 @@ impl<'a> Cascade<'a> {
             }
             self.budget -= 1;
             let decl = &self.sheet.declarations[idx];
-            self.declarations
-                .push((priority | if decl.important { IMPORTANT } else { 0 }, idx));
+            let rank = self.sheet.layers.weight(block.layer, decl.important);
+            self.declarations.push((
+                priority | rank | if decl.important { IMPORTANT } else { 0 },
+                idx,
+            ));
         }
     }
 
-    /// Resolve normal and important declarations using specificity then
+    /// Resolve origin, importance, layer order, specificity and finally
     /// source order. Do not decode CSS again on a pointer move or resize.
     pub fn apply(&mut self, t: &Tree, i: usize, mut emit: impl FnMut(&str, &str)) -> usize {
         let start = self.vars.len();
@@ -433,7 +382,7 @@ impl<'a> Cascade<'a> {
             self.gather("*");
             self.candidates.sort_unstable();
             self.candidates.dedup();
-            let mut best: Option<(usize, u32)> = None;
+            let mut best: Option<(usize, u64)> = None;
             for pos in 0..self.candidates.len() {
                 if self.budget == 0 {
                     break;
@@ -450,7 +399,7 @@ impl<'a> Cascade<'a> {
                     continue;
                 }
                 let author = self.candidates[pos] >= self.sheet.defaults;
-                let spec = rule.selector.specificity + if author { 1 << 29 } else { 0 };
+                let spec = u64::from(rule.selector.specificity) | if author { AUTHOR } else { 0 };
                 if let Some((id, last)) = best {
                     if id == rule.block {
                         best = Some((id, spec.max(last)));

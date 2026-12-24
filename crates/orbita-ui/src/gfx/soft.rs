@@ -1113,6 +1113,7 @@ impl SoftRenderer {
                         photo.radius,
                         inst.color0[3],
                         (inst.extra[0] > 0.).then_some((inst, start)),
+                        [inst.uv[0], inst.uv[1]],
                     );
                     continue;
                 }

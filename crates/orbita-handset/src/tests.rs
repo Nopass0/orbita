@@ -89,7 +89,8 @@ fn only_advertised_slots_and_clock_may_be_used() {
             ram: 768 << 20,
             slots: 1 << 31,
             clock: false,
-            timer: false
+            timer: false,
+            secondaries: 0
         }
     );
     valid.device(b"virtio,mmio\0", MMIO, SLOT);
@@ -265,4 +266,49 @@ fn calendar_includes_2000_and_skips_2100() {
         (d.year, d.month, d.day, d.hour, d.minute, d.second),
         (2106, 2, 7, 6, 28, 15)
     );
+}
+
+#[test]
+fn psci_needs_an_advertised_hvc_conduit_gic_and_enabled_core() {
+    fn topology(method: &[u8], ids: &[u32]) -> Option<Board> {
+        let mut t = Tree::reference(384);
+        t.begin("psci");
+        t.property("compatible", b"arm,psci-1.0\0arm,psci-0.2\0");
+        t.property("method", method);
+        t.property("cpu_on", &0xc4000003u32.to_be_bytes());
+        t.word(2);
+        t.begin("intc");
+        t.property("compatible", b"arm,cortex-a15-gic\0");
+        let mut ranges = Vec::new();
+        for n in [GICD, 65536, GICC, 65536] {
+            ranges.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+        t.property("reg", &ranges);
+        t.word(2);
+        t.begin("cpus");
+        t.property("#address-cells", &1u32.to_be_bytes());
+        t.property("#size-cells", &0u32.to_be_bytes());
+        for n in ids {
+            t.begin(&std::format!("cpu@{n}"));
+            t.property("reg", &n.to_be_bytes());
+            t.property("device_type", b"cpu\0");
+            t.property("compatible", b"arm,cortex-a72\0");
+            t.property("enable-method", b"psci\0");
+            if *n == 2 {
+                t.property("status", b"disabled\0");
+            }
+            t.word(2);
+        }
+        t.word(2);
+        Board::parse(&t.finish())
+    }
+    assert_eq!(
+        topology(b"hvc\0", &[0, 1, 2, 3, 4, 42])
+            .unwrap()
+            .secondaries,
+        10
+    );
+    assert_eq!(topology(b"smc\0", &[0, 1, 2, 3]).unwrap().secondaries, 0);
+    assert_eq!(topology(b"hvc\0", &[1, 3]).unwrap().secondaries, 0);
+    assert!(topology(b"hvc\0", &[0, 1, 1]).is_none());
 }

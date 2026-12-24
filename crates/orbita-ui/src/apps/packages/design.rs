@@ -14,6 +14,7 @@ pub(crate) struct Design {
     pub(super) tools: Order<3>,
     pub(super) facts: Order<5>,
     pub(super) review: Order<3>,
+    pub(super) message: Order<2>,
     pub(super) compat_facts: Order<4>,
     pub(super) compat_review: Order<2>,
     pub(super) compat_output: Order<3>,
@@ -27,6 +28,8 @@ pub(crate) struct Design {
     pub(super) fact: f32,
     pub(super) button: f32,
     pub(super) edit_height: f32,
+    pub(super) hold_seconds: f64,
+    pub(super) toast_height: f32,
     pub(super) compact_height: f32,
     pub(super) compact_inset: f32,
     pub(super) compact_gap: f32,
@@ -49,6 +52,11 @@ impl Design {
             tools: h.nav("packages-tools", sdk::PACKAGES_TOOLS, &["refresh"])?,
             facts: h.nav("android-facts", sdk::ANDROID_FACTS, &["dex", "permissions"])?,
             review: h.nav("android-review", sdk::ANDROID_REVIEW, &sdk::ANDROID_REVIEW)?,
+            message: h.nav_or_default(
+                "android-message",
+                sdk::ANDROID_MESSAGE,
+                &sdk::ANDROID_MESSAGE,
+            )?,
             compat_facts: h.nav_or_default("compat-facts", sdk::COMPAT_FACTS, &["format"])?,
             compat_review: h.nav_or_default(
                 "compat-review",
@@ -77,6 +85,16 @@ impl Design {
                 c.px("--android-edit-height", 44, 72)?
             } else {
                 50.
+            },
+            hold_seconds: if c.has("--android-hold-ms") {
+                c.count("--android-hold-ms", 360, 900)? as f64 / 1000.
+            } else {
+                0.5
+            },
+            toast_height: if c.has("--android-toast-height") {
+                c.px("--android-toast-height", 52, 72)?
+            } else {
+                58.
             },
             compact_height: if c.has("--android-compact-height") {
                 c.px("--android-compact-height", 44, 60)?
@@ -176,13 +194,30 @@ mod tests {
     #[test]
     fn android_design_keeps_approval_and_isolation_in_rust() {
         assert!(Design::parse(HTML, CSS).is_ok());
+        assert!(sdk::allows("android-message", "scope"));
+        assert!(!sdk::allows("android-message", "paste"));
+        assert!(
+            Design::parse(
+                &HTML.replace("<button data-action=\"scope\"></button>", ""),
+                CSS
+            )
+            .is_err()
+        );
+        let old =
+            String::from(HTML.split_once("<nav id=\"android-message\">").unwrap().0) + "</main>";
+        assert_eq!(Design::parse(&old, CSS).unwrap().message.iter().count(), 2);
         let height = "--android-edit-height: 50px;";
+        for key in ["--android-hold-ms: 500;", "--android-toast-height: 58px;"] {
+            let invalid = CSS.replace(key, &key.replace(['5', '8'], "0"));
+            assert!(Design::parse(HTML, &invalid).is_err());
+        }
         let legacy = CSS
             .lines()
-            .filter(|line| !line.contains("--android-compact-"))
+            .filter(|line| !line.contains("--android-"))
             .collect::<alloc::vec::Vec<_>>()
             .join("\n");
         let parsed = Design::parse(HTML, &legacy).unwrap();
+        assert_eq!((parsed.hold_seconds, parsed.toast_height), (0.5, 58.));
         assert_eq!(
             (
                 parsed.compact_height,

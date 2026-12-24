@@ -570,7 +570,7 @@ impl NetworkStack {
                         total: None,
                     });
                 }
-                if let Some(coding @ (Coding::Gzip | Coding::Deflate)) = job.decoder.encoding.take()
+                if let Some(coding @ (Coding::Gzip | Coding::Deflate | Coding::Brotli)) = job.decoder.encoding.take()
                 {
                     let raw = core::mem::take(&mut job.decoder.body);
                     let received = raw.len();
@@ -833,10 +833,51 @@ mod tests {
             wire.starts_with(&format!("GET {path} HTTP/1.1\r\nHost: localhost:8080\r\n")),
             "{wire}"
         );
-        assert!(wire.contains("\r\nAccept-Encoding: gzip, deflate\r\n"));
+        assert!(wire.contains("\r\nAccept-Encoding: gzip, deflate, br\r\n"));
         server
     }
 
+    #[test]
+    fn chunked_brotli_can_be_cancelled_and_completed_on_independent_tickets() {
+        // lgwin 22, quality 4, ASCII 'a' repeated 98304 times.
+        const BR: &[u8] = &[91, 255, 127, 1, 64, 34, 44, 30, 11, 36, 247, 46, 0];
+        let mut net=NetworkStack::new();
+        let listener=net.tcp_listen(8080);
+        let start=|net:&mut NetworkStack| {
+            let ticket=net.fetch_start("http://localhost:8080/reading",None).unwrap();
+            let peer=request(net,listener,ticket,"/reading");
+            let mut response=b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Encoding: br\r\nContent-Type: text/plain\r\n\r\n5\r\n".to_vec();
+            response.extend_from_slice(&BR[..5]);
+            response.extend_from_slice(b"\r\n8\r\n");
+            response.extend_from_slice(&BR[5..]);
+            response.extend_from_slice(b"\r\n0\r\n\r\n");
+            assert!(net.tcp_send(peer,&response));
+            net.tcp_pump();
+            for _ in 0..2 {
+                let FetchProgress::Receiving{received,..}=net.fetch_poll(ticket).unwrap() else{panic!("published a partial body")};
+                assert_eq!(received,BR.len());
+            }
+            ticket
+        };
+        let first=start(&mut net);
+        let second=start(&mut net);
+        net.fetch_cancel(first);
+        assert!(net.fetch_poll(first).is_err());
+        assert_eq!(net.fetch.jobs.len(),1);
+        for _ in 0..8 {
+            match net.fetch_poll(second).unwrap() {
+                FetchProgress::Receiving{received,..}=>assert_eq!(received,BR.len()),
+                FetchProgress::Complete{body,content_type,..}=>{
+                    assert_eq!(content_type,"text/plain");
+                    assert_eq!(body.len(),98_304);
+                    assert!(body.iter().all(|&b|b==b'a'));
+                    assert!(net.fetch.jobs.is_empty());
+                    return;
+                }
+            }
+        }
+        panic!("decoder stalled");
+    }
     #[test]
     fn follow_relative_redirect_then_decompress_response_on_the_same_ticket() {
         let mut net = NetworkStack::new();

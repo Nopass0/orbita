@@ -6,6 +6,8 @@ use miniz_oxide::{
     inflate::stream::{InflateState, inflate},
 };
 
+mod brotli;
+
 const BLOCK: usize = 16 * 1024;
 const LIMIT: usize = 4 * 1024 * 1024;
 const BAD: &str = "Повреждены сжатые данные HTTP";
@@ -16,6 +18,7 @@ pub(super) enum Coding {
     Identity,
     Gzip,
     Deflate,
+    Brotli,
 }
 
 impl Coding {
@@ -24,6 +27,8 @@ impl Coding {
             Ok(Self::Gzip)
         } else if name.eq_ignore_ascii_case("deflate") {
             Ok(Self::Deflate)
+        } else if name.eq_ignore_ascii_case("br") {
+            Ok(Self::Brotli)
         } else if name.eq_ignore_ascii_case("identity") {
             Ok(Self::Identity)
         } else {
@@ -99,8 +104,13 @@ fn gzip(bytes: &[u8]) -> Result<(usize, usize, Gzip), &'static str> {
     ))
 }
 
+enum Stream {
+    Deflate(Box<InflateState>),
+    Brotli(Box<brotli::Decoder>),
+}
+
 pub(super) struct Inflating {
-    stream: Box<InflateState>,
+    stream: Stream,
     input: Vec<u8>,
     pos: usize,
     end: usize,
@@ -118,19 +128,35 @@ impl core::fmt::Debug for Inflating {
 
 impl Inflating {
     pub(super) fn new(input: Vec<u8>, coding: Coding) -> Result<Self, &'static str> {
-        let (pos, end, format, gzip) = match coding {
+        let (pos, end, stream, gzip) = match coding {
             Coding::Gzip => {
                 let (pos, end, data) = gzip(&input)?;
-                (pos, end, DataFormat::Raw, Some(data))
+                (
+                    pos,
+                    end,
+                    Stream::Deflate(InflateState::new_boxed(DataFormat::Raw)),
+                    Some(data),
+                )
             }
-            Coding::Deflate => (0, input.len(), DataFormat::Zlib, None),
+            Coding::Deflate => (
+                0,
+                input.len(),
+                Stream::Deflate(InflateState::new_boxed(DataFormat::Zlib)),
+                None,
+            ),
+            Coding::Brotli => (
+                0,
+                input.len(),
+                Stream::Brotli(brotli::Decoder::new(&input)?),
+                None,
+            ),
             Coding::Identity => return Err(BAD),
         };
         if end == pos {
             return Err(BAD);
         }
         Ok(Self {
-            stream: InflateState::new_boxed(format),
+            stream,
             input,
             pos,
             end,
@@ -145,37 +171,57 @@ impl Inflating {
     pub(super) fn step(&mut self, out: &mut Vec<u8>) -> Result<bool, &'static str> {
         let at = out.len();
         let end = self.end.min(self.pos + BLOCK);
-        // One extra byte permits detection of output beyond the limit,
-        // even when the footer or a reported Content-Length was dishonest.
-        let cap = (LIMIT - at + 1).min(BLOCK);
-        out.try_reserve(cap).map_err(|_| LARGE)?;
-        out.resize(at + cap, 0);
-        let result = inflate(
-            &mut self.stream,
-            &self.input[self.pos..end],
-            &mut out[at..],
-            MZFlush::None,
-        );
-        self.pos += result.bytes_consumed;
-        out.truncate(at + result.bytes_written);
-        if out.len() > LIMIT {
+        let input = &self.input[self.pos..end];
+        // At exactly LIMIT, consume a final marker or checksum without
+        // growing a 4 MiB Vec for the one-byte overflow probe.
+        let mut probe = [0];
+        let buffer = if at == LIMIT {
+            &mut probe[..]
+        } else {
+            let cap = LIMIT.checked_sub(at).ok_or(LARGE)?.min(BLOCK);
+            out.try_reserve(cap).map_err(|_| LARGE)?;
+            out.resize(at + cap, 0);
+            &mut out[at..]
+        };
+        let result = match &mut self.stream {
+            Stream::Brotli(decoder) => decoder.advance(input, buffer),
+            Stream::Deflate(stream) => {
+                let r = inflate(stream, input, buffer, MZFlush::None);
+                let (read, written) = (r.bytes_consumed, r.bytes_written);
+                match r.status {
+                    Ok(MZStatus::StreamEnd) => Ok((read, written, true)),
+                    Ok(MZStatus::Ok) if read + written > 0 => Ok((read, written, false)),
+                    _ => Err(BAD),
+                }
+            }
+        };
+        let (read, written, done) = match result {
+            Ok(values) => values,
+            Err(e) => {
+                out.truncate(at);
+                return Err(e);
+            }
+        };
+        self.pos += read;
+        if at + written > LIMIT {
             return Err(LARGE);
         }
+        out.truncate(at + written);
         if let Some(data) = &mut self.gzip {
             data.checksum.update(&out[at..]);
         }
-        match result.status {
-            Ok(MZStatus::StreamEnd) if self.pos == self.end => {
-                if let Some(data) = self.gzip.take()
-                    && (out.len() != data.size || data.checksum.finalize() != data.expected)
-                {
-                    return Err(BAD);
-                }
-                Ok(true)
-            }
-            Ok(MZStatus::Ok) if result.bytes_consumed + result.bytes_written > 0 => Ok(false),
-            _ => Err(BAD),
+        if !done {
+            return Ok(false);
         }
+        if self.pos != self.end {
+            return Err(BAD);
+        }
+        if let Some(data) = self.gzip.take()
+            && (out.len() != data.size || data.checksum.finalize() != data.expected)
+        {
+            return Err(BAD);
+        }
+        Ok(true)
     }
 }
 
@@ -207,6 +253,45 @@ pub(super) mod tests {
             }
         }
         panic!("decompression failed to make progress")
+    }
+
+    #[test]
+    fn brotli_module_matches_the_uncompressed_qemu_fixture() {
+        let wire = include_bytes!("../../../../../scripts/fixtures/web/pier.mjs.br");
+        let source = include_bytes!("../../../../../scripts/fixtures/web/pier.mjs");
+        assert_eq!(unpack(wire.to_vec(), Coding::Brotli).unwrap(), source);
+    }
+
+    #[test]
+    fn brotli_reads_short_windows_and_full_blocks_without_publishing_extra_bytes() {
+        assert_eq!(Coding::parse("Br"), Ok(Coding::Brotli));
+        assert_eq!(unpack(vec![0x3b], Coding::Brotli).unwrap(), b"");
+        // WBITS 22, a single uncompressed meta-block (65536 bytes) and
+        // an empty last block. Input must span five separate calls.
+        let input: Vec<u8> = (0..65536).map(|i| (i % 251) as u8).collect();
+        let mut encoded = vec![0x8b, 0xff, 0xff];
+        encoded.extend_from_slice(&input);
+        encoded.push(3);
+        assert_eq!(unpack(encoded.clone(), Coding::Brotli).unwrap(), input);
+        for n in [0, 1, 2, 3, BLOCK, BLOCK * 2, BLOCK * 4, encoded.len() - 1] {
+            assert_eq!(unpack(encoded[..n].to_vec(), Coding::Brotli), Err(BAD));
+        }
+        encoded.push(0);
+        assert_eq!(unpack(encoded, Coding::Brotli), Err(BAD));
+    }
+
+    #[test]
+    fn brotli_exactly_four_mib_and_one_byte_over() {
+        // RFC 7932 streams for repeated ASCII 'a' at quality 4 with LGWIN 22.
+        let exact = vec![
+            155, 255, 255, 63, 0, 36, 194, 226, 177, 64, 114, 239, 127, 0,
+        ];
+        let longer = vec![155, 0, 0, 64, 0, 36, 194, 226, 177, 64, 116, 239, 127, 0];
+        let bytes = unpack(exact, Coding::Brotli).unwrap();
+        assert_eq!(bytes.len(), LIMIT);
+        assert_eq!(bytes.capacity(), LIMIT);
+        assert!(bytes.iter().all(|&c| c == b'a'));
+        assert_eq!(unpack(longer, Coding::Brotli), Err(LARGE));
     }
 
     #[test]

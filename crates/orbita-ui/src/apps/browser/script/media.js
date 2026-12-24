@@ -147,6 +147,7 @@ class HTMLMediaElement extends Element {
             if(/^audio\/(opus|ogg|webm)$/.test(mime)) formats=["opus"];
             if(/^audio\/(mp4|x-m4a|aac|aacp)$/.test(mime)) formats=["aac","mp4a"];
             if(/^application\/(x-mpegurl|vnd\.apple\.mpegurl)$/.test(mime)) formats=["avc1","mp4a"];
+            if(mime==="application/dash+xml") formats=["avc1","avc3","mp4a"];
         }
         if(!formats || codecs && !codecs.split(",").every(c=>formats.includes(c.trim().split(".")[0]))) return "";
         return "maybe";

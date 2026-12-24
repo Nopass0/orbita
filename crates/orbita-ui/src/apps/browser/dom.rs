@@ -214,6 +214,57 @@ fn tag_end(input: &str) -> Option<usize> {
     None
 }
 
+// Keep template markup inert until JS first asks for .content. A nested
+// closing tag, a quoted attribute or raw text must not make its remaining
+// scripts or resources part of the live document.
+fn template_text<'a>(input: &mut &'a str, events: &mut usize) -> Result<&'a str, Problem> {
+    let original = *input;
+    let mut depth = 1;
+    while let Some((_, rest)) = input.split_once('<') {
+        *events += 1;
+        if *events > EVENT_LIMIT {
+            return Err(Problem::Limit);
+        }
+        if let Some(comment) = rest.strip_prefix("!--") {
+            *input = comment.split_once("-->").map_or("", |(_, tail)| tail);
+            continue;
+        }
+        if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) {
+            *input = rest;
+            continue;
+        }
+        let Some(end) = tag_end(rest) else { break };
+        *input = &rest[end + 1..];
+        let token = rest[..end].trim_end();
+        let closing = token.starts_with('/');
+        let token = token.strip_prefix('/').unwrap_or(token);
+        let name = token
+            .split([' ', '\t', '\r', '\n', '\x0C', '/'])
+            .next()
+            .unwrap_or("");
+        if name.eq_ignore_ascii_case("template") {
+            if closing {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(&original[..original.len() - rest.len() - 1]);
+                }
+            } else {
+                depth += 1;
+                if depth > DEPTH {
+                    return Err(Problem::Limit);
+                }
+            }
+        } else if !closing && name.len() <= 8 && name.is_ascii() {
+            let name = name.to_ascii_lowercase();
+            if raw(&name) {
+                raw_text(input, &name);
+            }
+        }
+    }
+    *input = "";
+    Ok(original)
+}
+
 fn raw_text<'a>(input: &mut &'a str, tag: &str) -> &'a str {
     let marker = format!("</{tag}");
     for (i, _) in input.match_indices('<') {
@@ -448,11 +499,13 @@ impl Tree {
                 b.body()?;
             }
             b.implied(&tag);
-            let text = if raw(&tag) {
+            let text = if tag == "template" {
+                template_text(&mut input, &mut events)?.into()
+            } else if raw(&tag) {
                 let raw = raw_text(&mut input, &tag);
                 match tag.as_str() {
                     "title" | "textarea" => html_escape::decode_html_entities(raw).into_owned(),
-                    "iframe" | "noembed" | "template" => String::new(),
+                    "iframe" | "noembed" => String::new(),
                     _ => raw.into(),
                 }
             } else {
@@ -509,7 +562,7 @@ impl Tree {
     pub fn contents(&self, index: usize) -> String {
         let mut out = String::new();
         for n in &self.nodes[index..self.nodes[index].end] {
-            if !matches!(n.tag.as_str(), "style" | "script") {
+            if !matches!(n.tag.as_str(), "style" | "script" | "template") {
                 out.push_str(&n.text);
             }
         }
@@ -668,6 +721,25 @@ mod tests {
         rows[3][0] = 4.into();
         rows[3][1] = 4.into();
         assert!(Tree::replace(&rows).is_err());
+    }
+
+    #[test]
+    fn nested_template_markup_is_kept_out_of_live_scripts_and_links() {
+        let markup = r#"<section title="</template>"><template>inner</template><!-- </template> --><script>let s="</template>"</script><img src="/never"></section>"#;
+        let tree = Tree::parse(&format!(
+            "<body><template id=cards>{markup}</template><b>Ready</b></body>"
+        ))
+        .unwrap();
+        let t = tree.nodes.iter().find(|n| n.tag == "template").unwrap();
+        assert_eq!(t.text, markup);
+        assert_eq!(tree.contents(tree.body), "Ready");
+        assert!(!tree.nodes.iter().any(|n| n.script() || n.tag == "img"));
+        let unclosed =
+            Tree::parse("<body>Start<template><template>test</template><script src=x></script>")
+                .unwrap();
+        assert_eq!(unclosed.contents(unclosed.body), "Start");
+        assert!(!unclosed.nodes.iter().any(Node::script));
+        assert!(Tree::parse(&"<template>".repeat(DEPTH + 1)).is_err());
     }
 
     #[test]

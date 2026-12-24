@@ -41,7 +41,8 @@ class Bundle(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             self.assertEqual(set(archive.namelist()), {
                 "README.txt", "run.py", "orbita_devices.py", "orbita_disk.py",
-                "orbita-phone-arm64.Image",
+                "orbita-phone-arm64.Image", "orbita_port.py", "orbita_sensors.py",
+                "orbita_camera.py", "camera.mjpg",
             })
             self.assertEqual(archive.read("orbita-phone-arm64.Image"), self.img.read_bytes())
             self.assertEqual(archive.read("run.py"), Path(arm.__file__).read_bytes())
@@ -71,11 +72,35 @@ class Bundle(unittest.TestCase):
             self.assertIn("virt,gic-version=2,highmem=off", cmd)
             self.assertIn(str(disk.resolve()).replace(",", ",,"), cmd[cmd.index("-drive") + 1])
             self.assertNotIn("-netdev", cmd)
+        for count in range(1, 5):
+            cmd = arm.machine(sys.executable, 512, self.img, disk, count)
+            self.assertEqual(cmd[cmd.index("-smp") + 1], str(count))
+        for count in (0, 5, -2):
+            with self.assertRaises(ValueError):
+                arm.machine(sys.executable, 512, self.img, disk, count)
         for ram in (383, 1025):
             with self.assertRaises(ValueError):
                 arm.machine(sys.executable, ram, self.img, disk)
         self.assertEqual(arm.network_args(False), ["-nic", "none"])
         self.assertIn("user,id=phone_net", arm.network_args(True))
+
+    def test_private_peripherals_use_one_named_controller_and_leave_port_zero_unused(self):
+        self.assertEqual(arm.peripheral_args(self.root), [])
+        with self.assertRaises(ValueError):
+            arm.camera_source([True, True])
+        with self.assertRaises(ValueError):
+            arm.camera_source([""])
+        sensors = arm.orbita_sensors.Sensors("night")
+        self.addCleanup(sensors.close)
+        camera = arm.orbita_camera.Camera(arm.camera_source([True]))
+        self.addCleanup(camera.close)
+        command = arm.peripheral_args(self.root, "stdio,id=at,signal=off", sensors, camera)
+        self.assertEqual(sum("virtio-serial-device" in item for item in command), 1)
+        ports = [item for item in command if item.startswith("virtserialport,")]
+        self.assertEqual(len(ports), 3)
+        for i, name in enumerate(("modem.sim", "sensors", "camera"), 1):
+            self.assertIn(f"nr={i},name=org.orbita.{name}.v1,", ports[i-1])
+        self.assertFalse(any("virtconsole" in arg or "pci" in arg for arg in command))
 
     def test_existing_unknown_or_linked_disk_is_never_formatted(self):
         disk = arm.volume(self.state)

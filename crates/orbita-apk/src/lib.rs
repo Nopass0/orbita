@@ -16,7 +16,7 @@ mod resources;
 pub mod storage;
 mod xml;
 
-pub use activity::{Activity, TextInput, View, Widget};
+pub use activity::{Activity, TextInput, Toast, View, Widget};
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;

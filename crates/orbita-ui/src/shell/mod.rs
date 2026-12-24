@@ -590,6 +590,17 @@ impl Desktop {
                 }
             }
         }
+        if let (AppKind::Video, Some(path)) = (kind, arg)
+            && let Some(id) = self.library_player(path)
+        {
+            // An explicitly opened player belongs to the user even if
+            // they subsequently minimize it. Do not recycle its window.
+            if let Some(Window { app: App::Video(v), .. }) = self.windows.iter_mut().find(|w| w.id == id) {
+                v.library_preview = false;
+            }
+            self.set_minimized(id, false);
+            return id;
+        }
         if let (AppKind::Editor, Some(path)) = (kind, arg) {
             for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
                 if let App::Editor(editor) = &mut w.app {
@@ -925,6 +936,7 @@ impl Desktop {
         self.begin_scaled(input);
         self.ui.controls = self.skin.style.controls;
         self.ui.p.reflection = self.skin.style.reflection;
+        self.ui.app_icons.parallax = self.skin.style.icon_parallax;
         self.ui.app_icons.depth = self.skin.style.lens
             * (self.ui.look.glass as f32 / 100.)
             * self.ui.look.blur.min(1.);
@@ -1035,6 +1047,7 @@ impl Desktop {
         let reqs = core::mem::take(&mut self.requests);
         for r in reqs {
             match r {
+                Request::PlayRecording(viewer, path) => self.play_recording(viewer, &path),
                 Request::Open(kind, arg) => {
                     self.open(kind, arg.as_deref());
                 }
@@ -1701,7 +1714,7 @@ impl Desktop {
             "icons" => {
                 let Some(value) = crate::apps::icon_pack::command(&mut settings.look, arg, parts) else {
                     return Some(alloc::vec![
-                        "icons auto|light|dark|custom · icons clear|accent [auto|light|dark] · icons size 75..115".into()
+                        "icons auto|light|dark|custom · icons clear|accent [auto|light|dark] · icons size 75..115 · icons labels on|off".into()
                     ]);
                 };
                 value

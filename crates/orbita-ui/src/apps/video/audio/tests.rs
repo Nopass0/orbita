@@ -136,3 +136,15 @@ fn mp3_rejects_bad_tags_rate_changes_and_truncated_frame_tables() {
         assert!(Movie::parse(Cow::Owned(data)).is_err(), "offset {place}");
     }
 }
+
+#[test]
+fn sample_rate_labels_keep_the_original_frequency_in_both_locales() {
+    use orbita_abi::appearance::Language::{English, Russian};
+    assert_eq!(super::sample_rate(Russian, 8000), "8 кГц");
+    assert_eq!(super::sample_rate(Russian, 44100), "44,1 кГц");
+    assert_eq!(super::sample_rate(English, 22050), "22.05 kHz");
+    assert_eq!(super::sample_rate(English, 11025), "11.025 kHz");
+    assert_eq!(super::sample_rate(English, 48001), "48.001 kHz");
+    assert_eq!(super::layout(Russian, 2), "Стерео");
+    assert_eq!(super::layout(English, 1), "Mono");
+}

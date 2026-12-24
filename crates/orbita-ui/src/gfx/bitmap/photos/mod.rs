@@ -202,6 +202,19 @@ pub enum Task {
     Export(Arc<Picture>),
 }
 
+/// Small summary of an audio recording. No decoder, mixer cursor or
+/// encoded bytes are retained by a gallery window.
+#[derive(Clone, Copy)]
+pub struct Signal {
+    /// Original sampling frequency.
+    pub rate: u32,
+    /// Number of channels in the file.
+    pub channels: u8,
+    /// Rectified level in the first 32 two-millisecond intervals. Absent
+    /// if the selected card has artwork or preview samples are unavailable.
+    pub levels: Option<[u8; 32]>,
+}
+
 /// The result of an offloaded photo operation.
 pub enum Output {
     /// Full-size immutable picture and metadata.
@@ -216,6 +229,8 @@ pub enum Output {
         duration: f64,
         /// Embedded image, never a network or filesystem reference.
         cover: Option<crate::system::Thumbnail>,
+        /// Sampling format and a bounded excerpt without output.
+        signal: Signal,
         /// Title and artist, without control characters.
         labels: Option<(alloc::string::String, alloc::string::String)>,
     },

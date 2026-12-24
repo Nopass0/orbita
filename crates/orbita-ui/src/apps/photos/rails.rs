@@ -12,7 +12,27 @@ use crate::{
     ui::{CursorKind, id, id2},
 };
 use alloc::{format, vec::Vec};
-use orbita_abi::shell_actions as sdk;
+use orbita_abi::{appearance::Language, shell_actions as sdk};
+
+fn count_word(l: Language, n: usize, recordings: bool) -> &'static str {
+    let form = match (n % 100, n % 10) {
+        (11..=14, _) => 2,
+        (_, 1) => 0,
+        (_, 2..=4) => 1,
+        _ => 2,
+    };
+    if recordings {
+        l.text(
+            ["запись", "записи", "записей"][form],
+            if n == 1 { "recording" } else { "recordings" },
+        )
+    } else {
+        l.text(
+            ["файл", "файла", "файлов"][form],
+            if n == 1 { "file" } else { "files" },
+        )
+    }
+}
 
 impl Photos {
     fn has_tool(&self, cx: &AppCx, op: &str) -> bool {
@@ -67,20 +87,27 @@ impl Photos {
             let still = self.album.visible.len();
             let movies = self.album.grid.len().saturating_sub(still);
             if self.album.scope == Scope::Audio {
-                format!("{movies} {}", l.text("аудио", "recordings"))
+                format!("{movies} {}", count_word(l, movies, true))
             } else if self.album.audio_count > 0
                 && !matches!(self.album.scope, Scope::Videos | Scope::Photos)
             {
-                format!("{} {}", self.album.grid.len(), l.text("файлов", "files"))
+                let n = self.album.grid.len();
+                format!("{n} {}", count_word(l, n, false))
             } else if movies == 0 && self.album.scope != Scope::Videos {
-                format!("{still} {}", l.text("фото", "photos"))
+                format!(
+                    "{still} {}",
+                    l.text("фото", if still == 1 { "photo" } else { "photos" })
+                )
             } else if still == 0 {
-                format!("{movies} {}", l.text("видео", "videos"))
+                format!(
+                    "{movies} {}",
+                    l.text("видео", if movies == 1 { "video" } else { "videos" })
+                )
             } else {
                 format!(
                     "{still} {}  ·  {movies} {}",
-                    l.text("фото", "photos"),
-                    l.text("видео", "videos")
+                    l.text("фото", if still == 1 { "photo" } else { "photos" }),
+                    l.text("видео", if movies == 1 { "video" } else { "videos" })
                 )
             }
         };
@@ -575,4 +602,16 @@ impl Photos {
             self.switch_source(cx, Scope::Album(name));
         }
     }
+}
+
+#[test]
+fn plurals_respect_teen_exceptions_in_the_library() {
+    use Language::{English, Russian};
+    assert_eq!(count_word(Russian, 1, true), "запись");
+    assert_eq!(count_word(Russian, 4, true), "записи");
+    assert_eq!(count_word(Russian, 0, true), "записей");
+    assert_eq!(count_word(Russian, 111, true), "записей");
+    assert_eq!(count_word(Russian, 121, true), "запись");
+    assert_eq!(count_word(English, 21, true), "recordings");
+    assert_eq!(count_word(English, 1, false), "file");
 }

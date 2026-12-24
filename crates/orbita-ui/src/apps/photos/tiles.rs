@@ -96,8 +96,12 @@ impl Photos {
         let touch = cx.ui.touch;
         let d = cx.ui.views.photos;
         let t = cx.ui.theme;
-        let caption = !touch && d.captions;
-        let gap = if touch {
+        let recording_rows =
+            self.album.scope == Scope::Audio && !self.browse.audio_grid && area.w >= 288.;
+        let caption = !recording_rows && !touch && d.captions;
+        let gap = if recording_rows {
+            (d.spacing * 0.50).clamp(3., 10.)
+        } else if touch {
             (d.spacing * 0.32).clamp(2., 8.)
         } else {
             d.spacing
@@ -111,7 +115,11 @@ impl Photos {
         };
         let width = (area.w - pad * 2.).max(1.);
         let min = d.thumb * if self.browse.compact { 0.68 } else { 1. };
-        let mut cols = if touch {
+        let mut cols = if recording_rows {
+            // One finger-friendly column in portrait. In landscape keep
+            // the wide list compact without changing keyboard traversal.
+            ((width + gap) / (d.thumb * 2.15).clamp(325., 500.)) as usize
+        } else if touch {
             let landscape = area.w >= 600. && area.w > area.h;
             let count = if landscape {
                 d.landscape_columns
@@ -128,7 +136,13 @@ impl Photos {
             .max(1);
         let (w, h, step) = loop {
             let w = (width + gap) / cols as f32 - gap;
-            let h = if touch { w } else { w * 0.65 };
+            let h = if recording_rows {
+                d.row_height
+            } else if touch {
+                w
+            } else {
+                w * 0.65
+            };
             let step = h + gap + if caption { 31. } else { 0. };
             if cols <= 1 || ((area.h / step) as usize + 2) * cols <= super::MAX_CARDS {
                 break (w, h, step);
@@ -160,13 +174,24 @@ impl Photos {
         let mut returning = None;
         let mut menu = None;
         cx.ui.push_clip(area, 0.);
+        if recording_rows {
+            // All small transport lenses sample one stable backdrop.
+            cx.ui.p.fresh_lenses();
+        }
         for p in first..last.min(len) {
             let i = self.album.grid[p];
             let key = id2(scope, i as u64);
             let x = area.x + pad + (p % cols) as f32 * (w + gap);
             let y = area.y + 4. + (p / cols) as f32 * step - off;
             let r = Rect::new(x, y, w, h);
-            let a = cx.ui.interact(key, Rect::new(x, y, w, step - gap));
+            // A press on the title must not start playback when released
+            // over the trailing control, or vice versa.
+            let hit = if recording_rows && super::recordings::on_play(d, r, cx.ui.mouse) {
+                id2(key, 5)
+            } else {
+                key
+            };
+            let a = cx.ui.interact(hit, Rect::new(x, y, w, step - gap));
             if let Some((from, k)) = self.page.back(cx.ui, i, r) {
                 returning = Some((i, from, k));
             }
@@ -220,6 +245,18 @@ impl Photos {
             } else {
                 1.
             };
+            let focus = self.browse.focus && i == self.album.index;
+            if recording_rows {
+                let lift = d.travel * (1. - enter) * 0.38 - d.lift * hover * 0.35;
+                cx.ui
+                    .p
+                    .push_transform(r.center(), 1. - press * 0.018, Vec2::new(0., lift));
+                cx.ui.p.push_opacity(0.38 + enter * 0.62);
+                self.recording_row(cx, i, r, hover.max(press), enter * fade, focus);
+                cx.ui.p.pop_opacity();
+                cx.ui.p.pop_transform();
+                continue;
+            }
             let radius = if touch {
                 d.media_radius.min(gap * 1.65)
             } else {
@@ -255,7 +292,6 @@ impl Photos {
             if ready {
                 cx.ui.p.pop_opacity();
             }
-            let focus = self.browse.focus && i == self.album.index;
             if hover > 0. || focus {
                 let pad = if touch { 0. } else { -1. };
                 cx.ui.p.stroke_rect(
@@ -323,6 +359,9 @@ impl Photos {
         if let Some((i, at)) = menu {
             self.item_menu(cx, i, at);
         } else if let Some((i, r)) = open {
+            if recording_rows && self.play_in_library(cx, i, r) {
+                return;
+            }
             self.open_item(cx, i);
             if !self.gallery {
                 self.page.open(r, cx.ui);

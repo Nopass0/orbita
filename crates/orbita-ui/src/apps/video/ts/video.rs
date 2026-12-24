@@ -162,6 +162,7 @@ impl Video {
             timeline: Some(timeline.into()),
             avc: Some(Arc::new(avc)),
             audio: None,
+            playable_until: None,
             audio_only: None,
             webm: None,
         };

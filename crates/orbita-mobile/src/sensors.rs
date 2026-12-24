@@ -341,9 +341,11 @@ impl Hub {
         }
     }
 
-    /// Poll once, with time in milliseconds. A full transport queue leaves
-    /// the request uncommitted. Missing or stale readings never imply zero.
-    pub fn poll(&mut self, now: u64, send: impl FnOnce(&[u8]) -> bool) -> Option<Snapshot> {
+    /// Service the bus between UI frames. Hold a fresh hardware button
+    /// until the consumer takes it. The producer already queues subsequent
+    /// presses, so this requires no unbounded event buffer in the guest.
+    /// Time is in milliseconds. A full queue leaves the query uncommitted.
+    pub fn service(&mut self, now: u64, send: impl FnOnce(&[u8]) -> bool) -> Option<Snapshot> {
         if self.last.is_some_and(|(_, t)| now < t || now - t > AGE_MS) {
             self.last = None
         }
@@ -355,13 +357,26 @@ impl Hub {
             self.used = 0;
         }
         if self.pending.is_none()
-            && self.last.is_none_or(|(_, t)| now - t >= INTERVAL_MS)
+            && self
+                .last
+                .is_none_or(|(s, t)| s.button.is_none() && now - t >= INTERVAL_MS)
             && send(&self.next.bytes())
         {
             self.pending = Some((self.next, now));
             self.next.0 = self.next.0.wrapping_add(1).max(1);
         }
-        self.last.map(|(data, _)| data)
+        self.last.map(|(mut data, _)| {
+            data.button = None;
+            data
+        })
+    }
+
+    /// Get a frame for the UI. Readings persist until stale, but each
+    /// physical press belongs to at most one returned frame.
+    pub fn poll(&mut self, now: u64, send: impl FnOnce(&[u8]) -> bool) -> Option<Snapshot> {
+        let mut data = self.service(now, send)?;
+        data.button = self.last.as_mut()?.0.button.take();
+        Some(data)
     }
 }
 
@@ -465,6 +480,28 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn servicing_between_frames_keeps_a_button_until_consumed_or_expired() {
+        let mut hub = Hub::default();
+        let ticket = issue(&mut hub, 0);
+        let mut data = demo();
+        let pressed = data.button.take();
+        hub.input(1, &ticket.answer(demo()).unwrap());
+        for now in [8, 56, 145, 390] {
+            assert_eq!(hub.service(now, |_| panic!()), Some(data));
+        }
+        assert_eq!(hub.poll(400, |_| panic!()).unwrap().button, pressed);
+        let next = issue(&mut hub, 404);
+        assert_eq!(hub.poll(405, |_| panic!()), Some(data));
+        hub.input(406, &next.answer(demo()).unwrap());
+        assert_eq!(hub.service(406 + AGE_MS + 1, |_| false), None);
+        assert_eq!(hub.poll(408 + AGE_MS, |_| false), None);
+        let final_ticket = issue(&mut hub, 2200);
+        hub.input(2201, &final_ticket.answer(demo()).unwrap());
+        hub.detach();
+        assert_eq!(hub.poll(2202, |_| false), None);
     }
 
     #[test]

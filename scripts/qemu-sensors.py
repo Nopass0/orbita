@@ -25,12 +25,12 @@ def feed(text):
         raise AssertionError(f"invalid test input {text!r}")
 
 
-def record(root, verifier, flags):
+def record(root, verifier, flags, disk):
     prefix = b"OSPR\x01" + bytes([flags, 0, 0])
     expected = prefix + struct.pack("<I", zlib.crc32(prefix))
     end = time.monotonic() + 18
     while time.monotonic() < end:
-        result = subprocess.run([verifier, "read", root / "disk.img", "/home/user/.orbita-sensors"],
+        result = subprocess.run([verifier, "read", root / disk, "/home/user/.orbita-sensors"],
                                 capture_output=True, timeout=5)
         if result.returncode == 0 and result.stdout == expected:
             print(f"sensor preferences verified mask={flags}", flush=True)
@@ -62,7 +62,13 @@ def side_controls(p, readings):
     p.swipe(466, 930, 131, 917)
     p.settle(2)
     rect = (44, 26, 340, 963)
-    controls = p.frame("side-controls", lambda f: fraction(f, readings, rect, 30) > 0.45)
+    # A single slow intermediate frame can look stable to settle(). Wait
+    # for the bottom edge and the lower half of the brightness fader too.
+    controls = p.frame("side-controls", lambda f: (
+        fraction(f, readings, (3, 200, 20, 930), 30) > 0.96 and
+        sum(f[3 * (y * 480 + x) + 1] > 176
+            for y in range(622, 670) for x in range(80, 115)) > 1000 and
+        fraction(f, readings, rect, 30) > 0.45))
     for enabled in (True, False):
         start = len(p.log.read_text(errors="replace"))
         p.tap(83, 409)
@@ -119,6 +125,17 @@ def exercise(qmp, out, root, verifier):
     p = Phone(qmp, out, root)
     marker(p, "sensor samples available=true")
     marker(p, "radio sim=Ready mode=4G")
+    verify_display(p, root, verifier, "disk.img")
+    near_call(p)
+    trace = p.log.read_text(errors="replace")
+    for forbidden in ("PANIC:", "Exception Type", "5550100", "11000027", "179640001"):
+        assert forbidden not in trace
+    assert trace.count("UEFI entry reached") == 1 and sensors.count > 10
+    print("SENSOR_HUB_PASS", flush=True)
+
+
+def verify_display(p, root, verifier, disk):
+    """Check reflection, luminance, rotated input and retained policy."""
     feed("location -11.000027 179.640001 43")
     feed("steps 6458")
     feed("light 14000")
@@ -132,16 +149,19 @@ def exercise(qmp, out, root, verifier):
     p.frame("restored", lambda f: fraction(f, home, region, 4) < 0.001)
     print("lens reflection reacts to tilt and returns to rest", flush=True)
     p.tap(292, 473)
-    p.settle(2)
-    chart = p.frame("activity")
+    # A healthy live graph need never stop changing, even in portrait.
+    # Wait for the actual series and disappearance of the app grid.
+    chart = p.frame("activity", lambda f: radio["colors"](f, (32, 171, 440, 282), 1, 0) > 400
+                    and radio["colors"](f, (42, 70, 176, 335), 2, 0) < 1500)
     p.tap(248, 79)
     p.settle(2)
-    day = p.frame("readings", lambda f: fraction(f, chart, (35, 125, 444, 738), 22) > 0.038)
+    day = p.frame("readings", lambda f: radio["colors"](f, (400, 364, 453, 451), 2, 0) > 600
+                  and fraction(f, chart, (35, 125, 444, 738), 22) > 0.038)
     feed("button up")
     p.frame("volume", lambda f: fraction(f, day, (9, 313, 45, 516), 80) > 0.14)
     p.tap(423, 333)
     p.settle(2)
-    record(root, verifier, 7)
+    record(root, verifier, 7, disk)
     feed("light 0")
     dark = p.frame("night", lambda f: mean(f) < mean(day) * 0.60)
     feed("light 14000")
@@ -151,8 +171,9 @@ def exercise(qmp, out, root, verifier):
     side_controls(p, wide)
     # The touch at (79, 79) in logical coordinates lands on Activity
     # after mapping it to the rotated physical tablet.
+    # The live CPU chart updates continuously. Wait for its data pixels
+    # instead of requiring two identical captures of a moving graph.
     p.tap(400, 79)
-    p.settle(2)
     # A changed frame alone is insufficient. A spurious Control Center
     # opened by an unrotated tablet also changes most pixels in the panel.
     p.frame("side-activity", lambda f: radio["colors"](f, (180, 65, 294, 780), 1, 0) > 350
@@ -162,7 +183,6 @@ def exercise(qmp, out, root, verifier):
     tilt(p, "left", 270)
     p.frame("left")
     p.tap(79, 960)
-    p.settle(2)
     p.frame("left-activity", lambda f: radio["colors"](f, (185, 260, 300, 975), 1, 0) > 350)
     p.tap(79, 792)
     p.settle(2)
@@ -170,7 +190,7 @@ def exercise(qmp, out, root, verifier):
     p.frame("upright")
     p.tap(423, 383)
     p.settle(2)
-    record(root, verifier, 5)
+    record(root, verifier, 5, disk)
     previous = p.log.read_text(errors="replace").count(" rot=")
     feed("pose left")
     p.settle(2)
@@ -179,12 +199,7 @@ def exercise(qmp, out, root, verifier):
     feed("location off")
     p.swipe(235, 1028, 234, 496)
     p.settle(2)
-    near_call(p)
-    trace = p.log.read_text(errors="replace")
-    for forbidden in ("PANIC:", "Exception Type", "5550100", "11000027", "179640001"):
-        assert forbidden not in trace
-    assert trace.count("UEFI entry reached") == 1 and sensors.count > 10
-    print("SENSOR_HUB_PASS", flush=True)
+    p.frame("after-rotation", lambda f: fraction(f, home, region, 35) < 0.05)
 
 
 def sensor_server(listener):

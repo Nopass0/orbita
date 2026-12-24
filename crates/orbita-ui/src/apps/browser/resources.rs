@@ -6,9 +6,11 @@ mod integrity;
 mod live;
 mod origin;
 mod pictures;
+mod sheets;
 mod sources;
 mod stream;
 mod vector;
+use super::charset::Charset;
 use super::css::Viewport;
 use super::{
     HttpProgress, SystemPort, document::Document, dom::Tree, location, profile::Preferences,
@@ -110,6 +112,10 @@ impl Preview {
             && (matches!(mime, "audio/mpeg" | "audio/mp3") || suggested == "mp3")
         {
             ("mp3", true)
+        } else if (mime == "application/dash+xml" || suggested == "mpd")
+            && crate::apps::video::dash::recognizes(data)
+        {
+            ("mpd", true)
         } else if data.starts_with(b"#EXTM3U")
             && (matches!(
                 mime,
@@ -219,6 +225,7 @@ pub(super) enum Surface {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Role {
     Sheet,
+    StyleImport,
     Script,
     Import,
     Image,
@@ -273,6 +280,7 @@ pub(super) struct Reply {
     pub url: String,
     pub mime: String,
     pub text: String,
+    pub binary: bool,
 }
 
 impl Reply {
@@ -283,6 +291,7 @@ impl Reply {
             url: String::new(),
             mime: String::new(),
             text: String::new(),
+            binary: false,
         }
     }
 }
@@ -314,6 +323,8 @@ pub(super) struct Resources {
     pub failures: usize,
     used: usize,
     css_bytes: usize,
+    style_count: u32,
+    style_encodings: BTreeMap<u32, Charset>,
     script_bytes: usize,
     attempts: usize,
     scanned: bool,
@@ -454,7 +465,11 @@ impl Resources {
             Request::local(key, role, url.into()),
             200,
             url.into(),
-            "",
+            if media.extension == "mpd" {
+                "application/dash+xml"
+            } else {
+                ""
+            },
             bytes.to_vec(),
         );
         if !self.busy() && self.surfaces.is_empty() && self.live_key().is_none() {
@@ -597,8 +612,26 @@ impl Resources {
                 self.surfaces.contains_key(&key) || self.posters.contains_key(&key)
             });
         }
+        doc.imports.retain(|&key, items| {
+            prefs.css
+                && match &items.inline {
+                    Some(source) => doc.tree.index(key).is_some_and(|i| {
+                        let n = &doc.tree.nodes[i];
+                        n.tag == "style" && !n.has("disabled") && n.text == *source
+                    }),
+                    None => doc.styles.contains_key(&key),
+                }
+        });
         for i in 0..doc.tree.nodes.len() {
             let node = &doc.tree.nodes[i];
+            if prefs.css
+                && node.tag == "style"
+                && !node.has("disabled")
+                && !doc.imports.contains_key(&node.key)
+                && let Some(items) = self.css_root(page, &node.text, true, doc.charset)
+            {
+                doc.imports.insert(node.key, items);
+            }
             self.responsive |= node.tag == "svg"
                 || pictures::responsive(&doc.tree, i)
                 || sources::responsive(&doc.tree, i);
@@ -764,7 +797,7 @@ impl Resources {
             .iter()
             .chain(self.loading.iter().map(|a| &a.request))
             .chain(self.verifying.iter().map(|a| &a.request))
-            .any(|r| matches!(r.role, Role::Sheet | Role::Script))
+            .any(|r| matches!(r.role, Role::Sheet | Role::StyleImport | Role::Script))
     }
 
     /// A setting change revokes the queued and in-flight work it owns.
@@ -773,7 +806,7 @@ impl Resources {
         let allowed = |role: Role| match role {
             Role::Script | Role::Import | Role::Fetch => prefs.scripts,
             Role::Image | Role::Poster | Role::Movie | Role::Part => prefs.images,
-            Role::Sheet => prefs.css,
+            Role::Sheet | Role::StyleImport => prefs.css,
         };
         let mut import_aborted = false;
         let mut permitted = |r: &Request| {
@@ -915,6 +948,13 @@ impl Resources {
     }
 
     fn current(&self, doc: &Document, req: &Request) -> bool {
+        if req.role == Role::StyleImport {
+            return doc.imports.values().any(|root| {
+                root.rules
+                    .iter()
+                    .any(|rule| rule.current(req.key, &req.url))
+            });
+        }
         matches!(req.role, Role::Fetch | Role::Import)
             || doc.tree.index(req.key).is_some()
                 && self.seen.get(&(req.role, req.key)) == Some(&req.url)
@@ -966,12 +1006,8 @@ impl Resources {
             self.failed(req);
             return;
         }
-        let mime = ty
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
+        // Raw bytes must pass SRI before any legacy text conversion.
+        let mime = String::from(ty);
         if let Some(metadata) = req.integrity.take() {
             if (req.role == Role::Sheet && n + self.css_bytes > STYLES)
                 || (req.role == Role::Script
@@ -992,19 +1028,44 @@ impl Resources {
         req: Request,
         status: u16,
         url: String,
-        mime: String,
+        ty: String,
         body: Vec<u8>,
     ) {
+        let mime = ty
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         let key = req.key;
         let n = body.len();
         match req.role {
-            Role::Sheet
+            Role::Sheet | Role::StyleImport
                 if ((!req.anonymous && mime.is_empty()) || mime == "text/css")
                     && n + self.css_bytes <= STYLES =>
             {
-                if let Ok(text) = String::from_utf8(body) {
-                    self.css_bytes += n;
-                    doc.styles.insert(key, text);
+                let inherited = if req.role == Role::StyleImport {
+                    self.style_encodings.remove(&key).unwrap_or(doc.charset)
+                } else {
+                    doc.charset
+                };
+                let charset = Charset::sheet(&body, &ty, inherited);
+                if let Ok(text) = charset.owned(body, STYLES - self.css_bytes) {
+                    self.css_bytes += text.len().max(n);
+                    if req.role == Role::StyleImport {
+                        if !self.css_response(doc, key, url, text, charset) {
+                            self.failed(req);
+                            return;
+                        }
+                    } else {
+                        if !req.anonymous
+                            && let Some(items) = self.css_root(&url, &text, false, charset)
+                        {
+                            doc.imports.insert(key, items);
+                        }
+                        doc.styles.insert(key, text);
+                    }
+                    self.queue.make_contiguous().sort_by_key(|q| q.role);
                     doc.restyle(true);
                     return;
                 }
@@ -1020,8 +1081,19 @@ impl Resources {
                             | "text/ecmascript"
                     ) =>
             {
-                if let Ok(text) = String::from_utf8(body) {
-                    self.script_bytes += n;
+                // JavaScript modules always use UTF-8. Classic scripts
+                // may inherit their document's original character set.
+                let charset = if req.role == Role::Script
+                    && let Some(node) = doc.tree.nodes.iter().find(|node| node.key == key)
+                    && !node.get("type").trim().eq_ignore_ascii_case("module")
+                {
+                    Charset::classic(&body, &ty, node.get("charset"), doc.charset)
+                } else {
+                    Charset::default()
+                };
+                let limit = (SCRIPT_BYTES - self.script_bytes).min(orbita_js::MESSAGE_BYTES);
+                if let Ok(text) = charset.owned(body, limit) {
+                    self.script_bytes += text.len().max(n);
                     self.foreign_scripts |= req.anonymous;
                     if req.role == Role::Import {
                         self.imported = Some(Some((url, text)));
@@ -1032,16 +1104,28 @@ impl Resources {
                 }
             }
             Role::Fetch if n <= FETCH_BYTES => {
-                if let Ok(text) = String::from_utf8(body) {
-                    self.replies.push_back(Reply {
-                        id: key,
-                        status,
-                        url,
-                        mime,
-                        text,
-                    });
-                    return;
-                }
+                // Preserve arbitrary bytes without replacement characters in the
+                // JSON envelope. Keep the common textual path allocation-free.
+                let (text, binary) = match String::from_utf8(body) {
+                    Ok(text)
+                        if !text
+                            .bytes()
+                            .any(|b| b < 32 && !matches!(b, b'\r' | b'\n' | b'\t')) =>
+                    {
+                        (text, false)
+                    }
+                    Ok(text) => (Base64::encode_string(text.as_bytes()), true),
+                    Err(err) => (Base64::encode_string(err.as_bytes()), true),
+                };
+                self.replies.push_back(Reply {
+                    id: key,
+                    status,
+                    url,
+                    mime,
+                    text,
+                    binary,
+                });
+                return;
             }
             Role::Image | Role::Poster
                 if self.decode.is_none()
@@ -1069,6 +1153,12 @@ impl Resources {
             {
                 if body.starts_with(b"#EXTM3U") {
                     if self.begin_playlist(key, &url, &body) {
+                        return;
+                    }
+                } else if mime == "application/dash+xml"
+                    || url.split('?').next().is_some_and(|p| p.ends_with(".mpd"))
+                {
+                    if self.begin_dash(key, &url, &body) {
                         return;
                     }
                 } else {

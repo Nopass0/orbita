@@ -3,8 +3,8 @@
 extern crate std;
 use super::*;
 
-// Run this group in one of the three available JS realms so parallel tests
-// cannot consume the user-facing capacity of another integration scenario.
+// Keep these JS-heavy scenarios serial so concurrent workspace tests
+// cannot consume the tab budget in the middle of an integration scenario.
 static JS_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use crate::{
     apps::AppCx,
@@ -19,6 +19,8 @@ const PNG: &[u8] = include_bytes!("../../../../../assets/icons/tide/ui/browser.p
 const MOV: &[u8] = include_bytes!("../video/fixtures/spiral.mov");
 const BASE: &str = "https://example.test/lesson";
 const SECURE: &str = "https://read.example.org/article";
+const LEGACY_SCRIPT: &[u8] = b"document.title=document.characterSet+' '+document.querySelector('h1').textContent+' \xf3\xf2\xf0\xee\xec'";
+const LEGACY_STYLE: &[u8] = b"@import '/district.css';h1{font-family:\xf7\xcf\xcc\xc7\xc1}";
 const EXTERNAL_STYLE: &[u8] = b"h1{color:#ff00aa}";
 const EXTERNAL_SCRIPT: &[u8] = br#"
     import {source} from "./palette.mjs";
@@ -93,6 +95,8 @@ impl SystemPort for Broker {
             page == BASE
                 || (page == "https://example.test/studio/3"
                     && url == "https://example.test/studio-ended")
+                || (page == "https://example.test/routes/cedar"
+                    && url == "https://example.test/show/cedar")
                 || (page == "https://example.test/trail" && url == "https://example.test/saved")
                 || (page == "https://example.test/later" && url == "https://example.test/chosen")
                 || (page == "https://example.test/pier"
@@ -158,6 +162,17 @@ impl SystemPort for Broker {
             });
         }
         let (mime,body)=match url.strip_prefix("https://example.test").unwrap(){
+            "/regional.css"=>("text/css; charset=koi8-r",LEGACY_STYLE),
+            "/district.css"=>("text/css",b"p{font-family:\xe4\xcf\xce}" as &[u8]),
+            "/morning.js"=>("text/javascript",LEGACY_SCRIPT),
+            "/morning.mjs"=>("text/javascript; charset=windows-1251",LEGACY_SCRIPT),
+            "/boarding.css"=>return Ok(HttpProgress::Complete {
+                url:"https://example.test/styles/boarding.css".into(),status:200,content_type:"text/css".into(),
+                body:include_bytes!("../../../../../scripts/fixtures/web/boarding.css").to_vec(),
+            }),
+            "/vendor/bootstrap.min.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/vendor/bootstrap-5.3.9/bootstrap.min.css") as &[u8]),
+            "/styles/ports.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/ports.css") as &[u8]),
+            "/layout/narrow"|"/layout/wide"|"/show/cedar"|"/show/south"=>("text/plain",b"ok" as &[u8]),
             "/storage-away"=>return Ok(HttpProgress::Complete {
                 url:"https://away.test/final".into(),status:200,content_type:"text/html".into(),
                 body:b"<script>document.title=[localStorage.length,sessionStorage.length].join('/')</script>".to_vec(),
@@ -178,6 +193,12 @@ impl SystemPort for Broker {
             "/ridge.svg"=>("image/svg+xml",include_bytes!("../../../../../scripts/fixtures/web/ridge.svg") as &[u8]),
             "/ready/cove.svg"|"/ready/ridge.svg"|"/saved"=>("text/plain",b"ack" as &[u8]),
             "/post?target=here"=>("text/html",b"<title>Submitted</title>" as &[u8]),
+            "/pier.mjs"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/pier.mjs") as &[u8]),
+            "/lit-html.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/lit-html-3.3.3/lit-html.js") as &[u8]),
+            "/tides.bin"=>("application/octet-stream",include_bytes!("../../../../../scripts/fixtures/web/tides.bin") as &[u8]),
+            "/tide/96"|"/tide/501"=>("text/plain",b"ok" as &[u8]),
+            "/binary.dat"|"/xhr.dat"=>("application/octet-stream",b"\x00\xff\x01\x80A" as &[u8]),
+            "/zeros.dat"=>("application/octet-stream",b"\x00\x00\x00" as &[u8]),
             "/api/json"=>("application/json",br#"{"answer":42}"# as &[u8]),
             "/api/form"=>("text/plain",b"done" as &[u8]),
             "/garden.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/garden.js") as &[u8]),
@@ -206,6 +227,14 @@ impl SystemPort for Broker {
             "/hls/compact1.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/hls/compact1.m4s") as &[u8]),
             "/hls/master.m3u8"=>("application/vnd.apple.mpegurl",include_bytes!("../video/fixtures/hls/master.m3u8") as &[u8]),
             "/hls/large.m3u8"=>("application/vnd.apple.mpegurl",include_bytes!("../video/fixtures/hls/large.m3u8") as &[u8]),
+            "/dash/playlist.mpd"=>("application/dash+xml",include_bytes!("../video/fixtures/dash/playlist.mpd") as &[u8]),
+            "/dash/init-0.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/dash/init-0.m4s") as &[u8]),
+            "/dash/init-1.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/init-1.m4s") as &[u8]),
+            "/dash/part-0-1.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/dash/part-0-1.m4s") as &[u8]),
+            "/dash/part-0-2.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/dash/part-0-2.m4s") as &[u8]),
+            "/dash/part-1-1.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/part-1-1.m4s") as &[u8]),
+            "/dash/part-1-2.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/part-1-2.m4s") as &[u8]),
+            "/dash/part-1-3.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/part-1-3.m4s") as &[u8]),
             "/hls/chart.m3u8"=>("application/vnd.apple.mpegurl",include_bytes!("../video/fixtures/hls/chart.m3u8") as &[u8]),
             "/hls/init.mp4"=>("video/mp4",include_bytes!("../video/fixtures/hls/init.mp4") as &[u8]),
             "/hls/part0.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/hls/part0.m4s") as &[u8]),
@@ -282,6 +311,20 @@ fn drain(tab: &mut Tab, sys: &mut Broker) {
     for _ in 0..256 {
         tab.session.now = tab.session.now.saturating_add(20);
         if !tab.poll(sys) {
+            // A visible document can request a fresh presentation between
+            // a blocking response and script startup. Mirror the desktop.
+            if tab.session.starting()
+                && !tab.session.hidden
+                && tab.document.needs_layout()
+                && !tab.layout.boxes.is_empty()
+            {
+                let view = tab.document.view;
+                let width = (view.width * f32::from(tab.prefs.zoom) / 100.) as u32;
+                let mut ui = Ui::new();
+                ui.touch = view.coarse;
+                frame(tab, sys, &mut ui, width, None, false);
+                continue;
+            }
             return;
         }
     }
@@ -766,6 +809,76 @@ fn integrity(bytes: &[u8]) -> String {
     use base64ct::{Base64, Encoding};
     use sha2::{Digest, Sha384};
     alloc::format!("sha384-{}", Base64::encode_string(&Sha384::digest(bytes)))
+}
+
+#[test]
+fn legacy_page_decodes_meta_sri_and_inherited_imports_without_changing_download() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = alloc::format!(
+        r#"<meta charset="windows-1251"><link rel=stylesheet href=/regional.css integrity="{}">
+        <h1>Порт</h1><iframe src=/forbidden><script src=/forbidden></script></iframe>
+        <script defer src=/morning.js integrity="{}"></script>"#,
+        integrity(LEGACY_STYLE),
+        integrity(LEGACY_SCRIPT)
+    );
+    let original = encoding_rs::WINDOWS_1251.encode(&html).0.into_owned();
+    let mut tab = Tab::blank(44);
+    tab.history[0] = BASE.into();
+    tab.prefs.record = false;
+    tab.accept(original.clone(), "text/html").unwrap();
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "windows-1251 Порт утром");
+    assert_eq!(tab.resources.failures, 0);
+    assert_eq!(sys.requests.len(), 3);
+    assert!(
+        tab.document
+            .styles
+            .values()
+            .next()
+            .unwrap()
+            .contains("Волга")
+    );
+    assert_eq!(
+        tab.document.imports.values().next().unwrap().rules[0]
+            .source
+            .as_deref(),
+        Some("p{font-family:Дон}")
+    );
+    assert_eq!(tab.source.as_ref().unwrap().bytes, original);
+}
+
+#[test]
+fn legacy_module_still_requires_utf8_and_invalid_binary_is_savable() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut tab = start(
+        "<meta charset=windows-1251><title>Static</title><script type=module src=/morning.mjs></script>",
+    );
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.document.title, "Static");
+    assert_eq!(tab.resources.failures, 1);
+    assert_eq!(sys.requests.len(), 1);
+    let mut tab = Tab::blank(45);
+    let data = vec![b'<', b'P', 0, 0xff];
+    assert_eq!(
+        tab.accept(data.clone(), "text/html; charset=latin1"),
+        Err(Problem::Binary)
+    );
+    let source = tab.source.unwrap();
+    assert_eq!(source.bytes, data);
+    assert_eq!(source.kind, Media::Binary);
+    let mut tab = Tab::blank(46);
+    assert_eq!(
+        tab.accept(
+            vec![0xff; MAX_DOCUMENT / 2 + 1],
+            "text/plain; charset=cp1251"
+        ),
+        Err(Problem::Limit)
+    );
+    assert!(tab.document.spans.is_empty());
 }
 
 #[test]
@@ -2130,4 +2243,274 @@ fn opaque_documents_cannot_read_web_storage() {
     assert_eq!(tab.session.errors, 0);
     assert_eq!(tab.document.title, "SecurityError/SecurityError");
     assert!(sys.requests.is_empty());
+}
+
+#[test]
+fn bootstrap_imports_reflow_and_real_script_geometry_select_a_route() {
+    let _slot = JS_SLOT.lock().unwrap();
+    for width in [390, 920] {
+        let mut tab = start(include_str!(
+            "../../../../../scripts/fixtures/web/boarding.html"
+        ));
+        let mut sys = Broker::default();
+        let mut ui = Ui::new();
+        ui.touch = width == 390;
+        for _ in 0..10 {
+            frame(&mut tab, &mut sys, &mut ui, width, None, false);
+            drain(&mut tab, &mut sys);
+            assert_eq!(tab.session.fault, None);
+            assert_eq!(tab.session.errors, 0);
+        }
+        let a = button(&tab, &ui, "first");
+        let b = button(&tab, &ui, "second");
+        let choose = button(&tab, &ui, "choose");
+        std::println!(
+            "Bootstrap {width} {a:?} {b:?} {choose:?} {:?}",
+            sys.requests
+        );
+        assert!(a.w > 230. && a.h > 104. && choose.h >= 42.);
+        let ensure_fill = |tab: &Tab, key: &str, expected: u32| {
+            let element = tab
+                .document
+                .boxes
+                .iter()
+                .find(|e| tab.document.tree.nodes[e.node].get("id") == key)
+                .unwrap();
+            let Some(crate::gfx::Paint::Solid(color)) = element.decor.fill else {
+                panic!("missing solid fill {key}")
+            };
+            assert_eq!(
+                color,
+                crate::Color::rgb_hex(expected),
+                "unexpected fill on {key}"
+            );
+        };
+        ensure_fill(&tab, "choose", 0x0d6efd);
+        let expected = if width < 768 {
+            assert!(b.y >= a.bottom() - 1. && (a.x - b.x).abs() < 1.);
+            "narrow"
+        } else {
+            assert!(a.right() <= b.x + 1. && (a.y - b.y).abs() < 1.);
+            "wide"
+        };
+        assert_eq!(sys.requests.len(), 4);
+        assert!(
+            sys.requests
+                .iter()
+                .any(|u| u.ends_with(&format!("/layout/{expected}")))
+        );
+        assert_eq!(tab.resources.failures, 0);
+        click(&mut tab, &mut sys, &mut ui, width, choose.center());
+        for _ in 0..4 {
+            drain(&mut tab, &mut sys);
+            frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        }
+        assert_eq!(tab.url(), "https://example.test/routes/cedar");
+        assert_eq!(tab.document.title, "Cedar Island");
+        ensure_fill(&tab, "detail", 0x146857);
+        assert_eq!(
+            sys.requests.last().unwrap(),
+            "https://example.test/show/cedar"
+        );
+    }
+}
+
+#[test]
+fn dash_checks_the_last_audio_url_before_fetching_the_first_picture() {
+    let mut sys = Broker::default();
+    for injected in [
+        "https://elsewhere.test/x",
+        "//elsewhere.test/x",
+        "file:///a",
+    ] {
+        let mut tab = Tab::blank(8);
+        tab.history[0] = BASE.into();
+        let data = include_str!("../video/fixtures/dash/playlist.mpd")
+            .replacen("part-$RepresentationID$", "untouched", 1)
+            .replace("part-$RepresentationID$", injected);
+        assert_eq!(
+            tab.accept(data.into_bytes(), "application/dash+xml"),
+            Err(Problem::Binary)
+        );
+        assert!(!tab.resources.busy());
+        assert!(!tab.resources.poll(&mut sys, &mut tab.document, BASE));
+        assert!(sys.requests.is_empty());
+    }
+}
+
+#[test]
+fn dash_pairs_separate_clocks_and_cancels_an_outstanding_audio_get() {
+    for cancel in [false, true] {
+        let mut sys = Broker::default();
+        let mut tab = start("<video controls src=/dash/playlist.mpd></video>");
+        for _ in 0..128 {
+            if sys.requests.len() == 8 {
+                break;
+            }
+            tab.session.now += 20;
+            assert!(tab.poll(&mut sys));
+        }
+        assert_eq!(
+            sys.requests,
+            [
+                "https://example.test/dash/playlist.mpd",
+                "https://example.test/dash/init-0.m4s",
+                "https://example.test/dash/init-1.m4s",
+                "https://example.test/dash/part-0-1.m4s",
+                "https://example.test/dash/part-1-1.m4s",
+                "https://example.test/dash/part-1-2.m4s",
+                "https://example.test/dash/part-0-2.m4s",
+                "https://example.test/dash/part-1-3.m4s",
+            ]
+        );
+        let Some(resources::Surface::Movie(clip)) = tab.resources.surfaces.values_mut().next()
+        else {
+            panic!("first synchronized pair must be available");
+        };
+        assert!(clip.has_audio() && clip.loading() && clip.muted() && !clip.playing());
+        assert_eq!((clip.buffered(), clip.duration()), (1., 2.));
+        clip.play();
+        clip.seek(1.6);
+        assert!(clip.playing() && clip.buffering());
+        if cancel {
+            tab.cancel(&mut sys);
+            assert!(tab.resources.surfaces.is_empty());
+            assert_eq!(sys.cancelled, ["https://example.test/dash/part-1-3.m4s"]);
+            continue;
+        }
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.resources.failures, 0);
+        let Some(resources::Surface::Movie(clip)) = tab.resources.surfaces.values().next() else {
+            panic!("second synchronized pair must be available");
+        };
+        assert!(clip.has_audio() && clip.playing() && !clip.loading());
+        assert_eq!((clip.buffered(), clip.duration()), (2., 2.));
+    }
+}
+
+#[test]
+fn binary_fetch_blob_and_xhr_preserve_bytes_and_obey_body_use() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut tab = start(
+        r#"<title>Waiting</title><script>
+        document.addEventListener("DOMContentLoaded",async()=>{
+          try {
+            const check=(test,msg)=>{if(!test) throw new Error(msg)};
+            const response=await fetch("/binary.dat");
+            const clone=response.clone(), copy=clone.clone();
+            const raw=await response.bytes();
+            check(raw instanceof Uint8Array && raw.join()==="0,255,1,128,65","bytes");
+            raw.fill(9);
+            check(response.bodyUsed && !clone.bodyUsed,"consumed");
+            let failures=0;
+            try{await response.text()}catch(e){if(e instanceof TypeError) failures++}
+            try{response.clone()}catch(e){if(e instanceof TypeError) failures++}
+            check(failures===2,"body reuse");
+            check(await copy.text()==="\x00\uFFFD\x01\uFFFDA","malformed UTF-8");
+            const blob=await clone.blob();
+            check(blob.size===5 && blob.type==="application/octet-stream","blob");
+            const bytes=await blob.slice(-4,-1).arrayBuffer();
+            check(new Uint8Array(bytes).join()==="255,1,128","blob slice");
+            const part=await blob.bytes();
+            const file=new File([part.subarray(3),"ı"],"memo.bin",{type:"Text/Plain",lastModified:5});
+            part.fill(9);
+            check(file.name==="memo.bin" && file.lastModified===5 && file.type==="text/plain","file");
+            check((await file.bytes()).join()==="128,65,196,177","view");
+            check(await file.slice(1).text()==="Aı","text");
+            const json=Response.json({station:25});
+            check(json.headers.get("content-type")==="application/json" && (await json.json()).station===25,"json");
+            const zeros=await (await fetch("/zeros.dat")).arrayBuffer();
+            check(new Uint8Array(zeros).join()==="0,0,0","zero bytes");
+            await new Promise((resolve,reject)=>{
+                const xhr=new XMLHttpRequest();
+                xhr.open("GET","/xhr.dat");
+                xhr.responseType="arraybuffer";
+                xhr.onload=()=>xhr.status===200 && xhr.response instanceof ArrayBuffer &&
+                    new Uint8Array(xhr.response).join()==="0,255,1,128,65" ? resolve() : reject(Error("xhr"));
+                xhr.onerror=()=>reject(Error("network"));
+                xhr.send();
+            });
+            document.title="Bytes received";
+          } catch(e) {document.title=e.name+" "+e.message}
+        });
+    </script>"#,
+    );
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.document.title, "Bytes received");
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.resources.failures, 0);
+    assert_eq!(
+        sys.requests,
+        [
+            "https://example.test/binary.dat",
+            "https://example.test/zeros.dat",
+            "https://example.test/xhr.dat"
+        ]
+    );
+}
+
+#[test]
+fn lit_html_upgrades_template_and_commits_binding_updates_after_native_click() {
+    let _slot = JS_SLOT.lock().unwrap();
+    for width in [390, 920] {
+        let mut tab = start(include_str!(
+            "../../../../../scripts/fixtures/web/pier.html"
+        ));
+        let mut sys = Broker::default();
+        let mut ui = Ui::new();
+        ui.touch = width == 390;
+        for _ in 0..4 {
+            frame(&mut tab, &mut sys, &mut ui, width, None, false);
+            drain(&mut tab, &mut sys);
+        }
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.resources.failures, 0);
+        assert_eq!(tab.document.title, "Low tide · 96 cm");
+        assert_eq!(
+            sys.requests,
+            [
+                "https://example.test/pier.mjs",
+                "https://example.test/lit-html.js",
+                "https://example.test/tides.bin",
+                "https://example.test/tide/96"
+            ]
+        );
+        let text = tab.document.tree.contents(tab.document.tree.body);
+        assert_eq!(text.matches("South Pier").count(), 1);
+        assert!(text.contains("0.96 m") && text.contains("See high tide"));
+        let target = button(&tab, &ui, "water");
+        assert!(target.w > 192. && target.h >= 46.);
+        let control = |t: &Tab| {
+            t.document
+                .tree
+                .nodes
+                .iter()
+                .find(|n| n.get("id") == "water")
+                .map(|n| (n.key, String::from(n.get("aria-pressed"))))
+                .unwrap()
+        };
+        let (key, pressed) = control(&tab);
+        assert_eq!(pressed, "false");
+        click(&mut tab, &mut sys, &mut ui, width, target.center());
+        for _ in 0..4 {
+            drain(&mut tab, &mut sys);
+            frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        }
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.document.title, "High tide · 501 cm");
+        assert_eq!(control(&tab), (key, String::from("true")));
+        let text = tab.document.tree.contents(tab.document.tree.body);
+        assert!(
+            !text.contains("0.96 m") && text.contains("5.01 m") && text.contains("See low tide")
+        );
+        assert_eq!(sys.requests.len(), 5);
+        assert_eq!(
+            sys.requests.last().unwrap(),
+            "https://example.test/tide/501"
+        );
+    }
 }

@@ -35,7 +35,7 @@ def verify_cover(data, name, x, y, side):
     print(f"verified {name} artwork, RGB mean error {error:.2f}", flush=True)
 
 
-def check(qmp, out, root, verifier, *, phone, flac, cover):
+def check(qmp, out, root, verifier, *, phone, flac, cover, library):
     serial = root / "serial.log"
     wav = root / "guest.wav"
     key, command, desktop_shot, _ = actions(qmp, out, root, verifier, "audio")
@@ -101,6 +101,27 @@ def check(qmp, out, root, verifier, *, phone, flac, cover):
         raise RuntimeError("native audio library did not open")
     listen("library in foreground", audible=True)
 
+    if library:
+        # The default list sorts by file name. The tagged MP3 is the
+        # third entry, following the AAC and M4A copies of the same clip.
+        # Keep the body of this exact recording on screen across both
+        # taps. This also catches accidental jumps to a full-size player.
+        wait(3)
+        row = shot("list-playing")
+        verify_cover(row, "recording row", 17, 322, 68)
+        p.tap(443, 356)
+        stopped = shot("list-paused")
+        if mobile["fraction"](row, stopped, (425, 338, 461, 374), 30) < 0.01:
+            raise RuntimeError("the library button did not switch to play")
+        verify_cover(stopped, "paused recording row", 17, 322, 68)
+        listen("pause from library", audible=False)
+        p.tap(443, 356)
+        resumed = shot("list-resumed")
+        if mobile["fraction"](stopped, resumed, (425, 338, 461, 374), 30) < 0.01:
+            raise RuntimeError("the library button did not switch to pause")
+        verify_cover(resumed, "resumed recording row", 17, 322, 68)
+        listen("resume from library", audible=True)
+
     if phone:
         p.swipe(236, 1035, 237, 650)
         shot("background")
@@ -143,10 +164,12 @@ if __name__ == "__main__":
     parser.add_argument("--phone", action="store_true", help="use phone EFI and 480x1040 VirtIO portrait")
     parser.add_argument("--flac", action="store_true", help="use FLAC for the second recording")
     parser.add_argument("--cover", action="store_true", help="verify ID3 artwork in player and mobile controls")
+    parser.add_argument("--library", action="store_true", help="tap the mobile audio list and verify playback in place")
     args = parser.parse_args()
-    if args.cover and not args.phone:
-        parser.error("--cover requires --phone")
-    run(args, lambda *params: check(*params, phone=args.phone, flac=args.flac, cover=args.cover),
+    if (args.cover or args.library) and not args.phone:
+        parser.error("--cover and --library require --phone")
+    run(args, lambda *params: check(*params, phone=args.phone, flac=args.flac,
+                                    cover=args.cover, library=args.library),
         seed="seed-audio", portrait=args.phone,
         devices=("-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
                  "-device", "AC97,audiodev=sink"))

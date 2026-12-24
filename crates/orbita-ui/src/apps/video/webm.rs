@@ -305,6 +305,7 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
     Ok(Movie {
         data: Arc::new(source),
         audio,
+        playable_until: None,
         audio_only: None,
         frames: frames.into(),
         timeline: Some(index.timeline.into()),

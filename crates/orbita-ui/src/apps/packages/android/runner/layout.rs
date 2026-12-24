@@ -55,15 +55,17 @@ impl Metrics {
     pub(super) fn row(&self, row: &[View]) -> f32 {
         row.iter()
             .map(|view| {
-                let base = match view.kind {
-                    Widget::Text => line_height(view) + self.leading,
-                    Widget::Edit => self.input,
-                    Widget::CheckBox | Widget::Switch => self.toggle,
-                    Widget::Button => {
-                        let h = if row.len() > 1 { self.key } else { self.button };
-                        h.max(line_height(view) + 8.)
-                    }
-                };
+                let base =
+                    match view.kind {
+                        Widget::Text => (text_height(view) + self.leading)
+                            .max(if view.long_press { 44. } else { 0. }),
+                        Widget::Edit => self.input,
+                        Widget::CheckBox | Widget::Switch => self.toggle,
+                        Widget::Button => {
+                            let h = if row.len() > 1 { self.key } else { self.button };
+                            h.max(line_height(view) + 8.)
+                        }
+                    };
                 base + f32::from(view.padding[1] + view.padding[3])
             })
             .fold(0., f32::max)

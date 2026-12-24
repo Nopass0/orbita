@@ -31,6 +31,10 @@
   --media-radius: 12px;
   --library-captions: on;
   --library-opacity: 79%;
+  --audio-row-height: 84px;
+  --audio-button-size: 36px;
+  --audio-progress: on;
+  --audio-time: remaining;
   --tile-lift: 3px;
   --transition-distance: 26px;
   --swipe-gap: 12px;

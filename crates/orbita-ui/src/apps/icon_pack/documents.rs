@@ -113,7 +113,7 @@ pub(crate) fn file(ui: &mut Ui, name: &str, is_dir: bool, r: Rect, ink: crate::C
         .get(kind as usize)
         .and_then(Option::as_ref)
         .unwrap_or(tile);
-    draw_pair(&mut ui.p, r, 0., ui.theme.accent, tile, night, ui.app_icons.night);
+    draw_pair(&mut ui.p, r, 0., ui.theme.accent, [tile, night], ui.app_icons.night, 0.);
     if !is_dir || r.w < 28. {
         return;
     }

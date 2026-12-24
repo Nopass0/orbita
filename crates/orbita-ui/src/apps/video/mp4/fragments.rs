@@ -283,12 +283,12 @@ impl Segment<'_> {
     }
 }
 
-pub(super) fn read(
-    data: Arc<Cow<'static, [u8]>>,
-    metadata: &[u8],
+fn indexed<'a>(
+    len: usize,
+    metadata: &'a [u8],
     fragments: &[(usize, &[u8])],
     media: &[Range<usize>],
-) -> R<Movie> {
+) -> R<Vec<Track<'a>>> {
     let mvex = required(metadata, b"mvex")?;
     let mut moov = metadata;
     let mut tracks = Vec::<Track>::new();
@@ -316,7 +316,7 @@ pub(super) fn read(
             return Err(Error::Format);
         }
         sequence = Some(seq);
-        let end = fragments.get(i + 1).map_or(data.len(), |next| next.0);
+        let end = fragments.get(i + 1).map_or(len, |next| next.0);
         let mut segment = Segment {
             start,
             end,
@@ -326,6 +326,16 @@ pub(super) fn read(
         };
         segment.index(body, &mut tracks)?;
     }
+    Ok(tracks)
+}
+
+pub(super) fn read(
+    data: Arc<Cow<'static, [u8]>>,
+    metadata: &[u8],
+    fragments: &[(usize, &[u8])],
+    media: &[Range<usize>],
+) -> R<Movie> {
+    let mut tracks = indexed(data.len(), metadata, fragments, media)?;
     let index = tracks.iter().position(|t| t.video).ok_or(Error::Codec)?;
     let mut video = tracks.swap_remove(index);
     let (movie, _first) = video
@@ -334,22 +344,55 @@ pub(super) fn read(
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     if let Some(audio) = tracks.pop() {
         let mut movie = movie;
-        movie.audio = sound(metadata, &video, _first, audio);
+        movie.audio = sound(metadata, metadata, &video, _first, audio);
         return Ok(movie);
     }
     Ok(movie)
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-fn sound(metadata: &[u8], video: &Track<'_>, first: i64, audio: Track<'_>) -> Option<super::Sound> {
+fn single(bytes: &[u8], video: bool) -> R<(&[u8], Track<'_>)> {
+    let file = super::layout(bytes)?;
+    let mut tracks = indexed(bytes.len(), file.metadata, &file.fragments, &file.ranges)?;
+    if file.fragments.is_empty() || tracks.len() != 1 || tracks[0].video != video {
+        return Err(Error::Codec);
+    }
+    Ok((file.metadata, tracks.swap_remove(0)))
+}
+
+/// Validate each fMP4 address space before translating AAC sample ranges
+/// into shared storage. A forged run offset can never refer across files.
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+pub(super) fn split(data: Arc<Cow<'static, [u8]>>, at: usize) -> R<Movie> {
+    let (picture, recording) = data.split_at_checked(at).ok_or(Error::Format)?;
+    let (vide, mut video) = single(picture, true)?;
+    let (soun, mut audio) = single(recording, false)?;
+    for unit in &mut audio.samples.frames {
+        *unit = unit.start.checked_add(at).ok_or(Error::Limit)?
+            ..unit.end.checked_add(at).ok_or(Error::Limit)?;
+    }
+    let (mut movie, first) = video
+        .table
+        .render(data.clone(), core::mem::take(&mut video.samples))?;
+    movie.audio = Some(sound(vide, soun, &video, first, audio).ok_or(Error::Codec)?);
+    Ok(movie)
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+fn sound(
+    vide: &[u8],
+    soun: &[u8],
+    video: &Track<'_>,
+    first: i64,
+    audio: Track<'_>,
+) -> Option<super::Sound> {
     use super::super::aac;
     use super::{Sound, audio};
     let config = audio::track_config(&audio.table)?;
     let rate = audio.table.clock;
     let clock = video.table.clock;
-    let scale = audio::movie_scale(metadata);
-    let (v_skip, v_pad, _) = audio::edit(video.source, scale, clock)?;
-    let (a_skip, a_pad, length) = audio::edit(audio.source, scale, rate)?;
+    let (v_skip, v_pad, _) = audio::edit(video.source, audio::movie_scale(vide), clock)?;
+    let (a_skip, a_pad, length) = audio::edit(audio.source, audio::movie_scale(soun), rate)?;
     let Samples {
         frames,
         mut dt,

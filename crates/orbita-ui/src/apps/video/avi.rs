@@ -22,6 +22,10 @@ pub(super) struct Movie {
     pub(super) data: Arc<Cow<'static, [u8]>>,
     pub(super) audio: Option<Sound>,
     pub(super) audio_only: Option<super::audio::Info>,
+    /// In a not-yet-complete file, B-frame references can extend
+    /// beyond the last supplied AAC sample. Keep the decode order and
+    /// display timestamps intact, but stop the clock at the audio edge.
+    pub(super) playable_until: Option<f64>,
     pub(super) frames: Arc<[Range<usize>]>,
     // An optional display timeline, with a sentinel at the duration.
     pub(super) timeline: Option<Arc<[f64]>>,
@@ -282,6 +286,7 @@ impl Movie {
         }
         Ok(Self {
             data: Arc::new(data),
+            playable_until: None,
             audio_only: None,
             audio: audio.filter(Pcm::ready).map(|v| Sound::Pcm(Arc::new(v))),
             frames: frames.into(),
@@ -366,8 +371,10 @@ impl Movie {
     }
 
     pub(super) fn duration(&self) -> f64 {
-        self.audio_only
-            .map_or_else(|| self.time(self.frames.len()), |a| a.duration)
+        self.playable_until.unwrap_or_else(|| {
+            self.audio_only
+                .map_or_else(|| self.time(self.frames.len()), |a| a.duration)
+        })
     }
 
     pub(super) fn time(&self, index: usize) -> f64 {

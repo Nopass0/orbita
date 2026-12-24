@@ -144,3 +144,50 @@ fn java_phone_keyboard_enter_only_closes_input_before_explicit_rerun() {
         matches!(d.page(), Page::Console(compat::Panel::Done(out)) if out.output.stdout == "Items 7 = 1043\n")
     );
 }
+
+#[test]
+fn android_phone_hold_keeps_dex_clipboard_and_message_in_the_foreground() {
+    let mut d = Guest::open(
+        "/home/user/basket.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/basket/Basket.apk"),
+    );
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    let note = |g: &Guest| {
+        matches!(
+            g.page(), Page::Running { editors, .. } if editors.message() == Some("Сумма скопирована")
+        )
+    };
+    d.0.ui.clipboard.set_text("Orbita").unwrap();
+    d.tap(240., 338.);
+    assert_eq!(d.views()[0].text, "В корзине 1\nСумма 2");
+    d.tap(240., 182.);
+    d.settle();
+    assert!(!note(&d));
+    let point = Vec2::new(240., 182.);
+    d.frame(Some(point), true);
+    for _ in 0..5 {
+        d.frame(Some(Vec2::new(256., 182.)), true);
+    }
+    d.frame(Some(point), false);
+    assert!(!note(&d));
+    d.0.settings.look.animations = true;
+    d.frame(Some(point), true);
+    for _ in 0..5 {
+        d.frame(Some(point), true);
+    }
+    d.frame(Some(point), false);
+    assert!(note(&d));
+    assert_eq!(d.0.ui.clipboard.text(), "Orbita");
+    // The message is drawn above Reset. Touching it must not press Reset.
+    d.tap(240., 872.);
+    assert_eq!(d.views()[0].text, "В корзине 1\nСумма 2");
+    d.settle();
+    d.settle();
+    assert!(!note(&d));
+    d.tap(240., 872.);
+    assert_eq!(d.views()[0].text, "В корзине 0\nСумма 0");
+    assert_eq!(d.0.ui.clipboard.text(), "Orbita");
+}

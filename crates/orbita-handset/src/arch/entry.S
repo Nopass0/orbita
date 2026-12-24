@@ -61,11 +61,53 @@ boot:
     csel x11, x11, x9, lo
     orr x11, x11, x3
     cmp x3, x6
-    csel x11, xzr, x11, eq
-    str x11, [x2], #8
+    b.ne 4f
+    mov x11, xzr
+    ldr x12, =__main_guard
+    cmp x6, x12
+    b.hs 4f
+    add x6, x6, #0x400, lsl #12
+4:  str x11, [x2], #8
     add x3, x3, #0x200000
     subs x10, x10, #1
     b.ne 3b
+    bl enable_map
+    mov x0, x19
+    bl arm_main
+    b park
+
+// Only PSCI may enter here. The firmware context is a validated MPIDR
+// affinity, not a pointer. Never clear BSS or change the primary's tables.
+.global secondary_entry
+.type secondary_entry, %function
+secondary_entry:
+    msr daifset, #0xf
+    mrs x9, CurrentEL
+    cmp x9, #4
+    b.ne park
+    mrs x19, mpidr_el1
+    and x19, x19, #0xff
+    cmp x19, x0
+    b.ne park
+    cbz x19, park
+    cmp x19, #3
+    b.hi park
+    msr spsel, #1
+    ldr x1, =__guard
+    add x1, x1, x19, lsl #22
+    mov sp, x1
+    ldr x1, =vectors
+    msr vbar_el1, x1
+    mov x1, #(3 << 20)
+    msr cpacr_el1, x1
+    isb
+    ldr x1, =__l1
+    bl enable_map
+    mov x0, x19
+    bl arm_worker
+    b park
+
+enable_map:
     dsb sy
     mov x2, #0x04ff
     msr mair_el1, x2
@@ -85,8 +127,7 @@ boot:
     orr x1, x1, #0x1000
     msr sctlr_el1, x1
     isb
-    mov x0, x19
-    bl arm_main
+    ret
 park:
     wfi
     b park
@@ -101,8 +142,15 @@ vectors:
 .endr
 fault:
     msr daifset, #0xf
+    mrs x10, mpidr_el1
+    and x10, x10, #0xff
+    cmp x10, #3
+    b.hi park
+    ldr x9, =__guard
+    add x9, x9, x10, lsl #22
+    cbnz x10, 5f
     ldr x9, =__stack_top
-    mov sp, x9
+5:  mov sp, x9
     mrs x0, esr_el1
     mrs x1, elr_el1
     mrs x2, far_el1

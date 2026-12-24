@@ -1,5 +1,6 @@
 //! Browser toolbar. The address and progress indicator are outside the
 //! document clip. Only native SDK actions can manipulate the library or file IO.
+mod geometry;
 use super::{Panel, Tab, location};
 use crate::{
     anim::Ease,
@@ -214,6 +215,7 @@ impl Tab {
                 ui.focus = Some(id);
                 self.address.anchor = 0;
                 self.address.cursor = self.address.text.chars().count();
+                ui.show_keyboard |= phone;
                 ui.anims.mark_active();
             }
             let caption = if phone {
@@ -331,10 +333,7 @@ impl Tab {
         if phone {
             for i in d.phone.iter() {
                 let name = sdk::BROWSER_PHONE[i];
-                if name != "address"
-                    && ((editing && name != "menu")
-                        || (bar.w < 262. && !matches!(name, "menu" | "tabs")))
-                {
+                if bar.w < 262. && !matches!(name, "address" | "menu" | "tabs") {
                     continue;
                 }
                 commands[len] = name;
@@ -346,10 +345,6 @@ impl Tab {
                 len += 1;
             }
         }
-        if editing && phone {
-            commands[len] = "go";
-            len += 1;
-        }
         let inset = d.inset.min(bar.w * 0.04);
         let line = bar.inset_xy(inset, 0.);
         let size = if phone {
@@ -357,42 +352,31 @@ impl Tab {
         } else {
             (h - 14.).clamp(32., 40.)
         };
-        let slot = ((line.w - 94.) / (len - 1) as f32).clamp(
-            18.,
-            if floating {
-                size + 9.
-            } else if phone {
-                size + 5.
-            } else {
-                size + 1.
-            },
-        );
-        let mut row = line.center_box(line.w, size);
-        let flex = (line.w - slot * (len as f32 - 1.)).max(1.);
-        // Phone buttons adjacent to the field share its rounded surface.
-        let index = commands[..len]
-            .iter()
-            .position(|&key| key == "address")
-            .unwrap_or(0);
-        let joined =
-            |i: usize| i.abs_diff(index) == 1 && matches!(commands[i], "refresh" | "menu" | "go");
-        if phone {
-            let before = index > 0 && joined(index - 1);
-            let after = index + 1 < len && joined(index + 1);
-            let field = Rect::new(
-                row.x + slot * (index - usize::from(before)) as f32,
-                row.y,
-                flex + slot * (usize::from(before) + usize::from(after)) as f32,
-                row.h,
-            );
-            let r = field.inset_xy(2., 0.);
-            let radius = d.address_radius.min(row.h * 0.5);
-            let focus = ui.anim(
+        let max = if floating {
+            size + 9.
+        } else if phone {
+            size + 5.
+        } else {
+            size + 1.
+        };
+        let focus = if phone && ui.look.animations && d.toolbar_motion > 0. {
+            ui.anim(
                 id2(address, 0x260),
                 if editing { 1. } else { 0. },
-                motion::FAST,
+                d.toolbar_motion,
                 Ease::Soft,
-            );
+            )
+        } else {
+            if editing { 1. } else { 0. }
+        };
+        let row = if phone {
+            geometry::Row::touch(&commands[..len], line, size, max, editing, focus)
+        } else {
+            geometry::Row::normal(&commands[..len], line, size, max)
+        };
+        if phone {
+            let r = row.surface.inset_xy(2., 0.);
+            let radius = d.address_radius.min(size * 0.5);
             let fill = d.address.color(t).mix(t.accent, focus * 0.06);
             shell_button(ui, r, radius, fill, floating);
             ui.p.stroke_rect(
@@ -402,9 +386,12 @@ impl Tab {
                 t.stroke_default.mix(t.focus_ring, focus),
             );
         }
-        for (i, &name) in commands[..len].iter().enumerate() {
-            let (r, rest) = row.split_left(if name == "address" { flex } else { slot });
-            row = rest;
+        for (i, slot) in row.iter().enumerate() {
+            let name = slot.name;
+            let r = slot.rect;
+            if slot.alpha <= 0.01 {
+                continue;
+            }
             if name == "address" {
                 if self.address_bar(
                     ui,
@@ -417,7 +404,15 @@ impl Tab {
                 continue;
             }
             let (title, icon, _, enabled) = self.description(name);
-            let id = id2(scope, 200 + i as u64);
+            let index = if phone {
+                sdk::BROWSER_PHONE
+                    .iter()
+                    .position(|&action| action == name)
+                    .unwrap_or(sdk::BROWSER_PHONE.len())
+            } else {
+                i
+            };
+            let id = id2(scope, 200 + index as u64);
             let button = r.center_box(r.w.min(size), size);
             let pressed = ui.anim(
                 id2(id, 0x26a),
@@ -432,7 +427,8 @@ impl Tab {
             let hover = enabled && ui.hovering(button);
             let k = ui.hover_t(id, hover);
             let selected_panel = panel_for(name) == Some(self.panel);
-            let circle = phone && !joined(i);
+            let circle = phone && !slot.joined;
+            ui.p.push_opacity(slot.alpha);
             if circle || k > 0.001 || selected_panel {
                 let bounds = if circle {
                     button.center_box(button.w.min(size), button.w.min(size))
@@ -443,7 +439,7 @@ impl Tab {
                 let radius = if phone { size / 2. } else { 9. };
                 let fill = if selected_panel {
                     t.accent_soft
-                } else if circle || joined(i) && phone {
+                } else if circle || slot.joined && phone {
                     d.address.color(t)
                 } else {
                     d.bar.color(t)
@@ -473,7 +469,8 @@ impl Tab {
                 t.ink
             };
             ui.icon(glyph, button.center_box(sz, sz), color);
-            if !enabled {
+            ui.p.pop_opacity();
+            if !enabled || slot.alpha < 0.55 {
                 continue;
             }
             let hit = ui.interact(id, button);

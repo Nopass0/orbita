@@ -243,6 +243,19 @@ fn luminance(c: Color) -> f32 {
     0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
 }
 
+/// The phone status strip can sit directly above a changing album tint.
+/// Keep the preferred ink if it remains readable on this exact frame.
+pub(crate) fn on_media(background: Color) -> Color {
+    let level = luminance(background);
+    let ink = if level > 0.179 { Color::rgb_hex(0x101827) } else { Color::WHITE };
+    legible(ink, level, 4.5)
+}
+
+/// Preserve a guest label's hue where it is readable on the current theme.
+pub(crate) fn on_surface(ink: Color, background: Color) -> Color {
+    legible(ink, luminance(background), 4.5)
+}
+
 impl AccentChoice {
     /// Color controls retain the hue even while the saturation is zero.
     pub fn coordinates(self, theme: &Theme) -> (u16, u8) {
@@ -640,6 +653,18 @@ pub mod text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_strip_contrast_survives_light_and_dark_tints() {
+        for base in [0xffffff, 0x91eff9, 0xff99ee, 0xe1ff99, 0xeea512] {
+            for step in 0..=100 {
+                let fill = Color::BLACK.mix(Color::rgb_hex(base), step as f32 * 0.01);
+                let a = luminance(fill);
+                let b = luminance(on_media(fill));
+                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+            }
+        }
+    }
 
     #[test]
     fn themes_have_distinct_bases() {

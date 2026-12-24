@@ -688,3 +688,47 @@ fn moving_past_the_track_then_back_does_not_lose_play_state() {
     v.point(250., center.y, false);
     assert!(v.app.player.as_ref().unwrap().playing);
 }
+
+#[test]
+fn paused_phone_recording_keeps_the_same_surface_but_a_film_never_tints_the_edges() {
+    let mut ui = Ui::new();
+    ui.look.animations = false;
+    let mut app = VideoApp::new(None, &mut NullSystem);
+    let mut settings = Settings::default();
+    app.demo = false;
+    let mut draw = |app: &mut VideoApp, time| {
+        ui.begin(&FrameInput {
+            width: 480,
+            height: 1040,
+            scale: 1.,
+            time,
+            ..Default::default()
+        });
+        app.ui(
+            &mut AppCx {
+                ui: &mut ui,
+                sys: &mut NullSystem,
+                settings: &mut settings,
+                stats: &Stats::default(),
+                requests: &mut Vec::new(),
+                focused: true,
+                wid: 8,
+            },
+            Rect::new(0., 50., 480., 940.),
+        );
+        ui.end();
+        app.phone_colors()
+    };
+    assert_eq!(draw(&mut app, 0.), None);
+    app.player = Ok(Player::new(
+        Movie::parse(Cow::Borrowed(include_bytes!("fixtures/spiral.wav"))).unwrap(),
+    ));
+    let before = draw(&mut app, 1.).expect("audio gradient");
+    app.toggle_playback();
+    assert_eq!(draw(&mut app, 3.), Some(before));
+    assert!(!app.player.as_ref().unwrap().playing);
+    app.suspend(true);
+    assert_eq!(app.phone_colors(), None);
+    app.player = Ok(Player::new(demo()));
+    assert_eq!(draw(&mut app, 5.), None);
+}

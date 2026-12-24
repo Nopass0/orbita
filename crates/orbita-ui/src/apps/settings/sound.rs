@@ -36,6 +36,36 @@ pub(super) fn page(cx: &mut AppCx, area: Rect) {
         t.ink_muted,
         1.,
     );
+    if !cx.settings.mixer.available() {
+        let narrow = area.w < 455.;
+        let master = Rect::new(area.x, area.y + 44., area.w, if narrow { 96. } else { 52. });
+        group(cx.ui, master);
+        channel(cx, master, None, narrow);
+        for (i, line) in [
+            lang.text(
+                "Громкость сохранится в профиле.",
+                "Volume is saved in your profile.",
+            ),
+            lang.text(
+                "Для вывода нужен VirtIO Sound.",
+                "Connect VirtIO Sound for playback.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let font = &text::BODY_SM;
+            let fit = cx.ui.p.ellipsize(font, line, area.w);
+            cx.ui.p.text_in(
+                Rect::new(area.x, master.bottom() + 12. + i as f32 * 22., area.w, 22.),
+                font,
+                &fit,
+                t.ink_muted,
+                0.,
+            );
+        }
+        return;
+    }
     if !cx.settings.mixer.pcm {
         let card = Rect::new(area.x, area.y + 46., area.w, 72.);
         group(cx.ui, card);
@@ -278,6 +308,9 @@ fn channel(cx: &mut AppCx, row: Rect, source: Option<Source>, narrow: bool) {
         cx.settings.volume = fraction;
     } else {
         cx.settings.mixer.levels[channel as usize] = percent | (u8::from(!on) << 7);
+    }
+    if !mixer.available() {
+        return;
     }
     let active = !master && mixer.playing & (1 << channel as usize) != 0;
     let caption = if active {

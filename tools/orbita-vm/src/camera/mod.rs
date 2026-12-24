@@ -42,12 +42,12 @@ impl Choice {
     }
 
     pub(super) fn attach(
-        self,
+        &self,
         cmd: &mut Command,
         session: &Path,
         bus: bool,
     ) -> Result<Endpoint, String> {
-        let input = match &self {
+        let input = match self {
             Choice::Demo => None,
             Choice::File(path) => Some(path.as_path()),
         };

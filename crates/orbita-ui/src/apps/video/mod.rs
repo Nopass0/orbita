@@ -4,11 +4,13 @@
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod aac;
 mod audio;
+pub(in crate::apps) use audio::{layout as channel_layout, sample_rate};
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod avc;
 mod avi;
 mod captions;
 mod controls;
+pub(crate) mod dash;
 mod decoded;
 pub(crate) mod design;
 mod embedded;
@@ -61,16 +63,26 @@ pub(super) fn extension(ext: &str) -> bool {
             .any(|s| ext.eq_ignore_ascii_case(s))
 }
 
-/// A gallery card never starts audio or video decoding. Only the
-/// embedded image, if any, is decoded on the photo worker.
+/// The worker extracts embedded art or measures one bounded slice of
+/// the recording. It never sends samples to the audio device.
 pub(crate) fn audio_card(bytes: alloc::vec::Vec<u8>) -> Option<crate::gfx::bitmap::photos::Output> {
     let movie = Movie::parse(alloc::borrow::Cow::Owned(bytes)).ok()?;
-    let duration = movie.audio_only?.duration;
+    let info = movie.audio_only?;
     let tags = audio::tags::Tags::read(&movie, true);
+    let signal = crate::gfx::bitmap::photos::Signal {
+        rate: info.rate as u32,
+        channels: info.channels as u8,
+        levels: if tags.cover.is_none() {
+            worker::levels(&movie)
+        } else {
+            None
+        },
+    };
     let labels =
         (!tags.title.is_empty() || !tags.artist.is_empty()).then_some((tags.title, tags.artist));
     Some(crate::gfx::bitmap::photos::Output::Recording {
-        duration,
+        duration: info.duration,
+        signal,
         cover: tags.cover,
         labels,
     })
@@ -173,6 +185,8 @@ pub struct VideoApp {
     subtitles: captions::Track,
     folder: String,
     demo: bool,
+    file_id: Option<u64>,
+    pub(crate) library_preview: bool,
     player: Result<Player, Error>,
     audio: Option<(u64, usize)>,
     edges: Option<(crate::Color, crate::Color)>,
@@ -183,7 +197,7 @@ impl VideoApp {
     /// sample movie frames or depend on a particular wallpaper.
     pub fn phone_colors(&self) -> Option<(crate::Color, crate::Color)> {
         let p = self.player.as_ref().ok()?;
-        if p.movie.audio_only.is_none() || !p.playing || p.suspended {
+        if p.movie.audio_only.is_none() || p.suspended {
             return None;
         }
         self.edges
@@ -239,6 +253,29 @@ impl VideoApp {
             p.toggle();
             p.last = None;
         }
+    }
+
+    /// Check the complete name and folder when routing an action. A
+    /// display hash is insufficient to select an open file.
+    pub(crate) fn recording_matches(&self, path: &str) -> bool {
+        self.standalone()
+            && path.rsplit_once('/').is_some_and(|(dir, name)| {
+                name == self.name
+                    && if dir.is_empty() {
+                        self.folder == "/"
+                    } else {
+                        dir == self.folder
+                    }
+            })
+    }
+
+    pub(crate) fn library_position(&self) -> Option<(u64, bool, f32)> {
+        let p = self.player.as_ref().ok()?;
+        if !self.standalone() || p.suspended || !p.movie.has_audio() {
+            return None;
+        }
+        let part = (p.position / p.movie.duration()).clamp(0., 1.) as f32;
+        Some((self.file_id?, p.playing, part))
     }
 
     /// Only explicit standalone recordings can continue after leaving the app.
@@ -338,6 +375,8 @@ impl VideoApp {
                 .and_then(|path| captions::Track::load(path, sys))
                 .unwrap_or_default(),
             demo: arg.is_none(),
+            file_id: arg.map(crate::ui::id),
+            library_preview: false,
             edges: None,
             audio: None,
         }

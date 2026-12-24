@@ -258,6 +258,10 @@ pub trait SystemPort {
     /// The default port has no USB transport.
     fn debug_usb(&mut self, _sample: Option<DebugSample>) -> DebugUsb { DebugUsb::Missing }
 
+    /// Service queues during rasterization and idle time. Never consume
+    /// transient input owed to the next call to `devices`.
+    fn service_io(&mut self, _ms: u64) {}
+
     /// Advance the nonblocking device controller at a monotonic timestamp.
     /// Missing capabilities are absent even on the portrait desktop.
     fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { Default::default() }

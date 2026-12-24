@@ -43,6 +43,7 @@ pub(super) struct Element {
 
 #[derive(Default)]
 pub(super) struct Document {
+    pub charset: super::charset::Charset,
     pub title: String,
     pub spans: Vec<Span>,
     pub links: Vec<String>,
@@ -54,6 +55,7 @@ pub(super) struct Document {
     sheet: Sheet,
     stale: bool,
     pub styles: BTreeMap<u32, String>,
+    pub imports: BTreeMap<u32, super::css::imports::Included>,
     pub sizes: BTreeMap<u32, (usize, usize)>,
 }
 
@@ -86,7 +88,7 @@ impl Document {
     }
 
     pub fn restyle(&mut self, enabled: bool) {
-        self.sheet = Sheet::load(&self.tree, &self.styles, enabled);
+        self.sheet = Sheet::with_imports(&self.tree, &self.styles, &self.imports, enabled);
         self.stale = true;
     }
 
@@ -98,6 +100,12 @@ impl Document {
         if self.sizes.insert(key, size) != Some(size) {
             self.stale = true;
         }
+    }
+
+    /// A fetched stylesheet or intrinsic media size changed after the
+    /// last prepare. Its old boxes must not enter a script's first snapshot.
+    pub fn needs_layout(&self) -> bool {
+        self.stale
     }
 
     pub fn interactive_styles(&self) -> bool {

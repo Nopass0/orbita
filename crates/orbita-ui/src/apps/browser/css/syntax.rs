@@ -108,26 +108,52 @@ pub(super) fn words(value: &str) -> impl Iterator<Item = &str> {
     split(value, b' ')
 }
 
-pub(super) fn pairs(input: &str) -> impl Iterator<Item = (&str, &str)> {
+/// Preserve statement order, including declarations following nested rules.
+/// Quoted punctuation, escaped names and data URLs do not end a statement.
+#[derive(Debug, PartialEq)]
+pub(super) enum Section<'a> {
+    Rule(&'a str, &'a str),
+    Statement(&'a str),
+    Declarations(&'a str),
+}
+
+pub(super) fn sections(input: &str) -> impl Iterator<Item = Section<'_>> {
     let mut s = input.trim();
     core::iter::from_fn(move || {
-        loop {
-            if s.is_empty() {
-                return None;
-            }
-            let at = boundary(s, |c| c == b'{' || c == b';');
-            let title = s[..at].trim();
-            let separator = *s.as_bytes().get(at)?;
-            s = &s[at + 1..];
-            if separator == b';' {
-                s = s.trim_start();
-                continue;
-            }
-            let end = boundary(s, |c| c == b'}');
-            let body = s[..end].trim();
-            s = s.get(end + 1..).unwrap_or("").trim_start();
-            return Some((title, body));
+        if s.is_empty() {
+            return None;
         }
+        let original = s;
+        loop {
+            let at = boundary(s, |c| matches!(c, b'{' | b';'));
+            let title = s[..at].trim();
+            let separator = s.as_bytes().get(at);
+            if separator == Some(&b'{') || title.starts_with('@') {
+                if original.len() != s.len() {
+                    return Some(Section::Declarations(&original[..original.len() - s.len()]));
+                }
+                s = s.get(at + 1..).unwrap_or("");
+                if separator == Some(&b'{') {
+                    let end = boundary(s, |c| c == b'}');
+                    let body = s[..end].trim();
+                    s = s.get(end + 1..).unwrap_or("").trim_start();
+                    return Some(Section::Rule(title, body));
+                }
+                s = s.trim_start();
+                return Some(Section::Statement(title));
+            }
+            s = s.get(at + 1..).unwrap_or("").trim_start();
+            if s.is_empty() {
+                return Some(Section::Declarations(original));
+            }
+        }
+    })
+}
+
+pub(super) fn pairs(input: &str) -> impl Iterator<Item = (&str, &str)> {
+    sections(input).filter_map(|section| match section {
+        Section::Rule(title, body) => Some((title, body)),
+        _ => None,
     })
 }
 
@@ -135,6 +161,24 @@ pub(super) fn pairs(input: &str) -> impl Iterator<Item = (&str, &str)> {
 mod tests {
     use super::*;
     use alloc::vec::Vec;
+    #[test]
+    fn declarations_surrounding_nested_rules_and_layer_statements_stay_in_place() {
+        let input =
+            "@layer x,y; color:red; opacity:1; &:hover{--a:'{'}b:c;@media screen{d:e} color:blue";
+        let parts: Vec<_> = sections(input).collect();
+        assert_eq!(
+            parts,
+            [
+                Section::Statement("@layer x,y"),
+                Section::Declarations("color:red; opacity:1; "),
+                Section::Rule("&:hover", "--a:'{'"),
+                Section::Declarations("b:c;"),
+                Section::Rule("@media screen", "d:e"),
+                Section::Declarations("color:blue"),
+            ]
+        );
+    }
+
     #[test]
     fn grouping_survives_data_strings_gradients_and_nested_rules() {
         let sheet = uncomment(

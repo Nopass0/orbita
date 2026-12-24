@@ -1,8 +1,9 @@
 //! Board-facing system services. The native shell owns the RAM volume and
 //! executes the same local commands and bounded interpreters as the desktop.
 use super::{
+    accounts::{Authority, Identity, Record},
     network::{self, Link},
-    radio::Radio,
+    peripherals::Peripherals,
     storage::Storage,
 };
 use alloc::{format, string::String, sync::Arc, vec::Vec};
@@ -13,12 +14,26 @@ use orbita_ui::system::{
 
 pub struct Services {
     pub local: ShellPort,
+    pub(super) credentials: super::accounts::Queue,
     pub storage: Option<Storage>,
     pub net: Option<Link>,
-    pub radio: Option<Radio>,
+    pub peripherals: Option<Peripherals>,
 }
 
 impl Services {
+    fn pump(&mut self, ms: u64, deliver: bool) -> orbita_mobile::Devices {
+        if let Some(d) = &mut self.storage {
+            d.step(&mut self.local.fs);
+        }
+        if let Some(n) = &mut self.net {
+            n.tick(ms);
+        }
+        self.peripherals
+            .as_mut()
+            .map(|m| m.poll(ms, deliver))
+            .unwrap_or_default()
+    }
+
     fn online(&mut self) -> Result<&mut Link, String> {
         self.net
             .as_mut()
@@ -27,20 +42,49 @@ impl Services {
 }
 
 impl SystemPort for Services {
+    fn account_store(&mut self, _: Authority) -> Record {
+        self.storage
+            .as_mut()
+            .map_or(Record::Unavailable, Storage::read_accounts)
+    }
+    fn account_commit(&mut self, _: Authority, bytes: &[u8]) -> bool {
+        self.storage
+            .as_mut()
+            .is_some_and(|d| d.write_accounts(bytes))
+    }
+    fn account_identity(&mut self, _: Authority, change: Identity<'_>) -> bool {
+        self.bind_account(change)
+    }
+    fn account_job(
+        &mut self,
+        task: orbita_ui::shell::accounts::Task,
+    ) -> orbita_ui::system::ThumbnailRequest<orbita_ui::shell::accounts::Answer> {
+        self.credentials.submit(task)
+    }
+    fn account_request(&mut self) -> Option<String> {
+        self.local.env.take_account_request()
+    }
     fn random_bytes(&self, bytes: &mut [u8]) -> bool {
         network::entropy(bytes).is_ok()
     }
+    fn service_io(&mut self, ms: u64) {
+        self.pump(ms, false);
+    }
     fn devices(&mut self, ms: u64) -> orbita_mobile::Devices {
-        if let Some(d) = &mut self.storage {
-            d.step(&mut self.local.fs);
-        }
-        if let Some(n) = &mut self.net {
-            n.tick(ms);
-        }
-        self.radio.as_mut().map(|m| m.poll(ms)).unwrap_or_default()
+        // Start queued password work only after the pending frame was
+        // presented. A raster or idle callback must remain nonblocking.
+        self.credentials.step();
+        self.pump(ms, true)
+    }
+    fn camera_frame(&mut self, owner: u64) -> orbita_mobile::camera::Capture {
+        self.peripherals
+            .as_mut()
+            .map_or(orbita_mobile::camera::Capture::Offline, |p| {
+                p.camera_frame(owner)
+            })
     }
     fn mobile_action(&mut self, ms: u64, a: orbita_mobile::Action) -> bool {
-        self.radio.as_mut().is_some_and(|m| m.act(ms, a))
+        self.peripherals.as_mut().is_some_and(|m| m.act(ms, a))
     }
     fn clock(&self) -> Option<WallClock> {
         self.local.clock()

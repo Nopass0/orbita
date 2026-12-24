@@ -98,6 +98,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
         // point back to the same key and index in this type.
         let mut base = BTreeMap::new();
         let mut variants = BTreeSet::new();
+        let mut ignored = BTreeSet::new();
         loop {
             let typ = take(&mut rest, 0x201)?;
             let raw = typ.bytes;
@@ -109,17 +110,42 @@ pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
             {
                 return Err(Bad);
             }
-            let locale = Locale::configuration(&raw[24..h])?;
+            let start = word(raw, 16)? as usize;
+            if start != h + count * 4 || start > raw.len() {
+                return Err(Bad);
+            }
+            let configuration = &raw[24..h];
+            // AAPT bundles multiple density-specific launcher icons, theme
+            // bags and auxiliary XML. None may be interpreted as a view,
+            // label or code. Validate the outer chunk and skip it. Only
+            // default Android layouts apply on this non-Android profile.
+            let unused = matches!(kind.as_str(), "mipmap" | "drawable" | "style" | "xml");
+            let later_sdk = kind == "layout"
+                && configuration.len() >= 22
+                && configuration[20..22] != [0, 0]
+                && configuration[..20]
+                    .iter()
+                    .chain(&configuration[22..])
+                    .all(|&b| b == 0);
+            if unused || later_sdk {
+                if later_sdk && variants.is_empty() || !ignored.insert(configuration) {
+                    return Err(Bad);
+                }
+                if ignored.len() > MAX_VARIANTS {
+                    return Err(Error::Limit);
+                }
+                if !rest.starts_with(&0x201u16.to_le_bytes()) {
+                    break;
+                }
+                continue;
+            }
+            let locale = Locale::configuration(configuration)?;
             let translated = locale != Locale::default();
             if translated && (kind != "string" || variants.is_empty()) || !variants.insert(locale) {
                 return Err(Bad);
             }
             if variants.len() > MAX_VARIANTS + 1 {
                 return Err(Error::Limit);
-            }
-            let start = word(raw, 16)? as usize;
-            if start != h + count * 4 || start > raw.len() {
-                return Err(Bad);
             }
             let body = &raw[start..];
             let mut offsets = BTreeSet::new();
@@ -147,6 +173,9 @@ pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
                 let value = word(entry, 12)?;
                 let text = || values.get(value as usize).ok_or(Bad);
                 match (kind.as_str(), entry[11]) {
+                    ("color", 0x1c..=0x1f) => {
+                        table.res.colors.insert(rid, value);
+                    }
                     ("id", 0x12) if value == 0 => {
                         table.ids.insert(rid);
                     }
@@ -167,13 +196,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
                         if table.paths.len() >= MAX_LAYOUTS {
                             return Err(Error::Limit);
                         }
-                        if !crate::segment(key)
-                            || key.len() > 96
-                            || path
-                                .strip_prefix("res/layout/")
-                                .and_then(|f| f.strip_suffix(".xml"))
-                                != Some(key.as_str())
-                        {
+                        if !crate::segment(key) || key.len() > 96 || !layout_path(path, key) {
                             return Err(Bad);
                         }
                         table.paths.insert(rid, path.clone());
@@ -190,4 +213,22 @@ pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
         }
     }
     Ok(table)
+}
+
+/// Resolve only the canonical layout entry or AAPT's shortened res/NAME.xml.
+/// This path is never interpreted as a filesystem location.
+fn layout_path(path: &str, key: &str) -> bool {
+    let Some(stem) = path
+        .strip_prefix("res/")
+        .and_then(|p| p.strip_suffix(".xml"))
+    else {
+        return false;
+    };
+    if let Some(name) = stem.strip_prefix("layout/") {
+        return name == key;
+    }
+    (1..=64).contains(&stem.len())
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }

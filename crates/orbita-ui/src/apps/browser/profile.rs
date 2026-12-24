@@ -247,9 +247,9 @@ pub(super) fn short_title(url: &str) -> &str {
             .filter(|s| !s.is_empty())
             .unwrap_or(url)
     } else {
-        let host = url
-            .split_once("://")
-            .map_or(url, |(_, part)| part.split('/').next().unwrap_or(url));
+        let host = url.split_once("://").map_or(url, |(_, part)| {
+            part.split(['/', '?', '#']).next().unwrap_or(url)
+        });
         host.strip_prefix("www.").unwrap_or(host)
     }
 }

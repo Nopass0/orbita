@@ -304,7 +304,57 @@ fn settings_controls_update_shared_master_and_only_the_target_row() {
         assert_eq!(s.mixer.gain(Source::Terminal), 50);
         click(&mut s, 738., 286.);
         assert_ne!(s.mixer.pending_test, 0);
+        s.mixer.set_virtio_sound(false);
+        s.volume = 1.;
+        click(&mut s, 513., 86.);
+        assert!((s.volume - 0.5).abs() < 0.01);
+        click(&mut s, 738., 86.);
+        assert_eq!(s.mixer.pending_test, 0);
+        assert!(!s.mixer.pcm);
     }
+}
+
+#[test]
+fn virtio_sound_is_detected_not_persisted_and_remembers_levels_when_absent() {
+    let mut s = pcm();
+    let saved = profile::encode(&s);
+    s.mixer.set_virtio_sound(false);
+    assert_eq!(profile::encode(&s), saved);
+    assert_eq!(s.mixer.device(Language::English), "No audio output");
+    assert!(!s.mixer.available() && !s.mixer.pcm && s.mixer.volume_supported());
+    s.language = Language::English;
+    assert_eq!(command(&mut s, "master", "43"), "master 43% · saved");
+    assert_eq!(command(&mut s, "video", "52"), "video 52% · saved");
+    assert_eq!(command(&mut s, "master", "test"), "No audio output");
+    let mut audio = Audio::default();
+    assert!(!audio.prepare(&mut s));
+    assert!(!audio.render(&mut s, &mut [0; 4]));
+    assert_eq!(s.mixer.pending_test, 0);
+    let saved = profile::encode(&s);
+    let mut attached = Settings::default();
+    attached.mixer.set_virtio_sound(true);
+    assert!(profile::restore(&mut attached, &saved));
+    assert!(attached.mixer.available() && attached.mixer.pcm);
+    assert_eq!(
+        attached.mixer.device(Language::Russian),
+        "VirtIO Sound · 48 kHz"
+    );
+    assert_eq!(attached.mixer.gain(Source::Video), 52);
+    assert!((attached.volume - 0.43).abs() < 0.01);
+    attached.mixer.test(Source::System);
+    attached.mixer.set_virtio_sound(true);
+    assert_ne!(attached.mixer.pending_test, 0);
+    attached.mixer.set_virtio_sound(false);
+    assert_eq!(attached.mixer.pending_test, 0);
+    assert_eq!(attached.mixer.gain(Source::Video), 52);
+    assert!(!attached.sounds);
+    attached.set_output_enabled(true);
+    assert!(!attached.sounds);
+    assert!(!attached.mixer.available());
+    let mut pc = Settings::default();
+    assert!(profile::restore(&mut pc, &saved));
+    assert!(pc.mixer.available() && !pc.mixer.pcm && !pc.mixer.volume_supported());
+    assert_eq!(pc.mixer.device(Language::English), "PC speaker");
 }
 
 #[test]
@@ -607,4 +657,95 @@ fn meter_is_post_gain_and_transient_and_does_not_change_the_mix() {
     measured.video(1, None);
     assert!(!measured.prepare(&mut settings));
     assert_eq!(settings.mixer.streams(None), 0);
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn recording_list_reuses_the_background_transport_and_rejects_stale_actions() {
+    use crate::{FrameInput, apps::Request, shell::win_key};
+    for phone in [false, true] {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        if phone { d.enable_phone(); }
+        d.settings = pcm();
+        let paths = ["/home/user/one.wav", "/home/user/two.wav"];
+        for path in paths {
+            d.sys.write_file(path, include_bytes!("../../apps/video/fixtures/spiral.wav")).unwrap();
+        }
+        let album = d.open(AppKind::Photos, Some("orbita:photos/audio"));
+        let mut input = FrameInput {width: 480, height: 1040, scale: 1., time: 1., ..Default::default()};
+        let mut tick = |d: &mut Desktop| { input.time += 0.016; d.frame(&input); };
+        for _ in 0..12 { tick(&mut d); }
+        let action = |d: &mut Desktop, path: &str| {
+            d.requests.push(Request::PlayRecording(win_key(album, 0), path.into()));
+        };
+        for path in ["/home/user/missing.wav", "/home/user/../user/two.wav"] {
+            action(&mut d, path);
+            tick(&mut d);
+        }
+        assert!(d.audio.video.is_empty());
+        action(&mut d, paths[0]);
+        tick(&mut d);
+        assert_eq!(d.focused, Some(album));
+        let player = d.library_player(paths[0]).unwrap();
+        assert_eq!(d.audio.video[0].0, win_key(player, 0));
+        assert!(d.windows.iter().any(|w| w.id == player && w.minimized));
+        // The fixture begins with 38 silent samples at 8 kHz. Inspect
+        // a complete 20 ms period of interleaved stereo at 48 kHz.
+        let mut mixed = [0; 1920];
+        assert!(d.audio.render(&mut d.settings, &mut mixed));
+        assert!(mixed.iter().any(|&x| x != 0));
+        let initial = d.audio.video[0].1.clone();
+        action(&mut d, paths[0]);
+        tick(&mut d);
+        assert!(d.audio.video.is_empty());
+        action(&mut d, paths[1]);
+        tick(&mut d);
+        assert_eq!(d.library_player(paths[1]), Some(player));
+        assert_eq!(d.audio.video.len(), 1);
+        // A native source has no browser gate. Assert that the mixer
+        // replaced the advanced cursor, not just the displayed title.
+        assert_ne!(d.audio.video[0].1, initial);
+        assert_eq!(d.audio.video[0].0, win_key(player, 0));
+        let current = d.audio.video[0].1.clone();
+        assert_eq!(d.open(AppKind::Video, Some(paths[1])), player);
+        assert_eq!(d.audio.video[0].1, current);
+        assert_eq!(d.focused, Some(player));
+        d.close(player);
+        d.close(album);
+        action(&mut d, paths[1]);
+        tick(&mut d);
+        assert!(d.audio.video.is_empty());
+        assert!(d.library_player(paths[1]).is_none());
+    }
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn phone_recording_row_routes_a_real_tap_without_leaving_the_library() {
+    use crate::{FrameInput, geom::Vec2, input::MouseButtons};
+    let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+    d.enable_phone();
+    d.settings = pcm();
+    d.settings.look.animations = false;
+    let path = "/home/user/01.wav";
+    d.sys.write_file(path, include_bytes!("../../apps/video/fixtures/spiral.wav")).unwrap();
+    let album = d.open(AppKind::Photos, Some("orbita:photos/audio"));
+    let mut input = FrameInput { width: 480, height: 1040, scale: 1., time: 1., ..Default::default() };
+    let mut tick = |d: &mut Desktop, down: bool| {
+        input.time += 0.02;
+        input.mouse = Some(Vec2::new(443., 176.));
+        input.buttons = MouseButtons(if down { MouseButtons::LEFT } else { 0 });
+        d.frame(&input);
+    };
+    for _ in 0..28 { tick(&mut d, false); }
+    assert!(d.audio.video.is_empty());
+    for playing in [true, false, true] {
+        tick(&mut d, true);
+        tick(&mut d, false);
+        tick(&mut d, false);
+        assert_eq!(d.focused, Some(album));
+        assert_eq!(d.audio.video.len(), usize::from(playing));
+        let player = d.library_player(path).expect("visible row dispatched its scoped owner");
+        assert!(d.windows.iter().any(|w| w.id == player && w.minimized));
+    }
 }

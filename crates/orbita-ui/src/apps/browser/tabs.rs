@@ -242,6 +242,15 @@ impl BrowserApp {
             }
             TabAction::Overview => {
                 self.overview = !self.overview;
+                let key = id2(cx.id("browser-grid"), 0x340);
+                let duration = cx.ui.views.browser.overview_motion;
+                if cx.ui.look.animations && duration > 0. && self.overview {
+                    cx.ui
+                        .anims
+                        .start(key, 0., 1., duration, Ease::Out, cx.ui.now);
+                } else {
+                    cx.ui.anims.remove(key);
+                }
             }
             TabAction::Forget => {
                 self.forget_history();

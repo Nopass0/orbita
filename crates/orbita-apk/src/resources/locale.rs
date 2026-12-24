@@ -61,7 +61,7 @@ impl Translations {
         if self.values.len() >= MAX_TRANSLATIONS || self.bytes + text.len() > MAX_TRANSLATED_BYTES {
             return Err(Error::Limit);
         }
-        if !text.is_empty() && !xml::visible(text, 512) {
+        if !label(text) {
             return Err(Bad);
         }
         if self

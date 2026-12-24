@@ -231,6 +231,8 @@ pub enum ShellDesign {
 pub enum Request {
     /// Открыть приложение (с аргументом: путь, раздел настроек).
     Open(AppKind, Option<String>),
+    /// Toggle the audio row selected in this visible library window.
+    PlayRecording(u64, String),
     /// Open a foreground terminal and execute an explicitly selected command.
     RunInTerminal {
         /// Absolute working directory of the new window.

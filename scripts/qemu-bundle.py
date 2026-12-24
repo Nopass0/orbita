@@ -16,6 +16,7 @@ import orbita_camera
 import orbita_sensors
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -78,7 +79,7 @@ def spawn(command, work, devices, camera_source, sensors=None, controls=False):
                         guest.wait()
 
 
-def smoke(command, work, marker, resolution, devices, camera_source, sensors=None):
+def smoke(command, work, marker, resolution, devices, camera_source, sensors=None, audio=False):
     with spawn(command, work, devices, camera_source, sensors) as guest:
         end = time.monotonic() + 120
         log = work / "serial.log"
@@ -93,7 +94,8 @@ def smoke(command, work, marker, resolution, devices, camera_source, sensors=Non
             )
             attached = camera_source is None or b"virtual camera connected=true" in data
             sampled = sensors is None or b"sensor samples available=true" in data
-            if marker in data and ready and attached and sampled:
+            output = not audio or b"audio output = AC97 PCM 48000 Hz stereo" in data
+            if marker in data and ready and attached and sampled and output:
                 if resolution:
                     selected = f"selected GOP mode {resolution} (orbita-mode.txt)".encode()
                     if selected not in data:
@@ -103,6 +105,8 @@ def smoke(command, work, marker, resolution, devices, camera_source, sensors=Non
                     print("Guest confirmed virtual camera")
                 if sensors:
                     print("Guest confirmed sensor readings")
+                if audio:
+                    print("Guest confirmed AC97 output")
                 print(marker.decode())
                 return
             time.sleep(0.3)
@@ -164,11 +168,10 @@ def run(args, work):
                 "-device", "usb-serial,bus=debugusb.0,port=1,chardev=diag,always-plugged=on",
             ]
             print(f"USB metrics during this session in {work / 'usb-debug.log'}", flush=True)
-        if args.audio:
-            command += ["-device", "AC97"]
+        command += orbita_devices.audio_args(args.audio, args.smoke)
     if args.smoke:
         smoke(command + ["-serial", "file:serial.log"], work, MARKERS[args.profile],
-              args.resolution, devices, camera_source, sensors)
+              args.resolution, devices, camera_source, sensors, args.audio)
     elif devices.enabled or camera_source is not None or sensors or args.devices:
         serial = "file:serial.log" if devices.enabled or args.devices else "stdio"
         with spawn(command + ["-serial", serial], work, devices, camera_source, sensors, args.devices) as guest:
@@ -207,14 +210,21 @@ def main():
     parser.add_argument("--sensors", action="append", nargs="?", const="portrait",
                         choices=tuple(orbita_sensors.POSES), help="attach a simulated sensor hub")
     parser.add_argument("--devices", action="store_true", help="accept local hardware controls on stdin")
-    parser.add_argument("--audio", action="store_true", help="attach a virtual AC97 device")
+    orbita_devices.audio_option(parser)
     parser.add_argument("--resolution", choices=["1024x768", "1280x720", "1366x768", "1600x900", "1920x1080"],
                         help="request a desktop GOP mode from the firmware")
     parser.add_argument("--battery", help="none or 0..100, add + for charging")
     parser.add_argument("--sim", choices=orbita_devices.SLOTS, help="local test modem without voice or carrier")
     parser.add_argument("--signal", type=int, default=18, help="0..31, 99 means unknown")
     parser.add_argument("--ring", help="receive a local test call from this number")
-    args = parser.parse_args()
+    # A bare --audio before the optional profile must not swallow its name.
+    argv = sys.argv[1:]
+    for i, token in enumerate(argv[:-1]):
+        if token == "--audio" and argv[i + 1] in MARKERS:
+            argv[i] = "--audio=auto"
+    args = parser.parse_args(argv)
+    if args.audio and (args.profile == "server" or len(args.audio) != 1):
+        parser.error("use one --audio option on desktop or phone")
     if args.camera and (args.profile == "server" or len(args.camera) != 1 or not args.camera[0]):
         parser.error("use one --camera or --camera=FILE on phone or desktop")
     if args.sensors and (args.profile == "server" or len(args.sensors) != 1):

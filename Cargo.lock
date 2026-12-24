@@ -136,6 +136,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -272,6 +278,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
 ]
 
 [[package]]
@@ -580,6 +595,15 @@ dependencies = [
  "sec1",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "encoding_rs"
+version = "0.8.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3"
+dependencies = [
+ "cfg-if",
 ]
 
 [[package]]
@@ -1254,6 +1278,7 @@ version = "0.1.0"
 name = "orbita-handset"
 version = "0.1.0"
 dependencies = [
+ "bitflags 2.13.1",
  "getrandom",
  "orbita-abi",
  "orbita-apk",
@@ -1265,6 +1290,7 @@ dependencies = [
  "orbita-net",
  "orbita-shell",
  "orbita-ui",
+ "orbita-video",
  "spin",
  "virtio-drivers",
 ]
@@ -1274,6 +1300,7 @@ name = "orbita-hw"
 version = "0.1.0"
 dependencies = [
  "orbita-arch-x86_64",
+ "orbita-mobile",
 ]
 
 [[package]]
@@ -1347,6 +1374,7 @@ version = "0.1.0"
 name = "orbita-net"
 version = "0.1.0"
 dependencies = [
+ "brotli-decompressor",
  "crc32fast",
  "getrandom",
  "miniz_oxide 0.8.9",
@@ -1445,6 +1473,7 @@ dependencies = [
  "argon2",
  "base64ct",
  "csscolorparser",
+ "encoding_rs",
  "fabric_vp8",
  "fabric_vp9",
  "hashbrown 0.15.5",

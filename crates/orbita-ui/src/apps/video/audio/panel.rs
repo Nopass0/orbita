@@ -68,7 +68,7 @@ impl Player {
         ui: &mut Ui,
         scope: u64,
         body: Rect,
-        native: Option<(&str, &Bar, &mut Option<(Color, Color)>)>,
+        native: Option<(&str, &Bar, &mut Option<(Color, Color)>, super::Language)>,
     ) {
         let Some(info) = self.movie.audio_only else {
             return;
@@ -108,7 +108,7 @@ impl Player {
             ui.anims.mark_active();
         }
 
-        let Some((name, bar, edges)) = native else {
+        let Some((name, bar, edges, lang)) = native else {
             // The browser owns its own timeline and controls below this row.
             let h = body.h - ui.views.browser.media_height - 9.;
             if h < 12. || body.w < 76. {
@@ -121,11 +121,9 @@ impl Player {
             return;
         };
 
-        let safe = |c: Color| {
-            let max = c.r.max(c.g).max(c.b).max(0.39);
-            c.mix(Color::BLACK, 1. - 0.39 / max).with_alpha(1.)
-        };
-        *edges = Some((safe(top), safe(bottom)));
+        // The shell chooses a contrasting foreground. Share the same
+        // interpolated colors even during a palette transition or pause.
+        *edges = Some((top, bottom));
         let band = bar.recording_area(body);
         if band.h < 27. || band.w < 40. {
             return;
@@ -289,10 +287,10 @@ impl Player {
         }
         if has_format {
             let description = format!(
-                "{}   ·   {} Hz   ·   {}",
+                "{}   ·   {}   ·   {}",
                 info.container,
-                info.rate,
-                if info.channels == 1 { "Mono" } else { "Stereo" }
+                super::sample_rate(lang, info.rate),
+                super::layout(lang, info.channels)
             );
             let caption = row.split_bottom(25.).1;
             let details = ui.p.ellipsize(&text::LABEL_13, &description, caption.w);

@@ -9,7 +9,9 @@ use crate::{
     tokens::{AccentChoice, Theme, ThemeMode, motion},
 };
 
-/// Desktop profile v6 adds a custom hue and saturation, v5 adds lens strength, icon tone and size. Version 4
+/// The v7 extension uses bit 0 of byte 67 for hidden home labels. Continue
+/// writing v6 while labels are visible. The v6 fields are hue and saturation,
+/// v5 adds lens strength, icon tone and size. Version 4
 /// stored brightness at byte 60 and required reserved bytes to be zero.
 pub const SIZE: usize = 72;
 
@@ -18,6 +20,10 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
     let s = settings;
     let mut bytes = [0; SIZE];
     bytes[..5].copy_from_slice(b"OBDP\x06");
+    if s.look.hide_phone_labels {
+        bytes[4] = 7;
+        bytes[67] = 1;
+    }
     if let AccentChoice::Spectrum { hue, saturation } = s.accent {
         bytes[5] = AccentChoice::ALL.len() as u8;
         bytes[64..66].copy_from_slice(&hue.to_le_bytes());
@@ -83,10 +89,11 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
             if ((b.len() == 28 && b.starts_with(b"OBDP\x02"))
                 || (b.len() == 64 && b.starts_with(b"OBDP\x03"))
                 || (((b.len() == 68 && matches!(b[4],4 | 5))
-                    || (b.len() == SIZE && b.starts_with(b"OBDP\x06")))
+                    || (b.len() == SIZE && b.starts_with(b"OBDP")
+                        && matches!((b[4], b[67]), (6, 0) | (7, 0..=1))))
                     && b[60] <= 100
                     && ((b.starts_with(b"OBDP\x04") && b[61..64] == [0; 3])
-                        || ((b.starts_with(b"OBDP\x05") || b[4] == 6) && b[61] <= 100 && b[62] <= 2
+                        || ((b.starts_with(b"OBDP\x05") || b[4] >= 6) && b[61] <= 100 && b[62] <= 2
                             && (75..=115).contains(&b[63])))))
                 && b[23] >> 1 <= 5
                 && b[17..23].iter().all(|v| v & 127 <= 100) =>
@@ -101,7 +108,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     if crc32(&b[..end]).to_le_bytes() != b[end..]
         || (b.len() == 24 && b[15] > 7)
         || b[16] > if b[4] >= 5 { 5 } else { 4 }
-        || b[5] as usize >= AccentChoice::ALL.len() + usize::from(b[4] == 6)
+        || b[5] as usize >= AccentChoice::ALL.len() + usize::from(b[4] >= 6)
         || !(16..=64).contains(&b[6])
         || b[7] > 150
         || !matches!(b[8], 30 | 60 | 90 | 120)
@@ -138,18 +145,19 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
             }
         }
     }
-    let accent = if b[4] == 6 && b[5] as usize == AccentChoice::ALL.len() {
+    let accent = if b[4] >= 6 && b[5] as usize == AccentChoice::ALL.len() {
         let hue = u16::from_le_bytes([b[64], b[65]]);
         let saturation = b[66];
-        if b[67] != 0 || hue > 360 || saturation > 100 { return false; }
+        if hue > 360 || saturation > 100 { return false; }
         AccentChoice::Spectrum { hue, saturation }
     } else {
-        if b[4] == 6 && b[64..68] != [0; 4] { return false; }
+        if b[4] >= 6 && b[64..67] != [0; 3] { return false; }
         AccentChoice::from_index(b[5] as usize)
     };
     s.brightness = if b.len() >= 68 { b[60] } else { 100 };
     s.look.glass = if b[4] >= 5 { b[61] } else { 100 };
     s.look.icon_tone = if b[4] >= 5 { b[62] } else { 0 };
+    s.look.hide_phone_labels = b[4] == 7 && b[67] == 1;
     s.look.icon_size = if b[4] >= 5 { b[63] } else { 100 };
     s.region = region;
     s.night_hours = hours;
@@ -307,6 +315,40 @@ mod tests {
         saved.brightness=101;
         assert!(!restore(&mut out, &encode(&saved)));
         assert_eq!(out.brightness,100);
+    }
+
+    #[test]
+    fn phone_labels_survive_a_restart_without_rewriting_older_profiles() {
+        let mut s = Settings::default();
+        let v6 = encode(&s);
+        assert_eq!(v6[4], 6);
+        for accent in [s.accent, AccentChoice::Spectrum {hue: 311, saturation: 71}] {
+            s.accent = accent;
+            crate::shell::Desktop::shell_command(&mut s, "icons labels off").unwrap();
+            let b = encode(&s);
+            assert_eq!((b[4], b[67]), (7, 1));
+            let mut profile = Settings::default();
+            assert!(restore(&mut profile, &b));
+            assert!(profile.look.hide_phone_labels);
+            assert_eq!(profile.accent, accent);
+            for cmd in ["icons labels", "icons labels on x", "icons labels xx"] {
+                crate::shell::Desktop::shell_command(&mut profile, cmd).unwrap();
+                assert_eq!(encode(&profile), b);
+            }
+            for (version, flags) in [(6, 1), (7, 2), (7, 255), (8, 0)] {
+                let mut bad = b;
+                bad[4] = version;
+                bad[67] = flags;
+                let checksum = crc32(&bad[..68]);
+                bad[68..].copy_from_slice(&checksum.to_le_bytes());
+                assert!(!restore(&mut profile, &bad));
+                assert_eq!(encode(&profile), b);
+            }
+            assert!(restore(&mut profile, &v6));
+            assert!(!profile.look.hide_phone_labels);
+            crate::shell::Desktop::shell_command(&mut s, "icons labels on").unwrap();
+            assert_eq!(encode(&s)[4], 6);
+        }
     }
 
     #[test]

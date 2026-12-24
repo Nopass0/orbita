@@ -547,21 +547,23 @@ impl Controls {
                 if !state.audio_only {
                     ui.p.rect(body, 0., Paint::Solid(Color::BLACK.fade(d.dim)));
                 }
-                let shade = Rect::new(
-                    body.x,
-                    bar.rect.y - 52.,
-                    body.w,
-                    body.bottom() - bar.rect.y + 52.,
-                );
-                ui.p.rect(
-                    shade,
-                    0.,
-                    Paint::linear(
-                        180.,
-                        Color::BLACK.fade(0.),
-                        Color::BLACK.fade(if state.audio_only { 0.09 } else { 0.62 }),
-                    ),
-                );
+                if !state.audio_only || !ui.touch {
+                    let shade = Rect::new(
+                        body.x,
+                        bar.rect.y - 52.,
+                        body.w,
+                        body.bottom() - bar.rect.y + 52.,
+                    );
+                    ui.p.rect(
+                        shade,
+                        0.,
+                        Paint::linear(
+                            180.,
+                            Color::BLACK.fade(0.),
+                            Color::BLACK.fade(if state.audio_only { 0.09 } else { 0.62 }),
+                        ),
+                    );
+                }
                 if d.glass {
                     ui.lens(
                         bar.rect.inset_xy(-9., 0.),

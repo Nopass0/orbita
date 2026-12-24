@@ -72,14 +72,21 @@ impl Compiler<'_> {
                 }
                 0x1f => {
                     let target = *self.types.get(usize::from(take()?)).ok_or(Bad)?;
-                    Op::Cast(
-                        a()?,
-                        if target == VIEW {
-                            None
-                        } else {
-                            Some(Node::from_class(target)?)
-                        },
-                    )
+                    if matches!(
+                        target,
+                        "Landroid/text/ClipboardManager;" | "Landroid/content/ClipboardManager;"
+                    ) {
+                        Op::ClipboardCast(a()?)
+                    } else {
+                        Op::Cast(
+                            a()?,
+                            if target == VIEW {
+                                None
+                            } else {
+                                Some(Node::from_class(target)?)
+                            },
+                        )
+                    }
                 }
                 0x22 => {
                     let class = Node::from_class(self.types.get(usize::from(take()?)).ok_or(Bad)?)?;
@@ -87,6 +94,25 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     Op::New(a()?, class)
+                }
+                0x23 => {
+                    if self.types.get(usize::from(take()?)).copied() != Some("[Ljava/lang/Object;")
+                    {
+                        return Err(Error::Framework);
+                    }
+                    Op::NewArray(x()?, y()?)
+                }
+                0x4d => {
+                    let pair = take()?;
+                    Op::PutObject(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
+                }
+                0x60 | 0x62 => {
+                    let field = self.fields.get(usize::from(take()?)).ok_or(Bad)?;
+                    match (code, field) {
+                        (0x60, Field::Static(n)) => Op::Const(a()?, *n),
+                        (0x62, Field::Label(s)) => Op::Platform(a()?, s),
+                        _ => return Err(Bad),
+                    }
                 }
                 0x28 => Op::Goto(dest(i32::from(high as i8))?),
                 0x29 if high == 0 => Op::Goto(dest(i32::from(take()? as i16))?),
@@ -108,7 +134,9 @@ impl Compiler<'_> {
                 0x52 | 0x54 | 0x55 | 0x59 | 0x5b | 0x5c => {
                     let field = take()?;
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
-                    if matches!(code, 0x54 | 0x5b) == (*ty == Field::Int) {
+                    if matches!(ty, Field::Static(_) | Field::Label(_))
+                        || matches!(code, 0x54 | 0x5b) == (*ty == Field::Int)
+                    {
                         return Err(Bad);
                     }
                     Op::Field {
@@ -118,16 +146,31 @@ impl Compiler<'_> {
                         field,
                     }
                 }
-                0x6e..=0x72 | 0x74..=0x78 => {
-                    let range = code >= 0x74;
+                0x24 | 0x25 | 0x6e..=0x72 | 0x74..=0x78 => {
+                    let array = matches!(code, 0x24 | 0x25);
+                    let range = code == 0x25 || code >= 0x74;
                     let argc = if range { high as u8 } else { (high >> 4) as u8 };
                     let method = take()?;
                     let packed = take()?;
-                    let info = self.targets.get(usize::from(method)).ok_or(Bad)?;
+                    let info = if array {
+                        if self.types.get(usize::from(method)).copied()
+                            != Some("[Ljava/lang/Object;")
+                        {
+                            return Err(Error::Framework);
+                        }
+                        Target {
+                            call: Call::FilledArray,
+                            is_static: true,
+                            argc,
+                            returns: true,
+                        }
+                    } else {
+                        *self.targets.get(usize::from(method)).ok_or(Bad)?
+                    };
                     if argc > 5
                         || argc != info.argc
-                        || argc > self.outs
-                        || info.is_static != matches!(code, 0x71 | 0x77)
+                        || (!array && argc > self.outs)
+                        || info.is_static != (array || matches!(code, 0x71 | 0x77))
                     {
                         return Err(Bad);
                     }

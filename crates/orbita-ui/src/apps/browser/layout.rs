@@ -3,6 +3,7 @@
 mod boxes;
 mod flow;
 mod position;
+mod preview;
 use super::{
     Problem,
     document::{Document, Kind},
@@ -540,6 +541,21 @@ mod tests {
         assert!(peak < count / 5);
         assert_eq!(l.candidates(0., 724., true).count(), count);
         std::println!("240 scroll positions, {peak}/{count} candidate boxes at peak");
+    }
+
+    #[test]
+    fn fixed_button_centers_its_anonymous_text_inside_asymmetric_padding() {
+        let d=Document::html(r#"<button id=jump style="position:fixed;bottom:18px;padding: 10px 14px 6px; width:192px;height:48px">View later stops</button>"#,true).unwrap();
+        let mut l = Layout::default();
+        for zoom in [100, 125] {
+            l.reflow(&d, &mut Fonts::new(), 390., zoom).unwrap();
+            let i = d.boxes.iter().position(|b| b.kind == Kind::Label).unwrap();
+            assert!(matches!(d.boxes[i + 1].kind, Kind::Lines { .. }));
+            let center = l.boxes[i].content.center().y;
+            assert!((center - l.boxes[i + 1].bounds.center().y).abs() < 0.5);
+            let text = l.boxes[i + 1].fragments.start;
+            assert!((center - l.fragments[text].bounds.center().y).abs() < 1.);
+        }
     }
 
     #[test]

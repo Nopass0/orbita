@@ -27,6 +27,31 @@ def charge(value):
     return int(value.rstrip("+")), value.endswith("+")
 
 
+AUDIO_DRIVERS = ("alsa", "pa", "pipewire", "sdl", "oss", "coreaudio", "dsound")
+
+
+def audio_option(parser):
+    parser.add_argument("--audio", action="append", nargs="?", const="auto",
+                        choices=("auto", *AUDIO_DRIVERS),
+                        help="attach output-only audio, optionally selecting a QEMU driver")
+
+
+def audio_args(option, smoke, *, arm=False):
+    """Only output. The ARM64 model additionally omits the capture stream."""
+    if not option:
+        return []
+    if len(option) != 1 or option[0] not in ("auto", *AUDIO_DRIVERS):
+        raise ValueError("select one supported output driver")
+    driver = option[0]
+    if driver == "auto":
+        driver = {"win32": "dsound", "linux": "alsa", "darwin": "coreaudio"}.get(sys.platform, "oss")
+    if smoke:
+        driver = "none"
+    config = f"{driver},id=pcm,in.voices=0,out.voices=1,out.frequency=48000,out.channels=2,out.format=s16"
+    card = "virtio-sound-device,streams=1,audiodev=pcm" if arm else "AC97,audiodev=pcm"
+    return ["-audiodev", config, "-device", card]
+
+
 def arguments(backend):
     return ["-device", "virtio-serial-pci,id=handset,max_ports=4",
             "-chardev", backend, "-device", f"virtserialport,bus=handset.0,nr=1,name={NAME},chardev=at"]
