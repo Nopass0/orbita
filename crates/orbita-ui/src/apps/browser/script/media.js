@@ -20,6 +20,32 @@ function mediaPacket() {
     mediaWrites.clear();
     return rows;
 }
+// The same direct-file profiles as the native <source> selector. MSE,
+// DASH and HLS keep separate codec checks for their fragment parsers.
+function directVideoType(mime,codecs) {
+    if (codecs===undefined) return true;
+    const webm=mime==="video/webm";
+    let audio=false,video=false;
+    for(const item of codecs.split(",")) {
+        const label=item.trim();
+        let sound=false;
+        if(/^av01\.0\.(?:[01]\d|2[0-3])m\.08(?:\.0\.11[012](?:\.0[1256]){3}\.[01])?$/.test(label) ||
+           /^vp09\.00\.(?:[1-4][01]|[56][012])\.08(?:\.0[01](?:\.0[1256]){3}\.0[01])?$/.test(label)) {
+            sound=false;
+        } else if(webm) {
+            if(label==="opus" && env[10]) sound=true;
+            else if(label!=="vp8" && label!=="vp9") return false;
+        } else {
+            const name=label.split(".")[0];
+            if(name==="pcm" || (env[10] && (label==="mp4a" || label==="mp4a.40.2"))) sound=true;
+            else if(!(env[10] && name==="avc1") && !["jpeg","mjpg","mjpeg"].includes(name)) return false;
+        }
+        if(sound?audio:video) return false;
+        if(sound) audio=true;
+        else video=true;
+    }
+    return true;
+}
 class TimeRanges {
     constructor(end,start=0) { this._end=end;this._start=start; }
     get length() { return this._end>this._start?1:0; }
@@ -99,11 +125,14 @@ class HTMLMediaElement extends Element {
     get seekable() { return new TimeRanges(this.duration,this._base); }
     get played() { return new TimeRanges(this._played); }
     canPlayType(type) {
-        const [mime,...args]=string(type).toLowerCase().split(";").map(s=>s.trim());
+        const raw=string(type);
+        if(raw.length>256) return "";
+        const [mime,...args]=raw.toLowerCase().split(";").map(s=>s.trim());
         const codecs=args.find(s=>s.startsWith("codecs="))?.slice(7).replace(/["']/g,"");
+        if(mime==="video/webm" || mime==="video/mp4") return directVideoType(mime, codecs)?"maybe":"";
         let formats;
         if(/^video\/(avi|x-msvideo)$/.test(mime)) formats=["jpeg","mjpeg","mjpg","pcm"];
-        if(/^video\/(quicktime|mp4)$/.test(mime)) {
+        if(mime==="video/quicktime") {
             formats=["jpeg","mjpeg","mjpg","pcm"];
             if(env[10]) formats.push("avc1","mp4a");
         }
@@ -111,7 +140,6 @@ class HTMLMediaElement extends Element {
         if(env[10]) {
             if(/^audio\/(mp3|mpeg)$/.test(mime)) formats=["mp3"];
             if(/^audio\/(flac|x-flac)$/.test(mime)) formats=["flac"];
-            if(mime==="video/webm") formats=["vp8","vp9","vp09","opus"];
             if(/^audio\/(opus|ogg|webm)$/.test(mime)) formats=["opus"];
             if(/^audio\/(mp4|x-m4a|aac|aacp)$/.test(mime)) formats=["aac","mp4a"];
             if(/^application\/(x-mpegurl|vnd\.apple\.mpegurl)$/.test(mime)) formats=["avc1","mp4a"];

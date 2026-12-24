@@ -16,6 +16,7 @@ use orbita_abi::appearance::Language;
 impl Error {
     fn message(self, lang: Language) -> &'static str {
         match self {
+            Self::Opening => lang.text("Открытие", "Opening"),
             Self::Open => lang.text("Файл недоступен", "File unavailable"),
             Self::Format => lang.text("Неверный формат файла", "Invalid video file"),
             Self::Codec => lang.text("Неподдерживаемый кодек", "Unsupported codec"),
@@ -34,6 +35,10 @@ impl VideoApp {
     /// Draw one player frame. The desktop can sleep when playback is paused.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         self.edges = None;
+        if self.opening.is_some() {
+            self.loading_view(cx, body);
+            return;
+        }
         if body.w < 188. || body.h < 116. {
             if let Ok(player) = &mut self.player {
                 player.last = None;
@@ -88,6 +93,7 @@ impl VideoApp {
                 cx.ui.anims.mark_active();
             }
             self.controls.captions_ready = self.subtitles.selected().is_some();
+            let held = self.controls.queue.panel_open().then(|| cx.ui.hold_input());
             let bar = self
                 .controls
                 .before(cx, player, subtitles, &self.folder, body);
@@ -108,16 +114,23 @@ impl VideoApp {
             if let Err(error) = reply {
                 self.player = Err(error);
             } else {
-                if player.movie.audio_only.is_some() {
+                let tint = if player.movie.audio_only.is_some() {
                     player.recording(
                         cx.ui,
                         scope,
                         body,
                         Some((&self.name, &bar, &mut self.edges, lang)),
                     );
+                    None
                 } else {
-                    player.draw(cx.ui, scope, body, self.controls.cover);
-                }
+                    player.draw_with_halo(
+                        cx.ui,
+                        scope,
+                        body,
+                        self.controls.cover,
+                        Some(&mut self.controls.halo),
+                    )
+                };
                 cx.ui.p.fresh_lenses();
                 if player.pipeline.waiting || self.controls.queue.loading() {
                     cx.ui.activity(body.center_box(30., 30.), Color::WHITE);
@@ -137,7 +150,7 @@ impl VideoApp {
                         .1
                         .split_bottom(bottom * bar.opacity)
                         .0;
-                    track.paint(cx.ui, area, player.position, self.subtitles.style);
+                    track.paint_tinted(cx.ui, area, player.position, self.subtitles.style, tint);
                 }
                 if self.controls.info {
                     let m = &player.movie;
@@ -203,6 +216,12 @@ impl VideoApp {
                         lang,
                     );
                 }
+            }
+            if let Some(held) = held {
+                cx.ui.resume_input(held);
+            }
+            if let Ok(player) = self.player.as_mut() {
+                self.controls.queue.panel(cx, player, body);
             }
         }
         let ui = &mut *cx.ui;
@@ -286,7 +305,19 @@ impl Player {
             self.recording(ui, scope, body, None);
             return;
         }
+        self.draw_with_halo(ui, scope, body, cover, None);
+    }
+
+    fn draw_with_halo(
+        &self,
+        ui: &mut Ui,
+        scope: u64,
+        body: Rect,
+        cover: bool,
+        halo: Option<&mut super::cinema::Halo>,
+    ) -> Option<Color> {
         ui.p.rect(body, 0., Paint::Solid(Color::BLACK));
+        let mut tint = None;
         if let Some(photo) = &self.picture {
             let (w, h) = (self.movie.width as f32, self.movie.height as f32);
             let scale = if cover {
@@ -298,12 +329,11 @@ impl Player {
             if cover {
                 ui.p.push_clip(body, 0.);
             }
-            ui.p.media_frame(
-                scope,
-                body.center_box(w * scale, h * scale),
-                photo.identity,
-                &photo.image,
-            );
+            let frame = body.center_box(w * scale, h * scale);
+            if let Some(halo) = halo {
+                tint = halo.paint(ui, scope, body, frame, photo);
+            }
+            ui.p.media_frame(scope, frame, photo.identity, &photo.image);
             if cover {
                 ui.p.pop_clip();
             }
@@ -311,5 +341,6 @@ impl Player {
         if self.playing && !self.suspended {
             ui.anims.mark_active();
         }
+        tint
     }
 }

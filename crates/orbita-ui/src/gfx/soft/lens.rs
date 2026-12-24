@@ -102,8 +102,14 @@ pub(super) fn sample(
             + curve * (0.009 + 0.056 * square + 0.035 * spec)
             + focus))
         .min(0.96);
-    let shade = strength * (0.087 * curve * (1. - curve) + 0.076 * rim * (1. - square));
-    let gain = 1. - shine - shade;
+    // On white or sunlit scenery there is little headroom for an additive
+    // reflection. Preserve its outline with a narrow dark return on the
+    // other arc. Suppress it on opaque artwork and dark, unlit surfaces.
+    let luma = 0.2126 * glass.r + 0.7152 * glass.g + 0.0722 * glass.b;
+    let contrast = 1. + 3.1 * (1. - tint.a) * luma;
+    let shade = strength * contrast
+        * (0.087 * curve * (1. - curve) + 0.076 * rim * (1. - square));
+    let gain = (1. - shine) * (1. - shade);
     Px {
         r: glass.r * gain + shine * (0.958 - 0.042 * spec),
         g: glass.g * gain + shine * 0.985,
@@ -480,6 +486,32 @@ mod tests {
         assert!(a.1 > 0.05 && b.1 > 0.05 && a.0 < b.0, "{a:?} {b:?}");
         i.grad1[0] = 0.;
         assert_eq!(peak(&i), (0, 0.));
+    }
+
+    #[test]
+    fn transparent_return_on_white_wallpaper_preserves_the_flat_body_and_opaque_art() {
+        let mut p = Painter::new();
+        p.begin_frame(128, 128, 1., Color::WHITE);
+        p.lens(Rect::new(4., 4., 116., 116.), 26., [Color::WHITE.fade(0.12); 2], 0.86);
+        let mut i = p.end_frame().instances[0];
+        // Normal to the light, outside the caustic. White *opaque* tile
+        // still has a subtle contour, while clear glass separates from white.
+        i.grad0[0] = 0.;
+        i.grad0[1] = 1.;
+        let paper = |_: f32, _: f32| Px::premul(Color::WHITE.to_array());
+        let rim = |inst: &Instance| sample(inst, 4.5, 62., tint(inst, 62.), &paper).g;
+        let glass = rim(&i);
+        assert!(glass > 0.70 && glass < 0.87, "{glass}");
+        assert_eq!(sample(&i, 62., 62., tint(&i, 62.), &paper).g, 1.);
+        i.color1[3] = 1.;
+        i.color2[3] = 1.;
+        let solid = rim(&i);
+        assert!(solid > glass + 0.11 && solid < 0.97, "{solid} {glass}");
+        let black = |_: f32, _: f32| Px::premul(Color::BLACK.to_array());
+        i.color1 = Color::BLACK.to_array();
+        i.color2 = Color::BLACK.to_array();
+        i.grad1[0] = 0.;
+        assert_eq!(sample(&i, 4.5, 62., tint(&i, 62.), &black).g, 0.);
     }
 
     #[test]

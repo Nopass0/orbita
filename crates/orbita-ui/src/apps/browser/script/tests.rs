@@ -691,3 +691,80 @@ fn templates_tree_walkers_and_connection_reactions_preserve_identities() {
         "OK"
     );
 }
+
+#[test]
+fn navigator_identity_matches_http_and_updates_language_without_replacing_the_object() {
+    for secure in [true, false] {
+        let mut realm = Realm::new([0x43; 64]).unwrap();
+        let mut eval = |mode, input: &str| {
+            let mut run = realm.start(input, mode, 1_815_000_000_000);
+            while run.is_pending() {
+                run = realm.resume(1_815_000_000_000);
+            }
+            let Poll::Ready(answer) = run else {
+                unreachable!()
+            };
+            answer.unwrap()
+        };
+        eval(Mode::Browser, "");
+        let scheme = if secure { "https" } else { "http" };
+        eval(
+            Mode::Message,
+            &alloc::format!(
+                r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"{scheme}://example.test/",[390,804,true,true,true,"ru",100,0,0,800,true,"KZ"],[],17000]"#
+            ),
+        );
+        let mut c = orbita_web::BrowserClient::default();
+        c.mobile = true;
+        assert_eq!(eval(Mode::Value, "navigator.userAgent"), c.user_agent());
+        assert_eq!(
+            eval(
+                Mode::Value,
+                r#"[isSecureContext,navigator.language,navigator.languages.join("/"),navigator.maxTouchPoints,navigator.cookieEnabled].join("|")"#
+            ),
+            alloc::format!("{secure}|ru-KZ|ru-KZ/ru|5|false")
+        );
+        if secure {
+            eval(
+                Mode::Script,
+                r#"let high; navigator.userAgentData.getHighEntropyValues(["platformVersion","model"]).then(x=>high=x)"#,
+            );
+            assert_eq!(
+                eval(
+                    Mode::Value,
+                    "[high.brands[0].brand,high.platform,high.mobile,typeof high.model,typeof high.platformVersion].join('|')"
+                ),
+                "Orbita|Orbita|true|undefined|undefined"
+            );
+        } else {
+            assert_eq!(
+                eval(Mode::Value, "typeof navigator.userAgentData"),
+                "undefined"
+            );
+        }
+        eval(
+            Mode::Script,
+            r#"const agent=navigator,langs=agent.languages;
+            let notifications=[]; addEventListener("languagechange",()=>notifications.push(agent.language))"#,
+        );
+        for _ in 0..2 {
+            eval(
+                Mode::Message,
+                r#"[3,50,[390,804,true,true,true,"ru",100,0,0,800,true,""],null,null,null]"#,
+            );
+        }
+        eval(
+            Mode::Message,
+            r#"[3,70,[920,600,false,false,false,"en",100,0,0,800,true,"GB"],null,null,null]"#,
+        );
+        c.mobile = false;
+        assert_eq!(eval(Mode::Value, "navigator.userAgent"), c.user_agent());
+        assert_eq!(
+            eval(
+                Mode::Value,
+                "[agent===navigator,langs[0],agent.language,Object.isFrozen(agent.languages),notifications.join('/'),agent.maxTouchPoints].join('|')"
+            ),
+            "true|ru-KZ|en-GB|true|ru/en-GB|0"
+        );
+    }
+}

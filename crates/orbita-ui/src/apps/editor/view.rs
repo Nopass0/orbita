@@ -240,6 +240,7 @@ impl EditorApp {
             }
         }
         let page = d.page.color(t);
+        let depth = cx.ui.accessory_depth(d.action_glass);
         cx.ui.p.rect(
             rect,
             0.,
@@ -250,11 +251,13 @@ impl EditorApp {
         } else {
             rect.bottom() - 1.
         };
-        cx.ui.p.rect(
-            Rect::new(rect.x, bottom, rect.w, 1.),
-            0.,
-            Paint::Solid(t.stroke_subtle),
-        );
+        if depth <= 0.002 {
+            cx.ui.p.rect(
+                Rect::new(rect.x, bottom, rect.w, 1.),
+                0.,
+                Paint::Solid(t.stroke_subtle),
+            );
+        }
         let row = rect.inset_xy(if phone { 8. } else { 9. }, 0.);
         let size = if phone { 48. } else { 36. };
         let mut widths = [0.; 9];
@@ -284,6 +287,24 @@ impl EditorApp {
             widths[i] = (row.w - sum).max(0.);
         }
         let factor = (row.w / sum.max(1.)).min(1.);
+        if depth > 0.002 {
+            cx.ui.p.fresh_lenses();
+            let base = d.surface.color(t);
+            if let Some(at) = spacer.filter(|&i| widths[i] >= 10.) {
+                let left = widths[..at].iter().sum::<f32>();
+                let right = widths[at + 1..n].iter().sum::<f32>();
+                cx.ui
+                    .accessory_group(Rect::new(row.x, row.y, left, row.h), base, depth);
+                cx.ui.accessory_group(
+                    Rect::new(row.right() - right, row.y, right, row.h),
+                    base,
+                    depth,
+                );
+            } else {
+                cx.ui
+                    .accessory_group(Rect::new(row.x, row.y, sum.min(row.w), row.h), base, depth);
+            }
+        }
         let mut x = row.x;
         for (i, &key) in keys[..n].iter().enumerate() {
             let w = widths[i] * factor;
@@ -327,7 +348,18 @@ impl EditorApp {
             } else {
                 t.stroke_subtle.fade(0.)
             };
-            let k = if click.down { 1. } else { a * 0.72 };
+            let press = if depth > 0.002 {
+                cx.ui.accessory_contact(id, slot, click.down)
+            } else if click.down {
+                1.
+            } else {
+                0.
+            };
+            let k = if phone {
+                press.clamp(0., 1.)
+            } else {
+                a.max(press) * 0.72
+            };
             let fill = neutral.mix(
                 if strong {
                     t.accent_soft
@@ -337,6 +369,11 @@ impl EditorApp {
                 k,
             );
             let r = slot.center_box(w - 4., (slot.h - 6.).min(if phone { 40. } else { 30. }));
+            let r = if depth > 0.002 {
+                r.inset(1. + 1.4 * press)
+            } else {
+                r
+            };
             cx.ui
                 .p
                 .rect(r, if phone { r.h * 0.5 } else { 7. }, Paint::Solid(fill));
@@ -348,7 +385,16 @@ impl EditorApp {
                 t.ink
             };
             if label.is_empty() {
+                let pressed = depth > 0.002 && press.abs() > 0.001;
+                if pressed {
+                    cx.ui
+                        .p
+                        .push_transform(slot.center(), 1. - 0.11 * press, Vec2::ZERO);
+                }
                 self.glyph(cx, key, slot, ink);
+                if pressed {
+                    cx.ui.p.pop_transform();
+                }
             } else {
                 cx.ui.p.text_in(
                     slot,

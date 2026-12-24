@@ -3,8 +3,12 @@
 
 extern crate alloc;
 
+mod client;
+pub use client::{BrowserClient, BrowserRequest};
 mod cors;
 pub use cors::CorsOrigin;
+mod range;
+pub use range::{ByteRange, ContentRange};
 mod post;
 pub use post::{POST_LIMIT, Post};
 

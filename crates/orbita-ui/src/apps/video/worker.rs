@@ -51,13 +51,16 @@ pub struct DecodeJob {
 
 enum Source {
     Playing(Movie),
-    Recording(alloc::vec::Vec<u8>),
+    Index {
+        bytes: alloc::vec::Vec<u8>,
+        audio_only: bool,
+    },
 }
 
 /// One completed scheduling slice. The cursor returns even on a partial
 /// decode so a long seek can yield repeatedly without redoing earlier work.
 pub struct DecodeReply {
-    recording: Option<Box<Movie>>,
+    indexed: Option<Box<Movie>>,
     tags: Option<Box<Tags>>,
     stream: Stream,
     result: Result<Option<Picture>, Error>,
@@ -65,19 +68,19 @@ pub struct DecodeReply {
 }
 
 impl DecodeReply {
-    pub(super) fn recording(reply: Option<Self>) -> Result<Movie, Error> {
+    pub(super) fn indexed(reply: Option<Self>) -> Result<Movie, Error> {
         let completed = reply.ok_or(Error::Open)?;
         completed.result?;
-        completed.recording.map(|movie| *movie).ok_or(Error::Format)
+        completed.indexed.map(|movie| *movie).ok_or(Error::Format)
     }
 }
 
 impl DecodeJob {
-    pub(super) fn recording(bytes: alloc::vec::Vec<u8>) -> Self {
+    pub(super) fn index(bytes: alloc::vec::Vec<u8>, audio_only: bool) -> Self {
         Self {
             tags: false,
             stream: Stream::default(),
-            source: Source::Recording(bytes),
+            source: Source::Index { bytes, audio_only },
             index: None,
             revision: 0,
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -90,9 +93,9 @@ impl DecodeJob {
     pub fn run(mut self) -> DecodeReply {
         let movie = match self.source {
             Source::Playing(movie) => movie,
-            Source::Recording(bytes) => {
+            Source::Index { bytes, audio_only } => {
                 let result = Movie::parse(alloc::borrow::Cow::Owned(bytes)).and_then(|movie| {
-                    if movie.audio_only.is_some() && movie.has_audio() {
+                    if !audio_only || (movie.audio_only.is_some() && movie.has_audio()) {
                         Ok(movie)
                     } else {
                         Err(Error::Codec)
@@ -100,7 +103,7 @@ impl DecodeJob {
                 });
                 return DecodeReply {
                     result: result.as_ref().map(|_| None).map_err(|e| *e),
-                    recording: result.ok().map(Box::new),
+                    indexed: result.ok().map(Box::new),
                     tags: None,
                     stream: self.stream,
                     revision: 0,
@@ -129,7 +132,7 @@ impl DecodeJob {
             Ok(None)
         };
         DecodeReply {
-            recording: None,
+            indexed: None,
             tags: self.tags.then(|| Box::new(Tags::read(&movie, false))),
             stream: self.stream,
             result,

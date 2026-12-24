@@ -6,10 +6,11 @@ pub(crate) mod design;
 mod gallery;
 mod inspect;
 mod library;
+mod loading;
 mod paging;
 mod playback;
 mod rails;
-mod recordings;
+pub(in crate::apps) mod recordings;
 #[cfg(all(test, feature = "system"))]
 mod tests;
 mod tiles;
@@ -40,6 +41,8 @@ enum Operation {
 }
 
 struct Pending {
+    load: Option<Box<loading::Load>>,
+    closed: bool,
     operation: Operation,
     ticket: Option<Box<dyn ThumbnailTicket<Output>>>,
     polled_at: Option<f64>,
@@ -203,6 +206,8 @@ impl Photos {
 
     fn schedule(&mut self, operation: Operation) {
         self.pending = Some(Pending {
+            load: None,
+            closed: false,
             operation,
             ticket: None,
             polled_at: None,
@@ -305,28 +310,13 @@ impl Photos {
         let Some(mut pending) = self.pending.take() else {
             return;
         };
-        if pending.polled_at == Some(cx.ui.now) {
+        if pending.closed || pending.polled_at == Some(cx.ui.now) {
             self.pending = Some(pending);
             return;
         }
         pending.polled_at = Some(cx.ui.now);
         let op = pending.operation;
-        let result = if let Some(ticket) = pending.ticket.as_mut() {
-            ticket.poll()
-        } else {
-            let request = self
-                .task(op)
-                .map(|task| cx.sys.photo(task))
-                .unwrap_or(ThumbnailRequest::Ready(None));
-            match request {
-                ThumbnailRequest::Ready(r) => core::task::Poll::Ready(r),
-                ThumbnailRequest::Pending(t) => {
-                    pending.ticket = Some(t);
-                    core::task::Poll::Pending
-                }
-                ThumbnailRequest::Busy => core::task::Poll::Pending,
-            }
-        };
+        let result = pending.poll(cx.sys, || self.task(op));
         cx.ui.anims.mark_active();
         let core::task::Poll::Ready(value) = result else {
             self.pending = Some(pending);

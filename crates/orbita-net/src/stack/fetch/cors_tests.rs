@@ -172,3 +172,43 @@ fn cors_dns_answer_is_checked_before_a_tcp_socket_exists() {
         assert!(!net.udp[1].open);
     }
 }
+
+#[test]
+fn range_cors_filters_only_exposed_metadata_and_keeps_wire_anonymous() {
+    let range = orbita_web::ByteRange::parse("bytes=4-9").unwrap();
+    let wire = Wire::range(&Address::parse(CDN).unwrap(), range, Some(&origin()));
+    let request = core::str::from_utf8(&wire).unwrap();
+    assert!(request.starts_with("GET /site.css HTTP/1.1\r\n"));
+    assert!(request.contains("\r\nOrigin: https://read.example.org\r\n"));
+    assert!(request.contains("\r\nRange: bytes=4-9\r\n"));
+    assert!(
+        !request.contains("token")
+            && !request.contains("Cookie")
+            && !request.contains("Authorization")
+    );
+    for (expose, visible) in [
+        ("", false),
+        ("Access-Control-Expose-Headers: Etag\r\n", false),
+        (
+            "Access-Control-Expose-Headers: Etag, Content-Range\r\n",
+            true,
+        ),
+        ("Access-Control-Expose-Headers: cOntent-RangE\r\n", true),
+        ("Access-Control-Expose-Headers: *\r\n", true),
+        ("Access-Control-Expose-Headers: *, bad key\r\n", false),
+    ] {
+        let mut decoder = Decoder::with_origin(Some(origin()));
+        decoder.range = Some(range);
+        let data = format!(
+            "HTTP/1.1 103 Early Hints\r\nAccess-Control-Expose-Headers: *\r\n\r\nHTTP/1.1 206 Partial\r\nAccess-Control-Allow-Origin: *\r\n{expose}Content-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\nabcdef"
+        );
+        assert_eq!(decoder.feed(data.as_bytes(), true), Ok(true));
+        assert_eq!(decoder.content_range.is_some(), visible, "{expose}");
+        assert_eq!(decoder.body, b"abcdef");
+    }
+    let mut decoder = Decoder::with_origin(Some(origin()));
+    decoder.range = Some(range);
+    let no_permission = b"HTTP/1.1 206 Partial\r\nAccess-Control-Expose-Headers: *\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\n\r\nabcdef";
+    assert!(decoder.feed(no_permission, true).is_err());
+    assert!(decoder.body.is_empty());
+}

@@ -7,9 +7,10 @@ authors.workspace = true
 
 [features]
 default = ["runtime"]
-runtime = ["dep:orbita-core", "dep:orbita-fs", "dep:orbita-apk", "dep:orbita-jvm", "dep:orbita-compat"]
+runtime = ["dep:orbita-modules", "dep:orbita-core", "dep:orbita-fs", "dep:orbita-apk", "dep:orbita-jvm", "dep:orbita-compat"]
 
 [dependencies]
+orbita-modules = { path = "../orbita-modules", optional = true }
 orbita-apk = { path = "../orbita-apk", features = ["storage"], optional = true }
 orbita-jvm = { path = "../orbita-jvm", features = ["storage"], optional = true }
 orbita-compat = { path = "../orbita-compat", features = ["storage"], optional = true }

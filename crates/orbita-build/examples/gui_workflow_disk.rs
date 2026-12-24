@@ -1,4 +1,6 @@
 //! Seed and verify a disposable OrbitaFS image for the QEMU desktop workflow.
+#[path = "../../../scripts/fixtures/large_media.rs"]
+mod large_media;
 #[path = "../../../scripts/fixtures/recording.rs"]
 mod recording;
 
@@ -152,14 +154,25 @@ fn main() {
             assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(apk));
             image.0.sync_all().unwrap();
         }
-        "seed-media" | "seed-audio" => {
+        "seed-media" | "seed-audio" | "seed-large-media" | "seed-modern-video" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let caption = "1\n00:00:00,000 --> 00:00:01,000\nСвет над водой\n\n2\n00:00:01,000 --> 00:00:03,900\nЦвет и движение\n";
             let tagged;
-            let files: &[(&str, &[u8])] = if action == "seed-audio" {
+            let extended;
+            let files: &[(&str, &[u8])] = if action == "seed-large-media" {
+                extended = large_media::avi();
+                &[("large.avi", &extended)]
+            } else if action == "seed-modern-video" {
+                &[
+                    ("ava.mp4", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-av1.mp4")),
+                    ("vpa.mp4", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-vp9.mp4")),
+                    ("avo.webm", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-av1.webm")),
+                    ("vpo.webm", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-vp9.webm")),
+                ]
+            } else if action == "seed-audio" {
                 tagged = recording::chart();
                 &[
                     ("chart.mp3", &tagged),

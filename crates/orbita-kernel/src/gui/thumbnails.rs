@@ -62,6 +62,7 @@ pub(super) fn schedule<T: Send + 'static, S: Send + 'static>(
     use core::sync::atomic::{AtomicU16, Ordering};
     static REPORTED: AtomicU16 = AtomicU16::new(0);
     let mask = match kind {
+        "module" => 512,
         "java review" => 256,
         "compat" => 128,
         "java" => 64,
@@ -76,4 +77,33 @@ pub(super) fn schedule<T: Send + 'static, S: Send + 'static>(
         orbita_std::println!("Orbita OS: {kind} offloaded to AP worker {}", workers - 1);
     }
     ThumbnailRequest::Pending(Box::new(Ticket(reply)))
+}
+
+/// An AP can reject submission after accepting the snapshot. Keep the
+/// original allocation and decoder state in that case. Only the scheduled
+/// worker or the caller receiving Busy can ever own the input.
+pub(super) fn schedule_owned<T: Send + 'static, S: Send + 'static>(
+    kind: &'static str,
+    job: &mut Option<S>,
+    run: impl FnOnce(S) -> Option<T> + Send + 'static,
+) -> ThumbnailRequest<T> {
+    let mut parked = None;
+    let result = schedule(
+        kind,
+        || {
+            let slot = Arc::new(Mutex::new(job.take()));
+            parked = Some(slot.clone());
+            Some(slot)
+        },
+        move |slot| {
+            let work = slot.lock().take()?;
+            run(work)
+        },
+    );
+    if matches!(result, ThumbnailRequest::Busy)
+        && let Some(slot) = parked
+    {
+        *job = slot.lock().take();
+    }
+    result
 }

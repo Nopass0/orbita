@@ -1,12 +1,16 @@
 //! Render named shell states with the production CPU rasterizer for layout review.
 //!
 //! `cargo run --release -p orbita-ui --example appearance -- target/review dark 1440x900 desktop launcher settings-appearance phone phone-browser`
-//! writes PNGs. A phone uses a 480 × 1040 logical viewport by default. Append
+//! writes PNGs. Set `ORBITA_PREVIEW_WALLPAPER` to a preset key (for example
+//! `rainforest` or `flat`) to compare contrast on the same scene.
+//! A phone uses a 480 × 1040 logical viewport by default. Append
 //! `@125` to a desktop resolution to inspect the scale override. Passing a
 //! portrait resolution uses that size for the phone as well, e.g. `360x800`.
 //! `ORBITA_PREVIEW_LANDSCAPE=1` also accepts a wide logical phone viewport,
 //! e.g. `1040x480 phone-center`. The QEMU rotation test additionally checks
 //! the actual transformation to and from physical tablet coordinates.
+#[path = "../../../scripts/fixtures/large_media.rs"]
+mod large_media;
 #[path = "../../../scripts/fixtures/recording.rs"]
 mod recording;
 
@@ -50,7 +54,7 @@ fn main() {
             });
             system.set_devices(devices);
         }
-        if state.starts_with("phone-terminal") || state == "phone-settings-developer-on" {
+        if state.starts_with("phone-terminal") || matches!(state.as_str(), "phone-settings-developer-on" | "phone-editor-module") {
             use orbita_ui::system::SystemPort;
             system.write_file("/home/user/.orbita-developer", b"developer-v1 on\n").unwrap();
         }
@@ -60,6 +64,10 @@ fn main() {
         }
         let mut desktop = Desktop::new(Box::new(system));
         desktop.settings.mode = mode;
+        if let Ok(key) = std::env::var("ORBITA_PREVIEW_WALLPAPER") {
+            let preset = orbita_ui::shell::Wallpaper::from_key(&key).expect("wallpaper key");
+            desktop.restore_wallpaper(preset);
+        }
         let phone = state == "phone" || state.starts_with("phone-");
         let (width, height) = if phone {
             desktop.enable_phone();
@@ -91,6 +99,32 @@ fn main() {
         let page = state.strip_prefix("phone-").unwrap_or(&state);
         match page {
             "desktop" => {}
+            "find" | "find-open" | "find-result" | "find-none" | "find-closing" if phone => {}
+            "desktop-selected" => {
+                desktop.icons.first_mut().expect("the demo desktop has files").selected = true;
+            }
+            "files-types" | "files-custom" => {
+                // Only filenames are used in this grid-review fixture. No
+                // media decoder or application is invoked for the entries.
+                let directory = "/home/user/Студия";
+                desktop.sys.mkdir(directory).unwrap();
+                for folder in ["Проекты", "Музыка", "Загрузки"] {
+                    desktop.sys.mkdir(&format!("{directory}/{folder}")).unwrap();
+                }
+                for name in ["Афиша.pdf", "Бюджет.ods", "Версия.wat", "Город.jpg",
+                    "Дубль.mov", "Закат.flac", "Идеи.txt", "Копия.zip", "Лист.sh",
+                    "Макет.html", "Обзор.orbpkg", "Шрифт.ttf"] {
+                    desktop.sys.write_file(&format!("{directory}/{name}"), &[]).unwrap();
+                }
+                if page == "files-custom" {
+                    let source = "/home/user/Reef.png";
+                    desktop.sys.write_file(source,
+                        include_bytes!("../../../assets/icons/tide/files/ui/image.png")).unwrap();
+                    let result = desktop.sys.exec("icon add /home/user/Reef.png && icon file folder @Reef");
+                    assert_eq!(result.status, 0);
+                }
+                desktop.open(AppKind::Files, Some(directory));
+            }
             "clear" => { desktop.settings.look.icon_style=5; }
             "tinted" => {
                 desktop.settings.look.icon_style=1;
@@ -141,7 +175,7 @@ fn main() {
                 }
             }
             "audio" | "audio-plain" | "photo-audio" | "photo-playing" | "audio-center"
-            | "audio-queue" | "audio-queue-menu" | "settings-mixer" => {
+            | "audio-queue" | "audio-queue-menu" | "audio-queue-edit" | "settings-mixer" => {
                 let tagged = recording::chart();
                 let source = if page == "audio-plain" {
                     &include_bytes!("../src/apps/video/fixtures/chart.mp3")[..]
@@ -161,7 +195,7 @@ fn main() {
                 ] {
                     desktop.sys.write_file(path, bytes).unwrap();
                 }
-                if matches!(page, "photo-audio" | "photo-playing" | "audio-queue" | "audio-queue-menu") {
+                if matches!(page, "photo-audio" | "photo-playing" | "audio-queue" | "audio-queue-menu" | "audio-queue-edit") {
                     if page == "photo-playing" {
                         let active = desktop.open(AppKind::Video, Some(recording));
                         desktop.set_minimized(active, true);
@@ -177,9 +211,19 @@ fn main() {
                     }
                 }
             }
+            "video-opening" | "video-opening-paused" => {
+                let path = "/home/user/Вечерний маршрут.avi";
+                desktop.sys.write_file(path, &large_media::avi()).unwrap();
+                desktop.open(AppKind::Video, Some(path));
+            }
             "video" | "video-paused" | "video-info" | "video-fit" | "video-full"
-            | "video-captions" | "video-vtt" | "video-vtt-menu" => {
-                if matches!(page, "video-captions" | "video-vtt" | "video-vtt-menu") {
+            | "video-captions" | "video-vtt" | "video-vtt-menu"
+            | "video-cinema" | "video-black" | "video-still" => {
+                if page == "video-still" {
+                    desktop.settings.look.animations = false;
+                }
+                if matches!(page, "video-captions" | "video-vtt" | "video-vtt-menu"
+                    | "video-cinema" | "video-black" | "video-still") {
                     let path = "/home/user/Spiral.avi";
                     desktop
                         .sys
@@ -226,6 +270,13 @@ fn main() {
                 desktop.show_center(false);
             }
             "notifications-empty" => desktop.show_center(false),
+            "editor-module" => {
+                let _ = desktop.sys.mkdir("/home/user/Modules");
+                let path = "/home/user/Modules/thermo.wat";
+                let text = include_bytes!("../src/shell/modules/sample.wat");
+                desktop.sys.write_file(path, text).unwrap();
+                desktop.open(AppKind::Editor, Some(path));
+            }
             "editor-text" | "editor-find" | "editor-replace" | "editor-code" => {
                 desktop.open(AppKind::Editor, Some("/home/user/readme.md"));
                 let path = "/home/user/Заметки.txt";
@@ -452,7 +503,7 @@ fn main() {
                 input.keys.clear();
             }
         }
-        if matches!(page, "audio-queue" | "audio-queue-menu") {
+        if matches!(page, "audio-queue" | "audio-queue-menu" | "audio-queue-edit") {
             // Open the tagged file through Photos so the displayed queue
             // follows actual selection and filtering in the library.
             for key in [Key::Home, Key::Right, Key::Right, Key::Right, Key::Right, Key::Enter] {
@@ -465,14 +516,17 @@ fn main() {
             }
             for frame in 0..20 {
                 input.time += 0.05;
-                if frame == 12 && page == "audio-queue-menu" {
+                if frame == 12 && page != "audio-queue" {
                     input.keys.push(KeyEvent { key: Key::Char('q'), down: true, mods: input.mods });
+                }
+                if frame == 15 && page == "audio-queue-edit" && phone {
+                    input.keys.push(KeyEvent { key: Key::Char('e'), down: true, mods: input.mods });
                 }
                 desktop.frame_without_cursor(&input);
                 input.keys.clear();
             }
         }
-        if page.starts_with("video-") {
+        if page.starts_with("video-") && page != "video-opening" {
             let key = match page {
                 "video-info" => Key::Char('i'),
                 "video-fit" => Key::Char('z'),
@@ -489,6 +543,20 @@ fn main() {
             input.time += 0.5;
             desktop.frame_without_cursor(&input);
         }
+        if matches!(page, "video-cinema" | "video-black" | "video-still") {
+            // Compare one paused frame, changing only the outer mattes.
+            for key in [Key::Home, Key::Right, Key::Char('a')] {
+                if key == Key::Char('a') && page != "video-black" { break; }
+                input.time += 0.05;
+                input.keys.push(KeyEvent { key, down: true, mods: input.mods });
+                desktop.frame_without_cursor(&input);
+                input.keys.clear();
+            }
+            for _ in 0..2 {
+                input.time += 0.6;
+                desktop.frame_without_cursor(&input);
+            }
+        }
         if page == "video-vtt-menu" {
             input.mods.shift = true;
             input.keys.push(KeyEvent { key: Key::Char('c'), down: true, mods: input.mods });
@@ -498,6 +566,29 @@ fn main() {
             input.mods.shift = false;
             input.time += 0.4;
             desktop.frame_without_cursor(&input);
+        }
+        if phone && matches!(page, "find" | "find-open" | "find-result" | "find-none" | "find-closing") {
+            desktop.toggle_launcher();
+            input.time += 0.15;
+            desktop.frame_without_cursor(&input);
+            input.time += if page == "find-open" { 0.163 } else { 0.58 };
+            desktop.frame_without_cursor(&input);
+            if matches!(page, "find-result" | "find-none") {
+                input.time += 0.06;
+                input.text = if page == "find-result" { "бра" } else { "кьюб" }.into();
+                desktop.frame_without_cursor(&input);
+                input.text.clear();
+                input.time += 0.25;
+                desktop.frame_without_cursor(&input);
+            }
+            if page == "find-closing" {
+                input.time += 0.2;
+                input.keys.push(KeyEvent { key: Key::Escape, down: true, mods: input.mods });
+                desktop.frame_without_cursor(&input);
+                input.keys.clear();
+                input.time += 0.235;
+                desktop.frame_without_cursor(&input);
+            }
         }
         if phone && page == "pick" {
             let margin = (width as f32 * 0.027).clamp(9., 18.);

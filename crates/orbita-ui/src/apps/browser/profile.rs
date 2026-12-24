@@ -19,6 +19,8 @@ pub(super) struct Preferences {
     pub scripts: bool,
     pub images: bool,
     pub external: bool,
+    pub regional: bool,
+    pub hints: bool,
 }
 
 impl Default for Preferences {
@@ -32,6 +34,8 @@ impl Default for Preferences {
             scripts: true,
             images: true,
             external: true,
+            regional: false,
+            hints: true,
         }
     }
 }
@@ -49,7 +53,7 @@ impl Preferences {
                 ..Self::default()
             },
             [
-                version @ 2..=4,
+                version @ 2..=5,
                 zoom,
                 css @ 0..=1,
                 engine @ 0..=3,
@@ -57,7 +61,10 @@ impl Preferences {
                 shortcuts @ 0..=1,
                 ref options @ ..,
             ] if LEVELS.contains(&(zoom as u16))
-                && matches!((version, options), (2, []) | (3, [0..=3]) | (4, [0..=7])) =>
+                && matches!(
+                    (version, options),
+                    (2, []) | (3, [0..=3]) | (4, [0..=7]) | (5, [0..=31])
+                ) =>
             {
                 Self {
                     zoom: zoom.into(),
@@ -68,6 +75,8 @@ impl Preferences {
                     scripts: options.first().is_none_or(|v| v & 1 != 0),
                     images: options.first().is_none_or(|v| v & 2 != 0),
                     external: version >= 4 && options.first().is_some_and(|v| v & 4 != 0),
+                    regional: version >= 5 && options.first().is_some_and(|v| v & 8 != 0),
+                    hints: version < 5 || options.first().is_some_and(|v| v & 16 != 0),
                 }
             }
             _ => Self::default(),
@@ -78,13 +87,17 @@ impl Preferences {
         sys.write_file(
             PREFS,
             &[
-                4,
+                5,
                 self.zoom as u8,
                 self.css as u8,
                 self.engine as u8,
                 self.record as u8,
                 self.shortcuts as u8,
-                self.scripts as u8 | ((self.images as u8) << 1) | ((self.external as u8) << 2),
+                self.scripts as u8
+                    | ((self.images as u8) << 1)
+                    | ((self.external as u8) << 2)
+                    | ((self.regional as u8) << 3)
+                    | ((self.hints as u8) << 4),
             ],
         )
     }
@@ -315,7 +328,12 @@ mod tests {
         assert!(p.scripts && p.images && !p.external);
         sys.write_file(PREFS, &[3, 100, 1, 0, 1, 1, 3]).unwrap();
         assert!(!Preferences::read(sys.as_mut()).external);
-        for bits in 0..8 {
+        sys.write_file(PREFS, &[4, 80, 1, 0, 0, 1, 7]).unwrap();
+        let v4 = Preferences::read(sys.as_mut());
+        assert!(v4.external && !v4.regional && v4.hints);
+        for bits in 0..32 {
+            p.regional = bits & 8 != 0;
+            p.hints = bits & 16 != 0;
             p.external = bits & 4 != 0;
             p.scripts = bits & 1 != 0;
             p.images = bits & 2 != 0;
@@ -323,6 +341,7 @@ mod tests {
             assert_eq!(Preferences::read(sys.as_mut()), p);
         }
         for broken in [
+            &[5, 80, 1, 0, 0, 1, 32][..],
             &[4, 80, 1, 0, 0, 1, 8][..],
             &[3, 80, 1, 0, 0, 1, 4][..],
             &[3, 80, 1, 0, 0, 1],

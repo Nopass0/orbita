@@ -15,7 +15,7 @@ use crate::{
 };
 use alloc::{format, vec::Vec};
 
-fn id(scope: u64, key: u32) -> u64 {
+pub(super) fn id(scope: u64, key: u32) -> u64 {
     id2(id2(scope, 0x464d), u64::from(key))
 }
 fn bounded(edit: &mut TextEdit, limit: usize) {
@@ -114,6 +114,7 @@ impl Forms {
                 ui.focus = None;
             }
             self.focus = None;
+            self.remember(None);
             self.commit(node.key);
             self.events.push(Event {
                 kind: "blur",
@@ -196,10 +197,6 @@ impl Forms {
         let t = ui.theme;
         let ink = item.ink.color.unwrap_or(t.ink);
         let disabled = item.disabled;
-        if self.next_focus == Some(key) && !disabled && ui.popup.is_none() {
-            ui.focus = Some(id);
-            self.next_focus = None;
-        }
         if matches!(
             kind.as_str(),
             "checkbox" | "radio" | "submit" | "button" | "reset"
@@ -326,6 +323,7 @@ impl Forms {
             ui.p.stroke_rect(outer, radius, 1.5, t.focus_ring);
             if self.focus != Some(i) {
                 self.focus = Some(i);
+                self.remember(Some(key));
                 self.events.push(Event {
                     kind: "focus",
                     target: key,
@@ -333,7 +331,7 @@ impl Forms {
                 });
             }
         }
-        if enter {
+        if enter && !self.keyboard.enter {
             self.commit(key);
             self.submit(tree, i, false);
         }

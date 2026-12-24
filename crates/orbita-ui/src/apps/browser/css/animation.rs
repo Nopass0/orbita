@@ -326,6 +326,7 @@ pub(crate) struct Track {
 }
 
 pub(super) struct Definition {
+    scope: u16,
     name: String,
     query: Option<usize>,
     offsets: Vec<(f32, usize)>,
@@ -363,8 +364,9 @@ impl Sheet {
         }
         offsets.sort_by(|a, b| a.0.total_cmp(&b.0));
         if !offsets.is_empty() {
-            self.responsive=true;
+            self.responsive = true;
             self.frames.push(Definition {
+                scope: self.scope,
                 name,
                 query,
                 offsets,
@@ -393,12 +395,21 @@ impl Cascade<'_> {
                 bits
             }
         });
+        let scope = self
+            .declarations
+            .iter()
+            .rev()
+            .map(|(_, i)| &self.sheet.declarations[*i])
+            .find(|d| matches!(d.name.as_str(), "animation" | "animation-name"))
+            .map_or(self.scope, |d| d.scope);
         for spec in &style.animation.0 {
             if spec.name.is_empty() {
                 continue;
             }
             let Some(definition) = self.sheet.frames.iter().rev().find(|entry| {
-                entry.name == spec.name && entry.query.is_none_or(|i| self.matches[i])
+                entry.scope == scope
+                    && entry.name == spec.name
+                    && entry.query.is_none_or(|i| self.matches[i])
             }) else {
                 continue;
             };

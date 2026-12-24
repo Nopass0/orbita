@@ -1,8 +1,20 @@
-//! ListActivity's read-only ArrayAdapter. A row can only refer to a string
-//! from this DEX. The host and any other installed applications are absent.
+//! A literal Android ArrayAdapter binds bounded static text from the program.
+//! Layouts, listeners, IDs and arrays never resolve outside this Activity.
 use super::*;
+use crate::resources::Choice;
 
 const SIMPLE_LIST_ITEM_1: i32 = 0x0109_0003;
+const SIMPLE_SPINNER: i32 = 0x0109_0008;
+const SIMPLE_SPINNER_DROPDOWN: i32 = 0x0109_0009;
+const SIMPLE_DROPDOWN: i32 = 0x0109_000a;
+const SIMPLE_SINGLE: i32 = 0x0109_000f;
+const SIMPLE_MULTIPLE: i32 = 0x0109_0010;
+
+#[derive(Clone, Copy)]
+pub(super) struct Adapter {
+    key: u8,
+    layout: i32,
+}
 
 impl Program {
     pub(super) fn words(&self, array: Value) -> Result<&[u16]> {
@@ -39,34 +51,62 @@ impl Budget {
         call: Call,
         args: &[Value],
     ) -> Result<()> {
-        if !state.screen.list_activity || !state.created {
+        if !state.created {
             return Err(Error::Framework);
         }
+        let get = |slot: u8| {
+            self.adapters
+                .get(usize::from(slot))
+                .copied()
+                .flatten()
+                .ok_or(Bad)
+        };
         match (call, args) {
             (
                 Call::AdapterInit,
                 [
                     Value::Adapter(i),
                     Value::This,
-                    Value::Int(SIMPLE_LIST_ITEM_1),
+                    Value::Int(layout),
                     Value::Strings(key),
                 ],
             ) => {
+                if !matches!(
+                    *layout,
+                    SIMPLE_LIST_ITEM_1
+                        | SIMPLE_SPINNER
+                        | SIMPLE_DROPDOWN
+                        | SIMPLE_SINGLE
+                        | SIMPLE_MULTIPLE
+                ) && !matches!(p.resources.layout(*layout as u32), Ok([one]) if one.kind==Node::Text)
+                {
+                    return Err(Error::Framework);
+                }
                 let slot = self.adapters.get_mut(usize::from(*i)).ok_or(Bad)?;
                 if slot.is_some() {
                     return Err(Bad);
                 }
                 p.words(Value::Strings(*key))?;
-                *slot = Some(*key);
+                *slot = Some(Adapter {
+                    key: *key,
+                    layout: *layout,
+                });
                 Ok(())
             }
-            (Call::SetAdapter, [Value::This, Value::Adapter(i)]) => {
-                let key = self
-                    .adapters
-                    .get(usize::from(*i))
-                    .and_then(|k| *k)
-                    .ok_or(Bad)?;
-                state.bind_list(p.words(Value::Strings(key))?)
+            (Call::SetDropDown, [Value::Adapter(i), Value::Int(SIMPLE_SPINNER_DROPDOWN)])
+                if get(*i)?.layout == SIMPLE_SPINNER =>
+            {
+                Ok(())
+            }
+            (Call::SetAdapter, [Value::This, Value::Adapter(i)]) if state.screen.list_activity => {
+                let adapter = get(*i)?;
+                let target = state.list_target()?;
+                state.bind_list(p, target, adapter)
+            }
+            (Call::BindAdapter(kind), [Value::Object(target), Value::Adapter(i)])
+                if state.object(*target)?.kind == kind =>
+            {
+                state.bind_list(p, *target, get(*i)?)
             }
             _ => Err(Error::Framework),
         }
@@ -74,7 +114,7 @@ impl Budget {
 }
 
 impl State {
-    fn bind_list(&mut self, words: &[u16]) -> Result<()> {
+    fn list_target(&mut self) -> Result<usize> {
         let list_id = crate::dex::ANDROID_LIST as i32;
         if self.content.is_none() {
             if self.objects.len() >= NODES {
@@ -86,22 +126,115 @@ impl State {
             self.content = Some(self.objects.len());
             self.objects.push(list);
         }
-        let target = self.find(list_id)?.object()?;
+        let index = self.find(list_id)?.object()?;
+        if self.object(index)?.kind != Node::List {
+            return Err(Bad);
+        }
+        Ok(index)
+    }
+
+    fn bind_list(&mut self, p: &Program, target: usize, adapter: Adapter) -> Result<()> {
         let list = self.object(target)?;
-        if list.kind != Node::List || !list.children.is_empty() || words.is_empty() {
+        let words = p.words(Value::Strings(adapter.key))?;
+        if !list.children.is_empty() || words.is_empty() {
             return Err(Bad);
         }
         if words.len() > NODES - self.objects.len() {
             return Err(Error::Budget);
         }
+        let picker = list.picker;
+        let style = match (list.kind, picker.choice, adapter.layout) {
+            (Node::List, Choice::Plain, SIMPLE_LIST_ITEM_1)
+            | (Node::List, Choice::Single, SIMPLE_SINGLE)
+            | (Node::List, Choice::Multiple, SIMPLE_MULTIPLE)
+            | (Node::Auto, _, SIMPLE_DROPDOWN)
+            | (Node::Spinner, _, SIMPLE_SPINNER)
+            | (Node::Grid, _, SIMPLE_LIST_ITEM_1) => None,
+            (Node::Grid, _, id) => match p.resources.layout(id as u32)? {
+                [one] if one.kind == Node::Text => Some(one),
+                _ => return Err(Bad),
+            },
+            _ => return Err(Error::Framework),
+        };
+        let spinner = list.kind == Node::Spinner;
         for (position, &label) in words.iter().enumerate() {
+            let text = p.strings.get(usize::from(label)).ok_or(Bad)?;
+            if !input::valid(text, MAX_UNITS) {
+                return Err(Bad);
+            }
             let mut child = Object::new(Node::Text);
             child.ready = true;
             child.text = Value::String(label);
             child.list_item = Some((target, position as u8));
+            if let Some(item) = style {
+                child.size = item.size;
+                child.color = item.color;
+                child.centered = item.centered;
+                child.right_aligned = item.right_aligned;
+                child.padding = item.padding;
+            }
+            if picker.width != 0 {
+                child.padding[3] += u16::from(picker.row_gap);
+            }
+            if spinner && position == 0 {
+                child.checked = true;
+                self.objects[target].text = child.text;
+            }
             let index = self.objects.len();
             self.objects[target].children.push(index);
             self.objects.push(child);
+        }
+        Ok(())
+    }
+
+    pub(super) fn row_kind(&self, item: usize) -> Result<Widget> {
+        let list = self.object(item)?.list_item.ok_or(Bad)?.0;
+        let parent = self.object(list)?;
+        Ok(if parent.kind == Node::Grid {
+            Widget::GridCell
+        } else if parent.picker.choice != Choice::Plain {
+            Widget::ChoiceRow
+        } else {
+            Widget::ListRow
+        })
+    }
+
+    pub(super) fn row_enabled(&self, list: usize) -> Result<bool> {
+        let parent = self.object(list)?;
+        Ok(parent.enabled
+            && match parent.kind {
+                Node::Auto | Node::Spinner => parent.expanded,
+                Node::Grid => parent.item_listener,
+                Node::List => {
+                    parent.picker.choice != Choice::Plain
+                        || self.screen.list_click.is_some()
+                        || parent.item_listener
+                }
+                _ => false,
+            })
+    }
+
+    pub(super) fn close_pickers(&mut self) {
+        for object in &mut self.objects {
+            object.expanded = false;
+        }
+    }
+
+    pub(super) fn select_initial(&mut self, p: &Program) -> Result<()> {
+        // Bind callbacks after onCreate, when the rest of the view hierarchy
+        // and the listener fields have been initialized. No recursive tasks.
+        let mut budget = Budget::new(self)?;
+        let n = self.objects.len();
+        for list in 0..n {
+            let parent = self.object(list)?;
+            if parent.kind != Node::Spinner || !parent.item_listener {
+                continue;
+            }
+            let Some(&item) = parent.children.first() else {
+                continue;
+            };
+            let first = self.item_frame(p, self.screen.selected.ok_or(Bad)?, list, item, 0)?;
+            self.run(p, first, &mut budget)?;
         }
         Ok(())
     }
@@ -111,10 +244,44 @@ impl State {
             return Ok(None);
         };
         let parent = self.object(list)?;
-        if !parent.enabled || parent.children.get(usize::from(position)) != Some(&item) {
+        if !self.row_enabled(list)? || parent.children.get(usize::from(position)) != Some(&item) {
             return Err(Bad);
         }
-        let method = self.screen.list_click.ok_or(Bad)?;
+        let spinner = parent.kind == Node::Spinner;
+        let multiple = parent.picker.choice == Choice::Multiple;
+        let checked = self.object(item)?.checked;
+        let method = match parent.kind {
+            Node::Spinner if parent.item_listener && !checked => self.screen.selected,
+            Node::Spinner => None,
+            Node::List | Node::Grid if parent.item_listener => self.screen.item_click,
+            Node::List => self.screen.list_click,
+            _ => return Err(Bad),
+        };
+        if multiple {
+            self.objects[item].checked = !checked;
+        } else {
+            for i in 0..self.objects[list].children.len() {
+                let child = self.objects[list].children[i];
+                self.objects.get_mut(child).ok_or(Bad)?.checked = child == item;
+            }
+        }
+        if spinner {
+            self.objects[list].text = self.objects[item].text;
+            self.close_pickers();
+        }
+        method
+            .map(|id| self.item_frame(p, id, list, item, position))
+            .transpose()
+    }
+
+    fn item_frame(
+        &self,
+        p: &Program,
+        method: usize,
+        list: usize,
+        item: usize,
+        position: u8,
+    ) -> Result<Frame> {
         let mut frame = Frame::new(
             p,
             method,
@@ -127,16 +294,75 @@ impl State {
                 Value::Int(0),
             ],
         )?;
-        // The trailing DEX register pair is a Java long. Its words are
-        // intentionally unreadable as ints/references. An unsupported read
-        // fails transactionally instead of exposing a fabricated row ID.
+        // Java long row IDs cannot be partially read as ints or references.
         let end = usize::from(p.methods[method].as_ref().ok_or(Bad)?.registers);
         frame.regs[end - 2..end].fill(None);
-        for i in 0..self.objects[list].children.len() {
-            let child = self.objects[list].children[i];
-            self.objects.get_mut(child).ok_or(Bad)?.checked = child == item;
+        Ok(frame)
+    }
+}
+
+impl Activity {
+    /// Whether a visible text field forwards its accepted edits to Android.
+    pub fn observes_input(&self) -> bool {
+        self.views
+            .iter()
+            .any(|v| v.input.is_some() && self.state.objects[v.object].watcher)
+    }
+
+    /// Keep picker controls anchored when opening or filtering choices.
+    pub fn has_picker(&self) -> bool {
+        self.views.iter().any(|v| {
+            matches!(
+                self.state.objects[v.object].kind,
+                Node::Auto | Node::Spinner
+            )
+        })
+    }
+
+    /// Does the visible Activity own an expanded Spinner or suggestion list?
+    pub fn picker_open(&self) -> bool {
+        self.views
+            .iter()
+            .any(|v| self.state.objects[v.object].expanded)
+    }
+
+    /// Consume Back locally without finishing the Activity or calling DEX.
+    pub fn dismiss_picker(&mut self) -> Result<bool> {
+        if !self.picker_open() {
+            return Ok(false);
         }
-        Ok(Some(frame))
+        let mut next = self.state.clone();
+        next.close_pickers();
+        self.publish(next)?;
+        Ok(true)
+    }
+
+    /// Fit a GridView to the current logical window width. Only the view
+    /// projection changes. Item positions and object identities stay fixed.
+    /// Return the full column count and the Android inter-column gap.
+    pub fn arrange_grid(&mut self, width: u16) -> Option<(usize, u8)> {
+        let index = self.views.iter().position(|v| v.kind == Widget::GridCell)?;
+        let list = self.state.objects[self.views[index].object].list_item?.0;
+        let spec = self.state.objects[list].picker;
+        let w = usize::from(width);
+        let gap = usize::from(spec.gap);
+        let n = if spec.columns == 0 {
+            (w + gap) / (usize::from(spec.width).max(1) + gap)
+        } else {
+            usize::from(spec.columns)
+        };
+        let cols = n.clamp(1, 6).min(((w + gap) / (44 + gap)).max(1));
+        let n = self.views[index..]
+            .iter()
+            .take_while(|v| v.kind == Widget::GridCell)
+            .count();
+        for cells in self.views[index..index + n].chunks_mut(cols) {
+            let count = cells.len() as u8;
+            for cell in cells {
+                cell.columns = count;
+            }
+        }
+        Some((cols, spec.gap))
     }
 }
 

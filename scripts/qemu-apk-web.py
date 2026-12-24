@@ -22,6 +22,7 @@ android, tap, arm = release["android"], release["tap"], release["arm"]
 require, fraction = release["require"], release["fraction"]
 fixture = HERE.parent / "crates/orbita-apk/tests/transit/Transit.apk"
 jot = HERE.parent / "crates/orbita-apk/tests/jot/Jot.apk"
+alias = android["EXAMPLE"].with_name("Counter-alias.apk")
 jot_saved = "/home/user/Android/dev.orbita.jot.apk"
 jot_state = "/home/user/Android/.storage/dev.orbita.jot.prs"
 jot_field = (58, 464, 242, 517)
@@ -63,10 +64,17 @@ def note(apk):
             + b"\x01\x05notes\x05saved\x02\x06\x0012 345")
 
 
+def jot_editor(frame):
+    # Android application buttons use a translucent fill, unlike the
+    # system's primary review button. Verify the two actual text rows.
+    return (android["contrast"](frame, (85, 408, 395, 454)) > 750
+            and android["contrast"](frame, (70, 530, 405, 570)) > 300)
+
+
 def jot_exercise(phone, site, read, expect, installed):
     heading = (68, 73, 311, 101)
     blank = phone.frame("blank", lambda f: fraction(f, installed, android["SHEET"]) > 0.07
-                        and default_action(f, (70, 530, 405, 570)))
+                        and jot_editor(f))
     tap(phone, 240, 489)
     phone.frame("keyboard", lambda f: fraction(f, blank, (17, 768, 461, 961)) > 0.18)
     tap(phone, 35, 952)
@@ -74,7 +82,7 @@ def jot_exercise(phone, site, read, expect, installed):
         tap(phone, x, y)
     tap(phone, 445, 952, 2)
     typed = phone.frame("typed", lambda f: fraction(f, blank, jot_field, 35) > 0.012
-                        and default_action(f, (70, 530, 405, 570)))
+                        and jot_editor(f))
     for attempt in range(2):
         tap(phone, 240, 550, 2)
         preview = phone.frame(f"preview-{attempt}", lambda f: fraction(f, typed, heading, 35) > 0.025
@@ -144,6 +152,16 @@ def exercise(phone, site, read, expect, key, line, library):
         require(not release["four_lines"](installed), "release unexpectedly launched")
         return
     tap(phone, 340, 944, 2)
+    if site.alias:
+        number = android["COUNTER"]
+        first = phone.frame("alias-20", lambda f: fraction(f, installed, android["SHEET"]) > 0.07
+                            and android["contrast"](f, number, 45) > 90)
+        tap(phone, 237, 552)
+        plus = phone.frame("alias-27", lambda f: fraction(first, f, number, 45) > 0.028)
+        tap(phone, 238, 616)
+        phone.frame("alias-24", lambda f: fraction(plus, f, number, 45) > 0.026
+                    and fraction(first, f, number, 45) > 0.024)
+        return
     if site.jot:
         jot_exercise(phone, site, read, expect, installed)
         return
@@ -157,9 +175,22 @@ def exercise(phone, site, read, expect, key, line, library):
     require(read(source) == read(saved) == site.body, "installed bytes differ")
 
 
-def restore(phone, read, body):
+def open_review(phone, site):
+    if not site.home_icon:
+        return android["review"](phone, True)
+    # Home slot below the 12 native tiles. The initial fresh profile did
+    # not have this shortcut. A single tap must still stop at the reviewer.
+    empty = gui_fixture.gui["read_ppm"](phone.out / "home.ppm")[2]
+    home = phone.frame("shortcut", lambda f: fraction(f, empty, (35, 672, 113, 750), 30) > 0.16)
+    tap(phone, 76, 710, 2)
+    return phone.frame("shortcut-review", lambda f: fraction(f, home, android["SHEET"]) > 0.14
+                       and default_action(f, (204, 915, 465, 972)))
+
+
+def restore(phone, read, site):
+    body = site.body
     require(read(saved) == body and read(state) == choice(body), "saved application lost at boot")
-    reviewed = android["review"](phone, True)
+    reviewed = open_review(phone, site)
     tap(phone, 340, 944, 2)
     before = gui_fixture.gui["read_ppm"](phone.out / "chosen.ppm")[2]
     empty = gui_fixture.gui["read_ppm"](phone.out / "running.ppm")[2]
@@ -172,15 +203,28 @@ def offline(phone, read, site, arch):
     if site.third_party:
         expected = site.body
         require(read(source) == read(site.installed) == expected, "changed release on disk")
-        android["review"](phone, True)
+        release_review = open_review(phone, site)
+        require(not release["four_lines"](release_review), "shortcut launched unconfirmed code")
         release["interact"](phone)
         require(read(source) == read(site.installed) == expected, "release changed during execution")
         require(site.requests == [site.endpoint], "unexpected additional HTTP requests")
         print(f"{arch}_APK_WEB_RELEASE_PASS")
+    elif site.alias:
+        require(read(source) == read(site.installed) == site.body, "alias package changed at boot")
+        reviewed = open_review(phone, site)
+        initial = gui_fixture.gui["read_ppm"](phone.out / "alias-20.ppm")[2]
+        plus = gui_fixture.gui["read_ppm"](phone.out / "alias-27.ppm")[2]
+        number = android["COUNTER"]
+        tap(phone, 340, 944, 2)
+        phone.frame("alias-reopened", lambda f: fraction(f, reviewed, android["SHEET"]) > 0.07
+                    and fraction(f, initial, number, 40) < 0.01
+                    and fraction(f, plus, number, 45) > 0.025)
+        require(read(site.installed) == site.body, "alias replaced the executable")
+        print(f"{arch}_APK_ALIAS_PASS")
     elif site.jot:
         require(read(jot_saved) == site.body and read(jot_state) == note(site.body),
                 "saved note lost on cold boot")
-        reviewed = android["review"](phone, True)
+        reviewed = open_review(phone, site)
         tap(phone, 340, 944, 2)
         typed = gui_fixture.gui["read_ppm"](phone.out / "typed.ppm")[2]
         blank = gui_fixture.gui["read_ppm"](phone.out / "blank.ppm")[2]
@@ -189,8 +233,10 @@ def offline(phone, read, site, arch):
                     and fraction(f, blank, jot_field, 35) > 0.012)
         print(f"{arch}_APK_JOT_PASS")
     else:
-        restore(phone, read, site.body)
+        restore(phone, read, site)
         print(f"{arch}_APK_PREFERENCES_PASS")
+    if site.home_icon:
+        print(f"{arch}_APK_HOME_ICON_PASS")
 
 
 def check(args, site):
@@ -243,8 +289,16 @@ def run(options, file):
         server.body = file.read_bytes()
         server.third_party = options.release
         server.jot = options.jot
-        server.installed = release["SAVED"] if options.release else (jot_saved if options.jot else saved)
-        server.endpoint = "/hello.apk" if options.release else ("/jot.apk" if options.jot else "/transit.apk")
+        server.alias = options.alias
+        server.home_icon = options.home_icon
+        if options.alias:
+            server.installed, server.endpoint = android["SAVED"], "/clicks.apk"
+        elif options.release:
+            server.installed, server.endpoint = release["SAVED"], "/hello.apk"
+        elif options.jot:
+            server.installed, server.endpoint = jot_saved, "/jot.apk"
+        else:
+            server.installed, server.endpoint = saved, "/transit.apk"
         server.delivered, server.requests = threading.Event(), []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -258,9 +312,15 @@ def run(options, file):
 if __name__ == "__main__":
     parser = release["arguments"](__doc__)
     parser.add_argument("--reboot", action="store_true", help="also verify local state after restart")
+    parser.add_argument("--home-icon", action="store_true",
+                        help="cold boot offline, then tap the installed app on the home screen")
+    parser.add_argument("--multidex", action="store_true",
+                        help="use the same Jot activities split between two DEX files")
     parser.add_argument("--library", action="store_true",
                         help="enter package review from the Downloads library")
     examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--alias", action="store_true",
+                          help="install an APK with an enabled launcher alias and test its real DEX class")
     examples.add_argument("--jot", action="store_true",
                           help="edit a test note, preview it, save it and cold boot")
     examples.add_argument("--release", action="store_true",
@@ -268,6 +328,10 @@ if __name__ == "__main__":
     parser.add_argument("--apk", type=Path, help="verified Hello World Self-Aware v1.1.0 release")
     parser.add_argument("--apksig", type=Path, help="Android apksig-8.8.2.jar")
     options = release["parse"](parser)
+    if options.multidex:
+        if not options.jot:
+            parser.error("--multidex requires --jot")
+        jot = jot.with_name("Jot-split.apk")
     if options.release:
         if not options.download and (options.apk is None or options.apksig is None):
             parser.error("supply --apk and --apksig, or explicitly request --download")
@@ -279,5 +343,8 @@ if __name__ == "__main__":
     else:
         if options.download or options.verify_only or options.apk or options.apksig:
             parser.error("fixture options require --release")
-        options.reboot |= options.jot
-        run(options, jot if options.jot else fixture)
+        options.home_icon |= options.alias
+        options.reboot |= options.jot or options.home_icon
+        run(options, alias if options.alias else (jot if options.jot else fixture))
+        if options.multidex:
+            print("ARM64_APK_MULTIDEX_PASS" if options.arm else "X86_64_APK_MULTIDEX_PASS")

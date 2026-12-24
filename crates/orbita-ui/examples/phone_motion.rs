@@ -1,6 +1,8 @@
 //! Record the real phone compositor in a repeatable interaction at 60 Hz.
 //! With --bgra, pipe stdout to a video encoder (480x1040 BGRA rawvideo).
 //! --timings reports measured host work per changed frame, without encoding.
+//! --thread-time on Linux measures only the rendering thread's CPU time.
+//! Compare it with --timings (elapsed time). Neither includes video encoding.
 //! --check exercises input and state only when no pixels/timings are needed.
 //! Gesture positions use virtual time. No refresh-rate claim is made.
 use orbita_mobile::{Access, Battery, Devices, Direction, Radio, Registration, Sim, Source};
@@ -13,6 +15,46 @@ use orbita_ui::{
 };
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+enum Clock {
+    Elapsed(Instant),
+    #[cfg(target_os = "linux")]
+    Thread,
+}
+
+impl Clock {
+    fn selected() -> Self {
+        if std::env::args().any(|arg| arg == "--thread-time") {
+            #[cfg(target_os = "linux")]
+            {
+                eprintln!("clock=thread-cpu (excludes descheduling)");
+                return Self::Thread;
+            }
+            #[cfg(not(target_os = "linux"))]
+            panic!("--thread-time requires Linux, use --timings for elapsed time");
+        }
+        if std::env::args().any(|arg| arg == "--timings") {
+            eprintln!("clock=elapsed");
+        }
+        Self::Elapsed(Instant::now())
+    }
+
+    fn now(self) -> Duration {
+        match self {
+            Self::Elapsed(origin) => origin.elapsed(),
+            #[cfg(target_os = "linux")]
+            Self::Thread => {
+                let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                // SAFETY: t is valid writable storage for the host libc ABI.
+                // This call is confined to the Linux benchmark binary.
+                let code = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+                assert_eq!(code, 0, "thread clock unavailable");
+                Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 struct Timings {
@@ -71,6 +113,7 @@ struct Recording<W> {
     bgra: Vec<u8>,
     frame: usize,
     write_pixels: bool,
+    clock: Clock,
     timings: Option<Timings>,
     check_only: bool,
 }
@@ -125,8 +168,9 @@ impl<T: Write> Recording<T> {
             frame: 0,
             write_pixels,
             check_only: !write_pixels && std::env::args().any(|arg| arg == "--check"),
+            clock: Clock::selected(),
             timings: std::env::args()
-                .any(|arg| arg == "--timings")
+                .any(|arg| matches!(arg.as_str(), "--thread-time" | "--timings"))
                 .then(|| Timings {
                     stage: "first-home",
                     samples: Vec::with_capacity(1024),
@@ -148,13 +192,13 @@ impl<T: Write> Recording<T> {
     fn advance(&mut self, frames: usize) -> io::Result<()> {
         for _ in 0..frames {
             self.input.time = 9. + self.frame as f64 / FPS as f64;
-            let start = self.timings.as_ref().map(|_| Instant::now());
+            let start = self.timings.as_ref().map(|_| self.clock.now());
             self.desktop.frame_without_cursor(&self.input);
             if self.check_only && self.timings.is_none() {
                 self.frame += 1;
                 continue;
             }
-            let raster = start.map(|_| Instant::now());
+            let raster = start.map(|_| self.clock.now());
             let painter = &self.desktop.ui.p;
             let changed = self.renderer.render(
                 painter.frame(),
@@ -163,7 +207,7 @@ impl<T: Write> Recording<T> {
                 W as usize,
             );
             if let (Some(stats), Some(start), Some(raster)) = (&mut self.timings, start, raster) {
-                let done = Instant::now();
+                let done = self.clock.now();
                 if changed.is_empty() {
                     stats.still += 1;
                 } else {
@@ -216,6 +260,23 @@ impl<T: Write> Recording<T> {
 fn main() -> io::Result<()> {
     let mut r = Recording::new(io::stdout().lock(), std::env::args().any(|s| s == "--bgra"));
     r.advance(50)?;
+    r.stage("find-open");
+    r.press(240., 845., 6)?;
+    r.lift(45)?;
+    r.stage("find-query");
+    // Feed the localized keyboard text through the same editor as a
+    // hardware keyboard, then close search with the circular control.
+    for c in "бра".chars() {
+        r.input.text.push(c);
+        r.advance(1)?;
+        r.input.text.clear();
+        r.advance(10)?;
+    }
+    r.advance(26)?;
+    r.stage("find-close");
+    r.press(438., 704., 6)?;
+    r.lift(43)?;
+    assert!(r.desktop.windows.is_empty());
     r.stage("controls-theme");
     r.press(441., 17., 3)?;
     r.slide(386., 820., 32)?;

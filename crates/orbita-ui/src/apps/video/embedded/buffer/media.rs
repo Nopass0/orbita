@@ -1,6 +1,6 @@
-//! UI-side wiring for fMP4 delivered through browser SourceBuffers.
-//! Appending updates the future index. Do not restart the current AVC
-//! decoder or its AAC cursor merely because a script supplied more data.
+//! UI-side wiring for fMP4 and WebM delivered through browser SourceBuffers.
+//! Appending updates the future index. Do not restart the active video
+//! decoder or its PCM cursor merely because a script supplied more data.
 use super::{Embedded, Prefix, Span};
 
 fn length(value: Option<f64>) -> f64 {
@@ -39,7 +39,7 @@ impl Embedded {
             || self.buffer.spans.len() != 1
             || !origin.is_finite()
             || origin <= self.buffer.origin()
-            || prefix.0.codec() != "H.264"
+            || !matches!(prefix.0.codec(), "H.264" | "VP8" | "VP9" | "AV1")
             || self.player.movie.codec() != prefix.0.codec()
             || self.player.movie.has_audio() != prefix.0.has_audio()
             || (self.buffered() - (origin + prefix.0.duration())).abs() > 0.080

@@ -296,6 +296,8 @@ fn background_export_owns_old_pixels_after_minimize_close_and_opening_another_fi
             .run();
         app.pending = Some(Pending {
             operation: Operation::Save { background: false },
+            closed: false,
+            load: None,
             ticket: Some(Box::new(Delayed(2, result))),
             polled_at: None,
         });

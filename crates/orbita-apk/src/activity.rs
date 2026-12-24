@@ -12,11 +12,19 @@ use alloc::{
     vec::Vec,
 };
 
+mod drops;
+pub use drops::MAX_DROP_BYTES;
 mod input;
 mod intents;
 mod list;
+mod meter;
+#[cfg(test)]
+mod picker_tests;
 mod platform;
 pub(crate) mod preferences;
+mod radio;
+mod strings;
+mod watchers;
 pub use input::TextInput;
 pub use platform::Toast;
 pub use preferences::Preferences;
@@ -39,6 +47,20 @@ pub enum Widget {
     Switch,
     /// TextView provided by a read-only Android ArrayAdapter.
     ListRow,
+    /// CheckedTextView supplied by a single or multiple choice adapter.
+    ChoiceRow,
+    /// Tap to expand/collapse the selected Spinner item.
+    Spinner,
+    /// A tile from an XML GridView with a simple TextView adapter.
+    GridCell,
+    /// RadioButton using single selection within its own RadioGroup.
+    RadioButton,
+    /// A two-state button with the app's own on and off labels.
+    ToggleButton,
+    /// A draggable SeekBar with integral positions.
+    SeekBar,
+    /// A read-only, determinate, horizontal ProgressBar.
+    ProgressBar,
     /// An Android Button.
     Button,
 }
@@ -67,13 +89,26 @@ pub struct View {
     pub color: Option<u32>,
     /// Requested horizontal alignment.
     pub centered: bool,
+    /// Align text to the right edge of the content area, inside margins.
+    pub right_aligned: bool,
     /// Android left, top, right and bottom padding, in logical pixels.
     pub padding: [u16; 4],
     object: usize,
     columns: u8,
+    meter: Option<(u16, u16)>,
+    ems: u8,
 }
 
 impl View {
+    /// Slider or progress-bar value and maximum. The minimum is zero.
+    pub fn progress(&self) -> Option<(u16, u16)> {
+        self.meter
+    }
+    /// Requested width for a short TextView label in a weighted row.
+    /// Zero leaves the width to the row layout.
+    pub fn ems(&self) -> u8 {
+        self.ems
+    }
     /// Stable control identity for this Activity only. Unlike its position in
     /// the current projection, this never changes when content is replaced.
     pub fn identity(&self) -> usize {
@@ -154,6 +189,22 @@ impl Activity {
         let mut budget = Budget::new(&state)?;
         let p = &self.program;
         let target = view.object;
+        if view.kind == Widget::SeekBar {
+            return Err(Bad);
+        }
+        if state.object(target)?.kind == Node::Spinner {
+            let open = !state.object(target)?.expanded;
+            state.close_pickers();
+            state.objects[target].expanded = open;
+            return self.publish(state);
+        }
+        if let Some((parent, _)) = state.object(target)?.list_item
+            && state.object(parent)?.kind == Node::Auto
+        {
+            let text = state.object(target)?.text.text(p, &state)?;
+            state.change_text(p, parent, &text, false)?;
+            return self.publish(state);
+        }
         if let Some(frame) = state.list_click(p, target)? {
             state.run(p, frame, &mut budget)?;
         }
@@ -162,12 +213,8 @@ impl Activity {
         {
             state.run(p, frame, &mut budget)?;
         }
-        if state.object(target)?.listener {
-            let frame = Frame::new(
-                p,
-                state.screen.click.ok_or(Bad)?,
-                &[Value::This, Value::Object(target)],
-            )?;
+        if let Some(handler) = state.object(target)?.listener {
+            let frame = Frame::new(p, handler, &[Value::This, Value::Object(target)])?;
             state.run(p, frame, &mut budget)?;
         }
         self.publish(state)
@@ -175,10 +222,13 @@ impl Activity {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 enum Value {
     This,
     Class(usize),
     Intent(u8),
+    Builder(u8),
+    Transfer(drops::Ref),
     CurrentIntent,
     Int(i32),
     Object(usize),
@@ -248,14 +298,25 @@ struct Object {
     max_units: u16,
     children: Vec<usize>,
     list_item: Option<(usize, u8)>,
-    listener: bool,
+    picker: crate::resources::Picker,
+    meter: crate::resources::Meter,
+    tracking: bool,
+    toggle: Option<[u16; 2]>,
+    ems: u8,
+    watcher: bool,
+    item_listener: bool,
+    expanded: bool,
+    filtered: bool,
+    listener: Option<usize>,
     long_listener: bool,
+    drag_listener: bool,
     change_listener: bool,
     checked: bool,
     broadcasting: bool,
     enabled: bool,
     padding: [u16; 4],
     centered: bool,
+    right_aligned: bool,
     size: Option<f32>,
     spacing: f32,
     color: Option<u32>,
@@ -271,14 +332,25 @@ impl Object {
             max_units: MAX_UNITS,
             children: Vec::new(),
             list_item: None,
-            listener: false,
+            picker: Default::default(),
+            meter: Default::default(),
+            tracking: false,
+            toggle: None,
+            ems: 0,
+            watcher: false,
+            item_listener: false,
+            expanded: false,
+            filtered: false,
+            listener: None,
             long_listener: false,
+            drag_listener: false,
             change_listener: false,
             checked: false,
             broadcasting: false,
             enabled: true,
             padding: [0; 4],
             centered: kind == Node::Button,
+            right_aligned: false,
             size: None,
             spacing: 1.,
             color: None,
@@ -308,9 +380,12 @@ struct Budget {
     steps: usize,
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
-    adapters: Vec<Option<u8>>,
+    adapters: Vec<Option<list::Adapter>>,
+    watching: bool,
     editors: Vec<preferences::Editor>,
     intents: Vec<Option<intents::Intent>>,
+    builders: Vec<Option<Vec<u16>>>,
+    transfer: Option<drops::Grant>,
     clips: Vec<Value>,
     live: [bool; input::SLOTS],
 }
@@ -321,8 +396,11 @@ impl Budget {
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
             adapters: Vec::new(),
+            watching: false,
             editors: Vec::new(),
             intents: Vec::new(),
+            builders: Vec::new(),
+            transfer: None,
             clips: Vec::new(),
             live: state.live_inputs()?,
         })
@@ -385,7 +463,20 @@ impl State {
             if depth > 8 || core::mem::replace(seen.get_mut(index).ok_or(Bad)?, true) {
                 return Err(Bad);
             }
-            if matches!(object.kind, Node::Column | Node::Scroll | Node::List) {
+            if matches!(object.kind, Node::Auto | Node::Spinner) {
+                order.push(index);
+                if object.expanded && object.enabled {
+                    for &child in &object.children {
+                        let row = self.object(child)?;
+                        if !row.filtered {
+                            order.push(child);
+                        }
+                    }
+                }
+            } else if matches!(
+                object.kind,
+                Node::Column | Node::Scroll | Node::List | Node::Grid | Node::RadioGroup
+            ) {
                 if object.children.is_empty()
                     || (object.kind == Node::Scroll && (depth != 0 || object.children.len() != 1))
                 {
@@ -419,10 +510,15 @@ impl State {
             for &object in children {
                 let o = self.object(object)?;
                 let kind = match o.kind {
-                    Node::Text if o.list_item.is_some() => Widget::ListRow,
+                    Node::Text if o.list_item.is_some() => self.row_kind(object)?,
                     Node::Text => Widget::Text,
-                    Node::Edit => Widget::Edit,
+                    Node::Edit | Node::Auto => Widget::Edit,
+                    Node::Spinner => Widget::Spinner,
+                    Node::Seek => Widget::SeekBar,
+                    Node::Progress => Widget::ProgressBar,
                     Node::CheckBox => Widget::CheckBox,
+                    Node::Radio => Widget::RadioButton,
+                    Node::ToggleButton => Widget::ToggleButton,
                     Node::Switch => Widget::Switch,
                     Node::Button => Widget::Button,
                     _ => return Err(Bad),
@@ -445,9 +541,11 @@ impl State {
                     None
                 };
                 let active = if let Some((list, _)) = o.list_item {
-                    self.object(list)?.enabled && self.screen.list_click.is_some()
+                    self.row_enabled(list)?
+                } else if o.kind == Node::Spinner {
+                    !o.children.is_empty()
                 } else {
-                    o.kind.checkable() || o.listener && self.screen.click.is_some()
+                    o.kind == Node::Seek || o.kind.checkable() || o.listener.is_some()
                 };
                 views.push(View {
                     kind,
@@ -455,11 +553,18 @@ impl State {
                     input,
                     interactive: o.enabled && active,
                     long_press: o.enabled && o.long_listener && self.screen.long_click.is_some(),
-                    checked: o.checked,
+                    checked: if o.kind == Node::Spinner {
+                        o.expanded
+                    } else {
+                        o.checked
+                    },
+                    meter: o.kind.meter().then_some((o.meter.value, o.meter.maximum)),
+                    ems: o.ems,
                     text_sp: o.size,
                     spacing: o.spacing,
                     color: o.color,
                     centered: o.centered,
+                    right_aligned: o.right_aligned,
                     padding: o.padding,
                     object,
                     columns: children.len() as u8,
@@ -482,16 +587,32 @@ impl State {
         for item in layout {
             let mut o = Object::new(item.kind);
             o.id = item.id;
+            if let Some(name) = item.click.as_deref() {
+                o.listener = Some(
+                    *p.xml_clicks
+                        .get(&self.screen.init)
+                        .and_then(|m| m.get(name))
+                        .ok_or(Error::Resources)?,
+                );
+            }
             o.ready = true;
             o.enabled = item.enabled;
             o.checked = item.checked;
             o.text = item.text.map_or(Value::Int(0), Value::Resource);
             o.hint = item.hint.map_or(Value::Int(0), Value::Resource);
             o.max_units = item.max_units;
+            o.picker = item.picker;
+            o.meter = item.meter;
+            o.ems = item.ems;
+            o.toggle = item.toggle;
+            if let Some(labels) = o.toggle {
+                o.text = Value::Resource(labels[usize::from(o.checked)]);
+            }
             o.size = item.size;
             o.spacing = item.spacing;
             o.color = item.color;
             o.centered = item.centered;
+            o.right_aligned = item.right_aligned;
             o.padding = item.padding;
             let next = self.objects.len();
             if let Some(parent) = item.parent {
@@ -537,12 +658,21 @@ impl State {
         if !self.object(target)?.kind.checkable() {
             return Err(Bad);
         }
-        let o = &mut self.objects[target];
-        let next = checked.unwrap_or(!o.checked);
-        if o.checked == next {
+        let selected = self.objects[target].checked;
+        let radio = self.objects[target].kind == Node::Radio;
+        let next = checked.unwrap_or(radio || !selected);
+        if selected == next {
             return Ok(None);
         }
+        if radio && let Some(group) = self.radio_parent(target) {
+            let id = if next { self.objects[target].id } else { -1 };
+            return self.check_radio(p, group, id);
+        }
+        let o = &mut self.objects[target];
         o.checked = next;
+        if let Some(labels) = o.toggle {
+            o.text = Value::Resource(labels[usize::from(next)]);
+        }
         if o.broadcasting || !o.change_listener {
             return Ok(None);
         }
@@ -616,6 +746,11 @@ impl State {
             _ => {
                 let receiver = this.object()?;
                 let kind = self.object(receiver)?.kind;
+                // A watcher may update labels. Re-entering or silently replacing
+                // another watched field is not an accepted text contract.
+                if self.objects[receiver].watcher && matches!(call, SetText | TextResource) {
+                    return Err(Error::Framework);
+                }
                 if call == AddView {
                     let child = arg(1)?.object()?;
                     if kind != Node::Column
@@ -637,28 +772,74 @@ impl State {
                     let o = &mut self.objects[receiver];
                     match call {
                         SetText if !kind.container() => o.text = value,
-                        SetHint if kind == Node::Edit => o.hint = value,
+                        SetHint if kind.editable() => o.hint = value,
                         _ => return Err(Bad),
                     }
                     return Ok(None);
                 }
+                if call == SelectedRadio {
+                    return Ok(Some(Value::Int(self.radio_selected(receiver)?)));
+                }
+                if call == SetCheckedListener
+                    && kind == Node::Radio
+                    && self.radio_parent(receiver).is_some()
+                {
+                    // Group callbacks are supported. Per-child callbacks
+                    // would require delivering a second ordered event.
+                    return Err(Error::Framework);
+                }
                 let o = &mut self.objects[receiver];
                 match call {
+                    SetRadioListener if kind == Node::RadioGroup => {
+                        o.change_listener = match arg(1)? {
+                            Value::This if self.screen.radio.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    WatchText
+                        if kind.editable()
+                            && !o.watcher
+                            && arg(1)? == Value::This
+                            && self.screen.watcher.is_some() =>
+                    {
+                        o.watcher = true
+                    }
+                    OnSelected if kind == Node::Spinner => {
+                        o.item_listener = match arg(1)? {
+                            Value::This if self.screen.selected.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        };
+                    }
+                    OnItem if matches!(kind, Node::List | Node::Grid) => {
+                        o.item_listener = match arg(1)? {
+                            Value::This if self.screen.item_click.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        };
+                    }
                     GetId => return Ok(Some(Value::Int(o.id))),
-                    GetText if kind == Node::Edit => return Ok(Some(Value::Editable(receiver))),
+                    GetText if kind.editable() => return Ok(Some(Value::Editable(receiver))),
                     GetText if !kind.container() => return Ok(Some(o.text.non_null())),
-                    GetHint if kind == Node::Edit => return Ok(Some(o.hint)),
-                    HintResource if kind == Node::Edit => {
+                    GetHint if kind.editable() => return Ok(Some(o.hint)),
+                    HintResource if kind.editable() => {
                         o.hint = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?)
                     }
-                    SingleLine
-                        if kind == Node::Edit && (args.len() == 1 || arg(1)?.int()? == 1) => {}
-                    InputType if kind == Node::Edit && arg(1)?.int()? == 1 => {}
+                    SingleLine if kind.editable() && (args.len() == 1 || arg(1)?.int()? == 1) => {}
+                    InputType if kind.editable() && arg(1)?.int()? == 1 => {}
                     SingleLine | InputType => return Err(Error::Framework),
                     TextResource if !kind.container() => {
                         o.text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
                     }
                     SetOrientation if kind == Node::Column && arg(1)?.int()? == 1 => {}
+                    SetDragListener if matches!(kind, Node::Text | Node::Button | Node::Edit) => {
+                        o.drag_listener = match arg(1)? {
+                            Value::This if self.screen.drag.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
                     SetLongListener if matches!(kind, Node::Text | Node::Button) => {
                         o.long_listener = match arg(1)? {
                             Value::This if self.screen.long_click.is_some() => true,
@@ -670,10 +851,23 @@ impl State {
                         if matches!(kind, Node::Text | Node::Button) || kind.checkable() =>
                     {
                         o.listener = match arg(1)? {
-                            Value::This if self.screen.click.is_some() => true,
+                            Value::This => Some(self.screen.click.ok_or(Bad)?),
+                            Value::Int(0) => None,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    SetSeekListener if kind == Node::Seek => {
+                        o.change_listener = match arg(1)? {
+                            Value::This if self.screen.seek.is_some() => true,
                             Value::Int(0) => false,
                             _ => return Err(Bad),
                         }
+                    }
+                    Progress if kind.meter() => {
+                        return Ok(Some(Value::Int(i32::from(o.meter.value))));
+                    }
+                    Maximum if kind.meter() => {
+                        return Ok(Some(Value::Int(i32::from(o.meter.maximum))));
                     }
                     SetCheckedListener if kind.checkable() => {
                         o.change_listener = match arg(1)? {
@@ -691,7 +885,11 @@ impl State {
                             o.padding[i] = arg(i + 1)?.int()?.clamp(0, 40) as u16
                         }
                     }
-                    SetGravity if !kind.container() => o.centered = arg(1)?.int()? & 7 == 1,
+                    SetGravity if !kind.container() => {
+                        let gravity = arg(1)?.int()? & 7;
+                        o.centered = gravity == 1;
+                        o.right_aligned = gravity == 5;
+                    }
                     SetSize if !kind.container() => {
                         let size = f32::from_bits(arg(1)?.int()? as u32);
                         if !size.is_finite() {
@@ -734,6 +932,7 @@ impl State {
                     }
                 }
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
+                Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
                 Op::NewIntent(dst) => frame.put(dst, budget.allocate_intent()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
@@ -758,10 +957,16 @@ impl State {
                         let kind = self.object(value.object()?)?.kind;
                         if !match ty {
                             None => true,
-                            Some(Node::Text) => !kind.container(),
+                            Some(Node::Text) => {
+                                !kind.container() && !kind.meter() && kind != Node::Spinner
+                            }
+                            Some(Node::Progress) => kind.meter(),
+                            Some(Node::Edit) => kind.editable(),
                             Some(Node::Button) => kind == Node::Button || kind.checkable(),
                             Some(Node::Compound) => kind.checkable(),
-                            Some(Node::Column) => matches!(kind, Node::Column | Node::Row),
+                            Some(Node::Column) => {
+                                matches!(kind, Node::Column | Node::Row | Node::RadioGroup)
+                            }
                             Some(other) => other == kind,
                         } {
                             return Err(Bad);
@@ -851,6 +1056,43 @@ impl State {
                     for (slot, r) in params.iter_mut().zip(args) {
                         *slot = frame.get(r)?
                     }
+                    if budget.watching
+                        && matches!(
+                            target,
+                            Call::Preferences(_)
+                                | Call::Navigate(_)
+                                | Call::SetAdapter
+                                | Call::BindAdapter(_)
+                                | Call::Inflate
+                                | Call::SetContent
+                                | Call::AddView
+                                | Call::CopyText
+                                | Call::NewClip
+                                | Call::SetClip
+                                | Call::MakeToast
+                                | Call::ShowToast
+                        )
+                    {
+                        return Err(Error::Framework);
+                    }
+                    // An external drop never triggers navigation, storage,
+                    // clipboard writes or implicit delegation to another listener.
+                    if budget.transfer.is_some()
+                        && matches!(
+                            target,
+                            Call::Preferences(_)
+                                | Call::Navigate(_)
+                                | Call::SetDragListener
+                                | Call::CopyText
+                                | Call::SetClip
+                                | Call::NewClip
+                                | Call::Inflate
+                                | Call::SetContent
+                                | Call::AddView
+                        )
+                    {
+                        return Err(Error::Framework);
+                    }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
                         Call::FilledArray
@@ -869,6 +1111,14 @@ impl State {
                             frame.result = self.platform(p, target, params, budget)?;
                             None
                         }
+                        Call::Drop(op) => {
+                            frame.result = self.drop_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Strings(op) => {
+                            frame.result = self.text_operation(p, op, params, budget)?;
+                            None
+                        }
                         Call::Navigate(op) => {
                             frame.result = self.navigate(p, op, params, budget)?;
                             None
@@ -877,9 +1127,26 @@ impl State {
                             frame.result = self.preference(p, op, params, budget)?;
                             None
                         }
-                        Call::AdapterInit | Call::SetAdapter => {
+                        Call::AdapterInit
+                        | Call::SetAdapter
+                        | Call::SetDropDown
+                        | Call::BindAdapter(_) => {
                             budget.adapter(self, p, target, params)?;
                             None
+                        }
+                        Call::SetProgress | Call::SetMaximum | Call::Increment => {
+                            let id = params.first().copied().ok_or(Bad)?.object()?;
+                            let value = params.get(1).copied().ok_or(Bad)?.int()?;
+                            self.set_meter(p, id, target, value, false)?
+                        }
+                        Call::CheckRadio | Call::ClearRadio => {
+                            let group = params.first().copied().ok_or(Bad)?.object()?;
+                            let id = if target == Call::ClearRadio {
+                                -1
+                            } else {
+                                params.get(1).copied().ok_or(Bad)?.int()?
+                            };
+                            self.check_radio(p, group, id)?
                         }
                         Call::SetChecked | Call::Toggle => {
                             let target_id = params.first().copied().ok_or(Bad)?.object()?;

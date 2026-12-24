@@ -61,9 +61,15 @@ impl Metrics {
                     match view.kind {
                         Widget::Text => (text_height(view) + self.leading)
                             .max(if view.long_press { 44. } else { 0. }),
-                        Widget::ListRow => self.list,
+                        Widget::ListRow | Widget::ChoiceRow | Widget::GridCell => self.list,
+                        Widget::Spinner => self.input,
+                        Widget::SeekBar => self.toggle.max(44.),
+                        Widget::ProgressBar => self.toggle * 0.5,
                         Widget::Edit => self.input,
-                        Widget::CheckBox | Widget::Switch => self.toggle,
+                        Widget::CheckBox
+                        | Widget::Switch
+                        | Widget::RadioButton
+                        | Widget::ToggleButton => self.toggle,
                         Widget::Button => {
                             let h = if row.len() > 1 { self.key } else { self.button };
                             h.max(line_height(view) + 8.)
@@ -74,20 +80,40 @@ impl Metrics {
             .fold(0., f32::max)
     }
 
-    // An Android ListView below a single TextView has its own viewport.
-    // Keep the header above the scrolling hit clip. Fall back to whole-page
-    // scrolling if the window cannot fit two rows below it.
+    // Retain the label and current editor/selector above their scrolling
+    // choices. If two actual touch targets won't fit below, scroll as a whole.
+    pub(super) fn frozen_rows(app: &Activity) -> usize {
+        let n = app
+            .views()
+            .iter()
+            .position(|v| {
+                matches!(
+                    v.kind,
+                    Widget::ListRow | Widget::ChoiceRow | Widget::GridCell
+                )
+            })
+            .unwrap_or(0);
+        if n > 4
+            || !app.views()[..n]
+                .iter()
+                .all(|v| matches!(v.kind, Widget::Text | Widget::Edit | Widget::Spinner))
+        {
+            return 0;
+        }
+        n
+    }
+
     pub(super) fn header(&self, app: &Activity, available: f32) -> f32 {
-        let [title, first, ..] = app.views() else {
-            return 0.;
-        };
-        if title.kind != Widget::Text || first.kind != Widget::ListRow {
+        let rows = Self::frozen_rows(app);
+        if rows == 0 {
             return 0.;
         }
         let area = self.inset
             + f32::from(app.insets()[1])
-            + self.row(core::slice::from_ref(title))
-            + self.gap;
+            + app.views()[..rows]
+                .iter()
+                .map(|v| self.row(core::slice::from_ref(v)) + self.gap)
+                .sum::<f32>();
         if available - area >= 2. * self.list {
             area
         } else {

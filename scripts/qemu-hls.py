@@ -179,9 +179,9 @@ def adaptive_site():
     }
 
 
-def webm_site(codec):
-    """Use separate RGB reference frames for each WebM transcode."""
-    path = FIXTURES.parent / f"chart-{codec}.webm"
+def movie_site(codec, container):
+    """Use independent FFmpeg RGB references for each WebM or MP4 transcode."""
+    path = FIXTURES.parent / f"chart-{codec}.{container}"
     raw = subprocess.check_output([
         "ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", str(path),
         "-map", "0:v", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"
@@ -194,7 +194,7 @@ def webm_site(codec):
         FRAMES[i] = full.crop((0, 0, 96, 44)).resize((8, 4), Image.Resampling.BOX).tobytes()
     return {
         "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", path.name.encode())),
-        "/v/" + path.name: ("video/webm", path.read_bytes()),
+        "/v/" + path.name: ("video/" + container, path.read_bytes()),
     }
 
 
@@ -428,8 +428,10 @@ def exercise(qmp, out, root, reader, server):
 def main():
     parser = arguments(__doc__)
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--webm", choices=("vp8", "vp9"),
+    source.add_argument("--webm", choices=("vp8", "vp9", "av1"),
                         help="check a direct WebM clip with Opus instead of HLS")
+    source.add_argument("--mp4", choices=("vp9", "av1"),
+                        help="check a direct VP9 or AV1 MP4 with AAC")
     source.add_argument("--captions", action="store_true",
                         help="switch WebVTT languages on a paused MP4")
     source.add_argument("--dash", action="store_true",
@@ -444,7 +446,7 @@ def main():
     parser.add_argument("--progressive", action="store_true",
                         help="require the first frame while the final HTTP body is incomplete")
     args = parser.parse_args()
-    if (args.webm or args.live or args.captions) and args.progressive:
+    if (args.mp4 or args.webm or args.live or args.captions) and args.progressive:
         parser.error("--progressive applies to finite HLS and DASH only")
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         server.kind = (args.webm.upper() + "/Opus") if args.webm else "HLS"
@@ -464,7 +466,10 @@ def main():
             server.kind = "adaptive HLS"
             server.responses = adaptive_site()
         elif args.webm:
-            server.responses = webm_site(args.webm)
+            server.responses = movie_site(args.webm, "webm")
+        elif args.mp4:
+            server.kind = args.mp4.upper() + "/AAC"
+            server.responses = movie_site(args.mp4, "mp4")
         elif args.master:
             server.responses = master_site()
         else:

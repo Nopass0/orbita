@@ -3,6 +3,7 @@
 
 mod charset;
 mod chrome;
+mod client;
 mod css;
 pub(crate) mod design;
 mod document;
@@ -17,6 +18,7 @@ mod library;
 mod location;
 mod media;
 mod motion;
+mod phone;
 mod profile;
 mod resources;
 mod script;
@@ -119,6 +121,7 @@ struct Tab {
     panel: Panel,
     scroll: f32,
     visible_scroll: f32,
+    colors: Option<(crate::Color, crate::Color)>,
     list_scroll: f32,
     source: Option<Source>,
     document: Document,
@@ -134,6 +137,7 @@ struct Tab {
     problem: Option<Problem>,
     find: Option<Find>,
     language: Language,
+    device: client::Device,
     prefs: profile::Preferences,
     visited: Vec<String>,
     outgoing: Option<TabAction>,
@@ -173,6 +177,7 @@ impl Tab {
             panel: Panel::Page,
             scroll: 0.,
             visible_scroll: 0.,
+            colors: None,
             list_scroll: 0.,
             source: None,
             document: Document::default(),
@@ -188,6 +193,7 @@ impl Tab {
             problem: None,
             find: None,
             language: Language::Russian,
+            device: client::Device::default(),
             prefs: profile::Preferences::default(),
             visited: Vec::new(),
             outgoing: None,
@@ -195,7 +201,18 @@ impl Tab {
     }
 
     fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
+        Self::launch(arg, sys, Language::Russian, client::Device::default())
+    }
+
+    fn launch(
+        arg: Option<&str>,
+        sys: &mut dyn SystemPort,
+        language: Language,
+        device: client::Device,
+    ) -> Self {
         let mut app = Self::blank(0);
+        app.language = language;
+        app.device = device;
         app.bookmarks = bookmarks(sys);
         app.prefs = profile::Preferences::read(sys);
         app.visited = profile::entries(sys, profile::VISITS);
@@ -250,6 +267,7 @@ impl Tab {
         self.retune = None;
         self.scroll = 0.;
         self.visible_scroll = 0.;
+        self.colors = None;
         self.panel = Panel::Page;
         self.find = None;
         self.problem = None;
@@ -278,10 +296,12 @@ impl Tab {
         };
         self.target(url);
         self.prepare_target(sys);
-        let result = match body {
-            Some(post) => sys.http_post(self.url(), &page, post),
-            None => sys.http_resource(self.url(), &page),
+        let request = match body {
+            Some(post) => orbita_web::BrowserRequest::Post(&page, post),
+            None => orbita_web::BrowserRequest::Resource(&page),
         };
+        let client = self.identity();
+        let result = sys.http_browser(self.url(), client, request);
         match result {
             Ok(ticket) => {
                 self.pending = Some(Transfer {
@@ -323,7 +343,7 @@ impl Tab {
                 })
             }
             Ok(url) => sys
-                .http_start(&url)
+                .http_browser(&url, self.identity(), orbita_web::BrowserRequest::Navigate)
                 .map_err(Problem::Transport)
                 .map(|ticket| {
                     self.pending = Some(Transfer {
@@ -490,6 +510,7 @@ impl Tab {
         }
         let url = &self.history[self.current];
         self.resources.now = self.session.now;
+        self.resources.client = self.device.profile(self.language, self.prefs);
         if self.session.hidden {
             self.resources.hide_live();
         }
@@ -514,6 +535,7 @@ impl Tab {
             layout: &self.layout,
             url,
             lang: self.language,
+            region: self.resources.client.region(),
             scroll: self.visible_scroll,
             zoom: self.prefs.zoom,
         };
@@ -602,6 +624,7 @@ impl Tab {
                 status,
                 content_type,
                 body,
+                ..
             }) => {
                 if orbita_web::Address::parse(&url).is_none()
                     || transfer.confined

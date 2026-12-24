@@ -23,12 +23,16 @@ use selector::Selector;
 use syntax::{boundary, split, uncomment};
 
 const STYLES: usize = 4_096;
+// This sentinel can never name a node in a bounded document.
+const USER_AGENT: u16 = u16::MAX;
+type Buckets = BTreeMap<u16, BTreeMap<String, Vec<usize>>>;
 const DECLARATIONS: usize = 32_768;
 const CANDIDATES: usize = 512;
 const VARIABLES: usize = 512;
 const VALUE: usize = 4_096;
 const AUTHOR: u64 = 1 << 61;
-const INLINE: u64 = 1 << 62;
+const INLINE: u64 = AUTHOR | (1 << 60);
+const OUTER: u64 = 1 << 62;
 const IMPORTANT: u64 = 1 << 63;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,6 +46,7 @@ pub(super) struct Viewport {
     pub hover: Option<usize>,
     pub active: Option<usize>,
     pub focus: Option<usize>,
+    pub focus_visible: bool,
 }
 
 impl Default for Viewport {
@@ -56,6 +61,7 @@ impl Default for Viewport {
             hover: None,
             active: None,
             focus: None,
+            focus_visible: false,
         }
     }
 }
@@ -67,6 +73,7 @@ pub(super) struct Sheet {
     rules: Vec<Rule>,
     frames: Vec<animation::Definition>,
     defaults: usize,
+    scope: u16,
     layers: layers::Layers,
     expanded: usize,
     origin: Option<orbita_web::Address>,
@@ -74,7 +81,7 @@ pub(super) struct Sheet {
     declarations: Vec<Declaration>,
     blocks: Vec<Block>,
     media: Vec<Condition>,
-    index: [BTreeMap<String, Vec<usize>>; 3],
+    index: [Buckets; 3],
     inline: BTreeMap<usize, usize>,
 }
 
@@ -84,6 +91,7 @@ struct Rule {
 }
 
 struct Block {
+    scope: u16,
     layer: Option<layers::Id>,
     query: Option<usize>,
     start: usize,
@@ -91,6 +99,7 @@ struct Block {
 }
 
 struct Declaration {
+    scope: u16,
     name: String,
     value: String,
     important: bool,
@@ -159,6 +168,10 @@ pub(super) fn image_size(raw: &str, view: Viewport, width: &str) -> f32 {
 
 pub(super) use conditions::media;
 
+pub(super) fn parse_color(raw: &str) -> Option<crate::Color> {
+    values::color(raw)
+}
+
 pub(super) fn probe(query: &str, test: orbita_js::StyleQuery) -> bool {
     use orbita_js::StyleQuery;
     match test {
@@ -197,20 +210,24 @@ impl Sheet {
         imports: &BTreeMap<u32, imports::Included>,
         enabled: bool,
     ) -> Self {
-        let mut sheet = Self::default();
+        let mut sheet = Self {
+            scope: USER_AGENT,
+            ..Self::default()
+        };
         sheet.compile(
             include_str!("../../../../../../assets/apps/browser/v1/content.css"),
             None,
             &[],
         );
         sheet.defaults = sheet.rules.len();
+        sheet.scope = 0;
         if !enabled {
             return sheet;
         }
         for n in &tree.nodes {
             let source = match n.tag.as_str() {
-                "style" if !n.has("disabled") => &n.text,
-                "link" if !n.has("disabled") => {
+                "style" if n.css_enabled() => &n.text,
+                "link" if n.css_enabled() => {
                     let Some(s) = external.get(&n.key) else {
                         continue;
                     };
@@ -233,11 +250,14 @@ impl Sheet {
                 .get(&n.key)
                 .filter(|root| root.inline.is_none())
                 .and_then(|root| orbita_web::Address::parse(&root.base));
+            sheet.scope = n.scope;
+            sheet.layers.begin(n.scope);
             sheet.compile(&uncomment(source), query, nested);
             sheet.origin = None;
         }
         sheet.layers.finish();
         for (i, n) in tree.nodes.iter().enumerate() {
+            sheet.scope = n.scope;
             if let Some(inline) = n.attr("style")
                 && let Some(block) = sheet.block(&uncomment(inline), None)
             {
@@ -304,6 +324,7 @@ impl Sheet {
                     value.into()
                 };
             self.declarations.push(Declaration {
+                scope: self.scope,
                 name,
                 value,
                 important,
@@ -314,6 +335,7 @@ impl Sheet {
             return None;
         }
         self.blocks.push(Block {
+            scope: self.scope,
             query,
             start,
             end,
@@ -337,6 +359,7 @@ impl Sheet {
             candidates: Vec::new(),
             budget: 1_000_000,
             animated: 0,
+            scope: 0,
         }
     }
 }
@@ -352,18 +375,36 @@ pub(super) struct Cascade<'a> {
     candidates: Vec<usize>,
     budget: usize,
     animated: usize,
+    scope: u16,
 }
 
 impl<'a> Cascade<'a> {
     pub fn pop(&mut self, depth: usize) {
         self.vars.truncate(depth);
     }
-    fn gather(&mut self, key: &str, generated: usize) {
-        if let Some(entries) = self.sheet.index[generated].get(key) {
-            let room = CANDIDATES.saturating_sub(self.candidates.len());
-            self.candidates.extend(entries.iter().copied().take(room));
+    fn gather(&mut self, key: &str, generated: usize, t: &Tree, i: usize) {
+        let n = &t.nodes[i];
+        let mut add = |scope| {
+            if let Some(entries) = self.sheet.index[generated]
+                .get(&scope)
+                .and_then(|keys| keys.get(key))
+            {
+                let room = CANDIDATES.saturating_sub(self.candidates.len());
+                self.candidates.extend(entries.iter().copied().take(room));
+            }
+        };
+        // Repeated component rules from another root must neither spend
+        // our candidate budget nor displace this element's own rules.
+        add(USER_AGENT);
+        add(n.scope);
+        if n.host {
+            add(i as u16);
+        }
+        if n.assigned {
+            add(t.nodes[n.parent].scope);
         }
     }
+
     fn include(&mut self, id: usize, priority: u64) {
         let block = &self.sheet.blocks[id];
         for idx in block.start..block.end {
@@ -373,8 +414,17 @@ impl<'a> Cascade<'a> {
             self.budget -= 1;
             let decl = &self.sheet.declarations[idx];
             let rank = self.sheet.layers.weight(block.layer, decl.important);
+            // The outer context wins for normal author declarations.
+            // Importance reverses the boundary before inline and layer
+            // priorities are considered.
+            let boundary =
+                if priority & AUTHOR != 0 && (block.scope != self.scope) == decl.important {
+                    OUTER
+                } else {
+                    0
+                };
             self.declarations.push((
-                priority | rank | if decl.important { IMPORTANT } else { 0 },
+                priority | boundary | rank | if decl.important { IMPORTANT } else { 0 },
                 idx,
             ));
         }
@@ -402,17 +452,18 @@ impl<'a> Cascade<'a> {
             return start;
         }
         let n = &t.nodes[i];
+        self.scope = n.scope;
         self.declarations.clear();
         self.candidates.clear();
         if !self.sheet.rules.is_empty() {
             if let Some(id) = n.attr("id").filter(|s| s.len() <= 512) {
-                self.gather(&format!("#{id}"), generated);
+                self.gather(&format!("#{id}"), generated, t, i);
             }
             for class in n.classes().take(60).filter(|s| s.len() <= 512) {
-                self.gather(&format!(".{class}"), generated);
+                self.gather(&format!(".{class}"), generated, t, i);
             }
-            self.gather(&n.tag, generated);
-            self.gather("*", generated);
+            self.gather(&n.tag, generated, t, i);
+            self.gather("*", generated, t, i);
             self.candidates.sort_unstable();
             self.candidates.dedup();
             let mut best: Option<(usize, u64)> = None;
@@ -428,10 +479,15 @@ impl<'a> Cascade<'a> {
                 {
                     continue;
                 }
-                if !rule.selector.matches(t, i, self.view) {
+                let author = self.candidates[pos] >= self.sheet.defaults;
+                let scope = if author {
+                    self.sheet.blocks[rule.block].scope
+                } else {
+                    n.scope
+                };
+                if !rule.selector.scoped(t, i, self.view, scope) {
                     continue;
                 }
-                let author = self.candidates[pos] >= self.sheet.defaults;
                 let spec = u64::from(rule.selector.specificity) | if author { AUTHOR } else { 0 };
                 if let Some((id, last)) = best {
                     if id == rule.block {
@@ -567,5 +623,72 @@ mod tests {
             &mut 32,
             0
         ));
+    }
+}
+
+#[cfg(test)]
+mod shadow {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn selectors_and_important_values_follow_encapsulation_and_slot_edges() {
+        let rows = [
+            json!([1, 0, "html", [], ""]),
+            json!([2, 1, "head", [], ""]),
+            json!([
+                3,
+                2,
+                "style",
+                [],
+                "x-panel {color:orange} x-panel > strong {width:22px} button {opacity:.2} .card {padding:10px!important}"
+            ]),
+            json!([4, 1, "body", [], ""]),
+            json!([
+                5,
+                4,
+                "x-panel",
+                [["class", "card"], ["style", "padding:16px!important"]],
+                "",
+                1
+            ]),
+            json!([6, 5, "section", [], ""]),
+            json!([7, 6, "button", [], ""]),
+            json!([8, 6, "slot", [["name", "title"]], ""]),
+            json!([9, 8, "strong", [["slot", "title"]], "", 2]),
+            json!([
+                10,
+                5,
+                "style",
+                [],
+                ":host(.card) {color:red;padding:8px!important} :host > section button {opacity:.8} body button {height:0} x-panel button {left:999px} slot[name=title]::slotted(strong){color:teal;width:99px} ::slotted(*){line-height:2} strong{height:0}"
+            ]),
+            json!([11, 4, "button", [], ""]),
+            json!([12, 4, "x-other", [], "", 1]),
+            json!([13, 12, "button", [], ""]),
+            json!([14, 12, "style", [], "button {opacity:.6}"]),
+        ];
+        let tree = Tree::replace(&rows).unwrap();
+        let sheet = Sheet::load(&tree, &BTreeMap::new(), true);
+        let resolve = |key| {
+            let mut css = sheet.resolve(Viewport::default());
+            let mut props = BTreeMap::new();
+            css.apply(&tree, tree.index(key).unwrap(), |k, v| {
+                props.insert(String::from(k), String::from(v));
+            });
+            props
+        };
+        assert_eq!(resolve(5)["color"], "orange");
+        assert_eq!(resolve(5)["padding"], "8px");
+        let inside = resolve(7);
+        assert_eq!(inside["opacity"], ".8");
+        assert!(!inside.contains_key("height") && !inside.contains_key("left"));
+        let title = resolve(9);
+        assert_eq!(title["width"], "22px");
+        assert_eq!(title["line-height"], "2");
+        assert_eq!(title["color"], "teal");
+        assert!(!title.contains_key("height"));
+        assert_eq!(resolve(11)["opacity"], ".2");
+        assert_eq!(resolve(13)["opacity"], ".6");
     }
 }

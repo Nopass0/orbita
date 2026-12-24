@@ -5,9 +5,7 @@
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 use super::secure;
-use super::{
-    Address, Endpoint, IDLE_MS, INVALID_URL, Ipv4Address, Job, NetworkStack, Scope, TcpState, parse,
-};
+use super::{Address, Endpoint, IDLE_MS, Ipv4Address, Job, NetworkStack, Scope, TcpState, parse};
 
 const KEEP_MS: u64 = 5_000;
 const CONNECTIONS: usize = 4;
@@ -36,20 +34,30 @@ impl NetworkStack {
         dns: Option<(Ipv4Address, u16)>,
         group: u64,
     ) -> Result<u64, &'static str> {
-        let owner = Address::parse(document).ok_or(INVALID_URL)?;
-        if !owner.same_origin(&Address::parse(url).ok_or(INVALID_URL)?) {
-            return Err("Загрузка ресурса с другого источника заблокирована");
-        }
-        self.fetch_with_scope(url, dns, Scope::Asset(group), None)
+        self.fetch_typed(
+            url,
+            dns,
+            orbita_web::BrowserRequest::Asset(document, group),
+            None,
+        )
     }
 
-    /// Release the document's idle transports. In-flight tickets keep their
-    /// owner and their redirect policy, but cannot re-enter the pool later.
+    /// Release the document's idle transports, cached bodies and pending
+    /// cache hits. Active network tickets keep their owner and redirect
+    /// policy but cannot re-enter the cache or connection pool later.
     pub fn fetch_close_assets(&mut self, group: u64) {
         if group == 0 {
             return;
         }
+        self.forget_cached(group);
+        self.fetch.grants.forget(group);
         for job in &mut self.fetch.jobs {
+            if let Some(identity) = &mut job.request.identity
+                && identity.client.document == group
+            {
+                identity.client.document = 0;
+                identity.client.allow_hints = false;
+            }
             if job.scope.group() == Some(group) {
                 job.scope = Scope::SameOrigin;
                 job.reused = 0;

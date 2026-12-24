@@ -75,7 +75,7 @@ pub(crate) struct Design {
     pub(super) desktop: Blocks<7>,
     pub(super) display: Blocks<{ DISPLAY_OPTIONS.len() }>,
     pub(super) network: Blocks<4>,
-    pub(super) developer: Blocks<4>,
+    pub(super) developer: Blocks<5>,
     pub(super) monitors: Blocks<9>,
     pub(super) map_height: f32,
     pub(super) display_row: f32,

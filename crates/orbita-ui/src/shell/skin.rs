@@ -89,6 +89,9 @@ pub(super) struct Style {
     pub customize_radius: f32,
     pub customize_opacity: f32,
     pub customize_duration: f32,
+    pub search_duration: f32,
+    pub launch_duration: f32,
+    pub return_duration: f32,
     pub wall_duration: f32,
     pub phone_dock_icon: f32,
     pub status_icon: f32,
@@ -112,9 +115,12 @@ pub(super) struct Style {
     pub widget_height: f32,
     pub widget_radius: f32,
     pub widget_opacity: f32,
+    pub wallpaper_contrast: f32,
     pub phone_label_size: f32,
     pub phone_row_height: f32,
     pub phone_columns: usize,
+    pub phone_apk_rows: usize,
+    pub launcher_apks: bool,
     pub phone_icon: f32,
     pub phone_dock_radius: f32,
     pub center_edit_height: f32,
@@ -212,8 +218,13 @@ impl Style {
             customize_radius: 42.,
             customize_opacity: 0.64,
             customize_duration: 0.32,
+            search_duration: 0.32,
+            launch_duration: 0.42,
+            return_duration: 0.32,
             wall_duration: 0.32,
             phone_dock_icon: 112.,
+            phone_apk_rows: 1,
+            launcher_apks: true,
             status_icon: 16.,
             panel_split: 0.50,
             panel_duration: 0.32,
@@ -234,6 +245,7 @@ impl Style {
             widget_height: 0.24,
             widget_radius: 34.,
             widget_opacity: 0.88,
+            wallpaper_contrast: 0.,
             phone_label_size: 14.,
             phone_row_height: 0.16,
             desktop_icon: 48.,
@@ -345,6 +357,18 @@ impl Style {
                 "--phone-dock-opacity" => { out.phone_dock_opacity = Some(pc(8, 100)?); optional += 1; }
                 "--phone-customize-radius" => { out.customize_radius = px(0, 62)?; optional += 1; }
                 "--phone-customize-opacity" => { out.customize_opacity = pc(40, 100)?; optional += 1; }
+                "--phone-search-duration" => {
+                    out.search_duration = f32::from(number(raw, "ms", 0, 650).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--phone-launch-duration" => {
+                    out.launch_duration = f32::from(number(raw, "ms", 0, 750).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--phone-return-duration" => {
+                    out.return_duration = f32::from(number(raw, "ms", 0, 750).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
                 "--phone-customize-duration" => {
                     out.customize_duration = f32::from(number(raw, "ms", 0, 650).ok_or_else(error)?) / 1000.;
                     optional += 1;
@@ -407,9 +431,12 @@ impl Style {
                 "--phone-control-radius" => { out.phone_control_radius = px(0, 64)?; optional += 1; }
                 "--phone-widget-height" => { out.widget_height = pc(0, 36)?; optional += 1; }
                 "--phone-widget-radius" => { out.widget_radius = px(0, 72)?; optional += 1; }
+                "--phone-wallpaper-contrast" => { out.wallpaper_contrast = pc(0, 100)?; optional += 1; }
                 "--phone-widget-opacity" => { out.widget_opacity = pc(30, 100)?; optional += 1; }
                 "--phone-label-size" => { out.phone_label_size = px(11, 19)?; optional += 1; }
                 "--phone-row-height" => { out.phone_row_height = pc(12, 24)?; optional += 1; }
+                "--phone-apk-rows" => { out.phone_apk_rows = count(0, 3)?; optional += 1; }
+                "--launcher-apks" => { out.launcher_apks = count(0, 1)? != 0; optional += 1; }
                 "--phone-columns" => out.phone_columns = count(3, 6)?,
                 "--phone-icon" => out.phone_icon = px(44, 112)?,
                 "--phone-dock-radius" => out.phone_dock_radius = px(0, 72)?,
@@ -770,6 +797,21 @@ mod tests {
     use crate::system::ShellPort;
 
     #[test]
+    fn android_launcher_controls_are_optional_and_keep_bounds() {
+        let old = CSS.replace("  --launcher-apks: 1;", "").replace("  --phone-apk-rows: 1;", "");
+        let legacy = Style::parse(&old).unwrap();
+        assert!(legacy.launcher_apks);
+        assert_eq!(legacy.phone_apk_rows, 1);
+        let off = CSS.replace("launcher-apks: 1", "launcher-apks: 0")
+            .replace("phone-apk-rows: 1", "phone-apk-rows: 0");
+        let hidden = Style::parse(&off).unwrap();
+        assert!(!hidden.launcher_apks);
+        assert_eq!(hidden.phone_apk_rows, 0);
+        assert!(Style::parse(&CSS.replace("launcher-apks: 1", "launcher-apks: 2")).is_err());
+        assert!(Style::parse(&CSS.replace("phone-apk-rows: 1", "phone-apk-rows: 4")).is_err());
+    }
+
+    #[test]
     fn volume_key_layout_supports_both_edges_and_optional_hud() {
         let still = Style::parse(&CSS.replace("glass-tilt: 78%", "glass-tilt: 0%")).unwrap();
         assert_eq!(still.tilt, 0.);
@@ -782,6 +824,10 @@ mod tests {
             .replace("icon-press: 78%", "icon-press: 0%")).unwrap();
         assert_eq!(still.glass_focus, 0.);
         assert_eq!(still.icon_press, 0.);
+        assert!((still.wallpaper_contrast - 0.82).abs() < 0.001);
+        let legacy = CSS.lines().filter(|s| !s.contains("--phone-wallpaper-contrast:")).collect::<Vec<_>>().join("\n");
+        assert_eq!(Style::parse(&legacy).unwrap().wallpaper_contrast, 0.);
+        assert!(Style::parse(&CSS.replace("wallpaper-contrast: 82%", "wallpaper-contrast: 101%")).is_err());
         assert!((still.custom_icon_glass - 0.90).abs() < 0.001);
         assert_eq!(Style::parse(&CSS.replace("  --custom-icon-glass: 90%;", "")).unwrap().custom_icon_glass, 0.);
         assert!(Style::parse(&CSS.replace("custom-icon-glass: 90%", "custom-icon-glass: 101%")).is_err());
@@ -848,6 +894,31 @@ mod tests {
             !s.contains("--phone-control-") && !s.contains("phone-panel-motion")
         }).collect::<alloc::vec::Vec<_>>().join("\n");
         assert!(!Style::parse(&legacy).unwrap().phone_panel_flow);
+    }
+
+    #[test]
+    fn phone_zoom_timings_can_be_disabled_independently_or_omitted() {
+        let stock = Style::parse(CSS).unwrap();
+        assert_eq!((stock.launch_duration, stock.return_duration), (0.41, 0.36));
+        let old = CSS.replace("  --phone-launch-duration: 410ms;", "")
+            .replace("  --phone-return-duration: 360ms;", "");
+        let legacy = Style::parse(&old).unwrap();
+        assert_eq!((legacy.launch_duration, legacy.return_duration), (0.42, 0.32));
+        let quick = Style::parse(&CSS.replace("410ms", "0ms")).unwrap();
+        assert_eq!((quick.launch_duration, quick.return_duration), (0., 0.36));
+        for invalid in ["-1ms", "751ms", "1s", "100%"] {
+            assert!(Style::parse(&CSS.replace("410ms", invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn search_morph_respects_speed_limits_and_existing_layouts() {
+        let line = "  --phone-search-duration: 340ms;";
+        assert!(CSS.contains(line));
+        assert_eq!(Style::parse(CSS).unwrap().search_duration, 0.34);
+        assert_eq!(Style::parse(&CSS.replace(line,"")).unwrap().search_duration, 0.32);
+        assert_eq!(Style::parse(&CSS.replace("search-duration: 340ms", "search-duration: 0ms")).unwrap().search_duration, 0.);
+        assert!(Style::parse(&CSS.replace("search-duration: 340ms", "search-duration: 651ms")).is_err());
     }
 
     #[test]

@@ -99,6 +99,18 @@ pub(super) fn page(cx: &mut AppCx, area: Rect) {
                     enabled && allowed && !unknown,
                 )
             }
+            "modules" => (
+                Icon::ICode,
+                Color::rgb_hex(0x087c91),
+                lang.text("Модули WebAssembly", "WebAssembly modules"),
+                if enabled {
+                    lang.text("Открыть пример в редакторе", "Edit the sample module")
+                } else {
+                    lang.text("Включите режим разработчика", "Enable developer mode")
+                },
+                false,
+                enabled,
+            ),
             "performance" => (
                 Icon::ISpeed,
                 Color::rgb_hex(0x855dde),
@@ -198,6 +210,7 @@ pub(super) fn page(cx: &mut AppCx, area: Rect) {
                     "terminal" => chosen = Some("terminal"),
                     "usb" => chosen = Some(if active { "usb off" } else { "usb on" }),
                     "performance" => cx.requests.push(Request::Open(AppKind::Monitor, None)),
+                    "modules" => cx.requests.push(Request::Module(None, "sample".into())),
                     _ => {}
                 }
             }

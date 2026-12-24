@@ -10,7 +10,7 @@ pub(crate) struct Design {
     pub(super) menu: Order<15>,
     pub(super) home: Order<6>,
     pub(super) library: Order<4>,
-    preferences: Order<8>,
+    preferences: Order<10>,
     media: Order<7>,
     pub(super) download: Order<2>,
     pub(super) download_width: f32,
@@ -257,7 +257,7 @@ mod tests {
             .replace("glass", "solid")
             .replace("--page-motion: 190", "--page-motion: 0");
         let current = Design::parse(HTML, &style).unwrap();
-        assert!(current.preferences().eq([0, 1, 2, 5, 6, 7, 4, 3]));
+        assert!(current.preferences().eq([0, 1, 2, 5, 6, 7, 8, 9, 4, 3]));
         assert!(!current.media_glass && !current.toolbar_glass);
         assert_eq!(current.motion, 0.);
         assert_eq!(current.favorites, 4);

@@ -2,6 +2,8 @@
 //! A click may schedule a cancelable script event; only its native default
 //! action is retained across slices. Script cannot provide a default action.
 mod draw;
+mod keyboard;
+pub(super) use keyboard::Action as KeyboardAction;
 mod submit;
 #[cfg(test)]
 mod tests;
@@ -37,6 +39,7 @@ struct Control {
 pub(super) struct Forms {
     controls: BTreeMap<u32, Control>,
     pub events: Vec<Event>,
+    keyboard: keyboard::Keyboard,
     pub focus: Option<usize>,
     pub hover: Option<usize>,
     /// Topmost hit for native controls, including the release frame on
@@ -86,12 +89,13 @@ fn initial(tree: &Tree, i: usize) -> String {
     value(n.attr("value").unwrap_or(fallback))
 }
 fn ancestor(tree: &Tree, mut i: usize, tag: &str) -> Option<usize> {
-    while i > 0 {
+    let scope = tree.nodes[i].scope;
+    while i > 0 && tree.nodes[i].scope == scope {
         let n = &tree.nodes[i];
         if n.tag == tag {
             return Some(i);
         }
-        i = n.parent;
+        i = tree.selector_parent(i);
     }
     None
 }
@@ -101,7 +105,12 @@ fn control(n: &Node) -> bool {
 
 impl Forms {
     pub fn replace(&mut self, tree: &Tree) {
-        self.focus = None;
+        // Replacing a composed render tree can move a focused field to a
+        // different index without changing its identity or selection.
+        self.focus = self.keyboard.remap(tree);
+        if self.focus.is_none() {
+            self.remember(None);
+        }
         self.hover = None;
         self.pointer_target = None;
         self.active = None;
@@ -198,6 +207,7 @@ impl Forms {
             let form = ancestor(tree, i, "form");
             for (j, other) in tree.nodes.iter().enumerate() {
                 if i != j
+                    && other.scope == n.scope
                     && other.get("type") == "radio"
                     && other.get("name") == n.get("name")
                     && ancestor(tree, j, "form") == form
@@ -281,6 +291,11 @@ impl Tab {
         let t = &self.document.tree;
         match action {
             DefaultAction::None => {}
+            DefaultAction::Keyboard { target, kind } => {
+                if self.panel == super::Panel::Page && !self.session.hidden {
+                    self.forms.accepted(t, target, kind);
+                }
+            }
             DefaultAction::Click(key) => {
                 let Some(mut i) = t.index(key) else {
                     return false;
@@ -305,7 +320,8 @@ impl Tab {
                                 if fragment.is_empty() {
                                     self.scroll = 0.;
                                 } else if let Some(i) = t.nodes.iter().position(|n| {
-                                    n.get("id") == fragment || n.get("name") == fragment
+                                    n.scope == 0
+                                        && (n.get("id") == fragment || n.get("name") == fragment)
                                 }) {
                                     self.scroll = self
                                         .layout
@@ -327,7 +343,9 @@ impl Tab {
                             } else if kind == "reset" {
                                 if let Some(f) = ancestor(t, i, "form") {
                                     for node in &t.nodes[f + 1..t.nodes[f].end] {
-                                        self.forms.controls.remove(&node.key);
+                                        if node.scope == t.nodes[f].scope {
+                                            self.forms.controls.remove(&node.key);
+                                        }
                                     }
                                 }
                             } else if matches!(kind.as_str(), "checkbox" | "radio") {
@@ -337,9 +355,12 @@ impl Tab {
                         }
                         "label" => {
                             let target = if let Some(id) = n.attr("for") {
-                                t.nodes.iter().position(|n| n.get("id") == id)
+                                t.nodes.iter().position(|target| {
+                                    target.scope == n.scope && target.get("id") == id
+                                })
                             } else {
-                                (i + 1..n.end).find(|&j| control(&t.nodes[j]))
+                                (i + 1..n.end)
+                                    .find(|&j| t.nodes[j].scope == n.scope && control(&t.nodes[j]))
                             };
                             if let Some(j) = target.filter(|&j| !t.nodes[j].has("disabled")) {
                                 let n = &t.nodes[j];

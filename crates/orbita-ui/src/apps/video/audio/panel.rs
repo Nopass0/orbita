@@ -7,7 +7,7 @@ use crate::{
     color::Color,
     geom::Rect,
     gfx::{Paint, Shadow},
-    tokens::{TextStyle, text},
+    tokens::{DARK, TextStyle, text},
     ui::{Ui, id2},
 };
 use alloc::format;
@@ -30,6 +30,14 @@ fn peaks(mut cursor: Option<AudioTrack>, out: &mut [f32]) {
         }
         *value = libm::sqrtf((f32::from(peak) / 8_192.).min(1.));
     }
+}
+
+/// A short envelope of the decoded signal. The cursor is read-only and
+/// can never enqueue work or change the mixer's playback position.
+pub(in crate::apps::video) fn level(track: Option<AudioTrack>) -> f32 {
+    let mut values = [0.; 12];
+    peaks(track, &mut values);
+    values.iter().sum::<f32>() / values.len() as f32
 }
 
 impl Player {
@@ -73,13 +81,19 @@ impl Player {
         let Some(info) = self.movie.audio_only else {
             return;
         };
-        let t = ui.theme;
         let d = ui.views.video;
-        let surface = d.surface.color(t);
-        let tint = d.tint;
+        let black = native.is_some() && d.black;
+        let t = if black { DARK } else { ui.theme };
+        let surface = if black {
+            Color::BLACK
+        } else {
+            d.surface.color(t)
+        };
+        let tint = if black { 0. } else { d.tint };
         let mut accent = t.accent.mix(t.amb_indigo, 0.24).with_alpha(1.);
         let mut shade = t.amb_cyan.mix(t.accent, 0.28).with_alpha(1.);
-        if d.artwork
+        if !black
+            && d.artwork
             && d.palette
             && let Some([sky, base]) = self.pipeline.tags.as_ref().and_then(|tags| tags.palette)
         {
@@ -91,17 +105,27 @@ impl Player {
             shade = shade.mix(sky, 0.88 * k);
             accent = accent.mix(base, 0.86 * k);
         }
-        let top = surface.mix(shade, tint * 0.65);
-        let bottom = surface.mix(t.amb_rose.with_alpha(1.), tint * 0.48);
+        let energy = if !black && native.is_some() && ui.look.animations && d.glow > 0. {
+            ui.anim(id2(scope, 0x1397), self.envelope(), 0.18, Ease::Out)
+        } else {
+            0.
+        };
+        let light = d.glow * energy;
+        let top = surface.mix(shade, tint * (0.65 + light * 0.41));
+        let bottom = surface.mix(t.amb_rose.with_alpha(1.), tint * (0.48 + light * 0.32));
         ui.p.rect(
             body,
             0.,
-            Paint::Linear {
-                angle: if ui.touch { 180. } else { 146. },
-                c0: top,
-                c1: surface.mix(accent, tint),
-                c2: bottom,
-                mid: 0.52,
+            if black {
+                Paint::Solid(Color::BLACK)
+            } else {
+                Paint::Linear {
+                    angle: if ui.touch { 180. } else { 146. },
+                    c0: top,
+                    c1: surface.mix(accent, tint * (1. + light * 0.62)),
+                    c2: bottom,
+                    mid: 0.52 - light * 0.35,
+                }
             },
         );
         if self.playing && !self.suspended {
@@ -204,11 +228,32 @@ impl Player {
                     1.
                 };
                 ui.p.push_opacity(opacity);
-                ui.p.shadow(
-                    card,
-                    rad,
-                    Shadow::new(0., 8. + active * 5., 30., -6., Color::BLACK.fade(0.28)),
-                );
+                if !black && ui.look.animations && d.palette && d.glow > 0. {
+                    // Keep the bitmap pixel-stable. The ambient reflection
+                    // under the cover follows the actual packet envelope.
+                    let strength = active * d.glow * (0.46 + energy * 0.54);
+                    if strength > 0.003 {
+                        let hue = accent.mix(shade, 0.22 + 0.46 * energy).saturate(1.38);
+                        ui.p.shadow(
+                            card,
+                            rad,
+                            Shadow::new(
+                                0.,
+                                11.,
+                                25. + energy * 10.,
+                                1. + energy * 7.,
+                                hue.fade(strength),
+                            ),
+                        );
+                    }
+                }
+                if !black {
+                    ui.p.shadow(
+                        card,
+                        rad,
+                        Shadow::new(0., 8. + active * 5., 30., -6., Color::BLACK.fade(0.28)),
+                    );
+                }
                 ui.p.bitmap_card(card, rad, t.surface_sunken, || Some(art.clone()));
                 ui.p.stroke_rect(card, rad, 1., Color::WHITE.fade(0.22));
                 ui.p.pop_opacity();
@@ -338,6 +383,9 @@ mod tests {
         peaks(Some(output.clone()), &mut levels);
         assert!(levels.iter().any(|&a| a > 0.05));
         assert!(levels.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert_eq!(level(None), 0.);
+        let energy = level(Some(output.clone()));
+        assert!(energy > 0. && energy <= 1.);
         assert_eq!(before, output);
         assert!(output.next_sample().is_some());
         peaks(None, &mut levels);

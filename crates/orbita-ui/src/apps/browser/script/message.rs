@@ -4,7 +4,7 @@ use super::super::{
     dom::{Edits, Tree},
     history::Route,
     location::LIMIT,
-    resources::source::{Action, Command},
+    resources::source::{Action, Command, Tracks},
 };
 use super::{
     Change, Fault, Fetch,
@@ -135,7 +135,7 @@ fn source_command(value: &Value) -> Result<Command, Fault> {
         sequence,
         action,
         track,
-        separate,
+        tracks,
         duration,
         payload,
     ] = list(value, 8)?
@@ -143,7 +143,13 @@ fn source_command(value: &Value) -> Result<Command, Fault> {
         return Err(Fault::Message);
     };
     let (generation, node, sequence) = (key(generation)?, key(node)?, key(sequence)?);
-    let separate = separate.as_bool().ok_or(Fault::Message)?;
+    let tracks = match tracks {
+        Value::Bool(false) => Tracks::Mp4,
+        Value::Bool(true) => Tracks::Separate,
+        Value::String(s) if s == "webm" => Tracks::Webm,
+        Value::String(s) if s == "webm-paired" => Tracks::WebmSeparate,
+        _ => return Err(Fault::Message),
+    };
     let duration = (!duration.is_null())
         .then(|| key(duration))
         .transpose()?
@@ -152,13 +158,13 @@ fn source_command(value: &Value) -> Result<Command, Fault> {
     if generation == 0
         || node == 0
         || sequence == 0
-        || track > u32::from(separate)
+        || track > u32::from(matches!(tracks, Tracks::Separate | Tracks::WebmSeparate))
         || duration == Some(0.)
     {
         return Err(Fault::Message);
     }
     let action = match (key(action)?, sequence) {
-        (0, 1) if !separate && duration.is_none() && payload.is_null() => Action::Open,
+        (0, 1) if tracks == Tracks::Mp4 && duration.is_none() && payload.is_null() => Action::Open,
         (_, 1) => return Err(Fault::Message),
         (1, _) => {
             let text = payload
@@ -180,7 +186,7 @@ fn source_command(value: &Value) -> Result<Command, Fault> {
         generation,
         key: node,
         sequence,
-        separate,
+        tracks,
         duration,
         action,
     })
@@ -278,15 +284,36 @@ impl Change {
             if admitted > 16 {
                 return Err(Fault::Message);
             }
-            let (id, url, body) = match list(row, 4)? {
-                [id, url] => (id, url, None),
+            let (id, url, body, range, cors) = match list(row, 4)? {
+                [id, read] if read.as_bool() == Some(false) => {
+                    fetch.push(Fetch::Read(key(id)?));
+                    continue;
+                }
+                [id, url] => (id, url, None, None, false),
+                [id, url, interval, policy] if policy.is_boolean() => {
+                    let range = if interval.is_null() {
+                        None
+                    } else {
+                        Some(
+                            orbita_web::ByteRange::parse(interval.as_str().ok_or(Fault::Message)?)
+                                .ok_or(Fault::Message)?,
+                        )
+                    };
+                    (
+                        id,
+                        url,
+                        None,
+                        range,
+                        policy.as_bool().ok_or(Fault::Message)?,
+                    )
+                }
                 [id, url, mime, data] => {
                     let body = orbita_web::Post::new(
                         mime.as_str().ok_or(Fault::Message)?,
                         text(data, orbita_web::POST_LIMIT)?,
                     )
                     .ok_or(Fault::Message)?;
-                    (id, url, Some(body))
+                    (id, url, Some(body), None, false)
                 }
                 _ => return Err(Fault::Message),
             };
@@ -294,6 +321,8 @@ impl Change {
                 id: key(id)?,
                 path: text(url, LIMIT)?,
                 body,
+                range,
+                cors,
             });
         }
         let mut routes = Vec::new();
@@ -375,7 +404,17 @@ mod tests {
         assert!(
             matches!(row(r#"[3,5,2,1,1,true,1200,"AAH/"]"#).unwrap().action,Action::Append(1,data) if data==[0,1,255])
         );
+        let opus = row(r#"[3,5,3,1,1,"webm-paired",null,"GkXfow=="]"#).unwrap();
+        assert!(matches!(opus.tracks, Tracks::WebmSeparate));
+        assert!(matches!(opus.action,Action::Append(1,bytes) if bytes==[26,69,223,163]));
+        let webm = row(r#"[3,5,2,1,0,"webm",1200,"GkXfow=="]"#).unwrap();
+        assert!(matches!(webm.tracks, Tracks::Webm));
+        assert!(matches!(webm.action, Action::Append(0, bytes) if bytes == [26,69,223,163]));
         for invalid in [
+            r#"[3,5,2,1,2,"webm-paired",1200,"GkXfow=="]"#,
+            r#"[3,5,2,1,1,"webm",1200,"GkXfow=="]"#,
+            r#"[3,5,1,0,0,"webm",null,null]"#,
+            r#"[3,5,2,1,0,"other",1200,"GkXfow=="]"#,
             "[0,5,1,0,0,false,null,null]",
             "[1,0,1,0,0,false,null,null]",
             "[1,5,2,0,0,false,null,null]",

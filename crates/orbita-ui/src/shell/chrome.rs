@@ -231,15 +231,26 @@ pub fn desktop_icons(d: &mut Desktop) {
         let sel = d.icons[i].selected;
         let h = d.ui.hover_t(rid, resp.hovered);
         let s = d.ui.anim(id2(rid, 1), if sel { 1.0 } else { 0.0 }, motion::FAST, Ease::Soft);
-        if s > 0.01 {
-            // `.ob-dicon.is-selected`: тонированное стекло, акцентная рамка.
-            d.ui.p.shadow(r, radius::XL, Shadow::new(0.0, 8.0, 24.0, -8.0, Color::hex(0x00000066).fade(s)));
-            d.ui.p.backdrop(r, radius::XL, blur::MD * d.ui.look.blur, 1.4);
-            d.ui.p.rect_ex(r, Radii::all(radius::XL), Paint::Solid(t.glass_fill_accent.fade(s)), 1.5, t.accent_line.fade(s));
-        } else if h > 0.01 {
-            d.ui.p.rect(r, radius::XL, Paint::Solid(t.glass_fill_strong.percent(0.7).fade(h)));
+        // Use the same thin refracting rim as the dock. Keep the layout,
+        // the marquee and the double-click target anchored to the cell.
+        let k = s + h * (1. - s) * 0.44;
+        if k > 0.01 {
+            let corner = radius::XL;
+            let card = r.inset((1. - k) * 1.8);
+            if s > 0.01 {
+                d.ui.p.shadow(card, corner, Shadow::new(0., 6., 18., -7., Color::hex(0x00081c4a).fade(s)));
+            }
+            let depth = d.ui.app_icons.depth * k;
+            let fill = t.glass_fill_strong.mix(t.glass_fill_accent, s).fade(k);
+            let light = Color::WHITE.with_alpha(fill.a);
+            d.ui.p.lens(card, corner, [fill.mix(light, 0.15 * depth), fill], depth);
+            if s > 0.01 {
+                d.ui.p.rect_ex(card, Radii::all(corner), Paint::Solid(Color::TRANSPARENT), 1., t.accent_line.fade(s));
+            }
         }
-        let icon_r = Rect::new(r.center().x-size*0.5, r.y + 10.0, size, size);
+        let original = Rect::new(r.center().x-size*0.5, r.y + 10.0, size, size);
+        let raised = original.inset(-0.022 * size * h);
+        let icon_r = crate::apps::icon_pack::pressed(&mut d.ui, rid, raised, resp.down);
         if let Some(photo) = d.desktop_files.previews.get(i) {
             d.ui.p.bitmap_card(icon_r,10.,t.surface_sunken,||Some(photo.clone()));
         } else {
@@ -248,15 +259,18 @@ pub fn desktop_icons(d: &mut Desktop) {
         }
         let name = d.ui.p.ellipsize(&text::LABEL_13, &d.icons[i].name, width-4.);
         let nw = math::min(d.ui.p.measure(&text::LABEL_13, &name) + 14.0, width+6.);
-        let nr = Rect::new(r.center().x - nw * 0.5, icon_r.bottom() + 4.0, nw, 20.0);
-        if s > 0.5 {
-            d.ui.p.rect(nr, 6., Paint::Solid(t.accent));
-            d.ui.p.text_in(nr, &text::LABEL_13, &name, t.on_accent, 0.5);
-        } else if d.design.workspace {
-            d.ui.p.rect(nr, 6., Paint::Solid(d.design.label_background));
-            d.ui.p.text_in(nr,&text::LABEL_13,&name,d.design.label_ink,0.5);
-        } else {
-            wallpaper_label(&mut d.ui, nr, &text::LABEL_13, &name);
+        let nr = Rect::new(r.center().x - nw * 0.5, original.bottom() + 4.0, nw, 20.0);
+        if s < 0.999 {
+            d.ui.p.push_opacity(1. - s);
+            if d.design.workspace {
+                d.ui.p.rect(nr,6.,Paint::Solid(d.design.label_background));
+                d.ui.p.text_in(nr,&text::LABEL_13,&name,d.design.label_ink,0.5);
+            } else {wallpaper_label(&mut d.ui,nr,&text::LABEL_13,&name);}
+            d.ui.p.pop_opacity();
+        }
+        if s > 0.001 {
+            d.ui.p.rect(nr, 6., Paint::Solid(t.accent.fade(s)));
+            d.ui.p.text_in(nr, &text::LABEL_13, &name, t.on_accent.fade(s), 0.5);
         }
     }
     if let Some(index) = d.ui.take_popup_result(menu) {
@@ -994,9 +1008,10 @@ pub fn launcher(d: &mut Desktop) {
     let top = if d.settings.bottom { 18. } else { TOPBAR_H + 12. };
     let foot = if d.settings.bottom { TOPBAR_H + 14. } else { f32::from(d.settings.dock_size)+46. };
     let max_h = (screen.h-top-foot).max(176.);
-    let count=if workspace{d.design.shortcuts.len()}else{d.skin.launcher.len()};
-    let rows = count.div_ceil(grid_cols).max(1) as f32;
-    let list_rows = count.div_ceil(list_cols) as f32;
+    d.prepare_android_menu();
+    let total = if workspace { d.design.shortcuts.len() } else { d.skin.launcher.len() + d.android_menu.len() };
+    let rows = total.div_ceil(grid_cols).max(1) as f32;
+    let list_rows = total.div_ceil(list_cols) as f32;
     let tile = (style.launcher_icon * d.ui.app_icons.scale.unwrap_or(1.))
         .min(wide / grid_cols as f32 - 24.).min(((max_h-150.)/rows-58.).max(42.));
     let icon = if list { 38. } else { tile.min(cell_w - 24.) };
@@ -1057,7 +1072,7 @@ pub fn launcher(d: &mut Desktop) {
     let gy = head.bottom()+8.;
     let viewport = Rect::new(panel.x+8., gy, panel.w-16., (panel.bottom()-gy-16.).max(1.));
     let mut launched = None;
-    let mut entries = [0usize; LAUNCH.len()];
+    let mut entries = [0usize; super::android_menu::CAPACITY];
     let mut shown = 0;
     if workspace {
         for (index,shortcut) in d.design.shortcuts.iter().enumerate() {
@@ -1075,6 +1090,7 @@ pub fn launcher(d: &mut Desktop) {
             shown += 1;
         }
     }
+    d.android_menu.append(&mut entries, &mut shown, &q);
     }
     let l = &mut d.launcher;
     if l.query != q {
@@ -1105,14 +1121,7 @@ pub fn launcher(d: &mut Desktop) {
             l.scroll = l.scroll.min(top).max(top+cell_h-viewport.h);
         }
         if resp.clicked {
-            let index=entries[l.selected];
-            launched=Some(if workspace {
-                let action=d.design.shortcuts[index].action;
-                (action.kind,action.arg)
-            } else {
-                let e=&LAUNCH[index];
-                (e.kind,e.arg)
-            });
+            launched = Some(entries[l.selected]);
         }
     }
     let offset = d.ui.scroll(id("launcher-scroll"), viewport, shown.div_ceil(cols) as f32 * cell_h, &mut l.scroll);
@@ -1125,7 +1134,7 @@ pub fn launcher(d: &mut Desktop) {
         let row = position / cols;
         let cell = Rect::new(gx + col as f32 * cell_w, gy + row as f32 * cell_h - offset, cell_w - 8.0, cell_h - 8.0);
         if cell.intersect(&viewport).is_empty() { continue; }
-        let key = id2(id("launch"), i as u64);
+        let key = d.android_menu.key(id("launch"), i);
         let r = if d.launcher.open && list == requested && visibility > 0.50 {
             d.ui.interact(key, cell)
         } else { Default::default() };
@@ -1147,23 +1156,20 @@ pub fn launcher(d: &mut Desktop) {
         let ir = if list { Rect::new(cell.x+12.,cell.center().y-icon*0.5,icon,icon) }
             else { Rect::new(cell.center().x-icon*0.5,cell.y+10.-h*2.,icon,icon) };
         let face = crate::apps::icon_pack::pressed(&mut d.ui, key, ir, r.down);
-        let (title,kind,arg)=if let Some(shortcut)=entry {
+        if let Some(shortcut)=entry {
             let e=&shortcut.action;
             if let Some(tile)=d.design.tile(d.settings.icon_style) {tile.draw(&mut d.ui,e.glyph,face);}
             else {workspace_icon(&mut d.ui,e,face);}
-            (shortcut.localized(language),e.kind,e.arg)
-        } else {
-            let e=&LAUNCH[i];
-            launch_icon(d,e,face);
-            (e.localized(language,&locale),e.kind,e.arg)
-        };
+        } else {d.draw_menu_icon(i,face);}
+        let title=if workspace {d.design.shortcuts[i].localized(language)}
+            else {d.android_menu.title(i, language, &locale)};
         let lr = if list { Rect::new(ir.right()+14.,cell.y,cell.w-76.,cell.h) }
             else { Rect::new(cell.x,ir.bottom()+10.,cell.w,20.) };
         let label = d.ui.p.ellipsize(&text::LABEL_MD,title,lr.w);
         d.ui.p.text_in(lr,&text::LABEL_MD,&label,t.ink,if list {0.} else {0.5});
         d.ui.p.pop_transform();
         if r.clicked {
-            launched = Some((kind, arg));
+            launched = Some(i);
         }
         if r.hovered {
             d.ui.cursor = CursorKind::Hand;
@@ -1182,9 +1188,18 @@ pub fn launcher(d: &mut Desktop) {
     if bg.clicked && !panel.contains(d.ui.mouse) {
         d.launcher.open = false;
     }
-    if let Some((kind, arg)) = launched.filter(|_| d.launcher.open) {
+    if let Some(item) = launched.filter(|_| d.launcher.open) {
         d.launcher.open = false;
         d.ui.focus = None;
+        let (kind,arg) = if workspace {
+            let action=d.design.shortcuts[item].action;
+            (action.kind,action.arg)
+        } else if let Some(entry)=LAUNCH.get(item) {
+            (entry.kind,entry.arg)
+        } else {
+            d.open_android_review(item);
+            return;
+        };
         let package = match (kind,arg) {
             (AppKind::About,None) => Some("about"),
             (AppKind::Monitor,None) => Some("monitor"),

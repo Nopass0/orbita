@@ -28,6 +28,17 @@ fn size(style: tokens::TextStyle, n: f32) -> tokens::TextStyle {
     }
 }
 
+/// On a high-contrast photo, keep small calendar figures separated from
+/// the image. Use the tile's final rectangle, not its animated clip or the
+/// touch point. No allocation, extra blur, or GPU readback per frame.
+fn legible_plate_opacity(alpha: f32, tint: f32, samples: (u8, u8), strength: f32) -> f32 {
+    let (mean, span) = samples;
+    let distance = (tint - f32::from(mean) / 255.).abs();
+    let busy = (f32::from(span) / 255. - 0.18).max(0.);
+    let boost = ((distance - 0.40).max(0.) * 0.94 + busy * 0.42).min(0.65);
+    alpha + (1. - alpha) * strength * boost
+}
+
 fn dial(ui: &mut Ui, r: Rect, c: WallClock) {
     let t = ui.theme;
     let radius = r.w.min(r.h) * 0.465;
@@ -225,11 +236,21 @@ impl Desktop {
             digital(&mut self.ui, r, time, &day);
             return;
         };
-        let fill = self.ui.theme.surface_raised.with_alpha(style.widget_opacity);
+        let surface = self.ui.theme.surface_raised;
         let row = r.center_box(side * slots as f32 + gap * (slots - 1) as f32, side);
         for i in 0..slots {
             let action = self.skin.widgets[i];
             let tile = Rect::new(row.x + (side + gap) * i as f32, row.y, side, side);
+            let mut opacity = style.widget_opacity;
+            if style.wallpaper_contrast > 0. && opacity < 1.
+                && let Some(image) = &self.ui.p.frame().bitmap_background
+            {
+                opacity = legible_plate_opacity(
+                    opacity, surface.luma(), image.label_luma(self.ui.screen(), tile),
+                    style.wallpaper_contrast,
+                );
+            }
+            let fill = surface.with_alpha(opacity);
             let key = id2(id("home-widget"), action as u64);
             let hit = self.ui.interact(key, tile);
             let progress = self.ui.hover_t(key, hit.down);
@@ -259,6 +280,17 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn photographic_contrast_respects_custom_flat_plates_and_never_overflows() {
+        assert_eq!(legible_plate_opacity(0.48, 1., (5, 212), 0.), 0.48);
+        assert_eq!(legible_plate_opacity(0.48, 1., (200, 24), 1.), 0.48);
+        assert_eq!(legible_plate_opacity(1., 1., (0, 255), 1.), 1.);
+        let leaves = legible_plate_opacity(0.48, 1., (65, 176), 0.82);
+        assert!((0.66..0.77).contains(&leaves));
+        let snow = legible_plate_opacity(0.48, 0., (190, 176), 0.82);
+        assert!((leaves - snow).abs() < 0.001);
+    }
+
     #[test]
     fn calendar_uses_local_monday_and_real_month_length() {
         let leap = WallClock {

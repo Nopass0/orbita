@@ -16,6 +16,7 @@
 
 extern crate alloc;
 
+mod accessory;
 mod filtered_field;
 mod liquid;
 mod spectrum;
@@ -739,6 +740,17 @@ impl Ui {
         self.tooltip = None;
     }
 
+    /// End any pointer transaction when a system event changes the
+    /// surface under a finger. A button sampled in this same frame also
+    /// belongs to the old surface. Wait for a new physical press.
+    pub(crate) fn interrupt_contact(&mut self) {
+        self.active = None;
+        self.hot = None;
+        self.prev_buttons = self.input.buttons;
+        self.last_click = None;
+        self.previous_click = None;
+    }
+
     /// Левая кнопка нажата в этом кадре.
     pub fn left_pressed(&self) -> bool {
         self.input.buttons.has(MouseButtons::LEFT) && !self.prev_buttons.has(MouseButtons::LEFT)
@@ -1402,6 +1414,12 @@ impl Ui {
         self.field_content(id, r, edit, placeholder, icon, true, None, Some((offset, limit)))
     }
 
+    /// Inline search with the same caret, selection and clear target as
+    /// a framed field. The calling surface supplies the dynamic glass.
+    pub(crate) fn inline_search(&mut self, id: Id, r: Rect, edit: &mut TextEdit, placeholder: &str) -> Resp {
+        self.field_content(id, r, edit, placeholder, Some(Icon::ISearch), false, None, None)
+    }
+
     fn field_content(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str, icon:Option<Icon>, framed:bool,
         filter:Option<&mut filtered_field::Filter<'_>>, scrolling: Option<(&mut f32, usize)>) -> Resp {
         let search = icon == Some(Icon::ISearch);
@@ -1791,6 +1809,11 @@ impl Ui {
         if !touching && glide { self.anims.mark_active(); }
         if touching || glide { self.touch_scroll=Some(s); }
         true
+    }
+
+    /// An old offset cannot be interpolated into unrelated search results.
+    pub(crate) fn reset_scroll(&mut self, id: Id) {
+        self.anims.remove(id2(id, 0x5c));
     }
 
     /// Вертикальная прокрутка: обрабатывает колесо над `viewport` и

@@ -1,8 +1,12 @@
 // One attached MediaSource, with either an interleaved movie or a pair
-// of separate fMP4 tracks. Only fetch supplies bytes to the source.
+// of separate fMP4 tracks, or a WebM header followed by two Clusters.
+// Only fetch supplies bytes to the source.
 (() => {
     const video = document.getElementById("screenvideo");
-    const paired = video.getAttribute("data-tracks") === "paired";
+    const splitWebm = video.getAttribute("data-tracks") === "webm-paired";
+    const paired = splitWebm || video.getAttribute("data-tracks") === "paired";
+    const ranged = video.getAttribute("data-tracks") === "ranged";
+    const webm = splitWebm || video.getAttribute("data-tracks") === "webm";
     const source = window.segments = new MediaSource();
     const url = URL.createObjectURL(source);
     const status = document.getElementById("status");
@@ -22,17 +26,52 @@
             buffer.appendBuffer(data);
         });
     }
+    async function interval(buffer, last) {
+        const edge = Number(video.getAttribute("data-edge"));
+        const total = Number(video.getAttribute("data-total"));
+        const start = last ? edge : 0;
+        const stop = last ? total : edge;
+        const range = last ? "bytes=" + start + "-" : "bytes=0-" + (stop - 1);
+        const response = await fetch("/reel.mp4", {headers: {Range: range}});
+        if (response.status !== 206 ||
+            response.headers.get("Content-Range") !== "bytes " + start + "-" + (stop - 1) + "/" + total ||
+            Number(response.headers.get("Content-Length")) !== stop - start) {
+            throw new Error("Expected a partial response");
+        }
+        let count = 0, bytes = 0;
+        for await (const chunk of response.body) {
+            bytes += chunk.length;
+            await append(buffer, chunk);
+            count++;
+        }
+        if (!response.bodyUsed || response.body.locked || bytes !== stop - start || (!last && count < 2)) {
+            throw new Error("Partial body");
+        }
+    }
     async function load() {
         URL.revokeObjectURL(url);
-        const videoType = paired ? 'video/mp4; codecs="avc1.64000a"' :
+        const videoType = splitWebm ? 'video/webm; codecs="vp9"' :
+                          webm ? 'video/webm; codecs="vp9,opus"' : paired ? 'video/mp4; codecs="avc1.64000a"' :
                                    'video/mp4; codecs="avc1.64000a,mp4a.40.2"';
-        const audioType = 'audio/mp4; codecs="mp4a.40.2"';
+        const audioType = splitWebm ? 'audio/webm; codecs="opus"' : 'audio/mp4; codecs="mp4a.40.2"';
         if (!MediaSource.isTypeSupported(videoType) ||
-            !MediaSource.isTypeSupported(audioType)) throw new Error("codec");
+            (paired && !MediaSource.isTypeSupported(audioType))) throw new Error("codec");
         source.duration = 2;
         const picture = source.addSourceBuffer(videoType);
         const sound = paired ? source.addSourceBuffer(audioType) : null;
-        if (paired) {
+        if (splitWebm) {
+            const [v, a] = await Promise.all([read("/webm/video-1"), read("/webm/audio-1")]);
+            await Promise.all([append(picture, v), append(sound, a)]);
+        } else if (webm) {
+            await append(picture, await read("/webm/init"));
+            if (picture.buffered.length) throw new Error("metadata without frames");
+            const first = await read("/webm/cluster-1");
+            await append(picture, new Uint8Array(first, 0, 3));
+            if (picture.buffered.length) throw new Error("short Cluster");
+            await append(picture, new DataView(first, 3));
+        } else if (ranged) {
+            await interval(picture, false);
+        } else if (paired) {
             const init = await Promise.all([read("/dash/init-0.m4s"), read("/dash/init-1.m4s")]);
             await Promise.all([append(picture, init[0]), append(sound, init[1])]);
             await append(picture, await read("/dash/part-0-1.m4s"));
@@ -46,12 +85,21 @@
             await append(picture, new DataView(first, 5));
         }
         const edge = picture.buffered.end(0);
-        if (!video.paused || (paired ? edge !== 1 : edge < 0.66 || edge > 0.70) ||
+        const firstGroup = webm ? edge > 0.94 && edge < 1.03 :
+                             paired ? edge === 1 : edge >= 0.66 && edge <= 0.70;
+        if (!video.paused || !firstGroup ||
             video.buffered.end(0) !== edge ||
             source.activeSourceBuffers.length !== (paired ? 2 : 1)) throw new Error("buffer");
         status.textContent = "First frames ready";
         await fetch("/studio-buffering");
-        if (paired) {
+        if (splitWebm) {
+            const [v, a] = await Promise.all([read("/webm/video-2"), read("/webm/audio-2")]);
+            await Promise.all([append(sound, a), append(picture, v)]);
+        } else if (webm) {
+            await append(picture, await read("/webm/cluster-2"));
+        } else if (ranged) {
+            await interval(picture, true);
+        } else if (paired) {
             await append(picture, await read("/dash/part-0-2.m4s"));
             await append(sound, await read("/dash/part-1-3.m4s"));
         } else {

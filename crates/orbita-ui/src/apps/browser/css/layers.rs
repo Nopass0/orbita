@@ -8,6 +8,7 @@ const MAX_DEPTH: usize = 12;
 pub(super) type Id = u16;
 
 struct Layer {
+    scope: u16,
     name: String,
     parent: Option<Id>,
     depth: usize,
@@ -15,7 +16,7 @@ struct Layer {
 }
 
 #[derive(Default)]
-pub(super) struct Layers(Vec<Layer>);
+pub(super) struct Layers(Vec<Layer>, u16);
 
 fn identifier(name: &str) -> bool {
     !name.is_empty()
@@ -31,6 +32,10 @@ fn identifier(name: &str) -> bool {
 }
 
 impl Layers {
+    pub fn begin(&mut self, scope: u16) {
+        self.1 = scope;
+    }
+
     pub fn register(&mut self, mut parent: Option<Id>, path: &str) -> Option<Id> {
         if path.len() > 512 || (!path.is_empty() && !path.split('.').all(identifier)) {
             return None;
@@ -40,7 +45,7 @@ impl Layers {
                 && let Some(index) = self
                     .0
                     .iter()
-                    .position(|e| e.parent == parent && e.name == name)
+                    .position(|e| e.scope == self.1 && e.parent == parent && e.name == name)
             {
                 parent = Some(index as Id);
                 continue;
@@ -51,6 +56,7 @@ impl Layers {
             }
             let id = self.0.len() as Id;
             self.0.push(Layer {
+                scope: self.1,
                 name: name.into(),
                 parent,
                 depth,

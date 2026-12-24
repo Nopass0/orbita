@@ -37,11 +37,7 @@ impl Tab {
                 .translate(translate)
         };
         let t = ui.theme;
-        let canvas = doc.boxes.iter().take(2).find_map(|e| {
-            matches!(doc.tree.nodes[e.node].tag.as_str(), "body" | "html")
-                .then_some(e.decor.fill)
-                .flatten()
-        });
+        let canvas = Layout::canvas(doc).and_then(|i| doc.boxes[i].decor.fill);
         if let Some(fill) = canvas {
             ui.p.rect(pane, 0., fill);
         }

@@ -27,7 +27,7 @@ function runTimers() {
 class Headers {
     constructor(values=[]) {
         this._m=new Map();
-        for (const [k,v] of (values[Symbol.iterator]?values:Object.entries(values))) this.set(k,v);
+        for (const [k,v] of (values[Symbol.iterator]?values:Object.entries(values))) this.append(k,v);
     }
     set(k,v) {
         const key=string(k).toLowerCase(),value=string(v);
@@ -49,31 +49,52 @@ class Response {
     constructor(body=null,init={}) {
         this.status=init.status ?? 200;
         this.statusText=string(init.statusText??"");
+        this.type=init.type??"default";
         this.ok=this.status>=200 && this.status<300;
         this.url=init.url || "";
         this.headers=new Headers(init.headers);
-        this.bodyUsed=false;
-        this._empty=body==null;
-        this._text=body==null?"":typeof body==="string"?body:null;
-        this._bytes=this._text===null?dataPart(body).slice():null;
+        this._body=null;
+        if(body instanceof ReadableStream) {
+            if(body.locked || body._used) throw TypeError("Body already used");
+            this._body=body;
+        } else if(body!=null) {
+            this._body=memoryStream(typeof body==="string"?body:dataPart(body).slice());
+        }
         if (!this.headers.has("content-type")) {
             if (typeof body==="string") this.headers.set("content-type","text/plain;charset=UTF-8");
             else if(blobBytes.has(body) && body.type) this.headers.set("content-type",body.type);
         }
     }
-    _consume() {
-        if (this.bodyUsed) throw TypeError("Already read");
-        if (!this._empty) this.bodyUsed=true;
+    get body(){return this._body;}
+    get bodyUsed(){return !!this._body?._used;}
+    async _collect(text,report) {
+        if(!this.body) return text?"":new Uint8Array();
+        if(this.bodyUsed || this.body.locked) throw TypeError("Already read");
+        const chunks=[],decoder=text?new TextDecoder():null,reader=this.body.getReader();
+        let size=0;
+        try{
+            for(;;) {
+                const item=await reader.read();
+                if(item.done) break;
+                if(!(item.value instanceof Uint8Array)) throw TypeError("Expected bytes");
+                size+=item.value.byteLength;
+                if(size>2*1024*1024 || chunks.length>=128) throw RangeError("Response limit");
+                chunks.push(text?decoder.decode(item.value,{stream:true}):item.value);
+                if(report) report(size);
+            }
+        }catch(e) {
+            try{ await reader.cancel(e); }catch(_){}
+            throw e;
+        }finally{reader.releaseLock();}
+        if(text) return chunks.join("")+decoder.decode();
+        if(chunks.length===1 && chunks[0].byteLength===chunks[0].buffer.byteLength) return chunks[0];
+        const output=new Uint8Array(size);
+        let at=0;
+        for(const bytes of chunks) {output.set(bytes,at);at+=bytes.length;}
+        return output;
     }
-    async text() {
-        this._consume();
-        if (this._text!==null) return this._text.replace(/^\uFEFF/,"");
-        return new TextDecoder().decode(this._bytes);
-    }
-    async bytes() {
-        this._consume();
-        return this._bytes===null?encodeBytes(this._text):this._bytes.slice();
-    }
+    text(){return this._collect(true);}
+    bytes(){return this._collect(false);}
     async arrayBuffer() { return (await this.bytes()).buffer; }
     async blob() {
         const value=new Blob([],{type:this.headers.get("content-type")??""});
@@ -82,8 +103,10 @@ class Response {
     }
     async json() { return JSON.parse(await this.text()); }
     clone() {
-        if (this.bodyUsed) throw TypeError("Already read");
-        return new Response(this._empty?null:this._bytes??this._text,this);
+        if(this.bodyUsed || this.body?.locked) throw TypeError("Already read");
+        let copy=null;
+        if(this.body) [this._body,copy]=this.body.tee();
+        return new Response(copy,this);
     }
     static json(data,init={}) {
         const body=JSON.stringify(data);
@@ -102,10 +125,20 @@ class Request {
         this.body=init.body ?? resource?.body ?? null;
         this.bodyUsed=false;
         this.signal=init.signal ?? resource?.signal ?? null;
+        this.credentials=init.credentials??resource?.credentials??"same-origin";
+        this.mode=init.mode??resource?.mode??"cors";
+        if(!["omit","same-origin"].includes(this.credentials) || !["cors","same-origin"].includes(this.mode))
+            throw TypeError("Unsupported fetch policy");
         if (this.url.length>2048 || !["GET","POST"].includes(this.method))
             throw TypeError("Unsupported request");
         for (const [name,value] of this.headers) {
             if (name==="accept" && value==="*/*") continue;
+            if (name==="range" && this.method==="GET") {
+                const m=/^bytes=(\d+)-(\d*)$/i.exec(value);
+                if(!m || value.length>128 || !Number.isSafeInteger(+m[1]) ||
+                    (m[2] && (!Number.isSafeInteger(+m[2]) || +m[2]<+m[1]))) throw TypeError("Invalid byte range");
+                continue;
+            }
             if (name!=="content-type" || this.method!=="POST")
                 throw TypeError("Unsupported request header");
         }
@@ -152,18 +185,70 @@ function fetch(resource, init={}) {
         pending.set(id,{resolve,reject,signal,stop});
         const args=[id,req.url];
         if (req.method==="POST") args.push(req.headers.get("content-type"),req.body);
+        else if(req.headers.has("range") || req.mode==="cors")
+            args.push(req.headers.get("range"),req.mode==="cors");
         requests.push(args);
     });
 }
-function receive([id,status,url,mime,text,binary=false]) {
+const receiving=new Map();
+function deferredBody(id,signal,total) {
+    let controller,resolve,left=total;
+    const clear=()=>{
+        receiving.delete(id);
+        signal?.removeEventListener("abort",stop);
+        resolve?.();
+        resolve=null;
+    };
+    const stop=()=>{
+        if(!receiving.has(id)) return;
+        if(signal?.aborted) controller.error(signal.reason);
+        const i=requests.findIndex(row=>row[0]===id);
+        if(i>=0) requests.splice(i,1);
+        if(requests.length<32) requests.push([id]);
+        clear();
+    };
+    const accept=(status,data)=>{
+        try {
+            if(!resolve || !status) throw TypeError("Network error");
+            const buf=base64(data,5);
+            if(!buf.length || buf.length>left) throw TypeError("Truncated response");
+            left-=buf.length;
+            controller.enqueue(buf);
+            if(!left) {controller.close();clear();}
+            else {resolve();resolve=null;}
+        } catch(e){controller.error(e);stop();}
+    };
+    return new ReadableStream({
+        type:"bytes",
+        start(c) {
+            controller=c;
+            receiving.set(id,accept);
+            signal?.addEventListener("abort",stop,{once:true});
+            if(signal?.aborted) stop();
+        },
+        pull() {
+            if(!receiving.has(id)) return;
+            if(requests.length>=16) {stop();throw TypeError("Request limit");}
+            requests.push([id,false]);
+            return new Promise(done=>{resolve=done;});
+        },
+        cancel:stop
+    });
+}
+function receive([id,status,url,mime,text,binary=false,range=null,total=null,foreign=false,wire=null]) {
     const p=pending.get(id);
-    if (!p) return;
+    if(!p) {receiving.get(id)?.(status,text);return;}
     pending.delete(id);
     p.signal?.removeEventListener("abort",p.stop);
     if (!status) return p.reject(TypeError("Network error"));
     try {
-        const data=binary?base64(text,5):text;
-        p.resolve(new Response(data,{status,url,headers:{"content-type":mime}}));
+        const headers={"content-type":mime};
+        if(range) headers["content-range"]=range;
+        if(wire!=null) headers["content-length"]=string(wire);
+        const data=status===204 || status===304?null:
+            total>0 && text===""?deferredBody(id,p.signal,total):
+            binary?base64(text,5):text;
+        p.resolve(new Response(data,{status,url,headers,type:foreign?"cors":"basic"}));
     } catch(e) { p.reject(e); }
 }
 class XMLHttpRequest extends EventTarget {
@@ -174,33 +259,52 @@ class XMLHttpRequest extends EventTarget {
         if (!async || !["GET","POST"].includes(verb)) throw Error("NotSupportedError");
         this._run?.controller.abort();
         this._run={method:verb,headers:new Headers(),sent:false,controller:new AbortController()};
-        this._url=string(url); this.status=0; this._headers=null; this._ready(1);
+        this._url=string(url); this.status=0; this._headers=null;
+        this.response=null; this.responseText=""; this.responseURL="";
+        this._ready(1);
     }
     setRequestHeader(k,v) {
         if (!this._run || this._run.sent) throw Error("InvalidStateError");
-        this._run.headers.set(k,v);
+        this._run.headers.append(k,v);
     }
     send(data=null) {
         const run=this._run;
         if (!run || run.sent || this.readyState!==1) throw Error("InvalidStateError");
         run.sent=true;
         this.dispatchEvent(new Event("loadstart"));
-        fetch(this._url,{method:run.method,headers:run.headers,signal:run.controller.signal,body:run.method==="GET"?null:data})
+        fetch(this._url,{credentials:this.withCredentials?"include":"same-origin",method:run.method,headers:run.headers,signal:run.controller.signal,body:run.method==="GET"?null:data})
           .then(async response=>{
             if (this._run!==run) return;
             this.status=response.status; this.responseURL=response.url; this._headers=response.headers;
-            this._ready(2); this._ready(3);
+            this._ready(2);
+            if(this._run!==run) return;
+            this._ready(3);
             const kind=this.responseType;
-            const body=kind==="arraybuffer"?await response.arrayBuffer():
-                kind==="blob"?await response.blob():await response.text();
+            const total=Number(response.headers.get("content-length"));
+            const data=await response._collect(kind!=="arraybuffer" && kind!=="blob",loaded=>{
+                if(this._run!==run) return;
+                const event=new Event("progress");
+                Object.assign(event,{lengthComputable:total>0 && total>=loaded,loaded,total:Math.max(total,0)});
+                this.dispatchEvent(event);
+            });
+            let body=data;
+            if(kind==="arraybuffer") body=data.buffer;
+            if(kind==="blob"){
+                body=new Blob([],{type:this._headers.get("content-type")??""});
+                blobBytes.set(body,data);
+            }
             if (this._run!==run) return;
             this.responseText=typeof body==="string"?body:"";
             this.response=kind==="json"?safe(()=>JSON.parse(body))??null:body;
             this._ready(4); this.dispatchEvent(new Event("load"));
         }).catch(()=>{
             if (this._run!==run) return;
+            this.status=0; this._headers=null; this.response=null; this.responseText="";
             this._ready(4); this.dispatchEvent(new Event("error"));
         }).finally(()=>{if(this._run===run)this.dispatchEvent(new Event("loadend"));});
+    }
+    getAllResponseHeaders() {
+        return this._headers?Array.from(this._headers,([k,v])=>k+": "+v+"\r\n").join(""):"";
     }
     getResponseHeader(k) { return this._headers?.get(k) ?? null; }
     abort() {
@@ -255,8 +359,51 @@ class FormData extends URLSearchParams {
         }
     }
 }
+// One navigator per global. A resize or language change updates its backing
+// state, not the identity observed by libraries that cache navigator.
+let languages, handset=false;
+const brands=Object.freeze([Object.freeze({brand:"Orbita",version:"1"})]);
+const hints=Object.freeze({
+    brands,
+    get mobile(){return handset;},
+    platform:"Orbita",
+    toJSON(){return {brands,mobile:handset,platform:"Orbita"};},
+    // No device model, architecture, build id or hardware identifiers.
+    async getHighEntropyValues(keys) {
+        if (!Array.isArray(keys)) throw new TypeError("Expected hints");
+        return this.toJSON();
+    }
+});
+function setClient(view) {
+    const first=!languages;
+    const lang=view[5] || "en", region=view[11];
+    const primary=region ? lang+"-"+region : lang;
+    handset=!!view[3];
+    const changed=first || languages[0]!==primary;
+    if (changed) {
+        languages=Object.freeze(region?[primary,lang]:[lang]);
+    }
+    if (first) {
+        const secure=win.location.protocol==="https:";
+        const navigator={
+            get userAgent(){return "Mozilla/5.0 (Orbita"+(handset?"; Mobile":"")+") Orbita/1.0";},
+            get appVersion(){return this.userAgent.slice(8);},
+            get language(){return languages[0];},
+            get languages(){return languages;},
+            get maxTouchPoints(){return handset?5:0;},
+            platform:"Orbita",appCodeName:"Mozilla",appName:"Netscape",product:"Gecko",
+            vendor:"Orbita",cookieEnabled:false,hardwareConcurrency:1,
+            javaEnabled(){return false;}
+        };
+        if(secure) Object.defineProperty(navigator,"userAgentData",{value:hints,enumerable:true});
+        Object.defineProperties(win,{
+            navigator:{value:navigator,enumerable:true},
+            isSecureContext:{value:secure,enumerable:true}
+        });
+    } else if(changed) win.dispatchEvent(new Event("languagechange"));
+}
 function resize(view, rects) {
-    const change=env.length && env.slice(0,7).some((n,i)=>n!==view[i]);
+    const change=env.length && env.slice(0,7).some((n,i)=>i!==5 && n!==view[i]);
     const scrolled=env.length && (env[7]||0)!==(view[7]||0);
     win.scrollX=win.pageXOffset=0;
     win.scrollY=win.pageYOffset=view[7]||0;
@@ -280,9 +427,8 @@ function resize(view, rects) {
     win.outerWidth=view[0]; win.outerHeight=view[1];
     if (!win.screen || change) {
         win.screen={width:view[0],height:view[1],availWidth:view[0],availHeight:view[1]};
-        win.navigator={userAgent:"Mozilla/5.0 (Orbita) Orbita/1.0",language:view[5],languages:[view[5]],
-            platform:"Orbita",maxTouchPoints:view[3]?5:0};
     }
+    setClient(view);
     scheduleLayout(!rects && scrolled);
     if (scrolled) doc.dispatchEvent(new Event("scroll",{bubbles:true}));
     if (change) {

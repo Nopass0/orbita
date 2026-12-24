@@ -2,7 +2,7 @@
 //! coming from an APK is bounded plain text, never markup or a shell path.
 use super::*;
 
-fn text_line(ui: &mut Ui, rect: Rect, font: &TextStyle, value: &str, color: Color, align: f32) {
+pub(super) fn text_line(ui: &mut Ui, rect: Rect, font: &TextStyle, value: &str, color: Color, align: f32) {
     let text = ui.p.ellipsize(font, value, rect.w.max(1.));
     ui.p.text_in(rect, font, &text, color, align);
 }
@@ -414,6 +414,8 @@ pub(super) fn list(
 pub(super) enum Sheet<'a> {
     Package {
         package: &'a Package,
+        source: &'a str,
+        logo: Option<&'a icon_pack::Tile>,
         installed: bool,
         deleting: bool,
     },
@@ -434,9 +436,11 @@ pub(super) fn review(
     let t = cx.ui.theme;
     let s = cx.ui.views.packages;
     let l = cx.settings.language;
-    let (info, size, installed, deleting, unsupported, source) = match sheet {
+    let (info, size, installed, deleting, unsupported, source, logo, metadata) = match sheet {
         Sheet::Package {
             package,
+            source,
+            logo,
             installed,
             deleting,
         } => (
@@ -445,21 +449,36 @@ pub(super) fn review(
             installed,
             deleting,
             package.compatible().err(),
-            None,
+            source,
+            logo,
+            false,
         ),
-        Sheet::Manifest { info, size, source } => {
-            (info, size, false, false, Some(Error::Limit), Some(source))
-        }
+        Sheet::Manifest { info, size, source } => (
+            info,
+            size,
+            false,
+            false,
+            Some(Error::Limit),
+            source,
+            None,
+            true,
+        ),
     };
     let controls = Rect::new(r.x, r.bottom() - s.control, r.w, s.control);
     let note = Rect::new(r.x, controls.y - 67., r.w, 58.);
     let content = Rect::new(r.x, r.y, r.w, (note.y - r.y - s.gap).max(1.));
     let count = info.permissions.len();
-    let extras = if source.is_some() {
-        2 + info.abis.len() + info.activities.len() + info.components.len()
-    } else {
-        0
-    };
+    let extras = 1
+        + usize::from(s.facts.contains(3) && info.launcher_alias.is_some())
+        + usize::from(metadata)
+        + if unsupported.is_some() {
+            1 + info.diagnostics.len()
+                + info.abis.len()
+                + info.activities.len()
+                + info.components.len()
+        } else {
+            0
+        };
     let n = s.facts.iter().count() + count + extras;
     let h = s.icon + 34. + s.gap + s.fact * n as f32 + 18.;
     let offset = cx.ui.scroll(cx.id("android-sheet"), content, h, scroll);
@@ -472,7 +491,11 @@ pub(super) fn review(
         Paint::linear(125., s.sheet(t).mix(t.accent, 0.09), s.sheet(t)),
     );
     let mark = Rect::new(card.x + 15., card.y + 17., s.icon, s.icon);
-    symbol(cx.ui, mark, Icon::IArchive, t.accent_text);
+    if let Some(tile) = logo.filter(|_| s.apk_icon) {
+        icon_pack::custom(cx.ui, mark, tile.clone());
+    } else {
+        symbol(cx.ui, mark, Icon::IArchive, t.accent_text);
+    }
     let title = Rect::new(
         mark.right() + 13.,
         card.center().y - 26.,
@@ -497,7 +520,7 @@ pub(super) fn review(
     cx.ui.p.rect(panel, s.radius, Paint::Solid(s.sheet(t)));
     let mut row = Rect::new(panel.x + 14., panel.y + 8., panel.w - 28., s.fact);
     let level = |v: Option<u32>| v.map_or_else(|| String::from("—"), |n| format!("{n}"));
-    if let Some(path) = source {
+    if metadata {
         text_line(
             cx.ui,
             row,
@@ -507,10 +530,10 @@ pub(super) fn review(
             0.,
         );
         row.y += s.fact;
-        let source = format!("{} · {path}", l.text("Файл", "File"));
-        text_line(cx.ui, row, &text::MONO_SM, &source, t.ink_muted, 0.);
-        row.y += s.fact;
     }
+    let source = format!("{} · {source}", l.text("Файл", "File"));
+    text_line(cx.ui, row, &text::MONO_SM, &source, t.ink_muted, 0.);
+    row.y += s.fact;
     let mut permissions = 0;
     for fact in s.facts.iter() {
         let (key, value) = match fact {
@@ -580,7 +603,41 @@ pub(super) fn review(
             1.,
         );
         row.y += s.fact;
-        if fact == 2 && source.is_some() {
+        if fact == 3
+            && let Some(alias) = &info.launcher_alias
+        {
+            let label = l.text("Ярлык", "Alias");
+            let short = alias.rsplit('.').next().unwrap_or(alias);
+            text_line(
+                cx.ui,
+                row,
+                &text::BODY_SM,
+                &format!("{label} · {short}"),
+                t.ink_muted,
+                0.,
+            );
+            row.y += s.fact;
+        }
+        if fact == 2 && unsupported.is_some() {
+            text_line(
+                cx.ui,
+                row,
+                &text::LABEL_MD,
+                l.text(
+                    "Заголовки без проверки подписи",
+                    "Unverified header previews",
+                ),
+                t.ink,
+                0.,
+            );
+            row.y += s.fact;
+            for diagnostic in &info.diagnostics {
+                if !row.intersect(&content).is_empty() {
+                    let value = diagnostic.text(l == Language::Russian);
+                    text_line(cx.ui, row, &text::MONO_SM, &value, t.ink_muted, 0.);
+                }
+                row.y += s.fact;
+            }
             let details = info
                 .abis
                 .iter()
@@ -623,7 +680,7 @@ pub(super) fn review(
             ),
             t.danger,
         )
-    } else if source.is_some() {
+    } else if metadata {
         (
             l.text("Только просмотр", "View only"),
             l.text(

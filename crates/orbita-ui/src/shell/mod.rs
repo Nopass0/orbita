@@ -38,6 +38,7 @@ use crate::tokens::{self, AccentChoice, ThemeMode, motion, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod accounts;
+mod android_menu;
 pub mod chrome;
 mod calls;
 mod center_layout;
@@ -45,6 +46,7 @@ pub(crate) mod developer;
 pub(crate) mod sensors;
 mod desktop_files;
 pub(crate) mod monitors;
+mod modules;
 pub mod timezone;
 mod dock;
 pub(crate) mod skin;
@@ -462,11 +464,13 @@ pub struct Desktop {
     pub focused: Option<u64>,
     /// Лаунчер.
     pub launcher: LauncherState,
+    android_menu: android_menu::Catalog,
     phone: Option<phone::Phone>,
     scale_trial: Option<zoom::Trial>,
     /// Центр управления открыт.
     pub center_open: bool,
     center_layout: center_layout::CenterLayout,
+    modules: modules::Modules,
     calendar: bool,
     last_cursor: CursorKind,
     desktop_files: desktop_files::Directory,
@@ -618,9 +622,11 @@ impl Desktop {
             design,
             focused: None,
             phone: None, scale_trial: None,
+            android_menu: android_menu::Catalog::default(),
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default(), selected: 0, navigated: false, scroll: 0., query: String::new() },
             center_open: false,
             center_layout,
+            modules: modules::Modules::default(),
             calendar: false, last_cursor: CursorKind::Arrow,
             desktop_files, file_menu: None, file_tags: Default::default(),
             notices: Vec::new(),
@@ -764,7 +770,9 @@ impl Desktop {
             self.next_id += 1;
             return 0;
         }
-        let app = App::new(kind, arg, self.sys.as_mut());
+        let app = if kind == AppKind::Browser {
+            App::Browser(crate::apps::browser::BrowserApp::launch(arg,self.sys.as_mut(),&self.settings,self.phone.is_some()))
+        } else {App::new(kind,arg,self.sys.as_mut())};
         self.attach(kind, app, None)
     }
 
@@ -863,7 +871,13 @@ impl Desktop {
                     browser.freeze_media();
                     browser.cancel(self.sys.as_mut());
                 }
-                if let App::Video(video) = &mut w.app { video.suspend(true); }
+                if let App::Video(video) = &mut w.app {
+                    video.cancel_open();
+                    video.suspend(true);
+                }
+                if let App::Photos(photos) = &mut w.app {
+                    photos.cancel_read(true);
+                }
                 if let App::Terminal(terminal) = &mut w.app { terminal.cancel_programs(); }
                 self.audio.video(win_key(id, 0), None);
                 w.closing = true;
@@ -1154,6 +1168,7 @@ impl Desktop {
             return self.finish_surface(draw_cursor);
         }
         self.poll_ui_actions();
+        self.poll_modules();
         self.poll_developer(false);
         self.observe_devices(live);
         self.follow_rotation(false);
@@ -1174,7 +1189,10 @@ impl Desktop {
             ));
         }
 
-        let center_editor = self.center_layout.editor.is_some().then(||self.ui.hold_input());
+        // A live call can interrupt even the layout editor. Resume the
+        // draft when the user leaves Phone or when the call ends.
+        let center_editor = (self.center_layout.editor.is_some() && !self.call_in_foreground())
+            .then(|| self.ui.hold_input());
         let shield = self.route_panel() || center_editor.is_some();
         if !shield {
             self.global_shortcuts();
@@ -1257,7 +1275,7 @@ impl Desktop {
                 Request::PlayRecording(viewer, path) => self.play_recording(viewer, &path),
                 Request::Open(AppKind::Video, Some(path)) => {
                     let order = self.focused
-                        .map(|w| self.recording_order(w, &path))
+                        .map(|w| self.library_queue(w, &path))
                         .unwrap_or_default();
                     let target = self.open(AppKind::Video, Some(&path));
                     self.attach_queue(target, &path, order);
@@ -1306,19 +1324,8 @@ impl Desktop {
                         if let App::Browser(b)=&mut w.app {b.sync_profile(self.sys.as_mut(),forgotten);}
                     }
                 }
-                Request::Icon(kind, path) => {
-                    match self.ui.app_icons.install(self.sys.as_mut(), kind, &path) {
-                        Ok(()) => {
-                            let l=self.settings.language;
-                            let message=if path=="default" {l.text("Значок сброшен","Icon restored")} else {
-                                self.settings.look.icon_style=2;
-                                l.text("Значок установлен","Icon installed")
-                            };
-                            self.notify(Notice::new(message, kind.title_in(l), Status::Success));
-                        }
-                        Err(error) => self.notify(Notice::new("Значки", &error, Status::Danger)),
-                    }
-                }
+                Request::Icon(app, path) => self.assign_icon(app.into(), &path),
+                Request::FileIcon(kind, path) => self.assign_icon(crate::apps::icon_pack::Target::File(kind), &path),
                 Request::Locale(args) => self.apply_locale_command(&args),
                 Request::Layout(args) => self.apply_layout_command(&args),
                 Request::Wallpaper(path) => {
@@ -1329,6 +1336,7 @@ impl Desktop {
                 Request::Center(Some(controls)) => self.show_center(controls),
                 Request::Center(None) => self.center_open = false,
                 Request::CenterLayout(owner, args) => self.center_command(owner, &args),
+                Request::Module(owner,line) => self.module_command(owner,&line),
                 Request::Developer(owner,line) => self.developer_command(owner,&line),
                 Request::Devices(owner,line) => self.device_command(owner,&line),
                 Request::Mobile(action) => {
@@ -1470,6 +1478,24 @@ impl Desktop {
         self.stats.instances = f.instances.len();
         self.stats.batches = f.batches.iter().filter(|b| b.capture != 0).count();
         self.ui.p.frame()
+    }
+
+    fn assign_icon(&mut self, target: crate::apps::icon_pack::Target, path: &str) {
+        let l = self.settings.language;
+        match self.ui.app_icons.install(self.sys.as_mut(), target, path) {
+            Ok(()) => {
+                let message = if path == "default" {
+                    l.text("Значок сброшен", "Icon restored")
+                } else {
+                    if matches!(target, crate::apps::icon_pack::Target::App(_)) {
+                        self.settings.look.icon_style = 2;
+                    }
+                    l.text("Значок установлен", "Icon installed")
+                };
+                self.notify(Notice::new(message, target.title(l), Status::Success));
+            }
+            Err(error) => self.notify(Notice::new(l.text("Значки", "Icons"), &error, Status::Danger)),
+        }
     }
 
     fn apply_layout_command(&mut self, args: &str) {

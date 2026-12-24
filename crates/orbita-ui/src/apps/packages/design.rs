@@ -38,6 +38,7 @@ pub(crate) struct Design {
     pub(super) key_radius: f32,
     pub(super) column_gap: f32,
     pub(super) icon: f32,
+    pub(super) apk_icon: bool,
     pub(super) inset: f32,
     pub(super) gap: f32,
     pub(super) duration: f32,
@@ -133,6 +134,7 @@ impl Design {
                 8.
             },
             icon: c.px("--icon-size", 32, 60)?,
+            apk_icon: !c.has("--android-apk-icon") || c.count("--android-apk-icon", 0, 1)? == 1,
             inset: c.px("--content-inset", 8, 26)?,
             gap: c.px("--row-gap", 4, 18)?,
             duration: c.count("--transition-ms", 100, 500)? as f32 / 1000.,
@@ -228,6 +230,11 @@ mod tests {
             .join("\n");
         let parsed = Design::parse(HTML, &legacy).unwrap();
         assert_eq!(parsed.list_row_height, 50.);
+        assert!(parsed.apk_icon);
+        let preview = "--android-apk-icon: 1;";
+        let hidden = CSS.replace(preview, "--android-apk-icon: 0;");
+        assert!(!Design::parse(HTML, &hidden).unwrap().apk_icon);
+        assert!(Design::parse(HTML, &CSS.replace(preview, "--android-apk-icon: 2;")).is_err());
         assert_eq!((parsed.hold_seconds, parsed.toast_height), (0.5, 58.));
         assert_eq!(
             (

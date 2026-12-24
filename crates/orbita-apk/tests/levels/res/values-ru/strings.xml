@@ -1,0 +1,9 @@
+<resources>
+    <string name="title">Уровни</string>
+    <string name="touch">Выбрано на шкале</string>
+    <string name="program">Задано приложением</string>
+    <string name="stopped">Уровень</string>
+    <string name="dragging">Настройка</string>
+    <string name="reset">Сбросить</string>
+    <string name="limit">Лимит 10</string>
+</resources>

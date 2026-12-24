@@ -38,7 +38,12 @@ impl Forms {
         let form = &t.nodes[index];
         let button = t
             .index(submitter)
-            .filter(|i| *i > index && *i < form.end)
+            .filter(|i| {
+                *i > index
+                    && *i < form.end
+                    && t.nodes[*i].scope == form.scope
+                    && ancestor(t, *i, "form") == Some(index)
+            })
             .map(|i| &t.nodes[i]);
         let method = button
             .and_then(|n| n.attr("formmethod"))
@@ -69,6 +74,8 @@ impl Forms {
         for i in index + 1..form.end {
             let n = &t.nodes[i];
             if !matches!(n.tag.as_str(), "input" | "select" | "button" | "textarea")
+                || n.scope != form.scope
+                || ancestor(t, i, "form") != Some(index)
                 || n.has("disabled")
                 || ancestor(t, i, "fieldset").is_some_and(|j| t.nodes[j].has("disabled"))
             {

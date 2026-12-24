@@ -2,7 +2,7 @@
 //! same layout, including when a document reorders or hides a group.
 use super::*;
 use crate::{
-    apps::{AppKind, ShellDesign, draw_app_icon},
+    apps::{AppKind, ShellDesign, draw_app_icon, icon_pack::{Target, documents}},
     shell::timezone::{NightHours, hh_mm},
     ui::MenuItem,
 };
@@ -385,30 +385,39 @@ impl SettingsApp {
                     let top = y + 3. * m.line() + 5.;
                     let first = Rect::new(g.x + 14., top, g.w - 28., m.touch);
                     let tile = first.center_box(28., 28.);
-                    draw_app_icon(
-                        cx.ui,
-                        AppKind::ALL[self.icon_app],
-                        Rect {
-                            x: first.x + 4.,
-                            ..tile
-                        },
-                        false,
-                    );
+                    let target = Target::all().nth(self.icon_app).unwrap_or(Target::App(AppKind::Files));
+                    let preview = Rect {x: first.x + 4., ..tile};
+                    match target {
+                        Target::App(app) => draw_app_icon(cx.ui, app, preview, false),
+                        Target::File(kind) => documents::paint(cx.ui, kind, "", preview, cx.ui.theme.ink),
+                    }
                     let menu = Rect {
                         x: first.x + 46.,
                         w: first.w - 46.,
                         ..first
                     };
-                    let names = AppKind::ALL.map(|kind| kind.title_in(lang));
-                    if let Some(index) = cx.ui.select(id2(key, 1), menu, &names, self.icon_app) {
+                    if let Some(index) = cx.ui.select_generated(
+                        id2(key, 1), menu, target.title(lang), false, |_| {
+                            Target::all().map(|item| {
+                                let title = item.title(lang);
+                                let row = match item {
+                                    Target::App(_) => MenuItem::new(title, Some(item.glyph())),
+                                    Target::File(_) => MenuItem::new(
+                                        &format!("{} · {title}", lang.text("Файл","File")),
+                                        Some(item.glyph()),
+                                    ),
+                                };
+                                row.checked(item == target)
+                            }).collect()
+                        },
+                    ) {
                         self.icon_app = index;
                     }
-                    let app = AppKind::ALL[self.icon_app];
                     let library = Rect::new(first.x, first.bottom() + 10., first.w, m.touch);
                     let current = cx
                         .ui
                         .app_icons
-                        .installed(app)
+                        .installed(target)
                         .map(alloc::string::String::from);
                     let default = lang.text("Стандартный значок", "Default icon");
                     let label = match current.as_deref() {
@@ -421,7 +430,7 @@ impl SettingsApp {
                             .select_generated(id2(key, 4), library, label, false, |ui| {
                                 self.icon_choices = ui.app_icons.names();
                                 core::iter::once(
-                                    MenuItem::new(default, Some(app.glyph()))
+                                    MenuItem::new(default, Some(target.glyph()))
                                         .checked(current.is_none()),
                                 )
                                 .chain(self.icon_choices.iter().map(|name| {
@@ -433,9 +442,9 @@ impl SettingsApp {
                             })
                     {
                         if row == 0 {
-                            cx.requests.push(Request::Icon(app, "default".into()));
+                            cx.requests.push(target.request("default".into()));
                         } else if let Some(name) = self.icon_choices.get(row - 1) {
-                            cx.requests.push(Request::Icon(app, format!("@{name}")));
+                            cx.requests.push(target.request(format!("@{name}")));
                         }
                     }
                     let input = Rect::new(first.x, library.bottom() + 10., first.w - 112., m.touch);

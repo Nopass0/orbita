@@ -116,7 +116,11 @@ class Blob {
         blobBytes.set(result,blobBytes.get(this).slice(start,end));
         return result;
     }
-    async text(){return new TextDecoder().decode(blobBytes.get(this));}
+    stream(){return memoryStream(blobBytes.get(this));}
+    async text(){
+        const bytes=blobBytes.get(this);
+        return bytes.length<=binaryLimit ? new TextDecoder().decode(bytes) : new Response(this.stream()).text();
+    }
     async bytes(){return blobBytes.get(this).slice();}
     async arrayBuffer(){return blobBytes.get(this).slice().buffer;}
     get [Symbol.toStringTag](){return "Blob";}

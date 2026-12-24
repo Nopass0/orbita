@@ -17,6 +17,12 @@ const EVENT_LIMIT: usize = 16_384;
 #[derive(Default)]
 pub(super) struct Node {
     pub key: u32,
+    /// The index of the shadow host owning the node's logical tree.
+    /// Index zero is reserved for the document. The native renderer
+    /// infers it from ancestry, never from a page-supplied index.
+    pub scope: u16,
+    pub host: bool,
+    pub assigned: bool,
     pub tag: String,
     pub text: String,
     pub attrs: Vec<(String, String)>,
@@ -48,8 +54,18 @@ impl Node {
         self.get("class").split_ascii_whitespace()
     }
 
+    /// HTML style elements and stylesheet links only opt into CSS when
+    /// type is missing, empty, or an ASCII case-insensitive text/css.
+    pub fn css_enabled(&self) -> bool {
+        !self.has("disabled")
+            && self
+                .attr("type")
+                .is_none_or(|ty| ty.is_empty() || ty.eq_ignore_ascii_case("text/css"))
+    }
+
     pub fn script(&self) -> bool {
         self.tag == "script"
+            && self.scope == 0
             && matches!(
                 self.get("type")
                     .trim()
@@ -71,6 +87,31 @@ impl Node {
 pub(super) struct Tree {
     pub nodes: Vec<Node>,
     pub body: usize,
+}
+
+fn shadow_host(tag: &str) -> bool {
+    tag.contains('-')
+        || matches!(
+            tag,
+            "article"
+                | "aside"
+                | "blockquote"
+                | "body"
+                | "div"
+                | "footer"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "header"
+                | "main"
+                | "nav"
+                | "p"
+                | "section"
+                | "span"
+        )
 }
 
 fn void(tag: &str) -> bool {
@@ -429,11 +470,11 @@ impl Tree {
     /// The first base[href] may move relative requests within the response
     /// origin only. A local document cannot opt itself into web access.
     pub fn base<'a>(&self, page: &'a str) -> alloc::borrow::Cow<'a, str> {
-        let Some(raw) = self
-            .nodes
-            .iter()
-            .find_map(|n| (n.tag == "base").then(|| n.attr("href")).flatten())
-        else {
+        let Some(raw) = self.nodes.iter().find_map(|n| {
+            (n.scope == 0 && n.tag == "base")
+                .then(|| n.attr("href"))
+                .flatten()
+        }) else {
             return alloc::borrow::Cow::Borrowed(page);
         };
         super::resources::same_origin(page, raw).map_or(
@@ -563,6 +604,18 @@ impl Tree {
         }
     }
 
+    /// Selectors in the light tree see the host, not its insertion slot.
+    /// Layout, inheritance, media visibility and hit testing continue to
+    /// use the composed parent stored on the node itself.
+    pub fn selector_parent(&self, i: usize) -> usize {
+        let n = &self.nodes[i];
+        if n.assigned {
+            usize::from(self.nodes[n.parent].scope)
+        } else {
+            n.parent
+        }
+    }
+
     pub fn children(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
         let mut i = index + 1;
         let end = self.nodes[index].end;
@@ -590,6 +643,12 @@ impl Tree {
     pub fn snapshot(&self) -> Result<String, Problem> {
         let mut result = String::from("[");
         for (index, n) in self.nodes.iter().enumerate() {
+            // Initialization accepts only the original light tree. A
+            // composed rendering snapshot cannot reconstruct the private
+            // JS graph and must never be rehydrated as document children.
+            if n.host || n.scope != 0 || n.assigned {
+                return Err(Problem::Invalid);
+            }
             let parent = if index == 0 {
                 0
             } else {
@@ -630,16 +689,27 @@ impl Tree {
                 .ok_or(Problem::Invalid)
         };
         for (i, row) in rows.iter().enumerate() {
-            let [key, parent, tag, attrs, text] =
+            let [key, parent, tag, attrs, text, flags @ ..] =
                 row.as_array().ok_or(Problem::Invalid)?.as_slice()
             else {
                 return Err(Problem::Invalid);
             };
+            // Only the two composition edges extend the ordinary row.
+            // A projection is valid only as a child of a real shadow slot.
+            let bits = match flags {
+                [] => 0,
+                [value] => u32_key(value)?,
+                _ => return Err(Problem::Invalid),
+            };
+            let host = bits & 1 != 0;
+            let assigned = bits & 2 != 0;
             let key = u32_key(key)?;
             let parent = u32_key(parent)?;
             let tag = tag.as_str().ok_or(Problem::Invalid)?;
             let text = text.as_str().ok_or(Problem::Invalid)?;
             if key == 0
+                || bits > 3
+                || (host && !shadow_host(tag))
                 || !seen.insert(key)
                 || (tag != "#text" && !tag_name(tag))
                 || tag.bytes().any(|b| b.is_ascii_uppercase())
@@ -662,6 +732,25 @@ impl Tree {
             {
                 return Err(Problem::Invalid);
             }
+            let scope = if let Some(&parent) = b.stack.last() {
+                let ancestor = &b.tree.nodes[parent];
+                if assigned {
+                    if ancestor.tag != "slot" || ancestor.scope == 0 {
+                        return Err(Problem::Invalid);
+                    }
+                    b.tree.nodes[usize::from(ancestor.scope)].scope
+                } else if ancestor.host {
+                    // Tree length is bounded by NODES.
+                    u16::try_from(parent).map_err(|_| Problem::Limit)?
+                } else {
+                    ancestor.scope
+                }
+            } else {
+                if assigned {
+                    return Err(Problem::Invalid);
+                }
+                0
+            };
             let attrs = attrs.as_array().ok_or(Problem::Invalid)?;
             if attrs.len() > ATTRS {
                 return Err(Problem::Limit);
@@ -681,6 +770,9 @@ impl Tree {
             b.add(
                 Node {
                     key,
+                    scope,
+                    host,
+                    assigned,
                     tag: tag.to_ascii_lowercase(),
                     attrs: parsed,
                     text: text.into(),
@@ -768,5 +860,62 @@ mod tests {
         assert!(Tree::parse(&format!("<p{attrs}>x")).is_err());
         let t = Tree::parse("<script>secret").unwrap();
         assert_eq!(t.contents(t.body), "");
+    }
+}
+
+#[cfg(test)]
+mod composition {
+    use super::*;
+    use serde_json::{Value, json};
+    fn rows() -> Vec<Value> {
+        vec![
+            json!([1, 0, "html", [], ""]),
+            json!([2, 1, "head", [], ""]),
+            json!([3, 1, "body", [], ""]),
+            json!([4, 3, "x-one", [], "", 1]),
+            json!([5, 4, "div", [], ""]),
+            json!([6, 5, "slot", [], ""]),
+            json!([7, 6, "x-two", [], "", 3]),
+            json!([8, 7, "button", [], ""]),
+            json!([9, 5, "base", [["href", "/other/"]], ""]),
+            json!([10, 5, "script", [], "window.bad=true"]),
+        ]
+    }
+    #[test]
+    fn projected_hosts_get_their_own_tree_without_global_metadata() {
+        let t = Tree::replace(&rows()).unwrap();
+        let outer = t.index(4).unwrap();
+        let inner = t.index(7).unwrap();
+        let slot = t.index(6).unwrap();
+        assert_eq!(usize::from(t.nodes[slot].scope), outer);
+        assert_eq!(t.nodes[inner].scope, 0);
+        assert!(t.nodes[inner].host && t.nodes[inner].assigned);
+        assert_eq!(t.nodes[inner].parent, slot);
+        assert_eq!(t.selector_parent(inner), outer);
+        assert_eq!(usize::from(t.nodes[t.index(8).unwrap()].scope), inner);
+        assert_eq!(
+            t.base("https://example.test/path"),
+            "https://example.test/path"
+        );
+        assert!(!t.nodes.iter().any(Node::script));
+        assert!(t.snapshot().is_err());
+    }
+    #[test]
+    fn untrusted_rows_cannot_select_arbitrary_style_scopes() {
+        for (i, replacement) in [
+            (0, json!([1, 0, "html", [], "", 1])),
+            (2, json!([3, 1, "body", [], "", 2])),
+            (3, json!([4, 3, "x-one", [], "", 0])),
+            (3, json!([4, 3, "x-one", [], "", 4])),
+            (4, json!([5, 4, "div", [], "", 2])),
+            (5, json!([6, 5, "slot", [], "", 1])),
+            (6, json!([7, 6, "x-two", [], "", 3, 4])),
+            (7, json!([8, 7, "input", [], "", 1])),
+            (8, json!([9, 5, "#text", [], "", 1])),
+        ] {
+            let mut data = rows();
+            data[i] = replacement;
+            assert!(Tree::replace(&data).is_err(), "invalid edge {:?}", data[i]);
+        }
     }
 }

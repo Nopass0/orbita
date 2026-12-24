@@ -2,6 +2,58 @@
 //! live directory. Copying an icon to an app detaches it from the source.
 use super::*;
 use alloc::collections::BTreeMap;
+use orbita_abi::appearance::Language;
+
+/// Stable keys in storage, with disjoint namespaces for Files and folders.
+/// The selector stores only an index into this immutable list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    App(AppKind),
+    File(documents::Kind),
+}
+
+impl From<AppKind> for Target {
+    fn from(app: AppKind) -> Self {
+        Self::App(app)
+    }
+}
+
+impl Target {
+    pub(crate) fn all() -> impl Iterator<Item = Self> {
+        AppKind::ALL.into_iter().map(Self::App)
+            .chain(documents::Kind::ALL.iter().copied().map(Self::File))
+    }
+
+    pub(super) fn destination(self) -> String {
+        match self {
+            Self::App(app) => format!("/home/user/.orbita-icon-{}.png", app.key()),
+            Self::File(kind) => format!("/home/user/.orbita-file-icon-{}.png", kind.key()),
+        }
+    }
+
+    pub(crate) fn title(self, language: Language) -> &'static str {
+        match self {
+            Self::App(app) => app.title_in(language),
+            Self::File(kind) => kind.title(language),
+        }
+    }
+
+    pub(in crate::apps) fn glyph(self) -> Icon {
+        match self {
+            Self::App(app) => app.glyph(),
+            Self::File(kind) => kind.fallback(),
+        }
+    }
+
+    pub(in crate::apps) fn request(self, path: String) -> crate::apps::Request {
+        use crate::apps::Request;
+        match self {
+            Self::App(app) => Request::Icon(app, path),
+            Self::File(kind) => Request::FileIcon(kind, path),
+        }
+    }
+}
+
 
 const DIRECTORY: &str = "/home/user/Icons";
 const LIMIT: usize = 32;
@@ -72,8 +124,12 @@ impl Icons {
         self.library.get(name).cloned()
     }
 
-    pub(crate) fn installed(&self, kind: AppKind) -> Option<&str> {
-        let (_, tile) = self.overrides.iter().find(|(app, _)| *app == kind)?;
+    pub(in crate::apps) fn assigned(&self, kind: Target) -> Option<&Tile> {
+        self.overrides.iter().find_map(|(key, tile)| (*key == kind).then_some(tile))
+    }
+
+    pub(crate) fn installed(&self, kind: impl Into<Target>) -> Option<&str> {
+        let tile = self.assigned(kind.into())?;
         Some(
             self.library
                 .iter()
@@ -170,11 +226,42 @@ mod tests {
         sys.remove(COPY).unwrap();
         restored.restore(sys);
         assert_eq!(restored.installed(app), Some(""));
-        assert_eq!(sys.read_file(&destination(app)).unwrap(), PNG);
+        assert_eq!(sys.read_file(&Target::App(app).destination()).unwrap(), PNG);
         restored.install(sys, app, "default").unwrap();
         restored.restore(sys);
         assert_eq!(restored.installed(app), None);
-        assert!(sys.read_file(&destination(app)).is_err());
+        assert!(sys.read_file(&Target::App(app).destination()).is_err());
+    }
+
+    #[test]
+    fn folders_and_files_keep_their_own_png_and_follow_user_switches() {
+        let mut alice = DemoSystem::boxed();
+        let mut bob = DemoSystem::boxed();
+        let sys = alice.as_mut();
+        let mut icons = Icons::default();
+        let folder = Target::File(documents::Kind::Folder);
+        let pdf = Target::File(documents::Kind::Pdf);
+        sys.write_file(SOURCE, PNG).unwrap();
+        icons.import(sys, SOURCE).unwrap();
+        icons.install(sys, folder, "@Лес 2").unwrap();
+        icons.install(sys, pdf, SOURCE).unwrap();
+        assert_eq!(icons.installed(folder), Some("Лес 2"));
+        assert_eq!(icons.installed(AppKind::Files), None);
+        sys.write_file(SOURCE, b"damaged").unwrap();
+        assert!(icons.install(sys, folder, SOURCE).is_err());
+        assert_eq!(sys.read_file(&folder.destination()).unwrap(), PNG);
+        sys.remove(COPY).unwrap();
+        icons.restore(bob.as_mut());
+        assert_eq!(icons.installed(folder), None);
+        icons.restore(sys);
+        assert_eq!(icons.installed(folder), Some(""));
+        assert_eq!(icons.installed(pdf), Some(""));
+        icons.install(sys, folder, "default").unwrap();
+        assert!(sys.read_file(&folder.destination()).is_err());
+        assert_eq!(sys.read_file(&pdf.destination()).unwrap(), PNG);
+        sys.write_file(&pdf.destination(), b"not a PNG").unwrap();
+        icons.restore(sys);
+        assert_eq!(icons.installed(pdf), None);
     }
 
     #[test]
@@ -193,7 +280,7 @@ mod tests {
         icons.import(sys, COPY).unwrap();
         sys.write_file(COPY, TILES[0].1).unwrap();
         assert!(icons.install(sys, AppKind::Files, "@Лес 2").is_err());
-        assert!(sys.read_file(&destination(AppKind::Files)).is_err());
+        assert!(sys.read_file(&Target::App(AppKind::Files).destination()).is_err());
         assert!(icons.install(sys, AppKind::Files, "@missing").is_err());
     }
 

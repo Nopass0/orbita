@@ -94,6 +94,7 @@ pub(super) fn visible(s: &str, n: usize) -> bool {
 pub(super) enum Value<'a> {
     String(&'a str),
     Integer(u32),
+    Color(u32),
     Reference(u32),
     Dimension(u32),
     Float(u32),
@@ -148,6 +149,7 @@ impl<'a> Attrs<'a> {
                 4 => Value::Float(raw),
                 5 => Value::Dimension(raw),
                 0x10..=0x12 => Value::Integer(raw),
+                0x1c..=0x1f => Value::Color(raw),
                 _ => Value::Unknown,
             };
             let android = ns != NONE && get(ns)? == ANDROID;

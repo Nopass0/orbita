@@ -1,18 +1,20 @@
 //! A snapshot of the audio rows the user selected. Later search and
 //! sort changes in Photos never reorder a queue that is already playing.
-use super::{
-    DecodeJob, DecodeReply, Error, Movie, Player, VideoApp, audio_extension, avi::MAX_FILE,
-};
+mod rows;
+mod sheet;
+use super::{Player, VideoApp, audio_extension, opening::Import};
 use crate::{
     geom::{Rect, Vec2},
     icons::Icon,
-    system::{SystemPort, ThumbnailRequest, ThumbnailTicket, parent_path},
+    system::{SystemPort, parent_path},
     tokens::text,
     ui::{MenuItem, Ui, id, id2},
 };
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::task::Poll;
 use orbita_abi::appearance::Language;
+pub(crate) use rows::LibraryQueue;
+pub(in crate::apps) use rows::Row;
 
 /// Per window, cap retained filenames at 96 × 1024 bytes. Only one
 /// additional file may be in the process of being indexed.
@@ -21,33 +23,7 @@ pub(super) const MENU: u64 = 14;
 
 struct Transfer {
     target: usize,
-    job: Option<DecodeJob>,
-    ticket: Option<Box<dyn ThumbnailTicket<DecodeReply>>>,
-}
-
-impl Transfer {
-    fn poll(&mut self, sys: &mut dyn SystemPort, path: &str) -> Poll<Result<Movie, Error>> {
-        if let Some(ticket) = self.ticket.as_mut() {
-            return ticket.poll().map(DecodeReply::recording);
-        }
-        if self.job.is_none() {
-            let Some(bytes) = sys.read_limited(path, MAX_FILE) else {
-                return Poll::Ready(Err(Error::Open));
-            };
-            self.job = Some(DecodeJob::recording(bytes));
-        }
-        match sys.video(&mut self.job) {
-            ThumbnailRequest::Ready(reply) => Poll::Ready(DecodeReply::recording(reply)),
-            ThumbnailRequest::Pending(ticket) => {
-                self.ticket = Some(ticket);
-                Poll::Pending
-            }
-            // A busy AP returns the same owned snapshot for the next
-            // scheduling slice. Do not read, clone or index it again.
-            ThumbnailRequest::Busy if self.job.is_some() => Poll::Pending,
-            ThumbnailRequest::Busy => Poll::Ready(Err(Error::Open)),
-        }
-    }
+    source: Import,
 }
 
 fn valid(path: &str) -> bool {
@@ -68,10 +44,12 @@ fn valid(path: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Queue {
     paths: Vec<String>,
+    rows: Vec<Row>,
+    sheet: Option<Box<sheet::Sheet>>,
     index: usize,
     continue_playing: bool,
     pending: Option<Box<Transfer>>,
-    failed: Option<String>,
+    pub(super) failed: Option<String>,
 }
 
 impl Queue {
@@ -99,6 +77,7 @@ impl Queue {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.sheet = None;
         self.pending = None;
         self.failed = None;
     }
@@ -125,8 +104,7 @@ impl Queue {
         } else if self.pending.as_ref().is_none_or(|t| t.target != target) {
             self.pending = Some(Box::new(Transfer {
                 target,
-                job: None,
-                ticket: None,
+                source: Import::default(),
             }));
         }
     }
@@ -149,8 +127,8 @@ impl Queue {
         }
     }
 
-    pub(super) fn menu(&self, ui: &mut Ui, scope: u64, rect: Rect, lang: Language) {
-        if !self.enabled() {
+    pub(super) fn menu(&mut self, ui: &mut Ui, scope: u64, rect: Rect, lang: Language, body: Rect) {
+        if !self.enabled() || self.show_panel(ui, scope, body) {
             return;
         }
         let mut items = Vec::with_capacity(self.paths.len() + 2);
@@ -199,6 +177,30 @@ impl VideoApp {
         }
     }
 
+    pub(crate) fn set_library_queue(&mut self, path: &str, source: LibraryQueue) {
+        if self.controls.queue.enabled() {
+            return;
+        }
+        self.set_queue(path, source.paths);
+        let q = &mut self.controls.queue;
+        if source.labels.len() == q.paths.len() {
+            q.rows = source.labels;
+        }
+    }
+
+    #[cfg(all(test, feature = "system"))]
+    pub(crate) fn queue_panel_info(&self) -> Option<(usize, &str, bool)> {
+        let q = &self.controls.queue;
+        if !q.panel_open() {
+            return None;
+        }
+        Some((
+            q.paths.len(),
+            q.paths.get(q.cursor())?.as_str(),
+            q.continue_playing,
+        ))
+    }
+
     pub(crate) fn take_queue_failure(&mut self) -> Option<String> {
         self.controls.queue.failed.take()
     }
@@ -219,7 +221,7 @@ impl VideoApp {
         };
         let target = transfer.target;
         let path = &queue.paths[target];
-        let Poll::Ready(result) = transfer.poll(sys, path) else {
+        let Poll::Ready(result) = transfer.source.poll(sys, path, true) else {
             return Poll::Pending;
         };
         queue.pending = None;
@@ -246,6 +248,7 @@ impl VideoApp {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{DecodeJob, DecodeReply, Error, Movie};
     use super::*;
     use alloc::{borrow::Cow, vec};
     const WAV: &[u8] = include_bytes!("fixtures/spiral.wav");
@@ -308,19 +311,19 @@ mod tests {
 
     #[test]
     fn queue_worker_never_accepts_a_video_with_a_recording_suffix() {
-        let job = DecodeJob::recording(super::super::avi::DEMO.to_vec());
+        let job = DecodeJob::index(super::super::avi::DEMO.to_vec(), true);
         assert!(matches!(
-            DecodeReply::recording(Some(job.run())),
+            DecodeReply::indexed(Some(job.run())),
             Err(Error::Codec)
         ));
-        let job = DecodeJob::recording(WAV.to_vec());
+        let job = DecodeJob::index(WAV.to_vec(), true);
         assert!(
-            DecodeReply::recording(Some(job.run()))
+            DecodeReply::indexed(Some(job.run()))
                 .unwrap()
                 .audio_only
                 .is_some()
         );
-        assert!(DecodeReply::recording(None).is_err());
+        assert!(DecodeReply::indexed(None).is_err());
     }
 
     #[cfg(feature = "system")]

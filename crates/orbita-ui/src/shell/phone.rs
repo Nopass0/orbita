@@ -119,6 +119,7 @@ pub(super) struct Phone {
     search: bool,
     query: crate::ui::TextEdit,
     query_scroll: f32,
+    query_index: Option<usize>,
     pub(super) control_scroll: f32,
     dismissing: Option<(u64, f32, f64)>,
     order: Vec<usize>,
@@ -144,6 +145,27 @@ enum Gesture {
 }
 
 impl Phone {
+    /// A modem event owns neither a pull gesture nor a contact started
+    /// on Home. Keep the layout, scroll offsets and language preferences.
+    pub(super) fn interrupt_for_call(&mut self) {
+        self.panel = Default::default();
+        self.handle = Default::default();
+        self.motion = Default::default();
+        self.customize = Default::default();
+        self.start = None;
+        self.lift_pause = None;
+        self.icon_start = None;
+        self.task_start = None;
+        self.dismissing = None;
+        self.editing = false;
+        self.search = false;
+        self.recent = false;
+        self.keyboard = false;
+        self.delete_due = None;
+        self.space_drag = None;
+        self.last_shift = None;
+    }
+
     pub(super) fn configure(&mut self, skin: &skin::Skin, sys: &mut dyn SystemPort) {
         self.order = sys
             .read_limited(HOME_FILE, 768)
@@ -213,6 +235,7 @@ impl Phone {
 }
 
 mod keyboard;
+mod search;
 mod handle;
 mod customize;
 pub(super) mod pull;
@@ -358,7 +381,8 @@ impl Desktop {
         if !home {
             self.ui.p.rect(top, 0., Paint::Solid(bar_color));
         }
-        let lumen = home && !self.settings.custom_wallpaper
+        let on_wall = home || bar_color.a < 0.50;
+        let lumen = on_wall && !self.settings.custom_wallpaper
             && matches!(self.committed_wallpaper(), Wallpaper::Lumen | Wallpaper::LumenDay);
         let top_ink = if lumen {
             if self.committed_wallpaper() == Wallpaper::LumenDay {
@@ -368,7 +392,7 @@ impl Desktop {
                     Paint::linear(180.,Color::WHITE.fade(0.52),Color::WHITE.fade(0.)));
                 Color::rgb_hex(0x061736)
             } else { Color::WHITE }
-        } else if home {
+        } else if on_wall {
             chrome::wallpaper_ink(&self.ui, right_rect).0
         } else {
             bar_ink
@@ -382,10 +406,10 @@ impl Desktop {
             self.ui.icon(Icon::IPhone,icon.center_box(15.,15.),Color::WHITE);
             self.ui.p.text_in(label,&text::TITLE_SM,time,Color::WHITE,0.5);
         } else {
-            if home {
+            if on_wall {
                 chrome::wallpaper_label(&mut self.ui, time_rect, &text::TITLE_MD, time);
             } else {
-                self.ui.p.text_in(time_rect, &text::TITLE_MD, time, bar_ink, 0.5);
+                self.ui.p.text_in(time_rect, &text::TITLE_MD, time, top_ink, 0.5);
             }
             if !self.notices.is_empty() {
                 self.ui.p.rect(
@@ -401,7 +425,7 @@ impl Desktop {
             let width = self.ui.p.measure(&text::TITLE_SM, &text);
             let x = (top.center().x - width * 0.5).min(right - width).max(left);
             if width > 12. {
-                self.ui.p.text_in(Rect::new(x,top.y,width,top.h), &text::TITLE_SM, &text, bar_ink, 0.5);
+                self.ui.p.text_in(Rect::new(x,top.y,width,top.h), &text::TITLE_SM, &text, bar_ink.fade(bar_color.a), 0.5);
             }
         }
         strip.draw(self,bar_bounds,top_ink);
@@ -429,9 +453,7 @@ impl Desktop {
             self.launcher.open = false;
             self.focused = None;
             phone.recent = false;
-            phone.search = true;
-            phone.keyboard = true;
-            phone.query = Default::default();
+            phone.begin_search();
         }
         if self.ui.input.pressed(Key::Escape) && !self.center_open && self.ui.popup.is_none() {
             phone.search = false;
@@ -444,7 +466,7 @@ impl Desktop {
                     && self.ui.look.animations
                     && let Some(id) = self.focused
                 {
-                    phone.motion.returning(id, self.ui.now);
+                    phone.motion.returning(id, self.ui.now, self.skin.style.return_duration * self.ui.anims.speed);
                 } else {
                     phone.motion.cancel();
                 }
@@ -471,6 +493,9 @@ impl Desktop {
             phone.recent = false;
             phone.search = false;
         }
+        if !phone.search && self.ui.focus == Some(id("phone-query")) {
+            self.ui.focus = None;
+        }
         let cinema = active.is_some_and(|i| match &self.windows[i].app {
             App::Video(_) => true,
             App::Photos(p) => self.ui.views.photos.cinema && !p.in_library(),
@@ -480,7 +505,7 @@ impl Desktop {
         if cinema || dialer {
             phone.keyboard = false;
         }
-        let bar_color = if cinema { Color::BLACK } else {
+        let mut bar_color = if cinema { Color::BLACK } else {
             active.and_then(|i| self.windows[i].app.tinted_bg(&self.ui)).unwrap_or(t.surface_base)
         };
         // Defer both player strips until its gradient has been painted.
@@ -489,17 +514,62 @@ impl Desktop {
         let media = active.filter(|&i| {
             self.skin.style.phone_player_edges && matches!(self.windows[i].app, App::Video(_))
         });
-        let bar_ink = if cinema { Color::WHITE } else { t.ink };
+        let browser = active.filter(|&i| matches!(self.windows[i].app, App::Browser(_)));
+        let mut bar_ink = if cinema { Color::WHITE } else { t.ink };
         let home = active.is_none() && !phone.recent && !phone.search;
+        let search_phase = self.ui.anim(
+            id("phone-search-phase"),
+            if phone.search { 1. } else { 0. },
+            if active.is_some() || phone.recent { 0. } else { self.skin.style.search_duration },
+            Ease::Soft,
+        );
+        let finding = phone.search || search_phase > 0.001;
         let home_margin = self.skin.style.phone_dock_inset.min(screen.h * 0.14);
-        let gap = if home { home_margin } else { BOTTOM };
+        let gap = if home && !finding { home_margin } else { BOTTOM };
         let bottom = Rect::new(0., screen.h - gap, screen.w, gap);
         if !home || gesture.is_some() || self.center_open || self.ui.input.pressed(Key::Escape) {
             phone.editing = false;
             phone.icon_start = None;
         }
+        // The app viewport stays the same size on both sides of the home
+        // gesture. In particular the returning document must not reflow to
+        // fill the extra space behind the dock.
+        let viewport = Rect::new(0., TOP, screen.w, (screen.h - TOP - BOTTOM).max(1.));
+        let full = Rect::new(0., TOP, screen.w, screen.h - TOP - home_margin);
+        let entering = active.map(|idx| {
+            let drag = phone.start.filter(|(start, _)| start.y >= bottom.y).map_or(
+                0., |(start, _)| ((start.y - self.ui.mouse.y) / (screen.h * 0.36)).clamp(0., 1.)
+            );
+            phone.motion.entering(&mut self.ui, viewport, self.windows[idx].id, drag)
+        });
+        let leaving = if home {
+            phone.motion.leaving(&mut self.ui, viewport).and_then(|(id, pose)| {
+                self.windows.iter().position(|w| w.id == id && !w.closing).map(|idx| (idx, pose))
+            })
+        } else { None };
+        if let Some((idx, _)) = leaving {
+            let app = &self.windows[idx].app;
+            bar_color = if matches!(app, App::Video(_)) { Color::BLACK }
+                else { app.tinted_bg(&self.ui).unwrap_or(t.surface_base) };
+        }
+        let web = browser.or_else(|| leaving.and_then(|(i, _)|
+            matches!(self.windows[i].app, App::Browser(_)).then_some(i)));
+        // Draw the gesture strip first so it never covers a keyboard
+        // toggle. The renderer supplies the new page color after layout.
+        if let Some(i) = web && let App::Browser(b) = &self.windows[i].app {
+            let (_, bottom) = b.phone_colors(&self.ui);
+            bar_color = bottom;
+            bar_ink = crate::tokens::on_media(bottom);
+        }
+        let grid = entering.or(leaving.map(|(_, pose)| pose))
+            .map_or(0., |pose| pose.grid_visibility());
+        let bar = if finding { search_phase } else { 1. - grid };
         self.ui.layer(600, bottom);
-        if !home && media.is_none() {
+        if (!home || leaving.is_some() || finding) && media.is_none() {
+            let bottom = if leaving.is_some() {
+                Rect::new(0., viewport.bottom(), screen.w, BOTTOM)
+            } else { bottom };
+            let bar_color = bar_color.fade(bar);
             self.ui.p.rect(bottom, 0., Paint::Solid(bar_color));
         }
         // Keep the home strip quiet. The whole strip still catches upward
@@ -510,6 +580,7 @@ impl Desktop {
             _ => self.ui.focus.is_some(),
         });
         if !home && !cinema && !dialer && (phone.keyboard || text_input || phone.search) {
+            self.ui.p.push_opacity(bar);
             let right = Rect::new(screen.w - 78., bottom.y, 74., BOTTOM);
             if phone.keyboard {
                 self.ui
@@ -525,7 +596,8 @@ impl Desktop {
                 }
                 self.ui.p.rect(Rect::new(keycap.x+7.,keycap.y+12.,13.,2.),1.,Paint::Solid(ink));
             }
-            if self.ui.interact(id("phone-keys"), right).clicked {
+            self.ui.p.pop_opacity();
+            if bar > 0.70 && self.ui.interact(id("phone-keys"), right).clicked {
                 phone.keyboard = !phone.keyboard;
             }
         }
@@ -539,12 +611,14 @@ impl Desktop {
         let visible = self.ui.anim(
             id("phone-keyboard-height"),
             if phone.keyboard { 1. } else { 0. },
-            if cinema || home || phone.recent {
+            if finding {
+                self.skin.style.search_duration
+            } else if cinema || home || phone.recent {
                 0.
             } else {
                 motion::BASE
             },
-            Ease::Out,
+            if finding { Ease::Soft } else { Ease::Out },
         );
         if visible > 0.001 && h >= 148. {
             let revealed = h * visible;
@@ -570,7 +644,7 @@ impl Desktop {
                     self.stats.uptime as u64 / 60 % 60
                 )
             });
-        let label = if !home && !self.ui.root_active() && !phone.panel.visible() && !chrome::phone_banner_visible(self) {
+        let label = if !home && !finding && web.is_none() && !self.ui.root_active() && !phone.panel.visible() && !chrome::phone_banner_visible(self) {
             let filename;
             let title = if let Some(index) = active {
                 if matches!(&self.windows[index].app,App::Photos(p) if p.is_camera()) {
@@ -596,68 +670,81 @@ impl Desktop {
         } else {
             None
         };
-        if media.is_none() {
-            self.phone_status(&time, top, home, bar_ink, bar_color, label.as_deref());
+        if media.is_none() && web.is_none() {
+            self.phone_status(
+                &time, top, home && leaving.is_none(), bar_ink, bar_color.fade(bar), label.as_deref(),
+            );
         }
         // A soft-key press is on a different layer from the focused text field.
         // Preserve that field just as a physical keyboard would.
         let keyboard_focus = (self.ui.left_pressed() && self.ui.mouse.y >= area.bottom())
             .then_some(self.ui.focus)
             .flatten();
-        let can_customize = home && gesture.is_none() && !self.center_open;
+        let can_customize = home && !finding && gesture.is_none() && !self.center_open;
         let level = phone.customize.progress(self, can_customize);
         let held = (level > 0. || phone.customize.open).then(|| self.ui.hold_input());
-        self.ui.push_clip(area, 0.);
+        let clip = if (entering.is_some() || leaving.is_some()) && grid > 0.001 && visible < 0.001 {
+            full.union(&area)
+        } else { area };
+        self.ui.push_clip(clip, 0.);
         self.ui.layer(100, area);
-        if let Some(idx) = active {
-            let drag = phone
-                .start
-                .filter(|(start, _)| start.y >= bottom.y)
-                .map_or(0., |(start, _)| {
-                    ((start.y - self.ui.mouse.y) / (screen.h * 0.36)).clamp(0., 1.)
-                });
-            let pose = phone
-                .motion
-                .entering(&mut self.ui, area, self.windows[idx].id, drag);
-            let grid = pose.grid_visibility();
+        if let (Some(idx), Some(pose)) = (active, entering) {
             if grid > 0.001 {
                 let held = self.ui.hold_input();
-                let full = Rect::new(0., TOP, area.w, screen.h - TOP - home_margin);
-                self.ui.p.push_opacity(grid);
-                self.ui
-                    .p
-                    .push_transform(full.center(), 1. + 0.045 * (1. - grid), Vec2::ZERO);
-                self.phone_home(&mut phone, &time, rtc, full);
+                self.phone_grid(&mut phone, &time, rtc, full, grid);
+                self.ui.resume_input(held);
+            }
+            self.phone_window(idx, area, pose, true);
+        } else if finding {
+            // Draw a retiring grid without dispatching a second touch to it.
+            // Keyboard clipping and the dock geometry are independent.
+            if search_phase < 0.999 {
+                let held = self.ui.hold_input();
+                self.ui.p.push_opacity(1. - search_phase);
+                self.ui.p.push_transform(full.center(), 1. - 0.045 * search_phase, Vec2::ZERO);
+                self.phone_home(&mut phone, &time, rtc, full, false);
                 self.ui.p.pop_transform();
                 self.ui.p.pop_opacity();
                 self.ui.resume_input(held);
             }
-            self.phone_window(idx, area, pose, true);
-        } else if phone.search {
-            self.phone_search(&mut phone, area);
+            let freeze = (!phone.search).then(|| self.ui.hold_input());
+            self.phone_search(&mut phone, area, full, search_phase);
+            if let Some(held) = freeze {
+                self.ui.resume_input(held);
+            }
         } else if phone.recent {
             self.phone_recents(&mut phone, area);
         } else {
             let opacity = phone.customize.home_opacity();
-            if opacity > 0.001 {
+            if let Some((idx, pose)) = leaving {
+                // A new launch may interrupt the previous return. Never
+                // paint an old application over a freshly focused one.
+                if grid > 0.001 {
+                    self.phone_grid(&mut phone, &time, rtc, full, grid);
+                }
+                if self.focused.is_none() {
+                    self.phone_window(idx, viewport, pose, false);
+                }
+            } else if opacity > 0.001 {
                 if opacity < 1. { self.ui.p.push_opacity(opacity); }
-                self.phone_home(&mut phone, &time, rtc, area);
+                self.phone_home(&mut phone, &time, rtc, area, true);
                 if opacity < 1. { self.ui.p.pop_opacity(); }
             }
-            if self.focused.is_none()
-                && let Some((wid, pose)) = phone.motion.leaving(&mut self.ui, area)
-                && let Some(idx) = self.windows.iter().position(|w| w.id == wid && !w.closing)
-            {
-                self.phone_window(idx, area, pose, false);
+            if leaving.is_some() {
+                self.ui.anims.mark_active();
             } else if phone.panel.visible() && held.is_none() && !phone.editing {
                 self.ui.p.mark_home();
             }
         }
         self.ui.pop_clip();
+        if let Some(i) = web && let App::Browser(browser) = &self.windows[i].app {
+            let (upper, _) = browser.phone_colors(&self.ui);
+            self.phone_status(&time, top, false, crate::tokens::on_media(upper), upper.fade(bar), None);
+        }
         if let Some(idx) = media && let App::Video(video) = &self.windows[idx].app {
             let (upper, lower) = video.phone_colors().unwrap_or((bar_color, bar_color));
-            self.ui.p.rect(bottom, 0., Paint::Solid(lower));
-            self.phone_status(&time, top, false, crate::tokens::on_media(upper), upper, label.as_deref());
+            self.ui.p.rect(bottom, 0., Paint::Solid(lower.fade(bar)));
+            self.phone_status(&time, top, false, crate::tokens::on_media(upper), upper.fade(bar), label.as_deref());
         }
         if let Some(held) = held {
             self.ui.resume_input(held);
@@ -676,13 +763,30 @@ impl Desktop {
         self.phone = Some(phone);
     }
 
+    fn phone_grid(&mut self, phone: &mut Phone, time: &str, rtc: Option<crate::system::WallClock>,
+        full: Rect, opacity: f32)
+    {
+        self.ui.p.push_opacity(opacity);
+        self.ui.p.push_transform(full.center(), 1. + 0.045 * (1. - opacity), Vec2::ZERO);
+        self.phone_home(phone, time, rtc, full, true);
+        self.ui.p.pop_transform();
+        self.ui.p.pop_opacity();
+    }
+
     fn phone_window(&mut self, idx: usize, mut area: Rect, pose: transition::Pose, front: bool) {
         let held = (!front || pose.scale < 0.80).then(|| self.ui.hold_input());
         let t = self.ui.theme;
         let window = &mut self.windows[idx];
         self.ui.p.push_opacity(pose.opacity);
         self.ui.p.push_transform(area.center(), pose.scale, pose.offset);
-        self.ui.p.push_clip(area, pose.corner);
+        let reveal = pose.reveal(area);
+        let edge = ((1. - pose.scale) * 6.).clamp(0., 1.) * self.ui.app_icons.depth;
+        if edge > 0.002 {
+            self.ui.p.shadow(reveal,pose.corner,crate::gfx::Shadow::new(
+                0., 6., 24., -1., Color::rgb_hex(0x000c2c).with_alpha(0.20 * edge)
+            ));
+        }
+        self.ui.p.push_clip(reveal, pose.corner);
         self.ui.p.rect(
             area,
             0.,
@@ -707,6 +811,10 @@ impl Desktop {
         }
         window.app.ui(&mut cx, area);
         cx.ui.p.pop_clip();
+        if edge > 0.002 {
+            cx.ui.p.stroke_rect(reveal, pose.corner, 1. / pose.scale.max(0.1),
+                Color::WHITE.with_alpha(0.30 * edge));
+        }
         cx.ui.p.pop_transform();
         cx.ui.p.pop_opacity();
         if let Some(held) = held {
@@ -719,11 +827,16 @@ impl Desktop {
     }
 
     fn phone_open(&mut self, phone: &mut Phone, item: usize, from: Vec2) {
-        let entry = &chrome::LAUNCH[item];
         phone.search = false;
         phone.keyboard = false;
         phone.icon_start = None;
         self.ui.focus = None;
+        let Some(entry) = chrome::LAUNCH.get(item) else {
+            if let Some(id) = self.open_android_review(item) {
+                phone.motion.launched(id, from);
+            }
+            return;
+        };
         let current = self
             .windows
             .iter()
@@ -740,13 +853,11 @@ impl Desktop {
             .map(|w| w.id);
         if let Some(wid) = current {
             self.set_minimized(wid, false);
-            self.ui
-                .anims
-                .start(win_key(wid, 1), 0., 1., motion::WINDOW, Ease::Out, self.ui.now);
         } else {
             self.open(entry.kind, entry.arg);
         }
         if let Some(id) = self.focused {
+            self.ui.anims.start(win_key(id, 1), 0., 1., self.skin.style.launch_duration, Ease::Out, self.ui.now);
             phone.motion.launched(id, from);
         }
     }
@@ -755,152 +866,40 @@ impl Desktop {
         kind != AppKind::Terminal || self.ui.developer.enabled
     }
 
-    fn phone_search(&mut self, phone: &mut Phone, area: Rect) {
-        let lang = self.settings.language;
-        let t = self.ui.theme;
-        let locale = self.ui.locale.clone();
-        let mut style = self.ui.menu_style();
-        style.fill = t.surface_base.percent(0.91);
-        self.ui.p.glass(area, 0., &style, &[]);
-        let search = Rect::new(18., area.y + 10., area.w - 84., 51.);
-        let cancel = Rect::new(search.right() + 6., search.y, 54., 51.);
-        let sid = id("phone-query");
-        self.ui.focus = Some(sid);
-        let enter = self.ui.text_field(
-            sid,
-            search,
-            &mut phone.query,
-            lang.text("Поиск приложений", "Find apps"),
-            Some(Icon::ISearch),
-        );
-        if enter.pressed {
-            phone.keyboard = true;
-        }
-        if self
-            .ui
-            .icon_button(id("phone-cancel"), cancel, Icon::IClose, false)
-            .clicked
-        {
-            phone.search = false;
-            phone.keyboard = false;
-            self.ui.focus = None;
-        }
-        let query = phone.query.text.to_lowercase();
-        let list = Rect::new(
-            18.,
-            search.bottom() + 16.,
-            area.w - 36.,
-            (area.h - 88.).max(1.),
-        );
-        let mut matches = [0usize; chrome::LAUNCH.len()];
-        let mut count = 0;
-        for &item in &self.skin.launcher {
-            let entry = &chrome::LAUNCH[item];
-            if !self.phone_app_visible(entry.kind) {
-                continue;
-            }
-            if query.is_empty()
-                || entry.key().contains(&query)
-                || entry
-                    .localized(lang, &locale)
-                    .to_lowercase()
-                    .contains(&query)
-            {
-                matches[count] = item;
-                count += 1;
-            }
-        }
-        if !self.ui.input.text.is_empty() || self.ui.input.pressed(Key::Backspace) {
-            phone.query_scroll = 0.;
-        }
-        let offset = self.ui.scroll(
-            id("phone-results"),
-            list,
-            count as f32 * 77.,
-            &mut phone.query_scroll,
-        );
-        self.ui.push_clip(list, 0.);
-        let mut launch = None;
-        for (i, &item) in matches[..count].iter().enumerate() {
-            let entry = &chrome::LAUNCH[item];
-            let row = Rect::new(list.x, list.y + i as f32 * 77. - offset, list.w - 8., 72.);
-            if row.intersect(&list).is_empty() {
-                continue;
-            }
-            let resp = self.ui.interact(id2(id("phone-result"), item as u64), row);
-            if resp.down {
-                self.ui.p.rect(row, 15., Paint::Solid(t.accent_soft));
-            }
-            chrome::launch_icon(self, entry, Rect::new(row.x + 8., row.y + 9., 54., 54.));
-            let label = self.ui.p.ellipsize(
-                &text::TITLE_MD,
-                entry.localized(lang, &locale),
-                row.w - 102.,
-            );
-            self.ui.p.text_in(
-                Rect::new(row.x + 82., row.y, row.w - 102., row.h),
-                &text::TITLE_MD,
-                &label,
-                t.ink,
-                0.,
-            );
-            self.ui.p.rect(
-                Rect::new(row.x + 80., row.bottom(), row.w - 90., 1.),
-                0.,
-                Paint::Solid(t.stroke_subtle),
-            );
-            if resp.clicked {
-                launch = Some((item, row.center()));
-            }
-        }
-        if count == 0 {
-            self.ui.p.text_in(
-                list,
-                &text::TITLE_MD,
-                lang.text("Ничего не найдено", "No results"),
-                t.ink_muted,
-                0.5,
-            );
-        } else if enter.clicked {
-            launch = Some((matches[0], search.center()));
-        }
-        self.ui.pop_clip();
-        if let Some((item, from)) = launch {
-            self.phone_open(phone, item, from);
-        }
-    }
-
-    fn phone_home(&mut self, phone: &mut Phone, time: &str, rtc: Option<crate::system::WallClock>, r: Rect) {
+    fn phone_home(&mut self, phone: &mut Phone, time: &str, rtc: Option<crate::system::WallClock>, r: Rect, show_find: bool) {
         let t = self.ui.theme;
         let lang = self.settings.language;
         let locale = self.ui.locale.clone();
         let skin = self.skin.style;
-        let margin = (r.w * 0.045).clamp(12., 30.);
         let columns = skin.phone_columns;
         let rows = self.skin.phone.len().div_ceil(columns) as f32;
         let dock_count = self.skin.phone_dock.len();
-        let dock_side = skin
-            .phone_icon
-            .min(skin.phone_dock_icon)
-            .min((r.w - 3. * margin) / dock_count as f32 - 12.)
-            .min(r.h * 0.115)
-            .max(18.);
-        let dock_h = dock_side + (margin * 2.).min(52.);
-        let dock = Rect::new(margin, r.bottom() - dock_h, r.w - margin * 2., dock_h);
+        let search::Bottom { margin, dock, dock_side, search } = search::Bottom::new(r, skin, dock_count);
+        if self.ui.app_icons.depth > 0.002 {
+            let ink = crate::Color::rgb_hex(0x000e2d).with_alpha(0.106 * self.ui.app_icons.depth);
+            self.ui.p.shadow(
+                dock, skin.phone_dock_radius.min(dock.h * 0.42),
+                crate::gfx::Shadow::new(0., 4., 16., -2., ink),
+            );
+        }
         self.ui.lens(
             dock,
             skin.phone_dock_radius.min(dock.h * 0.42),
             t.surface_raised.with_alpha(skin.phone_dock_opacity.unwrap_or(skin.dock_opacity)),
         );
-        let search = Rect::new(r.center().x - 61., dock.y - (r.h * 0.079).clamp(56., 78.), 122., 44.);
-        if let Some((_, origin, start)) = phone.icon_start {
+        if let Some((index, origin, start)) = phone.icon_start {
             if !phone.editing {
                 if origin.sub(self.ui.mouse).length() >= 15. {
                     phone.icon_start = None;
                 } else if self.ui.now - start >= HOLD_SECONDS
                     && self.ui.input.buttons.has(crate::input::MouseButtons::LEFT)
                 {
-                    phone.editing = true;
+                    if index < phone.order.len() {
+                        phone.editing = true;
+                    } else {
+                        // Only native tiles participate in a saved order.
+                        phone.icon_start = None;
+                    }
                 } else {
                     self.ui.anims.mark_active();
                 }
@@ -950,32 +949,31 @@ impl Desktop {
             {
                 phone.editing = false;
             }
-        } else {
+        } else if show_find {
             let resp = self.ui.interact(id("phone-find"), search);
             let down = self.ui.hover_t(id("phone-find-tint"), resp.down);
             let pill = search.center_box(96. - down * 4., 35. - down * 2.);
+            let (ink, wash) = self.find_colors(search);
             self.ui.lens(
                 pill,
                 pill.h / 2.,
-                t.surface_raised.with_alpha(0.28 + 0.25 * down),
+                wash.with_alpha(0.28 + 0.20 * down),
             );
             self.ui.icon(
                 Icon::ISearch,
                 Rect::new(pill.x + 15., pill.center().y - 8., 16., 16.),
-                t.ink,
+                ink,
             );
             self.ui.p.text_in(
                 Rect::new(pill.x + 36., pill.y, pill.w - 39., pill.h),
                 &text::LABEL_MD,
                 lang.text("Поиск", "Search"),
-                t.ink,
+                ink,
                 0.,
             );
             if resp.clicked {
-                phone.search = true;
-                phone.keyboard = true;
-                phone.query = Default::default();
-                phone.query_scroll = 0.;
+                phone.begin_search();
+                self.ui.anims.mark_active();
             }
         }
         // Leave enough usable icon rows even in a small viewport or a
@@ -998,7 +996,19 @@ impl Desktop {
             if preview.hide_widgets > 0. { self.ui.p.pop_opacity(); }
         }
         let side = skin.phone_icon.min(cw * skin.icon_fit).min(cw - 12.).min(ch - 34.).max(22.);
-        let occupied = r.y + head + ch * rows;
+        // Installed APKs only use spare cells. Native positions, drag
+        // order, widget area and dock configuration never change.
+        let mut apks = [0usize; android_menu::CAPACITY];
+        let mut count = 0;
+        if !phone.editing && skin.phone_apk_rows > 0 && ch >= 64. {
+            self.prepare_android_menu();
+            let slots = ((available - head) / ch) as usize;
+            let limit = slots.min(rows as usize + skin.phone_apk_rows) * columns;
+            self.android_menu.append(&mut apks, &mut count, "");
+            count = count.min(limit.saturating_sub(self.skin.phone.len()));
+        }
+        let occupied_rows = (self.skin.phone.len() + count).div_ceil(columns);
+        let occupied = r.y + head + ch * occupied_rows as f32;
         let free = Rect::new(r.x, occupied, r.w, (search.y - occupied).max(0.));
         if !phone.editing && self.ui.hovering(free)
             && let Some((down, time)) = phone.start.filter(|(p, _)| free.contains(*p))
@@ -1017,22 +1027,24 @@ impl Desktop {
         let dock_cw = (dock.w - margin) / dock_count as f32;
         let mut held = None;
         let grid_items = self.skin.phone.len();
+        let fixed = phone.order.len();
         let slot = |idx: usize| {
-            if idx >= grid_items {
+            if idx >= grid_items && idx < fixed {
                 let i = idx - grid_items;
                 (Rect::new(dock.x + margin * 0.5 + dock_cw * i as f32, dock.y, dock_cw, dock.h), dock_side)
             } else {
+                let idx = if idx >= fixed {grid_items + (idx - fixed)} else {idx};
                 (Rect::new(margin + cw * (idx % columns) as f32, r.y + head + ch * (idx / columns) as f32,
                    cw, ch), side)
             }
         };
         let dragging = phone.icon_start.filter(|_| phone.editing).map(|v|v.0);
         let drop_target = dragging.and_then(|_| (0..phone.order.len()).find(|&i| slot(i).0.contains(self.ui.mouse)));
-        for idx in 0..phone.order.len() {
-            let item = phone.order[idx];
+        for idx in 0..fixed + count {
+            let is_apk = idx >= fixed;
+            let item = if is_apk { apks[idx - fixed] } else { phone.order[idx] };
             let (cell, _) = slot(idx);
-            let entry = &chrome::LAUNCH[item];
-            let key = id2(id("phone-icon"), item as u64);
+            let key = self.android_menu.key(id("phone-icon"), item);
             let resp = self.ui.interact(key, cell);
             if resp.pressed {
                 phone.icon_start = Some((idx, self.ui.mouse, self.ui.now));
@@ -1040,7 +1052,7 @@ impl Desktop {
             }
             let grabbed = phone.editing && phone.icon_start.is_some_and(|(key, _, _)| key == idx);
             let destination = tiles::preview(idx, dragging, drop_target);
-            let pinned = destination >= grid_items;
+            let pinned = destination >= grid_items && !is_apk;
             let (view,base) = slot(destination);
             let fit = self.ui.app_icons.scale.unwrap_or(1.);
             let size = (base * fit).min(view.w - 7.).min(view.h - if pinned { 8. } else { 31. }).max(18.);
@@ -1063,10 +1075,10 @@ impl Desktop {
             if opacity <= 0. { continue; }
             if opacity < 1. { self.ui.p.push_opacity(opacity); }
             let face = crate::apps::icon_pack::pressed(&mut self.ui, key, icon, resp.down);
-            chrome::launch_icon(self, entry, face);
+            self.draw_menu_icon(item, face);
             if !pinned && labels > 0.002 {
                 if labels < 1. { self.ui.p.push_opacity(labels); }
-                let name = entry.localized(lang, &locale);
+                let name = self.android_menu.title(item, lang, &locale);
                 let mut label = tokens::TextStyle {
                     size: skin.phone_label_size,
                     line: 22.,
@@ -1091,11 +1103,10 @@ impl Desktop {
             if opacity < 1. { self.ui.p.pop_opacity(); }
             if !phone.editing
                 && resp.clicked
-                && phone
-                    .icon_start
+                && phone.icon_start
                     .is_some_and(|(key, pos, _)| key == idx && pos.sub(self.ui.mouse).length() < 15.)
             {
-                launch = Some((item, icon.center()));
+                launch = Some((item, face));
             }
         }
         if let Some((idx, item, icon)) = held {
@@ -1119,8 +1130,11 @@ impl Desktop {
                 Status::Warning,
             ));
         }
-        if let Some((item, from)) = launch {
-            self.phone_open(phone, item, from);
+        if let Some((item, tile)) = launch {
+            self.phone_open(phone, item, tile.center());
+            if let Some(id) = self.focused {
+                phone.motion.tile(id, tile, skin.icon_radius);
+            }
         }
     }
 
@@ -1480,6 +1494,26 @@ mod tests {
             let App::Photos(p) = &d.windows[0].app else { panic!("wrong app") };
             assert_eq!(p.is_camera(), key == "camera");
         }
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn android_phone_home_rejects_a_drag_and_only_opens_review_on_a_tap() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        let apk = include_bytes!("../../../orbita-apk/tests/words/Words.apk");
+        let package = orbita_apk::Package::inspect(apk.to_vec()).unwrap();
+        d.sys.android_apply(orbita_apk::Operation::Install, &package).unwrap();
+        d.enable_phone();
+        let order = d.phone.as_ref().unwrap().order.clone();
+        input(&mut d, (82.,690.), false, 0.3);
+        input(&mut d, (82.,690.), true, 0.1);
+        input(&mut d, (108.,690.), true, 0.1);
+        input(&mut d, (108.,690.), false, 0.1);
+        assert!(d.windows.is_empty());
+        tap(&mut d, 82.,690.);
+        assert_eq!(d.windows.len(), 1);
+        assert_eq!(d.windows[0].app.kind(), AppKind::Packages);
+        assert_eq!(d.phone.as_ref().unwrap().order, order);
     }
 
     #[cfg(feature = "system")]

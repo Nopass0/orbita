@@ -73,9 +73,11 @@ impl Desktop {
                 terminal.cancel_programs();
             }
             if let App::Video(video) = &mut w.app {
+                video.cancel_open();
                 video.suspend(true);
             }
             if let App::Photos(photos) = &mut w.app {
+                photos.cancel_read(false);
                 photos.suspend_camera();
             }
             if let App::Browser(browser) = &mut w.app {

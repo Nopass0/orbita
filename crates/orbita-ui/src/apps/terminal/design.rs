@@ -12,6 +12,7 @@ pub(crate) struct Design {
     pub(in crate::apps) surface: Surface,
     pub(super) paper: Surface,
     pub(super) header: bool,
+    pub(super) action_glass: f32,
     pub(super) tab_width: f32,
     pub(super) radius: f32,
     pub(super) height: f32,
@@ -38,6 +39,11 @@ impl Design {
             surface: s.surface()?,
             paper: s.pair("--paper-dark", "--paper-light")?,
             header: s.choice("--tabs", &["header", "separate"])? == 0,
+            action_glass: if s.has("--phone-action-glass") {
+                s.percent("--phone-action-glass", 0, 100)?
+            } else {
+                0.
+            },
             tab_width: s.px("--tab-width", 126, 280)?,
             radius: s.px("--tab-radius", 0, 18)?,
             height: s.px("--phone-tab-height", 42, 62)?,

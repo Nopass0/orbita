@@ -10,7 +10,7 @@ pub(super) fn draw(cx: &mut AppCx, row: Rect, view: &View, key: u64) -> bool {
     }
     cx.ui.push_clip(row, 0.);
     let mut checked = view.checked;
-    let switch = view.kind == Widget::Switch;
+    let switch = matches!(view.kind, Widget::Switch | Widget::ToggleButton);
     let label = if switch {
         let (label, control) = row.split_right(58.);
         cx.ui
@@ -22,12 +22,12 @@ pub(super) fn draw(cx: &mut AppCx, row: Rect, view: &View, key: u64) -> bool {
         // The whole 44+ px row is a tap target. Draw the native check
         // without letting its smaller hit rectangle steal this gesture.
         let snapshot = cx.ui.hold_input();
-        cx.ui.checkbox(
-            id2(key, 4),
-            Vec2::new(center.x - 9., center.y - 10.),
-            "",
-            &mut checked,
-        );
+        let pos = Vec2::new(center.x - 9., center.y - 10.);
+        if view.kind == Widget::RadioButton {
+            cx.ui.radio(id2(key, 4), pos, "", checked);
+        } else {
+            cx.ui.checkbox(id2(key, 4), pos, "", &mut checked);
+        }
         cx.ui.resume_input(snapshot);
         label
     };

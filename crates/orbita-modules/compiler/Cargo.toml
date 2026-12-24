@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "orbita-watc"
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wat = { version = "=1.228.0", default-features = false }
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

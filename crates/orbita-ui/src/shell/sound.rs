@@ -502,12 +502,22 @@ impl Desktop {
             .unwrap_or_default()
     }
 
-    pub(super) fn attach_queue(&mut self, target: u64, path: &str, order: Vec<String>) {
-        if order.len() > 1
+    pub(super) fn library_queue(&self, viewer: u64, path: &str) -> crate::apps::video::LibraryQueue {
+        let paths = self.recording_order(viewer, path);
+        let labels = self.windows.iter().find_map(|w| match &w.app {
+            super::App::Photos(p) if w.id == viewer && !w.closing && self.ui.touch && paths.len() > 1 =>
+                Some(p.recording_details(&paths)),
+            _ => None,
+        }).unwrap_or_default();
+        crate::apps::video::LibraryQueue { paths, labels }
+    }
+
+    pub(super) fn attach_queue(&mut self, target: u64, path: &str, order: crate::apps::video::LibraryQueue) {
+        if order.paths.len() > 1
             && let Some(window) = self.windows.iter_mut().find(|w| w.id == target && !w.closing)
             && let super::App::Video(v) = &mut window.app
         {
-            v.set_queue(path, order);
+            v.set_library_queue(path, order);
         }
     }
 
@@ -526,7 +536,7 @@ impl Desktop {
         {
             return;
         }
-        let order = self.recording_order(viewer, path);
+        let order = self.library_queue(viewer, path);
         let field = self.ui.focus.filter(|_| self.focused == Some(viewer));
         let same = self.windows.iter().rposition(|w| !w.closing
             && matches!(&w.app, super::App::Video(v) if v.recording_matches(path)));
@@ -586,6 +596,25 @@ impl Desktop {
         if !self.settings.mixer.pcm {
             for (_, track) in self.audio.video.drain(..) { track.disconnect(); }
         }
+        // Progress each visible import exactly once before the mixer elects
+        // its owner. An unverified file never takes over an active stream.
+        let mut pending = None;
+        let mut newer_recording = false;
+        for w in self.windows.iter_mut().rev() {
+            if w.closing { continue; }
+            let super::App::Video(v) = &mut w.app else { continue; };
+            if newer_recording && v.importing_recording().is_some() {
+                v.cancel_open();
+            }
+            if v.poll_open(self.sys.as_mut(), self.ui.now) {
+                self.ui.anims.mark_active();
+            }
+            if let Some(id) = v.importing_recording() {
+                pending = Some(id);
+            }
+            newer_recording |= pending.is_some()
+                || (v.standalone() && v.playing_item().is_some_and(|(_, on)| on));
+        }
         // A newly opened recording takes over the background transport.
         // Older recordings keep their playhead but never resume on close.
         let recording = self.windows.iter().rev().find_map(|w| match &w.app {
@@ -603,7 +632,7 @@ impl Desktop {
                 || window.closing
                 || ((self.phone.is_some() || self.ui.fullscreen.is_some()) && self.focused != Some(window.id));
             if let super::App::Photos(photos) = &mut window.app {
-                photos.set_recording(state);
+                photos.set_recording(state, pending);
                 if hidden { photos.suspend_camera(); }
                 continue;
             }
@@ -615,6 +644,9 @@ impl Desktop {
                 continue;
             }
             let super::App::Video(video) = &mut window.app else { continue; };
+            if let Some(name) = video.take_queue_failure() {
+                failed = Some(name);
+            }
             if !window.closing && video.standalone() {
                 video.suspend(false);
                 if recording != Some(window.id) && video.playing_item().is_some_and(|(_, on)| on) {

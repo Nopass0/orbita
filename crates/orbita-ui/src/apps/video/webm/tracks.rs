@@ -1,7 +1,8 @@
 //! Bounded WebM track and timebase metadata.
 use super::{Codec, Error, Result, ebml::Element};
 
-pub(super) struct Video {
+pub(super) struct Video<'a> {
+    pub(super) setup: &'a [u8],
     pub(super) number: u64,
     pub(super) codec: Codec,
     pub(super) size: (usize, usize),
@@ -17,7 +18,7 @@ pub(super) struct Audio<'a> {
 }
 
 pub(super) struct Tracks<'a> {
-    pub(super) video: Option<Video>,
+    pub(super) video: Option<Video<'a>>,
     pub(super) audio: Option<Audio<'a>>,
 }
 
@@ -91,7 +92,13 @@ fn colors(field: Element) -> Result<Option<(bool, bool)>> {
     })
 }
 
-fn video(field: Element, number: u64, codec: Codec, period: Option<u64>) -> Result<Video> {
+fn video<'a>(
+    field: Element,
+    number: u64,
+    raw: &[u8],
+    period: Option<u64>,
+    setup: &'a [u8],
+) -> Result<Video<'a>> {
     let (mut width, mut height, mut color) = (None, None, None);
     field.children(64, |e| {
         match e.id {
@@ -109,7 +116,21 @@ fn video(field: Element, number: u64, codec: Codec, period: Option<u64>) -> Resu
     if !(1..=1280).contains(&w) || !(1..=1280).contains(&h) || w * h > 1280 * 720 {
         return Err(Error::Limit);
     }
+    let (codec, setup) = match raw {
+        b"V_VP8" => (Codec::Vp8, &[][..]),
+        b"V_VP9" => (Codec::Vp9, &[][..]),
+        b"V_AV1" => {
+            if setup.len() > 4096 {
+                return Err(Error::Limit);
+            }
+            let limits = fabric_av1::fixed::Limits::new(w as u32, h as u32, setup)
+                .map_err(|_| Error::Codec)?;
+            (Codec::Av1(limits), setup)
+        }
+        _ => return Err(Error::Codec),
+    };
     Ok(Video {
+        setup,
         number,
         codec,
         size: (w as usize, h as usize),
@@ -165,13 +186,14 @@ pub(super) fn read(field: Element) -> Result<Tracks> {
         })?;
         let number = id.filter(|&n| n > 0).ok_or(Error::Format)?;
         match (kind, codec) {
-            (Some(1), Some(b"V_VP8" | b"V_VP9")) => {
-                let codec = if codec == Some(b"V_VP8") {
-                    Codec::Vp8
-                } else {
-                    Codec::Vp9
-                };
-                let info = video(pictures.ok_or(Error::Format)?, number, codec, period)?;
+            (Some(1), Some(raw)) => {
+                let info = video(
+                    pictures.ok_or(Error::Format)?,
+                    number,
+                    raw,
+                    period,
+                    private.unwrap_or_default(),
+                )?;
                 replace(&mut movie, info)?;
             }
             (Some(2), Some(b"A_OPUS")) => {

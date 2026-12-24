@@ -271,3 +271,98 @@ fn android_phone_intent_taps_preserve_the_draft_and_return_on_save() {
     }
     assert!(d.0.sys.read_file(path).unwrap().ends_with(b"12 345"));
 }
+
+#[test]
+fn android_phone_spinner_grid_and_typed_suggestion_use_the_visible_row() {
+    let mut d = Guest::open(
+        "/home/user/places.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/picker/Picker.apk"),
+    );
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    assert_eq!(d.views()[0].text, "Sofia");
+    d.tap(225., 270.);
+    d.settle();
+    assert_eq!(d.views().len(), 23);
+    d.tap(222., 394.);
+    d.settle();
+    assert_eq!(d.views()[0].text, "South Park");
+    assert_eq!(d.views()[2].text, "South Park");
+    d.tap(226., 338.);
+    d.settle();
+    assert_eq!(d.views()[0].text, "South Pier");
+    assert_eq!(d.views()[2].text, "South Park");
+    d.tap(195., 212.);
+    d.settle();
+    let time = d.0.ui.now + 0.2;
+    d.0.frame(&FrameInput {
+        width: 480,
+        height: 1040,
+        scale: 1.,
+        time,
+        text: String::from("pI"),
+        ..Default::default()
+    });
+    d.settle();
+    assert_eq!(d.views()[0].text, "pI");
+    assert_eq!(d.views()[2].text, "South Pier");
+    d.tap(210., 268.);
+    d.settle();
+    assert_eq!(d.views()[0].text, "South Pier");
+    assert_eq!(d.views()[1].text, "South Pier");
+    assert_eq!(d.views()[2].text, "South Park");
+}
+
+#[test]
+fn android_phone_seekbar_drags_update_java_and_release_tracking_without_leaking_taps() {
+    let mut d = Guest::open(
+        "/home/user/Levels.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/levels/Levels.apk"),
+    );
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    let title = d.views()[0].text.clone();
+    let source = d.views()[4].text.clone();
+    assert_eq!(d.views()[2].progress(), Some((24, 100)));
+    d.frame(Some(Vec2::new(210., 475.)), true);
+    d.frame(Some(Vec2::new(339., 475.)), true);
+    d.frame(Some(Vec2::new(365., 475.)), true);
+    assert_ne!(d.views()[0].text, title);
+    let (v, max) = d.views()[2].progress().unwrap();
+    assert_eq!(max, 100);
+    assert!((70..=100).contains(&v));
+    assert_eq!(d.views()[1].text, alloc::format!("{v}"));
+    assert_eq!(d.views()[3].progress(), Some((v, 100)));
+    assert_ne!(d.views()[4].text, source);
+    d.frame(Some(Vec2::new(365., 475.)), false);
+    d.settle();
+    assert_eq!(d.views()[0].text, title);
+    d.tap(165., 475.);
+    d.settle();
+    assert!(d.views()[2].progress().unwrap().0 < 30);
+}
+
+#[test]
+fn android_phone_radio_groups_and_toggle_preserve_only_one_selected_item() {
+    let mut d = Guest::open(
+        "/home/user/Survey.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/survey/Survey.apk"),
+    );
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    assert_eq!(d.views()[1].text, "0");
+    assert!(d.views()[2].checked && !d.views()[3].checked);
+    d.tap(225., 519.);
+    d.settle();
+    assert!(!d.views()[2].checked && d.views()[3].checked);
+    assert_eq!(d.views()[1].text, "1");
+    d.tap(212., 579.);
+    d.settle();
+    assert!(d.views()[4].checked && !d.views()[5].interactive);
+}

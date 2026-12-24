@@ -116,7 +116,7 @@ pub fn ui_fragment() -> String {
     s += "IMM[9] FLT32 { 0.062, 0.29, 0.71, 0.96 }\n";
     s += "IMM[10] FLT32 { 0.009, 0.056, 0.035, 0.087 }\n";
     s += "IMM[11] FLT32 { 0.958, 0.985, 0.974, 0.076 }\n";
-    s += "IMM[12] FLT32 { -0.042, 0.0, 0.026, 0.0 }\n";
+    s += "IMM[12] FLT32 { -0.042, 0.0, 0.026, 3.1 }\n";
 
     s += "IMM[13] FLT32 { 0.49, 0.10, 0.08, 10.5 }\n";
 
@@ -390,6 +390,7 @@ ADD TEMP[16].x, TEMP[0].yyyy, -IN[0].yyyy
 RCP TEMP[16].y, IN[0].wwww
 MUL_SAT TEMP[16].x, TEMP[16].xxxx, TEMP[16].yyyy
 LRP TEMP[17], TEMP[16].xxxx, TEMP[9], TEMP[8]
+ADD TEMP[15].w, IMM[0].yyyy, -TEMP[17].wwww
 MUL TEMP[16].x, TEMP[4].zzzz, IN[6].zzzz
 MAD TEMP[16].x, -IMM[8].zzzz, TEMP[16].xxxx, IMM[0].yyyy
 MUL TEMP[17], TEMP[17], TEMP[16].xxxx
@@ -434,9 +435,12 @@ MUL TEMP[17].y, TEMP[17].yyyy, TEMP[4].zzzz
 ADD TEMP[17].z, IMM[0].yyyy, -TEMP[16].yyyy
 MUL TEMP[17].z, TEMP[17].zzzz, TEMP[16].wwww
 MAD TEMP[17].y, TEMP[17].zzzz, IMM[11].wwww, TEMP[17].yyyy
-MUL TEMP[17].y, TEMP[17].yyyy, IN[6].zzzz
-ADD TEMP[17].y, IMM[0].yyyy, -TEMP[17].yyyy
-ADD TEMP[17].y, TEMP[17].yyyy, -TEMP[17].xxxx
+DP3 TEMP[17].z, TEMP[15].xyzz, IMM[3].xyzz
+MUL TEMP[17].z, TEMP[17].zzzz, TEMP[15].wwww
+MAD TEMP[17].z, TEMP[17].zzzz, IMM[12].wwww, IMM[0].yyyy
+MUL TEMP[17].y, TEMP[17].yyyy, TEMP[17].zzzz
+MAD TEMP[17].y, -TEMP[17].yyyy, IN[6].zzzz, IMM[0].yyyy
+MAD TEMP[17].y, -TEMP[17].xxxx, TEMP[17].yyyy, TEMP[17].yyyy
 MUL TEMP[15].xyz, TEMP[15].xyzz, TEMP[17].yyyy
 MAD TEMP[16].xyz, IMM[12].xyzz, TEMP[16].xxxx, IMM[11].xyzz
 MAD TEMP[15].xyz, TEMP[16].xyzz, TEMP[17].xxxx, TEMP[15].xyzz

@@ -1,5 +1,5 @@
 //! Authorize one destination per request. Scripts do not choose a transport
-//! method. The broker keeps all videos, forms, POST and script fetches on
+//! method. The broker keeps all videos, forms and POST on
 //! the document origin. A cross-origin subresource additionally needs an
 //! authenticated, anonymous GET and explicit CORS permission in the stack.
 use super::{Address, Role, location};
@@ -23,7 +23,12 @@ impl Destination {
             if !external
                 || !matches!(
                     role,
-                    Role::Script | Role::Sheet | Role::Import | Role::Image | Role::Background
+                    Role::Script
+                        | Role::Sheet
+                        | Role::Import
+                        | Role::Image
+                        | Role::Background
+                        | Role::Fetch
                 )
             {
                 return None;

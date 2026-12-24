@@ -166,6 +166,8 @@ impl SystemPort for Transport {
                 total: None,
             }),
             2 => Ok(HttpProgress::Complete {
+                wire_length: None,
+                content_range: None,
                 url: "https://docs.example/guide/index.html".into(),
                 status: 200,
                 content_type: "TEXT/HTML; charset=utf-8".into(),

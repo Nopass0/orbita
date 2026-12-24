@@ -1,7 +1,7 @@
 //! Transport policies are selected once, before DNS. A redirect cannot
 //! promote a subresource into navigation or a credential-bearing request.
 use super::{Address, Ipv4Address, NetworkStack};
-use orbita_web::CorsOrigin;
+use orbita_web::{BrowserClient, BrowserRequest, ByteRange, CorsOrigin};
 
 #[derive(Debug)]
 pub(super) enum Scope {
@@ -11,6 +11,7 @@ pub(super) enum Scope {
     // resource queue and is never supplied by JS or a response header.
     Asset(u64),
     Anonymous(CorsOrigin),
+    Range(ByteRange, Option<CorsOrigin>),
 }
 
 pub(super) const DENIED: &str = "Доступ к внешнему ресурсу HTTPS запрещён";
@@ -24,10 +25,16 @@ impl Scope {
     }
 
     pub(super) fn cors(&self) -> Option<&CorsOrigin> {
-        if let Self::Anonymous(origin) = self {
-            Some(origin)
-        } else {
-            None
+        match self {
+            Self::Anonymous(origin) | Self::Range(_, Some(origin)) => Some(origin),
+            _ => None,
+        }
+    }
+
+    pub(super) fn range(&self) -> Option<ByteRange> {
+        match self {
+            Self::Range(range, _) => Some(*range),
+            _ => None,
         }
     }
     pub(super) fn allows_redirect(&self, from: &Address, to: &Address) -> bool {
@@ -74,6 +81,25 @@ fn public(ip: Ipv4Address) -> bool {
 }
 
 impl NetworkStack {
+    /// Send one validated byte interval. The anonymous variant requires the
+    /// same external-resource permission, HTTPS origin and DNS checks as
+    /// any other anonymous request. Neither variant carries credentials.
+    pub fn fetch_range(
+        &mut self,
+        url: &str,
+        document: &str,
+        dns: Option<(Ipv4Address, u16)>,
+        range: ByteRange,
+        anonymous: bool,
+    ) -> Result<u64, &'static str> {
+        self.fetch_typed(
+            url,
+            dns,
+            BrowserRequest::Range(document, range, anonymous),
+            None,
+        )
+    }
+
     /// Request an anonymous HTTPS resource on behalf of a different secure
     /// origin. Only GET is available. The Origin header is generated from the
     /// document. Every final response and redirect must opt in via CORS.
@@ -83,12 +109,78 @@ impl NetworkStack {
         document: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<u64, &'static str> {
-        if self.isolated_link {
-            return Err(DENIED);
-        }
-        let owner = Address::parse(document).ok_or(DENIED)?;
-        let destination = Address::parse(url).ok_or(DENIED)?;
-        let origin = CorsOrigin::between(&owner, &destination).ok_or(DENIED)?;
-        self.fetch_with_scope(url, dns, Scope::Anonymous(origin), None)
+        self.fetch_typed(url, dns, BrowserRequest::Anonymous(document), None)
+    }
+
+    /// Submit a validated request on behalf of a browser document.
+    /// Exactly the same origin and redirect checks apply to every client.
+    pub fn fetch_browser(
+        &mut self,
+        url: &str,
+        client: BrowserClient,
+        request: BrowserRequest<'_>,
+        dns: Option<(Ipv4Address, u16)>,
+    ) -> Result<u64, &'static str> {
+        self.fetch_typed(url, dns, request, Some(client))
+    }
+
+    pub(super) fn fetch_typed(
+        &mut self,
+        url: &str,
+        dns: Option<(Ipv4Address, u16)>,
+        request: BrowserRequest<'_>,
+        client: Option<BrowserClient>,
+    ) -> Result<u64, &'static str> {
+        let pair = |doc: &str, error: &'static str| -> Result<_, &'static str> {
+            Ok((
+                Address::parse(doc).ok_or(error)?,
+                Address::parse(url).ok_or(error)?,
+            ))
+        };
+        let same = |doc: &str| -> Result<(), &'static str> {
+            let (owner, dest) = pair(doc, super::INVALID_URL)?;
+            if !owner.same_origin(&dest) {
+                return Err("Загрузка ресурса с другого источника заблокирована");
+            }
+            Ok(())
+        };
+        let anonymous = |doc: &str| -> Result<CorsOrigin, &'static str> {
+            if self.isolated_link {
+                return Err(DENIED);
+            }
+            let (owner, dest) = pair(doc, DENIED)?;
+            CorsOrigin::between(&owner, &dest).ok_or(DENIED)
+        };
+        let mut post = None;
+        let scope = match request {
+            BrowserRequest::Navigate => Scope::Navigation,
+            BrowserRequest::Resource(doc) => {
+                same(doc)?;
+                Scope::SameOrigin
+            }
+            BrowserRequest::Post(doc, data) => {
+                same(doc)?;
+                post = Some(data);
+                Scope::SameOrigin
+            }
+            BrowserRequest::Asset(doc, group) => {
+                same(doc)?;
+                if client.is_some_and(|c| c.document != group) {
+                    return Err(DENIED);
+                }
+                Scope::Asset(group)
+            }
+            BrowserRequest::Anonymous(doc) => Scope::Anonymous(anonymous(doc)?),
+            BrowserRequest::Range(doc, range, cors) => {
+                let origin = if cors {
+                    Some(anonymous(doc)?)
+                } else {
+                    same(doc).map_err(|_| DENIED)?;
+                    None
+                };
+                Scope::Range(range, origin)
+            }
+        };
+        self.fetch_with_scope(url, dns, scope, post, client)
     }
 }

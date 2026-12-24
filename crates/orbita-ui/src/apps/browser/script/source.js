@@ -8,9 +8,19 @@ const sourceType=()=>new DOMException("Unsupported stream or operation","NotSupp
 const sourceQuota=()=>new DOMException("Media buffer is full","QuotaExceededError");
 
 function streamFormat(type) {
-    if(!env[10]) return null;
     const s=string(type).trim().toLowerCase();
     if(s.length>256) return null;
+    if(env[10] && /^audio\/webm(?:\s*;\s*codecs\s*=\s*(?:"opus"|opus))?$/.test(s))
+        return {id:1,webm:true};
+    const w=/^video\/webm(?:\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([a-z0-9.]+)))?$/.exec(s);
+    if(w) {
+        const labels=w[1] || w[2];
+        // A video buffer may carry its own Opus track. An explicit
+        // audio buffer instead requires a video-only WebM stream.
+        if(labels?.trim()==="opus" || !directVideoType("video/webm",labels)) return null;
+        return {id:0,muxed:!!labels?.split(",").some(c=>c.trim()==="opus"),webm:true};
+    }
+    if(!env[10]) return null;
     const m=/^(audio|video)\/mp4(?:\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([a-z0-9.]+)))?$/.exec(s);
     if(!m) return null;
     const codecs=m[2] || m[3], audio=m[1]==="audio";
@@ -145,7 +155,8 @@ class MediaSource extends EventTarget {
     addSourceBuffer(type) {
         if(this._state!=="open") throw sourceInvalid();
         const f=streamFormat(type);
-        if(!f) throw sourceType();
+        const other=(f?.id?this._video:this._audio)?._format;
+        if(!f || other && !!other.webm!==!!f.webm) throw sourceType();
         if(this._held || this._inflight || f.id && (this._audio || this._video?._format.muxed)
                          || !f.id && (this._video || f.muxed && this._audio)) throw sourceQuota();
         const b=new SourceBuffer(sourceKey,this,f);
@@ -225,7 +236,8 @@ function sourcePacket(packet,media) {
     s._inflight=s._queue.shift();
     const duration=s._duration?Math.max(1,Math.round(s._duration*1000)):null;
     const data=op.data;op.data=null;
-    return [s._generation,s._key,++s._sequence,op.kind,op.buffer?._format.id??0,!!s._audio,duration,data];
+    const tracks=s._video?._format.webm?(s._audio?"webm-paired":"webm"):!!s._audio;
+    return [s._generation,s._key,++s._sequence,op.kind,op.buffer?._format.id??0,tracks,duration,data];
 }
 function sourceReply([generation,sequence,status,held,base,end]) {
     const s=activeSource;

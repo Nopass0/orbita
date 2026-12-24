@@ -13,6 +13,7 @@
 //! стекла.
 
 extern crate alloc;
+mod gradient;
 
 use alloc::sync::Arc;
 use alloc::vec;
@@ -2438,7 +2439,7 @@ fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], rows: Rows) {
         } else {
             blend_solid_rows(src, core, target, rows);
         }
-    } else {
+    } else if !gradient::fill(inst, core, target, rows) {
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             for (x, dst) in (x0..x1).zip(&mut target[rows.at(y) + x0..rows.at(y) + x1]) {

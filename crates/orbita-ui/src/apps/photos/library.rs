@@ -26,6 +26,7 @@ pub(super) struct Library {
     pub compact: bool,
     pub audio_grid: bool,
     pub recording: Option<(u64, bool, f32)>,
+    pub opening_recording: Option<u64>,
     pub columns: usize,
     pub rail_offset: f32,
     pub album_offset: f32,

@@ -295,19 +295,9 @@ impl Tab {
         if floating {
             // Keep the OS navigation edge seamless. Leave a visible gap
             // between the three lenses, with no enclosing rectangular bezel.
-            let edge = d.surface.color(t);
-            let tint = if self.url() == location::HOME && d.background == 3 && bottom {
-                d.paper.color(t)
-            } else if self.url() == location::HOME && d.background == 0 {
-                d.paper.color(t).mix(t.amb_indigo, 0.13)
-            } else {
-                d.bar.color(t)
-            };
-            ui.p.rect(
-                bar,
-                0.,
-                Paint::linear(if bottom { 180. } else { 0. }, tint, edge),
-            );
+            let (top, bottom_edge) = self.phone_colors(ui);
+            let edge = if bottom { bottom_edge } else { top };
+            ui.p.rect(bar, 0., Paint::Solid(edge));
             ui.p.fresh_lenses();
         } else {
             if d.toolbar_glass {

@@ -56,6 +56,20 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    /// Only real html/body blocks can paint the canvas. A pseudo-element
+    /// shares its owner's node and can precede the body in paint order.
+    fn canvas(doc: &Document) -> Option<usize> {
+        doc.boxes
+            .iter()
+            .take_while(|b| b.node <= doc.tree.body)
+            .position(|item| {
+                item.decor.generated == 0
+                    && matches!(item.kind, Kind::Box)
+                    && matches!(doc.tree.nodes[item.node].tag.as_str(), "body" | "html")
+                    && (item.decor.fill.is_some() || item.decor.image != 0)
+            })
+    }
+
     pub fn stacking(&self) -> &[usize] {
         &self.order
     }
@@ -244,8 +258,11 @@ impl Layout {
         area: Rect,
         offset: f32,
         found: Option<usize>,
-    ) {
+    ) -> Option<(crate::Color, crate::Color)> {
         let ui = &mut *cx.ui;
+        let mut edges = ui
+            .touch
+            .then(|| super::phone::Edges::new(area, ui.views.browser.paper.color(ui.theme)));
         let t = ui.theme;
         let delta = Vec2::new(area.x, area.y - offset);
         if self.boxes.is_empty() {
@@ -261,7 +278,7 @@ impl Layout {
                     self.run(ui, doc, i, r, found, motion, None, 1.);
                 }
             }
-            return;
+            return None;
         }
         let zoom = self.zoom as f32 / 100.;
         motion.prepare(
@@ -276,11 +293,7 @@ impl Layout {
         // A transparent document root propagates the body's background to
         // the canvas, including short pages and the margins around the body.
         let mut tile_budget = 256;
-        let canvas = doc.boxes.iter().enumerate().take(2).find_map(|(i, item)| {
-            (matches!(doc.tree.nodes[item.node].tag.as_str(), "body" | "html")
-                && (item.decor.fill.is_some() || item.decor.image != 0))
-                .then_some(i)
-        });
+        let canvas = Self::canvas(doc);
         if let Some(i) = canvas {
             let b = &doc.boxes[i];
             if let Some(fill) = motion
@@ -289,6 +302,9 @@ impl Layout {
                 .fill
             {
                 ui.p.rect(area, 0., fill);
+                if let Some(edges) = &mut edges {
+                    edges.cover(area, None, fill, 1.);
+                }
             }
             if b.decor.image != 0 {
                 resources.draw_background(
@@ -317,13 +333,13 @@ impl Layout {
             if r.inset(-12.).intersect(&area).is_empty() {
                 continue;
             }
-            if let Some(clip) = geo.clip {
-                ui.push_clip(
-                    self.project(motion, geo.clip_parent, offset)
-                        .apply(clip)
-                        .translate(delta),
-                    0.,
-                );
+            let clip = geo.clip.map(|clip| {
+                self.project(motion, geo.clip_parent, offset)
+                    .apply(clip)
+                    .translate(delta)
+            });
+            if let Some(clip) = clip {
+                ui.push_clip(clip, 0.);
             }
             let (d, opacity) = motion.paint(
                 index,
@@ -350,6 +366,11 @@ impl Layout {
                     && canvas != Some(index)
                 {
                     ui.p.rect(r, radius, paint);
+                    if matches!(item.kind, Kind::Box)
+                        && let Some(edges) = &mut edges
+                    {
+                        edges.cover(r, clip, paint, opacity);
+                    }
                 }
                 if d.image != 0 && canvas != Some(index) {
                     resources.draw_background(
@@ -386,7 +407,8 @@ impl Layout {
                 // Native controls have their own input handlers. Do not let
                 // them act on a click already targeting a higher layer.
                 let mask = matches!(item.kind, Kind::Field | Kind::Video)
-                    && (item.disabled || (ui.hovering(r) && forms.pointer_target != Some(item.node)));
+                    && (item.disabled
+                        || (ui.hovering(r) && forms.pointer_target != Some(item.node)));
                 let held = mask.then(|| ui.hold_input());
                 if matches!(item.kind, Kind::Field) {
                     forms.draw(
@@ -443,11 +465,13 @@ impl Layout {
                 ui.pop_clip();
             }
         }
+        forms.ring(cx.ui, self, motion, offset, delta);
         // Hidden, removed from layout or outside the viewport. In all three
         // cases release its native audio cursor, even in a skipped band.
         if undrawn.is_some() {
             resources.freeze();
         }
+        edges.map(|c| c.finish(doc.theme_color))
     }
 
     fn run(
@@ -524,6 +548,20 @@ mod tests {
             .position(|e| d.tree.nodes[e.node].get("id") == id)
             .unwrap();
         l.boxes[i].bounds
+    }
+
+    #[test]
+    fn generated_root_decoration_never_steals_the_body_canvas() {
+        let d = Document::html(
+            r#"<style>html::before{content:"";display:block;height:16px;background:red}
+            body{background:#010203}</style><p>Harbor</p>"#,
+            true,
+        )
+        .unwrap();
+        assert!(d.boxes.iter().any(|e| e.decor.generated == 1));
+        let canvas = Layout::canvas(&d).unwrap();
+        assert_eq!(d.boxes[canvas].node, d.tree.body);
+        assert_eq!(d.boxes[canvas].decor.generated, 0);
     }
 
     #[test]

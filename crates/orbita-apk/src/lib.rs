@@ -10,19 +10,29 @@ extern crate alloc;
 
 mod activity;
 mod dex;
+mod headers;
 mod manifest;
 mod resources;
 #[cfg(feature = "storage")]
 pub mod storage;
 mod xml;
 
-pub use activity::{Activity, Preferences, TextInput, Toast, View, Widget};
+pub use activity::{Activity, MAX_DROP_BYTES, Preferences, TextInput, Toast, View, Widget};
+pub use headers::Diagnostic;
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
 
 /// Maximum input size before reading an APK into the desktop.
 pub const MAX_APK: usize = orbita_zip::MAX_ARCHIVE;
+/// A package shares all DEX resource budgets across its executable files.
+const DEX_LIMIT: usize = 4 * 1024 * 1024;
+const DEX_NAMES: [&str; 4] = [
+    "classes.dex",
+    "classes2.dex",
+    "classes3.dex",
+    "classes4.dex",
+];
 /// Installed APKs live under this alias within the current user's home.
 pub const DIRECTORY: &str = "/home/user/Android";
 /// Maximum number of installed packages listed in a profile.
@@ -67,7 +77,7 @@ pub enum Error {
     Resources,
     /// No supported MAIN and LAUNCHER activity.
     Launcher,
-    /// More than one DEX or no main executable DEX.
+    /// Missing, non-contiguous or excessive DEX files, or a duplicated class.
     Multidex,
     /// The APK includes native shared libraries.
     Native,
@@ -126,8 +136,8 @@ impl Error {
                 "No launchable Activity",
             ),
             Self::Multidex => (
-                "Требуется один classes.dex",
-                "Exactly one classes.dex is required",
+                "Нарушен порядок, лимит DEX или повторяются классы",
+                "Missing, extra or conflicting DEX files",
             ),
             Self::Native => (
                 "Нужны нативные библиотеки Android",
@@ -208,12 +218,18 @@ pub struct Info {
     pub target_sdk: Option<u32>,
     /// Qualified main activity class with the LAUNCHER category.
     pub launcher: Option<String>,
+    /// Enabled, exported alias selecting the launcher class, if any.
+    /// Only the resolved, previously declared real class enters DEX.
+    pub launcher_alias: Option<String>,
     /// Enabled Activity classes in the same manifest. Non-exported classes
     /// can be reached only by explicit intents within the originating APK.
     pub activities: Vec<String>,
     /// Declarative manifest requirements outside the Activity runtime.
     /// Each component kind comes from a fixed allowlist of framework names.
     pub components: Vec<(&'static str, String)>,
+    /// Optional app icon resource referenced by the launcher or application.
+    /// Only local static PNG entries are eligible for menu presentation.
+    pub icon: Option<u32>,
     /// Requested permission identifiers. These are informational only.
     pub permissions: Vec<String>,
     /// Number of root classes*.dex entries.
@@ -222,17 +238,32 @@ pub struct Info {
     pub abis: Vec<String>,
     /// A nonstandard Application subclass needs an Android lifecycle.
     pub custom_application: bool,
+    /// Bounded, unverified headers and known profile limits. Display only.
+    /// The launcher never relies on these rows to make trust decisions.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl Info {
-    /// Inspect only the directory and AndroidManifest.xml of a local APK.
+    /// Read an isolated binary AndroidManifest.xml, as emitted by AAPT2.
+    /// This never inspects an APK or exposes a handle for installation.
+    /// Icons and translated labels requiring resources.arsc are unresolved.
+    pub fn manifest(data: &[u8]) -> Result<Self> {
+        if data.len() > 256 * 1024 {
+            return Err(Error::Limit);
+        }
+        manifest::read(data).map(|(info, _)| info)
+    }
+
+    /// Inspect the local directory, AndroidManifest.xml and bounded headers.
     /// No package snapshot, signature trust or execution handle is produced.
     pub fn metadata(bytes: &[u8]) -> Result<Self> {
         let index = orbita_zip::Index::open(bytes)?;
         let raw = index
             .metadata("AndroidManifest.xml")?
             .ok_or(Error::Manifest)?;
-        Self::entries(&raw, index.names()).map(|(info, _)| info)
+        let (mut info, _) = Self::entries(&raw, index.names())?;
+        info.diagnostics = headers::inspect(&info, index.names(), |name| index.header(name));
+        Ok(info)
     }
 
     /// Read bounded metadata and, when referenced, a default label resource.
@@ -251,6 +282,7 @@ impl Info {
             res.select_language(language);
             info.resolve_label(id, &res);
         }
+        info.diagnostics = headers::inspect(&info, zip.names(), |name| zip.header(name));
         Ok(info)
     }
 
@@ -277,15 +309,10 @@ impl Info {
     ) -> Result<(Self, Option<u32>)> {
         let (mut info, label) = manifest::read(raw)?;
         for name in names {
-            if let Some(index) = name
-                .strip_prefix("classes")
-                .and_then(|s| s.strip_suffix(".dex"))
-                && index.bytes().all(|b| b.is_ascii_digit())
-            {
+            if headers::is_dex(name) {
                 info.dex_files += 1;
             }
-            if let Some((abi, library)) = name.strip_prefix("lib/").and_then(|s| s.split_once('/'))
-                && library.ends_with(".so")
+            if let Some(abi) = headers::library_abi(name)
                 && !info.abis.iter().any(|s| s == abi)
             {
                 if info.abis.len() >= 16
@@ -302,21 +329,74 @@ impl Info {
         Ok((info, label))
     }
 
+    fn dex_names(&self, zip: &Archive<'_>) -> Result<&'static [&'static str]> {
+        // A package cannot hide code behind a non-canonical number, a gap
+        // or an extra executable past the first missing part.
+        let names = DEX_NAMES.get(..self.dex_files).ok_or(Error::Multidex)?;
+        if names.is_empty() || !names.iter().all(|&name| zip.names().any(|n| n == name)) {
+            return Err(Error::Multidex);
+        }
+        Ok(names)
+    }
+
     fn load(&self, zip: &Archive<'_>) -> Result<dex::Program> {
         if !self.abis.is_empty() {
             return Err(Error::Native);
         }
-        if self.dex_files != 1 {
-            return Err(Error::Multidex);
-        }
+        let names = self.dex_names(zip)?;
         if self.custom_application || !valid_id(&self.id) {
             return Err(Error::Framework);
         }
         let class = self.launcher.as_deref().ok_or(Error::Launcher)?;
-        let dex = zip
-            .extract("classes.dex", 4 * 1024 * 1024)?
-            .ok_or(Error::Multidex)?;
-        dex::Program::parse(&dex, class, &self.activities)
+        let mut remaining = DEX_LIMIT;
+        let mut files = Vec::with_capacity(names.len());
+        for &name in names {
+            let bytes = zip.extract(name, remaining)?.ok_or(Error::Multidex)?;
+            remaining -= bytes.len();
+            files.push(bytes);
+        }
+        dex::Program::parse(&files, class, &self.activities)
+    }
+}
+
+/// Menu metadata. This value has no program, paths, or execution capability.
+pub struct Shortcut {
+    /// Localized title from the reviewed APK. It is untrusted plain text.
+    pub label: String,
+    /// Optional complete PNG file. Always decode with dimensional limits.
+    pub png: Option<Vec<u8>>,
+}
+
+impl Shortcut {
+    /// Resolve a single installed shortcut without reading or executing DEX.
+    /// The manifest must match the installation selected by the profile.
+    pub fn inspect(bytes: &[u8], id: &str, language: &str) -> Result<Self> {
+        let archive = Archive::open(bytes)?;
+        let (mut info, label) = Info::read(&archive)?;
+        if !valid_id(id)
+            || id != info.id
+            || info.launcher.is_none()
+            || info.custom_application
+            || info.dex_names(&archive).is_err()
+            || !info.abis.is_empty()
+        {
+            return Err(Error::Changed);
+        }
+        let mut png = None;
+        if (info.icon.is_some() || label.is_some())
+            && let Ok((mut strings, image)) =
+                resources::Resources::shortcut(&archive, id, info.icon)
+        {
+            strings.select_language(language);
+            if let Some(id) = label {
+                info.resolve_label(id, &strings);
+            }
+            png = image;
+        }
+        Ok(Self {
+            label: info.label,
+            png,
+        })
     }
 }
 
@@ -326,6 +406,7 @@ pub struct Package {
     bytes: Arc<Vec<u8>>,
     info: Info,
     label: Option<u32>,
+    png: Option<Vec<u8>>,
     program: Result<dex::Program>,
     #[cfg(feature = "storage")]
     fingerprint: Option<[u8; 32]>,
@@ -342,7 +423,12 @@ impl Package {
     pub fn inspect_snapshot(bytes: Arc<Vec<u8>>) -> Result<Self> {
         let zip = Archive::open(&bytes)?;
         let (mut info, label) = Info::read(&zip)?;
-        let resources = resources::Resources::read(&zip, &info.id);
+        info.diagnostics = headers::inspect(&info, zip.names(), |name| zip.header(name));
+        let (resources, png) = match resources::Resources::read_with_icon(&zip, &info.id, info.icon)
+        {
+            Ok((res, png)) => (Ok(res), png),
+            Err(error) => (Err(error), None),
+        };
         if let (Some(id), Ok(res)) = (label, &resources) {
             info.resolve_label(id, res);
         }
@@ -361,6 +447,7 @@ impl Package {
             bytes,
             info,
             label,
+            png,
             program,
         })
     }
@@ -381,6 +468,13 @@ impl Package {
     /// Metadata read from this candidate's manifest and ZIP directory.
     pub fn info(&self) -> &Info {
         &self.info
+    }
+
+    /// Optional untrusted icon PNG from the same archive, at most 160 KiB.
+    /// The UI must check decoded dimensions separately and retain its own
+    /// native warning, action buttons, and application identity.
+    pub fn icon(&self) -> Option<&[u8]> {
+        self.png.as_deref()
     }
 
     /// Size of this precise snapshot.

@@ -13,7 +13,7 @@ use crate::{
 };
 use alloc::format;
 
-fn tint(t: Theme, ext: &str) -> Color {
+pub(in crate::apps) fn tint(t: Theme, ext: &str) -> Color {
     let group = match ext.to_ascii_lowercase().as_str() {
         "m4a" | "aac" => t.amb_rose,
         "webm" | "weba" => t.amb_cyan,
@@ -44,7 +44,14 @@ fn trace(ui: &mut Ui, r: Rect, levels: &[u8; 32], ink: Color, amount: f32) {
     }
 }
 
-fn badge(ui: &mut Ui, r: Rect, radius: f32, color: Color, signal: Option<Signal>, reveal: f32) {
+pub(in crate::apps) fn badge(
+    ui: &mut Ui,
+    r: Rect,
+    radius: f32,
+    color: Color,
+    signal: Option<Signal>,
+    reveal: f32,
+) {
     let t = ui.theme;
     let deep = color.mix(Color::BLACK, 0.34);
     let high = color.mix(Color::WHITE, 0.18);
@@ -120,7 +127,8 @@ pub(super) fn on_play(d: Design, r: Rect, at: crate::geom::Vec2) -> bool {
 impl Photos {
     /// For display only. The shell verifies the full file path again on
     /// every button action, never using the compact display key as a grant.
-    pub(crate) fn set_recording(&mut self, state: Option<(u64, bool, f32)>) {
+    pub(crate) fn set_recording(&mut self, state: Option<(u64, bool, f32)>, opening: Option<u64>) {
+        self.browse.opening_recording = opening;
         self.browse.recording = state;
     }
 
@@ -144,6 +152,30 @@ impl Photos {
             .saturating_sub(LIMIT / 3)
             .min(rows().count().saturating_sub(LIMIT));
         rows().skip(start).take(LIMIT).cloned().collect()
+    }
+
+    /// Snapshot only metadata already available from visible album cards.
+    /// The queue must not reread files or retain evicted image pixels.
+    pub(crate) fn recording_details(
+        &self,
+        paths: &[alloc::string::String],
+    ) -> alloc::vec::Vec<crate::apps::video::queue::Row> {
+        let mut rows = alloc::vec::Vec::with_capacity(paths.len());
+        for &i in &self.album.grid {
+            let Some(path) = paths.get(rows.len()) else {
+                break;
+            };
+            let entry = &self.album.entries[i];
+            if &entry.path == path && entry.audio() {
+                rows.push(crate::apps::video::queue::Row::library(
+                    self.labels.get(&i),
+                    self.durations.get(&i).copied(),
+                    self.signals.get(&i).copied(),
+                    self.cards.get(&i).and_then(Option::as_ref),
+                ));
+            }
+        }
+        rows
     }
 
     pub(crate) fn contains_recording(&self, path: &str) -> bool {
@@ -206,7 +238,8 @@ impl Photos {
             .filter(|_| ui.views.video.artwork);
         let labels = self.labels.get(&index).filter(|_| ui.views.video.metadata);
         let duration = self.durations.get(&index).copied();
-        let pending = !self.cards.contains_key(&index);
+        let pending =
+            !self.cards.contains_key(&index) || self.browse.opening_recording == Some(identity);
         let broken = !pending && duration.is_none();
         let current = self.browse.recording.filter(|s| s.0 == identity);
         let playing = current.is_some_and(|s| s.1);

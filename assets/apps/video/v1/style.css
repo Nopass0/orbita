@@ -4,8 +4,18 @@
   --controls-dark: #18191F;
   --controls-light: #FFFFFF;
   --theme: cinema;
+  --cinema-backdrop: ambient;
+  --ambient-power: 28%;
+  --ambient-depth: 228px;
   --controls: floating;
   --auto-hide: on;
+  --opening-width: 376px;
+  --queue-view: sheet;
+  --queue-desktop: auto;
+  --queue-width: 344px;
+  --queue-row-height: 68px;
+  --queue-height: 78%;
+  --queue-radius: 35px;
   --bar-width: 592px;
   --bar-radius: 29px;
   --bar-slide: 18px;
@@ -32,6 +42,8 @@
   --audio-artwork: on;
   --audio-tags: on;
   --audio-palette: on;
+  --audio-background: tinted;
+  --audio-glow: 25%;
   --audio-cover-size: 374px;
   --audio-bars: 48;
   --audio-tint: 34%;

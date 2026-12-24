@@ -4,8 +4,21 @@ use orbita_abi::appearance::Language;
 
 macro_rules! assets {
     ($($kind:ident => $name:literal),+ $(,)?) => {
+        /// A document icon assignment shared by the desktop and all file views.
+        /// This is a visual classification. It grants no file execution rights.
         #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-        pub(in crate::apps) enum Kind { $($kind),+ }
+        pub enum Kind {
+            $(#[doc = concat!("Targets the `", $name, "` family in `icon file`.")] $kind),+
+        }
+        impl Kind {
+            pub(crate) const ALL:&'static [Self]=&[$(Self::$kind),+];
+            pub(crate) fn key(self) -> &'static str {
+                match self { $(Self::$kind => $name),+ }
+            }
+            pub(crate) fn from_key(key: &str) -> Option<Self> {
+                match key { $($name => Some(Self::$kind),)+ _=>None }
+            }
+        }
         pub(super) const ART:&[&[u8]]=&[$(
             include_bytes!(concat!("../../../../../assets/icons/tide/files/ui/",$name,".png")),
         )+];
@@ -18,6 +31,7 @@ assets! {
     Folder => "folder", Paper => "document", Image => "image",
     Code => "code", Script => "script", Archive => "archive",
     Audio => "audio", Video => "movie", Package => "package",
+    Pdf => "pdf", Table => "table", Font => "font", Wasm => "wasm",
 }
 
 impl Kind {
@@ -32,6 +46,14 @@ impl Kind {
         let has = |names: &[&str]| names.iter().any(|s| ext.eq_ignore_ascii_case(s));
         if has(&["sh", "bash", "orbsh"]) {
             Self::Script
+        } else if has(&["pdf"]) {
+            Self::Pdf
+        } else if has(&["csv", "tsv", "xls", "xlsx", "ods"]) {
+            Self::Table
+        } else if has(&["ttf", "otf", "woff", "woff2"]) {
+            Self::Font
+        } else if has(&["wasm", "wat"]) {
+            Self::Wasm
         } else if has(&[
             "rs",
             "toml",
@@ -59,7 +81,7 @@ impl Kind {
             Self::Audio
         } else if has(&["avi", "mp4", "mov", "mkv", "webm", "m4v"]) {
             Self::Video
-        } else if has(&["zip", "gz", "7z", "xz", "tar", "img"]) {
+        } else if has(&["zip", "gz", "7z", "xz", "tar", "img", "rar", "bz2", "zst", "tgz"]) {
             Self::Archive
         } else if has(&[
             "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pnm", "ppm", "pgm", "pbm", "tga", "qoi",
@@ -86,6 +108,10 @@ impl Kind {
             Self::Audio => lang.text("Аудио", "Audio"),
             Self::Video => lang.text("Видео", "Video"),
             Self::Package => lang.text("Пакет", "Package"),
+            Self::Pdf => "PDF",
+            Self::Table => lang.text("Таблица", "Spreadsheet"),
+            Self::Font => lang.text("Шрифт", "Font"),
+            Self::Wasm => "WebAssembly",
         }
     }
 
@@ -93,16 +119,27 @@ impl Kind {
         match self {
             Self::Folder => Icon::FiFolder,
             Self::Image | Self::Video => Icon::FiImg,
-            Self::Code | Self::Script => Icon::FiCode,
+            Self::Code | Self::Script | Self::Wasm => Icon::FiCode,
             Self::Archive | Self::Package => Icon::FiZip,
             Self::Audio => Icon::IVolume,
-            Self::Paper => Icon::FiDoc,
+            Self::Table => Icon::IGrid,
+            Self::Paper | Self::Pdf | Self::Font => Icon::FiDoc,
         }
     }
 }
 
 pub(crate) fn file(ui: &mut Ui, name: &str, is_dir: bool, r: Rect, ink: crate::Color) {
-    let kind = Kind::for_file(name, is_dir);
+    paint(ui, Kind::for_file(name, is_dir), name, r, ink);
+}
+
+pub(in crate::apps) fn paint(ui: &mut Ui, kind: Kind, name: &str, r: Rect, ink: crate::Color) {
+    // Preserve alpha and the silhouette of a custom folder. No app-style
+    // frame, tinted tile or special directory glyph covers an assignment.
+    if let Some(tile) = ui.app_icons.assigned(Target::File(kind)) {
+        let tile = tile.clone();
+        ui.p.bitmap_card(r, 0., ui.theme.accent, || Some(tile));
+        return;
+    }
     let Some(Some(tile)) = ui.app_icons.documents.get(kind as usize) else {
         ui.icon(kind.fallback(), r, ink);
         return;
@@ -114,13 +151,15 @@ pub(crate) fn file(ui: &mut Ui, name: &str, is_dir: bool, r: Rect, ink: crate::C
         .and_then(Option::as_ref)
         .unwrap_or(tile);
     draw_pair(&mut ui.p, r, 0., ui.theme.accent, [tile, night], ui.app_icons.night, 0.);
-    if !is_dir || r.w < 28. {
+    if kind != Kind::Folder || r.w < 28. {
         return;
     }
     let glyph = match name {
         "Домашняя" | "Home" | "user" => Icon::IHome,
         "Документы" | "Documents" => Icon::IFile,
-        "Проекты" | "Projects" => Icon::ICode,
+        "Проекты" | "Projects" | "Modules" | "Модули" => Icon::ICode,
+        "Музыка" | "Music" => Icon::IVolume,
+        "Видео" | "Videos" => Icon::IPlay,
         "Загрузки" | "Downloads" => Icon::IDownload,
         "Изображения" | "Pictures" => Icon::IImage,
         "Рабочий стол" | "Desktop" => Icon::IDisplay,
@@ -149,6 +188,16 @@ mod tests {
             assert_eq!(buf[0], 0);
             assert_eq!(buf[16 * 32 + 16] >> 24, 255);
         }
+        assert_eq!(Kind::ALL.len(), ART.len());
+        for (i, &kind) in Kind::ALL.iter().enumerate() {
+            assert_eq!(kind as usize, i);
+            assert_eq!(Kind::from_key(kind.key()), Some(kind));
+        }
+        assert_eq!(Kind::from_key("../folder"), None);
+        assert_eq!(Kind::for_file("учёт.XlsX", false), Kind::Table);
+        assert_eq!(Kind::for_file("plan.PDF", false), Kind::Pdf);
+        assert_eq!(Kind::for_file("text.Woff2", false), Kind::Font);
+        assert_eq!(Kind::for_file("test.wat", false), Kind::Wasm);
         assert_eq!(Kind::for_file("a.cmd.sh", false), Kind::Script);
         assert_eq!(Kind::for_file("x.PnG", false), Kind::Image);
         assert_eq!(Kind::for_file("a.EXE", false), Kind::Package);

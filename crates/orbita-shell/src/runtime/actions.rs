@@ -6,6 +6,7 @@ use super::*;
 const PENDING: usize = 16;
 const SETTINGS: &[&str] = &[
     "panel",
+    "icon",
     "icons",
     "dock",
     "glass",
@@ -29,6 +30,7 @@ const SETTINGS: &[&str] = &[
     "anim",
     "center",
     "developer",
+    "module",
     "sensors",
 ];
 
@@ -72,7 +74,22 @@ pub(super) fn command(env: &mut ShellEnvironment, name: &str, args: &[String]) -
     } else {
         (name, args)
     };
-    if !SETTINGS.contains(&name)
+    // File names and library entries may contain spaces. Keep the final
+    // quoted argument intact, and never send it through the UI parser.
+    if name == "icon" {
+        let valid_key = |s: &str| !s.is_empty()
+            && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let valid = match args {
+            [key, value] => valid_key(key) && !matches!(key.as_str(), "file" | "tag")
+                && !value.trim().is_empty(),
+            [scope, key, value] => matches!(scope.as_str(), "file" | "tag") && valid_key(key)
+                && !value.trim().is_empty(),
+            _ => false,
+        };
+        if !valid {
+            return CommandResult::err("icon: expected a target and one source", None);
+        }
+    } else if !SETTINGS.contains(&name)
         || args
             .iter()
             .any(|a| a.is_empty() || a.chars().any(char::is_whitespace))
@@ -114,7 +131,12 @@ mod tests {
             s.last_status()
         };
         assert_ne!(run(&mut session, "glass 30"), 0);
+        assert_ne!(run(&mut session, "module run sample 5"), 0);
         session.enable_account_controls();
+        session.set_var("entry", "sample");
+        assert_eq!(run(&mut session, "module reload $entry 5"), 0);
+        assert_eq!(session.take_ui_action(), Some(("module".into(), vec!["reload".into(), "sample".into(), "5".into()])));
+        assert_ne!(run(&mut session, "module 'stop sample'"), 0);
         session.set_var("mode", "dark");
         assert_eq!(
             run(
