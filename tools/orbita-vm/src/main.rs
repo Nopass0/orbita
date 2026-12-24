@@ -18,7 +18,7 @@ mod scanout;
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm boot <kernel.efi> <disk.img> [--terminal | --window [--phone]] [--accel=auto|software|kvm|whp] [--frame new.ppm] [--require-gpu] (feature machine)\norbita-vm probe\norbita-vm pair <init|show|run|status|event|scenario|usb|connect|disconnect|qmp|stats|start|stop> <dir> [...]\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
+const USAGE: &str = "orbita-vm boot <kernel.efi> <disk.img> [--terminal | --window [--phone]] [--accel=auto|software|kvm|whp] [--frame new.ppm] [--require-gpu] (feature machine)\norbita-vm probe\norbita-vm pair <init|show|run|status|event|scenario|usb|connect|disconnect|qmp|stats|start|stop> <dir> [...]\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--accel=auto|kvm|whpx|tcg] [--resolution=1280x720] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -145,7 +145,7 @@ fn run_text(args: &[String]) -> Result<(), String> {
         }
         [cmd, backend, cpus, ram, disk, rest @ ..] if cmd == "run" || cmd == "build-run" => {
             if backend != "qemu" {
-                return Err("only explicit reference backend qemu can boot; native KVM/WHP are not implemented".into());
+                return Err("only explicit reference backend qemu is supported by run. Use boot for native Orbita VM".into());
             }
             if rest.iter().any(|f| f == "--phone-arm64") {
                 let plan = parse_plan(CpuBackend::Software, cpus, ram, disk)?;
@@ -154,9 +154,10 @@ fn run_text(args: &[String]) -> Result<(), String> {
             let (audio, rest) = audio::Output::extract(rest)?;
             let (camera, rest) = camera::Choice::extract(&rest)?;
             let (profile, flags) = devices::Profile::parse(&rest, rest.iter().any(|f|f == "--phone"))?;
+            let (tuning, flags) = reference::tuning::Tuning::extract(&flags)?;
             let (guest, smoke, network) = launch_flags(&flags)?;
             let plan = parse_plan(CpuBackend::Software, cpus, ram, disk)?;
-            reference::launch(plan, cmd == "build-run", guest, smoke, network, profile, camera, audio)
+            reference::launch(tuning, plan, cmd == "build-run", guest, smoke, network, profile, camera, audio)
         }
         [cmd, rest @ ..] if cmd == "modem" => {
             let (profile, other) = devices::Profile::parse(rest, true)?;

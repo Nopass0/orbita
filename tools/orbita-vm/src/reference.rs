@@ -1,4 +1,4 @@
-//! Explicit QEMU/TCG reference runner, not an Orbita hypervisor.
+//! Explicit QEMU reference runner with an isolated TCG test profile.
 
 use crate::devices::{self, Profile};
 use orbita_vm::{VmPlan, disk::DiskImage};
@@ -13,6 +13,8 @@ use std::{
 };
 
 pub(super) mod arm;
+pub(super) mod tuning;
+use self::tuning::Engine;
 mod boot_log;
 mod freshness;
 #[cfg(any(windows, test))]
@@ -251,6 +253,7 @@ fn command(
     guest: Guest,
     smoke: bool,
     network: bool,
+    engine: Engine,
 ) -> Command {
     let mut child = Command::new(executable(root));
     // The whole directory belongs to Session and is reclaimed after Emulator
@@ -267,11 +270,11 @@ fn command(
         .args([
             "-name",
             match guest {
-                Guest::Desktop => "Orbita VM reference (QEMU TCG)",
+                Guest::Desktop => "Orbita OS (QEMU)",
                 Guest::Displays(_) => "Orbita VM (VirtIO displays)",
                 Guest::Virgl => "Orbita VM (QEMU VirGL)",
                 Guest::Vulkan => "Orbita VM (QEMU Vulkan / Venus)",
-                Guest::Phone => "Orbita Phone (QEMU TCG)",
+                Guest::Phone => "Orbita Phone (QEMU)",
             },
             "-machine",
             if guest == Guest::Vulkan {
@@ -279,14 +282,9 @@ fn command(
             } else {
                 "q35"
             },
-            "-accel",
-            "tcg",
-            "-cpu",
-            // The packaged SDK browser uses getrandom's checked RDRAND
-            // backend. Keep the original CPU for offline boot tests.
-            if network { "qemu64,+rdrand" } else { "qemu64" },
-            "-smp",
-        ])
+        ]);
+    engine.attach(&mut child,network);
+    child.arg("-smp")
         .arg(plan.vcpus.to_string())
         .arg("-m")
         .arg((plan.ram_bytes / MIB).to_string())
@@ -458,8 +456,9 @@ fn keep_usb(session: &Path, root: &Path) -> io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile, camera: Option<crate::camera::Choice>, audio: Option<crate::audio::Output>) -> Result<(), String> {
+pub(super) fn launch(tuning: tuning::Tuning, plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile, camera: Option<crate::camera::Choice>, audio: Option<crate::audio::Output>) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
+    let engine = tuning.resolve(guest, &executable(&root))?;
     let kernel = guest.efi(&root);
     freshness::report(&root, build_first, &[&kernel, &root.join(PKG)]);
     let firmware = Firmware::locate(&root)?;
@@ -481,16 +480,22 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
     let boot_dir = temp.0.join("esp/EFI/BOOT");
     fs::create_dir_all(&boot_dir).map_err(|error| error.to_string())?;
     stage_file(&kernel, &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
+    if let Some(mode) = &tuning.mode {
+        fs::write(temp.0.join("esp/orbita-mode.txt"), mode).map_err(|e| format!("cannot stage GOP mode: {e}"))?;
+        println!("desktop-resolution={mode}");
+    }
     stage_file(&root.join(PKG), &temp.0.join("packages.img"), 512 * MIB)?;
     let disk = temp.0.join("disk.img");
     let image = DiskImage::create_orbitafs(&disk, plan.disk_bytes)
         .map_err(|error| format!("could not create temporary guest disk: {error}"))?;
     println!(
-        "backend=reference-qemu-tcg vcpus={} ram_mib={} disk_bytes={}",
+        "backend=reference-qemu-{} vcpus={} ram_mib={} disk_bytes={}",
+        engine.label(),
         plan.vcpus,
         plan.ram_bytes / MIB,
         image.capacity()
     );
+    println!("network={}", if network { "e1000-user (DHCP + DNS)" } else { "off (add --network for web access)" });
     if let Guest::Displays(count) = guest {
         println!("profile=desktop scanout=virtio-2d displays={count} input=per-panel");
     }
@@ -504,7 +509,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
     let camera_worker;
     let sensor_worker;
     {
-        let mut cmd = command(profile, &root, &temp.0, &child_temp, plan, guest, smoke, network);
+        let mut cmd = command(profile, &root, &temp.0, &child_temp, plan, guest, smoke, network, engine);
         if let Some(output) = audio {
             output.attach(&mut cmd, smoke, false);
         }
@@ -524,7 +529,18 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
         sensor_worker = worker;
         devices::start(&mut emulator.0, profile, controls)?;
         if smoke {
-            verify_boot(&mut emulator, &temp.0.join("serial.log"), guest, profile.sensors.is_some(), audio.is_some())?;
+            let serial = temp.0.join("serial.log");
+            verify_boot(&mut emulator, &serial, guest, profile.sensors.is_some(), audio.is_some())?;
+            if let Some(mode) = &tuning.mode {
+                let mut data = Vec::new();
+                fs::File::open(serial).and_then(|log| log.take(BOOT_LOG_LIMIT).read_to_end(&mut data))
+                    .map_err(|e| format!("cannot check GOP mode: {e}"))?;
+                let expected=format!("selected GOP mode {mode} (orbita-mode.txt)");
+                if !String::from_utf8_lossy(&data).contains(&expected) {
+                    return Err(format!("firmware did not select requested GOP mode {mode}"));
+                }
+                println!("verified-gop={mode}");
+            }
         } else {
             let status = emulator.0.wait().map_err(|error| error.to_string())?;
             if !status.success() {
@@ -565,7 +581,7 @@ mod tests {
         let session = root.join("staging, with spaces");
         let plan = VmPlan::new(CpuBackend::Software, 3, 640, 12).unwrap();
         let scratch = session.join(QEMU_TEMP);
-        let c = command(Profile::parse(&[],false).unwrap().0, &root, &session, &scratch, plan, Guest::Desktop, true, false);
+        let c = command(Profile::parse(&[],false).unwrap().0, &root, &session, &scratch, plan, Guest::Desktop, true, false, Engine::Tcg);
         let args: Vec<_> = c
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
@@ -602,7 +618,7 @@ mod tests {
         let session = Path::new("session");
         let plan = VmPlan::new(CpuBackend::Software, 2, 512, 32).unwrap();
         for guest in [Guest::Desktop, Guest::Phone, Guest::Virgl, Guest::Vulkan, Guest::Displays(2)] {
-            let c = command(Profile::parse(&[],false).unwrap().0, Path::new("repo"), session, &session.join(QEMU_TEMP), plan, guest, true, true);
+            let c = command(Profile::parse(&[],false).unwrap().0, Path::new("repo"), session, &session.join(QEMU_TEMP), plan, guest, true, true, Engine::Tcg);
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             for pair in [
                 ["-device", "virtio-rng-pci"],
@@ -631,6 +647,7 @@ mod tests {
                     guest,
                     smoke,
                     false,
+                    Engine::Tcg,
                 );
                 let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
                 assert_eq!(args.iter().filter(|s| *s == "-display").count(), 1);
@@ -660,7 +677,7 @@ mod tests {
         let plan = VmPlan::new(CpuBackend::Software, 4, 768, 32).unwrap();
         for count in 1..=4 {
             let kind = Guest::Displays(count);
-            let c = command(Profile::parse(&[],false).unwrap().0, root, session, &session.join(QEMU_TEMP), plan, kind, true, false);
+            let c = command(Profile::parse(&[],false).unwrap().0, root, session, &session.join(QEMU_TEMP), plan, kind, true, false, Engine::Tcg);
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             assert!(args.windows(2).any(|w| w == ["-vga", "none"]));
             assert_eq!(args.iter().filter(|s| s.starts_with("virtio-tablet-pci")).count(), count as usize);
@@ -685,7 +702,7 @@ mod tests {
         assert!(guest.kernel_args().windows(2).any(|p| p == ["--features", "phone"]));
         assert!(guest.kernel_args().windows(2).any(|p| p == ["--target-dir", PHONE_TARGET]));
         for smoke in [true, false] {
-            let c = command(Profile::parse(&[],true).unwrap().0, root, session, &session.join(QEMU_TEMP), plan, guest, smoke, false);
+            let c = command(Profile::parse(&[],true).unwrap().0, root, session, &session.join(QEMU_TEMP), plan, guest, smoke, false, Engine::Tcg);
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             for pair in [
                 ["-device", "virtio-tablet-pci"],

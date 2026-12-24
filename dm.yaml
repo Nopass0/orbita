@@ -10,7 +10,8 @@ project_name: orbita-os
 #   dmx vm                native desktop window
 #   dmx vm-phone          native phone window
 #   dmx runvm             native Orbita VM, persistent disk and guest terminal
-#   dm alias vm-run       build + start an isolated QEMU/TCG reference guest
+#   dm alias vm-run       QEMU desktop with DHCP/DNS and automatic CPU acceleration
+#   dm alias vm-offline   isolated QEMU/TCG reference guest
 #
 # Notes on dm 1.0.0 execution model (verified on this host):
 #   * `services.*.run` is tokenized WITHOUT a shell and executed directly,
@@ -94,7 +95,8 @@ aliases:
   vm-phone-soft: "python scripts/vm_software.py phone"
   runvm: "cargo kernel --locked && cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal"
   live: 'python scripts\build_budget.py -- python scripts\build-live.py'
-  vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"
+  vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 768 32 --network --accel=auto --resolution=1280x720"
+  vm-offline: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"
   run: 'set "ORBITA_SKIP_BUILD=0" && scripts\qemu-run.cmd'
   os: "dm start --only=qemu"
   doctor: "qemu-system-x86_64 --version && qemu-system-x86_64 -device help"
