@@ -361,6 +361,24 @@ impl Album {
         if !next.remove(path) {
             next.insert(path.clone());
         }
+        self.store_stars(sys, next)
+    }
+
+    /// Add the whole selection in one write. A duplicate keeps its star.
+    pub(super) fn star_many(&mut self, sys: &mut dyn SystemPort, paths: &[String]) -> Option<()> {
+        if paths.is_empty()
+            || paths
+                .iter()
+                .any(|p| p.is_empty() || p.len() > 512 || p.contains(char::is_control))
+        {
+            return None;
+        }
+        let mut next = read_stars(sys)?;
+        next.extend(paths.iter().cloned());
+        self.store_stars(sys, next)
+    }
+
+    fn store_stars(&mut self, sys: &mut dyn SystemPort, next: BTreeSet<String>) -> Option<()> {
         let mut text = String::from("photos-v1\n");
         for p in &next {
             text.push_str(p);

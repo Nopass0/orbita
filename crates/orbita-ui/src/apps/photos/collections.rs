@@ -183,22 +183,44 @@ impl Collections {
         name: &str,
         first: Option<&str>,
     ) -> Result<(), Issue> {
+        self.insert(
+            sys,
+            name,
+            first.into_iter().map(String::from).collect(),
+            true,
+        )
+    }
+
+    /// Validate and commit as a single catalogue update. Adding the same
+    /// path twice never removes a previous membership.
+    pub(super) fn insert(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        name: &str,
+        paths: Vec<String>,
+        create: bool,
+    ) -> Result<(), Issue> {
         let name = name.trim();
         if !name_ok(name) {
             return Err(Issue::Name);
         }
-        if self.occupied(name) {
-            return Err(Issue::Duplicate);
-        }
-        if self.entries.len() >= MAX_ALBUMS {
-            return Err(Issue::Capacity);
-        }
-        if first.is_some_and(|s| !path_ok(s)) {
+        if paths.iter().any(|p| !path_ok(p)) {
             return Err(Issue::Path);
         }
+        if create {
+            if self.occupied(name) {
+                return Err(Issue::Duplicate);
+            }
+            if self.entries.len() >= MAX_ALBUMS {
+                return Err(Issue::Capacity);
+            }
+        }
         self.update(sys, |n| {
-            n.entries
-                .insert(name.into(), first.into_iter().map(String::from).collect());
+            if create {
+                n.entries.insert(name.into(), paths.into_iter().collect());
+            } else {
+                n.entries.get_mut(name).ok_or(Issue::Name)?.extend(paths);
+            }
             Ok(())
         })
     }

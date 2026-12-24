@@ -27,6 +27,8 @@
   --library-sidebar: 184px;
   --library-navigation: floating;
   --tab-height: 66px;
+  --stack-size: 94px;
+  --stack-hold-ms: 480;
   --phone-columns: 3;
   --landscape-columns: 7;
   --landscape-tabs: header;

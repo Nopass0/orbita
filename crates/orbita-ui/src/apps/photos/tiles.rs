@@ -15,19 +15,23 @@ use alloc::format;
 
 impl Photos {
     pub(super) fn grid(&mut self, cx: &mut AppCx, body: Rect) {
+        self.browse.stack.validate(cx);
         let d = cx.ui.views.photos;
         let compact = cx.ui.touch || body.w < d.sidebar + 486. || body.h < 242.;
         let top_tabs = cx.ui.touch && d.landscape_header && body.w >= 760. && body.w > body.h;
-        let (content, tabs) = if top_tabs {
-            (body, Rect::default())
-        } else if compact || d.floating_tabs {
-            let tabs = (d.tap + 29.).min((body.h - 102.).max(0.));
-            body.split_bottom(if tabs >= 46. { tabs } else { 0. })
-        } else {
-            let (rail, content) = body.split_left(d.sidebar);
-            self.library_rail(cx, rail);
-            (content, Rect::default())
-        };
+        let (content, tabs) =
+            if self.browse.stack.active() && (top_tabs || !compact && !d.floating_tabs) {
+                body.split_bottom(70.)
+            } else if top_tabs {
+                (body, Rect::default())
+            } else if compact || d.floating_tabs {
+                let tabs = (d.tap + 29.).min((body.h - 102.).max(0.));
+                body.split_bottom(if tabs >= 46. { tabs } else { 0. })
+            } else {
+                let (rail, content) = body.split_left(d.sidebar);
+                self.library_rail(cx, rail);
+                (content, Rect::default())
+            };
         let height = (d.tap + if compact { 32. } else { 34. })
             .min(content.h * 0.43)
             .max(43.);
@@ -40,7 +44,9 @@ impl Photos {
         } else {
             self.media_tiles(cx, viewport, compact);
         }
-        if !tabs.is_empty() {
+        if self.browse.stack.active() {
+            self.stack_bar(cx, tabs, body);
+        } else if !tabs.is_empty() {
             cx.ui.p.fresh_lenses();
             self.library_tabs(cx, tabs);
         }
@@ -161,9 +167,25 @@ impl Photos {
         }
         let len = self.album.grid.len();
         let total = len.div_ceil(cols) as f32 * step + 10.;
-        let off = cx
-            .ui
-            .scroll(cx.id("photo-grid-scroll"), area, total, &mut self.offset);
+        let off = if self.browse.stack.holding() {
+            // One owner. Driving a stack never triggers list inertia.
+            let pointer = cx.ui.mouse;
+            let edge = 34_f32.min(area.h * 0.18);
+            let distance = if area.contains(pointer) {
+                (pointer.y - area.bottom() + edge).max(0.) + (pointer.y - area.y - edge).min(0.)
+            } else {
+                0.
+            };
+            let old = self.offset;
+            self.offset = (old + distance * cx.ui.dt * 10.).clamp(0., (total - area.h).max(0.));
+            if self.offset != old {
+                cx.ui.anims.mark_active();
+            }
+            self.offset
+        } else {
+            cx.ui
+                .scroll(cx.id("photo-grid-scroll"), area, total, &mut self.offset)
+        };
         if cx.ui.panning() || cx.ui.input.wheel.y != 0. {
             self.browse.hold = None;
         }
@@ -200,34 +222,43 @@ impl Photos {
             if let Some((from, k)) = self.page.back(cx.ui, i, target) {
                 returning = Some((i, from, k));
             }
-            if touch && a.pressed {
+            self.browse.stack.tile(cx.ui, &self.album, i, target);
+            if a.pressed {
                 self.browse.hold = Some((i, cx.ui.mouse, cx.ui.now));
             }
             if let Some((index, at, start)) = self.browse.hold
                 && index == i
             {
-                if at.sub(cx.ui.mouse).length() > 10. || cx.ui.panning() {
+                let moved = at.sub(cx.ui.mouse).length() > 9.;
+                if cx.ui.panning() || touch && moved {
                     self.browse.hold = None;
-                } else if a.down && d.item.iter().len() > 0 {
-                    if cx.ui.now - start >= 0.48 {
-                        self.browse.hold = None;
+                } else if a.down && (touch && cx.ui.now - start >= d.hold_time || !touch && moved) {
+                    self.browse.hold = None;
+                    if !touch || cx.ui.input.active_touches().next().is_some() {
+                        self.browse.stack.begin(cx, &self.album, i, at);
+                    } else if d.item.iter().len() > 0 {
+                        // Plain one-pointer devices keep the original context menu.
                         cx.ui.active = None;
                         menu = Some((i, at));
-                    } else {
-                        cx.ui.anims.mark_active();
                     }
+                } else if a.down && touch {
+                    cx.ui.anims.mark_active();
                 } else if cx.ui.left_released() {
                     self.browse.hold = None;
                     if a.clicked {
-                        open = Some((i, r));
+                        if cx.ui.input.mods.ctrl || self.browse.stack.active() {
+                            self.browse.stack.toggle(&self.album, i, cx.ui.now);
+                            self.album.index = i;
+                            self.browse.focus = true;
+                            cx.ui.anims.mark_active();
+                        } else {
+                            open = Some((i, r));
+                        }
                     }
                 }
             }
-            if a.right_clicked {
+            if a.right_clicked && !self.browse.stack.holding() {
                 menu = Some((i, cx.ui.mouse));
-            }
-            if !touch && a.clicked {
-                open = Some((i, r));
             }
             if a.hovered {
                 cx.ui.cursor = CursorKind::Hand;
@@ -258,6 +289,7 @@ impl Photos {
                     .push_transform(r.center(), 1. - press * 0.018, Vec2::new(0., lift));
                 cx.ui.p.push_opacity(0.38 + enter * 0.62);
                 self.recording_row(cx, i, r, hover.max(press), enter * fade, focus);
+                self.browse.stack.mark(cx.ui, i, target);
                 cx.ui.p.pop_opacity();
                 cx.ui.p.pop_transform();
                 continue;
@@ -337,6 +369,7 @@ impl Photos {
                         .text_in(caption, &text::LABEL_SM, s, Color::WHITE, 0.);
                 }
             }
+            self.browse.stack.mark(cx.ui, i, target);
             let filename = self.album.entries[i].name();
             let name = self
                 .labels

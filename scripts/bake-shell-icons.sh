@@ -25,6 +25,8 @@ bake() {
         convert png:- -filter Lanczos -resize 128x128 -strip -depth 8 "PNG32:$1"
 }
 for svg in *.svg; do
+    # An optional second argument limits the build to one source stem.
+    if [[ -n ${2:-} && $svg != "$2.svg" ]]; then continue; fi
     if [[ $kind = glass ]]; then
         # Use the same viewBox and contact shadow for every independent
         # symbol. Keep the board in the source SVG for editing as a set.

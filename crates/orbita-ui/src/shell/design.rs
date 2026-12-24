@@ -75,6 +75,13 @@ const ACTIONS: &[LaunchEntry] = &[
         style: 6,
     },
     LaunchEntry {
+        name: "contacts",
+        kind: AppKind::Phone,
+        arg: Some("contacts"),
+        glyph: Icon::IUser,
+        style: 6,
+    },
+    LaunchEntry {
         name: "video",
         kind: AppKind::Video,
         arg: None,
@@ -142,7 +149,7 @@ impl Shortcut {
     }
 
     pub fn matches(&self, query: &str) -> bool {
-        query.is_empty() || self.search.contains(query)
+        query.is_empty() || self.search.contains(query) || self.action.kind.media_alias(query)
     }
 }
 

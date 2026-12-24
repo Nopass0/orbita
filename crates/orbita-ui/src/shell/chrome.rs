@@ -845,6 +845,7 @@ impl LaunchEntry {
             Some("/home/user/Загрузки") => "Downloads",
             Some("network") => "Network",
             Some("camera") => "Camera",
+            Some("contacts") => "Contacts",
             Some("desktop") => "Desktop",
             Some("sound") => "Sound",
             Some("display") => "Display",
@@ -856,13 +857,14 @@ impl LaunchEntry {
         match self.arg {
             Some("/home/user/Загрузки") => locale.get("launcher.downloads", base),
             Some("camera") => locale.get("launcher.camera", base),
+            Some("contacts") => locale.get("launcher.contacts", base),
             Some(section) => locale.section(section, base),
             None => locale.app(self.kind, language),
         }
     }
 }
 
-pub(super) const LAUNCH: [LaunchEntry; 20] = [
+pub(super) const LAUNCH: [LaunchEntry; 21] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal },
@@ -871,7 +873,7 @@ pub(super) const LAUNCH: [LaunchEntry; 20] = [
     LaunchEntry { title: "Редактор", kind: AppKind::Editor, arg: None, glyph: Icon::ICode },
     LaunchEntry { title: "Калькулятор", kind: AppKind::Calculator, arg: None, glyph: Icon::IPlus },
     LaunchEntry { title: "Браузер", kind: AppKind::Browser, arg: None, glyph: Icon::IGlobe },
-    LaunchEntry { title: "Фото", kind: AppKind::Photos, arg: None, glyph: Icon::IImage },
+    LaunchEntry { title: "Медиа", kind: AppKind::Photos, arg: None, glyph: Icon::IImage },
     LaunchEntry { title: "Видео", kind: AppKind::Video, arg: None, glyph: Icon::IDisplay },
     LaunchEntry { title: "Приложения", kind: AppKind::Packages, arg: None, glyph: Icon::IArchive },
     LaunchEntry { title: "Загрузки", kind: AppKind::Files, arg: Some("/home/user/Загрузки"), glyph: Icon::IDownload },
@@ -883,6 +885,7 @@ pub(super) const LAUNCH: [LaunchEntry; 20] = [
     LaunchEntry { title: "Защита", kind: AppKind::Settings, arg: Some("security"), glyph: Icon::ILock },
     LaunchEntry { title: "Телефон", kind: AppKind::Phone, arg: None, glyph: Icon::IPhone },
     LaunchEntry { title: "Камера", kind: AppKind::Photos, arg: Some("camera"), glyph: Icon::ICamera },
+    LaunchEntry { title: "Контакты", kind: AppKind::Phone, arg: Some("contacts"), glyph: Icon::IUser },
 ];
 
 pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
@@ -1085,7 +1088,7 @@ pub fn launcher(d: &mut Desktop) {
     } else {
     for &i in &d.skin.launcher {
         let e = &LAUNCH[i];
-        if q.is_empty() || e.kind.key().contains(&q) || e.localized(language, &locale).to_lowercase().contains(&q)
+        if q.is_empty() || e.key().contains(&q) || e.arg.is_none() && e.kind.media_alias(&q) || e.localized(language, &locale).to_lowercase().contains(&q)
             || e.title.to_lowercase().contains(&q) {
             entries[shown] = i;
             shown += 1;

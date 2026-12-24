@@ -1025,7 +1025,9 @@ mod tests {
     fn sdk_registry_and_installed_skin_match() {
         let s = Skin::stock();
         assert_eq!(s.dock, AppKind::DOCK);
-        assert_eq!(s.launcher.len(), chrome::LAUNCH.len());
+        assert_eq!(s.launcher.len() + 1, chrome::LAUNCH.len());
+        assert!(s.launcher.iter().all(|&i|chrome::LAUNCH[i].kind != AppKind::Video));
+        assert!(s.launcher.iter().any(|&i|chrome::LAUNCH[i].key() == "contacts"));
         assert_eq!(chrome::LAUNCH.map(|e| e.key()), actions::DESTINATIONS);
         assert_eq!(s.panel, [0, 1, 5, 6, 2, 3, 4]);
         assert_eq!(s.status, [0,1,2,3]);

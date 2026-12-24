@@ -114,7 +114,7 @@ impl AppKind {
             AppKind::Calculator => "Калькулятор",
             AppKind::Browser => "Браузер",
             AppKind::Video => "Видео",
-            AppKind::Photos => "Фото",
+            AppKind::Photos => "Медиа",
             AppKind::Phone => "Телефон",
             AppKind::Packages => "Приложения",
             AppKind::Native => "Приложение",
@@ -135,7 +135,7 @@ impl AppKind {
             Self::Calculator => "Calculator",
             Self::Browser => "Browser",
             Self::Video => "Video",
-            Self::Photos => "Photos",
+            Self::Photos => "Media",
             Self::Phone => "Phone",
             Self::Packages => "Packages",
             Self::Native => "Application",
@@ -201,7 +201,18 @@ impl AppKind {
     /// ```
     pub fn from_key(k: &str) -> Option<AppKind> {
         let k = k.trim();
+        if matches!(k.to_lowercase().as_str(), "media" | "images" | "фото") {
+            return Some(Self::Photos);
+        }
         AppKind::ALL.iter().copied().find(|a| a.key() == k || a.title().to_lowercase() == k.to_lowercase())
+    }
+
+    /// Former gallery and player names remain searchable without
+    /// publishing a second stock launcher icon.
+    pub(crate) fn media_alias(self, query: &str) -> bool {
+        self == Self::Photos && !query.is_empty() &&
+            ["медиа", "фото", "видео", "аудио", "музыка", "media", "photos", "images", "video", "audio", "music"]
+                .iter().any(|name| name.contains(query))
     }
 
     /// Начальный размер окна.

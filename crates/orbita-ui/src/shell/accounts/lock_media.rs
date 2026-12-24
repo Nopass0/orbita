@@ -36,7 +36,7 @@ pub(super) struct Locked {
 
 impl Locked {
     fn allowed(d: &Desktop) -> bool {
-        d.ui.accounts.lock_media && d.ui.views.video.metadata
+        d.ui.accounts.lock_media && !d.settings.redact && d.ui.views.video.metadata
     }
 
     pub(super) fn select(d: &Desktop, current: Option<u32>, gate: &Gate) -> Option<Self> {

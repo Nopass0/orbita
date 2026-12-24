@@ -125,6 +125,7 @@ impl Photos {
         self.gesture.double = false;
         self.page.cancel();
         self.browse.hold = None;
+        self.browse.stack = Default::default();
     }
 
     pub(super) fn pinch(

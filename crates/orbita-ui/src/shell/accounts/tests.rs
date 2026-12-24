@@ -897,6 +897,9 @@ fn lock_cover_rejects_changed_identity_and_suppresses_inactive_or_private_items(
     r.tick();
     r.action(Action::Lock);
     assert!(r.desktop.accounts.can_present_media(&r.desktop));
+    r.desktop.settings.redact = true;
+    assert!(!r.desktop.accounts.can_present_media(&r.desktop));
+    r.desktop.settings.redact = false;
     r.desktop.accounts.gate.as_mut().unwrap().choose = true;
     assert!(!r.desktop.accounts.can_present_media(&r.desktop));
     r.desktop.accounts.gate.as_mut().unwrap().choose = false;

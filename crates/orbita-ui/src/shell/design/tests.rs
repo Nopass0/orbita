@@ -67,7 +67,10 @@ fn stock_resources_match_registered_actions_and_window_sizes() {
     let d = ShellDesign::bundled();
     assert_eq!(d.shortcuts.len(), 14);
     assert_eq!(d.shortcuts[8].action.kind, AppKind::Browser);
-    assert_eq!(d.shortcuts[7].action.kind, AppKind::Video);
+    assert_eq!(d.shortcuts[7].action.kind, AppKind::Phone);
+    assert_eq!(d.shortcuts[7].action.arg, Some("contacts"));
+    let legacy = LAYOUT.replace("data-action=\"contacts\"", "data-action=\"video\"");
+    assert_eq!(ShellDesign::parse(&legacy, STYLE).unwrap().shortcuts[7].action.kind, AppKind::Video);
     // The optional SDK workspace has its own, smaller launcher.
     assert_eq!(d.pins, [AppKind::About,AppKind::Files,AppKind::Terminal,
         AppKind::Editor,AppKind::Browser,AppKind::Settings]);
@@ -76,9 +79,12 @@ fn stock_resources_match_registered_actions_and_window_sizes() {
     assert_eq!(d.window_radius, 18.);
     assert!(d.dock && d.panel && d.icons);
     assert_eq!(d.shortcuts[5].action.kind, AppKind::Calculator);
-    assert_eq!(d.shortcuts[6].localized(Language::English), "Photos");
+    assert_eq!(d.shortcuts[6].localized(Language::English), "Media");
     assert!(d.shortcuts[6].matches("фото"));
     assert!(d.shortcuts[6].matches("photos"));
+    for alias in ["фото","видео","аудио","photos","images","audio","video"] {
+        assert_eq!(d.shortcuts.iter().filter(|e|e.matches(alias)).count(),1);
+    }
 }
 
 #[test]

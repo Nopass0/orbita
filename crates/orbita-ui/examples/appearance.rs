@@ -155,7 +155,7 @@ fn main() {
             "photo-grid" => {
                 desktop.open(AppKind::Photos, None);
             }
-            "photo-media" | "photo-videos" | "photo-starred" | "video-avc" | "photo-press"
+            "photo-stack" | "photo-media" | "photo-videos" | "photo-starred" | "video-avc" | "photo-press"
             | "photo-drag" | "photo-release" | "photo-tabs" | "photo-inline" => {
                 if page != "video-avc" {
                     desktop.sys.write_file("/home/user/Проверка стерео.mp3", &recording::chart()).unwrap();
@@ -525,6 +525,35 @@ fn main() {
                 input.time += 1. / 60.;
                 input.mouse = Some(orbita_ui::geom::Vec2::new(center + (-2.5 + shift * 2.) * pitch, y));
                 input.buttons = orbita_ui::MouseButtons(u8::from(frame < 16));
+                desktop.frame_without_cursor(&input);
+            }
+        }
+        // Hold the first tile and use two independent taps while it is lifted.
+        if page == "photo-stack" {
+            use orbita_ui::{Touch, TouchPhase::*, Vec2};
+            for frame in 0..29 {
+                input.time += if frame == 1 { 0.55 } else { 1. / 40. };
+                let progress = ((frame as f32 - 2.) / 10.).clamp(0., 1.);
+                let primary = Vec2::new(
+                    width as f32 * (0.16 + progress * 0.40),
+                    218. + (height as f32 * 0.59 - 218.) * progress,
+                );
+                input.mouse = Some(primary);
+                input.buttons = orbita_ui::MouseButtons(1);
+                input.touches.clear();
+                input.touches.push(Touch {
+                    id: 4,
+                    phase: match frame { 0 => Start, 3..=12 => Move, _ => Stationary },
+                    position: primary,
+                });
+                for (id, left, start) in [(7, 0.50, 10), (8, 0.82, 18)] {
+                    if (start..=start + 1).contains(&frame) {
+                        input.touches.push(Touch {
+                            id, phase: if frame == start { Start } else { End },
+                            position: Vec2::new(width as f32 * left, 218.),
+                        });
+                    }
+                }
                 desktop.frame_without_cursor(&input);
             }
         }

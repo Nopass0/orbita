@@ -35,6 +35,7 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
     let mut add_phone = false;
     let mut add_row = false;
     let mut retire = None;
+    let mut migrate_video = None;
     let header = profile_header(skin);
     let keys = if let Some(keys) = text.strip_prefix(&header) {
         keys
@@ -42,9 +43,20 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
         // Validate the entire old layout before applying a stock migration.
         // An edited layout may have used any of the same shortcuts in other
         // positions, so a matching number of cells on its own is not enough.
+        const MEDIA: &str = "orbita-home-v1 12\nbrowser photos contacts editor calculator downloads monitor packages camera appearance sound network phone files settings about \n";
         const STOCK: &str = "orbita-home-v1 12\nbrowser photos video editor calculator downloads monitor packages camera appearance sound network phone files settings about \n";
         const PREVIOUS: &str = "orbita-home-v1 8\nbrowser photos video editor calculator downloads monitor packages phone files settings about \n";
-        let base = if header == STOCK {
+        // Accept the old Video position only for a recognized stock
+        // header. First validate the entire legacy permutation. A saved
+        // custom HTML layout containing Video keeps that destination.
+        if header == MEDIA {
+            let video = chrome::LAUNCH.iter().position(|e| e.key()=="video")?;
+            migrate_video=Some((video,allowed[2]));
+            allowed[2]=video;
+        }
+        let base = if header == MEDIA && text.starts_with(STOCK) {
+            STOCK
+        } else if header == STOCK || header == MEDIA {
             allowed.drain(8..12);
             add_row = true;
             PREVIOUS
@@ -85,6 +97,9 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
         order.push(index);
     }
     if order.len() != allowed.len() { return None; }
+    if let Some((old,new))=migrate_video {
+        *order.iter_mut().find(|entry| **entry==old)?=new;
+    }
     if add_phone {
         let count = if add_row { 8 } else { skin.phone.len() };
         order.insert(count, skin.phone_dock[0]);
@@ -500,7 +515,8 @@ impl Desktop {
             let app = &self.windows[i].app;
             app.player_visible() || (self.ui.views.photos.cinema && app.photos().is_some_and(|p| !p.in_library()))
         });
-        let dialer = active.is_some_and(|i| matches!(self.windows[i].app, App::Phone(_)));
+        let dialer = active.is_some_and(|i| matches!(&self.windows[i].app,
+            App::Phone(app) if !app.contacts_input() || self.stats.devices.radio.is_some_and(|r| r.call.is_some())));
         if cinema || dialer {
             phone.keyboard = false;
         }
@@ -1513,6 +1529,25 @@ mod tests {
         assert_eq!(d.windows.len(), 1);
         assert_eq!(d.windows[0].app.kind(), AppKind::Packages);
         assert_eq!(d.phone.as_ref().unwrap().order, order);
+    }
+
+    #[test]
+    fn stock_media_upgrade_keeps_the_entire_permutation_and_legacy_video_shortcuts() {
+        let mut stock = skin::Skin::load(&mut *crate::system::DemoSystem::boxed());
+        let prior="orbita-home-v1 12\nbrowser photos video editor calculator downloads monitor packages camera appearance sound network phone files settings about \nvideo browser photos editor calculator downloads monitor packages camera appearance sound network phone files settings about\n";
+        let order=decode_home(&stock,prior.as_bytes()).unwrap();
+        let keys:Vec<_>=order.iter().map(|&i|chrome::LAUNCH[i].key()).collect();
+        assert_eq!(&keys[..4], &["contacts","browser","photos","editor"]);
+        assert_eq!(order.len(),16);
+        assert!(decode_home(&stock,prior.replace("video browser","camera browser").as_bytes()).is_none());
+        // A custom skin may explicitly keep a separate player entry.
+        stock.phone[2]=chrome::LAUNCH.iter().position(|e|e.key()=="video").unwrap();
+        let old=decode_home(&stock,prior.as_bytes()).unwrap();
+        assert_eq!(chrome::LAUNCH[old[0]].key(),"video");
+        assert_eq!(AppKind::from_key("видео"),Some(AppKind::Video));
+        for name in ["media","медиа","photos","images","фото"] {
+            assert_eq!(AppKind::from_key(name),Some(AppKind::Photos));
+        }
     }
 
     #[cfg(feature = "system")]

@@ -18,6 +18,8 @@ pub(crate) struct Design {
     pub(super) sidebar: f32,
     pub(super) floating_tabs: bool,
     pub(super) tab_height: f32,
+    pub(super) stack_size: f32,
+    pub(super) hold_time: f64,
     pub(super) columns: usize,
     pub(super) landscape_columns: usize,
     pub(super) landscape_header: bool,
@@ -93,6 +95,16 @@ impl Design {
             camera: crate::apps::camera::Design::parse(&mut doc, &mut style)?,
             floating_tabs: style.has("--library-navigation")
                 && style.choice("--library-navigation", &["rail", "floating"])? == 1,
+            stack_size: if style.has("--stack-size") {
+                style.px("--stack-size", 64, 132)?
+            } else {
+                94.
+            },
+            hold_time: if style.has("--stack-hold-ms") {
+                style.count("--stack-hold-ms", 300, 950)? as f64 / 1000.
+            } else {
+                0.48
+            },
             tab_height: if style.has("--tab-height") {
                 style.px("--tab-height", 44, 72)?
             } else {

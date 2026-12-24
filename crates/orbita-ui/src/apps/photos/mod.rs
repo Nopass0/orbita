@@ -11,6 +11,7 @@ mod paging;
 mod pinch;
 mod playback;
 mod rails;
+mod stack;
 pub(in crate::apps) mod recordings;
 #[cfg(all(test, feature = "system"))]
 mod tests;

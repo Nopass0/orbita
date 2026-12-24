@@ -33,6 +33,7 @@ pub(super) struct Library {
     pub jump: Option<f64>,
     pub focus: bool,
     pub hold: Option<(usize, Vec2, f64)>,
+    pub stack: super::stack::Stack,
     menu: Vec<Choice>,
 }
 
@@ -40,6 +41,7 @@ pub(super) struct Library {
 pub(super) struct Form {
     pub name: TextEdit,
     pub first: Option<String>,
+    pub batch: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -47,6 +49,7 @@ enum Choice {
     Global(&'static str),
     Item(&'static str, usize),
     Add(String, usize),
+    Collect(Option<String>),
     Remove(String),
 }
 
@@ -148,6 +151,7 @@ impl Photos {
     fn changed(&mut self, cx: &mut AppCx) {
         self.browse.focus = false;
         self.browse.hold = None;
+        self.browse.stack = Default::default();
         self.browse.jump = Some(cx.ui.now);
         self.pending = None;
         self.offset = 0.;
@@ -165,6 +169,7 @@ impl Photos {
         self.album.index = index;
         self.browse.focus = true;
         self.browse.hold = None;
+        self.browse.stack = Default::default();
         self.leave_field(cx);
         if self.album.entries[index].movie() {
             let path = self.album.entries[index].path.clone();
@@ -217,6 +222,7 @@ impl Photos {
         self.browse.form = Some(Form {
             name: TextEdit::default(),
             first,
+            batch: Vec::new(),
         });
         cx.ui.focus = Some(cx.id("media-new"));
         if cx.ui.touch {
@@ -230,11 +236,16 @@ impl Photos {
             return;
         };
         let name = input.name.text.trim();
-        match self
-            .album
-            .catalog
-            .create(cx.sys, name, input.first.as_deref())
-        {
+        let result = if input.batch.is_empty() {
+            self.album
+                .catalog
+                .create(cx.sys, name, input.first.as_deref())
+        } else {
+            self.album
+                .catalog
+                .insert(cx.sys, name, input.batch.clone(), true)
+        };
+        match result {
             Ok(()) => self.switch_source(cx, Scope::Album(name.into())),
             Err(issue) => {
                 self.browse.form = Some(input);
@@ -320,6 +331,38 @@ impl Photos {
         self.popup(cx, at, rows);
     }
 
+    pub(super) fn add_selection(&mut self, cx: &mut AppCx, favorite: bool) {
+        let Some(paths) = self.browse.stack.paths(&self.album) else {
+            return;
+        };
+        if favorite {
+            if self.album.star_many(cx.sys, &paths).is_none() {
+                self.lib_error(cx, Issue::Storage);
+                return;
+            }
+            self.browse.stack = Default::default();
+        } else {
+            let l = cx.settings.language;
+            let mut rows = vec![(
+                Choice::Collect(None),
+                MenuItem::new(l.text("Новый альбом…", "New album…"), Some(Icon::IPlus)),
+            )];
+            for (name, entries) in &self.album.catalog.entries {
+                let mut row = MenuItem::new(name, Some(Icon::IBook));
+                row.checked = paths.iter().all(|p| entries.contains(p));
+                rows.push((Choice::Collect(Some(name.clone())), row));
+            }
+            let screen = cx.ui.screen();
+            let at = if screen.contains(cx.ui.mouse) {
+                cx.ui.mouse
+            } else {
+                screen.center()
+            };
+            self.popup(cx, at, rows);
+        }
+        cx.ui.anims.mark_active();
+    }
+
     fn membership(&mut self, cx: &mut AppCx, index: usize) {
         if self.album.catalog.entries.is_empty() {
             self.begin_album(cx, Some(index));
@@ -355,6 +398,28 @@ impl Photos {
                         let _ = cx.ui.clipboard.set_text(path);
                     }
                     _ => {}
+                }
+            }
+            Choice::Collect(target) => {
+                let Some(paths) = self.browse.stack.paths(&self.album) else {
+                    return;
+                };
+                if let Some(name) = target {
+                    match self.album.catalog.insert(cx.sys, &name, paths, false) {
+                        Ok(()) => {
+                            self.browse.stack = Default::default();
+                            self.album.rebuild();
+                            self.reveal = true;
+                            cx.ui.anims.mark_active();
+                        }
+                        Err(issue) => self.lib_error(cx, issue),
+                    }
+                } else {
+                    self.browse.stack = Default::default();
+                    self.begin_album(cx, None);
+                    if let Some(form) = &mut self.browse.form {
+                        form.batch = paths;
+                    }
                 }
             }
             Choice::Add(name, index) => {
@@ -457,6 +522,15 @@ impl Photos {
             self.picked(cx, choice, area);
             return true;
         }
+        if self.browse.stack.holding() {
+            if cx.ui.input.pressed(Key::Escape) {
+                self.browse.stack = Default::default();
+                self.browse.hold = None;
+                cx.ui.interrupt_contact();
+                cx.ui.keys_taken = true;
+            }
+            return true;
+        }
         if !cx.focused || cx.ui.popup.is_some() || cx.ui.keys_taken {
             return true;
         }
@@ -496,6 +570,21 @@ impl Photos {
         let stride = self.browse.columns.max(1);
         use Key::*;
         let move_to = match (ev.mods.ctrl, ev.key) {
+            (true, Space) if n > 0 && !self.browse.albums => {
+                let index = self.album.grid[at];
+                self.browse.stack.toggle(&self.album, index, cx.ui.now);
+                cx.ui.anims.mark_active();
+                None
+            }
+            (false, Escape) if self.browse.stack.active() => {
+                self.browse.stack = Default::default();
+                cx.ui.anims.mark_active();
+                None
+            }
+            (false, Enter | Char('d')) if self.browse.stack.active() => {
+                self.add_selection(cx, ev.key == Char('d'));
+                None
+            }
             (false, Char('c')) => {
                 self.library_action(cx, "camera", area);
                 None

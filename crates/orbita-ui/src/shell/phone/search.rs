@@ -177,6 +177,7 @@ impl Desktop {
             }
             if query.is_empty()
                 || entry.key().contains(&query)
+                || entry.arg.is_none() && entry.kind.media_alias(&query)
                 || entry
                     .localized(lang, &locale)
                     .to_lowercase()

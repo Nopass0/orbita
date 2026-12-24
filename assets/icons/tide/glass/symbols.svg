@@ -120,6 +120,12 @@
       <use xlink:href="#layer" transform="translate(0 -21)" fill="url(#silk)"/>
       <path d="M49 44h30M64 36v16" stroke="#182c55" stroke-opacity=".66" stroke-linecap="round" stroke-width="5"/>
     </g>
+    <g id="contacts">
+      <circle cx="59" cy="64" r="42" fill="url(#pane)" stroke="url(#silk)" stroke-width="2.2"/>
+      <circle cx="59" cy="52" r="16.5" fill="url(#silk)"/>
+      <path d="M29.8 91.2C31 79 43.2 72 59 72s28 7 29.2 19.2a40 40 0 0 1-58.4 0" fill="url(#silk)"/>
+      <path d="M114 31v12m0 10v12m0 10v12m0 10v5" stroke="url(#ice)" stroke-width="7" stroke-linecap="round"/>
+    </g>
     <g id="camera">
       <path fill="url(#silk)" fill-rule="evenodd" stroke="url(#edge)" stroke-width="1.8" d="M28 39h10l7-11q2-4 8-4h22q6 0 8 4l7 11h10q14 0 14 14v34q0 14-14 14H28q-14 0-14-14V53q0-14 14-14ZM64 43a25 25 0 1 0 .01 0ZM98 46a4 4 0 1 0 .01 0Z"/>
       <circle cx="64" cy="68" r="17.8" stroke="url(#edge)" stroke-width="3.7" fill="url(#pane)"/>

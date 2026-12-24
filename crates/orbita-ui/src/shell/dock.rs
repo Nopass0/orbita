@@ -60,8 +60,8 @@ impl Dock {
         Self { pins: pins.to_vec(), preset: pins.to_vec(), ..Self::default() }
     }
 
-    #[cfg(test)]
-    pub(super) fn new(pins: &[AppKind], port: &mut dyn crate::system::SystemPort) -> Self {
+    #[cfg(all(test, feature = "system"))]
+    fn new(pins: &[AppKind], port: &mut dyn crate::system::SystemPort) -> Self {
         let mut dock = Self::from_skin(pins);
         dock.load(port);
         dock

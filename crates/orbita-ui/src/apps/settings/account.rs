@@ -486,7 +486,11 @@ pub(super) fn page(cx: &mut AppCx, a: Rect) {
             let caption = Rect::new(x, caption.y, caption.right()-x-6., caption.h);
             let mut on = cx.ui.accounts.lock_media;
             lines(cx.ui,caption,l.text("Плеер на блокировке", "Lock screen player"),
-                l.text("Звук, обложка и название","Audio, cover and title"),false);
+                if cx.settings.redact {
+                    l.text("Содержимое скрыто","Previews hidden")
+                } else {
+                    l.text("Звук, обложка и название","Audio, cover and title")
+                },false);
             let key = cx.id("account-lock-media");
             if cx.ui.toggle(key,toggle.center_box(46.,32.),&mut on).clicked {
                 request(cx.ui,Action::LockMedia(on));

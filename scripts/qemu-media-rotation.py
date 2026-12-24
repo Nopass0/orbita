@@ -54,7 +54,7 @@ def exercise(qmp, out, root, reader, source):
     phone.frame("camera-portrait")
     first = tilt("camera-right", 90)
     # Logical shutter center (979, 238). Validate the guest's actual file.
-    _, _, _, persisted = actions(qmp, out, root, reader, "landscape")
+    key, _, _, persisted = actions(qmp, out, root, reader, "landscape")
     phone.tap(241, 979)
     persisted("Изображения/IMG-1.jpg", source.images[12])
     second = tilt("camera-left", 270)
@@ -78,11 +78,19 @@ def exercise(qmp, out, root, reader, source):
     if len(source.requests) != seen:
         raise AssertionError("the hidden camera continued to request images")
 
-    launch(294, 360)
+    # The stock grid has one Media icon. Resume it and leave the still
+    # viewer. The video destination filters the seeded folder to chart.mp4
+    # and light.avi. The latter is the same four-second spiral as the demo.
+    launch(185, 360)
+    key("g")
+    phone.settle(2)
+    launch(205, 949)
+    phone.frame("library-videos")
+    launch(238, 202)
     phone.frame("video-portrait")
     previous = tilt("video-left", 270)
     # On the other side the same physical device reports (y, 1039 - x).
-    # Seek from the end of the demo to the first third of the movie.
+    # Seek from the end of the selected file to the first third of the movie.
     phone.tap(387, 628)
     seek = capture("video-seek", 270)
     changed = ImageChops.difference(previous, seek).crop((320, 100, 730, 190))
@@ -122,7 +130,7 @@ def main():
             ports += ["-chardev", f"socket,id={name},path={path.replace(',', ',,')},server=off",
                       "-device", f"virtserialport,bus=handset.0,nr={nr},name=org.orbita.{name}.v1,chardev={name}"]
         try:
-            run(args, lambda *a: exercise(*a, source), portrait=True, devices=ports)
+            run(args, lambda *a: exercise(*a, source), seed="seed-media", portrait=True, devices=ports)
         finally:
             for worker in workers:
                 worker.join(timeout=4)

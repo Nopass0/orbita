@@ -738,3 +738,114 @@ fn bounded_recording_previews_use_verified_audio_and_never_supply_a_fake_cover()
         assert!(signal.levels.is_some_and(|a| a.iter().any(|n| *n > 0)));
     }
 }
+
+impl Viewer {
+    fn contacts(&mut self, points: &[(u64, crate::TouchPhase, f32, f32)]) {
+        self.input.touches = points
+            .iter()
+            .map(|&(id, phase, x, y)| crate::Touch {
+                id,
+                phase,
+                position: Vec2::new(x, y),
+            })
+            .collect();
+        let &(_, phase, x, y) = points.iter().find(|p| p.0 == 4).unwrap();
+        self.pointer(
+            x,
+            y,
+            !matches!(phase, crate::TouchPhase::End | crate::TouchPhase::Cancel),
+        );
+    }
+
+    fn stack(&mut self) {
+        use crate::TouchPhase::*;
+        self.contacts(&[(4, Start, 62., 154.)]);
+        self.input.time += 0.55;
+        self.contacts(&[(4, Stationary, 62., 154.)]);
+        assert!(self.app.browse.stack.holding());
+        self.contacts(&[(4, Move, 100., 220.), (8, Start, 180., 154.)]);
+        self.contacts(&[(8, End, 180., 154.), (4, Stationary, 100., 220.)]);
+        assert_eq!(
+            self.app.browse.stack.paths(&self.app.album).unwrap().len(),
+            2
+        );
+    }
+}
+
+#[test]
+fn stack_second_finger_adds_a_card_and_favorites_drop_is_an_idempotent_batch() {
+    use crate::TouchPhase::*;
+    let mut v = Viewer::mixed(true);
+    v.stack();
+    v.contacts(&[(4, Move, 90., 720.), (7, Start, 288., 154.)]);
+    v.contacts(&[(4, Stationary, 90., 720.), (7, Move, 277., 211.)]);
+    v.contacts(&[(4, Move, 90., 764.), (7, End, 288., 154.)]);
+    v.contacts(&[(4, End, 90., 764.)]);
+    assert!(v.app.album.starred(0) && v.app.album.starred(1));
+    assert!(!v.app.album.starred(2));
+    assert!(!v.app.browse.stack.active());
+    assert!(v.app.gallery);
+    assert!(v.requests.iter().all(|r| !matches!(r, Request::Open(..))));
+    v.stack();
+    v.contacts(&[(4, Move, 90., 764.)]);
+    v.contacts(&[(4, End, 90., 764.)]);
+    assert!(v.app.album.starred(0) && v.app.album.starred(1));
+}
+
+#[test]
+fn stack_interruption_and_desktop_escape_cannot_add_items() {
+    use crate::TouchPhase::*;
+    let mut v = Viewer::mixed(true);
+    v.stack();
+    v.contacts(&[(4, Cancel, 90., 764.)]);
+    assert!(!v.app.browse.stack.active());
+    assert!(!v.app.album.starred(0));
+    let mut desktop = Viewer::mixed(false);
+    desktop.press(Key::Home, false);
+    desktop.press(Key::Space, true);
+    desktop.press(Key::Right, false);
+    desktop.press(Key::Space, true);
+    assert_eq!(
+        desktop
+            .app
+            .browse
+            .stack
+            .paths(&desktop.app.album)
+            .unwrap()
+            .len(),
+        2
+    );
+    desktop.press(Key::Escape, false);
+    assert!(!desktop.app.browse.stack.active());
+    assert!(!desktop.app.album.starred(0));
+}
+
+#[test]
+fn stack_album_commit_is_all_or_nothing_and_keeps_files_unmodified() {
+    let mut v = Viewer::mixed(true);
+    let items = &mut v.app.album.catalog;
+    items.create(v.sys.as_mut(), "Море", Some(SECOND)).unwrap();
+    let before = items.clone();
+    assert!(
+        items
+            .insert(
+                v.sys.as_mut(),
+                "Море",
+                alloc::vec![FIRST.into(), "/etc/private".into()],
+                false
+            )
+            .is_err()
+    );
+    assert_eq!(*items, before);
+    items
+        .insert(
+            v.sys.as_mut(),
+            "Море",
+            alloc::vec![FIRST.into(), SECOND.into(), CLIP.into()],
+            false,
+        )
+        .unwrap();
+    assert_eq!(items.entries["Море"].len(), 3);
+    assert_eq!(*items, collections::Collections::load(v.sys.as_mut()));
+    assert_eq!(v.sys.read_file(FIRST).unwrap(), RAW);
+}
