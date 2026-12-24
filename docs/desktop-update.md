@@ -97,9 +97,10 @@ open browser http://127.0.0.1:8080/
 закладку, Ctrl+F ищет текст, Ctrl+S сохраняет копию документа.
 Можно открыть до четырёх вкладок. История у каждой своя. Закладки
 хранятся в `/home/user/.orbita-bookmarks`. Сетевой клиент обрабатывает
-HTTP через IPv4 и DNS. Размер документа ограничен 256 КиБ.
-Поддержано подмножество HTML и CSS. Нет HTTPS, движка JavaScript
-и воспроизведения YouTube. Это ограничивает выбор доступных сайтов.
+HTTP и [HTTPS с TLS 1.3](server.md#https) через IPv4 и DNS. Домен без
+схемы открывается по HTTPS. Размер документа ограничен 256 КиБ.
+Поддержано подмножество HTML и CSS. Движок JavaScript и воспроизведение
+YouTube ещё не реализованы.
 
 В режиме сервера запустите `server start` через COM1. Доступ по сети
 нужно включать явно. [Публикация страницы и проверки HTTP](server.md)
@@ -150,12 +151,12 @@ flowchart LR
 ```sh
 cargo kernel --locked
 cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
-cargo build --locked --release -p orbita-kernel --features server --target x86_64-unknown-uefi --target-dir target/server
+cargo kernel --locked --features server --target-dir target/orbita-vm-server
 cargo run --locked --release -p orbita-build -- pack-all
 python3 scripts/package-uefi.py --out dist/Orbita-UEFI-x86_64.zip \
   --desktop target/x86_64-orbita-uefi/release/orbita-kernel.efi \
   --phone target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi \
-  --server target/server/x86_64-unknown-uefi/release/orbita-kernel.efi \
+  --server target/orbita-vm-server/x86_64-orbita-uefi/release/orbita-kernel.efi \
   --packages target/orbita-pkg.img
 ```
 

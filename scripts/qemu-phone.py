@@ -178,7 +178,8 @@ def main():
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "format=raw,file=fat:rw:esp",
             "-fw_cfg", "opt/ovmf/XResolution,string=1920", "-fw_cfg", "opt/ovmf/YResolution,string=1080",
-            "-vga", "std", "-device", "virtio-tablet-pci", "-net", "none", "-no-reboot",
+            "-vga", "std", "-device", "virtio-tablet-pci", "-device", "virtio-rng-pci",
+            "-net", "none", "-no-reboot",
             "-display", "none", "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
         ]
         with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:

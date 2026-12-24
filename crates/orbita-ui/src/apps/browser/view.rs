@@ -218,7 +218,7 @@ impl Tab {
             address,
             field.inset_xy(4., 0.),
             &mut self.address,
-            lang.text("Путь или HTTP", "Path or HTTP"),
+            lang.text("Адрес сайта или файла", "Website or file address"),
             (field.w > 150.).then_some(glyph),
         );
         go |= keyboard && ui.focus == Some(address) && ui.input.pressed(Key::Enter);
@@ -423,12 +423,8 @@ impl Tab {
             let status;
             let message = match error {
                 Problem::Invalid => lang.text(
-                    "Введите путь /… или адрес http://IPv4/",
-                    "Enter a path /… or an http://IPv4/ address",
-                ),
-                Problem::Tls => lang.text(
-                    "HTTPS не поддерживается. Запрос не отправлен.",
-                    "HTTPS unavailable. No request sent.",
+                    "Введите адрес сайта или путь к файлу",
+                    "Enter a web address or file path",
                 ),
                 Problem::Limit => lang.text(
                     "Документ слишком большой или сложный",

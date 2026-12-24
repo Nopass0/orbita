@@ -87,6 +87,7 @@ def run(args, work):
         "-device", "ich9-ahci,id=storage", "-device", "ide-hd,drive=system,bus=storage.0",
         "-drive", "format=raw,file=fat:rw:esp",
         "-netdev", "user,id=lan", "-device", "e1000,netdev=lan",
+        "-device", "virtio-rng-pci",
         "-monitor", "none",
     ]
     if args.profile == "server":

@@ -28,7 +28,6 @@ const MAX_ITEMS: usize = 64;
 #[derive(Debug, PartialEq, Eq)]
 enum Problem {
     Invalid,
-    Tls,
     Limit,
     Cancelled,
     Binary,

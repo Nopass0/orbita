@@ -230,7 +230,7 @@ fn build(root: &Path, guest: Guest) -> Result<(), String> {
 
 /// Constructs QEMU's argv. Paths visible in drive specifications are constant
 /// session-relative filenames, so commas/spaces in parent paths are not syntax.
-fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: Guest, smoke: bool) -> Command {
+fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: Guest, smoke: bool, network: bool) -> Command {
     let mut child = Command::new(executable(root));
     // The whole directory belongs to Session and is reclaimed after Emulator
     // has waited for the child. Never sweep the parent's shared TEMP directory.
@@ -260,8 +260,8 @@ fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: 
         .arg("-m")
         .arg((plan.ram_bytes / MIB).to_string())
         .args([
-            "-net",
-            "none",
+            "-device",
+            "virtio-rng-pci",
             "-monitor",
             "none",
             "-no-reboot",
@@ -286,6 +286,11 @@ fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: 
             "-drive",
             "format=raw,file=fat:rw:esp",
         ]);
+    if network {
+        child.args(["-netdev", "user,id=net", "-device", "e1000,netdev=net"]);
+    } else {
+        child.args(["-net", "none"]);
+    }
     if guest == Guest::Phone {
         // The guest maps a single absolute pointer to the portrait viewport.
         child.args([
@@ -350,8 +355,8 @@ fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest) -> Result<(), 
 
 /// Boots a reference guest with the validated vCPUs/RAM and a fresh bounded disk.
 /// `build_first` refreshes the artifacts, `smoke` stops after one software frame.
-/// No host disk, networking, GPU passthrough or native Orbita VMM is used.
-pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool) -> Result<(), String> {
+/// Networking is opt-in via user-mode NAT, with no forwarded ports.
+pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
     let firmware = Firmware::locate(&root)?;
     let temp =
@@ -387,7 +392,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool)
     }
     drop(image);
     {
-        let child = command(&root, &temp.0, &child_temp, plan, guest, smoke)
+        let child = command(&root, &temp.0, &child_temp, plan, guest, smoke, network)
             .spawn()
             .map_err(|error| {
                 format!("could not start QEMU reference backend: {error}; check QEMU_BIN or PATH")
@@ -422,7 +427,7 @@ mod tests {
         let session = root.join("staging, with spaces");
         let plan = VmPlan::new(CpuBackend::Software, 3, 640, 12).unwrap();
         let scratch = session.join(QEMU_TEMP);
-        let c = command(&root, &session, &scratch, plan, Guest::Desktop, true);
+        let c = command(&root, &session, &scratch, plan, Guest::Desktop, true, false);
         let args: Vec<_> = c
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
@@ -453,6 +458,24 @@ mod tests {
     }
 
     #[test]
+    fn network_opt_in_attaches_one_nic_and_entropy_without_forwarding_ports() {
+        let session = Path::new("session");
+        let plan = VmPlan::new(CpuBackend::Software, 2, 512, 32).unwrap();
+        for guest in [Guest::Desktop, Guest::Phone] {
+            let c = command(Path::new("repo"), session, &session.join(QEMU_TEMP), plan, guest, true, true);
+            let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
+            for pair in [
+                ["-device", "virtio-rng-pci"],
+                ["-netdev", "user,id=net"],
+                ["-device", "e1000,netdev=net"],
+            ] {
+                assert_eq!(args.windows(2).filter(|w| *w == pair).count(), 1);
+            }
+            assert!(!args.iter().any(|s| s == "-net" || s.contains("fwd=")));
+        }
+    }
+
+    #[test]
     fn phone_uses_a_separate_kernel_and_single_absolute_pointer() {
         let guest = Guest::Phone;
         let root = Path::new("repo");
@@ -463,7 +486,7 @@ mod tests {
         assert!(guest.kernel_args().windows(2).any(|p| p == ["--features", "phone"]));
         assert!(guest.kernel_args().windows(2).any(|p| p == ["--target-dir", PHONE_TARGET]));
         for smoke in [true, false] {
-            let c = command(root, session, &session.join(QEMU_TEMP), plan, guest, smoke);
+            let c = command(root, session, &session.join(QEMU_TEMP), plan, guest, smoke, false);
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             for pair in [
                 ["-device", "virtio-tablet-pci"],

@@ -1,6 +1,8 @@
 //! Cooperative HTTP GET client. Each poll advances at most one DNS response,
 //! a single TCP write and one bounded read. The kernel drives TCP separately.
 mod decode;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod secure;
 use super::{Ipv4Address, NetworkStack, TcpState};
 use alloc::{format, string::String, vec::Vec};
 use core::net::Ipv4Addr;
@@ -36,6 +38,7 @@ pub enum FetchProgress {
 #[derive(Default, Debug)]
 pub(super) struct Fetches {
     next: u64,
+    clock: Option<fn() -> Option<u64>>,
     jobs: Vec<Job>,
     shell: Option<(u64, Result<FetchProgress, &'static str>)>,
     tcp: Vec<usize>,
@@ -52,6 +55,8 @@ struct Job {
     request: Vec<u8>,
     sent: usize,
     decoder: Decoder,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    tls: Option<alloc::boxed::Box<secure::Client>>,
 }
 
 #[derive(Debug)]
@@ -65,6 +70,7 @@ enum Endpoint {
 }
 
 struct Target<'a> {
+    tls: bool,
     host: &'a str,
     port: u16,
     address: Option<Ipv4Address>,
@@ -76,11 +82,9 @@ fn parse(url: &str) -> Result<Target<'_>, &'static str> {
         return Err(INVALID_URL);
     }
     let (scheme, raw) = url.split_once("://").ok_or(INVALID_URL)?;
-    if scheme.eq_ignore_ascii_case("https") {
-        return Err("HTTPS пока недоступен. Требуется TLS");
-    }
-    if !scheme.eq_ignore_ascii_case("http") {
-        return Err("Поддерживаются только адреса http://");
+    let tls = scheme.eq_ignore_ascii_case("https");
+    if !tls && !scheme.eq_ignore_ascii_case("http") {
+        return Err("Поддерживаются только адреса HTTP и HTTPS");
     }
     let raw = raw.split('#').next().unwrap_or("");
     let (authority, path) = raw.split_at(raw.find(['/', '?']).unwrap_or(raw.len()));
@@ -93,7 +97,7 @@ fn parse(url: &str) -> Result<Target<'_>, &'static str> {
                 .ok_or(INVALID_URL)?,
         ),
         Some(_) => return Err(INVALID_URL),
-        None => (authority, 80),
+        None => (authority, if tls { 443 } else { 80 }),
     };
     let address = if host.eq_ignore_ascii_case("localhost") {
         Some(Ipv4Address::LOCALHOST)
@@ -119,6 +123,7 @@ fn parse(url: &str) -> Result<Target<'_>, &'static str> {
     let slash = if path.starts_with('/') { "" } else { "/" };
     let request = format!("GET {slash}{path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: Orbita/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").into_bytes();
     Ok(Target {
+        tls,
         host,
         port,
         address,
@@ -213,7 +218,13 @@ impl NetworkStack {
         })
     }
 
-    /// Start a plain HTTP GET. An optional IPv4 DNS server takes precedence
+    /// Supply wall-clock time as Unix seconds in UTC. If the clock is
+    /// absent or unavailable an HTTPS request fails before opening a socket.
+    pub fn set_fetch_clock(&mut self, clock: fn() -> Option<u64>) {
+        self.fetch.clock = Some(clock);
+    }
+
+    /// Start an HTTP or HTTPS GET. An optional IPv4 DNS server takes precedence
     /// over the DHCP option 6 address. Numeric addresses bypass DNS.
     pub fn fetch_start(
         &mut self,
@@ -224,6 +235,19 @@ impl NetworkStack {
             return Err("Одновременно доступны четыре загрузки");
         }
         let target = parse(url)?;
+        #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
+        if target.tls {
+            return Err("Для HTTPS выберите сборку Orbita с SSE2");
+        }
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        let tls = if target.tls {
+            Some(alloc::boxed::Box::new(secure::Client::start(
+                target.host,
+                self.fetch.clock,
+            )?))
+        } else {
+            None
+        };
         self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
         let ticket = self.fetch.next;
         let endpoint = if let Some(address) = target.address {
@@ -244,6 +268,8 @@ impl NetworkStack {
             request: target.request,
             sent: 0,
             decoder: Decoder::default(),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            tls,
         });
         Ok(ticket)
     }
@@ -289,6 +315,36 @@ impl NetworkStack {
             TcpState::SynSent | TcpState::SynReceived => return Ok(false),
             TcpState::Established | TcpState::CloseWait => {}
             _ => return Err("Сервер закрыл соединение TCP"),
+        }
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if let Some(tls) = job.tls.as_mut() {
+            return match tls.advance(&job.request, &mut job.decoder)? {
+                secure::Step::Send => {
+                    let n = tls
+                        .pending()
+                        .len()
+                        .min(crate::tcp_flow::MSS)
+                        .min(self.tcp_send_space(id));
+                    if n > 0 && self.tcp_send(id, &tls.pending()[..n]) {
+                        tls.sent(n);
+                        job.expires = self.tcp_now.saturating_add(IDLE_MS);
+                    }
+                    Ok(false)
+                }
+                secure::Step::Receive => {
+                    let mut buf = [0; 4096];
+                    let n = self.tcp_read(id, &mut buf);
+                    if n > 0 {
+                        tls.receive(&buf[..n])?;
+                        job.expires = self.tcp_now.saturating_add(IDLE_MS);
+                    } else if self.tcp_eof(id) == Some(true) {
+                        return Err("Соединение HTTPS оборвалось до конца ответа");
+                    }
+                    Ok(false)
+                }
+                secure::Step::Yield => Ok(false),
+                secure::Step::Complete => Ok(true),
+            };
         }
         if job.sent < job.request.len() {
             let size = (job.request.len() - job.sent)
@@ -390,7 +446,9 @@ impl NetworkStack {
         url: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<(), &'static str> {
-        if self.fetch.shell.is_some() {
+        // Preserve active work and completed files until saved or cancelled.
+        // A terminal error has no payload and can be retried immediately.
+        if matches!(self.fetch.shell, Some((_, Ok(_)))) {
             return Err("Уже есть загрузка. Выполните fetch save или fetch cancel");
         }
         let ticket = self.fetch_start(url, dns)?;
@@ -505,12 +563,28 @@ mod tests {
             panic!()
         };
         assert_eq!(body, b"Orbita OS\n");
+        assert!(net.shell_fetch_start(url, None).is_err());
         net.shell_fetch_clear();
         let browser = net.fetch_start(url, None).unwrap();
         net.shell_fetch_start(url, None).unwrap();
         assert!(net.shell_fetch_clear());
         assert!(!net.shell_fetch_clear());
         assert_eq!(drive(&mut net, browser).2, b"Orbita OS\n");
+    }
+
+    #[test]
+    fn shell_can_retry_after_a_timeout_without_discarding_other_jobs() {
+        let mut net = NetworkStack::new();
+        let url = "http://localhost:8080/";
+        net.shell_fetch_start(url, None).unwrap();
+        net.tcp_tick(net.tcp_now + IDLE_MS + 1);
+        assert!(matches!(net.shell_fetch_status(), Some(Err(_))));
+        net.http_start(8080, false).unwrap();
+        net.shell_fetch_start(url, None).unwrap();
+        assert!(matches!(
+            net.shell_fetch_status(),
+            Some(Ok(FetchProgress::Receiving { .. }))
+        ));
     }
 
     #[test]
@@ -522,8 +596,19 @@ mod tests {
             t.request
                 .starts_with(b"GET /?x=a HTTP/1.1\r\nHost: 127.0.0.1:8000\r\n")
         );
+        let secure = parse("HTTPS://example.org").unwrap();
+        assert_eq!(secure.port, 443);
+        assert!(secure.tls);
+        let mut stack = NetworkStack::new();
+        assert!(
+            stack
+                .fetch_start("https://127.0.0.1", None)
+                .unwrap_err()
+                .contains("UTC")
+        );
+        assert!(stack.fetch.jobs.is_empty());
         for url in [
-            "https://example.org",
+            "https://username@localhost",
             "file:///etc/orbita.conf",
             "http://u:p@host",
             "http://",

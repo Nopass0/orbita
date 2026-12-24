@@ -4,6 +4,9 @@
 
 extern crate alloc;
 
+#[cfg(all(target_os = "uefi", target_feature = "sse2"))]
+mod entropy;
+
 use alloc::vec::Vec;
 use alloc::vec;
 use alloc::format;
@@ -128,6 +131,12 @@ fn main() -> Status {
             "Orbita OS: app load region 0x{:x} unavailable — native apps disabled",
             crate::abi::APP_LOAD_BASE
         ));
+    }
+
+    #[cfg(all(target_os = "uefi", target_feature = "sse2"))]
+    match entropy::initialize() {
+        Some(source) => platform::log_line_fmt(format_args!("Orbita OS: TLS entropy from {source}")),
+        None => platform::log_line("Orbita OS: no secure entropy, HTTPS disabled"),
     }
 
     let (ap_ids, ap_count) = boot::application_processors();
@@ -323,6 +332,7 @@ fn kernel_main(
     if let Some(fb) = &mut framebuffer { gui::splash_progress(fb, 32); }
     // --- Network stack: loopback + the live e1000 NIC (QEMU user-net). ---
     let mut net_stack = NetworkStack::new();
+    net_stack.set_fetch_clock(gui::unix_time);
     let mut live_nic = driver_manager
         .by_name_any("e1000")
         .and_then(|any| any.downcast_mut::<drivers::E1000NetDriver>())

@@ -39,7 +39,7 @@ timeout 300 python3 "$here/gui-smoke.py" --serial "$out/serial.log" --output "$o
   -device usb-storage,bus=xhci.0,drive=live,bootindex=1 \
   -drive "file=$out/internal-sata.raw,format=raw,if=none,id=sata" -device ide-hd,drive=sata,bus=ide.0 \
   -drive "file=$out/internal-nvme.raw,format=raw,if=none,id=nv" -device nvme,drive=nv,serial=orbita-guard \
-  -netdev user,id=net -device e1000,netdev=net -display none -serial "file:$out/serial.log" \
+  -netdev user,id=net -device e1000,netdev=net -device virtio-rng-pci -display none -serial "file:$out/serial.log" \
   -boot strict=on -no-reboot || result=$?
 (cd "$out" && sha256sum -c before.sha256) || result=1
 grep -aFq 'Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)' "$out/serial.log" || result=1

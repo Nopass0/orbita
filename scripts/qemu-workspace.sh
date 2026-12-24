@@ -54,5 +54,5 @@ timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   -drive "format=raw,if=none,id=orbitapkg,file=$pkg" -device ide-hd,drive=orbitapkg,bus=orbita_ahci.1 \
   -drive "if=pflash,format=raw,readonly=on,file=$code" \
   -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$esp" \
-  -netdev user,id=orbitanet -device e1000,netdev=orbitanet \
+  -netdev user,id=orbitanet -device e1000,netdev=orbitanet -device virtio-rng-pci \
   -display none -serial "file:$serial" -no-reboot

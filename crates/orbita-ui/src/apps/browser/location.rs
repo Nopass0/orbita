@@ -38,14 +38,31 @@ fn normalize(path: &str) -> String {
     result
 }
 
-fn http(raw: &str) -> Result<String, Problem> {
+fn web(scheme: &str, raw: &str) -> Result<String, Problem> {
     let raw = raw.split('#').next().unwrap_or("");
     let (server, tail) = raw.split_at(raw.find(['/', '?']).unwrap_or(raw.len()));
-    if server.is_empty() || server.contains('@') || raw.contains(char::is_whitespace) {
+    if server.is_empty()
+        || server.contains('@')
+        || !server.is_ascii()
+        || server.contains(char::is_whitespace)
+    {
         return Err(Problem::Invalid);
     }
     let path = tail.split_once('?').map_or(tail, |(path, _)| path);
-    let address = format!("http://{server}{}{}", normalize(path), &tail[path.len()..]);
+    let mut address = format!("{scheme}://{}", server.to_ascii_lowercase());
+    for byte in normalize(path).bytes().chain(tail[path.len()..].bytes()) {
+        if byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>' | b'"') {
+            address.push(char::from(byte));
+        } else {
+            let hex = b"0123456789ABCDEF";
+            address.push('%');
+            address.push(char::from(hex[(byte >> 4) as usize]));
+            address.push(char::from(hex[(byte & 15) as usize]));
+        }
+        if address.len() > LIMIT {
+            return Err(Problem::Invalid);
+        }
+    }
     validate(&address)?;
     Ok(address)
 }
@@ -61,14 +78,29 @@ pub(super) fn typed(input: &str) -> Result<String, Problem> {
     if path.starts_with('/') {
         return Ok(normalize(path));
     }
-    if let Some(raw) = input.strip_prefix("http://") {
-        return http(raw);
+    if let Some((scheme, raw)) = input.split_once("://") {
+        if scheme.eq_ignore_ascii_case("https") {
+            return web("https", raw);
+        }
+        if scheme.eq_ignore_ascii_case("http") {
+            return web("http", raw);
+        }
+        return Err(Problem::Invalid);
     }
-    if input.starts_with("https://") {
-        return Err(Problem::Tls);
+    let server = input.split(['/', '?', '#']).next().unwrap_or("");
+    let host = server.split(':').next().unwrap_or("");
+    if host.eq_ignore_ascii_case("localhost") || host.parse::<core::net::Ipv4Addr>().is_ok() {
+        return web("http", input);
     }
-    if input.as_bytes()[0].is_ascii_digit() && input.contains('.') {
-        return http(input);
+    if host.contains('.')
+        && host.split('.').all(|piece| {
+            !piece.is_empty()
+                && piece
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return web("https", input);
     }
     Err(Problem::Invalid)
 }
@@ -78,11 +110,19 @@ pub(super) fn typed(input: &str) -> Result<String, Problem> {
 pub(super) fn follow(base: &str, href: &str) -> Result<String, Problem> {
     let href = href.trim();
     validate(href)?;
-    if href.starts_with("http://") || href.starts_with("https://") {
+    if href
+        .split_once("://")
+        .is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+    {
         return typed(href);
     }
     if href.starts_with("//") {
-        return typed(&format!("http:{href}"));
+        let scheme = if base.starts_with("http://") {
+            "http"
+        } else {
+            "https"
+        };
+        return typed(&format!("{scheme}:{href}"));
     }
     if href
         .split(['/', '?', '#'])
@@ -96,8 +136,11 @@ pub(super) fn follow(base: &str, href: &str) -> Result<String, Problem> {
     if href.is_empty() {
         return Ok(base.into());
     }
-    let (prefix, path) = if let Some(raw) = base.strip_prefix("http://") {
-        let pos = raw.find('/').ok_or(Problem::Invalid)? + "http://".len();
+    let (prefix, path) = if let Some((scheme, raw)) = base
+        .split_once("://")
+        .filter(|(s, _)| matches!(*s, "http" | "https"))
+    {
+        let pos = raw.find('/').ok_or(Problem::Invalid)? + scheme.len() + 3;
         base.split_at(pos)
     } else {
         ("", base)

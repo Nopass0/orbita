@@ -38,7 +38,28 @@ fn relative_references_are_bound_to_the_source_origin() {
     ] {
         assert!(location::follow(base, input).is_err(), "{input}");
     }
-    assert_eq!(location::typed("https://10.0.2.2"), Err(Problem::Tls));
+    assert_eq!(
+        location::typed("https://10.0.2.2").unwrap(),
+        "https://10.0.2.2/"
+    );
+    assert_eq!(
+        location::typed("Example.Org/Я x").unwrap(),
+        "https://example.org/%D0%AF%20x"
+    );
+    let secure = "https://example.org:8443/docs/guide";
+    assert_eq!(
+        location::follow(secure, "../x").unwrap(),
+        "https://example.org:8443/x"
+    );
+    assert_eq!(
+        location::follow(secure, "//other.org/").unwrap(),
+        "https://other.org/"
+    );
+    assert_eq!(
+        location::follow(secure, "/home/user/x").unwrap(),
+        "https://example.org:8443/home/user/x"
+    );
+    assert!(location::follow(secure, "file:///etc/secret").is_err());
     assert_eq!(
         location::typed("file:///home/user/план.txt").unwrap(),
         "/home/user/план.txt"
@@ -131,7 +152,7 @@ pub(super) struct Transport {
 
 impl SystemPort for Transport {
     fn http_start(&mut self, url: &str) -> Result<u64, String> {
-        assert!(url.starts_with("http://"));
+        assert!(url.starts_with("http://") || url.starts_with("https://"));
         self.ticket += 1;
         self.polls = 0;
         Ok(self.ticket)
@@ -213,13 +234,13 @@ fn a_request_is_consumed_once_and_never_exposes_partial_data() {
     assert_eq!(app.document.title, "T");
     assert_eq!(app.source.as_ref().unwrap().kind, Media::Html);
     app.navigate("https://10.0.2.2/", &mut sys);
-    assert_eq!(app.problem, Some(Problem::Tls));
-    assert_eq!(sys.ticket, 2);
+    assert_eq!(app.problem, None);
+    assert_eq!(sys.ticket, 3);
     assert!(app.source.is_none());
     app.navigate("http://10.0.2.2/", &mut sys);
     app.cancel(&mut sys);
     app.cancel(&mut sys);
-    assert_eq!(sys.cancelled, [1, 3]);
+    assert_eq!(sys.cancelled, [1, 3, 4]);
     assert!(!app.poll(&mut sys));
     assert_eq!(app.problem, Some(Problem::Cancelled));
 }

@@ -5,5 +5,23 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+# Isolated, non-distributable QEMU fixture. The normal build has no
+# provision for changing roots via the environment or a guest disk.
+https-probe = []
+
 [dependencies]
 orbita-std = { path = "../orbita-std" }
+
+# LLVM cannot generate SIMD for UEFI's legacy soft-float ABI. The Orbita
+# target uses SSE2, as do the desktop, phone and optimized server images.
+[target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
+rustls = { version = "0.23.49", default-features = false }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "zeroize"] }
+webpki-roots = "1.0.12"
+getrandom = { version = "0.2.17", features = ["custom"] }
+
+# An independent reference server with a fresh local certificate for tests.
+[target.'cfg(not(target_os = "uefi"))'.dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring"] }

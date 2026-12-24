@@ -55,6 +55,6 @@ if "%ORBITA_AUDIO%"=="" set "ORBITA_AUDIO=dsound"
   -drive if=pflash,format=raw,file=target/qemu-firmware/edk2-vars.fd ^
   -drive format=raw,file=fat:rw:target/orbita-esp ^
   -netdev user,id=orbitanet ^
-  -device e1000,netdev=orbitanet ^
+  -device e1000,netdev=orbitanet -device virtio-rng-pci ^
   -serial stdio %ORBITA_QEMU_EXTRA%
 exit /b %ERRORLEVEL%

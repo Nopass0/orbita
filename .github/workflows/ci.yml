@@ -259,11 +259,11 @@ jobs:
           RUSTFLAGS: -D warnings
         run: |
           cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
-          cargo build --locked --release -p orbita-kernel --features server --target x86_64-unknown-uefi
+          cargo kernel --locked --features server --target-dir target/orbita-vm-server
           python3 scripts/package-uefi.py --out dist/Orbita-UEFI-x86_64.zip \
             --desktop kernel/orbita-kernel.efi --packages packages/orbita-pkg.img \
             --phone target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi \
-            --server target/x86_64-unknown-uefi/release/orbita-kernel.efi
+            --server target/orbita-vm-server/x86_64-orbita-uefi/release/orbita-kernel.efi
       - name: Test the unpacked guest images
         run: |
           python3 -m zipfile -e dist/Orbita-UEFI-x86_64.zip target/bundle
@@ -366,7 +366,7 @@ jobs:
             -drive if=pflash,format=raw,readonly=on,file=target/qemu-firmware/edk2-x86_64-code.fd \
             -drive if=pflash,format=raw,file=target/qemu-firmware/edk2-vars.fd \
             -drive format=raw,file=fat:rw:target/orbita-esp \
-            -netdev user,id=orbitanet -device e1000,netdev=orbitanet \
+            -netdev user,id=orbitanet -device e1000,netdev=orbitanet -device virtio-rng-pci \
             -display none -serial file:smoke.log || true
           # QEMU must have produced a serial log — otherwise the boot never ran.
           [ -s smoke.log ] || { echo "smoke.log missing/empty — QEMU failed to boot"; cat smoke.log 2>/dev/null || true; exit 1; }
