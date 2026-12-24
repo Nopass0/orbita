@@ -50,6 +50,33 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-nearby-a" | "seed-nearby-b" => {
+            // Separate new volumes. The payload crosses packet, sector and
+            // per-frame I/O boundaries. The last packet is deliberately short.
+            let (name, size, salt) = if action == "seed-nearby-a" {
+                ("/home/user/!Orbit-A.bin", 95_017usize, 0x5a)
+            } else {
+                ("/home/user/!Orbit-B.bin", 333_017usize, 0xab)
+            };
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut image = Image(options.open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let bytes: Vec<u8> = (0..size)
+                .map(|i| ((i * 73 + i / 257) as u8) ^ salt)
+                .collect();
+            assert!(fs.write_file(&mut image, name, &bytes));
+            assert_eq!(fs.read_file(&mut image, name).unwrap(), bytes);
+            image.0.sync_all().unwrap();
+        }
         _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=") => {
             // Verified by qemu-apk-release.py or qemu-apk-commons.py. Copy
             // only onto a new disposable volume. No APK code runs on the host.

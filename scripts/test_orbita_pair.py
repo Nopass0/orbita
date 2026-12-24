@@ -152,6 +152,14 @@ class Profile(Scratch, unittest.TestCase):
                     self.assertTrue(any("../disk.img" in arg for arg in args))
                     self.assertEqual((work / "esp/EFI/BOOT/BOOTX64.EFI").read_bytes(), efi.read_bytes())
 
+    def test_hold_uses_the_same_display_limits_as_a_tap(self):
+        for kind, size in (("arm64", []), ("phone", []), ("desktop", ["800", "600"])):
+            coords = ["80", "250", *size]
+            self.assertEqual(monitor.validate(["hold", *coords], kind),
+                             ("hold", monitor.validate(["tap", *coords], kind)[1]))
+        for args in (["480", "52"], ["0", "-5"], ["80", "52", "123456"]):
+            self.assertRaises(ValueError, monitor.validate, ["hold", *args], "arm64")
+
     def test_scenario_validation_is_atomic_and_has_no_shell_or_arbitrary_qmp(self):
         for name in ("mobile", "cable"):
             plan = scenario.load(TOOLS / "scenarios" / (name + ".json"))
@@ -237,6 +245,9 @@ class Management(Scratch, unittest.IsolatedAsyncioTestCase):
                              ["input-send-event", "input-send-event"])
             self.assertTrue(calls[-2]["arguments"]["events"][-1]["data"]["down"])
             self.assertFalse(calls[-1]["arguments"]["events"][-1]["data"]["down"])
+            tap = [c["arguments"] for c in calls[-2:]]
+            self.assertTrue((await self.control("qmp b hold 20 300"))["ok"])
+            self.assertEqual(tap, [c["arguments"] for c in calls[-2:]])
 
 
 if __name__ == "__main__":

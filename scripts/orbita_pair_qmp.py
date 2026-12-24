@@ -81,8 +81,8 @@ def validate(words, kind):
     if op == "key" and 1 <= len(params) <= 4 and all(
             re.fullmatch("[a-z0-9_-]{1,18}", key) for key in params):
         return op, params
-    if op in ("tap", "swipe"):
-        count = 2 if op == "tap" else 4
+    if op in ("tap", "hold", "swipe"):
+        count = 4 if op == "swipe" else 2
         if kind != "desktop" and len(params) == count:
             width, height = 480, 1040
         elif len(params) == count + 2:
@@ -94,7 +94,7 @@ def validate(words, kind):
         first = point(params[:2], width, height)
         last = point(params[2:4], width, height) if count == 4 else first
         return op, (first, last)
-    raise ValueError("Expected status, pause, resume, key, tap, swipe or screenshot")
+    raise ValueError("Expected status, pause, resume, key, tap, hold, swipe or screenshot")
 
 
 def execute(folder, kind, words):
@@ -111,13 +111,14 @@ def execute(folder, kind, words):
         if op == "key":
             qmp.call("send-key", keys=[{"type": "qcode", "data": key} for key in params],
                      **{"hold-time": 80})
-        elif op in ("tap", "swipe"):
+        elif op in ("tap", "hold", "swipe"):
             (x, y), (ex, ey) = params
             count = 12 if op == "swipe" else 1
+            delay = {"swipe": 0.028, "hold": 1.1, "tap": 0.09}[op]
             qmp.pointer(x, y, True)
             try:
                 for step in range(1, count + 1):
-                    time.sleep(0.028 if op == "swipe" else 0.09)
+                    time.sleep(delay)
                     if count > 1:
                         qmp.pointer(x + (ex - x) * step // count, y + (ey - y) * step // count)
             finally:

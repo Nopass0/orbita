@@ -159,7 +159,7 @@ def parse(arguments):
             sub.add_argument("slot", choices=(*link.SLOTS, "all") if op == "stop" else link.SLOTS)
         if op in ("event", "qmp"):
             sub.add_argument("words", nargs=argparse.REMAINDER,
-                             help="device command or QMP action (status, pause, resume, key, tap, swipe, screenshot)")
+                             help="device command or QMP action (status, pause, resume, key, tap, hold, swipe, screenshot)")
         if op == "scenario":
             sub.add_argument("file", type=Path, help="validated version 1 JSON scenario")
             sub.add_argument("--check", action="store_true", help="validate without sending events")

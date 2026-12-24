@@ -114,6 +114,7 @@ target/debug/orbita-vm pair event "$HOME/orbita-lab" a button lock
 ```sh
 target/debug/orbita-vm pair qmp "$HOME/orbita-lab" a status
 target/debug/orbita-vm pair qmp "$HOME/orbita-lab" a tap 130 940
+target/debug/orbita-vm pair qmp "$HOME/orbita-lab" a hold 65 278
 target/debug/orbita-vm pair qmp "$HOME/orbita-lab" a swipe 368 8 368 570
 target/debug/orbita-vm pair qmp "$HOME/orbita-lab" b key esc
 target/debug/orbita-vm pair qmp "$HOME/orbita-lab" b screenshot
@@ -125,7 +126,8 @@ target/debug/orbita-vm pair stop "$HOME/orbita-lab" all
 ```
 
 Координаты телефона задаются в пикселях исходного экрана 480×1040.
-Для рабочего стола в конце `tap` или `swipe` добавьте ширину и высоту.
+Команда `hold` удерживает палец 1,1 секунды и отпускает его, например для
+вызова меню файла. Для рабочего стола в конце `tap`, `hold` или `swipe` добавьте ширину и высоту.
 `screenshot` по явной команде создаёт новый PPM в папке выбранной машины.
 Не держите QMP открытым другим клиентом при использовании этих команд.
 
