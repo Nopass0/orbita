@@ -37,15 +37,46 @@ def prompt(frame):
     return ink >= 70
 
 
+# The stock portrait deck has two short rails from y=369 to y=579.
+# ARM starts at 62% volume. Sample on either side of its y=449 fill edge
+# without touching the percentage, rounded ends or speaker glyph.
+VOLUME_EMPTY = (385, 426, 431, 442)
+# A narrow side strip misses the digits centred on y=403.
+ABOVE_80 = (378, 402, 384, 406)
+BELOW_80 = (378, 415, 384, 420)
+VOLUME_FILL = (385, 462, 431, 480)
+VOLUME_BASE = (385, 495, 431, 512)
+
+
 def panel(frame):
-    # TCG may show a stable intermediate frame while a lens is being
-    # rasterized. Wait for both slider bottoms, below the folded state.
-    return bright(frame, 396, 748) and bright(frame, 300, 745)
+    intensity = mobile["intensity"]
+    return (all(intensity(frame, a) > 205 for a in (
+        mobile["LEVEL_TOP"], mobile["LEVEL_BASE"], VOLUME_FILL, VOLUME_BASE))
+        and intensity(frame, mobile["PANEL_BACKDROP"]) < 130)
+
+
+def initial_level(frame):
+    return panel(frame) and mobile["intensity"](frame, VOLUME_EMPTY) < 105
+
+
+def raised_level(frame, before):
+    return (panel(frame) and mobile["intensity"](frame, ABOVE_80) < 105
+            and mobile["intensity"](frame, BELOW_80) > 205
+            and mobile["intensity"](frame, VOLUME_EMPTY) > 205
+            and mobile["fraction"](frame, before, VOLUME_EMPTY, 30) > .90)
+
+
+def playing(frame):
+    # Detect both pause bars as well as the gap. A missing transport also
+    # has an empty centre and must not pass this test.
+    return initial_level(frame) and all(
+        bright(frame, 292, y) and not bright(frame, 298, y) and bright(frame, 304, y)
+        for y in (182, 186, 190))
 
 
 def paused(frame):
     # The gap between the two bars becomes the center of the play triangle.
-    return panel(frame) and all(bright(frame, 298, y) for y in (184, 186, 188))
+    return initial_level(frame) and all(bright(frame, 298, y) for y in (184, 186, 188))
 
 
 def exercise(args, root):
@@ -116,7 +147,7 @@ def exercise(args, root):
         p.swipe(428, 18, 418, 730)
         p.wait_for("ARM64 panel visible=true")
         p.settle()
-        on = p.frame("control-center", lambda frame: panel(frame) and not paused(frame))
+        on = p.frame("control-center", playing)
         p.settle()
         if args.cover:
             audio["verify_cover"](on, "control center", 371, 159, 64)
@@ -127,7 +158,7 @@ def exercise(args, root):
             raise RuntimeError("play/pause action did not change the transport")
         listen("control center pause", False)
         p.tap(298, 187)
-        p.frame("center-resumed", lambda frame: panel(frame) and not paused(frame))
+        p.frame("center-resumed", playing)
         listen("control center resume")
         check_guest()
 
@@ -140,12 +171,11 @@ def exercise(args, root):
             p.swipe(428, 18, 418, 730)
             p.wait_for("ARM64 panel visible=true")
             p.settle()
-            before = p.frame("no-device", panel)
+            before = p.frame("no-device", initial_level)
             p.settle()
-            p.tap(396, 375)
+            p.tap(408, 411)  # 80% of the compact sound rail
             p.settle()
-            p.frame("saved-level", lambda f: mobile["fraction"](
-                f, before, (347, 355, 448, 766), 30) > 0.06)
+            p.frame("saved-level", lambda f: raised_level(f, before))
             if "VirtIO Sound acknowledged" in p.log.read_text(errors="replace"):
                 raise RuntimeError("the guest reported a nonexistent audio device")
     print("ARM64_AUDIO_PASS", "MP3" if args.cover else "FLAC", flush=True)
