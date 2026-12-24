@@ -569,3 +569,40 @@ fn snapshot_reactor_has_fixed_table_no_start_and_only_stack_pointer_mutable() {
     }
     assert_eq!(found, 2);
 }
+
+#[test]
+fn selectors_follow_element_preorder_and_return_static_results_after_edits() {
+    let mut realm = Realm::new([3; SEED_BYTES]).unwrap();
+    eval(&mut realm, "", Mode::Browser).unwrap();
+    eval(
+        &mut realm,
+        r##"[0,[
+          [1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],
+          [4,3,"section",[["id","area"]],""],[5,4,"#text",[],"lead"],
+          [6,4,"div",[],""],[7,6,"button",[["id","item"],["class","a"]],""],
+          [8,4,"button",[["id","item"],["class","b"]],""],
+          [9,3,"button",[["id","item"],["class","c"]],""]
+        ],"https://example.test/",[480,920,true,true,false,"ru"],[],100]"##,
+        Mode::Message,
+    )
+    .unwrap();
+    let result = eval(
+        &mut realm,
+        r##"
+        const root=document.getElementById("area");
+        const before=root.querySelectorAll("button");
+        const first=document.querySelector("#item")===before[0];
+        root.prepend(before[1]);
+        const order=Array.from(document.querySelectorAll("button"),x=>x.className).join("");
+        const moved=document.getElementById("item")===before[1];
+        before[1].removeAttribute("id");
+        const changed=root.querySelector("[id=item]")===before[0];
+        root.remove();
+        [first,order,moved,changed,before.length,root.querySelector("section")===null,
+         root.querySelector("button")===before[1],document.querySelector("#item").className].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(result, "true/bac/true/true/2/true/true/c");
+}
