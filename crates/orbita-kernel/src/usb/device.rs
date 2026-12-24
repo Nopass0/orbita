@@ -455,11 +455,6 @@ impl Device {
     pub fn storage(&self) -> bool {
         self.pipes.iter().any(|pipe| pipe.driver == Driver::Storage)
     }
-    pub fn has_mouse(&self) -> bool {
-        self.pipes
-            .iter()
-            .any(|p| p.active && p.driver == Driver::Mouse)
-    }
 
     pub fn poll(&mut self, event: Event, input: &mut Input) {
         if let Some(pipe) = self

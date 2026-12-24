@@ -246,13 +246,6 @@ pub(crate) fn init(pci: &PciInventory) {
     println!("usb: enumeration complete disks={}", state.disks);
 }
 
-pub(crate) fn has_mouse() -> bool {
-    USB.lock()
-        .buses
-        .iter()
-        .any(|b| b.devices.iter().any(Device::has_mouse))
-}
-
 /// Service a bounded batch without waiting for an interrupt report.
 /// Rearm endpoints only after consuming the batch to preserve click edges.
 pub(crate) fn poll(time: f64) -> Input {
