@@ -1,0 +1,533 @@
+//! Bounded shell layout. Only the parsed representation enters the frame loop.
+//! The immutable resources also seed /system/ui/shell/v1 at startup.
+use super::{AppKind, Desktop, Notice, Status, chrome};
+use crate::{apps::ShellDesign, gfx::bitmap::crc32, system::SystemPort};
+use alloc::{format, string::String, vec::Vec};
+use orbita_abi::shell_actions as actions;
+
+pub(super) const HTML: &str = include_str!("../../../../assets/shell/v1/layout.html");
+pub(super) const CSS: &str = include_str!("../../../../assets/shell/v1/style.css");
+const DIR: &str = "/home/user/Interface";
+const LAYOUT: &str = "/home/user/Interface/layout.html";
+const STYLE: &str = "/home/user/Interface/style.css";
+const APPLIED: &str = "/home/user/Interface/.active-v1";
+pub(crate) const LIMIT: usize = 8192;
+use crate::apps::settings::Design;
+
+type Parser<T> = fn(&str, &str) -> Result<T, String>;
+
+/// A document pair and a typed, bounded parser. Each component gets a
+/// separate last-known-good snapshot so broken edits remain recoverable.
+pub(super) struct Files<T> {
+    dir: &'static str,
+    layout: &'static str,
+    style: &'static str,
+    applied: &'static str,
+    pub(super) html: &'static str,
+    pub(super) css: &'static str,
+    parse: Parser<T>,
+}
+
+const SHELL: Files<Skin> = Files {
+    dir: DIR,
+    layout: LAYOUT,
+    style: STYLE,
+    applied: APPLIED,
+    html: HTML,
+    css: CSS,
+    parse: Skin::parse,
+};
+
+pub(super) const SETTINGS: Files<Design> = Files {
+    dir: DIR,
+    layout: "/home/user/Interface/settings.html",
+    style: "/home/user/Interface/settings.css",
+    applied: "/home/user/Interface/.settings-v1",
+    html: include_str!("../../../../assets/settings/v1/layout.html"),
+    css: include_str!("../../../../assets/settings/v1/style.css"),
+    parse: Design::parse,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Style {
+    pub dock_radius: f32,
+    pub dock_gap: f32,
+    pub dock_zoom: f32,
+    pub dock_opacity: f32,
+    pub panel_opacity: f32,
+    pub window_radius: f32,
+    pub window_opacity: f32,
+    pub dots: bool,
+    pub left: bool,
+    pub launcher_width: f32,
+    pub launcher_columns: usize,
+    pub launcher_icon: f32,
+    pub launcher_radius: f32,
+    pub launcher_opacity: f32,
+    pub phone_columns: usize,
+    pub phone_icon: f32,
+    pub phone_dock_radius: f32,
+    pub center_width: f32,
+    pub center_radius: f32,
+    pub center_opacity: f32,
+    pub toast_width: f32,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Skin {
+    pub style: Style,
+    pub dock: Vec<AppKind>,
+    pub launcher: Vec<usize>,
+    pub panel: Vec<usize>,
+    pub window: Vec<usize>,
+    pub phone: Vec<usize>,
+    pub phone_dock: Vec<usize>,
+    pub quick: Vec<usize>,
+}
+
+pub(crate) fn number(value: &str, unit: &str, lo: u16, hi: u16) -> Option<u16> {
+    let value = value.strip_suffix(unit)?;
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok().filter(|v| (lo..=hi).contains(v))
+}
+
+impl Style {
+    fn parse(css: &str) -> Result<Self, String> {
+        let body = css
+            .trim()
+            .strip_prefix(":root")
+            .map(str::trim)
+            .and_then(|s| s.strip_prefix('{'))
+            .and_then(|s| s.strip_suffix('}'))
+            .ok_or("style.css — :root { … }")?;
+        let mut out = Self::default();
+        let mut seen = Vec::new();
+        for declaration in body.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let (key, raw) = declaration
+                .split_once(':')
+                .ok_or("style.css — property without value")?;
+            let (key, raw) = (key.trim(), raw.trim());
+            let error = || format!("style.css — {:.50} = {:.30}", key, raw);
+            if seen.contains(&key) {
+                return Err(error());
+            }
+            seen.push(key);
+            let px = |lo, hi| number(raw, "px", lo, hi).map(f32::from).ok_or_else(error);
+            let pc = |lo, hi| {
+                number(raw, "%", lo, hi)
+                    .map(|n| f32::from(n) / 100.)
+                    .ok_or_else(error)
+            };
+            let count = |lo, hi| number(raw, "", lo, hi).map(usize::from).ok_or_else(error);
+            match key {
+                "--dock-radius" => out.dock_radius = px(0, 48)?,
+                "--dock-gap" => out.dock_gap = px(2, 30)?,
+                "--dock-zoom" => out.dock_zoom = pc(0, 50)?,
+                "--dock-opacity" => out.dock_opacity = pc(12, 100)?,
+                "--panel-opacity" => out.panel_opacity = pc(20, 100)?,
+                "--window-radius" => out.window_radius = px(0, 32)?,
+                "--window-opacity" => out.window_opacity = pc(65, 100)?,
+                "--window-controls" => {
+                    out.dots = match raw {
+                        "dots" => true,
+                        "symbols" => false,
+                        _ => return Err(error()),
+                    }
+                }
+                "--window-side" => {
+                    out.left = match raw {
+                        "left" => true,
+                        "right" => false,
+                        _ => return Err(error()),
+                    }
+                }
+                "--launcher-width" => out.launcher_width = px(400, 1440)?,
+                "--launcher-columns" => out.launcher_columns = count(2, 10)?,
+                "--launcher-icon" => out.launcher_icon = px(32, 100)?,
+                "--launcher-radius" => out.launcher_radius = px(0, 56)?,
+                "--launcher-opacity" => out.launcher_opacity = pc(65, 100)?,
+                "--phone-columns" => out.phone_columns = count(3, 6)?,
+                "--phone-icon" => out.phone_icon = px(44, 112)?,
+                "--phone-dock-radius" => out.phone_dock_radius = px(0, 72)?,
+                "--center-width" => out.center_width = px(320, 640)?,
+                "--center-radius" => out.center_radius = px(0, 56)?,
+                "--center-opacity" => out.center_opacity = pc(65, 100)?,
+                "--toast-width" => out.toast_width = px(280, 540)?,
+                _ => return Err(error()),
+            }
+        }
+        if seen.len() != 21 {
+            return Err("style.css — incomplete v1".into());
+        }
+        Ok(out)
+    }
+}
+
+/// The grammar accepts whitespace between elements. It cannot express text,
+/// scripts, paths, arguments or new behaviors. All names must match the SDK.
+pub(crate) fn take(source: &mut &str, token: &str) -> Result<(), String> {
+    *source = source
+        .trim_start()
+        .strip_prefix(token)
+        .ok_or_else(|| format!("layout.html — expected {token}"))?;
+    Ok(())
+}
+
+pub(crate) fn section<'a>(source: &mut &'a str, slot: &str) -> Result<Vec<&'a str>, String> {
+    take(source, &format!("<nav id=\"{slot}\">"))?;
+    let mut keys = Vec::new();
+    while !source.trim_start().starts_with("</nav>") {
+        take(source, "<button data-action=\"")?;
+        let (key, rest) = source
+            .split_once("\">")
+            .ok_or("layout.html — data-action")?;
+        *source = rest;
+        take(source, "</button>")?;
+        if !actions::allows(slot, key) || keys.contains(&key) {
+            return Err(format!("layout.html — {slot} / {:.40}", key));
+        }
+        keys.push(key);
+    }
+    take(source, "</nav>")?;
+    if keys.is_empty() {
+        return Err(format!("layout.html — empty {slot}"));
+    }
+    Ok(keys)
+}
+
+fn indices(keys: &[&str], registry: &[&str]) -> Result<Vec<usize>, String> {
+    keys.iter()
+        .map(|k| {
+            registry
+                .iter()
+                .position(|item| item == k)
+                .ok_or_else(|| format!("layout.html — {k}"))
+        })
+        .collect()
+}
+
+impl Skin {
+    fn parse(mut html: &str, css: &str) -> Result<Self, String> {
+        if html.len() > LIMIT || css.len() > LIMIT {
+            return Err("8 KiB per file".into());
+        }
+        let style = Style::parse(css)?;
+        take(&mut html, "<main data-version=\"1\">")?;
+        let [dock, launcher, panel, window, phone, phone_dock, quick] =
+            actions::SLOTS.map(|slot| section(&mut html, slot));
+        let (dock, launcher, panel, window, phone, phone_dock) =
+            (dock?, launcher?, panel?, window?, phone?, phone_dock?);
+        let quick = quick?;
+        take(&mut html, "</main>")?;
+        if !html.trim().is_empty()
+            || dock.first() != Some(&"launcher")
+            || !window.contains(&"close")
+            || !launcher.contains(&"settings")
+            || !panel.contains(&"notifications")
+            || phone_dock.len() > 5
+            || phone.iter().any(|k| phone_dock.contains(k))
+            || !phone.iter().chain(&phone_dock).any(|k| *k == "settings")
+        {
+            return Err("layout.html — check navigation".into());
+        }
+        let apps = |keys: &[&str]| {
+            keys.iter()
+                .map(|k| {
+                    chrome::LAUNCH
+                        .iter()
+                        .position(|e| e.key() == *k)
+                        .ok_or_else(|| format!("layout.html — {k}"))
+                })
+                .collect::<Result<Vec<_>, String>>()
+        };
+        let pins = dock
+            .into_iter()
+            .map(|k| {
+                if k == "launcher" {
+                    Ok(AppKind::About)
+                } else {
+                    AppKind::from_key(k).ok_or_else(|| format!("layout.html — {k}"))
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            style,
+            dock: pins,
+            launcher: apps(&launcher)?,
+            phone: apps(&phone)?,
+            phone_dock: apps(&phone_dock)?,
+            panel: indices(&panel, &actions::PANEL)?,
+            window: indices(&window, &actions::WINDOW)?,
+            quick: indices(&quick, &actions::QUICK)?,
+        })
+    }
+
+    fn stock() -> Self {
+        Self::parse(HTML, CSS).expect("shipped v1 shell")
+    }
+
+    pub(super) fn load(sys: &mut dyn SystemPort) -> Self {
+        SHELL.load(sys).unwrap_or_else(Self::stock)
+    }
+}
+
+impl<T> Files<T> {
+    fn snapshot(html: &[u8], css: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(html.len() + css.len() + 6);
+        bytes.extend_from_slice(&(html.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(html);
+        bytes.extend_from_slice(css);
+        bytes.extend_from_slice(&crc32(&bytes).to_le_bytes());
+        bytes
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Option<T> {
+        if !(6..=2 * LIMIT + 6).contains(&bytes.len()) {
+            return None;
+        }
+        let (body, checksum) = bytes.split_at(bytes.len() - 4);
+        if checksum != crc32(body).to_le_bytes() {
+            return None;
+        }
+        let end = 2 + u16::from_le_bytes([body[0], body[1]]) as usize;
+        let html = core::str::from_utf8(body.get(2..end)?).ok()?;
+        let css = core::str::from_utf8(body.get(end..)?).ok()?;
+        (self.parse)(html, css).ok()
+    }
+
+    pub(super) fn load(&self, sys: &mut dyn SystemPort) -> Option<T> {
+        self.decode(&sys.read_limited(self.applied, 2 * LIMIT + 6)?)
+    }
+
+    fn export(&self, sys: &mut dyn SystemPort) -> Result<(), String> {
+        sys.mkdir(self.dir)?;
+        let files = sys.list_dir(self.dir)?;
+        for (path, content) in [(self.layout, self.html), (self.style, self.css)] {
+            let name = path.rsplit('/').next().unwrap();
+            match files.iter().find(|f| f.name == name) {
+                Some(entry) if entry.is_dir => return Err(format!("Directory — {name}")),
+                Some(_) => {}
+                None => sys.write_file(path, content.as_bytes())?,
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&self, sys: &mut dyn SystemPort, reset: bool) -> Result<T, String> {
+        if reset {
+            let original = (self.parse)(self.html, self.css)?;
+            sys.mkdir(self.dir)?;
+            sys.write_file(self.applied, b"default")?;
+            return Ok(original);
+        }
+        let entries = sys.list_dir(self.dir)?;
+        for path in [self.layout, self.style] {
+            let name = path.rsplit('/').next().unwrap();
+            if !entries
+                .iter()
+                .any(|e| e.name == name && !e.is_dir && e.size <= LIMIT as u64)
+            {
+                return Err(format!("{name} — 8 KiB"));
+            }
+        }
+        let html = sys.read_file(self.layout)?;
+        let css = sys.read_file(self.style)?;
+        let next = (self.parse)(
+            core::str::from_utf8(&html).map_err(|_| "UTF-8")?,
+            core::str::from_utf8(&css).map_err(|_| "UTF-8")?,
+        )?;
+        sys.write_file(self.applied, &Self::snapshot(&html, &css))?;
+        Ok(next)
+    }
+}
+
+impl Desktop {
+    fn apply_skin(&mut self, reset: bool) -> Result<(), String> {
+        let next = SHELL.apply(self.sys.as_mut(), reset)?;
+        if self.skin.dock != next.dock {
+            self.dock = super::dock::Dock::from_skin(&next.dock);
+        }
+        if self.skin.phone != next.phone || self.skin.phone_dock != next.phone_dock {
+            if let Some(phone) = &mut self.phone {
+                phone.configure(&next, self.sys.as_mut());
+            }
+        }
+        self.skin = next;
+        self.launcher.selected = 0;
+        self.launcher.scroll = 0.;
+        Ok(())
+    }
+
+    pub(super) fn reload_shell_file(&mut self, path: &str) {
+        if matches!(path, LAYOUT | STYLE) {
+            self.shell_design(ShellDesign::Reload);
+        } else if path == SETTINGS.layout || path == SETTINGS.style {
+            self.settings_design(ShellDesign::Reload);
+        }
+    }
+
+    pub(super) fn shell_design(&mut self, action: ShellDesign) {
+        let lang = self.settings.language;
+        let title = lang.text("Интерфейс", "Interface");
+        let result = match action {
+            ShellDesign::Edit => SHELL.export(self.sys.as_mut()).map(|()| {
+                self.open(AppKind::Editor, Some(LAYOUT));
+                self.open(AppKind::Editor, Some(STYLE));
+            }),
+            ShellDesign::Reload | ShellDesign::Reset => {
+                self.apply_skin(action == ShellDesign::Reset)
+            }
+        };
+        self.report_design(title, action, result);
+    }
+
+    pub(super) fn settings_design(&mut self, action: ShellDesign) {
+        let result = match action {
+            ShellDesign::Edit => SETTINGS.export(self.sys.as_mut()).map(|()| {
+                self.open(AppKind::Editor, Some(SETTINGS.layout));
+                self.open(AppKind::Editor, Some(SETTINGS.style));
+            }),
+            _ => SETTINGS
+                .apply(self.sys.as_mut(), action == ShellDesign::Reset)
+                .map(|design| {
+                    self.ui.settings_design = design;
+                }),
+        };
+        self.report_design(
+            self.settings.language.text("Настройки", "Settings"),
+            action,
+            result,
+        );
+    }
+
+    fn report_design(&mut self, title: &str, action: ShellDesign, result: Result<(), String>) {
+        let lang = self.settings.language;
+        match result {
+            Ok(()) if action != ShellDesign::Edit => self.notify(Notice::new(
+                title,
+                lang.text("Оформление применено", "Design applied"),
+                Status::Success,
+            )),
+            Err(error) => self.notify(Notice::new(
+                lang.text("Прежнее оформление сохранено", "Design unchanged"),
+                &error,
+                Status::Warning,
+            )),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(all(test, feature = "system"))]
+mod tests {
+    use super::*;
+    use crate::system::ShellPort;
+
+    #[test]
+    fn sdk_registry_and_installed_skin_match() {
+        let s = Skin::stock();
+        assert_eq!(s.dock, AppKind::DOCK);
+        assert_eq!(s.launcher.len(), chrome::LAUNCH.len());
+        assert_eq!(chrome::LAUNCH.map(|e| e.key()), actions::DESTINATIONS);
+        assert_eq!(s.panel, [0, 1, 2, 3, 4]);
+        assert_eq!(s.window, [0, 1, 2]);
+        assert_eq!(s.quick, [0, 1, 2, 3]);
+        assert_eq!(s.style.center_width, 416.);
+        assert!(Skin::parse(&HTML.replace("quiet", "exec"), CSS).is_err());
+        assert!(Skin::parse(&HTML.replace("quiet", "sound"), CSS).is_ok());
+        assert_eq!(s.style.dock_gap, 14.);
+        assert!(
+            Skin::parse(
+                &HTML
+                    .replace("minimize", "_")
+                    .replace("close", "minimize")
+                    .replace("\"_\"", "\"close\""),
+                CSS
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn bad_syntax_unknown_actions_and_bad_units_are_rejected() {
+        for html in [
+            HTML.replace("1", "2"),
+            HTML.replace("close", "shell"),
+            HTML.replace("browser", "editor"),
+            HTML.replace("keyboard", "terminal"),
+            HTML.replace("launcher\"", "files\""),
+            format!("{HTML}<script>"),
+            HTML.replace("minimize", "minimize\" onclick=\"anything"),
+            HTML.repeat(4),
+        ] {
+            assert!(Skin::parse(&html, CSS).is_err());
+        }
+        for css in [
+            CSS.replace("30px", "NaN"),
+            CSS.replace("14px", "-1px"),
+            CSS.replace("26%", "51%"),
+            CSS.replace("44%", "14px"),
+            CSS.replace("dots", "symbols")
+                .replace("--window-side", "--foo"),
+            CSS.replace("right;", "left; --window-side: right;"),
+            CSS.replace("4;", "99;"),
+            CSS.replace("right", "url(file)"),
+        ] {
+            assert!(Skin::parse(HTML, &css).is_err());
+        }
+    }
+
+    #[test]
+    fn saving_settings_keeps_shell_unchanged_and_recovers_last_good_view() {
+        let mut d = Desktop::new(alloc::boxed::Box::new(ShellPort::demo("test", "software")));
+        d.settings_design(ShellDesign::Edit);
+        let css = SETTINGS.css.replace("232px", "250px");
+        d.sys.write_file(SETTINGS.style, css.as_bytes()).unwrap();
+        d.reload_saved(SETTINGS.style);
+        assert_ne!(d.ui.settings_design, Design::default());
+        let good = d.ui.settings_design;
+        d.sys.write_file(SETTINGS.layout, b"bad").unwrap();
+        d.reload_saved(SETTINGS.layout);
+        assert_eq!(d.ui.settings_design, good);
+        assert_eq!(SETTINGS.load(d.sys.as_mut()), Some(good));
+        assert_eq!(d.skin, Skin::stock());
+        assert!(d.sys.read_limited(SETTINGS.applied, 5).is_none());
+        d.settings_design(ShellDesign::Reset);
+        assert_eq!(d.ui.settings_design, Design::default());
+        assert_eq!(d.sys.read_file(SETTINGS.layout).unwrap(), b"bad");
+    }
+
+    #[test]
+    fn save_applies_both_files_and_restart_rejects_broken_drafts() {
+        let mut d = Desktop::new(alloc::boxed::Box::new(ShellPort::demo("test", "software")));
+        d.shell_design(ShellDesign::Edit);
+        assert_eq!(d.windows.len(), 1);
+        let css = CSS
+            .replace("14px", "19px")
+            .replace("symbols", "dots")
+            .replace("right", "left");
+        d.sys.write_file(STYLE, css.as_bytes()).unwrap();
+        d.reload_saved(STYLE);
+        assert_eq!(d.skin.style.dock_gap, 19.);
+        assert!(d.skin.style.dots && d.skin.style.left);
+        let snapshot = d.sys.read_file(APPLIED).unwrap();
+        d.sys.write_file(LAYOUT, b"bad").unwrap();
+        d.reload_saved(LAYOUT);
+        assert_eq!(d.skin, Skin::load(d.sys.as_mut()));
+        assert_eq!(d.skin.style.dock_gap, 19.);
+        assert_eq!(snapshot, d.sys.read_file(APPLIED).unwrap());
+        d.shell_design(ShellDesign::Reset);
+        assert_eq!(d.skin, Skin::stock());
+        assert_eq!(d.skin, Skin::load(d.sys.as_mut()));
+        d.shell_design(ShellDesign::Edit);
+        assert_eq!(d.sys.read_file(LAYOUT).unwrap(), b"bad");
+        for n in [0, 1, 2, 7, 34, snapshot.len() - 1] {
+            let mut bad = snapshot.clone();
+            bad[n] ^= 1;
+            assert!(SHELL.decode(&bad).is_none());
+            assert!(SHELL.decode(&snapshot[..n]).is_none());
+        }
+    }
+}

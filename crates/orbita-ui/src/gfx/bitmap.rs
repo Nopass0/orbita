@@ -183,6 +183,24 @@ impl BitmapWallpaper {
         Ok(Self { width, height, pixels })
     }
 
+    /// Average luminance under a label, in the same centered cover projection as the background.
+    /// Uses a fixed sample grid, independent of label or framebuffer resolution.
+    pub(crate) fn label_luma(&self, viewport: crate::Rect, r: crate::Rect) -> u8 {
+        if viewport.is_empty() || r.is_empty() { return 0; }
+        let scale = (viewport.w / self.width as f32).max(viewport.h / self.height as f32);
+        let midpoint = viewport.center();
+        let mut total = 0;
+        for row in 0..3 {
+            let y = (r.y + (row as f32 + 0.5)*r.h/3. - midpoint.y)/scale + self.height as f32 * 0.5;
+            for col in 0..7 {
+                let x = (r.x + (col as f32 + 0.5)*r.w/7. - midpoint.x)/scale + self.width as f32 * 0.5;
+                let px = self.pixels[(y as usize).min(self.height-1)*self.width + (x as usize).min(self.width-1)];
+                total += 54 * ((px>>16)&255) + 183 * ((px>>8)&255) + 19 * (px&255);
+            }
+        }
+        (total / (21*256)) as u8
+    }
+
     /// Dimensions of the decoded bitmap in source pixels.
     pub fn dimensions(&self) -> (usize, usize) {
         (self.width, self.height)
@@ -234,10 +252,36 @@ impl BitmapWallpaper {
         clip: [i32; 4],
         radius: u16,
     ) -> bool {
+        if card[2]>384 || card[3]>240 { return false; }
+        self.blit_sprite(target, viewport, card, clip, radius)
+    }
+
+    /// Draw a HiDPI image tile into an atlas. Accepts up to 1024 × 640 physical
+    /// pixels. The ordinary preview API keeps its smaller allocation limit.
+    /// Coordinates, row stride and return value follow [Self::blit_preview].
+    pub fn blit_sprite(
+        &self, target: &mut [u32], viewport: (usize, usize, usize),
+        card:[i32;4], clip:[i32;4], radius:u16,
+    ) -> bool {
+        self.blit_faded_preview(target, viewport, card, clip, radius, 1., None)
+    }
+
+    pub(super) fn blit_faded_preview(
+        &self,
+        target: &mut [u32],
+        viewport: (usize, usize, usize),
+        card: [i32; 4],
+        clip: [i32; 4],
+        radius: u16,
+        opacity: f32,
+        rounded_clip: Option<(&super::Instance, usize)>,
+    ) -> bool {
+        let alpha = (opacity.clamp(0.,1.)*256. + 0.5) as u32;
+        if alpha == 0 { return false; }
         let (width, height, stride) = viewport;
         let [x, y, w, h] = card;
-        if !(1..=384).contains(&w)
-            || !(1..=240).contains(&h) || width > stride
+        if !(1..=1024).contains(&w)
+            || !(1..=640).contains(&h) || width > stride
             || stride.checked_mul(height).is_none_or(|n| n > target.len())
         {
             return false;
@@ -256,6 +300,21 @@ impl BitmapWallpaper {
         let (w, h) = (w as usize, h as usize);
         let radius = usize::from(radius).min(w / 2).min(h / 2);
         let scale = (w as f32 / self.width as f32).max(h as f32 / self.height as f32);
+        // Small fixed-width cache on the worker stack, scoped to this draw.
+        // Each x coordinate has the same mapping on every visible row.
+        let mut small = [(0u16,0u16,0u16);384];
+        let mut large;
+        let count = (x1-x0) as usize;
+        let xs = if count <= small.len() {
+            &mut small[..count]
+        } else {
+            large = alloc::vec![(0u16,0u16,0u16);count];
+            large.as_mut_slice()
+        };
+        for (px,cache) in (x0..x1).zip(xs.iter_mut()) {
+            let (left,right,weight)=sample_axis((px-x) as usize,w,self.width,scale);
+            *cache=(left as u16,right as u16,weight as u16);
+        }
         let mut written = false;
         for py in y0..y1 {
             let local_y = (py - y) as usize;
@@ -263,14 +322,25 @@ impl BitmapWallpaper {
             let a = &self.pixels[top * self.width..][..self.width];
             let b = &self.pixels[bottom * self.width..][..self.width];
             let row = py as usize * stride;
-            for px in x0..x1 {
+            for (px,&(left,right,wx)) in (x0..x1).zip(xs.iter()) {
                 let local_x = (px - x) as usize;
-                let weight = corner_weight(local_x, local_y, w, h, radius);
+                let mut weight = (corner_weight(local_x, local_y, w, h, radius) * alpha + 128) >> 8;
+                if let Some((inst, start)) = rounded_clip {
+                    let coverage = super::soft::clip_coverage(inst,px as f32+0.5,(py as usize+start) as f32+0.5);
+                    weight = (weight as f32 * coverage + 0.5) as u32;
+                }
                 if weight == 0 { continue; }
-                let (left, right, wx) = sample_axis(local_x, w, self.width, scale);
+                let (left,right,wx)=(left as usize,right as usize,wx as u32);
                 let photo = interpolate(interpolate(a[left], a[right], wx), interpolate(b[left], b[right], wx), wy);
                 let destination = &mut target[row + px as usize];
-                *destination = if weight == 256 { photo } else { interpolate(*destination, photo, weight) };
+                *destination = if weight == 256 {
+                    photo
+                } else {
+                    // VirGL bakes into a transparent atlas. Keep the edge premultiplied.
+                    let dest_a = *destination >> 24;
+                    let a = dest_a + (((255 - dest_a) * weight + 128) >> 8);
+                    (a << 24) | (interpolate(*destination, photo, weight) & 0xffffff)
+                };
                 written = true;
             }
         }
@@ -325,6 +395,9 @@ fn corner_weight(x: usize, y: usize, width: usize, height: usize, radius: usize)
     let radius = (radius * 8) as i32;
     let x = radius - (x * 8) as i32;
     let y = radius - (y * 8) as i32;
+    // Interior and exterior corners need no 4x4 sample loop.
+    if (x-1)*(x-1)+(y-1)*(y-1)<=radius*radius { return 256; }
+    if (x-7)*(x-7)+(y-7)*(y-7)>radius*radius { return 0; }
     let mut covered = 0;
     for oy in [1, 3, 5, 7] {
         for ox in [1, 3, 5, 7] {

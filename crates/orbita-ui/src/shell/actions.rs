@@ -38,6 +38,7 @@ impl Desktop {
     }
 
     pub(super) fn reload_saved(&mut self, path: &str) {
+        self.reload_shell_file(path);
         self.reload_locale(path);
         let lang = self.settings.language;
         if let Err(error) = self

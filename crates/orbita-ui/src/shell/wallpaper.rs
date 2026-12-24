@@ -47,11 +47,15 @@ pub enum Wallpaper {
     CloudCastle,
     /// Абстрактная иллюстрация «Ледяной изгиб».
     GlacierArc,
+    /// The evening glass wave, paired with the light desktop wallpaper.
+    Tide,
+    /// The daylight glass wave, paired with the dark desktop wallpaper.
+    TideDay,
 }
 
 impl Wallpaper {
     /// Все варианты (порядок в настройках).
-    pub const ALL: [Wallpaper; 13] = [
+    pub const ALL: [Wallpaper; 15] = [
         Wallpaper::WallA,
         Wallpaper::WallB,
         Wallpaper::Aurora,
@@ -65,6 +69,8 @@ impl Wallpaper {
         Wallpaper::PixelCastle,
         Wallpaper::CloudCastle,
         Wallpaper::GlacierArc,
+        Wallpaper::Tide,
+        Wallpaper::TideDay,
     ];
 
     /// Stable ASCII preset key, independent of its title and menu position.
@@ -86,6 +92,8 @@ impl Wallpaper {
             Self::PixelCastle => "pixel-castle",
             Self::CloudCastle => "cloud-castle",
             Self::GlacierArc => "glacier-arc",
+            Self::Tide => "tide",
+            Self::TideDay => "tide-day",
         }
     }
 
@@ -116,6 +124,8 @@ impl Wallpaper {
             Wallpaper::PixelCastle => "Пиксельный замок · PNG",
             Wallpaper::CloudCastle => "Замок над облаками · PNG",
             Wallpaper::GlacierArc => "Ледяной изгиб · PNG",
+            Wallpaper::Tide => "Прилив · ночь",
+            Wallpaper::TideDay => "Прилив · день",
         }
     }
 
@@ -129,7 +139,21 @@ impl Wallpaper {
         *Wallpaper::ALL.get(i).unwrap_or(&Wallpaper::WallA)
     }
 
-    /// Returns original bundled PNG bytes, or None for procedural choices.
+    /// Encoded immutable JPEG or PNG, or none for a procedural wallpaper.
+    pub fn source(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Tide => Some(include_bytes!("../../../../assets/wallpapers/tide.jpg")),
+            Self::TideDay => Some(include_bytes!("../../../../assets/wallpapers/tide-day.jpg")),
+            _ => self.png(),
+        }
+    }
+
+    /// Decode a built-in bitmap in a worker without touching desktop state.
+    pub fn decode(self) -> Option<BitmapWallpaper> {
+        BitmapWallpaper::picture(self.source()?)
+    }
+
+    /// Returns original bundled PNG bytes, or None for all other choices.
     /// Bundled full-resolution source for background decoding.
     pub fn png(self) -> Option<&'static [u8]> {
         const ALPINE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/alpine.png"));
@@ -162,6 +186,8 @@ impl Wallpaper {
             Self::PixelCastle => include_bytes!("../../../../assets/wallpapers/previews/pixel-castle.png"),
             Self::CloudCastle => include_bytes!("../../../../assets/wallpapers/previews/cloud-castle.png"),
             Self::GlacierArc => include_bytes!("../../../../assets/wallpapers/previews/glacier-arc.png"),
+            Self::Tide => include_bytes!("../../../../assets/wallpapers/previews/tide.png"),
+            Self::TideDay => include_bytes!("../../../../assets/wallpapers/previews/tide-day.png"),
             _ => return None,
         };
         Some(bytes)
@@ -173,7 +199,7 @@ impl Wallpaper {
 /// separate from the selected full-screen bitmap and never reads its bytes.
 #[derive(Default)]
 pub struct PreviewCache {
-    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 6],
+    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 8],
 }
 
 impl PreviewCache {
@@ -195,6 +221,8 @@ impl PreviewCache {
             Wallpaper::PixelCastle => 3,
             Wallpaper::CloudCastle => 4,
             Wallpaper::GlacierArc => 5,
+            Wallpaper::Tide => 6,
+            Wallpaper::TideDay => 7,
             _ => return None,
         };
         self.thumbnails[slot].get_or_insert_with(|| {
@@ -208,9 +236,11 @@ impl PreviewCache {
     }
 }
 
-/// One committed background and the set of rejected immutable presets.
+/// Keep only the two matching daylight/evening pictures. Switching to
+/// another preset releases the spare, including when that preset is procedural.
 pub(super) struct BitmapCache {
     active: Wallpaper,
+    alternate: Option<(Wallpaper, Arc<BitmapWallpaper>)>,
     rejected: [bool; Wallpaper::ALL.len()],
     bitmap: Option<Arc<BitmapWallpaper>>,
 }
@@ -219,6 +249,7 @@ impl Default for BitmapCache {
     fn default() -> Self {
         Self {
             active: Wallpaper::WallA,
+            alternate: None,
             rejected: [false; Wallpaper::ALL.len()],
             bitmap: None,
         }
@@ -231,10 +262,15 @@ impl BitmapCache {
         self.active
     }
 
+    pub(super) fn is_ready(&self, preset: Wallpaper) -> bool {
+        preset == self.active || self.rejected[preset.index()] || preset.source().is_none()
+            || self.alternate.as_ref().is_some_and(|(wp, _)| *wp == preset)
+    }
+
     /// Resolve a requested preset before publishing its cache key. A corrupt
     /// bundled PNG leaves both the active preset and its pixels untouched.
     pub(super) fn select(&mut self, requested: &mut Wallpaper) -> Option<Arc<BitmapWallpaper>> {
-        self.select_with(requested, |bytes| BitmapWallpaper::decode_png(bytes).ok())
+        self.select_with(requested, BitmapWallpaper::picture)
     }
 
     pub(super) fn install(&mut self, preset: Wallpaper, bitmap: Option<BitmapWallpaper>) {
@@ -250,18 +286,28 @@ impl BitmapCache {
         if *requested != self.active {
             let index = requested.index();
             if !self.rejected[index] {
-                match requested.png() {
+                match requested.source() {
                     None => {
                         self.bitmap = None;
+                        self.alternate = None;
                         self.active = *requested;
                     }
-                    Some(bytes) => match decode(bytes) {
-                        Some(bitmap) => {
-                            self.bitmap = Some(Arc::new(bitmap));
+                    Some(bytes) => {
+                        let cached = self.alternate.as_ref()
+                            .filter(|(wp, _)| wp == requested)
+                            .map(|(_, bitmap)| bitmap.clone());
+                        if let Some(bitmap) = cached.or_else(|| decode(bytes).map(Arc::new)) {
+                            self.alternate = match (self.active, *requested) {
+                                (Wallpaper::Tide, Wallpaper::TideDay) | (Wallpaper::TideDay, Wallpaper::Tide) =>
+                                    self.bitmap.take().map(|image| (self.active, image)),
+                                _ => None,
+                            };
+                            self.bitmap = Some(bitmap);
                             self.active = *requested;
+                        } else {
+                            self.rejected[index] = true;
                         }
-                        None => self.rejected[index] = true,
-                    },
+                    }
                 }
             }
         }
@@ -352,9 +398,9 @@ pub fn draw(p: &mut Painter, t: &Theme, wp: Wallpaper, screen: Rect, noise_on: b
                 },
             );
         }
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle | Wallpaper::GlacierArc => {}
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle | Wallpaper::GlacierArc | Wallpaper::Tide | Wallpaper::TideDay => {}
     }
-    if noise_on && wp != Wallpaper::Flat && wp.png().is_none() {
+    if noise_on && wp != Wallpaper::Flat && wp.source().is_none() {
         p.noise(screen, 0.0, noise::SUBTLE * 1.6);
     }
 }
@@ -422,7 +468,7 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
     let mut mix = |v: u32| {
         k ^= v.wrapping_add(0x7f4a_7c15).wrapping_add(k << 6).wrapping_add(k >> 2);
     };
-    for v in [wp.index() as u32, w, h, (noise_on && wp != Wallpaper::Flat && wp.png().is_none()) as u32] {
+    for v in [wp.index() as u32, w, h, (noise_on && wp != Wallpaper::Flat && wp.source().is_none()) as u32] {
         mix(v);
     }
     // Hash the paint inputs rather than the unrelated interactive accent.
@@ -453,7 +499,10 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
         Wallpaper::Linear => mix_palette(Some(t.mode as u32), &[
             t.surface_base, t.accent_deep, t.amb_blue, t.amb_cyan, t.amb_teal,
         ]),
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle | Wallpaper::GlacierArc => mix_palette(None, &[t.surface_base]),
+        Wallpaper::Flat => mix_palette(None, &[t.surface_base]),
+        // Opaque pixels are independent of surface color and accent.
+        Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle |
+        Wallpaper::CloudCastle | Wallpaper::GlacierArc | Wallpaper::Tide | Wallpaper::TideDay => {},
     }
     k | 1
 }
@@ -516,7 +565,7 @@ mod tests {
     fn keys_are_unique_round_trip_and_preserve_legacy_indices() {
         let expected = [
             "wall-a", "wall-b", "aurora", "mesh", "spot", "linear", "flat", "alpine",
-            "rainforest", "rice-terraces", "pixel-castle", "cloud-castle", "glacier-arc",
+            "rainforest", "rice-terraces", "pixel-castle", "cloud-castle", "glacier-arc", "tide", "tide-day",
         ];
         assert_eq!(Wallpaper::ALL.len(), expected.len());
         for (index, (preset, key)) in Wallpaper::ALL.into_iter().zip(expected).enumerate() {
@@ -555,7 +604,7 @@ mod tests {
     fn builtin_bitmap_previews_are_independent_and_bounded() {
         let mut seen: Vec<&[u8]> = Vec::new();
         for wallpaper in Wallpaper::ALL {
-            match (wallpaper.preview_png(), wallpaper.png()) {
+            match (wallpaper.preview_png(), wallpaper.source()) {
                 (None, None) => {}
                 (Some(preview), Some(original)) => {
                     assert!(preview.len() < 20 * 1024 && preview.len() < original.len());
@@ -567,7 +616,7 @@ mod tests {
                 _ => panic!("bitmap without its own preview"),
             }
         }
-        assert_eq!(seen.len(), 6);
+        assert_eq!(seen.len(), 8);
     }
 
     #[test]
@@ -585,6 +634,31 @@ mod tests {
         }
         assert!(previews.get(Wallpaper::WallA).is_none());
         assert!(Arc::ptr_eq(&background.select(&mut selected).unwrap(), &full_before));
+    }
+
+    #[test]
+    fn tide_reuses_one_alternate_and_honours_an_explicit_choice_at_login() {
+        let mut d = crate::Desktop::new(crate::system::DemoSystem::boxed());
+        d.settings.mode = crate::tokens::ThemeMode::Light;
+        d.restore_wallpaper(Wallpaper::Tide);
+        d.prepare_initial_background();
+        assert_eq!(d.committed_wallpaper(), Wallpaper::Tide);
+        let cache = &mut d.bitmap_wallpaper;
+        let first = cache.bitmap.clone().unwrap();
+        assert!(!cache.is_ready(Wallpaper::TideDay));
+        let mut wp = Wallpaper::TideDay;
+        let day = cache.select(&mut wp).unwrap();
+        for (preset, expected) in [(Wallpaper::Tide, &first), (Wallpaper::TideDay, &day)] {
+            assert!(cache.is_ready(preset));
+            wp = preset;
+            let actual = cache.select_with(&mut wp, |_| panic!("unnecessary decode")).unwrap();
+            assert!(Arc::ptr_eq(expected, &actual));
+        }
+        wp = Wallpaper::Flat;
+        cache.select(&mut wp);
+        assert!(!cache.is_ready(Wallpaper::Tide));
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert_eq!(Arc::strong_count(&day), 1);
     }
 
     #[test]
@@ -616,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn builtin_pngs_fill_the_cached_background_for_both_renderer_paths() {
+    fn builtin_images_fill_the_cached_background_for_both_renderer_paths() {
         let mut d = Desktop::new(DemoSystem::boxed());
         let input = FrameInput { width: 320, height: 180, scale: 1.0, time: 3.0, ..Default::default() };
         let mut rendered = Vec::new();
@@ -629,6 +703,8 @@ mod tests {
             (10, Wallpaper::PixelCastle, (960, 540)),
             (11, Wallpaper::CloudCastle, (1152, 648)),
             (12, Wallpaper::GlacierArc, (960, 540)),
+            (13, Wallpaper::Tide, (1672, 941)),
+            (14, Wallpaper::TideDay, (1672, 941)),
         ] {
             assert_eq!(Wallpaper::from_index(index), variant);
             assert_eq!(variant.index(), index);

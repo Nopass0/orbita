@@ -826,110 +826,6 @@ fn kernel_main(
             {
                 appearance::publish(value);
             }
-            // Stage-A: prove the frame supply + mapper end-to-end (no CR3 switch).
-            paging_setup::maybe_run_dry_run(
-                &mut frame_allocator,
-                boot_info.memory_regions(),
-                &conf_text,
-                1 << 30, // dry-run covers low 1 GiB
-            );
-            // Stage-A portion 4: switch CR3 to the kernel identity map.
-            let switched = paging_setup::maybe_switch_cr3(
-                &mut frame_allocator,
-                boot_info.memory_regions(),
-                fb_mapping,
-                &{
-                    // 64-битные BAR'ы (virtio-gpu/virtio-input) могут лежать
-                    // выше 4 ГиБ, вне карты памяти UEFI — отображаем явно.
-                    let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
-                    for dev in pci_inventory.devices() {
-                        for bar in dev.bars.iter().flatten() {
-                            // Размер BAR инвентаризация не измеряет (size=0):
-                            // берём окно 2 МиБ — регистры virtio занимают 16 КиБ.
-                            if bar.base >= 0x1_0000_0000 {
-                                extra.push((bar.base, bar.size.max(0x20_0000)));
-                            }
-                        }
-                    }
-                    extra
-                },
-                &conf_text,
-            );
-            if _trampoline_reserved && switched && lapic_timer.configured && persistent_conf_flag("smp") {
-                // SAFETY: firmware reserved the trampoline and supplied the AP destinations.
-                let started = unsafe { orbita_arch_x86_64::smp_ap::bring_up_aps(
-                    _ap_ids, local_apic.physical_base,
-                ) };
-                println!(
-                    "Orbita OS: smp AP bring-up started_cpus={started} firmware_aps={}", _ap_ids.len()
-                );
-                update_os_summary(started);
-                if started > 1 {
-                    let report = orbita_arch_x86_64::smp_ap::parallel_self_test();
-                    println!(
-                        "Orbita OS: smp parallel self-test workers={} completed={} foreign_cpus={} checksum_ok={}",
-                        report.workers, report.completed, report.foreign_cpus, report.checksum_ok
-                    );
-                }
-            }
-
-            // Stage-A portion 6: ring-3 + syscall/sysret roundtrip.
-            if _apps_reserved {
-                paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
-            }
-
-            // Stage-1 process-model enabler: hand the unused physical frames
-            // to the persistent allocator before ring-3 applications run.
-            let (region_index, next_addr) = frame_allocator.cursor();
-            orbita_mm::init_persistent_frames(boot_info.memory_regions(), region_index, next_addr);
-            let (free_frames, allocated_frames) = orbita_mm::persistent_frame_stats();
-            let process_slots = orbita_process::ProcessTable::new(16);
-            println!(
-                "Orbita OS: frame allocator ready (region={region_index} next=0x{next_addr:x} free_list={free_frames} allocated={allocated_frames} process_slots={})",
-                process_slots.capacity()
-            );
-            // Stage-A portion 7: re-run every installed app as a ring-3
-            // user process (the first autorun pass ran on ring 0 before
-            // the kernel tables existed). Proves `run` isolation per boot.
-            if !headless && _apps_reserved && switched && config::wants_apps_ring3(&conf_text) {
-                if let Ok(apps) = shell_fs.list_path("/apps") {
-                    for entry in apps.entries {
-                        let path = alloc::format!("/apps/{}", entry.name);
-                        let Ok(bytes) = shell_fs.read_file_path(&path) else {
-                            continue;
-                        };
-                        let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
-                            continue;
-                        };
-                        if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
-                            continue;
-                        }
-                        let net_info = net_stack.summary();
-                        let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
-                        let sets = shell_fs.capability_sets_path(&path).unwrap_or(
-                            orbita_fs::FileCapabilitySets { permitted: 0, inheritable: 0, effective: false },
-                        );
-                        let metadata = shell_fs.stat_path(&path).ok();
-                        let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
-                        let privileged = mode & 0o6000 != 0
-                            || sets.permitted != 0 || sets.inheritable != 0;
-                        if let Some(metadata) = metadata {
-                            startup.apply_setid(metadata.uid, metadata.gid, mode);
-                        }
-                        startup.apply_exec_capabilities(
-                            sets.permitted, sets.inheritable, sets.effective, privileged,
-                        );
-                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
-                            Ok(run) => println!(
-                                "Orbita OS: autorun3 {} exit={} ring3",
-                                binary.name(),
-                                run.code
-                            ),
-                            Err(err) => println!("Orbita OS: autorun3 {} failed: {err}", binary.name()),
-                        }
-                    }
-                }
-            }
             let kind = disk.inner.storage_kind().label();
             println!(
                 "Orbita OS: orbitafs medium={} capacity={} used={} ({}.{:02}%) boots={boots} files={} dirs={}",
@@ -953,32 +849,134 @@ fn kernel_main(
             println!("Orbita OS: config from disk: hostname={}", console.hostname);
             persistent_fs = Some((diskfs, disk, conf_text));
         }
-        None => println!("Orbita OS: persistent disk unavailable"),
+        None => {
+            println!("Orbita OS: persistent disk unavailable");
+            apply_orbita_conf(orbita_conf_default(), &mut console, &mut shell_fs);
+        }
     }
 
-    let started_cpus = orbita_arch_x86_64::smp_ap::online_cores();
-
-    #[cfg(feature = "live-usb")]
-    if _apps_reserved {
-        // The normal mode establishes app paging after opening its persistent
-        // volume; live mode must establish it independently or disable apps.
-        let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
-        for dev in pci_inventory.devices() {
-            for bar in dev.bars.iter().flatten() {
-                if bar.base >= 0x1_0000_0000 {
-                    extra.push((bar.base, bar.size.max(0x20_0000)));
+    // Paging and SMP are platform services, also needed for a diskless desktop
+    // and the phone. Only the source of the configuration depends on storage.
+    let conf_text = persistent_fs
+        .as_ref()
+        .map(|(_, _, text)| text.as_str())
+        .unwrap_or_else(|| orbita_conf_default());
+    if !LIVE_USB {
+        // Verify the frame supply and mapper before touching CR3.
+        paging_setup::maybe_run_dry_run(
+            &mut frame_allocator,
+            boot_info.memory_regions(),
+            conf_text,
+            1 << 30, // dry-run covers low 1 GiB
+        );
+    }
+    // Stage-A portion 4: switch CR3 to the kernel identity map.
+    let switched = paging_setup::maybe_switch_cr3(
+        &mut frame_allocator,
+        boot_info.memory_regions(),
+        fb_mapping,
+        &{
+            // 64-битные BAR'ы (virtio-gpu/virtio-input) могут лежать
+            // выше 4 ГиБ, вне карты памяти UEFI — отображаем явно.
+            let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
+            for dev in pci_inventory.devices() {
+                for bar in dev.bars.iter().flatten() {
+                    // Размер BAR инвентаризация не измеряет (size=0):
+                    // берём окно 2 МиБ — регистры virtio занимают 16 КиБ.
+                    if bar.base >= 0x1_0000_0000 {
+                        extra.push((bar.base, bar.size.max(0x20_0000)));
+                    }
                 }
             }
+            extra
+        },
+        conf_text,
+    );
+    if _trampoline_reserved && switched && lapic_timer.configured && persistent_conf_flag("smp") {
+        // SAFETY: firmware reserved the trampoline and supplied the AP destinations.
+        let started = unsafe {
+            orbita_arch_x86_64::smp_ap::bring_up_aps(_ap_ids, local_apic.physical_base)
+        };
+        println!(
+            "Orbita OS: smp AP bring-up started_cpus={started} firmware_aps={}", _ap_ids.len()
+        );
+        update_os_summary(started);
+        if started > 1 {
+            let report = orbita_arch_x86_64::smp_ap::parallel_self_test();
+            println!(
+                "Orbita OS: smp parallel self-test workers={} completed={} foreign_cpus={} checksum_ok={}",
+                report.workers, report.completed, report.foreign_cpus, report.checksum_ok
+            );
         }
-        if paging_setup::maybe_switch_cr3(
-            &mut frame_allocator, boot_info.memory_regions(),
-            fb_mapping, &extra, orbita_conf_default(),
-        ) && paging_setup::prepare_live_apps(&mut frame_allocator) {
+    }
+
+    // Stage-A portion 6: ring-3 + syscall/sysret roundtrip.
+    if _apps_reserved {
+        if !LIVE_USB {
+            paging_setup::maybe_ring3_selftest(&mut frame_allocator, conf_text, switched);
+        }
+        #[cfg(feature = "live-usb")]
+        if switched && paging_setup::prepare_live_apps(&mut frame_allocator) {
             println!("Orbita OS: live native applications ready (ring 3 only)");
         } else {
             println!("Orbita OS: live native applications disabled (ring 3 unavailable)");
         }
     }
+
+    // Stage-1 process-model enabler: hand the unused physical frames
+    // to the persistent allocator before ring-3 applications run.
+    let (region_index, next_addr) = frame_allocator.cursor();
+    orbita_mm::init_persistent_frames(boot_info.memory_regions(), region_index, next_addr);
+    let (free_frames, allocated_frames) = orbita_mm::persistent_frame_stats();
+    let process_slots = orbita_process::ProcessTable::new(16);
+    println!(
+        "Orbita OS: frame allocator ready (region={region_index} next=0x{next_addr:x} free_list={free_frames} allocated={allocated_frames} process_slots={})",
+        process_slots.capacity()
+    );
+    // Stage-A portion 7: re-run every installed app as a ring-3
+    // user process (the first autorun pass ran on ring 0 before
+    // the kernel tables existed). Proves `run` isolation per boot.
+    if persistent_fs.is_some() && !headless && _apps_reserved && switched && config::wants_apps_ring3(conf_text) {
+        if let Ok(apps) = shell_fs.list_path("/apps") {
+            for entry in apps.entries {
+                let path = alloc::format!("/apps/{}", entry.name);
+                let Ok(bytes) = shell_fs.read_file_path(&path) else {
+                    continue;
+                };
+                let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
+                    continue;
+                };
+                if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
+                    continue;
+                }
+                let net_info = net_stack.summary();
+                let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                let sets = shell_fs.capability_sets_path(&path).unwrap_or(
+                    orbita_fs::FileCapabilitySets { permitted: 0, inheritable: 0, effective: false },
+                );
+                let metadata = shell_fs.stat_path(&path).ok();
+                let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
+                let privileged = mode & 0o6000 != 0
+                    || sets.permitted != 0 || sets.inheritable != 0;
+                if let Some(metadata) = metadata {
+                    startup.apply_setid(metadata.uid, metadata.gid, mode);
+                }
+                startup.apply_exec_capabilities(
+                    sets.permitted, sets.inheritable, sets.effective, privileged,
+                );
+                match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
+                    Ok(run) => println!(
+                        "Orbita OS: autorun3 {} exit={} ring3",
+                        binary.name(),
+                        run.code
+                    ),
+                    Err(err) => println!("Orbita OS: autorun3 {} failed: {err}", binary.name()),
+                }
+            }
+        }
+    }
+
+    let started_cpus = orbita_arch_x86_64::smp_ap::online_cores();
 
     // ------------------------------------------------------------------
     // Compile the shell into an ORBEXEC binary BY OS RULES, install it

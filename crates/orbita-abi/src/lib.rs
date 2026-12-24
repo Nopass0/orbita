@@ -29,6 +29,7 @@ pub const ABI_VERSION: u32 = 1;
 pub mod appearance;
 pub mod keyboard_layout;
 pub mod localization;
+pub mod shell_actions;
 
 /// Borrowed read-only byte string passed across the ABI.
 #[repr(C)]

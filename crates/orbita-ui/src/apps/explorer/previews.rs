@@ -70,6 +70,7 @@ impl ExplorerApp {
                 && input.keys.is_empty()
                 && input.text.is_empty()
                 && (self.scroll - off).abs() < 0.5
+                && !cx.ui.panning()
                 && !cx.ui.left_released()
                 && cx.ui.popup.is_none()
             {

@@ -14,7 +14,53 @@ use alloc::{format, string::String, sync::Arc, vec::Vec};
 const MAX_BYTES: usize = 256 * 1024;
 type Tile = (usize, Arc<BitmapWallpaper>);
 #[derive(Default)]
-pub(crate) struct Icons(Vec<(AppKind, Tile)>);
+pub(crate) struct Icons(Vec<(AppKind, Tile)>, Vec<Option<Tile>>);
+
+// Arc-backed, immutable pixels are shared by the dock, phone and launcher.
+// This table is also the allow-list for the declarative shell layout.
+const TILES: [(&str, &[u8]); 18] = [
+    ("appearance", include_bytes!("../../../../assets/icons/tide/ui/appearance.png")),
+    ("browser", include_bytes!("../../../../assets/icons/tide/ui/browser.png")),
+    ("calculator", include_bytes!("../../../../assets/icons/tide/ui/calculator.png")),
+    ("desktop", include_bytes!("../../../../assets/icons/tide/ui/desktop.png")),
+    ("display", include_bytes!("../../../../assets/icons/tide/ui/display.png")),
+    ("downloads", include_bytes!("../../../../assets/icons/tide/ui/downloads.png")),
+    ("editor", include_bytes!("../../../../assets/icons/tide/ui/editor.png")),
+    ("files", include_bytes!("../../../../assets/icons/tide/ui/files.png")),
+    ("monitor", include_bytes!("../../../../assets/icons/tide/ui/monitor.png")),
+    ("network", include_bytes!("../../../../assets/icons/tide/ui/network.png")),
+    ("orbita", include_bytes!("../../../../assets/icons/tide/ui/orbita.png")),
+    ("packages", include_bytes!("../../../../assets/icons/tide/ui/packages.png")),
+    ("photos", include_bytes!("../../../../assets/icons/tide/ui/photos.png")),
+    ("security", include_bytes!("../../../../assets/icons/tide/ui/security.png")),
+    ("settings", include_bytes!("../../../../assets/icons/tide/ui/settings.png")),
+    ("sound", include_bytes!("../../../../assets/icons/tide/ui/sound.png")),
+    ("terminal", include_bytes!("../../../../assets/icons/tide/ui/terminal.png")),
+    ("video", include_bytes!("../../../../assets/icons/tide/ui/video.png")),
+];
+
+fn key(kind: AppKind) -> &'static str {
+    if matches!(kind, AppKind::About | AppKind::Native) { "orbita" } else { kind.key() }
+}
+
+pub(crate) fn stock(ui: &mut Ui, name: &str, r: Rect) -> bool {
+    let Some(index) = TILES.iter().position(|(k,_)| *k == name) else { return false };
+    let Some(Some(tile)) = ui.app_icons.1.get(index) else { return false };
+    draw(&mut ui.p, r, tile.clone());
+    true
+}
+
+fn draw(p: &mut crate::gfx::Painter, r: Rect, source: Tile) {
+    let radius = r.w * 0.235;
+    if r.w >= 32. {
+        p.shadow(r, radius, crate::gfx::Shadow::new(0., r.w * 0.058, r.w * 0.105, 0., crate::Color::hex(0x0510294C)));
+    }
+    p.bitmap_card(r, radius, crate::Color::rgb_hex(0x467BEC), || Some(source));
+    if r.w >= 24. {
+        p.inset_highlight(r, radius, crate::Color::hex(0xFFFFFF63));
+        p.stroke_rect(r, radius, 1., crate::Color::hex(0xFFFFFF29));
+    }
+}
 
 fn destination(app: AppKind) -> String {
     format!("/home/user/.orbita-icon-{}.png", app.key())
@@ -37,6 +83,10 @@ fn decode(raw: &[u8]) -> Option<Tile> {
 
 impl Icons {
     pub(crate) fn restore(&mut self, sys: &mut dyn SystemPort) {
+        self.0.clear();
+        if self.1.is_empty() {
+            self.1.extend(TILES.iter().map(|(_, png)| decode(png)));
+        }
         for kind in AppKind::ALL {
             if let Ok(raw) = sys.read_file(&destination(kind)) {
                 if let Some(tile) = decode(&raw) {
@@ -74,7 +124,7 @@ impl Icons {
 
 pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, icon: Icon) -> bool {
     let theme = ui.theme;
-    let radius = 0.29 * r.w;
+    let radius = 0.235 * r.w;
     match ui.look.icon_style {
         1 => {
             ui.p.rect(
@@ -85,14 +135,15 @@ pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, icon: Icon) -> bool {
             ui.p.stroke_rect(r, radius, 1., theme.glass_border);
             ui.icon(icon, r.inset(r.w * 0.235), theme.on_accent);
         }
-        2 => {
-            let Some((_, tile)) = ui.app_icons.0.iter().find(|(key, _)| *key == app) else {
-                return false;
-            };
-            let source = tile.clone();
-            ui.p.bitmap_card(r, radius, theme.surface_raised, || Some(source));
+        _ => {
+            if ui.look.icon_style == 2 {
+                if let Some((_,source)) = ui.app_icons.0.iter().find(|(kind,_)| *kind == app) {
+                    draw(&mut ui.p, r, source.clone());
+                    return true;
+                }
+            }
+            return stock(ui, key(app), r)
         }
-        _ => return false,
     }
     true
 }
@@ -100,6 +151,21 @@ pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, icon: Icon) -> bool {
 #[cfg(all(test, feature = "system"))]
 mod tests {
     use super::*;
+    #[test]
+    fn bundled_tiles_are_distinct_and_cover_all_apps() {
+        let mut tiles = Icons::default();
+        tiles.restore(crate::system::DemoSystem::boxed().as_mut());
+        let mut ids = Vec::new();
+        for tile in &tiles.1 {
+            let (id, bitmap) = tile.as_ref().unwrap();
+            assert!(bitmap.dimensions() == (128,128) && !ids.contains(id));
+            ids.push(*id);
+        }
+        for kind in AppKind::ALL {
+            assert!(TILES.iter().any(|(name, _)| *name == key(kind)));
+        }
+    }
+
     #[test]
     fn invalid_icon_does_not_replace_installed_copy() {
         let mut sys = crate::system::DemoSystem::boxed();

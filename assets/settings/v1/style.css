@@ -1,0 +1,9 @@
+:root {
+  --sidebar-width: 232px;
+  --navigation-height: 42px;
+  --group-radius: 16px;
+  --theme-height: 114px;
+  --wallpaper-columns: 5;
+  --wallpaper-gap: 12px;
+  --navigation-icons: color;
+}

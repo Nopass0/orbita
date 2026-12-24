@@ -404,6 +404,17 @@ impl Default for Look {
     }
 }
 
+/// One finger can own one scroll area at a time. The layout and its target
+/// stay in the app. The compositor keeps only the active contact or fling.
+struct TouchScroll {
+    owner: Id,
+    start: Vec2,
+    last: Vec2,
+    last_time: f64,
+    velocity: f32,
+    claimed: bool,
+}
+
 /// Контекст интерфейса на кадр.
 pub struct Ui {
     /// Рисовальщик.
@@ -423,7 +434,12 @@ pub struct Ui {
     /// Указатель (логические px); далеко за экраном, если мыши нет.
     pub mouse: Vec2,
     pub(crate) locale: crate::shell::locale::Locale,
+    pub(crate) settings_design: crate::apps::settings::Design,
     pub(crate) app_icons: crate::apps::icon_pack::Icons,
+    /// Single-pointer touch behavior for a tablet-backed phone session.
+    pub touch: bool,
+    touch_scroll: Option<TouchScroll>,
+    scroll_grab: Option<(Id,f32)>,
     prev_buttons: MouseButtons,
     /// Элемент под курсором в этом кадре.
     pub hot: Option<Id>,
@@ -472,6 +488,8 @@ impl Ui {
             mouse: Vec2::new(-1e6, -1e6),
             locale: Default::default(),
             app_icons: Default::default(),
+            settings_design: Default::default(),
+            touch:false, touch_scroll:None, scroll_grab:None,
             prev_buttons: MouseButtons(0),
             hot: None,
             active: None,
@@ -519,6 +537,9 @@ impl Ui {
         // A previous press is eligible only for the next press on the
         // same widget. Cancel on right click, drag or a click on empty space.
         self.previous_click = None;
+        if self.left_pressed() || !self.touch || self.input.wheel.y != 0. {
+            self.touch_scroll = None;
+        }
         if self.right_pressed() {
             self.last_click = None;
         } else if self.left_pressed() {
@@ -538,6 +559,7 @@ impl Ui {
     /// Завершает кадр (после отрисовки курсора).
     pub fn end(&mut self) {
         if self.left_released() {
+            self.scroll_grab = None;
             self.active = None;
         }
         self.prev_buttons = self.input.buttons;
@@ -771,8 +793,8 @@ impl Ui {
         let t = &self.theme;
         GlassStyle {
             blur: blur::MD * self.look.blur,
-            saturate: 1.65,
-            fill: t.glass_fill,
+            saturate: 1.24,
+            fill: t.surface_base.with_alpha(0.77),
             border: t.glass_border,
             highlight: t.glass_highlight,
             noise: if self.look.noise { noise::DEFAULT } else { 0.0 },
@@ -784,9 +806,9 @@ impl Ui {
         let t = &self.theme;
         GlassStyle {
             blur: blur::LG * self.look.blur,
-            saturate: 1.8,
-            fill: t.glass_fill_strong,
-            border: Color::TRANSPARENT,
+            saturate: 1.18,
+            fill: t.surface_base.with_alpha(0.94),
+            border: t.stroke_default,
             highlight: t.glass_highlight,
             noise: if self.look.noise { noise::DEFAULT } else { 0.0 },
         }
@@ -933,7 +955,8 @@ impl Ui {
 
     /// Переключатель `ob-toggle` 44×26.
     pub fn toggle(&mut self, id: Id, r: Rect, on: &mut bool) -> Resp {
-        let resp = self.interact(id, r);
+        let hit = if self.touch { r.inset_xy(-4., -9.) } else { r };
+        let resp = self.interact(id, hit);
         if resp.clicked {
             *on = !*on;
         }
@@ -997,10 +1020,13 @@ impl Ui {
     ///
     /// Принимает: значение `v ∈ [0, 1]`. Возвращает `true`, если изменилось.
     pub fn slider(&mut self, id: Id, r: Rect, v: &mut f32) -> bool {
-        let hit = r.inset_xy(-4.0, -6.0);
+        let hit = r.inset_xy(-4.0, if self.touch { -12. } else { -6. });
         let resp = self.interact(id, hit);
         let mut changed = false;
-        if self.active == Some(id) && self.input.buttons.has(MouseButtons::LEFT) {
+        // In a touch-scrolled form wait until we know the gesture is a
+        // tap or a horizontal drag. A pan starting over volume must be silent.
+        let slide = self.input.buttons.has(MouseButtons::LEFT) && (!self.touch || self.touch_scroll.is_none());
+        if self.active == Some(id) && r.w > 0. && (slide || (self.touch && resp.clicked)) {
             let nv = math::clamp((self.mouse.x - r.x) / r.w, 0.0, 1.0);
             if (nv - *v).abs_f() > 1e-4 {
                 *v = nv;
@@ -1036,10 +1062,7 @@ impl Ui {
         // Плавно скользящая подложка выбранного сегмента.
         let pos = self.anim(id2(id, 3), *selected as f32, motion::BASE, Ease::Out);
         let pill = Rect::new(inner.x + pos * (w + 2.0), inner.y, w, inner.h);
-        let glow = self.glow();
-        for s in &glow {
-            self.p.shadow(pill, radius::MD - 3.0, *s);
-        }
+        self.p.shadow(pill,radius::MD-3.,Shadow::new(0.,1.,3.,0.,t.shadow.fade(0.14)));
         self.p.rect(pill, radius::MD - 3.0, Paint::Solid(t.accent));
         for (i, opt) in options.iter().enumerate() {
             let cell = Rect::new(inner.x + i as f32 * (w + 2.0), inner.y, w, inner.h);
@@ -1051,7 +1074,8 @@ impl Ui {
             let on = math::clamp(1.0 - (pos - i as f32).abs_f(), 0.0, 1.0);
             let fg = t.ink_muted.mix(t.on_accent, on);
             let style = tokens::TextStyle { face: crate::gfx::text::Face::Sans500, size: 13.0, line: 18.0, tracking: 0.0 };
-            self.p.text_in(cell, &style, opt, fg, 0.5);
+            let label = self.p.ellipsize(&style, opt, (w - 6.).max(1.));
+            self.p.text_in(cell, &style, &label, fg, 0.5);
         }
         changed
     }
@@ -1060,11 +1084,19 @@ impl Ui {
     ///
     /// Возвращает: [`Resp`]; `clicked` здесь означает Enter.
     pub fn text_field(&mut self, id: Id, r: Rect, edit: &mut TextEdit, placeholder: &str, icon: Option<Icon>) -> Resp {
-        let mut resp = self.interact(id, r);
+        let search = icon == Some(Icon::ISearch);
+        let clear = search && !edit.text.is_empty() && r.w >= 118.;
+        let erase = Rect::new(r.right()-r.h,r.y,r.h,r.h);
+        let field = if clear { Rect { w:r.w-r.h, ..r } } else { r };
+        let mut resp = self.interact(id, field);
+        let clear_id = id2(id,0xc3);
+        let clear_resp = if clear {self.interact(clear_id,erase)} else {Resp::default()};
         if resp.hovered {
             self.cursor = CursorKind::Text;
         }
-        if resp.pressed {
+        let was_focused = self.focus == Some(id);
+        if clear_resp.clicked { edit.set(""); }
+        if resp.pressed || clear_resp.pressed {
             self.focus = Some(id);
         } else if self.left_pressed() && !resp.hovered && self.focus == Some(id) {
             self.focus = None;
@@ -1074,21 +1106,34 @@ impl Ui {
         let style = text::BODY_MD;
         let mut x = r.x + 12.0;
         let f = self.anim(id2(id, 5), if focused { 1.0 } else { 0.0 }, motion::FAST, Ease::Soft);
-        self.p.rect(r, radius::SM, Paint::Solid(t.stroke_subtle.mix(t.stroke_default, f)));
-        if f > 0.01 {
-            self.p.push_opacity(f);
-            self.p.stroke_rect(r.inset(-2.0), radius::SM + 2.0, 2.0, t.focus_ring);
-            self.p.pop_opacity();
+        let shape = if search { r.h * 0.5 } else { radius::SM };
+        let fill = t.surface_sunken.mix(t.surface_base,0.25*f).percent(0.86);
+        self.p.rect_ex(r,Radii::all(shape),Paint::Solid(fill),1.,t.stroke_subtle.mix(t.focus_ring,f*0.75));
+        if search { x += 4.; }
+        if f > 0.01 && !search {
+            self.p.rect(Rect::new(r.x+6., r.bottom()-2., (r.w-12.).max(1.), 2.), 1., Paint::Solid(t.accent_line.fade(f)));
         }
         if let Some(ic) = icon {
             self.icon(ic, Rect::new(x, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
             x += 24.0;
         }
         let ty = r.y + (r.h - style.line) * 0.5;
-        let area = Rect::new(x, r.y, r.right() - x - 8.0, r.h);
+        if clear && !clear_resp.clicked {
+            if clear_resp.hovered { self.cursor = CursorKind::Hand; }
+            let k = self.hover_t(clear_id,clear_resp.hovered);
+            let side = (r.h-12.).min(24.);
+            let button = erase.center_box(side,side);
+            self.p.rect(button,side*0.5,Paint::Solid(t.ink.with_alpha(0.10+k*0.09)));
+            self.icon(Icon::IClose,button.center_box(side*0.62,side*0.62),t.ink_muted);
+        }
+        let area = Rect::new(x, r.y, (field.right()-x-8.).max(1.), r.h);
+        let scroll = |carets: &[f32], cursor: usize| {
+            let caret = carets.get(cursor).copied().or_else(||carets.last().copied()).unwrap_or(0.);
+            (caret - area.w + 4.).max(0.)
+        };
         if resp.pressed || resp.down {
             let carets = self.p.fonts.caret_positions(&style, &edit.text);
-            let hit_x = self.mouse.x - x;
+            let hit_x = self.mouse.x - x + if resp.pressed && !was_focused { 0. } else { scroll(&carets,edit.cursor) };
             let column = carets.windows(2).position(|pair| hit_x < (pair[0] + pair[1]) * 0.5)
                 .unwrap_or(carets.len().saturating_sub(1));
             if resp.pressed && !self.input.mods.shift {
@@ -1104,10 +1149,11 @@ impl Ui {
             self.keys_taken = true;
         }
         self.push_clip(area, 0.0);
+        let carets = self.p.fonts.caret_positions(&style, &edit.text);
+        if focused { x -= scroll(&carets,edit.cursor); }
         if edit.text.is_empty() {
             self.p.text(Vec2::new(x, ty), &style, placeholder, t.ink_faint);
         } else {
-            let carets = self.p.fonts.caret_positions(&style, &edit.text);
             let (a, b) = (edit.cursor.min(edit.anchor), edit.cursor.max(edit.anchor));
             if a != b {
                 let sx = x + carets[a.min(carets.len() - 1)];
@@ -1117,7 +1163,6 @@ impl Ui {
             self.p.text(Vec2::new(x, ty), &style, &edit.text, t.ink);
         }
         if focused {
-            let carets = self.p.fonts.caret_positions(&style, &edit.text);
             let cx = x + carets[edit.cursor.min(carets.len() - 1)];
             let blink = ((self.now * 1.0 / 1.1).fract_f() < 0.56) || !self.look.animations;
             self.anims.mark_active();
@@ -1168,16 +1213,21 @@ impl Ui {
         let h = self.hover_t(id, resp.hovered);
         let s = self.anim(id2(id, 9), if on { 1.0 } else { 0.0 }, motion::FAST, Ease::Soft);
         let t = self.theme;
-        let bg = t.accent_soft.fade(h * (1.0 - s)).mix(t.accent, s);
+        let bg = t.stroke_subtle.fade(h * (1.0 - s)).mix(t.accent_soft, s);
         self.p.rect(r, radius::SM, Paint::Solid(bg));
-        let fg = t.ink.mix(t.on_accent, s);
-        let ic = t.ink_muted.mix(t.on_accent, s);
+        if s > 0.001 {
+            self.p.rect(Rect::new(r.x,r.center().y-9.*s,3.5,18.*s),2.,Paint::Solid(t.accent_line.fade(s)));
+        }
+        let fg = t.ink;
+        let ic = t.ink_muted.mix(t.accent_text, s);
         let mut x = r.x + 12.0;
         if let Some(i) = icon {
             self.icon(i, Rect::new(x, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0), ic);
             x += 30.0;
         }
-        self.p.text_in(Rect::new(x, r.y, r.right() - x - 8.0, r.h), &text::LABEL_MD, label, fg, 0.0);
+        let width = (r.right()-x-8.).max(1.);
+        let label = self.p.ellipsize(&text::LABEL_MD,label,width);
+        self.p.text_in(Rect::new(x, r.y, width, r.h), &text::LABEL_MD, &label, fg, 0.0);
         resp
     }
 
@@ -1303,6 +1353,55 @@ impl Ui {
         }
     }
 
+    fn touch_offset(&mut self, key: Id, viewport: Rect, max: f32, target: &mut f32) -> bool {
+        if self.left_pressed() && max > 0. && self.hovering(viewport) {
+            self.touch_scroll=Some(TouchScroll {
+                owner:key, start:self.mouse,last:self.mouse,last_time:self.now,
+                claimed:false,velocity:0.,
+            });
+        }
+        let Some(state)=self.touch_scroll.as_ref().filter(|s|s.owner==key) else {return false};
+        let released=self.left_released();
+        let touching=self.input.buttons.has(MouseButtons::LEFT);
+        if max <= 0. || (!touching && !released && (!state.claimed || self.now-state.last_time > 0.25)) {
+            self.touch_scroll=None;
+            return false;
+        }
+        let mut s=self.touch_scroll.take().unwrap();
+        let dt=((self.now-s.last_time) as f32).clamp(0.001,0.10);
+        s.last_time=self.now;
+        if touching || released {
+            let dist=self.mouse.sub(s.start);
+            if !s.claimed && dist.length() > 9. {
+                // Horizontal sliders, text selections and card actions win
+                // horizontal drags. A vertical pan cancels the pending click.
+                if dist.y.abs() <= dist.x.abs()*1.15 { return false; }
+                s.claimed=true;
+                self.active=Some(id2(key,0xb1));
+                self.last_click=None;
+            }
+            if !s.claimed {
+                if touching { self.touch_scroll=Some(s); }
+                return false;
+            }
+            let delta=s.last.y-self.mouse.y;
+            *target=(*target+delta).clamp(0.,max);
+            if delta.abs()>=0.5 || !released {
+                let velocity=(delta/dt).clamp(-3100.,3100.);
+                s.velocity=0.38*s.velocity+0.62*velocity;
+            }
+            s.last=self.mouse;
+        } else {
+            let decay=libm::expf(-8.5*dt);
+            *target=(*target+s.velocity*(1.-decay)/8.5).clamp(0.,max);
+            s.velocity*=decay;
+        }
+        let glide=self.look.animations && *target > 0. && *target < max && s.velocity.abs()>12.;
+        if !touching && glide { self.anims.mark_active(); }
+        if touching || glide { self.touch_scroll=Some(s); }
+        true
+    }
+
     /// Вертикальная прокрутка: обрабатывает колесо над `viewport` и
     /// возвращает плавное смещение содержимого (px).
     ///
@@ -1314,25 +1413,50 @@ impl Ui {
             *target += self.input.wheel.y;
         }
         *target = math::clamp(*target, 0.0, max);
-        let v = self.anim(id2(id, 0x5c), *target, motion::BASE, Ease::Out).min(max);
-        // Полоса прокрутки — тонкая капсула, появляется только когда есть что крутить.
-        if max > 0.5 {
-            let t = self.theme;
-            let bar_h = math::max(24.0, viewport.h * viewport.h / content_h);
-            let y = viewport.y + (viewport.h - bar_h) * (v / max);
-            let hov = self.hovering(viewport);
-            let a = self.hover_t(id2(id, 0x5d), hov);
-            self.p.rect(
-                Rect::new(viewport.right() - 6.0, y + 2.0, 4.0, bar_h - 4.0),
-                2.0,
-                Paint::Solid(t.ink_muted.with_alpha(0.25 + 0.25 * a)),
-            );
+        let track = id2(id,0x5c);
+        let mut direct = self.touch && self.touch_offset(id,viewport,max,target);
+        if max <= 0.5 || viewport.h < 12. { return self.anim(track,*target,0.,Ease::Out); }
+        let bar_h = (viewport.h*viewport.h/content_h).max(24.).min(viewport.h);
+        let travel = viewport.h-bar_h;
+        let grab = id2(id,0x5e);
+        let hit = Rect::new(viewport.right()-10.,viewport.y,10.,viewport.h);
+        let mut over = false;
+        if !self.touch && travel > 0. {
+            let resp = self.interact(grab,hit);
+            over = resp.hovered || resp.down;
+            if over { self.cursor=CursorKind::Hand; }
+            if resp.pressed {
+                let visible = self.anims.get(track,self.now).unwrap_or(*target).clamp(0.,max);
+                let pos = self.mouse.y-viewport.y-travel*(visible/max);
+                // Clicking the track centres the thumb, while grabbing the thumb
+                // preserves the exact point under the pointer.
+                self.scroll_grab = Some((grab,if (0.0..bar_h).contains(&pos){pos}else{bar_h/2.}));
+            }
+            if let Some((_,at)) = self.scroll_grab.filter(|(owner,_)|*owner==grab && self.active==Some(grab)) {
+                *target = ((self.mouse.y-viewport.y-at)/travel).clamp(0.,1.)*max;
+                direct=true;
+            }
         }
+        let v = self.anim(track,*target,if direct { 0. } else { motion::BASE },Ease::Out).min(max);
+        let y = viewport.y+travel*(v/max);
+        let a = self.hover_t(id2(id, 0x5d), self.hovering(viewport) || over);
+        let grab_t=self.hover_t(grab,over);
+        let w=4.+3.*grab_t;
+        self.p.rect(
+            Rect::new(viewport.right()-2.-w,y+2.,w,bar_h-4.),w*0.5,
+            Paint::Solid(self.theme.ink_muted.with_alpha(0.25+0.25*a+0.32*grab_t)),
+        );
         v
+    }
+
+    /// Whether a contact or its momentum currently controls a viewport.
+    pub fn panning(&self) -> bool {
+        self.touch_scroll.as_ref().is_some_and(|s|s.claimed)
     }
 
     /// Подсказка рядом с элементом (`ob-dock__tip`).
     pub fn show_tooltip(&mut self, text: &str, anchor: Rect) {
+        if self.touch {return;}
         self.tooltip = Some((String::from(text), anchor));
     }
 
@@ -1342,7 +1466,7 @@ impl Ui {
         let t = self.theme;
         let w = self.p.measure(&text::LABEL_SM, &txt) + 20.0;
         let r = Rect::new(anchor.center().x - w * 0.5, anchor.y - 14.0 - 24.0, w, 24.0);
-        let style = GlassStyle { blur: blur::MD * self.look.blur, saturate: 1.6, fill: t.glass_fill_strong, border: Color::TRANSPARENT, highlight: Color::TRANSPARENT, noise: 0.0 };
+        let style = self.menu_style();
         let sh = self.menu_shadow();
         self.p.glass(r, radius::MD, &style, &sh);
         self.p.text_in(r, &text::LABEL_SM, &txt, t.ink, 0.5);
@@ -1405,6 +1529,114 @@ mod tests {
 
     fn frame_input(mouse: Vec2, buttons: u8, time: f64) -> FrameInput {
         FrameInput { width: 400, height: 300, scale: 1.0, time, mouse: Some(mouse), buttons: MouseButtons(buttons), ..Default::default() }
+    }
+
+    #[test]
+    fn track_drag_preserves_grab_point_and_owns_release_outside_list() {
+        let mut ui=Ui::new();
+        let mut offset=200.;
+        let mut sample=|x,y,down,time|{
+            ui.begin(&frame_input(Vec2::new(x,y), if down {MouseButtons::LEFT}else{0},time));
+            let area=Rect::new(0.,0.,400.,300.);
+            ui.layer(1,area);
+            let v=ui.scroll(id("list"),area,900.,&mut offset);
+            let activated=ui.interact(id("row"),area).clicked;
+            ui.end();
+            assert!(!activated);
+            v
+        };
+        assert_eq!(sample(396.,80.,false,1.),200.);
+        assert!((sample(396.,80.,true,1.1)-200.).abs()<0.01);
+        assert!((sample(226.,120.,true,1.2)-320.).abs()<0.01);
+        assert_eq!(sample(411.,359.,false,1.3),600.);
+        assert_eq!(sample(396.,8.,true,1.4),0.);
+        assert_eq!(sample(396.,8.,false,1.5),0.);
+    }
+
+    #[test]
+    fn slider_waits_for_pan_decision_and_accepts_taps_and_horizontal_drags() {
+        let mut ui = Ui::new();
+        ui.touch = true;
+        let mut offset=200.;
+        let mut volume=0.4;
+        let mut sample=|x,y,down,time|{
+            ui.begin(&frame_input(Vec2::new(x,y), if down {MouseButtons::LEFT}else{0},time));
+            ui.layer(1,ui.screen());
+            ui.scroll(id("list"),ui.screen(),900.,&mut offset);
+            ui.slider(id("vol"),Rect::new(20.,75.,200.,20.),&mut volume);
+            ui.end();
+            volume
+        };
+        sample(180.,80.,false,1.);
+        assert_eq!(sample(180.,80.,true,1.1),0.4);
+        assert_eq!(sample(181.,38.,true,1.2),0.4);
+        assert_eq!(sample(181.,12.,false,1.3),0.4);
+        assert_eq!(sample(120.,83.,true,1.4),0.4);
+        assert_eq!(sample(120.,83.,false,1.5),0.5);
+        sample(120.,83.,true,1.6);
+        assert_eq!(sample(180.,80.,true,1.7),0.8);
+        assert_eq!(sample(185.,80.,false,1.8),0.825);
+    }
+
+    #[test]
+    fn tapping_clear_cancels_only_after_release_and_keeps_search_focus() {
+        let mut ui=Ui::new();
+        let mut field=TextEdit::new("Длинная строка поиска");
+        for (x,down,cleared) in [(213.,false,false),(213.,true,false),(110.,false,false),
+            (213.,true,false),(213.,false,true)] {
+            ui.begin(&frame_input(Vec2::new(x,48.), if down {MouseButtons::LEFT}else{0},ui.now+0.1));
+            ui.layer(1,ui.screen());
+            let r=Rect::new(30.,30.,200.,36.);
+            let resp=ui.text_field(id("term"),r,&mut field,"",Some(Icon::ISearch));
+            assert!(!resp.clicked);
+            assert_eq!(field.text.is_empty(),cleared);
+            ui.end();
+        }
+        assert_eq!(ui.focus,Some(id("term")));
+        assert_eq!((field.cursor,field.anchor),(0,0));
+    }
+
+    #[test]
+    fn first_click_uses_the_visible_text_before_focus_scrolls_it() {
+        let mut ui = Ui::new();
+        let mut value = TextEdit::new("A long line of text in a narrow field");
+        for (button,time) in [(0, 1.), (MouseButtons::LEFT, 1.1)] {
+            ui.begin(&frame_input(Vec2::new(33., 32.), button, time));
+            ui.layer(1,ui.screen());
+            ui.text_field(id("example"), Rect::new(20., 15., 94., 36.), &mut value, "", None);
+            ui.end();
+        }
+        assert_eq!(ui.focus,Some(id("example")));
+        assert_eq!(value.cursor,0);
+        assert_eq!(value.anchor,0);
+    }
+
+    #[test]
+    fn phone_pans_before_inertia_and_never_clicks_through_the_list() {
+        let mut ui=Ui::new();
+        ui.touch=true;
+        let mut target=0.;
+        let mut sample=|x,y,down,time|{
+            ui.begin(&frame_input(Vec2::new(x,y), if down {MouseButtons::LEFT}else{0},time));
+            let area=Rect::new(0.,0.,400.,300.);
+            ui.layer(1,area);
+            let offset=ui.scroll(id("list"),area,1000.,&mut target);
+            let clicked=ui.interact(id("item"),area).clicked;
+            ui.end();
+            (offset,clicked,ui.panning())
+        };
+        sample(100.,180.,false,1.);
+        sample(100.,180.,true,1.1);
+        assert_eq!(sample(100.,175.,true,1.12),(0.,false,false));
+        assert_eq!(sample(100.,120.,true,1.14),(60.,false,true));
+        assert_eq!(sample(100.,80.,false,1.16),(100.,false,true));
+        let (after,click,glide)=sample(100.,80.,false,1.18);
+        assert!(after>100. && after<=700. && !click && glide);
+        assert_eq!(sample(100.,80.,true,1.2),(after,false,false));
+        assert_eq!(sample(100.,80.,false,1.23),(after,true,false));
+        sample(100.,80.,true,1.3);
+        assert_eq!(sample(180.,82.,true,1.35),(after,false,false));
+        assert_eq!(sample(190.,92.,true,1.4),(after,false,false));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::tokens::{ThemeMode, blur, motion, radius, text};
 use crate::ui::{CursorKind, MenuItem, id, id2};
 
 const WEEKDAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+const MONTHS_EN: [&str;12] = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const MONTHS: [&str; 12] = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
 
 /// Текст часов «Чт 19 ноя  19:32». Без RTC — время с момента загрузки.
@@ -49,6 +50,23 @@ pub fn clock_text(c: Option<WallClock>, uptime: f64) -> String {
 }
 
 // ------------------------------------------------------------------ рабочий стол
+
+/// Choose ink from the actual image below the caption, including user wallpapers.
+pub(super) fn wallpaper_ink(ui: &crate::ui::Ui, r: Rect) -> (Color,Color) {
+    let light = ui.p.frame().bitmap_background.as_ref()
+        .map_or(ui.theme.mode == ThemeMode::Light, |image| image.label_luma(ui.screen(), r) > 148);
+    if light {
+        (Color::rgb_hex(0x061736), Color::hex(0xFFFFFF88))
+    } else {
+        (Color::WHITE, Color::hex(0x000723C9))
+    }
+}
+
+pub(super) fn wallpaper_label(ui: &mut crate::ui::Ui, r: Rect, style: &crate::tokens::TextStyle, value: &str) {
+    let (foreground, shadow) = wallpaper_ink(ui, r);
+    ui.p.text_in(r.translate(Vec2::new(0.,1.)), style, value, shadow, 0.5);
+    ui.p.text_in(r, style, value, foreground, 0.5);
+}
 
 /// Иконки рабочего стола со скруглённым выделением и рамкой-маркизой.
 pub fn desktop_icons(d: &mut Desktop) {
@@ -102,16 +120,14 @@ pub fn desktop_icons(d: &mut Desktop) {
         if let Some((_,photo)) = d.photos.iter().find(|(p,_)| *p == d.icons[i].path) {
             d.ui.p.bitmap_card(icon_r,10.,t.surface_sunken,||Some(photo.clone()));
         } else { d.ui.icon(d.icons[i].icon, icon_r, t.ink); }
-        let name = d.icons[i].name.clone();
-        let nw = math::min(d.ui.p.measure(&text::LABEL_SM, &name) + 16.0, 88.0);
-        let nr = Rect::new(r.center().x - nw * 0.5, icon_r.bottom() + 6.0, nw, 16.0);
+        let name = d.ui.p.ellipsize(&text::LABEL_13, &d.icons[i].name, 88.);
+        let nw = math::min(d.ui.p.measure(&text::LABEL_13, &name) + 14.0, 98.0);
+        let nr = Rect::new(r.center().x - nw * 0.5, icon_r.bottom() + 4.0, nw, 20.0);
         if s > 0.5 {
-            d.ui.p.rect(nr, radius::PILL, Paint::Solid(t.accent));
-            d.ui.p.text_in(nr, &text::LABEL_SM, &name, t.on_accent, 0.5);
+            d.ui.p.rect(nr, 6., Paint::Solid(t.accent));
+            d.ui.p.text_in(nr, &text::LABEL_13, &name, t.on_accent, 0.5);
         } else {
-            // Лёгкая тень текста для читаемости на обоях.
-            d.ui.p.text_in(nr.translate(Vec2::new(0.0, 1.0)), &text::LABEL_SM, &name, t.surface_base.percent(0.55), 0.5);
-            d.ui.p.text_in(nr, &text::LABEL_SM, &name, t.ink, 0.5);
+            wallpaper_label(&mut d.ui, nr, &text::LABEL_13, &name);
         }
         y += 104.0;
     }
@@ -241,56 +257,136 @@ pub fn topbar(d: &mut Desktop) {
     let k = d.ui.anim(id("topbar-in"), 1.0, 0.6, Ease::Soft);
     let style = GlassStyle {
         blur: blur::LG * d.ui.look.blur,
-        saturate: 1.8,
-        fill: t.glass_fill_strong.percent(0.8),
+        saturate: 1.12,
+        fill: t.surface_base.with_alpha(if bottom { d.skin.style.panel_opacity.max(0.79) } else { d.skin.style.panel_opacity }),
         border: Color::TRANSPARENT,
         highlight: Color::TRANSPARENT,
-        noise: if d.ui.look.noise { 0.05 } else { 0.0 },
+        noise: if d.ui.look.noise { 0.014 } else { 0.0 },
     };
     d.ui.p.push_opacity(k);
     d.ui.p.glass(bar, 0.0, &style, &[]);
     d.ui.p.rect(Rect::new(0.0, if bottom { bar.y } else { TOPBAR_H - 1.0 }, screen.w, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
 
-    let mut x = 12.0;
-    let cy = bar.y + 5.0;
-    // Логотип — открывает лаунчер.
-    let logo_r = Rect::new(x, cy, 34.0, 30.0);
-    if chip(d, id("tb-logo"), logo_r, d.launcher.open).clicked {
-        d.toggle_launcher();
-    }
-    let theme = d.ui.theme;
-    super::logo::draw(&mut d.ui.p, logo_r.center(), 28.0, &theme, -0.45, 0.0);
-    x += 36.0;
-
-    // Имя активного приложения (полужирное) и меню.
+    let cy = bar.y + 5.;
     let fi = d.focused_index();
     let language = d.settings.language;
-    if bottom {
-        let mut kinds = AppKind::DOCK.to_vec();
-        for window in &d.windows {
-            if !kinds.contains(&window.app.kind()) { kinds.push(window.app.kind()); }
+    let mut rx = screen.w - 12.;
+    if let Some(i) = fi.filter(|&i| d.windows[i].maximized) {
+        let wid = d.windows[i].id;
+        let gap = if d.skin.style.dots {25.} else {38.};
+        rx -= d.skin.window.len() as f32 * gap;
+        if let Some(action) = super::window_controls::group(&mut d.ui,win_key(wid,20),&d.skin.window,
+            Rect::new(rx,cy,gap,30.),d.skin.style.dots,true) {
+            match action {
+                0 => d.set_minimized(wid,true),
+                1 => d.toggle_maximize(wid),
+                _ => d.close(wid),
+            }
         }
-        for kind in kinds {
-            if x + 38. > screen.w * 0.5 - 80. { break; }
-            let r = Rect::new(x, cy, 34., 30.);
+        rx -= 8.;
+        d.ui.p.rect(Rect::new(rx,cy+6.,1.,18.),0.,Paint::Solid(t.stroke_default));
+        rx -= 8.;
+    }
+
+    // Read from the right, leaving the order in layout.html left-to-right.
+    let tray_w = if screen.w < 850. {34.} else {48.};
+    for i in (0..d.skin.panel.len()).rev() {
+        let action = d.skin.panel[i];
+        if rx < 82. + tray_w && action != 4 { continue; }
+        rx -= tray_w;
+        let r = Rect::new(rx+2.,cy,tray_w-4.,30.);
+        if action == 0 {
+            layout_switch(d,r,bar,bottom);
+            continue;
+        }
+        let (glyph,title) = match action {
+            1 => (Icon::IGlobe, language.text("Сеть","Network")),
+            2 => (Icon::IVolume, language.text("Звук","Sound")),
+            3 => (Icon::ITune, language.text("Центр управления","Control Center")),
+            _ => (Icon::IBell, language.text("Уведомления","Notifications")),
+        };
+        let response = chip(d, id2(id("tray-button"),action as u64),r, action == 4 && d.center_open);
+        if response.clicked {
+            match action {
+                1 => { d.open(AppKind::Settings,Some("network")); }
+                2 => { d.open(AppKind::Settings,Some("sound")); }
+                _ => { d.center_open = !d.center_open; d.launcher.open = false; d.calendar = false; }
+            }
+        }
+        if response.hovered { d.ui.show_tooltip(title,r); }
+        let muted = (action == 2 && !d.settings.output_enabled()) || (action == 4 && d.settings.dnd);
+        let icon = r.center_box(18.,18.);
+        d.ui.icon(glyph,icon,if muted {t.ink_muted} else {t.ink});
+        if muted {
+            d.ui.p.rect(Rect::new(icon.x+3.,icon.bottom()+1.,12.,2.),1.,Paint::Solid(t.ink_muted));
+        }
+        if action == 4 && !d.notices.is_empty() && !d.settings.dnd {
+            d.ui.p.rect_ex(Rect::new(icon.right()-5.,icon.y-2.,8.,8.),Radii::all(4.),Paint::Solid(t.accent_line),1.,t.surface_base);
+        }
+    }
+    if d.settings.show_fps && rx > 340. {
+        let fps = format!("{:>4.0} FPS",d.stats.fps);
+        let w = d.ui.p.measure(&text::MONO_SM,&fps)+24.;
+        rx -= w;
+        let r = Rect::new(rx,cy,w,30.);
+        if chip(d,id("tb-fps"),r,false).clicked { d.open(AppKind::Monitor,None); }
+        d.ui.p.text_in(r,&text::MONO_SM,&fps,t.accent_text,0.5);
+    }
+    let rtc = d.sys.clock().map(|c| local_time(c,d.settings.utc_offset));
+    let clock = match rtc {
+        Some(c) if bottom || screen.w < 870. => format!("{:02}:{:02}",c.hour,c.minute),
+        Some(c) if language == orbita_abi::appearance::Language::English =>
+            format!("{} {}  {:02}:{:02}",MONTHS_EN[c.month.clamp(1,12) as usize-1],c.day,c.hour,c.minute),
+        _ => clock_text(rtc,d.stats.uptime),
+    };
+    let cw = d.ui.p.measure(&text::LABEL_MD,&clock)+18.;
+    let clock_x = if bottom { rx-cw } else { ((screen.w-cw)*0.5).min(rx-cw) };
+    if clock_x >= 115. {
+        let cr = Rect::new(clock_x,cy,cw,30.);
+        if chip(d,id("tb-clock"),cr,d.calendar).clicked {
+            d.calendar = rtc.is_some() && !d.calendar;
+            d.center_open = false;
+        }
+        d.ui.p.text_in(cr,&text::LABEL_MD,&clock,t.ink,0.5);
+        rx = cr.x-4.;
+    }
+
+    if bottom {
+        let kinds = d.dock.kinds(&d.windows);
+        let step = (rx / kinds.len() as f32).clamp(19.,46.);
+        let width = step * kinds.len() as f32;
+        let start = ((screen.w - width) * 0.5).min(rx-width).max(0.);
+        for (i,kind) in kinds.iter().copied().enumerate() {
+            let x = start + step * i as f32;
+            if x + step > rx+1. { break; }
+            let bounds = Rect::new(x,cy-2.,step-2.,34.);
             let active = fi.is_some_and(|i| d.windows[i].app.kind() == kind);
-            let resp = chip(d, id2(id("task"), id(kind.key())), r, active);
-            crate::apps::draw_app_icon(&mut d.ui, kind, r.center_box(25.,25.), false);
-            if let Some(window) = d.windows.iter().rev().find(|w| !w.closing && w.app.kind() == kind) {
-                let wid = window.id;
-                d.ui.p.rect(Rect::new(x+9.,bar.bottom()-3.,16.,2.),1.,Paint::Solid(t.accent));
-                if resp.clicked {
-                    if active && !window.minimized { d.set_minimized(wid,true); }
-                    else { d.set_minimized(wid,false); d.focus(wid); }
-                }
-            } else if resp.clicked && kind != AppKind::Native { d.open(kind,None); }
-            x += 38.;
+            let key = id2(id("task"),id(kind.key()));
+            let resp = chip(d,key,bounds,active);
+            let side = (step - 5.).min(29.);
+            crate::apps::draw_app_icon(&mut d.ui,kind,bounds.center_box(side,side),false);
+            let recent = d.windows.iter().rev().find(|w| !w.closing && w.app.kind() == kind).map(|w|w.id);
+            if recent.is_some() {
+                let w = if active {16.} else {6.};
+                d.ui.p.rect(Rect::new(bounds.center().x-w*0.5,bar.bottom()-3.,w,3.),1.5,
+                    Paint::Solid(if active { t.accent_line } else { t.ink_muted }));
+            }
+            if resp.hovered { d.ui.show_tooltip(d.ui.locale.clone().app(kind,language),bounds); }
+            if resp.clicked { super::dock::open_or_toggle(d,kind); }
+            if resp.right_clicked { super::dock::launch_menu(d,kind,recent,key); }
         }
     } else {
+    let mut x = 12.;
+    let logo_r = Rect::new(x, cy, 34., 30.);
+    if chip(d, id("tb-logo"), logo_r, d.launcher.open).clicked { d.toggle_launcher(); }
+    super::logo::draw(&mut d.ui.p,logo_r.center(),28.,&t,-0.45,0.);
+    x += 36.;
     let locale = d.ui.locale.clone();
     let app_name = fi.map(|i| locale.app(d.windows[i].app.kind(), language))
         .unwrap_or_else(|| locale.section("desktop", language.text("Рабочий стол", "Desktop")));
     let st_app = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans700, size: 14.0, line: 20.0, tracking: 0.1 };
+    let app_name = d.ui.p.ellipsize(&st_app,app_name,(rx-x-20.).clamp(0.,176.));
+    let app_name = app_name.as_str();
     let w = (d.ui.p.measure(&st_app, app_name) + 20.0).min(196.);
     let r = Rect::new(x, cy, w, 30.0);
     chip(d, id("tb-app"), r, false);
@@ -301,6 +397,7 @@ pub fn topbar(d: &mut Desktop) {
     for (mi, name) in menu_names.iter().enumerate() {
         let w = d.ui.p.measure(&text::LABEL_MD, name) + 20.0;
         let r = Rect::new(x, cy, w, 30.0);
+        if r.right() > rx { break; }
         let key = id2(id("tb-menu"), mi as u64);
         let open = d.ui.popup_open_for(key);
         let resp = chip(d, key, r, open);
@@ -323,68 +420,12 @@ pub fn topbar(d: &mut Desktop) {
     }
 
     }
-    // Часы по центру.
-    let clock = clock_text(d.sys.clock().map(|c| local_time(c,d.settings.utc_offset)), d.stats.uptime);
-    let cw = d.ui.p.measure(&text::LABEL_MD, &clock) + 20.0;
-    let cr = Rect::new((screen.w - cw) * 0.5, cy, cw, 30.0);
-    if chip(d, id("tb-clock"), cr, d.calendar).clicked {
-        d.calendar = !d.calendar;
-        d.center_open = false;
-    }
-    d.ui.p.text_in(cr, &text::LABEL_MD, &clock, t.ink, 0.5);
+    d.ui.p.pop_opacity();
+}
 
-    // Трей справа.
-    let mut rx = screen.w - 12.0;
-    // Кнопки окна, если активное окно развёрнуто (полноэкранный режим).
-    if let Some(i) = fi {
-        if d.windows[i].maximized {
-            let wid = d.windows[i].id;
-            rx -= 3.0 * 40.0;
-            let base = win_key(wid, 20);
-            let b0 = Rect::new(rx, cy, 38.0, 30.0);
-            if super::window_controls::button(&mut d.ui, id2(base, 1), b0, Icon::IMinus).clicked {
-                d.set_minimized(wid, true);
-            }
-            if super::window_controls::button(&mut d.ui, id2(base, 2), b0.translate(Vec2::new(40.0, 0.0)), Icon::IRestore).clicked {
-                d.toggle_maximize(wid);
-            }
-            if super::window_controls::button(&mut d.ui, id2(base, 3), b0.translate(Vec2::new(80.0, 0.0)), Icon::IClose).clicked {
-                d.close(wid);
-            }
-            rx -= 10.0;
-            d.ui.p.rect(Rect::new(rx, cy + 5.0, 1.0, 20.0), 0.0, Paint::Solid(t.stroke_default));
-            rx -= 10.0;
-        }
-    }
-    let has_unread = !d.notices.is_empty();
-    let bell = Rect::new(rx - 38.0, cy, 38.0, 30.0);
-    if chip(d, id("tb-bell"), bell, d.center_open).clicked {
-        d.center_open = !d.center_open;
-        d.launcher.open = false;
-    }
-    d.ui.icon(Icon::IBell, bell.center_box(18.0, 18.0), t.ink);
-    if has_unread {
-        d.ui.p.rect(Rect::new(bell.right() - 13.0, bell.y + 3.0, 7.0, 7.0), 3.5, Paint::Solid(t.accent_text));
-    }
-    rx = bell.x - 2.0;
-    let bat_text = if d.settings.dnd { "DND" } else { d.settings.language.text("Стол", "Desk") };
-    let bw = 18.0 + 8.0 + d.ui.p.measure(&text::LABEL_MD, bat_text) + 20.0;
-    let bat = Rect::new(rx - bw, cy, bw, 30.0);
-    if chip(d, id("tb-desktop"), bat, false).clicked { d.open(AppKind::Settings, Some("desktop")); }
-    d.ui.icon(Icon::ITune, Rect::new(bat.x + 10.0, bat.y + 6.0, 18.0, 18.0), t.ink);
-    d.ui.p.text_in(Rect::new(bat.x + 36.0, bat.y, bw - 36.0, 30.0), &text::LABEL_MD, bat_text, t.ink, 0.0);
-    rx = bat.x - 2.0;
-    for (n, icon) in [(1u64, Icon::IVolume), (2, Icon::IGlobe)] {
-        let r = Rect::new(rx - 38.0, cy, 38.0, 30.0);
-        if chip(d, id2(id("tb-tray"), n), r, false).clicked {
-            d.center_open = !d.center_open;
-        }
-        let c = if n == 1 && !d.settings.output_enabled() { t.ink_faint } else { t.ink };
-        d.ui.icon(icon, r.center_box(18.0, 18.0), c);
-        rx = r.x - 2.0;
-    }
-    // The language of the shell is not the keyboard layout.
-    let layout_rect = Rect::new(rx - 38.0, cy, 38.0, 30.0);
+fn layout_switch(d: &mut Desktop, layout_rect: Rect, bar: Rect, bottom: bool) {
+    let t = d.ui.theme;
+    let language = d.settings.language;
     let layout_id = id("tb-input-layout");
     let layout = chip(d, layout_id, layout_rect, d.ui.popup_open_for(layout_id));
     let external_selected = d.session_keyboard_layout.active().is_some();
@@ -431,21 +472,6 @@ pub fn topbar(d: &mut Desktop) {
         d.settings.keyboard_layout.label()
     };
     d.ui.p.text_in(layout_rect, &text::LABEL_MD, label, t.ink, 0.5);
-    rx = layout_rect.x - 2.0;
-
-    // Счётчик обновлений гостя (моноширинный, как числа в дизайн-системе).
-    if d.settings.show_fps {
-        let s = format!("{:>4.0} обн/с", d.stats.fps);
-        let w = d.ui.p.measure(&text::MONO_SM, &s) + 20.0;
-        let r = Rect::new(rx - w, cy, w, 30.0);
-        if chip(d, id("tb-fps"), r, false).clicked {
-            d.open(AppKind::Monitor, None);
-        }
-        let c = t.accent_text;
-        d.ui.p.rect(Rect::new(r.x + 9.0, r.y + 12.0, 6.0, 6.0), 3.0, Paint::Solid(c));
-        d.ui.p.text_in(Rect::new(r.x + 18.0, r.y, w - 18.0, 30.0), &text::MONO_SM, &s, t.ink_muted, 0.0);
-    }
-    d.ui.p.pop_opacity();
 }
 
 fn month_days(year: i32, month: u8) -> u8 {
@@ -456,6 +482,20 @@ fn month_days(year: i32, month: u8) -> u8 {
 }
 
 // RTC is UTC. The allowed offsets cross at most one day boundary.
+pub(super) fn localized_date(c: WallClock, language: orbita_abi::appearance::Language) -> String {
+    let i = (c.weekday % 7) as usize;
+    let m = (c.month.clamp(1,12)-1) as usize;
+    if language == orbita_abi::appearance::Language::English {
+        let weekdays = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+        let months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+        format!("{}, {} {}",weekdays[i],months[m],c.day)
+    } else {
+        let weekdays = ["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"];
+        let months = ["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"];
+        format!("{}, {} {}",weekdays[i],c.day,months[m])
+    }
+}
+
 pub(super) fn local_time(mut c: WallClock, offset: i16) -> WallClock {
     let minutes = i32::from(c.hour)*60 + i32::from(c.minute) + i32::from(offset);
     c.hour = (minutes.rem_euclid(1440) / 60) as u8;
@@ -491,7 +531,7 @@ pub(super) fn calendar(d: &mut Desktop) {
     let Some(c) = d.sys.clock() else { return };
     let c = local_time(c, d.settings.utc_offset);
     let screen = d.ui.screen();
-    let r = Rect::new(screen.w * 0.5 - 154., if d.settings.bottom { screen.h - 354. } else { 50. }, 308., 304.);
+    let r = Rect::new(if d.settings.bottom { (screen.w - 322.).max(2.) } else { screen.w*0.5 - 154. }, if d.settings.bottom { screen.h - 354. } else { 50. }, 308., 304.);
     if d.ui.left_pressed() && !r.contains(d.ui.mouse) { d.calendar = false; return; }
     d.ui.layer(60000, r);
     let t = d.ui.theme;
@@ -503,7 +543,7 @@ pub(super) fn calendar(d: &mut Desktop) {
         if offset < 0 { "−" } else { "+" }, offset.abs()/60, offset.abs()%60);
     d.ui.p.text_in(Rect::new(r.x,r.y+10.,r.w,32.),&text::TITLE_SM,&title,t.ink,0.5);
     let en = d.settings.language == orbita_abi::appearance::Language::English;
-    let months = if en { ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"] } else { MONTHS };
+    let months = if en { MONTHS_EN } else { MONTHS };
     let days = if en { ["Mo","Tu","We","Th","Fr","Sa","Su"] } else { WEEKDAYS };
     let month = format!("{} {}", months[c.month.clamp(1,12) as usize - 1], c.year);
     d.ui.p.text_in(Rect::new(r.x,r.y+40.,r.w,24.),&text::LABEL_MD,&month,t.ink_muted,0.5);
@@ -577,17 +617,27 @@ pub fn dock(d: &mut Desktop) {
 
 // ------------------------------------------------------------------ лаунчер
 
-struct LaunchEntry {
+#[derive(Clone, Copy)]
+pub(super) struct LaunchEntry {
     title: &'static str,
-    kind: AppKind,
-    arg: Option<&'static str>,
+    pub(super) kind: AppKind,
+    pub(super) arg: Option<&'static str>,
     glyph: Icon,
     style: u8,
 }
 
 impl LaunchEntry {
+    pub(super) fn key(&self) -> &'static str {
+        match self.arg {
+            Some("/home/user/Изображения") => "photos",
+            Some("/home/user/Загрузки") => "downloads",
+            Some(section) => section,
+            None => self.kind.key(),
+        }
+    }
+
     /// Localize a launcher shortcut without changing its stable destination.
-    fn localized<'a>(&self, language: orbita_abi::appearance::Language, locale: &'a super::locale::Locale) -> &'a str {
+    pub(super) fn localized<'a>(&self, language: orbita_abi::appearance::Language, locale: &'a super::locale::Locale) -> &'a str {
         let english = match self.arg {
             Some("/home/user/Изображения") => "Photos",
             Some("/home/user/Загрузки") => "Downloads",
@@ -609,7 +659,7 @@ impl LaunchEntry {
     }
 }
 
-const LAUNCH: [LaunchEntry; 18] = [
+pub(super) const LAUNCH: [LaunchEntry; 18] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit, style: 0 },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder, style: 1 },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal, style: 2 },
@@ -630,9 +680,10 @@ const LAUNCH: [LaunchEntry; 18] = [
     LaunchEntry { title: "Защита", kind: AppKind::Settings, arg: Some("security"), glyph: Icon::ILock, style: 4 },
 ];
 
-fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
+pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
     let t = d.ui.theme;
     if e.arg.is_none() && crate::apps::icon_pack::paint(&mut d.ui, e.kind, r, e.glyph) { return; }
+    if e.arg.is_some() && d.ui.look.icon_style != 1 && crate::apps::icon_pack::stock(&mut d.ui, e.key(), r) { return; }
     let paint = match e.style {
         0 => Paint::Radial { cx: 0.3, cy: 0.2, rx: 0.8, ry: 0.8, c0: t.amb_cyan, c1: t.amb_blue, c2: t.accent_deep, mid: 0.55, end: 1.0 },
         1 => Paint::linear(145.0, t.amb_cyan, t.amb_blue),
@@ -671,7 +722,7 @@ fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
     d.ui.icon_w(e.glyph, r.center_box(g, g), Color::WHITE, 2.0 / 1.75);
 }
 
-/// Лаунчер на весь экран: размытый фон, поиск-капсула, сетка 6×2.
+/// Floating app picker, sized for the current shell design and viewport.
 pub fn launcher(d: &mut Desktop) {
     let k = d.ui.anim(id("launcher"), if d.launcher.open { 1.0 } else { 0.0 }, motion::BASE + 0.06, Ease::Out);
     if k < 0.003 {
@@ -682,52 +733,76 @@ pub fn launcher(d: &mut Desktop) {
     d.ui.layer(50_000, screen);
     d.ui.p.push_opacity(k);
 
-    let dim = match t.mode {
-        ThemeMode::Dark => Color::hex(0x0b0f1c99),
-        ThemeMode::Light => Color::hex(0xffffff59),
-    };
-    d.ui.p.rect(screen, 0.0, Paint::Solid(dim));
-
-    d.ui.p.push_transform(screen.center(), 1.04 - 0.04 * k, Vec2::ZERO);
-
-    // Поиск.
+    let dim = if t.mode == ThemeMode::Dark { Color::hex(0x03091765) } else { Color::hex(0x14274b33) };
+    d.ui.p.rect(screen, 0., Paint::Solid(dim));
     let list = d.settings.list_launcher;
     let locale = d.ui.locale.clone();
     let language = d.settings.language;
-    let panel_w = (screen.w - 32.).min(if list { 640. } else { 814. });
-    let panel = Rect::new((screen.w-panel_w)*0.5, TOPBAR_H + 16., panel_w, (screen.h - 92.).min(if list { 604. } else { 486. }));
-    d.ui.p.shadow(panel, 26., Shadow::new(0., 12., 30., 0., Color::hex(0x00000036)));
-    d.ui.p.rect_ex(panel, Radii::all(26.), Paint::Solid(t.surface_base), 1., t.stroke_default);
-    let head = if panel_w >= 540. { 166. } else { 16. };
-    if head > 16. {
-        d.ui.p.text_in(Rect::new(panel.x+26., panel.y+24., head-28., 42.), &text::TITLE_SM,
-            locale.get("launcher.title", language.text("Приложения", "Applications")), t.ink, 0.);
-    }
-    let toggle = Rect::new(panel.right()-56.,panel.y+24.,40.,42.);
-    if chip(d,id("launcher-variant"),toggle,list).clicked { d.settings.list_launcher = !list; }
-    d.ui.icon(if list { Icon::IGrid } else { Icon::IList }, toggle.center_box(18.,18.), t.ink);
-    let sw = (panel_w - head - 72.).min(420.).max(80.);
-    let sr = Rect::new(((screen.w - sw) * 0.5).max(panel.x+head), panel.y+24., sw, 42.);
+    let style = d.skin.style;
+    let panel_w = (screen.w-28.).min(if list { style.launcher_width.min(728.) } else { style.launcher_width }).max(130.);
+    let inset = if panel_w < 480. {14.} else {26.};
+    let inner = panel_w - inset * 2.;
+    let cols = if list { if inner < 480. { 1 } else { 2 } }
+        else { ((inner / 108.) as usize).clamp(1,style.launcher_columns) };
+    let cell_w = inner / cols as f32;
+    let top = if d.settings.bottom { 18. } else { TOPBAR_H + 12. };
+    let foot = if d.settings.bottom { TOPBAR_H + 14. } else { f32::from(d.settings.dock_size)+46. };
+    let max_h = (screen.h-top-foot).max(176.);
+    let rows = d.skin.launcher.len().div_ceil(cols) as f32;
+    let icon = if list { 38. } else {
+        style.launcher_icon.min(cell_w - 24.).min(((max_h-150.)/rows-58.).max(42.))
+    };
+    let cell_h = if list { 62. } else { icon + 58. };
+    let panel_h = max_h.min(150. + rows*cell_h);
+    let y = ((screen.h-panel_h)*0.5).min(screen.h-foot-panel_h).max(top);
+    let panel = Rect::new((screen.w-panel_w)*0.5,y,panel_w,panel_h);
+    d.ui.p.push_transform(panel.center(), 0.957+0.043*k, Vec2::new(0., 26.*(1.-k)));
+    let mut surface = d.ui.menu_style();
+    surface.fill = t.surface_base.with_alpha(style.launcher_opacity);
+    let shadows = d.ui.menu_shadow();
+    d.ui.p.glass(panel,style.launcher_radius,&surface,&shadows);
+    let sr = Rect::new(panel.x+inset, panel.y+inset, inner, 46.);
     let sid = id("launcher-search");
-    d.ui.p.rect(sr, radius::PILL, Paint::Solid(t.glass_fill_strong));
-    d.ui.p.stroke_rect(sr, radius::PILL, 1.0, t.stroke_subtle);
     let mut search = core::mem::take(&mut d.launcher.search);
     if d.launcher.open { d.ui.focus = Some(sid); }
-    let resp = d.ui.text_field(sid, sr.inset_xy(8.0, 3.0), &mut search,
-                              locale.get("launcher.search", language.text("Найти приложение", "Search apps")), Some(Icon::ISearch));
+    let resp = d.ui.text_field(sid, sr, &mut search,
+        locale.get("launcher.search",language.text("Найти приложение", "Search apps")), Some(Icon::ISearch));
+    if search.text.is_empty() && sr.w > 350. {
+        let hint = Rect::new(sr.right()-59.,sr.y+10.,42.,26.);
+        d.ui.p.rect_ex(hint,Radii::all(7.),Paint::Solid(t.surface_base),1.,t.stroke_subtle);
+        d.ui.p.text_in(hint,&text::LABEL_SM,"Esc",t.ink_muted,0.5);
+    }
     let q = search.text.to_lowercase();
     d.launcher.search = search;
-
-    let cols = if list { if panel.w < 480. { 1 } else { 2 } } else { ((panel.w-36.) / 114.).clamp(2.,6.) as usize };
-    let cell_w = (panel.w-36.) / cols as f32;
-    let cell_h = if list { 55. } else { 116. };
-    let gx = panel.x + 22.;
-    let gy = sr.bottom() + 24.;
-    let viewport = Rect::new(panel.x+10., gy, panel.w-20., (panel.bottom()-gy-14.).max(1.));
+    let head = Rect::new(sr.x+8.,sr.bottom()+10.,(inner-104.).max(1.),40.);
+    let title = if q.is_empty() { locale.get("launcher.title",language.text("Приложения","Applications")) }
+        else { language.text("Результаты", "Results") };
+    let title = d.ui.p.ellipsize(&text::TITLE_MD,title,head.w);
+    d.ui.p.text_in(head,&text::TITLE_MD,&title,t.ink,0.);
+    let switch = Rect::new(sr.right()-87.,head.y+2.,86.,36.);
+    d.ui.p.rect(switch,radius::PILL,Paint::Solid(t.surface_sunken.percent(0.72)));
+    let slide = d.ui.anim(id("launcher-variant"),if list {1.} else {0.},motion::FAST,Ease::Soft);
+    let thumb = Rect::new(switch.x+3.+40.*slide,switch.y+3.,40.,30.);
+    d.ui.p.rect_ex(thumb,Radii::all(15.),Paint::Solid(t.surface_raised),1.,t.stroke_subtle);
+    for (i,glyph) in [Icon::IGrid,Icon::IList].into_iter().enumerate() {
+        let r = Rect::new(switch.x+3.+40.*i as f32,switch.y+3.,40.,30.);
+        let response = d.ui.interact(id2(id("launcher-view"),i as u64),r);
+        if response.clicked {
+            d.settings.list_launcher = i == 1;
+            d.launcher.scroll = 0.;
+            d.launcher.selected = 0;
+        }
+        d.ui.icon(glyph,r.center_box(17.,17.),if (i==1)==list { t.accent_text } else { t.ink_muted });
+        if response.hovered { d.ui.cursor = CursorKind::Hand; }
+    }
+    let gx = panel.x+inset+4.;
+    let gy = head.bottom()+8.;
+    let viewport = Rect::new(panel.x+8., gy, panel.w-16., (panel.bottom()-gy-16.).max(1.));
     let mut launched = None;
     let mut entries = [0usize; LAUNCH.len()];
     let mut shown = 0;
-    for (i,e) in LAUNCH.iter().enumerate() {
+    for &i in &d.skin.launcher {
+        let e = &LAUNCH[i];
         if q.is_empty() || e.kind.key().contains(&q) || e.localized(language, &locale).to_lowercase().contains(&q)
             || e.title.to_lowercase().contains(&q) {
             entries[shown] = i;
@@ -736,6 +811,7 @@ pub fn launcher(d: &mut Desktop) {
     }
     let l = &mut d.launcher;
     if l.query != q {
+        l.navigated = !q.is_empty();
         l.query = q;
         l.selected = 0;
         l.scroll = 0.;
@@ -754,6 +830,7 @@ pub fn launcher(d: &mut Desktop) {
                 Key::Tab => (l.selected+1)%shown,
                 _ => continue,
             };
+            l.navigated = true;
             let top = (l.selected / cols) as f32 * cell_h;
             l.scroll = l.scroll.min(top).max(top+cell_h-viewport.h);
         }
@@ -773,19 +850,24 @@ pub fn launcher(d: &mut Desktop) {
         if cell.intersect(&viewport).is_empty() { continue; }
         let key = id2(id("launch"), i as u64);
         let r = d.ui.interact(key, cell);
-        let h = d.ui.hover_t(key, r.hovered || d.launcher.selected == position);
-        // Появление «лесенкой», как `ob-rise` с задержкой.
-        let stagger = d.ui.anim(id2(key, 1), if d.launcher.open { 1.0 } else { 0.0 }, motion::SLOW + i as f32 * 0.02, Ease::Out);
-        d.ui.p.push_transform(cell.center(), 0.9 + 0.1 * stagger, Vec2::new(0.0, 12.0 * (1.0 - stagger)));
+        let selected = d.launcher.navigated && d.launcher.selected == position;
+        let h = d.ui.hover_t(key, r.hovered || selected);
+        // Offset each row without spawning animation tracks for invisible cells.
+        let lead = (row.min(4) as f32) * 0.075;
+        let stagger = ((k-lead)/(1.-lead)).clamp(0.,1.);
+        let press = d.ui.hover_t(id2(key,2),r.down);
+        d.ui.p.push_transform(cell.center(),0.94 + 0.06*stagger - 0.044*press,Vec2::new(0.,14.*(1.-stagger)));
         if h > 0.01 {
-            d.ui.p.rect_ex(cell, Radii::all(radius::LG), Paint::Solid(t.glass_fill_accent.fade(h)), 1.5, t.accent_line.fade(h));
+            d.ui.p.rect_ex(cell, Radii::all(17.), Paint::Solid(t.accent_soft.fade(h*0.7)), 1.,
+                if selected { t.accent_line.fade(h) } else { t.stroke_subtle.fade(h) });
         }
-        let ir = if list { Rect::new(cell.x+10.,cell.y+7.,32.,32.) }
-            else { Rect::new(cell.center().x - 28.0, cell.y + 14.0, 56.0, 56.0) };
-        launch_icon(d, e, ir);
-        let lr = if list { Rect::new(ir.right()+13.,cell.y,cell.w-56.,cell.h) }
-            else { Rect::new(cell.x, ir.bottom() + 10.0, cell.w, 18.0) };
-        d.ui.p.text_in(lr, &text::LABEL_SM, title, t.ink, if list {0.} else {0.5});
+        let ir = if list { Rect::new(cell.x+12.,cell.center().y-icon*0.5,icon,icon) }
+            else { Rect::new(cell.center().x-icon*0.5,cell.y+10.-h*2.,icon,icon) };
+        launch_icon(d,e,ir);
+        let lr = if list { Rect::new(ir.right()+14.,cell.y,cell.w-76.,cell.h) }
+            else { Rect::new(cell.x,ir.bottom()+10.,cell.w,20.) };
+        let label = d.ui.p.ellipsize(&text::LABEL_MD,title,lr.w);
+        d.ui.p.text_in(lr,&text::LABEL_MD,&label,t.ink,if list {0.} else {0.5});
         d.ui.p.pop_transform();
         if r.clicked {
             launched = Some((e.kind, e.arg));
@@ -838,209 +920,10 @@ const PAIRED_NOTICE_EXTRA: f32 = 32.0;
 
 /// Центр управления `ob-center`: быстрые настройки, громкость, уведомления.
 pub fn control_center(d: &mut Desktop) {
-    let k = d.ui.anim(id("center"), if d.center_open { 1.0 } else { 0.0 }, motion::BASE, Ease::Out);
-    if k < 0.003 {
-        return;
-    }
-    let screen = d.ui.screen();
-    let t = d.ui.theme;
-    let w = 340.0;
-    let list_n = d.notices.len();
-    let paired = d.notices.iter().take(list_n)
-        .filter(|n| n.file.is_some() || screenshot_notice_actions(d, n.id) == (true, true)).count();
-    let h = 16.0 + 28.0 + 12.0 + 112.0 + 12.0 + 28.0 + 12.0 + list_n as f32 * 72.0 + paired as f32 * PAIRED_NOTICE_EXTRA + if list_n == 0 { 40.0 } else { 0.0 } + 4.0;
-    let h = h.min((screen.h - TOPBAR_H - 24.).max(240.)).min(650.);
-    let top = if d.settings.bottom { screen.h - TOPBAR_H - h - 10. } else { TOPBAR_H + 10. };
-    let r = Rect::new(screen.w - w - 12.0, top, w, h);
-    d.ui.layer(60_000, r);
-    d.ui.p.push_opacity(k);
-    d.ui.p.push_transform(Vec2::new(r.right(), r.y), 0.97 + 0.03 * k, Vec2::new(0.0, -6.0 * (1.0 - k)));
-    let style = d.ui.menu_style();
-    let sh = d.ui.menu_shadow();
-    d.ui.p.glass(r, radius::XL, &style, &sh);
-    let inner = r.inset(16.0);
-    let mut y = inner.y;
-    let lang = d.settings.language;
-    let locale = d.ui.locale.clone();
-    let clear = locale.get("center.clear", lang.text("Очистить","Clear"));
-    let cw = d.ui.button_width(clear, crate::ui::ButtonSize::Sm, false);
-    let max_clear = inner.w * 0.45;
-    let short = (cw > max_clear).then(|| d.ui.p.ellipsize(&text::LABEL_SM, clear, max_clear - 24.));
-    let clear = short.as_deref().unwrap_or(clear);
-    let cw = cw.min(max_clear);
-    d.ui.p.text_in(Rect::new(inner.x, y, (inner.w - cw - 6.).max(0.), 28.), &text::TITLE_SM,
-        locale.get("center.title", lang.text("Центр управления","Control center")), t.ink, 0.);
-    if d.ui
-        .button(id("center-clear"), Rect::new(inner.right() - cw, y, cw, 28.0), clear, crate::ui::ButtonKind::Ghost, crate::ui::ButtonSize::Sm, None)
-        .clicked
-    {
-        d.notices.retain(|n| n.progress.is_some());
-        d.clear_toasts();
-    }
-    y += 40.0;
-    // Плитки 2×2.
-    let tw = (inner.w - 8.0) * 0.5;
-    let dark = d.settings.mode == ThemeMode::Dark;
-    let state = |on| if on { lang.text("Вкл","On") } else { lang.text("Выкл","Off") };
-    let tiles: [(Icon, &str, &str, bool); 4] = [
-        (Icon::IGlobe, lang.text("Сеть","Network"), lang.text("Настройки","Settings"), false),
-        (Icon::IBell, lang.text("Не беспокоить","Do not disturb"), state(d.settings.dnd), d.settings.dnd),
-        (Icon::IClock, lang.text("Ночной свет","Night light"), state(d.settings.warmth > 0), d.settings.warmth > 0),
-        (Icon::IDisplay, lang.text("Тема","Theme"), if dark { lang.text("Тёмная","Dark") } else { lang.text("Светлая","Light") }, false),
-    ];
-    for (i, (icon, title, sub, on)) in tiles.iter().enumerate() {
-        let tr = Rect::new(inner.x + (i % 2) as f32 * (tw + 8.0), y + (i / 2) as f32 * 60.0, tw, 52.0);
-        let key = id2(id("qtile"), i as u64);
-        let resp = d.ui.interact(key, tr);
-        let h = d.ui.hover_t(key, resp.hovered);
-        let s = d.ui.anim(id2(key, 1), if *on { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
-        let bg = t.stroke_subtle.mix(t.stroke_default, h * (1.0 - s)).mix(t.accent, s);
-        d.ui.p.rect(tr, radius::LG, Paint::Solid(bg));
-        let fg = t.ink.mix(t.on_accent, s);
-        d.ui.icon(*icon, Rect::new(tr.x + 12.0, tr.y + 17.0, 18.0, 18.0), fg);
-        let st = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans500, size: 13.0, line: 16.0, tracking: 0.0 };
-        d.ui.p.text(Vec2::new(tr.x + 40.0, tr.y + 9.0), &st, title, fg);
-        let sm = crate::tokens::TextStyle { face: crate::gfx::text::Face::Sans400, size: 11.0, line: 14.0, tracking: 0.0 };
-        d.ui.p.text(Vec2::new(tr.x + 40.0, tr.y + 27.0), &sm, sub, t.ink_muted.mix(t.on_accent, s));
-        if resp.clicked {
-            match i {
-                0 => { d.center_open = false; d.open(AppKind::Settings, Some("network")); }
-                1 => d.settings.dnd = !d.settings.dnd,
-                2 => {
-                    d.settings.warmth = if d.settings.warmth == 0 { 45 } else { 0 };
-                }
-                _ => d.settings.mode = if dark { ThemeMode::Light } else { ThemeMode::Dark },
-            }
-        }
-    }
-    y += 120.0;
-    // Click the speaker to reach the full output/mixer page.
-    if d.ui.icon_button(id("center-audio"), Rect::new(inner.x - 5., y, 28., 28.), Icon::IVolume, false).clicked {
-        d.center_open = false;
-        d.open(AppKind::Settings, Some("sound"));
-    }
-    if d.settings.mixer.pcm {
-        let mut vol = d.settings.volume;
-        if d.ui.slider(id("center-vol"), Rect::new(inner.x+34., y+4., inner.w-102., 20.), &mut vol) {
-            d.settings.volume = vol;
-            d.settings.mixer.muted = false;
-        }
-    } else {
-        let language = d.settings.language;
-        d.ui.p.text_in(Rect::new(inner.x+30., y, inner.w-94., 28.), &text::LABEL_MD,
-            d.settings.mixer.device(language), t.ink_muted, 0.);
-    }
-    let mut on = d.settings.output_enabled();
-    if d.ui.toggle(id("center-audible"), Rect::new(inner.right()-48., y+1., 44., 26.), &mut on).clicked {
-        d.settings.set_output_enabled(on);
-    }
-    y += 40.0;
-    // Уведомления.
-    if d.notices.is_empty() {
-        d.ui.p.text_in(Rect::new(inner.x, y, inner.w, 32.0), &text::BODY_SM, lang.text("Новых уведомлений нет","No new notifications"), t.ink_muted, 0.5);
-    }
-    let now = d.ui.now;
-    let mut dismiss = None;
-    let mut file_action = None;
-    let mut cancel_transfer = None;
-    let viewport = Rect::new(inner.x, y, inner.w + 9., (r.bottom() - y - 8.).max(0.));
-    let total = list_n as f32 * 72. + paired as f32 * PAIRED_NOTICE_EXTRA;
-    let offset = d.ui.scroll(id("center-scroll"), viewport, total, &mut d.notice_scroll);
-    y -= offset;
-    d.ui.push_clip(viewport, 0.);
-    for (i, n) in d.notices.iter().enumerate() {
-        let (can_open, can_save) = screenshot_notice_actions(d, n.id);
-        let file = n.file.as_deref();
-        let can_cancel = n.progress.is_some();
-        let can_open = can_open || file.is_some();
-        let can_save = can_save || file.is_some() || can_cancel;
-        let paired = can_open && can_save;
-        let extra = if paired { PAIRED_NOTICE_EXTRA } else { 0.0 };
-        let geometry = NoticeRow::new(Rect::new(inner.x, y, inner.w, 64.0 + extra), paired);
-        let nr = geometry.bounds;
-        if nr.intersect(&viewport).is_empty() {
-            y += 72. + extra;
-            continue;
-        }
-        let key = id2(id("notif"), n.id);
-        let save = can_save
-            .then(|| {
-                let size = crate::ui::ButtonSize::Sm;
-                let label = if file.is_some() { d.settings.language.text("В папке", "Show in Files") }
-                    else if can_cancel { d.settings.language.text("Отмена", "Cancel") }
-                    else { d.settings.language.text("Сохранить", "Save") };
-                let width = d.ui.button_width(label, size, false);
-                (label, size, geometry.action(nr.right() - 8.0, width))
-            });
-        let action_right = save.map_or(nr.right() - 8.0, |(_, _, rect)| rect.x - 4.0);
-        let open = can_open
-            .then(|| {
-                let size = crate::ui::ButtonSize::Sm;
-                let label = d.settings.language.text("Открыть", "Open");
-                let width = d.ui.button_width(label, size, false);
-                (label, size, geometry.action(action_right, width))
-            });
-        let action_left = open.or(save).map(|(_, _, rect)| rect.x);
-        let resp = d.ui.interact(key, geometry.dismiss(action_left));
-        let h = d.ui.hover_t(key, resp.hovered);
-        d.ui.p.rect(nr, radius::LG, Paint::Solid(t.stroke_subtle.mix(t.stroke_default, h)));
-        status_badge(&mut d.ui, Rect::new(nr.x + 12.0, nr.y + 16.0, 32.0, 32.0), n.status, n.icon);
-        let tx = nr.x + 56.0;
-        let ago = ago_text(now - n.time);
-        let aw = d.ui.p.measure(&text::LABEL_SM, &ago);
-        let title_right = geometry.title_right(action_left, aw);
-        d.ui.p.text_in(Rect::new(tx, nr.y + 12.0, title_right - tx, 20.0), &text::LABEL_MD, &n.title, t.ink, 0.0);
-        if let Some((label, size, rect)) = open {
-            if d.ui.button(id2(id("screenshot-notice-open"), n.id), rect, label,
-                crate::ui::ButtonKind::Ghost, size, None).clicked
-            {
-                if let Some(path) = file { file_action = Some((String::from(path), false)); }
-                else { d.pending_screenshot_open = Some(n.id); }
-            }
-        }
-        if let Some((label, size, rect)) = save {
-            if d.ui.button(id2(id("screenshot-notice-save"), n.id), rect, label,
-                crate::ui::ButtonKind::Ghost, size, None).clicked
-            {
-                if let Some(path) = file { file_action = Some((String::from(path), true)); }
-                else if let Some(transfer) = n.transfer { cancel_transfer = Some(transfer); }
-                else if let Some(job) = d.install.as_mut().filter(|job| job.notice == n.id) { job.cancel = true; }
-                else { d.pending_screenshot_save = Some(n.id); }
-            }
-        } else if open.is_none() {
-            d.ui.p.text(Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0), &text::LABEL_SM, &ago, t.ink_muted);
-        }
-        d.ui.p.text_in(Rect::new(tx, nr.y + 32.0, nr.right() - tx - 12.0, 18.0), &text::BODY_SM, &n.text, t.ink_muted, 0.0);
-        if let Some(percent) = n.progress {
-            progress_bar(&mut d.ui, key, Rect::new(tx, nr.bottom()-9., nr.right()-tx-12., 3.), percent, n.indeterminate);
-        } else if resp.clicked {
-            dismiss = Some(i);
-        }
-        y += 72.0 + extra;
-    }
-    d.ui.pop_clip();
-    if let Some(transfer) = cancel_transfer { d.cancel_transfer(transfer); }
-    if let Some((path, reveal)) = file_action {
-        d.center_open = false;
-        if reveal {
-            let parent = crate::system::parent_path(&path);
-            let id = d.open(AppKind::Files, Some(&parent));
-            if let Some(super::Window { app: crate::apps::App::Files(files), .. }) = d.windows.iter_mut().find(|w| w.id == id) {
-                files.reveal(&path);
-            }
-        } else {
-            d.open_file(&path);
-        }
-    }
-    if let Some(i) = dismiss {
-        d.notices.remove(i);
-    }
-    d.ui.p.pop_transform();
-    d.ui.p.pop_opacity();
-    if d.ui.left_pressed() && !r.contains(d.ui.mouse) && d.ui.hover_layer() < 10_000 {
-        d.center_open = false;
-    }
+    center::show(d);
 }
+
+mod center;
 
 /// Notification geometry shared by painting and pointer targets.
 struct NoticeRow {
@@ -1101,14 +984,14 @@ mod notice_row_tests {
     }
 }
 
-fn ago_text(dt: f64) -> String {
+fn ago_text(dt: f64,lang:orbita_abi::appearance::Language) -> String {
     let s = dt as u64;
     if s < 60 {
-        String::from("сейчас")
+        String::from(lang.text("сейчас","now"))
     } else if s < 3600 {
-        format!("{} мин", s / 60)
+        format!("{} {}", s / 60,lang.text("мин","min"))
     } else {
-        format!("{} ч", s / 3600)
+        format!("{} {}", s / 3600,lang.text("ч","h"))
     }
 }
 
@@ -1116,6 +999,7 @@ fn ago_text(dt: f64) -> String {
 
 fn progress_bar(ui: &mut crate::ui::Ui, key: u64, track: Rect, percent: u8, indeterminate: bool) {
     let bar = if indeterminate {
+        if ui.look.animations { ui.anims.mark_active(); }
         let phase = if ui.look.animations { ((ui.now % 1.6) as f32 / 0.8 - 1.).abs() } else { 0.5 };
         Rect { x: track.x + track.w * 0.72 * phase, w: track.w * 0.28, ..track }
     } else {
@@ -1140,7 +1024,7 @@ pub fn toasts(d: &mut Desktop) {
     let screen = d.ui.screen();
     let t = d.ui.theme;
     let now = d.ui.now;
-    let mut y = TOPBAR_H + 12.0;
+    let mut y = if d.ui.touch { 58. } else { TOPBAR_H + 12.0 };
     let ids: Vec<u64> = d.toasts.clone();
     let mut expired = Vec::new();
     for tid in ids.iter().rev() {
@@ -1163,12 +1047,14 @@ pub fn toasts(d: &mut Desktop) {
             d.ui.anims.mark_active();
         }
         let a = enter * (1.0 - leave);
-        let w = 340.0;
+        let w = if d.ui.touch { screen.w - 32. } else { d.skin.style.toast_width.min(screen.w-32.) };
         let h = 72.0;
         let r = Rect::new(screen.w - w - 16.0, y, w, h);
         d.ui.layer(70_000, r);
         d.ui.p.push_opacity(a);
-        d.ui.p.push_transform(r.center(), 0.98 + 0.02 * enter, Vec2::new(28.0 * (1.0 - enter) + 28.0 * leave, 0.0));
+        let translation = (1.-enter+leave)*32.;
+        let shift = if d.ui.touch {Vec2::new(0.,-translation)} else {Vec2::new(translation,0.)};
+        d.ui.p.push_transform(r.center(), 0.98 + 0.02 * enter, shift);
         let style = d.ui.menu_style();
         let sh = d.ui.menu_shadow();
         d.ui.p.glass(r, radius::XL, &style, &sh);
@@ -1176,7 +1062,7 @@ pub fn toasts(d: &mut Desktop) {
         let tx = r.x + 64.0;
         d.ui.p.text_in(Rect::new(tx, r.y + 14.0, r.w - 120.0, 20.0), &text::TITLE_SM.with_face(crate::gfx::text::Face::Sans600), &n.title, t.ink, 0.0);
         let badge = n.progress.map(|percent| if n.indeterminate { String::from("…") } else { format!("{percent}%") });
-        d.ui.p.text(Vec2::new(r.right() - 56.0, r.y + 16.0), &text::LABEL_SM, badge.as_deref().unwrap_or("сейчас"), t.ink_muted);
+        d.ui.p.text(Vec2::new(r.right() - 56.0, r.y + 16.0), &text::LABEL_SM, badge.as_deref().unwrap_or(d.settings.language.text("сейчас","now")), t.ink_muted);
         d.ui.p.text_in(Rect::new(tx, r.y + 36.0, r.w - 80.0, 18.0), &text::BODY_SM, &n.text, t.ink_muted, 0.0);
         // Полоса оставшегося времени.
         let left = 1.0 - math::clamp((age / TOAST_LIFE) as f32, 0.0, 1.0);
@@ -1187,8 +1073,10 @@ pub fn toasts(d: &mut Desktop) {
         }
         let resp = d.ui.interact(key, r);
         if resp.clicked {
-            if let Some(path) = n.file { d.open_file(&path); }
             if n.progress.is_some() { d.center_open = true; }
+            else if let Some(path) = n.file { d.open_file(&path); }
+            else if n.capture.is_some() { d.center_open=true; }
+            else if let Some(sender)=n.sender {center::focus_sender(d,sender);}
             expired.push(n.id);
         }
         d.ui.p.pop_transform();

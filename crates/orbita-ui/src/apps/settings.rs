@@ -3,8 +3,12 @@
 
 extern crate alloc;
 mod sound;
+mod design;
+mod navigation;
+mod appearance;
+pub(crate) use design::Design;
 
-use alloc::{format, string::String};
+use alloc::format;
 use orbita_abi::appearance::Language;
 use crate::input::layout_shortcut::LayoutShortcut;
 
@@ -13,7 +17,6 @@ use crate::color::Color;
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::Paint;
 use crate::icons::Icon;
-use crate::math;
 use crate::shell::{Notice, Status, WIFI_LABEL, Wallpaper, status_color, wallpaper};
 use crate::tokens::{AccentChoice, ThemeMode, noise, radius, text};
 use crate::ui::{ButtonKind, ButtonSize, CursorKind, TextEdit, Ui, id2};
@@ -107,6 +110,9 @@ impl Section {
 pub struct SettingsApp {
     section: Section,
     search: TextEdit,
+    index: bool,
+    result:usize,
+    nav_scroll:f32,
     layout_id: TextEdit,
     scroll: f32,
     wallpaper_previews: wallpaper::PreviewCache,
@@ -121,6 +127,9 @@ impl SettingsApp {
         SettingsApp {
             section,
             search: TextEdit::default(),
+            index:arg.is_none(),
+            result:0,
+            nav_scroll:0.,
             layout_id: TextEdit::default(),
             scroll: 0.0,
             wallpaper_previews: wallpaper::PreviewCache::default(),
@@ -134,48 +143,16 @@ impl SettingsApp {
 
     /// Рисует окно.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
-        let t = cx.ui.theme;
-        let compact = body.w < 720.;
-        let (side, main) = body.split_left(if compact { 64. } else { 220. });
-        cx.ui.p.rect(side, Radii { tl: 0.0, tr: 0.0, br: 0.0, bl: radius::XL }, Paint::Solid(t.surface_sunken.percent(0.26)));
-        let language = cx.settings.language;
-        let locale = cx.ui.locale.clone();
-        let sx = side.x + 12.0;
-        let sid = cx.id("search");
-        if !compact { cx.ui.text_field(sid, Rect::new(sx, side.y + 8.0, side.w - 24.0, 36.0), &mut self.search, language.text("Поиск", "Search"), Some(Icon::ISearch)); }
-        let q = if compact { String::new() } else { self.search.text.to_lowercase() };
-        let mut y = side.y + if compact { 12. } else { 56. };
-        for (i, s) in Section::ALL.iter().enumerate() {
-            let title = locale.section(s.key(), s.title(language));
-            if !q.is_empty() && !title.to_lowercase().contains(&q) && !s.key().contains(&q) {
-                continue;
-            }
-            let r = Rect::new(sx, y, side.w - 24.0, 34.0);
-            let key = id2(cx.id("sec"), i as u64);
-            let response = if compact {
-                let response = cx.ui.interact(key, r);
-                if self.section == *s || response.hovered {
-                    cx.ui.p.rect(r, radius::MD, Paint::Solid(t.glass_fill_accent));
-                }
-                cx.ui.icon(s.icon(), r.center_box(21.,21.), if self.section == *s { t.accent_text } else { t.ink });
-                if response.hovered { cx.ui.show_tooltip(title, r); }
-                response
-            } else {
-                cx.ui.nav_item(key, r, Some(s.icon()), title, self.section == *s)
-            };
-            if response.clicked {
-                self.section = *s;
-                self.scroll = 0.0;
-            }
-            y += if compact { 42. } else { 36. };
-        }
-
-        let content = main.inset_xy(if compact { 12. } else { 28. }, 16.);
+        let Some(content) = self.panel(cx,body) else {return;};
+        let k = if cx.ui.look.animations {
+            cx.ui.anims.get(cx.id("section-transition"), cx.ui.now).unwrap_or(1.)
+        } else {1.};
+        if k<1. {cx.ui.anims.mark_active();}
         let content_h = match self.section {
-            Section::Appearance => 1060.0,
+            Section::Appearance => appearance::height(cx.ui.settings_design,content.w-10.),
             Section::Display => 740.0,
             Section::Notifications => 586.,
-            Section::Desktop => 680.,
+            Section::Desktop => 752.,
             Section::Sound => sound::height(content.w - 10., cx.settings.mixer.pcm),
             Section::Language => if content.w - 10. < 480. { 628. } else { 548. },
             _ => 520.0,
@@ -183,7 +160,8 @@ impl SettingsApp {
         let sid = cx.id(self.section.key());
         let off = cx.ui.scroll(sid, content, content_h, &mut self.scroll);
         cx.ui.push_clip(content.inset_xy(-8.0, -4.0), 0.0);
-        let area = Rect::new(content.x, content.y - off, content.w - 10.0, content_h);
+        cx.ui.p.push_opacity(0.62+0.38*k);
+        let area = Rect::new(content.x, content.y - off + (1.-k)*8., content.w - 10.0, content_h);
         match self.section {
             Section::Appearance => self.appearance(cx, area),
             Section::Display => self.display(cx, area),
@@ -196,6 +174,7 @@ impl SettingsApp {
             Section::Desktop => self.desktop(cx, area),
             Section::Sound => sound::page(cx, area),
         }
+        cx.ui.p.pop_opacity();
         cx.ui.pop_clip();
     }
 
@@ -350,133 +329,16 @@ impl SettingsApp {
                 }
             }
         }
-    }
-
-    fn appearance(&mut self, cx: &mut AppCx, a: Rect) {
-        let t = cx.ui.theme;
-        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, cx.ui.locale.section("appearance", Section::Appearance.title(cx.settings.language)), t.ink);
-        // Превью обоев — те же обои, уменьшенные трансформацией.
-        let y = a.y + 46.0;
-        let n = 4usize;
-        let tw = math::min(150.0, (a.w - (n as f32 - 1.0) * 12.0) / n as f32);
-        let th = tw * 10.0 / 16.0;
-        let screen = cx.ui.screen();
-        let choices = Wallpaper::ALL;
-        for (i, wp) in choices.iter().enumerate() {
-            let r = Rect::new(a.x + (i%n) as f32 * (tw+12.), y + (i/n) as f32 * (th+12.), tw, th);
-            let id = id2(cx.id("wp"), i as u64);
-            let resp = cx.ui.interact(id, r);
-            let on = !cx.settings.custom_wallpaper && cx.settings.wallpaper == *wp;
-            let h = cx.ui.hover_t(id, resp.hovered);
-            if wp.preview_png().is_some() {
-                cx.ui.p.wallpaper_preview(r, radius::MD, t.accent, *wp, &mut self.wallpaper_previews);
-            } else {
-            cx.ui.push_clip(r, radius::MD);
-            let k = tw / screen.w;
-            cx.ui.p.push_transform(Vec2::ZERO, k, Vec2::new(r.x, r.y));
-            let theme = cx.ui.theme;
-            let full = Rect::new(0.0, 0.0, screen.w, screen.w * 10.0 / 16.0);
-            wallpaper::draw(&mut cx.ui.p, &theme, *wp, full, false);
-            cx.ui.p.pop_transform();
-            cx.ui.pop_clip();
+        let gap = 10.;
+        let width = (g.w - gap) * 0.5;
+        for (i, (label, action)) in [
+            (language.text("Править HTML и CSS", "Edit HTML and CSS"),super::ShellDesign::Edit),
+            (language.text("Вернуть стандартный вид","Use default layout"),super::ShellDesign::Reset),
+        ].into_iter().enumerate() {
+            let rect = Rect::new(g.x + i as f32 * (width + gap), g.bottom()+48., width, 40.);
+            if cx.ui.button(id2(cx.id("shell-design"),i as u64),rect,label,ButtonKind::Neutral,ButtonSize::Md,None).clicked {
+                cx.requests.push(Request::ShellDesign(action));
             }
-            if on {
-                cx.ui.p.stroke_rect(r.inset(-4.0), radius::MD + 4.0, 2.0, t.accent_line);
-            } else if h > 0.01 {
-                cx.ui.p.stroke_rect(r.inset(-4.0), radius::MD + 4.0, 2.0, t.stroke_default.fade(h));
-            }
-            if resp.clicked {
-                cx.settings.custom_wallpaper = false;
-                cx.settings.wallpaper = *wp;
-            }
-            if resp.hovered {
-                cx.ui.cursor = CursorKind::Hand;
-            }
-            if resp.hovered { cx.ui.show_tooltip(wp.title(), r); }
-        }
-        // Группа 1: тема, акцент, обои.
-        let g1 = Rect::new(a.x, y + choices.len().div_ceil(n) as f32*(th+12.) + 12., a.w, 3.0 * 64.0 + 8.0);
-        group(&mut cx.ui, g1);
-        let mut ry = g1.y + 4.0;
-        row_label(cx.ui, g1, ry, "Тема", Some("Цвет окон и элементов"));
-        let mut sel = if cx.settings.mode == ThemeMode::Dark { 0 } else { 1 };
-        let seg = Rect::new(g1.right() - 16.0 - 230.0, ry + 14.0, 230.0, 36.0);
-        if cx.ui.segmented(cx.id("theme"), seg, &["Тёмная", "Светлая"], &mut sel) {
-            cx.settings.mode = if sel == 0 { ThemeMode::Dark } else { ThemeMode::Light };
-        }
-        ry += 64.0;
-        divider(&mut cx.ui, g1, ry);
-        row_label(&mut cx.ui, g1, ry, "Акцентный цвет", Some("Кнопки, выбор, фокус"));
-        let mut sxp = g1.right() - 16.0 - AccentChoice::ALL.len() as f32 * 38.0 + 12.0;
-        for (i, ac) in AccentChoice::ALL.iter().enumerate() {
-            let base = crate::tokens::Theme::for_mode(cx.settings.mode);
-            let c = ac.swatch(&base);
-            let r = Rect::new(sxp, ry + 19.0, 26.0, 26.0);
-            let id = id2(cx.id("swatch"), i as u64);
-            let resp = cx.ui.interact(id, r.inset(-4.0));
-            cx.ui.p.rect(r, 13.0, Paint::Solid(c));
-            if cx.settings.accent == *ac {
-                cx.ui.p.stroke_rect(r.inset(-4.0), 17.0, 2.0, t.accent_line);
-            }
-            if resp.clicked {
-                cx.settings.accent = *ac;
-            }
-            if resp.hovered {
-                cx.ui.cursor = CursorKind::Hand;
-            }
-            sxp += 38.0;
-        }
-        ry += 64.0;
-        divider(&mut cx.ui, g1, ry);
-        row_label(&mut cx.ui, g1, ry, "Фон рабочего стола", None);
-        let mut names = Wallpaper::ALL.map(Wallpaper::title).to_vec();
-        if cx.settings.custom_wallpaper { names.push("Мои обои"); }
-        let sr = Rect::new(g1.right() - 16.0 - 200.0, ry + 14.0, 200.0, 36.0);
-        let selected = cx.settings.wallpaper;
-        if !cx.settings.custom_wallpaper && g1.w >= 470.0 && selected.preview_png().is_some() {
-            let thumbnail = Rect::new(sr.x - 84.0, ry + 10.0, 72.0, 45.0);
-            cx.ui.p.wallpaper_preview(thumbnail, 6.0, t.accent.with_alpha(0.25),
-                selected, &mut self.wallpaper_previews);
-        }
-        if let Some(i) = cx.ui.select(cx.id("wp-select"), sr, &names, if cx.settings.custom_wallpaper { Wallpaper::ALL.len() } else { cx.settings.wallpaper.index() }).filter(|i| *i < Wallpaper::ALL.len()) {
-            cx.settings.custom_wallpaper = false;
-            cx.settings.wallpaper = Wallpaper::from_index(i);
-        }
-
-        let choose = Rect::new(a.x, g1.bottom()+10., a.w, 36.);
-        if cx.ui.button(cx.id("choose-background"), choose,
-            cx.settings.language.text("Мои обои · Выбрать в Проводнике", "Choose wallpaper in Files"),
-            ButtonKind::Neutral, ButtonSize::Md, Some(Icon::IImage)).clicked {
-            cx.requests.push(super::Request::Open(super::AppKind::Files, Some("/home/user".into())));
-            cx.notify(Notice::new("Мои обои", "Правый клик по PNG или JPEG → Сделать фоном", Status::Info));
-        }
-        // Группа 2: блюр, шум, анимации, курсор.
-        let g2 = Rect::new(a.x, g1.bottom() + 58.0, a.w, 4.0 * 64.0 + 8.0);
-        group(&mut cx.ui, g2);
-        let mut ry = g2.y + 4.0;
-        row_label(&mut cx.ui, g2, ry, "Блюр стекла", Some(&format!("{}%", (cx.settings.look.blur * 100.0) as u32)));
-        let mut v = cx.settings.look.blur / 1.5;
-        if cx.ui.slider(cx.id("blur"), Rect::new(g2.right() - 16.0 - 220.0, ry + 22.0, 220.0, 20.0), &mut v) {
-            cx.settings.look.blur = v * 1.5;
-        }
-        ry += 64.0;
-        divider(&mut cx.ui, g2, ry);
-        row_label(&mut cx.ui, g2, ry, "Шум на стекле", Some("Зерно поверх блюра"));
-        let mut on = cx.settings.look.noise;
-        cx.ui.toggle(cx.id("noise"), Rect::new(g2.right() - 16.0 - 44.0, ry + 19.0, 44.0, 26.0), &mut on);
-        cx.settings.look.noise = on;
-        ry += 64.0;
-        divider(&mut cx.ui, g2, ry);
-        row_label(&mut cx.ui, g2, ry, "Анимации окон", Some("Плавное открытие и перенос"));
-        let mut on = cx.settings.look.animations;
-        cx.ui.toggle(cx.id("anim"), Rect::new(g2.right() - 16.0 - 44.0, ry + 19.0, 44.0, 26.0), &mut on);
-        cx.settings.look.animations = on;
-        ry += 64.0;
-        divider(&mut cx.ui, g2, ry);
-        row_label(&mut cx.ui, g2, ry, "Курсор", Some("Основной или акцентный набор"));
-        let mut cur = cx.settings.look.accent_cursor as usize;
-        if cx.ui.segmented(cx.id("cursor"), Rect::new(g2.right() - 16.0 - 230.0, ry + 14.0, 230.0, 36.0), &["Основной", "Акцентный"], &mut cur) {
-            cx.settings.look.accent_cursor = cur == 1;
         }
     }
 
@@ -634,7 +496,8 @@ impl SettingsApp {
 /// Карточка группы строк (`ob-pane`).
 pub fn group(ui: &mut Ui, r: Rect) {
     let t = ui.theme;
-    ui.p.rect(r, radius::LG, Paint::Solid(t.stroke_subtle));
+    let card = if t.mode == ThemeMode::Light { t.surface_base } else { t.surface_raised };
+    ui.p.rect_ex(r, Radii::all(ui.settings_design.radius), Paint::Solid(card.percent(0.92)),1.,t.stroke_subtle);
 }
 
 fn divider(ui: &mut Ui, g: Rect, y: f32) {

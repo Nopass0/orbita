@@ -43,7 +43,12 @@ def exercise(qmp, out, serial):
     gui["wait_ready"](serial, "software", 90)
     gui["wait_for_gui_cycles"](serial, count=1)
     boot = serial.read_text(errors="replace")
-    for marker in ("Orbita OS: phone shell ready", "pointer = virtio-tablet"):
+    for marker in (
+        "Orbita OS: phone shell ready",
+        "pointer = virtio-tablet",
+        "paging: cr3 switched",
+        "smp AP bring-up started_cpus=2",
+    ):
         if marker not in boot:
             raise RuntimeError(f"missing {marker}")
 
@@ -103,7 +108,46 @@ def exercise(qmp, out, serial):
     touch(556, 937)
     result = capture("command", echoed)
     touch(280, 15, 300)
+    # Wait beyond the slide-in. The first visible tint can exceed the area's
+    # difference threshold well before controls reach their final opacity.
+    gui["wait_for_gui_cycles"](serial, count=2)
     capture("center", lambda data: difference(result, data, (260, 90, 560, 275)) > 0.45)
+
+    # Home, then a long press. Move the browser into the first dock slot.
+    # Require two independent changes and check that a third tile stays put.
+    touch(300, 1000, -205)
+    capture("second-return", lambda data: difference(home, data, GRID) < 0.03)
+    move(95, 343)
+    qmp.call("input-send-event", events=[
+        {"type": "btn", "data": {"button": "left", "down": True}}
+    ])
+    gui["wait_for_gui_cycles"](serial, count=2)
+    move(92, 896)
+    time.sleep(0.22)
+    qmp.call("input-send-event", events=[
+        {"type": "btn", "data": {"button": "left", "down": False}}
+    ])
+    origin = (50, 295, 130, 372)
+    dest = (62, 858, 141, 936)
+    fixed = (194, 295, 265, 372)
+    capture("arrange", lambda data: difference(home, data, origin) > 0.25
+            and difference(home, data, dest) > 0.25 and difference(home, data, fixed) < 0.03)
+    touch(228, 786)
+    capture("restored", lambda data: difference(home, data, origin) < 0.03
+            and difference(home, data, dest) < 0.03)
+    touch(372, 786)
+    capture("done", lambda data: difference(home, data, (180, 754, 420, 810)) < 0.03)
+
+    # Open Settings and use the phone index instead of a desktop sidebar.
+    touch(371, 894)
+    gui["wait_for_gui_cycles"](serial, count=1)
+    settings = capture("settings", lambda data: difference(home, data, GRID) > 0.65)
+    gui["wait_for_gui_cycles"](serial, count=1)
+    touch(206, 436)
+    capture("appearance", lambda data: difference(settings, data, (22, 150, 579, 258)) > 0.45)
+    gui["wait_for_gui_cycles"](serial, count=1)
+    touch(36, 71)
+    capture("back", lambda data: difference(settings, data, GRID) < 0.08)
 
 
 def main():

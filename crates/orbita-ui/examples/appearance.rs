@@ -1,0 +1,96 @@
+//! Render named shell states with the production CPU rasterizer for layout review.
+//!
+//! `cargo run --release -p orbita-ui --example appearance -- target/review dark 1440x900 desktop launcher settings-appearance phone phone-browser`
+//! writes PNGs. A phone uses a 600 × 1024 logical viewport by default. Append
+//! `@125` to a desktop resolution to inspect the scale override. Passing a
+//! portrait resolution uses that size for the phone as well, e.g. `360x800`.
+use orbita_ui::{
+    Desktop, FrameInput, apps::AppKind, gfx::soft::SoftRenderer, system::ShellPort,
+    tokens::ThemeMode,
+};
+use std::{fs, io::BufWriter, path::Path};
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let folder = args.next().expect("output directory");
+    let mode = match args.next().as_deref() {
+        Some("light") => ThemeMode::Light,
+        Some("dark") => ThemeMode::Dark,
+        _ => panic!("choose light or dark"),
+    };
+    let size = args.next().expect("resolution e.g. 1440x900");
+    let (size, scale) = size.split_once('@').unwrap_or((&size, "0"));
+    let (w, h) = size.split_once('x').expect("width x height");
+    let dimensions = (w.parse::<u32>().unwrap(), h.parse::<u32>().unwrap());
+    assert!((1..=3840).contains(&dimensions.0) && (1..=2160).contains(&dimensions.1));
+    fs::create_dir_all(&folder).unwrap();
+    for state in args {
+        let mut desktop = Desktop::new(Box::new(ShellPort::demo("Orbita", "Software")));
+        desktop.settings.mode = mode;
+        let phone = state == "phone" || state.starts_with("phone-");
+        let (width, height) = if phone {
+            desktop.enable_phone();
+            if dimensions.0 < dimensions.1 {
+                dimensions
+            } else {
+                (600, 1024)
+            }
+        } else {
+            desktop.settings.ui_percent = scale.parse().expect("numeric scale");
+            dimensions
+        };
+        desktop.prepare_initial_background();
+        let mut input = FrameInput {
+            width,
+            height,
+            scale: 1.,
+            ..Default::default()
+        };
+        desktop.frame_without_cursor(&input);
+        input.time = 9.;
+        desktop.frame_without_cursor(&input);
+        let page = state.strip_prefix("phone-").unwrap_or(&state);
+        match page {
+            "desktop" | "phone" => {}
+            "bottom" => desktop.settings.bottom = true,
+            "launcher" | "list" => {
+                desktop.settings.list_launcher = page == "list";
+                desktop.toggle_launcher();
+            }
+            "center" => desktop.center_open = true,
+            _ => {
+                let (app, arg) = page
+                    .split_once('-')
+                    .map_or((page, None), |(k, s)| (k, Some(s)));
+                desktop.open(AppKind::from_key(app).expect("unknown application"), arg);
+            }
+        }
+        for i in 0..12 {
+            input.time = 9. + i as f64 / 12.;
+            desktop.frame_without_cursor(&input);
+        }
+        let mut renderer = SoftRenderer::new(width, height);
+        let mut pixels = vec![0; (width * height) as usize];
+        let painter = &desktop.ui.p;
+        renderer.render(
+            painter.frame(),
+            &painter.fonts.atlas,
+            &mut pixels,
+            width as usize,
+        );
+        let path = Path::new(&folder).join(format!("{state}.png"));
+        let mut enc = png::Encoder::new(
+            BufWriter::new(fs::File::create(path).unwrap()),
+            width,
+            height,
+        );
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        let rgb = pixels
+            .into_iter()
+            .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+        writer.write_image_data(&rgb.collect::<Vec<_>>()).unwrap();
+        writer.finish().unwrap();
+    }
+}

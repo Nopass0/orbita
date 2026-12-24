@@ -285,6 +285,8 @@ done
 | `pkg install images` | Установить один пакет с индикатором. Ctrl+C отменяет задание в исходном терминале |
 | `wallpaper /home/user/Alpine.png` | Выбрать локальное изображение PNG или JPEG |
 | `ui edit`, `ui reload` | Правка и повторная загрузка ресурсов запущенного приложения, которое поддерживает смену дизайна |
+| `ui shell edit`, `ui shell reload`, `ui shell reset` | Открыть HTML и CSS оболочки, применить черновики или вернуть штатное оформление |
+| `ui settings edit`, `ui settings reload`, `ui settings reset` | Те же операции с отдельным [оформлением Настроек](ui-customization.md) |
 | `locale help`, `layout help` | [Отдельные каталоги перевода и раскладки](localization-packs.md) |
 | `panel bottom` / `panel dock` | Нижняя полоса или верхняя панель с доком |
 | `launcher list` / `launcher grid` | Список или сетка, открыть через Ctrl+Space |

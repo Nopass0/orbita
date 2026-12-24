@@ -283,7 +283,11 @@ impl Painter {
         let dev = self.map_rect(r);
         let parent = *self.clips.last().unwrap();
         let rect = dev.intersect(&parent.rect);
-        let radius = if radius > 0.0 { radius * self.cur_k() } else { parent.radius };
+        // A rectangular child fully inside the straight part of a rounded
+        // window must not inherit a new rounded corner at each scroll edge.
+        let radius = if radius > 0. { radius * self.cur_k() }
+            else if parent.radius <= 0. || card_inside_rounded_clip(rect, parent.rect, parent.radius) { 0. }
+            else { parent.radius };
         self.clips.push(Clip { rect, radius });
     }
 
@@ -422,15 +426,15 @@ impl Painter {
 
     /// Queue one fixed built-in preview in drawing order with a vector fallback.
     ///
-    /// Only the software renderer consumes the optional bitmap. Fractional
-    /// transforms are snapped to pixels; fading, cached backgrounds, and
-    /// corner clips that could cut into the card use the ordinary fallback.
+    /// Software and VirGL can consume the optional bitmap. Fractional
+    /// transforms are snapped to pixels. The image and its outer clip
+    /// have independent radii. Cached backgrounds keep the vector fallback.
     /// Identity is the index of the immutable built-in wallpaper.
     pub(crate) fn wallpaper_preview(
         &mut self, r: Rect, radius: f32, fallback: Color, wallpaper: crate::shell::Wallpaper,
         cache: &mut crate::shell::wallpaper::PreviewCache,
     ) {
-        self.bitmap_card(r, radius, fallback, || Some((wallpaper.index(), cache.get(wallpaper)?.clone())));
+        self.bitmap_card(r,radius,fallback, || Some((wallpaper.index(),cache.get(wallpaper)?.clone())));
     }
 
     /// Draw a cached bitmap without adding a texture decode to the frame loop.
@@ -438,20 +442,24 @@ impl Painter {
         source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
         let position = self.frame.instances.len();
         self.rect(r, radius, Paint::Solid(fallback));
-        if self.frame.instances.len() == position || self.alpha() != 1.0 || self.batch_cache != 0 {
+        if self.frame.instances.len() == position || self.batch_cache != 0 {
             return;
         }
         let dev = self.map_rect(r);
-        let clip = *self.clips.last().unwrap();
         if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
-            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 383.0 || dev.h > 239.0
-            || !card_inside_rounded_clip(dev, clip.rect, clip.radius)
+            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 1024.0 || dev.h > 640.0
         {
             return;
         }
         let Some((identity, image)) = source() else { return };
         let card = [math::round(dev.x) as i32, math::round(dev.y) as i32,
             math::round(dev.w) as i32, math::round(dev.h) as i32];
+        // Fade the pixels, not a flat fallback tile, throughout window transitions.
+        let clip = *self.clips.last().unwrap();
+        if clip.radius > 0. && card_inside_rounded_clip(dev.intersect(&clip.rect), clip.rect, clip.radius) {
+            self.frame.instances[position].extra[0] = 0.;
+        }
+        self.frame.instances[position].color0[3] = self.alpha();
         self.frame.previews.push(super::PreviewDraw {
             position, image, card, radius: math::round(radius * self.cur_k()) as u16,
             identity,
@@ -563,7 +571,11 @@ impl Painter {
         for s in shadows {
             self.shadow(r, radii, *s);
         }
-        self.backdrop(r, radii, style.blur, style.saturate);
+        // Opaque panels hide the entire backdrop. Avoid an extra GPU capture
+        // and a CPU blur sampling pass when there is no fade in progress.
+        if style.fill.a * self.alpha() < 1. {
+            self.backdrop(r, radii, style.blur, style.saturate);
+        }
         self.rect(r, radii, Paint::Solid(style.fill));
         self.noise(r, radii, style.noise);
         if style.border.a > 0.0 {

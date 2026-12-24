@@ -215,7 +215,6 @@ dependencies = [
 name = "orbita-kernel"
 version = "0.1.0"
 dependencies = [
- "miniz_oxide 0.8.9",
  "orbita-abi",
  "orbita-arch-x86_64",
  "orbita-core",
@@ -264,9 +263,6 @@ dependencies = [
 [[package]]
 name = "orbita-process"
 version = "0.1.0"
-dependencies = [
- "orbita-std",
-]
 
 [[package]]
 name = "orbita-proto"
@@ -313,7 +309,6 @@ name = "orbita-std"
 version = "0.1.0"
 dependencies = [
  "libm",
- "orbita-mm",
  "orbita-platform",
  "orbita-runtime",
  "orbita-sync",

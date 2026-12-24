@@ -142,6 +142,11 @@ pub trait SystemPort {
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String>;
     /// Прочитать файл целиком.
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String>;
+    /// Read a small resource by exact path, including private dotfiles.
+    /// Volume ports check metadata before copying the bytes.
+    fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        self.read_file(path).ok().filter(|raw| raw.len() <= limit)
+    }
     /// Записать файл целиком (создаёт при необходимости).
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
     /// Удалить файл или пустой каталог.
@@ -293,14 +298,14 @@ mod shell_port {
                 131_072,
                 FsCapabilities { block_size: BlockSize(4096), features: &[] },
             );
-            let _ = seed_demo_volume(&mut fs);
+            seed_demo_volume(&mut fs).expect("the demo volume must contain all bundled resources");
             let info = SysInfo {
                 os: String::from("Orbita OS 0.1.0"),
                 machine: String::from(machine),
                 cpus: 1,
                 memory: String::from("—"),
                 gpu: String::from(gpu),
-                renderer: String::from("GPU"),
+                renderer: String::from(if gpu=="Software" {"CPU"} else {"GPU"}),
                 hostname: String::from("orbita"),
             };
             let mut port = ShellPort::new(fs, Box::new(NoopShellHost), info, None);
@@ -366,6 +371,12 @@ mod shell_port {
             self.fs.read_file_path(path).map_err(|e| alloc::format!("{e:?}"))
         }
 
+        fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
+            let meta = self.fs.stat_path(path).ok()?;
+            if meta.is_directory() || meta.size_bytes > limit as u64 { return None; }
+            self.read_file(path).ok()
+        }
+
         fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
             self.fs.replace_file_path(path, data).map_err(|e| alloc::format!("{e:?}"))
         }
@@ -406,6 +417,10 @@ mod shell_port {
             "/var/log",
         ] {
             fs.create_dir_all(d)?;
+        }
+        for (path, content) in crate::shell::SHELL_RESOURCES {
+            if let Some((dir,_)) = path.rsplit_once('/') { fs.create_dir_all(dir)?; }
+            fs.create_file_path(path, content.as_bytes())?;
         }
         fs.create_file_path("/etc/motd", "Добро пожаловать в Orbita OS.\n".as_bytes())?;
         fs.create_file_path("/etc/hostname", b"orbita\n")?;
@@ -490,4 +505,14 @@ impl SystemPort for NullSystem {
     fn network(&self) -> String {
         String::from("нет сети")
     }
+}
+
+#[cfg(all(feature="system",test))]
+#[test]
+fn shell_and_settings_templates_do_not_interrupt_demo_home_setup() {
+    let mut sys=DemoSystem::boxed();
+    for (path, content) in crate::shell::SHELL_RESOURCES {
+        assert_eq!(sys.read_file(path).unwrap(),content.as_bytes());
+    }
+    assert!(sys.read_file("/home/user/readme.md").unwrap().starts_with(b"# Orbita"));
 }

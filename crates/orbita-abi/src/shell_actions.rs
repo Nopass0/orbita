@@ -1,0 +1,134 @@
+//! Declarative v1 shell actions, shared by the editor, SDK and compositor.
+//!
+//! Names are case-sensitive. A registration authorizes a visible **button** for a
+//! particular surface. It does not give a file an API for invoking that action.
+
+/// Slots available to a shell layout. Their order defines the v1 document.
+pub const SLOTS: [&str; 7] = [
+    "dock",
+    "launcher",
+    "panel",
+    "window",
+    "phone",
+    "phone-dock",
+    "quick",
+];
+
+/// Window management commands. A layout must keep the close button.
+pub const WINDOW: [&str; 3] = ["minimize", "maximize", "close"];
+
+/// Personal status and notification controls.
+pub const PANEL: [&str; 5] = ["keyboard", "network", "volume", "desktop", "notifications"];
+
+/// Named destinations are resolved by the shell, including built-in shortcuts.
+pub const DESTINATIONS: [&str; 18] = [
+    "about",
+    "files",
+    "terminal",
+    "monitor",
+    "settings",
+    "editor",
+    "calculator",
+    "browser",
+    "photos",
+    "video",
+    "packages",
+    "downloads",
+    "network",
+    "display",
+    "appearance",
+    "desktop",
+    "sound",
+    "security",
+];
+
+/// Dock pins accept only applications and the app picker. There are no
+/// untyped paths or command strings in the action vocabulary.
+pub const DOCK: [&str; 10] = [
+    "launcher",
+    "files",
+    "terminal",
+    "monitor",
+    "settings",
+    "editor",
+    "calculator",
+    "browser",
+    "video",
+    "packages",
+];
+
+/// Allowed quick settings in the control center.
+pub const QUICK: [&str; 6] = [
+    "network",
+    "quiet",
+    "night-light",
+    "theme",
+    "display",
+    "sound",
+];
+
+/// Named navigation destinations in the settings app.
+pub const SETTINGS: [&str; 10] = [
+    "display",
+    "appearance",
+    "network",
+    "notifications",
+    "security",
+    "account",
+    "about",
+    "language",
+    "desktop",
+    "sound",
+];
+
+/// Independently moveable parts of the personalization panel.
+pub const APPEARANCE: [&str; 5] = ["theme", "accent", "wallpaper", "effects", "interface"];
+
+/// Whether `name` is a valid binding for `slot`.
+///
+/// ```
+/// use orbita_abi::shell_actions::allows;
+/// assert!(allows("phone-dock", "browser"));
+/// assert!(!allows("window", "browser"));
+/// ```
+pub fn allows(slot: &str, name: &str) -> bool {
+    let actions: &[&str] = match slot {
+        "dock" => &DOCK,
+        "launcher" | "phone" | "phone-dock" => &DESTINATIONS,
+        "window" => &WINDOW,
+        "panel" => &PANEL,
+        "quick" => &QUICK,
+        "settings-nav" => &SETTINGS,
+        "appearance" => &APPEARANCE,
+        _ => return false,
+    };
+    actions.contains(&name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_cannot_gain_arbitrary_actions() {
+        for slot in SLOTS.into_iter().chain(["settings-nav", "appearance"]) {
+            for key in [
+                "",
+                "launch",
+                "native",
+                "sh",
+                "files /tmp/a",
+                "https://orbita",
+                "SOUND",
+            ] {
+                assert!(!allows(slot, key));
+            }
+        }
+        assert!(allows("dock", "launcher"));
+        assert!(allows("quick", "quiet"));
+        assert!(!allows("quick", "close"));
+        assert!(!allows("dock", "appearance"));
+        assert!(!allows("phone", "minimize"));
+        assert!(!allows("unknown", "close"));
+    }
+}

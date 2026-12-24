@@ -281,9 +281,9 @@ fn settings_controls_update_shared_master_and_only_the_target_row() {
                 ui.end();
             }
         };
-        click(&mut s, 507., 86.);
+        click(&mut s, 513., 86.);
         assert!((s.volume - 0.5).abs() < 0.01);
-        click(&mut s, 507., 286.);
+        click(&mut s, 513., 286.);
         assert_eq!(s.mixer.gain(Source::Terminal), 50);
         click(&mut s, 822., 286.);
         assert_eq!(s.mixer.gain(Source::Terminal), 0);

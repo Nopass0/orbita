@@ -34,11 +34,20 @@ use crate::icons::Icon;
 use crate::input::{FrameInput, Key};
 use crate::math;
 use crate::system::SystemPort;
-use crate::tokens::{self, AccentChoice, ThemeMode, motion, radius, text};
+use crate::tokens::{self, AccentChoice, ThemeMode, motion, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
 mod dock;
+pub(crate) mod skin;
+
+/// Read-only sources of the bundled shell design, installed in the system volume.
+pub const SHELL_RESOURCES: [(&str, &str); 4] = [
+    ("/system/ui/shell/v1/layout.html", skin::HTML),
+    ("/system/ui/shell/v1/style.css", skin::CSS),
+    ("/system/ui/settings/v1/layout.html", skin::SETTINGS.html),
+    ("/system/ui/settings/v1/style.css", skin::SETTINGS.css),
+];
 mod install;
 mod actions;
 pub(crate) mod locale;
@@ -130,15 +139,15 @@ impl Default for Settings {
             keyboard_layout: crate::input::layout_shortcut::KeyboardLayout::default(),
             layout_shortcut: crate::input::layout_shortcut::LayoutShortcut::default(),
             accent: AccentChoice::Blue,
-            wallpaper: Wallpaper::WallA,
+            wallpaper: Wallpaper::Tide,
             look: Look::default(),
-            show_fps: true,
+            show_fps: false,
             vsync: false,
             dnd: false, quiet_apps: 0, ui_percent: 0,
             volume: 0.62,
             mixer: sound::Mixer::default(),
             bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0,
-            animation_hz: 60, warmth: 0, dock_size: 44, magnify: true, auto_hide: true, custom_wallpaper: false,
+            animation_hz: 60, warmth: 0, dock_size: 54, magnify: true, auto_hide: true, custom_wallpaper: false,
         }
     }
 }
@@ -287,6 +296,7 @@ pub struct LauncherState {
     /// Поле поиска.
     pub search: crate::ui::TextEdit,
     selected: usize,
+    navigated: bool,
     scroll: f32,
     query: String,
 }
@@ -315,6 +325,7 @@ pub struct Desktop {
     pub settings: Settings,
     /// Stereo PCM producer for an attached audio driver.
     pub audio: sound::Audio,
+    wallpaper_mode: ThemeMode,
     defer_wallpaper: bool,
     bitmap_wallpaper: wallpaper::BitmapCache,
     custom: Option<profile::Background>,
@@ -327,6 +338,7 @@ pub struct Desktop {
     /// Окна; последний — верхний.
     pub windows: Vec<Window>,
     next_id: u64,
+    skin: skin::Skin,
     dock: dock::Dock,
     /// Окно в фокусе.
     pub focused: Option<u64>,
@@ -347,6 +359,8 @@ pub struct Desktop {
     pub toasts: Vec<u64>,
     install: Option<install::Job>,
     notice_scroll: f32,
+    notice_drag: Option<(u64, Vec2)>,
+    last_warmth: u8,
     next_notice: u64,
     screenshot_notice_save: bool,
     pending_screenshot_save: Option<u64>,
@@ -368,6 +382,39 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// Decode the chosen wallpaper once before handing later selections to a worker.
+    pub fn prepare_initial_background(&mut self) {
+        self.follow_wallpaper_mode();
+        if !self.settings.custom_wallpaper {
+            self.bitmap_wallpaper.select(&mut self.settings.wallpaper);
+        }
+    }
+
+    fn follow_wallpaper_mode(&mut self) {
+        if self.wallpaper_mode != self.settings.mode {
+            self.wallpaper_mode = self.settings.mode;
+            if !self.settings.custom_wallpaper && matches!(self.settings.wallpaper, Wallpaper::Tide | Wallpaper::TideDay) {
+                self.settings.wallpaper = if self.settings.mode == ThemeMode::Light {
+                    Wallpaper::TideDay
+                } else {
+                    Wallpaper::Tide
+                };
+            }
+        }
+    }
+
+    /// Restore the saved choice after the theme. A light desktop with an
+    /// explicitly selected evening wallpaper stays that way across reboot.
+    pub fn restore_wallpaper(&mut self, preset: Wallpaper) {
+        self.settings.wallpaper = preset;
+        self.wallpaper_mode = self.settings.mode;
+    }
+
+    /// Whether the requested preset needs a worker to decode an image.
+    pub fn wallpaper_needs_decode(&self) -> bool {
+        !self.bitmap_wallpaper.is_ready(self.settings.wallpaper)
+    }
+
     /// Returns the committed background preset, not a pending settings request.
     pub fn committed_wallpaper(&self) -> Wallpaper {
         self.bitmap_wallpaper.committed()
@@ -416,11 +463,15 @@ impl Desktop {
         }
         let mut ui = Ui::new();
         ui.app_icons.restore(sys.as_mut());
+        ui.settings_design = skin::SETTINGS.load(sys.as_mut()).unwrap_or(ui.settings_design);
+        let skin = skin::Skin::load(sys.as_mut());
+        let dock = dock::Dock::from_skin(&skin.dock);
         Desktop {
             ui,
             sys,
             settings: Settings::default(),
             audio: sound::Audio::default(),
+            wallpaper_mode: ThemeMode::Dark,
             defer_wallpaper: false,
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
             custom: None, palette: profile::Palette::default(),
@@ -429,16 +480,16 @@ impl Desktop {
             wanted_installed_preference: None,
             windows: Vec::new(),
             next_id: 1,
-            dock: dock::Dock::default(),
+            skin, dock,
             focused: None,
             phone: None, scale_trial: None,
-            launcher: LauncherState { open: false, search: crate::ui::TextEdit::default(), selected: 0, scroll: 0., query: String::new() },
+            launcher: LauncherState { open: false, search: crate::ui::TextEdit::default(), selected: 0, navigated: false, scroll: 0., query: String::new() },
             center_open: false,
             calendar: false, last_cursor: CursorKind::Arrow,
             photos, file_menu: None, file_tags: Default::default(),
             notices: Vec::new(),
             toasts: Vec::new(),
-            install: None, notice_scroll: 0.,
+            install: None, notice_scroll: 0., notice_drag: None, last_warmth:45,
             next_notice: 1,
             screenshot_notice_save: false,
             pending_screenshot_save: None,
@@ -791,6 +842,8 @@ impl Desktop {
         self.draw_windows();
 
         // 4. Верхняя панель и док.
+        self.dock.load(self.sys.as_mut());
+        dock::perform_menu(self);
         chrome::topbar(self);
         if !self.settings.bottom { chrome::dock(self); }
         chrome::calendar(self);
@@ -804,6 +857,7 @@ impl Desktop {
         self.ui.draw_popup();
         self.ui.draw_tooltip();
         if self.phone.is_none() { chrome::intro(self); }
+        self.follow_wallpaper_mode();
 
         // 6. Запросы приложений.
         let reqs = core::mem::take(&mut self.requests);
@@ -825,6 +879,8 @@ impl Desktop {
                         self.close(f);
                     }
                 }
+                Request::ShellDesign(action) => self.shell_design(action),
+                Request::SettingsDesign(action) => self.settings_design(action),
                 Request::Saved(path) => self.reload_saved(&path),
                 Request::ViewDesign { edit } => self.design_action(edit),
                 Request::Icon(kind, path) => {
@@ -987,6 +1043,7 @@ impl Desktop {
         if self.launcher.open {
             self.launcher.search = crate::ui::TextEdit::default();
             self.launcher.selected = 0;
+            self.launcher.navigated = false;
             self.launcher.scroll = 0.;
             self.launcher.query.clear();
             self.ui.focus = Some(id("launcher-search"));
@@ -1029,7 +1086,8 @@ impl Desktop {
         let max_t = self.ui.anim(win_key(wid, 2), if maximized { 1.0 } else { 0.0 }, motion::BASE + 0.08, Ease::Out);
         let normal = self.windows[idx].rect;
         let r = normal.lerp(&work, max_t);
-        let rad = radius::XL * (1.0 - max_t);
+        let skin = self.skin.style;
+        let rad = skin.window_radius * (1.0 - max_t);
         let t = self.ui.theme;
 
         // Слой ввода: окно целиком + полоса для изменения размера.
@@ -1052,20 +1110,18 @@ impl Desktop {
         };
         let fa = self.ui.anim(win_key(wid, 4), if focused { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
         let mut style = self.ui.menu_style();
-        style.border = t.stroke_subtle;
-        style.fill = t.glass_fill.mix(t.glass_fill_strong, fa);
-        style.saturate = 1.0 + 0.8 * fa;
-        if let Some(bg) = self.windows[idx].app.tinted_bg(&self.ui) {
-            style.fill = bg;
-        }
+        style.border = t.stroke_subtle.mix(t.stroke_default, fa);
+        let background = self.windows[idx].app.tinted_bg(&self.ui)
+            .unwrap_or_else(|| t.surface_raised.mix(t.surface_base, 0.69 + fa * 0.31));
+        style.fill = background.with_alpha(skin.window_opacity);
+        style.saturate = 1.04 + 0.12 * fa;
         let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
         if max_t < 0.999 {
             self.ui.p.glass(r, rad, &style, &[shadow]);
         } else {
             style.border = Color::TRANSPARENT;
-            if self.windows[idx].app.tinted_bg(&self.ui).is_none() {
-                style.fill = t.glass_fill_strong.mix(t.surface_base, 0.25);
-            }
+            style.fill = background.with_alpha(1.);
+            style.noise = 0.;
             self.ui.p.glass(r, 0.0, &style, &[]);
         }
 
@@ -1073,30 +1129,35 @@ impl Desktop {
         let (bar, body) = r.split_top(WINDOW_BAR_H);
         let title = self.ui.locale.window(&self.windows[idx].app, self.settings.language);
         let kind = self.windows[idx].app.kind();
-        let mut tx = bar.x + 16.0;
-        self.ui.icon(kind.glyph(), Rect::new(tx, bar.y + (bar.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
-        tx += 26.0;
-        let title_color = t.ink_muted.mix(t.ink, fa);
-        let tw = self.ui.p.measure(&text::TITLE_SM, &title);
-        self.ui.p.text_in(Rect::new(tx, bar.y, math::min(tw + 4.0, bar.w * 0.4), bar.h), &text::TITLE_SM, &title, title_color, 0.0);
-
-        // Кнопки окна.
-        let ctrl_w = 36.0 * 3.0 + 4.0;
-        let cx = bar.right() - 8.0 - ctrl_w;
-        let cy = bar.y + (bar.h - 30.0) * 0.5;
         let base = win_key(wid, 10);
-        // В развёрнутом виде кнопки окна живут в верхней панели (макет
-        // FullscreenX) — в самом окне их не дублируем.
+        let gap = if skin.dots { 25. } else { 38. };
+        let ctrl_w = if max_t < 0.5 { gap * self.skin.window.len() as f32 + 10. } else { 0. };
+        let start = if skin.left { bar.x + ctrl_w } else { bar.x };
+        let cx = if skin.left { bar.right() - 8. } else { bar.right() - ctrl_w };
+        let mut tx = start + 16.;
+        if cx - tx > 90. {
+            let slot = Rect::new(tx, bar.center().y - 10., 20., 20.);
+            if !crate::apps::icon_pack::paint(&mut self.ui,kind,slot,kind.glyph()) {
+                self.ui.icon(kind.glyph(),slot,t.ink_muted);
+            }
+            tx += 29.;
+        }
+        let title_color = t.ink_muted.mix(t.ink, fa);
+        let limit = (cx - tx - 10.).max(0.).min(bar.w * 0.4);
+        let title = self.ui.p.ellipsize(&text::TITLE_SM, &title, limit);
+        let tw = self.ui.p.measure(&text::TITLE_SM, &title);
+        self.ui.p.text_in(Rect::new(tx, bar.y, tw + 4., bar.h), &text::TITLE_SM, &title, title_color, 0.0);
+
+        // Use the same action identities across layouts and window states.
         if max_t < 0.5 {
-            if window_controls::button(&mut self.ui, id2(base, 1), Rect::new(cx, cy, 36.0, 30.0), Icon::IMinus).clicked {
-                self.set_minimized(wid, true);
-            }
-            let max_icon = if maximized { Icon::IRestore } else { Icon::IMax };
-            if window_controls::button(&mut self.ui, id2(base, 2), Rect::new(cx + 38.0, cy, 36.0, 30.0), max_icon).clicked {
-                self.toggle_maximize(wid);
-            }
-            if window_controls::button(&mut self.ui, id2(base, 3), Rect::new(cx + 76.0, cy, 36.0, 30.0), Icon::IClose).clicked {
-                self.close(wid);
+            let x = if skin.left { bar.x + 10. } else { cx };
+            if let Some(action) = window_controls::group(&mut self.ui, base, &self.skin.window,
+                Rect::new(x, bar.center().y - 15., gap, 30.), skin.dots, maximized) {
+                match action {
+                    0 => self.set_minimized(wid, true),
+                    1 => self.toggle_maximize(wid),
+                    _ => self.close(wid),
+                }
             }
         }
 
@@ -1113,7 +1174,7 @@ impl Desktop {
         // Перетаскивание за заголовок (двойной клик — развернуть).
         let drag_id = id2(base, 4);
         let drag_right = extra.filter(|r| r.w > 0.0).map_or(cx - 4.0, |r| r.x);
-        let drag_area = Rect::new(bar.x, bar.y, (drag_right - bar.x).max(0.0), bar.h);
+        let drag_area = Rect::new(start, bar.y, (drag_right - start).max(0.0), bar.h);
         let mut prev = self.windows[idx].drag_prev;
         let resp = self.ui.drag_area(drag_id, drag_area, &mut prev);
         self.windows[idx].drag_prev = prev;

@@ -229,7 +229,13 @@ impl TerminalApp {
             "ui" => {
                 match rest {
                     "edit" | "reload" => requests.push(Request::ViewDesign { edit: rest == "edit" }),
-                    _ => self.lines.push(Line { text: "ui edit | ui reload".into(), tone: Tone::Error, cwd: String::new() }),
+                    "settings edit" => requests.push(Request::SettingsDesign(super::ShellDesign::Edit)),
+                    "settings reload" => requests.push(Request::SettingsDesign(super::ShellDesign::Reload)),
+                    "settings reset" => requests.push(Request::SettingsDesign(super::ShellDesign::Reset)),
+                    "shell edit" => requests.push(Request::ShellDesign(super::ShellDesign::Edit)),
+                    "shell reload" => requests.push(Request::ShellDesign(super::ShellDesign::Reload)),
+                    "shell reset" => requests.push(Request::ShellDesign(super::ShellDesign::Reset)),
+                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
                 }
                 return;
             }
@@ -847,6 +853,33 @@ mod tests {
         term.run("locale load de-DE", &mut sys, &mut settings, &mut requests);
         assert_eq!(requests, [Request::Locale("load de-DE".into())]);
         assert_eq!(settings.keyboard_layout, layout);
+    }
+
+    #[test]
+    fn interface_commands_keep_view_shell_and_settings_isolated() {
+        use crate::apps::ShellDesign::{Edit, Reload, Reset};
+        let mut sys = ShellPort::demo("test", "gpu");
+        let mut term = TerminalApp::new(&mut sys);
+        let mut settings = Settings::default();
+        let mut requests = Vec::new();
+        for (cmd, request) in [
+            ("ui edit", Request::ViewDesign { edit: true }),
+            ("ui reload", Request::ViewDesign { edit: false }),
+            ("ui shell edit", Request::ShellDesign(Edit)),
+            ("ui shell reload", Request::ShellDesign(Reload)),
+            ("ui shell reset", Request::ShellDesign(Reset)),
+            ("ui settings edit", Request::SettingsDesign(Edit)),
+            ("ui settings reload", Request::SettingsDesign(Reload)),
+            ("ui settings reset", Request::SettingsDesign(Reset)),
+        ] {
+            term.run(cmd, &mut sys, &mut settings, &mut requests);
+            assert_eq!(requests, [request], "{cmd}");
+            requests.clear();
+        }
+        for cmd in ["ui reset", "ui shell edit extra", "ui settings exec"] {
+            term.run(cmd, &mut sys, &mut settings, &mut requests);
+            assert!(requests.is_empty());
+        }
     }
 
     #[test]

@@ -68,8 +68,8 @@ impl AppKind {
         [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Browser, AppKind::Video, AppKind::Packages];
 
     /// Постоянные кнопки дока в их обычном порядке.
-    pub const DOCK: [AppKind; 6] =
-        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings];
+    pub const DOCK: [AppKind; 8] =
+        [AppKind::About, AppKind::Files, AppKind::Browser, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Packages, AppKind::Settings];
 
     /// Название (существительное, как требует дизайн-система).
     ///
@@ -234,6 +234,17 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
     }
 }
 
+/// Explicit operations on the user's shell theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellDesign {
+    /// Open editable copies of both documents.
+    Edit,
+    /// Apply both draft files together.
+    Reload,
+    /// Switch to the installed resources, keeping both drafts.
+    Reset,
+}
+
 /// Запрос приложения к оболочке.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -249,6 +260,10 @@ pub enum Request {
     /// Export or reload the layout of the frontmost native process window.
     ViewDesign { /// Open the exported HTML and CSS in the editor.
         edit: bool },
+    /// Change the desktop and phone layout.
+    ShellDesign(ShellDesign),
+    /// Edit, reload or reset the settings navigation and appearance resources.
+    SettingsDesign(ShellDesign),
     /// A successful local text editor save, never a network download.
     Saved(String),
     /// Set one application icon using an explicit local file.
@@ -400,10 +415,10 @@ impl App {
         }
     }
 
-    /// Фон окна: терминал — `term-bg` 72%, остальные — плотное стекло.
+    /// The terminal uses its own background hue. Opacity belongs to the shell.
     pub fn tinted_bg(&self, ui: &Ui) -> Option<Color> {
         match self {
-            App::Terminal(_) => Some(ui.theme.term_bg.percent(0.72)),
+            App::Terminal(_) => Some(ui.theme.term_bg),
             _ => None,
         }
     }

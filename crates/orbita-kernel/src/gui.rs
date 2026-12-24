@@ -241,6 +241,12 @@ impl SystemPort for KernelPort {
         unsafe { (*self.k.fs).read_file_path(path).map_err(|e| format!("{e:?}")) }
     }
 
+    fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        let meta = unsafe { (*self.k.fs).stat_path(path).ok()? };
+        if meta.is_directory() || meta.size_bytes > limit as u64 { return None; }
+        self.read_file(path).ok()
+    }
+
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
         let fs = unsafe { &mut *self.k.fs };
         fs.replace_file_path(path, data).map_err(|e| format!("{e:?}"))
@@ -307,6 +313,14 @@ impl SystemPort for KernelPort {
 /// папке лежит скрытый `.keep`. Существующие файлы не перезаписываются,
 /// поэтому изменения пользователя переживают перезагрузку.
 fn seed_home(fs: &mut MemoryVolume) {
+    for (path, content) in orbita_ui::shell::SHELL_RESOURCES {
+        if let Some((folder, _)) = path.rsplit_once('/') {
+            let _ = fs.create_dir_all(folder);
+        }
+        if fs.read_file_path(path).is_err() {
+            let _ = fs.create_file_path(path, content.as_bytes());
+        }
+    }
     for d in ["Проекты", "Документы", "Загрузки", "Изображения", "Рабочий стол"] {
         let dir = format!("/home/user/{d}");
         let _ = fs.create_dir_all(&dir);
@@ -831,7 +845,7 @@ pub(crate) fn run(
                 .and_then(|bytes| wallpaper_preference::decode(&bytes))
             {
                 // Keep this a request: the renderer still verifies the bundled image.
-                desktop.settings.wallpaper = wallpaper;
+                desktop.restore_wallpaper(wallpaper);
             }
         }
     }
@@ -885,18 +899,9 @@ pub(crate) fn run(
     let (mut width, mut height) = if gpu.is_some() { virgl_size } else { None }
         .unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
     let mut soft = SoftRenderer::new(width, height);
-    if gpu.is_none() && (width, height) == (1920, 1080) && ui_scale(width, height) == 1.0 {
-        use orbita_ui::{shell::wallpaper, tokens::DARK};
-        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/wallpaper"));
-        let len = width as usize * height as usize * 4;
-        if let Ok(raw) = miniz_oxide::inflate::decompress_to_vec_with_limit(bytes, len) {
-            if raw.len() == len {
-                let key = wallpaper::cache_key(&DARK, wallpaper::Wallpaper::WallA, width, height, true);
-                let pixels = raw.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect();
-                soft.seed_static_cache(key, pixels);
-            }
-        }
-    }
+    // Resolve the initial image before the first frame. No intermediate
+    // procedural background or duplicate boot-size surface is necessary.
+    desktop.prepare_initial_background();
     let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
 
     let mut keys = KeyDecoder::new();
@@ -922,7 +927,7 @@ pub(crate) fn run(
     let mut pacer = orbita_ui::anim::FramePacer::default();
     let mut pointer = None;
     let mut animating = true;
-    let mut pipeline = raster::Pipeline::start(&mut soft, &mut back);
+    let mut pipeline = raster::Pipeline::start(&mut soft, &mut back,width);
     let mut rendered = false;
     let mut playback = playback::Output::new(output, &mut desktop);
     #[cfg(feature = "desktop-job-smoke")]
@@ -1296,15 +1301,23 @@ fn ui_scale(w: u32, h: u32) -> f32 {
 
 /// Копирует повреждённые области заднего буфера в GOP framebuffer.
 fn present_gop(fb: &mut Framebuffer, back: &[u32], width: u32, damage: &[orbita_ui::Rect]) {
+    present_rows(fb,back,width,0,damage);
+}
+
+fn present_rows(fb:&mut Framebuffer,back:&[u32],width:u32,start:usize,damage:&[orbita_ui::Rect]) {
     let info = fb.info;
+    if width==0 {return;}
+    let end=start+back.len()/width as usize;
     let stride_px = info.stride; // UEFI GOP: шаг строки в пикселях
     for r in damage {
         let x0 = r.x.max(0.0) as usize;
-        let y0 = r.y.max(0.0) as usize;
-        let x1 = (r.right() as usize).min(info.width);
-        let y1 = (r.bottom() as usize).min(info.height);
+        let y0 = (r.y as usize).max(start);
+        let x1 = (r.right() as usize).min(info.width).min(width as usize);
+        let y1 = (r.bottom() as usize).min(info.height).min(end);
+        if x1<=x0 { continue; }
         for y in y0..y1 {
-            let src = &back[y * width as usize + x0..y * width as usize + x1];
+            let row=(y-start)*width as usize;
+            let src=&back[row+x0..row+x1];
             unsafe {
                 let dst = (info.base as *mut u32).add(y * stride_px + x0);
                 core::ptr::copy_nonoverlapping(src.as_ptr(), dst, x1 - x0);

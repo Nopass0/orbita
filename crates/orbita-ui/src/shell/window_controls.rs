@@ -48,6 +48,32 @@ pub(super) fn button(ui: &mut Ui, id: Id, bounds: Rect, glyph: Icon) -> Resp {
     response
 }
 
+/// One action per registered button, with independent hover and press states.
+pub(super) fn group(ui: &mut Ui, base: Id, actions: &[usize], slot: Rect, dots: bool, maximized: bool) -> Option<usize> {
+    let mut clicked = None;
+    for (i,&action) in actions.iter().enumerate() {
+        let key = crate::ui::id2(base, action as u64 + 1);
+        let r = Rect::new(slot.x + slot.w * i as f32, slot.y, slot.w - 2., slot.h);
+        let (symbol,color) = match action {
+            0 => (Icon::IMinus,0xffbd38),
+            1 => (if maximized { Icon::IRestore } else { Icon::IMax },0x32c862),
+            _ => (Icon::IClose,0xff625a),
+        };
+        let resp = if dots {
+            let resp = ui.interact(key,r);
+            let k = ui.hover_t(key, resp.hovered || resp.down);
+            let side = if resp.down { 12. } else { 14. + k * 2. };
+            ui.p.rect(r.center_box(side,side),side * 0.5,Paint::Solid(Color::rgb_hex(color)));
+            if k > 0.001 { ui.icon(symbol, r.center_box(11.,11.),Color::BLACK.fade(0.74*k)); }
+            resp
+        } else {
+            button(ui,key,r,symbol)
+        };
+        if resp.clicked { clicked = Some(action); }
+    }
+    clicked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

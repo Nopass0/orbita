@@ -1,0 +1,27 @@
+:root {
+  --dock-radius: 30px;
+  --dock-gap: 14px;
+  --dock-zoom: 26%;
+  --dock-opacity: 44%;
+
+  --panel-opacity: 52%;
+  --window-radius: 20px;
+  --window-opacity: 92%;
+  --window-controls: symbols;
+  --window-side: right;
+
+  --launcher-width: 836px;
+  --launcher-columns: 6;
+  --launcher-icon: 66px;
+  --launcher-radius: 32px;
+  --launcher-opacity: 91%;
+
+  --phone-columns: 4;
+  --phone-icon: 88px;
+  --phone-dock-radius: 46px;
+
+  --center-width: 416px;
+  --center-radius: 28px;
+  --center-opacity: 92%;
+  --toast-width: 364px;
+}

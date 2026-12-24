@@ -589,7 +589,7 @@ impl GpuRenderer {
 
     fn preview_sprite(&mut self, inst: &Instance, photo: &orbita_ui::gfx::PreviewDraw) -> Option<Instance> {
         let [x,y,width,height] = photo.card;
-        if !(1..=384).contains(&width) || !(1..=240).contains(&height) { return None; }
+        if !(1..=1024).contains(&width) || !(1..=640).contains(&height) { return None; }
         let (w,h) = (width as u32,height as u32);
         let key = (photo.identity as u64).wrapping_mul(0x9e3779b97f4a7c15)
             ^ (u64::from(w)<<32) ^ (u64::from(h)<<16) ^ u64::from(photo.radius) ^ 0xdd27877afad48102;
@@ -609,7 +609,7 @@ impl GpuRenderer {
                 let tmp = prepare_sprite_scratch(&mut self.sprites.scratch, &mut fallback, len);
                 tmp.fill(0);
                 let local = [0,0,w as i32,h as i32];
-                if !photo.image.blit_rounded_preview(tmp,(w as usize,h as usize,w as usize),local,local,photo.radius) {
+                if !photo.image.blit_sprite(tmp,(w as usize,h as usize,w as usize),local,local,photo.radius) {
                     return None;
                 }
                 for row in 0..h {
@@ -627,7 +627,7 @@ impl GpuRenderer {
         let mut s = Instance::default();
         s.rect = [x as f32, y as f32, w as f32, h as f32];
         s.uv = [region[0] as f32 * inv, region[1] as f32 * inv, (region[0] + region[2]) as f32 * inv, (region[1] + region[3]) as f32 * inv];
-        s.color0 = [1.0, 1.0, 1.0, 1.0];
+        s.color0 = [1.0, 1.0, 1.0, inst.color0[3]];
         s.params[0] = 3.0;
         s.clip = inst.clip;
         s.extra[0] = inst.extra[0];
@@ -932,7 +932,9 @@ mod tests {
         };
         let first = r.preview_sprite(&Instance::default(), &photo).unwrap();
         photo.card[0] += 42;
-        let second = r.preview_sprite(&Instance::default(), &photo).unwrap();
+        let faded = Instance { color0: [1.,1.,1.,0.42], ..Instance::default() };
+        let second = r.preview_sprite(&faded, &photo).unwrap();
+        assert_eq!(second.color0[3], 0.42);
         assert_eq!(second.uv, first.uv);
         assert_eq!(second.rect[0],42.);
         assert_eq!(r.stats.baked,1);
