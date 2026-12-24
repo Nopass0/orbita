@@ -89,7 +89,7 @@ macro_rules! println {
 /// the boot/shell loop — an application panic no longer hangs the OS
 /// (stage A, roadmap A.7). The ring-0 exec path still spins afterwards
 /// (documented v1 limitation).
-#[cfg(all(not(test), target_os = "none"))]
+#[cfg(all(not(test), target_os = "none", target_arch = "x86_64"))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     crate::abi::stdout_line(&crate::__format(format_args!("app panic: {info}")));
