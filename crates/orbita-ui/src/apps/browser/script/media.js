@@ -185,7 +185,7 @@ class HTMLMediaElement extends Element {
         mediaWrites.delete(this);
         this._cancelPlay("The source changed");
         const active=this.readyState;
-        this._error=this._source=null;
+        this._error=this._source=this._quality=null;
         this._position=this._duration=this._base=this._buffer=this._played=this._width=this._height=0;
         this._playing=this._waiting=this._loading=this._seeking=this._liveReady=false;
         this._muted=true;
@@ -225,10 +225,27 @@ function receiveVideoFrame([key,presentedFrames,presentationTime,pts,width,heigh
     }
     if(!callbacks.size && frameObservers.get(el)===callbacks) frameObservers.delete(el);
 }
+// Snapshots describe native submissions. Calling this API neither starts
+// a frame observer nor wakes a paused player.
+const qualityToken=Symbol();
+class VideoPlaybackQuality {
+    constructor(token,quality) {
+        if(token!==qualityToken) throw TypeError("Illegal constructor");
+        this.creationTime=now;
+        this.droppedVideoFrames=quality?.[2]||0;
+        this.totalVideoFrames=(quality?.[1]||0)+this.droppedVideoFrames;
+        // The decoder rejects damaged pictures before submission.
+        this.corruptedVideoFrames=0;
+        Object.freeze(this);
+    }
+}
 class HTMLVideoElement extends HTMLMediaElement {
     constructor() { super("video"); }
     get videoWidth() { return this._width||0; }
     get videoHeight() { return this._height||0; }
+    getVideoPlaybackQuality() {
+        return new VideoPlaybackQuality(qualityToken,this._quality);
+    }
     requestVideoFrameCallback(fn) {
         if(typeof fn!=="function") throw TypeError("A callback is required");
         let callbacks=frameObservers.get(this);
@@ -265,7 +282,8 @@ for(const name of ["preload","poster","crossOrigin","width","height"]){
         set(v){this.setAttribute(name,v)},configurable:true
     });
 }
-Object.assign(win,{TimeRanges,MediaError,HTMLMediaElement,HTMLVideoElement,HTMLAudioElement,Audio:HTMLAudioElement});
+Object.assign(win,{TimeRanges,MediaError,HTMLMediaElement,HTMLVideoElement,
+    VideoPlaybackQuality,HTMLAudioElement,Audio:HTMLAudioElement});
 function receiveMedia([key,source,width,height,time,duration,buffered,flags,volume,rate=100]) {
     const el=handles.get(key);
     if(!(el instanceof HTMLMediaElement)) return;

@@ -1861,6 +1861,44 @@ fn plyr_video(tracks: Option<&str>, pip: bool) {
 }
 
 #[test]
+fn video_quality_reaches_a_click_without_a_callback_or_idle_wakeups() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tab = start(
+        r#"<button id="read">Read</button><video id="v" src="/test.mov" muted></video>
+        <script>
+        document.querySelector("button").onclick=()=>{
+            const v=document.getElementById("v");
+            const q=v.getVideoPlaybackQuality();
+            if(q.creationTime!==performance.now()) throw Error("stale timestamp");
+            v.removeAttribute("src");
+            const reset=v.getVideoPlaybackQuality();
+            document.title=[q.totalVideoFrames,q.droppedVideoFrames,reset.totalVideoFrames].join("/");
+        };
+        </script>"#,
+    );
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    drain(&mut tab, &mut sys);
+    for _ in 0..4 {
+        frame(&mut tab, &mut sys, &mut ui, 800, None, false);
+        drain(&mut tab, &mut sys);
+    }
+    assert_eq!(tab.resources.loaded_movie().unwrap().2.playback_quality(), (1, 0));
+    let before = sys.workers;
+    for _ in 0..120 {
+        tab.session.now += 16;
+        assert!(!tab.poll(&mut sys));
+    }
+    assert_eq!(sys.workers, before);
+    let point = button(&tab, &ui, "read").center();
+    click(&mut tab, &mut sys, &mut ui, 800, point);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "1/0/0");
+}
+
+#[test]
 fn video_callbacks_observe_only_new_submitted_pictures_and_quarter_speeds() {
     let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut tab = start(
@@ -1868,6 +1906,10 @@ fn video_callbacks_observe_only_new_submitted_pictures_and_quarter_speeds() {
         <script>
         const v=document.getElementById("preview");
         const fail=()=>{throw Error("cancelled callback")};
+        const initial=v.getVideoPlaybackQuality();
+        if(!(initial instanceof VideoPlaybackQuality) || initial.totalVideoFrames ||
+           initial.droppedVideoFrames || initial.corruptedVideoFrames ||
+           initial.creationTime!==performance.now()) throw Error("initial quality");
         v.onloadedmetadata=()=>{
             for (const rate of [0.25,0.5,0.75,1,1.25,1.5,1.75,2]) {
                 v.playbackRate=rate;
@@ -1886,12 +1928,19 @@ fn video_callbacks_observe_only_new_submitted_pictures_and_quarter_speeds() {
                     a.width!==v.videoWidth || a.height!==v.videoHeight ||
                     a.presentationTime>now || a.expectedDisplayTime<a.presentationTime)
                     throw Error("first metadata");
+                const q=v.getVideoPlaybackQuality();
+                if(q.creationTime!==now || q.totalVideoFrames!==1 || q.droppedVideoFrames!==0 ||
+                   !Object.isFrozen(q) || initial.totalVideoFrames!==0) throw Error("first quality");
                 v.cancelVideoFrameCallback(later);
                 document.title="first";
                 v.requestVideoFrameCallback((then,b)=>{
                     if (then<now || b.presentedFrames!==2 ||
                         Math.abs(b.mediaTime-2/12)>0.000001)
                         throw Error("seek should report the frame PTS");
+                    const next=v.getVideoPlaybackQuality();
+                    if(next.creationTime!==then || next.totalVideoFrames!==2 ||
+                       next.droppedVideoFrames!==0 || q.totalVideoFrames!==1)
+                        throw Error("seeking is not a drop");
                     v.preservesPitch=true;
                     document.title="second";
                 });

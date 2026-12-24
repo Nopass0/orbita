@@ -572,6 +572,7 @@ impl Session {
             Option::<bool>::None,
             r.source_reply.take(),
             video_frame,
+            self.media.quality,
         );
         let encoded = serde_json::to_string(&data).map_err(|_| Fault::Capacity)?;
         if encoded.len() > orbita_js::MESSAGE_BYTES {

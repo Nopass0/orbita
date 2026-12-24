@@ -131,8 +131,12 @@ function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
     try { prevented=!el.dispatchEvent(event); }
     finally { mediaGesture=false; }
 }
-function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFrame) {
+function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFrame,quality) {
     now=stamp;
+    if (quality) {
+        const video=handles.get(quality[0]);
+        if (video instanceof HTMLVideoElement) video._quality=quality;
+    }
     if (storage) hydrateStorage(storage,true);
     if (typeof hidden==="boolean" && hidden!==doc.hidden) {
         doc.hidden=hidden;

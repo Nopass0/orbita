@@ -51,6 +51,9 @@ pub(super) struct Monitor {
     url: String,
     position: u32,
     at: u64,
+    // Attached to already-scheduled cycles only. Querying quality must
+    // not turn a page into a subscriber to every submitted frame.
+    pub(super) quality: Option<(u32, u32, u32)>,
     watching: Vec<u32>,
     last_frame: Option<(u32, u32, u64, u64)>,
 }
@@ -94,7 +97,12 @@ impl Monitor {
         self.previous = None;
     }
     pub fn report(&mut self, r: &Resources, now: u64) -> Option<[Report; 1]> {
+        self.quality = None;
         let (key, url, state, position) = if let Some((key, url, clip)) = r.loaded_movie() {
+            if !clip.audio_only() {
+                let (shown, dropped) = clip.playback_quality();
+                self.quality = Some((key, shown, dropped));
+            }
             (
                 key,
                 url,

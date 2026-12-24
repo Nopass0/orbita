@@ -31,6 +31,9 @@ pub struct Embedded {
 struct Submission {
     image: usize,
     count: u32,
+    // Ordinals are comparable only within a continuous decode sequence.
+    index: Option<u32>,
+    dropped: u32,
     at_ms: u64,
     pts_us: u64,
 }
@@ -221,20 +224,56 @@ impl Embedded {
             .map(|s| (s.count, s.at_ms, s.pts_us))
     }
 
+    /// Counts for the current source, independent of JS callback frequency.
+    pub(in crate::apps) fn playback_quality(&self) -> (u32, u32) {
+        self.submitted
+            .as_ref()
+            .map_or((0, 0), |s| (s.count, s.dropped))
+    }
+
+    // Seeking, looping or replacing a decoder changes which ordinal is due
+    // next. Keep the source totals, but never bill a seek as missed frames.
+    fn break_frame_sequence(&mut self) {
+        if let Some(frame) = &mut self.submitted {
+            frame.index = None;
+        }
+    }
+
     fn present(&mut self, ui: &mut Ui, scope: u64, r: Rect) {
         self.player.draw(ui, scope, r, false);
         let Some(picture) = &self.player.picture else {
             return;
         };
-        let previous = self.submitted.as_ref();
         let pts = self.buffer.origin() + self.player.movie.time(picture.index);
         let pts_us = (pts * 1_000_000. + 0.5) as u64;
-        if previous.is_some_and(|frame| frame.image == picture.identity && frame.pts_us == pts_us) {
-            return;
-        }
+        let index = picture.index as u32;
+        let (count, dropped) = if let Some(frame) = &mut self.submitted {
+            if frame.image == picture.identity && frame.pts_us == pts_us {
+                // A same-frame seek can complete without a new image. Do
+                // not re-arm a stale thumbnail awaiting an async decoder.
+                if frame.index.is_none()
+                    && self.buffer.waiting.is_none()
+                    && self.player.movie.at(self.player.position) == picture.index
+                {
+                    frame.index = Some(index);
+                }
+                return;
+            }
+            let missed = frame
+                .index
+                .map_or(0, |last| index.saturating_sub(last).saturating_sub(1));
+            (
+                frame.count.saturating_add(1),
+                frame.dropped.saturating_add(missed),
+            )
+        } else {
+            (1, 0)
+        };
         self.submitted = Some(Submission {
             image: picture.identity,
-            count: previous.map_or(1, |frame| frame.count.saturating_add(1)),
+            count,
+            index: Some(index),
+            dropped,
             at_ms: (ui.now * 1000.) as u64,
             pts_us,
         });
@@ -358,6 +397,51 @@ mod tests {
         draw(&mut clip, 48.);
         assert_eq!(clip.presented_frame(), Some((3, 46000, 0)));
         assert_eq!(clip.position(), 0.);
+    }
+
+    #[test]
+    fn quality_counts_unsubmitted_frames_but_not_seeks_or_loops() {
+        let mut clip = Embedded::parse(super::super::avi::DEMO.to_vec()).unwrap();
+        let mut ui = Ui::new();
+        let mut show = |clip: &mut Embedded, time| {
+            ui.begin(&FrameInput {
+                width: 640,
+                height: 480,
+                scale: 1.,
+                time,
+                ..Default::default()
+            });
+            assert!(clip.draw(&mut ui, 13, Rect::new(0., 0., 384., 216.)));
+            ui.end();
+        };
+        let one_second = clip.player.movie.at(1.) as u32;
+        assert!(one_second > 1);
+        assert_eq!(clip.playback_quality(), (0, 0));
+        show(&mut clip, 1.);
+        clip.seek(0.);
+        clip.play();
+        show(&mut clip, 2.);
+        assert_eq!(clip.playback_quality(), (1, 0));
+        show(&mut clip, 3.);
+        let missed = one_second - 1;
+        assert_eq!(clip.playback_quality(), (2, missed));
+        clip.pause();
+        clip.seek(0.);
+        show(&mut clip, 4.);
+        clip.seek(1.);
+        show(&mut clip, 5.);
+        show(&mut clip, 6.);
+        assert_eq!(clip.playback_quality(), (4, missed));
+        clip.seek(0.);
+        clip.set_loop(true);
+        clip.play();
+        show(&mut clip, 7.);
+        let after_loop = 7. + clip.duration() + 1.;
+        show(&mut clip, after_loop);
+        assert_eq!(clip.playback_quality(), (6, missed));
+        clip.freeze();
+        show(&mut clip, after_loop + 60.);
+        assert_eq!(clip.playback_quality(), (6, missed));
     }
 
     #[test]

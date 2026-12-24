@@ -287,7 +287,7 @@ def exercise(qmp, out, root, reader, server, mobile):
     if server.frames:
         wait("rate")
         wait("frame")
-        print("verified 1.25x ratechange and submitted frame at 1.0s", flush=True)
+        print("verified 1.25x ratechange, submitted frame at 1.0s and zero drops across seek", flush=True)
     second = shot("seek")
     video["verify_frame"](second, locate(second), 6)
     wav = root / "guest.wav"
@@ -331,7 +331,7 @@ def main():
     parser.add_argument("--pip", action="store_true",
                         help="verify the embedded picture detaches before normal playback")
     parser.add_argument("--frames", action="store_true",
-                        help="check a frame callback and quarter-step speed after seeking")
+                        help="check frame callback, playback quality and quarter-step speed after seeking")
     parser.add_argument("--no-preserve-pitch", action="store_false", dest="preserve_pitch",
                         help="with --frames, opt out of pitch correction in the page")
     parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "webm", "webm-paired"),

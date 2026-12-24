@@ -116,6 +116,7 @@ impl Embedded {
         player.preserve_pitch = self.player.preserve_pitch;
         player.seek(at);
         self.freeze();
+        self.break_frame_sequence();
         self.buffer = Buffer {
             repeat,
             ..Buffer::default()
@@ -203,6 +204,7 @@ impl Embedded {
         }
         if resync {
             self.freeze();
+            self.break_frame_sequence();
             let mut player = Player::new(movie.clone());
             player.speed = self.player.speed;
             player.preserve_pitch = self.player.preserve_pitch;
@@ -253,6 +255,7 @@ impl Embedded {
         let start = self.buffer.spans.first().map_or(0., |s| s.at);
         let target = seconds.clamp(start, self.duration());
         self.freeze();
+        self.break_frame_sequence();
         if target >= self.buffered() && self.loading() {
             // A seek to the right edge of a full live window must free
             // old groups even when the last painted frame was in group 0.
@@ -287,6 +290,9 @@ impl Embedded {
         self.player.tick(now, false);
         if self.player.revision != revision {
             self.binding = None;
+            if self.player.repeat {
+                self.break_frame_sequence();
+            }
         }
         if before && !self.player.playing && !complete {
             let end = self.buffered();

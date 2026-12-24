@@ -10,7 +10,10 @@ clip.addEventListener("seeking", () => {
     const cancelled = clip.requestVideoFrameCallback(() => { cancelledRan = true; });
     clip.cancelVideoFrameCallback(cancelled);
     clip.requestVideoFrameCallback((now, frame) => {
+        const quality = clip.getVideoPlaybackQuality();
         if (!cancelledRan && clip.preservesPitch === keepSourcePitch &&
+            quality instanceof VideoPlaybackQuality && quality.creationTime === now &&
+            quality.totalVideoFrames === frame.presentedFrames && quality.droppedVideoFrames === 0 &&
             frame.mediaTime === 1 && frame.presentedFrames > 1 &&
             frame.width === 96 && frame.height === 64 &&
             frame.presentationTime <= now && frame.expectedDisplayTime >= frame.presentationTime) {
