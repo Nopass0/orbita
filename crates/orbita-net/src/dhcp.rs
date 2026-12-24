@@ -75,6 +75,8 @@ pub struct DhcpMessage {
     pub router: Option<Ipv4Address>,
     /// Recursive IPv4 name servers from option 6, in preference order.
     pub dns_servers: Vec<Ipv4Address>,
+    /// Link MTU from option 26, bounded by the Ethernet adapter when applied.
+    pub interface_mtu: Option<u16>,
     /// Subnet mask (option 1).
     pub subnet_mask: Option<Ipv4Address>,
 }
@@ -94,7 +96,7 @@ pub fn build_message(
 ) -> Option<usize> {
     const BASE: usize = 240; // BOOTP header + magic cookie
     let optional = 6 * (usize::from(requested_ip.is_some()) + usize::from(server_id.is_some()));
-    if out.len() < BASE + 9 + optional {
+    if out.len() < BASE + 10 + optional {
         return None;
     }
     out[..BASE].fill(0);
@@ -124,9 +126,9 @@ pub fn build_message(
         out[at + 2..at + 6].copy_from_slice(&server.0);
         at += 6;
     }
-    // Option 55: parameter request list (mask, router and DNS servers).
-    out[at..at + 5].copy_from_slice(&[55, 3, 1, 3, 6]);
-    at += 5;
+    // Option 55: request mask, router, DNS servers and interface MTU.
+    out[at..at + 6].copy_from_slice(&[55, 4, 1, 3, 6, 26]);
+    at += 6;
     // End marker + padding.
     out[at] = 255;
     at += 1;
@@ -155,6 +157,7 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
     let mut router = None;
     let mut dns_servers = Vec::new();
     let mut mask = None;
+    let mut interface_mtu = None;
     let mut at = 240usize;
     loop {
         let kind = *data.get(at)?;
@@ -190,6 +193,10 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
                     }
                 }
             }
+            (26, 2) => {
+                let mtu = u16::from_be_bytes([value[0], value[1]]);
+                if mtu >= 68 { interface_mtu = Some(mtu); }
+            }
             (1, 4) => mask = Some(Ipv4Address::new([value[0], value[1], value[2], value[3]])),
             _ => {}
         }
@@ -204,6 +211,7 @@ pub fn parse_message(data: &[u8], want_transaction: TransactionId) -> Option<Dhc
         rebind_seconds: rebind,
         router,
         dns_servers,
+        interface_mtu,
         subnet_mask: mask,
     })
 }
@@ -238,6 +246,8 @@ pub enum DhcpAction {
         router: Option<Ipv4Address>,
         /// Recursive IPv4 DNS servers confirmed by the DHCPACK.
         dns_servers: Vec<Ipv4Address>,
+        /// Interface MTU confirmed by the DHCPACK.
+        interface_mtu: Option<u16>,
         subnet_mask: Option<Ipv4Address>,
         lease_seconds: Option<u32>,
         /// Requested renewal delay in seconds.
@@ -354,6 +364,7 @@ impl DhcpClient {
                     address,
                     router: message.router.filter(|ip| usable(*ip)),
                     dns_servers: message.dns_servers.clone(),
+                    interface_mtu: message.interface_mtu,
                     subnet_mask: message.subnet_mask,
                     lease_seconds: message.lease_seconds,
                     renewal_seconds: message.renewal_seconds,
@@ -439,7 +450,7 @@ mod tests {
         assert_eq!(out[0], 1);
         assert_eq!(&out[236..240], &[0x63, 0x82, 0x53, 0x63]);
         assert_eq!(&out[28..34], &[1, 2, 3, 4, 5, 6]);
-        assert!(out[..len].windows(5).any(|v| v == [55, 3, 1, 3, 6]));
+        assert!(out[..len].windows(6).any(|v| v == [55, 4, 1, 3, 6, 26]));
     }
 
     #[test]

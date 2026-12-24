@@ -20,7 +20,7 @@ pub const UDP6: usize = 1usize << 30;
 const HEADER_LEN: usize = 40;
 const UDP_HEADER_LEN: usize = 8;
 const TCP_HEADER_LEN: usize = 20;
-const MAX_PAYLOAD: usize = 1500 - HEADER_LEN - TCP_HEADER_LEN;
+const MAX_PAYLOAD: usize = super::ETHERNET_MTU as usize - HEADER_LEN - TCP_HEADER_LEN;
 
 /// One received IPv6 UDP datagram.
 #[derive(Debug, Clone)]
@@ -1383,6 +1383,7 @@ impl super::NetworkStack {
                     return false;
                 };
                 let mut router_mac = None;
+                let mut link_mtu = None;
                 let mut global = None;
                 let mut rdnss = Vec::new();
                 let mut position = 16;
@@ -1404,6 +1405,18 @@ impl super::NetworkStack {
                             address[8..].copy_from_slice(&link.octets()[8..]);
                         }
                         global = Some((Ipv6Addr::from(address), 64));
+                    } else if kind == 5 && length == 8 {
+                        // RFC 4861: ignore values below the IPv6 minimum
+                        // or larger than the physical interface supports.
+                        let mtu = u32::from_be_bytes([
+                            body[position + 4],
+                            body[position + 5],
+                            body[position + 6],
+                            body[position + 7],
+                        ]);
+                        if (1280..=u32::from(super::ETHERNET_MTU)).contains(&mtu) {
+                            link_mtu = Some(mtu as u16);
+                        }
                     } else if kind == 25 && length >= 24 {
                         let lifetime = u32::from_be_bytes([
                             body[position + 4],
@@ -1422,6 +1435,12 @@ impl super::NetworkStack {
                         }
                     }
                     position += length;
+                }
+                if position != body.len() {
+                    return false;
+                }
+                if let Some(mtu) = link_mtu {
+                    self.interfaces[index].ipv6_mtu = mtu;
                 }
                 if let Some(mac) = router_mac {
                     self.learn_neighbor(source, mac);
@@ -1547,6 +1566,13 @@ impl super::NetworkStack {
         let window = self.tcp[id].window();
         let ttl = self.tcp[id].ttl;
         let mut segment = [0u8; TCP_HEADER_LEN + MAX_PAYLOAD];
+        let mss = if plan.flags.has(crate::tcp::TcpFlags::SYN) {
+            self.interfaces.iter()
+                .find(|i| i.up && i.kind == super::InterfaceKind::Ethernet &&
+                    (local.is_unspecified() || i.link_local == Some(local)
+                        || i.ipv6_global.is_some_and(|(ip, _)| ip == local)))
+                .map(|i| i.ipv6_mtu.clamp(1280, super::ETHERNET_MTU) - 60)
+        } else { None };
         let Some(len) = TcpSegment::encode(
             self.tcp[id].local_port,
             self.tcp[id].remote_port,
@@ -1554,6 +1580,7 @@ impl super::NetworkStack {
             plan.acknowledgment,
             plan.flags,
             window,
+            mss,
             data,
             &mut segment,
         ) else {
@@ -1792,6 +1819,43 @@ mod tests {
         assert_eq!(destination, remote);
         assert_eq!(next, 17);
         assert_eq!(&udp[8..11], b"wan");
+    }
+
+    #[test]
+    fn ipv6_mss_follows_only_valid_mtu_advertisements() {
+        let mut stack = crate::stack::tests::stack_with_nic();
+        let link = stack.ipv6_link_local().unwrap();
+        let router = "fe80::1".parse::<Ipv6Addr>().unwrap();
+        let all_nodes = "ff02::1".parse::<Ipv6Addr>().unwrap();
+        let mac = MacAddress([2, 0, 0, 0, 0, 1]);
+        stack.learn_neighbor(router, mac);
+        for (option, hop, expected) in [
+            (1400u32, 254, 1500u16), (1400, 255, 1400), (9000, 255, 1400),
+            (1279, 255, 1400), (1280, 255, 1280),
+        ] {
+            let mut ra = [0; 24];
+            ra[0] = 134;
+            ra[16..18].copy_from_slice(&[5, 1]);
+            ra[20..24].copy_from_slice(&option.to_be_bytes());
+            let checksum = checksum6(&router, &all_nodes, 58, &ra);
+            ra[2..4].copy_from_slice(&checksum.to_be_bytes());
+            assert_eq!(stack.input6_icmp(router, all_nodes, &ra, hop), hop == 255);
+            assert!(stack.interfaces.iter().all(|i| i.ipv4_mtu == 1500));
+            stack.pending_tx.clear();
+            stack.tcp6_connect(link, router, 443).unwrap();
+            let data = stack.take_tx_frame().unwrap();
+            let frame = EthernetFrame::parse(&data).unwrap();
+            let (source, destination, protocol, _, raw) = parse_ipv6(frame.payload).unwrap();
+            assert_eq!((source, destination, protocol), (link, router, 6));
+            assert_eq!(checksum6(&source, &destination, 6, raw), 0);
+            let syn = TcpSegment::parse_checked(raw).unwrap();
+            assert!(syn.flags.has(crate::tcp::TcpFlags::SYN) && syn.payload.is_empty());
+            assert_eq!(syn.data_offset, 24);
+            assert_eq!(&raw[20..22], &[2, 4]);
+            assert_eq!(&raw[22..24], &(expected - 60).to_be_bytes());
+        }
+        stack.ethernet_carrier(false);
+        assert!(stack.interfaces.iter().all(|i| i.ipv6_mtu == 1500));
     }
 
     #[test]

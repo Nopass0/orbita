@@ -58,6 +58,10 @@ fn observe(frame: &[u8], tx: bool) {
         }
         protocol::TCP => {
             let segment = TcpSegment::parse(payload, ip.source, ip.destination).unwrap();
+            if tx && segment.flags.has(TcpFlags::SYN) {
+                assert_eq!(segment.data_offset, 24);
+                assert_eq!(&payload[20..24], &[2, 4, 5, 180]); // Ethernet MSS 1460
+            }
             if tx && segment.flags.0 == TcpFlags::ACK && segment.payload.is_empty() {
                 ACK_COUNT.set(ACK_COUNT.get() + 1);
             }
@@ -225,4 +229,8 @@ fn guest_driver_dhcp_dns_http_and_private_address_reuse() {
     host.join().unwrap();
     assert_eq!(nic.stats().rx_dropped, 0);
     assert!(DATA_COUNT.get() > 3 && ACK_COUNT.get() > 0);
+    // A missing MSS option used to cap every response at 536 bytes. Allow
+    // short host reads and control packets without requiring exact timing.
+    assert!((537..=1460).contains(&MAX_SEGMENT.get()));
+    assert!(ACK_COUNT.get() <= DATA_COUNT.get() + 24);
 }
