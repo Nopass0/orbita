@@ -103,4 +103,21 @@ mod tests {
     fn escaping_between_utf8_fragments_does_not_join_codepoints() {
         assert_eq!(decode(b"\xe2\x1b[0m\x82\xac\x1bz", 1), "\u{fffd}\u{fffd}\u{fffd}z");
     }
+
+    #[test]
+    fn cancelling_or_finishing_a_control_allows_the_next_stream_to_start_cleanly() {
+        let first = b"A\x1b]ignored\x1aB\x1bPdiscarded\x18C\x1b[31\x1b]unfinished";
+        for size in 1..=first.len() {
+            let mut f = TextFilter::default();
+            let mut result = String::new();
+            for chunk in first.chunks(size) {
+                f.push(chunk, |c| result.push(c));
+            }
+            f.finish(|c| result.push(c));
+            f.finish(|_| panic!("double finish"));
+            f.push("🧪".as_bytes(), |c| result.push(c));
+            assert_eq!(result, "ABC🧪", "{size}");
+        }
+    }
+
 }

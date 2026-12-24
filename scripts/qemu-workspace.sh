@@ -42,6 +42,14 @@ if [[ "${ORBITA_GUI_TERMINAL:-0}" == 1 ]]; then
   args+=(--workspace-terminal-history)
   limit=$((limit + 300))
 fi
+network=(-netdev user,id=orbitanet -device e1000,netdev=orbitanet)
+if [[ "${ORBITA_GUI_NATIVE_TERMINAL_PREVIEW:-0}" == 1 ]]; then
+  args+=(--capture-terminal --terminal-package)
+  network=(-nic none)
+  # Tail/usage/help add real key events and frame observations.
+  # Keep their per-command assertions; budget a longer whole run on TCG.
+  limit=$((limit + 420))
+fi
 timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \
   --qemu "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-512M}" -smp 4 "${keyboard[@]}" \
@@ -50,5 +58,10 @@ timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   -drive "format=raw,if=none,id=orbitapkg,file=$pkg" -device ide-hd,drive=orbitapkg,bus=orbita_ahci.1 \
   -drive "if=pflash,format=raw,readonly=on,file=$code" \
   -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$esp" \
-  -netdev user,id=orbitanet -device e1000,netdev=orbitanet \
+  "${network[@]}" \
   -display none -serial "file:$serial" -no-reboot
+
+
+if [[ "${ORBITA_GUI_NATIVE_TERMINAL_PREVIEW:-0}" == 1 ]]; then
+  "$verifier" verify-terminal-preview-source "$disk"
+fi

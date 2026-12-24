@@ -141,6 +141,7 @@ fn main() {
             } else {
                 assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
                 assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+                assert!(fs.write_file(&mut image, &format!("{DIR}/tail.txt"), b"older\r\nabcdefghij\r\tZ\r\nlive"));
             }
             image.0.sync_all().unwrap();
         }
@@ -296,6 +297,13 @@ fn main() {
             assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
             assert!(fs.read_file(&mut image, SECOND).is_none(), "extra save");
             std::io::stdout().lock().write_all(&png).unwrap();
+        }
+        "verify-terminal-preview-source" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let source = fs.read_file_checked(&mut image, &format!("{DIR}/tail.txt"), 128).unwrap();
+            assert_eq!(source, b"older\r\nabcdefghij\r\tZ\r\nlive");
+            println!("Verified exact source transcript with CR, HT and CRLF after preview");
         }
         "verify" | "verify-editor" | "verify-explorer-pointer" => {
             let mut image = Image(File::open(path).unwrap());

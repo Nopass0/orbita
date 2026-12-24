@@ -36,6 +36,11 @@ jobs:
         run: cargo test --workspace --exclude orbita-kernel
       - name: Exercise upstream library workload on the host
         run: cargo test --locked --manifest-path tests/ports/rust-std/Cargo.toml --bin std-libraries
+      - name: Check bounded terminal transcript preview on the host
+        env:
+          RUSTFLAGS: -D warnings
+          RUSTDOCFLAGS: -D warnings
+        run: cargo test --locked --offline --manifest-path tests/apps/terminal-session-probe/Cargo.toml
 
   kernel-build:
     name: Kernel (x86_64-orbita-uefi)
@@ -165,6 +170,12 @@ jobs:
         with:
           name: orbita-std-smoke-image
           path: target/orbita-std-smoke-pkg.img
+      - name: Package the isolated terminal transcript probe
+        run: cargo run --release --locked -p orbita-build -- pack-all --terminal-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-terminal-smoke-image
+          path: target/orbita-terminal-smoke-pkg.img
 
   docs:
     name: rust-doc (no warnings)
@@ -405,6 +416,17 @@ jobs:
           bash scripts/qemu-workspace.sh target/orbita-esp target/orbita-pkg.img \
             target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/gui-vars.fd \
             target/gui-workflow
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-terminal-smoke-image
+          path: terminal-input
+      - name: Preview the nested transcript with the native terminal package
+        env:
+          ORBITA_GUI_NATIVE_TERMINAL_PREVIEW: "1"
+        run: |
+          bash scripts/qemu-workspace.sh target/orbita-esp terminal-input/orbita-terminal-smoke-pkg.img \
+            target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/gui-vars.fd \
+            target/terminal-preview-proof
       - name: Verify isolated VM addresses and default DHCP behavior
         run: |
           cargo build --release --locked -p orbita-build --example vm_link_role_disk
@@ -435,6 +457,10 @@ jobs:
             target/gui-workflow/workspace-calculator.ppm
             target/gui-workflow/workspace-calculator-history.ppm
             target/gui-workflow/workspace-result.json
+            target/terminal-preview-proof/serial.log
+            target/terminal-preview-proof/native-terminal-preview.ppm
+            target/terminal-preview-proof/native-terminal-preview-failure.ppm
+            target/terminal-preview-proof/workspace-result.json
             target/vm-static-link/*/serial.log
             target/vm-static-link/*/link.pcap
             target/appearance-proof/first.log
