@@ -1,5 +1,6 @@
 //! Local start surface. Tiles consult only the installed design and profile.
 //! Neither typing here nor drawing recent sites contacts a search provider.
+pub(super) mod scenes;
 use super::{Tab, chrome, location, profile};
 use crate::ui::Ui;
 use crate::{
@@ -71,6 +72,20 @@ impl Tab {
         let l = self.language;
         let engines = id2(scope, 0x380);
         let d = cx.ui.views.browser;
+        if let Some(preset) = cx.ui.take_popup_result(id2(scope, 0x739))
+            && d.home_palette
+            && preset <= 4
+            && self.prefs.palette != preset as u8
+            && let Err(err) = self.save_preferences(
+                cx.sys,
+                profile::Preferences {
+                    palette: preset as u8,
+                    ..self.prefs
+                },
+            )
+        {
+            cx.notify(Notice::new("Orbita", &err, Status::Warning));
+        }
         let selector = d.home_engine
             && d.preferences()
                 .any(|i| sdk::BROWSER_PREFERENCES[i] == "engine");
@@ -95,72 +110,12 @@ impl Tab {
         let inset = d.inset + if narrow { 4. } else { 18. };
         let content = area.inset_xy(inset, 0.);
         let width = d.home_width.min(content.w);
-        let paper = d.paper.color(t);
-        match d.background {
-            0 => {
-                ui.p.rect(
-                    area,
-                    0.,
-                    Paint::Linear {
-                        angle: 152.,
-                        c0: paper.mix(t.amb_cyan, 0.20),
-                        c1: paper.mix(t.amb_blue, 0.09),
-                        c2: paper.mix(t.amb_indigo, 0.13),
-                        mid: 0.49,
-                    },
-                );
-                let sky = area.split_top(area.h * 0.76).0;
-                ui.p.rect(
-                    sky,
-                    0.,
-                    Paint::blob(0.98, 0., 0.73, 1., t.amb_rose.with_alpha(0.19), 1.),
-                );
-            }
-            2 => ui.p.rect(
-                area,
-                0.,
-                Paint::linear(170., paper.mix(t.accent, 0.18), paper),
-            ),
-            3 => {
-                // Keep both edges close to the toolbar. The glows are
-                // confined to the upper field and never animate at rest.
-                let wash = area.split_top((area.w * 0.91).min(area.h * 0.94)).0;
-                let blue = t.amb_blue.mix(t.accent, 0.34);
-                ui.p.rect(
-                    wash,
-                    0.,
-                    Paint::Radial {
-                        cx: 0.25,
-                        cy: 0.17,
-                        rx: 0.96,
-                        ry: 0.82,
-                        c0: paper.mix(t.amb_cyan, 0.40),
-                        c1: paper.mix(blue, 0.28),
-                        c2: paper,
-                        mid: 0.51,
-                        end: 1.,
-                    },
-                );
-                let far = wash.split_right(wash.w * 0.82).1;
-                ui.p.rect(
-                    far,
-                    0.,
-                    Paint::Radial {
-                        cx: 0.88,
-                        cy: 0.10,
-                        rx: 0.84,
-                        ry: 0.86,
-                        c0: t.amb_rose.with_alpha(0.26),
-                        c1: t.amb_indigo.with_alpha(0.22),
-                        c2: t.amb_indigo.with_alpha(0.),
-                        mid: 0.53,
-                        end: 1.,
-                    },
-                );
-            }
-            _ => {}
-        }
         ui.push_clip(area, 0.);
+        let colors = scenes::draw(ui, scope, area, self.prefs.palette, self.private, entrance);
+        if self.colors != Some(colors) {
+            self.colors = Some(colors);
+            ui.anims.mark_active();
+        }
         let quick = d.links && self.prefs.shortcuts && d.home.iter().len() > 0;
         let favorite_count = d.favorites.min(self.bookmarks.len());
         let columns = ((width / 152.) as usize)
@@ -193,6 +148,8 @@ impl Tab {
         } else {
             22.
         };
+        let picker = d.home_palette && area.h >= 390. && width >= 224.;
+        let top = if picker { f32::max(top, 64.) } else { top };
         let brand = if area.h < 290. { 0. } else { 86. };
         let tools = if quick { rows as f32 * 96. + 20. } else { 0. };
         let history = if recent {
@@ -204,9 +161,42 @@ impl Tab {
         let bias = ((area.h - height) * 0.37).max(0.);
         let scroll = ui.scroll(id2(scope, 4), area, height, &mut self.scroll);
         let origin = area.y + bias + top - scroll;
+        if picker {
+            scenes::picker(
+                ui,
+                scope,
+                Rect {
+                    y: area.y - scroll,
+                    ..area
+                },
+                l,
+                self.prefs.palette,
+            );
+        }
         let line =
             |y: f32, h: f32| Rect::new(content.center().x - width * 0.5, origin + y, width, h);
-        if brand > 0. {
+        if self.private && brand > 0. {
+            let name = l.text("Инкогнито", "Private browsing");
+            let label = if width < 285. {
+                text::TITLE_MD
+            } else {
+                text::TITLE_LG
+            };
+            let width = ui.p.measure(&label, name) + 40.;
+            let (badge, word) = line(0., 40.).center_box(width, 40.).split_left(40.);
+            ui.icon(Icon::IShield, badge.center_box(27., 27.), t.accent_text);
+            ui.p.text_in(word, &label, name, t.ink, 0.);
+            ui.p.text_in(
+                line(40., 28.),
+                &text::BODY_SM,
+                l.text(
+                    "Без истории. Сохранённые файлы останутся.",
+                    "No history. Saved files stay on disk.",
+                ),
+                t.ink_muted,
+                0.5,
+            );
+        } else if brand > 0. {
             let logo_text = if width < 210. {
                 text::TITLE_LG
             } else {

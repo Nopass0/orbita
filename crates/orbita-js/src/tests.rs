@@ -394,3 +394,178 @@ fn a_split_initial_graph_and_a_bundle_share_one_source_threshold_and_cap() {
     assert_eq!(charge(&[2048; 8]), DOM_FUEL + 12288 * PARSE_FUEL_PER_BYTE);
     assert_eq!(charge(&[MESSAGE_BYTES; 32]), COMPILED_FUEL);
 }
+
+fn park_page(ctx: Realm, pages: usize) -> alloc::boxed::Box<Parked> {
+    let mut state = ctx.park(pages);
+    loop {
+        state = match state {
+            Parking::Pending(builder) => builder.advance(pages),
+            Parking::Unchanged(_) => panic!("idle context unexpectedly resident"),
+            Parking::Complete(image) => return image,
+        };
+    }
+}
+
+#[test]
+fn snapshot_preserves_closures_arrays_jobs_imports_and_the_consumed_random_seed() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    let mut ctx = Realm::with_pool([94; SEED_BYTES], &USED).unwrap();
+    eval(
+        &mut ctx,
+        r#"
+        globalThis.generation = (globalThis.generation || 0)+1;
+        globalThis.counter = (() => { let i=37; return () => ++i })();
+        globalThis.pixels = new Uint8Array(430087);
+        pixels[420000]=121;
+        (async()=>{globalThis.unit = await Promise.resolve('море')})();
+    "#,
+        Mode::Script,
+    )
+    .unwrap();
+    eval(
+        &mut ctx,
+        "export const initial=counter(); globalThis.first=initial",
+        Mode::Module,
+    )
+    .unwrap();
+    assert_eq!(ctx.store.data().left, 0);
+    let memory = ctx.memory.data(&ctx.store).to_vec();
+    let full = ctx.reserved();
+    let image = park_page(ctx, 1);
+    assert_eq!(USED.load(Ordering::Relaxed), image.reserved());
+    assert!(image.reserved() < full / 2);
+    let mut live = image.restore().ok().expect("wake");
+    assert_eq!(live.store.data().left, 0);
+    assert_eq!(live.memory.data(&live.store), memory.as_slice());
+    assert_eq!(
+        eval(
+            &mut live,
+            "[first,counter(),unit,pixels[420000],generation].join()",
+            Mode::Value
+        )
+        .unwrap(),
+        "38,39,море,121,1"
+    );
+    let image = park_page(live, 16);
+    let mut live = image.restore().ok().unwrap();
+    assert_eq!(
+        eval(&mut live, "[counter(),generation].join()", Mode::Value).unwrap(),
+        "40,1"
+    );
+    drop(live);
+    assert_eq!(USED.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn snapshot_rejection_interruption_and_failed_wake_are_lossless() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    let mut ctx = Realm::with_pool([17; SEED_BYTES], &USED).unwrap();
+    let mut status = ctx.start("globalThis.remaining=7", Mode::Script, TIME);
+    assert!(status.is_pending());
+    let Parking::Unchanged(mut ctx) = ctx.park(4) else {
+        panic!("copied an active call")
+    };
+    while status.is_pending() {
+        status = ctx.resume(TIME);
+    }
+    assert!(status.is_ready());
+    let previous = ctx.reserved();
+    let Parking::Pending(part) = ctx.park(1) else {
+        panic!("park should have yielded")
+    };
+    assert!(USED.load(Ordering::Relaxed) > previous);
+    let mut ctx = part.cancel();
+    assert_eq!(USED.load(Ordering::Relaxed), previous);
+    assert_eq!(eval(&mut ctx, "++remaining", Mode::Value).unwrap(), "8");
+    let image = park_page(*ctx, 4);
+    let occupied = (48 << 20) - image.reserved();
+    USED.fetch_add(occupied, Ordering::Relaxed);
+    let retry = image.restore().err().expect("shared limit");
+    USED.fetch_sub(occupied, Ordering::Relaxed);
+    let mut ctx = retry.restore().ok().unwrap();
+    assert_eq!(eval(&mut ctx, "++remaining", Mode::Value).unwrap(), "9");
+    drop(ctx);
+    assert_eq!(USED.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn snapshot_twenty_four_documents_share_a_bounded_pool() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    let mut pages = alloc::vec::Vec::new();
+    let mut full = 0;
+    for i in 0..24 {
+        let mut ctx = Realm::with_pool([1 + i; SEED_BYTES], &USED).unwrap();
+        eval(
+            &mut ctx,
+            &alloc::format!("globalThis.tag='page{}';", i),
+            Mode::Script,
+        )
+        .unwrap();
+        full += ctx.reserved();
+        pages.push(park_page(ctx, 16));
+    }
+    let packed = USED.load(Ordering::Relaxed);
+    assert!(packed < full / 3 && packed < 24 << 20, "{packed}/{full}");
+    for (i, image) in pages.into_iter().enumerate().rev() {
+        let mut ctx = image.restore().ok().unwrap();
+        assert_eq!(
+            eval(&mut ctx, "tag", Mode::Value).unwrap(),
+            alloc::format!("page{i}")
+        );
+    }
+    assert_eq!(USED.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn snapshot_reactor_has_fixed_table_no_start_and_only_stack_pointer_mutable() {
+    fn leb(bytes: &mut &[u8]) -> usize {
+        let mut n = 0;
+        for shift in (0..35).step_by(7) {
+            let b = bytes[0];
+            *bytes = &bytes[1..];
+            n |= usize::from(b & 127) << shift;
+            if b < 128 {
+                return n;
+            }
+        }
+        panic!("expected u32")
+    }
+    let reactor = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
+        include_bytes!("../engine/engine.wasm.zlib"),
+        2 << 20,
+    )
+    .unwrap();
+    let mut bytes = &reactor[8..];
+    let mut found = 0;
+    while !bytes.is_empty() {
+        let id = bytes[0];
+        bytes = &bytes[1..];
+        let length = leb(&mut bytes);
+        let (mut section, rest) = bytes.split_at(length);
+        bytes = rest;
+        match id {
+            4 => {
+                found += 1;
+                assert_eq!(leb(&mut section), 1);
+                assert_eq!(&section[..2], &[0x70, 1]);
+                section = &section[2..];
+                let min = leb(&mut section);
+                let max = leb(&mut section);
+                assert!(min == max && max <= 4096 && section.is_empty());
+            }
+            6 => {
+                found += 1;
+                assert_eq!(&section[..4], &[2, 0x7f, 1, 0x41]);
+                section = &section[4..];
+                assert_eq!(leb(&mut section), 1 << 20);
+                assert_eq!(section, &[0x0b, 0x7f, 0, 0x41, 0, 0x0b]);
+            }
+            8 => panic!("a start section could execute during restore"),
+            _ => {}
+        }
+    }
+    assert_eq!(found, 2);
+}

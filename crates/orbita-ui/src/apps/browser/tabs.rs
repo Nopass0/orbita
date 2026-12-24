@@ -17,7 +17,8 @@ use alloc::{vec, vec::Vec};
 
 mod gesture;
 
-const MAX_TABS: usize = 8;
+const MAX_TABS: usize = 24;
+const WARM: usize = 3;
 
 /// One browser window. Each tab retains a bounded source, history, viewport
 /// and find state. Background transfers are advanced by the desktop.
@@ -29,6 +30,7 @@ pub struct BrowserApp {
     hidden: bool,
     pub(super) drag: gesture::Gesture,
     next_slot: u64,
+    recent: [Option<u64>; WARM],
     first: usize,
     pub(super) scroll: f32,
     pub(super) closed: Vec<Closed>,
@@ -60,6 +62,7 @@ impl BrowserApp {
             hidden: false,
             drag: Default::default(),
             next_slot: 1,
+            recent: [Some(0), None, None],
             first: 0,
             scroll: 0.,
             closed: Vec::new(),
@@ -113,15 +116,33 @@ impl BrowserApp {
             let index = (self.active + step) % self.tabs.len();
             let tab = &mut self.tabs[index];
             tab.session.hidden = self.hidden || self.overview || index != self.active;
+            tab.session.cold = self.hidden || !self.recent.contains(&Some(tab.slot));
             let had = tab.pending.is_some();
             updated |= tab.poll(sys);
+            if tab.session.cold
+                && tab.session.hidden
+                && (!tab.session.enabled || tab.session.asleep())
+                && tab.pending.is_none()
+                && !tab.resources.busy()
+                && !tab.document.boxes.is_empty()
+                && tab
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.kind == super::Media::Html)
+            {
+                tab.document.discard_layout();
+                tab.layout = Default::default();
+                tab.motion = Default::default();
+            }
             if had && tab.pending.is_none() && index != self.active && !tab.visited.is_empty() {
                 tab.visited.clear();
                 refresh = true;
             }
         }
         if refresh {
-            self.tabs[self.active].visited = profile::entries(sys, profile::VISITS);
+            if let Some(tab) = self.tabs.iter_mut().find(|t| !t.private && t.owns_library) {
+                tab.visited = profile::entries(sys, profile::VISITS);
+            }
         }
         updated
     }
@@ -150,22 +171,34 @@ impl BrowserApp {
         if index == self.active {
             return;
         }
-        // Lists belong to the window and live on the active tab only.
         let old = &mut self.tabs[self.active];
         old.resources.freeze();
         old.suggestions = Default::default();
-        let (visits, downloads, bookmarks) = (
-            core::mem::take(&mut old.visited),
-            core::mem::take(&mut old.downloads),
-            core::mem::take(&mut old.bookmarks),
-        );
-        let prefs = old.prefs;
         self.active = index;
-        let new = &mut self.tabs[index];
-        new.visited = visits;
-        new.downloads = downloads;
-        new.bookmarks = bookmarks;
-        new.apply_preferences(prefs);
+        let key = Some(self.tabs[index].slot);
+        let count = self
+            .recent
+            .iter()
+            .position(|s| *s == key)
+            .unwrap_or(WARM - 1);
+        self.recent[..=count].rotate_right(1);
+        self.recent[0] = key;
+        let private = self.tabs[index].private;
+        if let Some(from) = self
+            .tabs
+            .iter()
+            .position(|t| t.owns_library && t.private == private)
+        {
+            if from < index {
+                let (a, b) = self.tabs.split_at_mut(index);
+                a[from].hand_over_library(&mut b[0]);
+            } else if from > index {
+                let (a, b) = self.tabs.split_at_mut(from);
+                b[0].hand_over_library(&mut a[index]);
+            }
+        } else {
+            self.tabs[index].owns_library = true;
+        }
     }
 
     fn close(&mut self, index: usize, sys: &mut dyn SystemPort) {
@@ -181,6 +214,15 @@ impl BrowserApp {
             });
         }
         let mut old = self.tabs.remove(index);
+        if let Some(i) = self.recent.iter().position(|s| *s == Some(old.slot)) {
+            self.recent[i..].rotate_left(1);
+            self.recent[WARM - 1] = None;
+        }
+        if old.owns_library
+            && let Some(sibling) = self.tabs.iter_mut().find(|t| t.private == old.private)
+        {
+            old.hand_over_library(sibling);
+        }
         if let Some(entry) = old.close_history() {
             if self.closed.len() >= MAX_TABS {
                 self.closed.remove(0);
@@ -193,6 +235,10 @@ impl BrowserApp {
     }
 
     fn add(&mut self) -> bool {
+        self.add_kind(self.tabs[self.active].private)
+    }
+
+    fn add_kind(&mut self, private: bool) -> bool {
         if self.tabs.len() >= MAX_TABS {
             return false;
         }
@@ -206,7 +252,14 @@ impl BrowserApp {
             }
         };
         let mut tab = Tab::blank(slot);
-        tab.stores.share_window(&self.tabs[self.active].stores);
+        tab.private = private;
+        if let Some(peer) = self.tabs.iter().find(|t| t.private == private) {
+            tab.stores.share_window(&peer.stores);
+            tab.extensions = peer.extensions.clone();
+            tab.apply_preferences(peer.prefs);
+        } else if private {
+            tab.apply_preferences(self.tabs[self.active].prefs);
+        }
         tab.language = self.tabs[self.active].language;
         tab.device = self.tabs[self.active].device;
         self.tabs.push(tab);
@@ -229,24 +282,80 @@ impl BrowserApp {
         let l = cx.settings.language;
         self.drag = Default::default();
         cx.ui.focus = None;
-        cx.ui.hide_keyboard = !matches!(action, TabAction::New);
+        cx.ui.hide_keyboard = !matches!(action, TabAction::New | TabAction::Mode(_));
         cx.ui.keys_taken = true;
         cx.ui.anims.mark_active();
         match action {
-            TabAction::New | TabAction::Restore => {
-                if matches!(action, TabAction::Restore) && self.closed.is_empty() {
-                    return;
-                }
-                if !self.add() {
+            TabAction::Library(panel) => {
+                let parent = self.tabs[self.active].slot;
+                let private = self.tabs[self.active].private;
+                self.tabs[self.active].panel = super::Panel::Page;
+                if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.private == private && t.url() == panel.address())
+                {
+                    self.select(i);
+                    self.tabs[i].read_panel(panel, cx.sys);
+                } else if self.add() {
+                    let tab = &mut self.tabs[self.active];
+                    tab.library_parent = Some(parent);
+                    tab.navigate(panel.address(), cx.sys);
+                } else {
                     cx.notify(Notice::new(
                         l.text("Вкладки", "Tabs"),
                         l.text(
-                            "Открыто восемь вкладок. Закройте одну или откройте новое окно.",
-                            "Eight tabs open. Close a tab or open another window.",
+                            "Закройте одну вкладку для открытия раздела",
+                            "Close a tab to open this page",
+                        ),
+                        Status::Info,
+                    ));
+                }
+            }
+            TabAction::Return => {
+                let here = self.active;
+                let target = self.tabs[here]
+                    .library_parent
+                    .and_then(|parent| self.tabs.iter().position(|t| t.slot == parent));
+                if let Some(i) = target {
+                    self.select(i);
+                    self.close(here, cx.sys);
+                } else {
+                    self.tabs[here].library_parent = None;
+                    self.tabs[here].navigate(super::location::HOME, cx.sys);
+                }
+            }
+            TabAction::New | TabAction::Mode(_) | TabAction::Restore => {
+                if matches!(action, TabAction::Restore)
+                    && (self.closed.is_empty() || self.tabs[self.active].private)
+                {
+                    return;
+                }
+                let fresh =
+                    matches!(action, TabAction::Mode(false)) && self.tabs.iter().all(|t| t.private);
+                let success = if let TabAction::Mode(private) = action {
+                    self.add_kind(private)
+                } else {
+                    self.add()
+                };
+                if !success {
+                    cx.notify(Notice::new(
+                        l.text("Вкладки", "Tabs"),
+                        l.text(
+                            "Открыто 24 вкладки. Закройте одну или откройте новое окно.",
+                            "24 tabs open. Close a tab or open another window.",
                         ),
                         Status::Info,
                     ));
                     return;
+                }
+                if fresh {
+                    let tab = &mut self.tabs[self.active];
+                    tab.apply_preferences(profile::Preferences::read(cx.sys));
+                    tab.extensions = super::extensions::Profile::read(cx.sys);
+                    tab.visited = profile::entries(cx.sys, profile::VISITS);
+                    tab.bookmarks = super::bookmarks(cx.sys);
+                    tab.downloads = profile::entries(cx.sys, profile::SAVED);
                 }
                 self.overview = false;
                 if matches!(action, TabAction::Restore)
@@ -308,11 +417,16 @@ impl BrowserApp {
             self.forget_history();
         }
         let prefs = profile::Preferences::read(sys);
+        let extensions = super::extensions::Profile::read(sys);
         if !prefs.record {
             self.closed.clear();
         }
         for tab in &mut self.tabs {
+            if tab.private {
+                continue;
+            }
             tab.apply_preferences(prefs);
+            tab.set_extensions(&extensions);
         }
     }
 
@@ -483,6 +597,7 @@ impl BrowserApp {
                         None
                     } else {
                         match event.key {
+                            Key::Char('n') if event.mods.shift => Some(TabAction::Mode(true)),
                             Key::Char('t') if event.mods.shift => Some(TabAction::Restore),
                             Key::Char('t') => Some(TabAction::New),
                             Key::Char('w') => Some(TabAction::Close(self.active)),
@@ -519,12 +634,27 @@ impl BrowserApp {
         }
         let index = self.active;
         let prev = self.tabs[index].prefs;
+        let old_styles = self.tabs[index].extensions.clone();
         self.tabs[index].ui(cx, area);
+        if !old_styles.same(&self.tabs[index].extensions) && !self.tabs[index].private {
+            let styles = self.tabs[index].extensions.clone();
+            if old_styles != styles {
+                cx.requests
+                    .push(Request::BrowserProfile { forgotten: false });
+            }
+            for tab in &mut self.tabs {
+                tab.set_extensions(&styles);
+            }
+        }
         let next = self.tabs[index].prefs;
-        if prev != next {
+        if prev != next && self.tabs[index].private {
+            for tab in self.tabs.iter_mut().filter(|t| t.private) {
+                tab.apply_preferences(next);
+            }
+        } else if prev != next {
             cx.requests
                 .push(Request::BrowserProfile { forgotten: false });
-            for tab in &mut self.tabs {
+            for tab in self.tabs.iter_mut().filter(|t| !t.private) {
                 tab.apply_preferences(next);
             }
             if !next.record {
@@ -555,6 +685,103 @@ mod tests {
             polls: 0,
             cancelled: Vec::new(),
         }
+    }
+
+    #[test]
+    fn ordinary_and_private_list_ownership_survives_reorder_close_and_profile_updates() {
+        let mut sys = system();
+        let mut app = BrowserApp::new(None, &mut sys);
+        app.tabs[0].bookmarks = vec!["https://normal.test/".into()];
+        app.tabs[0].visited = vec!["https://prior.test/".into()];
+        assert!(app.add());
+        assert!(app.add_kind(true));
+        let t = &mut app.tabs[2];
+        assert!(t.private && !t.prefs.record && !t.prefs.hints);
+        assert!(t.visited.is_empty() && t.bookmarks.is_empty());
+        t.target("https://private.test/".into());
+        t.bookmarks.push("https://private.test/".into());
+        assert!(app.add());
+        assert_eq!(app.tabs[3].bookmarks, ["https://private.test/"]);
+        app.select(0);
+        assert_eq!(app.tabs[0].visited, ["https://prior.test/"]);
+        assert_eq!(app.tabs[0].bookmarks, ["https://normal.test/"]);
+        app.reorder(2, 1);
+        app.close(3, &mut sys);
+        assert_eq!(app.tabs[1].bookmarks, ["https://private.test/"]);
+        app.select(1);
+        app.sync_profile(&mut sys, false);
+        assert!(!app.tabs[1].prefs.record);
+        app.close(1, &mut sys);
+        assert!(app.closed.is_empty());
+        assert_eq!(app.tabs[1].bookmarks, ["https://normal.test/"]);
+        assert!(app.add_kind(true));
+        assert!(app.tabs[2].bookmarks.is_empty());
+        assert_eq!(app.tabs.iter().filter(|t| t.owns_library).count(), 2);
+    }
+
+    #[test]
+    fn dedicated_library_and_private_shortcuts_preserve_the_original_document() {
+        let mut sys = system();
+        let mut app = BrowserApp::new(None, &mut sys);
+        app.tabs[0].target("https://example.test/held".into());
+        app.tabs[0]
+            .accept(b"<p>Preserved</p>".to_vec(), "text/html")
+            .unwrap();
+        let mut ui = Ui::new();
+        let mut settings = Settings::default();
+        let mut press = |app: &mut BrowserApp, key: Key, ctrl: bool, shift: bool| {
+            let mods = Modifiers {
+                ctrl,
+                shift,
+                ..Default::default()
+            };
+            let input = FrameInput {
+                width: 930,
+                height: 680,
+                scale: 1.,
+                time: ui.now + 0.2,
+                mods,
+                keys: vec![KeyEvent {
+                    mods,
+                    key,
+                    down: true,
+                }],
+                ..Default::default()
+            };
+            ui.begin(&input);
+            let mut requests = Vec::new();
+            app.ui(
+                &mut AppCx {
+                    ui: &mut ui,
+                    sys: &mut sys,
+                    settings: &mut settings,
+                    stats: &Stats::default(),
+                    focused: true,
+                    wid: 1,
+                    requests: &mut requests,
+                },
+                Rect::new(0., 0., 930., 680.),
+            );
+            ui.end();
+        };
+        press(&mut app, Key::Char('h'), true, false);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tabs[1].url(), "orbita:history");
+        assert_eq!(app.tabs[0].url(), "https://example.test/held");
+        assert!(app.tabs[0].source.is_some());
+        press(&mut app, Key::Char(','), true, false);
+        assert_eq!(app.tabs[1].url(), "orbita:settings");
+        press(&mut app, Key::Escape, false, false);
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.tabs[0].source.is_some());
+        press(&mut app, Key::Char('n'), true, true);
+        assert!(app.tabs[1].private);
+        press(&mut app, Key::Char('j'), true, false);
+        assert_eq!(app.tabs[1].url(), "orbita:downloads");
+        assert!(app.tabs[1].private);
+        press(&mut app, Key::Char('w'), true, false);
+        assert!(app.closed.is_empty());
+        assert_eq!(app.tabs.len(), 1);
     }
 
     #[test]

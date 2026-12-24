@@ -20,14 +20,14 @@ impl Tab {
         let ui = &mut *cx.ui;
         let t = ui.theme;
         let d = ui.views.browser;
-        let wide = area.w >= 640. && area.h >= 252.;
+        let wide = area.w >= 640. && area.h >= 288.;
         let (rail, page) = if wide {
             area.split_left((area.w * 0.24).clamp(172., 230.))
         } else {
             area.split_top(55.)
         };
-        let mut panel = self.panel;
-        let mut current = "";
+        let original = self.panel;
+        let mut panel = original;
         ui.p.rect(rail, 0., Paint::Solid(d.bar.color(t)));
         if wide {
             let title = rail.inset_xy(d.inset + 10., 0.).split_top(69.).0;
@@ -50,9 +50,6 @@ impl Tab {
             let (name, glyph, _) = chrome::label(l, action);
             let id = id2(scope, key as u64);
             let selected = self.panel == next;
-            if selected {
-                current = action;
-            }
             if wide {
                 let r = Rect::new(items.x, items.y + 68. + i as f32 * 43., items.w, 40.);
                 if ui.nav_item(id, r, Some(glyph), name, selected).clicked {
@@ -96,7 +93,7 @@ impl Tab {
         let pane = page.center_box(width, page.h).inset_xy(margin, 0.);
         let (head, body) = pane.split_top(if wide { 69. } else { 59. });
         let (title, close) = head.split_right(42.);
-        let (name, _, _) = chrome::label(l, current);
+        let (name, _, _) = chrome::label(l, original.key());
         ui.p.text_in(title, &text::TITLE_LG, name, t.ink, 0.);
         let hit = ui.icon_button(
             id2(scope, 10),
@@ -114,11 +111,12 @@ impl Tab {
             ui.push_clip(body.inset_xy(-margin * 0.8, 0.), 0.);
             match self.panel {
                 Panel::Settings => self.settings(cx, body),
+                Panel::Extensions => self.extensions_view(cx, body),
                 _ => self.list(cx, body),
             }
             cx.ui.pop_clip();
         }
-        if panel != self.panel {
+        if panel != original {
             self.show_panel(cx, panel);
         }
     }
@@ -278,7 +276,9 @@ impl Tab {
         let mut p = self.prefs;
         let strip = pane.w < 290.;
         let height = |i| {
-            if strip && i < 2 {
+            if self.private && matches!(i, 3 | 8 | 9) {
+                0.
+            } else if strip && i < 2 {
                 d.settings_height + 27.
             } else {
                 d.settings_height
@@ -290,6 +290,9 @@ impl Tab {
         let mut y = pane.y - offset;
         for i in d.preferences() {
             let h = height(i);
+            if h == 0. {
+                continue;
+            }
             let bounds = Rect::new(pane.x, y, w, h - 4.);
             y += h;
             let id = id2(scope, i as u64 + 20);
@@ -374,6 +377,21 @@ impl Tab {
                     ui.toggle(id, value.center_box(44., 26.), value_ref);
                 }
             }
+        }
+        if self.private {
+            let notice = Rect::new(pane.x, y + 12., w, 44.);
+            ui.p.text_in(
+                notice,
+                &text::BODY_SM,
+                l.text(
+                    "Настройки действуют до закрытия вкладок инкогнито",
+                    "Settings last until you close private tabs",
+                ),
+                t.ink_muted,
+                0.,
+            );
+            self.apply_preferences(p);
+            return;
         }
         let clear = Rect::new(pane.x, y + 13., w.min(220.), 38.);
         let erase = ui

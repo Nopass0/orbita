@@ -12,6 +12,8 @@ extern crate alloc;
 mod imports;
 pub use imports::ImportMap;
 mod limits;
+mod park;
+pub use park::{Packing, Parked, Parking};
 mod modules;
 mod style;
 pub use style::{StyleQuery, StyleTest};
@@ -229,6 +231,14 @@ impl Realm {
         seed: [u8; SEED_BYTES],
         pool: &'static core::sync::atomic::AtomicUsize,
     ) -> Result<Self, Error> {
+        Self::instantiate(seed, pool, None)
+    }
+
+    fn instantiate(
+        seed: [u8; SEED_BYTES],
+        pool: &'static core::sync::atomic::AtomicUsize,
+        restored_input: Option<usize>,
+    ) -> Result<Self, Error> {
         static MODULE: Once<Option<Module>> = Once::new();
         let module = MODULE.call_once(compile).as_ref().ok_or(Error::Engine)?;
         let engine = module.engine();
@@ -254,14 +264,20 @@ impl Realm {
             .instantiate_and_start(&mut store, module)
             .map_err(|_| Error::Engine)?;
         let memory = instance.get_memory(&store, "memory").ok_or(Error::Engine)?;
-        instance
-            .get_typed_func::<(), ()>(&store, "_initialize")
-            .and_then(|f| f.call(&mut store, ()))
-            .map_err(|_| Error::Engine)?;
-        let input = instance
-            .get_typed_func::<(), i32>(&store, "input")
-            .and_then(|f| f.call(&mut store, ()))
-            .map_err(|_| Error::Engine)? as usize;
+        // Restoring an in-memory realm must not run even the C initializers
+        // twice. The reactor has no Wasm start section.
+        let input = if let Some(offset) = restored_input {
+            offset
+        } else {
+            instance
+                .get_typed_func::<(), ()>(&store, "_initialize")
+                .and_then(|f| f.call(&mut store, ()))
+                .map_err(|_| Error::Engine)?;
+            instance
+                .get_typed_func::<(), i32>(&store, "input")
+                .and_then(|f| f.call(&mut store, ()))
+                .map_err(|_| Error::Engine)? as usize
+        };
         let evaluate = instance
             .get_typed_func(&store, "evaluate")
             .map_err(|_| Error::Engine)?;

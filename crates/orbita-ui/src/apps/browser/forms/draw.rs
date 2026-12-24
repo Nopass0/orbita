@@ -301,12 +301,21 @@ impl Forms {
         let old = (focused && (!ui.input.keys.is_empty() || !ui.input.text.is_empty()))
             .then(|| c.edit.text.clone());
         let placeholder = n.get("placeholder");
+        // The host shell can be dark while the document has an explicit
+        // light theme. Match the normal, secure and multiline controls to
+        // the cascaded foreground, then restore the chrome palette.
+        if item.ink.color.is_some() {
+            ui.theme.ink = ink;
+            ui.theme.ink_faint = ink.fade(0.62);
+            ui.theme.accent_text = ink;
+        }
         let enter = if kind == "password" || n.tag == "textarea" {
             special(ui, id, outer, &mut c.edit, placeholder, kind == "password")
         } else {
             ui.inline_field(id, outer.inset_xy(6., 0.), &mut c.edit, placeholder)
                 .clicked
         };
+        ui.theme = t;
         if let Some(old) = old
             && old != c.edit.text
         {

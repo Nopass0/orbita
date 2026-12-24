@@ -50,6 +50,9 @@ fn web(raw: &str) -> Result<String, Problem> {
 pub(super) fn typed(input: &str) -> Result<String, Problem> {
     let input = input.trim();
     validate(input)?;
+    if let Some(panel) = super::Panel::route(input) {
+        return Ok(panel.address().into());
+    }
     if input == HOME || input == HELP {
         return Ok(input.into());
     }

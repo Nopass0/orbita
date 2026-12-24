@@ -201,7 +201,7 @@ pub(super) fn probe(query: &str, test: orbita_js::StyleQuery) -> bool {
 impl Sheet {
     #[cfg(test)]
     pub fn load(tree: &Tree, external: &BTreeMap<u32, String>, enabled: bool) -> Self {
-        Self::with_imports(tree, external, &BTreeMap::new(), enabled)
+        Self::with_imports(tree, external, &BTreeMap::new(), enabled, None)
     }
 
     pub fn with_imports(
@@ -209,6 +209,7 @@ impl Sheet {
         external: &BTreeMap<u32, String>,
         imports: &BTreeMap<u32, imports::Included>,
         enabled: bool,
+        user_style: Option<&str>,
     ) -> Self {
         let mut sheet = Self {
             scope: USER_AGENT,
@@ -254,6 +255,13 @@ impl Sheet {
             sheet.layers.begin(n.scope);
             sheet.compile(&uncomment(source), query, nested);
             sheet.origin = None;
+        }
+        // Verified reading styles are not DOM nodes or addressable sheets.
+        // Limit them to the light tree, even when a shadow style was last.
+        if let Some(css) = user_style {
+            sheet.scope = 0;
+            sheet.layers.begin(0);
+            sheet.compile(&uncomment(css), None, &[]);
         }
         sheet.layers.finish();
         for (i, n) in tree.nodes.iter().enumerate() {

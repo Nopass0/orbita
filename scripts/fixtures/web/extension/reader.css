@@ -1,0 +1,13 @@
+/* This style has no external dependencies. */
+body {
+    background-color: #f0f9f7 !important;
+    color: #173858 !important;
+}
+p, li {
+    font-size: 19px !important;
+    line-height: 1.6;
+}
+a {
+    color: #086573 !important;
+    text-decoration: underline;
+}

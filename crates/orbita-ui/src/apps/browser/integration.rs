@@ -2071,7 +2071,7 @@ fn pinned_forecast_reopens_layered_route_and_checks_computed_styles_on_desktop_a
 }
 
 #[test]
-fn four_pages_receive_visibility_transitions_and_do_no_timer_work_in_background() {
+fn ten_pages_resume_the_original_closures_without_replay_or_background_timers() {
     let _slot = JS_SLOT.lock().unwrap();
     let mut sys = Broker::default();
     let mut app = BrowserApp::new(None, &mut sys);
@@ -2098,15 +2098,18 @@ fn four_pages_receive_visibility_transitions_and_do_no_timer_work_in_background(
         }
         panic!("background page did not suspend");
     };
-    for i in 0..4 {
+    for i in 0..10 {
         if i > 0 {
             switch(&mut app, &mut ui, &mut sys, TabAction::New);
         }
         let mut tab = start(&alloc::format!(
             r#"<title>Open</title><script>
             let changes=0;
+            const marker=new Uint8Array(220000);
+            marker[170000]={i};
+            if ({i}===0) fetch('/answer');
             document.addEventListener("visibilitychange",()=>{{
-                document.title='tab {i} '+(++changes)+' '+document.visibilityState;
+                document.title='tab '+marker[170000]+' '+(++changes)+' '+document.visibilityState;
                 if(document.hidden) setTimeout(()=>{{ document.title+='/awake'; }},100);
             }});
         </script>"#
@@ -2119,8 +2122,10 @@ fn four_pages_receive_visibility_transitions_and_do_no_timer_work_in_background(
             assert_eq!(tab.session.fault, None);
         }
     }
+    assert_eq!(app.tabs.iter().filter(|t| t.session.asleep()).count(), 7);
+    assert!(app.tabs[0].document.boxes.is_empty());
     let workers = sys.workers;
-    for (i, tab) in app.tabs.iter_mut().take(3).enumerate() {
+    for (i, tab) in app.tabs.iter_mut().take(9).enumerate() {
         assert_eq!(tab.document.title, alloc::format!("tab {i} 1 hidden"));
         tab.session.now += 150;
         assert!(!tab.session.timed());
@@ -2130,14 +2135,15 @@ fn four_pages_receive_visibility_transitions_and_do_no_timer_work_in_background(
     switch(&mut app, &mut ui, &mut sys, TabAction::Show(0));
     settle(&mut app, &mut sys);
     assert_eq!(app.tabs[0].document.title, "tab 0 2 visible/awake");
-    assert_eq!(app.tabs[3].document.title, "tab 3 1 hidden");
+    assert!(!app.tabs[0].session.asleep());
+    assert_eq!(app.tabs[9].document.title, "tab 9 1 hidden");
     switch(&mut app, &mut ui, &mut sys, TabAction::Overview);
     settle(&mut app, &mut sys);
     assert_eq!(app.tabs[0].document.title, "tab 0 3 hidden");
     switch(&mut app, &mut ui, &mut sys, TabAction::Close(2));
     settle(&mut app, &mut sys);
-    assert_eq!(app.tabs.len(), 3);
-    assert!(sys.requests.is_empty());
+    assert_eq!(app.tabs.len(), 9);
+    assert_eq!(sys.requests, ["https://example.test/answer"]);
 }
 
 #[test]
@@ -3812,4 +3818,84 @@ fn shell_launch_uses_mobile_locale_for_first_request_and_does_not_retain_cross_d
     assert_ne!(sys.clients[1].document, first.document);
     assert_eq!(sys.released, [first.document]);
     app.cancel(&mut sys);
+}
+
+#[test]
+fn private_local_storage_isolated_until_last_close_and_window_sibling_is_preserved() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut sys = Broker::default();
+    let mut app = BrowserApp::new(None, &mut sys);
+    let mut ui = Ui::new();
+    let mut act = |app: &mut BrowserApp, sys: &mut Broker, action| {
+        app.action(
+            &mut AppCx {
+                ui: &mut ui,
+                sys,
+                settings: &mut Settings::default(),
+                stats: &Stats::default(),
+                requests: &mut Vec::new(),
+                focused: true,
+                wid: 5,
+            },
+            action,
+        );
+    };
+    let set = |app: &mut BrowserApp, sys: &mut Broker, marker: &str, expected: &str| {
+        let tab = &mut app.tabs[app.active];
+        tab.target(BASE.into());
+        let script = format!(
+            r#"<script>
+            document.title=localStorage.mode||'fresh';
+            localStorage.mode='{marker}';
+        </script>"#
+        );
+        tab.accept(script.into_bytes(), "text/html").unwrap();
+        for _ in 0..128 {
+            if !app.poll(sys) {
+                break;
+            }
+        }
+        let active = &app.tabs[app.active];
+        assert_eq!(active.session.fault, None);
+        assert_eq!(active.document.title, expected);
+    };
+    set(&mut app, &mut sys, "ordinary", "fresh");
+    act(&mut app, &mut sys, TabAction::Mode(true));
+    set(&mut app, &mut sys, "secret", "fresh");
+    act(&mut app, &mut sys, TabAction::New);
+    set(&mut app, &mut sys, "private-again", "secret");
+    act(&mut app, &mut sys, TabAction::Close(2));
+    act(&mut app, &mut sys, TabAction::Close(1));
+    assert!(app.closed.is_empty());
+    act(&mut app, &mut sys, TabAction::Mode(true));
+    set(&mut app, &mut sys, "different", "fresh");
+    act(&mut app, &mut sys, TabAction::Mode(false));
+    set(&mut app, &mut sys, "still-ordinary", "ordinary");
+    assert!(sys.requests.is_empty());
+}
+
+#[test]
+fn abandoning_a_partial_page_snapshot_keeps_the_exact_document_and_wakes_once() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<p id=label>View</p><script>
+        let count=0;
+        document.addEventListener('visibilitychange',()=>document.title=document.visibilityState+(++count));
+    </script>"#,
+    );
+    drain(&mut tab, &mut sys);
+    tab.session.hidden = true;
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.document.title, "hidden1");
+    tab.session.cold = true;
+    assert!(tab.poll(&mut sys));
+    assert!(!tab.session.asleep());
+    tab.session.cold = false;
+    tab.session.hidden = false;
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.document.title, "visible2");
+    assert_eq!(tab.session.fault, None);
+    assert!(!tab.session.asleep());
+    assert!(sys.requests.is_empty());
 }

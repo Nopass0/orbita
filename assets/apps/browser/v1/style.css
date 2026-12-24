@@ -33,6 +33,18 @@
   --toolbar-fill: glass;
   --local-suggestions: 5;
   --home-engine: show;
+  --home-palette: show;
+  --sky-dark: #27B6CD;
+  --sky-light: #009FB3;
+  --evening-dark: #FF8258;
+  --evening-light: #FF6D55;
+  --lagoon-dark: #0FDBBD;
+  --lagoon-light: #13BD99;
+  --lilac-dark: #DC64EC;
+  --lilac-light: #C760DC;
+  --private-dark: #8050DD;
+  --private-light: #6538BB;
+  --palette-motion: 265;
   --home-icon-size: 44px;
   --home-icon-style: auto;
   --overview-preview: page;

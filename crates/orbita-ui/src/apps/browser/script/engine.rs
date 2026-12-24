@@ -7,7 +7,7 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
     task::Poll,
 };
-use orbita_js::{Error, Mode, Realm, SEED_BYTES};
+use orbita_js::{Error, Mode, Packing, Parked, Parking, Realm, SEED_BYTES};
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 // Each Wasmi store separately reserves its buffer against a shared 48 MiB budget.
@@ -80,12 +80,56 @@ pub(super) struct Engine {
 
 pub(super) enum State {
     Active(Box<Engine>),
+    Packing(Lease, Box<Packing>),
+    Stored(Box<Parked>),
+    Retry(Box<Parked>),
+    Resident(Box<Engine>),
     Module(Box<Engine>, String),
     Complete(Box<Engine>, Change),
     Failed(Fault),
 }
 
 impl Engine {
+    fn idle(lease: Lease, realm: Realm) -> State {
+        State::Resident(Box::new(Self {
+            _lease: lease,
+            realm,
+            batch: Batch::default(),
+        }))
+    }
+    fn packed(lease: Lease, progress: Parking) -> State {
+        match progress {
+            Parking::Complete(image) => State::Stored(image),
+            Parking::Pending(part) => State::Packing(lease, part),
+            Parking::Unchanged(live) => Self::idle(lease, *live),
+        }
+    }
+    pub fn park(self: Box<Self>) -> Work<State> {
+        debug_assert!(self.batch.queue.is_empty());
+        let Self { _lease, realm, .. } = *self;
+        Work::new(move |worker| Self::packed(_lease, realm.park(if worker { 8 } else { 1 })))
+    }
+    pub fn advance(lease: Lease, part: Box<Packing>) -> Work<State> {
+        Work::new(move |worker| Self::packed(lease, part.advance(if worker { 8 } else { 1 })))
+    }
+    pub fn wake(image: Box<Parked>) -> Work<State> {
+        Work::new(move |_| {
+            let Ok(lease) = Lease::acquire() else {
+                return State::Retry(image);
+            };
+            match image.restore() {
+                Ok(realm) => Self::idle(lease, realm),
+                Err(image) => State::Retry(image),
+            }
+        })
+    }
+    pub fn interrupted(lease: Lease, part: Box<Packing>) -> Box<Self> {
+        Box::new(Self {
+            _lease: lease,
+            realm: *part.cancel(),
+            batch: Batch::default(),
+        })
+    }
     pub fn launch(
         lease: Lease,
         seed: [u8; SEED_BYTES],

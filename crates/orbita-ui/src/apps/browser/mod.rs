@@ -9,6 +9,7 @@ pub(crate) mod design;
 mod document;
 mod dom;
 mod download;
+mod extensions;
 mod forms;
 mod grid;
 mod history;
@@ -18,6 +19,7 @@ mod library;
 mod location;
 mod media;
 mod motion;
+mod pages;
 mod phone;
 mod profile;
 mod resources;
@@ -57,7 +59,7 @@ enum Problem {
     Transport(String),
 }
 
-#[derive(Default, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 enum Panel {
     #[default]
     Page,
@@ -65,11 +67,15 @@ enum Panel {
     History,
     Downloads,
     Settings,
+    Extensions,
 }
 
 #[derive(Clone, Copy)]
 enum TabAction {
     New,
+    Mode(bool),
+    Library(Panel),
+    Return,
     Restore,
     Show(usize),
     Close(usize),
@@ -94,6 +100,7 @@ enum Media {
 }
 
 struct Source {
+    archive: bool,
     kind: Media,
     charset: charset::Charset,
     bytes: Vec<u8>,
@@ -108,6 +115,9 @@ struct Find {
 
 struct Tab {
     slot: u64,
+    private: bool,
+    owns_library: bool,
+    library_parent: Option<u64>,
     epoch: u64,
     address: TextEdit,
     query: TextEdit,
@@ -139,6 +149,8 @@ struct Tab {
     language: Language,
     device: client::Device,
     prefs: profile::Preferences,
+    extensions: extensions::Profile,
+    manager: Option<alloc::boxed::Box<extensions::Manager>>,
     visited: Vec<String>,
     outgoing: Option<TabAction>,
 }
@@ -164,6 +176,9 @@ impl Tab {
     fn blank(slot: u64) -> Self {
         Self {
             slot,
+            private: false,
+            owns_library: false,
+            library_parent: None,
             epoch: 0,
             address: TextEdit::default(),
             query: TextEdit::default(),
@@ -195,6 +210,8 @@ impl Tab {
             language: Language::Russian,
             device: client::Device::default(),
             prefs: profile::Preferences::default(),
+            extensions: Default::default(),
+            manager: None,
             visited: Vec::new(),
             outgoing: None,
         }
@@ -213,8 +230,10 @@ impl Tab {
         let mut app = Self::blank(0);
         app.language = language;
         app.device = device;
+        app.owns_library = true;
         app.bookmarks = bookmarks(sys);
         app.prefs = profile::Preferences::read(sys);
+        app.extensions = extensions::Profile::read(sys);
         app.visited = profile::entries(sys, profile::VISITS);
         app.downloads = profile::entries(sys, profile::SAVED);
         app.navigate(arg.unwrap_or(location::HOME), sys);
@@ -254,6 +273,7 @@ impl Tab {
     }
 
     fn prepare_target(&mut self, sys: &mut dyn SystemPort) {
+        self.manager = None;
         self.cancel(sys);
         self.epoch = self.epoch.wrapping_add(1);
         self.routes.reset(
@@ -324,6 +344,10 @@ impl Tab {
                 Ok(())
             }
             Ok(url) if url == location::HELP => self.help(),
+            Ok(url) if Panel::route(&url).is_some() => {
+                self.read_panel(Panel::route(&url).unwrap_or_default(), sys);
+                Ok(())
+            }
             Ok(url) if url.starts_with('/') => {
                 let name = url.rsplit('/').next().unwrap_or("");
                 let file = sys
@@ -407,6 +431,11 @@ impl Tab {
             Default::default()
         };
         self.source = Some(Source {
+            archive: bytes.starts_with(b"PK\x03\x04")
+                && (matches!(
+                    content_type.as_str(),
+                    "application/zip" | "application/x-zip-compressed"
+                ) || path.split('#').next().is_some_and(|s| s.ends_with(".zip"))),
             bytes,
             kind,
             charset,
@@ -443,7 +472,15 @@ impl Tab {
         }
         let text = source.charset.read(&source.bytes, MAX_DOCUMENT)?;
         self.document = match source.kind {
-            Media::Html => Document::html(&text, self.prefs.css)?,
+            Media::Html => Document::html_styled(
+                &text,
+                self.prefs.css,
+                if self.private {
+                    None
+                } else {
+                    self.extensions.style(self.url())
+                },
+            )?,
             Media::Text => Document::plain(&text),
             Media::Binary | Media::Android(_) | Media::Preview(_) => return Err(Problem::Binary),
         };
@@ -670,7 +707,11 @@ impl Tab {
     fn toggle_bookmark(&mut self, sys: &mut dyn SystemPort) -> Result<(), String> {
         let url = location::display(self.url())
             .map_err(|_| self.language.text("Некорректный адрес", "Invalid address"))?;
-        let mut updated = bookmarks(sys);
+        let mut updated = if self.private {
+            self.bookmarks.clone()
+        } else {
+            bookmarks(sys)
+        };
         if url == location::HOME {
             return Err(self
                 .language
@@ -691,7 +732,9 @@ impl Tab {
             }
             updated.push(url);
         }
-        sys.write_file(BOOKMARKS, updated.join("\n").as_bytes())?;
+        if !self.private {
+            sys.write_file(BOOKMARKS, updated.join("\n").as_bytes())?;
+        }
         self.bookmarks = updated;
         Ok(())
     }
@@ -703,6 +746,7 @@ impl Tab {
         let ext = match source.kind {
             Media::Html => "html",
             Media::Text => "txt",
+            Media::Binary if source.archive => "zip",
             Media::Binary => "bin",
             Media::Android(_) => "apk",
             Media::Preview(media) => media.extension,
@@ -722,6 +766,14 @@ impl Tab {
             && let Some(saved) = download::Android::saved(&path)
         {
             *state = saved;
+        }
+        if self.private {
+            // The file is an explicit user save. Its index is transient.
+            if self.downloads.len() == MAX_ITEMS {
+                self.downloads.remove(0);
+            }
+            self.downloads.push(path.clone());
+            return Ok(path);
         }
         // A full index or write error must not retract an already saved file.
         match profile::remember(sys, profile::SAVED, &path) {

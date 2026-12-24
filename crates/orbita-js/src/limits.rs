@@ -44,7 +44,48 @@ impl Limits {
         }
     }
 
-    #[cfg(test)]
+    pub(super) fn pool(&self) -> &'static AtomicUsize {
+        self.pool
+    }
+
+    /// Include the temporary output while the original store still exists.
+    /// A failed reservation leaves the live realm and its allocation intact.
+    pub(super) fn reserve_image(&self, size: usize) -> Option<Self> {
+        let max = self.charge.capacity.checked_div(2)?.min(size);
+        let mut used = self.pool.load(Ordering::Relaxed);
+        loop {
+            let bytes = max.min(SHARED.saturating_sub(used));
+            if bytes < 64 * 1024 {
+                return None;
+            }
+            match self.pool.compare_exchange_weak(
+                used,
+                used + bytes,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Some(Self {
+                        pool: self.pool,
+                        charge: Charge {
+                            bytes,
+                            capacity: bytes,
+                        },
+                        previous: Charge::default(),
+                    });
+                }
+                Err(next) => used = next,
+            }
+        }
+    }
+
+    pub(super) fn shrink_image(&mut self, size: usize) {
+        debug_assert!(size <= self.charge.capacity);
+        self.undo(Charge {
+            bytes: size,
+            capacity: size,
+        });
+    }
     pub(super) fn reserved(&self) -> usize {
         self.charge.capacity
     }

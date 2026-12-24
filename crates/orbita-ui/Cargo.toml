@@ -32,6 +32,7 @@ fabric_av1 = { path = "../../vendor/fabric_av1", version = "=0.1.3" }
 fabric_vp8 = { path = "../../vendor/fabric_vp8", version = "=0.1.3" }
 fabric_vp9 = { path = "../../vendor/fabric_vp9", version = "=0.1.3" }
 orbita-web = { path = "../orbita-web" }
+orbita-zip = { path = "../orbita-zip" }
 orbita-js = { path = "../orbita-js" }
 encoding_rs = { version = "=0.8.35", default-features = false, features = ["alloc"] }
 base64ct = { version = "1.8", default-features = false, features = ["alloc"] }

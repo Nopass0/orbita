@@ -7,9 +7,9 @@ use orbita_abi::shell_actions as sdk;
 pub(crate) struct Design {
     pub(super) tools: Order<14>,
     pub(super) phone: Order<8>,
-    pub(super) menu: Order<15>,
+    pub(super) menu: Order<17>,
     pub(super) home: Order<6>,
-    pub(super) library: Order<4>,
+    pub(super) library: Order<5>,
     preferences: Order<10>,
     media: Order<7>,
     pub(super) download: Order<2>,
@@ -28,6 +28,9 @@ pub(crate) struct Design {
     pub(super) overview_motion: f32,
     pub(super) suggestions: usize,
     pub(super) home_engine: bool,
+    pub(super) home_palette: bool,
+    pub(super) dyes: [Option<Surface>; 5],
+    pub(super) palette_motion: f32,
     pub(super) home_icon_size: f32,
     pub(super) home_icon_style: usize,
     pub(in crate::apps) surface: Surface,
@@ -70,7 +73,25 @@ impl Design {
     pub(crate) fn parse(html: &str, css: &str) -> Result<Self, String> {
         let mut doc = Document::read(html)?;
         let mut s = Style::read(css)?;
+        let mut dyes = [None; 5];
+        for (target, (dark, light)) in dyes.iter_mut().zip([
+            ("--sky-dark", "--sky-light"),
+            ("--evening-dark", "--evening-light"),
+            ("--lagoon-dark", "--lagoon-light"),
+            ("--lilac-dark", "--lilac-light"),
+            ("--private-dark", "--private-light"),
+        ]) {
+            if s.has(dark) || s.has(light) {
+                *target = Some(s.accent_pair(dark, light)?);
+            }
+        }
         let view = Self {
+            dyes,
+            palette_motion: if s.has("--palette-motion") {
+                s.count("--palette-motion", 0, 600)? as f32 / 1000.
+            } else {
+                0.2
+            },
             tools: doc.nav("browser-tools", sdk::BROWSER_TOOLS, &["address", "menu"])?,
             phone: doc.nav(
                 "browser-phone",
@@ -159,6 +180,8 @@ impl Design {
             } else {
                 0
             },
+            home_palette: s.has("--home-palette")
+                && s.choice("--home-palette", &["show", "hide"])? == 0,
             home_engine: s.has("--home-engine")
                 && s.choice("--home-engine", &["show", "hide"])? == 0,
             home_icon_size: if s.has("--home-icon-size") {
@@ -244,6 +267,7 @@ mod tests {
         assert_eq!(old.suggestions, 0);
         assert_eq!(old.home_icon_size, 47.);
         assert!(!old.home_engine);
+        assert!(!old.home_palette);
         assert_eq!(old.overview_preview, 1);
         assert_eq!(old.overview_columns, 4);
         assert_eq!(Design::parse(HTML, CSS).unwrap().overview_preview, 0);
@@ -264,6 +288,7 @@ mod tests {
         assert_eq!(current.suggestions, 5);
         assert_eq!(current.home_icon_style, 0);
         assert!(current.home_engine);
+        assert!(current.home_palette);
         for (valid, bad) in [
             ("overview-radius: 22px", "overview-radius: 34px"),
             ("overview-columns: 4", "overview-columns: 0"),
@@ -274,6 +299,9 @@ mod tests {
             ("suggestions: 5", "suggestions: 9"),
             ("icon-size: 44px", "icon-size: 25px"),
             ("icon-style: auto", "icon-style: chrome"),
+            ("private-light: #6538BB", "private-light: #444"),
+            ("home-palette: show", "home-palette: inject"),
+            ("palette-motion: 265", "palette-motion: 760"),
             ("home-engine: show", "home-engine: url(https://bad.test)"),
             ("motion: 190", "motion: 601"),
             ("height: 38px", "height: 12px"),

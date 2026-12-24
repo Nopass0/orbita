@@ -262,6 +262,10 @@ pub(super) struct Session {
     pub enabled: bool,
     pub hidden: bool,
     was_hidden: bool,
+    pub cold: bool,
+    park_tried: bool,
+    parked: Option<Box<orbita_js::Parked>>,
+    retry_at: Option<u64>,
     initial: bool,
     importing: bool,
     script_count: usize,
@@ -280,6 +284,13 @@ pub(super) struct Session {
 }
 
 impl Session {
+    /// No call is made into this page until its original store is restored.
+    pub fn asleep(&self) -> bool {
+        self.parked.is_some()
+    }
+    pub fn waiting_for_memory(&self) -> bool {
+        self.retry_at.is_some()
+    }
     pub fn cancel_captions(&mut self) {
         self.captions.cancel();
     }
@@ -298,9 +309,10 @@ impl Session {
     }
     pub fn timed(&self) -> bool {
         !self.hidden
-            && self
-                .deadline
-                .is_some_and(|d| d <= self.now.saturating_add(1000))
+            && (self.retry_at.is_some()
+                || self
+                    .deadline
+                    .is_some_and(|d| d <= self.now.saturating_add(1000)))
     }
     pub fn push(&mut self, input: Event) {
         if !self.enabled {
@@ -542,8 +554,21 @@ impl Session {
         r: &mut Resources,
         p: &mut Page,
     ) -> Result<Poll<Option<(Change, DefaultAction)>>, Fault> {
+        // Send visibilitychange first. A frozen heap can still have timers,
+        // fetch replies and native events pending. They remain in their
+        // bounded queues and keep their ordering across the transfer.
+        let compact = self.hidden && self.cold;
+        if !compact {
+            self.park_tried = false;
+        }
         if self.work.is_none() {
-            if self.importing {
+            if let Some(image) = self.parked.take() {
+                if self.hidden || self.retry_at.is_some_and(|at| at > self.now) {
+                    self.parked = Some(image);
+                    return Ok(Poll::Ready(None));
+                }
+                self.work = Some(Engine::wake(image));
+            } else if self.importing {
                 let Some(answer) = r.imported.take() else {
                     return Ok(Poll::Pending);
                 };
@@ -572,7 +597,15 @@ impl Session {
                 }
                 self.start(sys, r, p)?;
             } else if !self.next(r, p)? {
-                return Ok(Poll::Ready(None));
+                if compact
+                    && !self.park_tried
+                    && let Some(ready) = self.ready.take()
+                {
+                    self.park_tried = true;
+                    self.work = Some(ready.park());
+                } else {
+                    return Ok(Poll::Ready(None));
+                }
             }
         }
         let outcome = self.work.as_mut().ok_or(Fault::Engine)?.poll(sys);
@@ -581,6 +614,28 @@ impl Session {
         };
         self.work = None;
         match outcome.map_err(|_| Fault::Engine)? {
+            State::Packing(lease, part) => {
+                if compact {
+                    self.work = Some(Engine::advance(lease, part));
+                } else {
+                    self.ready = Some(Engine::interrupted(lease, part));
+                }
+                Ok(Poll::Pending)
+            }
+            State::Resident(realm) => {
+                self.ready = Some(realm);
+                self.retry_at = None;
+                Ok(Poll::Pending)
+            }
+            State::Stored(image) => {
+                self.parked = Some(image);
+                Ok(Poll::Pending)
+            }
+            State::Retry(image) => {
+                self.parked = Some(image);
+                self.retry_at = Some(self.now.saturating_add(700));
+                Ok(Poll::Pending)
+            }
             State::Module(realm, name) => {
                 if self.script_count >= MAX_SCRIPTS {
                     // Resume with a refused import. Existing handlers may

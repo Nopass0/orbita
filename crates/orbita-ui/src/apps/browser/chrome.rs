@@ -21,6 +21,11 @@ pub(super) fn label(l: Language, action: &str) -> (&'static str, Icon, &'static 
         "stop" => (l.text("Остановить", "Stop"), Icon::IClose, "Esc"),
         "home" => (l.text("Домой", "Home"), Icon::IHome, ""),
         "new" => (l.text("Новая вкладка", "New tab"), Icon::IPlus, "Ctrl T"),
+        "private" => (
+            l.text("Инкогнито", "New private tab"),
+            Icon::IShield,
+            "Ctrl Shift N",
+        ),
         "tabs" => (
             l.text("Все вкладки", "All tabs"),
             Icon::ITabs,
@@ -46,6 +51,7 @@ pub(super) fn label(l: Language, action: &str) -> (&'static str, Icon, &'static 
         "bookmarks" => (l.text("Закладки", "Bookmarks"), Icon::IBook, "Ctrl Shift O"),
         "history" => (l.text("История", "History"), Icon::IHistory, "Ctrl H"),
         "downloads" => (l.text("Загрузки", "Downloads"), Icon::IDownload, "Ctrl J"),
+        "extensions" => (l.text("Расширения", "Extensions"), Icon::IArchive, ""),
         "settings" => (l.text("Настройки", "Settings"), Icon::ITune, "Ctrl ,"),
         "style" => (l.text("Изменить дизайн", "Edit design"), Icon::IPalette, ""),
         "files" => (l.text("Файлы", "Files"), Icon::IFolder, ""),
@@ -61,6 +67,7 @@ pub(super) fn panel_for(action: &str) -> Option<Panel> {
         "history" => Panel::History,
         "downloads" => Panel::Downloads,
         "settings" => Panel::Settings,
+        "extensions" => Panel::Extensions,
         _ => return None,
     })
 }
@@ -82,6 +89,14 @@ fn shell_button(ui: &mut Ui, r: Rect, radius: f32, fill: crate::Color, glass: bo
 
 impl Tab {
     fn description(&self, action: &str) -> (&'static str, Icon, &'static str, bool) {
+        if self.private && action == "private" {
+            return (
+                self.language.text("Обычная вкладка", "New regular tab"),
+                Icon::IGlobe,
+                "",
+                true,
+            );
+        }
         let back = self.panel != Panel::Page || self.current > 0;
         let enabled = match action {
             "back" => back,
@@ -148,6 +163,14 @@ impl Tab {
             ui.p.stroke_rect(r, radius, 1. + f, t.stroke_default.mix(t.focus_ring, f));
             line = r.inset_xy(10., 0.);
         }
+        if self.private && line.w > 115. {
+            let (badge, edit) = line.split_left(24.);
+            ui.icon(Icon::IShield, badge.center_box(17., 17.), t.accent_text);
+            if ui.hovering(badge) {
+                ui.show_tooltip(self.language.text("Инкогнито", "Private tab"), badge);
+            }
+            line = edit;
+        }
         if (!phone || (!focused && self.url().starts_with("https://"))) && line.w > 142. {
             let (glyph, edit) = line.split_left(if phone { 22. } else { 26. });
             let verified = !focused
@@ -157,6 +180,8 @@ impl Tab {
                 && self.source.is_some();
             let icon = if focused || self.url() == location::HOME {
                 Icon::ISearch
+            } else if self.panel != Panel::Page {
+                self.panel.visual(self.language).1
             } else if self.url().starts_with('/') {
                 Icon::IFile
             } else if verified {
@@ -176,6 +201,20 @@ impl Tab {
             line = edit;
         }
         let l = self.language;
+        if !focused && self.session.waiting_for_memory() && line.w > 115. {
+            let (remaining, badge) = line.split_right(24.);
+            ui.activity(badge.center_box(14., 14.), t.accent_text);
+            if ui.hovering(badge) {
+                ui.show_tooltip(
+                    l.text(
+                        "Закройте лишние вкладки, чтобы освободить память",
+                        "Close unused tabs to free memory",
+                    ),
+                    badge,
+                );
+            }
+            line = remaining;
+        }
         if !focused
             && let Some(fault) = self.session.fault
             && line.w > 115.

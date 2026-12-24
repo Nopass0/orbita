@@ -13,12 +13,8 @@ impl Tab {
         let (mut top, mut bottom) = if self.panel != Panel::Page {
             (if ui.screen().w < 640. { bar } else { paper }, paper)
         } else if self.url() == location::HOME {
-            match d.background {
-                0 => (paper.mix(t.amb_cyan, 0.20), paper.mix(t.amb_indigo, 0.13)),
-                2 => (paper.mix(t.accent, 0.18), paper),
-                3 => (paper.mix(t.amb_cyan, 0.22).mix(t.amb_indigo, 0.14), paper),
-                _ => (paper, paper),
-            }
+            self.colors
+                .unwrap_or_else(|| super::home::scenes::edges(ui, self.prefs.palette, self.private))
         } else if self.problem.is_some() || self.pending.is_some() || !self.prefs.css {
             (paper, paper)
         } else {

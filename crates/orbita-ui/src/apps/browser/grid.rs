@@ -14,7 +14,11 @@ use orbita_abi::appearance::Language;
 
 impl Tab {
     pub(super) fn caption(&self, l: Language) -> &str {
-        if self.url() == location::HOME {
+        if self.panel != super::Panel::Page {
+            self.panel.visual(l).0
+        } else if self.private && self.url() == location::HOME {
+            l.text("Инкогнито", "Private tab")
+        } else if self.url() == location::HOME {
             l.text("Новая вкладка", "New tab")
         } else if self.document.title.is_empty() {
             profile::short_title(self.url())
@@ -25,8 +29,14 @@ impl Tab {
 
     pub(super) fn symbol(&self, ui: &mut Ui, r: Rect) {
         let t = ui.theme;
-        if self.pending.is_some() {
+        if self.private {
+            ui.icon(Icon::IShield, r, t.accent_text);
+        } else if self.panel != super::Panel::Page {
+            ui.icon(self.panel.visual(self.language).1, r, t.ink_muted);
+        } else if self.pending.is_some() {
             ui.activity(r, t.accent_text);
+        } else if self.session.asleep() {
+            ui.icon(Icon::IMoon, r, t.ink_muted);
         } else if self.url() == location::HOME {
             draw_app_icon(ui, AppKind::Browser, r, false);
         } else {
@@ -119,7 +129,7 @@ impl BrowserApp {
             ui.p.rect(bar, 0., Paint::Solid(d.bar.color(t)));
         }
         let mut action = None;
-        let restore = !self.closed.is_empty() && bar.w >= 282.;
+        let restore = !self.tabs[self.active].private && !self.closed.is_empty() && bar.w >= 282.;
         let (plus, rest) = bar
             .inset_xy(d.inset, 0.)
             .split_left(if restore { 84. } else { 68. });
@@ -293,7 +303,7 @@ impl BrowserApp {
                 .color(t)
                 .mix(t.accent, 0.03 * hover + if selected { 0.09 } else { 0. });
             ui.p.rect(head, crate::geom::Radii::top(radius), Paint::Solid(fill));
-            let private = d.overview_preview == 2;
+            let private = tab.private || d.overview_preview == 2;
             let is_home = tab.url() == location::HOME;
             let (lead, title) = title.split_left(36.);
             if private {

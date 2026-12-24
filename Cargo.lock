@@ -1517,6 +1517,7 @@ dependencies = [
  "orbita-shell",
  "orbita-video",
  "orbita-web",
+ "orbita-zip",
  "png",
  "qoi",
  "roxmltree",

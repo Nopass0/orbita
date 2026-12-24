@@ -21,6 +21,7 @@ pub(super) struct Preferences {
     pub external: bool,
     pub regional: bool,
     pub hints: bool,
+    pub palette: u8,
 }
 
 impl Default for Preferences {
@@ -36,11 +37,19 @@ impl Default for Preferences {
             external: true,
             regional: false,
             hints: true,
+            palette: 0,
         }
     }
 }
 
 impl Preferences {
+    pub(super) fn private(mut self) -> Self {
+        self.record = false;
+        self.hints = false;
+        self.regional = false;
+        self
+    }
+
     pub fn read(sys: &mut dyn SystemPort) -> Self {
         let Some(bytes) = sys.read_limited(PREFS, 7) else {
             return Self::default();
@@ -53,7 +62,7 @@ impl Preferences {
                 ..Self::default()
             },
             [
-                version @ 2..=5,
+                version @ 2..=6,
                 zoom,
                 css @ 0..=1,
                 engine @ 0..=3,
@@ -63,7 +72,7 @@ impl Preferences {
             ] if LEVELS.contains(&(zoom as u16))
                 && matches!(
                     (version, options),
-                    (2, []) | (3, [0..=3]) | (4, [0..=7]) | (5, [0..=31])
+                    (2, []) | (3, [0..=3]) | (4, [0..=7]) | (5, [0..=31]) | (6, [0..=159])
                 ) =>
             {
                 Self {
@@ -76,6 +85,7 @@ impl Preferences {
                     images: options.first().is_none_or(|v| v & 2 != 0),
                     external: version >= 4 && options.first().is_some_and(|v| v & 4 != 0),
                     regional: version >= 5 && options.first().is_some_and(|v| v & 8 != 0),
+                    palette: options.first().map_or(0, |flags| flags >> 5),
                     hints: version < 5 || options.first().is_some_and(|v| v & 16 != 0),
                 }
             }
@@ -87,7 +97,7 @@ impl Preferences {
         sys.write_file(
             PREFS,
             &[
-                5,
+                6,
                 self.zoom as u8,
                 self.css as u8,
                 self.engine as u8,
@@ -97,7 +107,8 @@ impl Preferences {
                     | ((self.images as u8) << 1)
                     | ((self.external as u8) << 2)
                     | ((self.regional as u8) << 3)
-                    | ((self.hints as u8) << 4),
+                    | ((self.hints as u8) << 4)
+                    | (self.palette.min(4) << 5),
             ],
         )
     }
@@ -187,7 +198,9 @@ pub(super) fn remember(
 
 impl Tab {
     pub(super) fn visit(&mut self, sys: &mut dyn SystemPort) {
-        if !self.prefs.record
+        if self.private
+            || !self.prefs.record
+            || self.panel != super::Panel::Page
             || self.url() == location::HOME
             || self.problem.is_some()
             || self.pending.is_some()
@@ -200,7 +213,9 @@ impl Tab {
     }
 
     pub(super) fn clear_visits(&mut self, sys: &mut dyn SystemPort) -> Result<(), String> {
-        sys.write_file(VISITS, b"")?;
+        if !self.private {
+            sys.write_file(VISITS, b"")?;
+        }
         self.visited.clear();
         self.history = alloc::vec![self.url().into()];
         self.current = 0;
@@ -213,12 +228,15 @@ impl Tab {
         sys: &mut dyn SystemPort,
         next: Preferences,
     ) -> Result<(), String> {
-        next.save(sys)?;
+        if !self.private {
+            next.save(sys)?;
+        }
         self.apply_preferences(next);
         Ok(())
     }
 
     pub(super) fn apply_preferences(&mut self, next: Preferences) {
+        let next = if self.private { next.private() } else { next };
         let previous = self.prefs;
         let reflow = self.prefs.css != next.css
             || self.prefs.scripts != next.scripts
@@ -241,6 +259,15 @@ impl Tab {
         file: &str,
         item: &str,
     ) -> Result<(), String> {
+        if self.private {
+            let list = match file {
+                VISITS => &mut self.visited,
+                SAVED => &mut self.downloads,
+                _ => &mut self.bookmarks,
+            };
+            list.retain(|s| s != item);
+            return Ok(());
+        }
         let mut values = entries(sys, file);
         values.retain(|s| s != item);
         sys.write_file(file, values.join("\n").as_bytes())?;
@@ -333,6 +360,7 @@ mod tests {
         assert!(v4.external && !v4.regional && v4.hints);
         for bits in 0..32 {
             p.regional = bits & 8 != 0;
+            p.palette = bits % 5;
             p.hints = bits & 16 != 0;
             p.external = bits & 4 != 0;
             p.scripts = bits & 1 != 0;
@@ -342,6 +370,7 @@ mod tests {
         }
         for broken in [
             &[5, 80, 1, 0, 0, 1, 32][..],
+            &[6, 80, 1, 0, 0, 1, 160][..],
             &[4, 80, 1, 0, 0, 1, 8][..],
             &[3, 80, 1, 0, 0, 1, 4][..],
             &[3, 80, 1, 0, 0, 1],

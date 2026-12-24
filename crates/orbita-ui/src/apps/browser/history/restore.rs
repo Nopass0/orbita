@@ -49,7 +49,9 @@ impl Tab {
     }
 
     pub(in crate::apps::browser) fn close_history(&mut self) -> Option<Closed> {
-        if !self.prefs.record
+        if self.private
+            || self.panel != super::super::Panel::Page
+            || !self.prefs.record
             || self.url() == location::HOME
             || location::display(self.url()).is_err()
         {

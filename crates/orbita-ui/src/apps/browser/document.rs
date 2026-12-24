@@ -59,6 +59,7 @@ pub(super) struct Document {
     sheet: Sheet,
     stale: bool,
     pub styles: BTreeMap<u32, String>,
+    pub user_style: Option<alloc::sync::Arc<str>>,
     pub imports: BTreeMap<u32, super::css::imports::Included>,
     pub sizes: BTreeMap<u32, (usize, usize)>,
 }
@@ -80,9 +81,18 @@ impl Document {
     }
 
     pub fn html(input: &str, use_css: bool) -> Result<Self, Problem> {
+        Self::html_styled(input, use_css, None)
+    }
+
+    pub fn html_styled(
+        input: &str,
+        use_css: bool,
+        user_style: Option<alloc::sync::Arc<str>>,
+    ) -> Result<Self, Problem> {
         let tree = Tree::parse(input)?;
         let mut document = Self {
             title: tree.title(),
+            user_style,
             tree,
             ..Self::default()
         };
@@ -92,7 +102,13 @@ impl Document {
     }
 
     pub fn restyle(&mut self, enabled: bool) {
-        self.sheet = Sheet::with_imports(&self.tree, &self.styles, &self.imports, enabled);
+        self.sheet = Sheet::with_imports(
+            &self.tree,
+            &self.styles,
+            &self.imports,
+            enabled,
+            self.user_style.as_deref(),
+        );
         self.stale = true;
     }
 
@@ -110,6 +126,20 @@ impl Document {
     /// last prepare. Its old boxes must not enter a script's first snapshot.
     pub fn needs_layout(&self) -> bool {
         self.stale
+    }
+
+    // Keep the retained DOM, stylesheet and a short textual preview. The
+    // next prepare rebuilds the same boxes without reloading any resource.
+    pub fn discard_layout(&mut self) {
+        if self.tree.nodes.is_empty() || self.boxes.is_empty() {
+            return;
+        }
+        self.boxes = Vec::new();
+        self.links = Vec::new();
+        self.animations.clear();
+        self.spans.truncate(6);
+        self.spans.shrink_to_fit();
+        self.stale = true;
     }
 
     pub fn interactive_styles(&self) -> bool {

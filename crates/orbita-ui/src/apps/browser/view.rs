@@ -1,7 +1,7 @@
 //! Native browser chrome and reader. All filesystem and network operations
 //! require an explicit navigation, settings change or save action.
 
-use super::{Find, Panel, Problem, Tab, TabAction, bookmarks, chrome, location, profile};
+use super::{Find, Panel, Problem, Tab, TabAction, chrome, location, profile};
 use crate::{
     apps::{AppCx, AppKind, Request, ShellDesign},
     geom::Rect,
@@ -203,6 +203,7 @@ impl Tab {
                     .push(Request::AppDesign(AppKind::Browser, ShellDesign::Edit)),
                 "tabs" => self.outgoing = Some(TabAction::Overview),
                 "new" => self.outgoing = Some(TabAction::New),
+                "private" => self.outgoing = Some(TabAction::Mode(!self.private)),
                 _ => {}
             }
         }
@@ -220,7 +221,7 @@ impl Tab {
             ));
         }
         let ui = &mut *cx.ui;
-        if search_toggle && self.url() != location::HOME {
+        if search_toggle && self.panel == Panel::Page && self.url() != location::HOME {
             if self.find.is_some() {
                 self.find = None;
                 ui.focus = None;
@@ -294,12 +295,18 @@ impl Tab {
                 ui.focus = None;
             }
         }
-        if back && self.panel != Panel::Page {
+        if back
+            && self.panel != Panel::Page
+            && self.current <= usize::from(self.library_parent.is_some())
+        {
             panel = Panel::Page;
             back = false;
         }
         if panel != self.panel {
             self.show_panel(cx, panel);
+            if self.outgoing.is_some() {
+                return;
+            }
         }
         if stop && self.is_loading() {
             self.cancel(cx.sys);
@@ -348,22 +355,6 @@ impl Tab {
             _ => self.library(cx, area),
         }
         cx.ui.p.pop_opacity();
-    }
-
-    pub(super) fn show_panel(&mut self, cx: &mut AppCx, panel: Panel) {
-        self.panel = panel;
-        self.confirm_clear = false;
-        cx.ui.hide_keyboard = true;
-        self.list_scroll = 0.;
-        self.find = None;
-        cx.ui.focus = None;
-        match panel {
-            Panel::Bookmarks => self.bookmarks = bookmarks(cx.sys),
-            Panel::History => self.visited = profile::entries(cx.sys, profile::VISITS),
-            Panel::Downloads => self.downloads = profile::entries(cx.sys, profile::SAVED),
-            _ => {}
-        }
-        cx.ui.anims.mark_active();
     }
 
     pub(super) fn save_notice(&mut self, cx: &mut AppCx) {
