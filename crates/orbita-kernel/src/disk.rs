@@ -11,14 +11,15 @@ use orbita_fs::{
     BlockDeviceStats, BlockResponse, BlockSize, MemoryVolume,
 };
 use orbita_fs::diskfs::{OrbitaDiskFs, manual_packages};
-use orbita_hw::{
-    AhciDisk,
-};
+#[cfg(not(feature = "live-usb"))]
+use orbita_hw::AhciDisk;
 use orbita_std::String;
 use crate::config::*;
 
 /// Selected at boot. Only the direct VM entry can attach the virtual volume.
 pub(crate) enum SystemDisk {
+    // In the live profile the storage driver is absent by construction.
+    #[cfg(not(feature = "live-usb"))]
     Ahci(AhciDisk),
     OrbitaVm,
 }
@@ -227,12 +228,14 @@ impl BlockDevice for BootstrapRamDisk {
 impl SystemDisk {
     pub(crate) fn sectors(&self) -> u64 {
         match self {
+            #[cfg(not(feature = "live-usb"))]
             Self::Ahci(disk) => disk.sector_count(),
             Self::OrbitaVm => u64::from(crate::vm::input(orbita_proto::vm::SECTORS)),
         }
     }
     pub(crate) fn medium(&self) -> String {
         match self {
+            #[cfg(not(feature = "live-usb"))]
             Self::Ahci(disk) => disk.storage_kind().label(),
             Self::OrbitaVm => String::from("orbita-vm-block"),
         }
@@ -240,16 +243,25 @@ impl SystemDisk {
 }
 impl orbita_fs::diskfs::SectorDevice for SystemDisk {
     fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
-        match self { Self::Ahci(d) => d.read_sectors(lba as u64, 1, out), Self::OrbitaVm => crate::vm::transfer(lba, out, false) }
+        match self {
+            #[cfg(not(feature = "live-usb"))]
+            Self::Ahci(d) => d.read_sectors(lba as u64, 1, out),
+            Self::OrbitaVm => crate::vm::transfer(lba, out, false),
+        }
     }
 
     fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
-        match self { Self::Ahci(d) => d.write_sectors(lba as u64, 1, data), Self::OrbitaVm => crate::vm::transfer(lba, &mut { *data }, true) }
+        match self {
+            #[cfg(not(feature = "live-usb"))]
+            Self::Ahci(d) => d.write_sectors(lba as u64, 1, data),
+            Self::OrbitaVm => crate::vm::transfer(lba, &mut { *data }, true),
+        }
     }
 
     fn write_sectors(&mut self, lba: u32, data: &[u8]) -> bool {
         if !data.len().is_multiple_of(512) { return false; }
         match self {
+            #[cfg(not(feature = "live-usb"))]
             Self::Ahci(inner) => data.chunks(8 * 512).enumerate().all(|(i, chunk)| {
                 inner.write_sectors(lba as u64 + i as u64 * 8, (chunk.len() / 512) as u16, chunk)
             }),
@@ -263,22 +275,17 @@ impl orbita_fs::diskfs::SectorDevice for SystemDisk {
     /// Retain AHCI's bounded multi-sector path. The virtual disk uses its
     /// own 512-byte mailbox regardless of the host block size.
     fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
-        let Self::Ahci(inner) = self else {
-            return out.len() % 512 == 0 && out.chunks_exact_mut(512).enumerate().all(|(i, sector)| {
-                u32::try_from(i).ok().and_then(|delta| lba.checked_add(delta)).is_some_and(|n| self.read_sector(n, sector.try_into().unwrap()))
-            });
-        };
-        let mut at = 0usize;
-        while at < out.len() {
-            let n = ((out.len() - at) / 512).min(orbita_hw::AhciDisk::READ_SECTORS);
-            if n == 0 {
-                break;
-            }
-            if !inner.read_sectors(lba as u64 + (at / 512) as u64, n as u16, &mut out[at..at + n * 512]) {
-                return false;
-            }
-            at += n * 512;
+        if !out.len().is_multiple_of(512) { return false; }
+        match self {
+            #[cfg(not(feature = "live-usb"))]
+            Self::Ahci(inner) => out.chunks_mut(AhciDisk::READ_SECTORS * 512).enumerate().all(|(i, chunk)| {
+                let start = lba as u64 + (i * AhciDisk::READ_SECTORS) as u64;
+                inner.read_sectors(start, (chunk.len() / 512) as u16, chunk)
+            }),
+            Self::OrbitaVm => out.chunks_exact_mut(512).enumerate().all(|(i, sector)| {
+                u32::try_from(i).ok().and_then(|delta| lba.checked_add(delta))
+                    .is_some_and(|n| self.read_sector(n, sector.try_into().unwrap()))
+            }),
         }
-        true
     }
 }
