@@ -33,6 +33,16 @@ fn main() {
     let mut args = env::args().skip(1);
     let action = args.next().expect("seed or verify");
     let path = args.next().expect("disk image path");
+    if action == "read" {
+        let file = args.next().expect("absolute OrbitaFS file name");
+        assert!(file.starts_with('/') && args.next().is_none(), "expected one file");
+        let mut image = Image(File::open(path).unwrap());
+        let sectors = image.0.metadata().unwrap().len() / SECTOR as u64;
+        let fs = OrbitaDiskFs::mount_for_device(&mut image, sectors).unwrap();
+        let Some(bytes) = fs.read_file(&mut image, &file) else { std::process::exit(3) };
+        std::io::stdout().lock().write_all(&bytes).unwrap();
+        return;
+    }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {

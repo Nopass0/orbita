@@ -369,7 +369,7 @@ mod frames {
     }
 
     #[test]
-    fn right_click_tag_menu_uses_twenty_icons_and_persists_the_chosen_icon() {
+    fn right_click_tag_menu_reaches_the_last_icon_and_persists_the_choice() {
         let mut h = Harness::new();
         let mut input = FrameInput {
             width: 900, height: 600, scale: 1.0, time: 1.0,
@@ -379,10 +379,12 @@ mod frames {
         h.draw(&input, true);
         let popup = h.ui.popup.as_ref().unwrap();
         assert_eq!(h.app.icon_target, Some(Tag::Work));
-        assert_eq!(popup.items.len(), 20);
+        assert_eq!(popup.items.len(), 32);
+        assert_eq!(popup.items.len(),tags::ICONS.len());
+        assert_eq!(popup.items.last().unwrap().icon,Some(Icon::IDownload));
         assert_eq!(popup.items[2].icon, Some(Icon::IStar));
         input.buttons = crate::MouseButtons(0);
-        for key in [Key::Down, Key::Down, Key::Enter] {
+        for key in [Key::End, Key::Enter] {
             input.time += 0.2;
             input.keys = alloc::vec![KeyEvent { key, mods: Modifiers::default(), down: true }];
             h.ui.begin(&input);
@@ -390,9 +392,9 @@ mod frames {
             h.ui.end();
         }
         h.frame(&[], "", true);
-        assert_eq!(h.app.tags.icon(Tag::Work), Icon::IStar);
+        assert_eq!(h.app.tags.icon(Tag::Work), Icon::IDownload);
         let tags = Tags::decode(&h.sys.read_file(tags::FILE).unwrap());
-        assert_eq!(tags.icon(Tag::Work), Icon::IStar);
+        assert_eq!(tags.icon(Tag::Work), Icon::IDownload);
     }
 
     #[test]

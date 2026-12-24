@@ -949,6 +949,11 @@ impl Desktop {
                     }
                 }
                 Request::RefreshTags => self.refresh_tags(),
+                Request::BrowserProfile{forgotten} => {
+                    for w in &mut self.windows {
+                        if let App::Browser(b)=&mut w.app {b.sync_profile(self.sys.as_mut(),forgotten);}
+                    }
+                }
                 Request::Icon(kind, path) => {
                     match self.ui.app_icons.install(self.sys.as_mut(), kind, &path) {
                         Ok(()) => {
@@ -1270,7 +1275,7 @@ impl Desktop {
         let start = if skin.left { bar.x + ctrl_w } else { bar.x };
         let cx = if skin.left { bar.right() - 8. } else { bar.right() - ctrl_w };
         let mut tx = start + 16.;
-        if cx - tx > 90. && !(kind==AppKind::Terminal && self.windows[idx].app.header_tabs(&self.ui,cx-tx).is_some()) {
+        if cx - tx > 90. && !(matches!(kind,AppKind::Terminal|AppKind::Browser) && self.windows[idx].app.header_tabs(&self.ui,cx-tx).is_some()) {
             let slot = Rect::new(tx, bar.center().y - 10., 20., 20.);
             if !crate::apps::icon_pack::paint(&mut self.ui,kind,slot,kind.glyph()) {
                 self.ui.icon(kind.glyph(),slot,t.ink_muted);

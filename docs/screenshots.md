@@ -1,5 +1,44 @@
 # Галерея Orbita OS
 
+<a id="dec24-browser"></a>
+
+## 24 декабря 2026 года · браузер
+
+| Новая вкладка | Недавние страницы |
+| --- | --- |
+| ![Старт](media/orbita-dec24-browser-home.webp) | ![Локальный HTTP](media/orbita-dec24-browser-recent.webp) |
+| **Документ после HTTP 302, 103 и распаковки gzip** | **Загрузки и переход в папку** |
+| ![Обсерватория](media/orbita-dec24-browser-page.webp) | ![Загрузки](media/orbita-dec24-browser-downloads.webp) |
+| **Переключение вкладок** | **Поиск, масштаб и приватность** |
+| ![Обзор](media/orbita-dec24-browser-tabs.webp) | ![Параметры](media/orbita-dec24-browser-settings.webp) |
+
+| Мобильная панель | Ввод адреса | Документ из OrbitaFS | Вкладки |
+| --- | --- | --- | --- |
+| ![Старт](media/orbita-dec24-phone-browser.webp) | ![Ввод](media/orbita-dec24-phone-browser-address.webp) | ![Документ](media/orbita-dec24-phone-browser-document.webp) | ![Вкладки](media/orbita-dec24-phone-browser-two-tabs.webp) |
+
+Оба гостя используют QEMU TCG, Software/GOP, масштаб 100%, 1920×1080.
+Кадры рабочего стола обрезаны до окна 936×656 с полями, телефона до
+области 600×1024. Прямое преобразование QMP PPM в WebP.
+На компьютере `scripts/qemu-browser.py` использует e1000 и локальный
+HTTP-сервер на случайном порту. Проверяются адрес после перенаправления,
+закладка, индекс загрузок и все 322 байта документа через повторное
+монтирование временного образа в режиме чтения. Переход между вкладками
+не вызвал дополнительного GET. В `scripts/qemu-phone.py` сеть отключена.
+Путь `/home/user/readme.md` введён касаниями. Проверены обе рамки активной
+карточки, текст и возврат к первой вкладке. Это отдельная проверка
+мобильной оболочки x86-64 в QEMU, физический телефон не использовался.
+
+```bash
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+cargo kernel --locked
+cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
+python3 -B scripts/qemu-browser.py --out target/browser-review
+python3 -B scripts/qemu-phone.py --out target/phone-review
+```
+
+Требуются `target/orbita-pkg.img` и OVMF. Скрипты ожидают новые каталоги
+вывода. Параметры `--code`, `--vars` и `--qemu` принимают локальные пути.
+
 <a id="dec24-terminal"></a>
 
 ## 24 декабря 2026 года · терминал и экранная клавиатура

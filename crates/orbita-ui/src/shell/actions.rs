@@ -91,11 +91,7 @@ impl Desktop {
             .iter_mut()
             .find(|w| w.id == target.0 && !w.closing)
         {
-            if browser
-                .transfer()
-                .is_some_and(|(ticket, _, _)| ticket == target.1)
-            {
-                browser.cancel(self.sys.as_mut());
+            if browser.cancel_ticket(target.1,self.sys.as_mut()) {
                 self.ui.anims.mark_active();
             }
         }
@@ -111,9 +107,15 @@ impl Desktop {
                 continue;
             }
             self.ui.anims.mark_active();
-            if let Some((ticket, received, total)) = browser.transfer() {
-                let key = (w.id, ticket);
-                self.update_transfer(key, received, total);
+            let owner=w.id;
+            // The network stack enforces four simultaneous transfers
+            // machine-wide. Avoid allocations during the animated spinner.
+            let mut progress=[None;4];
+            for (slot, value) in progress.iter_mut().zip(browser.transfers()) {
+                *slot=Some(value);
+            }
+            for (ticket,received,total) in progress.into_iter().flatten() {
+                self.update_transfer((owner,ticket),received,total);
             }
         }
         // Navigation, close and completion may all retire a ticket between frames.
@@ -126,7 +128,7 @@ impl Desktop {
                 w.id == owner
                     && !w.closing
                     && matches!(&w.app, App::Browser(b)
-                    if b.transfer().is_some_and(|state| state.0 == ticket))
+                    if b.transfers().any(|state| state.0 == ticket))
             });
             if !active {
                 let notice = self.notices.remove(i);

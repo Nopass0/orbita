@@ -5,6 +5,7 @@ use alloc::{format, string::String, vec::Vec};
 
 use super::Problem;
 
+pub(super) const HELP: &str = "orbita:help";
 pub(super) const HOME: &str = "orbita:home";
 pub(super) const LIMIT: usize = orbita_web::URL_LIMIT;
 use orbita_web::Address;
@@ -49,8 +50,8 @@ fn web(raw: &str) -> Result<String, Problem> {
 pub(super) fn typed(input: &str) -> Result<String, Problem> {
     let input = input.trim();
     validate(input)?;
-    if input == HOME {
-        return Ok(HOME.into());
+    if input == HOME || input == HELP {
+        return Ok(input.into());
     }
     let path = input.strip_prefix("file://").unwrap_or(input);
     if path.starts_with('/') {

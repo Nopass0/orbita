@@ -1,0 +1,400 @@
+//! Browser toolbar. The address and progress indicator are outside the
+//! document clip. Only native SDK actions can manipulate the library or file IO.
+use super::{Panel, Tab, location};
+use crate::{
+    anim::Ease,
+    apps::AppCx,
+    geom::{Rect, Vec2},
+    gfx::Paint,
+    icons::Icon,
+    tokens::motion,
+    ui::{CursorKind, MenuItem, Ui, id2},
+};
+use orbita_abi::{appearance::Language, shell_actions as sdk};
+
+pub(super) fn label(l: Language, action: &str) -> (&'static str, Icon, &'static str) {
+    match action {
+        "back" => (l.text("Назад", "Back"), Icon::IBack, "Alt ←"),
+        "forward" => (l.text("Вперёд", "Forward"), Icon::IForward, "Alt →"),
+        "refresh" => (l.text("Обновить", "Reload"), Icon::IRefresh, "Ctrl R"),
+        "stop" => (l.text("Остановить", "Stop"), Icon::IClose, "Esc"),
+        "home" => (l.text("Домой", "Home"), Icon::IHome, ""),
+        "new" => (l.text("Новая вкладка", "New tab"), Icon::IPlus, "Ctrl T"),
+        "tabs" => (
+            l.text("Все вкладки", "All tabs"),
+            Icon::ITabs,
+            "Ctrl Shift A",
+        ),
+        "find" => (
+            l.text("Найти на странице", "Find in page"),
+            Icon::ISearch,
+            "Ctrl F",
+        ),
+        "save" => (
+            l.text("Сохранить копию", "Save a copy"),
+            Icon::IDownload,
+            "Ctrl S",
+        ),
+        "copy" => (l.text("Скопировать адрес", "Copy address"), Icon::ICopy, ""),
+        "bookmark" => (l.text("В закладки", "Add bookmark"), Icon::IStar, "Ctrl D"),
+        "unpin" => (
+            l.text("Убрать закладку", "Remove bookmark"),
+            Icon::IStarSolid,
+            "Ctrl D",
+        ),
+        "bookmarks" => (l.text("Закладки", "Bookmarks"), Icon::IBook, "Ctrl Shift O"),
+        "history" => (l.text("История", "History"), Icon::IHistory, "Ctrl H"),
+        "downloads" => (l.text("Загрузки", "Downloads"), Icon::IDownload, "Ctrl J"),
+        "settings" => (l.text("Настройки", "Settings"), Icon::ITune, "Ctrl ,"),
+        "style" => (l.text("Изменить дизайн", "Edit design"), Icon::IPalette, ""),
+        "files" => (l.text("Файлы", "Files"), Icon::IFolder, ""),
+        "readme" => (l.text("Об Orbita", "About Orbita"), Icon::IInfo, ""),
+        "go" => (l.text("Перейти", "Go"), Icon::IForward, "Enter"),
+        _ => (l.text("Меню", "More"), Icon::IMore, ""),
+    }
+}
+
+pub(super) fn panel_for(action: &str) -> Option<Panel> {
+    Some(match action {
+        "bookmarks" => Panel::Bookmarks,
+        "history" => Panel::History,
+        "downloads" => Panel::Downloads,
+        "settings" => Panel::Settings,
+        _ => return None,
+    })
+}
+
+impl Tab {
+    fn description(&self, action: &str) -> (&'static str, Icon, &'static str, bool) {
+        let back = self.panel != Panel::Page || self.current > 0;
+        let enabled = match action {
+            "back" => back,
+            "forward" => self.current + 1 < self.history.len(),
+            "save" => self.source.is_some(),
+            "bookmark" | "copy" => {
+                self.url() != location::HOME
+                    && !matches!(self.problem, Some(super::Problem::Invalid))
+            }
+            "find" => !self.document.spans.is_empty() && self.url() != location::HOME,
+            _ => true,
+        };
+        let key = match action {
+            "bookmark" if self.bookmarks.iter().any(|v| v == self.url()) => "unpin",
+            "refresh" if self.pending.is_some() => "stop",
+            _ => action,
+        };
+        let (title, glyph, key) = label(self.language, key);
+        (title, glyph, key, enabled)
+    }
+
+    fn menu(&self, ui: &mut Ui, owner: u64, r: Rect) {
+        let d = ui.views.browser;
+        let items = d
+            .menu
+            .iter()
+            .map(|i| {
+                let name = sdk::BROWSER_MENU[i];
+                let (caption, icon, key, enabled) = self.description(name);
+                let mut item = MenuItem::new(caption, Some(icon));
+                if !ui.touch && !key.is_empty() {
+                    item.kbd = Some(key);
+                }
+                item.disabled = !enabled;
+                item
+            })
+            .collect();
+        let width = if ui.touch { 246. } else { 268. };
+        let at = Vec2::new(
+            (r.right() - width).max(8.),
+            if ui.touch && d.bottom {
+                r.y
+            } else {
+                r.bottom() + 4.
+            },
+        );
+        ui.open_keyboard_popup(owner, at, width, items);
+    }
+
+    fn address_bar(&mut self, ui: &mut Ui, id: u64, r: Rect, phone: bool) -> bool {
+        let t = ui.theme;
+        let d = ui.views.browser;
+        let focused = ui.focus == Some(id);
+        let f = ui.anim(
+            id2(id, 101),
+            if focused { 1. } else { 0. },
+            motion::FAST,
+            Ease::Soft,
+        );
+        let radius = d.address_radius.min(r.h / 2.);
+        let mut line = r;
+        if !phone {
+            ui.p.rect(r, radius, Paint::Solid(d.address.color(t)));
+            ui.p.stroke_rect(r, radius, 1. + f, t.stroke_default.mix(t.focus_ring, f));
+            line = r.inset_xy(10., 0.);
+        }
+        if (!phone || (!focused && self.url().starts_with("https://"))) && line.w > 142. {
+            let (glyph, edit) = line.split_left(if phone { 22. } else { 26. });
+            let verified = !focused
+                && self.address.text == self.url()
+                && self.url().starts_with("https://")
+                && self.problem.is_none()
+                && self.source.is_some();
+            let icon = if focused || self.url() == location::HOME {
+                Icon::ISearch
+            } else if self.url().starts_with('/') {
+                Icon::IFile
+            } else if verified {
+                Icon::ILock
+            } else {
+                Icon::IGlobe
+            };
+            let size = if verified { 15. } else { 17. };
+            ui.icon(icon, glyph.center_box(size, size), t.ink_muted);
+            if verified && ui.hovering(glyph) {
+                ui.show_tooltip(
+                    self.language
+                        .text("Соединение защищено", "Secure connection"),
+                    glyph,
+                );
+            }
+            line = edit;
+        }
+        let l = self.language;
+        // Never display a stale, unsubmitted draft as the current web origin.
+        // Show the complete unabridged URL for editing.
+        if !focused && self.url() != location::HOME {
+            let hit = ui.interact(id, line);
+            if hit.hovered {
+                ui.cursor = CursorKind::Text;
+            }
+            if hit.pressed {
+                ui.focus = Some(id);
+                self.address.anchor = 0;
+                self.address.cursor = self.address.text.chars().count();
+                ui.anims.mark_active();
+            }
+            let caption = if phone {
+                super::profile::short_title(self.url())
+            } else {
+                self.url()
+            };
+            ui.p.text_in(
+                line,
+                &crate::tokens::text::BODY_MD,
+                caption,
+                t.ink,
+                if phone { 0.5 } else { 0. },
+            );
+            return false;
+        }
+        let hint = if line.w < 165. {
+            l.text("Адрес", "Address")
+        } else if self.prefs.engine >= super::profile::ENGINES.len() {
+            l.text("Адрес или путь к файлу", "Address or file path")
+        } else {
+            l.text("Поиск или адрес сайта", "Search or enter website")
+        };
+        let hit = ui.inline_field(id, line, &mut self.address, hint);
+        if hit.pressed && !focused {
+            self.address.anchor = 0;
+            self.address.cursor = self.address.text.chars().count();
+        }
+        hit.clicked
+    }
+
+    pub(super) fn toolbar(&mut self, cx: &mut AppCx, body: Rect) -> (Rect, Option<&'static str>) {
+        let scope = cx.id("browser");
+        let address = id2(scope, 1);
+        let owner = id2(scope, 84);
+        let ui = &mut *cx.ui;
+        let d = ui.views.browser;
+        let phone = ui.touch || body.w < 430.;
+        let t = ui.theme;
+        let h = if phone { d.phone_height } else { d.height };
+        let bottom = phone && d.bottom;
+        let (bar, area) = if bottom {
+            let (a, b) = body.split_bottom(h);
+            (b, a)
+        } else {
+            body.split_top(h)
+        };
+        ui.p.rect(bar, 0., Paint::Solid(d.bar.color(t)));
+        let edge = if bottom { bar.y } else { bar.bottom() - 1. };
+        ui.p.rect(
+            Rect::new(bar.x, edge, bar.w, 1.),
+            0.,
+            Paint::Solid(t.stroke_subtle),
+        );
+        let mut selected = ui
+            .take_popup_result(owner)
+            .and_then(|i| d.menu.iter().nth(i))
+            .map(|i| sdk::BROWSER_MENU[i]);
+        let editing = ui.focus == Some(address);
+        let mut retain_edit = false;
+        let mut commands = [""; 14];
+        let mut len = 0;
+        if phone {
+            for i in d.phone.iter() {
+                let name = sdk::BROWSER_PHONE[i];
+                if name != "address"
+                    && ((editing && name != "menu")
+                        || (bar.w < 262. && !matches!(name, "menu" | "tabs")))
+                {
+                    continue;
+                }
+                commands[len] = name;
+                len += 1;
+            }
+        } else {
+            for i in d.tools.iter() {
+                commands[len] = sdk::BROWSER_TOOLS[i];
+                len += 1;
+            }
+        }
+        if editing && phone {
+            commands[len] = "go";
+            len += 1;
+        }
+        let inset = d.inset.min(bar.w * 0.04);
+        let line = bar.inset_xy(inset, 0.);
+        let size = if phone {
+            (h - 18.).clamp(40., 50.)
+        } else {
+            (h - 14.).clamp(32., 40.)
+        };
+        let slot = ((line.w - 94.) / (len - 1) as f32)
+            .clamp(18., if phone { size + 5. } else { size + 1. });
+        let mut row = line.center_box(line.w, size);
+        let flex = (line.w - slot * (len as f32 - 1.)).max(1.);
+        // Phone buttons adjacent to the field share its rounded surface.
+        let index = commands[..len]
+            .iter()
+            .position(|&key| key == "address")
+            .unwrap_or(0);
+        let joined =
+            |i: usize| i.abs_diff(index) == 1 && matches!(commands[i], "refresh" | "menu" | "go");
+        if phone {
+            let before = index > 0 && joined(index - 1);
+            let after = index + 1 < len && joined(index + 1);
+            let field = Rect::new(
+                row.x + slot * (index - usize::from(before)) as f32,
+                row.y,
+                flex + slot * (usize::from(before) + usize::from(after)) as f32,
+                row.h,
+            );
+            let r = field.inset_xy(2., 0.);
+            let radius = d.address_radius.min(row.h * 0.5);
+            ui.p.rect(r, radius, Paint::Solid(d.address.color(t)));
+            ui.p.stroke_rect(
+                r,
+                radius,
+                if editing { 1.6 } else { 1. },
+                if editing {
+                    t.focus_ring
+                } else {
+                    t.stroke_default
+                },
+            );
+        }
+        for (i, &name) in commands[..len].iter().enumerate() {
+            let (r, rest) = row.split_left(if name == "address" { flex } else { slot });
+            row = rest;
+            if name == "address" {
+                if self.address_bar(
+                    ui,
+                    address,
+                    r.inset_xy(if phone { 3. } else { 5. }, 0.),
+                    phone,
+                ) {
+                    selected = Some("go");
+                }
+                continue;
+            }
+            let (title, icon, _, enabled) = self.description(name);
+            let id = id2(scope, 200 + i as u64);
+            let button = r.center_box(r.w.min(size), size);
+            let hover = enabled && ui.hovering(button);
+            let k = ui.hover_t(id, hover);
+            let selected_panel = panel_for(name) == Some(self.panel);
+            let circle = phone && !joined(i);
+            if circle || k > 0.001 || selected_panel {
+                let bounds = if circle {
+                    button.center_box(button.w.min(size), button.w.min(size))
+                } else {
+                    button.inset(1.)
+                };
+                let radius = if phone { size / 2. } else { 9. };
+                let fill = if selected_panel {
+                    t.accent_soft
+                } else if circle || joined(i) && phone {
+                    d.address.color(t)
+                } else {
+                    d.bar.color(t)
+                };
+                ui.p.rect(bounds, radius, Paint::Solid(fill.mix(t.ink, 0.075 * k)));
+                if circle {
+                    ui.p.stroke_rect(bounds, radius, 1., t.stroke_default);
+                }
+            }
+            let glyph = if phone && name == "back" {
+                Icon::IChevL
+            } else {
+                icon
+            };
+            let sz = (d.icon + if phone { 2. } else { 0. }).min(r.w - 3.);
+            let color = if !enabled {
+                t.ink_faint.fade(0.57)
+            } else if glyph == Icon::IStarSolid || selected_panel || name == "go" {
+                t.accent_text
+            } else {
+                t.ink
+            };
+            ui.icon(glyph, button.center_box(sz, sz), color);
+            if !enabled {
+                continue;
+            }
+            let hit = ui.interact(id, button);
+            retain_edit |= phone && editing && (hit.pressed || hit.down);
+            if hit.hovered {
+                ui.cursor = CursorKind::Hand;
+                if !ui.touch {
+                    ui.show_tooltip(title, button);
+                }
+            }
+            if hit.clicked {
+                if name == "menu" {
+                    self.menu(ui, owner, r);
+                } else {
+                    selected = Some(name);
+                }
+            }
+        }
+        if retain_edit {
+            ui.focus = Some(address);
+        }
+        if let Some(job) = &self.pending {
+            let (x, w) = if let Some(n) = job.total.filter(|&n| n > 0) {
+                (0., (job.received as f32 / n as f32).clamp(0.02, 1.))
+            } else {
+                let p = if ui.look.animations {
+                    ui.anims.mark_active();
+                    0.5 + 0.5 * libm::sinf(ui.now as f32 * 4.)
+                } else {
+                    0.5
+                };
+                (0.7 * p, 0.3)
+            };
+            ui.p.rect(
+                Rect::new(
+                    bar.x + bar.w * x,
+                    if bottom { bar.y } else { bar.bottom() - 2. },
+                    bar.w * w,
+                    2.,
+                ),
+                1.,
+                Paint::Solid(t.accent_line),
+            );
+        }
+        (area, selected)
+    }
+}

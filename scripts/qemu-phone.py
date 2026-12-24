@@ -87,7 +87,39 @@ def exercise(qmp, out, serial):
 
     home = capture("home")
     touch(120, 344)
-    capture("browser", lambda data: difference(home, data, GRID) > 0.12)
+    gui["wait_for_gui_cycles"](serial, count=2)
+    browser = capture("browser", lambda data: difference(home, data, GRID) > 0.12)
+    touch(560, 940)
+    gui["wait_for_gui_cycles"](serial, count=1)
+    overview = capture("browser-tabs", lambda data: difference(browser, data, (22, 66, 298, 325)) > 0.35)
+    touch(34, 936)
+    gui["wait_for_gui_cycles"](serial, count=2)
+    type_here = capture("browser-address", lambda data: difference(overview, data, (8, 736, 590, 955)) > 0.10)
+    # Submit a literal OrbitaFS path through the compact keyboard. This
+    # navigation does not require network access or PS/2 keyboard events.
+    for ch in "/home/user/readme.md":
+        for index, row in enumerate(("qwertyuiop", "asdfghjkl", "zxcvbnm./")):
+            if ch in row:
+                touch(6 + (row.index(ch) + 0.5) * 588 / len(row), 759 + 59 * index)
+                break
+    touch(556, 937)
+    gui["wait_for_gui_cycles"](serial, count=2)
+    capture("browser-document", lambda data:
+            difference(type_here, data, (8, 736, 590, 955)) > 0.10 and
+            difference(browser, data, (18, 64, 298, 202)) > 0.025)
+    touch(560, 940)
+    gui["wait_for_gui_cycles"](serial, count=1)
+    # The dark card and its backdrop differ by only a few shades. Require
+    # the new active border at both edges and the first line of the document.
+    capture("browser-two-tabs", lambda data:
+            difference(overview, data, (305, 94, 309, 276)) > 0.35 and
+            difference(overview, data, (583, 98, 589, 279)) > 0.35 and
+            difference(overview, data, (319, 110, 445, 140)) > 0.05)
+    touch(110, 174)
+    gui["wait_for_gui_cycles"](serial, count=1)
+    capture("browser-return", lambda data:
+            difference(browser, data, (10, 66, 580, 164)) < 0.025 and
+            difference(browser, data, (18, 913, 582, 964)) < 0.025)
     touch(300, 1000, -205)
     capture("return", lambda data: difference(home, data, GRID) < 0.03)
     touch(480, 507)

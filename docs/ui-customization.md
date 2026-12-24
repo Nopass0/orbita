@@ -24,6 +24,7 @@
 | [Калькулятор](../assets/apps/calculator/v1/) | `calculator.html`, `calculator.css` | `ui calculator reload` | `ui calculator reset` |
 | [Редактор](../assets/apps/editor/v1/) | `editor.html`, `editor.css` | `ui editor reload` | `ui editor reset` |
 | [Терминал](../assets/apps/terminal/v1/) | `terminal.html`, `terminal.css` | `ui terminal reload` | `ui terminal reset` |
+| [Браузер](../assets/apps/browser/v1/) | `browser.html`, `browser.css` | `ui browser reload` | `ui browser reset` |
 
 В «Настройки → Оформление → Вид приложения» выберите приложение
 и нажмите «Править HTML и CSS». В окне приложения этот пункт есть
@@ -223,3 +224,19 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 `scripts/qemu-appearance.sh`: пользователь переключил настройки, установил
 `sysinfo`, приложение прочитало `light/en`, затем нормальная загрузка с того
 же тестового диска повторила результат. Полный перевод не предполагается.
+
+<a id="browser"></a>
+## Оформление браузера
+
+Выполните `ui browser edit` или выберите «… → Изменить дизайн».
+В `browser.css` параметр `--tabs: separate` выносит вкладки в отдельную
+строку. `--phone-position: top` ставит адресную строку над страницей.
+Значения `--home-background` включают `sky`, `plain` и `accent`,
+`--reading-width` ограничивает ширину текста при чтении.
+Для страницы, панели и полей задаются отдельные пары светлых и тёмных цветов.
+
+В `browser.html` порядок и видимость кнопок меняются в `browser-tools`,
+`browser-phone`, `browser-menu`, `browser-home` и `browser-library`.
+Например, добавьте `<button data-action="readme"></button>` в
+`browser-home` для локальной справки. Кнопки с действиями из незнакомой
+секции не применяются. Страница сайта не имеет доступа к этим действиям.

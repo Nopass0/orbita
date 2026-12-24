@@ -55,6 +55,10 @@ fn main() {
             "terminal-tabs" | "terminal-find" => {
                 desktop.open(AppKind::Terminal, None);
             }
+            "browser-tabs" | "browser-settings" | "browser-history" | "browser-downloads"
+            | "browser-overview" | "browser-help" | "browser-recent" => {
+                desktop.open(AppKind::Browser, Some("orbita:help"));
+            }
             "bottom" => desktop.settings.bottom = true,
             "launcher" | "list" => {
                 desktop.settings.list_launcher = page == "list";
@@ -125,6 +129,54 @@ fn main() {
                 input.text.clear();
                 input.mods = Modifiers::default();
                 input.keys.clear();
+                input.time += 0.5;
+                desktop.frame_without_cursor(&input);
+            }
+        }
+        if matches!(
+            page,
+            "browser-tabs"
+                | "browser-settings"
+                | "browser-history"
+                | "browser-downloads"
+                | "browser-overview"
+                | "browser-recent"
+        ) {
+            let mut events = vec![
+                (Key::Char('t'), false, ""),
+                (Key::Enter, false, "/home/user/readme.md"),
+            ];
+            match page {
+                "browser-settings" => events.push((Key::Char(','), false, "")),
+                "browser-history" => events.push((Key::Char('h'), false, "")),
+                "browser-downloads" => {
+                    events.extend([(Key::Char('s'), false, ""), (Key::Char('j'), false, "")])
+                }
+                "browser-overview" => {
+                    events.extend([(Key::Char('t'), false, ""), (Key::Char('a'), true, "")])
+                }
+                "browser-recent" => {
+                    events.extend([(Key::Char('t'), false, ""), (Key::Escape, false, "")])
+                }
+                _ => {}
+            }
+            for (key, shift, typed) in events {
+                input.time += 0.1;
+                input.text = typed.into();
+                input.mods = Modifiers {
+                    ctrl: matches!(key, Key::Char(_)),
+                    shift,
+                    ..Default::default()
+                };
+                input.keys.push(KeyEvent {
+                    key,
+                    down: true,
+                    mods: input.mods,
+                });
+                desktop.frame_without_cursor(&input);
+                input.text.clear();
+                input.keys.clear();
+                input.mods = Modifiers::default();
                 input.time += 0.5;
                 desktop.frame_without_cursor(&input);
             }
@@ -206,6 +258,14 @@ fn main() {
                 input.mods = Modifiers::default();
                 input.keys.clear();
                 input.time += 0.5;
+                desktop.frame_without_cursor(&input);
+            }
+        }
+        if page.starts_with("browser-") {
+            // A keyboard hide request is queued by the app, after the phone
+            // viewport has been drawn. Capture the settled next layout.
+            for _ in 0..3 {
+                input.time += 0.3;
                 desktop.frame_without_cursor(&input);
             }
         }

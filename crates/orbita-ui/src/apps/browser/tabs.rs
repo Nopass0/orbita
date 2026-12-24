@@ -1,26 +1,32 @@
-//! Four independent readers, sharing bookmarks, downloads and a single
-//! network slot. Background work never replaces the foreground document.
-use super::{Media, Tab, location};
+//! Each tab owns a navigation stack and may load independently. Shared
+//! library lists move to the active reader when switching tabs.
+use super::{Tab, TabAction, location, profile};
 use crate::{
+    anim::Ease,
     apps::{AppCx, Request},
-    geom::Rect,
+    geom::{Radii, Rect},
     gfx::Paint,
     icons::Icon,
     input::Key,
     shell::{Notice, Status},
     system::SystemPort,
-    tokens::{radius, text},
-    ui::{CursorKind, id2},
+    tokens::{motion, text},
+    ui::{CursorKind, Ui, id2},
 };
-use alloc::{vec, vec::Vec};
+use alloc::{string::String, vec, vec::Vec};
 
-const MAX_TABS: usize = 4;
+const MAX_TABS: usize = 8;
 
 /// One browser window. Each tab retains a bounded source, history, viewport
 /// and find state. Background transfers are advanced by the desktop.
 pub struct BrowserApp {
-    tabs: Vec<Tab>,
-    active: usize,
+    pub(super) tabs: Vec<Tab>,
+    pub(super) active: usize,
+    in_header: bool,
+    overview: bool,
+    first: usize,
+    pub(super) scroll: f32,
+    closed: Vec<String>,
 }
 
 impl BrowserApp {
@@ -29,6 +35,11 @@ impl BrowserApp {
         Self {
             tabs: vec![Tab::new(arg, sys)],
             active: 0,
+            in_header: false,
+            overview: false,
+            first: 0,
+            scroll: 0.,
+            closed: Vec::new(),
         }
     }
 
@@ -36,14 +47,46 @@ impl BrowserApp {
         self.tabs.len() > 1
     }
 
-    /// Current transfer ticket and byte counts, including an inactive tab.
-    pub fn transfer(&self) -> Option<(u64, usize, Option<usize>)> {
-        self.tabs.iter().find_map(Tab::transfer)
+    /// All pending transfers, including ones in background tabs.
+    pub fn transfers(&self) -> impl Iterator<Item = (u64, usize, Option<usize>)> + '_ {
+        self.tabs.iter().filter_map(Tab::transfer)
     }
 
-    /// Advance the single outstanding transfer by one nonblocking step.
+    /// First active transfer, if any, for a compact status display.
+    pub fn transfer(&self) -> Option<(u64, usize, Option<usize>)> {
+        self.transfers().next()
+    }
+
+    /// Collect each independent transfer once. Do not short-circuit on the
+    /// first active tab, which could otherwise starve all later requests.
     pub fn poll(&mut self, sys: &mut dyn SystemPort) -> bool {
-        self.tabs.iter_mut().any(|tab| tab.poll(sys))
+        let mut updated = false;
+        let mut refresh = false;
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            let had = tab.pending.is_some();
+            updated |= tab.poll(sys);
+            if had && tab.pending.is_none() && index != self.active && !tab.visited.is_empty() {
+                tab.visited.clear();
+                refresh = true;
+            }
+        }
+        if refresh {
+            self.tabs[self.active].visited = profile::entries(sys, profile::VISITS);
+        }
+        updated
+    }
+
+    /// Only the tab that still owns this ticket can be stopped by a notice.
+    pub fn cancel_ticket(&mut self, ticket: u64, sys: &mut dyn SystemPort) -> bool {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.pending.as_ref().is_some_and(|p| p.ticket == ticket))
+        {
+            tab.cancel(sys);
+            return true;
+        }
+        false
     }
 
     /// Release pending work when closing this window or cancelling its notice.
@@ -59,27 +102,29 @@ impl BrowserApp {
         }
         // Lists belong to the window and live on the active tab only.
         let old = &mut self.tabs[self.active];
-        let (downloads, bookmarks) = (
+        let (visits, downloads, bookmarks) = (
+            core::mem::take(&mut old.visited),
             core::mem::take(&mut old.downloads),
             core::mem::take(&mut old.bookmarks),
         );
-        let (zoom, css) = (old.zoom, old.use_css);
+        let prefs = old.prefs;
         self.active = index;
         let new = &mut self.tabs[index];
+        new.visited = visits;
         new.downloads = downloads;
         new.bookmarks = bookmarks;
-        new.zoom = zoom;
-        if new.use_css != css {
-            new.use_css = css;
-            if new.source.as_ref().is_some_and(|s| s.kind == Media::Html) {
-                new.problem = new.parse().err();
-            }
-        }
+        new.apply_preferences(prefs);
     }
 
     fn close(&mut self, index: usize, sys: &mut dyn SystemPort) {
         if self.tabs.len() == 1 {
             return;
+        }
+        if self.tabs[index].prefs.record && self.tabs[index].url() != location::HOME {
+            if self.closed.len() >= MAX_TABS {
+                self.closed.remove(0);
+            }
+            self.closed.push(self.tabs[index].url().into());
         }
         self.tabs[index].cancel(sys);
         if self.active == index {
@@ -102,152 +147,275 @@ impl BrowserApp {
         };
         let mut tab = Tab::blank(slot);
         tab.language = self.tabs[self.active].language;
-        tab.problem = tab.start_page().err();
         self.tabs.push(tab);
         self.select(self.tabs.len() - 1);
         true
     }
 
-    /// Draw the tab bar and only the currently selected reader.
-    pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
-        let count = self.tabs.len();
-        let scope = cx.id("browser-tabs");
-        let lang = cx.settings.language;
-        let mut add = false;
-        let (mut choose, mut close) = (None, None);
-        let ui = &mut *cx.ui;
-        if cx.focused && !ui.keys_taken && ui.popup.is_none() && !ui.input.mods.alt {
-            if ui.input.ctrl('t') {
-                add = true;
-            } else if count > 1 && ui.input.ctrl('w') {
-                close = Some(self.active);
-            } else if count > 1 && ui.input.mods.ctrl && ui.input.pressed(Key::Tab) {
-                let step = if ui.input.mods.shift { count - 1 } else { 1 };
-                choose = Some((self.active + step) % count);
-            }
-        }
-        let mut content = body;
-        if body.w >= 164. && body.h >= 150. {
-            let (strip, rest) = body.split_top(36.);
-            content = rest;
-            let strip = strip.inset_xy(10., 0.);
-            let width = ((strip.w - 32.) / count as f32).min(220.);
-            for (index, tab) in self.tabs.iter().enumerate() {
-                let r = Rect::new(
-                    strip.x + width * index as f32,
-                    strip.y + 4.,
-                    width - 3.,
-                    32.,
-                );
-                let id = id2(scope, tab.slot);
-                let (label, x) = if width >= 92. || (self.active == index && width >= 52.) {
-                    r.split_right(28.)
-                } else {
-                    (r, Rect::ZERO)
-                };
-                let selected = index == self.active;
-                let hit = ui.interact(id, label);
-                if hit.clicked {
-                    choose = Some(index);
+    pub(in crate::apps) fn header_width(&self, ui: &Ui, room: f32) -> Option<f32> {
+        let d = ui.views.browser;
+        (d.header && !ui.touch && room >= 254.)
+            .then(|| (d.width * self.tabs.len() as f32 + 76.).min(room - 48.))
+    }
+
+    pub(in crate::apps) fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
+        self.in_header = true;
+        self.strip(cx, area);
+    }
+
+    pub(super) fn action(&mut self, cx: &mut AppCx, action: TabAction) {
+        let l = cx.settings.language;
+        cx.ui.focus = None;
+        cx.ui.hide_keyboard = !matches!(action, TabAction::New);
+        cx.ui.keys_taken = true;
+        cx.ui.anims.mark_active();
+        match action {
+            TabAction::New | TabAction::Restore => {
+                if matches!(action, TabAction::Restore) && self.closed.is_empty() {
+                    return;
                 }
-                let t = ui.theme;
-                let h = ui.hover_t(id, hit.hovered);
-                let bg = if selected {
-                    t.accent_soft
-                } else {
-                    t.surface_sunken.mix(t.accent_soft, h)
-                };
-                ui.p.rect(r, radius::SM, Paint::Solid(bg));
-                if selected {
-                    ui.p.stroke_rect(r, radius::SM, 1., t.accent_line);
+                if !self.add() {
+                    cx.notify(Notice::new(
+                        l.text("Вкладки", "Tabs"),
+                        l.text(
+                            "Открыто восемь вкладок. Закройте одну или откройте новое окно.",
+                            "Eight tabs open. Close a tab or open another window.",
+                        ),
+                        Status::Info,
+                    ));
+                    return;
                 }
-                let title = if tab.url() == location::HOME {
-                    lang.text("Начало", "Home")
-                } else if tab.document.title.is_empty() {
-                    tab.url()
-                } else {
-                    &tab.document.title
-                };
-                if hit.hovered {
-                    ui.cursor = CursorKind::Hand;
-                    ui.show_tooltip(title, r);
-                }
-                let mut caption = label.inset_xy(6., 0.);
-                if caption.w > 70. || tab.pending.is_some() {
-                    let (glyph, trimmed) = caption.split_left(20.);
-                    let icon = if tab.pending.is_some() {
-                        Icon::IDownload
-                    } else if tab.url().starts_with('/') {
-                        Icon::IFile
-                    } else {
-                        Icon::IGlobe
-                    };
-                    ui.icon(icon, glyph.center_box(14., 14.), t.accent_text);
-                    caption = trimmed;
-                }
-                if caption.w > 12. {
-                    let text = ui.p.ellipsize(&text::LABEL_SM, title, caption.w);
-                    ui.p.text_in(
-                        caption,
-                        &text::LABEL_SM,
-                        &text,
-                        if selected { t.accent_text } else { t.ink },
-                        0.,
-                    );
-                }
-                if x.w > 0.
-                    && ui
-                        .icon_button(id2(id, 9), x.center_box(24., 24.), Icon::IClose, false)
-                        .clicked
+                self.overview = false;
+                if matches!(action, TabAction::Restore)
+                    && let Some(path) = self.closed.pop()
                 {
-                    close = Some(index);
+                    self.tabs[self.active].navigate(&path, cx.sys);
+                } else {
+                    cx.ui.focus = Some(id2(cx.id("browser"), 1));
+                    cx.ui.show_keyboard |= cx.ui.touch;
                 }
             }
-            let plus = Rect::new(strip.x + width * count as f32, strip.y + 4., 32., 32.);
-            let r = ui.icon_button(id2(scope, 32), plus, Icon::IPlus, false);
-            if r.hovered {
-                ui.show_tooltip(lang.text("Новая вкладка  Ctrl+T", "New tab  Ctrl+T"), plus);
+            TabAction::Show(index) if index < self.tabs.len() => {
+                self.select(index);
+                self.overview = false;
             }
-            add |= r.clicked;
-        }
-        if close.is_some() || choose.is_some() || add {
-            if let Some(index) = close {
-                if count == 1 {
+            TabAction::Close(index) if index < self.tabs.len() => {
+                if self.tabs.len() == 1 {
                     cx.requests.push(Request::CloseSelf);
                     return;
                 }
                 self.close(index, cx.sys);
-            } else if let Some(index) = choose {
-                self.select(index);
-            } else if !self.add() {
-                cx.notify(Notice::new(
-                    lang.text("Вкладки", "Tabs"),
-                    lang.text(
-                        "Открыто четыре вкладки. Закройте одну для продолжения.",
-                        "Four tabs open. Close one to continue.",
-                    ),
-                    Status::Info,
-                ));
-                add = false;
             }
-            cx.ui.focus = None;
-            cx.ui.keys_taken = true;
-            cx.ui.anims.mark_active();
-            if add {
-                cx.ui.focus = Some(id2(cx.id("browser"), 1));
-                let address = &mut self.tabs[self.active].address;
-                address.cursor = address.text.chars().count();
-                address.anchor = 0;
+            TabAction::Overview => {
+                self.overview = !self.overview;
+            }
+            TabAction::Forget => {
+                self.forget_history();
+                cx.requests
+                    .push(Request::BrowserProfile { forgotten: true });
+            }
+            _ => {}
+        }
+    }
+
+    fn forget_history(&mut self) {
+        self.closed.clear();
+        for tab in &mut self.tabs {
+            tab.visited.clear();
+            tab.history = vec![tab.url().into()];
+            tab.current = 0;
+            tab.confirm_clear = false;
+        }
+    }
+
+    pub(crate) fn sync_profile(&mut self, sys: &mut dyn SystemPort, forgotten: bool) {
+        if forgotten {
+            self.forget_history();
+        }
+        let prefs = profile::Preferences::read(sys);
+        if !prefs.record {
+            self.closed.clear();
+        }
+        for tab in &mut self.tabs {
+            tab.prefs.record = prefs.record;
+        }
+        self.tabs[self.active].apply_preferences(prefs);
+    }
+
+    fn strip(&mut self, cx: &mut AppCx, strip: Rect) {
+        let l = cx.settings.language;
+        let scope = cx.id("browser-tabs");
+        let ui = &mut *cx.ui;
+        let d = ui.views.browser;
+        let t = ui.theme;
+        let count = self.tabs.len();
+        let show_overview = count > 1 || strip.w > 190.;
+        let buttons = if show_overview { 74. } else { 38. };
+        let width = (strip.w - buttons).max(65.);
+        let visible = ((width / 112.) as usize).clamp(1, count);
+        self.first = self
+            .first
+            .min(count - visible)
+            .min(self.active)
+            .max((self.active + 1).saturating_sub(visible));
+        let step = (width / visible as f32).min(d.width);
+        let mut action = None;
+        for (index, tab) in self.tabs.iter().enumerate().skip(self.first).take(visible) {
+            let r = Rect::new(
+                strip.x + (index - self.first) as f32 * step,
+                strip.y,
+                step - 2.,
+                strip.h,
+            );
+            let (label, close) = r.split_right(32.);
+            let id = id2(scope, tab.slot + 100);
+            let selected = self.active == index && !self.overview;
+            let hit = ui.interact(id, label);
+            let hover = ui.hover_t(id, ui.hovering(r));
+            let active = ui.anim(
+                id2(id, 1),
+                if selected { 1. } else { 0. },
+                motion::FAST,
+                Ease::Soft,
+            );
+            let bg = d
+                .surface
+                .color(t)
+                .mix(t.ink, 0.055 * hover)
+                .mix(d.bar.color(t), active);
+            ui.p.rect(r, Radii::top(d.tab_radius), Paint::Solid(bg));
+            if index > self.first && !selected && index != self.active + 1 {
+                ui.p.rect(
+                    Rect::new(r.x - 1., r.y + 8., 1., r.h - 16.),
+                    0.,
+                    Paint::Solid(t.stroke_default),
+                );
+            }
+            let name = tab.caption(l);
+            let (start, label) = label.split_left(36.);
+            let symbol = start.center_box(17., 17.);
+            if hit.hovered {
+                ui.cursor = CursorKind::Hand;
+                ui.show_tooltip(name, r);
+            }
+            tab.symbol(ui, symbol);
+            let caption = ui.p.ellipsize(&text::LABEL_13, name, label.w);
+            ui.p.text_in(
+                label,
+                &text::LABEL_13,
+                &caption,
+                t.ink_muted.mix(t.ink, active.max(hover)),
+                0.,
+            );
+            if hit.clicked {
+                action = Some(TabAction::Show(index));
+            }
+            let h = ui.icon_button(id2(id, 2), close.center_box(24., 24.), Icon::IClose, false);
+            if h.hovered {
+                ui.show_tooltip(
+                    l.text("Закрыть вкладку  Ctrl W", "Close tab  Ctrl W"),
+                    close,
+                );
+            }
+            if h.clicked {
+                action = Some(TabAction::Close(index));
             }
         }
-        let busy = self
-            .tabs
-            .iter()
-            .enumerate()
-            .any(|(i, t)| i != self.active && t.pending.is_some());
-        let current = &mut self.tabs[self.active];
-        current.transport_busy = busy;
-        current.ui(cx, content);
+        let x = strip.x + visible as f32 * step + 3.;
+        for (i, icon, tip, cmd) in [
+            (
+                0,
+                Icon::IPlus,
+                l.text("Новая вкладка  Ctrl T", "New tab  Ctrl T"),
+                TabAction::New,
+            ),
+            (
+                1,
+                Icon::IChevD,
+                l.text("Все вкладки", "All tabs"),
+                TabAction::Overview,
+            ),
+        ] {
+            if i == 1 && !show_overview {
+                continue;
+            }
+            let rect = Rect::new(x + i as f32 * 35., strip.y, 34., strip.h).center_box(31., 31.);
+            let hit = ui.icon_button(id2(scope, i), rect, icon, false);
+            if hit.hovered {
+                ui.show_tooltip(tip, rect);
+            }
+            if hit.clicked {
+                action = Some(cmd);
+            }
+        }
+        if let Some(cmd) = action {
+            self.action(cx, cmd);
+        }
+    }
+
+    /// Paint only the selected page. All hardware shortcuts work on phone too.
+    pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        let header = core::mem::take(&mut self.in_header);
+        let count = self.tabs.len();
+        if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
+            let input = &cx.ui.input;
+            let which = if self.overview && input.pressed(Key::Escape) {
+                Some(TabAction::Overview)
+            } else if input.mods.ctrl && !input.mods.alt {
+                input.keys.iter().find_map(|event| {
+                    if !event.down {
+                        None
+                    } else {
+                        match event.key {
+                            Key::Char('t') if event.mods.shift => Some(TabAction::Restore),
+                            Key::Char('t') => Some(TabAction::New),
+                            Key::Char('w') => Some(TabAction::Close(self.active)),
+                            Key::Char('a') if event.mods.shift => Some(TabAction::Overview),
+                            Key::Char(x @ '1'..='9') => {
+                                Some(TabAction::Show((x as usize - '1' as usize).min(count - 1)))
+                            }
+                            Key::Tab if count > 1 => Some(TabAction::Show(
+                                (self.active + if event.mods.shift { count - 1 } else { 1 })
+                                    % count,
+                            )),
+                            _ => None,
+                        }
+                    }
+                })
+            } else {
+                None
+            };
+            if let Some(cmd) = which {
+                self.action(cx, cmd);
+            }
+        }
+        let mut area = body;
+        if !header && !cx.ui.touch && body.w >= 200. && body.h > 164. {
+            let (strip, rest) = body.split_top(38.);
+            self.strip(cx, strip.inset_xy(9., 0.));
+            area = rest;
+        }
+        if self.overview {
+            self.grid(cx, area);
+            return;
+        }
+        let index = self.active;
+        let prev = self.tabs[index].prefs;
+        self.tabs[index].ui(cx, area);
+        let next = self.tabs[index].prefs;
+        if prev != next {
+            cx.requests
+                .push(Request::BrowserProfile { forgotten: false });
+            for tab in &mut self.tabs {
+                tab.prefs.record = next.record;
+            }
+            if !next.record {
+                self.closed.clear();
+            }
+        }
+        if let Some(cmd) = self.tabs[index].outgoing.take() {
+            self.action(cx, cmd);
+        }
     }
 }
 
@@ -288,8 +456,11 @@ mod tests {
         browser.tabs[1].downloads.push("/home/user/a.txt".into());
         assert!(browser.add());
         assert!(browser.add());
+        for _ in 4..MAX_TABS {
+            assert!(browser.add());
+        }
         assert!(!browser.add());
-        assert_eq!(browser.tabs.len(), 4);
+        assert_eq!(browser.tabs.len(), MAX_TABS);
         browser.select(0);
         let first = &browser.tabs[0];
         assert_eq!(first.document.title, "T");
@@ -311,7 +482,27 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_new_switch_close_and_single_ticket_from_real_frames() {
+    fn cancelling_a_background_notice_preserves_the_other_page() {
+        let mut sys = system();
+        let mut app = BrowserApp::new(Some("http://10.0.2.2/first"), &mut sys);
+        assert!(app.add());
+        app.tabs[1].navigate("http://10.0.2.2/second", &mut sys);
+        assert!(app.cancel_ticket(1, &mut sys));
+        assert!(!app.cancel_ticket(1, &mut sys));
+        assert!(!app.cancel_ticket(99, &mut sys));
+        assert_eq!(app.active, 1);
+        assert_eq!(app.transfer(), Some((2, 0, None)));
+        assert!(app.poll(&mut sys));
+        assert_eq!(app.transfer(), Some((2, 5, None)));
+        assert!(app.poll(&mut sys));
+        assert!(!app.poll(&mut sys));
+        assert_eq!(sys.cancelled, [1]);
+        assert_eq!(app.tabs[0].problem, Some(Problem::Cancelled));
+        assert_eq!(app.tabs[1].document.title, "T");
+    }
+
+    #[test]
+    fn keyboard_new_switch_close_cancels_one_of_two_transfers() {
         let mut sys = system();
         let mut app = BrowserApp::new(Some("http://10.0.2.2/"), &mut sys);
         let mut ui = Ui::new();
@@ -363,15 +554,30 @@ mod tests {
             "http://10.0.2.2/other",
         );
         assert_eq!(app.tabs[1].url(), "http://10.0.2.2/other");
-        assert!(matches!(app.tabs[1].problem, Some(Problem::Transport(_))));
-        assert_eq!(sys.ticket, 1);
+        assert_eq!(app.tabs[1].problem, None);
+        assert_eq!(app.transfers().map(|t| t.0).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(sys.ticket, 2);
         frame(&mut app, &mut sys, Key::Tab, true, "");
         assert_eq!(app.active, 0);
         frame(&mut app, &mut sys, Key::Tab, false, "");
         assert_eq!(app.active, 1);
         frame(&mut app, &mut sys, Key::Char('w'), false, "");
         assert!(!app.multiple_tabs());
+        assert_eq!(sys.cancelled, [2]);
         assert_eq!(app.active, 0);
+        frame(&mut app, &mut sys, Key::Char('t'), true, "");
+        assert_eq!(app.tabs[1].url(), "http://10.0.2.2/other");
+        assert_eq!(app.active, 1);
+        assert!(app.closed.is_empty());
+        frame(&mut app, &mut sys, Key::Char('1'), false, "");
+        assert_eq!(app.active, 0);
+        frame(&mut app, &mut sys, Key::Char('a'), true, "");
+        assert!(app.overview);
+        frame(&mut app, &mut sys, Key::Char('2'), false, "");
+        assert!(!app.overview);
+        assert_eq!(app.active, 1);
+        frame(&mut app, &mut sys, Key::Char('w'), false, "");
+        assert_eq!(sys.cancelled, [2, 3]);
         assert_eq!(app.transfer(), Some((1, 0, None)));
         assert!(app.poll(&mut sys));
         assert!(app.poll(&mut sys));

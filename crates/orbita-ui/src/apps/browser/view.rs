@@ -1,16 +1,16 @@
 //! Native browser chrome and reader. All filesystem and network operations
 //! require an explicit navigation, settings change or save action.
 
-use super::{Find, Media, PREFS, Panel, Problem, Tab, bookmarks, location};
+use super::{Find, Panel, Problem, Tab, TabAction, bookmarks, chrome, location, profile};
 use crate::{
-    apps::{AppCx, Request},
+    apps::{AppCx, AppKind, Request, ShellDesign},
     geom::Rect,
     gfx::Paint,
     icons::Icon,
     input::Key,
     shell::{Notice, Status},
-    tokens::{radius, text},
-    ui::{ButtonKind, ButtonSize, CursorKind, TextEdit, Ui, id2},
+    tokens::text,
+    ui::{ButtonKind, ButtonSize, TextEdit, Ui, id2},
 };
 use alloc::{format, string::String, vec::Vec};
 
@@ -39,17 +39,19 @@ impl Tab {
         }
         if self.language != cx.settings.language {
             self.language = cx.settings.language;
-            if self.url() == location::HOME {
-                self.problem = self.start_page().err();
+            if self.url() == location::HELP {
+                self.problem = self.help().err();
             }
         }
         let lang = self.language;
         let scope = cx.id("browser");
         let address = id2(scope, 1);
         let search = id2(scope, 2);
+        let home = id2(scope, 3);
         let mut back = false;
         let mut next = false;
         let mut go = false;
+        let mut zoom = None;
         let mut save = false;
         let mut bookmark = false;
         let mut search_toggle = false;
@@ -58,7 +60,9 @@ impl Tab {
         let mut panel = self.panel;
         let ui = &mut cx.ui;
         let keyboard = cx.focused && ui.popup.is_none() && !ui.keys_taken;
-        if !cx.focused && (ui.focus == Some(address) || ui.focus == Some(search)) {
+        if !cx.focused
+            && (ui.focus == Some(address) || ui.focus == Some(search) || ui.focus == Some(home))
+        {
             ui.focus = None;
         }
         if keyboard {
@@ -70,10 +74,17 @@ impl Tab {
                 ui.keys_taken = true;
             }
             if input.pressed(Key::Escape) {
+                ui.hide_keyboard = true;
                 if self.find.is_some() {
                     self.find = None;
                 } else if ui.focus == Some(address) {
-                    self.address = TextEdit::new(self.url());
+                    self.address = TextEdit::new(if self.url() == location::HOME {
+                        ""
+                    } else {
+                        self.url()
+                    });
+                } else if ui.focus == Some(home) {
+                    self.query = TextEdit::default();
                 } else if self.panel != Panel::Page {
                     panel = Panel::Page;
                 } else {
@@ -82,11 +93,33 @@ impl Tab {
                 ui.focus = None;
                 ui.keys_taken = true;
             }
+            if input.ctrl('0') || input.ctrl('=') || input.ctrl('-') || input.ctrl('+') {
+                let levels = profile::LEVELS;
+                let level = levels
+                    .iter()
+                    .position(|&x| x == self.prefs.zoom)
+                    .unwrap_or(1);
+                let index = if input.ctrl('0') {
+                    1
+                } else if input.ctrl('-') {
+                    level.saturating_sub(1)
+                } else {
+                    (level + 1).min(levels.len() - 1)
+                };
+                zoom = Some(levels[index]);
+                ui.keys_taken = true;
+            }
+            if input.ctrl(',') {
+                panel = Panel::Settings;
+            }
             if input.ctrl('h') {
                 panel = Panel::History;
             }
             if input.ctrl('j') {
                 panel = Panel::Downloads;
+            }
+            if input.ctrl('o') && input.mods.shift {
+                panel = Panel::Bookmarks;
             }
             search_toggle = input.ctrl('f');
             bookmark = input.ctrl('d');
@@ -94,7 +127,7 @@ impl Tab {
             reload = input.ctrl('r') || input.pressed(Key::F(5));
             back = input.mods.alt && input.pressed(Key::Left);
             next = input.mods.alt && input.pressed(Key::Right);
-            if ui.focus != Some(address) && ui.focus != Some(search) {
+            if ui.focus != Some(address) && ui.focus != Some(search) && ui.focus != Some(home) {
                 let target = if panel == Panel::Page {
                     &mut self.scroll
                 } else {
@@ -120,141 +153,62 @@ impl Tab {
                 }
             }
         }
-        let (toolbar, rest) = body.inset_xy(10., 8.).split_top(40.);
-        let mut bar = Rect::new(toolbar.x, toolbar.y, toolbar.w, 32.);
-        let wide = bar.w >= 420.;
-        let (left, rest_bar) = bar.split_left(32.);
-        bar = rest_bar;
-        back |= icon(
-            ui,
-            id2(scope, 10),
-            left,
-            Icon::IChevL,
-            lang.text("Назад", "Back"),
-            self.current > 0,
-        );
-        if wide {
-            let (right, after) = bar.split_left(32.);
-            next |= icon(
-                ui,
-                id2(scope, 11),
-                right,
-                Icon::IChevR,
-                lang.text("Вперёд", "Forward"),
-                self.current + 1 < self.history.len(),
-            );
-            let (home, after) = after.split_left(36.);
-            if icon(
-                ui,
-                id2(scope, 12),
-                home,
-                Icon::IHome,
-                lang.text("Начало", "Home"),
-                true,
-            ) {
-                self.navigate(location::HOME, cx.sys);
+        if let Some(zoom) = zoom
+            && zoom != self.prefs.zoom
+            && let Err(error) =
+                self.save_preferences(cx.sys, profile::Preferences { zoom, ..self.prefs })
+        {
+            cx.notify(Notice::new(
+                lang.text("Масштаб", "Zoom"),
+                &error,
+                Status::Warning,
+            ));
+        }
+        let (mut area, action) = self.toolbar(cx, body);
+        if let Some(key) = action {
+            cx.ui.hide_keyboard = key != "find";
+            if let Some(p) = chrome::panel_for(key) {
+                panel = p;
             }
-            bar = after;
-            let (after, f) = bar.split_right(32.);
-            search_toggle |= icon(
-                ui,
-                id2(scope, 13),
-                f,
-                Icon::ISearch,
-                lang.text("Поиск  Ctrl+F", "Find  Ctrl+F"),
-                true,
-            );
-            let (after, d) = after.split_right(32.);
-            save |= icon(
-                ui,
-                id2(scope, 14),
-                d,
-                Icon::IDownload,
-                lang.text("Сохранить  Ctrl+S", "Save  Ctrl+S"),
-                self.source.is_some(),
-            );
-            bar = after;
-        }
-        if bar.w >= 210. {
-            let (after, star) = bar.split_right(32.);
-            let pinned = self.bookmarks.iter().any(|v| v == self.url());
-            if pinned {
-                ui.p.rect(star, radius::SM, Paint::Solid(ui.theme.accent_soft));
+            match key {
+                "back" => back = true,
+                "forward" => next = true,
+                "go" => go = true,
+                "home" => {
+                    self.navigate(location::HOME, cx.sys);
+                    panel = Panel::Page;
+                }
+                "refresh" if self.pending.is_some() => stop = true,
+                "refresh" => reload = true,
+                "save" => save = true,
+                "bookmark" => bookmark = true,
+                "find" => search_toggle = true,
+                "copy" => {
+                    let _ = cx.ui.clipboard.set_text(self.url());
+                }
+                "style" => cx
+                    .requests
+                    .push(Request::AppDesign(AppKind::Browser, ShellDesign::Edit)),
+                "tabs" => self.outgoing = Some(TabAction::Overview),
+                "new" => self.outgoing = Some(TabAction::New),
+                _ => {}
             }
-            let tip = if pinned {
-                lang.text("Убрать закладку", "Remove bookmark")
-            } else {
-                lang.text("В закладки  Ctrl+D", "Bookmark  Ctrl+D")
-            };
-            bookmark |= icon(ui, id2(scope, 15), star, Icon::IStar, tip, true);
-            bar = after;
         }
-        let (field, submit) = bar.split_right(32.);
-        if self.pending.is_some() {
-            stop |= icon(
-                ui,
-                id2(scope, 16),
-                submit,
-                Icon::IClose,
-                lang.text("Остановить", "Stop"),
-                true,
-            );
-        } else {
-            go |= icon(
-                ui,
-                id2(scope, 17),
-                submit,
-                Icon::IChevR,
-                lang.text("Открыть", "Open"),
-                true,
-            );
-        }
-        let glyph = if self.url().starts_with('/') {
-            Icon::IFile
-        } else {
-            Icon::IGlobe
-        };
-        ui.text_field(
-            address,
-            field.inset_xy(4., 0.),
-            &mut self.address,
-            lang.text("Адрес сайта или файла", "Website or file address"),
-            (field.w > 150.).then_some(glyph),
-        );
-        go |= keyboard && ui.focus == Some(address) && ui.input.pressed(Key::Enter);
         if self.address.text.len() > location::LIMIT {
-            // Never navigate a truncated URL.
-            self.address = TextEdit::new(self.url());
+            self.address = TextEdit::new(if self.url() == location::HOME {
+                ""
+            } else {
+                self.url()
+            });
             go = false;
-            cx.requests.push(Request::Notify(Notice::new(
+            cx.notify(Notice::new(
                 lang.text("Адрес", "Address"),
                 lang.text("Слишком длинный адрес", "Address too long"),
                 Status::Warning,
-            )));
+            ));
         }
-        if let Some(job) = &self.pending {
-            let line = Rect::new(field.x + 4., field.bottom() + 2., field.w - 8., 2.);
-            ui.p.rect(line, 1., Paint::Solid(ui.theme.accent_soft));
-            let (x, w) = if let Some(n) = job.total.filter(|&n| n > 0) {
-                (0., (job.received as f32 / n as f32).min(1.))
-            } else {
-                let phase = if ui.look.animations {
-                    0.5 + 0.5 * libm::sinf(ui.now as f32 * 5.)
-                } else {
-                    0.5
-                };
-                (phase * 0.72, 0.28)
-            };
-            ui.p.rect(
-                Rect::new(line.x + line.w * x, line.y, line.w * w, 2.),
-                1.,
-                Paint::Solid(ui.theme.accent),
-            );
-        }
-
-        let (tabs, area) = rest.split_top(38.);
-        let tabs = Rect::new(tabs.x, tabs.y, tabs.w, 30.);
-        if search_toggle {
+        let ui = &mut *cx.ui;
+        if search_toggle && self.url() != location::HOME {
             if self.find.is_some() {
                 self.find = None;
                 ui.focus = None;
@@ -267,11 +221,16 @@ impl Tab {
                     selected: 0,
                 });
                 ui.focus = Some(search);
+                ui.show_keyboard |= ui.touch;
             }
             ui.keys_taken = true;
         }
         let mut advance = None;
         if let Some(find) = &mut self.find {
+            let (bar, rest) = area.split_top(44.);
+            area = rest;
+            ui.p.rect(bar, 0., Paint::Solid(ui.views.browser.bar.color(ui.theme)));
+            let tabs = bar.inset_xy(10., 6.).split_right((bar.w - 20.).min(432.)).1;
             let (line, close) = tabs.split_right(28.);
             let (line, down) = line.split_right(28.);
             let (line, up) = line.split_right(28.);
@@ -322,45 +281,22 @@ impl Tab {
                 self.find = None;
                 ui.focus = None;
             }
-        } else {
-            let labels = [
-                lang.text("Страница", "Page"),
-                lang.text("Закладки", "Bookmarks"),
-                lang.text("История", "History"),
-                lang.text("Загрузки", "Downloads"),
-                lang.text("Настройки", "Settings"),
-            ];
-            let choices = [
-                Panel::Page,
-                Panel::Bookmarks,
-                Panel::History,
-                Panel::Downloads,
-                Panel::Settings,
-            ];
-            let mut choice = choices.iter().position(|&p| p == panel).unwrap_or_default();
-            if tabs.w >= 450. {
-                ui.segmented(id2(scope, 3), tabs, &labels, &mut choice);
-            } else if let Some(i) = ui.select(id2(scope, 3), tabs, &labels, choice) {
-                choice = i;
-            }
-            panel = choices[choice];
+        }
+        if back && self.panel != Panel::Page {
+            panel = Panel::Page;
+            back = false;
         }
         if panel != self.panel {
-            self.panel = panel;
-            self.list_scroll = 0.;
-            if panel == Panel::Bookmarks {
-                self.bookmarks = bookmarks(cx.sys);
-            }
-            if panel != Panel::Page {
-                self.find = None;
-                ui.focus = None;
-            }
+            self.show_panel(cx, panel);
         }
         if stop {
             self.cancel(cx.sys);
         } else if go {
-            self.navigate(&self.address.text.clone(), cx.sys);
-            ui.focus = None;
+            cx.ui.hide_keyboard = true;
+            if !self.address.text.trim().is_empty() {
+                self.navigate(&self.prefs.submission(&self.address.text), cx.sys);
+            }
+            cx.ui.focus = None;
         } else if back && self.current > 0 {
             self.current -= 1;
             self.load(cx.sys);
@@ -378,35 +314,62 @@ impl Tab {
             ));
         }
         if save {
-            let result = self.save(cx.sys);
-            cx.notify(match result {
-                Ok(path) => Notice::new(
-                    lang.text("Файл сохранён", "File saved"),
-                    &path,
-                    Status::Success,
-                )
-                .with_file(&path),
-                Err(error) => Notice::new(
-                    lang.text("Не удалось сохранить", "Save failed"),
-                    &error,
-                    Status::Warning,
-                ),
-            });
+            self.save_notice(cx);
         }
-
+        if area.h < 24. {
+            return;
+        }
+        let d = cx.ui.views.browser;
         cx.ui
             .p
-            .rect(area, radius::MD, Paint::Solid(cx.ui.theme.surface_base));
-        let pane = area.inset_xy(if area.w > 600. { 28. } else { 10. }, 10.);
-        // Leave room for the first glyph's bearing and the inherited
-        // rounded clip of the native window at both header and page edges.
-        cx.ui.push_clip(pane.inset_xy(-8., 0.), 0.);
+            .rect(area, 0., Paint::Solid(d.paper.color(cx.ui.theme)));
         match self.panel {
-            Panel::Page => self.page(cx, pane, advance),
-            Panel::Settings => self.settings(cx, pane),
-            _ => self.list(cx, pane),
+            Panel::Page if self.url() == location::HOME => self.home(cx, area),
+            Panel::Page => {
+                let w = area.w.min(d.reading);
+                let pane = area
+                    .center_box(w, area.h)
+                    .inset_xy(if area.w > 600. { 28. } else { d.inset }, 14.);
+                cx.ui.push_clip(area, 0.);
+                self.page(cx, pane, advance);
+                cx.ui.pop_clip();
+            }
+            _ => self.library(cx, area),
         }
-        cx.ui.pop_clip();
+    }
+
+    pub(super) fn show_panel(&mut self, cx: &mut AppCx, panel: Panel) {
+        self.panel = panel;
+        self.confirm_clear = false;
+        cx.ui.hide_keyboard = true;
+        self.list_scroll = 0.;
+        self.find = None;
+        cx.ui.focus = None;
+        match panel {
+            Panel::Bookmarks => self.bookmarks = bookmarks(cx.sys),
+            Panel::History => self.visited = profile::entries(cx.sys, profile::VISITS),
+            Panel::Downloads => self.downloads = profile::entries(cx.sys, profile::SAVED),
+            _ => {}
+        }
+        cx.ui.anims.mark_active();
+    }
+
+    fn save_notice(&mut self, cx: &mut AppCx) {
+        let l = self.language;
+        let result = self.save(cx.sys);
+        cx.notify(match result {
+            Ok(path) => Notice::new(
+                l.text("Файл сохранён", "File saved"),
+                &path,
+                Status::Success,
+            )
+            .with_file(&path),
+            Err(error) => Notice::new(
+                l.text("Не удалось сохранить", "Save failed"),
+                &error,
+                Status::Warning,
+            ),
+        });
     }
 
     fn page(&mut self, cx: &mut AppCx, pane: Rect, advance: Option<bool>) {
@@ -415,8 +378,19 @@ impl Tab {
         let ui = &mut cx.ui;
         let t = ui.theme;
         if let Some(job) = &self.pending {
-            let message = format!("{}  {} B", lang.text("Получено", "Received"), job.received);
-            ui.p.text_in(pane, &text::TITLE_MD, &message, t.ink_muted, 0.5);
+            let msg = if job.received == 0 {
+                lang.text("Загрузка…", "Loading…").into()
+            } else {
+                format!(
+                    "{}  {} KiB",
+                    lang.text("Получено", "Received"),
+                    job.received.div_ceil(1024)
+                )
+            };
+            let r = pane.center_box(pane.w, 87.);
+            let (spinner, label) = r.split_top(48.);
+            self.symbol(ui, spinner.center_box(32., 32.));
+            ui.p.text_in(label, &text::BODY_MD, &msg, t.ink_muted, 0.5);
             return;
         }
         if let Some(error) = &self.problem {
@@ -431,43 +405,68 @@ impl Tab {
                     "Document too large or complex",
                 ),
                 Problem::Cancelled => lang.text("Загрузка остановлена", "Loading stopped"),
-                Problem::Binary => lang.text(
-                    "Просмотр недоступен. Сохраните файл через Ctrl+S.",
-                    "Preview unavailable. Use Ctrl+S to save.",
-                ),
+                Problem::Binary => {
+                    lang.text("Файл доступен для загрузки", "File ready to download")
+                }
                 Problem::Status(code) => {
                     status = format!("HTTP {code}");
                     &status
                 }
                 Problem::Transport(reason) => reason,
             };
-            ui.p.text_in(pane, &text::BODY_LG, message, t.ink, 0.5);
+            let download = matches!(error, Problem::Binary) && self.source.is_some();
+            let bounds = pane.center_box(pane.w, pane.h.min(158.));
+            let (glyph, rest) = bounds.split_top(50.);
+            ui.icon(
+                if download {
+                    Icon::IDownload
+                } else {
+                    Icon::ICompass
+                },
+                glyph.center_box(36., 36.),
+                t.ink_muted,
+            );
+            let (title, rest) = rest.split_top(34.);
+            ui.p.text_in(title, &text::TITLE_MD, message, t.ink, 0.5);
+            let (caption, rest) = rest.split_top(26.);
+            ui.p.text_in(caption, &text::BODY_SM, self.url(), t.ink_muted, 0.5);
+            let (name, glyph) = if download {
+                (lang.text("Сохранить", "Save file"), Icon::IDownload)
+            } else {
+                (lang.text("Повторить", "Retry"), Icon::IRefresh)
+            };
+            if rest.h >= 32.
+                && ui
+                    .button(
+                        id2(scope, 8),
+                        rest.center_box(rest.w.min(166.), 34.),
+                        name,
+                        ButtonKind::Neutral,
+                        ButtonSize::Sm,
+                        Some(glyph),
+                    )
+                    .clicked
+            {
+                if download {
+                    self.save_notice(cx);
+                } else {
+                    self.load(cx.sys);
+                }
+            }
             return;
         }
-        let (header, viewport) = pane.split_top(28.);
+        let (header, viewport) = pane.split_top(if self.find.is_some() { 24. } else { 0. });
         let width = (viewport.w - 14.).max(1.);
-        let changed = self.layout.changed(width, self.zoom);
+        let changed = self.layout.changed(width, self.prefs.zoom);
         if self
             .layout
-            .reflow(&self.document, &mut ui.p.fonts, width, self.zoom)
+            .reflow(&self.document, &mut ui.p.fonts, width, self.prefs.zoom)
             .is_err()
         {
             self.problem = Some(Problem::Limit);
             return;
         }
         let mut selected = None;
-        let title = if self.document.title.is_empty() {
-            self.url()
-        } else {
-            &self.document.title
-        };
-        ui.p.text_in(
-            header.split_right(96.).0,
-            &text::LABEL_SM,
-            title,
-            t.ink_muted,
-            0.,
-        );
         if let Some(find) = &mut self.find {
             let new_query = changed || find.query != find.edit.text;
             if new_query {
@@ -529,114 +528,6 @@ impl Tab {
                     &self.document.links[link],
                     Status::Warning,
                 )),
-            }
-        }
-    }
-
-    fn list(&mut self, cx: &mut AppCx, pane: Rect) {
-        let lang = self.language;
-        let scope = id2(cx.id("browser-list"), self.slot);
-        let ui = &mut cx.ui;
-        let (items, image) = match self.panel {
-            Panel::History => (&self.history, Icon::IClock),
-            Panel::Bookmarks => (&self.bookmarks, Icon::IStar),
-            _ => (&self.downloads, Icon::IDownload),
-        };
-        if items.is_empty() {
-            ui.p.text_in(
-                pane,
-                &text::BODY_LG,
-                lang.text("Здесь пока пусто", "No entries yet"),
-                ui.theme.ink_muted,
-                0.5,
-            );
-            return;
-        }
-        let offset = ui.scroll(scope, pane, items.len() as f32 * 42., &mut self.list_scroll);
-        let mut open = None;
-        for (i, url) in items.iter().rev().enumerate() {
-            let rect = Rect::new(pane.x, pane.y + i as f32 * 42. - offset, pane.w - 12., 38.);
-            if rect.bottom() < pane.y || rect.y > pane.bottom() {
-                continue;
-            }
-            let resp = ui.interact(id2(scope, i as u64 + 10), rect);
-            if resp.hovered {
-                ui.cursor = CursorKind::Hand;
-                ui.p.rect(rect, radius::SM, Paint::Solid(ui.theme.accent_soft));
-            }
-            let (lead, body) = rect.split_left(40.);
-            ui.icon(image, lead.center_box(18., 18.), ui.theme.accent_text);
-            ui.p.text_in(body, &text::BODY_MD, url, ui.theme.ink, 0.);
-            if resp.clicked {
-                open = Some(url.clone());
-            }
-        }
-        if let Some(path) = open {
-            self.navigate(&path, cx.sys);
-        }
-    }
-
-    fn settings(&mut self, cx: &mut AppCx, pane: Rect) {
-        let lang = self.language;
-        let scope = id2(cx.id("browser-settings"), self.slot);
-        let ui = &mut cx.ui;
-        let offset = ui.scroll(scope, pane, 212., &mut self.list_scroll);
-        let rect = |y, h| Rect::new(pane.x, pane.y + y - offset, pane.w.min(470.) - 10., h);
-        ui.p.text_in(
-            rect(0., 32.),
-            &text::TITLE_MD,
-            lang.text("Масштаб страницы", "Page zoom"),
-            ui.theme.ink,
-            0.,
-        );
-        let levels = [80, 100, 125, 150];
-        let mut level = levels.iter().position(|&v| v == self.zoom).unwrap_or(1);
-        let zoomed = ui.segmented(
-            id2(scope, 1),
-            rect(40., 34.),
-            &["80%", "100%", "125%", "150%"],
-            &mut level,
-        );
-        let (label, toggle) = rect(90., 36.).split_right(48.);
-        ui.p.text_in(
-            label,
-            &text::BODY_MD,
-            lang.text("Стили страницы", "Page styles"),
-            ui.theme.ink,
-            0.,
-        );
-        let mut css = self.use_css;
-        let changed = ui
-            .toggle(id2(scope, 2), toggle.center_box(44., 26.), &mut css)
-            .clicked;
-        if ui
-            .button(
-                id2(scope, 3),
-                rect(146., 36.),
-                lang.text("Очистить историю", "Clear history"),
-                ButtonKind::Neutral,
-                ButtonSize::Sm,
-                Some(Icon::ITrash),
-            )
-            .clicked
-        {
-            self.history = alloc::vec![self.url().into()];
-            self.current = 0;
-        }
-        if zoomed || changed {
-            let zoom = levels[level];
-            if let Err(error) = cx.sys.write_file(PREFS, &[1, zoom as u8, css as u8]) {
-                cx.notify(Notice::new(
-                    lang.text("Настройки", "Settings"),
-                    &error,
-                    Status::Warning,
-                ));
-                return;
-            }
-            self.zoom = zoom;
-            self.use_css = css;
-            if changed && self.source.as_ref().is_some_and(|s| s.kind == Media::Html) {
-                self.problem = self.parse().err();
             }
         }
     }

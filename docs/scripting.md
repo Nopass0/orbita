@@ -290,6 +290,7 @@ done
 | `pkg install images` | Установить один пакет с индикатором. Ctrl+C отменяет задание в исходном терминале |
 | `wallpaper /home/user/Alpine.png` | Выбрать локальное изображение PNG или JPEG |
 | `ui edit`, `ui reload` | Правка и повторная загрузка ресурсов запущенного приложения, которое поддерживает смену дизайна |
+| `ui browser edit`, `ui browser reload`, `ui browser reset` | Открыть HTML и CSS браузера, применить изменения или вернуть исходные настройки оформления |
 | `ui shell edit`, `ui shell reload`, `ui shell reset` | Открыть HTML и CSS оболочки, применить черновики или вернуть штатное оформление |
 | `ui settings edit`, `ui settings reload`, `ui settings reset` | Те же операции с отдельным [оформлением Настроек](ui-customization.md) |
 | `ui files edit`, `ui files reload`, `ui files reset` | Изменить разметку и стили Проводника, применить или вернуть встроенную версию |

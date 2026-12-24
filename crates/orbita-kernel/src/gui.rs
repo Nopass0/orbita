@@ -729,10 +729,9 @@ impl KeyDecoder {
                 0x1C => Some(Key::Enter),
                 0x39 => Some(Key::Space),
                 0x3B..=0x44 => Some(Key::F(code - 0x3A)),
-                0x0C | 0x0D if mods.ctrl => Some(Key::Char(if code==0x0C { '-' } else { '=' })),
                 0x57 => Some(Key::F(11)),
                 0x58 => Some(Key::F(12)),
-                _ => crate::console::map_scancode_set1(code, false).filter(|c| c.is_ascii_alphanumeric()).map(Key::Char),
+                _ => crate::console::map_scancode_set1(code, false).and_then(Key::shortcut_char),
             }
         };
         if let Some(k) = key {

@@ -158,7 +158,7 @@ impl SystemPort for Transport {
         Ok(self.ticket)
     }
     fn http_poll(&mut self, ticket: u64) -> Result<HttpProgress, String> {
-        assert_eq!(ticket, self.ticket);
+        assert!((1..=self.ticket).contains(&ticket) && !self.cancelled.contains(&ticket));
         self.polls += 1;
         match self.polls {
             1 => Ok(HttpProgress::Receiving {
@@ -339,6 +339,16 @@ fn focused_address_search_download_and_history_through_real_frames() {
         matches!(&requests[..],[Request::Notify(n)] if n.status==crate::shell::Status::Success)
     );
     assert_eq!(app.downloads.len(), 1);
+    for key in ['=', '=', '=', '='] {
+        frame(&mut app, Key::Char(key), true, "", 360.);
+    }
+    assert_eq!(app.prefs.zoom, 200);
+    frame(&mut app, Key::Char('-'), true, "", 360.);
+    assert_eq!(app.prefs.zoom, 150);
+    frame(&mut app, Key::Char('0'), true, "", 360.);
+    assert_eq!(app.prefs.zoom, 100);
+    frame(&mut app, Key::Char(','), true, "", 360.);
+    assert!(app.panel == Panel::Settings);
     frame(&mut app, Key::Char('h'), true, "", 360.);
     assert!(app.panel == Panel::History);
 }

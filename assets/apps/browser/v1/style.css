@@ -1,0 +1,25 @@
+:root {
+  --surface-dark: #1B1D22;
+  --surface-light: #E4E9F0;
+  --toolbar-dark: #292C32;
+  --toolbar-light: #F6F8FA;
+  --address-dark: #181B20;
+  --address-light: #FFFFFF;
+  --page-dark: #17191E;
+  --page-light: #FFFFFF;
+  --tabs: header;
+  --tab-width: 204px;
+  --tab-radius: 10px;
+  --toolbar-height: 50px;
+  --phone-toolbar-height: 66px;
+  --phone-position: bottom;
+  --address-radius: 24px;
+  --inset: 14px;
+  --icon-size: 19px;
+  --home-background: sky;
+  --home-width: 588px;
+  --home-radius: 18px;
+  --home-links: show;
+  --home-recent: show;
+  --reading-width: 840px;
+}

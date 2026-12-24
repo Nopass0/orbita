@@ -106,6 +106,7 @@ app_views! {
     calculator => (Calculator, apps::calculator::design::Design),
     editor => (Editor, apps::editor::design::Design),
     terminal => (Terminal, apps::terminal::design::Design),
+    browser => (Browser, apps::browser::design::Design),
 }
 
 #[cfg(all(test, feature = "system"))]

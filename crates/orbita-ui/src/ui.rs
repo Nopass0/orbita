@@ -449,6 +449,8 @@ pub struct Ui {
     /// Single-pointer touch behavior for a tablet-backed phone session.
     pub touch: bool,
     pub(crate) show_keyboard: bool,
+    /// A completed single-line action can return the viewport to the document.
+    pub(crate) hide_keyboard: bool,
     touch_scroll: Option<TouchScroll>,
     scroll_grab: Option<(Id,f32)>,
     prev_buttons: MouseButtons,
@@ -528,7 +530,7 @@ impl Ui {
             app_icons: Default::default(),
             views: Default::default(),
             settings_design: Default::default(),
-            touch:false, show_keyboard:false, touch_scroll:None, scroll_grab:None,
+            touch:false, show_keyboard:false, hide_keyboard:false, touch_scroll:None, scroll_grab:None,
             prev_buttons: MouseButtons(0),
             hot: None,
             active: None,
@@ -565,6 +567,7 @@ impl Ui {
         self.cursor = CursorKind::Arrow;
         self.keys_taken = false;
         self.show_keyboard = false;
+        self.hide_keyboard = false;
         self.tooltip = None;
         self.layers_prev = core::mem::take(&mut self.layers_cur);
         self.hover_layer = 0;
@@ -1147,6 +1150,16 @@ impl Ui {
     ///
     /// Возвращает: [`Resp`]; `clicked` здесь означает Enter.
     pub fn text_field(&mut self, id: Id, r: Rect, edit: &mut TextEdit, placeholder: &str, icon: Option<Icon>) -> Resp {
+        self.field_content(id,r,edit,placeholder,icon,true)
+    }
+
+    /// Plain text input for an app-provided frame, preserving hit testing,
+    /// cursor scrolling, selection, clipboard and phone keyboard behavior.
+    pub(crate) fn inline_field(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str) -> Resp {
+        self.field_content(id,r,edit,placeholder,None,false)
+    }
+
+    fn field_content(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str, icon:Option<Icon>, framed:bool) -> Resp {
         let search = icon == Some(Icon::ISearch);
         let clear = search && !edit.text.is_empty() && r.w >= 118.;
         let erase = Rect::new(r.right()-r.h,r.y,r.h,r.h);
@@ -1170,13 +1183,13 @@ impl Ui {
         let focused = self.focus == Some(id);
         let t = self.theme;
         let style = text::BODY_MD;
-        let mut x = r.x + 12.0;
+        let mut x = r.x + if framed {12.} else {2.};
         let f = self.anim(id2(id, 5), if focused { 1.0 } else { 0.0 }, motion::FAST, Ease::Soft);
         let shape = if search { r.h * 0.5 } else { radius::SM };
         let fill = t.surface_sunken.mix(t.surface_base,0.25*f).percent(0.86);
-        self.p.rect_ex(r,Radii::all(shape),Paint::Solid(fill),1.,t.stroke_subtle.mix(t.focus_ring,f*0.75));
+        if framed {self.p.rect_ex(r,Radii::all(shape),Paint::Solid(fill),1.,t.stroke_subtle.mix(t.focus_ring,f*0.75));}
         if search { x += 4.; }
-        if f > 0.01 && !search {
+        if f > 0.01 && !search && framed {
             self.p.rect(Rect::new(r.x+6., r.bottom()-2., (r.w-12.).max(1.), 2.), 1., Paint::Solid(t.accent_line.fade(f)));
         }
         if let Some(ic) = icon {
@@ -1221,7 +1234,7 @@ impl Ui {
             self.p.text(Vec2::new(x, ty), &style, placeholder, t.ink_faint);
         } else {
             let (a, b) = (edit.cursor.min(edit.anchor), edit.cursor.max(edit.anchor));
-            if a != b {
+            if a != b && focused {
                 let sx = x + carets[a.min(carets.len() - 1)];
                 let ex = x + carets[b.min(carets.len() - 1)];
                 self.p.rect(Rect::new(sx, ty, ex - sx, style.line), radius::XS, Paint::Solid(t.selection_bg));

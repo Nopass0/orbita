@@ -389,7 +389,10 @@ impl Desktop {
             self.phone_home(&mut phone, &time, &day, area);
         }
         self.ui.pop_clip();
-        if self.ui.show_keyboard && !self.center_open && !phone.keyboard && h>=148. {
+        if self.ui.hide_keyboard && phone.keyboard {
+            phone.keyboard=false;
+            self.ui.anims.mark_active();
+        } else if self.ui.show_keyboard && !self.center_open && !phone.keyboard && h>=148. {
             phone.keyboard=true;
             self.ui.anims.mark_active();
         }
@@ -953,6 +956,27 @@ mod tests {
             tap(&mut d,width as f32-42.,height as f32-20.);
             assert!(!d.phone.as_ref().unwrap().keyboard);
         }
+    }
+
+    #[test]
+    fn browser_returns_viewport_after_go_and_reopens_keyboard_on_address_tap() {
+        let mut d=Desktop::new(DemoSystem::boxed());
+        d.enable_phone();
+        d.settings.look.animations=false;
+        d.open(AppKind::Browser,None);
+        tap(&mut d,300.,936.);
+        assert!(d.phone.as_ref().unwrap().keyboard);
+        d.frame(&FrameInput {
+            width:600,height:1024,scale:1.,time:d.ui.now+0.4,
+            text:"/home/user/readme.md".into(),..Default::default()
+        });
+        tap(&mut d,558.,694.);
+        assert!(!d.phone.as_ref().unwrap().keyboard);
+        assert!(d.ui.focus.is_none());
+        tap(&mut d,299.,936.);
+        assert!(d.phone.as_ref().unwrap().keyboard);
+        tap(&mut d,551.,909.);
+        assert!(!d.phone.as_ref().unwrap().keyboard);
     }
 
     #[test]

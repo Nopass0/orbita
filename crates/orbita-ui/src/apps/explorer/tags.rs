@@ -80,6 +80,18 @@ pub(super) const ICONS: &[(&str, Icon, &str, &str)] = &[
     ("lock", Icon::ILock, "Замок", "Lock"),
     ("orbit", Icon::IOrbit, "Орбита", "Orbit"),
     ("drive", Icon::IDrive, "Диск", "Drive"),
+    ("heart", Icon::IHeart, "Сердце", "Heart"),
+    ("flag", Icon::IFlag, "Флаг", "Flag"),
+    ("pin", Icon::IPin, "Булавка", "Pin"),
+    ("eye", Icon::IEye, "Просмотр", "View"),
+    ("compass", Icon::ICompass, "Путешествия", "Travel"),
+    ("book", Icon::IBook, "Книга", "Book"),
+    ("shield", Icon::IShield, "Защита", "Shield"),
+    ("bookmark", Icon::IBookmark, "Закладка", "Bookmark"),
+    ("history", Icon::IHistory, "История", "History"),
+    ("share", Icon::IShare, "Общие", "Shared"),
+    ("info", Icon::IInfo, "Информация", "Information"),
+    ("tabs", Icon::ITabs, "Окна", "Windows"),
     ("download", Icon::IDownload, "Загрузка", "Download"),
 ];
 

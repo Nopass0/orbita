@@ -278,6 +278,11 @@ pub enum Request {
     TagIcon(String, String),
     /// Invalidate cached tag sets in other file windows after a local update.
     RefreshTags,
+    /// A browser preference changed in another window.
+    BrowserProfile {
+        /// Also clear per-tab navigation and reopen-closed lists.
+        forgotten:bool
+    },
     /// Load a bounded PNG or JPEG from a literal user path.
     Wallpaper(String),
     /// Manage keyboard mappings for this desktop session.
@@ -435,6 +440,7 @@ impl App {
             }
             App::Calculator(_) => Some((ui.views.calculator.surface.color(ui.theme), 0., 1.)),
             App::Editor(_) => Some((ui.views.editor.surface.color(ui.theme), 0., 1.)),
+            App::Browser(_) => Some((ui.views.browser.surface.color(ui.theme), 0., 1.)),
             App::Terminal(_) => Some((ui.views.terminal.surface.color(ui.theme),0.,1.)),
             _ => None,
         }
@@ -452,6 +458,7 @@ impl App {
         match self {
             App::Editor(e)=>e.header_width(ui,room),
             App::Terminal(t)=>t.header_width(ui,room),
+            App::Browser(b)=>b.header_width(ui,room),
             _=>None,
         }
     }
@@ -462,6 +469,7 @@ impl App {
             App::Files(e) => e.title_bar(cx, area),
             App::Editor(e) => e.title_bar(cx, area),
             App::Terminal(t) => t.title_bar(cx, area),
+            App::Browser(b) => b.title_bar(cx, area),
             _ => {}
         }
     }

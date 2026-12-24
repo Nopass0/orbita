@@ -74,10 +74,29 @@ pub enum Key {
     Space,
     /// Функциональная клавиша F1…F12.
     F(u8),
-    /// Буква/цифра для сочетаний (`Ctrl+C` → `Char('c')`), всегда в нижнем регистре.
+    /// Физическая клавиша для сочетаний (`Ctrl+C` → `Char('c')`), всегда в нижнем регистре.
     Char(char),
     /// Клавиша Win/Super.
     Super,
+}
+
+impl Key {
+    /// Return an unshifted physical US key for shortcuts, independently of
+    /// text insertion, the active keyboard layout or modifier release order.
+    pub fn shortcut_char(c: char) -> Option<Self> {
+        c.is_ascii_graphic().then(|| Self::Char(c.to_ascii_lowercase()))
+    }
+}
+
+#[test]
+fn punctuation_shortcuts_do_not_depend_on_the_active_layout() {
+    for c in [',', '=', '-', '/', '0', 'w'] {
+        assert_eq!(Key::shortcut_char(c), Some(Key::Char(c)));
+    }
+    assert_eq!(Key::shortcut_char('T'), Some(Key::Char('t')));
+    for c in [' ', '\n', '\u{1b}', 'б'] {
+        assert!(Key::shortcut_char(c).is_none());
+    }
 }
 
 /// Событие клавиатуры.

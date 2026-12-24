@@ -1,9 +1,15 @@
-//! Orbita Browser: a native text/HTML reader for local files and HTTP.
-//! Each tab owns its history. All tabs in a window share one network ticket.
+//! Native tabs, personal library and bounded HTTP(S) document reader.
+//! Downloads retain their own ticket when another tab is raised.
 
+mod chrome;
+pub(crate) mod design;
 mod document;
+mod grid;
+mod home;
 mod layout;
+mod library;
 mod location;
+mod profile;
 mod tabs;
 pub use tabs::BrowserApp;
 #[cfg(test)]
@@ -45,6 +51,16 @@ enum Panel {
     Settings,
 }
 
+#[derive(Clone, Copy)]
+enum TabAction {
+    New,
+    Restore,
+    Show(usize),
+    Close(usize),
+    Overview,
+    Forget,
+}
+
 struct Transfer {
     ticket: u64,
     received: usize,
@@ -72,8 +88,9 @@ struct Find {
 
 struct Tab {
     slot: u64,
-    transport_busy: bool,
     address: TextEdit,
+    query: TextEdit,
+    confirm_clear: bool,
     history: Vec<String>,
     current: usize,
     bookmarks: Vec<String>,
@@ -88,8 +105,9 @@ struct Tab {
     problem: Option<Problem>,
     find: Option<Find>,
     language: Language,
-    zoom: u16,
-    use_css: bool,
+    prefs: profile::Preferences,
+    visited: Vec<String>,
+    outgoing: Option<TabAction>,
 }
 
 fn bookmarks(sys: &mut dyn SystemPort) -> Vec<String> {
@@ -113,8 +131,9 @@ impl Tab {
     fn blank(slot: u64) -> Self {
         Self {
             slot,
-            transport_busy: false,
-            address: TextEdit::new(location::HOME),
+            address: TextEdit::default(),
+            query: TextEdit::default(),
+            confirm_clear: false,
             history: alloc::vec![location::HOME.into()],
             current: 0,
             bookmarks: Vec::new(),
@@ -129,20 +148,18 @@ impl Tab {
             problem: None,
             find: None,
             language: Language::Russian,
-            zoom: 100,
-            use_css: true,
+            prefs: profile::Preferences::default(),
+            visited: Vec::new(),
+            outgoing: None,
         }
     }
 
     fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
         let mut app = Self::blank(0);
         app.bookmarks = bookmarks(sys);
-        if let Ok(data) = sys.read_file(PREFS)
-            && let [1, zoom @ (80 | 100 | 125 | 150), css @ 0..=1] = data.as_slice()
-        {
-            app.zoom = (*zoom).into();
-            app.use_css = *css == 1;
-        }
+        app.prefs = profile::Preferences::read(sys);
+        app.visited = profile::entries(sys, profile::VISITS);
+        app.downloads = profile::entries(sys, profile::SAVED);
         app.navigate(arg.unwrap_or(location::HOME), sys);
         app
     }
@@ -180,9 +197,17 @@ impl Tab {
         self.source = None;
         self.document = Document::default();
         self.layout = Layout::default();
-        self.address = TextEdit::new(self.url());
+        self.address = TextEdit::new(if self.url() == location::HOME {
+            ""
+        } else {
+            self.url()
+        });
         let result = match location::typed(self.url()) {
-            Ok(url) if url == location::HOME => self.start_page(),
+            Ok(url) if url == location::HOME => {
+                self.query = TextEdit::default();
+                Ok(())
+            }
+            Ok(url) if url == location::HELP => self.help(),
             Ok(url) if url.starts_with('/') => {
                 let name = url.rsplit('/').next().unwrap_or("");
                 let file = sys
@@ -201,14 +226,6 @@ impl Tab {
                     self.accept(sys.read_file(&url).map_err(Problem::Transport)?, "")
                 })
             }
-            Ok(_) if self.transport_busy => Err(Problem::Transport(
-                self.language
-                    .text(
-                        "Дождитесь загрузки в другой вкладке",
-                        "Wait for the other tab to finish loading",
-                    )
-                    .into(),
-            )),
             Ok(url) => sys
                 .http_start(&url)
                 .map_err(Problem::Transport)
@@ -222,9 +239,10 @@ impl Tab {
             Err(problem) => Err(problem),
         };
         self.problem = result.err();
+        self.visit(sys);
     }
 
-    fn start_page(&mut self) -> Result<(), Problem> {
+    fn help(&mut self) -> Result<(), Problem> {
         let home = self
             .language
             .text(include_str!("home.html"), include_str!("home-en.html"));
@@ -276,7 +294,7 @@ impl Tab {
         let text = core::str::from_utf8(&source.bytes).map_err(|_| Problem::Binary)?;
         let text = text.trim_start_matches('\u{feff}');
         self.document = match source.kind {
-            Media::Html => Document::html(text, self.use_css)?,
+            Media::Html => Document::html(text, self.prefs.css)?,
             Media::Text => Document::plain(text),
             Media::Binary => return Err(Problem::Binary),
         };
@@ -327,6 +345,7 @@ impl Tab {
         };
         self.pending = None;
         self.problem = result.err();
+        self.visit(sys);
         true
     }
 
@@ -342,6 +361,15 @@ impl Tab {
         let url = location::typed(self.url())
             .map_err(|_| self.language.text("Некорректный адрес", "Invalid address"))?;
         let mut updated = bookmarks(sys);
+        if url == location::HOME {
+            return Err(self
+                .language
+                .text(
+                    "Откройте страницу для добавления в закладки",
+                    "Open a page to bookmark it",
+                )
+                .into());
+        }
         if let Some(index) = updated.iter().position(|u| *u == url) {
             updated.remove(index);
         } else {
@@ -377,10 +405,16 @@ impl Tab {
             .ok_or_else(|| String::from("No available file name"))?;
         let path = format!("{DOWNLOADS}/{name}");
         sys.write_file(&path, &source.bytes)?;
-        if self.downloads.len() == MAX_ITEMS {
-            self.downloads.remove(0);
+        // A full index or write error must not retract an already saved file.
+        match profile::remember(sys, profile::SAVED, &path) {
+            Ok(list) => self.downloads = list,
+            Err(_) => {
+                if self.downloads.len() == MAX_ITEMS {
+                    self.downloads.remove(0);
+                }
+                self.downloads.push(path.clone());
+            }
         }
-        self.downloads.push(path.clone());
         Ok(path)
     }
 }

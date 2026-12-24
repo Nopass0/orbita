@@ -153,6 +153,31 @@ pub const CALCULATOR_HISTORY: [&str; 4] = [
     "older", "newer", "clear", "close",
 ];
 
+/// Desktop browser navigation and library controls.
+pub const BROWSER_TOOLS: [&str; 14] = [
+    "back", "forward", "refresh", "home", "address", "bookmark", "downloads", "menu", "find", "save", "history", "tabs", "bookmarks", "new",
+];
+
+/// Compact browser controls for the touch viewport.
+pub const BROWSER_PHONE: [&str; 8] = [
+    "back", "menu", "address", "refresh", "tabs", "forward", "bookmark", "new",
+];
+
+/// Explicit commands in the browser menu.
+pub const BROWSER_MENU: [&str; 15] = [
+    "new", "home", "forward", "bookmark", "bookmarks", "history", "downloads", "save", "copy", "find", "settings", "style", "tabs", "back", "refresh",
+];
+
+/// Quick links on a local new tab.
+pub const BROWSER_HOME: [&str; 6] = [
+    "bookmarks", "history", "downloads", "settings", "files", "readme",
+];
+
+/// Library and settings views.
+pub const BROWSER_LIBRARY: [&str; 4] = [
+    "bookmarks", "history", "downloads", "settings",
+];
+
 /// Registered controls for the terminal-tabs section.
 pub const TERMINAL_TABS: [&str; 3] = [
     "new", "find", "menu",
@@ -226,6 +251,11 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "calculator-standard" => &CALCULATOR_STANDARD,
         "calculator-science" => &CALCULATOR_SCIENCE,
         "calculator-history" => &CALCULATOR_HISTORY,
+        "browser-tools" => &BROWSER_TOOLS,
+        "browser-phone" => &BROWSER_PHONE,
+        "browser-menu" => &BROWSER_MENU,
+        "browser-home" => &BROWSER_HOME,
+        "browser-library" => &BROWSER_LIBRARY,
         "terminal-tabs" => &TERMINAL_TABS,
         "terminal-menu" => &TERMINAL_MENU,
         "terminal-keys" => &TERMINAL_KEYS,
@@ -251,6 +281,7 @@ mod tests {
             "appearance",
             "desktop-options",
             "display-options",
+            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library",
             "terminal-tabs", "terminal-menu", "terminal-keys",
             "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status",
         ]) {

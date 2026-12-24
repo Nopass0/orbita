@@ -1,0 +1,306 @@
+//! Per-user preferences, recent pages and the index of saved copies.
+//! Navigation stacks and unsubmitted text stay local to the tab.
+use super::{DOWNLOADS, MAX_ITEMS, PREFS, Tab, location};
+use crate::system::SystemPort;
+use alloc::{string::String, vec::Vec};
+
+pub(super) const VISITS: &str = "/home/user/.orbita-visited";
+pub(super) const SAVED: &str = "/home/user/.orbita-downloads";
+pub(super) const ENGINES: [&str; 3] = ["DuckDuckGo", "Яндекс", "Google"];
+pub(super) const LEVELS: [u16; 5] = [80, 100, 125, 150, 200];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Preferences {
+    pub zoom: u16,
+    pub css: bool,
+    pub engine: usize,
+    pub record: bool,
+    pub shortcuts: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            zoom: 100,
+            css: true,
+            engine: 0,
+            record: true,
+            shortcuts: true,
+        }
+    }
+}
+
+impl Preferences {
+    pub fn read(sys: &mut dyn SystemPort) -> Self {
+        let Ok(bytes) = sys.read_file(PREFS) else {
+            return Self::default();
+        };
+        match bytes[..] {
+            [1, zoom @ (80 | 100 | 125 | 150), css @ 0..=1] => Self {
+                zoom: zoom.into(),
+                css: css != 0,
+                ..Self::default()
+            },
+            [
+                2,
+                zoom,
+                css @ 0..=1,
+                engine @ 0..=3,
+                record @ 0..=1,
+                shortcuts @ 0..=1,
+            ] if LEVELS.contains(&(zoom as u16)) => Self {
+                zoom: zoom.into(),
+                css: css != 0,
+                engine: engine.into(),
+                record: record != 0,
+                shortcuts: shortcuts != 0,
+            },
+            _ => Self::default(),
+        }
+    }
+
+    pub fn save(self, sys: &mut dyn SystemPort) -> Result<(), String> {
+        sys.write_file(
+            PREFS,
+            &[
+                2,
+                self.zoom as u8,
+                self.css as u8,
+                self.engine as u8,
+                self.record as u8,
+                self.shortcuts as u8,
+            ],
+        )
+    }
+
+    /// Only an explicit address-bar submission can become a search.
+    /// File paths, credentials, unsupported schemes and malformed URLs
+    /// do not become queries on an external service.
+    pub fn submission(&self, raw: &str) -> String {
+        let input = raw.trim();
+        if self.engine >= ENGINES.len()
+            || input.is_empty()
+            || input.len() > location::LIMIT
+            || input.contains(char::is_control)
+            || input.contains(['@', ':', '\\', '/'])
+            || input.starts_with(['.', '~'])
+            || location::typed(input).is_ok()
+            || input
+                .split_whitespace()
+                .next()
+                .is_some_and(|s| s.contains('.'))
+        {
+            return input.into();
+        }
+        let base = match self.engine {
+            0 => "https://html.duckduckgo.com/html/?q=",
+            1 => "https://yandex.ru/search/?text=",
+            _ => "https://www.google.com/search?q=",
+        };
+        let mut out = String::from(base);
+        for b in input.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'~' | b'_' | b'-') {
+                out.push(b as char);
+            } else {
+                let hex = b"0123456789ABCDEF";
+                out.push('%');
+                out.push(hex[(b >> 4) as usize] as char);
+                out.push(hex[(b & 15) as usize] as char);
+            }
+        }
+        out
+    }
+}
+
+pub(super) fn entries(sys: &mut dyn SystemPort, path: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    let Ok(bytes) = sys.read_file(path) else {
+        return result;
+    };
+    if bytes.len() > MAX_ITEMS * (location::LIMIT + 1) {
+        return result;
+    }
+    if let Ok(text) = core::str::from_utf8(&bytes) {
+        for raw in text.lines().take(MAX_ITEMS) {
+            let Ok(url) = location::typed(raw) else {
+                continue;
+            };
+            if url == location::HOME || result.contains(&url) {
+                continue;
+            }
+            if path == SAVED && crate::system::parent_path(&url) != DOWNLOADS {
+                continue;
+            }
+            result.push(url);
+        }
+    }
+    result
+}
+
+pub(super) fn remember(
+    sys: &mut dyn SystemPort,
+    file: &str,
+    value: &str,
+) -> Result<Vec<String>, String> {
+    let mut list = entries(sys, file);
+    if list.last().is_some_and(|s| s == value) {
+        return Ok(list);
+    }
+    list.retain(|url| url != value);
+    if list.len() >= MAX_ITEMS {
+        list.remove(0);
+    }
+    list.push(value.into());
+    sys.write_file(file, list.join("\n").as_bytes())?;
+    Ok(list)
+}
+
+impl Tab {
+    pub(super) fn visit(&mut self, sys: &mut dyn SystemPort) {
+        if !self.prefs.record
+            || self.url() == location::HOME
+            || self.problem.is_some()
+            || self.pending.is_some()
+        {
+            return;
+        }
+        if let Ok(list) = remember(sys, VISITS, self.url()) {
+            self.visited = list;
+        }
+    }
+
+    pub(super) fn clear_visits(&mut self, sys: &mut dyn SystemPort) -> Result<(), String> {
+        sys.write_file(VISITS, b"")?;
+        self.visited.clear();
+        self.history = alloc::vec![self.url().into()];
+        self.current = 0;
+        Ok(())
+    }
+
+    pub(super) fn save_preferences(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        next: Preferences,
+    ) -> Result<(), String> {
+        next.save(sys)?;
+        self.apply_preferences(next);
+        Ok(())
+    }
+
+    pub(super) fn apply_preferences(&mut self, next: Preferences) {
+        let reflow = self.prefs.css != next.css;
+        self.prefs = next;
+        if reflow
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|s| s.kind == super::Media::Html)
+        {
+            self.problem = self.parse().err();
+        }
+    }
+
+    pub(super) fn remove_item(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        file: &str,
+        item: &str,
+    ) -> Result<(), String> {
+        let mut values = entries(sys, file);
+        values.retain(|s| s != item);
+        sys.write_file(file, values.join("\n").as_bytes())?;
+        match file {
+            VISITS => self.visited = values,
+            SAVED => self.downloads = values,
+            _ => self.bookmarks = values,
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn short_title(url: &str) -> &str {
+    if url.starts_with('/') {
+        url.rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(url)
+    } else {
+        let host = url
+            .split_once("://")
+            .map_or(url, |(_, part)| part.split('/').next().unwrap_or(url));
+        host.strip_prefix("www.").unwrap_or(host)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::DemoSystem;
+    use alloc::format;
+
+    #[test]
+    fn sends_only_search_text_and_can_disable_search() {
+        let mut p = Preferences::default();
+        assert_eq!(
+            p.submission("я & ты"),
+            "https://html.duckduckgo.com/html/?q=%D1%8F%20%26%20%D1%82%D1%8B"
+        );
+        for url in [
+            "пример.рф",
+            "/home/user/имя файла",
+            "file:///secret",
+            "a:b",
+            "x@y",
+            "../private",
+            "https://bad..x",
+            "localhost",
+        ] {
+            assert_eq!(p.submission(url), url);
+        }
+        p.engine = 1;
+        assert!(p.submission("hello").starts_with("https://yandex.ru/"));
+        p.engine = 3;
+        assert_eq!(p.submission("текст"), "текст");
+    }
+
+    #[test]
+    fn settings_migrate_and_visit_index_survives_restart_clear_and_opt_out() {
+        let mut sys = DemoSystem::boxed();
+        sys.write_file(PREFS, &[1, 125, 0]).unwrap();
+        let mut a = Tab::new(Some("/home/user/readme.md"), sys.as_mut());
+        assert_eq!(a.prefs.zoom, 125);
+        assert!(!a.prefs.css);
+        let saved = a.save(sys.as_mut()).unwrap();
+        let mut b = Tab::new(None, sys.as_mut());
+        assert_eq!(b.visited, ["/home/user/readme.md"]);
+        assert_eq!(b.downloads, [saved.clone()]);
+        b.remove_item(sys.as_mut(), SAVED, &saved).unwrap();
+        assert!(sys.read_file(&saved).is_ok());
+        b.clear_visits(sys.as_mut()).unwrap();
+        b.save_preferences(
+            sys.as_mut(),
+            Preferences {
+                record: false,
+                engine: 1,
+                ..b.prefs
+            },
+        )
+        .unwrap();
+        let reopened = Tab::new(Some("/home/user/readme.md"), sys.as_mut());
+        assert_eq!(reopened.prefs, b.prefs);
+        assert!(reopened.visited.is_empty());
+        assert!(reopened.downloads.is_empty());
+    }
+
+    #[test]
+    fn stale_or_tampered_entry_does_not_escape_the_downloads_directory() {
+        let mut sys = DemoSystem::boxed();
+        sys.write_file(
+            SAVED,
+            format!("{DOWNLOADS}/a.txt\n{DOWNLOADS}/../x\nhttps://a.example/\n{DOWNLOADS}/a.txt")
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(entries(sys.as_mut(), SAVED), [format!("{DOWNLOADS}/a.txt")]);
+    }
+}
