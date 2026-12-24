@@ -1688,6 +1688,10 @@ impl Ui {
         let screen = self.monitor_at(popup.at);
         let t = self.theme;
         let row_h = if self.touch { 46. } else { 36. };
+        // menu_row aligns every label to the same icon column. Include it
+        // for the widest label even when the checkmark is on a shorter row.
+        let app_menu = self.app_popup_live.is_some();
+        let gutter = !app_menu && popup.items.iter().any(|it| it.checked || it.icon.is_some() || it.image.is_some());
         let (label_w, kbd_w, content_h) = *self.popup_extent.get_or_insert_with(|| {
             let st_kbd = tokens::TextStyle {
                 face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0,
@@ -1699,18 +1703,15 @@ impl Ui {
                     continue;
                 }
                 height += row_h;
-                let extra = if item.icon.is_some() || item.image.is_some() || item.checked { 30. } else { 0. };
-                label = label.max(self.p.measure(&text::BODY_MD, &item.label) + extra);
+                label = label.max(self.p.measure(&text::BODY_MD, &item.label));
                 if let Some(key) = item.kbd {
                     kbd = kbd.max(self.p.measure(&st_kbd, key));
                 }
             }
-            (label, kbd, height)
+            (label + if gutter { 30. } else { 0. }, kbd, height)
         });
         let mut h = content_h + 12.;
         h = h.min(408.).min((screen.h - 16.).max(12.));
-        let app_menu = self.app_popup_live.is_some();
-        let gutter = !app_menu && popup.items.iter().any(|it| it.checked || it.icon.is_some() || it.image.is_some());
         let w = if app_menu { popup.min_w } else { math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0)) }.min((screen.w-16.).max(0.));
         let mut x = popup.at.x;
         let mut y = popup.at.y;
@@ -2155,6 +2156,58 @@ mod tests {
             ui.draw_popup();
             ui.end();
             assert_eq!(ui.popup_keyboard_row,Some(row));
+        }
+    }
+
+    #[test]
+    fn popup_gutter_keeps_long_labels_stable_and_scrolls_on_narrow_screens() {
+        let mut ui = Ui::new();
+        ui.look.animations = false;
+        let owner = id("speed-menu");
+        let label = "Сохранять высоту звука";
+        let rows = |checked| {
+            let mut items: Vec<_> = (0..8).map(|i| MenuItem::new("1.25×", None).checked(i == 4)).collect();
+            items.push(MenuItem::sep());
+            items.push(MenuItem::new(label, None).checked(checked));
+            items
+        };
+        let mouse = Vec2::new(30., 30.);
+        let mut previous = None;
+        for (i, enabled) in [true, false, true].into_iter().enumerate() {
+            ui.begin(&frame_input(mouse, 0, 1. + i as f64));
+            ui.open_keyboard_popup(owner, Vec2::new(390., 278.), 218., rows(enabled));
+            ui.draw_popup();
+            let (layer, area) = *ui.layers_cur.last().unwrap();
+            assert_eq!(layer, LAYER_POPUP);
+            assert!(area.w >= ui.p.measure(&text::BODY_MD, label) + 90.);
+            if let Some(before) = previous {
+                assert_eq!(area, before);
+            }
+            previous = Some(area);
+            ui.end();
+        }
+        ui.touch = true;
+        for (i, key) in [Key::End, Key::Home].into_iter().enumerate() {
+            let mut input = frame_input(mouse, 0, 5. + i as f64);
+            input.width = 194;
+            input.height = 215;
+            input.keys.push(KeyEvent { key, down: true, mods: Modifiers::default() });
+            ui.begin(&input);
+            if i == 0 {
+                ui.open_keyboard_popup(owner, Vec2::new(193., 214.), 218., rows(false));
+            }
+            ui.route_popup_keyboard();
+            ui.draw_popup();
+            let (_, area) = *ui.layers_cur.last().unwrap();
+            assert!(area.x >= 8. && area.y >= 8. && area.right() <= 186. && area.bottom() <= 207.);
+            if key == Key::End {
+                assert_eq!(ui.popup_keyboard_row, Some(9));
+                assert_eq!(ui.popup_scroll, 9. * 46. + 9. - area.inset(6.).h);
+            } else {
+                assert_eq!(ui.popup_keyboard_row, Some(0));
+                assert_eq!(ui.popup_scroll, 0.);
+            }
+            ui.end();
         }
     }
 
