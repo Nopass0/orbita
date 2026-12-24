@@ -151,12 +151,28 @@ def runtime_objects(cache, cc, units, headers):
     return [output / name for name in names]
 
 
+def application_env(parent, library):
+    """Cargo gives either RUSTFLAGS variable precedence over target config."""
+    env = dict(parent, __CARGO_TESTS_ONLY_SRC_ROOT=str(library))
+    encoded = "CARGO_ENCODED_RUSTFLAGS"
+    if encoded in env or "RUSTFLAGS" in env:
+        # Keep each encoded argument intact, including paths containing spaces.
+        if encoded in env:
+            flags = env[encoded].split("\x1f") if env[encoded] else []
+        else:
+            flags = env["RUSTFLAGS"].split()
+        if not any(arg.removeprefix("--cfg=").startswith("getrandom_backend=") for arg in flags):
+            flags.extend(["--cfg", 'getrandom_backend="rdrand"'])
+        env[encoded] = "\x1f".join(flags)
+    return env
+
+
 def build(manifest, name, output):
     compiler = resolve_compiler(os.environ, sys.platform)
     cache = ROOT / "target/orbita-std"
     cache.mkdir(parents=True, exist_ok=True)
     library = sources(cache)
-    env = dict(os.environ, __CARGO_TESTS_ONLY_SRC_ROOT=str(library))
+    env = application_env(os.environ, library)
     cc = [compiler]
     if "clang" in Path(compiler).stem.lower():
         cc.append("--target=x86_64-unknown-none-elf")
