@@ -17,6 +17,56 @@ use orbita_mm::paging::{
 use orbita_mm::{BootstrapFrameAllocator, MemoryRegion, MemoryRegionKind};
 
 use crate::config;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+// Only follow the identity page tables built by this kernel. Firmware
+// mappings and process address spaces do not meet the same contract.
+static BOOT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn mapped_device_pages(start: u64, len: u64) -> bool {
+    let root = BOOT_ROOT.load(Ordering::Acquire);
+    if root == 0
+        || root != orbita_arch_x86_64::cpu::read_cr3()
+        || start < 0x1_0000_0000
+        || start % 4096 != 0
+        || len == 0
+        || len > 0x20_0000
+        || len % 4096 != 0
+        || !start.checked_add(len).is_some_and(|end| end <= 1 << 47)
+    {
+        return false;
+    }
+    struct Active;
+    impl FrameMemory for Active {
+        fn alloc_frame(&mut self) -> Option<u64> {
+            None
+        }
+        fn frame_mut(&mut self, _: u64) -> Option<&mut [u64; ENTRIES]> {
+            None
+        }
+        fn frame(&self, at: u64) -> Option<&[u64; ENTRIES]> {
+            if at == 0 || at % 4096 != 0 {
+                return None;
+            }
+            // SAFETY: the root and its child pages are owned and identity
+            // mapped by build_full_address_space, with no concurrent edits.
+            Some(unsafe { &*(at as *const [u64; ENTRIES]) })
+        }
+    }
+    let mapper = PageTableMapper::new(root);
+    (start..start + len).step_by(4096).all(|address| {
+        mapper
+            .translate(&Active, Virt(address))
+            .is_some_and(|(Phys(base), flags)| {
+                let size = if flags & orbita_mm::paging::HUGE != 0 {
+                    PAGE_SIZE_2M
+                } else {
+                    4096
+                };
+                flags & (WRITABLE | USER) == WRITABLE && base == address & !(size - 1)
+            })
+    })
+}
 
 /// `FrameMemory` over the bootstrap frame allocator.
 ///
@@ -267,6 +317,7 @@ pub(crate) fn maybe_switch_cr3(
             // tables covered for the running kernel.
             unsafe { switch_cr3(report.pml4_phys) };
             let cr3_after = orbita_arch_x86_64::cpu::read_cr3();
+            BOOT_ROOT.store(report.pml4_phys,Ordering::Release);
             orbita_platform::log_line_fmt(format_args!(
                 "paging: cr3 switched to 0x{:x} huge_pages={} span={} cr4=0x{:x} cr3_now=0x{:x}",
                 report.pml4_phys,

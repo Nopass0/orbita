@@ -21,7 +21,7 @@ def actions(qmp, out, root, verifier, prefix):
 
     def command(value):
         for c in value:
-            key(*{" ": ("spc",), ".": ("dot",), "/": ("slash",), ":": ("shift", "semicolon")}.get(c, (c,)))
+            key(*{" ": ("spc",), ".": ("dot",), "/": ("slash",), ":": ("shift", "semicolon"), ">": ("shift", "dot")}.get(c, (c,)))
         time.sleep(0.3)
         key("ret")
 
@@ -65,7 +65,7 @@ def arguments(description):
     return parser
 
 
-def run(args, exercise, *, seed=None, devices=(), network=False):
+def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None):
     out = args.out.resolve()
     out.mkdir(parents=True)
     executable = shutil.which(args.qemu)
@@ -86,8 +86,14 @@ def run(args, exercise, *, seed=None, devices=(), network=False):
         command = [str(Path(executable).resolve())]
         if data := os.getenv("QEMU_DATA"):
             command += ["-L", str(Path(data).resolve())]
+        if graphics:
+            command += ["-object", "memory-backend-memfd,id=ram,size=768M,share=on",
+                        "-machine", "q35,memory-backend=ram", "-vga", "none",
+                        "-device", graphics, "-display", "sdl,gl=on"]
+        else:
+            command += ["-machine", "q35", "-vga", "std", "-display", "none"]
         command += [
-            "-machine", "q35", "-accel", "tcg", "-cpu", "qemu64", "-smp", "4", "-m", "768",
+            "-accel", "tcg", "-cpu", "qemu64", "-smp", "4", "-m", "768",
             "-drive", "file=disk.img,format=raw,if=none,id=orbitadisk",
             "-device", "ich9-ahci,id=orbita_ahci", "-device", "ide-hd,drive=orbitadisk,bus=orbita_ahci.0",
             "-drive", "file=packages.img,format=raw,if=none,id=pkg",
@@ -95,10 +101,10 @@ def run(args, exercise, *, seed=None, devices=(), network=False):
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "format=raw,file=fat:rw:esp",
             "-fw_cfg", "opt/ovmf/XResolution,string=1920", "-fw_cfg", "opt/ovmf/YResolution,string=1080",
-            "-vga", "std", "-device", "virtio-tablet-pci", "-device", "virtio-rng-pci",
+            "-device", "virtio-tablet-pci", "-device", "virtio-rng-pci",
             *(["-netdev", "user,id=net", "-device", "e1000,netdev=net"] if network else ["-nic", "none"]),
             *devices, "-no-reboot",
-            "-display", "none", "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
+            "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
         ]
         with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
             try:
@@ -106,7 +112,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False):
                 try:
                     exercise(qmp, out, root, args.verifier.resolve())
                 except Exception:
-                    if vm.poll() is None:
+                    if vm.poll() is None and not graphics:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
                     raise
             finally:

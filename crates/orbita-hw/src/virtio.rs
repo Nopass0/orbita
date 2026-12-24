@@ -40,6 +40,7 @@ const CAP_COMMON: u8 = 1;
 const CAP_NOTIFY: u8 = 2;
 const CAP_ISR: u8 = 3;
 const CAP_DEVICE: u8 = 4;
+const CAP_SHARED_MEMORY: u8 = 8;
 
 // Смещения в `struct virtio_pci_common_cfg`.
 const C_DFSELECT: usize = 0x00;
@@ -82,6 +83,7 @@ pub struct VirtioPci {
     isr: *mut u8,
     device: *mut u8,
     device_len: u32,
+    pub(crate) shared: Option<SharedRegion>,
 }
 
 // Устройство используется из одного потока ядра.
@@ -93,6 +95,31 @@ fn bar_base(dev: &PciDevice, bar: u8) -> Option<u64> {
         return None;
     }
     Some(b.base)
+}
+
+/// Device-published shared-memory region. Access is allowed only after a
+/// successful map request and a separate check of the CPU page tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SharedRegion {
+    pub id: u8,
+    pub start: u64,
+    pub size: u64,
+}
+
+fn shared_region(id: u8, base: u64, bar_size: u64, parts: [u32; 4]) -> Option<SharedRegion> {
+    let [lo, size, high, size_high] = parts;
+    let offset = u64::from(lo) | (u64::from(high) << 32);
+    let size = u64::from(size) | (u64::from(size_high) << 32);
+    let end = offset.checked_add(size)?;
+    if size == 0 || base == 0 || (bar_size != 0 && end > bar_size) {
+        return None;
+    }
+    base.checked_add(end)?;
+    Some(SharedRegion {
+        id,
+        start: base + offset,
+        size,
+    })
 }
 
 impl VirtioPci {
@@ -108,6 +135,7 @@ impl VirtioPci {
         let mut isr = None;
         let mut device = None;
         let mut device_len = 0;
+        let mut shared = None;
         // Обходим список capabilities сами: их может быть больше, чем
         // запоминает инвентаризация PCI.
         let mut off = read_config_u8(a, 0x34) & !3;
@@ -116,21 +144,37 @@ impl VirtioPci {
             guard += 1;
             let id = read_config_u8(a, off);
             let next = read_config_u8(a, off + 1) & !3;
-            if id == 0x09 {
+            let length = read_config_u8(a, off + 2);
+            if id == 0x09 && off <= 0xf0 && length >= 16 && u16::from(off) + u16::from(length) <= 256 {
                 let cfg_type = read_config_u8(a, off + 3);
                 let bar = read_config_u8(a, off + 4);
                 let offset = read_config_u32(a, off + 8) as u64;
                 if let Some(base) = bar_base(dev, bar) {
-                    let ptr = (base + offset) as *mut u8;
+                    let ptr = base.checked_add(offset).ok_or(VirtioError::NoCapability)? as *mut u8;
                     match cfg_type {
                         CAP_COMMON if common.is_none() => common = Some(ptr),
-                        CAP_NOTIFY if notify.is_none() => {
+                        CAP_NOTIFY if notify.is_none() && length >= 20 => {
                             notify = Some(ptr);
                             notify_mult = read_config_u32(a, off + 16);
                         }
                         CAP_ISR if isr.is_none() => isr = Some(ptr),
-                        CAP_DEVICE if device.is_none() && off <= 0xf0
-                            && read_config_u8(a, off + 2) >= 16 => {
+                        CAP_SHARED_MEMORY if length >= 24 && shared.is_none() => {
+                            let id = read_config_u8(a, off + 5);
+                            if id == 1 {
+                                shared = shared_region(
+                                    id,
+                                    base,
+                                    dev.bars[bar as usize].map_or(0, |b| b.size),
+                                    [
+                                        offset as u32,
+                                        read_config_u32(a, off + 12),
+                                        read_config_u32(a, off + 16),
+                                        read_config_u32(a, off + 20),
+                                    ],
+                                );
+                            }
+                        }
+                        CAP_DEVICE if device.is_none() => {
                             device_len = read_config_u32(a, off + 12);
                             device = Some(ptr);
                         }
@@ -147,7 +191,16 @@ impl VirtioPci {
             return Err(VirtioError::NoCapability);
         };
         enable_bus_master(a);
-        Ok(VirtioPci { address: a, common, notify, notify_mult, isr, device: device.unwrap_or(core::ptr::null_mut()), device_len })
+        Ok(VirtioPci {
+            address: a,
+            common,
+            notify,
+            notify_mult,
+            isr,
+            device: device.unwrap_or(core::ptr::null_mut()),
+            device_len,
+            shared,
+        })
     }
 
     fn r8(&self, off: usize) -> u8 {
@@ -192,6 +245,7 @@ impl VirtioPci {
                 core::hint::spin_loop(); // не душим QEMU опросом MMIO
             }
         }
+        if self.r8(C_STATUS) != 0 { return Err(VirtioError::Timeout); }
         self.w8(C_STATUS, STATUS_ACKNOWLEDGE);
         self.w8(C_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
         self.w32(C_DFSELECT, 0);
@@ -476,11 +530,16 @@ impl Virtqueue {
 
     /// Ждёт завершения всех цепочек в полёте.
     pub fn wait_all(&mut self) -> Result<(), VirtioError> {
+        self.wait_while(|| true)
+    }
+
+    /// Timeout does not return descriptor ownership to the driver.
+    pub(crate) fn wait_while(&mut self, mut waiting: impl FnMut() -> bool) -> Result<(), VirtioError> {
         let mut spins: u64 = 0;
         while self.in_flight > 0 {
             if self.collect() == 0 {
                 spins += 1;
-                if spins > 4_000_000_000 {
+                if spins > 4_000_000_000 || (spins & 1023 == 0 && !waiting()) {
                     return Err(VirtioError::Timeout);
                 }
                 core::hint::spin_loop();
@@ -517,6 +576,7 @@ mod device_config_tests {
             isr: core::ptr::null_mut(),
             device: words.as_mut_ptr().cast(),
             device_len: 16,
+            shared: None,
         };
         assert_eq!(pci.checked_device_cfg_u32(12), Some(4));
         assert_eq!(pci.checked_device_cfg_u32(1), None, "unaligned read rejected");
@@ -526,4 +586,38 @@ mod device_config_tests {
         pci.device = core::ptr::null_mut();
         assert_eq!(pci.checked_device_cfg_u32(0), None, "missing cap rejected");
     }
+}
+
+#[test]
+fn shared_capability_keeps_high_words_and_checks_endpoints() {
+    assert_eq!(
+        shared_region(1, 0x1000, 0, [0, 8192, 3, 1]),
+        Some(SharedRegion {
+            id: 1,
+            start: 0x300001000,
+            size: 0x100002000
+        })
+    );
+    assert!(shared_region(1, 0, 8, [0, 8, 0, 0]).is_none());
+    assert!(shared_region(1, 8192, 4096, [64, 4096, 0, 0]).is_none());
+    assert!(shared_region(1, 8192, 0, [0, 0, 0, 0]).is_none());
+    assert!(shared_region(1, u64::MAX - 15, 0, [4, 12, 0, 0]).is_none());
+}
+
+#[test]
+fn wait_deadline_keeps_descriptor_ownership_with_device() {
+    let mut queue = Virtqueue::new(0, 4);
+    assert_eq!(queue.wait_while(|| false), Ok(()));
+    queue.push(&[(4096, 64)], &[(8192, 24)]).unwrap();
+    let mut checks = 0;
+    assert_eq!(
+        queue.wait_while(|| {
+            checks += 1;
+            false
+        }),
+        Err(VirtioError::Timeout)
+    );
+    assert_eq!(checks, 1);
+    assert_eq!(queue.in_flight(), 1);
+    assert_eq!(queue.free_count(), 2);
 }

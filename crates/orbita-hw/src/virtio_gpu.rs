@@ -24,6 +24,8 @@
 
 extern crate alloc;
 
+pub mod venus;
+
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -163,6 +165,8 @@ pub struct VirtioGpu {
     pub scanouts: u32,
     /// Feature bits offered by the device, including flags not negotiated.
     pub offered_features: u64,
+    accepted: u64,
+    timeout: Option<(fn() -> u64, u64)>,
     /// Number of capability sets advertised in the device configuration.
     pub num_capsets: u32,
     next_res: u32,
@@ -179,7 +183,11 @@ impl VirtioGpu {
     /// Инициализирует устройство: фичи (virgl, EDID), управляющая очередь.
     pub fn init(dev: &PciDevice) -> Result<VirtioGpu, GpuError> {
         let mut pci = VirtioPci::probe(dev)?;
-        let (offered_features, feats) = pci.negotiate_with_offer(VIRTIO_GPU_F_VIRGL | VIRTIO_GPU_F_EDID)?;
+        let mut wanted = VIRTIO_GPU_F_VIRGL | VIRTIO_GPU_F_EDID;
+        if pci.shared.is_some() {
+            wanted |= VIRTIO_GPU_F_CONTEXT_INIT | VIRTIO_GPU_F_RESOURCE_BLOB;
+        }
+        let (offered_features, feats) = pci.negotiate_with_offer(wanted)?;
         let ctrl = pci.setup_queue(0, 256)?;
         // Очередь курсора (1) тоже включаем, но курсор рисует сама оболочка.
         let cursor = pci.setup_queue(1, 16).ok();
@@ -193,6 +201,8 @@ impl VirtioGpu {
             virgl: feats & VIRTIO_GPU_F_VIRGL != 0,
             scanouts,
             offered_features,
+            accepted: feats,
+            timeout: None,
             num_capsets,
             next_res: 1,
             fence: 1,
@@ -200,6 +210,21 @@ impl VirtioGpu {
             queue_stats: QueueStats::default(),
             last_error: None,
         })
+    }
+
+    /// Bound synchronous device initialization waits in units of a
+    /// monotonic clock. A broken renderer must not block desktop startup.
+    pub fn set_control_timeout(&mut self, ticks: fn() -> u64, limit: u64) {
+        self.timeout = (limit != 0).then_some((ticks, limit));
+    }
+
+    fn wait_control(&mut self) -> Result<(), super::virtio::VirtioError> {
+        if let Some((clock, limit)) = self.timeout {
+            let start = clock();
+            self.ctrl.wait_while(|| clock().wrapping_sub(start) < limit)
+        } else {
+            self.ctrl.wait_all()
+        }
     }
 
     /// Синхронная команда с ответом заданного размера.
@@ -212,7 +237,7 @@ impl VirtioGpu {
         self.ctrl.push(&[(req.as_ptr() as u64, req.len() as u32)],
             &[(resp.as_mut_ptr() as u64, resp.len() as u32)])?;
         self.ctrl.kick();
-        if let Err(error) = self.ctrl.wait_all() {
+        if let Err(error) = self.wait_control() {
             // Without a successful device reset there is no proof that DMA
             // has stopped. Preserve these buffers instead of freeing them.
             core::mem::forget(req);
@@ -313,10 +338,14 @@ impl VirtioGpu {
 
     /// Создаёт 3D-контекст virgl с номером `ctx`.
     pub fn ctx_create(&mut self, ctx: u32, name: &str) -> Result<(), GpuError> {
+        self.context(ctx, name, 0)
+    }
+
+    fn context(&mut self, ctx: u32, name: &str, protocol:u32) -> Result<(), GpuError> {
         let mut req = Vec::new();
         hdr(&mut req, CMD_CTX_CREATE, 0, 0, ctx);
         let n = name.len().min(63);
-        put(&mut req, &[n as u32, 0]);
+        put(&mut req, &[n as u32, protocol]);
         let mut debug = [0u8; 64];
         debug[..n].copy_from_slice(&name.as_bytes()[..n]);
         req.extend_from_slice(&debug);

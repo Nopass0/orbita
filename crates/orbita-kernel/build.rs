@@ -18,8 +18,46 @@ fn bake_startup(out: &std::path::Path) {
     fs::write(out.join("boot-logo"), bytes).expect("write boot logo");
 }
 
+/// Compile the SDK shader on the build host. The guest exposes neither a
+/// shader compiler nor an entry point for untrusted SPIR-V submissions.
+fn compile_compositor(out: &std::path::Path) {
+    use naga::{back::spv, front::wgsl, valid};
+    let path = "../orbita-sdk/src/compose.wgsl";
+    println!("cargo:rerun-if-changed={path}");
+    let source = fs::read_to_string(path).expect("load composition shader");
+    let module = wgsl::parse_str(&source).expect("parse composition shader");
+    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+        .validate(&module)
+        .expect("validate composition shader");
+    let mut options = spv::Options {
+        lang_version: (1, 3),
+        fake_missing_bindings: false,
+        flags: spv::WriterFlags::empty(),
+        ..Default::default()
+    };
+    for binding in 0..4 {
+        options.binding_map.insert(
+            naga::ResourceBinding { group: 0, binding },
+            spv::BindingInfo {
+                descriptor_set: 0,
+                binding,
+                binding_array_size: None,
+            },
+        );
+    }
+    let entry = spv::PipelineOptions {
+        shader_stage: naga::ShaderStage::Compute,
+        entry_point: "compose".into(),
+    };
+    let words = spv::write_vec(&module, &info, &options, Some(&entry)).expect("compile compositor");
+    let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+    fs::write(out.join("compose.spv"), bytes).expect("write composition shader");
+}
+
 fn main() {
-    bake_startup(&PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR")));
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    compile_compositor(&out);
+    bake_startup(&out);
     println!("cargo:rerun-if-env-changed=ORBITA_LIVE_PACKAGES");
     if env::var_os("CARGO_FEATURE_LIVE_USB").is_none() {
         return;

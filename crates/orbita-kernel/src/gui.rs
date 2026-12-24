@@ -610,7 +610,11 @@ impl GpuDevice for VirglDevice {
 
 /// Пытается поднять virgl: устройство, контекст, разрешение экрана.
 fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
-    let Some(dev) = pci.devices().iter().find(|d| d.virtio_device_type == Some(VirtioDeviceType::Gpu)) else {
+    let Some(dev) = pci
+        .devices()
+        .iter()
+        .find(|d| d.virtio_device_type == Some(VirtioDeviceType::Gpu))
+    else {
         println!("Orbita OS: no supported virtio-gpu PCI candidate; using GOP");
         return None;
     };
@@ -621,15 +625,21 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
             return None;
         }
     };
+    // Polling by spin count alone can cost minutes of TCG time if the
+    // host drops a fence. Stop using this GPU on a control queue timeout.
+    let hz = f64::from_bits(TSC_HZ.load(core::sync::atomic::Ordering::Relaxed));
+    gpu.set_control_timeout(rdtsc, (hz * 3.0) as u64);
     println!("Orbita OS: {}", gpu.describe());
-    let mut venus = false;
+    let mut venus = None;
     let mut inspected = 0;
     if gpu.virgl {
         for i in 0..gpu.num_capsets.min(MAX_CAPSET_INFO_REQUESTS) {
             match gpu.capset_info(i) {
                 Ok((id, version, size)) => {
                     inspected += 1;
-                    venus |= is_venus_capset(id);
+                    if is_venus_capset(id) && version == 0 {
+                        venus = Some(size);
+                    }
                     println!("Orbita OS: virtio-gpu capset index={i} id={id} version={version} bytes={size}");
                 }
                 Err(GpuError::Device(status)) => {
@@ -645,14 +655,58 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
             }
         }
     }
-    println!("Orbita OS: virtio-gpu capabilities capsets={inspected}/{} offered={:#x} venus={:?} vulkan_backend=unimplemented",
-        gpu.num_capsets, gpu.offered_features, venus_prerequisites(gpu.offered_features, venus));
+    println!(
+        "Orbita OS: virtio-gpu capabilities capsets={inspected}/{} offered={:#x} venus={:?}",
+        gpu.num_capsets,
+        gpu.offered_features,
+        venus_prerequisites(gpu.offered_features, venus.is_some())
+    );
+    if let Some(size) = venus {
+        // SAFETY: this is the sole owner during initialization, before
+        // creation of the display context or any user-mode GPU client.
+        const COMPOSE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compose.spv"));
+        match unsafe { gpu.query_venus(size, COMPOSE, crate::paging_setup::mapped_device_pages) } {
+            Ok(report) => {
+                let v = report.loader;
+                println!(
+                    "Orbita OS: Venus vkEnumerateInstanceVersion {}.{}.{} reply=shm",
+                    v >> 22,
+                    (v >> 12) & 1023,
+                    v & 4095
+                );
+                let v = report.api;
+                println!(
+                    "Orbita OS: Venus vkCreateDevice OK api={}.{}.{} vendor={:#x} device={:#x} type={} queue={} name={}",
+                    v >> 22,
+                    (v >> 12) & 1023,
+                    v & 4095,
+                    report.vendor,
+                    report.device,
+                    report.kind,
+                    report.family,
+                    report.name
+                );
+                println!("Orbita OS: Venus vkCmdDispatch compose RGBA8 65536/65536 readback=exact");
+            }
+            Err(error) => {
+                println!("Orbita OS: Venus query unavailable: {error:?}");
+                if error.lost_queue() {
+                    core::mem::forget(gpu);
+                    return None;
+                }
+            }
+        }
+    }
     if !gpu.virgl {
         println!("Orbita OS: 2D-only virtio-gpu; using GOP");
         core::mem::forget(gpu);
         return None;
     }
-    let (w, h) = gpu.display_info().ok().and_then(|v| v.first().copied()).unwrap_or((1280, 800));
+    let (w, h) = gpu
+        .display_info()
+        .ok()
+        .and_then(|v| v.first().copied())
+        .unwrap_or((1280, 800));
     println!("Orbita OS: virgl display {}x{}", w, h);
     if let Err(e) = gpu.ctx_create(1, "orbita-ui") {
         println!("Orbita OS: virgl ctx_create failed: {e:?}");
@@ -660,7 +714,18 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
         return None;
     }
     println!("Orbita OS: virgl context ready");
-    Some((VirglDevice { gpu, ctx: 1, frames_since_sync: 0, backing_upload_pending: false, upload_drains: 0, throttle_drains: 0 }, w, h))
+    Some((
+        VirglDevice {
+            gpu,
+            ctx: 1,
+            frames_since_sync: 0,
+            backing_upload_pending: false,
+            upload_drains: 0,
+            throttle_drains: 0,
+        },
+        w,
+        h,
+    ))
 }
 
 // ------------------------------------------------------------------ клавиатура

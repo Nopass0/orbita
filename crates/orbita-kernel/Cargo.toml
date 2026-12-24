@@ -62,4 +62,5 @@ rdrand = { version = "0.8", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 
 [build-dependencies]
+naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in", "spv-out"] }
 orbita-ui = { path = "../orbita-ui", default-features = false }
