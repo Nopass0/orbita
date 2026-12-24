@@ -2,6 +2,7 @@ mod accounts;
 mod android;
 mod compat;
 pub use compat::{interactive_compat, interactive_compat_job};
+mod extensions;
 mod java;
 pub use java::interactive_java;
 mod actions;
@@ -417,7 +418,10 @@ impl ShellRuntime {
             "android" => android::command(env, fs, &args),
             "compat" => compat::command(env, fs, &args),
             "java" => java::command(env, fs, &args),
-            "ui" | "developer" | "center" | "icons" | "glass" | "sensors" => {
+            "module" if args.first().is_some_and(|verb| verb == "eval") => {
+                extensions::evaluate(fs, &args[1..])
+            }
+            "ui" | "module" | "developer" | "center" | "icons" | "glass" | "sensors" => {
                 actions::command(env, name.word.as_str(), &args)
             }
             "whoami" | "id" | "lock" | "su" | "passwd" | "account" => {
@@ -561,6 +565,8 @@ fn help_text() -> CommandResult {
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
             "fetch start <url> | poll | save <new-file> | cancel",
             "server start [port] [lan] | publish <file> | status | stop",
+            "module new|edit|build|reload|load|run|watch|unwatch|stop <name> [i32] / list / sample / cancel",
+            "module eval <name> [i32]   execute a compiled .wasm in a pipe or script",
             "ui <setting> [value...]  icons  glass  center  developer",
             "id  whoami  account [list|setup|switch|add|root|drop]  passwd  lock",
             "android [list|inspect FILE.apk [LANG]|install FILE.apk|open ID|remove ID]",
@@ -1157,7 +1163,7 @@ fn command_path_dispatch(
 pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "id", "whoami", "lock", "su", "passwd", "account", "android", "java", "compat",
-        "ui", "icons", "glass", "center", "developer", "sensors",
+        "ui", "icons", "glass", "center", "developer", "sensors", "module",
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping", "server", "fetch",

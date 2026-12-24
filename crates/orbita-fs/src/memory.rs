@@ -674,6 +674,25 @@ impl MemoryVolume {
         Ok(meta)
     }
 
+    /// Resolve a canonical absolute path without following *any* aliases.
+    /// Used before reading or updating a bounded private file. A missing
+    /// component is distinct from a dangling link or a file with two names.
+    pub fn metadata_literal_file(&self, path: &str) -> Result<InodeMetadata, FsError> {
+        let rest = path.strip_prefix('/').ok_or(FsError::InvalidPath)?;
+        if path.len() > 4096
+            || rest.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || rest.split('/').count() > 64
+        {
+            return Err(FsError::InvalidPath);
+        }
+        for (index, _) in path.match_indices('/').skip(1) {
+            if !self.stat_path_nofollow(&path[..index])?.is_directory() {
+                return Err(FsError::PermissionDenied);
+            }
+        }
+        self.metadata_single_file(path)
+    }
+
     /// Replaces the permission bits of a path (session-local metadata).
     pub fn set_permissions_path(
         &mut self,
@@ -1862,6 +1881,28 @@ mod replacement_tests {
         let listing = fs.list_path("/home/tree").unwrap();
         assert_eq!(listing.entries.len(), 1);
         assert_eq!(listing.entries[0].name, "child.txt");
+    }
+
+    #[test]
+    fn literal_files_reject_aliases_before_open_or_create() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 200,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/home/data").unwrap();
+        fs.replace_file_path("/home/data/code", b"module").unwrap();
+        fs.create_symlink_path("/home/dirlink", "data").unwrap();
+        fs.create_symlink_path("/home/link", "data/code").unwrap();
+        fs.create_symlink_path("/home/dangling", "nothing").unwrap();
+        assert_eq!(fs.metadata_literal_file("/home/data/code").unwrap().size_bytes, 6);
+        assert_eq!(fs.metadata_literal_file("/home/data/new"), Err(FsError::NotFound));
+        for path in ["/home/dirlink/code", "/home/dirlink/new", "/home/link", "/home/dangling"] {
+            assert_eq!(fs.metadata_literal_file(path), Err(FsError::PermissionDenied), "{path}");
+        }
+        for path in ["home/link", "/home/../home/link", "/home//code", "/home/data/code/"] {
+            assert_eq!(fs.metadata_literal_file(path), Err(FsError::InvalidPath));
+        }
+        fs.create_hard_link_path("/home/data/code", "/home/twin").unwrap();
+        assert_eq!(fs.metadata_literal_file("/home/data/code"), Err(FsError::PermissionDenied));
+        assert_eq!(fs.metadata_literal_file("/home/twin"), Err(FsError::PermissionDenied));
     }
 
     #[test]

@@ -34,6 +34,7 @@ xhci-firmware-probe = ["dep:r-efi"]
 
 [dependencies]
 orbita-apk = { path = "../orbita-apk", features = ["storage"] }
+orbita-modules = { path = "../orbita-modules" }
 orbita-jvm = { path = "../orbita-jvm", features = ["storage"] }
 orbita-compat = { path = "../orbita-compat", features = ["storage"] }
 orbita-mobile = { path = "../orbita-mobile" }

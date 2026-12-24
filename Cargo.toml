@@ -4,6 +4,7 @@ members = [
     "crates/orbita-apk",
     "crates/orbita-compat",
     "crates/orbita-jvm",
+    "crates/orbita-modules",
     "crates/orbita-zip",
     "crates/orbita-arch-x86_64",
     "crates/orbita-build",
@@ -37,7 +38,7 @@ members = [
     "tools/orbita-vm",
 ]
 resolver = "2"
-exclude = ["vendor/argon2", "vendor/fabric_vp8", "vendor/fabric_vp9"]
+exclude = ["vendor/argon2", "vendor/fabric_av1", "vendor/fabric_vp8", "vendor/fabric_vp9"]
 
 [patch.crates-io]
 # The upstream crate has no feature to disable its AVX2 dispatch on UEFI.
@@ -60,4 +61,12 @@ panic = "abort"
 lto = "thin"
 panic = "abort"
 codegen-units = 1
+opt-level = 2
+
+# The JavaScript realm and the guest WAT compiler run inside an interpreter.
+# Keep assertions and overflow checks enabled in the tests that drive them.
+[profile.test.package.wasmi]
+opt-level = 2
+
+[profile.test.package.wasmi_core]
 opt-level = 2

@@ -29,6 +29,7 @@ const SETTINGS: &[&str] = &[
     "anim",
     "center",
     "developer",
+    "module",
     "sensors",
 ];
 
@@ -114,7 +115,12 @@ mod tests {
             s.last_status()
         };
         assert_ne!(run(&mut session, "glass 30"), 0);
+        assert_ne!(run(&mut session, "module run sample 5"), 0);
         session.enable_account_controls();
+        session.set_var("entry", "sample");
+        assert_eq!(run(&mut session, "module reload $entry 5"), 0);
+        assert_eq!(session.take_ui_action(), Some(("module".into(), vec!["reload".into(), "sample".into(), "5".into()])));
+        assert_ne!(run(&mut session, "module 'stop sample'"), 0);
         session.set_var("mode", "dark");
         assert_eq!(
             run(

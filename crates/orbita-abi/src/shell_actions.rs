@@ -116,7 +116,7 @@ pub const SETTINGS: [&str; 11] = [
 ];
 
 /// Controls offered in the developer section of Settings.
-pub const DEVELOPER_OPTIONS: [&str; 4] = ["mode", "terminal", "usb", "performance"];
+pub const DEVELOPER_OPTIONS: [&str; 5] = ["mode", "terminal", "usb", "performance", "modules"];
 
 /// Independently moveable parts of the personalization panel.
 pub const APPEARANCE: [&str; 5] = ["theme", "accent", "wallpaper", "effects", "interface"];
@@ -322,6 +322,9 @@ pub const VIDEO_MENU: [&str; 12] = [
 /// after the user opens one of several recordings in the library.
 pub const VIDEO_AUDIO: [&str; 5] = ["library", "speed", "loop", "queue", "menu"];
 
+/// Suspend or cancel a local file import. Required in a custom loading row.
+pub const VIDEO_OPENING: [&str; 2] = ["pause", "cancel"];
+
 /// Menu actions specific to standalone recordings.
 pub const VIDEO_AUDIO_MENU: [&str; 11] = [
     "library", "folder", "queue", "loop", "speed", "info", "previous", "next", "mute", "fullscreen", "style",
@@ -395,6 +398,11 @@ pub const EDITOR_PHONE: [&str; 7] = [
 /// Local document and tab actions.
 pub const EDITOR_FILE: [&str; 5] = [
     "new", "open", "save", "save-as", "close",
+];
+
+/// Editor actions only available for literal profile module sources.
+pub const EDITOR_MODULE: [&str; 4] = [
+    "module-reload", "module-watch", "module-unwatch", "module-stop",
 ];
 
 /// Text, clipboard and search actions.
@@ -540,6 +548,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "video-audio" => &VIDEO_AUDIO,
         "video-audio-menu" => &VIDEO_AUDIO_MENU,
         "video-queue" => &VIDEO_TRANSPORT,
+        "video-opening" => &VIDEO_OPENING,
         "browser-tools" => &BROWSER_TOOLS,
         "browser-phone" => &BROWSER_PHONE,
         "browser-menu" => &BROWSER_MENU,
@@ -554,6 +563,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "editor-tools" => &EDITOR_TOOLS,
         "editor-phone" => &EDITOR_PHONE,
         "editor-file" => &EDITOR_FILE,
+        "editor-module" => &EDITOR_MODULE,
         "editor-edit" => &EDITOR_EDIT,
         "editor-view" => &EDITOR_VIEW,
         "editor-status" => &EDITOR_STATUS,
