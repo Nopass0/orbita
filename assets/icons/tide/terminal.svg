@@ -1,10 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#222832" data-night="#313338"/><stop offset="1" stop-color="#08090C" data-night="#18191D"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#2D3744" data-night="#272F38"/><stop offset="1" stop-color="#080C18" data-night="#080A0F"/></linearGradient>
+    <linearGradient id="pipe" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#8EFFCB"/>
+      <stop offset="1.000" stop-color="#BFDFFF" data-night="#41DF97"/>
+    </linearGradient>
+    <linearGradient id="prompt" x2="1" y2="0">
+      <stop offset="0.000" stop-color="#27E9A9" data-night="#7197B6"/>
+      <stop offset="1.000" stop-color="#52FFAE" data-night="#EFEEFB"/>
+    </linearGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="10">
-    <path stroke="#FFFFFF" data-night="#62EBAE" d="m25 38 28 26-28 26"/>
-    <path stroke="#58E593" data-night="#ECF5FA" d="M64 91h39"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="url(#pipe)" stroke-width="10.5" d="M30 35l31 29-31 29"/>
+    <path stroke="url(#prompt)" stroke-width="9.5" d="M65 94h33"/>
   </g>
 </svg>

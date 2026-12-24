@@ -225,10 +225,7 @@ impl Desktop {
             digital(&mut self.ui, r, time, &day);
             return;
         };
-        let mut material = self.ui.glass_style();
-        material.border = Color::TRANSPARENT;
-        material.highlight = Color::TRANSPARENT;
-        material.fill = self.ui.theme.surface_raised.with_alpha(style.widget_opacity);
+        let fill = self.ui.theme.surface_raised.with_alpha(style.widget_opacity);
         let row = r.center_box(side * slots as f32 + gap * (slots - 1) as f32, side);
         for i in 0..slots {
             let action = self.skin.widgets[i];
@@ -239,9 +236,7 @@ impl Desktop {
             self.ui
                 .p
                 .push_transform(tile.center(), 1. - progress * 0.045, Vec2::new(0., 0.));
-            self.ui
-                .p
-                .glass(tile, style.widget_radius.min(side * 0.235), &material, &[]);
+            self.ui.lens(tile, style.widget_radius.min(side * 0.235), fill);
             match action {
                 0 => dial(&mut self.ui, tile, c),
                 1 => month(&mut self.ui, tile, language, c),

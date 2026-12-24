@@ -65,6 +65,7 @@ struct Ready {
 struct Job {
     ticket: u64,
     url: Address,
+    confined: bool,
     dns: Option<(Ipv4Address, u16)>,
     hops: u8,
     expires: u64,
@@ -230,12 +231,37 @@ impl NetworkStack {
         url: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<u64, &'static str> {
+        self.fetch_with_scope(url, dns, false)
+    }
+
+    /// Fetch a resource on behalf of an untrusted page. Check the request
+    /// before the first DNS lookup and every redirect before opening another
+    /// endpoint. The ordinary navigation API retains cross-origin redirects.
+    pub fn fetch_resource(
+        &mut self,
+        url: &str,
+        document: &str,
+        dns: Option<(Ipv4Address, u16)>,
+    ) -> Result<u64, &'static str> {
+        let owner = Address::parse(document).ok_or(INVALID_URL)?;
+        if !owner.same_origin(&Address::parse(url).ok_or(INVALID_URL)?) {
+            return Err("Загрузка ресурса с другого источника заблокирована");
+        }
+        self.fetch_with_scope(url, dns, true)
+    }
+
+    fn fetch_with_scope(
+        &mut self,
+        url: &str,
+        dns: Option<(Ipv4Address, u16)>,
+        confined: bool,
+    ) -> Result<u64, &'static str> {
         if self.fetch.jobs.len() + self.fetch.ready.len() >= REQUESTS {
             return Err("Одновременно доступны четыре загрузки");
         }
         self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
         let ticket = self.fetch.next;
-        self.begin_fetch(url, dns, ticket, 0)?;
+        self.begin_fetch(url, dns, ticket, 0, confined)?;
         Ok(ticket)
     }
 
@@ -245,6 +271,7 @@ impl NetworkStack {
         dns: Option<(Ipv4Address, u16)>,
         ticket: u64,
         hops: u8,
+        confined: bool,
     ) -> Result<(), &'static str> {
         let target = parse(url)?;
         #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
@@ -277,6 +304,7 @@ impl NetworkStack {
             endpoint,
             port,
             url: target.url,
+            confined,
             dns,
             hops,
             request: target.request,
@@ -461,7 +489,10 @@ impl NetworkStack {
                 }
                 if let Some(location) = &job.decoder.location {
                     let next = redirect(&job.url, location, job.hops)?;
-                    self.begin_fetch(next.as_str(), job.dns, ticket, job.hops + 1)?;
+                    if job.confined && !next.same_origin(&job.url) {
+                        return Err("Перенаправление ресурса на другой источник заблокировано");
+                    }
+                    self.begin_fetch(next.as_str(), job.dns, ticket, job.hops + 1, job.confined)?;
                     return Ok(FetchProgress::Receiving {
                         received: 0,
                         total: None,
@@ -776,6 +807,34 @@ mod tests {
         assert_eq!(body, text);
         assert_eq!(status, 200);
         assert_eq!(url, "http://localhost:8080/home?c=1");
+        assert!(net.fetch.jobs.is_empty());
+    }
+
+    #[test]
+    fn subresource_stays_confined_through_relative_redirects() {
+        let mut net = NetworkStack::new();
+        let listener = net.tcp_listen(8080);
+        let other = net.tcp_listen(9090);
+        let page = "http://localhost:8080/";
+        for invalid in ["http://localhost:9090/", "http://127.0.0.1:8080/", "file:///local"] {
+            assert!(net.fetch_resource(invalid, page, None).is_err());
+        }
+        assert!(net.fetch.jobs.is_empty());
+        let ticket = net.fetch_resource("http://localhost:8080/a.js", page, None).unwrap();
+        let first = request(&mut net, listener, ticket, "/a.js");
+        assert!(net.tcp_send(first,
+            b"HTTP/1.1 302 Found\r\nLocation: /b.js\r\nContent-Length: 0\r\n\r\n"
+        ));
+        net.tcp_pump();
+        assert!(matches!(net.fetch_poll(ticket), Ok(FetchProgress::Receiving { .. })));
+        let second = request(&mut net, listener, ticket, "/b.js");
+        assert!(net.tcp_send(second,
+            b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:9090/external.js\r\nContent-Length: 0\r\n\r\n"
+        ));
+        net.tcp_pump();
+        assert!(net.fetch_poll(ticket).unwrap_err().contains("другой источник"));
+        net.tcp_pump();
+        assert!(net.tcp_accept(other).is_none());
         assert!(net.fetch.jobs.is_empty());
     }
 

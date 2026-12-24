@@ -1,16 +1,59 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FFFFFF" data-night="#313338"/><stop offset="1" stop-color="#FCFDFE" data-night="#18191D"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FFFFFF" data-night="#2C2C30"/><stop offset="1" stop-color="#FAFBFE" data-night="#121316"/></linearGradient>
+    <linearGradient id="p0" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#FFC100" data-night="#FF803A"/>
+      <stop offset="1.000" stop-color="#FF803A" data-night="#FFC100"/>
+    </linearGradient>
+    <linearGradient id="p1" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#FF7A30" data-night="#FF335E"/>
+      <stop offset="1.000" stop-color="#FF335E" data-night="#FF7A30"/>
+    </linearGradient>
+    <linearGradient id="p2" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#FE374C" data-night="#DB3476"/>
+      <stop offset="1.000" stop-color="#DB3476" data-night="#FE374C"/>
+    </linearGradient>
+    <linearGradient id="p3" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#EC3CCC" data-night="#9229FA"/>
+      <stop offset="1.000" stop-color="#9229FA" data-night="#EC3CCC"/>
+    </linearGradient>
+    <linearGradient id="p4" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#4976FF" data-night="#223FE3"/>
+      <stop offset="1.000" stop-color="#223FE3" data-night="#4976FF"/>
+    </linearGradient>
+    <linearGradient id="p5" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#03AEFA" data-night="#038EE4"/>
+      <stop offset="1.000" stop-color="#038EE4" data-night="#03AEFA"/>
+    </linearGradient>
+    <linearGradient id="p6" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#38DFBB" data-night="#039BCF"/>
+      <stop offset="1.000" stop-color="#039BCF" data-night="#38DFBB"/>
+    </linearGradient>
+    <linearGradient id="p7" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#61DC56" data-night="#1FCC90"/>
+      <stop offset="1.000" stop-color="#1FCC90" data-night="#61DC56"/>
+    </linearGradient>
+    <linearGradient id="p8" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#B5EB1F" data-night="#66D236"/>
+      <stop offset="1.000" stop-color="#66D236" data-night="#B5EB1F"/>
+    </linearGradient>
+    <linearGradient id="p9" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#FFDE0B" data-night="#EDC500"/>
+      <stop offset="1.000" stop-color="#EDC500" data-night="#FFDE0B"/>
+    </linearGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
   <g opacity=".94">
-    <path fill="#FFA10B" data-night="#FFAA10" transform="rotate(0 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
-    <path fill="#FF533C" data-night="#FF5E46" transform="rotate(45 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
-    <path fill="#F5438C" data-night="#FF528E" transform="rotate(90 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
-    <path fill="#AE55DD" data-night="#C06AEF" transform="rotate(135 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
-    <path fill="#5369EF" data-night="#758AFF" transform="rotate(180 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
-    <path fill="#06BBDB" data-night="#28DAFE" transform="rotate(225 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
-    <path fill="#3CC06E" data-night="#48DD83" transform="rotate(270 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
-    <path fill="#FFCF0A" data-night="#FFDC39" transform="rotate(315 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+    <path transform="rotate(0 64 64)" fill="url(#p0)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(36 64 64)" fill="url(#p1)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(72 64 64)" fill="url(#p2)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(108 64 64)" fill="url(#p3)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(144 64 64)" fill="url(#p4)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(180 64 64)" fill="url(#p5)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(216 64 64)" fill="url(#p6)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(252 64 64)" fill="url(#p7)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(288 64 64)" fill="url(#p8)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
+    <path transform="rotate(324 64 64)" fill="url(#p9)" opacity=".82" d="M64 60Q43 47 47 28C53 5 80 8 79 31Q78 46 64 60Z"/>
   </g>
+  <circle cx="64" cy="64" r="5" fill="#FFFFFF" data-night="#17171B"/>
 </svg>

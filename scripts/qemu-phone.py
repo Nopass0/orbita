@@ -14,16 +14,24 @@ gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
 GRID = (24, 288, 576, 756)
 
 
-def difference(before, after, rect):
+def difference(before, after, rect, *, dx=0, dy=0):
     """Fraction of changed RGB samples inside the guest portrait viewport."""
     left, top, right, bottom = rect
     changed = count = 0
     for y in range(top, bottom, 3):
         for x in range(left, right, 3):
             i = 3 * ((y + 28) * 1920 + x + 660)
-            changed += sum(abs(before[i + n] - after[i + n]) for n in range(3)) >= 50
+            j = i + (dy * 1920 + dx) * 3
+            changed += sum(abs(before[i + n] - after[j + n]) for n in range(3)) >= 50
             count += 1
     return changed / count
+
+
+def tile_difference(before, after, rect):
+    """Editing animates an icon by 0.93 px. Allow one rigid offset per tile
+    plus half a pixel of breathing, without accepting a different glyph."""
+    return min(difference(before, after, rect, dx=x, dy=y)
+               for x in (-1, 0, 1) for y in (-1, 0, 1))
 
 
 def echoed(data):
@@ -122,7 +130,19 @@ def exercise(qmp, out, serial):
             difference(browser, data, (18, 913, 582, 964)) < 0.025)
     touch(300, 1000, -205)
     capture("return", lambda data: difference(home, data, GRID) < 0.03)
-    touch(480, 507)
+    # Open the terminal exclusively through Settings, using real taps.
+    touch(365, 918)
+    gui["wait_for_gui_cycles"](serial, count=2)
+    index = capture("settings-index", lambda data: difference(home, data, GRID) > 0.30)
+    touch(165, 784)
+    gui["wait_for_gui_cycles"](serial, count=1)
+    developer = capture("developer", lambda data:
+                        difference(index, data, (40, 155, 559, 460)) > 0.09)
+    touch(525, 195)
+    gui["wait_for_gui_cycles"](serial, count=1)
+    capture("developer-on", lambda data: difference(developer, data, (505, 169, 578, 221)) > 0.1)
+    touch(200, 296)
+    gui["wait_for_gui_cycles"](serial, count=1)
     term = capture("terminal", lambda data: difference(home, data, GRID) > 0.10)
     touch(550, 998)
     keyboard = capture("keyboard", lambda data: difference(term, data, (8, 736, 590, 955)) > 0.10)
@@ -158,24 +178,27 @@ def exercise(qmp, out, serial):
         {"type": "btn", "data": {"button": "left", "down": True}}
     ])
     gui["wait_for_gui_cycles"](serial, count=2)
-    move(92, 896)
+    move(105, 938)
     time.sleep(0.22)
     qmp.call("input-send-event", events=[
         {"type": "btn", "data": {"button": "left", "down": False}}
     ])
-    origin = (50, 295, 130, 372)
-    dest = (62, 858, 141, 936)
-    fixed = (194, 295, 265, 372)
-    capture("arrange", lambda data: difference(home, data, origin) > 0.25
-            and difference(home, data, dest) > 0.25 and difference(home, data, fixed) < 0.03)
-    touch(228, 786)
-    capture("restored", lambda data: difference(home, data, origin) < 0.03
-            and difference(home, data, dest) < 0.03)
-    touch(372, 786)
-    capture("done", lambda data: difference(home, data, (180, 754, 420, 810)) < 0.03)
+    origin = (62, 325, 130, 388)
+    dest = (74, 912, 137, 976)
+    fixed = (197, 319, 264, 391)
+    capture("arrange", lambda data: tile_difference(home, data, origin) > 0.25
+            and tile_difference(home, data, dest) > 0.25 and tile_difference(home, data, fixed) < 0.03)
+    touch(210, 824)
+    capture("restored", lambda data: tile_difference(home, data, origin) < 0.03
+            and tile_difference(home, data, dest) < 0.03)
+    touch(387, 824)
+    capture("done", lambda data: difference(home, data, (180, 809, 420, 846)) < 0.03)
 
     # Open Settings and use the phone index instead of a desktop sidebar.
-    touch(371, 894)
+    touch(371, 905)
+    gui["wait_for_gui_cycles"](serial, count=2)
+    # Returning to Settings preserves the previous developer page.
+    touch(36, 71)
     gui["wait_for_gui_cycles"](serial, count=1)
     settings = capture("settings", lambda data: difference(home, data, GRID) > 0.65)
     gui["wait_for_gui_cycles"](serial, count=1)

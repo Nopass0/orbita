@@ -1,11 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FF8667" data-night="#313338"/><stop offset="1" stop-color="#F54E79" data-night="#18191D"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FF9874" data-night="#3C2C35"/><stop offset="1" stop-color="#E23878" data-night="#21141B"/></linearGradient>
+    <linearGradient id="blue" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#B7F2FE" data-night="#8BFDFF"/>
+      <stop offset="1.000" stop-color="#3172FF" data-night="#2378E3"/>
+    </linearGradient>
+    <linearGradient id="yellow" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFB0" data-night="#F2FFB8"/>
+      <stop offset="1.000" stop-color="#FEC048" data-night="#E9B538"/>
+    </linearGradient>
+    <radialGradient id="pink" cx=".32" cy=".2" r=".86">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#FF9EA5"/>
+      <stop offset="0.500" stop-color="#F7BCDB" data-night="#FF7094"/>
+      <stop offset="1.000" stop-color="#FE6DF9" data-night="#FE3BC3"/>
+    </radialGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <path fill="#FFFFFF" data-night="#FF736E" d="M62 17c29 0 51 23 51 47q0 19-17 19H80q-9 0-9 7c0 6 7 7 6 13s-6 9-17 9C34 112 15 91 15 66c0-28 22-49 47-49Z"/>
-  <g fill="#FF6E65" data-night="#281D28">
-    <circle cx="35" cy="68" r="8"/><circle cx="46" cy="44" r="8"/>
-    <circle cx="71" cy="38" r="8"/><circle cx="92" cy="56" r="8"/>
+  <g fill-rule="evenodd">
+    <circle cx="45" cy="76" r="30" fill="url(#blue)"/>
+    <circle cx="83" cy="76" r="30" fill="url(#yellow)" opacity=".9"/>
+    <circle cx="64" cy="45" r="30" fill="url(#pink)" opacity=".94"/>
+    <path d="M55 68q8-3 18 0l-9 11Z" fill="#FFFFFF" data-night="#FFF5FD"/>
   </g>
 </svg>

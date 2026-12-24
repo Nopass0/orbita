@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Check a finite HLS clip on a private site in desktop or phone QEMU.
+
+Pillow verifies the actual framebuffer. The disposable WAV sink is inspected
+while QEMU runs and discarded with the guest disk. No host speaker is used.
+"""
+import array
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import sys
+import threading
+import time
+
+from PIL import Image, ImageChops
+
+from gui_fixture import actions, arguments, enable_developer, gui, move_pointer, run, touch
+
+FIXTURES = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/video/fixtures/hls"
+PAGE = b"""<!doctype html><html lang="en"><head>
+<title>Motion study</title><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { background: #edf3f1; color: #132e38; padding: 18px; margin: 0; }
+main { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+h1 { font-size: 28px; margin: 4px; }
+section { background: #038493; padding: 8px; width: 352px; height: 240px;
+          box-sizing: border-box; }
+video { width:336px; height:224px; display:block; }
+p { font-size: 14px; color: #396465; margin: 0; }
+</style></head><body><main><h1>Motion study</h1>
+<section><video src="v/chart.m3u8" controls></video></section>
+<p>Orbita Lab &nbsp; / &nbsp; 12 frames &nbsp; / &nbsp; 2 seconds</p>
+</main></body></html>"""
+
+RESPONSES = {
+    "/": ("text/html; charset=utf-8", PAGE),
+    "/v/chart.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / "chart.m3u8").read_bytes()),
+    "/v/init.mp4": ("video/mp4", (FIXTURES / "init.mp4").read_bytes()),
+    "/v/part0.m4s": ("video/iso.segment", (FIXTURES / "part0.m4s").read_bytes()),
+    "/v/part1.m4s": ("video/iso.segment", (FIXTURES / "part1.m4s").read_bytes()),
+}
+
+# Independent FFmpeg RGB decode. Compare the upper 44 of 64 rows, away
+# from all transport affordances. Small block means tolerate resampling.
+FRAMES = {
+    0: bytes.fromhex("781b495157054c6d06826d052f18585f1c576532584072547c1f045945053a49"
+                     "063b48182f27353f292e3e392d414f306000011829010c3e010f3c1b00283d0a"
+                     "033f290c3e3b3b2eb50002476011489712a7a6020104a65301a69100a3a60149"),
+    6: bytes.fromhex("9915054a5206496c05836c042f185855115a6531564170537d15053f360a3f45"
+                     "096049042e18343d1a2e413628414b2f5c29011a250c1a320c3d3d0000003e29"
+                     "003e29153d2c4935b1720249a60106a6302b9975010da77000a77038a7199691"),
+    11: bytes.fromhex("9915054a5206496c05836c042f18585511576333582b6f587d15053d3a053d49"
+                      "056049042e18353d1d2c43332a2b44325e0001152a00143e003e3d0000003e29"
+                      "003b2c1027743f15b3010355511f4587305234822502a7920196951245368573"),
+}
+
+
+class Site(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.seen.append(self.path)
+        if self.path not in RESPONSES:
+            self.send_error(404)
+            return
+        mime, data = RESPONSES[self.path]
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def locate(frame):
+    """Find the site's colored video frame regardless of window placement."""
+    diff = ImageChops.difference(frame, Image.new("RGB", frame.size, (3, 132, 147)))
+    r, g, b = diff.split()
+    mask = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v <= 3 else 0)
+    width, height = frame.size
+    px = mask.load()
+    for y in range(0, height - 210, 2):
+        start = None
+        for x in range(0, width):
+            if px[x, y]:
+                if start is None:
+                    start = x
+            elif start is not None:
+                w = x - start
+                if 302 <= w <= 550:
+                    top = y
+                    while top > 0 and px[start + 2, top - 1]:
+                        top -= 1
+                    bottom = y
+                    while bottom < height and px[start + 2, bottom]:
+                        bottom += 1
+                    if abs((bottom - top) / w - 240 / 352) < 0.02:
+                        return start, top, w / 352
+                start = None
+    raise RuntimeError("page did not render the expected video frame")
+
+
+def verify_frame(frame, anchor, expected):
+    x, y, scale = anchor
+    area = (x + 8 * scale, y + 8 * scale, x + 344 * scale, y + 162 * scale)
+    actual = frame.crop(tuple(map(round, area))).resize((8, 4), Image.Resampling.BOX).tobytes()
+    distances = {n: round(sum(abs(a - b) for a, b in zip(actual, ref)) / len(ref), 1)
+                 for n, ref in FRAMES.items()}
+    if min(distances, key=distances.get) != expected or distances[expected] > 8:
+        raise RuntimeError(f"frame {expected} did not match FFmpeg, mean errors {distances}")
+    print(f"verified frame {expected}, RGB mean error {distances[expected]}", flush=True)
+
+
+def audio_windows(path, start):
+    # The WAV header's final lengths are unknown until QEMU closes the
+    # output. Inspect complete stereo samples only, bounded to 8 MiB.
+    with path.open("rb") as stream:
+        head = stream.read(44)
+        if (head[:4] != b"RIFF" or head[8:12] != b"WAVE" or head[36:40] != b"data"
+                or int.from_bytes(head[24:28], "little") != 48000
+                or int.from_bytes(head[22:24], "little") != 2):
+            raise RuntimeError("QEMU did not emit stereo PCM at 48000 Hz")
+        stream.seek(max(44, start, path.stat().st_size - 8 * 1024 * 1024))
+        raw = stream.read(8 * 1024 * 1024)
+    samples = array.array("h")
+    samples.frombytes(raw[:len(raw) // 4 * 4])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    left = samples[::2]
+    # The existing Spiral soundtrack's second half has 8–9 positive
+    # zero crossings in a 20 ms window. Allow one for device pacing.
+    found = 0
+    for i in range(0, len(left) - 959, 960):
+        block = left[i:i + 960]
+        if max(block) > 50 and min(block) < -50:
+            up = sum(a < 0 <= b for a, b in zip(block, block[1:]))
+            if 7 <= up <= 10:
+                found += 1
+    return found
+
+
+def exercise(qmp, out, root, reader, server):
+    serial = root / "serial.log"
+    gui["wait_ready"](serial, "software", 115)
+    gui["wait_for_gui_cycles"](serial, 1)
+    boot = serial.read_text(errors="replace")
+    if "audio output = AC97 PCM 48000 Hz stereo" not in boot:
+        raise RuntimeError("AC97 not available")
+    if "phone shell ready" in boot:
+        enable_developer(qmp, serial)
+    key, command, capture, _ = actions(qmp, out, root, reader, "hls")
+    key("ctrl", "alt", "t")
+    gui["wait_for_gui_cycles"](serial, 2)
+    command("open browser")
+    gui["wait_for_gui_cycles"](serial, 2)
+    key("ctrl", "l")
+    gui["wait_for_gui_cycles"](serial, 1)
+    command(f"http://10.0.2.2:{server.server_port}/")
+    until = time.monotonic() + 125
+    while time.monotonic() < until:
+        log = serial.read_text(errors="replace")
+        if "PANIC:" in log or log.count("UEFI entry reached") > 1:
+            raise RuntimeError("browser stopped while loading the movie")
+        if "video offloaded to AP worker" in log and "/v/part1.m4s" in server.seen:
+            break
+        time.sleep(.22)
+    else:
+        raise TimeoutError(f"missing segment or video worker, requests={server.seen!r}")
+
+    def shot(name):
+        w, h, rgb = capture(name)
+        return Image.frombytes("RGB", (w, h), rgb)
+
+    move_pointer(qmp, 690, 934)
+    gui["wait_for_gui_cycles"](serial, 2)
+    first = shot("paused")
+    anchor = locate(first)
+    print("video frame origin and scale", anchor, flush=True)
+    verify_frame(first, anchor, 0)
+
+    def press(x, y):
+        ox, oy, scale = anchor
+        touch(qmp, round(ox + x * scale), round(oy + y * scale))
+        gui["wait_for_gui_cycles"](serial, 1)
+
+    # The default browser layout at 336 px uses a 73 px seek rail.
+    # Select a timestamp inside frame six, the first frame in part1.
+    press(8 + 57 + 73 * 0.54, 8 + 224 - 25)
+    gui["wait_for_gui_cycles"](serial, 3)
+    second = shot("seek")
+    verify_frame(second, anchor, 6)
+    wav = root / "guest.wav"
+    start = wav.stat().st_size
+    press(8 + 336 - 28, 8 + 224 - 25)
+    press(176, 94)
+    move_pointer(qmp, 690, 934)
+    gui["wait_for_gui_cycles"](serial, 4)
+    last = shot("played")
+    verify_frame(last, anchor, 11)
+    windows = audio_windows(wav, start)
+    if windows < 3:
+        raise RuntimeError(f"insufficient decoded AAC in guest output ({windows} windows)")
+    if server.seen != list(RESPONSES):
+        raise RuntimeError(f"unexpected request order {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("unexpected reboot")
+    print(f"verified HLS order, AP playback, seek across segments, unmute and {windows} PCM windows")
+
+
+def main():
+    args = arguments(__doc__).parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
+        server.seen = []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            run(args, lambda *a: exercise(*a, server), network=True, devices=(
+                "-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
+                "-device", "AC97,audiodev=sink",
+            ))
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

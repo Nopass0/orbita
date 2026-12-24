@@ -212,9 +212,51 @@ pub enum AccentChoice {
     Amber,
     /// Пурпурный.
     Violet,
+    /// Custom hue in degrees and saturation in percent. The foreground and
+    /// interactive variants are derived separately for each appearance.
+    Spectrum {
+        /// Angle on the sRGB wheel. Both zero and 360 preserve the end of the slider.
+        hue: u16,
+        /// Percentage from white to a fully saturated color.
+        saturation: u8,
+    },
+}
+
+fn spectrum(hue: u16, saturation: u8) -> Color {
+    let x = (hue % 360) as f32 / 60.;
+    let part = x - x as u8 as f32;
+    let (r,g,b) = match x as u8 {
+        0 => (1.,part,0.),
+        1 => (1.-part,1.,0.),
+        2 => (0.,1.,part),
+        3 => (0.,1.-part,1.),
+        4 => (part,0.,1.),
+        _ => (1.,0.,1.-part),
+    };
+    Color::WHITE.mix(Color::rgba(r,g,b,1.), f32::from(saturation.min(100)) / 100.)
+}
+
+/// Relative luminance for selecting accessible controls. Only used on
+/// changes to a custom color; built-in palettes have tuned variants.
+fn luminance(c: Color) -> f32 {
+    let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { libm::powf((v+0.055)/1.055, 2.4) };
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
 }
 
 impl AccentChoice {
+    /// Color controls retain the hue even while the saturation is zero.
+    pub fn coordinates(self, theme: &Theme) -> (u16, u8) {
+        if let Self::Spectrum { hue, saturation } = self {
+            return (hue.min(360), saturation.min(100));
+        }
+        let Color { r,g,b,.. } = self.swatch(theme);
+        let m = r.max(g).max(b);
+        let d = m - r.min(g).min(b);
+        if d <= 0.0001 { return (0,0); }
+        let h = if r==m { (g-b) / d } else if g==m { 2.+(b-r)/d } else { 4.+(r-g)/d };
+        (((if h < 0. { h + 6. } else { h }) * 60. + 0.5) as u16, (100. * d/m + 0.5) as u8)
+    }
+
     /// Все варианты в порядке свотчей.
     pub const ALL: [AccentChoice; 7] = [
         AccentChoice::Blue,
@@ -246,6 +288,7 @@ impl AccentChoice {
             AccentChoice::Rose => theme.amb_rose,
             AccentChoice::Amber => theme.amb_amber,
             AccentChoice::Violet => rgb(0x8b5cf6),
+            AccentChoice::Spectrum { hue, saturation } => spectrum(hue, saturation),
         }
     }
 }
@@ -339,7 +382,24 @@ impl Theme {
         if choice == AccentChoice::Blue {
             return self;
         }
-        let base = choice.swatch(&self);
+        let raw = choice.swatch(&self);
+        // Retain a saturated hue for the icons while lifting deep blue or
+        // reducing very bright control fills enough to read the label.
+        let custom = matches!(choice,AccentChoice::Spectrum { .. });
+        let mut base = raw;
+        if custom {
+            let mut l = luminance(base);
+            let (goal, border) = match self.mode {
+                ThemeMode::Light => (Color::BLACK, 0.175),
+                ThemeMode::Dark => (Color::WHITE, 0.235),
+            };
+            for _ in 0..12 {
+                if (self.mode == ThemeMode::Dark && l >= border)
+                    || (self.mode == ThemeMode::Light && l <= border) { break; }
+                base = base.mix(goal,0.09);
+                l = luminance(base);
+            }
+        }
         let mut t = self;
         t.accent = base;
         t.accent_hover = base.mix(Color::BLACK, 0.11);
@@ -347,7 +407,7 @@ impl Theme {
         t.cursor_accent_fill = base;
         match self.mode {
             ThemeMode::Dark => {
-                if matches!(choice, AccentChoice::Teal | AccentChoice::Cyan | AccentChoice::Amber | AccentChoice::Rose) {
+                if custom || matches!(choice, AccentChoice::Teal | AccentChoice::Cyan | AccentChoice::Amber | AccentChoice::Rose) {
                     t.on_accent = rgb(0x101323);
                     t.accent_hover = base.mix(Color::WHITE, 0.10);
                     t.accent_pressed = base.mix(Color::WHITE, 0.20);
@@ -369,6 +429,7 @@ impl Theme {
                     AccentChoice::Rose => rgb(0xb12161),
                     AccentChoice::Amber => rgb(0x924500),
                     AccentChoice::Violet => rgb(0x7136cb),
+                    AccentChoice::Spectrum { .. } => base,
                     _ => base.mix(Color::BLACK, 0.2),
                 };
                 t.accent_hover = deep.mix(Color::BLACK, 0.10);
@@ -540,6 +601,24 @@ mod tests {
     fn accent_choice_roundtrip() {
         for a in AccentChoice::ALL {
             assert_eq!(AccentChoice::from_index(a.index()), a);
+        }
+    }
+
+    #[test]
+    fn spectrum_preserves_hue_and_has_readable_buttons() {
+        for hue in (0..=360).step_by(3) {
+            for saturation in [0, 9, 32, 61, 83, 100] {
+                let choice = AccentChoice::Spectrum { hue, saturation };
+                for theme in [LIGHT,DARK] {
+                    assert_eq!(choice.coordinates(&theme), (hue, saturation));
+                    let t = theme.with_accent(choice);
+                    let label = luminance(t.on_accent);
+                    for fill in [t.accent, t.accent_hover, t.accent_pressed] {
+                        let bg = luminance(fill);
+                        assert!((label.max(bg)+0.05)/(label.min(bg)+0.05) >= 4.5, "{hue} {saturation}");
+                    }
+                }
+            }
         }
     }
 

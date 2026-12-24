@@ -1,3 +1,5 @@
+mod session;
+
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -159,7 +161,11 @@ pub struct MemoryVolume {
     superblock: Superblock,
     next_inode: u64,
     next_handle: u64,
+    session: Option<session::View>,
     nodes: BTreeMap<InodeId, MemoryNode>,
+    // One parent for each additional hard link. A directory cannot have
+    // hard links. Keep repeated values when names share a directory.
+    aliases: BTreeMap<InodeId, Vec<InodeId>>,
     handles: BTreeMap<FsObjectHandle, InodeId>,
 }
 
@@ -225,7 +231,9 @@ impl MemoryVolume {
             revision: 0,
             next_inode: 2,
             next_handle: 1,
+            session: None,
             nodes,
+            aliases: BTreeMap::new(),
             handles: BTreeMap::new(),
         }
     }
@@ -480,10 +488,16 @@ impl MemoryVolume {
             return Err(FsError::NotDirectory);
         };
 
-        let mut listing = DirectoryListing::empty();
         let start = cursor.0 as usize;
+        if let Some(view) = self.session.filter(|v| v.homes == inode) {
+            return self.session_listing(view, start, limit);
+        }
+        let mut listing = DirectoryListing::empty();
         for (index, (name, child_inode)) in children.iter().enumerate().skip(start).take(limit) {
-            let child = self.node(*child_inode)?;
+            let child = match self.node(*child_inode) {
+                Err(FsError::PermissionDenied) if self.has_home_view() => continue,
+                child => child?,
+            };
             listing.push(DirectoryListingEntry::new(
                 name.clone(),
                 *child_inode,
@@ -542,7 +556,8 @@ impl MemoryVolume {
             return Err(FsError::AlreadyExists);
         }
         let inode = self.allocate_inode();
-        let link = MemoryNode::symlink(inode, parent, target.to_string());
+        let mut link = MemoryNode::symlink(inode, parent, target.to_string());
+        self.session_new_node(parent, &mut link)?;
         self.nodes.insert(inode, link);
         let parent_node = self.node_mut(parent)?;
         match &mut parent_node.data {
@@ -559,6 +574,7 @@ impl MemoryVolume {
     pub fn create_hard_link_path(&mut self, old_path: &str, new_path: &str) -> Result<(), FsError> {
         let (old_parent, old_name) = self.resolve_parent_path(old_path)?;
         let inode = self.lookup_child(old_parent, old_name)?.ok_or(FsError::NotFound)?;
+        self.session_access(inode, true)?;
         if self.node(inode)?.metadata.is_directory() {
             return Err(FsError::IsDirectory);
         }
@@ -573,6 +589,7 @@ impl MemoryVolume {
             }
             _ => return Err(FsError::NotDirectory),
         }
+        self.aliases.entry(inode).or_default().push(new_parent);
         Ok(())
     }
 
@@ -619,6 +636,7 @@ impl MemoryVolume {
     pub fn set_permissions_inode(
         &mut self, inode: InodeId, permissions: InodePermissions,
     ) -> Result<(), FsError> {
+        if permissions.0 & 0o6000 != 0 { self.session_privileged()?; }
         self.node_mut(inode)?.metadata.permissions = permissions;
         Ok(())
     }
@@ -650,6 +668,7 @@ impl MemoryVolume {
         permissions: InodePermissions,
     ) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
+        if permissions.0 & 0o6000 != 0 { self.session_privileged()?; }
         self.node_mut(inode)?.metadata.permissions = permissions;
         Ok(())
     }
@@ -658,8 +677,9 @@ impl MemoryVolume {
     ///
     /// A value of `u32::MAX` leaves that field unchanged, matching the
     /// POSIX `(uid_t)-1` / `(gid_t)-1` convention. OrbitaFS records
-    /// ownership but does not enforce permissions from it yet.
+    /// ownership. The active desktop mount also protects owner changes.
     pub fn set_owner_inode(&mut self, inode: InodeId, uid: u32, gid: u32) -> Result<(), FsError> {
+        self.session_privileged()?;
         let metadata = &mut self.node_mut(inode)?.metadata;
         if uid != u32::MAX {
             metadata.uid = uid;
@@ -752,6 +772,7 @@ impl MemoryVolume {
     /// Replace the stored file-capability bitmask.
     pub fn set_capabilities_path(&mut self, path: &str, bits: u64) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
+        self.session_privileged()?;
         self.node_mut(inode)?.capabilities = bits;
         Ok(())
     }
@@ -774,6 +795,7 @@ impl MemoryVolume {
         sets: FileCapabilitySets,
     ) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
+        self.session_privileged()?;
         let node = self.node_mut(inode)?;
         node.capabilities = sets.permitted;
         node.inheritable_capabilities = sets.inheritable;
@@ -1046,6 +1068,9 @@ impl MemoryVolume {
     }
 
     fn lookup_child(&self, parent: InodeId, name: &str) -> Result<Option<InodeId>, FsError> {
+        if let Some(view) = self.session.filter(|v| v.homes == parent) {
+            return if name == "user" { Ok(Some(view.active)) } else { Err(FsError::PermissionDenied) };
+        }
         let node = self.node(parent)?;
         match &node.data {
             MemoryNodeData::Directory(children) => Ok(children.get(name).copied()),
@@ -1097,7 +1122,11 @@ impl MemoryVolume {
             let name = children.iter().find(|(_, child)| **child == current)
                 .map(|(name, _)| name.clone())
                 .ok_or(FsError::NotFound)?;
-            names.push(name);
+            if self.session.is_some_and(|v| parent == v.homes && current == v.active) {
+                names.push(String::from("user"));
+            } else {
+                names.push(name);
+            }
             current = parent;
         }
         let mut path = String::new();
@@ -1109,10 +1138,12 @@ impl MemoryVolume {
     }
 
     fn node(&self, inode: InodeId) -> Result<&MemoryNode, FsError> {
+        self.session_access(inode, false)?;
         self.nodes.get(&inode).ok_or(FsError::NotFound)
     }
 
     fn node_mut(&mut self, inode: InodeId) -> Result<&mut MemoryNode, FsError> {
+        self.session_access(inode, true)?;
         let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
         self.revision = self.revision.wrapping_add(1);
         Ok(node)
@@ -1142,6 +1173,9 @@ impl MemoryVolume {
         }
 
         let inode = InodeId(handle.0);
+        if self.session.is_some() && inode.0 != self.superblock.root_inode {
+            return Err(FsError::InvalidHandle);
+        }
         if self.nodes.contains_key(&inode) {
             Ok(inode)
         } else {
@@ -1292,6 +1326,7 @@ impl FilesystemVolume for MemoryVolume {
             .map(|entries| inherit_acl(entries, options.permissions.0));
         let mut file = MemoryNode::file(inode, parent_inode, options.permissions, options.mode);
         file.acl = inherited;
+        self.session_new_node(parent_inode, &mut file)?;
         self.nodes.insert(inode, file);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
@@ -1336,6 +1371,7 @@ impl FilesystemVolume for MemoryVolume {
             directory.acl = Some(inherit_acl(entries, options.permissions.0));
             directory.default_acl = Some(entries.clone());
         }
+        self.session_new_node(parent_inode, &mut directory)?;
         self.nodes.insert(inode, directory);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
@@ -1520,6 +1556,7 @@ impl FilesystemVolume for MemoryVolume {
     fn remove_entry(&mut self, parent: DirectoryHandle, name: &str) -> Result<(), FsError> {
         let parent_inode = self.inode_for_handle(parent.0)?;
         let child_inode = self.lookup_child(parent_inode, name)?.ok_or(FsError::NotFound)?;
+        self.session_access(child_inode, true)?;
         let child = self.node(child_inode)?;
         if let MemoryNodeData::Directory(children) = &child.data {
             if !children.is_empty() {
@@ -1536,7 +1573,18 @@ impl FilesystemVolume for MemoryVolume {
                 return Err(FsError::NotDirectory);
             }
         }
-        if !inode_has_other_names(self, child_inode) {
+        if let Some(aliases) = self.aliases.get_mut(&child_inode) {
+            let child = self.nodes.get_mut(&child_inode).ok_or(FsError::Corrupted)?;
+            if child.parent == Some(parent_inode) {
+                // The canonical name was unlinked. Its old directory can be
+                // removed now without invalidating any remaining alias.
+                child.parent = Some(aliases.swap_remove(0));
+            } else {
+                let i = aliases.iter().position(|&p| p == parent_inode).ok_or(FsError::Corrupted)?;
+                aliases.swap_remove(i);
+            }
+            if aliases.is_empty() { self.aliases.remove(&child_inode); }
+        } else {
             self.nodes.remove(&child_inode);
         }
         Ok(())
@@ -1556,6 +1604,10 @@ impl FilesystemVolume for MemoryVolume {
         if self.lookup_child(new_parent_inode, new_name)?.is_some() {
             return Err(FsError::AlreadyExists);
         }
+        // Denied moves must fail before detaching the original.
+        self.session_access(old_parent_inode, true)?;
+        self.session_access(new_parent_inode, true)?;
+        self.session_access(moved_inode, true)?;
         // Detaching first would make the entire source subtree disappear.
         // Check before touching either parent, including a symlink destination.
         if self.node(moved_inode)?.metadata.is_directory() {
@@ -1585,7 +1637,14 @@ impl FilesystemVolume for MemoryVolume {
         }
 
         let moved = self.node_mut(moved_inode)?;
-        moved.parent = Some(new_parent_inode);
+        if moved.parent == Some(old_parent_inode) {
+            moved.parent = Some(new_parent_inode);
+        } else {
+            let alias = self.aliases.get_mut(&moved_inode)
+                .and_then(|parents| parents.iter_mut().find(|p| **p == old_parent_inode))
+                .ok_or(FsError::Corrupted)?;
+            *alias = new_parent_inode;
+        }
         Ok(())
     }
 
@@ -1600,13 +1659,6 @@ impl FilesystemVolume for MemoryVolume {
             committed_transactions: 0,
         })
     }
-}
-
-fn inode_has_other_names(volume: &MemoryVolume, inode: InodeId) -> bool {
-    volume.nodes.values().any(|node| match &node.data {
-        MemoryNodeData::Directory(children) => children.values().any(|child| *child == inode),
-        MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => false,
-    })
 }
 
 fn normalize_components(path: &str) -> Result<Vec<&str>, FsError> {

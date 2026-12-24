@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Verify the native DOM, CSS, media and scripts against a loopback-only site.
+
+The guest must run an external script, change the DOM, paint a styled button,
+handle a real pointer gesture, fetch JSON, and submit a form using the returned
+value. The server has no routes that return the result in static HTML.
+"""
+import gzip
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import threading
+import time
+
+from gui_fixture import actions, arguments, enable_developer, gui, run, touch
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "crates/orbita-ui/src/apps/video/fixtures"
+TEST_SITE = ROOT / "scripts/fixtures/web"
+PAGE = (TEST_SITE / "index.html").read_bytes()
+CSS = (TEST_SITE / "garden.css").read_bytes()
+SCRIPT = (TEST_SITE / "garden.js").read_bytes()
+PREACT = (TEST_SITE / "vendor/preact-11.3.0/preact.mjs").read_bytes()
+RESULT = b"<title>Saved</title><h1>Reading saved</h1><p>Greenhouse 07</p>"
+SOURCES = {
+    "/": ("text/html; charset=utf-8", PAGE),
+    "/garden.css": ("text/css", CSS),
+    "/garden.js": ("text/javascript", SCRIPT),
+    "/preact.mjs": ("text/javascript", PREACT),
+    "/mark.png": ("image/png", (ROOT / "assets/icons/tide/ui/browser.png").read_bytes()),
+    "/spiral.mov": ("video/quicktime", (FIXTURES / "spiral.mov").read_bytes()),
+    "/readings": ("application/json", b"[20, 23, 24, 23]"),
+    "/ready?mean=22.5": ("text/plain", b"ack"),
+    "/measure?mean=22.5": ("application/json", b'{"value":64}'),
+    "/ready?value=64": ("text/plain", b"ack"),
+    "/record?sample=64": ("text/html; charset=utf-8", RESULT),
+}
+
+
+class Site(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.seen.append(self.path)
+        if self.path not in SOURCES:
+            self.send_error(404)
+            return
+        content_type, body = SOURCES[self.path]
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        if self.path.endswith((".js", ".mjs", ".css")):
+            self.send_header("Content-Encoding", "gzip")
+            body = gzip.compress(body)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def wait_for(server, path, serial, timeout=100):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if path in server.seen:
+            return
+        log = serial.read_text(errors="replace")
+        if "PANIC" in log or log.count("UEFI entry reached") > 1:
+            raise RuntimeError(f"guest failed while waiting for {path}")
+        time.sleep(0.20)
+    raise TimeoutError(f"missing {path}, actual requests {server.seen!r}")
+
+
+def button_center(screen, rgb):
+    """Find a flat interior in the rendered author color, independent of window position."""
+    width, height, pixels = screen
+    red, green, blue = rgb
+    lines = []
+    for y in range(0, height, 2):
+        start = None
+        for x in range(0, width, 3):
+            k = (y * width + x) * 3
+            if (abs(pixels[k] - red) < 6 and abs(pixels[k + 1] - green) < 6
+                    and abs(pixels[k + 2] - blue) < 6):
+                if start is None:
+                    start = x
+            else:
+                if start is not None and x - start > 92:
+                    lines.append(((start + x) // 2, y))
+                start = None
+    if len(lines) < 4:
+        raise RuntimeError(f"styled button not rendered in {rgb}")
+    return tuple(sum(v) // len(v) for v in zip(*lines))
+
+
+def exercise(qmp, out, root, server, verifier):
+    serial = root / "serial.log"
+    gui["wait_ready"](serial, "software", 100)
+    gui["wait_for_gui_cycles"](serial, 1)
+    if "phone shell ready" in serial.read_text(errors="replace"):
+        enable_developer(qmp, serial)
+    key, command, capture, persisted = actions(qmp, out, root, verifier, "web")
+    base = f"http://10.0.2.2:{server.server_port}"
+    key("ctrl", "alt", "t")
+    gui["wait_for_gui_cycles"](serial, 2)
+    command("open browser")
+    capture("home")
+    key("ctrl", "l")
+    gui["wait_for_gui_cycles"](serial, 1)
+    command(base + "/")
+    wait_for(server, "/ready?mean=22.5", serial)
+    first = capture("ready")
+    touch(qmp, *button_center(first, (3, 120, 110)))
+    wait_for(server, "/ready?value=64", serial)
+    updated = capture("changed")
+    touch(qmp, *button_center(updated, (100, 53, 173)))
+    wait_for(server, "/record?sample=64", serial)
+    capture("result")
+    key("ctrl", "d")
+    persisted(".orbita-bookmarks", (base + "/record?sample=64").encode())
+    if sorted(server.seen) != sorted(SOURCES):
+        raise RuntimeError(f"wrong request set {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest rebooted")
+    print("verified one boot, CSS, JS modules, Preact, JSON, animation frame, click, form and final URL")
+
+
+def main():
+    args = arguments(__doc__).parse_args()
+    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
+        server.seen = []
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader),
+                network=True)
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+if __name__ == "__main__":
+    main()

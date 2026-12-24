@@ -429,3 +429,84 @@ fn phone_swipe_home_and_recents_cancel_audio_without_advancing_the_hidden_movie(
         assert!(d.audio.video.is_empty());
     }
 }
+
+#[cfg(feature = "system")]
+#[test]
+fn browser_media_uses_its_own_gain_and_revokes_stale_window_requests() {
+    use crate::{
+        FrameInput, apps::{AppCx, Request, video::Embedded}, geom::Rect,
+        shell::{Stats, win_key}, system::NullSystem, ui::Ui,
+    };
+
+    let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+    desktop.settings = pcm();
+    let id = desktop.open(AppKind::Browser,Some("orbita:help"));
+    let owner = win_key(id,0);
+    let input = |time:f64| FrameInput {
+        width: 960,
+        height: 640,
+        scale: 1.,
+        time,
+        ..Default::default()
+    };
+    desktop.frame(&input(2.));
+    let mut ui = Ui::new();
+    let activate = |movie:&mut Embedded,ui:&mut Ui| {
+        ui.begin(&input(ui.now+0.05));
+        let mut requests=Vec::new();
+        movie.play();
+        movie.set_muted(false);
+        let attached=movie.draw_attached(&mut AppCx {
+            ui,sys:&mut NullSystem,settings:&mut pcm(),stats:&Stats::default(),
+            requests:&mut requests,focused:true,wid:owner,
+        },577,Rect::new(20.,50.,320.,180.));
+        assert!(attached);
+        ui.end();
+        let request=requests.pop().unwrap();
+        assert!(matches!(request, Request::VideoAudio {owner:id,track:Some(_)} if id==owner));
+        request
+    };
+    let make = || {
+        let mut clip=Embedded::parse(include_bytes!("../../apps/video/spiral.avi").to_vec()).unwrap();
+        clip.seek(0.275);
+        clip
+    };
+    let mut first = make();
+    let mut second = make();
+    let initial = activate(&mut first,&mut ui);
+    let next = activate(&mut second,&mut ui);
+    desktop.requests.push(initial.clone());
+    desktop.requests.push(next);
+    desktop.frame(&input(2.1));
+    assert_eq!(desktop.audio.video.len(),2);
+    assert!(desktop.audio.video.iter().all(|(_,t)|t.from_browser()));
+    first.freeze();
+    desktop.audio.prepare(&mut desktop.settings);
+    assert_eq!(desktop.audio.video.len(),1);
+    desktop.settings.mixer.levels[Source::Browser as usize]=128;
+    let mut buffer=[255;512];
+    assert!(desktop.audio.render(&mut desktop.settings,&mut buffer));
+    assert!(buffer.iter().all(|&s|s==0));
+    desktop.settings.mixer.levels[Source::Browser as usize]=100;
+    desktop.settings.mixer.levels[Source::Video as usize]=128;
+    assert!(desktop.audio.render(&mut desktop.settings,&mut buffer));
+    assert!(buffer.iter().any(|&s|s!=0));
+    second.set_volume(0);
+    assert!(desktop.audio.render(&mut desktop.settings,&mut buffer));
+    assert!(buffer.iter().all(|&s|s==0));
+    desktop.set_minimized(id,true);
+    assert!(desktop.audio.video.is_empty());
+    desktop.requests.push(initial);
+    desktop.set_minimized(id,false);
+    desktop.frame(&input(3.));
+    assert!(desktop.audio.video.is_empty());
+    let current=activate(&mut second,&mut ui);
+    desktop.requests.push(current.clone());
+    desktop.frame(&input(3.1));
+    assert_eq!(desktop.audio.video.len(),1);
+    desktop.close(id);
+    assert!(desktop.audio.video.is_empty());
+    desktop.requests.push(current);
+    desktop.frame(&input(3.2));
+    assert!(desktop.audio.video.is_empty());
+}

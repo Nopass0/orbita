@@ -4371,4 +4371,4 @@ pub(crate) fn _unused_duration_helper(d: Duration) -> String {
 
 
 mod background;
-pub(crate) use background::{start_background, poll_background, job_status, sync_window};
+pub(crate) use background::{start_background, poll_background, job_status, sync_window, account_switch_allowed, clear_job_result};

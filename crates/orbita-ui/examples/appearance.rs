@@ -30,6 +30,24 @@ fn main() {
         system.set_clock(|| Some(orbita_ui::system::WallClock {
             year: 2026, month: 12, day: 24, weekday: 3, hour: 9, minute: 41, second: 22
         }));
+        // Opt-in simulated capabilities, never shown on an empty device.
+        if std::env::var_os("ORBITA_PREVIEW_MODEM").is_some() {
+            use orbita_mobile::{Access, Radio, Registration, Sim, Battery, Direction, Source};
+            let mut devices = orbita_mobile::Devices::default();
+            devices.battery = Some(Battery {
+                percent: 87, direction: Direction::Discharging, millivolts: None,
+                capacity_mah: None, source: Source::Simulated,
+            });
+            devices.radio = Some(Radio {
+                simulated: true, sim: Sim::Ready, registration: Registration::Home,
+                access: Access::Lte, dbm: Some(-80), ..Default::default()
+            });
+            system.set_devices(devices);
+        }
+        if state.starts_with("phone-terminal") || state == "phone-settings-developer-on" {
+            use orbita_ui::system::SystemPort;
+            system.write_file("/home/user/.orbita-developer", b"developer-v1 on\n").unwrap();
+        }
         let mut desktop = Desktop::new(Box::new(system));
         desktop.settings.mode = mode;
         let phone = state == "phone" || state.starts_with("phone-");
@@ -63,14 +81,51 @@ fn main() {
         let page = state.strip_prefix("phone-").unwrap_or(&state);
         match page {
             "desktop" => {}
+            "clear" => { desktop.settings.look.icon_style=5; }
+            "tinted" => {
+                desktop.settings.look.icon_style=1;
+                desktop.settings.accent=orbita_ui::tokens::AccentChoice::Spectrum { hue: 216, saturation: 81 };
+            }
+            "customize" | "customize-tint" if phone => {
+                if page == "customize-tint" {
+                    desktop.settings.look.icon_style=1;
+                    desktop.settings.accent=orbita_ui::tokens::AccentChoice::Spectrum { hue: 216, saturation: 81 };
+                }
+                input.mouse = Some(orbita_ui::Vec2::new(width as f32 * 0.5,height as f32 * 0.675));
+                for (dt,down) in [(0.3,false),(0.1,true),(0.6,true),(0.02,false),(0.4,false)] {
+                    input.buttons = orbita_ui::input::MouseButtons(if down{1}else{0});
+                    input.time += dt;
+                    desktop.frame_without_cursor(&input);
+                }
+            }
             "phone" if state == "phone" => {}
             "phone" | "dialer" => { desktop.open(AppKind::Phone, None); }
+            "settings-developer-on" => { desktop.open(AppKind::Settings, Some("developer")); }
             "settings-monitors" => {desktop.open(AppKind::Settings,Some("display"));}
             "photo" | "photo-info" | "photo-zoom" | "photo-full" | "photo-rotate" => {
                 desktop.open(AppKind::Photos, Some("orbita:photos/tide.jpg"));
             }
             "photo-grid" => {
                 desktop.open(AppKind::Photos, None);
+            }
+            "photo-media" | "photo-videos" | "photo-starred" | "video-avc" => {
+                let clip = "/home/user/Палитра.mp4";
+                desktop.sys.write_file(clip, include_bytes!("../src/apps/video/fixtures/chart.mp4")).unwrap();
+                desktop.sys.write_file("/home/user/Спираль.mov", include_bytes!("../src/apps/video/fixtures/spiral.mov")).unwrap();
+                desktop.sys.write_file(
+                    "/home/user/.orbita-media-albums",
+                    "media-albums-v1\n+Путешествия\norbita:photos/tide.jpg\norbita:photos/alpine.png\n+Фильмы\n/home/user/Спираль.mov\n/home/user/Палитра.mp4\n".as_bytes(),
+                ).unwrap();
+                desktop.sys.write_file(
+                    "/home/user/.orbita-photo-stars",
+                    "photos-v1\n/home/user/Спираль.mov\norbita:photos/tide.jpg\norbita:photos/alpine.png\n".as_bytes(),
+                ).unwrap();
+                match page {
+                    "photo-videos" => { desktop.open(AppKind::Photos, Some("orbita:photos/videos")); }
+                    "photo-starred" => { desktop.open(AppKind::Photos, Some("orbita:photos/starred")); }
+                    "video-avc" => { desktop.open(AppKind::Video, Some(clip)); }
+                    _ => { desktop.open(AppKind::Photos, None); }
+                }
             }
             "video" | "video-paused" | "video-info" | "video-fit" | "video-full"
             | "video-captions" => {
@@ -105,6 +160,9 @@ fn main() {
                 desktop.toggle_launcher();
             }
             "center" => desktop.show_center(true),
+            "center-edit" | "center-alerts" => {
+                assert!(desktop.customize_center(page=="center-alerts"));
+            }
             "notifications" => {
                 use orbita_ui::shell::{Notice,Status};
                 desktop.notify(Notice::new("Браузер", "Загрузка Alpine.png завершена", Status::Success)
@@ -140,8 +198,9 @@ fn main() {
                 desktop.open(AppKind::from_key(app).expect("unknown application"), arg);
             }
         }
+        let settled = input.time;
         for i in 0..12 {
-            input.time = 9. + i as f64 / 12.;
+            input.time = settled + i as f64 / 12.;
             desktop.frame_without_cursor(&input);
         }
         if matches!(

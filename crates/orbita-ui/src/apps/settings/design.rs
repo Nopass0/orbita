@@ -71,9 +71,11 @@ pub(crate) struct Design {
     pub(super) columns: usize,
     pub(super) gap: f32,
     pub(super) color: bool,
+    pub(super) spectrum: bool,
     pub(super) desktop: Blocks<7>,
     pub(super) display: Blocks<6>,
     pub(super) network: Blocks<4>,
+    pub(super) developer: Blocks<4>,
     pub(super) monitors: Blocks<9>,
     pub(super) map_height: f32,
     pub(super) display_row: f32,
@@ -99,12 +101,16 @@ impl Design {
             return Err("8 KiB".into());
         }
         take(&mut html, "<main data-version=\"1\">")?;
-        let nav = section(&mut html, "settings-nav")?;
+        let mut nav = section(&mut html, "settings-nav")?;
+        if !nav.contains(&"developer") && nav.len()+1==Section::ALL.len(){
+            nav.push("developer");
+        }
         let items = section(&mut html, "appearance")?;
         let desktop = Blocks::parse(&mut html, "desktop-options", DESKTOP_OPTIONS, "interface")?;
         let display = Blocks::parse(&mut html, "display-options", DISPLAY_OPTIONS, "monitor")?;
         let monitors = Blocks::parse(&mut html, "monitor-actions", MONITOR_ACTIONS, "arrange")?;
         let network = Blocks::parse(&mut html, "network-options", NETWORK_OPTIONS, "ethernet")?;
+        let developer = Blocks::parse(&mut html,"developer-options",orbita_abi::shell_actions::DEVELOPER_OPTIONS,"mode")?;
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || nav.len() != Section::ALL.len()
@@ -142,9 +148,11 @@ impl Design {
             columns: 0,
             gap: 0.,
             color: false,
+            spectrum: false,
             desktop,
             display,
             network,
+            developer,
             monitors,
             map_height: 164.,
             display_row: 54.,
@@ -185,6 +193,13 @@ impl Design {
                 "--display-map-height" => out.map_height = px(128, 300)?,
                 "--display-row-height" => out.display_row = px(48, 80)?,
                 "--display-bezel" => out.bezel = px(1, 6)?,
+                "--accent-picker" => {
+                    out.spectrum = match v {
+                        "spectrum" => true,
+                        "presets" => false,
+                        _ => return Err(bad()),
+                    }
+                }
                 "--navigation-icons" => {
                     out.color = match v {
                         "color" => true,
@@ -200,7 +215,8 @@ impl Design {
             .filter(|&&s| {
                 !matches!(
                     s,
-                    "--control-width"
+                    "--accent-picker"
+                        | "--control-width"
                         | "--section-gap"
                         | "--touch-height"
                         | "--display-map-height"

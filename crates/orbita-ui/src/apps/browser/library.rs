@@ -269,22 +269,30 @@ impl Tab {
         let t = ui.theme;
         let mut p = self.prefs;
         let strip = pane.w < 290.;
-        let height = if strip { 86. } else { 59. };
-        let content = height * 2. + 3. * 59. + 83.;
+        let height = |i| {
+            if strip && i < 2 {
+                d.settings_height + 27.
+            } else {
+                d.settings_height
+            }
+        };
+        let content = d.preferences().map(height).sum::<f32>() + 83.;
         let offset = ui.scroll(scope, pane, content, &mut self.list_scroll);
         let w = pane.w - if content > pane.h { 14. } else { 0. };
         let mut y = pane.y - offset;
-        for i in 0..5 {
-            let h = if i < 2 { height } else { 59. };
+        for i in d.preferences() {
+            let h = height(i);
             let bounds = Rect::new(pane.x, y, w, h - 4.);
             y += h;
-            let id = id2(scope, i + 20);
+            let id = id2(scope, i as u64 + 20);
             let (label, icon) = match i {
                 0 => (l.text("Поиск", "Search"), Icon::ISearch),
                 1 => (l.text("Масштаб", "Page zoom"), Icon::IDisplay),
                 2 => (l.text("Стили страниц", "Page styles"), Icon::IPalette),
                 3 => (l.text("Запись истории", "Record history"), Icon::IHistory),
-                _ => (l.text("Быстрые ссылки", "Quick links"), Icon::IGrid),
+                4 => (l.text("Быстрые ссылки", "Quick links"), Icon::IGrid),
+                5 => ("JavaScript", Icon::ICode),
+                _ => (l.text("Фото и видео", "Images and video"), Icon::IImage),
             };
             ui.p.rect(bounds, d.home_radius.min(13.), Paint::Solid(d.bar.color(t)));
             let r = bounds.inset_xy(13., 0.);
@@ -336,7 +344,9 @@ impl Tab {
                     let value_ref = match i {
                         2 => &mut p.css,
                         3 => &mut p.record,
-                        _ => &mut p.shortcuts,
+                        4 => &mut p.shortcuts,
+                        5 => &mut p.scripts,
+                        _ => &mut p.images,
                     };
                     ui.toggle(id, value.center_box(44., 26.), value_ref);
                 }

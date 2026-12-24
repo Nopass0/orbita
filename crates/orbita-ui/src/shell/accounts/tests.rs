@@ -1,0 +1,700 @@
+//! End-to-end through the regular compositor and command interpreter. A
+//! private, deterministic test disk stands in for KernelPort. No credentials
+//! or account files are created outside this test's own memory.
+use super::*;
+use crate::{
+    FrameInput,
+    input::{Key, KeyEvent, Modifiers, MouseButtons},
+    system::{DirEntry, ExecOutput, ShellPort, SysInfo, WallClock},
+};
+use alloc::{rc::Rc, vec};
+use core::{cell::RefCell, task::Poll};
+
+#[derive(Default)]
+struct Medium {
+    bytes: Option<Vec<u8>>,
+    writes: usize,
+    entropy: u8,
+    entropy_down: bool,
+    write_fault: bool,
+    unavailable: bool,
+    blocked: bool,
+    busy_jobs: u8,
+    async_job: bool,
+    jobs: u32,
+}
+
+type Disk = Rc<RefCell<Medium>>;
+
+struct Backend {
+    port: ShellPort,
+    disk: Disk,
+}
+
+struct Ticket(Option<Task>, bool);
+
+impl ThumbnailTicket<Answer> for Ticket {
+    fn poll(&mut self) -> Poll<Option<Answer>> {
+        if !self.1 {
+            self.1 = true;
+            return Poll::Pending;
+        }
+        Poll::Ready(self.0.take().and_then(Task::run))
+    }
+}
+
+impl SystemPort for Backend {
+    fn account_store(&mut self, _: Authority) -> Storage {
+        self.port.env.enable_account_controls();
+        let disk = self.disk.borrow();
+        if disk.unavailable {
+            Storage::Unavailable
+        } else if let Some(bytes) = &disk.bytes {
+            Storage::Saved(bytes.clone())
+        } else {
+            Storage::Empty
+        }
+    }
+
+    fn account_commit(&mut self, _: Authority, bytes: &[u8]) -> bool {
+        let mut disk = self.disk.borrow_mut();
+        if disk.write_fault {
+            return false;
+        }
+        disk.bytes = Some(bytes.to_vec());
+        disk.writes += 1;
+        true
+    }
+
+    fn account_identity(&mut self, _: Authority, identity: Identity<'_>) -> bool {
+        let fs = &mut self.port.fs;
+        let env = &mut self.port.env;
+        match identity {
+            Identity::Login {
+                uid,
+                login,
+                admin,
+                home,
+                listing,
+            } => {
+                fs.select_desktop_home(uid, home, false).unwrap();
+                env.enter_account(login, uid, admin, listing);
+            }
+            Identity::Elevate(grant) => {
+                if !env.elevate_account(grant) {
+                    return false;
+                }
+                fs.desktop_elevation(grant).unwrap();
+            }
+            Identity::Automatic => {
+                fs.leave_desktop_home();
+                env.leave_account();
+            }
+        }
+        true
+    }
+
+    fn account_switch_allowed(&self) -> bool {
+        !self.disk.borrow().blocked
+    }
+    fn account_request(&mut self) -> Option<String> {
+        self.port.account_request()
+    }
+    fn account_job(&mut self, task: Task) -> ThumbnailRequest<Answer> {
+        let mut disk = self.disk.borrow_mut();
+        if disk.busy_jobs != 0 {
+            disk.busy_jobs -= 1;
+            return ThumbnailRequest::Busy;
+        }
+        disk.jobs += 1;
+        if disk.async_job {
+            ThumbnailRequest::Pending(Box::new(Ticket(Some(task), false)))
+        } else {
+            ThumbnailRequest::Ready(task.run())
+        }
+    }
+
+    fn random_bytes(&self, bytes: &mut [u8]) -> bool {
+        let mut disk = self.disk.borrow_mut();
+        if disk.entropy_down {
+            return false;
+        }
+        // Distinct known test salts only. Production ports use getrandom.
+        disk.entropy += 1;
+        bytes.fill(disk.entropy);
+        true
+    }
+
+    fn info(&self) -> SysInfo {
+        self.port.info()
+    }
+    fn exec(&mut self, line: &str) -> ExecOutput {
+        self.port.exec(line)
+    }
+    fn exec_at(&mut self, cwd: &mut String, line: &str) -> ExecOutput {
+        self.port.exec_at(cwd, line)
+    }
+    fn cwd(&self) -> String {
+        self.port.cwd()
+    }
+    fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
+        self.port.list_dir(path)
+    }
+    fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        self.port.read_file(path)
+    }
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
+        self.port.write_file(path, data)
+    }
+    fn remove(&mut self, path: &str) -> Result<(), String> {
+        self.port.remove(path)
+    }
+    fn mkdir(&mut self, path: &str) -> Result<(), String> {
+        self.port.mkdir(path)
+    }
+    fn disk_usage(&mut self) -> (u64, u64) {
+        self.port.disk_usage()
+    }
+    fn network(&self) -> String {
+        self.port.network()
+    }
+    fn clock(&self) -> Option<WallClock> {
+        Some(WallClock {
+            year: 2026,
+            month: 10,
+            day: 20,
+            weekday: 1,
+            hour: 9,
+            minute: 41,
+            second: 0,
+        })
+    }
+}
+
+struct Rig {
+    desktop: Desktop,
+    disk: Disk,
+    input: FrameInput,
+}
+
+impl Rig {
+    fn new(phone: bool) -> Self {
+        Self::boot(Disk::default(), phone)
+    }
+
+    fn boot(disk: Disk, phone: bool) -> Self {
+        let port = ShellPort::demo("Orbita", "Software");
+        let mut desktop = Desktop::new(Box::new(Backend {
+            port,
+            disk: disk.clone(),
+        }));
+        if phone {
+            desktop.enable_phone();
+        }
+        let (width, height) = if phone { (390, 844) } else { (1080, 732) };
+        let input = FrameInput {
+            width,
+            height,
+            time: 1.,
+            scale: 1.,
+            ..Default::default()
+        };
+        let mut rig = Self {
+            desktop,
+            disk,
+            input,
+        };
+        rig.tick();
+        rig.wait(0.5);
+        rig
+    }
+
+    fn wait(&mut self, delta: f64) {
+        self.input.time += delta;
+        self.desktop.frame(&self.input);
+        self.input.clear_sign_in_input();
+    }
+
+    fn tick(&mut self) {
+        self.wait(0.04);
+    }
+    fn gate(&self) -> &Gate {
+        self.desktop.accounts.gate.as_ref().unwrap()
+    }
+    fn done(&mut self) {
+        for _ in 0..10 {
+            self.tick();
+            if self.desktop.accounts.job.is_none() {
+                break;
+            }
+        }
+        assert!(self.gate().page == Page::Done);
+        self.wait(0.65);
+        assert!(!self.desktop.sign_in_active());
+    }
+    fn key(&mut self, key: Key) {
+        self.mod_key(key, Modifiers::default());
+    }
+    fn mod_key(&mut self, key: Key, mods: Modifiers) {
+        self.input.keys.push(KeyEvent {
+            key,
+            down: true,
+            mods,
+        });
+        self.tick();
+    }
+    fn enter(&mut self, value: &str) {
+        self.input.text = value.into();
+        self.key(Key::Enter);
+        assert!(self.desktop.ui.input.text.is_empty());
+        assert!(self.desktop.ui.input.keys.is_empty());
+    }
+    fn click(&mut self, x: f32, y: f32) {
+        self.drag(x, y, y);
+    }
+    fn drag(&mut self, x: f32, from: f32, to: f32) {
+        self.input.mouse = Some(Vec2::new(x, from));
+        self.input.buttons = MouseButtons(MouseButtons::LEFT);
+        self.tick();
+        self.input.mouse = Some(Vec2::new(x, to));
+        self.tick();
+        self.input.buttons = MouseButtons(0);
+        self.tick();
+    }
+    fn action(&mut self, action: Action) {
+        self.desktop.ui.accounts.pending = Some(action);
+        self.tick();
+    }
+    fn command(&mut self, line: &str) {
+        let result = self.desktop.sys.exec(line);
+        assert_eq!(result.status, 0, "{line}: {:?}", result.lines);
+        self.tick();
+    }
+    fn create(&mut self, name: &str, secret: &str) {
+        self.command("account setup");
+        assert!(self.gate().page == Page::Name);
+        self.enter(name);
+        assert!(self.gate().page == Page::First);
+        self.enter(secret);
+        assert!(self.gate().page == Page::Confirm);
+        self.enter(secret);
+        self.done();
+    }
+}
+
+#[test]
+fn enrollment_locks_at_boot_and_consumes_shortcuts_before_windows() {
+    let mut first = Rig::new(false);
+    assert!(!first.desktop.sign_in_active());
+    assert!(!first.desktop.lock_session());
+    first.create("Мира", "Только дома!");
+    assert_eq!(first.desktop.sys.exec("whoami").lines, vec!["Мира"]);
+    assert_eq!(first.disk.borrow().writes, 1);
+    let disk = first.disk.clone();
+    drop(first);
+    let mut r = Rig::boot(disk, false);
+    assert!(r.gate().page == Page::Cover);
+    let modifiers = Modifiers {
+        ctrl: true,
+        alt: true,
+        ..Default::default()
+    };
+    r.mod_key(Key::Char('t'), modifiers);
+    assert!(r.desktop.windows.is_empty());
+    r.key(Key::Enter);
+    r.enter("wrong password");
+    r.tick();
+    assert!(matches!(r.gate().problem, Some((Problem::Wrong, _))));
+    assert!(r.desktop.accounts.current.is_none());
+    r.enter("Только дома!");
+    r.done();
+    assert_eq!(r.desktop.sys.exec("whoami").lines, vec!["Мира"]);
+    r.desktop.open(AppKind::Editor, None);
+    r.mod_key(
+        Key::Char('l'),
+        Modifiers {
+            logo: true,
+            ..Default::default()
+        },
+    );
+    assert!(r.gate().page == Page::Cover);
+    r.key(Key::Escape);
+    assert!(r.desktop.sign_in_active());
+    r.enter("Только дома!");
+    r.done();
+    assert_eq!(r.desktop.windows.len(), 1);
+    assert_eq!(r.disk.borrow().writes, 1);
+}
+
+#[test]
+fn mobile_keypad_on_short_and_tall_screens_uses_only_touch() {
+    let mut r = Rig::new(true);
+    r.create("vera", "123456");
+    assert!(r.desktop.ui.accounts.current().unwrap().pin);
+    for (width, height) in [(390, 844), (320, 568)] {
+        r.input.width = width;
+        r.input.height = height;
+        r.action(Action::Lock);
+        r.wait(0.6);
+        let x = width as f32 / 2.;
+        r.drag(x, height as f32 - 10., 190.);
+        assert!(r.gate().page == Page::Challenge);
+        r.wait(0.6);
+        // Tap the actual physical locations in each portrait design, without
+        // duplicating the renderer calculation in this integration test.
+        let (step_x, step_y, y) = if height == 844 {
+            (97., 91., 382.)
+        } else {
+            (77., 71., 223.)
+        };
+        let touch = |r: &mut Rig, col: f32, row: f32| r.click(x + col * step_x, y + row * step_y);
+        touch(&mut r, 0., 0.);
+        assert_eq!(r.gate().secret.len(), 1);
+        touch(&mut r, -1., 3.);
+        assert_eq!(r.gate().secret.len(), 0);
+        for i in 0..6 {
+            touch(&mut r, (i % 3) as f32 - 1., (i / 3) as f32);
+        }
+        assert_eq!(r.gate().secret.len(), 6);
+        touch(&mut r, 1., 3.);
+        r.done();
+    }
+}
+
+#[test]
+fn moving_between_homes_discards_windows_and_authority() {
+    let mut r = Rig::new(false);
+    r.create("mira", "owner test");
+    let path = "/home/user/owner-only.txt";
+    r.desktop.sys.write_file(path, b"owner document").unwrap();
+    r.command("account add");
+    r.enter("owner test");
+    r.tick();
+    r.enter("guest");
+    r.enter("guest test");
+    r.enter("guest test");
+    r.done();
+    assert_eq!(r.desktop.ui.accounts.people.len(), 2);
+    r.desktop.ui.clipboard.set_text("private").unwrap();
+    r.desktop.open(AppKind::Settings, Some("account"));
+    r.desktop.open(AppKind::Terminal, None);
+    r.disk.borrow_mut().blocked = true;
+    r.action(Action::Switch);
+    assert!(!r.desktop.sign_in_active());
+    r.disk.borrow_mut().blocked = false;
+    r.command("account switch");
+    r.key(Key::Enter);
+    r.key(Key::Right);
+    assert_eq!(r.gate().actor, 1);
+    r.enter("guest test");
+    r.done();
+    assert_eq!(r.desktop.sys.exec("whoami").lines, vec!["guest"]);
+    assert!(!r.desktop.ui.can_administer());
+    assert_eq!(r.desktop.sys.exec("su").status, 1);
+    assert!(r.desktop.sys.read_file(path).is_err());
+    assert!(r.desktop.ui.clipboard.text().is_empty());
+    assert!(r.desktop.windows.is_empty());
+    for action in [
+        Action::Root,
+        Action::Disable,
+        Action::Add,
+        Action::Remove(0),
+        Action::Role(1, true),
+        Action::Timeout(0),
+    ] {
+        r.action(action);
+        assert!(!r.desktop.sign_in_active());
+    }
+    r.desktop.sys.write_file(path, b"guest document").unwrap();
+    r.action(Action::Switch);
+    r.key(Key::Enter);
+    r.key(Key::Tab);
+    r.enter("owner test");
+    r.done();
+    assert!(r.desktop.ui.can_administer());
+    assert_eq!(r.desktop.sys.read_file(path).unwrap(), b"owner document");
+    r.command("account promote guest");
+    r.enter("owner test");
+    r.done();
+    assert!(r.desktop.ui.accounts.people[1].admin);
+    r.command("account remove guest");
+    r.enter("owner test");
+    r.done();
+    assert_eq!(r.desktop.ui.accounts.people.len(), 1);
+}
+
+#[test]
+fn elevation_is_explicit_temporary_and_revoked_when_locking() {
+    let mut r = Rig::new(false);
+    r.create("test", "verified");
+    r.command("account timeout 0");
+    r.enter("verified");
+    r.done();
+    assert!(!r.desktop.ui.root_active());
+    r.command("su");
+    r.enter("verified");
+    r.done();
+    assert!(r.desktop.ui.root_active());
+    assert_eq!(r.desktop.sys.exec("whoami").lines, vec!["root"]);
+    r.wait(301.);
+    assert!(!r.desktop.ui.root_active());
+    assert!(!r.desktop.sign_in_active());
+    assert_eq!(r.desktop.sys.exec("whoami").lines, vec!["test"]);
+    r.command("su");
+    r.enter("verified");
+    r.done();
+    assert!(r.desktop.lock_session());
+    r.tick();
+    assert!(!r.desktop.ui.root_active());
+    assert_eq!(r.desktop.sys.exec("whoami").lines, vec!["test"]);
+    r.enter("verified");
+    r.done();
+    r.command("account timeout 1");
+    r.enter("verified");
+    r.done();
+    r.wait(61.);
+    assert!(r.gate().page == Page::Cover);
+}
+
+#[test]
+fn missing_media_corruption_and_failed_enrollment_do_not_publish_credentials() {
+    let mut r = Rig::new(false);
+    r.command("account setup");
+    r.enter("root");
+    assert!(matches!(r.gate().problem, Some((Problem::Login, _))));
+    r.key(Key::Escape);
+    r.command("account setup");
+    r.enter("test");
+    r.enter("password");
+    r.enter("different");
+    assert!(matches!(r.gate().problem, Some((Problem::Mismatch, _))));
+    assert_eq!(r.gate().previous.len(), 0);
+    r.disk.borrow_mut().entropy_down = true;
+    r.enter("password");
+    r.enter("password");
+    assert!(matches!(r.gate().problem, Some((Problem::Entropy, _))));
+    assert_eq!(r.disk.borrow().jobs, 0);
+    r.disk.borrow_mut().entropy_down = false;
+    r.disk.borrow_mut().write_fault = true;
+    r.enter("password");
+    r.enter("password");
+    r.tick();
+    assert!(matches!(r.gate().problem, Some((Problem::Storage, _))));
+    r.key(Key::Escape);
+    r.key(Key::Escape);
+    assert!(r.desktop.accounts.current.is_none());
+    assert!(r.disk.borrow().bytes.is_none());
+    let disk = r.disk.clone();
+    drop(r);
+    disk.borrow_mut().bytes = Some(vec![0; 16]);
+    let mut bad = Rig::boot(disk.clone(), false);
+    assert!(bad.gate().mode == Mode::Fault);
+    bad.key(Key::Escape);
+    disk.borrow_mut().bytes = None;
+    bad.key(Key::Enter);
+    assert!(bad.gate().mode == Mode::Fault);
+    drop(bad);
+    disk.borrow_mut().unavailable = true;
+    let mut live = Rig::boot(disk, false);
+    live.action(Action::Setup);
+    assert!(!live.desktop.sign_in_active());
+    assert!(!live.desktop.ui.accounts.available);
+}
+
+#[test]
+fn passcode_change_commits_atomically_and_owner_can_disable_login() {
+    let mut r = Rig::new(false);
+    r.create("user", "original");
+    let bytes = r.disk.borrow().bytes.clone();
+    r.command("passwd");
+    r.enter("original");
+    r.tick();
+    r.key(Key::Tab);
+    r.key(Key::Enter);
+    r.enter("654321");
+    r.disk.borrow_mut().write_fault = true;
+    r.enter("654321");
+    r.tick();
+    assert!(matches!(r.gate().problem, Some((Problem::Storage, _))));
+    assert_eq!(r.disk.borrow().bytes, bytes);
+    assert!(!r.desktop.ui.accounts.current().unwrap().pin);
+    r.disk.borrow_mut().write_fault = false;
+    r.enter("654321");
+    r.enter("654321");
+    r.done();
+    assert!(r.desktop.ui.accounts.current().unwrap().pin);
+    r.command("account disable");
+    r.enter("654321");
+    r.done();
+    assert!(r.desktop.accounts.current.is_none());
+    assert!(r.desktop.ui.accounts.people.is_empty());
+    let reboot = Rig::boot(r.disk.clone(), false);
+    assert!(!reboot.desktop.sign_in_active());
+}
+
+#[test]
+fn a_busy_worker_does_not_pause_frames_or_replay_keys_on_success() {
+    let mut r = Rig::new(false);
+    r.create("user", "original");
+    r.command("account add");
+    r.disk.borrow_mut().busy_jobs = 2;
+    r.disk.borrow_mut().async_job = true;
+    r.enter("original");
+    for _ in 0..4 {
+        r.enter("ignored");
+        assert!(r.desktop.accounts.job.is_some());
+        assert!(r.desktop.animating());
+        assert!(r.gate().login.is_empty());
+    }
+    r.enter("ignored");
+    assert!(r.gate().page == Page::Name);
+    assert!(r.gate().login.is_empty());
+    assert_eq!(r.disk.borrow().jobs, 2);
+}
+
+#[test]
+fn rate_limit_applies_to_every_prompt_and_refuses_replay() {
+    let mut r = Rig::new(false);
+    r.create("user", "original");
+    r.action(Action::Lock);
+    r.key(Key::Enter);
+    for _ in 0..5 {
+        r.enter("mistyped");
+        r.tick();
+    }
+    assert_eq!(r.disk.borrow().jobs, 6);
+    assert!(r.desktop.accounts.retry > r.desktop.ui.now + 14.);
+    r.enter("original");
+    assert_eq!(r.gate().secret.len(), 0);
+    r.tick();
+    assert_eq!(r.disk.borrow().jobs, 6);
+    r.wait(15.);
+    r.enter("original");
+    r.done();
+    assert_eq!(r.desktop.accounts.failures, 0);
+}
+
+#[test]
+fn skin_preview_and_reset_keep_the_last_valid_source() {
+    let mut r = Rig::new(false);
+    r.action(Action::Design(ShellDesign::Edit));
+    assert_eq!(
+        r.desktop.sys.read_file(PAIR.style).unwrap(),
+        PAIR.css.as_bytes()
+    );
+    let next = PAIR.css.replace("112px", "121px");
+    r.desktop
+        .sys
+        .write_file(PAIR.style, next.as_bytes())
+        .unwrap();
+    r.desktop.reload_shell_file(PAIR.style);
+    assert_eq!(r.desktop.ui.accounts.design.clock_size, 121.);
+    r.desktop.sys.write_file(PAIR.layout, b"invalid").unwrap();
+    r.desktop.reload_shell_file(PAIR.layout);
+    assert_eq!(r.desktop.ui.accounts.design.clock_size, 121.);
+    r.action(Action::Design(ShellDesign::Reset));
+    assert_eq!(r.desktop.ui.accounts.design, Design::default());
+}
+
+#[test]
+fn fresh_super_chords_consume_same_frame_launcher_and_text() {
+    let mut r = Rig::new(false);
+    r.create("lena", "new password");
+    let mods = Modifiers {
+        logo: true,
+        ..Default::default()
+    };
+    r.input.keys.push(KeyEvent {
+        key: Key::Super,
+        down: true,
+        mods,
+    });
+    r.mod_key(Key::Char('l'), mods);
+    assert!(r.gate().page == Page::Cover);
+    assert!(!r.desktop.launcher.open);
+    r.wait(350.);
+    r.input.text = "prefix".into();
+    r.tick();
+    assert_eq!(r.gate().secret.len(), 6);
+    r.tick();
+    assert_eq!(r.gate().secret.len(), 6);
+    r.wait(61.);
+    assert!(r.gate().page == Page::Cover);
+    assert_eq!(r.gate().secret.len(), 0);
+    r.enter("new password");
+    r.done();
+    r.action(Action::Add);
+    r.enter("new password");
+    r.tick();
+    assert!(r.gate().page == Page::Name);
+    r.wait(61.);
+    assert!(r.gate().page == Page::Challenge);
+    assert!(!r.desktop.ui.root_active());
+}
+
+#[test]
+fn phone_login_preserves_explicit_tide_and_sheds_custom_images() {
+    let mut enrolled = Rig::new(true);
+    enrolled.create("lena", "123456");
+    let mut restarted = Rig::boot(enrolled.disk.clone(), true);
+    restarted
+        .desktop
+        .restore_wallpaper(crate::shell::Wallpaper::Tide);
+    restarted.desktop.settings.custom_wallpaper = true;
+    restarted.enter("123456");
+    restarted.done();
+    assert_eq!(
+        restarted.desktop.settings.wallpaper,
+        crate::shell::Wallpaper::Tide
+    );
+    assert!(restarted.desktop.wallpaper_restored);
+    assert!(!restarted.desktop.settings.custom_wallpaper);
+    assert!(restarted.desktop.ui.touch);
+}
+
+#[test]
+fn terminal_keeps_unicode_login_and_historical_root_prompt_separate() {
+    let mut r = Rig::new(false);
+    r.create("Ирина", "temporary");
+    r.desktop.open(AppKind::Terminal, None);
+    r.wait(0.7);
+    let submit = |r: &mut Rig, cmd: &str| {
+        r.input.text = cmd.into();
+        r.key(Key::Enter);
+    };
+    submit(&mut r, "id");
+    r.command("su");
+    r.enter("temporary");
+    r.done();
+    submit(&mut r, "whoami");
+    r.action(Action::Drop);
+    submit(&mut r, "su neverecho");
+    let App::Terminal(terminal) = &r.desktop.windows[0].app else {
+        panic!()
+    };
+    assert!(terminal.title().starts_with("Ирина"));
+    assert!(
+        terminal
+            .lines
+            .iter()
+            .any(|line| line.text == "Ирина@node:~ $ id")
+    );
+    assert!(
+        terminal
+            .lines
+            .iter()
+            .any(|line| line.text == "root@node:~ # whoami")
+    );
+    assert!(
+        terminal
+            .lines
+            .iter()
+            .all(|line| !line.text.contains("neverecho"))
+    );
+    assert!(
+        terminal
+            .lines
+            .iter()
+            .any(|line| line.text == "Ирина@node:~ $ su")
+    );
+}

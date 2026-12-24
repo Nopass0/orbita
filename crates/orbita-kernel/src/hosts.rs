@@ -222,8 +222,23 @@ impl KernelShellHost<'_> {
         if cfg!(feature = "live-usb") && !ring3 {
             return Err(String::from("run: native applications need a ring-3 address space in live mode"));
         }
-        let startup = orbita_process::startup::Startup::new(binary.name(), args.iter().map(String::as_str),
+        let mut startup = orbita_process::startup::Startup::new(binary.name(), args.iter().map(String::as_str),
             env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+        if let Some(uid) = env.login_uid() {
+            if !ring3 {
+                return Err(String::from("run: signed-in sessions require ring 3"));
+            }
+            // Temporary desktop administration never elevates an ordinary
+            // downloaded app. Explicit root images are foreground-only.
+            if binary.requires_root() {
+                if env.effective_uid() != 0 || self.background == Some(true) {
+                    return Err(String::from("run: foreground root authorization required"));
+                }
+            } else {
+                startup = startup.with_identity(uid, uid);
+                startup.bounding_capabilities = 0;
+            }
+        }
         if self.background == Some(true) {
             return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup)
                 .map(|message| (0, message));

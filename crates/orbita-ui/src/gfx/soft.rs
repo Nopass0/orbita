@@ -13,6 +13,7 @@
 //! стекла.
 
 extern crate alloc;
+mod lens;
 
 mod layers;
 mod media;
@@ -526,6 +527,9 @@ pub fn shade(
             }
             paint_at(inst, px, py).scale(a)
         }
+        k if k == Kind::Backdrop as u32 && inst.params[2] > 0. => {
+            lens::sample(inst, px, py, lens::tint(inst,py), backdrop)
+        }
         k if k == Kind::Backdrop as u32 => {
             let cov = coverage(sd_round_rect(px, py, inst.rect, inst.radii));
             if cov <= 0.0 {
@@ -646,6 +650,7 @@ pub struct RasterScratch {
     stroke_scratch: Vec<f32>,
     backdrop_rows: BackdropRows,
     material: layers::Patch,
+    lenses: lens::Cache,
 }
 
 // Keep absolute pixel centres throughout the shader. Moving a shape into
@@ -694,6 +699,8 @@ pub struct SoftRenderer {
     raster: RasterScratch,
     cache_key: u32,
     cache: Vec<u32>,
+    wall_fade: super::dissolve::Dissolve,
+    blur_fade: super::dissolve::Dissolve,
     blur: Vec<u32>,
     blur_w: u32,
     blur_h: u32,
@@ -752,6 +759,8 @@ impl SoftRenderer {
             raster: RasterScratch::default(),
             cache_key: 0,
             cache: Vec::new(),
+            wall_fade: Default::default(),
+            blur_fade: Default::default(),
             blur: Vec::new(),
             blur_w: 0,
             blur_h: 0,
@@ -841,7 +850,15 @@ impl SoftRenderer {
             if b.cache_key != 0 {
                 cached_batch = Some((b.start as usize, b.end as usize));
                 if b.cache_key != self.cache_key || self.cache.len() != (self.width * self.height) as usize {
-                    self.build_cache(frame, atlas, b.start as usize, b.end as usize);
+                    if self.can_dissolve(frame)
+                        && let Some(next) = Self::prepare_background(frame, atlas)
+                    {
+                        self.accept_background(next, frame);
+                    } else {
+                        self.wall_fade.discard();
+                        self.blur_fade.discard();
+                        self.build_cache(frame, atlas, b.start as usize, b.end as usize);
+                    }
                     self.cache_key = b.cache_key;
                     self.force_full = true;
                     on_rebuild(b.cache_key);
@@ -850,7 +867,18 @@ impl SoftRenderer {
             }
         }
 
-        if cached_batch.is_none() {
+        if cached_batch.is_some() {
+            let changed = self.wall_fade.advance(&mut self.cache, frame.background_fraction);
+            let blur_changed = self.blur_fade.advance(&mut self.blur, frame.background_fraction);
+            if changed || blur_changed {
+                // Neither an integral sheet nor a static lens may reuse pixels
+                // sampled against a previous phase of the dissolve.
+                self.background_generation = layers::next_generation();
+                self.force_full = true;
+            }
+        } else {
+            self.wall_fade.discard();
+            self.blur_fade.discard();
             if self.cache_key != 0 || self.last_clear != Some(frame.clear) {
                 self.force_full = true;
             }
@@ -991,7 +1019,12 @@ impl SoftRenderer {
         let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
-        for (d, stream) in damage.iter().flat_map(|dirty|media::patches(frame, dirty.intersect(&rows))) {
+        let sheet = layers::Sheet::find(frame, &self.covers, self.background_generation, cached_batch);
+        for (d, stream) in damage.iter()
+            .flat_map(|dirty| layers::Sheet::divide(sheet, dirty.intersect(&rows)))
+            .filter(|r| !r.is_empty())
+            .flat_map(|dirty| media::patches(frame, dirty))
+        {
             if d.is_empty() {
                 continue;
             }
@@ -999,7 +1032,19 @@ impl SoftRenderer {
             let (x1, y1) = ((d.right() as u32).min(self.width), (d.bottom() as u32).min(self.height));
             let mut first = 0;
             let mut save = None;
-            if let Some(position) = stream {
+            if let Some(sheet) = sheet
+                && d.bottom() <= sheet.bottom
+                && stream.is_none_or(|position| position < sheet.first)
+                && !blur.0.is_empty()
+            {
+                let back = &frame.instances[sheet.first];
+                let fill = &frame.instances[sheet.first + 1];
+                scratch.material.reveal(sheet.span.key, d, rows, target, stride, |area, target| {
+                    scratch.backdrop_rows.draw_core(back, area, target, stride, blur);
+                    draw_rect_core(fill, area, target, stride);
+                });
+                first = sheet.span.end;
+            } else if let Some(position) = stream {
                 first = position;
             } else if let Some(cover) = layers::find(frame, &self.covers, d) {
                 first = cover.first;
@@ -1057,9 +1102,14 @@ impl SoftRenderer {
                 if b.is_empty() {
                     continue;
                 }
-                // The setup is reserved for large panes; small popup and dock
-                // surfaces keep the measured scalar path.
-                if inst.rect[2] < 512.0
+                if inst.params[0] as u32 == Kind::Backdrop as u32 && inst.params[2] > 0. {
+                    scratch.lenses.paint(
+                        self.background_generation, inst, b, target, stride, &bd,
+                    );
+                    continue;
+                }
+                // Reuse interpolation rows on large panes and mobile sheets.
+                if inst.rect[2] < 300.0
                     || !scratch
                         .backdrop_rows
                         .try_draw(inst, b, target, stride, blur, &bd, &frame.segments, atlas)
@@ -1113,6 +1163,28 @@ impl SoftRenderer {
         self.build_blur();
     }
 
+    fn can_dissolve(&self, frame: &Frame) -> bool {
+        frame.background_fraction.is_some() && !frame.fresh_background
+            && self.cache_key != 0 && self.width == frame.width && self.height == frame.height
+            && self.cache.len() == (frame.width as usize) * (frame.height as usize)
+            && !self.blur.is_empty()
+    }
+
+    /// Hand off a fully rendered image and blur from a worker. Keep both
+    /// old pixel buffers alive only while a transition is visible.
+    pub fn accept_background(&mut self, mut next: Self, frame: &Frame) {
+        if self.can_dissolve(frame) && self.width == next.width && self.height == next.height
+            && self.blur.len() == next.blur.len() && self.cache.len() == next.cache.len()
+        {
+            self.wall_fade.begin(core::mem::take(&mut next.cache));
+            self.blur_fade.begin(core::mem::take(&mut next.blur));
+            self.cache_key = next.cache_key;
+            self.force_full = true;
+        } else {
+            *self = next;
+        }
+    }
+
     /// Key of the wallpaper and matching blur currently available for composition.
     pub fn background_key(&self) -> u32 { self.cache_key }
 
@@ -1133,6 +1205,8 @@ impl SoftRenderer {
         if self.width == 0 || self.height == 0 || pixels.len() != self.width as usize * self.height as usize {
             return;
         }
+        self.wall_fade.discard();
+        self.blur_fade.discard();
         self.cache = pixels;
         self.cache_key = key;
         self.build_blur();
@@ -1427,7 +1501,7 @@ impl BackdropRows {
         blur: (&[u32], u32, u32), sample: &impl Fn(f32, f32) -> Px,
         segs: &[[f32; 4]], atlas: &Atlas,
     ) -> bool {
-        if inst.params[0] as u32 != Kind::Backdrop as u32 || blur.0.is_empty()
+        if inst.params[0] as u32 != Kind::Backdrop as u32 || inst.params[2] > 0. || blur.0.is_empty()
             || ![inst.color0[3],inst.extra[1]].iter().all(|x| x.is_finite())
         {
             return false;
@@ -1522,6 +1596,10 @@ fn draw_instance(
         return;
     }
     if kind == Kind::Path as u32 && draw_fill_rows(inst, segs, area, target, stride, stroke_scratch) {
+        return;
+    }
+    if kind == Kind::Backdrop as u32 && inst.params[2] > 0. {
+        lens::draw(inst,area,target,stride,backdrop);
         return;
     }
     if kind == Kind::Backdrop as u32 || kind == Kind::Noise as u32 {
@@ -2310,6 +2388,43 @@ mod tests {
         assert_eq!(renderer.cache.as_ptr(), bg_ptr);
         assert_eq!(renderer.blur.as_ptr(), blur_ptr);
         assert!(renderer.cache.iter().chain(&renderer.blur).all(|&pixel| pixel == 0xffff_0000));
+    }
+
+    #[test]
+    fn synchronous_and_worker_wallpapers_mix_once_and_invalidate_their_lenses() {
+        use crate::{Color, gfx::{Painter, Paint}};
+        for worker in [false,true] {
+            let mut painter = Painter::new();
+            let mut renderer = SoftRenderer::new(24,16);
+            renderer.seed_static_cache(7, vec![0xff0000ff; 24*16]);
+            let mut pixels = vec![0;24*16];
+            for (step,expected) in [(Some(0),0xff0000ff),(Some(128),0xff800080),(None,0xffff0000)] {
+                painter.begin_frame(24,16,1.,Color::BLACK);
+                painter.background_motion(false, step);
+                painter.begin_cached(8);
+                painter.rect(painter.screen,0., Paint::Solid(Color::rgb_hex(0xff0000)));
+                painter.end_cached();
+                painter.end_frame();
+                if step == Some(0) && worker {
+                    let prepared = SoftRenderer::prepare_background(painter.frame(), &painter.fonts.atlas).unwrap();
+                    renderer.accept_background(prepared, painter.frame());
+                }
+                let damage=renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, 24);
+                assert!(!damage.is_empty());
+                assert_eq!(renderer.cache_key,8);
+                assert!(pixels.iter().chain(&renderer.blur).all(|pixel| *pixel==expected),"{step:?}: {:x}",pixels[0]);
+                assert!(renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, 24).is_empty());
+            }
+            // A fresh desktop may not reuse an earlier user's background.
+            painter.begin_frame(24,16,1.,Color::BLACK);
+            painter.background_motion(true,Some(0));
+            painter.begin_cached(9);
+            painter.rect(painter.screen,0.,Paint::Solid(Color::WHITE));
+            painter.end_cached();
+            painter.end_frame();
+            renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels,24);
+            assert!(pixels.iter().chain(&renderer.blur).all(|&pixel| pixel==0xffffffff));
+        }
     }
 
     #[test]

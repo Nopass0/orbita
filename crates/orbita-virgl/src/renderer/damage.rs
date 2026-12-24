@@ -157,14 +157,19 @@ impl History {
         }
         // A changed tile may affect glass on top of it. In reverse order
         // each glass region needs unchanged neighbors from its own input.
+        // Refraction reaches beyond the usual four-tap reconstruction
+        // footprint. Use the maximum of c*(2.2-1.2*c) on [0,1].
+        let radius = |i: &Instance| if i.params[2] > 0. {
+            2 + (libm::ceilf(i.extra[2].clamp(0., 8192.) * 1.01 / TILE as f32) as usize)
+        } else { 2 };
         for item in scene.instances.iter().filter(|i| i.params[0] == 4.0) {
             let rect = Area(grid_bounds(item, scene.size));
-            damage.include(rect.intersection(damage.padded(2, screen)));
+            damage.include(rect.intersection(damage.padded(radius(item), screen)));
         }
         let mut sample = damage;
         for item in scene.instances.iter().rev().filter(|i| i.params[0] == 4.0) {
             let rect = Area(grid_bounds(item, scene.size));
-            sample.include(rect.intersection(sample).padded(2, screen));
+            sample.include(rect.intersection(sample).padded(radius(item), screen));
         }
         (damage, sample)
     }

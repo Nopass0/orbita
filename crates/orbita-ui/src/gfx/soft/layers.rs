@@ -82,6 +82,12 @@ pub(super) fn find(frame: &Frame, candidates: &[usize], area: Rect) -> Option<Co
     candidates.iter().rev().copied().find_map(|first| {
         let inst = &frame.instances[first];
         let [l, t, r, b] = inst.clip;
+        // An integral rectangular clip and an unrounded integral plate
+        // also cover the first and last pixel. A fullscreen sheet is the
+        // usual case, including narrow worker bands.
+        if super::fully_covered_rect(inst, area) {
+            return Some(Cover { first });
+        }
         if !inside(area, inst.rect, inst.radii)
             || !inside(area, [l, t, r - l, b - t], [inst.extra[0]; 4])
         {
@@ -115,7 +121,7 @@ impl Cover {
         cached: Option<(usize, usize)>,
     ) -> Option<Span> {
         let back = &frame.instances[self.first];
-        if back.params[0] != Kind::Backdrop as u32 as f32 || source == 0 {
+        if back.params[0] != Kind::Backdrop as u32 as f32 || back.params[2] > 0. || source == 0 {
             return None;
         }
         let same = |next: &Instance| {
@@ -157,9 +163,95 @@ impl Cover {
     }
 }
 
+/// A screen-wide top sheet has a changing bottom edge. Above both
+/// bottom tangencies every pixel has coverage one. A vertical drag only
+/// exposes new strips of a position-independent wallpaper treatment.
+#[derive(Clone, Copy)]
+pub(super) struct Sheet {
+    pub first: usize,
+    pub span: Span,
+    pub bottom: f32,
+}
+
+impl Sheet {
+    pub fn find(
+        frame: &Frame,
+        candidates: &[usize],
+        generation: usize,
+        cached: Option<(usize, usize)>,
+    ) -> Option<Self> {
+        let width = frame.width as f32;
+        if generation == 0 || !(128. ..=4096.).contains(&width) {
+            return None;
+        }
+        candidates.iter().rev().copied().find_map(|first| {
+            let back = &frame.instances[first];
+            let [x, y, w, h] = back.rect;
+            let [l, t, r, b] = back.clip;
+            if back.params[0] != Kind::Backdrop as u32 as f32
+                || x != 0.
+                || y != 0.
+                || w != width
+                || h > 16384.
+                || back.radii[..2] != [0.; 2]
+                || back.extra[0] != 0.
+                || !(l <= 0. && t <= 0. && r >= width && b >= h)
+                || !back.radii.iter().all(|r| *r >= 0. && 2. * r <= w.min(h))
+            {
+                return None;
+            }
+            let span = Cover { first }.material(frame, generation, cached)?;
+            // Grain has an independent per-pixel shader. Do not skip it.
+            if span.end != first + 2 {
+                return None;
+            }
+            let radius = back.radii[2].max(back.radii[3]);
+            let bottom = if radius == 0. && h == h as usize as f32 {
+                h
+            } else {
+                crate::math::floor(h - radius - 1.)
+            };
+            // Ensure that the floating-point SDF returns full coverage on
+            // the long sides too, even with very small fractional radii.
+            if bottom < 4.
+                || [0.5, w - 0.5].iter().any(|&px| {
+                    [0.5, bottom - 0.5]
+                        .iter()
+                        .any(|&py| sd_round_rect(px, py, back.rect, back.radii) > -0.5)
+                })
+            {
+                return None;
+            }
+            Some(Self {
+                first,
+                span,
+                bottom,
+            })
+        })
+    }
+
+    pub fn divide(sheet: Option<Self>, dirty: Rect) -> [Rect; 2] {
+        if let Some(s) = sheet
+            && s.bottom > dirty.y
+            && s.bottom < dirty.bottom()
+        {
+            let (a, b) = dirty.split_top(s.bottom - dirty.y);
+            [a, b]
+        } else {
+            [dirty, Rect::ZERO]
+        }
+    }
+}
+
 pub(super) fn worth_saving(r: Rect, width: u32, height: usize) -> bool {
     let budget = (width as usize).saturating_mul(height) / 2;
-    // 2 MiB per worker at most and at most half of the associated band.
+    // A full width, full height cover (including phone pull-downs)
+    // can borrow the whole associated band. Keep the hard 2 MiB cap.
+    let budget = if r.w == width as f32 && r.h == height as f32 {
+        budget.saturating_mul(2)
+    } else {
+        budget
+    };
     let pixels = (r.w as usize).saturating_mul(r.h as usize);
     (4096..=budget.min(512 * 1024)).contains(&pixels)
 }
@@ -185,6 +277,66 @@ impl Patch {
             out[dst..dst + w].copy_from_slice(&self.data[src..src + w]);
         }
         true
+    }
+
+    // Restore the largest ready prefix, add only newly exposed rows.
+    // paint() is passed the uncovered suffix and may never touch the
+    // window contents or interactive controls painted above this layer.
+    pub fn reveal<T: Destination>(
+        &mut self,
+        key: Key,
+        area: Rect,
+        rows: Rect,
+        out: &mut T,
+        stride: usize,
+        paint: impl FnOnce(Rect, &mut T),
+    ) {
+        if self.restore(key, area, out, stride) {
+            return;
+        }
+        let size = (rows.w as usize).saturating_mul(rows.h as usize);
+        if area.x != 0.
+            || area.w != rows.w
+            || size > 512 * 1024
+            || ![area.y, area.h].iter().all(|v| *v == *v as usize as f32)
+        {
+            paint(area, out);
+            return;
+        }
+        let extend = self.key == Some(key)
+            && self.rect.x == 0.
+            && self.rect.w == area.w
+            && self.rect.y <= area.y
+            && self.rect.bottom() >= area.y
+            && self.rect.bottom() <= area.bottom()
+            && self.rect.y >= rows.y;
+        let bottom = if extend { self.rect.bottom() } else { area.y };
+        let (prefix, tail) = area.split_top(bottom - area.y);
+        if extend {
+            if prefix.h > 0. && !self.restore(key, prefix, out, stride) {
+                paint(area, out);
+                return;
+            }
+        } else {
+            self.data.clear();
+            self.key = None;
+            self.rect = prefix;
+        }
+        paint(tail, out);
+        if self
+            .data
+            .try_reserve_exact(size.saturating_sub(self.data.len()))
+            .is_err()
+        {
+            return;
+        }
+        let w = rows.w as usize;
+        for y in tail.y as usize..tail.bottom() as usize {
+            self.data
+                .extend_from_slice(&out[y * stride..y * stride + w]);
+        }
+        self.rect.h += tail.h;
+        self.key = Some(key);
     }
 
     pub fn remember(&mut self, key: Key, r: Rect, out: &impl Destination, stride: usize) {
@@ -251,6 +403,100 @@ mod tests {
             Paint::Solid(Color::rgb_hex(0xBBDEFF)),
         );
         p.end_frame();
+    }
+
+    #[test]
+    fn moving_sheet_reuses_only_matching_pixels_and_leaves_an_edge_band() {
+        use crate::geom::Radii;
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(344, 219);
+        let mut scratch = RasterScratch::default();
+        let mut plain = RasterScratch::default();
+        let stride = 354;
+        for (pass, (height, radius, group, fill, wall)) in [
+            (72.0, 32., 1., 0.43, 1),
+            (98.25, 28.7, 1., 0.43, 1),
+            (160.0, 19.2, 1., 0.43, 1),
+            (219., 0., 1., 0.43, 1),
+            (140.25, 29.3, 1., 0.43, 1),
+            (119.5, 20., 1., 0.63, 1),
+            (210.0, 0., 1., 0.63, 2),
+            (206.0, 18., 0.91, 0.63, 2),
+            (201.0, 0., 1., 0.55, 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            p.begin_frame(344, 219, 1., Color::BLACK);
+            p.begin_cached(wall);
+            p.rect(
+                p.screen,
+                0.,
+                Paint::linear(57. * wall as f32, Color::WHITE, Color::rgb_hex(0x415788)),
+            );
+            p.end_cached();
+            p.rect(
+                Rect::new(4., 7., 331., 198.),
+                16.,
+                Paint::Solid(Color::rgb_hex(0xBE32AB)),
+            );
+            p.push_opacity(group);
+            p.glass(
+                Rect::new(0., 0., 344., height),
+                Radii::bottom(radius),
+                &GlassStyle {
+                    fill: Color::rgb_hex(0x252333).with_alpha(fill),
+                    blur: 12.,
+                    noise: 0.,
+                    saturate: 1.33,
+                    border: Color::TRANSPARENT,
+                    highlight: Color::TRANSPARENT,
+                },
+                &[],
+            );
+            p.pop_opacity();
+            p.rect(
+                Rect::new(100., 26. + pass as f32, 74., 30.),
+                15.,
+                Paint::Solid(Color::WHITE),
+            );
+            p.end_frame();
+            renderer.plan(p.frame(), &p.fonts.atlas, |_| {});
+            let mut expected = vec![0xff212121; stride * 201];
+            let mut actual = expected.clone();
+            let region = if pass == 8 {
+                Rect::new(17., 20., 116., 165.)
+            } else {
+                p.screen
+            };
+            let render =
+                |renderer: &SoftRenderer, pixels: &mut Vec<u32>, scratch: &mut RasterScratch| {
+                    renderer.compose_rows(
+                        p.frame(),
+                        &p.fonts.atlas,
+                        &[region],
+                        6,
+                        pixels,
+                        stride,
+                        scratch,
+                    );
+                };
+            render(&renderer, &mut actual, &mut scratch);
+            if pass == 3 {
+                assert_eq!(scratch.material.rect, Rect::new(0., 6., 344., 201.));
+            }
+            renderer.covers.clear();
+            render(&renderer, &mut expected, &mut plain);
+            if let Some(k) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
+                panic!(
+                    "step {pass}: ({},{}) got {:x}, expected {:x}",
+                    k % stride,
+                    k / stride + 6,
+                    actual[k],
+                    expected[k]
+                );
+            }
+        }
     }
 
     #[test]
@@ -373,6 +619,7 @@ mod tests {
             );
             assert!(pixels.iter().all(|&c| c == color.to_bgra_u32()));
         }
+        assert!(worth_saving(Rect::new(0., 0., 480., 1040.), 480, 1040));
         assert!(!worth_saving(Rect::new(0., 0., 20., 20.), 1920, 1080));
         assert!(!worth_saving(Rect::new(0., 0., 1024., 1080.), 1920, 1080));
         assert!(!worth_saving(Rect::new(0., 0., 1400., 80.), 1920, 100));

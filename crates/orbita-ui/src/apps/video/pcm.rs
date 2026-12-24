@@ -1,7 +1,11 @@
-//! The mixer reads the in-memory AVI payload directly. The per-playback
-//! cursor contains neither a second copy of the movie nor decoded samples.
+//! The mixer reads immutable AVI/MOV PCM bytes directly or pins one
+//! of the AAC worker's decoded blocks. All formats share a phase clock.
 use alloc::{borrow::Cow, sync::Arc, vec::Vec};
-use core::{fmt, ops::Range};
+use core::{
+    fmt,
+    ops::Range,
+    sync::atomic::{AtomicU8, Ordering},
+};
 
 type Data = Arc<Cow<'static, [u8]>>;
 const RATE: u64 = 48_000;
@@ -39,10 +43,17 @@ impl Pcm {
         {
             return None;
         }
+        Self::linear(stream, rate, channels)
+    }
+
+    pub(super) fn linear(stream: [u8; 2], rate: u32, channels: u16) -> Option<Self> {
+        if !(8000..=96000).contains(&rate) || !matches!(channels, 1 | 2) {
+            return None;
+        }
         Some(Self {
             stream,
             rate: u64::from(rate),
-            stride: usize::from(stride),
+            stride: usize::from(channels) * 2,
             blocks: Vec::new(),
             frames: 0,
         })
@@ -70,13 +81,66 @@ impl Pcm {
     }
 }
 
-/// A seekable AVI audio cursor for the desktop mixer. Construction validates
-/// all packet offsets. Clones share the same immutable compressed movie.
+#[derive(Clone)]
+pub(super) enum Sound {
+    Pcm(Arc<Pcm>),
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    Aac(Arc<super::aac::Track>),
+}
+
+#[derive(Clone, PartialEq)]
+enum Samples {
+    Linear {
+        pcm: Arc<Pcm>,
+        bytes: Data,
+        block: usize,
+    },
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    Aac(super::aac::Reader),
+}
+
+// Browser surfaces can disappear during a navigation or while background
+// work is in progress. Only their owning UI object has a live binding.
+// Dropping it revokes a pending request and a currently mixed track alike.
+const STOPPED: u8 = 255;
+
+#[derive(Clone)]
+struct Gate(Arc<AtomicU8>);
+
+impl PartialEq for Gate {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub(super) struct Binding(Gate);
+
+impl Binding {
+    pub(super) fn volume(&self, value: u8) {
+        let _ = self
+            .0
+            .0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                (old != STOPPED).then_some(value.min(100))
+            });
+    }
+    pub(super) fn live(&self) -> bool {
+        self.0.0.load(Ordering::Acquire) != STOPPED
+    }
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        self.0.0.store(STOPPED, Ordering::Release);
+    }
+}
+
+/// Seekable producer of 48 kHz stereo for the desktop mixer. Clones
+/// share the immutable movie data or its bounded AAC playback cache.
 #[derive(Clone, PartialEq)]
 pub struct AudioTrack {
-    pcm: Arc<Pcm>,
-    bytes: Data,
-    block: usize,
+    samples: Samples,
+    gate: Option<Gate>,
     phase: u64,
     end: u64,
     step: u64,
@@ -85,60 +149,118 @@ pub struct AudioTrack {
 impl fmt::Debug for AudioTrack {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AudioTrack")
-            .field("rate", &self.pcm.rate)
-            .field("frames", &self.pcm.frames)
             .field("phase", &self.phase)
+            .field("end", &self.end)
+            .field("step", &self.step)
             .finish_non_exhaustive()
     }
 }
 
 impl AudioTrack {
+    #[cfg(test)]
     pub(super) fn new(pcm: Arc<Pcm>, bytes: Data, position: f64, end: f64, speed: f64) -> Self {
+        Self::from_sound(Sound::Pcm(pcm), bytes, position, end, speed)
+    }
+
+    pub(super) fn from_sound(
+        sound: Sound,
+        bytes: Data,
+        position: f64,
+        end: f64,
+        speed: f64,
+    ) -> Self {
+        let (rate, frames) = match &sound {
+            Sound::Pcm(pcm) => (pcm.rate, pcm.frames),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Sound::Aac(t) => (t.rate, t.frames - t.skip + t.silence),
+        };
         // Playback speeds are exact multiples of 1/4. The phase accumulator
         // avoids cumulative rounding drift, including at 44.1 kHz.
-        let scale = PRECISION * pcm.rate;
+        let scale = PRECISION * rate;
         let phase = (position * scale as f64) as u64;
-        let end = ((end * scale as f64) as u64).min(pcm.frames as u64 * PRECISION);
-        let step = (speed * 4.) as u64 * pcm.rate;
-        let block = pcm
-            .blocks
-            .partition_point(|b| b.end as u64 * PRECISION <= phase);
+        let end = ((end * scale as f64) as u64).min(frames as u64 * PRECISION);
+        let step = (speed * 4.) as u64 * rate;
+        let samples = match sound {
+            Sound::Pcm(pcm) => {
+                let block = pcm
+                    .blocks
+                    .partition_point(|b| b.end as u64 * PRECISION <= phase);
+                Samples::Linear { pcm, bytes, block }
+            }
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Sound::Aac(track) => Samples::Aac(super::aac::Reader::new(track)),
+        };
         Self {
-            pcm,
-            bytes,
+            samples,
+            gate: None,
             phase,
-            block,
             end,
             step,
+        }
+    }
+
+    pub(super) fn attach(&mut self, percent: u8) -> Binding {
+        let gate = Gate(Arc::new(AtomicU8::new(percent.min(100))));
+        self.gate = Some(gate.clone());
+        Binding(gate)
+    }
+
+    pub(crate) fn from_browser(&self) -> bool {
+        self.gate.is_some()
+    }
+    pub(crate) fn live(&self) -> bool {
+        self.gate
+            .as_ref()
+            .is_none_or(|g| g.0.load(Ordering::Acquire) != STOPPED)
+    }
+    pub(crate) fn disconnect(&self) {
+        if let Some(gate) = &self.gate {
+            gate.0.store(STOPPED, Ordering::Release);
         }
     }
 
     /// Produce one signed stereo sample at 48 kHz without allocating,
     /// opening a file or decoding any JPEG data. None ends playback.
     pub fn next_sample(&mut self) -> Option<[i16; 2]> {
-        if self.phase >= self.end {
+        let level = self
+            .gate
+            .as_ref()
+            .map_or(100, |g| g.0.load(Ordering::Acquire));
+        if level == STOPPED || self.phase >= self.end {
             return None;
         }
         let frame = (self.phase / PRECISION) as usize;
         let frac = (self.phase % PRECISION) as i64;
         self.phase += self.step;
-        let pcm = &self.pcm;
-        while pcm.blocks.get(self.block)?.end <= frame {
-            self.block += 1;
-        }
-        let block = &pcm.blocks[self.block];
-        let a = block.offset + (frame - block.first) * pcm.stride;
-        let b = if frame + 1 < block.end {
-            a + pcm.stride
-        } else {
-            pcm.blocks.get(self.block + 1).map_or(a, |next| next.offset)
+        let [a, b] = match &mut self.samples {
+            Samples::Linear { pcm, bytes, block } => {
+                while pcm.blocks.get(*block)?.end <= frame {
+                    *block += 1;
+                }
+                let entry = &pcm.blocks[*block];
+                let a = entry.offset + (frame - entry.first) * pcm.stride;
+                let b = if frame + 1 < entry.end {
+                    a + pcm.stride
+                } else {
+                    pcm.blocks.get(*block + 1).map_or(a, |next| next.offset)
+                };
+                let read = |i: usize| i16::from_le_bytes([bytes[i], bytes[i + 1]]);
+                let pair = |offset| [read(offset), read(offset + pcm.stride - 2)];
+                [pair(a), pair(b)]
+            }
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Samples::Aac(reader) => reader.pair(frame),
         };
-        let read = |i: usize| i64::from(i16::from_le_bytes([self.bytes[i], self.bytes[i + 1]]));
-        let mix = |ch| {
-            let sample = read(a + ch);
-            (sample + (read(b + ch) - sample) * frac / PRECISION as i64) as i16
+        let mix = |ch: usize| {
+            let sample = i64::from(a[ch]);
+            let value = sample + (i64::from(b[ch]) - sample) * frac / PRECISION as i64;
+            if level == 100 {
+                value as i16
+            } else {
+                (value * i64::from(level) / 100) as i16
+            }
         };
-        Some([mix(0), mix(pcm.stride - 2)])
+        Some([mix(0), mix(1)])
     }
 }
 

@@ -1,0 +1,239 @@
+//! A player for bytes already fetched by a separate, permission-aware caller.
+//! An attached surface may enqueue decode work and a revocable mixer stream.
+//! It never receives a path or requests access to a file or network.
+use super::{Movie, Player};
+use crate::{
+    apps::{AppCx, Request},
+    color::Color,
+    geom::Rect,
+    ui::Ui,
+};
+use alloc::{borrow::Cow, vec::Vec};
+
+const MAX_INLINE: usize = 4 * 1024 * 1024;
+
+/// Muted, paused-by-default video surface for the browser or a native view.
+/// Keep each instance paired with a distinct stream ID for damage tracking.
+pub struct Embedded {
+    player: Player,
+    muted: bool,
+    volume: u8,
+    binding: Option<super::pcm::Binding>,
+}
+
+impl Embedded {
+    /// Take ownership of at most four MiB of encoded video without copying it.
+    /// The first compressed frame is decoded lazily at the first draw.
+    pub fn parse(bytes: Vec<u8>) -> Option<Self> {
+        if bytes.len() > MAX_INLINE {
+            return None;
+        }
+        let mut player = Player::new(Movie::parse(Cow::Owned(bytes)).ok()?);
+        player.playing = false;
+        Some(Self {
+            player,
+            muted: true,
+            volume: 100,
+            binding: None,
+        })
+    }
+
+    /// Encoded width and height in pixels.
+    pub fn size(&self) -> (usize, usize) {
+        (self.player.movie.width, self.player.movie.height)
+    }
+
+    /// Playback state. No sound or file operations are initiated here.
+    pub fn playing(&self) -> bool {
+        self.player.playing
+    }
+
+    /// Start or resume at the next draw, replaying from zero at the end.
+    pub fn play(&mut self) {
+        if !self.playing() {
+            self.player.toggle();
+            self.freeze();
+        }
+    }
+
+    /// Pause without discarding the decoded picture.
+    pub fn pause(&mut self) {
+        self.player.playing = false;
+        self.freeze();
+    }
+
+    /// Forget the last clock sample while the surface is hidden. A resumed
+    /// draw stays at the previous position until the next visible frame.
+    pub fn freeze(&mut self) {
+        self.player.last = None;
+        self.binding = None;
+    }
+
+    /// Jump within the clip, in seconds. Ignore non-finite arguments.
+    pub fn seek(&mut self, seconds: f64) {
+        if seconds.is_finite() {
+            self.player.seek(seconds);
+            self.freeze();
+        }
+    }
+
+    /// Duration of the current source in seconds.
+    pub fn duration(&self) -> f64 {
+        self.player.movie.duration()
+    }
+
+    /// Position of the presentation clock in seconds.
+    pub fn position(&self) -> f64 {
+        self.player.position
+    }
+
+    /// The container has a supported and usable audio stream.
+    pub fn has_audio(&self) -> bool {
+        self.player.movie.has_audio()
+    }
+
+    /// Whether audio is disabled for this surface. Initially true.
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Change muting without changing the stored per-element volume.
+    /// The mixer receives no stream before playback and unmuting.
+    pub fn set_muted(&mut self, yes: bool) {
+        self.muted = yes;
+        if yes {
+            self.binding = None;
+        }
+    }
+
+    /// Per-element gain in percent, before browser and master volume.
+    pub fn volume(&self) -> u8 {
+        self.volume
+    }
+
+    /// Update the active stream without substituting another PCM cursor.
+    pub fn set_volume(&mut self, percent: u8) {
+        self.volume = percent.min(100);
+        if let Some(b) = &self.binding {
+            b.volume(self.volume);
+        }
+    }
+
+    /// Draw in the browser, advancing the codec on a worker when available.
+    /// False signals a damaged frame. The mixer receives a revocable audio
+    /// cursor only when an explicit action has enabled sound. Call
+    /// [Self::freeze] when a tab or element leaves the visible document.
+    pub fn draw_attached(&mut self, cx: &mut AppCx, scope: u64, r: Rect) -> bool {
+        if r.is_empty() || r.intersect(&cx.ui.screen()).is_empty() {
+            self.freeze();
+            return true;
+        }
+        self.player.tick(cx.ui.now, false);
+        self.player.pipeline.sound =
+            !self.muted && self.player.playing && self.has_audio() && cx.settings.mixer.pcm;
+        match self.player.service(cx.sys) {
+            Ok(true) => cx.ui.anims.mark_active(),
+            Ok(false) => {}
+            Err(_) => {
+                self.pause();
+                return false;
+            }
+        }
+        self.player.draw(cx.ui, scope, r, false);
+        if self.player.pipeline.waiting {
+            cx.ui.activity(r.center_box(24., 24.), Color::WHITE);
+        }
+        if !self.player.pipeline.sound || self.player.pipeline.waiting || !self.has_audio() {
+            self.binding = None;
+        } else if self.binding.as_ref().is_none_or(|b| !b.live()) {
+            if let Some(mut track) = self.player.movie.track(self.position(), 1.) {
+                self.binding = Some(track.attach(self.volume));
+                cx.requests.push(Request::VideoAudio {
+                    owner: cx.wid,
+                    track: Some(track),
+                });
+            }
+        }
+        true
+    }
+
+    /// Fit silently into the supplied rectangle, preserving aspect ratio. Returns
+    /// false on decode failure, without substituting a previously valid frame.
+    pub fn draw(&mut self, ui: &mut Ui, scope: u64, r: Rect) -> bool {
+        if r.is_empty() || r.intersect(&ui.screen()).is_empty() {
+            self.freeze();
+            return true;
+        }
+        self.binding = None;
+        self.player.tick(ui.now, false);
+        if self.player.decode().is_err() {
+            self.pause();
+            return false;
+        }
+        if self.player.pipeline.waiting {
+            ui.anims.mark_active();
+        }
+        self.player.draw(ui, scope, r, false);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::FrameInput;
+
+    #[test]
+    fn paused_then_plays_skips_hidden_time_and_restarts_at_end() {
+        let mut clip = Embedded::parse(super::super::avi::DEMO.to_vec()).unwrap();
+        let mut ui = Ui::new();
+        let mut draw = |clip: &mut Embedded, time| {
+            ui.begin(&FrameInput {
+                width: 800,
+                height: 600,
+                scale: 1.,
+                time,
+                ..Default::default()
+            });
+            assert!(clip.draw(&mut ui, 13, Rect::new(0., 0., 400., 260.)));
+            ui.end();
+            assert_eq!(
+                ui.p.frame()
+                    .previews
+                    .iter()
+                    .filter(|p| p.stream.is_some())
+                    .count(),
+                1
+            );
+        };
+        assert_eq!(clip.size(), (192, 108));
+        assert!(!clip.playing());
+        draw(&mut clip, 1.);
+        draw(&mut clip, 3.);
+        assert_eq!(clip.position(), 0.);
+        clip.play();
+        draw(&mut clip, 4.);
+        draw(&mut clip, 5.);
+        assert_eq!(clip.position(), 1.);
+        clip.freeze();
+        draw(&mut clip, 45.);
+        assert_eq!(clip.position(), 1.);
+        clip.seek(f64::NAN);
+        assert_eq!(clip.position(), 1.);
+        clip.seek(90.);
+        assert_eq!(clip.position(), clip.duration());
+        assert!(!clip.playing());
+        clip.play();
+        draw(&mut clip, 46.);
+        assert_eq!(clip.position(), 0.);
+        clip.pause();
+        draw(&mut clip, 48.);
+        assert_eq!(clip.position(), 0.);
+    }
+
+    #[test]
+    fn malformed_and_large_input_rejected_before_drawing() {
+        assert!(Embedded::parse(alloc::vec![0; MAX_INLINE + 1]).is_none());
+        assert!(Embedded::parse(b"RIFF".to_vec()).is_none());
+    }
+}

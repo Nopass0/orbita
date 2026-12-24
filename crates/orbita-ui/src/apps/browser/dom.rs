@@ -1,0 +1,675 @@
+//! A bounded, flat tree. Child intervals are contiguous in source order,
+//! so skipping hidden subtrees, ancestry checks and destruction use no
+//! recursion. Remote DOM updates are validated against the same limits.
+
+use super::{MAX_DOCUMENT, Problem};
+use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
+
+pub(super) const NODES: usize = 8_192;
+const DEPTH: usize = 48;
+const ATTRS: usize = 64;
+const TOTAL_ATTRS: usize = 16_384;
+const EVENT_LIMIT: usize = 16_384;
+
+#[derive(Default)]
+pub(super) struct Node {
+    pub key: u32,
+    pub tag: String,
+    pub text: String,
+    pub attrs: Vec<(String, String)>,
+    pub parent: usize,
+    pub end: usize,
+    pub position: usize,
+    pub elements: usize,
+    pub previous: Option<usize>,
+    last: Option<usize>,
+}
+
+impl Node {
+    pub fn attr(&self, key: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn get(&self, key: &str) -> &str {
+        self.attr(key).unwrap_or("")
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.attr(key).is_some()
+    }
+
+    pub fn classes(&self) -> impl Iterator<Item = &str> {
+        self.get("class").split_ascii_whitespace()
+    }
+
+    pub fn script(&self) -> bool {
+        self.tag == "script"
+            && matches!(
+                self.get("type")
+                    .trim()
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "" | "text/javascript"
+                    | "text/ecmascript"
+                    | "application/javascript"
+                    | "application/ecmascript"
+                    | "module"
+            )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Tree {
+    pub nodes: Vec<Node>,
+    pub body: usize,
+}
+
+fn void(tag: &str) -> bool {
+    matches!(
+        tag,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn head(tag: &str) -> bool {
+    matches!(
+        tag,
+        "base" | "link" | "meta" | "script" | "style" | "template" | "title" | "noscript"
+    )
+}
+
+fn raw(tag: &str) -> bool {
+    matches!(
+        tag,
+        "script" | "style" | "title" | "textarea" | "iframe" | "template" | "xmp" | "noembed"
+    )
+}
+
+fn closes_p(tag: &str) -> bool {
+    matches!(
+        tag,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "div"
+            | "dl"
+            | "details"
+            | "fieldset"
+            | "figure"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hr"
+            | "li"
+            | "main"
+            | "menu"
+            | "nav"
+            | "ol"
+            | "p"
+            | "pre"
+            | "search"
+            | "section"
+            | "table"
+            | "ul"
+    )
+}
+
+fn attribute_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.chars().any(|c| {
+            c.is_control()
+                || c.is_ascii_whitespace()
+                || matches!(c, '<' | '>' | '/' | '"' | '\'' | '=')
+        })
+}
+
+fn tag_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 80
+        && s.as_bytes()[0].is_ascii_alphabetic()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'-' | b'.'))
+}
+
+fn attrs(mut input: &str) -> Result<Vec<(String, String)>, Problem> {
+    let mut result = Vec::new();
+    loop {
+        input = input.trim_start();
+        if input.is_empty() || input == "/" {
+            return Ok(result);
+        }
+        let len = input
+            .find(|c: char| c.is_ascii_whitespace() || c == '=' || c == '/')
+            .unwrap_or(input.len());
+        if len == 0 {
+            input = &input[1..];
+            continue;
+        }
+        let name = input[..len].to_ascii_lowercase();
+        input = input[len..].trim_start();
+        let mut value = "";
+        if let Some(after) = input.strip_prefix('=') {
+            input = after.trim_start();
+            if let Some(q @ ('\'' | '"')) = input.chars().next() {
+                let Some((v, rest)) = input[1..].split_once(q) else {
+                    return Ok(result);
+                };
+                value = v;
+                input = rest;
+            } else {
+                let len = input.find(char::is_whitespace).unwrap_or(input.len());
+                value = &input[..len];
+                input = &input[len..];
+            }
+        }
+        if attribute_name(&name) && !result.iter().any(|(k, _)| k == &name) {
+            if result.len() >= ATTRS {
+                return Err(Problem::Limit);
+            }
+            result.push((name, html_escape::decode_html_entities(value).into_owned()));
+        }
+    }
+}
+
+fn tag_end(input: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, b) in input.bytes().enumerate() {
+        match (quote, b) {
+            (None, b'>') => return Some(i),
+            (None, b'\'' | b'"') => quote = Some(b),
+            (Some(q), _) if b == q => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn raw_text<'a>(input: &mut &'a str, tag: &str) -> &'a str {
+    let marker = format!("</{tag}");
+    for (i, _) in input.match_indices('<') {
+        let rest = &input[i..];
+        let Some(prefix) = rest.get(..marker.len()) else {
+            continue;
+        };
+        if !prefix.eq_ignore_ascii_case(&marker) {
+            continue;
+        }
+        let tail = &rest[marker.len()..];
+        if !tail.starts_with(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/') {
+            continue;
+        }
+        let text = &input[..i];
+        *input = tail.split_once('>').map_or("", |(_, s)| s);
+        return text;
+    }
+    core::mem::take(input)
+}
+
+struct Builder {
+    tree: Tree,
+    stack: Vec<usize>,
+    attributes: usize,
+    bytes: usize,
+}
+
+impl Builder {
+    fn empty() -> Self {
+        Self {
+            tree: Tree::default(),
+            stack: Vec::new(),
+            attributes: 0,
+            bytes: 0,
+        }
+    }
+
+    fn add_attrs(&mut self, id: usize, attrs: Vec<(String, String)>) -> Result<(), Problem> {
+        self.attributes += attrs.len();
+        self.bytes += attrs.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+        if self.attributes > TOTAL_ATTRS || self.bytes > MAX_DOCUMENT {
+            return Err(Problem::Limit);
+        }
+        let node = &mut self.tree.nodes[id];
+        if node.attrs.is_empty() {
+            node.attrs = attrs;
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, mut node: Node, open: bool) -> Result<usize, Problem> {
+        let nodes = &mut self.tree.nodes;
+        let id = nodes.len();
+        self.bytes += node.text.len();
+        if id == NODES || self.bytes > MAX_DOCUMENT || (open && self.stack.len() >= DEPTH + 2) {
+            return Err(Problem::Limit);
+        }
+        if let Some(&parent) = self.stack.last() {
+            node.parent = parent;
+            if node.tag != "#text" {
+                node.previous = nodes[parent].last.replace(id);
+                nodes[parent].elements += 1;
+                node.position = nodes[parent].elements;
+            }
+        }
+        if node.key == 0 {
+            node.key = id as u32 + 1;
+        }
+        if node.tag == "body" {
+            self.tree.body = id;
+        }
+        node.end = id + 1;
+        let attrs = core::mem::take(&mut node.attrs);
+        nodes.push(node);
+        if open {
+            self.stack.push(id);
+        }
+        self.add_attrs(id, attrs)?;
+        Ok(id)
+    }
+
+    fn close_to(&mut self, depth: usize) {
+        let end = self.tree.nodes.len();
+        for i in self.stack.drain(depth..) {
+            self.tree.nodes[i].end = end;
+        }
+    }
+
+    fn body(&mut self) -> Result<usize, Problem> {
+        if self.tree.body == 0 {
+            self.close_to(1);
+            self.add(
+                Node {
+                    tag: "body".into(),
+                    ..Node::default()
+                },
+                true,
+            )?;
+        }
+        Ok(self.tree.body)
+    }
+
+    fn text(&mut self, s: &str) -> Result<(), Problem> {
+        if s.is_empty() || (self.tree.body == 0 && s.trim().is_empty()) {
+            return Ok(());
+        }
+        self.body()?;
+        self.add(
+            Node {
+                tag: "#text".into(),
+                text: html_escape::decode_html_entities(s).into_owned(),
+                ..Node::default()
+            },
+            false,
+        )?;
+        Ok(())
+    }
+
+    fn implied(&mut self, tag: &str) {
+        if closes_p(tag) {
+            self.close_scope(&["p"], &["table", "button"]);
+        }
+        match tag {
+            "li" => self.close_scope(&["li"], &["ol", "ul", "menu"]),
+            "dt" | "dd" => self.close_scope(&["dt", "dd"], &["dl"]),
+            "th" | "td" => self.close_scope(&["td", "th"], &["tr", "table"]),
+            "tr" => self.close_scope(&["tr"], &["table"]),
+            "tbody" | "thead" | "tfoot" => {
+                self.close_scope(&["tbody", "thead", "tfoot"], &["table"])
+            }
+            "option" => self.close_scope(&["option"], &["select", "datalist"]),
+            "a" => self.close_scope(&["a"], &[]),
+            "button" => self.close_scope(&["button"], &[]),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                self.close_scope(&["h1", "h2", "h3", "h4", "h5", "h6"], &[])
+            }
+            _ => {}
+        }
+    }
+
+    fn close_scope(&mut self, tags: &[&str], boundaries: &[&str]) {
+        for i in (2..self.stack.len()).rev() {
+            let name = self.tree.nodes[self.stack[i]].tag.as_str();
+            if boundaries.contains(&name) {
+                return;
+            }
+            if tags.contains(&name) {
+                self.close_to(i);
+                return;
+            }
+        }
+    }
+
+    fn finish(mut self) -> Tree {
+        self.close_to(0);
+        self.tree
+    }
+}
+
+impl Tree {
+    pub fn parse(mut input: &str) -> Result<Self, Problem> {
+        if input.len() > MAX_DOCUMENT {
+            return Err(Problem::Limit);
+        }
+        let mut b = Builder::empty();
+        for tag in ["html", "head"] {
+            b.add(
+                Node {
+                    tag: tag.into(),
+                    ..Node::default()
+                },
+                true,
+            )?;
+        }
+        let mut events = 0;
+        while let Some((before, rest)) = input.split_once('<') {
+            events += 1;
+            if events > EVENT_LIMIT {
+                return Err(Problem::Limit);
+            }
+            b.text(before)?;
+            if let Some(comment) = rest.strip_prefix("!--") {
+                input = comment.split_once("-->").map_or("", |(_, tail)| tail);
+                continue;
+            }
+            if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+            {
+                b.text("<")?;
+                input = rest;
+                continue;
+            }
+            let Some(end) = tag_end(rest) else {
+                input = "";
+                break;
+            };
+            input = &rest[end + 1..];
+            let token = rest[..end].trim_end();
+            if token.starts_with(['!', '?']) {
+                continue;
+            }
+            let tag_and_attrs = token.strip_prefix('/').unwrap_or(token);
+            let n = tag_and_attrs
+                .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                .unwrap_or(tag_and_attrs.len());
+            if !tag_name(&tag_and_attrs[..n]) {
+                continue;
+            }
+            let tag = tag_and_attrs[..n].to_ascii_lowercase();
+            if token.starts_with('/') {
+                b.close_scope(&[&tag], &[]);
+                continue;
+            }
+            let attributes = attrs(&tag_and_attrs[n..])?;
+            match tag.as_str() {
+                "html" => {
+                    b.add_attrs(0, attributes)?;
+                    continue;
+                }
+                "head" => {
+                    b.add_attrs(1, attributes)?;
+                    continue;
+                }
+                "body" => {
+                    let id = b.body()?;
+                    b.add_attrs(id, attributes)?;
+                    continue;
+                }
+                _ => {}
+            }
+            if !head(&tag) {
+                b.body()?;
+            }
+            b.implied(&tag);
+            let text = if raw(&tag) {
+                let raw = raw_text(&mut input, &tag);
+                match tag.as_str() {
+                    "title" | "textarea" => html_escape::decode_html_entities(raw).into_owned(),
+                    "iframe" | "noembed" | "template" => String::new(),
+                    _ => raw.into(),
+                }
+            } else {
+                String::new()
+            };
+            let open = !void(&tag) && !raw(&tag) && !token.ends_with('/');
+            b.add(
+                Node {
+                    tag,
+                    attrs: attributes,
+                    text,
+                    ..Node::default()
+                },
+                open,
+            )?;
+        }
+        b.text(input)?;
+        b.body()?;
+        Ok(b.finish())
+    }
+
+    pub fn title(&self) -> String {
+        self.nodes
+            .iter()
+            .find(|n| n.tag == "title")
+            .map(|n| n.text.trim().chars().take(120).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn index(&self, key: u32) -> Option<usize> {
+        if key == 0 {
+            return None;
+        }
+        let guess = key as usize - 1;
+        if self.nodes.get(guess).is_some_and(|n| n.key == key) {
+            Some(guess)
+        } else {
+            self.nodes.iter().position(|n| n.key == key)
+        }
+    }
+
+    pub fn children(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut i = index + 1;
+        let end = self.nodes[index].end;
+        core::iter::from_fn(move || {
+            if i >= end {
+                return None;
+            }
+            let next = self.nodes[i].end;
+            Some(core::mem::replace(&mut i, next))
+        })
+    }
+
+    pub fn contents(&self, index: usize) -> String {
+        let mut out = String::new();
+        for n in &self.nodes[index..self.nodes[index].end] {
+            if !matches!(n.tag.as_str(), "style" | "script") {
+                out.push_str(&n.text);
+            }
+        }
+        out
+    }
+
+    /// JSON is data, not part of the JavaScript source grammar. Script bodies
+    /// travel separately as scripts to keep the DOM message small.
+    pub fn snapshot(&self) -> Result<String, Problem> {
+        let mut result = String::from("[");
+        for (index, n) in self.nodes.iter().enumerate() {
+            let parent = if index == 0 {
+                0
+            } else {
+                self.nodes[n.parent].key
+            };
+            let mut text = n.text.as_str();
+            if n.script() {
+                text = "";
+            }
+            if text.len() > orbita_js::MESSAGE_BYTES {
+                return Err(Problem::Limit);
+            }
+            if index != 0 {
+                result.push(',');
+            }
+            let row = (n.key, parent, &n.tag, &n.attrs, text);
+            result.push_str(&serde_json::to_string(&row).map_err(|_| Problem::Limit)?);
+            if result.len() + 2048 > orbita_js::MESSAGE_BYTES {
+                return Err(Problem::Limit);
+            }
+        }
+        result.push(']');
+        Ok(result)
+    }
+
+    /// Validate the whole replacement before publishing even one node.
+    /// Parents must be ancestors in preorder. Keys may be sparse, never
+    /// duplicate. A page cannot smuggle a second root or a cycle.
+    pub fn replace(rows: &[serde_json::Value]) -> Result<Self, Problem> {
+        if !(3..=NODES).contains(&rows.len()) {
+            return Err(Problem::Limit);
+        }
+        let mut b = Builder::empty();
+        let mut seen = BTreeSet::new();
+        let u32_key = |v: &serde_json::Value| {
+            v.as_u64()
+                .and_then(|k| u32::try_from(k).ok())
+                .ok_or(Problem::Invalid)
+        };
+        for (i, row) in rows.iter().enumerate() {
+            let [key, parent, tag, attrs, text] =
+                row.as_array().ok_or(Problem::Invalid)?.as_slice()
+            else {
+                return Err(Problem::Invalid);
+            };
+            let key = u32_key(key)?;
+            let parent = u32_key(parent)?;
+            let tag = tag.as_str().ok_or(Problem::Invalid)?;
+            let text = text.as_str().ok_or(Problem::Invalid)?;
+            if key == 0
+                || !seen.insert(key)
+                || (tag != "#text" && !tag_name(tag))
+                || tag.bytes().any(|b| b.is_ascii_uppercase())
+                || (i == 0) != (parent == 0)
+                || (i == 0) != (tag == "html")
+                || (i == 1) != (tag == "head")
+                || (tag == "body" && b.tree.body != 0)
+                || !(tag == "#text" || raw(tag)) && !text.is_empty()
+            {
+                return Err(Problem::Invalid);
+            }
+            while let Some(&top) = b.stack.last() {
+                if b.tree.nodes[top].key == parent {
+                    break;
+                }
+                b.close_to(b.stack.len() - 1);
+            }
+            if (i != 0 && b.stack.is_empty())
+                || ((b.stack.len() == 1) != matches!(tag, "head" | "body"))
+            {
+                return Err(Problem::Invalid);
+            }
+            let attrs = attrs.as_array().ok_or(Problem::Invalid)?;
+            if attrs.len() > ATTRS {
+                return Err(Problem::Limit);
+            }
+            let mut parsed = vec![];
+            for item in attrs {
+                let [k, v] = item.as_array().ok_or(Problem::Invalid)?.as_slice() else {
+                    return Err(Problem::Invalid);
+                };
+                let k = k.as_str().ok_or(Problem::Invalid)?;
+                let v = v.as_str().ok_or(Problem::Invalid)?;
+                if !attribute_name(k) {
+                    return Err(Problem::Invalid);
+                }
+                parsed.push((k.to_ascii_lowercase(), String::from(v)));
+            }
+            b.add(
+                Node {
+                    key,
+                    tag: tag.to_ascii_lowercase(),
+                    attrs: parsed,
+                    text: text.into(),
+                    ..Node::default()
+                },
+                tag != "#text" && !void(tag) && !raw(tag),
+            )?;
+        }
+        if b.tree.body == 0 {
+            return Err(Problem::Invalid);
+        }
+        Ok(b.finish())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn implied_head_body_ends_entities_and_sibling_positions() {
+        let t = Tree::parse("<!doctype html><TITLE>Hi &amp; bye</title><ul><li>A &euro;<li class='x' CLASS=y>Б&nbsp;в</ul><p>4 < 5<p>6 &gt; 1").unwrap();
+        assert_eq!(t.title(), "Hi & bye");
+        let items: Vec<_> = t.children(t.body).collect();
+        assert_eq!(items.len(), 3);
+        let list: Vec<_> = t.children(items[0]).collect();
+        assert_eq!(list.len(), 2);
+        assert_eq!(t.contents(list[0]), "A €");
+        assert_eq!(t.nodes[list[1]].get("class"), "x");
+        assert_eq!(t.nodes[list[1]].position, 2);
+        assert_eq!(t.contents(list[1]), "Б\u{a0}в");
+        assert_eq!(t.contents(items[1]), "4 < 5");
+        assert_eq!(t.contents(items[2]), "6 > 1");
+    }
+
+    #[test]
+    fn raw_contents_do_not_start_nodes_and_tree_roundtrips() {
+        let t = Tree::parse(r#"<html lang=en><script>if (a < b) { x = '</scripture>' }</script ><body><a href="/x?a=1&amp;t=2">X</a><textarea>1 < 2</textarea></body></html>"#).unwrap();
+        assert_eq!(t.nodes.iter().filter(|n| n.script()).count(), 1);
+        assert_eq!(t.nodes[2].text, "if (a < b) { x = '</scripture>' }");
+        let msg = t.snapshot().unwrap();
+        let mut rows: Vec<serde_json::Value> = serde_json::from_str(&msg).unwrap();
+        let restored = Tree::replace(&rows).unwrap();
+        assert_eq!(t.contents(t.body), restored.contents(restored.body));
+        assert_eq!(restored.snapshot().unwrap(), msg);
+        rows[3][0] = rows[1][0].clone();
+        assert!(Tree::replace(&rows).is_err());
+        rows[3][0] = 4.into();
+        rows[3][1] = 4.into();
+        assert!(Tree::replace(&rows).is_err());
+    }
+
+    #[test]
+    fn excessive_nesting_attributes_and_unterminated_raw_are_bounded() {
+        assert!(Tree::parse(&"<div>".repeat(49)).is_err());
+        let mut attrs = String::new();
+        for n in 0..65 {
+            attrs.push_str(&format!(" a{n}=yes"));
+        }
+        assert!(Tree::parse(&format!("<p{attrs}>x")).is_err());
+        let t = Tree::parse("<script>secret").unwrap();
+        assert_eq!(t.contents(t.body), "");
+    }
+}

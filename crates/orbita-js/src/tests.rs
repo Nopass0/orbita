@@ -1,0 +1,197 @@
+use super::*;
+
+const TIME: u64 = 1_776_888_222_456;
+
+fn eval(ctx: &mut Realm, code: &str, mode: Mode) -> Result<String, Error> {
+    let mut step = ctx.start(code, mode, TIME);
+    loop {
+        match step {
+            Poll::Ready(result) => return result,
+            Poll::Pending => step = ctx.resume(TIME),
+        }
+    }
+}
+
+#[test]
+fn closures_async_unicode_modules_and_resumption() {
+    fn send<T: Send>() {}
+    send::<Realm>();
+    let mut ctx = Realm::new([4; SEED_BYTES]).unwrap();
+    let started = ctx.start(
+        r#"const result = []; async function step() {
+            const a = await Promise.resolve([2, 3]);
+            result.push("Салют 🌒 " + a.map(x => x ** 3).join(" / "));
+        }
+        step();"#,
+        Mode::Script,
+        TIME,
+    );
+    assert!(matches!(started, Poll::Pending));
+    assert_eq!(
+        ctx.start("1", Mode::Value, TIME),
+        Poll::Ready(Err(Error::Busy))
+    );
+    loop {
+        if let Poll::Ready(v) = ctx.resume(TIME) {
+            v.unwrap();
+            break;
+        }
+    }
+    assert_eq!(
+        eval(&mut ctx, "result[0]", Mode::Value).unwrap(),
+        "Салют 🌒 8 / 27"
+    );
+    let module = "export const doubled = (n) => 2 * n; globalThis.answer = doubled(21);";
+    eval(&mut ctx, module, Mode::Module).unwrap();
+    assert_eq!(eval(&mut ctx, "answer", Mode::Value).unwrap(), "42");
+    assert_eq!(ctx.resume(TIME), Poll::Ready(Err(Error::Idle)));
+}
+
+#[test]
+fn private_globals_clock_fresh_entropy_and_no_host_apis() {
+    let mut a = Realm::new([3; SEED_BYTES]).unwrap();
+    let mut b = Realm::new([5; SEED_BYTES]).unwrap();
+    let first = eval(&mut a, "globalThis.hidden=77; Math.random()", Mode::Value).unwrap();
+    let second = eval(&mut b, "Math.random()", Mode::Value).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(a.store.data().left, 0);
+    assert_eq!(
+        eval(&mut b, "Date.now()", Mode::Value).unwrap(),
+        alloc::format!("{TIME}")
+    );
+    assert_eq!(
+        eval(&mut b, "[typeof hidden,typeof require, typeof os,typeof std,typeof read,typeof process,typeof fetch].join()", Mode::Value).unwrap(),
+        "undefined,undefined,undefined,undefined,undefined,undefined,undefined"
+    );
+    assert_eq!(eval(&mut a, "hidden", Mode::Value).unwrap(), "77");
+}
+
+#[test]
+fn exceptions_and_size_errors_leave_the_page_usable_but_timeout_retires_it() {
+    let mut ctx = Realm::new([9; SEED_BYTES]).unwrap();
+    assert_eq!(
+        ctx.start(&"x".repeat(MESSAGE_BYTES + 1), Mode::Script, TIME),
+        Poll::Ready(Err(Error::Input))
+    );
+    assert!(matches!(
+        eval(&mut ctx, "throw new Error('test')", Mode::Script),
+        Err(Error::Exception(e)) if e.contains("test")
+    ));
+    assert_eq!(eval(&mut ctx, "1+2", Mode::Value).unwrap(), "3");
+    assert!(ctx.start("for(;;) {}", Mode::Script, TIME).is_pending());
+    ctx.remaining = STEP;
+    assert!(ctx.resume(TIME).is_pending());
+    assert_eq!(ctx.resume(TIME), Poll::Ready(Err(Error::Timeout)));
+    assert_eq!(
+        ctx.start("1", Mode::Value, TIME),
+        Poll::Ready(Err(Error::Stopped))
+    );
+}
+
+#[test]
+fn trusted_bootstrap_and_value_messages_handle_a_document_under_the_step_limit() {
+    use alloc::format;
+    let mut ctx = Realm::new([23; SEED_BYTES]).unwrap();
+    assert_eq!(
+        ctx.start("bytes", Mode::Browser, TIME),
+        Poll::Ready(Err(Error::Input))
+    );
+    eval(&mut ctx, "", Mode::Browser).unwrap();
+    let items = (4..=67)
+        .map(|id| format!(r#",[{id},3,"p",[["id","item{id}"]],""]"#))
+        .collect::<String>();
+    let mount = format!(
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]{items}],"https://example.test/",[480,920,true,true,false,"ru"],[],100]"#
+    );
+    eval(&mut ctx, &mount, Mode::Message).unwrap();
+    eval(
+        &mut ctx,
+        r#"
+       const result = document.getElementById("item67");
+       result.addEventListener("click", ev => {
+           ev.preventDefault();
+           result.textContent = "ok";
+       });
+    "#,
+        Mode::Script,
+    )
+    .unwrap();
+    eval(&mut ctx, "[2]", Mode::Message).unwrap();
+    eval(
+        &mut ctx,
+        r#"[3,200,null,null,["click",67,null,null,0,0],null]"#,
+        Mode::Message,
+    )
+    .unwrap();
+    let data = eval(&mut ctx, "__orbita.flush()", Mode::Value).unwrap();
+    assert!(data.contains(r##"[68,67,"#text",[],"ok"]"##));
+    assert!(data.ends_with("[],[],null,true,null,null,0]"));
+}
+
+#[test]
+fn static_dynamic_and_nested_web_modules_resume_with_no_filesystem() {
+    let mut ctx = Realm::new([7; SEED_BYTES]).unwrap();
+    assert_eq!(
+        ctx.start("/local/file.js", Mode::Base, TIME),
+        Poll::Ready(Err(Error::Input))
+    );
+    eval(&mut ctx, "https://example.test/js/app.js", Mode::Base).unwrap();
+    let mut call = ctx.start(
+        r#"
+        import {answer, from} from './lib/main.mjs';
+        globalThis.out=[answer,from,import.meta.url];
+        import('./late.js').then(m=>out.push(m.default));
+    "#,
+        Mode::Module,
+        TIME,
+    );
+    let mut n = 0;
+    loop {
+        if let Poll::Ready(result) = call {
+            result.unwrap();
+            break;
+        }
+        if let Some(url) = ctx.requested_module() {
+            let (expected, body) = match n {
+                0 => (
+                    "https://example.test/js/lib/main.mjs",
+                    "import {n} from '../shared.js'; export let answer=n+1; export let from=import.meta.url;",
+                ),
+                1 => ("https://example.test/js/shared.js", "export const n=41;"),
+                2 => ("https://example.test/js/late.js", "export default 33;"),
+                _ => panic!("extra module {url}"),
+            };
+            assert_eq!(url, expected);
+            assert_eq!(
+                ctx.supply_module("https://elsewhere.test/a.js".into(), "".into()),
+                Err(Error::Input)
+            );
+            ctx.supply_module(expected.into(), body.into()).unwrap();
+            assert_eq!(
+                ctx.supply_module(expected.into(), body.into()),
+                Err(Error::Idle)
+            );
+            n += 1;
+        }
+        call = ctx.resume(TIME);
+    }
+    assert_eq!(n, 3);
+    assert_eq!(
+        eval(&mut ctx, "out.join('|')", Mode::Value).unwrap(),
+        "42|https://example.test/js/lib/main.mjs|https://example.test/js/app.js|33"
+    );
+    for url in [
+        "https://off.test/x.mjs",
+        "http://example.test/x",
+        "std",
+        "file:///a",
+        "/missing.js",
+    ] {
+        let result = eval(&mut ctx, &alloc::format!("import '{url}'"), Mode::Module);
+        assert!(
+            matches!(result, Err(Error::Exception(_))),
+            "{url}: {result:?}"
+        );
+    }
+    assert_eq!(eval(&mut ctx, "2+2", Mode::Value).unwrap(), "4");
+}

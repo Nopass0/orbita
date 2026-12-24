@@ -88,11 +88,39 @@ class Phone:
         raise TimeoutError(f"phone did not reach {name}")
 
 
+def indicator(data):
+    """Only count white pixels in the designated home indicator band."""
+    return sum(data[3*(WIDTH*y+x):3*(WIDTH*y+x)+3] == b"\xff\xff\xff"
+               for y in range(1008, 1035) for x in range(139, 341))
+
+
+def developer_page(phone, *, enable=False, prefix=""):
+    """Navigate by touch. Exercise both the index and persisted switches."""
+    phone.tap(294, 924)
+    phone.settle()
+    settings = phone.frame(prefix + "settings")
+    phone.tap(173, 782)
+    phone.settle()
+    dev = phone.frame(prefix + "developer", lambda f: fraction(f, settings, (40, 139, 440, 504), 28) > 0.10)
+    if not enable:
+        return dev
+    phone.tap(405, 195)
+    phone.settle()
+    return phone.frame(prefix + "developer-on",
+                       lambda f: fraction(f, dev, (381, 164, 457, 226)) > 0.10)
+
+
 def exercise(qmp, out, root, _verifier):
     phone = Phone(qmp, out, root)
     # Width/height and both status regions are sampled on the actual scanout.
     home = phone.frame("home", lambda f: contrast(f, CLOCK) >= 70 and contrast(f, RIGHT) >= 45
-                       and contrast(f, (130, 1016, 349, 1033)) in range(210, 820))
+                       and indicator(f) == 0)
+    phone.move(243, 1027)
+    phone.button(True)
+    phone.move(242, 1001)
+    phone.frame("handle", lambda f: 240 <= indicator(f) <= 720)
+    phone.button(False)
+    phone.frame("faded", lambda f: indicator(f) == 0 and fraction(f, home, GRID) < 0.02)
     phone.tap(74, 337)
     phone.settle()
     page = phone.frame("browser", lambda f: fraction(f, home, GRID) > 0.50
@@ -106,7 +134,8 @@ def exercise(qmp, out, root, _verifier):
     about = phone.frame("about", lambda f: fraction(f, home, GRID) > 0.5 and fraction(f, page, GRID) > 0.07)
     phone.swipe(250, 1024, 248, 630)
     phone.frame("return", lambda f: fraction(f, home, GRID) < 0.02)
-    phone.tap(407, 479)
+    developer_page(phone, enable=True)
+    phone.tap(175, 298)
     phone.settle()
     terminal = phone.frame("terminal", lambda f: fraction(f, home, GRID) > 0.5 and fraction(f, about, GRID) > 0.05)
     # Hold the pointer part-way down. The changing seam must follow it

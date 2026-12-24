@@ -1,5 +1,9 @@
 //! Bounded, immutable image snapshots. Rotation and export work from the
 //! exact displayed pixels, even if the underlying file was replaced.
+#[cfg(all(test,feature="system"))]
+pub(crate) use animation::test_gif;
+mod animation;
+pub(crate) use animation::{Animation,web_motion};
 mod decode;
 mod exif;
 mod legacy;
@@ -30,9 +34,23 @@ pub struct Picture {
     pub(crate) turns: u8,
     // A reusable decoded snapshot must have come from the same inode and generation.
     pub(crate) stamp: Option<(u64, u64)>,
+    pub(crate) motion: Option<Animation>,
 }
 
 impl BitmapWallpaper {
+    fn histogram(&self)->[u32;64] {
+        let mut histogram = [0; 64];
+        for &pixel in &self.pixels {
+            let [a, r, g, b] = pixel.to_be_bytes();
+            if a != 0 {
+                // Approximate Rec.709 luma. Samples are premultiplied.
+                let y = 54 * r as usize + 183 * g as usize + 19 * b as usize;
+                histogram[y >> 10] += 1;
+            }
+        }
+        histogram
+    }
+
     fn oriented(self, transform: u16) -> Self {
         if !(2..=8).contains(&transform) {
             return self;
@@ -69,7 +87,30 @@ impl BitmapWallpaper {
         }
     }
 
-    fn small(&self) -> Self {
+    /// Accept a frame produced by the native 8-bit video converter.
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    pub(crate) fn video(width: usize, height: usize, pixels: Vec<u32>) -> Option<Self> {
+        if area(width, height)? != pixels.len() { return None; }
+        Some(Self { width, height, pixels, opaque: true })
+    }
+
+    /// Aspect-preserving gallery card. A slot never stores more than
+    /// 32 Ki pixels even for a square source, or more than 240 on one
+    /// side. A phone can crop the same card differently from a desktop.
+    pub(crate) fn library_card(&self, identity:usize) -> crate::system::Thumbnail {
+        let (w,h) = self.dimensions();
+        let scale = (240.0 / w.max(h) as f32)
+            .min(libm::sqrtf(32768.0 / (w*h) as f32)).min(1.);
+        let width = ((w as f32*scale) as usize).max(1);
+        let height = ((h as f32*scale) as usize).max(1);
+        let mut pixels = vec![0; width*height];
+        self.fill_cover(&mut pixels, width,height);
+        let card = Self {width,height,pixels,opaque:self.opaque};
+        // Do not alias the 96 × 60 Explorer card or full image in an atlas.
+        (identity ^ 0x6477_3027, Arc::new(card))
+    }
+
+    pub(crate) fn small(&self) -> Self {
         let mut pixels = vec![0; 96 * 60];
         self.fill_cover(&mut pixels, 96, 60);
         Self {
@@ -85,15 +126,7 @@ impl Picture {
     fn load(bytes: &[u8], tga: bool) -> Option<Self> {
         let (image, camera, kind) = decode::source(bytes, tga)?;
         let image = image.oriented(camera.orientation);
-        let mut histogram = [0; 64];
-        for &pixel in &image.pixels {
-            let [a, r, g, b] = pixel.to_be_bytes();
-            if a != 0 {
-                // Approximate Rec.709 luma. Samples are premultiplied.
-                let y = 54 * r as usize + 183 * g as usize + 19 * b as usize;
-                histogram[y >> 10] += 1;
-            }
-        }
+        let histogram = image.histogram();
         Some(Self {
             image: Arc::new(image),
             kind,
@@ -102,6 +135,7 @@ impl Picture {
             key: crc32(bytes) as usize,
             turns: 0,
             stamp: None,
+            motion: None,
             histogram,
         })
     }
@@ -110,6 +144,11 @@ impl Picture {
         self.key ^ (self.turns as usize).wrapping_mul(0x9e37_79b1)
     }
 
+    pub(crate) fn library_card(&self) -> crate::system::Thumbnail {
+        self.image.library_card(self.identity())
+    }
+
+    #[cfg(test)]
     pub(crate) fn card(&self) -> crate::system::Thumbnail {
         (self.identity(), Arc::new(self.image.small()))
     }
@@ -125,6 +164,12 @@ pub enum Task {
         /// Return only a small thumbnail.
         small: bool,
     },
+    /// Decode a small animated GIF or WebP for a foreground viewer,
+    /// falling back to its initial still frame outside the motion budget.
+    Motion(alloc::string::String),
+    /// Inspect a movie in the library. The worker decodes its first
+    /// frame, then releases both the source bytes and decoder state.
+    Poster(alloc::string::String),
     /// An immutable image shipped with the operating system.
     Included {
         /// Original or preview bytes embedded at build time.
@@ -144,6 +189,8 @@ pub enum Output {
     Picture(Arc<Picture>),
     /// Gallery or filmstrip thumbnail.
     Card(crate::system::Thumbnail),
+    /// A small image and the movie's presentation duration in seconds.
+    Poster(crate::system::Thumbnail, f64),
     /// Encoded PNG snapshot.
     Png(Vec<u8>),
 }
@@ -159,7 +206,7 @@ impl Task {
     /// Copy at most one bounded snapshot on the filesystem's owning CPU.
     pub fn snapshot(self, sys: &mut (impl crate::system::SystemPort + ?Sized)) -> Option<Work> {
         let (file, stamp) = match &self {
-            Self::Open { path, .. } => (
+            Self::Open { path, .. } | Self::Poster(path) | Self::Motion(path) => (
                 Some(sys.read_limited(path, MAX_FILE)?),
                 sys.file_stamp(path),
             ),
@@ -171,6 +218,13 @@ impl Task {
             stamp,
         })
     }
+}
+
+/// Decode an immutable web resource with a page-specific pixel budget.
+/// Each codec checks dimensions before allocating the output buffer.
+pub(crate) fn web_photo(bytes: &[u8], max_pixels: usize) -> Option<crate::system::Thumbnail> {
+    let (image, camera, _) = decode::web(bytes, max_pixels)?;
+    Some((crc32(bytes) as usize, Arc::new(image.oriented(camera.orientation))))
 }
 
 pub(crate) fn decode_card(bytes: &[u8], tga: bool) -> Option<crate::system::Thumbnail> {
@@ -192,6 +246,16 @@ impl Work {
                 path.rsplit_once('.')
                     .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tga")),
             ),
+            Task::Motion(_) => {
+                let bytes=self.file.as_deref()?;
+                let mut picture = Picture::animated(bytes).or_else(||Picture::load(bytes,false))?;
+                picture.stamp=self.stamp;
+                return Some(Output::Picture(Arc::new(picture)));
+            }
+            Task::Poster(_) => {
+                let (thumb, duration) = crate::apps::video::poster(self.file?)?;
+                return Some(Output::Poster(thumb, duration));
+            }
             Task::Included { bytes, small } => (bytes, small, false),
             Task::Rotate(source, clockwise) => {
                 return Some(Output::Picture(Arc::new(source.rotated(clockwise))));
@@ -199,7 +263,10 @@ impl Work {
             Task::Export(source) => return Some(Output::Png(source.encode()?)),
         };
         if small {
-            decode_card(bytes, tga).map(Output::Card)
+            if bytes.len() > MAX_FILE { return None; }
+            let (image, camera, _) = decode::source(bytes, tga)?;
+            let card = image.oriented(camera.orientation).library_card(crc32(bytes) as usize);
+            Some(Output::Card(card))
         } else {
             let mut picture = Picture::load(bytes, tga)?;
             picture.stamp = self.stamp;
@@ -214,6 +281,7 @@ impl Picture {
             image: Arc::new(self.image.transformed(if clockwise { 6 } else { 8 })),
             key: self.key,
             stamp: self.stamp,
+            motion: None,
             kind: self.kind,
             bytes: self.bytes,
             histogram: self.histogram,
@@ -223,12 +291,18 @@ impl Picture {
     }
 
     fn encode(&self) -> Option<Vec<u8>> {
-        let (w, h) = self.image.dimensions();
-        let opaque = self.image.opaque;
+        self.image.encode_png()
+    }
+}
+
+impl BitmapWallpaper {
+    pub(crate) fn encode_png(&self) -> Option<Vec<u8>> {
+        let (w, h) = self.dimensions();
+        let opaque = self.opaque;
         let mut buf = Vec::new();
         buf.try_reserve_exact(w * h * if opaque { 3 } else { 4 })
             .ok()?;
-        for pixel in &self.image.pixels {
+        for pixel in &self.pixels {
             let [a, r, g, b] = pixel.to_be_bytes();
             if opaque {
                 buf.extend([r, g, b]);

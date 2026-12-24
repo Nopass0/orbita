@@ -1,10 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#3FC3FF" data-night="#313338"/><stop offset="1" stop-color="#0278FC" data-night="#18191D"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#48BDFF" data-night="#213146"/><stop offset="1" stop-color="#0156F7" data-night="#0A111E"/></linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#A2F1FF"/>
+      <stop offset="1.000" stop-color="#E8F6FF" data-night="#138CFF"/>
+    </linearGradient>
+    <linearGradient id="meridian" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#85D9FE"/>
+      <stop offset="1.000" stop-color="#9AD1FF" data-night="#249CFF"/>
+    </linearGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <g fill="none" stroke="#FFFFFF" data-night="#4BAFFF" stroke-width="12" stroke-linecap="round">
-    <path d="M18 48q46-38 92 0M34 65q30-25 60 0M50 82q14-12 28 0"/>
+  <g fill="none">
+    <circle cx="64" cy="64" r="43" stroke="url(#edge)" stroke-width="6"/>
+    <ellipse cx="64" cy="64" rx="19" ry="43" stroke="url(#meridian)" stroke-width="4.5"/>
+    <path stroke="url(#meridian)" stroke-width="4.5" d="M25 46Q64 60 103 46M25 82Q64 68 103 82"/>
   </g>
-  <circle cx="64" cy="98" r="8" fill="#FFFFFF" data-night="#4BAFFF"/>
 </svg>

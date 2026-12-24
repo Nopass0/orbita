@@ -1,0 +1,24 @@
+:root {
+  --surface-dark: #111725;
+  --surface-light: #F6F9FF;
+  --avatar-dark: #5C84FF;
+  --avatar-light: #2961D6;
+  --key-dark: #232D33;
+  --key-light: #F3F8FF;
+  --key-size: 76px;
+  --key-radius: 50%;
+  --key-gap: 15px;
+  --digit-size: 32px;
+  --clock-size: 112px;
+  --avatar-size: 82px;
+  --card-width: 392px;
+  --card-radius: 36px;
+  --card-opacity: 72%;
+  --field-radius: 20px;
+  --cover-shade: 26%;
+  --cover-top: 16%;
+  --controls-height: 54px;
+  --option-height: 62px;
+  --option-gap: 10px;
+  --transition-ms: 330;
+}

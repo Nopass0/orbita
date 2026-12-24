@@ -16,6 +16,8 @@ pub(super) struct Preferences {
     pub engine: usize,
     pub record: bool,
     pub shortcuts: bool,
+    pub scripts: bool,
+    pub images: bool,
 }
 
 impl Default for Preferences {
@@ -26,13 +28,15 @@ impl Default for Preferences {
             engine: 0,
             record: true,
             shortcuts: true,
+            scripts: true,
+            images: true,
         }
     }
 }
 
 impl Preferences {
     pub fn read(sys: &mut dyn SystemPort) -> Self {
-        let Some(bytes) = sys.read_limited(PREFS, 6) else {
+        let Some(bytes) = sys.read_limited(PREFS, 7) else {
             return Self::default();
         };
         match bytes[..] {
@@ -42,19 +46,26 @@ impl Preferences {
                 ..Self::default()
             },
             [
-                2,
+                version @ 2..=3,
                 zoom,
                 css @ 0..=1,
                 engine @ 0..=3,
                 record @ 0..=1,
                 shortcuts @ 0..=1,
-            ] if LEVELS.contains(&(zoom as u16)) => Self {
-                zoom: zoom.into(),
-                css: css != 0,
-                engine: engine.into(),
-                record: record != 0,
-                shortcuts: shortcuts != 0,
-            },
+                ref options @ ..,
+            ] if LEVELS.contains(&(zoom as u16))
+                && matches!((version, options), (2, []) | (3, [0..=3])) =>
+            {
+                Self {
+                    zoom: zoom.into(),
+                    css: css != 0,
+                    engine: engine.into(),
+                    record: record != 0,
+                    shortcuts: shortcuts != 0,
+                    scripts: options.first().is_none_or(|v| v & 1 != 0),
+                    images: options.first().is_none_or(|v| v & 2 != 0),
+                }
+            }
             _ => Self::default(),
         }
     }
@@ -63,12 +74,13 @@ impl Preferences {
         sys.write_file(
             PREFS,
             &[
-                2,
+                3,
                 self.zoom as u8,
                 self.css as u8,
                 self.engine as u8,
                 self.record as u8,
                 self.shortcuts as u8,
+                self.scripts as u8 | ((self.images as u8) << 1),
             ],
         )
     }
@@ -189,15 +201,17 @@ impl Tab {
     }
 
     pub(super) fn apply_preferences(&mut self, next: Preferences) {
-        let reflow = self.prefs.css != next.css;
+        let reflow = self.prefs.css != next.css
+            || self.prefs.scripts != next.scripts
+            || self.prefs.images != next.images;
         self.prefs = next;
         if reflow
             && self
                 .source
                 .as_ref()
-                .is_some_and(|s| s.kind == super::Media::Html)
+                .is_some_and(|s| matches!(s.kind, super::Media::Html | super::Media::Preview(_)))
         {
-            self.problem = self.parse().err();
+            self.retune = true;
         }
     }
 
@@ -279,6 +293,33 @@ mod tests {
         assert_eq!(tab.prefs, original);
         assert!(tab.downloads.is_empty());
         assert!(remember(&mut sys, SAVED, "/home/user/x").is_err());
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn v2_upgrades_without_losing_search_and_media_flags_roundtrip() {
+        let mut sys = DemoSystem::boxed();
+        sys.write_file(PREFS, &[2, 150, 0, 2, 0, 1]).unwrap();
+        let mut p = Preferences::read(sys.as_mut());
+        assert_eq!(
+            (p.zoom, p.css, p.engine, p.record, p.shortcuts),
+            (150, false, 2, false, true)
+        );
+        assert!(p.scripts && p.images);
+        for bits in 0..4 {
+            p.scripts = bits & 1 != 0;
+            p.images = bits & 2 != 0;
+            p.save(sys.as_mut()).unwrap();
+            assert_eq!(Preferences::read(sys.as_mut()), p);
+        }
+        for broken in [
+            &[3, 80, 1, 0, 0, 1, 4][..],
+            &[3, 80, 1, 0, 0, 1],
+            &[2, 80, 1, 0, 0, 1, 1],
+        ] {
+            sys.write_file(PREFS, broken).unwrap();
+            assert_eq!(Preferences::read(sys.as_mut()), Preferences::default());
+        }
     }
 
     #[cfg(feature = "system")]

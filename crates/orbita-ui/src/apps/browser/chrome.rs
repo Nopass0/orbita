@@ -5,7 +5,7 @@ use crate::{
     anim::Ease,
     apps::AppCx,
     geom::{Rect, Vec2},
-    gfx::Paint,
+    gfx::{Paint, Shadow},
     icons::Icon,
     tokens::motion,
     ui::{CursorKind, MenuItem, Ui, id2},
@@ -64,6 +64,21 @@ pub(super) fn panel_for(action: &str) -> Option<Panel> {
     })
 }
 
+/// Give adjacent controls one captured backdrop. Only trusted native
+/// controls can occupy this band, even when the current page is transparent.
+fn shell_button(ui: &mut Ui, r: Rect, radius: f32, fill: crate::Color, glass: bool) {
+    if glass {
+        ui.p.shadow(
+            r,
+            radius,
+            Shadow::new(0., 2., 9., -2., crate::Color::BLACK.fade(0.16)),
+        );
+        ui.lens(r, radius, fill.fade(0.71));
+    } else {
+        ui.p.rect(r, radius, Paint::Solid(fill));
+    }
+}
+
 impl Tab {
     fn description(&self, action: &str) -> (&'static str, Icon, &'static str, bool) {
         let back = self.panel != Panel::Page || self.current > 0;
@@ -80,7 +95,7 @@ impl Tab {
         };
         let key = match action {
             "bookmark" if self.bookmarks.iter().any(|v| v == self.url()) => "unpin",
-            "refresh" if self.pending.is_some() => "stop",
+            "refresh" if self.is_loading() => "stop",
             _ => action,
         };
         let (title, glyph, key) = label(self.language, key);
@@ -160,6 +175,34 @@ impl Tab {
             line = edit;
         }
         let l = self.language;
+        if !focused
+            && let Some(fault) = self.session.fault
+            && line.w > 115.
+        {
+            use super::script::Fault;
+            let (remaining, notice) = line.split_right(24.);
+            ui.icon(Icon::IInfo, notice.center_box(16., 16.), t.ink_muted);
+            if ui.hovering(notice) {
+                let status = match fault {
+                    Fault::Entropy => l.text(
+                        "Для JavaScript нужен системный источник случайных чисел",
+                        "JavaScript needs system entropy",
+                    ),
+                    Fault::Capacity => l.text(
+                        "Достигнут предел памяти для JavaScript",
+                        "JavaScript memory limit reached",
+                    ),
+                    Fault::Timeout => {
+                        l.text("Долгий сценарий остановлен", "Long-running script stopped")
+                    }
+                    Fault::Engine | Fault::Message => {
+                        l.text("Сценарий остановлен", "Page script stopped")
+                    }
+                };
+                ui.show_tooltip(status, notice);
+            }
+            line = remaining;
+        }
         // Never display a stale, unsubmitted draft as the current web origin.
         // Show the complete unabridged URL for editing.
         if !focused && self.url() != location::HOME {
@@ -218,13 +261,35 @@ impl Tab {
         } else {
             body.split_top(h)
         };
-        ui.p.rect(bar, 0., Paint::Solid(d.bar.color(t)));
-        let edge = if bottom { bar.y } else { bar.bottom() - 1. };
-        ui.p.rect(
-            Rect::new(bar.x, edge, bar.w, 1.),
-            0.,
-            Paint::Solid(t.stroke_subtle),
-        );
+        let floating = phone && d.toolbar_glass;
+        if floating {
+            // Keep the OS navigation edge seamless. Leave a visible gap
+            // between the three lenses, with no enclosing rectangular bezel.
+            let edge = d.surface.color(t);
+            let tint = if self.url() == location::HOME && d.background == 0 {
+                d.paper.color(t).mix(t.amb_indigo, 0.13)
+            } else {
+                d.bar.color(t)
+            };
+            ui.p.rect(
+                bar,
+                0.,
+                Paint::linear(if bottom { 180. } else { 0. }, tint, edge),
+            );
+            ui.p.fresh_lenses();
+        } else {
+            if d.toolbar_glass {
+                ui.lens(bar, 0., d.bar.color(t).fade(0.92));
+            } else {
+                ui.p.rect(bar, 0., Paint::Solid(d.bar.color(t)));
+            }
+            let edge = if bottom { bar.y } else { bar.bottom() - 1. };
+            ui.p.rect(
+                Rect::new(bar.x, edge, bar.w, 1.),
+                0.,
+                Paint::Solid(t.stroke_subtle),
+            );
+        }
         let mut selected = ui
             .take_popup_result(owner)
             .and_then(|i| d.menu.iter().nth(i))
@@ -262,8 +327,16 @@ impl Tab {
         } else {
             (h - 14.).clamp(32., 40.)
         };
-        let slot = ((line.w - 94.) / (len - 1) as f32)
-            .clamp(18., if phone { size + 5. } else { size + 1. });
+        let slot = ((line.w - 94.) / (len - 1) as f32).clamp(
+            18.,
+            if floating {
+                size + 9.
+            } else if phone {
+                size + 5.
+            } else {
+                size + 1.
+            },
+        );
         let mut row = line.center_box(line.w, size);
         let flex = (line.w - slot * (len as f32 - 1.)).max(1.);
         // Phone buttons adjacent to the field share its rounded surface.
@@ -284,16 +357,19 @@ impl Tab {
             );
             let r = field.inset_xy(2., 0.);
             let radius = d.address_radius.min(row.h * 0.5);
-            ui.p.rect(r, radius, Paint::Solid(d.address.color(t)));
+            let focus = ui.anim(
+                id2(address, 0x260),
+                if editing { 1. } else { 0. },
+                motion::FAST,
+                Ease::Soft,
+            );
+            let fill = d.address.color(t).mix(t.accent, focus * 0.06);
+            shell_button(ui, r, radius, fill, floating);
             ui.p.stroke_rect(
                 r,
                 radius,
-                if editing { 1.6 } else { 1. },
-                if editing {
-                    t.focus_ring
-                } else {
-                    t.stroke_default
-                },
+                1. + focus * 0.6,
+                t.stroke_default.mix(t.focus_ring, focus),
             );
         }
         for (i, &name) in commands[..len].iter().enumerate() {
@@ -313,6 +389,16 @@ impl Tab {
             let (title, icon, _, enabled) = self.description(name);
             let id = id2(scope, 200 + i as u64);
             let button = r.center_box(r.w.min(size), size);
+            let pressed = ui.anim(
+                id2(id, 0x26a),
+                if enabled && ui.active == Some(id) {
+                    1.
+                } else {
+                    0.
+                },
+                motion::FAST,
+                Ease::Soft,
+            );
             let hover = enabled && ui.hovering(button);
             let k = ui.hover_t(id, hover);
             let selected_panel = panel_for(name) == Some(self.panel);
@@ -323,6 +409,7 @@ impl Tab {
                 } else {
                     button.inset(1.)
                 };
+                let bounds = bounds.inset(1.65 * pressed);
                 let radius = if phone { size / 2. } else { 9. };
                 let fill = if selected_panel {
                     t.accent_soft
@@ -331,7 +418,13 @@ impl Tab {
                 } else {
                     d.bar.color(t)
                 };
-                ui.p.rect(bounds, radius, Paint::Solid(fill.mix(t.ink, 0.075 * k)));
+                shell_button(
+                    ui,
+                    bounds,
+                    radius,
+                    fill.mix(t.ink, 0.075 * k + 0.1 * pressed),
+                    floating && circle,
+                );
                 if circle {
                     ui.p.stroke_rect(bounds, radius, 1., t.stroke_default);
                 }
@@ -341,7 +434,7 @@ impl Tab {
             } else {
                 icon
             };
-            let sz = (d.icon + if phone { 2. } else { 0. }).min(r.w - 3.);
+            let sz = (d.icon + if phone { 2. } else { 0. }).min(r.w - 3.) * (1. - 0.115 * pressed);
             let color = if !enabled {
                 t.ink_faint.fade(0.57)
             } else if glyph == Icon::IStarSolid || selected_panel || name == "go" {
@@ -372,9 +465,11 @@ impl Tab {
         if retain_edit {
             ui.focus = Some(address);
         }
-        if let Some(job) = &self.pending {
-            let (x, w) = if let Some(n) = job.total.filter(|&n| n > 0) {
-                (0., (job.received as f32 / n as f32).clamp(0.02, 1.))
+        if self.is_loading() {
+            let (x, w) = if let Some((_, n, Some(total))) =
+                self.transfer().filter(|(_, _, v)| v.is_some_and(|n| n > 0))
+            {
+                (0., (n as f32 / total as f32).clamp(0.02, 1.))
             } else {
                 let p = if ui.look.animations {
                     ui.anims.mark_active();
@@ -387,9 +482,13 @@ impl Tab {
             ui.p.rect(
                 Rect::new(
                     bar.x + bar.w * x,
-                    if bottom { bar.y } else { bar.bottom() - 2. },
+                    if bottom {
+                        bar.y
+                    } else {
+                        bar.bottom() - d.progress_height
+                    },
                     bar.w * w,
-                    2.,
+                    d.progress_height,
                 ),
                 1.,
                 Paint::Solid(t.accent_line),

@@ -1,7 +1,10 @@
 //! A bounded RIFF/AVI reader for one independently decodable MJPEG stream.
 //! The index is built from actual movi chunks, never the untrusted idx1
 //! table, declared frame count, or suggested buffer size.
-use super::{AudioTrack, Error, pcm::Pcm};
+use super::{
+    AudioTrack, Error,
+    pcm::{Pcm, Sound},
+};
 use crate::{
     gfx::bitmap::BitmapWallpaper,
     system::{SystemPort, parent_path},
@@ -11,13 +14,18 @@ use core::ops::Range;
 
 pub(super) const DEMO: &[u8] = include_bytes!("spiral.avi");
 const MAX_FILE: usize = 8 * 1024 * 1024;
-const MAX_FRAME: usize = 1024 * 1024;
-const MAX_FRAMES: usize = 4096;
+pub(super) const MAX_FRAME: usize = 1024 * 1024;
+pub(super) const MAX_FRAMES: usize = 4096;
 
+#[derive(Clone)]
 pub(super) struct Movie {
-    data: Arc<Cow<'static, [u8]>>,
-    audio: Option<Arc<Pcm>>,
-    frames: Vec<Range<usize>>,
+    pub(super) data: Arc<Cow<'static, [u8]>>,
+    pub(super) audio: Option<Sound>,
+    pub(super) frames: Arc<[Range<usize>]>,
+    // An optional display timeline, with a sentinel at the duration.
+    pub(super) timeline: Option<Arc<[f64]>>,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    pub(super) avc: Option<Arc<super::avc::Config>>,
     pub(super) fps: f64,
     pub(super) width: usize,
     pub(super) height: usize,
@@ -202,10 +210,10 @@ impl Movie {
         if data.len() > MAX_FILE {
             return Err(Error::Limit);
         }
-        if &four(&data, 0)? != b"RIFF"
-            || &four(&data, 8)? != b"AVI "
-            || number(&data, 4)? != data.len() - 8
-        {
+        if &four(&data, 0)? != b"RIFF" {
+            return super::mp4::parse(data);
+        }
+        if &four(&data, 8)? != b"AVI " || number(&data, 4)? != data.len() - 8 {
             return Err(Error::Format);
         }
         let mut top = 12..data.len();
@@ -245,8 +253,11 @@ impl Movie {
         }
         Ok(Self {
             data: Arc::new(data),
-            audio: audio.filter(Pcm::ready).map(Arc::new),
-            frames,
+            audio: audio.filter(Pcm::ready).map(|v| Sound::Pcm(Arc::new(v))),
+            frames: frames.into(),
+            timeline: None,
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            avc: None,
             width,
             height,
             fps,
@@ -254,11 +265,31 @@ impl Movie {
     }
 
     pub(super) fn has_audio(&self) -> bool {
-        self.audio.is_some()
+        match &self.audio {
+            Some(Sound::Pcm(_)) => true,
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Some(Sound::Aac(track)) => track.playable(),
+            None => false,
+        }
+    }
+
+    pub(super) fn audio_description(&self) -> &'static str {
+        match &self.audio {
+            Some(Sound::Pcm(_)) => " + PCM",
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Some(Sound::Aac(track)) => {
+                if track.playable() {
+                    " + AAC"
+                } else {
+                    " · AAC ⚠"
+                }
+            }
+            None => "",
+        }
     }
 
     pub(super) fn track(&self, position: f64, speed: f64) -> Option<AudioTrack> {
-        Some(AudioTrack::new(
+        Some(AudioTrack::from_sound(
             self.audio.clone()?,
             self.data.clone(),
             position,
@@ -268,14 +299,41 @@ impl Movie {
     }
 
     pub(super) fn duration(&self) -> f64 {
-        self.frames.len() as f64 / self.fps
+        self.time(self.frames.len())
+    }
+
+    pub(super) fn time(&self, index: usize) -> f64 {
+        self.timeline
+            .as_ref()
+            .and_then(|t| t.get(index))
+            .copied()
+            .unwrap_or(index as f64 / self.fps)
     }
 
     pub(super) fn at(&self, seconds: f64) -> usize {
-        ((seconds * self.fps + 1e-8) as usize).min(self.frames.len() - 1)
+        let index = if let Some(starts) = &self.timeline {
+            starts
+                .partition_point(|s| *s <= seconds + 1e-9)
+                .saturating_sub(1)
+        } else {
+            (seconds * self.fps + 1e-8) as usize
+        };
+        index.min(self.frames.len() - 1)
+    }
+
+    pub(super) fn codec(&self) -> &'static str {
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if self.avc.is_some() {
+            return "H.264";
+        }
+        "MJPEG"
     }
 
     pub(super) fn jpeg(&self, index: usize) -> Option<&[u8]> {
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if self.avc.is_some() {
+            return None;
+        }
         self.data.get(self.frames.get(index)?.clone())
     }
 

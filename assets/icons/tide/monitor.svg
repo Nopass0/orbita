@@ -1,8 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#222832" data-night="#313338"/><stop offset="1" stop-color="#111319" data-night="#18191D"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#253844" data-night="#203640"/><stop offset="1" stop-color="#0A111D" data-night="#0B1016"/></linearGradient>
+    <linearGradient id="under" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#18EF88" data-night="#56EDE2" stop-opacity=".47"/>
+      <stop offset="1.000" stop-color="#0CEA9B" data-night="#17E4B5" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="graph" x2="1" y2="0">
+      <stop offset="0.000" stop-color="#26E7A4" data-night="#63E3FF"/>
+      <stop offset="0.500" stop-color="#52FA9C" data-night="#46FA9E"/>
+      <stop offset="1.000" stop-color="#A0FF64" data-night="#ABFFC3"/>
+    </linearGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <path stroke="#45E789" data-night="#56F1A2" fill="none" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" d="M14 68h19l11-36 20 66 14-51 10 21h15"/>
-  <circle fill="#95FBD4" data-night="#94FDF7" cx="106" cy="68" r="7"/>
+  <g stroke="#8496B5" data-night="#768BB6" stroke-width="1.2" fill="none" opacity=".42">
+    <path d="M25 29h78M18 47h92M18 65h92M18 83h92M25 101h78M27 26v79M46 22v84M65 22v84M84 22v84M103 26v79"/>
+  </g>
+  <path d="M16 69h16l12-36 19 62 14-49 9 22h25v37H16Z" fill="url(#under)"/>
+  <path stroke="url(#graph)" stroke-width="6.3" fill="none" stroke-linecap="round" stroke-linejoin="round" d="M16 69h16l12-36 19 62 14-49 9 22h25"/>
+  <circle cx="108" cy="68" r="4.5" fill="#CBFFDE" data-night="#B8F5FE"/>
 </svg>

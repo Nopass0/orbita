@@ -1,0 +1,170 @@
+//! Finite fMP4 HLS playlists. The browser resolves references relative to
+//! the playlist and applies its usual origin and byte limits to each GET.
+//! Parsing never performs I/O or grants access to the local filesystem.
+use alloc::{string::String, vec::Vec};
+
+const SEGMENTS: usize = 16;
+const MAX_SECONDS: f64 = 600.;
+
+/// The first entry is the initialization section. Concatenate it and the
+/// remaining segments in order before validating the movie as a whole.
+pub(crate) struct Manifest {
+    pub(crate) parts: Vec<String>,
+}
+
+fn reference(value: &str) -> Option<String> {
+    if value.is_empty()
+        || value.len() > 2048
+        || value.contains(['\\', '"', '#', '{', '}'])
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    Some(String::from(value))
+}
+
+fn seconds(extinf: &str) -> Option<f64> {
+    let (n, _) = extinf.split_once(',')?;
+    if n.len() > 16 || !n.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let value: f64 = n.parse().ok()?;
+    (value > 0. && value <= MAX_SECONDS).then_some(value)
+}
+
+impl Manifest {
+    /// Accept a complete media playlist with one local initialization
+    /// section. Reject unknown EXT directives, including any encryption,
+    /// byte-range, discontinuity and alternate rendition directives.
+    pub(crate) fn parse(input: &[u8]) -> Option<Self> {
+        if input.len() > 32 * 1024 {
+            return None;
+        }
+        let mut lines = core::str::from_utf8(input).ok()?.lines();
+        if lines.next()? != "#EXTM3U" {
+            return None;
+        }
+        let mut parts = Vec::new();
+        let mut total = 0.;
+        let mut ended = false;
+        let mut pending = false;
+        let mut target = None;
+        for line in lines {
+            if line.is_empty() || (line.starts_with('#') && !line.starts_with("#EXT")) {
+                continue;
+            }
+            if ended || line.len() > 2304 || line.chars().any(char::is_control) {
+                return None;
+            }
+            if let Some(map) = line.strip_prefix("#EXT-X-MAP:URI=\"") {
+                if !parts.is_empty() || pending {
+                    return None;
+                }
+                parts.push(reference(map.strip_suffix('"')?)?);
+            } else if let Some(time) = line.strip_prefix("#EXTINF:") {
+                if parts.is_empty() || pending || parts.len() > SEGMENTS {
+                    return None;
+                }
+                let duration = seconds(time)?;
+                if duration >= target? as f64 + 0.5 {
+                    return None;
+                }
+                total += duration;
+                if total > MAX_SECONDS {
+                    return None;
+                }
+                pending = true;
+            } else if line == "#EXT-X-ENDLIST" {
+                if pending || parts.len() < 2 {
+                    return None;
+                }
+                ended = true;
+            } else if let Some(value) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
+                let n = value.parse::<u32>().ok()?;
+                if !(1..=600).contains(&n) || target.replace(n).is_some() {
+                    return None;
+                }
+            } else if let Some(version) = line.strip_prefix("#EXT-X-VERSION:") {
+                version.parse::<u16>().ok()?;
+            } else if let Some(sequence) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+                sequence.parse::<u64>().ok()?;
+            } else if matches!(
+                line,
+                "#EXT-X-INDEPENDENT-SEGMENTS" | "#EXT-X-PLAYLIST-TYPE:VOD"
+            ) {
+                continue;
+            } else if !line.starts_with('#') && pending {
+                parts.push(reference(line)?);
+                pending = false;
+            } else {
+                return None;
+            }
+        }
+        ended.then_some(Self { parts })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = include_str!("fixtures/hls/chart.m3u8");
+
+    #[test]
+    fn preserves_order_and_query_without_fetching() {
+        let list = LIST
+            .replace('\n', "\r\n")
+            .replace("part1.m4s", "/v/part1.m4s?p=1");
+        let parsed = Manifest::parse(list.as_bytes()).unwrap();
+        assert_eq!(parsed.parts, ["init.mp4", "part0.m4s", "/v/part1.m4s?p=1"]);
+    }
+
+    #[test]
+    fn unsupported_streams_and_bad_orders_are_rejected_as_a_whole() {
+        for directive in [
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"k\"",
+            "#EXT-X-SESSION-KEY:METHOD=NONE",
+            "#EXT-X-MAP:URI=\"init2\"",
+            "#EXT-X-DISCONTINUITY",
+            "#EXT-X-BYTERANGE:200@0",
+            "#EXT-X-STREAM-INF:BANDWIDTH=1",
+            "#EXT-X-PART:DURATION=1,URI=\"x\"",
+            "#EXT-X-ENDLIST",
+            "orphan.m4s",
+        ] {
+            let list = LIST.replace("part1.m4s", &alloc::format!("{directive}\npart1.m4s"));
+            assert!(Manifest::parse(list.as_bytes()).is_none(), "{directive}");
+        }
+        for (before, after) in [
+            ("#EXT-X-ENDLIST", ""),
+            ("#EXT-X-MAP:URI=\"init.mp4\"", ""),
+            ("init.mp4\"", "init.mp4\",BYTERANGE=\"1@0\""),
+            ("part1.m4s", ""),
+            ("part1.m4s", "a\\b"),
+            ("part1.m4s", "a\nb"),
+            ("1.000000,", "NaN,"),
+            ("1.000000,", "0,"),
+            ("1.000000,", "1.6,"),
+        ] {
+            assert!(Manifest::parse(LIST.replace(before, after).as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn segment_and_text_budgets_are_hard_limits() {
+        for count in [SEGMENTS - 2, SEGMENTS - 1] {
+            let list = LIST.replace(
+                "#EXT-X-ENDLIST",
+                &("#EXTINF:1,\nx\n".repeat(count) + "#EXT-X-ENDLIST"),
+            );
+            assert_eq!(
+                Manifest::parse(list.as_bytes()).is_some(),
+                count == SEGMENTS - 2
+            );
+        }
+        assert!(
+            Manifest::parse(&(String::from(LIST) + "#" + &"x".repeat(32768)).into_bytes())
+                .is_none()
+        );
+    }
+}

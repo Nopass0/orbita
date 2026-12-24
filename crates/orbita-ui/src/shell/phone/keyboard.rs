@@ -82,7 +82,7 @@ impl Phone {
         }
     }
 
-    pub(super) fn keyboard(&mut self, ui: &mut Ui, area: Rect, style: skin::Style) {
+    pub(in crate::shell) fn keyboard(&mut self, ui: &mut Ui, area: Rect, style: skin::Style) {
         let t = ui.theme;
         ui.layer(700, area);
         ui.p.rect(area, 0., Paint::Solid(t.surface_sunken));

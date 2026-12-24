@@ -39,7 +39,7 @@ impl Metrics {
             "dock" => line + 136.,
             "pointer" => line * 2. + 8.,
             "sounds" => 72.,
-            "icons" => line + 3. * self.touch + 48.,
+            "icons" => line * 3. + 3. * self.touch + 48.,
             "interface" => {
                 if self.stacked {
                     self.touch * 2. + 10.
@@ -343,12 +343,34 @@ impl SettingsApp {
                         lang.text("Свои", "Custom"),
                         lang.text("Светлые", "Light"),
                         lang.text("Тёмные", "Dark"),
+                        lang.text("Стекло", "Clear"),
                     ];
                     let current = usize::from(cx.settings.look.icon_style).min(options.len()-1);
                     if let Some(choice) = cx.ui.select(key, buttons, &options, current) {
                         cx.settings.look.icon_style = choice as u8;
                     }
-                    let top = y + m.line() + 5.;
+                    let tone = m.row(cx.ui,g,y+m.line(),lang.text("Режим цвета","Color mode"),None);
+                    let tones=[lang.text("Авто","Auto"),lang.text("Светлый","Light"),lang.text("Тёмный","Dark")];
+                    let look=&mut cx.settings.look;
+                    let mut selected=usize::from(match look.icon_style {
+                        3 => 1, 4 => 2, 5 | 1 => look.icon_tone, _ => 0,
+                    });
+                    if look.icon_style==2 {
+                        let label=lang.text("Из коллекции","From collection");
+                        cx.ui.p.text_in(tone,&text::LABEL_MD,label,cx.ui.theme.ink_muted,0.5);
+                    } else if cx.ui.segmented(id2(key,5),tone,&tones,&mut selected) {
+                        look.icon_tone=selected as u8;
+                        if !matches!(look.icon_style,1 | 5) {
+                            look.icon_style=[0,3,4][selected];
+                        }
+                    }
+                    let text=format!("{}%", look.icon_size);
+                    let slider=m.row(cx.ui,g,y+2.*m.line(),lang.text("Размер значков","Icon size"),Some(&text));
+                    let mut k=(look.icon_size.clamp(75,115) as f32-75.)/40.;
+                    if cx.ui.slider(id2(key,6),slider,&mut k) {
+                        look.icon_size=(75.+k*40.+0.5) as u8;
+                    }
+                    let top = y + 3. * m.line() + 5.;
                     let first = Rect::new(g.x + 14., top, g.w - 28., m.touch);
                     let tile = first.center_box(28., 28.);
                     draw_app_icon(

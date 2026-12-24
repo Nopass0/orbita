@@ -426,6 +426,28 @@ fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest) -> Result<(), 
 /// Boots a reference guest with the validated vCPUs/RAM and a fresh bounded disk.
 /// `build_first` refreshes the artifacts, `smoke` stops after the first matching guest frame.
 /// Networking is opt-in via user-mode NAT, with no forwarded ports.
+/// Retain a requested diagnostics stream independently of the VM session.
+/// A guest cannot choose paths. Never overwrite a file, including a symlink,
+/// and bound the data copied to persistent storage.
+fn keep_usb(session: &Path, root: &Path) -> io::Result<Option<PathBuf>> {
+    let source = fs::File::open(session.join("usb-debug.log"))?;
+    if source.metadata()?.len() == 0 {
+        return Ok(None);
+    }
+    let path = root.join(session.file_name().expect("private VM directory"))
+        .with_extension("usb.log");
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut out = options.open(&path)?;
+    io::copy(&mut source.take(16 * MIB), &mut out)?;
+    Ok(Some(path))
+}
+
 pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
     let firmware = Firmware::locate(&root)?;
@@ -463,6 +485,9 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
     if guest == Guest::Phone {
         println!("profile=phone input=virtio-tablet-pci scanout=virtio-2d screen=480x1040");
     }
+    if profile.usb_debug {
+        println!("usb=xhci-ftdi enable-in-guest=developer log={}", temp.0.join("usb-debug.log").display());
+    }
     drop(image);
     {
         let child = command(profile, &root, &temp.0, &child_temp, plan, guest, smoke, network)
@@ -479,6 +504,13 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
             if !status.success() {
                 return Err(format!("QEMU reference backend exited: {status}"));
             }
+        }
+    }
+    if profile.usb_debug && !smoke {
+        if let Some(path) = keep_usb(&temp.0, &root.join("target"))
+            .map_err(|e| format!("cannot save USB diagnostics: {e}"))?
+        {
+            println!("usb-log={}", path.display());
         }
     }
     let length = fs::metadata(&disk)
@@ -632,6 +664,32 @@ mod tests {
             assert_eq!(args.windows(2).any(|p| p == ["-display", "none"]), smoke);
             assert_eq!(c.get_current_dir(), Some(session));
         }
+    }
+
+    #[test]
+    fn usb_debug_is_a_dedicated_phone_device_and_never_overwrites_files() {
+        let flag = String::from("--usb-debug");
+        assert!(Profile::parse(core::slice::from_ref(&flag), false).is_err());
+        assert!(Profile::parse(&[flag.clone(), flag.clone()], true).is_err());
+        let (profile, rest) = Profile::parse(&[flag, "--sim=off".into(), "--battery=none".into()], true).unwrap();
+        assert!(profile.usb_debug && rest.is_empty());
+        let mut qemu = Command::new("qemu");
+        profile.configure(&mut qemu);
+        let arguments: Vec<_> = qemu.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert!(arguments.contains(&"qemu-xhci,id=debugusb,p2=1,p3=0"));
+        assert!(arguments.contains(&"file,id=diag,path=usb-debug.log"));
+        assert!(arguments.contains(&"usb-serial,bus=debugusb.0,port=1,chardev=diag,always-plugged=on"));
+        let session = Session::create().unwrap();
+        let output = Session::create().unwrap();
+        let log = session.0.join("usb-debug.log");
+        fs::write(&log, []).unwrap();
+        assert_eq!(keep_usb(&session.0, &output.0).unwrap(), None);
+        let sample = b"ORB/1 t=4200 fps=60 ui_us=53 render_us=300\r\n";
+        fs::write(&log, sample).unwrap();
+        let path = keep_usb(&session.0, &output.0).unwrap().unwrap();
+        fs::write(&log, b"later").unwrap();
+        assert_eq!(keep_usb(&session.0, &output.0).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(path).unwrap(), sample);
     }
 
     #[test]

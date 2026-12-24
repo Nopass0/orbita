@@ -27,6 +27,7 @@ pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod virtio_serial;
 pub mod xhci_layout;
+pub mod xhci_debug;
 pub mod xhci_observation;
 
 pub use ahci::{AhciDisk, AhciError, StorageKind, set_debug_hook};

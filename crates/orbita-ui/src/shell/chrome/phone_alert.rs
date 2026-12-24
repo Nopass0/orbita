@@ -3,7 +3,6 @@
 use super::{Desktop, Notice, TOAST_LIFE, progress_bar};
 use crate::{
     geom::{Rect, Vec2},
-    gfx::Paint,
     shell::{phone::TOP, status_badge},
     tokens::text,
 };
@@ -29,6 +28,7 @@ fn bounds(width: f32, limit: f32, right: f32) -> Rect {
 
 pub(super) fn render(d: &mut Desktop, n: &Notice, key: u64, alpha: f32) -> bool {
     let right = d.phone_strip().right_width();
+    let options = d.center_layout.notices();
     let ui = &mut d.ui;
     let t = ui.theme;
     let area = bounds(ui.screen().w, d.skin.style.toast_width,right);
@@ -45,21 +45,14 @@ pub(super) fn render(d: &mut Desktop, n: &Notice, key: u64, alpha: f32) -> bool 
         Vec2::new(0., -13. * (1. - alpha)),
     );
     let r = area.inset_xy(1., 5.);
-    ui.p.rect(
-        r,
-        20.,
-        Paint::Solid(if resp.down {
-            t.surface_overlay
-        } else {
-            t.surface_raised
-        }),
-    );
-    ui.p.stroke_rect(r, 20., 1., t.stroke_subtle);
-    let (badge, rest) = r.split_left(40.);
-    status_badge(ui, badge.center_box(28., 28.), n.status, n.icon);
+    ui.lens(r,20.,if resp.down {t.surface_overlay} else {t.surface_raised.with_alpha(0.89)});
+    let (badge, rest) = r.split_left(if options.badges {40.} else {12.});
+    if options.badges {
+        status_badge(ui, badge.center_box(28., 28.), n.status, n.icon);
+    }
     let (text_area, _) = rest.split_right(11.);
     let label = if let Some(file) = &n.file
-        && text_area.w > 238.
+        && options.preview && text_area.w > 238.
     {
         format!(
             "{} · {}",
@@ -67,7 +60,7 @@ pub(super) fn render(d: &mut Desktop, n: &Notice, key: u64, alpha: f32) -> bool 
             file.rsplit('/').next().unwrap_or_default()
         )
     } else {
-        n.title.clone()
+        options.title(n,d.settings.language).into()
     };
     let show_percent = !n.indeterminate && text_area.w >= 75.;
     let (title, percent) = text_area.split_right(if n.progress.is_some() && show_percent {

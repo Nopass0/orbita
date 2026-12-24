@@ -2,6 +2,33 @@
 use super::*;
 
 impl Desktop {
+    /// Apply small script batches outside app callbacks. The UI thread
+    /// validates each action again and never reparses text as another script.
+    pub(super) fn poll_ui_actions(&mut self) {
+        for _ in 0..4 {
+            let Some((name, args)) = self.sys.ui_action() else { break };
+            self.ui.anims.mark_active();
+            let rest = args.join(" ");
+            match name.as_str() {
+                "center" => match rest.as_str() {
+                    "" | "notifications" => self.show_center(false),
+                    "controls" => self.show_center(true),
+                    "close" => self.center_open = false,
+                    _ => self.center_command(None, &rest),
+                },
+                "developer" if rest != "usb on" => self.developer_command(None, &rest),
+                _ => {
+                    if Self::shell_command(&mut self.settings, &format!("{name} {rest}")).is_none() {
+                        self.notify(Notice::new(
+                            self.settings.language.text("Неизвестная настройка", "Unknown setting"),
+                            &name, Status::Warning,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn design_action(&mut self, edit: bool) {
         let lang = self.settings.language;
         let target = self
@@ -212,4 +239,22 @@ mod tests {
         assert!(d.notices[0].transfer.is_none());
         assert!(!d.toasts.contains(&id));
     }
+}
+
+#[cfg(all(test, feature = "system"))]
+#[test]
+fn script_changes_appearance_and_enters_developer_mode_without_opening_usb() {
+    let mut desk = Desktop::new(crate::system::DemoSystem::boxed());
+    let result = desk.sys.exec(
+        "ui anim off && icons size 90 && glass 37 && center controls && developer on"
+    );
+    assert_eq!(result.status, 0, "{:?}", result.lines);
+    desk.poll_ui_actions();
+    assert!(!desk.settings.look.animations && desk.center_open);
+    assert_eq!(desk.settings.look.glass, 37);
+    assert!(!desk.ui.developer.enabled);
+    desk.poll_ui_actions();
+    assert!(desk.ui.developer.enabled && !desk.ui.developer.session);
+    assert_ne!(desk.sys.exec("ui developer usb on").status, 0);
+    assert!(desk.sys.ui_action().is_none());
 }

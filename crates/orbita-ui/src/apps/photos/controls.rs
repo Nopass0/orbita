@@ -46,6 +46,12 @@ impl Photos {
                 IPause,
                 "Space",
             ),
+            "play" if self.motion_playing() => {
+                (l.text("Пауза", "Pause animation"), IPause, "Space")
+            }
+            "play" if self.is_motion() => {
+                (l.text("Воспроизвести", "Play animation"), IPlay, "Space")
+            }
             "play" => (l.text("Слайд-шоу", "Slideshow"), IPlay, "Space"),
             "info" => (l.text("Сведения", "Info"), IInfo, "I"),
             "save" => (
@@ -75,7 +81,7 @@ impl Photos {
     fn checked(&self, op: &str, cx: &AppCx) -> bool {
         match op {
             "favorite" => self.album.starred(self.album.index),
-            "play" => self.slide.is_some(),
+            "play" => self.slide.is_some() || self.motion_playing(),
             "info" => self.info,
             "strip" => self.strip.unwrap_or(cx.ui.views.photos.film),
             "all" => !self.album.filtered,
@@ -96,6 +102,7 @@ impl Photos {
             return false;
         }
         match op {
+            "play" if self.is_motion() => true,
             "previous" | "next" | "play" | "strip" => self.album.visible.len() > 1,
             "copy" => self.album.selected().is_some_and(|e| e.stock.is_none()),
             "save" | "rotate" | "left" | "wallpaper" => {
@@ -141,17 +148,29 @@ impl Photos {
     }
 
     fn refresh(&mut self, cx: &mut AppCx) {
-        let old = self.selected_path();
-        let (mut album, gallery) = Album::new(cx.sys, old.as_deref());
-        if self.album.filtered {
-            album.filter(true);
-        }
+        let old = (!self.gallery)
+            .then(|| self.album.selected().map(|v| v.path.clone()))
+            .flatten();
+        let (mut album, _) = Album::new(cx.sys, self.album.folder.as_deref());
+        album.scope = self.album.scope.clone();
+        album.sort = self.album.sort;
+        album.query.clone_from(&self.album.query);
+        album.rebuild();
+        let restore = old.and_then(|path| {
+            album
+                .visible
+                .iter()
+                .copied()
+                .find(|&i| album.entries[i].path == path)
+        });
         self.album = album;
         self.library();
         self.cards.clear();
+        self.accessed.clear();
+        self.durations.clear();
         self.offset = 0.;
-        if !gallery && !self.album.visible.is_empty() {
-            self.select(self.album.index, 0.);
+        if let Some(i) = restore {
+            self.select(i, 0.);
         }
     }
 
@@ -188,7 +207,10 @@ impl Photos {
             self.slide = None;
         }
         match op {
-            "gallery" => self.library(),
+            "gallery" => {
+                self.page.leave(cx.ui.now);
+                self.library();
+            }
             "previous" => self.step(-1),
             "next" => self.step(1),
             "first" | "last" => {
@@ -232,6 +254,7 @@ impl Photos {
                 .push(Request::AppDesign(AppKind::Photos, ShellDesign::Edit)),
             "menu" => self.show_menu(cx, Vec2::new(r.x, r.bottom() + 4.)),
             "fullscreen" => cx.ui.fullscreen = (cx.ui.fullscreen != Some(cx.wid)).then_some(cx.wid),
+            "play" if self.is_motion() && self.slide.is_none() => self.toggle_playback(cx.ui),
             "play" => {
                 self.slide = if self.slide.is_some() {
                     None
@@ -250,7 +273,10 @@ impl Photos {
             }
             "wallpaper" => {
                 if let Some(e) = self.album.selected() {
-                    if self.image.as_ref().is_some_and(|p| p.turns != 0)
+                    if self
+                        .image
+                        .as_ref()
+                        .is_some_and(|p| p.turns != 0 || p.motion.is_some())
                         || (e.stock.is_none() && !e.path.starts_with("/home/user/"))
                     {
                         self.schedule(Operation::Save { background: true });
@@ -276,6 +302,9 @@ impl Photos {
     }
 
     pub(super) fn keyboard(&mut self, cx: &mut AppCx, area: Rect) {
+        if self.gallery && self.library_keys(cx, area) {
+            return;
+        }
         if let Some(op) = cx
             .ui
             .take_popup_result(cx.id("photo-menu"))
@@ -335,7 +364,9 @@ impl Photos {
         } else {
             Default::default()
         };
-        let hover = cx.ui.hover_t(uid, hit.hovered);
+        let hover = cx.ui.hover_t(uid, hit.hovered && !touch);
+        let press = cx.ui.hover_t(id2(uid, 9), hit.down);
+        let favorite = cx.ui.hover_t(id2(uid, 10), on && op == "favorite");
         let fill = if on && !touch {
             t.accent_soft
         } else {
@@ -343,7 +374,7 @@ impl Photos {
         };
         let pad = if touch { 2. } else { 1. };
         let radius = if touch { r.h * 0.5 } else { d.radius };
-        let mix = if hit.down { 0.14 } else { hover * 0.08 };
+        let mix = 0.14 * press + (1. - press) * hover * 0.08;
         cx.ui
             .p
             .rect(r.inset(pad), radius, Paint::Solid(fill.mix(t.ink, mix)));
@@ -379,7 +410,8 @@ impl Photos {
                 icon = Icon::IChevL;
             }
             let size = if touch { d.icon + 4. } else { d.icon };
-            let size = size.min(r.h - 4.).min(r.w - 4.) * if hit.down { 0.91 } else { 1. };
+            let pop = 0.70 * favorite * (1. - favorite);
+            let size = size.min(r.h - 4.).min(r.w - 4.) * (1. - 0.10 * press + 0.045 * hover + pop);
             cx.ui.icon(icon, r.center_box(size, size), color);
         }
         if hit.clicked {
@@ -474,12 +506,11 @@ impl Photos {
 
     fn glass(&self, cx: &mut AppCx, r: Rect, t: Theme) {
         let d = cx.ui.views.photos;
-        cx.ui.p.rect(
-            r,
-            r.h * 0.5,
-            Paint::Solid(d.floating.color(t).fade(d.opacity)),
-        );
-        cx.ui.p.stroke_rect(r, r.h * 0.5, 1., t.stroke_subtle);
+        cx.ui
+            .lens(r, r.h * 0.5, d.floating.color(t).fade(d.opacity));
+        if cx.ui.app_icons.depth <= 0.002 {
+            cx.ui.p.stroke_rect(r, r.h * 0.5, 1., t.stroke_subtle);
+        }
     }
 
     pub(super) fn phone_top(&mut self, cx: &mut AppCx, area: Rect, t: Theme) {

@@ -51,11 +51,15 @@ pub enum Wallpaper {
     Tide,
     /// The daylight glass wave, paired with the dark desktop wallpaper.
     TideDay,
+    /// Lumen's indigo lenses, composed for portrait and landscape crops.
+    Lumen,
+    /// The daylight counterpart of Lumen.
+    LumenDay,
 }
 
 impl Wallpaper {
     /// Все варианты (порядок в настройках).
-    pub const ALL: [Wallpaper; 15] = [
+    pub const ALL: [Wallpaper; 17] = [
         Wallpaper::WallA,
         Wallpaper::WallB,
         Wallpaper::Aurora,
@@ -71,6 +75,8 @@ impl Wallpaper {
         Wallpaper::GlacierArc,
         Wallpaper::Tide,
         Wallpaper::TideDay,
+        Wallpaper::Lumen,
+        Wallpaper::LumenDay,
     ];
 
     /// Stable ASCII preset key, independent of its title and menu position.
@@ -94,6 +100,17 @@ impl Wallpaper {
             Self::GlacierArc => "glacier-arc",
             Self::Tide => "tide",
             Self::TideDay => "tide-day",
+            Self::Lumen => "lumen",
+            Self::LumenDay => "lumen-day",
+        }
+    }
+
+    pub(crate) fn variant(self, mode: crate::tokens::ThemeMode) -> Self {
+        let day = mode == crate::tokens::ThemeMode::Light;
+        match self {
+            Self::Tide | Self::TideDay => if day { Self::TideDay } else { Self::Tide },
+            Self::Lumen | Self::LumenDay => if day { Self::LumenDay } else { Self::Lumen },
+            other => other,
         }
     }
 
@@ -126,6 +143,8 @@ impl Wallpaper {
             Wallpaper::GlacierArc => "Ледяной изгиб · PNG",
             Wallpaper::Tide => "Прилив · ночь",
             Wallpaper::TideDay => "Прилив · день",
+            Wallpaper::Lumen => "Люмен · ночь",
+            Wallpaper::LumenDay => "Люмен · день",
         }
     }
 
@@ -144,6 +163,8 @@ impl Wallpaper {
         match self {
             Self::Tide => Some(include_bytes!("../../../../assets/wallpapers/tide.jpg")),
             Self::TideDay => Some(include_bytes!("../../../../assets/wallpapers/tide-day.jpg")),
+            Self::Lumen => Some(include_bytes!("../../../../assets/wallpapers/lumen.jpg")),
+            Self::LumenDay => Some(include_bytes!("../../../../assets/wallpapers/lumen-day.jpg")),
             _ => self.png(),
         }
     }
@@ -192,6 +213,8 @@ impl Wallpaper {
             Self::GlacierArc => include_bytes!("../../../../assets/wallpapers/previews/glacier-arc.png"),
             Self::Tide => include_bytes!("../../../../assets/wallpapers/previews/tide.png"),
             Self::TideDay => include_bytes!("../../../../assets/wallpapers/previews/tide-day.png"),
+            Self::Lumen => include_bytes!("../../../../assets/wallpapers/previews/lumen.png"),
+            Self::LumenDay => include_bytes!("../../../../assets/wallpapers/previews/lumen-day.png"),
             _ => return None,
         };
         Some(bytes)
@@ -203,7 +226,7 @@ impl Wallpaper {
 /// separate from the selected full-screen bitmap and never reads its bytes.
 #[derive(Default)]
 pub struct PreviewCache {
-    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 8],
+    thumbnails: [Option<Option<Arc<BitmapWallpaper>>>; 10],
 }
 
 impl PreviewCache {
@@ -227,6 +250,8 @@ impl PreviewCache {
             Wallpaper::GlacierArc => 5,
             Wallpaper::Tide => 6,
             Wallpaper::TideDay => 7,
+            Wallpaper::Lumen => 8,
+            Wallpaper::LumenDay => 9,
             _ => return None,
         };
         self.thumbnails[slot].get_or_insert_with(|| {
@@ -302,7 +327,8 @@ impl BitmapCache {
                             .map(|(_, bitmap)| bitmap.clone());
                         if let Some(bitmap) = cached.or_else(|| decode(bytes).map(Arc::new)) {
                             self.alternate = match (self.active, *requested) {
-                                (Wallpaper::Tide, Wallpaper::TideDay) | (Wallpaper::TideDay, Wallpaper::Tide) =>
+                                (Wallpaper::Tide, Wallpaper::TideDay) | (Wallpaper::TideDay, Wallpaper::Tide)
+                                | (Wallpaper::Lumen, Wallpaper::LumenDay) | (Wallpaper::LumenDay, Wallpaper::Lumen) =>
                                     self.bitmap.take().map(|image| (self.active, image)),
                                 _ => None,
                             };
@@ -402,7 +428,7 @@ pub fn draw(p: &mut Painter, t: &Theme, wp: Wallpaper, screen: Rect, noise_on: b
                 },
             );
         }
-        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle | Wallpaper::GlacierArc | Wallpaper::Tide | Wallpaper::TideDay => {}
+        Wallpaper::Flat | Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle | Wallpaper::CloudCastle | Wallpaper::GlacierArc | Wallpaper::Tide | Wallpaper::TideDay | Wallpaper::Lumen | Wallpaper::LumenDay => {}
     }
     if noise_on && wp != Wallpaper::Flat && wp.source().is_none() {
         p.noise(screen, 0.0, noise::SUBTLE * 1.6);
@@ -506,7 +532,7 @@ pub fn cache_key(t: &Theme, wp: Wallpaper, w: u32, h: u32, noise_on: bool) -> u3
         Wallpaper::Flat => mix_palette(None, &[t.surface_base]),
         // Opaque pixels are independent of surface color and accent.
         Wallpaper::Alpine | Wallpaper::Rainforest | Wallpaper::RiceTerraces | Wallpaper::PixelCastle |
-        Wallpaper::CloudCastle | Wallpaper::GlacierArc | Wallpaper::Tide | Wallpaper::TideDay => {},
+        Wallpaper::CloudCastle | Wallpaper::GlacierArc | Wallpaper::Tide | Wallpaper::TideDay | Wallpaper::Lumen | Wallpaper::LumenDay => {},
     }
     k | 1
 }
@@ -569,7 +595,7 @@ mod tests {
     fn keys_are_unique_round_trip_and_preserve_legacy_indices() {
         let expected = [
             "wall-a", "wall-b", "aurora", "mesh", "spot", "linear", "flat", "alpine",
-            "rainforest", "rice-terraces", "pixel-castle", "cloud-castle", "glacier-arc", "tide", "tide-day",
+            "rainforest", "rice-terraces", "pixel-castle", "cloud-castle", "glacier-arc", "tide", "tide-day", "lumen", "lumen-day",
         ];
         assert_eq!(Wallpaper::ALL.len(), expected.len());
         for (index, (preset, key)) in Wallpaper::ALL.into_iter().zip(expected).enumerate() {
@@ -620,7 +646,7 @@ mod tests {
                 _ => panic!("bitmap without its own preview"),
             }
         }
-        assert_eq!(seen.len(), 8);
+        assert_eq!(seen.len(), 10);
     }
 
     #[test]
@@ -709,6 +735,8 @@ mod tests {
             (12, Wallpaper::GlacierArc, (960, 540)),
             (13, Wallpaper::Tide, (1672, 941)),
             (14, Wallpaper::TideDay, (1672, 941)),
+            (15, Wallpaper::Lumen, (1920, 1080)),
+            (16, Wallpaper::LumenDay, (1920, 1080)),
         ] {
             assert_eq!(Wallpaper::from_index(index), variant);
             assert_eq!(variant.index(), index);

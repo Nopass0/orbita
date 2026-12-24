@@ -1,11 +1,16 @@
 //! Retained line wrapping. Reflow depends on content, width and zoom only.
 
-use super::{Problem, document::Document};
+mod boxes;
+mod flow;
+use super::{
+    Problem,
+    document::{Document, Kind},
+};
 use crate::{
     geom::{Rect, Vec2},
     gfx::{Paint, text::Fonts},
     tokens::TextStyle,
-    ui::{CursorKind, Ui, id2},
+    ui::{CursorKind, Ui},
 };
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -17,15 +22,42 @@ pub(super) struct Fragment {
     text: TextStyle,
 }
 
+pub(super) struct Geometry {
+    pub bounds: Rect,
+    pub content: Rect,
+    pub border: [f32; 4],
+    pub clip: Option<Rect>,
+    pub fragments: Range<usize>,
+}
+
 #[derive(Default)]
 pub(super) struct Layout {
+    pub boxes: Vec<Geometry>,
     pub fragments: Vec<Fragment>,
     width: f32,
     zoom: u16,
     pub height: f32,
+    effects: bool,
 }
 
 impl Layout {
+    pub fn zoom(&self) -> u16 {
+        self.zoom
+    }
+    pub fn position(&self, doc: &Document, node: usize) -> Option<f32> {
+        for (item, g) in doc.boxes.iter().zip(&self.boxes) {
+            if item.node == node {
+                return Some(g.bounds.y);
+            }
+            for f in self.fragments[g.fragments.clone()].iter() {
+                let target = doc.spans[f.span].style.target;
+                if (node..doc.tree.nodes[node].end).contains(&target) {
+                    return Some(f.bounds.y);
+                }
+            }
+        }
+        None
+    }
     pub fn changed(&self, width: f32, zoom: u16) -> bool {
         self.width != width || self.zoom != zoom
     }
@@ -41,6 +73,24 @@ impl Layout {
         }
         let scale = zoom as f32 / 100.;
         self.fragments.clear();
+        self.boxes.clear();
+        self.effects = doc.boxes.iter().any(|b| {
+            !matches!(b.kind, Kind::Lines { .. })
+                && (b.decor.transition > 0. || b.decor.scale != 1.)
+        });
+        if !doc.tree.nodes.is_empty() {
+            self.height = boxes::reflow(
+                doc,
+                fonts,
+                width,
+                scale,
+                &mut self.boxes,
+                &mut self.fragments,
+            )?;
+            self.width = width;
+            self.zoom = zoom;
+            return Ok(());
+        }
         let (mut x, mut y, mut height) = (0., 0., 0.);
         for (idx, span) in doc.spans.iter().enumerate() {
             let mut text = span.style.text;
@@ -117,61 +167,290 @@ impl Layout {
 
     pub fn draw(
         &self,
-        ui: &mut Ui,
+        cx: &mut crate::apps::AppCx,
         scope: u64,
         doc: &Document,
+        resources: &mut super::resources::Resources,
+        forms: &mut super::forms::Forms,
+        motion: &mut super::motion::Motion,
+        interactive: bool,
         area: Rect,
         offset: f32,
         found: Option<usize>,
-    ) -> Option<usize> {
-        let mut link = None;
+    ) {
+        let ui = &mut *cx.ui;
         let t = ui.theme;
-        let start = self
-            .fragments
-            .partition_point(|f| f.bounds.y < offset - 120.);
-        for (i, f) in self.fragments.iter().enumerate().skip(start) {
-            let r = f.bounds.translate(Vec2::new(area.x, area.y - offset));
-            if r.y >= area.bottom() {
-                break;
+        let delta = Vec2::new(area.x, area.y - offset);
+        if self.boxes.is_empty() {
+            let start = self
+                .fragments
+                .partition_point(|f| f.bounds.y < offset - 120.);
+            for (i, f) in self.fragments.iter().enumerate().skip(start) {
+                let r = f.bounds.translate(delta);
+                if r.y >= area.bottom() {
+                    break;
+                }
+                if r.bottom() >= area.y {
+                    self.run(ui, doc, i, r, found, motion, 1.);
+                }
             }
-            if r.bottom() < area.y {
+            return;
+        }
+        let zoom = self.zoom as f32 / 100.;
+        motion.prepare(ui, doc, self, zoom, self.effects);
+        forms.interact(ui, scope, doc, self, motion, area, delta, interactive);
+        // A transparent document root propagates the body's background to
+        // the canvas, including short pages and the margins around the body.
+        let canvas = doc.boxes.iter().enumerate().take(2).find_map(|(i, item)| {
+            (matches!(doc.tree.nodes[item.node].tag.as_str(), "body" | "html")
+                && item.decor.fill.is_some())
+            .then_some(i)
+        });
+        if let Some(i) = canvas {
+            let b = &doc.boxes[i];
+            if let Some(fill) = motion
+                .paint(doc.tree.nodes[b.node].key, b.decor, b.ink.opacity)
+                .0
+                .fill
+            {
+                ui.p.rect(area, 0., fill);
+            }
+        }
+        for (index, (item, geo)) in doc.boxes.iter().zip(&self.boxes).enumerate() {
+            let ui = &mut *cx.ui;
+            let transform = motion.project(index);
+            let scale = zoom * transform.scale;
+            let r = transform.apply(geo.bounds).translate(delta);
+            if r.inset(-12.).intersect(&area).is_empty() {
+                if item.kind == Kind::Video {
+                    resources.freeze();
+                }
                 continue;
             }
-            let span = &doc.spans[f.span];
-            let style = span.style;
-            if let Some(bg) = style.background {
-                ui.p.rect(r, 2., Paint::Solid(bg));
+            if let Some(clip) = geo.clip {
+                ui.push_clip(motion.project(item.parent).apply(clip).translate(delta), 0.);
             }
-            if found == Some(i) {
-                ui.p.rect(r, 3., Paint::Solid(t.selection_bg));
-            }
-            let mut color = style.color.unwrap_or(t.ink);
-            if let Some(target) = style.link {
-                let resp = ui.interact(id2(scope, 1000 + i as u64), r);
-                color = style.color.unwrap_or(t.accent_text);
-                if resp.hovered {
-                    ui.cursor = CursorKind::Hand;
-                    color = color.mix(t.ink, 0.24);
-                    ui.show_tooltip(&doc.links[target], r);
+            let (d, opacity) =
+                motion.paint(doc.tree.nodes[item.node].key, item.decor, item.ink.opacity);
+            if !matches!(item.kind, Kind::Lines { .. }) {
+                ui.p.push_opacity(opacity);
+                let radius = d.radius.max(d.round * r.w.min(r.h) / scale) * scale;
+                if let Some(mut s) = d.shadow {
+                    s.dx *= scale;
+                    s.dy *= scale;
+                    s.blur *= scale;
+                    s.spread *= scale;
+                    ui.p.shadow(r, radius, s);
                 }
-                if resp.clicked {
-                    link = Some(target);
+                let fill = d.fill.or_else(|| match item.kind {
+                    Kind::Field => Some(Paint::Solid(t.surface_base)),
+                    Kind::Label => Some(Paint::Solid(t.surface_raised)),
+                    _ => None,
+                });
+                if let Some(paint) = fill
+                    && canvas != Some(index)
+                {
+                    ui.p.rect(r, radius, paint);
+                }
+                if d.border_visible {
+                    let [top, right, bottom, left] = geo.border.map(|v| v * transform.scale);
+                    let ink = d.border.or(item.ink.color).unwrap_or(t.stroke_subtle);
+                    if top == right && top == left && top == bottom {
+                        if top > 0. {
+                            ui.p.stroke_rect(r, radius, top, ink);
+                        }
+                    } else {
+                        for edge in [
+                            Rect::new(r.x, r.y, r.w, top),
+                            Rect::new(r.right() - right, r.y, right, r.h),
+                            Rect::new(r.x, r.bottom() - bottom, r.w, bottom),
+                            Rect::new(r.x, r.y, left, r.h),
+                        ] {
+                            if !edge.is_empty() {
+                                ui.p.rect(edge, 0., Paint::Solid(ink));
+                            }
+                        }
+                    }
+                }
+                if matches!(item.kind, Kind::Field) {
+                    forms.draw(
+                        ui,
+                        scope,
+                        &doc.tree,
+                        item,
+                        r,
+                        transform.apply(geo.content).translate(delta),
+                        radius,
+                    );
+                }
+                if matches!(item.kind, Kind::Image | Kind::Video) {
+                    resources.draw_media(
+                        cx,
+                        scope,
+                        doc.tree.nodes[item.node].key,
+                        transform.apply(geo.content).translate(delta),
+                        radius,
+                        d.cover,
+                    );
+                }
+                cx.ui.p.pop_opacity();
+            }
+            let ui = &mut *cx.ui;
+            for i in geo.fragments.clone() {
+                let f = &self.fragments[i];
+                let r = transform.apply(f.bounds).translate(delta);
+                if r.y < area.bottom() && r.bottom() >= area.y {
+                    self.run(ui, doc, i, r, found, motion, transform.scale);
                 }
             }
-            if style.underline {
-                ui.p.rect(
-                    Rect::new(r.x, r.bottom() - 2., r.w, 1.),
-                    0.,
-                    Paint::Solid(color.fade(0.65)),
-                );
+            if geo.clip.is_some() {
+                ui.pop_clip();
             }
-            ui.p.text(
-                Vec2::new(r.x, r.y),
-                &f.text,
-                &span.content[f.range.clone()],
-                color,
+        }
+    }
+
+    fn run(
+        &self,
+        ui: &mut Ui,
+        doc: &Document,
+        i: usize,
+        r: Rect,
+        found: Option<usize>,
+        motion: &super::motion::Motion,
+        scale: f32,
+    ) {
+        let t = ui.theme;
+        let f = &self.fragments[i];
+        let span = &doc.spans[f.span];
+        let mut style = span.style;
+        if self.effects
+            && let Some(n) = doc.tree.nodes.get(style.target)
+        {
+            (style.color, style.opacity) = motion.text(n.key, style.color, style.opacity);
+        }
+        ui.p.push_opacity(style.opacity);
+        if let Some(bg) = style.background {
+            ui.p.rect(r, 2., Paint::Solid(bg));
+        }
+        if found == Some(i) {
+            ui.p.rect(r, 3., Paint::Solid(t.selection_bg));
+        }
+        let mut color = style.color.unwrap_or(t.ink);
+        if let Some(target) = style.link {
+            color = style.color.unwrap_or(t.accent_text);
+            if ui.hovering(r) {
+                ui.cursor = CursorKind::Hand;
+                color = color.mix(t.ink, 0.24);
+                ui.show_tooltip(&doc.links[target], r);
+            }
+        }
+        if style.underline {
+            ui.p.rect(
+                Rect::new(r.x, r.bottom() - 2., r.w, 1.),
+                0.,
+                Paint::Solid(color.fade(0.65)),
             );
         }
-        link
+        if style.strike {
+            ui.p.rect(
+                Rect::new(r.x, r.center().y, r.w, 1.),
+                0.,
+                Paint::Solid(color.fade(0.7)),
+            );
+        }
+        let mut text = f.text;
+        text.size *= scale;
+        text.line *= scale;
+        text.tracking *= scale;
+        ui.p.text(
+            Vec2::new(r.x, r.y),
+            &text,
+            &span.content[f.range.clone()],
+            color,
+        );
+        ui.p.pop_opacity();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn by_id(d: &Document, l: &Layout, id: &str) -> Rect {
+        let i = d
+            .boxes
+            .iter()
+            .position(|e| d.tree.nodes[e.node].get("id") == id)
+            .unwrap();
+        l.boxes[i].bounds
+    }
+
+    #[test]
+    fn flex_grid_and_breakpoint_layout_survive_real_fonts_and_zoom() {
+        let mut d = Document::html(
+            r#"
+            <style>
+             body{margin:0} *{box-sizing:border-box}
+             main{display:flex;gap:12px} section{flex:1;padding:8px;}
+             .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+             @media(max-width:440px){main{flex-direction:column} section{flex:auto} }
+            </style>
+            <main><section id=a>Альфа</section><section id=b>Длинный текст и слова</section></main>
+            <div class=grid><p id=c>Gamma</p><p id=d>Delta</p></div>
+        "#,
+            true,
+        )
+        .unwrap();
+        let mut fonts = Fonts::new();
+        let mut l = Layout::default();
+        d.prepare(super::super::css::Viewport {
+            width: 800.,
+            ..Default::default()
+        })
+        .unwrap();
+        l.reflow(&d, &mut fonts, 800., 100).unwrap();
+        let (a, b, c, e) = (
+            by_id(&d, &l, "a"),
+            by_id(&d, &l, "b"),
+            by_id(&d, &l, "c"),
+            by_id(&d, &l, "d"),
+        );
+        assert_eq!(a.y, b.y);
+        assert!((a.w - 394.).abs() < 0.1, "{a:?}");
+        assert!((b.x - a.right() - 12.).abs() < 0.1, "{b:?}");
+        assert!((e.x - c.right() - 8.).abs() < 0.1);
+        assert!(c.y >= a.bottom());
+        d.prepare(super::super::css::Viewport {
+            width: 320.,
+            ..Default::default()
+        })
+        .unwrap();
+        l.reflow(&d, &mut fonts, 400., 125).unwrap();
+        let (a, b) = (by_id(&d, &l, "a"), by_id(&d, &l, "b"));
+        assert!(b.y > a.bottom());
+        assert_eq!(a.x, b.x);
+        assert!((a.w - 400.).abs() < 0.1);
+        assert!(
+            l.fragments
+                .iter()
+                .all(|f| f.bounds.bottom() <= l.height + 0.1)
+        );
+    }
+
+    #[test]
+    fn intrinsic_image_height_and_following_paragraph_reflow_together() {
+        let mut d = Document::html(
+            "<body style='margin:0'><img id=img src='/a.png'><div id=caption>Caption</div>",
+            true,
+        )
+        .unwrap();
+        let image = d.tree.nodes.iter().find(|n| n.tag == "img").unwrap().key;
+        d.resize_media(image, (1024, 512));
+        d.prepare(Default::default()).unwrap();
+        let mut layout = Layout::default();
+        layout.reflow(&d, &mut Fonts::new(), 320., 100).unwrap();
+        let pic = by_id(&d, &layout, "img");
+        assert_eq!(pic.w, 320.);
+        assert!((pic.h - 160.).abs() < 0.1, "{pic:?}");
+        assert!(by_id(&d, &layout, "caption").y >= pic.bottom());
     }
 }

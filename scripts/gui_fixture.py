@@ -40,6 +40,16 @@ def touch(qmp, x, y, *, twice=False):
             time.sleep(0.18)
 
 
+def enable_developer(qmp, serial):
+    """From a fresh GOP phone, opt in using the real developer settings."""
+    qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in ("ctrl", "alt", "t")],
+             **{"hold-time": 70})
+    gui["wait_for_gui_cycles"](serial, 2)
+    # The GOP phone is a centered 600x1024 viewport at (660,28).
+    touch(qmp, 660 + 520, 28 + 195)
+    gui["wait_for_gui_cycles"](serial, 2)
+
+
 def actions(qmp, out, root, verifier, prefix):
     serial = root / "serial.log"
     def key(*codes):

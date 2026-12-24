@@ -125,6 +125,7 @@ fn edge_ownership_distinguishes_short_pulls_flicks_taps_and_interior_scroll() {
 #[test]
 fn panel_routes_only_to_its_own_controls_and_preserves_the_app_and_keyboard() {
     let mut d = phone(false);
+    d.ui.developer.enabled = true;
     let wid = d.open(AppKind::Terminal, None);
     tap(&mut d, 438., 1014.);
     assert!(d.phone.as_ref().unwrap().keyboard);
@@ -178,17 +179,17 @@ fn level_controls_follow_the_finger_and_respect_the_audio_device() {
     step(&mut d, 295., 361., false, 0.1);
     step(&mut d, 295., 361., true, 0.1);
     assert!(d.settings.brightness > 85);
-    step(&mut d, 295., 519., true, 0.05);
+    step(&mut d, 295., 630., true, 0.05);
     assert!((20..46).contains(&d.settings.brightness));
-    step(&mut d, 295., 699., true, 0.05);
-    step(&mut d, 295., 699., false, 0.05);
+    step(&mut d, 295., 823., true, 0.05);
+    step(&mut d, 295., 823., false, 0.05);
     assert_eq!(d.settings.brightness, 0);
     assert!(d.center_open);
     let old = d.settings.output_enabled();
     tap(&mut d, 419., 388.);
     assert_eq!(d.settings.output_enabled(), !old);
     d.settings.mixer.pcm = true;
-    tap(&mut d, 411., 479.);
+    tap(&mut d, 411., 564.);
     assert!((0.32..0.64).contains(&d.settings.volume));
     assert!(!d.settings.mixer.muted);
     let volume = d.settings.volume;

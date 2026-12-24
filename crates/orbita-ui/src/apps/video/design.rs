@@ -7,9 +7,9 @@ use orbita_abi::shell_actions as sdk;
 pub(crate) struct Design {
     pub(super) sound: Order<4>,
     pub(super) playback: Order<5>,
-    pub(super) tools: Order<7>,
+    pub(super) tools: Order<8>,
     pub(super) phone: Order<5>,
-    pub(super) menu: Order<11>,
+    pub(super) menu: Order<12>,
     pub(in crate::apps) surface: Surface,
     pub(super) controls: Surface,
     pub(super) cinema: bool,
@@ -28,6 +28,12 @@ pub(crate) struct Design {
     pub(super) skip_size: f32,
     pub(super) margin: f32,
     pub(super) phone_bottom: bool,
+    pub(super) glass: bool,
+    pub(super) gesture: bool,
+    pub(super) header: bool,
+    pub(super) range: f64,
+    pub(super) travel: f32,
+    pub(super) dim: f32,
 }
 
 impl Design {
@@ -58,6 +64,27 @@ impl Design {
             skip_size: style.px("--phone-skip-size", 38, 62)?,
             margin: style.px("--phone-margin", 8, 36)?,
             phone_bottom: style.choice("--phone-timeline", &["bottom", "top"])? == 0,
+            glass: !style.has("--controls-glass")
+                || style.choice("--controls-glass", &["on", "off"])? == 0,
+            gesture: !style.has("--gesture-seek")
+                || style.choice("--gesture-seek", &["on", "off"])? == 0,
+            header: style.has("--phone-header")
+                && style.choice("--phone-header", &["on", "off"])? == 0,
+            range: if style.has("--gesture-range") {
+                style.seconds("--gesture-range", 5, 300)?
+            } else {
+                90.
+            },
+            travel: if style.has("--bar-slide") {
+                style.px("--bar-slide", 0, 48)?
+            } else {
+                16.
+            },
+            dim: if style.has("--phone-dim") {
+                style.percent("--phone-dim", 0, 60)?
+            } else {
+                0.22
+            },
         };
         doc.end()?;
         style.end()?;
@@ -70,6 +97,35 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../assets/apps/video/v1/layout.html");
     const CSS: &str = include_str!("../../../../../assets/apps/video/v1/style.css");
+
+    #[test]
+    fn old_layouts_still_parse_and_new_motion_and_glass_respect_limits() {
+        let legacy = CSS
+            .lines()
+            .filter(|l| {
+                ![
+                    "--gesture-",
+                    "--bar-slide:",
+                    "--phone-header:",
+                    "--controls-glass:",
+                    "--phone-dim:",
+                ]
+                .iter()
+                .any(|tag| l.contains(tag))
+            })
+            .collect::<alloc::vec::Vec<_>>()
+            .join("\n");
+        let markup = HTML.replace("<button data-action=\"library\"></button>", "");
+        let old = Design::parse(&markup, &legacy).unwrap();
+        assert!(!old.header && old.gesture && !old.tools.contains(7));
+        let style = CSS
+            .replace("--controls-glass: on", "--controls-glass: off")
+            .replace("--gesture-range: 90s", "--gesture-range: 180s");
+        let design = Design::parse(HTML, &style).unwrap();
+        assert!(design.header && !design.glass && design.range == 180.);
+        assert!(Design::parse(HTML, &CSS.replace("90s;", "700s;")).is_err());
+        assert!(Design::parse(HTML, &CSS.replace("15%;", "70%;")).is_err());
+    }
 
     #[test]
     fn only_known_controls_and_roles_can_be_loaded() {

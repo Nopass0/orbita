@@ -1,18 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#32343B" data-night="#313338"/><stop offset="1" stop-color="#15161B" data-night="#18191D"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#42464E" data-night="#383B46"/><stop offset="1" stop-color="#1C1E21" data-night="#101216"/></linearGradient>
+    <radialGradient id="silver" cx=".32" cy=".2" r=".86">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#E9EEFA"/>
+      <stop offset="1.000" stop-color="#C4C8D3" data-night="#919AA8"/>
+    </radialGradient>
+    <radialGradient id="amber" cx=".32" cy=".2" r=".86">
+      <stop offset="0.000" stop-color="#FFC355" data-night="#FFD94B"/>
+      <stop offset="1.000" stop-color="#FC8817" data-night="#FA8B1A"/>
+    </radialGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <g fill="#F6F7FB" data-night="#DEE1E7">
-    <circle cx="40" cy="40" r="20"/>
-    <circle cx="88" cy="40" r="20"/>
-  </g>
-  <g fill="#FF9F0A" data-night="#FFAE24">
-    <circle cx="40" cy="88" r="20"/>
-    <circle cx="88" cy="88" r="20"/>
-  </g>
-  <g stroke-linecap="round" stroke-width="5.5" fill="none">
-    <path stroke="#22232B" data-night="#181920" d="M31 40h18M40 31v18M79 40h18"/>
-    <path stroke="#FFFFFF" data-night="#241D14" d="m33 81 14 14m0-14L33 95M79 83h18M79 93h18"/>
+  <circle cx="42" cy="41" r="20" fill="url(#silver)"/>
+  <circle cx="86" cy="41" r="20" fill="url(#silver)"/>
+  <circle cx="42" cy="86" r="20" fill="url(#amber)"/>
+  <circle cx="86" cy="86" r="20" fill="url(#amber)"/>
+  <g fill="none" stroke-width="5.6" stroke-linecap="round">
+    <path stroke="#272C37" data-night="#272733" d="M32 41h20M42 31v20M76 41h20"/>
+    <path stroke="#FFFFFF" data-night="#FFF2DD" d="M35 79l14 14M35 93l14-14M76 81h20M76 91h20"/>
   </g>
 </svg>

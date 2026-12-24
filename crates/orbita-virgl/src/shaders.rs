@@ -110,6 +110,13 @@ pub fn ui_fragment() -> String {
     s += &format!("IMM[6] FLT32 {{ {:.12}, 0.0, 0.0, 0.0 }}\n",
         0.5 / f64::from(crate::renderer::SPRITE_ATLAS));
 
+    // Lens constants. Keep in sync with desktop.wgsl and gfx/soft/lens.rs.
+    s += "IMM[7] FLT32 { 0.705, 0.64, 0.36, 1.35 }\n";
+    s += "IMM[8] FLT32 { 2.2, 1.2, 0.19, 0.24 }\n";
+    s += "IMM[9] FLT32 { 0.045, 0.16, 0.66, 0.96 }\n";
+    s += "IMM[10] FLT32 { 0.018, 0.10, 0.046, 0.17 }\n";
+    s += "IMM[11] FLT32 { 0.97, 0.99, 1.0, 0.064 }\n";
+
     // Позиция и предумноженные цвета.
     s += "MOV TEMP[0], IN[12]\n";
     for (t, i) in [(7, 2), (8, 3), (9, 4)] {
@@ -261,8 +268,16 @@ pub fn ui_fragment() -> String {
     s += "TEX TEMP[19], TEMP[18], SAMP[3], 2D\n\
           SEQ TEMP[20].x, IN[6].xxxx, IMM[5].xxxx\n\
           MAD TEMP[14], TEMP[19], TEMP[20].xxxx, TEMP[14]\n";
-    // 4: Backdrop — 4 выборки из 1/8-копии сцены, насыщенность, форма.
-    s += "MUL TEMP[18].xy, TEMP[0].xyxy, CONST[0].xyxy\n\
+    // 4: Backdrop. Only sample the scene for a backdrop. TEMP[4].zw
+    // retains the curved edge factor and signed distance across TEX.
+    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[4].zzzz\n\
+          IF TEMP[20].xxxx\n\
+          MOV TEMP[18].xy, TEMP[0].xyxy\n\
+          SLT TEMP[20].y, IMM[0].zzzz, IN[6].zzzz\n\
+          IF TEMP[20].yyyy\n";
+    s += LENS_COORDINATES;
+    s += "ENDIF\n\
+          MUL TEMP[18].xy, TEMP[18].xyxy, CONST[0].xyxy\n\
           MOV TEMP[18].zw, IMM[0].zzzz\n\
           MAD TEMP[21].xy, CONST[0].zwzw, IMM[5].yyyy, TEMP[18].xyxy\n\
           MOV TEMP[21].zw, IMM[0].zzzz\n\
@@ -280,11 +295,13 @@ pub fn ui_fragment() -> String {
           DP3 TEMP[11].x, TEMP[19].xyzz, IMM[3].xyzz\n\
           LRP TEMP[15].xyz, IN[10].yyyy, TEMP[19].xyzz, TEMP[11].xxxx\n\
           MOV_SAT TEMP[15].xyz, TEMP[15].xyzz\n\
+          IF TEMP[20].yyyy\n";
+    s += LENS_REFLECTION;
+    s += "ENDIF\n\
           MOV TEMP[15].w, IMM[0].yyyy\n\
           MUL TEMP[15], TEMP[15], TEMP[6].xxxx\n\
-          MUL TEMP[15], TEMP[15], IN[2].wwww\n\
-          SEQ TEMP[20].x, IN[6].xxxx, IMM[4].zzzz\n\
-          MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
+          MUL TEMP[14], TEMP[15], IN[2].wwww\n\
+          ENDIF\n";
     // 5: Noise — хеш от целых координат пикселя.
     s += "FLR TEMP[11].xy, TEMP[0].xyxy\n\
           DP2 TEMP[11].x, TEMP[11].xyxy, IMM[2].xyxy\n\
@@ -305,6 +322,96 @@ pub fn ui_fragment() -> String {
     s += "MUL OUT[0], TEMP[14], TEMP[6].wwww\nEND\n";
     s
 }
+
+// Evaluate the continuous-corner SDF and its analytic normal. The four
+// bilinear scene taps below then use these bent texture coordinates.
+const LENS_COORDINATES: &str = "\
+MUL TEMP[1].xy, IN[0].zwzw, IMM[0].xxxx
+ADD TEMP[1].zw, TEMP[0].xyxy, -IN[0].xyxy
+ADD TEMP[1].zw, TEMP[1].zwzw, -TEMP[1].xyxy
+ADD TEMP[2].xy, |TEMP[1].zwzw|, -TEMP[1].xyxy
+ADD TEMP[2].xy, TEMP[2].xyxy, IN[1].xxxx
+MAX TEMP[2].zw, TEMP[2].xyxy, IMM[0].zzzz
+DP2 TEMP[3].x, TEMP[2].zwzw, TEMP[2].zwzw
+SQRT TEMP[3].y, TEMP[3].xxxx
+MAX TEMP[3].x, TEMP[3].xxxx, IMM[0].wwww
+RCP TEMP[3].x, TEMP[3].xxxx
+MUL TEMP[3].z, TEMP[2].zzzz, TEMP[2].wwww
+MUL TEMP[3].z, TEMP[3].zzzz, TEMP[3].xxxx
+MUL TEMP[3].w, IN[7].wwww, TEMP[3].zzzz
+MUL TEMP[16].x, TEMP[3].wwww, TEMP[3].zzzz
+MAD TEMP[4].w, -TEMP[16].xxxx, TEMP[3].yyyy, TEMP[5].xxxx
+ADD_SAT TEMP[6].x, IMM[0].xxxx, -TEMP[4].wwww
+MAD TEMP[16].x, TEMP[16].xxxx, IMM[4].yyyy, IMM[0].yyyy
+MUL TEMP[16].y, TEMP[3].wwww, IMM[4].xxxx
+MUL TEMP[4].xy, TEMP[16].xxxx, TEMP[2].zwzw
+MAD TEMP[4].xy, -TEMP[16].yyyy, TEMP[2].wzwz, TEMP[4].xyxy
+SLT TEMP[16].x, TEMP[2].yyyy, TEMP[2].xxxx
+ADD TEMP[16].y, IMM[0].yyyy, -TEMP[16].xxxx
+SLT TEMP[16].z, TEMP[3].yyyy, IMM[0].wwww
+LRP TEMP[4].xy, TEMP[16].zzzz, TEMP[16].xyxy, TEMP[4].xyxy
+DP2 TEMP[16].z, TEMP[4].xyxy, TEMP[4].xyxy
+SQRT TEMP[16].z, TEMP[16].zzzz
+MAX TEMP[16].z, TEMP[16].zzzz, IMM[0].wwww
+RCP TEMP[16].z, TEMP[16].zzzz
+SSG TEMP[16].xy, TEMP[1].zwzw
+MUL TEMP[4].xy, TEMP[4].xyxy, TEMP[16].zzzz
+MUL TEMP[4].xy, TEMP[4].xyxy, TEMP[16].xyxy
+MAD_SAT TEMP[4].z, TEMP[4].wwww, IN[10].wwww, IMM[0].yyyy
+MUL TEMP[4].z, TEMP[4].zzzz, TEMP[4].zzzz
+MAD TEMP[16].w, -IMM[8].yyyy, TEMP[4].zzzz, IMM[8].xxxx
+MUL TEMP[16].w, TEMP[16].wwww, TEMP[4].zzzz
+MUL TEMP[16].w, TEMP[16].wwww, IN[10].zzzz
+MAD TEMP[18].xy, -TEMP[4].xyxy, TEMP[16].wwww, TEMP[0].xyxy
+";
+
+// Pigment and reflection are premultiplied before group opacity. TEMP[8]
+// and TEMP[9] hold the two original gradient stops.
+const LENS_REFLECTION: &str = "\
+ADD TEMP[16].x, TEMP[0].yyyy, -IN[0].yyyy
+RCP TEMP[16].y, IN[0].wwww
+MUL_SAT TEMP[16].x, TEMP[16].xxxx, TEMP[16].yyyy
+LRP TEMP[17], TEMP[16].xxxx, TEMP[9], TEMP[8]
+MUL TEMP[16].x, TEMP[4].zzzz, IN[6].zzzz
+MAD TEMP[16].x, -IMM[8].zzzz, TEMP[16].xxxx, IMM[0].yyyy
+MUL TEMP[17], TEMP[17], TEMP[16].xxxx
+ADD TEMP[16].x, IMM[0].yyyy, -TEMP[17].wwww
+MAD TEMP[15].xyz, TEMP[15].xyzz, TEMP[16].xxxx, TEMP[17].xyzz
+DP2 TEMP[16].x, TEMP[4].xyxy, IN[7].xyxy
+RCP TEMP[17].x, TEMP[1].xxxx
+RCP TEMP[17].y, TEMP[1].yyyy
+MUL TEMP[17].xy, TEMP[17].xyxy, TEMP[1].zwzw
+DP2 TEMP[16].y, TEMP[17].xyxy, IN[7].xyxy
+MUL TEMP[16].y, TEMP[16].yyyy, IMM[7].xxxx
+MUL TEMP[16].x, TEMP[16].xxxx, IMM[7].yyyy
+MAD TEMP[16].x, TEMP[16].yyyy, IMM[7].zzzz, TEMP[16].xxxx
+MIN TEMP[16].x, TEMP[16].xxxx, IMM[0].yyyy
+MAX TEMP[16].x, TEMP[16].xxxx, -IMM[0].yyyy
+MUL TEMP[16].y, TEMP[16].xxxx, TEMP[16].xxxx
+MUL TEMP[16].z, TEMP[16].yyyy, TEMP[16].yyyy
+MUL TEMP[16].z, TEMP[16].zzzz, TEMP[16].yyyy
+MAD_SAT TEMP[16].w, TEMP[4].wwww, IN[6].yyyy, IMM[7].wwww
+MAD TEMP[17].x, TEMP[16].yyyy, IMM[9].yyyy, IMM[9].xxxx
+MAD TEMP[17].x, TEMP[16].zzzz, IMM[9].zzzz, TEMP[17].xxxx
+MUL TEMP[17].x, TEMP[17].xxxx, TEMP[16].wwww
+MAD TEMP[17].y, TEMP[16].yyyy, IMM[10].yyyy, IMM[10].xxxx
+MAD TEMP[17].y, TEMP[16].xxxx, IMM[10].zzzz, TEMP[17].yyyy
+MAD TEMP[17].x, TEMP[17].yyyy, TEMP[4].zzzz, TEMP[17].xxxx
+MAD TEMP[17].y, IN[7].zzzz, IMM[8].wwww, IMM[0].yyyy
+MUL TEMP[17].x, TEMP[17].xxxx, TEMP[17].yyyy
+MUL TEMP[17].x, TEMP[17].xxxx, IN[6].zzzz
+MIN TEMP[17].x, TEMP[17].xxxx, IMM[9].wwww
+ADD TEMP[17].y, IMM[0].yyyy, -TEMP[4].zzzz
+MUL TEMP[17].y, TEMP[17].yyyy, IMM[10].wwww
+ADD TEMP[17].z, IMM[0].yyyy, -TEMP[16].yyyy
+MAD TEMP[17].y, TEMP[17].zzzz, IMM[11].wwww, TEMP[17].yyyy
+MUL TEMP[17].y, TEMP[17].yyyy, TEMP[4].zzzz
+MUL TEMP[17].y, TEMP[17].yyyy, IN[6].zzzz
+ADD TEMP[17].y, IMM[0].yyyy, -TEMP[17].yyyy
+ADD TEMP[17].y, TEMP[17].yyyy, -TEMP[17].xxxx
+MUL TEMP[15].xyz, TEMP[15].xyzz, TEMP[17].yyyy
+MAD TEMP[15].xyz, IMM[11].xyzz, TEMP[17].xxxx, TEMP[15].xyzz
+";
 
 /// Вершинный шейдер полноэкранного прохода: `IN[0] = (ndc.x, ndc.y, u, v)`.
 pub fn blit_vertex() -> String {

@@ -1,5 +1,85 @@
 # Галерея Orbita OS
 
+<a id="dec24-glass"></a>
+
+## 24 декабря 2026 года · Стекло, оформление и вход
+
+| Цветные значки | Стекло в тёмном меню | Стекло в светлом меню |
+| --- | --- | --- |
+| ![Цветные значки](media/orbita-dec24-glass-launcher.webp) | ![Стекло в тёмном меню](media/orbita-dec24-glass-clear.webp) | ![Стекло в светлом меню](media/orbita-dec24-glass-clear-day.webp) |
+
+| Оттенок и насыщенность | Настройка истории уведомлений на ПК |
+| --- | --- |
+| ![Оттенок и насыщенность](media/orbita-dec24-glass-appearance.webp) | ![Настройка истории уведомлений на ПК](media/orbita-dec24-glass-edit-notices.webp) |
+
+| Телефон с 4G | Оформление | Стекло | Свой оттенок |
+| --- | --- | --- | --- |
+| ![Телефон с 4G](media/orbita-dec24-glass-status.webp) | ![Оформление](media/orbita-dec24-glass-customize.webp) | ![Стекло](media/orbita-dec24-glass-glass.webp) | ![Свой оттенок](media/orbita-dec24-glass-violet.webp) |
+
+| Размер 86% | Сохранённый вид | Браузер в доке | Сброс порядка |
+| --- | --- | --- | --- |
+| ![Размер 86%](media/orbita-dec24-glass-selected.webp) | ![Сохранённый вид](media/orbita-dec24-glass-reboot.webp) | ![Браузер в доке](media/orbita-dec24-glass-arrange.webp) | ![Сброс порядка](media/orbita-dec24-glass-restored.webp) |
+
+| Касание нижней кромки | После затухания | Возврат домой | Уведомления |
+| --- | --- | --- | --- |
+| ![Касание нижней кромки](media/orbita-dec24-glass-handle.webp) | ![После затухания](media/orbita-dec24-glass-faded.webp) | ![Возврат домой](media/orbita-dec24-glass-lift.webp) | ![Уведомления](media/orbita-dec24-glass-notifications.webp) |
+
+| Быстрые настройки | Светлая тема | Изменение состава | Перетаскивание |
+| --- | --- | --- | --- |
+| ![Быстрые настройки](media/orbita-dec24-glass-controls.webp) | ![Светлая тема](media/orbita-dec24-glass-controls-light.webp) | ![Изменение состава](media/orbita-dec24-glass-editor.webp) | ![Перетаскивание](media/orbita-dec24-glass-draft.webp) |
+
+| Сохранённый порядок | Штатные плитки | Передача статистики | Адаптер отключён |
+| --- | --- | --- | --- |
+| ![Сохранённый порядок](media/orbita-dec24-glass-reboot-panel.webp) | ![Штатные плитки](media/orbita-dec24-glass-reset.webp) | ![Передача статистики](media/orbita-dec24-glass-usb-connected.webp) | ![Адаптер отключён](media/orbita-dec24-glass-usb-unplugged.webp) |
+
+| После Super+L | Выбор профиля | Пользователи после входа |
+| --- | --- | --- |
+| ![После Super+L](media/orbita-dec24-glass-first-lock.webp) | ![Выбор профиля](media/orbita-dec24-glass-first-choose.webp) | ![Пользователи после входа](media/orbita-dec24-glass-reboot-settings.webp) |
+
+| Экран блокировки | Смена сети и зарядка | Ввод кода |
+| --- | --- | --- |
+| ![Экран блокировки](media/orbita-dec24-glass-mobile-lock.webp) | ![Смена сети и зарядка](media/orbita-dec24-glass-mobile-lock-charging.webp) | ![Ввод кода](media/orbita-dec24-glass-mobile-passcode.webp) |
+
+### Страницы и медиатека
+
+| Preact и два модуля | Событие и запрос JSON | Отправленная форма |
+| --- | --- | --- |
+| ![Preact и два модуля](media/orbita-dec24-glass-web-ready.webp) | ![Событие и запрос JSON](media/orbita-dec24-glass-web-changed.webp) | ![Отправленная форма](media/orbita-dec24-glass-web-result.webp) |
+
+| Смешанный альбом | Создание альбома |
+| --- | --- |
+| ![Смешанный альбом](media/orbita-dec24-glass-photos-library.webp) | ![Создание альбома](media/orbita-dec24-glass-photos-new-album.webp) |
+
+| Плеер и субтитры | Переход по времени MP4 | Ролик HLS в браузере |
+| --- | --- | --- |
+| ![Плеер и субтитры](media/orbita-dec24-glass-video-info.webp) | ![Переход по времени MP4](media/orbita-dec24-glass-avc-seek.webp) | ![Ролик HLS в браузере](media/orbita-dec24-glass-hls-played.webp) |
+
+| Медиатека | Встроенное видео | Результат формы | Поиск по HLS |
+| --- | --- | --- | --- |
+| ![Медиатека](media/orbita-dec24-glass-phone-photos-library.webp) | ![Встроенное видео](media/orbita-dec24-glass-phone-web-ready.webp) | ![Результат формы](media/orbita-dec24-glass-phone-web-result.webp) | ![Поиск по HLS](media/orbita-dec24-glass-phone-hls-seek.webp) |
+
+Кадры получены через QMP в QEMU/TCG x86-64 с OVMF и программным рендером
+при масштабе 100%. Рабочий стол использует GOP 1920×1080. Для страницы
+и медиатеки показана область окна. На телефоне с VirtIO 2D поверхность
+имеет размер 480×1040. В тестах перемещения, браузера и медиатеки использован
+также запасной вывод GOP, из которого вырезана область телефона 600×1024.
+WebP созданы из PPM без изменения масштаба. На кадрах разных проверок
+использованы фон «Прилив» или «Люмен» и текущие показания гостевых часов.
+
+`qemu-mobile.py` проверяет жесты и клавиатуру, `qemu-phone.py` перенос в док
+и сброс, `qemu-center.py` и `qemu-personalize.py` чтение настроек после
+перезагрузки. Оттенок при контрольном касании составил 311°, насыщенность
+71%, стекло 68%, размер 86%. Скрипт прочёл эти значения прямо на диске
+до и после перезапуска. `qemu-usb-debug.py` проверяет поток метрик
+отдельного FTDI. `qemu-accounts.py` использует только тестовые имена
+и отдельные виртуальные диски.
+
+Сценарии `qemu-web.py`, `qemu-photos.py`, `qemu-media.py --avc` и
+`qemu-hls.py` работают с локально подготовленными файлами и сервером.
+Факт открытия URL проверяется по запросам HTTP и закладке на диске,
+а перемотка видео проверяется сравнением с эталонными кадрами FFmpeg.
+[Браузер](browser.md) · [Форматы видео](video.md) · [Медиатека](photos.md).
+
 <a id="dec24-line"></a>
 
 ## 24 декабря 2026 года · Управление звонками

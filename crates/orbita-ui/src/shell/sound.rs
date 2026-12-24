@@ -243,18 +243,32 @@ struct Voice {
 pub struct Audio {
     voices: [Voice; CHANNELS],
     audible: Option<bool>,
-    // One stream per visible player. Only window events grow this list.
+    // One stream per visible native player or unmuted browser element.
+    // Only UI requests can grow this list, never a mixer refill.
     video: Vec<(u64, AudioTrack)>,
 }
 
 impl Audio {
     pub(super) fn video(&mut self, owner: u64, track: Option<AudioTrack>) {
-        let index = self.video.iter().position(|&(key, _)| key == owner);
-        match (track, index) {
-            (Some(track), Some(i)) => self.video[i].1 = track,
-            (Some(track), None) => self.video.push((owner, track)),
-            (None, Some(i)) => { self.video.swap_remove(i); }
-            (None, None) => {}
+        let Some(track) = track else {
+            self.video.retain(|(key, stream)| {
+                if *key != owner { return true; }
+                stream.disconnect();
+                false
+            });
+            return;
+        };
+        // A browser surface owns a revocable gate. Several visible media
+        // elements can share a window. A tab switch invalidates its streams
+        // immediately, including requests waiting in the current UI frame.
+        self.video.retain(|(_, stream)| stream.live());
+        if !track.live() { return; }
+        if !track.from_browser() && let Some((_, slot)) = self.video.iter_mut()
+            .find(|(id, stream)| *id == owner && !stream.from_browser())
+        {
+            *slot = track;
+        } else {
+            self.video.push((owner, track));
         }
     }
 
@@ -281,6 +295,7 @@ impl Audio {
         if !settings.mixer.pcm {
             return false;
         }
+        self.video.retain(|(_, stream)| stream.live());
         if self.audible != Some(settings.sounds) {
             if settings.sounds {
                 self.cue(
@@ -323,8 +338,9 @@ impl Audio {
         for pair in out.chunks_exact_mut(2) {
             let mut mix = [0i64; 2];
             if !self.video.is_empty() {
-                let level = gain[Source::Video as usize];
                 self.video.retain_mut(|(_, track)| {
+                    let source = if track.from_browser() { Source::Browser } else { Source::Video };
+                    let level = gain[source as usize];
                     let Some([l, r]) = track.next_sample() else { return false };
                     mix[0] += i64::from(l) * level;
                     mix[1] += i64::from(r) * level;
@@ -368,14 +384,21 @@ impl Desktop {
     /// Reconcile after gestures, app requests and dock transitions. A phone
     /// keeps its windows alive on Home, but only the visible app can play.
     pub(super) fn sync_video_visibility(&mut self) {
-        if !self.settings.mixer.pcm { self.audio.video.clear(); }
+        if !self.settings.mixer.pcm {
+            for (_, track) in self.audio.video.drain(..) { track.disconnect(); }
+        }
         for window in &mut self.windows {
-            let super::App::Video(video) = &mut window.app else {
-                continue;
-            };
             let hidden = window.minimized
                 || window.closing
                 || ((self.phone.is_some() || self.ui.fullscreen.is_some()) && self.focused != Some(window.id));
+            if let super::App::Browser(browser) = &mut window.app {
+                if hidden {
+                    browser.freeze_media();
+                    self.audio.video(super::win_key(window.id, 0), None);
+                }
+                continue;
+            }
+            let super::App::Video(video) = &mut window.app else { continue; };
             let changed = video.suspend(hidden);
             if hidden {
                 self.audio.video(super::win_key(window.id, 0), None);

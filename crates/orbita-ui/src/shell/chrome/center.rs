@@ -113,14 +113,21 @@ fn quick_actions(d: &mut Desktop, p: &Panel) {
     let l = d.settings.language;
     let heading = p.heading;
     let setting_button = Rect::new(heading.right() - 40., heading.y - 5., 40., 40.);
+    let reserved = if d.center_can_edit(false) {
+        let edit = setting_button.translate(Vec2::new(-41., 0.));
+        if d.ui.icon_button(id("center-adjust"),edit,Icon::IPencil,false).clicked {
+            d.edit_center(false);
+        }
+        86.
+    } else {44.};
     let heading_text =
         d.ui.locale
             .get("center.title", l.text("Центр управления", "Control Center"));
     let label =
         d.ui.p
-            .ellipsize(&text::TITLE_MD, heading_text, (heading.w - 44.).max(1.));
+            .ellipsize(&text::TITLE_MD, heading_text, (heading.w - reserved).max(1.));
     d.ui.p.text_in(
-        Rect::new(heading.x, heading.y, heading.w - 44., 30.),
+        Rect::new(heading.x, heading.y, heading.w - reserved, 30.),
         &text::TITLE_MD,
         &label,
         t.ink,
@@ -434,13 +441,16 @@ pub(super) fn show(d: &mut Desktop) {
     let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     let lang = d.settings.language;
+    let options = d.center_layout.notices();
     let list_n = d.notices.len();
+    let shrink = if options.compact { 10. } else { 0. };
     let paired = d
         .notices
         .iter()
         .filter(|n| n.file.is_some() || screenshot_notice_actions(d, n.id) == (true, true))
         .count();
-    let total = list_n as f32 * 72. + paired as f32 * PAIRED_NOTICE_EXTRA;
+    let regular = d.notices.iter().filter(|n|n.progress.is_none() && n.file.is_none() && screenshot_notice_actions(d, n.id)!=(true,true)).count();
+    let total = list_n as f32 * 72. - regular as f32 * shrink + paired as f32 * PAIRED_NOTICE_EXTRA;
     let panel = Panel::new(d, total);
     let r = panel.bounds;
     let skin = d.skin.style;
@@ -499,10 +509,11 @@ pub(super) fn show(d: &mut Desktop) {
         let can_save = can_save || file.is_some() || can_cancel;
         let paired = can_open && can_save;
         let extra = if paired { PAIRED_NOTICE_EXTRA } else { 0.0 };
-        let geometry = NoticeRow::new(Rect::new(inner.x, y, inner.w, 64.0 + extra), paired);
+        let reduction = if !paired && !can_cancel {shrink} else {0.};
+        let geometry = NoticeRow::new(Rect::new(inner.x, y, inner.w, 64.0 + extra - reduction), paired);
         let nr = geometry.bounds;
         if nr.intersect(&viewport).is_empty() {
-            y += 72. + extra;
+            y += 72. + extra - reduction;
             continue;
         }
         let key = id2(id("notif"), n.id);
@@ -567,21 +578,23 @@ pub(super) fn show(d: &mut Desktop) {
             1.,
             t.stroke_subtle,
         );
-        status_badge(
-            &mut d.ui,
-            Rect::new(nr.x + 12.0, nr.y + 16.0, 32.0, 32.0),
-            n.status,
-            n.icon,
-        );
-        let tx = nr.x + 56.0;
-        let ago = ago_text(now - n.time, lang);
+        let tx = if options.badges {
+            let glyph=Rect::new(nr.x + 12.0, nr.y + 16.0 - reduction * 0.5, 32.0, 32.0);
+            if let Some(kind)=n.sender {
+                crate::apps::draw_app_icon(&mut d.ui, kind, glyph, false);
+            } else {
+                status_badge(&mut d.ui, glyph, n.status, n.icon);
+            }
+            nr.x + 56.0
+        } else {nr.x+14.};
+        let ago = if options.time {ago_text(now - n.time, lang)} else {String::new()};
         let aw = d.ui.p.measure(&text::LABEL_SM, &ago);
         let title_right = geometry.title_right(action_left, aw);
         let title =
             d.ui.p
-                .ellipsize(&text::TITLE_SM, &n.title, (title_right - tx).max(1.));
+                .ellipsize(&text::TITLE_SM, options.title(n,lang), (title_right - tx).max(1.));
         d.ui.p.text_in(
-            Rect::new(tx, nr.y + 12.0, title_right - tx, 20.0),
+            Rect::new(tx, nr.y + 12.0 - reduction*0.5, title_right - tx, 20.0),
             &text::TITLE_SM,
             &title,
             t.ink,
@@ -632,16 +645,16 @@ pub(super) fn show(d: &mut Desktop) {
             }
         } else if open.is_none() {
             d.ui.p.text(
-                Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0),
+                Vec2::new(nr.right() - aw - 12.0, nr.y + 14.0 - reduction*0.5),
                 &text::LABEL_SM,
                 &ago,
                 t.ink_muted,
             );
         }
         d.ui.p.text_in(
-            Rect::new(tx, nr.y + 32.0, nr.right() - tx - 12.0, 18.0),
+            Rect::new(tx, nr.y + 32.0 - reduction*0.5, nr.right() - tx - 12.0, 18.0),
             &text::BODY_SM,
-            &n.text,
+            options.message(n,lang),
             t.ink_muted,
             0.0,
         );
@@ -664,7 +677,7 @@ pub(super) fn show(d: &mut Desktop) {
         }
         d.ui.p.pop_opacity();
         d.ui.p.pop_transform();
-        y += 72.0 + extra;
+        y += 72.0 + extra - reduction;
     }
     d.ui.pop_clip();
     if cancel_background { d.cancel_background(); }

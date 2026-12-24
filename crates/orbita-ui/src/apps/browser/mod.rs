@@ -2,16 +2,26 @@
 //! Downloads retain their own ticket when another tab is raised.
 
 mod chrome;
+mod css;
 pub(crate) mod design;
 mod document;
+mod dom;
+mod forms;
 mod grid;
 mod home;
 mod layout;
 mod library;
 mod location;
+mod media;
+mod motion;
 mod profile;
+mod resources;
+mod script;
 mod tabs;
+mod worker;
 pub use tabs::BrowserApp;
+#[cfg(test)]
+mod integration;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -72,6 +82,7 @@ enum Media {
     Html,
     Text,
     Binary,
+    Preview(resources::Preview),
 }
 
 struct Source {
@@ -102,6 +113,12 @@ struct Tab {
     document: Document,
     layout: Layout,
     pending: Option<Transfer>,
+    resources: resources::Resources,
+    session: script::Session,
+    forms: forms::Forms,
+    motion: motion::Motion,
+    redirects: u8,
+    retune: bool,
     problem: Option<Problem>,
     find: Option<Find>,
     language: Language,
@@ -145,6 +162,12 @@ impl Tab {
             document: Document::default(),
             layout: Layout::default(),
             pending: None,
+            resources: Default::default(),
+            session: Default::default(),
+            forms: Default::default(),
+            motion: Default::default(),
+            redirects: 0,
+            retune: false,
             problem: None,
             find: None,
             language: Language::Russian,
@@ -190,6 +213,11 @@ impl Tab {
 
     fn load(&mut self, sys: &mut dyn SystemPort) {
         self.cancel(sys);
+        self.resources = Default::default();
+        self.forms = Default::default();
+        self.motion = Default::default();
+        self.redirects = 0;
+        self.retune = false;
         self.scroll = 0.;
         self.panel = Panel::Page;
         self.find = None;
@@ -269,7 +297,9 @@ impl Tab {
             .to_ascii_lowercase();
         let html = content_type == "text/html"
             || (content_type.is_empty() && (path.ends_with(".html") || path.ends_with(".htm")));
-        let kind = if bytes.contains(&0) || core::str::from_utf8(&bytes).is_err() {
+        let kind = if let Some(media) = resources::Preview::detect(&content_type, &path, &bytes) {
+            Media::Preview(media)
+        } else if bytes.contains(&0) || core::str::from_utf8(&bytes).is_err() {
             Media::Binary
         } else if html {
             Media::Html
@@ -291,14 +321,107 @@ impl Tab {
         let Some(source) = &self.source else {
             return Ok(());
         };
+        if let Media::Preview(media) = source.kind {
+            if !self.prefs.images {
+                return Err(Problem::Binary);
+            }
+            self.document =
+                self.resources
+                    .preview(media, &self.history[self.current], &source.bytes)?;
+            return Ok(());
+        }
         let text = core::str::from_utf8(&source.bytes).map_err(|_| Problem::Binary)?;
         let text = text.trim_start_matches('\u{feff}');
         self.document = match source.kind {
             Media::Html => Document::html(text, self.prefs.css)?,
             Media::Text => Document::plain(text),
-            Media::Binary => return Err(Problem::Binary),
+            Media::Binary | Media::Preview(_) => return Err(Problem::Binary),
         };
+        if source.kind == Media::Html {
+            self.session.configure(&self.document, self.prefs.scripts);
+            self.resources
+                .scan(&mut self.document, &self.history[self.current], self.prefs);
+        }
         Ok(())
+    }
+
+    fn is_loading(&self) -> bool {
+        self.pending.is_some() || self.resources.busy() || self.session.starting()
+    }
+
+    fn poll_page(&mut self, sys: &mut dyn SystemPort) -> bool {
+        if self.retune {
+            self.retune = false;
+            self.cancel(sys);
+            self.resources = Default::default();
+            self.forms = Default::default();
+            self.problem = self.parse().err();
+            return true;
+        }
+        if self.problem.is_some()
+            || self
+                .source
+                .as_ref()
+                .is_none_or(|s| !matches!(s.kind, Media::Html | Media::Preview(_)))
+        {
+            return false;
+        }
+        let url = &self.history[self.current];
+        let work = self.resources.poll(sys, &mut self.document, url);
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|s| matches!(s.kind, Media::Preview(_)))
+        {
+            if !self.resources.busy() && self.resources.surfaces.is_empty() {
+                self.problem = Some(Problem::Binary);
+                return true;
+            }
+            return work;
+        }
+        let page = script::Page {
+            doc: &self.document,
+            layout: &self.layout,
+            url,
+            lang: self.language,
+            scroll: self.scroll,
+            zoom: self.prefs.zoom,
+        };
+        match self.session.poll(sys, &mut self.resources, page) {
+            core::task::Poll::Pending => true,
+            core::task::Poll::Ready(None) => work,
+            core::task::Poll::Ready(Some((change, action))) => {
+                if let Some(tree) = change.tree {
+                    self.forms.replace(&tree);
+                    self.document.title = tree.title();
+                    self.document.tree = tree;
+                    self.resources.scan(&mut self.document, url, self.prefs);
+                    self.document.restyle(self.prefs.css);
+                    self.layout = Layout::default();
+                }
+                for (key, value, checked) in change.values {
+                    self.forms.write(&self.document.tree, key, &value, checked);
+                }
+                if let Some(key) = change.focus {
+                    self.forms.next_focus = Some(key);
+                }
+                for (id, path) in change.fetch {
+                    self.resources.fetch(id, url, &path);
+                }
+                if let Some(go) = change.redirect
+                    && self.redirects < 4
+                    && let Some(target) =
+                        resources::same_origin(url, &go).filter(|target| target != url)
+                {
+                    let n = self.redirects + 1;
+                    self.navigate(&target, sys);
+                    self.redirects = n;
+                } else if !change.prevented && !self.default_action(action, sys) {
+                    self.dispatch(sys);
+                }
+                true
+            }
+        }
     }
 
     /// Current ticket, received body bytes and optional declared total for
@@ -313,7 +436,7 @@ impl Tab {
     /// once on completion or error so the desktop can present the final state.
     pub fn poll(&mut self, sys: &mut dyn SystemPort) -> bool {
         let Some(transfer) = self.pending.as_mut() else {
-            return false;
+            return self.poll_page(sys);
         };
         let result = match sys.http_poll(transfer.ticket) {
             Ok(HttpProgress::Receiving { received, total }) => {
@@ -351,6 +474,8 @@ impl Tab {
 
     /// Stop an outstanding transfer without publishing partial content.
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
+        self.resources.cancel(sys);
+        self.session = Default::default();
         if let Some(transfer) = self.pending.take() {
             sys.http_cancel(transfer.ticket);
             self.problem = Some(Problem::Cancelled);
@@ -394,6 +519,7 @@ impl Tab {
             Media::Html => "html",
             Media::Text => "txt",
             Media::Binary => "bin",
+            Media::Preview(media) => media.extension,
         };
         // Never use an untrusted URL or response header as a path. A unique
         // non-executable name also prevents overwriting a previous download.

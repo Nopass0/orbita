@@ -87,6 +87,9 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::sys
     let t = d.ui.theme;
     let l = d.settings.language;
     let exit = dismissing(d);
+    let options = d.center_layout.notices();
+    let shrink = if options.compact { 20. } else { 0. };
+    let gap = if options.compact {gap.min(7.)} else {gap};
     let width = area.w;
     let stamp = now.map(|c| chrome::localized_date(c, l));
     let (date, list) = area.split_top(54.);
@@ -163,13 +166,13 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::sys
         let (open, save) = chrome::screenshot_notice_actions(d, n.id);
         let live = n.progress.is_some();
         let actions = n.file.is_some() || live || open || save;
-        let h = if live {
+        let h = (if live {
             146.
         } else if actions {
             128.
         } else {
             82.
-        };
+        }) - shrink;
         let collapse = exit.filter(|e| e.0 == n.id).map_or(0., |e| e.2);
         let advance = (h + gap) * (1. - collapse);
         total += advance;
@@ -188,7 +191,7 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::sys
         let ui = &mut d.ui;
         let key = id2(id("phone-notice"), n.id);
         let live = n.progress.is_some();
-        let body = Rect::new(row.x, row.y, row.w, if live { 94. } else { 82. });
+        let body = Rect::new(row.x, row.y, row.w, (if live { 94. } else { 82. }) - shrink);
         let hit = ui.interact(key, body);
         if hit.pressed && !live {
             d.notice_drag = Some((n.id, ui.mouse));
@@ -226,35 +229,40 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::sys
         ui.p.push_opacity(alpha);
         let press = ui.hover_t(key, hit.down && !moving);
         card(ui, row, d.skin.style.phone_panel_radius.min(27.), press, 0.);
-        let glyph = Rect::new(body.x + 15., body.y + 19., 42., 42.);
-        if let Some(app) = n.sender {
-            crate::apps::draw_app_icon(ui, app, glyph, false);
+        let size = 42.-shrink*0.35;
+        let glyph = Rect::new(body.x + 15., body.y + (80.-shrink-size)/2., size, size);
+        let tx = if options.badges {
+            if let Some(app) = n.sender {
+                crate::apps::draw_app_icon(ui, app, glyph, false);
+            } else {
+                status_badge(ui, glyph, n.status, n.icon);
+            }
+            glyph.right()+13.
         } else {
-            status_badge(ui, glyph, n.status, n.icon);
-        }
-        let tx = glyph.right() + 13.;
+            body.x+17.
+        };
         let w = body.right() - tx - 17.;
-        let title = Rect::new(tx, row.y + 15., w, 22.);
+        let title = Rect::new(tx, row.y + 15. - shrink * 0.43, w, 22.);
         let when = if let Some(p) = n.progress.filter(|_| !n.indeterminate) {
             format!("{p}%")
-        } else {
+        } else if options.time {
             chrome::ago_text(ui.now - n.time, l)
-        };
+        } else { String::new() };
         let (subject, time) = title.split_right((ui.p.measure(&text::LABEL_SM, &when) + 7.).min(w * 0.38));
         caption(ui, time, &when, &text::LABEL_SM, t.ink_muted, 1.);
-        caption(ui, subject, &n.title, &text::TITLE_SM, t.ink, 0.);
+        caption(ui, subject, options.title(n, l), &text::TITLE_SM, t.ink, 0.);
         caption(
             ui,
-            Rect::new(tx, row.y + 40., w, 22.),
-            &n.text,
+            Rect::new(tx, row.y + 40. - shrink * 0.6, w, 22.),
+            options.message(n,l),
             &text::BODY_MD,
             t.ink_muted,
             0.,
         );
         if let Some(p) = n.progress {
-            chrome::progress_bar(ui, key, Rect::new(tx, row.y + 72., w, 4.), p, n.indeterminate);
+            chrome::progress_bar(ui, key, Rect::new(tx, row.y + 72. - shrink * 0.86, w, 4.), p, n.indeterminate);
         }
-        if h > 82. {
+        if h > 82. - shrink {
             let actions = Rect::new(row.x + 13., row.bottom() - 53., width - 26., 44.);
             let file = n.file.is_some();
             let can_open = file || screenshot_open;

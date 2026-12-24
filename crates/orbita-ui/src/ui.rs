@@ -16,6 +16,8 @@
 
 extern crate alloc;
 
+mod spectrum;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -397,19 +399,25 @@ pub struct Popup {
 pub struct Look {
     /// Множитель силы размытия стекла (0 — без блюра, 1 — как в макете, до 1.5).
     pub blur: f32,
+    /// Интенсивность преломления и бликов на стекле (0–100).
+    pub glass: u8,
     /// Шум на стекле включён.
     pub noise: bool,
     /// Анимации включены.
     pub animations: bool,
     /// Акцентный набор курсоров.
     pub accent_cursor: bool,
-    /// 0 follows the theme, 1 uses the accent, 2 uses custom PNGs, 3 forces light, 4 forces dark.
+    /// 0 follows the theme, 1 uses the accent, 2 uses custom PNGs, 3 forces light, 4 forces dark, 5 uses clear glass.
     pub icon_style: u8,
+    /// Tone for accent and clear symbols. 0 follows the theme, 1 light, 2 dark.
+    pub icon_tone: u8,
+    /// Artwork size in percent. The click and touch targets remain unchanged.
+    pub icon_size: u8,
 }
 
 impl Default for Look {
     fn default() -> Look {
-        Look { blur: 1.0, noise: true, animations: true, accent_cursor: false, icon_style: 0 }
+        Look { blur: 1.0, glass: 100, noise: true, animations: true, accent_cursor: false, icon_style: 0, icon_tone: 0, icon_size: 100 }
     }
 }
 
@@ -462,6 +470,8 @@ pub struct Ui {
     /// One native media window can temporarily occupy the full desktop.
     pub(crate) fullscreen: Option<u64>,
     pub(crate) settings_design: crate::apps::settings::Design,
+    pub(crate) accounts: crate::shell::accounts::Panel,
+    pub(crate) developer: crate::shell::developer::Panel,
     pub(crate) app_icons: crate::apps::icon_pack::Icons,
     /// Single-pointer touch behavior for a tablet-backed phone session.
     pub touch: bool,
@@ -545,6 +555,8 @@ impl Ui {
             input: FrameInput::default(),
             mouse: Vec2::new(-1e6, -1e6),
             locale: Default::default(),
+            accounts: Default::default(),
+            developer: Default::default(),
             app_icons: Default::default(),
             displays: Default::default(),
             views: Default::default(),
@@ -585,6 +597,11 @@ impl Ui {
         self.anims.speed = if self.look.animations { 1.0 } else { 0.0 };
         self.input.mouse = input.mouse.map(|p| self.constrain_pointer(p,input.scale.max(0.01)));
         self.mouse = self.input.mouse.unwrap_or(Vec2::new(-1e6, -1e6));
+        let shine = if self.look.animations && self.look.glass > 0 && self.look.blur > 0. {
+            let target = if self.input.buttons.has(MouseButtons::LEFT) { 1. } else if self.touch { 0. } else { 0.55 };
+            self.anim(id("glass-press"), target, if target == 1. { 0.115 } else { 0.34 }, Ease::Soft)
+        } else { 0. };
+        self.p.illumination = (shine > 0.001 && self.input.mouse.is_some()).then_some((self.mouse, shine));
         self.hot = None;
         self.cursor = CursorKind::Arrow;
         self.keys_taken = false;
@@ -942,6 +959,14 @@ impl Ui {
 
     // ------------------------------------------------------------ стили
 
+    /// Keep the edges of the shell in one lighting model. With blur
+    /// disabled no backdrop texture is read, even on a low-power device.
+    pub(crate) fn lens(&mut self, r: Rect, radius: f32, fill: Color) {
+        let depth = self.app_icons.depth;
+        let top = fill.mix(Color::WHITE.with_alpha(fill.a), 0.09 * depth);
+        self.p.lens(r, radius, [top, fill], depth);
+    }
+
     /// Стиль обычного стекла (`ob-glass`).
     pub fn glass_style(&self) -> GlassStyle {
         let t = &self.theme;
@@ -1170,10 +1195,7 @@ impl Ui {
         resp
     }
 
-    /// Слайдер `ob-slider`: трек 6px с градиентом и бегунок 18px.
-    ///
-    /// Принимает: значение `v ∈ [0, 1]`. Возвращает `true`, если изменилось.
-    pub fn slider(&mut self, id: Id, r: Rect, v: &mut f32) -> bool {
+    fn slider_value(&mut self, id: Id, r: Rect, v: &mut f32) -> (Resp, bool) {
         let hit = r.inset_xy(-4.0, if self.touch { -12. } else { -6. });
         let resp = self.interact(id, hit);
         let mut changed = false;
@@ -1190,6 +1212,14 @@ impl Ui {
         if resp.hovered || self.active == Some(id) {
             self.cursor = CursorKind::Hand;
         }
+        (resp, changed)
+    }
+
+    /// Слайдер `ob-slider`: трек 6px с градиентом и бегунок 18px.
+    ///
+    /// Принимает: значение `v ∈ [0, 1]`. Возвращает `true`, если изменилось.
+    pub fn slider(&mut self, id: Id, r: Rect, v: &mut f32) -> bool {
+        let (resp, changed) = self.slider_value(id,r,v);
         let t = self.theme;
         let track = Rect::new(r.x, r.y + (r.h - 6.0) * 0.5, r.w, 6.0);
         self.p.rect_ex(track, Radii::all(3.0), Paint::Solid(t.surface_sunken), 1.0, t.stroke_default);

@@ -21,6 +21,7 @@
 //! перезагружаемой DLL оболочки и хостом эмулятора.
 
 pub mod bitmap;
+pub mod dissolve;
 pub mod painter;
 pub mod soft;
 pub mod text;
@@ -67,6 +68,8 @@ pub struct Instance {
     pub border: [f32; 4],
     /// `[kind, ширина рамки, сила шума, aux]`; aux: σ тени / ширина
     /// обводки пути / сила размытия стекла (px).
+    /// For refractive backdrops, y is the inverse highlight width, z the
+    /// lens strength and colors 1 and 2 the top and bottom tints.
     pub params: [f32; 4],
     /// Градиент: `[тип (0 нет,1 линейный,2 радиальный), x0, y0, позиция средней точки]`.
     pub grad0: [f32; 4],
@@ -75,6 +78,8 @@ pub struct Instance {
     /// Прямоугольник отсечения `[x0, y0, x1, y1]`.
     pub clip: [f32; 4],
     /// `[радиус отсечения, насыщенность стекла, мягкость края пути, 0]`.
+    /// For a lens, z and w are its displacement in physical pixels
+    /// and the inverse width of the curved edge.
     pub extra: [f32; 4],
     /// Глиф: uv в атласе `[u0, v0, u1, v1]`; тень: исходная фигура
     /// `[x, y, w, h]`; путь: преобразование `[ox, oy, масштаб, режим]`.
@@ -129,6 +134,10 @@ pub struct Frame {
     pub clear: [f32; 4],
     /// Bitmap for the first static wallpaper batch; shared without pixel copies.
     pub bitmap_background: Option<alloc::sync::Arc<bitmap::BitmapWallpaper>>,
+    /// Fraction of a wallpaper fade (0..256). None presents the new image directly.
+    pub background_fraction: Option<u16>,
+    /// Do not reuse a previous desktop's image while a new user is signing in.
+    pub fresh_background: bool,
     /// Ordered bitmap replacements for dynamic instances.
     pub previews: alloc::vec::Vec<PreviewDraw>,
     /// Все примитивы кадра в порядке отрисовки.
@@ -151,6 +160,8 @@ impl Frame {
         self.height = height;
         self.clear = clear;
         self.bitmap_background = None;
+        self.background_fraction = None;
+        self.fresh_background = false;
         self.instances.clear();
         self.previews.clear();
         self.batches.clear();

@@ -1,10 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#26DB95" data-night="#313338"/><stop offset="1" stop-color="#02AC87" data-night="#18191D"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#1AE0B9" data-night="#223539"/><stop offset="1" stop-color="#02A082" data-night="#0D1818"/></linearGradient>
+    <linearGradient id="tray" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#91FCDD"/>
+      <stop offset="0.500" stop-color="#D0FFF3" data-night="#2CE9C1"/>
+      <stop offset="1.000" stop-color="#9CEFDB" data-night="#19C7AC"/>
+    </linearGradient>
+    <linearGradient id="arrow" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#AEFFDB"/>
+      <stop offset="1.000" stop-color="#EFFFFB" data-night="#2DF9AB"/>
+    </linearGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <g fill="none" stroke="#FFFFFF" data-night="#41E8AD" stroke-linecap="round" stroke-linejoin="round">
-    <path stroke-width="10" d="M64 24v55m-23-22 23 23 23-23"/>
-    <path stroke-width="8" d="M23 78v13q0 10 11 10h60q11 0 11-10V78"/>
-  </g>
+  <path fill="none" stroke="url(#tray)" stroke-width="8" stroke-linecap="round" d="M22 77v13q0 10 11 10h62q11 0 11-10V77"/>
+  <path fill="none" stroke="url(#arrow)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M64 25v55M41 57l23 23 23-23"/>
 </svg>

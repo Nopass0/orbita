@@ -37,8 +37,11 @@ use crate::system::SystemPort;
 use crate::tokens::{self, AccentChoice, ThemeMode, motion, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
+pub mod accounts;
 pub mod chrome;
 mod calls;
+mod center_layout;
+pub(crate) mod developer;
 mod desktop_files;
 pub(crate) mod monitors;
 pub mod timezone;
@@ -48,11 +51,13 @@ pub(crate) mod skin_views;
 pub use skin_views::APP_RESOURCES;
 
 /// Read-only sources of the bundled shell design, installed in the system volume.
-pub const SHELL_RESOURCES: [(&str, &str); 4] = [
+pub const SHELL_RESOURCES: [(&str, &str); 6] = [
     ("/system/ui/shell/v1/layout.html", skin::HTML),
     ("/system/ui/shell/v1/style.css", skin::CSS),
     ("/system/ui/settings/v1/layout.html", skin::SETTINGS.html),
     ("/system/ui/settings/v1/style.css", skin::SETTINGS.css),
+    ("/system/ui/accounts/v1/layout.html", crate::apps::accounts::HTML),
+    ("/system/ui/accounts/v1/style.css", crate::apps::accounts::CSS),
 ];
 mod install;
 mod actions;
@@ -342,6 +347,7 @@ pub struct DesktopIcon {
 
 /// Рабочий стол — корень оболочки.
 pub struct Desktop {
+    accounts: accounts::Session,
     /// UI-контекст.
     pub ui: Ui,
     /// Порт системы.
@@ -351,7 +357,9 @@ pub struct Desktop {
     /// Stereo PCM producer for an attached audio driver.
     pub audio: sound::Audio,
     wallpaper_mode: ThemeMode,
+    wallpaper_restored: bool,
     defer_wallpaper: bool,
+    wallpaper_transition: Option<(u32, f64)>,
     bitmap_wallpaper: wallpaper::BitmapCache,
     custom: Option<background::Background>,
     background: Option<background::Job>,
@@ -374,6 +382,7 @@ pub struct Desktop {
     scale_trial: Option<zoom::Trial>,
     /// Центр управления открыт.
     pub center_open: bool,
+    center_layout: center_layout::CenterLayout,
     calendar: bool,
     last_cursor: CursorKind,
     desktop_files: desktop_files::Directory,
@@ -423,12 +432,8 @@ impl Desktop {
     fn follow_wallpaper_mode(&mut self) {
         if self.wallpaper_mode != self.settings.mode {
             self.wallpaper_mode = self.settings.mode;
-            if !self.settings.custom_wallpaper && matches!(self.settings.wallpaper, Wallpaper::Tide | Wallpaper::TideDay) {
-                self.settings.wallpaper = if self.settings.mode == ThemeMode::Light {
-                    Wallpaper::TideDay
-                } else {
-                    Wallpaper::Tide
-                };
+            if !self.settings.custom_wallpaper {
+                self.settings.wallpaper = self.settings.wallpaper.variant(self.settings.mode);
             }
         }
     }
@@ -436,6 +441,7 @@ impl Desktop {
     /// Restore the saved choice after the theme. A light desktop with an
     /// explicitly selected evening wallpaper stays that way across reboot.
     pub fn restore_wallpaper(&mut self, preset: Wallpaper) {
+        self.wallpaper_restored = true;
         self.settings.wallpaper = preset;
         self.wallpaper_mode = self.settings.mode;
     }
@@ -473,23 +479,34 @@ impl Desktop {
 
     /// Создаёт рабочий стол поверх порта системы.
     pub fn new(mut sys: Box<dyn SystemPort>) -> Desktop {
+        let accounts = accounts::Session::load(sys.as_mut());
+        Self::new_with_accounts(sys, accounts)
+    }
+
+    fn new_with_accounts(mut sys: Box<dyn SystemPort>, accounts: accounts::Session) -> Desktop {
         let mut ui = Ui::new();
+        accounts.init_panel(&mut ui, sys.as_mut());
         ui.app_icons.restore(sys.as_mut());
+        ui.developer=developer::Panel::load(sys.as_mut());
         ui.views.restore(sys.as_mut());
         ui.locale.restore(sys.as_mut());
         ui.settings_design = skin::SETTINGS.load(sys.as_mut()).unwrap_or(ui.settings_design);
-        let skin = skin::Skin::load(sys.as_mut());
+        let mut skin = skin::Skin::load(sys.as_mut());
+        let center_layout = center_layout::CenterLayout::load(&mut skin, sys.as_mut());
         let dock = dock::Dock::from_skin(&skin.dock);
         let mut desktop_files=desktop_files::Directory::default();
         let mut icons=Vec::new();
         desktop_files.refresh(sys.as_mut(),&mut icons,skin.style.desktop_files);
         Desktop {
+            accounts,
             ui,
             sys,
             settings: Settings::default(),
             audio: sound::Audio::default(),
             wallpaper_mode: ThemeMode::Dark,
+            wallpaper_restored: false,
             defer_wallpaper: false,
+            wallpaper_transition: None,
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
             custom: None, background: None, palette: profile::Palette::default(),
             session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
@@ -502,6 +519,7 @@ impl Desktop {
             phone: None, scale_trial: None,
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default(), selected: 0, navigated: false, scroll: 0., query: String::new() },
             center_open: false,
+            center_layout,
             calendar: false, last_cursor: CursorKind::Arrow,
             desktop_files, file_menu: None, file_tags: Default::default(),
             notices: Vec::new(),
@@ -529,6 +547,9 @@ impl Desktop {
     /// Принимает: вид приложения и аргумент (путь/раздел).
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
+        if self.ui.touch && kind == AppKind::Terminal && !self.ui.developer.enabled {
+            return self.open(AppKind::Settings, Some("developer"));
+        }
         if kind == AppKind::Phone {
             for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
                 if let App::Phone(app) = &mut w.app {
@@ -642,7 +663,10 @@ impl Desktop {
                         return;
                     }
                 }
-                if let App::Browser(browser) = &mut w.app { browser.cancel(self.sys.as_mut()); }
+                if let App::Browser(browser) = &mut w.app {
+                    browser.freeze_media();
+                    browser.cancel(self.sys.as_mut());
+                }
                 if let App::Video(video) = &mut w.app { video.suspend(true); }
                 self.audio.video(win_key(id, 0), None);
                 w.closing = true;
@@ -662,7 +686,10 @@ impl Desktop {
             w.minimized = min;
             if let App::Video(video) = &mut w.app {
                 video.suspend(min || w.closing);
-                if min { self.audio.video(win_key(id, 0), None); }
+            }
+            if min {
+                if let App::Browser(browser) = &mut w.app { browser.freeze_media(); }
+                self.audio.video(win_key(id, 0), None);
             }
             let _ = self.ui.anims.to(win_key(id, 3), if min { 1.0 } else { 0.0 }, motion::WINDOW, Ease::Out, now);
         }
@@ -861,6 +888,7 @@ impl Desktop {
     }
 
     fn build_frame(&mut self, input: &FrameInput, draw_cursor: bool) -> &Frame {
+        self.finish_sign_in(input.time);
         self.apply_settings(input.time);
         if self.start_time.is_none() {
             self.start_time = Some(input.time);
@@ -877,9 +905,21 @@ impl Desktop {
             self.focus(r);
         }
         self.begin_scaled(input);
+        self.ui.app_icons.depth = self.skin.style.lens
+            * (self.ui.look.glass as f32 / 100.)
+            * self.ui.look.blur.min(1.);
         crate::apps::icon_pack::prepare(&mut self.ui, self.settings.mode, self.skin.style.icon_radius);
         self.update_displays();
         let live = self.sys.devices((self.stats.uptime * 1000.) as u64);
+        if self.account_gate() {
+            self.poll_developer(true);
+            self.stats.devices = live;
+            self.paint_wallpaper(input);
+            self.draw_sign_in();
+            return self.finish_surface(draw_cursor);
+        }
+        self.poll_ui_actions();
+        self.poll_developer(false);
         self.observe_devices(live);
         self.ui.route_popup_keyboard();
         self.poll_browsers();
@@ -898,34 +938,14 @@ impl Desktop {
             ));
         }
 
-        let shield = self.route_panel();
+        let center_editor = self.center_layout.editor.is_some().then(||self.ui.hold_input());
+        let shield = self.route_panel() || center_editor.is_some();
         if !shield {
             self.global_shortcuts();
             self.deliver_menu_key();
         }
 
-        // 1. Обои — статичный кэшируемый пакет.
-        // Rebuild a procedural background at most once per theme change.
-        let theme = tokens::Theme::for_mode(self.settings.mode);
-        let mut current = self.committed_wallpaper();
-        let bitmap = if core::mem::take(&mut self.defer_wallpaper) {
-            self.bitmap_wallpaper.select(&mut current)
-        } else {
-            self.bitmap_wallpaper.select(&mut self.settings.wallpaper)
-        };
-        let current = self.committed_wallpaper();
-        let key = wallpaper::cache_key(&theme, current, input.width, input.height, self.settings.look.noise);
-        let (key, bitmap) = match self.custom.as_ref().filter(|_| self.settings.custom_wallpaper) {
-            Some(custom) => (custom.key ^ input.width.rotate_left(9) ^ input.height.rotate_left(19), Some(custom.image.clone())),
-            None => (key, bitmap),
-        };
-        self.ui.p.begin_cached(key);
-        if let Some(image) = bitmap {
-            self.ui.p.bitmap_background(image);
-        } else {
-            wallpaper::draw(&mut self.ui.p, &theme, current, screen, self.settings.look.noise);
-        }
-        self.ui.p.end_cached();
+        self.paint_wallpaper(input);
 
         let video=self.focused_index().filter(|&i|{
             let w=&self.windows[i];
@@ -970,11 +990,16 @@ impl Desktop {
         }
         if self.phone.is_some() {
             self.draw_phone_panel();
+            self.phone_handle();
         } else {
             chrome::control_center(self);
         }
         if !(shield && !self.center_open && self.phone.as_ref().is_some_and(|p|p.panel.visible())) {
             chrome::toasts(self);
+        }
+        if let Some(held) = center_editor {
+            self.ui.resume_input(held);
+            self.draw_center_editor();
         }
         self.scale_banner();
         self.display_banner();
@@ -995,6 +1020,7 @@ impl Desktop {
                     if let Some(Window { app: App::Terminal(term), .. }) =
                         self.windows.iter_mut().find(|w| w.id == id)
                     {
+                        term.sync_principal(&self.ui);
                         term.submit(&line, self.sys.as_mut(), &mut self.settings, &mut self.requests, Some(&self.ui.app_icons));
                     }
                 }
@@ -1049,6 +1075,8 @@ impl Desktop {
                 }
                 Request::Center(Some(controls)) => self.show_center(controls),
                 Request::Center(None) => self.center_open = false,
+                Request::CenterLayout(owner, args) => self.center_command(owner, &args),
+                Request::Developer(owner,line) => self.developer_command(owner,&line),
                 Request::Devices(owner,line) => self.device_command(owner,&line),
                 Request::Mobile(action) => {
                     if !self.mobile_action(action) {
@@ -1067,11 +1095,15 @@ impl Desktop {
                 Request::Installing(owner, name) => self.track_install(owner, name),
                 Request::Play(source, path) => self.play(source, path),
                 Request::VideoAudio { owner, track } => {
-                    if self.settings.mixer.pcm && self.windows.iter().any(|w|
-                        !w.closing && !w.minimized && (self.phone.is_none() || self.focused == Some(w.id))
-                            && win_key(w.id, 0) == owner && matches!(&w.app, App::Video(_))
-                    ) {
+                    let web = track.as_ref().is_some_and(|t| t.from_browser());
+                    if self.settings.mixer.pcm && self.windows.iter().any(|w| {
+                        !w.closing && !w.minimized && win_key(w.id, 0) == owner
+                            && ((self.phone.is_none() && self.ui.fullscreen.is_none()) || self.focused == Some(w.id))
+                            && matches!((&w.app, web), (App::Browser(_), true) | (App::Video(_), false))
+                    }) {
                         self.audio.video(owner, track);
+                    } else if let Some(track) = track {
+                        track.disconnect();
                     }
                 }
                 Request::CancelInstall(owner) => {
@@ -1103,6 +1135,59 @@ impl Desktop {
             }
         }
 
+        self.root_badge();
+        self.finish_surface(draw_cursor)
+    }
+
+    fn paint_wallpaper(&mut self, input: &FrameInput) {
+        let screen = self.ui.screen();
+        // 1. Обои — статичный кэшируемый пакет.
+        // Rebuild a procedural background at most once per theme change.
+        let theme = tokens::Theme::for_mode(self.settings.mode);
+        let mut current = self.committed_wallpaper();
+        let bitmap = if core::mem::take(&mut self.defer_wallpaper) {
+            self.bitmap_wallpaper.select(&mut current)
+        } else {
+            self.bitmap_wallpaper.select(&mut self.settings.wallpaper)
+        };
+        let current = self.committed_wallpaper();
+        let key = wallpaper::cache_key(&theme, current, input.width, input.height, self.settings.look.noise);
+        let (key, bitmap) = match self.custom.as_ref().filter(|_| self.settings.custom_wallpaper) {
+            Some(custom) => (custom.key ^ input.width.rotate_left(9) ^ input.height.rotate_left(19), Some(custom.image.clone())),
+            None => (key, bitmap),
+        };
+        let fresh = self.wallpaper_transition.is_none();
+        let (last, since) = self.wallpaper_transition.get_or_insert((key, f64::NEG_INFINITY));
+        if *last != key {
+            *last = key;
+            *since = input.time;
+        }
+        let duration = self.skin.style.wall_duration;
+        let phase = if self.settings.look.animations && duration > 0. {
+            ((input.time - *since) as f32 / duration).clamp(0., 1.)
+        } else {
+            *since = f64::NEG_INFINITY;
+            1.
+        };
+        let amount = if phase < 1. {
+            self.ui.anims.mark_active();
+            Some((phase * phase * (3. - 2. * phase) * 256. + 0.5) as u16)
+        } else {
+            *since = f64::NEG_INFINITY;
+            None
+        };
+        self.ui.p.background_motion(fresh, amount);
+        self.ui.p.begin_cached(key);
+        if let Some(image) = bitmap {
+            self.ui.p.bitmap_background(image);
+        } else {
+            wallpaper::draw(&mut self.ui.p, &theme, current, screen, self.settings.look.noise);
+        }
+        self.ui.p.end_cached();
+    }
+
+    fn finish_surface(&mut self, draw_cursor: bool) -> &Frame {
+        let screen = self.ui.screen();
         let target = f32::from(self.effective_warmth()) / 100.;
         let warmth = self.ui.anim(id("night-light"), target, motion::SLOW, Ease::Soft);
         if warmth > 0.001 {
@@ -1586,15 +1671,12 @@ impl Desktop {
         let out = match cmd {
             "panel" if matches!(arg, "bottom" | "dock") => { settings.bottom = arg == "bottom"; format!("panel {arg}") }
             "icons" => {
-                match arg {
-                    "default" | "auto" => settings.look.icon_style = 0,
-                    "light" => settings.look.icon_style = 3,
-                    "dark" => settings.look.icon_style = 4,
-                    "accent" => settings.look.icon_style = 1,
-                    "custom" => settings.look.icon_style = 2,
-                    _ => return Some(alloc::vec!["icons auto|light|dark|accent|custom".into()]),
-                }
-                format!("icons {arg}")
+                let Some(value) = crate::apps::icon_pack::command(&mut settings.look, arg, parts) else {
+                    return Some(alloc::vec![
+                        "icons auto|light|dark|custom · icons clear|accent [auto|light|dark] · icons size 75..115".into()
+                    ]);
+                };
+                value
             }
             "dock" => {
                 match arg {
@@ -1603,6 +1685,15 @@ impl Desktop {
                     _ => if let Ok(n @ 32..=64) = arg.parse() { settings.dock_size = n; },
                 }
                 format!("dock {}px · auto={} zoom={}", settings.dock_size, settings.auto_hide, settings.magnify)
+            }
+            "glass" => {
+                if !arg.is_empty() {
+                    let Some(n) = arg.parse::<u8>().ok().filter(|&n| n <= 100 && parts.next().is_none()) else {
+                        return Some(alloc::vec!["glass [0..100]".into()]);
+                    };
+                    settings.look.glass = n;
+                }
+                format!("glass {}%", settings.look.glass)
             }
             "brightness" => {
                 if !arg.is_empty() {
@@ -1680,9 +1771,26 @@ impl Desktop {
                 format!("обои: {}", settings.wallpaper.title())
             }
             "accent" => {
-                let i = arg.parse::<usize>().ok().unwrap_or((settings.accent.index() + 1) % AccentChoice::ALL.len());
-                settings.accent = AccentChoice::from_index(i);
-                format!("акцент: {i}")
+                let usage = "accent 0..6 | accent hue 0..360 0..100";
+                if arg == "hue" {
+                    let (Some(hue @ 0..=360), Some(saturation @ 0..=100), None) = (
+                        parts.next().and_then(|s| s.parse::<u16>().ok()),
+                        parts.next().and_then(|s| s.parse::<u8>().ok()),
+                        parts.next(),
+                    ) else { return Some(alloc::vec![usage.into()]); };
+                    settings.accent = AccentChoice::Spectrum { hue, saturation };
+                    format!("accent {hue}° {saturation}%")
+                } else {
+                    let index = if arg.is_empty() {
+                        (settings.accent.index() + 1) % AccentChoice::ALL.len()
+                    } else {
+                        let Some(i) = arg.parse().ok().filter(|i: &usize| *i < AccentChoice::ALL.len() && parts.next().is_none())
+                        else { return Some(alloc::vec![usage.into()]); };
+                        i
+                    };
+                    settings.accent = AccentChoice::from_index(index);
+                    format!("accent {index}")
+                }
             }
             "fps" => {
                 settings.show_fps = !settings.show_fps;

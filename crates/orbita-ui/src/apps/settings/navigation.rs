@@ -13,7 +13,7 @@ impl Section {
             }
             Self::Network => "сеть интернет ethernet wi-fi wifi адрес ip internet",
             Self::Sound => "громкость динамики музыка микшер звук volume speakers mixer audio",
-            Self::Account => "пользователь профиль имя user name profile",
+            Self::Account => "пользователь профиль имя пароль вход блокировка код пин администратор права user name profile login lock password pin admin root",
             Self::Display => {
                 "графика масштаб размер разрешение ночной свет кадры герц монитор fps screen scale night light resolution"
             }
@@ -24,6 +24,7 @@ impl Section {
                 "регион часовой пояс время часы язык раскладка клавиатура keyboard layouts region time zone clock locale"
             }
             Self::Notifications => "не беспокоить баннеры оповещения alerts banners focus quiet",
+            Self::Developer => "usb терминал консоль инструменты отладка разработчик developer terminal console debug tools",
             Self::Security => "установка приложения права privacy permissions",
             Self::About => "сведения о системе версия system version orbita",
         };

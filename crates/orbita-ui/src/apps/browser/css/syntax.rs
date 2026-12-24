@@ -1,0 +1,150 @@
+//! Small linear scans used by selectors, media conditions and CSS values.
+//! Only ASCII punctuation is sliced, preserving UTF-8 boundaries.
+
+use alloc::{borrow::Cow, string::String};
+
+/// Prefix before the first requested delimiter at depth zero.
+pub(super) fn boundary(input: &str, delimiter: impl Fn(u8) -> bool) -> usize {
+    let mut depth = 0u32;
+    let mut quote = None;
+    let mut escaped = false;
+    for (i, c) in input.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        if depth == 0 && delimiter(c) {
+            return i;
+        }
+        match c {
+            b'\'' | b'"' => quote = Some(c),
+            b'(' | b'[' | b'{' => depth = depth.saturating_add(1),
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    input.len()
+}
+
+pub(super) fn split(input: &str, delimiter: u8) -> impl Iterator<Item = &str> {
+    let mut input = input.trim();
+    core::iter::from_fn(move || {
+        if input.is_empty() {
+            return None;
+        }
+        let end = boundary(input, |b| {
+            b == delimiter || delimiter == b' ' && b.is_ascii_whitespace()
+        });
+        let term = input[..end].trim();
+        input = input.get(end + 1..).unwrap_or("").trim_start();
+        Some(term)
+    })
+}
+
+pub(super) fn arg<'a>(term: &'a str, name: &str) -> Option<&'a str> {
+    Some(
+        term.strip_prefix(name)?
+            .strip_prefix('(')?
+            .strip_suffix(')')?
+            .trim(),
+    )
+}
+
+pub(super) fn unquote(s: &str) -> &str {
+    if let Some(q @ ('\'' | '"')) = s.chars().next() {
+        s[1..].strip_suffix(q).unwrap_or(s)
+    } else {
+        s
+    }
+}
+
+pub(super) fn uncomment(input: &str) -> Cow<'_, str> {
+    if !input.contains("/*") {
+        return Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut quote = None;
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(c);
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else if matches!(c, '"' | '\'') {
+            quote = Some(c);
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(c) = chars.next() {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    Cow::Owned(out)
+}
+
+pub(super) fn words(value: &str) -> impl Iterator<Item = &str> {
+    split(value, b' ')
+}
+
+pub(super) fn pairs(input: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut s = input.trim();
+    core::iter::from_fn(move || {
+        loop {
+            if s.is_empty() {
+                return None;
+            }
+            let at = boundary(s, |c| c == b'{' || c == b';');
+            let title = s[..at].trim();
+            let separator = *s.as_bytes().get(at)?;
+            s = &s[at + 1..];
+            if separator == b';' {
+                s = s.trim_start();
+                continue;
+            }
+            let end = boundary(s, |c| c == b'}');
+            let body = s[..end].trim();
+            s = s.get(end + 1..).unwrap_or("").trim_start();
+            return Some((title, body));
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+    #[test]
+    fn grouping_survives_data_strings_gradients_and_nested_rules() {
+        let sheet = uncomment(
+            "/* } */@charset 'utf-8';@media (min-width: 300px) { p { color:blue } } .b{content:'a; /* x */';color:red}",
+        );
+        let chunks: Vec<_> = pairs(&sheet).collect();
+        assert_eq!(chunks[0].1, "p { color:blue }");
+        assert_eq!(chunks[1].1, "content:'a; /* x */';color:red");
+        assert_eq!(split(chunks[1].1, b';').count(), 2);
+        assert_eq!(words("2px 3px rgb(11 22 33 / .2)").count(), 3);
+        assert_eq!(split("p:is(.a, .b),body", b',').count(), 2);
+    }
+}

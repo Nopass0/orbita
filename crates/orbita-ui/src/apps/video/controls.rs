@@ -14,7 +14,7 @@ use crate::{
     tokens::{DARK, motion, text},
     ui::{CursorKind, MenuItem, Ui, id2},
 };
-use alloc::{format, string::String};
+use alloc::{borrow::Cow, format, string::String};
 use orbita_abi::{appearance::Language, shell_actions as sdk};
 
 const SPEED_LABELS: [&str; 5] = ["0.25×", "0.5×", "1×", "1.5×", "2×"];
@@ -32,6 +32,7 @@ pub(super) struct Controls {
     touch_hidden: bool,
     double: bool,
     prior_playing: bool,
+    pub(super) scrub: super::scrub::Scrub,
 }
 
 pub(super) struct Bar {
@@ -40,6 +41,7 @@ pub(super) struct Bar {
     timeline: Rect,
     pub(super) track: Rect,
     phone: bool,
+    pub(super) header: bool,
     pub(super) opacity: f32,
 }
 
@@ -49,6 +51,15 @@ pub(super) fn timestamp(seconds: f64) -> String {
         format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
     } else {
         format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+// Do not label a short captured moment as a zero-length movie.
+fn timeline_time(seconds: f64, total: f64) -> String {
+    if total < 1. {
+        format!("{seconds:.2}")
+    } else {
+        timestamp(seconds)
     }
 }
 
@@ -103,6 +114,7 @@ impl Bar {
             timeline,
             track,
             phone,
+            header: phone && d.header && body.h >= 356.,
             opacity: 1.,
         }
     }
@@ -110,10 +122,20 @@ impl Bar {
 
 pub(super) fn save_frame(sys: &mut dyn SystemPort, player: &Player) -> Result<String, String> {
     let index = player.movie.at(player.position);
-    let data = player
-        .movie
-        .jpeg(index)
-        .ok_or_else(|| String::from("MJPEG"))?;
+    let (data, extension) = if let Some(jpeg) = player.movie.jpeg(index) {
+        (Cow::Borrowed(jpeg), "jpg")
+    } else {
+        let pixels = player
+            .picture
+            .as_ref()
+            .filter(|frame| frame.index == index)
+            .ok_or_else(|| String::from("Waiting for frame"))?;
+        let png = pixels
+            .image
+            .encode_png()
+            .ok_or_else(|| String::from("PNG"))?;
+        (Cow::Owned(png), "png")
+    };
     let folder = "/home/user/Изображения";
     let entries = sys.list_dir(folder).or_else(|_| {
         sys.mkdir(folder)?;
@@ -125,7 +147,9 @@ pub(super) fn save_frame(sys: &mut dyn SystemPort, player: &Player) -> Result<St
         let Some(n) = entry
             .name
             .strip_prefix("Frame-")
-            .and_then(|s| s.strip_suffix(".jpg"))
+            .and_then(|s| s.rsplit_once('.'))
+            .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(extension))
+            .map(|(n, _)| n)
             .and_then(|s| s.parse::<usize>().ok())
             .and_then(|i| i.checked_sub(1))
         else {
@@ -136,8 +160,11 @@ pub(super) fn save_frame(sys: &mut dyn SystemPort, player: &Player) -> Result<St
         }
     }
     let n = used.iter().position(|&x| !x).unwrap_or(used.len()) + 1;
-    let path = format!("{folder}/Frame-{n}.jpg");
-    sys.write_file(&path, data)?;
+    let path = format!("{folder}/Frame-{n}.{extension}");
+    if sys.read_optional(&path, 0)?.is_some() {
+        return Err(String::from("File exists"));
+    }
+    sys.write_file(&path, data.as_ref())?;
     Ok(path)
 }
 
@@ -174,6 +201,7 @@ impl Controls {
             "forward" => (l.text("Вперёд на 5 с", "Forward 5 s"), INext, "Shift+→"),
             "rewind" => (l.text("Назад на 5 с", "Back 5 s"), IPrevious, "Shift+←"),
             "folder" => (l.text("Открыть папку", "Open folder"), IFolder, ""),
+            "library" => (l.text("Медиатека", "Library"), IGrid, "G"),
             "save" => (l.text("Сохранить кадр", "Save frame"), ICamera, "Ctrl+S"),
             "loop" => (l.text("Повторять", "Repeat"), IRepeat, "L"),
             "speed" => (l.text("Скорость", "Speed"), ISpeed, "↑ ↓"),
@@ -248,6 +276,13 @@ impl Controls {
                 *level = if *level & 127 == 0 { 50 } else { *level ^ 128 };
             }
             "fullscreen" if !cx.ui.touch => cx.ui.fullscreen = (!state.full).then_some(cx.wid),
+            "library" => {
+                p.playing = false;
+                if state.full {
+                    cx.ui.fullscreen = None;
+                }
+                cx.requests.push(Request::Open(AppKind::Photos, None));
+            }
             "folder" => cx
                 .requests
                 .push(Request::Open(AppKind::Files, Some(folder.into()))),
@@ -338,7 +373,11 @@ impl Controls {
         let mut bar = Bar::layout(d, body, cx.ui.touch);
         let state = State::new(cx, p, subtitles);
         let slider = id2(scope, 2);
-        p.tick(cx.ui.now, cx.ui.active == Some(slider));
+        let dragging = self.scrub.advance(cx.ui, p, body, &bar);
+        p.tick(cx.ui.now, dragging || cx.ui.active == Some(slider));
+        if dragging {
+            self.wake(cx.ui.now);
+        }
         if let Some(i) = cx
             .ui
             .take_popup_result(id2(scope, MENU))
@@ -368,6 +407,7 @@ impl Controls {
                     ('i', "info"),
                     ('f', "fullscreen"),
                     ('z', "fit"),
+                    ('g', "library"),
                 ] {
                     if input.pressed(Key::Char(key)) {
                         cmd = Some(name);
@@ -404,22 +444,26 @@ impl Controls {
             motion::BASE,
             Ease::Soft,
         );
+        let motion = Vec2::new(0., d.travel * (1. - bar.opacity));
+        bar.rect = bar.rect.translate(motion);
+        bar.track = bar.track.translate(motion);
+        bar.timeline = bar.timeline.translate(motion);
+        bar.row = bar.row.translate(motion);
         if shown || ui.active == Some(slider) {
             let hit = ui.interact(slider, bar.track);
             if hit.hovered {
                 ui.cursor = CursorKind::Hand;
-                if !ui.touch {
+                if !ui.touch && !self.scrub.active {
                     let at = (ui.mouse.x - bar.track.x) / bar.track.w;
                     ui.show_tooltip(
-                        &timestamp(at as f64 * p.movie.duration()),
+                        &timeline_time(at as f64 * p.movie.duration(), p.movie.duration()),
                         Rect::new(ui.mouse.x - 2., bar.track.y, 4., bar.track.h),
                     );
                 }
             }
-            if hit.down || hit.pressed || hit.clicked {
-                let at = ((ui.mouse.x - bar.track.x) / bar.track.w).clamp(0., 1.);
-                p.seek(f64::from(at) * p.movie.duration());
-                ui.anims.mark_active();
+            if hit.pressed {
+                self.scrub.begin(ui, slider, p.playing, true);
+                self.scrub.advance(ui, p, body, &bar);
             }
         }
         bar
@@ -450,7 +494,7 @@ impl Controls {
             let row = bar.row;
             over = bar.rect.contains(ui.mouse);
             if bar.phone {
-                ui.p.rect(body, 0., Paint::Solid(Color::BLACK.fade(0.27)));
+                ui.p.rect(body, 0., Paint::Solid(Color::BLACK.fade(d.dim)));
                 let shade = Rect::new(
                     body.x,
                     bar.rect.y - 52.,
@@ -460,8 +504,15 @@ impl Controls {
                 ui.p.rect(
                     shade,
                     0.,
-                    Paint::linear(180., Color::BLACK.fade(0.), Color::BLACK.fade(0.84)),
+                    Paint::linear(180., Color::BLACK.fade(0.), Color::BLACK.fade(0.62)),
                 );
+                if d.glass {
+                    ui.lens(
+                        bar.rect.inset_xy(-9., 0.),
+                        d.radius,
+                        d.controls.color(t).fade(d.opacity * 0.75),
+                    );
+                }
             } else {
                 let radius = if d.floating { d.radius } else { 0. };
                 if d.floating {
@@ -471,25 +522,35 @@ impl Controls {
                         Shadow::new(0., 5., 20., -3., Color::BLACK.fade(0.36)),
                     );
                 }
-                ui.p.rect(
-                    bar.rect,
-                    radius,
-                    Paint::Solid(d.controls.color(t).fade(d.opacity)),
-                );
-                if d.floating {
-                    ui.p.stroke_rect(bar.rect, radius, 1., t.ink.fade(0.12));
+                let fill = d.controls.color(t).fade(d.opacity);
+                if d.glass && d.floating {
+                    ui.lens(bar.rect, radius, fill);
+                } else {
+                    ui.p.rect(bar.rect, radius, Paint::Solid(fill));
+                    if d.floating {
+                        ui.p.stroke_rect(bar.rect, radius, 1., t.ink.fade(0.12));
+                    }
                 }
             }
             let line = bar.timeline;
-            ui.p.text_in(line, &text::MONO_SM, &timestamp(p.position), t.ink, 0.);
             ui.p.text_in(
                 line,
                 &text::MONO_SM,
-                &timestamp(p.movie.duration()),
+                &timeline_time(p.position, p.movie.duration()),
+                t.ink,
+                0.,
+            );
+            ui.p.text_in(
+                line,
+                &text::MONO_SM,
+                &timeline_time(p.movie.duration(), p.movie.duration()),
                 t.ink_muted,
                 1.,
             );
-            let active = ui.hot == Some(id2(scope, 2)) || ui.active == Some(id2(scope, 2));
+            let active = self.scrub.active
+                || ui.hot == Some(id2(scope, 2))
+                || ui.active == Some(id2(scope, 2));
+            let expansion = ui.hover_t(id2(scope, 9), active);
             meter(
                 ui,
                 bar.track,
@@ -497,7 +558,7 @@ impl Controls {
                 if d.accent { ui.theme.accent } else { t.ink },
                 t.ink.fade(0.23),
                 d.track,
-                active,
+                expansion,
             );
 
             let mut button =
@@ -521,26 +582,29 @@ impl Controls {
                     }
                     let hover = ui.hover_t(id, hit.hovered && enabled && !ui.touch);
                     let play = action == "play";
-                    let diameter = r.w.min(r.h);
+                    let press = ui.anim(
+                        id2(id, 901),
+                        if hit.down && enabled { 1. } else { 0. },
+                        motion::FAST,
+                        Ease::Out,
+                    );
+                    let diameter = r.w.min(r.h) * (1. + 0.036 * hover - 0.075 * press);
                     let shape = r.center_box(diameter, diameter);
                     let base = if circle {
-                        Color::BLACK.fade(0.50)
+                        d.controls.color(t).fade(if play { 0.72 } else { 0.59 })
                     } else if selected {
                         t.ink.fade(0.16)
                     } else {
                         t.ink.fade(0.)
                     };
-                    let fill = base.mix(
-                        t.ink.fade(0.27),
-                        if hit.down && enabled {
-                            1.
-                        } else {
-                            0.42 * hover
-                        },
-                    );
-                    ui.p.rect(shape, diameter / 2., Paint::Solid(fill));
-                    if circle {
-                        ui.p.stroke_rect(shape, diameter / 2., 1., t.ink.fade(0.11));
+                    let fill = base.mix(t.ink.fade(0.27), (0.20 * press + 0.42 * hover).min(1.));
+                    if circle && d.glass {
+                        ui.lens(shape, diameter / 2., fill);
+                    } else {
+                        ui.p.rect(shape, diameter / 2., Paint::Solid(fill));
+                        if circle {
+                            ui.p.stroke_rect(shape, diameter / 2., 1., t.ink.fade(0.15));
+                        }
                     }
                     let ink = if enabled { t.ink } else { t.ink.fade(0.38) };
                     let size = if circle {
@@ -550,12 +614,7 @@ impl Controls {
                     } else {
                         d.icon
                     };
-                    let size = size.min(diameter - 4.)
-                        * (if hit.down && enabled {
-                            0.88
-                        } else {
-                            1. + hover * 0.06
-                        });
+                    let size = size.min(diameter - 4.) * (1. - press * 0.08 + hover * 0.04);
                     if action == "speed" && r.w >= 43. {
                         ui.p.text_in(r, &text::LABEL_MD, SPEED_LABELS[p.speed], ink, 0.5);
                     } else {
@@ -601,6 +660,25 @@ impl Controls {
                 // exposes the remaining actions from the registered menu.
                 end += 2.;
             }
+            if bar.header {
+                let y = body.y + d.margin - (1. - bar.opacity) * d.travel;
+                if d.tools.contains(7) {
+                    button(
+                        ui,
+                        57,
+                        "library",
+                        Rect::new(body.x + d.margin, y, 46., 46.),
+                        true,
+                    );
+                }
+                button(
+                    ui,
+                    54,
+                    "menu",
+                    Rect::new(body.right() - d.margin - 46., y, 46., 46.),
+                    true,
+                );
+            }
             let mut right_budget = if bar.phone {
                 row.w - 44.
             } else {
@@ -608,9 +686,12 @@ impl Controls {
             };
             let mut keep = [false; sdk::VIDEO_TOOLS.len()];
             let mut used = 0.;
-            for i in [4, 3, 2, 0, 1, 5, 6] {
+            for i in [4, 3, 2, 0, 7, 1, 5, 6] {
                 let action = sdk::VIDEO_TOOLS[i];
-                if !d.tools.contains(i) || (bar.phone && action == "fullscreen") {
+                if !d.tools.contains(i)
+                    || (bar.phone && action == "fullscreen")
+                    || (bar.header && matches!(action, "library" | "menu"))
+                {
                     continue;
                 }
                 let size = match action {
@@ -678,6 +759,10 @@ impl Controls {
                         ui.show_tooltip(&format!("{percent}%"), r);
                     }
                 }
+                let expansion = ui.hover_t(
+                    id2(scope, 10),
+                    state.available && (response.hovered || response.down),
+                );
                 meter(
                     ui,
                     r,
@@ -685,11 +770,12 @@ impl Controls {
                     t.ink.fade(if state.available { 0.92 } else { 0.35 }),
                     t.ink.fade(0.19),
                     3.5,
-                    state.available && (response.hovered || response.down),
+                    expansion,
                 );
             }
             ui.p.pop_opacity();
         }
+        self.scrub.draw(ui, p, scope, body, &bar);
         if !over || ui.active == Some(id2(scope, 3)) {
             let r = ui.interact(id2(scope, 3), body);
             if r.right_clicked {
@@ -706,9 +792,12 @@ impl Controls {
                     }
                 } else {
                     self.prior_playing = p.playing;
+                    if d.gesture {
+                        self.scrub.begin(ui, id2(scope, 3), p.playing, false);
+                    }
                 }
             }
-            if r.clicked && !self.double {
+            if r.clicked && !self.double && !self.scrub.ignore_tap {
                 if bar.phone && d.hide {
                     if bar.opacity >= 0.50 {
                         self.touch_hidden = true;
@@ -727,15 +816,15 @@ impl Controls {
     }
 }
 
-fn meter(ui: &mut Ui, r: Rect, fraction: f32, ink: Color, track: Color, thickness: f32, hot: bool) {
-    let h = if hot { thickness + 1. } else { thickness };
+fn meter(ui: &mut Ui, r: Rect, fraction: f32, ink: Color, track: Color, thickness: f32, hot: f32) {
+    let h = thickness + hot * 2.;
     let mut line = r.center_box(r.w, h);
     ui.p.rect(line, h / 2., Paint::Solid(track));
     line.w *= fraction.clamp(0., 1.);
     if line.w > 0. {
         ui.p.rect(line, h / 2., Paint::Solid(ink));
     }
-    let size = if hot { 14. } else { 9. };
+    let size = 8. + hot * 7.;
     ui.p.rect(
         Rect::new(
             line.right() - size / 2.,

@@ -426,3 +426,265 @@ fn double_tap_and_sound_sliders_only_change_targeted_controls() {
     assert!(app.controls.cover);
     assert_eq!(ui.fullscreen, None);
 }
+
+#[test]
+fn quicktime_track_indexes_original_jpegs_and_rejects_bad_ranges() {
+    let bytes = include_bytes!("fixtures/spiral.mov");
+    let movie = Movie::parse(Cow::Borrowed(bytes)).unwrap();
+    assert_eq!(movie.codec(), "MJPEG");
+    assert_eq!(movie.duration(), 0.25);
+    let mut quicktime = movie.track(0., 1.).unwrap();
+    let mut original = demo().track(0., 1.).unwrap();
+    for _ in 0..12_000 {
+        assert_eq!(quicktime.next_sample(), original.next_sample());
+    }
+    assert_eq!(quicktime.next_sample(), None);
+    for n in 0..3 {
+        assert_eq!(movie.jpeg(n), demo().jpeg(n));
+        assert_eq!(movie.at(movie.time(n)), n);
+    }
+    for (tag, at, replacement) in [
+        (b"stco", 12, 4u32), // header, not the mdat payload
+        (b"stco", 12, u32::MAX),
+        (b"stsz", 12, u32::MAX),
+        (b"stsc", 16, u32::MAX),
+        (b"stts", 16, 0),
+    ] {
+        let mut malformed = bytes.to_vec();
+        let index = offset(&malformed, tag) + at;
+        malformed[index..index + 4].copy_from_slice(&replacement.to_be_bytes());
+        assert!(Movie::parse(Cow::Owned(malformed)).is_err(), "{tag:?}");
+    }
+}
+
+#[test]
+fn user_files_with_mov_mp4_or_m4v_open_in_video() {
+    use crate::apps::{AppKind, Request};
+    for ext in ["mOv", "Mp4", "m4V", "Avi"] {
+        let path = alloc::format!("/home/user/my film.{ext}");
+        let mut requests = Vec::new();
+        crate::apps::explorer::open_document(path.clone(), &mut requests);
+        assert_eq!(requests, [Request::Open(AppKind::Video, Some(path))]);
+    }
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn aac_lc_priming_interpolation_and_random_seeks_follow_media_time() {
+    let input = include_bytes!("fixtures/chart.mp4");
+    let mut p = Player::new(Movie::parse(Cow::Borrowed(input)).unwrap());
+    assert_eq!(p.movie.audio_description(), " + AAC");
+    let Some(pcm::Sound::Aac(track)) = &p.movie.audio else {
+        panic!()
+    };
+    assert_eq!(
+        (track.skip, track.silence, track.rate, track.frames),
+        (1024, 0, 44100, 89224)
+    );
+    assert_eq!(track.request(0.), (Some(1), true));
+    p.pipeline.sound = true;
+    let ready = |p: &mut Player| {
+        for _ in 0..24 {
+            if !p.service(&mut NullSystem).unwrap() {
+                assert!(!p.pipeline.waiting);
+                return;
+            }
+        }
+        panic!("decoder did not yield a complete window");
+    };
+    ready(&mut p);
+    let mut track = p.movie.track(0., 1.).unwrap();
+    // FFmpeg 7.1 AAC → stereo s16le at 44.1 kHz, sampled on the common
+    // 147/160 grid. Compare after interpolation to the 48 kHz mixer.
+    let checkpoints: [(usize, i16); 7] = [
+        (14080, -1613),
+        (30080, -2283),
+        (57120, -495),
+        (73120, 2609),
+        (78400, -1890),
+        (87200, 683),
+        (90080, -370),
+    ];
+    for i in 0..96_000 {
+        if i % 2400 == 0 {
+            p.position = i as f64 / 48_000.;
+            ready(&mut p);
+        }
+        let sample = track.next_sample().unwrap();
+        if let Some((_, expected)) = checkpoints.iter().find(|(at, _)| *at == i) {
+            for ch in sample {
+                assert!(ch.abs_diff(*expected) < 96, "{i}: {ch} vs {expected}");
+            }
+        }
+    }
+    assert_eq!(track.next_sample(), None);
+    let mut p = Player::new(Movie::parse(Cow::Borrowed(input)).unwrap());
+    p.pipeline.sound = true;
+    for (i, expected) in checkpoints.iter().rev() {
+        p.seek(*i as f64 / 48000.);
+        ready(&mut p);
+        let pair = p
+            .movie
+            .track(p.position, 1.)
+            .unwrap()
+            .next_sample()
+            .unwrap();
+        assert!(pair[0].abs_diff(*expected) < 110, "seek {i}: {pair:?}");
+    }
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn one_invalid_es_descriptor_does_not_hide_independent_video() {
+    let mut data = include_bytes!("fixtures/chart.mp4").to_vec();
+    let start = offset(&data, b"esds");
+    data[start + 8..start + 15].fill(255);
+    let m = Movie::parse(Cow::Owned(data)).unwrap();
+    assert!(!m.has_audio());
+    assert_eq!(m.frames.len(), 12);
+}
+
+struct TouchPlayer {
+    app: VideoApp,
+    settings: Settings,
+    input: FrameInput,
+    ui: Ui,
+}
+
+impl TouchPlayer {
+    fn new() -> Self {
+        let mut ui = Ui::new();
+        ui.look.animations = false;
+        ui.touch = true;
+        let mut settings = Settings::default();
+        settings.mixer.pcm = true;
+        let mut player = Self {
+            app: VideoApp::new(None, &mut NullSystem),
+            ui,
+            input: FrameInput {
+                width: 360,
+                height: 800,
+                time: 4.,
+                scale: 1.,
+                ..Default::default()
+            },
+            settings,
+        };
+        player.point(4., 4., false);
+        player
+    }
+
+    fn point(&mut self, x: f32, y: f32, down: bool) -> Vec<crate::apps::Request> {
+        self.input.time += 0.05;
+        self.input.mouse = Some(Vec2::new(x, y));
+        self.input.buttons = MouseButtons(if down { MouseButtons::LEFT } else { 0 });
+        self.ui.begin(&self.input);
+        let body = self.ui.screen();
+        let mut requests = Vec::new();
+        self.app.ui(
+            &mut AppCx {
+                ui: &mut self.ui,
+                settings: &mut self.settings,
+                sys: &mut NullSystem,
+                stats: &Stats::default(),
+                focused: true,
+                requests: &mut requests,
+                wid: 12,
+            },
+            body,
+        );
+        self.ui.end();
+        requests
+    }
+
+    fn position(&self) -> f64 {
+        self.app.player.as_ref().unwrap().position
+    }
+}
+
+#[test]
+fn horizontal_drag_has_fine_control_and_does_not_trigger_a_tap() {
+    let mut v = TouchPlayer::new();
+    assert_eq!(v.position(), 0.);
+    v.point(15., 415., true);
+    v.point(105., 415., true);
+    assert!(v.app.controls.scrub.active);
+    assert_eq!(v.position(), 1.);
+    v.point(105., 300., true);
+    assert_eq!(v.position(), 1.);
+    v.point(195., 300., true);
+    assert_eq!(v.position(), 1.25);
+    v.point(285., 220., true);
+    assert!((v.position() - 1.35).abs() < 0.0001);
+    v.point(285., 220., false);
+    assert!(!v.app.controls.scrub.active);
+    assert!(v.app.controls.scrub.ignore_tap);
+    assert!(!v.app.player.as_ref().unwrap().playing);
+    v.point(180., 400., true);
+    v.point(180., 400., false);
+    assert!(v.app.player.as_ref().unwrap().playing);
+}
+
+#[test]
+fn audio_is_quiet_during_a_scrub_and_restarts_only_on_release() {
+    use crate::apps::Request;
+    let mut v = TouchPlayer::new();
+    v.point(180., 400., true);
+    v.point(180., 400., false);
+    v.point(30., 200., true);
+    let moved = v.point(180., 200., true);
+    assert!(matches!(
+        moved.as_slice(),
+        [Request::VideoAudio {
+            owner: 12,
+            track: None
+        }]
+    ));
+    let position = v.position();
+    let revision = v.app.player.as_ref().unwrap().revision;
+    assert!(v.point(180., 200., true).is_empty());
+    assert_eq!(v.position(), position);
+    assert_eq!(v.app.player.as_ref().unwrap().revision, revision);
+    let end = v.point(180., 200., false);
+    assert!(matches!(
+        end.as_slice(),
+        [Request::VideoAudio {
+            owner: 12,
+            track: Some(_)
+        }]
+    ));
+    assert!(v.app.player.as_ref().unwrap().playing);
+    v.point(180., 200., false);
+    assert!(v.position() > position);
+    v.point(40., 42., true);
+    let open = v.point(40., 42., false);
+    assert!(matches!(
+        open.as_slice(),
+        [
+            Request::Open(crate::apps::AppKind::Photos, None),
+            Request::VideoAudio {
+                owner: 12,
+                track: None
+            }
+        ]
+    ));
+    assert!(!v.app.player.as_ref().unwrap().playing);
+}
+
+#[test]
+fn moving_past_the_track_then_back_does_not_lose_play_state() {
+    let mut v = TouchPlayer::new();
+    let bar = controls::Bar::layout(v.ui.views.video, v.ui.screen(), true);
+    let center = bar.track.center();
+    v.point(180., 400., true);
+    v.point(180., 400., false);
+    v.point(center.x, center.y, true);
+    assert_eq!(v.position(), 2.);
+    v.point(356., center.y, true);
+    assert_eq!(v.position(), 4.);
+    v.point(250., center.y, true);
+    let expected = (250. - bar.track.x) / bar.track.w * 4.;
+    assert!((v.position() - f64::from(expected)).abs() < 0.001);
+    v.point(250., center.y, false);
+    assert!(v.app.player.as_ref().unwrap().playing);
+}

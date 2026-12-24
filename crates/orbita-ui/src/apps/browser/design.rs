@@ -10,6 +10,15 @@ pub(crate) struct Design {
     pub(super) menu: Order<15>,
     pub(super) home: Order<6>,
     pub(super) library: Order<4>,
+    preferences: Order<7>,
+    media: Order<5>,
+    pub(super) settings_height: f32,
+    pub(super) media_height: f32,
+    pub(super) media_radius: f32,
+    pub(super) media_glass: bool,
+    pub(super) progress_height: f32,
+    pub(super) motion: f32,
+    pub(super) toolbar_glass: bool,
     pub(in crate::apps) surface: Surface,
     pub(super) bar: Surface,
     pub(super) address: Surface,
@@ -28,10 +37,25 @@ pub(crate) struct Design {
     pub(super) home_radius: f32,
     pub(super) links: bool,
     pub(super) recent: bool,
+    pub(super) favorites: usize,
     pub(super) reading: f32,
 }
 
 impl Design {
+    pub(super) fn preferences(self) -> impl Iterator<Item = usize> {
+        self.preferences.iter().chain(
+            0..if self.preferences.iter().len() == 0 {
+                7
+            } else {
+                0
+            },
+        )
+    }
+    pub(super) fn media(self) -> impl Iterator<Item = usize> {
+        self.media
+            .iter()
+            .chain(0..if self.media.iter().len() == 0 { 5 } else { 0 })
+    }
     pub(crate) fn parse(html: &str, css: &str) -> Result<Self, String> {
         let mut doc = Document::read(html)?;
         let mut s = Style::read(css)?;
@@ -53,6 +77,37 @@ impl Design {
                 sdk::BROWSER_LIBRARY,
                 &["bookmarks", "history", "downloads", "settings"],
             )?,
+            preferences: doc.optional_nav("browser-preferences", sdk::BROWSER_PREFERENCES)?,
+            media: doc.optional_nav("browser-media", sdk::BROWSER_MEDIA)?,
+            settings_height: if s.has("--settings-height") {
+                s.px("--settings-height", 52, 80)?
+            } else {
+                59.
+            },
+            media_height: if s.has("--media-height") {
+                s.px("--media-height", 34, 52)?
+            } else {
+                38.
+            },
+            media_radius: if s.has("--media-radius") {
+                s.px("--media-radius", 0, 26)?
+            } else {
+                19.
+            },
+            media_glass: !s.has("--media-fill")
+                || s.choice("--media-fill", &["glass", "solid"])? == 0,
+            progress_height: if s.has("--progress-height") {
+                s.px("--progress-height", 1, 6)?
+            } else {
+                2.
+            },
+            motion: if s.has("--page-motion") {
+                s.count("--page-motion", 0, 600)? as f32 / 1000.
+            } else {
+                0.19
+            },
+            toolbar_glass: !s.has("--toolbar-fill")
+                || s.choice("--toolbar-fill", &["glass", "solid"])? == 0,
             surface: s.surface()?,
             bar: s.pair("--toolbar-dark", "--toolbar-light")?,
             address: s.pair("--address-dark", "--address-light")?,
@@ -70,6 +125,11 @@ impl Design {
             home_width: s.px("--home-width", 360, 900)?,
             home_radius: s.px("--home-radius", 0, 30)?,
             links: s.choice("--home-links", &["show", "hide"])? == 0,
+            favorites: if s.has("--home-favorites") {
+                s.count("--home-favorites", 0, 8)?
+            } else {
+                0
+            },
             recent: s.choice("--home-recent", &["show", "hide"])? == 0,
             reading: s.px("--reading-width", 480, 1920)?,
         };
@@ -84,6 +144,48 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../assets/apps/browser/v1/layout.html");
     const CSS: &str = include_str!("../../../../../assets/apps/browser/v1/style.css");
+
+    #[test]
+    fn optional_v1_panels_migrate_and_glass_controls_validate() {
+        let h = alloc::format!(
+            "{}</main>",
+            HTML.split_once("<nav id=\"browser-preferences\">")
+                .unwrap()
+                .0
+        );
+        let old_style = alloc::format!(
+            "{}}}",
+            CSS.split_once("--settings-height")
+                .unwrap()
+                .0
+                .replace("--home-favorites: 4;", "")
+        );
+        let old = Design::parse(&h, &old_style).unwrap();
+        assert!(old.media().eq(0..5) && old.preferences().eq(0..7));
+        assert_eq!(old.favorites, 0);
+        let style = CSS
+            .replace("glass", "solid")
+            .replace("--page-motion: 190", "--page-motion: 0");
+        let current = Design::parse(HTML, &style).unwrap();
+        assert!(!current.media_glass && !current.toolbar_glass);
+        assert_eq!(current.motion, 0.);
+        assert_eq!(current.favorites, 4);
+        for (valid, bad) in [
+            ("favorites: 4", "favorites: 9"),
+            ("motion: 190", "motion: 601"),
+            ("height: 38px", "height: 12px"),
+            ("fill: glass", "fill: url(bad)"),
+        ] {
+            assert!(Design::parse(HTML, &CSS.replace(valid, bad)).is_err());
+        }
+        assert!(
+            Design::parse(
+                &HTML.replace("data-action=\"seek\"", "data-action=\"save\""),
+                CSS
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn browser_chrome_accepts_reordering_not_navigation_code() {

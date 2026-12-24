@@ -130,7 +130,9 @@ impl Pull {
         } else if ui.left_pressed() && screen.contains(point) {
             let top = point.y < TOP;
             let bottom = point.y >= screen.h - BOTTOM;
-            let header = point.y < (height * 0.14).clamp(70., 140.) && point.x < screen.w - 70.;
+            let header_buttons = (screen.w * 0.048).clamp(14., 32.) + 100.;
+            let header = point.y < (height * 0.14).clamp(70., 140.)
+                && point.x < screen.w - header_buttons;
             // While the sheet is settling, allow grabbing it again anywhere.
             // Once open only the header and the bottom strip belong to it.
             if top || (self.visible() && (bottom || header || !self.motion.done(now))) {
@@ -196,7 +198,7 @@ impl Pull {
                         } else {
                             self.progress >= 0.22
                         }
-                    } else if tap && c.top && c.at.x < 87. && call && !c.was_open && !c.banner {
+                    } else if tap && c.top && c.at.x < 87. && call && !c.banner {
                         self.clock_tap = true;
                         false
                     } else if tap && c.top && !c.banner {

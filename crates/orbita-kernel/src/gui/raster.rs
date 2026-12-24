@@ -124,7 +124,7 @@ fn build_background() {
 // Keep the previous cache and its blur as one unit. Only the private frame
 // snapshot is patched, so a newer preference can supersede an in-flight job.
 fn background(work: &mut Scene) {
-    if smp_ap::online_workers() < 2 {
+    if smp_ap::online_workers() < 2 || work.frame.fresh_background {
         return;
     }
     let Some(i) = work.frame.batches.iter().position(|b| b.cache_key != 0) else {
@@ -135,7 +135,7 @@ fn background(work: &mut Scene) {
     if matches!(*slot, Background::Ready(_)) {
         if let Background::Ready(next) = core::mem::replace(&mut *slot, Background::Idle) {
             if next.background_key() == desired {
-                work.renderer = next;
+                work.renderer.accept_background(next, &work.frame);
             }
         }
     }

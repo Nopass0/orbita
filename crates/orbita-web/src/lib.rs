@@ -95,6 +95,14 @@ impl Address {
         Self::checked(self.0.join(href).ok()?)
     }
 
+    /// Compare effective origins, including the scheme and default port.
+    /// Paths, queries and DNS aliases do not change this comparison.
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.secure() == other.secure()
+            && self.port() == other.port()
+            && self.host() == other.host()
+    }
+
     /// Whether this endpoint requires TLS.
     pub fn secure(&self) -> bool {
         self.0.scheme() == "https"
@@ -151,6 +159,20 @@ mod tests {
         let b = a.resolve("//example.org:7443/").unwrap();
         assert_eq!(b.authority(), "example.org:7443");
         assert_eq!(b.as_str(), "https://example.org:7443/");
+    }
+
+    #[test]
+    fn subresources_use_the_canonical_scheme_host_and_port() {
+        let a = Address::parse("https://ExAmPle.org:443/home").unwrap();
+        assert!(a.same_origin(&Address::parse("https://example.org/assets/main.css?v=1").unwrap()));
+        for other in [
+            "http://example.org:443/",
+            "https://example.org:7443/",
+            "https://example.org.test/",
+            "https://static.example.org/",
+        ] {
+            assert!(!a.same_origin(&Address::parse(other).unwrap()));
+        }
     }
 
     #[test]

@@ -1,0 +1,357 @@
+#![no_std]
+//! An isolated JavaScript realm per web document, for the native browser.
+//!
+//! Only the pinned QuickJS-NG reactor is loaded as WebAssembly. Scripts enter
+//! it as UTF-8 text and get no host capabilities beyond a clock and one seed.
+//! The engine and translated instructions are shared, whereas globals, stack,
+//! entropy and memory are private to a realm. A caller may abandon a realm at
+//! any yield point. Execution cannot outlive its owning tab.
+
+extern crate alloc;
+
+mod modules;
+
+use alloc::string::String;
+use core::task::Poll;
+use spin::Once;
+use wasmi::{
+    Caller, Config, Engine, Linker, Memory, Module, Store, TypedFunc, TypedResumableCall,
+    TypedResumableCallHostTrap, TypedResumableCallOutOfFuel, Val,
+};
+use zeroize::Zeroize;
+
+/// Maximum size of one input or output, in UTF-8 bytes.
+pub const MESSAGE_BYTES: usize = 512 * 1024;
+/// Initial randomness requested by QuickJS-NG for its hash keys and Math.random.
+/// A page cannot request arbitrary entropy from the operating system.
+pub const SEED_BYTES: usize = 64;
+/// Default step budget, in Wasmi units. An indivisible Wasm instruction
+/// may request a larger slice, still charged to the same evaluation limit.
+pub const STEP: u64 = 4_000_000;
+/// Upper bound on all slices used by a single evaluation and its microtasks.
+// Fuel is charged for an entire Wasm basic block, including untaken
+// branches of the QuickJS bytecode dispatch loop. Limit user scripts more
+// tightly than DOM processing, which is proportional to the node count.
+const SCRIPT_FUEL: u64 = 512_000_000;
+const DOM_FUEL: u64 = 2_048_000_000;
+
+/// A pending call cannot be replaced. Fatal errors permanently retire the
+/// affected realm, avoiding a second call into a partially unwound C stack.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    /// Invalid embedded engine or incompatible host imports.
+    Engine,
+    /// Caller supplied a message that does not fit in the private mailbox.
+    Input,
+    /// Evaluation is still suspended. Call [Realm::resume] or drop the realm.
+    Busy,
+    /// No suspended evaluation to resume.
+    Idle,
+    /// Total fuel exhausted. The realm has been retired.
+    Timeout,
+    /// Trap, resource exhaustion or invalid engine response. Realm retired.
+    Stopped,
+    /// Uncaught JavaScript exception. The realm remains usable.
+    Exception(String),
+}
+
+/// Select script semantics without giving page scripts an output channel.
+#[derive(Clone, Copy)]
+#[repr(i32)]
+pub enum Mode {
+    /// A classic inline or external script. Discard its return value.
+    Script = 0,
+    /// Return a UTF-8 string, used for the browser's serialized DOM mailbox.
+    Value = 1,
+    /// A strict ECMAScript module. No system module loader is installed.
+    Module = 2,
+    /// Install the embedded, ahead-of-time-compiled browser DOM. This
+    /// operation accepts an empty input only, never external bytecode.
+    Browser = 3,
+    /// Parse page input strictly as JSON and pass it to the built-in event loop.
+    Message = 4,
+    /// Set the base URL used by subsequent scripts. Empty resets to an
+    /// opaque filename with no network or filesystem module resolution.
+    Base = 5,
+}
+
+struct Host {
+    seed: [u8; SEED_BYTES],
+    left: usize,
+    unix_ns: u64,
+    monotonic_ns: u64,
+    exchange: modules::Exchange,
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.seed.zeroize();
+    }
+}
+
+const BAD_FD: i32 = 8;
+const FAULT: i32 = 21;
+const NO_RANDOM: i32 = 29;
+
+fn clock(mut c: Caller<Host>, id: i32, _: i64, ptr: i32) -> i32 {
+    // wasi-libc uses the monotonic clock while initializing the reactor.
+    // Date.now() separately requests CLOCK_REALTIME.
+    let time = match id {
+        0 => c.data().unix_ns,
+        1 => c.data().monotonic_ns,
+        _ => return 28,
+    }
+    .to_le_bytes();
+    let Some(memory) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+        return FAULT;
+    };
+    if memory.write(&mut c, ptr as usize, &time).is_err() {
+        return FAULT;
+    }
+    0
+}
+
+fn random(mut c: Caller<Host>, ptr: i32, n: i32) -> i32 {
+    let Some(memory) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+        return FAULT;
+    };
+    let (bytes, state) = memory.data_and_store_mut(&mut c);
+    let Some(next) = state.left.checked_sub(n as usize) else {
+        return NO_RANDOM;
+    };
+    let Some(dst) = bytes
+        .get_mut(ptr as usize..)
+        .and_then(|b| b.get_mut(..n as usize))
+    else {
+        return FAULT;
+    };
+    let seed = &mut state.seed[next..state.left];
+    dst.copy_from_slice(seed);
+    seed.zeroize();
+    state.left = next;
+    0
+}
+
+fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
+    let mut linker = Linker::<Host>::new(engine);
+    let wasi = "wasi_snapshot_preview1";
+    // wasi-libc retains these imports even when no stdio binding is exposed.
+    linker.func_wrap(wasi, "fd_seek", |_: i32, _: i64, _: i32, _: i32| BAD_FD)?;
+    linker.func_wrap(wasi, "fd_close", |_: i32| BAD_FD)?;
+    linker.func_wrap(wasi, "fd_fdstat_get", |_: i32, _: i32| BAD_FD)?;
+    linker.func_wrap(wasi, "fd_write", |_: i32, _: i32, _: i32, _: i32| BAD_FD)?;
+    linker.func_wrap(wasi, "clock_time_get", clock)?;
+    linker.func_wrap(wasi, "random_get", random)?;
+    linker.func_wrap("orbita", "resolve", modules::resolve)?;
+    linker.func_wrap("orbita", "request", modules::request)?;
+    linker.func_wrap("orbita", "receive", modules::receive)?;
+    Ok(linker)
+}
+
+fn compile() -> Option<Module> {
+    let mut cfg = Config::default();
+    cfg.consume_fuel(true)
+        .set_max_recursion_depth(512)
+        .set_max_stack_height(1024 * 1024)
+        .set_max_cached_stacks(1);
+    let engine = Engine::new(&cfg);
+    let bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
+        include_bytes!("../engine/engine.wasm.zlib"),
+        2 * 1024 * 1024,
+    )
+    .ok()?;
+    Module::new(&engine, bytes.as_slice()).ok()
+}
+
+enum Pending {
+    Fuel(TypedResumableCallOutOfFuel<i32>),
+    Module(TypedResumableCallHostTrap<i32>),
+}
+
+/// A live QuickJS context. A suspended evaluation keeps its instruction
+/// pointer, call stack, private linear memory and remaining budget here.
+pub struct Realm {
+    store: Store<Host>,
+    memory: Memory,
+    input: usize,
+    evaluate: TypedFunc<(i32, i32), i32>,
+    output: TypedFunc<(), i32>,
+    size: TypedFunc<(), i32>,
+    pending: Option<Pending>,
+    remaining: u64,
+    stopped: bool,
+}
+
+impl Realm {
+    /// Instantiate an isolated realm. Supply fresh OS entropy per page.
+    /// Initial validation and compilation are shared across all documents.
+    pub fn new(seed: [u8; SEED_BYTES]) -> Result<Self, Error> {
+        static MODULE: Once<Option<Module>> = Once::new();
+        let module = MODULE.call_once(compile).as_ref().ok_or(Error::Engine)?;
+        let engine = module.engine();
+        let mut store = Store::new(
+            engine,
+            Host {
+                seed,
+                left: SEED_BYTES,
+                unix_ns: 0,
+                monotonic_ns: 0,
+                exchange: Default::default(),
+            },
+        );
+        store.set_fuel(STEP).map_err(|_| Error::Engine)?;
+        let instance = link(engine)
+            .map_err(|_| Error::Engine)?
+            .instantiate_and_start(&mut store, module)
+            .map_err(|_| Error::Engine)?;
+        let memory = instance.get_memory(&store, "memory").ok_or(Error::Engine)?;
+        instance
+            .get_typed_func::<(), ()>(&store, "_initialize")
+            .and_then(|f| f.call(&mut store, ()))
+            .map_err(|_| Error::Engine)?;
+        let input = instance
+            .get_typed_func::<(), i32>(&store, "input")
+            .and_then(|f| f.call(&mut store, ()))
+            .map_err(|_| Error::Engine)? as usize;
+        let evaluate = instance
+            .get_typed_func(&store, "evaluate")
+            .map_err(|_| Error::Engine)?;
+        let output = instance
+            .get_typed_func(&store, "output")
+            .map_err(|_| Error::Engine)?;
+        let size = instance
+            .get_typed_func(&store, "size")
+            .map_err(|_| Error::Engine)?;
+        Ok(Self {
+            store,
+            memory,
+            input,
+            evaluate,
+            output,
+            size,
+            pending: None,
+            remaining: 0,
+            stopped: false,
+        })
+    }
+
+    /// Whether [Self::resume] can continue the current evaluation.
+    pub fn suspended(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Run at most one slice of a new script. The clock is supplied by the
+    /// platform in Unix milliseconds. Calls are independent of frame rate.
+    pub fn start(&mut self, text: &str, mode: Mode, unix_ms: u64) -> Poll<Result<String, Error>> {
+        if self.stopped {
+            return Poll::Ready(Err(Error::Stopped));
+        }
+        if self.suspended() {
+            return Poll::Ready(Err(Error::Busy));
+        }
+        if text.len() > MESSAGE_BYTES
+            || matches!(mode, Mode::Browser) && !text.is_empty()
+            || matches!(mode, Mode::Base)
+                && !text.is_empty()
+                && orbita_web::Address::parse(text).is_none()
+        {
+            return Poll::Ready(Err(Error::Input));
+        }
+        self.memory
+            .write(&mut self.store, self.input, text.as_bytes())
+            .map_err(|_| Error::Input)?;
+        self.remaining = match mode {
+            Mode::Script | Mode::Module => SCRIPT_FUEL,
+            _ => DOM_FUEL,
+        };
+        self.step(Some((text.len() as i32, mode as i32)), unix_ms)
+    }
+
+    /// Run at most one more slice. An endless loop, including a self-queuing
+    /// Promise chain, exhausts the same budget across every suspension.
+    pub fn resume(&mut self, unix_ms: u64) -> Poll<Result<String, Error>> {
+        if self.stopped {
+            return Poll::Ready(Err(Error::Stopped));
+        }
+        if !self.suspended() {
+            return Poll::Ready(Err(Error::Idle));
+        }
+        self.step(None, unix_ms)
+    }
+
+    fn step(&mut self, args: Option<(i32, i32)>, unix_ms: u64) -> Poll<Result<String, Error>> {
+        // Any early failure after a call has started is fatal to this realm.
+        self.stopped = true;
+        let minimum = match self.pending.as_ref() {
+            Some(Pending::Fuel(call)) => call.required_fuel(),
+            _ => 0,
+        };
+        let slice = STEP.max(minimum).min(self.remaining);
+        if slice == 0 || minimum > slice {
+            self.pending = None;
+            return Poll::Ready(Err(Error::Timeout));
+        }
+        self.remaining -= slice;
+        let host = self.store.data_mut();
+        host.unix_ns = unix_ms.saturating_mul(1_000_000);
+        host.monotonic_ns = host.monotonic_ns.max(host.unix_ns);
+        self.store.set_fuel(slice).map_err(|_| Error::Stopped)?;
+        let call = match args {
+            Some(input) => self.evaluate.call_resumable(&mut self.store, input),
+            None => match self.pending.take().ok_or(Error::Idle)? {
+                Pending::Fuel(call) => call.resume(&mut self.store),
+                Pending::Module(call) => {
+                    let length = self.store.data_mut().exchange.finish();
+                    call.resume(&mut self.store, &[Val::I32(length)])
+                }
+            },
+        }
+        .map_err(|_| Error::Stopped)?;
+        let status = match call {
+            TypedResumableCall::Finished(status) => status,
+            TypedResumableCall::OutOfFuel(call) => {
+                self.pending = Some(Pending::Fuel(call));
+                self.stopped = false;
+                return Poll::Pending;
+            }
+            TypedResumableCall::HostTrap(call) if self.requested_module().is_some() => {
+                self.pending = Some(Pending::Module(call));
+                self.stopped = false;
+                return Poll::Pending;
+            }
+            TypedResumableCall::HostTrap(_) => return Poll::Ready(Err(Error::Stopped)),
+        };
+        if !matches!(status, 0 | 1) {
+            return Poll::Ready(Err(Error::Stopped));
+        }
+        // These two constant getters contain no page-controlled work.
+        self.store.set_fuel(1024).map_err(|_| Error::Stopped)?;
+        let n = self
+            .size
+            .call(&mut self.store, ())
+            .map_err(|_| Error::Stopped)? as usize;
+        let ptr = self
+            .output
+            .call(&mut self.store, ())
+            .map_err(|_| Error::Stopped)? as usize;
+        if n > MESSAGE_BYTES {
+            return Poll::Ready(Err(Error::Stopped));
+        }
+        let bytes = self
+            .memory
+            .data(&self.store)
+            .get(ptr..)
+            .and_then(|b| b.get(..n))
+            .ok_or(Error::Stopped)?;
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        self.stopped = false;
+        Poll::Ready(if status == 1 {
+            Err(Error::Exception(text))
+        } else {
+            Ok(text)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

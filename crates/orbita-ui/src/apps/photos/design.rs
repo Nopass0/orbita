@@ -11,7 +11,17 @@ pub(crate) struct Design {
     pub(super) top: Order<6>,
     pub(super) phone: Order<10>,
     pub(super) menu: Order<15>,
-    pub(super) library: Order<5>,
+    pub(super) library: Order<10>,
+    pub(super) options: Order<10>,
+    pub(super) item: Order<6>,
+    pub(super) sidebar: f32,
+    pub(super) columns: usize,
+    pub(super) media_radius: f32,
+    pub(super) captions: bool,
+    pub(super) lift: f32,
+    pub(super) glass: f32,
+    pub(super) travel: f32,
+    pub(super) slide_gap: f32,
     pub(in crate::apps) surface: Surface,
     pub(super) canvas: Surface,
     pub(super) floating: Surface,
@@ -49,6 +59,45 @@ impl Design {
             phone: doc.nav("photos-phone", sdk::PHOTOS_PHONE, &[])?,
             menu: doc.nav("photos-menu", sdk::PHOTOS_MENU, &["style"])?,
             library: doc.nav("photos-library", sdk::PHOTOS_LIBRARY, &["all"])?,
+            options: doc.optional_nav("photos-options", sdk::PHOTOS_OPTIONS)?,
+            item: doc.optional_nav("photos-item", sdk::PHOTOS_ITEM)?,
+            sidebar: if style.has("--library-sidebar") {
+                style.px("--library-sidebar", 144, 248)?
+            } else {
+                176.
+            },
+            columns: if style.has("--phone-columns") {
+                style.count("--phone-columns", 2, 6)?
+            } else {
+                4
+            },
+            media_radius: if style.has("--media-radius") {
+                style.px("--media-radius", 0, 30)?
+            } else {
+                9.
+            },
+            captions: !style.has("--library-captions")
+                || style.choice("--library-captions", &["on", "off"])? == 0,
+            lift: if style.has("--tile-lift") {
+                style.px("--tile-lift", 0, 8)?
+            } else {
+                0.
+            },
+            glass: if style.has("--library-opacity") {
+                style.percent("--library-opacity", 60, 100)?
+            } else {
+                0.86
+            },
+            slide_gap: if style.has("--swipe-gap") {
+                style.px("--swipe-gap", 0, 48)?
+            } else {
+                12.
+            },
+            travel: if style.has("--transition-distance") {
+                style.px("--transition-distance", 0, 54)?
+            } else {
+                28.
+            },
             surface: style.surface()?,
             canvas: style.pair("--canvas-dark", "--canvas-light")?,
             floating: style.pair("--floating-dark", "--floating-light")?,
@@ -85,6 +134,33 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../assets/apps/photos/v1/layout.html");
     const CSS: &str = include_str!("../../../../../assets/apps/photos/v1/style.css");
+    #[test]
+    fn library_groups_are_optional_and_new_actions_are_checked() {
+        let old = alloc::format!(
+            "{}</main>",
+            HTML.split("<nav id=\"photos-options\">").next().unwrap()
+        );
+        let parsed = Design::parse(&old, CSS).unwrap();
+        assert_eq!(parsed.options.iter().len(), 0);
+        assert_eq!(parsed.item.iter().len(), 0);
+        assert!(Design::parse(&HTML.replace("\"new-album\"", "\"run-shell\""), CSS).is_err());
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace("--phone-columns: 3", "--phone-columns: 12")
+            )
+            .is_err()
+        );
+        let tuned = Design::parse(
+            HTML,
+            &CSS.replace("--phone-columns: 3", "--phone-columns: 5")
+                .replace("--library-captions: on", "--library-captions: off"),
+        )
+        .unwrap();
+        assert_eq!(tuned.columns, 5);
+        assert!(!tuned.captions);
+    }
+
     #[test]
     fn desktop_and_phone_layouts_can_change_independently() {
         let a = Design::parse(HTML, CSS).unwrap();

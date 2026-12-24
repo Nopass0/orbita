@@ -1,0 +1,311 @@
+// This code runs *inside* the unprivileged QuickJS realm. It has no host
+// callbacks. Native code treats even the bridge's own replies as page data.
+(() => {
+"use strict";
+const win = globalThis;
+let doc, nextKey = 1, dirty = false, errors = 0;
+const fields = new Map();
+const empty = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
+const raw = new Set("script style title textarea iframe template xmp noembed".split(" "));
+const stringify = JSON.stringify;
+const string = v => String(v);
+const words = s => s.trim().split(/\s+/).filter(Boolean);
+const dashed = s => s.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
+const camel = s => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+const item = function(i) { return this[i] || null; };
+const list = a => Object.defineProperty(a, "item", { value: item, configurable: true });
+const escape = v => string(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const decode = s => s.replace(/&(#\d+|#x[\da-f]+|amp|lt|gt|quot|apos|nbsp);/gi, (m, x) => {
+    const v = {amp:"&",lt:"<",gt:">",quot:'"',apos:"'",nbsp:"\u00a0"}[x];
+    if (v) return v;
+    const code = x[1] === "x" ? parseInt(x.slice(2),16) : Number(x.slice(1));
+    return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+});
+function safe(fn) {
+    try { return fn(); }
+    catch { errors++; }
+}
+
+class Event {
+    constructor(type, init = {}) {
+        this.type = string(type);
+        this.bubbles = !!init.bubbles;
+        this.cancelable = !!init.cancelable;
+        this.defaultPrevented = false;
+        this.timeStamp = now;
+        this.target = this.currentTarget = null;
+        this.eventPhase = 0;
+        this.isTrusted = false;
+        this.detail = init.detail ?? 0;
+    }
+    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    stopPropagation() { this.cancelBubble = true; }
+    stopImmediatePropagation() { this.stopPropagation(); this.immediate = true; }
+    composedPath() { return (this.path || []).slice(); }
+    initEvent(name, bubbles, cancelable) {
+        this.type = string(name); this.bubbles = !!bubbles; this.cancelable = !!cancelable;
+    }
+    get returnValue() { return !this.defaultPrevented; }
+    set returnValue(v) { if (!v) this.preventDefault(); }
+}
+class CustomEvent extends Event {}
+class MouseEvent extends Event {
+    constructor(type, init = {}) {
+        super(type, init);
+        this.clientX = this.x = init.clientX || 0;
+        this.clientY = this.y = init.clientY || 0;
+        this.button = init.button || 0;
+        this.buttons = init.buttons || 0;
+    }
+}
+class EventTarget {
+    constructor() { this._listeners = new Map(); }
+    addEventListener(name, listener, options) {
+        if (!listener) return;
+        const capture = options === true || !!options?.capture;
+        const listeners = (this._listeners ||= new Map()).get(name) || [];
+        if (!listeners.some(e => e.fn === listener && e.capture === capture))
+            listeners.push({fn:listener,capture,once:!!options?.once});
+        this._listeners.set(name, listeners);
+    }
+    removeEventListener(name, listener, options) {
+        const capture = options === true || !!options?.capture;
+        if (!this._listeners) return;
+        const a = this._listeners.get(name) || [];
+        this._listeners.set(name, a.filter(e => e.fn !== listener || e.capture !== capture));
+    }
+    dispatchEvent(ev) {
+        ev.target = this;
+        const path = [this];
+        for (let node = this.parentNode; node; node = node.parentNode) path.push(node);
+        if (path.at(-1) === doc) path.push(win);
+        ev.path = path;
+        for (let i = path.length - 1; i > 0 && !ev.cancelBubble; --i)
+            notify(path[i], ev, true, 1);
+        if (!ev.cancelBubble) {
+            notify(this, ev, true, 2);
+            if (!ev.immediate) notify(this, ev, false, 2);
+        }
+        if (ev.bubbles) for (let i=1; i<path.length && !ev.cancelBubble; ++i)
+            notify(path[i], ev, false, 3);
+        ev.currentTarget = null; ev.eventPhase = 0;
+        return !ev.defaultPrevented;
+    }
+}
+function notify(node, ev, capture, phase) {
+    ev.currentTarget = node; ev.eventPhase = phase;
+    const key = "on" + ev.type;
+    if (!capture) {
+        const handler = node[key];
+        const source = node.getAttribute?.(key);
+        if (typeof handler === "function") {
+            if (safe(() => handler.call(node,ev)) === false) ev.preventDefault();
+        } else if (source && handler === undefined) {
+            if (safe(() => Function("event", source).call(node,ev)) === false) ev.preventDefault();
+        }
+    }
+    const target = node === win ? windowEvents : node;
+    for (const e of (target._listeners?.get(ev.type) || []).slice()) {
+        if (ev.immediate) break;
+        if (e.capture !== capture) continue;
+        if (e.once) target.removeEventListener(ev.type, e.fn, capture);
+        safe(() => typeof e.fn === "function" ? e.fn.call(node,ev) : e.fn.handleEvent(ev));
+    }
+}
+const windowEvents = new EventTarget();
+win.addEventListener = windowEvents.addEventListener.bind(windowEvents);
+win.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
+win.dispatchEvent = EventTarget.prototype.dispatchEvent.bind(win);
+
+function* descendants(root) {
+    const stack = root.childNodes.slice().reverse();
+    while (stack.length) {
+        const n = stack.pop();
+        yield n;
+        for (let i=n.childNodes.length-1;i>=0;--i) stack.push(n.childNodes[i]);
+    }
+}
+function simple(el, token) {
+    if (!el || el.nodeType !== 1) return false;
+    const parts = token.match(/(?:\[[^\]]+\]|:[\w-]+(?:\([^()]*\))?|[.#]?[\w\u0080-\uffff-]+|\*)/g);
+    if (!parts || parts.join("") !== token) return false;
+    for (const p of parts) {
+        if (p === "*") continue;
+        if (p[0] === "#") { if (el.id !== p.slice(1)) return false; }
+        else if (p[0] === ".") { if (!el.classList.contains(p.slice(1))) return false; }
+        else if (p[0] === "[") {
+            const m = /^\[\s*([\w:-]+)\s*(?:([*$^~]?=)\s*["']?([^"'\]]*)["']?)?\s*\]$/.exec(p);
+            if (!m) return false;
+            const val = el.getAttribute(m[1]), v = m[3];
+            if (val === null) return false;
+            if (m[2] === "=" && val !== v || m[2] === "^=" && !val.startsWith(v) ||
+                m[2] === "$=" && !val.endsWith(v) || m[2] === "*=" && !val.includes(v) ||
+                m[2] === "~=" && !words(val).includes(v)) return false;
+        } else if (p.startsWith(":not(")) {
+            if (simple(el,p.slice(5,-1))) return false;
+        } else if (p[0] === ":") {
+            if (!(p === ":checked" && el.checked || p === ":disabled" && el.disabled ||
+                p === ":enabled" && !el.disabled || p === ":root" && el === doc.documentElement ||
+                p === ":focus" && el === doc.activeElement ||
+                p === ":first-child" && !el.previousElementSibling ||
+                p === ":last-child" && !el.nextElementSibling ||
+                p.startsWith(":nth-child(") && el.parentNode?.children[Number(p.slice(11,-1))-1] === el))
+                return false;
+        } else if (el.localName !== p.toLowerCase()) return false;
+    }
+    return true;
+}
+function matches(el, selector) {
+    return string(selector).split(",").some(group => {
+        const tokens = words(group.replace(/>/g," > "));
+        if (!tokens.length || !simple(el,tokens.pop())) return false;
+        let parent = el.parentElement;
+        while (tokens.length) {
+            const direct = tokens.at(-1) === ">";
+            if (direct) tokens.pop();
+            const token = tokens.pop();
+            if (!token) return false;
+            while (parent && !simple(parent, token)) {
+                if (direct) return false;
+                parent = parent.parentElement;
+            }
+            if (!parent) return false;
+            parent = parent.parentElement;
+        }
+        return true;
+    });
+}
+function asNode(v) { return v instanceof Node ? v : new Text(v); }
+class Node extends EventTarget {
+    constructor(name, type, key) {
+        super();
+        this._key = key ?? nextKey++;
+        this.nodeName = name;
+        this.nodeType = type;
+        this.parentNode = null;
+        this.childNodes = list([]);
+        this._raw = "";
+    }
+    get ownerDocument() { return this === doc ? null : doc; }
+    get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+    get children() { return list(this.childNodes.filter(n => n.nodeType === 1)); }
+    get childElementCount() { return this.children.length; }
+    get firstChild() { return this.childNodes[0] || null; }
+    get lastChild() { return this.childNodes.at(-1) || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { return this.children.at(-1) || null; }
+    get previousSibling() {
+        const a=this.parentNode?.childNodes;
+        return a?.[a.indexOf(this)-1] || null;
+    }
+    get nextSibling() {
+        const a=this.parentNode?.childNodes;
+        return a?.[a.indexOf(this)+1] || null;
+    }
+    get previousElementSibling() {
+        let n=this.previousSibling; while (n && n.nodeType !== 1) n=n.previousSibling; return n;
+    }
+    get nextElementSibling() {
+        let n=this.nextSibling; while (n && n.nodeType !== 1) n=n.nextSibling; return n;
+    }
+    get isConnected() { return doc.contains(this); }
+    getRootNode() { let n=this; while (n.parentNode) n=n.parentNode; return n; }
+    contains(node) {
+        for (let n=node;n;n=n.parentNode) if (n === this) return true;
+        return false;
+    }
+    hasChildNodes() { return !!this.childNodes.length; }
+    appendChild(n) { return this.insertBefore(n,null); }
+    insertBefore(n, before) {
+        if (!(n instanceof Node) || n.contains(this) || (before && before.parentNode !== this))
+            throw Error("HierarchyRequestError");
+        if (before === n) return n;
+        if (n.nodeType === 11) {
+            for (const c of n.childNodes.slice()) this.insertBefore(c,before);
+            return n;
+        }
+        n.remove();
+        if (before) this.childNodes.splice(this.childNodes.indexOf(before),0,n);
+        else this.childNodes.push(n);
+        n.parentNode=this; dirty=true;
+        return n;
+    }
+    removeChild(n) {
+        const i=this.childNodes.indexOf(n);
+        if (i < 0) throw Error("NotFoundError");
+        this.childNodes.splice(i,1);
+        n.parentNode=null; dirty=true;
+        return n;
+    }
+    replaceChild(n,old) { this.insertBefore(n,old); return this.removeChild(old); }
+    remove() { this.parentNode?.removeChild(this); }
+    replaceWith(...a) { this.before(...a); this.remove(); }
+    append(...a) { for (const n of a) this.appendChild(asNode(n)); }
+    prepend(...a) { const first=this.firstChild; for (const n of a) this.insertBefore(asNode(n),first); }
+    before(...a) { for (const n of a) this.parentNode?.insertBefore(asNode(n),this); }
+    after(...a) { const ref=this.nextSibling; for (const n of a) this.parentNode?.insertBefore(asNode(n),ref); }
+    replaceChildren(...a) {
+        for (const n of this.childNodes) n.parentNode=null;
+        this.childNodes.length=0;
+        this._raw=""; dirty=true;
+        this.append(...a);
+    }
+    cloneNode(deep = false) {
+        if (this.nodeType === 3) return new Text(this._raw);
+        if (this.nodeType === 8) return new Comment(this._raw);
+        const out = this.nodeType === 11 ? new DocumentFragment() : new Element(this.localName);
+        if (this._attrs) out._attrs = new Map(this._attrs);
+        if (deep) {
+            out._raw = this._raw;
+            for (const n of this.childNodes) out.appendChild(n.cloneNode(true));
+        }
+        return out;
+    }
+    get textContent() {
+        if (this.nodeType === 3 || this.nodeType === 8) return this._raw;
+        return this._raw + this.childNodes.map(n => n.nodeType === 8 ? "" : n.textContent).join("");
+    }
+    set textContent(value) {
+        const s=string(value ?? "");
+        this.replaceChildren();
+        if (this.nodeType === 3 || this.nodeType === 8 || raw.has(this.localName)) this._raw=s;
+        else if (s) this.append(s);
+    }
+    get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? this._raw : null; }
+    set nodeValue(v) { if (this.nodeValue !== null) this.textContent=v; }
+    querySelector(selector) {
+        if (typeof selector==="string" && /^#[\w-]+$/.test(selector))
+            return this.getElementById(selector.slice(1));
+        if (typeof selector==="string" && /^[a-z]+$/.test(selector)) {
+            for (const n of descendants(this)) if (n.localName===selector) return n;
+            return null;
+        }
+        for (const n of descendants(this)) if (n.nodeType === 1 && n.matches(selector)) return n;
+        return null;
+    }
+    querySelectorAll(selector) {
+        const out=[];
+        for (const n of descendants(this)) if (n.nodeType === 1 && n.matches(selector)) out.push(n);
+        return list(out);
+    }
+    getElementsByTagName(name) { return this.querySelectorAll(name); }
+    getElementsByClassName(s) { return this.querySelectorAll("." + words(s).join(".")); }
+    getElementById(id) {
+        for (const n of descendants(this)) if (n._attrs?.get("id") === id) return n;
+        return null;
+    }
+}
+Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11});
+class Text extends Node {
+    constructor(value = "", key) { super("#text",3,key); this._raw = string(value); }
+    get data() { return this._raw; }
+    set data(s) { this.textContent=s; }
+    get length() { return this._raw.length; }
+    appendData(s) { this.data+=s; }
+}
+class Comment extends Text {
+    constructor(value = "") { super(value); this.nodeName="#comment"; this.nodeType=8; }
+}
+class DocumentFragment extends Node {
+    constructor() { super("#document-fragment",11); }
+}

@@ -1,43 +1,44 @@
-//! Bounded UTF-8 text and HTML reader. This parser emits styled text and
-//! inert references only. Nothing in a document initiates IO or runs code.
+//! Apply a retained CSS cascade to a flat HTML tree. Only the layout tree
+//! changes on a viewport or state change. Script text and hidden content
+//! never become paint commands or hit targets.
 
-use super::{Problem, location};
-use crate::{
-    color::Color,
-    gfx::text::Face,
-    tokens::{TextStyle, text},
+use super::{
+    Problem,
+    css::{Computed, Decoration, Ink, Sheet, Units, Viewport},
+    dom::{Node, Tree},
 };
-use alloc::{string::String, vec::Vec};
+use crate::{gfx::Paint, tokens::text};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use taffy::prelude::{Display, Style, length, percent};
 
-#[derive(Clone, Copy)]
-pub(super) struct Style {
-    pub text: TextStyle,
-    pub color: Option<Color>,
-    pub background: Option<Color>,
-    pub link: Option<usize>,
-    pub underline: bool,
-    hidden: bool,
-    pre: bool,
-}
-
-impl Default for Style {
-    fn default() -> Self {
-        Self {
-            text: text::BODY_LG,
-            color: None,
-            background: None,
-            link: None,
-            underline: false,
-            hidden: false,
-            pre: false,
-        }
-    }
-}
+const SPANS: usize = 2048;
+const BOXES: usize = 4096;
 
 pub(super) struct Span {
     pub content: String,
-    pub style: Style,
+    pub style: Ink,
     pub break_before: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Box,
+    Lines { first: usize, end: usize },
+    Image,
+    Video,
+    Field,
+    Label,
+}
+
+pub(super) struct Element {
+    pub layout: Style,
+    pub ink: Ink,
+    pub decor: Decoration,
+    pub node: usize,
+    pub parent: usize,
+    pub end: usize,
+    pub disabled: bool,
+    pub kind: Kind,
 }
 
 #[derive(Default)]
@@ -45,353 +46,397 @@ pub(super) struct Document {
     pub title: String,
     pub spans: Vec<Span>,
     pub links: Vec<String>,
-}
-
-fn entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut pieces = input.split('&');
-    out.push_str(pieces.next().unwrap_or(""));
-    for piece in pieces {
-        let Some((name, tail)) = piece.split_once(';').filter(|(name, _)| name.len() <= 12) else {
-            out.push('&');
-            out.push_str(piece);
-            continue;
-        };
-        let ch = match name {
-            "gt" => Some('>'),
-            "lt" => Some('<'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "amp" => Some('&'),
-            "nbsp" => Some(' '),
-            "mdash" => Some('—'),
-            "ndash" => Some('–'),
-            "copy" => Some('©'),
-            _ if name.starts_with("#x") || name.starts_with("#X") => {
-                u32::from_str_radix(&name[2..], 16)
-                    .ok()
-                    .and_then(char::from_u32)
-            }
-            _ => name
-                .strip_prefix('#')
-                .and_then(|s| s.parse::<u32>().ok())
-                .and_then(char::from_u32),
-        };
-        if let Some(ch) = ch.filter(|c| !c.is_control()) {
-            out.push(ch);
-            out.push_str(tail);
-        } else {
-            out.push('&');
-            out.push_str(piece);
-        }
-    }
-    out
-}
-
-fn tag_end(input: &str) -> Option<usize> {
-    let mut quote = None;
-    for (i, b) in input.bytes().enumerate() {
-        match (quote, b) {
-            (None, b'>') => return Some(i),
-            (None, b'\'' | b'"') => quote = Some(b),
-            (Some(q), _) if b == q => quote = None,
-            _ => {}
-        }
-    }
-    None
-}
-
-#[derive(Default)]
-struct Attrs<'a> {
-    href: Option<&'a str>,
-    style: &'a str,
-    id: &'a str,
-    class: &'a str,
-    alt: &'a str,
-    hidden: bool,
-}
-
-fn attrs(mut input: &str) -> Attrs<'_> {
-    let mut result = Attrs::default();
-    while !input.trim_start().is_empty() {
-        input = input.trim_start();
-        let len = input
-            .find(|c: char| c.is_whitespace() || c == '=')
-            .unwrap_or(input.len());
-        if len == 0 {
-            break;
-        }
-        let name = &input[..len];
-        input = input[len..].trim_start();
-        if name.eq_ignore_ascii_case("hidden") {
-            result.hidden = true;
-        }
-        let Some(after) = input.strip_prefix('=') else {
-            continue;
-        };
-        input = after.trim_start();
-        let value;
-        if let Some(q @ ('\'' | '"')) = input.chars().next() {
-            let Some((body, rest)) = input[1..].split_once(q) else {
-                break;
-            };
-            value = body;
-            input = rest;
-        } else {
-            let len = input.find(char::is_whitespace).unwrap_or(input.len());
-            value = &input[..len];
-            input = &input[len..];
-        }
-        match name.to_ascii_lowercase().as_str() {
-            "href" if value.len() <= location::LIMIT => result.href = Some(value),
-            "style" => result.style = value,
-            "class" => result.class = value,
-            "id" => result.id = value,
-            "alt" => result.alt = value,
-            _ => {}
-        }
-    }
-    result
-}
-
-fn color(value: &str) -> Option<Color> {
-    let hex = value.strip_prefix('#')?;
-    let n = u32::from_str_radix(hex, 16).ok()?;
-    match hex.len() {
-        3 => Some(Color::rgb_hex(
-            (((n >> 8) << 16) | ((n & 0xf0) << 4) | (n & 15)) * 17,
-        )),
-        6 => Some(Color::rgb_hex(n)),
-        _ => None,
-    }
-}
-
-fn style(mut style: Style, rules: &str) -> Style {
-    for decl in rules.split(';').take(32) {
-        let Some((key, value)) = decl.split_once(':') else {
-            continue;
-        };
-        let value = value.trim();
-        match key.trim() {
-            "display" if value == "none" => style.hidden = true,
-            "color" => style.color = color(value).or(style.color),
-            "background" | "background-color" => {
-                style.background = color(value).or(style.background)
-            }
-            "font-weight" if matches!(value, "bold" | "600" | "700" | "800" | "900") => {
-                style.text.face = Face::Sans700
-            }
-            "font-family" if value == "monospace" => style.text.face = Face::Mono400,
-            "text-decoration" if value == "underline" => style.underline = true,
-            "font-size" => {
-                if let Some(px) = value.strip_suffix("px").and_then(|s| s.parse::<u16>().ok()) {
-                    style.text.size = px.clamp(10, 48) as f32;
-                    style.text.line = style.text.size * 1.4;
-                }
-            }
-            _ => {}
-        }
-    }
-    style
-}
-
-fn block(tag: &str) -> Option<f32> {
-    Some(match tag {
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => 16.0,
-        "p" | "pre" | "blockquote" | "section" | "article" => 8.0,
-        "div" | "main" | "ul" | "ol" | "li" | "tr" | "hr" | "br" | "header" | "footer" => 0.0,
-        _ => return None,
-    })
+    pub tree: Tree,
+    pub boxes: Vec<Element>,
+    pub view: Viewport,
+    sheet: Sheet,
+    stale: bool,
+    pub styles: BTreeMap<u32, String>,
+    pub sizes: BTreeMap<u32, (usize, usize)>,
 }
 
 impl Document {
     pub fn plain(input: &str) -> Self {
-        let mut doc = Self::default();
-        doc.spans.push(Span {
-            content: input.replace('\r', ""),
-            break_before: None,
-            style: Style {
-                text: text::MONO_MD,
-                pre: true,
-                ..Style::default()
-            },
-        });
-        doc
+        Self {
+            spans: vec![Span {
+                content: input.replace('\r', ""),
+                break_before: None,
+                style: Ink {
+                    text: text::MONO_MD,
+                    pre: true,
+                    ..Default::default()
+                },
+            }],
+            ..Self::default()
+        }
     }
 
-    fn append(&mut self, raw: &str, style: Style, gap: &mut Option<f32>) -> Result<(), Problem> {
-        if style.hidden || raw.is_empty() {
+    pub fn html(input: &str, use_css: bool) -> Result<Self, Problem> {
+        let tree = Tree::parse(input)?;
+        let mut document = Self {
+            title: tree.title(),
+            tree,
+            ..Self::default()
+        };
+        document.restyle(use_css);
+        document.prepare(Viewport::default())?;
+        Ok(document)
+    }
+
+    pub fn restyle(&mut self, enabled: bool) {
+        self.sheet = Sheet::load(&self.tree, &self.styles, enabled);
+        self.stale = true;
+    }
+
+    pub fn resize_media(&mut self, key: u32, size: (usize, usize)) {
+        if self.sizes.insert(key, size) != Some(size) {
+            self.stale = true;
+        }
+    }
+
+    pub fn interactive_styles(&self) -> bool {
+        self.sheet.dynamic
+    }
+
+    pub fn prepare(&mut self, next: Viewport) -> Result<bool, Problem> {
+        let old = self.view;
+        self.view = next;
+        if self.tree.nodes.is_empty() {
+            return Ok(false);
+        }
+        if !self.stale
+            && !(self.sheet.responsive
+                && (old.width != next.width
+                    || old.height != next.height
+                    || old.dark != next.dark
+                    || old.coarse != next.coarse
+                    || old.reduced_motion != next.reduced_motion))
+            && !(self.sheet.dynamic
+                && (old.hover, old.focus, old.active) != (next.hover, next.focus, next.active))
+        {
+            return Ok(false);
+        }
+        self.spans.clear();
+        self.boxes.clear();
+        self.links.clear();
+        let mut out = Output {
+            spans: &mut self.spans,
+            links: &mut self.links,
+            boxes: &mut self.boxes,
+        };
+        out.build(&self.tree, &self.sheet, &self.sizes, next)?;
+        self.stale = false;
+        Ok(true)
+    }
+}
+
+struct Frame {
+    end: usize,
+    ink: Ink,
+    vars: usize,
+    parent: usize,
+    own: bool,
+    disabled: bool,
+}
+
+struct Output<'a> {
+    spans: &'a mut Vec<Span>,
+    links: &'a mut Vec<String>,
+    boxes: &'a mut Vec<Element>,
+}
+
+impl Output<'_> {
+    fn add(&mut self, mut item: Element) -> Result<usize, Problem> {
+        let at = self.boxes.len();
+        if at >= BOXES {
+            return Err(Problem::Limit);
+        }
+        item.end = at + 1;
+        self.boxes.push(item);
+        Ok(at)
+    }
+
+    fn drop_space(&mut self, parent: usize) {
+        if self
+            .spans
+            .last()
+            .is_some_and(|s| !s.style.pre && s.content == " ")
+            && let Some(last) = self.boxes.last_mut()
+            && last.parent == parent
+            && let Kind::Lines { first, end } = &mut last.kind
+            && *end > *first + 1
+        {
+            *end -= 1;
+            self.spans.pop();
+        }
+    }
+
+    fn text(&mut self, parent: usize, raw: &str, style: Ink, forced: bool) -> Result<(), Problem> {
+        if raw.is_empty() {
             return Ok(());
         }
-        let mut content = entities(raw);
-        if !style.pre {
-            let mut was_space =
-                gap.is_some() || self.spans.last().is_none_or(|s| s.content.ends_with(' '));
-            content.retain(|ch| {
-                let keep = !ch.is_whitespace() || !was_space;
-                was_space = ch.is_whitespace();
-                keep
-            });
-            if content.contains(['\n', '\r', '\t']) {
-                content = content.replace(['\n', '\r', '\t'], " ");
+        let continued = self
+            .boxes
+            .last()
+            .is_some_and(|b| b.parent == parent && matches!(b.kind, Kind::Lines { .. }));
+        let mut space = !continued
+            || self
+                .spans
+                .last()
+                .is_none_or(|s| s.content.ends_with([' ', '\n']));
+        let mut content = String::with_capacity(raw.len());
+        if style.pre || forced {
+            content.push_str(&raw.replace('\r', ""));
+        } else {
+            for c in raw.chars() {
+                let collapse = c.is_ascii_whitespace();
+                if !collapse {
+                    content.push(c);
+                } else if !space {
+                    content.push(' ');
+                }
+                space = collapse;
             }
         }
-        if !content.is_empty() {
-            if self.spans.len() >= 2048 {
-                return Err(Problem::Limit);
+        if content.is_empty() {
+            return Ok(());
+        }
+        match style.casing {
+            1 => content = content.to_uppercase(),
+            2 => content = content.to_lowercase(),
+            3 => {
+                let mut title = String::new();
+                let mut word = true;
+                for c in content.chars() {
+                    if word {
+                        title.extend(c.to_uppercase());
+                    } else {
+                        title.push(c);
+                    }
+                    word = c.is_whitespace();
+                }
+                content = title;
             }
-            self.spans.push(Span {
-                content,
-                style,
-                break_before: gap.take(),
-            });
+            _ => {}
+        }
+        if self.spans.len() >= SPANS {
+            return Err(Problem::Limit);
+        }
+        let first = self.spans.len();
+        self.spans.push(Span {
+            content,
+            style,
+            break_before: (!continued).then_some(0.),
+        });
+        if continued {
+            if let Some(Element {
+                kind: Kind::Lines { end, .. },
+                ..
+            }) = self.boxes.last_mut()
+            {
+                *end = first + 1;
+            }
+        } else {
+            self.add(Element {
+                node: style.target,
+                parent,
+                end: 0,
+                kind: Kind::Lines {
+                    first,
+                    end: first + 1,
+                },
+                ink: style,
+                decor: Decoration {
+                    scale: 1.,
+                    ..Default::default()
+                },
+                layout: Style {
+                    display: Display::Block,
+                    ..Default::default()
+                },
+                disabled: self.boxes.get(parent).is_some_and(|b| b.disabled),
+            })?;
         }
         Ok(())
     }
 
-    pub fn html(mut input: &str, use_css: bool) -> Result<Self, Problem> {
-        let mut doc = Self::default();
-        let mut inherited = Style::default();
-        let mut stack: Vec<(String, Style)> = Vec::new();
-        let mut gap = None;
-        let mut rules: Vec<(&str, &str)> = Vec::new();
-        let mut count = 0;
-        while let Some((before, rest)) = input.split_once('<') {
-            doc.append(before, inherited, &mut gap)?;
-            count += 1;
-            if count > 8192 {
-                return Err(Problem::Limit);
+    fn build(
+        &mut self,
+        t: &Tree,
+        sheet: &Sheet,
+        sizes: &BTreeMap<u32, (usize, usize)>,
+        view: Viewport,
+    ) -> Result<(), Problem> {
+        let mut css = sheet.resolve(view);
+        let mut stack = Vec::<Frame>::new();
+        let mut root = 16.;
+        let mut i = 0;
+        while i < t.nodes.len() {
+            while stack.last().is_some_and(|f| f.end <= i) {
+                let frame = stack.pop().unwrap();
+                if frame.own {
+                    self.drop_space(frame.parent);
+                    self.boxes[frame.parent].end = self.boxes.len();
+                }
+                css.pop(frame.vars);
             }
-            if let Some(rest) = rest.strip_prefix("!--") {
-                input = rest.split_once("-->").map_or("", |(_, tail)| tail);
+            let n = &t.nodes[i];
+            let parent = stack.last().map_or(0, |f| f.parent);
+            let inherited = stack.last().map_or_else(Ink::default, |f| f.ink);
+            if n.tag == "#text" {
+                self.text(parent, &n.text, inherited, false)?;
+                i += 1;
                 continue;
             }
-            let Some(end) = tag_end(rest) else {
-                return Ok(doc);
+            let u = Units {
+                em: inherited.text.size,
+                root,
+                view,
             };
-            input = &rest[end + 1..];
-            let token = rest[..end].trim();
-            let closing = token.starts_with('/');
-            let raw = token.trim_start_matches('/');
-            let len = raw
-                .find(|c: char| c.is_whitespace() || c == '/')
-                .unwrap_or(raw.len());
-            let tag = raw[..len].to_ascii_lowercase();
-            let name = tag.as_str();
-            if closing {
-                if let Some(i) = stack.iter().rposition(|(tag, _)| tag == name) {
-                    inherited = stack[i].1;
-                    stack.truncate(i);
-                    if let Some(space) = block(name) {
-                        gap = Some(space);
-                    }
-                }
+            let mut style = Computed::initial(n, i, inherited, u);
+            let vars = css.apply(t, i, |k, v| style.apply(k, v, inherited, root, view));
+            if style.hidden || style.layout.display == Display::None {
+                css.pop(vars);
+                i = n.end;
                 continue;
             }
-            if matches!(name, "script" | "style" | "title" | "iframe" | "template") {
-                // Skip raw text without tokenizing its contents as HTML.
-                let close = alloc::format!("</{name}>");
-                let Some(i) = input
-                    .as_bytes()
-                    .windows(close.len())
-                    .position(|w| w.eq_ignore_ascii_case(close.as_bytes()))
-                else {
-                    return Ok(doc);
-                };
-                let body = &input[..i];
-                if name == "title" {
-                    doc.title = entities(body.trim()).chars().take(120).collect();
-                }
-                if name == "style" && use_css {
-                    for rule in body.split('}').take(64) {
-                        if let Some((selector, declarations)) = rule.split_once('{')
-                            && rules.len() < 64
-                            && selector.len() <= 64
-                            && declarations.len() <= 512
-                        {
-                            rules.push((selector.trim(), declarations));
-                        }
-                    }
-                }
-                input = &input[i + close.len()..];
-                continue;
+            if i == 0 {
+                root = style.ink.text.size;
             }
-            if matches!(
-                name,
-                "" | "!doctype" | "link" | "meta" | "input" | "source" | "base" | "wbr"
-            ) {
-                continue;
-            }
-            let attr = attrs(&raw[len..]);
-            let mut next = inherited;
-            next.hidden |= attr.hidden || name == "head";
-            match name {
-                "h1" => {
-                    next.text = TextStyle {
-                        size: 32.,
-                        line: 42.,
-                        ..text::TITLE_LG
-                    }
-                }
-                "h2" => next.text = text::TITLE_LG,
-                "h3" | "h4" | "h5" | "h6" => next.text = text::TITLE_MD,
-                "strong" | "b" => next.text.face = Face::Sans700,
-                "u" => next.underline = true,
-                "pre" | "code" | "kbd" => {
-                    next.pre |= name == "pre";
-                    next.text = text::MONO_MD;
-                }
-                "a" => {
-                    if let Some(link) = attr.href {
-                        next.link = Some(doc.links.len());
-                        next.underline = true;
-                        doc.links.push(entities(link));
-                    }
-                }
-                _ => {}
-            }
-            if use_css {
-                for &(selector, declarations) in &rules {
-                    if selector == name
-                        || selector.strip_prefix('#') == Some(attr.id)
-                        || selector
-                            .strip_prefix('.')
-                            .is_some_and(|c| attr.class.split_whitespace().any(|v| v == c))
-                    {
-                        next = style(next, declarations);
-                    }
-                }
-                next = style(next, attr.style);
-            }
-            if !next.hidden
-                && let Some(space) = block(name)
+            if n.tag == "a"
+                && let Some(href) = n.attr("href").filter(|v| v.len() <= super::location::LIMIT)
             {
-                // A separator between inline runs is significant, but an
-                // indentation-only span before a new block is not.
-                if doc
-                    .spans
-                    .last()
-                    .is_some_and(|s| !s.style.pre && s.content == " ")
-                {
-                    doc.spans.pop();
-                }
-                gap = Some(space.max(gap.unwrap_or(0.)));
+                style.ink.link = Some(self.links.len());
+                style.ink.pointer = true;
+                self.links.push(href.into());
             }
-            match name {
-                "li" => doc.append("• ", next, &mut gap)?,
-                "img" => doc.append(attr.alt, next, &mut gap)?,
-                "td" | "th" => doc.append(" ", next, &mut gap)?,
-                _ => {}
+            let disabled = style.disabled || stack.last().is_some_and(|f| f.disabled);
+            let mut kind = match n.tag.as_str() {
+                "img" => Kind::Image,
+                "video" => Kind::Video,
+                "input" | "select" | "textarea" => Kind::Field,
+                "button" => Kind::Label,
+                _ => Kind::Box,
+            };
+            if n.tag == "br" {
+                self.text(parent, "\n", style.ink, true)?;
+                css.pop(vars);
+                i = n.end;
+                continue;
             }
-            if !matches!(name, "br" | "hr" | "img") && !token.ends_with('/') {
-                if stack.len() >= 48 {
-                    return Err(Problem::Limit);
-                }
-                stack.push((tag, inherited));
-                inherited = next;
+            if n.tag == "img" && !sizes.contains_key(&n.key) && !n.get("alt").is_empty() {
+                self.text(parent, n.get("alt"), style.ink, false)?;
+                css.pop(vars);
+                i = n.end;
+                continue;
+            }
+            if i == 0 || n.tag == "body" {
+                kind = Kind::Box;
+                style.inline = false;
+                style.contents = false;
+            }
+            let grouped = self
+                .boxes
+                .get(parent)
+                .is_some_and(|b| matches!(b.layout.display, Display::Flex | Display::Grid));
+            let own = !style.contents && (!style.inline || grouped || kind != Kind::Box);
+            let mut ink = style.ink;
+            if !own && let Some(Paint::Solid(background)) = style.decor.fill {
+                ink.background = Some(background);
+            }
+            if matches!(kind, Kind::Image | Kind::Video) {
+                intrinsic(n, &mut style.layout, sizes.get(&n.key).copied());
+            }
+            if own {
+                self.drop_space(parent);
+            }
+            let element = if own {
+                self.add(Element {
+                    layout: style.layout,
+                    ink,
+                    decor: style.decor,
+                    node: i,
+                    parent,
+                    end: 0,
+                    kind,
+                    disabled,
+                })?
+            } else {
+                parent
+            };
+            if n.tag == "li" {
+                let label = if t.nodes[n.parent].tag == "ol" {
+                    let start = t.nodes[n.parent].get("start").parse::<i32>().unwrap_or(1);
+                    format!("{}. ", i64::from(start) + n.position as i64 - 1)
+                } else {
+                    String::from("• ")
+                };
+                self.text(element, &label, ink, false)?;
+            }
+            if n.tag == "xmp" {
+                self.text(element, &n.text, ink, true)?;
+            }
+            if matches!(kind, Kind::Image | Kind::Video | Kind::Field) {
+                css.pop(vars);
+                i = n.end;
+                continue;
+            }
+            stack.push(Frame {
+                end: n.end,
+                vars,
+                parent: element,
+                ink,
+                own,
+                disabled,
+            });
+            i += 1;
+        }
+        for frame in stack {
+            if frame.own {
+                self.drop_space(frame.parent);
+                self.boxes[frame.parent].end = self.boxes.len();
             }
         }
-        doc.append(input, inherited, &mut gap)?;
-        Ok(doc)
+        Ok(())
+    }
+}
+
+fn intrinsic(n: &Node, s: &mut Style, natural: Option<(usize, usize)>) {
+    let fallback = if n.tag == "video" {
+        (320, 180)
+    } else {
+        (32, 32)
+    };
+    let (w, h) = natural.unwrap_or(fallback);
+    if s.aspect_ratio.is_none() {
+        s.aspect_ratio = Some((w.max(1) as f32 / h.max(1) as f32).clamp(0.001, 1000.));
+    }
+    s.item_is_replaced = true;
+    if s.size.width.is_auto() && s.size.height.is_auto() {
+        s.size.width = length(w.clamp(1, 8192) as f32);
+    }
+    if s.max_size.width.is_auto() {
+        s.max_size.width = percent(1.);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reuses_rules_on_resize_and_updates_visible_spans() {
+        let mut d=Document::html("<main><a href='x'>A</a><p>B <em>C</em></p></main><style>@media (max-width:480px) {p{display:none}}</style>",true).unwrap();
+        assert_eq!(d.links, ["x"]);
+        assert_eq!(d.spans.len(), 3);
+        let view = Viewport {
+            width: 390.,
+            ..Viewport::default()
+        };
+        assert!(d.prepare(view).unwrap());
+        assert_eq!(d.spans.len(), 1);
+        assert!(!d.prepare(view).unwrap());
+        d.restyle(false);
+        assert!(d.prepare(view).unwrap());
+        assert_eq!(d.spans.len(), 3);
     }
 }

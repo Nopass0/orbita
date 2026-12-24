@@ -32,16 +32,39 @@ impl Item {
         }
     }
 
-    fn draw(self, ui: &mut Ui, rect: Rect, ink: Color, compact: bool, l: orbita_abi::appearance::Language) {
+    fn draw(
+        self,
+        ui: &mut Ui,
+        rect: Rect,
+        ink: Color,
+        compact: bool,
+        l: orbita_abi::appearance::Language,
+        size: f32,
+    ) {
         match self {
-            Self::Power(b) => battery(ui, rect, b, ink),
+            Self::Power(b) => battery(ui, rect, b, ink, size),
             Self::Cellular(r) if r.call.is_some() && !ui.touch => {
-                ui.p.rect(rect.inset_xy(0.,3.), 12., Paint::Solid(ui.theme.success.fade(0.22)));
-                ui.icon(Icon::IPhone, rect.center_box(19.,19.), ui.theme.success);
+                ui.p.rect(
+                    rect.inset_xy(0., 3.),
+                    12.,
+                    Paint::Solid(ui.theme.success.fade(0.22)),
+                );
+                ui.icon(Icon::IPhone, rect.center_box(19., 19.), ui.theme.success);
             }
-            Self::Cellular(r) => cellular(ui, rect, r, ink, compact, l),
-            Self::Wired => ui.icon(Icon::IGlobe, rect.center_box(18., 18.), ink),
-            Self::Controls => ui.icon_w(Icon::ITune, rect.center_box(22., 22.), ink, 1.18),
+            Self::Cellular(r) => cellular(ui, rect, r, ink, compact, l, size),
+            // The visible path in these 24 px symbols has a 20 px span.
+            Self::Wired => ui.icon_w(
+                Icon::IGlobe,
+                rect.center_box(size * 1.2, size * 1.2),
+                ink,
+                1.23,
+            ),
+            Self::Controls => ui.icon_w(
+                Icon::ITune,
+                rect.center_box(size * 1.22, size * 1.22),
+                ink,
+                1.23,
+            ),
         }
     }
 }
@@ -59,9 +82,9 @@ impl Strip {
         let gap = if width < 310. {
             4.
         } else if compact {
-            6.
+            5.
         } else {
-            9.
+            7.
         };
         let mut items = [None; 4];
         let mut used = 0.;
@@ -105,7 +128,14 @@ impl Strip {
         let mut rect = self.frame(top);
         for &item in self.items.iter().flatten() {
             rect.w = item.width(self.compact);
-            item.draw(&mut d.ui, rect, ink, self.compact, d.settings.language);
+            item.draw(
+                &mut d.ui,
+                rect,
+                ink,
+                self.compact,
+                d.settings.language,
+                d.skin.style.status_icon,
+            );
             rect.x += rect.w + self.gap;
         }
     }
@@ -122,8 +152,8 @@ impl Desktop {
     }
 }
 
-fn battery(ui: &mut Ui, r: Rect, b: Battery, ink: Color) {
-    let inner = Rect::new(r.x, r.center().y - 9.5, r.w - 3., 19.);
+fn battery(ui: &mut Ui, r: Rect, b: Battery, ink: Color, size: f32) {
+    let inner = Rect::new(r.x, r.center().y - size * 0.5, r.w - 4., size).snap();
     let dark = ink.luma() > 0.56;
     let inverse = if dark {
         Color::rgb_hex(0x0a1020)
@@ -141,7 +171,7 @@ fn battery(ui: &mut Ui, r: Rect, b: Battery, ink: Color) {
     // half charge. Paint the number twice with the same level clip as the fill.
     let label = format!("{}", b.percent);
     let style = tokens::TextStyle {
-        size: 13.5,
+        size: (size * 0.79).min(13.5),
         tracking: -0.38,
         ..text::TITLE_SM
     };
@@ -164,7 +194,7 @@ fn battery(ui: &mut Ui, r: Rect, b: Battery, ink: Color) {
     let alpha = if dark { 0.32 } else { 0.19 };
     ui.p.rect(inner, 5.2, Paint::Solid(ink.fade(alpha)));
     ui.p.rect(
-        Rect::new(inner.right() + 1.3, inner.y + 6., 2., 7.),
+        Rect::new(inner.right() + 1.3, inner.center().y - 3., 2., 6.),
         1.,
         Paint::Solid(ink.fade(0.68)),
     );
@@ -197,19 +227,24 @@ fn cellular(
     ink: Color,
     compact: bool,
     l: orbita_abi::appearance::Language,
+    size: f32,
 ) {
     if radio.airplane {
-        ui.icon(Icon::IPlane, r.center_box(20., 20.), ink);
+        ui.icon(Icon::IPlane, r.center_box(size * 1.16, size * 1.16), ink);
         return;
     }
     let label = if radio.online() {
         let count = radio.bars();
-        let base = r.center().y + 7.5;
+        let base = math::round(r.center().y + size * 0.5);
         for i in 0..4 {
-            let height = 4. + i as f32 * 3.8;
-            let rect = Rect::new(r.x + 0.5 + i as f32 * 5.6, base - height, 4., height);
+            let height = math::round(size * (i + 1) as f32 / 4.);
+            let rect = Rect::new(r.x + 1. + i as f32 * 5.5, base - height, 3.75, height);
             let bright = count.is_some_and(|n| n > i);
-            ui.p.rect(rect, 1.4, Paint::Solid(if bright { ink } else { ink.fade(0.35) }));
+            ui.p.rect(
+                rect,
+                1.4,
+                Paint::Solid(if bright { ink } else { ink.fade(0.35) }),
+            );
         }
         radio.access.label()
     } else {
@@ -219,7 +254,7 @@ fn cellular(
             _ => Icon::ISignal,
         };
         let (symbol, _) = r.split_left(22.);
-        ui.icon(glyph, symbol.center_box(19., 19.), ink);
+        ui.icon_w(glyph, symbol.center_box(size * 1.18, size * 1.18), ink, 1.2);
         if compact {
             return;
         }
@@ -228,7 +263,7 @@ fn cellular(
     if !label.is_empty() {
         let (_, text_area) = r.split_left(23.);
         let font = tokens::TextStyle {
-            size: if radio.online() { 14. } else { 11.5 },
+            size: if radio.online() { size.min(16.) } else { 11.5 },
             tracking: -0.24,
             ..text::TITLE_SM
         };
@@ -301,8 +336,9 @@ pub(super) fn tray(d: &mut Desktop, action: usize, rx: &mut f32, cy: f32, min_x:
     let k = d.ui.hover_t(key, hit.hovered);
     let t = d.ui.theme;
     let l = d.settings.language;
-    d.ui.p.rect(bounds, 10., Paint::Solid(t.accent_soft.fade(k)));
-    item.draw(&mut d.ui, bounds.inset_xy(8., 0.), t.ink, compact, l);
+    d.ui.p
+        .rect(bounds, 10., Paint::Solid(t.accent_soft.fade(k)));
+    item.draw(&mut d.ui, bounds.inset_xy(8., 0.), t.ink, compact, l, 17.);
     if hit.hovered {
         let text = match item {
             Item::Power(b) => power_text(b, l),
@@ -359,7 +395,9 @@ impl Desktop {
         if !self.stats.devices.radio.is_some_and(|r| action.allowed(r)) {
             return false;
         }
-        let ok = self.sys.mobile_action((self.stats.uptime * 1000.) as u64, action);
+        let ok = self
+            .sys
+            .mobile_action((self.stats.uptime * 1000.) as u64, action);
         if ok {
             if let Some(r) = self.stats.devices.radio.as_mut() {
                 r.busy = true
@@ -377,7 +415,8 @@ impl Desktop {
             ["battery"] => Ok(data.battery.map_or_else(
                 || "battery absent".into(),
                 |b| {
-                    let mut out = format!("battery {}% {:?} {:?}", b.percent, b.direction, b.source);
+                    let mut out =
+                        format!("battery {}% {:?} {:?}", b.percent, b.direction, b.source);
                     if let Some(v) = b.millivolts {
                         out.push_str(&format!(" {v} mV"));
                     }
@@ -417,9 +456,14 @@ impl Desktop {
             _ => {
                 let op = match words.as_slice() {
                     ["airplane", value @ ("on" | "off")] => Some(Action::Airplane(*value == "on")),
-                    ["call", "dial", parts @ ..] if !parts.is_empty() =>
-                        Number::parse(&parts.join(" ")).map(Action::Dial),
-                    ["call", "tone", key] if key.len() == 1 => key.chars().next().and_then(orbita_mobile::Tone::new).map(Action::Tone),
+                    ["call", "dial", parts @ ..] if !parts.is_empty() => {
+                        Number::parse(&parts.join(" ")).map(Action::Dial)
+                    }
+                    ["call", "tone", key] if key.len() == 1 => key
+                        .chars()
+                        .next()
+                        .and_then(orbita_mobile::Tone::new)
+                        .map(Action::Tone),
                     ["call", "answer"] => Some(Action::Answer),
                     ["call", "hangup"] => Some(Action::HangUp),
                     _ => None,
@@ -427,13 +471,16 @@ impl Desktop {
                 match op {
                     Some(action) if self.mobile_action(action) => Ok("queued".into()),
                     Some(_) => Err("modem unavailable, busy or incompatible call state"),
-                    None => {
-                        Err("battery | sim | airplane [on|off] | call [status|dial NUMBER|answer|tone KEY|hangup]")
-                    }
+                    None => Err(
+                        "battery | sim | airplane [on|off] | call [status|dial NUMBER|answer|tone KEY|hangup]",
+                    ),
                 }
             }
         };
-        if let Some(w) = self.windows.iter_mut().find(|w| Some(win_key(w.id, 0)) == owner)
+        if let Some(w) = self
+            .windows
+            .iter_mut()
+            .find(|w| Some(win_key(w.id, 0)) == owner)
             && let App::Terminal(t) = &mut w.app
         {
             let ok = result.is_ok();

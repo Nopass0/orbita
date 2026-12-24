@@ -21,5 +21,13 @@
   --home-radius: 18px;
   --home-links: show;
   --home-recent: show;
+  --home-favorites: 4;
   --reading-width: 840px;
+  --settings-height: 59px;
+  --media-height: 38px;
+  --media-radius: 19px;
+  --media-fill: glass;
+  --progress-height: 3px;
+  --page-motion: 190;
+  --toolbar-fill: glass;
 }

@@ -123,6 +123,13 @@ def run(args, work):
             command += ["-vga", "none", "-device", "virtio-vga,id=video,max_outputs=1,xres=480,yres=1040"]
         if args.smoke:
             command += ["-display", "none"]
+        if args.usb_debug:
+            command += [
+                "-device", "qemu-xhci,id=debugusb,p2=1,p3=0",
+                "-chardev", "file,id=diag,path=usb-debug.log",
+                "-device", "usb-serial,bus=debugusb.0,port=1,chardev=diag,always-plugged=on",
+            ]
+            print(f"USB metrics during this session in {work / 'usb-debug.log'}", flush=True)
         if args.audio:
             command += ["-device", "AC97"]
     if args.smoke:
@@ -133,6 +140,18 @@ def run(args, work):
                 raise RuntimeError(f"QEMU exited with status {guest.returncode}")
     else:
         subprocess.run(command + ["-serial", "stdio"], cwd=work, check=True)
+    if args.usb_debug:
+        metrics = work / "usb-debug.log"
+        if args.smoke:
+            if b"driver xhci-debug bound" not in (work / "serial.log").read_bytes():
+                raise RuntimeError("guest did not bind USB controller")
+            if metrics.stat().st_size:
+                raise RuntimeError("guest sent metrics without an explicit opt-in")
+        elif metrics.stat().st_size:
+            with tempfile.NamedTemporaryFile("wb", delete=False, prefix="orbita-", suffix=".usb.log") as saved:
+                with metrics.open("rb") as source:
+                    saved.write(source.read(16 * 1024 * 1024))
+                print(f"USB metrics saved in {saved.name}")
 
 
 def main():
@@ -145,6 +164,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--save", action="store_true", help="keep the profile disk in state/")
     mode.add_argument("--smoke", action="store_true", help="verify a temporary headless boot and quit")
+    parser.add_argument("--usb-debug", action="store_true",
+                        help="attach a phone USB diagnostics device (still disabled in guest)")
     parser.add_argument("--audio", action="store_true", help="attach a virtual AC97 device")
     parser.add_argument("--resolution", choices=["1024x768", "1280x720", "1366x768", "1600x900", "1920x1080"],
                         help="request a desktop GOP mode from the firmware")
@@ -153,6 +174,8 @@ def main():
     parser.add_argument("--signal", type=int, default=18, help="0..31, 99 means unknown")
     parser.add_argument("--ring", help="receive a local test call from this number")
     args = parser.parse_args()
+    if args.usb_debug and args.profile != "phone":
+        parser.error("--usb-debug is available in the phone profile")
     if args.resolution and args.profile != "desktop":
         parser.error("--resolution applies to the desktop profile")
     with tempfile.TemporaryDirectory(prefix="orbita-bundle-") as temp:

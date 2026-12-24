@@ -1,13 +1,24 @@
-//! Native Motion JPEG and PCM playback driven by the desktop clock.
+//! Native Motion JPEG, H.264 and PCM playback driven by the desktop clock.
 //! The reader indexes compressed data once. Repainting a paused window
 //! reuses its bitmap, and slow frames skip directly to the current time.
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod aac;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod avc;
 mod avi;
 mod captions;
 mod controls;
 pub(crate) mod design;
+mod embedded;
+pub(crate) mod hls;
+mod mp4;
+pub use embedded::Embedded;
 mod pcm;
+mod scrub;
 pub use pcm::AudioTrack;
 mod view;
+mod worker;
+pub use worker::{DecodeJob, DecodeReply};
 
 use crate::system::{SystemPort, parent_path};
 use alloc::string::String;
@@ -18,14 +29,30 @@ enum Error {
     Open,
     Format,
     Codec,
+    #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
+    RequiresSse2,
     Limit,
     Frame,
+}
+
+pub(super) fn extension(ext: &str) -> bool {
+    ["avi", "mp4", "mov", "m4v"]
+        .iter()
+        .any(|s| ext.eq_ignore_ascii_case(s))
+}
+
+pub(crate) fn poster(bytes: alloc::vec::Vec<u8>) -> Option<(crate::system::Thumbnail, f64)> {
+    let movie = Movie::parse(alloc::borrow::Cow::Owned(bytes)).ok()?;
+    let picture = worker::Stream::default().step(&movie, 0).ok()??;
+    let thumb = picture.image.library_card(picture.identity);
+    Some((thumb, movie.duration()))
 }
 
 const SPEEDS: [f64; 5] = [0.25, 0.5, 1., 1.5, 2.];
 
 struct Player {
     movie: Movie,
+    pipeline: worker::Pipeline,
     picture: Option<Picture>,
     position: f64,
     last: Option<f64>,
@@ -40,6 +67,7 @@ impl Player {
     fn new(movie: Movie) -> Self {
         Self {
             movie,
+            pipeline: worker::Pipeline::default(),
             picture: None,
             position: 0.,
             last: None,
@@ -58,7 +86,7 @@ impl Player {
         let Some(last) = self.last.replace(now) else {
             return;
         };
-        if !self.playing || scrubbing {
+        if !self.playing || scrubbing || self.pipeline.waiting {
             return;
         }
         self.position += (now - last).max(0.) * SPEEDS[self.speed];
@@ -95,15 +123,7 @@ impl Player {
             .at(self.position)
             .saturating_add_signed(direction);
         let last = self.movie.at(self.movie.duration());
-        self.seek(index.min(last) as f64 / self.movie.fps);
-    }
-
-    fn decode(&mut self) -> Result<(), Error> {
-        let index = self.movie.at(self.position);
-        if self.picture.as_ref().is_none_or(|p| p.index != index) {
-            self.picture = Some(self.movie.picture(index)?);
-        }
-        Ok(())
+        self.seek(self.movie.time(index.min(last)));
     }
 }
 
@@ -134,7 +154,7 @@ impl VideoApp {
         true
     }
 
-    /// Open a local AVI path, or play the included four-second test clip
+    /// Open a local video path, or play the included four-second test clip
     /// if the user launched Video without selecting a file.
     pub fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
         Self {

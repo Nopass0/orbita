@@ -278,6 +278,7 @@ pub struct GpuRenderer {
     blit: Vec<f32>,
     wall: Vec<u32>,
     wall_key: u32,
+    wall_fade: orbita_ui::gfx::dissolve::Dissolve,
     compute_last: bool,
     sprites: Sprites,
     atlas_gen: u32,
@@ -394,6 +395,7 @@ impl GpuRenderer {
             blit,
             wall,
             wall_key: 0,
+            wall_fade: Default::default(),
             compute_last: false,
             sprites,
             atlas_gen: 0,
@@ -465,6 +467,7 @@ impl GpuRenderer {
         self.res_wall = t.wall_res;
         self.wall = t.wall;
         self.wall_key = 0;
+        self.wall_fade.discard();
         self.w = w;
         self.h = h;
         Ok(())
@@ -679,18 +682,29 @@ impl GpuRenderer {
         for b in &frame.batches {
             if b.cache_key != 0 {
                 if b.cache_key != self.wall_key {
+                    let fading = self.wall_key != 0 && !frame.fresh_background
+                        && frame.background_fraction.is_some();
+                    // The host has pinned the current texture's guest pages.
+                    // Interpolate in place, rasterizing only the destination.
+                    let mut target = if fading { alloc::vec![0; self.wall.len()] } else { Vec::new() };
                     rasterize_range(
                         frame,
                         atlas,
                         b.start as usize,
                         b.end as usize,
-                        &mut self.wall,
+                        if fading { &mut target } else { &mut self.wall },
                         self.w,
                         self.h,
                     );
-                    wall_changed = true;
+                    if fading {
+                        self.wall_fade.begin(target);
+                    } else {
+                        self.wall_fade.discard();
+                        wall_changed = true;
+                    }
                     self.wall_key = b.cache_key;
                 }
+                wall_changed |= self.wall_fade.advance(&mut self.wall,frame.background_fraction);
                 break;
             }
         }
@@ -752,6 +766,10 @@ impl GpuRenderer {
                         } else if inst.params[0] as u32 == Kind::Path as u32 {
                             if let Some(s) = self.path_to_sprite(inst, frame, atlas) {
                                 insts.push(s);
+                            }
+                        } else if !self.blur && inst.params[0] == Kind::Backdrop as u32 as f32 {
+                            if inst.params[2] > 0. {
+                                insts.push(unfiltered_lens(inst));
                             }
                         } else {
                             insts.push(*inst);
@@ -903,6 +921,18 @@ impl GpuRenderer {
 
 }
 
+// Hardware with disabled scene copies still needs the material under a
+// transparent symbol. Use its upper pigment with the original group opacity.
+fn unfiltered_lens(inst: &Instance) -> Instance {
+    let mut flat = *inst;
+    flat.params = [0.; 4];
+    flat.grad0 = [0.; 4];
+    flat.extra[1..].fill(0.);
+    flat.color0 = inst.color1;
+    flat.color0[3] = inst.color0[3];
+    flat
+}
+
 fn pack_attributes(inst: &Instance, attributes: &mut [u32]) {
     let fields = [
         &inst.rect,
@@ -1008,6 +1038,23 @@ mod tests {
         fn finish(&mut self) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn unfiltered_lens_keeps_shape_and_opacity_without_sampling() {
+        let mut lens = Instance::default();
+        lens.rect = [8., 16., 64., 64.];
+        lens.radii = [16.; 4];
+        lens.params = [4., 1., 0.9, 12.];
+        lens.color0[3] = 0.82;
+        lens.color1 = [1., 0.1, 0.4, 0.45];
+        lens.extra = [3., 1.2, 8., 0.125];
+        let flat = unfiltered_lens(&lens);
+        assert_eq!(flat.params, [0.; 4]);
+        assert_eq!(flat.extra, [3., 0., 0., 0.]);
+        assert_eq!(flat.rect, lens.rect);
+        assert_eq!(flat.radii, lens.radii);
+        assert_eq!(flat.color0, [1., 0.1, 0.4, 0.82]);
     }
 
     #[test]

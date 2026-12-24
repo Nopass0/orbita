@@ -4,7 +4,7 @@
 
 extern crate alloc;
 
-#[cfg(all(target_os = "uefi", target_feature = "sse2"))]
+#[cfg(target_os = "uefi")]
 mod entropy;
 
 use alloc::vec::Vec;
@@ -133,7 +133,7 @@ fn main() -> Status {
         ));
     }
 
-    #[cfg(all(target_os = "uefi", target_feature = "sse2"))]
+    #[cfg(target_os = "uefi")]
     match entropy::initialize() {
         Some(source) => platform::log_line_fmt(format_args!("Orbita OS: TLS entropy from {source}")),
         None => platform::log_line("Orbita OS: no secure entropy, HTTPS disabled"),
@@ -271,7 +271,7 @@ fn kernel_main(
 
     let pci_inventory = PciInventory::scan();
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
-    if let Some(observation) = xhci_observation {
+    if let Some(observation) = &xhci_observation {
         let address = observation.address();
         let matches = pci_inventory.devices().iter().any(|device| observation.matches_inventory(device));
         platform::log_line_fmt(format_args!(
@@ -322,7 +322,13 @@ fn kernel_main(
     if LIVE_USB {
         println!("Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)");
     }
-    let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(&device_probes, !LIVE_USB, &pci_inventory);
+    #[cfg(all(feature="usb-debug",not(feature="live-usb")))]
+    let diagnostic = xhci_observation;
+    #[cfg(not(all(feature="usb-debug",not(feature="live-usb"))))]
+    let diagnostic = None;
+    let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(
+        &device_probes, !LIVE_USB, &pci_inventory, diagnostic,
+    );
     drivers::log_bind_report(&bind_report);
     println!(
         "Orbita OS: drivers registered={} bound={} failed={}",
@@ -1163,8 +1169,12 @@ fn kernel_main(
         let serial = driver_manager.by_name_any("virtio-serial")
             .and_then(|driver| driver.downcast_mut::<drivers::SerialDriver>())
             .and_then(drivers::SerialDriver::take);
+        let debug_usb = driver_manager.by_name_any("xhci-debug")
+            .and_then(|driver| driver.downcast_mut::<drivers::UsbDriver>())
+            .and_then(drivers::UsbDriver::take);
         gui::run(
             refs,
+            debug_usb,
             output,
             serial,
             battery,

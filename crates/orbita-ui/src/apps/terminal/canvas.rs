@@ -47,6 +47,7 @@ impl TerminalApp {
             let style = v.font(touch, self.zoom);
             self.owner = Some(cx.wid);
             let start = cx.requests.len();
+            self.sync_principal(cx.ui);
             self.keys(cx, area);
             if self.sessions.len() > 1 && matches!(cx.requests.get(start), Some(Request::CloseSelf))
             {
@@ -195,7 +196,7 @@ impl Session {
         let prompt_text = if self.search.is_some() {
             cx.settings.language.text("Поиск: ", "Search: ").into()
         } else {
-            prompt(&self.cwd)
+            user_prompt(&self.cwd, self.principal.as_deref().unwrap_or("orbita"))
         };
         let prefix = prompt_text.chars().count();
         let field = self
@@ -355,11 +356,23 @@ impl Session {
             {
                 layout.highlight(cx, y, a - row.start, b - a, t.term_selection);
             }
-            let (prefix, n) = self.columns.prompt(row.line);
+            let mut text = self.columns.text(row, &self.lines);
+            let (prefix, n) = if let Tone::AccountPrompt(bytes) = line.tone {
+                let label = line.text.get(..bytes).unwrap_or("");
+                let count = label.chars().count();
+                if row.start < count {
+                    // The recorded prefix may wrap across multiple rows.
+                    // Slice by Unicode column, never by the byte length.
+                    let skip = count - row.start;
+                    text = text.char_indices().nth(skip).map_or("", |(at, _)| &text[at..]);
+                }
+                (label, count)
+            } else {
+                self.columns.prompt(row.line)
+            };
             if n > 0 {
                 layout.prefix(cx, y, prefix, n, row.start);
             }
-            let text = self.columns.text(row, &self.lines);
             let color = match line.tone {
                 Tone::Dim => t.term_dim,
                 Tone::Error => t.term_red,
@@ -485,7 +498,8 @@ impl Grid {
         }
         let t = cx.ui.theme;
         let width = self.width;
-        let user = "orbita@node".len();
+        let user = label.chars().position(|c| c == ':').unwrap_or(n);
+        let name_ink = if label.starts_with("root@node:") { t.term_red } else { t.term_green };
         if from == 0 && self.marks {
             cx.ui.p.rect(
                 Rect::new(self.x - 9., y + self.style.line * 0.5 - 2., 4., 4.),
@@ -494,7 +508,7 @@ impl Grid {
             );
         }
         for (a, b, color) in [
-            (0, user, t.term_green),
+            (0, user, name_ink),
             (user, user + 1, t.term_dim),
             (user + 1, n.saturating_sub(3), t.term_blue),
             (n.saturating_sub(3), n, t.term_dim),

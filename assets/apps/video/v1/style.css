@@ -7,7 +7,13 @@
   --controls: floating;
   --auto-hide: on;
   --bar-width: 592px;
-  --bar-radius: 22px;
+  --bar-radius: 29px;
+  --bar-slide: 18px;
+  --controls-glass: on;
+  --gesture-seek: on;
+  --gesture-range: 90s;
+  --phone-header: on;
+  --phone-dim: 15%;
   --bar-opacity: 85%;
   --bar-margin: 18px;
   --icon-size: 19px;

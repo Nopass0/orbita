@@ -4,7 +4,7 @@
 //! тот же интерпретатор, что и в консоли ядра (пайпы, перенаправления,
 //! переменные, `if/for/while`, `sh script.sh`, `pkg`, `ping`). Дополнительно
 //! терминал понимает команды оболочки: `theme`, `wallpaper`, `layout`, `accent`,
-//! `blur`, `anim`, `fps`, `vsync`, `open <приложение>`, `notify <текст>`,
+//! `blur`, `glass`, `anim`, `fps`, `vsync`, `open <приложение>`, `notify <текст>`,
 //! `exit`.
 
 extern crate alloc;
@@ -55,12 +55,15 @@ pub enum Tone {
     Warn,
     /// Строка-приглашение с командой.
     Prompt,
+    /// Полная строка локальной сессии с зафиксированным приглашением.
+    /// Содержит длину префикса в байтах до начала команды.
+    AccountPrompt(usize),
 }
 
 /// Строка буфера терминала.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
-    /// Текст.
+    /// Текст. Для `AccountPrompt` включает имя на момент запуска команды.
     pub text: String,
     /// Тон.
     pub tone: Tone,
@@ -143,6 +146,7 @@ pub struct Session {
     scroll: f32,
     follow: bool,
     cwd: String,
+    principal: Option<String>,
 }
 
 impl TerminalApp {
@@ -233,6 +237,7 @@ impl Session {
             double_selected: false,
             scroll: 0.0,
             follow: true,
+            principal: None,
             cwd,
         }
     }
@@ -244,7 +249,36 @@ impl Session {
 
     /// Заголовок окна: `orbita — ~/путь`.
     pub fn title(&self) -> String {
-        format!("orbita — {}", short_path(&self.cwd))
+        format!("{} — {}", self.principal.as_deref().unwrap_or("orbita"), short_path(&self.cwd))
+    }
+
+    pub(crate) fn sync_principal(&mut self, ui: &crate::ui::Ui) {
+        let name = if ui.root_active() {
+            Some("root")
+        } else {
+            ui.accounts.current().map(|user| user.name.as_str())
+        };
+        if self.principal.as_deref() != name {
+            self.principal = name.map(String::from);
+        }
+    }
+
+    fn record_prompt(&mut self, command: &str) {
+        let command = match command.split_whitespace().next() {
+            Some(word @ ("account" | "su" | "passwd")) => word,
+            _ => command,
+        };
+        // Keep named prompts inline so copying, wrapping, selection and
+        // historical searches preserve the role at the moment of submission.
+        let (text, tone) = if let Some(login) = self.principal.as_deref() {
+            let mut label = user_prompt(&self.cwd, login);
+            let bytes = label.len();
+            label.push_str(command);
+            (label, Tone::AccountPrompt(bytes))
+        } else {
+            (String::from(command), Tone::Prompt)
+        };
+        self.lines.push(Line { text, tone, cwd: self.cwd.clone() });
     }
 
     /// Submits `line: &str`, executing via `cx_sys: &mut dyn SystemPort` or
@@ -268,13 +302,14 @@ impl Session {
         requests: &mut Vec<Request>,
         icons: Option<&super::icon_pack::Icons>,
     ) {
-        self.lines.push(Line {
-            text: String::from(line),
-            tone: Tone::Prompt,
-            cwd: self.cwd.clone(),
-        });
         let trimmed = line.trim();
-        self.history.submit(trimmed);
+        // Credentials are only accepted by the desktop's protected prompt.
+        // Do not echo or retain accidental extra arguments in scrollback.
+        let secure = matches!(trimmed.split_whitespace().next(), Some("account" | "su" | "passwd"));
+        self.record_prompt(line);
+        if !secure {
+            self.history.submit(trimmed);
+        }
         self.search = None;
         self.search_enter_held = false;
         self.output_selection = None;
@@ -328,7 +363,9 @@ impl Session {
             return;
         }
         // Команды оболочки рабочего стола.
-        if let Some(out) = Desktop::shell_command(settings, trimmed) {
+        let prefixed = trimmed.strip_prefix("ui ").map(str::trim_start);
+        let setting = prefixed.unwrap_or(trimmed);
+        if let Some(out) = Desktop::shell_command(settings, setting) {
             for l in out {
                 self.lines.push(Line {
                     tone: Tone::Ok,
@@ -338,6 +375,11 @@ impl Session {
             }
             return;
         }
+        // Both the interactive terminal and sh scripts accept the ui prefix
+        // for settings. Never reinterpret arbitrary UI text as an app launch.
+        let trimmed = prefixed.filter(|s| matches!(
+            s.split_ascii_whitespace().next(), Some("center" | "developer")
+        )).unwrap_or(trimmed);
         let mut parts = trimmed.splitn(2, ' ');
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
@@ -346,13 +388,21 @@ impl Session {
                 requests.push(Request::Devices(self.owner, trimmed.into()));
                 return;
             }
+            "developer" => {
+                requests.push(Request::Developer(self.owner,rest.into()));
+                return;
+            }
             "center" => {
                 let page = match rest {
                     "notifications" | "" => Some(false),
                     "controls" => Some(true),
                     "close" => None,
                     _ => {
-                        self.command_result("center notifications|controls|close".into(), false);
+                        if matches!(rest.split_ascii_whitespace().next(), Some("edit" | "list" | "set" | "reset")) {
+                            requests.push(Request::CenterLayout(self.owner, rest.into()));
+                        } else {
+                            self.command_result("center notifications|controls|close|edit|list|set|reset".into(), false);
+                        }
                         return;
                     }
                 };
@@ -599,11 +649,7 @@ impl Session {
                 }
                 if !key.mods.shift && self.input.cursor == self.input.anchor {
                     let text = format!("{}^C", self.input.text);
-                    self.lines.push(Line {
-                        text,
-                        tone: Tone::Prompt,
-                        cwd: self.cwd.clone(),
-                    });
+                    self.record_prompt(&text);
                     self.input.set("");
                     self.history.cancel();
                     self.output_selection = None;
@@ -705,7 +751,12 @@ impl Session {
 
 /// Приглашение `orbita@node:~/путь $ `.
 fn prompt(cwd: &str) -> String {
-    format!("orbita@node:{} $ ", short_path(cwd))
+    user_prompt(cwd, "orbita")
+}
+
+fn user_prompt(cwd: &str, login: &str) -> String {
+    let mark = if login == "root" { '#' } else { '$' };
+    format!("{login}@node:{} {mark} ", short_path(cwd))
 }
 
 /// Сокращает домашний каталог до `~`.
@@ -985,6 +1036,11 @@ mod tests {
             ("center controls", Request::Center(Some(true))),
             ("center notifications", Request::Center(Some(false))),
             ("center close", Request::Center(None)),
+            ("ui center notifications", Request::Center(Some(false))),
+            ("ui center edit notices", Request::CenterLayout(None,"edit notices".into())),
+            ("center set buttons lock", Request::CenterLayout(None,"set buttons lock".into())),
+            ("developer settings", Request::Developer(None,"settings".into())),
+            ("ui developer status", Request::Developer(None,"status".into())) ,
             ("ui edit", Request::ViewDesign { edit: true }),
             ("ui reload", Request::ViewDesign { edit: false }),
             ("ui shell edit", Request::ShellDesign(Edit)),
@@ -1008,6 +1064,8 @@ mod tests {
             assert_eq!(requests, [request], "{cmd}");
             requests.clear();
         }
+        term.run("ui accent hue 56 87", &mut sys, &mut settings, &mut requests);
+        assert_eq!(settings.accent, crate::tokens::AccentChoice::Spectrum {hue:56,saturation:87});
         for cmd in [
             "ui reset",
             "ui shell edit extra",

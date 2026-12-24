@@ -78,6 +78,41 @@ impl BitmapWallpaper {
         Self::decode(png, true, true).ok()
     }
 
+    // A translucent silver mask for the Clear set. Preserve internal detail
+    // from the original luminance and light the upper edge of each layer.
+    // Computed only when selecting the set, on bounded 128x128 symbols.
+    pub(crate) fn etched(&self) -> Self {
+        let mut pixels = Vec::with_capacity(self.pixels.len());
+        let luma = |i: usize| {
+            let p = self.pixels[i];
+            (((p >> 16 & 255) * 54 + (p >> 8 & 255) * 183 + (p & 255) * 19) >> 8) as i32
+        };
+        let w = self.width;
+        let sample = |x: isize,y: isize| {
+            if x < 0 || y < 0 || x as usize >= w || y as usize >= self.height { return 0 }
+            (self.pixels[y as usize*w+x as usize] >> 24) as i32
+        };
+        for (i, &original) in self.pixels.iter().enumerate() {
+            let alpha = (original >> 24) as i32;
+            let x=(i%w) as isize;
+            let y=(i/w) as isize;
+            // Soft contact line inside the tile gives pale symbols contrast
+            // on bright wallpaper. Sample once at mask creation, never on scroll.
+            let coverage=(sample(x,y-2)*4 + sample(x-2,y-2)*2 + sample(x+2,y-2)*2
+                +sample(x,y-4)*2 + sample(x,y+1) +sample(x-4,y-1) +sample(x+4,y-1))/13;
+            let shadow=coverage*(255-alpha)*67/(255*255);
+            let up = i.saturating_sub(w + 1);
+            let down = (i + w + 1).min(self.pixels.len() - 1);
+            let relief = (luma(down) - luma(up)).clamp(-108, 112);
+            let gloss = 23 - (41 * y as i32 / self.height as i32);
+            let a = ((alpha * 123 + luma(i) * 131) / 255 + relief.abs()*alpha/620).min(alpha);
+            let base = 186 + luma(i) * 82 / alpha.max(1) + gloss + relief;
+            let channel = |v: i32| ((base + v).clamp(0, 255) * a / 255 + shadow * (v+3) / 255) as u32;
+            pixels.push(((a+shadow) as u32) << 24 | channel(0) << 16 | channel(6) << 8 | channel(16));
+        }
+        Self { width: self.width, height: self.height, pixels, opaque: false }
+    }
+
     fn decode(png: &[u8], allow_alpha: bool, sprite: bool) -> Result<Self, PngError> {
         let mut channels = 3;
         if png.len() > MAX_PNG_BYTES {
@@ -194,20 +229,24 @@ impl BitmapWallpaper {
 
     /// Average luminance under a label, in the same centered cover projection as the background.
     /// Uses a fixed sample grid, independent of label or framebuffer resolution.
-    pub(crate) fn label_luma(&self, viewport: crate::Rect, r: crate::Rect) -> u8 {
-        if viewport.is_empty() || r.is_empty() { return 0; }
+    pub(crate) fn label_luma(&self, viewport: crate::Rect, r: crate::Rect) -> (u8, u8) {
+        if viewport.is_empty() || r.is_empty() { return (0, 0); }
         let scale = (viewport.w / self.width as f32).max(viewport.h / self.height as f32);
         let midpoint = viewport.center();
         let mut total = 0;
+        let (mut low, mut high) = (255_u32, 0_u32);
         for row in 0..3 {
             let y = (r.y + (row as f32 + 0.5)*r.h/3. - midpoint.y)/scale + self.height as f32 * 0.5;
             for col in 0..7 {
                 let x = (r.x + (col as f32 + 0.5)*r.w/7. - midpoint.x)/scale + self.width as f32 * 0.5;
                 let px = self.pixels[(y as usize).min(self.height-1)*self.width + (x as usize).min(self.width-1)];
-                total += 54 * ((px>>16)&255) + 183 * ((px>>8)&255) + 19 * (px&255);
+                let luma = 54 * ((px>>16)&255) + 183 * ((px>>8)&255) + 19 * (px&255);
+                low = low.min(luma >> 8);
+                high = high.max(luma >> 8);
+                total += luma;
             }
         }
-        (total / (21*256)) as u8
+        ((total / (21*256)) as u8, (high - low) as u8)
     }
 
     /// Dimensions of the decoded bitmap in source pixels.

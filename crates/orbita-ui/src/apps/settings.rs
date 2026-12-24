@@ -3,12 +3,14 @@
 
 extern crate alloc;
 mod sound;
+mod developer;
 mod design;
 mod navigation;
 mod monitors;
 mod region;
 mod preferences;
 mod details;
+mod account;
 mod appearance;
 pub(crate) use design::Design;
 
@@ -48,10 +50,12 @@ pub enum Section {
     Language,
     /// Available audio output and application mixer.
     Sound,
+    /// Local developer tools and session-scoped USB diagnostics.
+    Developer,
 }
 
 impl Section {
-    const ALL: [Section; 10] = [
+    const ALL: [Section; 11] = [
         Section::Display,
         Section::Appearance,
         Section::Network,
@@ -62,6 +66,7 @@ impl Section {
         Section::Language,
         Section::Desktop,
         Section::Sound,
+        Section::Developer,
     ];
 
     fn title(self, language: Language) -> &'static str {
@@ -76,6 +81,7 @@ impl Section {
             Section::Desktop => language.text("Рабочий стол", "Desktop"),
             Section::Language => language.text("Язык", "Language"),
             Section::Sound => language.text("Звук", "Sound"),
+            Section::Developer => language.text("Для разработчиков", "Developer"),
         }
     }
 
@@ -91,6 +97,7 @@ impl Section {
             Section::Desktop => Icon::IGrid,
             Section::Language => Icon::ITune,
             Section::Sound => Icon::IVolume,
+            Section::Developer => Icon::ICode,
         }
     }
 
@@ -106,6 +113,7 @@ impl Section {
             Section::Desktop => "desktop",
             Section::Language => "language",
             Section::Sound => "sound",
+            Section::Developer => "developer",
         }
     }
 }
@@ -173,7 +181,9 @@ impl SettingsApp {
                 monitors::Shape::new(cx.ui,&self.monitors),cx.stats.devices.battery.is_some()),
             Section::Notifications => 586.,
             Section::Network => Self::network_height(cx),
+            Section::Account => account::height(cx.ui, content.w - 10.),
             Section::Sound => sound::height(content.w - 10., cx.settings.mixer.pcm),
+            Section::Developer => developer::height(cx.ui.settings_design),
             Section::Language => if content.w - 10. < 480. { 924. } else { 790. },
             _ => 520.0,
         };
@@ -188,11 +198,12 @@ impl SettingsApp {
             Section::Network => self.network(cx, area),
             Section::Notifications => self.notifications(cx, area),
             Section::Security => self.security(cx, area),
-            Section::Account => self.account(cx, area),
+            Section::Account => account::page(cx, area),
             Section::About => super::about::about_page(cx, area),
             Section::Language => self.language(cx, area),
             Section::Desktop => self.desktop(cx, area),
             Section::Sound => sound::page(cx, area),
+            Section::Developer => developer::page(cx,area),
         }
         cx.ui.p.pop_opacity();
         cx.ui.pop_clip();

@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Touch the live style editor, then prove its validated preferences survive a cold boot."""
+from pathlib import Path
+import runpy
+import subprocess
+import time
+import zlib
+
+from gui_fixture import arguments, gui, run
+
+mobile = runpy.run_path(str(Path(__file__).with_name("qemu-mobile.py")))
+Phone, fraction = mobile["Phone"], mobile["fraction"]
+ICONS = (36, 322, 445, 404)
+LOWER = (40, 575, 440, 980)
+COLOR = (59, 760, 419, 842)
+
+
+def check_record(root, tool):
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        result = subprocess.run([tool, "read", root / "disk.img", "/etc/orbita-desktop.dat"],
+                                check=False, capture_output=True, timeout=5)
+        raw = result.stdout
+        if result.returncode == 0 and len(raw) == 72 and raw.startswith(b"OBDP\x06\x07") \
+                and zlib.crc32(raw[:-4]) == int.from_bytes(raw[-4:], "little"):
+            hue = int.from_bytes(raw[64:66], "little")
+            if raw[16] == 1 and 289 <= hue <= 318 and 64 <= raw[66] <= 78 \
+                    and 62 <= raw[61] <= 74 and 81 <= raw[63] <= 90:
+                print(f"verified hue={hue} saturation={raw[66]} glass={raw[61]} size={raw[63]}", flush=True)
+                return
+        time.sleep(0.25)
+    raise AssertionError(f"unexpected saved preferences: {raw[:72].hex()}")
+
+
+def exercise(qmp, out, root, verifier):
+    p = Phone(qmp, out, root)
+    home = p.frame("home")
+    p.move(237, 706)
+    p.button(True)
+    p.settle(2)
+    p.button(False)
+    p.settle()
+    sheet = p.frame("customize", lambda f: fraction(home, f, LOWER, 32) > 0.42)
+    p.tap(188, 670)
+    p.settle(2)
+    clear = p.frame("glass", lambda f: fraction(sheet, f, ICONS, 50) > 0.32)
+    p.tap(295, 670)
+    p.settle(2)
+    tinted = p.frame("tint", lambda f: fraction(clear, f, COLOR, 34) > 0.40)
+    # Slide to a violet hue and reduce saturation. The real knob positions
+    # depend on the available width, so verify the persisted numerical range.
+    p.tap(380, 773)
+    p.settle()
+    p.tap(321, 820)
+    p.settle(2)
+    p.frame("violet", lambda f: fraction(tinted, f, ICONS, 42) > 0.21)
+    p.tap(198, 874)
+    p.tap(307, 926)
+    p.settle(2)
+    p.tap(428, 507)
+    p.settle(2)
+    p.frame("selected", lambda f: fraction(home, f, ICONS, 32) > 0.47
+            and fraction(home, f, (49, 590, 431, 794), 20) < 0.025)
+    check_record(root, verifier)
+
+
+def reboot(qmp, out, root, verifier):
+    p = Phone(qmp, out, root)
+    p.settle(2)
+    saved = gui["read_ppm"](out / "selected.ppm")[2]
+    p.frame("reboot", lambda f: fraction(saved, f, ICONS, 30) < 0.03)
+    check_record(root, verifier)
+    print("PHONE_STYLE_PERSISTENCE_PASS", flush=True)
+
+
+if __name__ == "__main__":
+    parser = arguments(__doc__)
+    parser.set_defaults(efi=Path("target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi"))
+    run(parser.parse_args(), exercise, portrait=True, reboot=reboot)

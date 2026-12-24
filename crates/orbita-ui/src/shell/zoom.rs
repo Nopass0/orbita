@@ -84,6 +84,7 @@ impl Desktop {
         adjusted.scale = scale;
         adjusted.mouse = input.mouse.map(|mouse| mouse.scale(factor));
         self.ui.begin(&adjusted);
+        if self.sign_in_active() { adjusted.clear_sign_in_input(); }
     }
 
     pub(super) fn scale_banner(&mut self) {

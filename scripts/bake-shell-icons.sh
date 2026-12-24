@@ -3,20 +3,28 @@
 # only the immediately preceding attribute so paths stay aligned in both sets.
 set -euo pipefail
 cd "$(dirname "$0")/../assets/icons/tide"
-options=(-alpha off)
-format=PNG24
-if [[ ${1:-} = files ]]; then
+# App backgrounds are composed in the same pass as the refracted scene.
+# Keep both PNG sets straight-alpha; document art has no glass field.
+kind=${1:-apps}
+if [[ $kind = files ]]; then
     cd files
-    options=()
-    format=PNG32
+else
+    python3 -I ../../../scripts/icon-fields.py
 fi
+foreground() {
+    if [[ $kind = files ]]; then
+        cat "$1"
+    else
+        sed '/fill="url(#field)"/d' "$1"
+    fi
+}
 mkdir -p ui/night
 bake() {
     inkscape --pipe --export-type=png --export-area-page --export-width=384 --export-filename=- |
-        convert png:- -filter Lanczos -resize 128x128 "${options[@]}" -strip -depth 8 "$format:$1"
+        convert png:- -filter Lanczos -resize 128x128 -strip -depth 8 "PNG32:$1"
 }
 for svg in *.svg; do
-    bake "ui/${svg%.svg}.png" < "$svg"
-    sed -E 's/(fill|stroke|stop-color)="(#[0-9A-Fa-f]{6})" data-night="(#[0-9A-Fa-f]{6})"/\1="\3"/g' "$svg" |
+    foreground "$svg" | bake "ui/${svg%.svg}.png"
+    foreground "$svg" | sed -E 's/(fill|stroke|stop-color)="(#[0-9A-Fa-f]{6})" data-night="(#[0-9A-Fa-f]{6})"/\1="\3"/g' |
         bake "ui/night/${svg%.svg}.png"
 done

@@ -47,6 +47,7 @@ impl Photos {
             self.slide = None;
         }
         if hit.pressed {
+            self.page.cancel();
             self.gesture.double = hit.double_clicked;
             self.gesture.hide_at = None;
             self.slide = None;
@@ -63,7 +64,6 @@ impl Photos {
         }
         if cx.ui.active != Some(uid) {
             self.gesture.start = None;
-            self.gesture.slide_x = 0.;
             return;
         }
         let Some((start, initial)) = self.gesture.start else {
@@ -73,9 +73,7 @@ impl Photos {
         let drag = delta.length() > 8.;
         let swipe = initial.zoom <= 1.001 && self.album.visible.len() > 1;
         if !self.gesture.double && drag && hit.down {
-            if swipe {
-                self.gesture.slide_x = delta.x.clamp(-p.area.w, p.area.w);
-            } else {
+            if !swipe && initial.zoom > 1.001 {
                 let pose = Pose {
                     pan: initial.pan.add(delta),
                     ..initial
@@ -86,11 +84,23 @@ impl Photos {
         if cx.ui.left_released() {
             if !self.gesture.double {
                 if drag {
+                    if initial.zoom <= 1.001 {
+                        let offset =
+                            super::paging::Page::displacement(delta, p.area, cx.ui.touch, swipe);
+                        self.page.settle(cx.ui, offset);
+                    }
                     if swipe
                         && delta.x.abs() > delta.y.abs() * 1.2
                         && delta.x.abs() > p.area.w.min(420.) * 0.14
                     {
-                        self.step(if delta.x < 0. { 1 } else { -1 });
+                        let side = if delta.x < 0. { 1 } else { -1 };
+                        let keep_hidden = self.gesture.hidden;
+                        self.step(side);
+                        self.gesture.hidden = keep_hidden;
+                        self.direction = 0.;
+                        let offset = delta.x.clamp(-p.area.w, p.area.w)
+                            + side as f32 * (p.area.w + cx.ui.views.photos.slide_gap);
+                        self.page.settle(cx.ui, Vec2::new(offset, 0.));
                     } else if cx.ui.touch
                         && delta.y.abs() > delta.x.abs() * 1.4
                         && initial.zoom <= 1.001
@@ -102,6 +112,7 @@ impl Photos {
                             if self.info {
                                 self.info = false;
                             } else {
+                                self.page.leave(cx.ui.now);
                                 self.library();
                             }
                         }
@@ -115,7 +126,6 @@ impl Photos {
                 }
             }
             self.gesture.start = None;
-            self.gesture.slide_x = 0.;
             cx.ui.anims.mark_active();
         }
     }
@@ -132,27 +142,9 @@ impl Photos {
             };
             self.magnify(cx.ui, p, zoom, point);
         }
-        if let Some(picture) = &self.image {
-            let pose = self.zoom.sample(cx.ui.now);
-            let mut r = p.rect(pose);
-            let mut alpha = 1.;
-            if cx.ui.look.animations {
-                let t = ((cx.ui.now - self.appear) as f32 / motion::BASE).clamp(0., 1.);
-                alpha = Ease::Soft.apply(t);
-                r.x += self.direction * (1. - alpha) * 28.;
-                if t < 1. || pose != self.zoom.target {
-                    cx.ui.anims.mark_active();
-                }
-            }
-            r.x += self.gesture.slide_x;
-            cx.ui.push_clip(p.area, 0.);
-            cx.ui.p.push_opacity(alpha);
-            cx.ui
-                .p
-                .media_frame(cx.id("photo-stream"), r, picture.identity(), &picture.image);
-            cx.ui.p.pop_opacity();
-            cx.ui.pop_clip();
-        } else if self.failed {
+        if !self.failed {
+            self.draw_page(cx, p, t);
+        } else {
             let msg = p.area.center_box(p.area.w.min(340.), 100.);
             let (icon, caption) = msg.split_top(48.);
             cx.ui
@@ -198,6 +190,7 @@ impl Photos {
             self.slide = Some(now + cx.ui.views.photos.slide);
         }
         self.service(cx);
+        self.playback_tick(cx.ui);
     }
 
     /// Draw either the library or the selected file.
@@ -260,8 +253,15 @@ impl Photos {
             Rect::new(pane.x, pane.y, d.info, pane.h)
         };
         let phone_area = content.inset_xy(d.inset, 8.);
-        let top = phone_area.split_top(d.tap).0;
-        let bar = phone_area.split_bottom(d.tap).1;
+        let travel = (1. - alpha) * d.travel;
+        let top = phone_area
+            .split_top(d.tap)
+            .0
+            .translate(Vec2::new(0., -travel));
+        let bar = phone_area
+            .split_bottom(d.tap)
+            .1
+            .translate(Vec2::new(0., travel));
         let pad = if phone { 6. } else { 12. };
         let strip = if phone {
             Rect::new(
@@ -282,6 +282,9 @@ impl Photos {
             && self.album.visible.len() > 1
             && strip.y > canvas.y + 70.
             && (!bottom || slide <= 0.01);
+        if !film || alpha <= 0.01 || cx.ui.active != Some(cx.id("photo-strip")) {
+            self.page.strip = None;
+        }
         if film && !d.overlay {
             canvas.h -= (strip.h + pad * 2.) * alpha;
         }
@@ -293,9 +296,17 @@ impl Photos {
         let size = self
             .image
             .as_ref()
-            .map_or((1, 1), |pic| pic.image.dimensions());
+            .map(|pic| pic.image.dimensions())
+            .or_else(|| {
+                self.cards
+                    .get(&self.album.index)?
+                    .as_ref()
+                    .map(|(_, pic)| pic.dimensions())
+            })
+            .unwrap_or((1, 1));
         let p = Projection::new(canvas.inset(margin), size, cx.ui.p.scale);
         self.draw_picture(cx, p, t);
+        cx.ui.p.fresh_lenses();
         let mouse = cx.ui.mouse;
         let mut over = false;
         if alpha > 0.01 {

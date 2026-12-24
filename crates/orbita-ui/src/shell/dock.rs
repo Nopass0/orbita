@@ -282,7 +282,14 @@ pub(super) fn draw(d: &mut Desktop) {
     style.fill = t.surface_raised.with_alpha(skin.dock_opacity);
     style.border = t.glass_border;
     let shadows = d.ui.glass_shadow();
-    d.ui.p.glass(r, skin.dock_radius, &style, &shadows);
+    if d.ui.app_icons.depth > 0.002 {
+        for shadow in shadows {
+            d.ui.p.shadow(r, skin.dock_radius, shadow);
+        }
+        d.ui.lens(r, skin.dock_radius, style.fill);
+    } else {
+        d.ui.p.glass(r, skin.dock_radius, &style, &shadows);
+    }
     let over = d.ui.hovering(r.inset(-4.0));
     let mut floating = None;
     if let Some((kind, origin, mut moved)) = d.dock.drag {
@@ -316,8 +323,9 @@ pub(super) fn draw(d: &mut Desktop) {
             1. - x*x*(3.-2.*x)
         } else { 0. };
         let m = d.ui.anim(id2(key, 1), target, motion::BASE, Ease::Out);
-        let size = item * (1.0 + skin.dock_zoom.min(gap * 1.3 / item) * m);
-        let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - 8.0 * m, size, size);
+        let fit = (skin.dock_fit * d.ui.app_icons.scale.unwrap_or(1.)).min(1.);
+        let size = item * fit * (1.0 + skin.dock_zoom.min(gap * 1.3 / item) * m);
+        let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - item * (1.-fit) * 0.5 - 8.0 * m, size, size);
         let press = d.ui.hover_t(id2(key, 2), resp.down);
         d.ui.p.push_transform(ic.center(), 1.0 - 0.06 * press, Vec2::ZERO);
         draw_app_icon(&mut d.ui, kind, ic, true);

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from gui_fixture import actions, arguments, changed, gui, move_pointer, run, touch
+from gui_fixture import actions, arguments, changed, enable_developer, gui, move_pointer, run, touch
 
 
 def verify_copy(original, copy):
@@ -19,7 +19,7 @@ def verify_copy(original, copy):
                     raise RuntimeError(f"saved pixel mismatch at {x},{y}")
 
 
-def exercise(qmp, out, root, verifier, *, single):
+def exercise(qmp, out, root, verifier, *, single, gallery=False):
     key, command, capture, persisted = actions(qmp, out, root, verifier, "photos")
     serial = root / "serial.log"
     gui["wait_ready"](serial, "software", 100)
@@ -36,6 +36,8 @@ def exercise(qmp, out, root, verifier, *, single):
             raise RuntimeError("desktop double click did not open the image")
         key("alt", "f4")
         gui["wait_for_gui_cycles"](serial, 1)
+    if phone:
+        enable_developer(qmp, serial)
     key("ctrl", "alt", "t")
     gui["wait_for_gui_cycles"](serial, 2)
     command("open photos /home/user/album/alpine.png")
@@ -75,7 +77,34 @@ def exercise(qmp, out, root, verifier, *, single):
     persisted("album/alpine.png", original)
     verify_copy(original, copy)
     key("g")
-    capture("library")
+    library = capture("library")
+    if gallery:
+        # Actual movie thumbnail in the same folder. Filtering must retain
+        # the selected file and the Enter key must open the native player.
+        key("ctrl", "f")
+        command("zz")
+        results = capture("results")
+        if changed(library, results, (719, 202, 1180, 623)) < 0.045:
+            raise RuntimeError("search did not narrow the gallery")
+        key("ret")
+        gui["wait_for_gui_cycles"](serial, 2)
+        key("ctrl", "left")
+        key("home")
+        capture("video")
+        key("ctrl", "s")
+        jpeg = persisted("Изображения/Frame-1.jpg")
+        fixture = Path(__file__).resolve().parents[1] / "crates/orbita-ui/src/apps/video/fixtures/spiral.mov"
+        if not jpeg.startswith(b"\xff\xd8") or jpeg not in fixture.read_bytes():
+            raise RuntimeError("MOV selected in the library did not export a real JPEG")
+        key("g")
+        gui["wait_for_gui_cycles"](serial, 2)
+        key("esc")
+        key("ctrl", "n")
+        command("travel")
+        capture("new-album")
+        persisted(".orbita-media-albums", b"media-albums-v1\n+travel\n")
+        persisted("album/zz.mov", fixture.read_bytes())
+        print("verified gallery search, MOV playback and creation of a named album", flush=True)
     log = serial.read_text(errors="replace")
     if ("photo offloaded to AP worker" in log) == single:
         raise RuntimeError("unexpected worker configuration")
@@ -87,6 +116,7 @@ def exercise(qmp, out, root, verifier, *, single):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--single", action="store_true", help="exercise the single-CPU fallback")
+    parser.add_argument("--gallery", action="store_true", help="verify a mixed photo/video album and search")
     args = parser.parse_args()
-    run(args, lambda *a: exercise(*a, single=args.single), seed="seed-media",
+    run(args, lambda *a: exercise(*a, single=args.single, gallery=args.gallery), seed="seed-media",
         cpus=1 if args.single else 4)

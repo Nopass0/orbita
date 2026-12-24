@@ -1,3 +1,6 @@
+mod accounts;
+mod actions;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -47,6 +50,10 @@ impl ShellSystemInfo {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct ShellEnvironment {
+    identity: Option<accounts::Identity>,
+    interactive_accounts: bool,
+    account_request: Option<String>,
+    ui_actions: alloc::collections::VecDeque<(String, Vec<String>)>,
     cwd: String,
     history: Vec<String>,
     vars: BTreeMap<String, String>,
@@ -68,6 +75,10 @@ impl ShellEnvironment {
         vars.insert(String::from("LANG"), String::from("C.UTF-8"));
 
         Self {
+            identity: None,
+            interactive_accounts: false,
+            account_request: None,
+            ui_actions: alloc::collections::VecDeque::new(),
             cwd: String::from("/"),
             history: Vec::new(),
             vars,
@@ -278,7 +289,9 @@ impl ShellRuntime {
         host: &mut dyn ShellHost,
         input: &str,
     ) {
-        env.history.push(input.to_string());
+        if !matches!(input.split_whitespace().next(), Some("account" | "su" | "passwd")) {
+            env.history.push(input.to_string());
+        }
         match self.parser.parse_script(input) {
             Ok(script) => self.execute_script(env, fs, output, host, &script),
             Err(error) => {
@@ -396,6 +409,12 @@ impl ShellRuntime {
 
         let result = match name.word.as_str() {
             "help" => help_text(),
+            "ui" | "developer" | "center" | "icons" | "glass" => {
+                actions::command(env, name.word.as_str(), &args)
+            }
+            "whoami" | "id" | "lock" | "su" | "passwd" | "account" => {
+                accounts::command(env, name.word.as_str(), &args)
+            }
             "clear" => CommandResult::clear(),
             "pwd" => CommandResult::ok(env.cwd().to_string(), Some(String::from("ok"))),
             "cd" => command_cd(env, fs, args.first().map(String::as_str).unwrap_or("/")),
@@ -427,7 +446,7 @@ impl ShellRuntime {
             "fetch" => command_fetch(env, fs, host, &args),
             "server" => command_server(env, fs, host, &args),
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
-                command_package_manager(fs, host, name.word.as_str(), &args)
+                command_package_manager(fs, host, name.word.as_str(), &args, env.can_administer())
             }
             "run" => command_run(env, fs, host, &args, false),
             "jobs" => CommandResult::ok(host.jobs(), None),
@@ -534,6 +553,8 @@ fn help_text() -> CommandResult {
             "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
             "fetch start <url> | poll | save <new-file> | cancel",
             "server start [port] [lan] | publish <file> | status | stop",
+            "ui <setting> [value...]  icons  glass  center  developer",
+            "id  whoami  account [list|setup|switch|add|root|drop]  passwd  lock",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
@@ -1124,6 +1145,8 @@ fn command_path_dispatch(
 /// ```
 pub fn builtin_command_names() -> &'static [&'static str] {
     &[
+        "id", "whoami", "lock", "su", "passwd", "account",
+        "ui", "icons", "glass", "center", "developer",
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping", "server", "fetch",
@@ -1180,7 +1203,7 @@ fn only_plain_installs_leave_the_synchronous_interpreter() {
     }
 }
 
-fn command_package_manager(fs: &mut MemoryVolume, host: &mut dyn ShellHost, manager: &str, args: &[String]) -> CommandResult {
+fn command_package_manager(fs: &mut MemoryVolume, host: &mut dyn ShellHost, manager: &str, args: &[String], admin: bool) -> CommandResult {
     // Normalize the different front-end verbs onto one action set.
     let action = match (manager, args.first().map(String::as_str)) {
         (_, Some("install")) | (_, Some("add")) | ("pacman", Some("-S")) => "install",
@@ -1193,6 +1216,9 @@ fn command_package_manager(fs: &mut MemoryVolume, host: &mut dyn ShellHost, mana
             return CommandResult::err(&usage, Some(String::from("pkg usage")));
         }
     };
+    if !admin && !matches!(action, "list" | "info") {
+        return CommandResult::err("pkg: administrator required", None);
+    }
     let rest: Vec<String> = args.iter().skip(1).cloned().collect();
 
     let manual = host.manual_packages();
@@ -1464,6 +1490,9 @@ fn command_server(
     host: &mut dyn ShellHost,
     args: &[String],
 ) -> CommandResult {
+    if !env.can_administer() && !(args.is_empty() || matches!(args, [s] if s == "status")) {
+        return CommandResult::err("server: administrator required", None);
+    }
     let action = match args {
         [] => ServerCommand::Status,
         [cmd] if cmd == "status" => ServerCommand::Status,

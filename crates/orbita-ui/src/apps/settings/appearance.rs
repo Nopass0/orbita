@@ -5,9 +5,11 @@ use crate::{
     tokens::Theme,
 };
 
-const GALLERY: [Wallpaper; 15] = [
+const GALLERY: [Wallpaper; 17] = [
     Wallpaper::TideDay,
     Wallpaper::Tide,
+    Wallpaper::LumenDay,
+    Wallpaper::Lumen,
     Wallpaper::GlacierArc,
     Wallpaper::Alpine,
     Wallpaper::Rainforest,
@@ -29,6 +31,8 @@ fn name(w: Wallpaper, l: Language) -> &'static str {
         match w {
             Wallpaper::TideDay => "Tide · Day",
             Wallpaper::Tide => "Tide · Night",
+            Wallpaper::LumenDay => "Lumen · Day",
+            Wallpaper::Lumen => "Lumen · Night",
             Wallpaper::GlacierArc => "Glacier arc",
             Wallpaper::Alpine => "Alpine lake",
             Wallpaper::Rainforest => "Mist forest",
@@ -74,18 +78,15 @@ impl Part {
         match self {
             Part::Theme => d.preview + 34.,
             Part::Accent => {
-                if w < 474. {
-                    102.
-                } else {
-                    72.
-                }
+                let base = if w < 474. { 102. } else { 72. };
+                base + if d.spectrum { 96. } else { 0. }
             }
             Part::Wallpaper => Gallery::new(d, w).row_height(),
             Part::Effects => {
                 if w < 428. {
-                    242.
+                    344.
                 } else {
-                    208.
+                    276.
                 }
             }
             Part::Interface => {
@@ -156,12 +157,12 @@ impl SettingsApp {
         for (i, (mode, wp, label)) in [
             (
                 ThemeMode::Light,
-                Wallpaper::TideDay,
+                cx.settings.wallpaper.variant(ThemeMode::Light),
                 lang.text("Светлая", "Light"),
             ),
             (
                 ThemeMode::Dark,
-                Wallpaper::Tide,
+                cx.settings.wallpaper.variant(ThemeMode::Dark),
                 lang.text("Тёмная", "Dark"),
             ),
         ]
@@ -294,6 +295,12 @@ impl SettingsApp {
         let t = cx.ui.theme;
         let language = cx.settings.language;
         group(cx.ui, a);
+        let a = if cx.ui.settings_design.spectrum {
+            let (head, body) = a.split_bottom(96.);
+            let key = cx.id("accent-spectrum");
+            cx.ui.spectrum(key, body.inset_xy(20., 2.), &mut cx.settings.accent);
+            head
+        } else { a };
         let narrow = a.w < 474.;
         let names = language.text("Акцентный цвет", "Accent color");
         cx.ui.p.text_in(
@@ -489,25 +496,33 @@ impl SettingsApp {
         } else {
             (a.w * 0.43).min(258.)
         };
-        let slider = Rect::new(
-            a.right() - 18. - sw,
-            a.y + if narrow { 59. } else { 26. },
-            sw,
-            20.,
-        );
-        let mut v = cx.settings.look.blur / 1.5;
-        if cx.ui.slider(cx.id("blur"), slider, &mut v) {
-            cx.settings.look.blur = v * 1.5;
+        let mut y = a.y;
+        let height = if narrow { 102. } else { 68. };
+        for (key, label, mut value, scale) in [
+            ("blur", lang.text("Размытие стекла", "Glass blur"), cx.settings.look.blur / 1.5, 150.),
+            ("glass", lang.text("Жидкое стекло", "Liquid glass"), cx.settings.look.glass as f32 / 100., 100.),
+        ] {
+            if y > a.y {
+                divider(cx.ui, a, y);
+            }
+            let slider = Rect::new(
+                a.right() - 18. - sw,
+                y + if narrow { 59. } else { 26. },
+                sw,
+                20.,
+            );
+            let changed = cx.ui.slider(cx.id(key), slider, &mut value);
+            let percent = (value * scale + 0.5) as u8;
+            if changed {
+                if key == "glass" {
+                    cx.settings.look.glass = percent;
+                } else {
+                    cx.settings.look.blur = value * 1.5;
+                }
+            }
+            row_label(cx.ui, a, y + 4., label, Some(&format!("{percent}%")));
+            y += height;
         }
-        let pct = format!("{}%", (cx.settings.look.blur * 100. + 0.5) as u32);
-        row_label(
-            cx.ui,
-            a,
-            a.y + 4.,
-            lang.text("Размытие стекла", "Glass blur"),
-            Some(&pct),
-        );
-        let mut y = a.y + if narrow { 102. } else { 68. };
         for (i, (label, detail)) in [
             (
                 lang.text("Зернистость", "Grain"),

@@ -317,3 +317,39 @@ fn consecutive_data_blocks_use_one_request_up_to_the_budget_and_stop_at_gaps() {
     }
     assert_eq!(runs.0, [(5, 8), (13, 2), (50, 3), (53, 1)]);
 }
+
+#[test]
+fn accounts_background_sync_uses_physical_homes_and_survives_a_remount() {
+    let (mut dev, mut fs, mut memory) = setup();
+    for (uid, home, payload) in [
+        (1000, [0; 16], b"first" as &[u8]),
+        (1001, [7; 16], b"second"),
+    ] {
+        memory.select_desktop_home(uid, home, false).unwrap();
+        memory.replace_file_path("/home/user/note", payload).unwrap();
+        // A legacy caller must see a failure, never a deletion plan.
+        assert_eq!(fs.poll_mirror(&mut dev, &memory, 8).failed, 1);
+        for i in 0..32 {
+            let report = fs.poll_desktop_mirror(&mut dev, &mut memory, 1);
+            assert_eq!((report.removed, report.failed), (0, 0));
+            assert_eq!(memory.read_file_path("/home/user/note").unwrap(), payload);
+            if !report.pending {
+                break;
+            }
+            assert!(i < 31);
+        }
+    }
+    let mut next = OrbitaDiskFs::mount(&mut dev).unwrap();
+    let mut restored = ram();
+    let report = next.restore_mirror(&mut dev, &mut restored, ROOTS, include);
+    assert_eq!(report.failed, 0);
+    assert_eq!(restored.read_file_path("/home/old").unwrap(), b"old");
+    for (uid, home, payload) in [
+        (1001, [7; 16], b"second" as &[u8]),
+        (1000, [0; 16], b"first"),
+    ] {
+        restored.select_desktop_home(uid, home, false).unwrap();
+        assert_eq!(restored.read_file_path("/home/user/note").unwrap(), payload);
+        assert_eq!(restored.stat_path("/home/user/note").unwrap().uid, uid);
+    }
+}

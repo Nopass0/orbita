@@ -168,6 +168,17 @@ impl OrbitaDiskFs {
         result
     }
 
+    /// Poll from the graphical loop. Traverse physical homes under one
+    /// exclusive borrow so an inactive user's home can never look deleted.
+    pub fn poll_desktop_mirror<D: SectorDevice>(
+        &mut self,
+        device: &mut D,
+        ram: &mut MemoryVolume,
+        budget: usize,
+    ) -> MirrorReport {
+        ram.with_physical_homes(|ram| self.poll_mirror(device, ram, budget))
+    }
+
     /// Check for changed RAM metadata and advance at most one path. The budget
     /// covers old-chain reads and new data sectors. Publishing an inode also
     /// flushes its metadata. An idle call reads no file data or disk sectors.
@@ -177,6 +188,10 @@ impl OrbitaDiskFs {
         ram: &MemoryVolume,
         budget: usize,
     ) -> MirrorReport {
+        if ram.has_home_view() {
+            // Never diff a user-facing alias tree against a physical index.
+            return MirrorReport { failed: 1, ..MirrorReport::default() };
+        }
         let Some(mut mirror) = self.mirror.take() else {
             return MirrorReport {
                 failed: 1,

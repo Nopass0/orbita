@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     apps::{AppKind, draw_app_icon},
     shell::sound::Source,
-    system::{EthernetInfo, format_size},
+    system::EthernetInfo,
 };
 
 fn heading(cx: &mut AppCx, a: Rect, page: Section) {
@@ -394,81 +394,7 @@ impl SettingsApp {
         }
     }
 
-    pub(super) fn account(&mut self, cx: &mut AppCx, a: Rect) {
-        let t = cx.ui.theme;
-        let lang = cx.settings.language;
-        heading(cx, a, Section::Account);
-        let g = Rect::new(a.x, a.y + 46., a.w, 104.);
-        group(cx.ui, g);
-        let av = Rect::new(g.x + 18., g.y + 20., 64., 64.);
-        cx.ui
-            .p
-            .rect(av, 32., Paint::linear(155., t.accent, t.accent_deep));
-        cx.ui.icon(Icon::IUser, av.inset(14.), t.on_accent);
-        let name = lang.text("Пользователь Orbita", "Orbita user");
-        let tx = Rect::new(av.right() + 16., g.y + 24., g.w - 110., 28.);
-        cx.ui.p.text_in(tx, &text::TITLE_SM, name, t.ink, 0.);
-        let host = cx.sys.info().hostname;
-        let path = if host.is_empty() {
-            "/home/user".into()
-        } else {
-            format!("{host} · /home/user")
-        };
-        cx.ui.p.text_in(
-            Rect {
-                y: tx.bottom(),
-                h: 21.,
-                ..tx
-            },
-            &text::MONO_SM,
-            &path,
-            t.ink_muted,
-            0.,
-        );
-        let (used, total) = cx.sys.disk_usage();
-        let mut y = g.bottom() + cx.ui.settings_design.spacing;
-        if total > 0 {
-            let usage = Rect::new(a.x, y, a.w, 104.);
-            group(cx.ui, usage);
-            let caption = lang.text("Хранилище", "Storage");
-            let sub = format!(
-                "{} {} {}",
-                format_size(used),
-                lang.text("из", "of"),
-                format_size(total)
-            );
-            row_label(cx.ui, usage, y + 4., caption, Some(&sub));
-            let track = Rect::new(usage.x + 16., usage.bottom() - 28., usage.w - 32., 8.);
-            let fraction = used.min(total) as f32 / total as f32;
-            cx.ui.p.rect(track, 4., Paint::Solid(t.stroke_default));
-            if used != 0 {
-                cx.ui.p.rect(
-                    Rect {
-                        w: (track.w * fraction).max(3.),
-                        ..track
-                    },
-                    4.,
-                    Paint::Solid(t.accent),
-                );
-            }
-            y = usage.bottom() + cx.ui.settings_design.spacing;
-        }
-        if cx
-            .ui
-            .button(
-                cx.id("home"),
-                Rect::new(g.x, y, g.w, 44.),
-                lang.text("Открыть домашнюю папку", "Open home folder"),
-                ButtonKind::Neutral,
-                ButtonSize::Md,
-                Some(Icon::IHome),
-            )
-            .clicked
-        {
-            cx.requests
-                .push(Request::Open(AppKind::Files, Some("/home/user".into())));
-        }
-    }
+
 }
 
 #[cfg(test)]

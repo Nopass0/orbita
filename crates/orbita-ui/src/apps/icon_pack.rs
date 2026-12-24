@@ -3,7 +3,6 @@ use super::{AppKind, Ui};
 use crate::{
     Rect,
     gfx::{
-        Paint,
         bitmap::{BitmapWallpaper, crc32},
     },
     icons::Icon,
@@ -11,6 +10,7 @@ use crate::{
 };
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 
+mod colors;
 pub(crate) mod documents;
 pub(crate) mod library;
 const MAX_BYTES: usize = 256 * 1024;
@@ -20,7 +20,12 @@ pub(crate) struct Icons {
     overrides: Vec<(AppKind, Tile)>,
     stock: Vec<Option<Tile>>,
     dark: Vec<Option<Tile>>,
+    etched: Vec<Option<Tile>>,
+    clear: f32,
+    tint: f32,
+    pub(crate) scale: Option<f32>,
     night: f32,
+    pub(crate) depth: f32,
     radius: Option<f32>,
     documents: Vec<Option<Tile>>,
     dark_documents: Vec<Option<Tile>>,
@@ -52,12 +57,47 @@ fn key(kind: AppKind) -> &'static str {
     }
 }
 
+pub(crate) fn command<'a>(
+    look: &mut crate::ui::Look,
+    arg: &str,
+    mut parts: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    let extra = parts.next();
+    if parts.next().is_some() { return None; }
+    if arg == "size" {
+        let value = extra?.parse::<u8>().ok().filter(|v| (75..=115).contains(v))?;
+        look.icon_size = value;
+        return Some(format!("icons size {value}%"));
+    }
+    let mode = match arg {
+        "auto" | "default" => 0,
+        "accent" => 1,
+        "custom" => 2,
+        "light" => 3,
+        "dark" => 4,
+        "clear" | "glass" => 5,
+        _ => return None,
+    };
+    if let Some(value) = extra {
+        if !matches!(mode, 1 | 5) { return None; }
+        look.icon_tone = match value {
+            "auto" => 0,
+            "light" => 1,
+            "dark" => 2,
+            _ => return None,
+        };
+    }
+    look.icon_style = mode;
+    Some(if let Some(tone) = extra { format!("icons {arg} {tone}") } else { format!("icons {arg}") })
+}
+
 /// One shared blend for the entire frame. A change of tint never decodes
 /// another file or builds a per-size raster.
 pub(crate) fn prepare(ui: &mut Ui, mode: crate::tokens::ThemeMode, radius: f32) {
     let dark = match ui.look.icon_style {
         3 => false,
         4 => true,
+        1 | 5 if ui.look.icon_tone != 0 => ui.look.icon_tone == 2,
         _ => mode == crate::tokens::ThemeMode::Dark,
     };
     let duration = if ui.look.animations {
@@ -71,10 +111,55 @@ pub(crate) fn prepare(ui: &mut Ui, mode: crate::tokens::ThemeMode, radius: f32) 
         duration,
         crate::anim::Ease::Soft,
     );
+    ui.app_icons.clear = ui.anim(
+        crate::ui::id("application-clear-icons"),
+        if matches!(ui.look.icon_style, 1 | 5) { 1. } else { 0. },
+        duration,
+        crate::anim::Ease::Soft,
+    );
+    ui.app_icons.tint = ui.anim(
+        crate::ui::id("application-tint-icons"),
+        if ui.look.icon_style == 1 { 1. } else { 0. },
+        duration,
+        crate::anim::Ease::Soft,
+    );
+    ui.app_icons.scale = Some(ui.anim(
+        crate::ui::id("application-size"),
+        f32::from(ui.look.icon_size.clamp(75, 115)) * 0.01,
+        duration,
+        crate::anim::Ease::Soft,
+    ));
     ui.app_icons.radius = Some(radius);
+    if matches!(ui.look.icon_style, 1 | 5) {
+        prepare_etched(&mut ui.app_icons);
+    }
+}
+
+fn prepare_etched(icons: &mut Icons) {
+    if icons.etched.is_empty() {
+        icons.etched.extend(icons.dark.iter().map(|tile| {
+            tile.as_ref().map(|(key, bitmap)| (key ^ 0x16e1_5125, Arc::new(bitmap.etched())))
+        }));
+    }
+}
+
+/// Use one of the installed tiles in the material selector. No duplicate
+/// application icon is decoded and the home screen keeps its live state.
+pub(crate) fn sample(ui: &mut Ui, mode: u8, r: Rect) -> bool {
+    if mode == 2 {
+        let Some((_, tile)) = ui.app_icons.overrides.first() else { return false; };
+        ui.p.bitmap_card(r,r.w * ui.app_icons.radius.unwrap_or(0.24),ui.theme.accent,|| Some(tile.clone()));
+        return true;
+    }
+    if mode != 0 { prepare_etched(&mut ui.app_icons); }
+    surface(ui,"browser",r,Some(mode))
 }
 
 pub(crate) fn stock(ui: &mut Ui, name: &str, r: Rect) -> bool {
+    surface(ui,name,r,None)
+}
+
+fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
     let Some(index) = TILES.iter().position(|(k, ..)| *k == name) else {
         return false;
     };
@@ -83,8 +168,44 @@ pub(crate) fn stock(ui: &mut Ui, name: &str, r: Rect) -> bool {
         return false;
     };
     let night = icons.dark.get(index).and_then(Option::as_ref).unwrap_or(day);
+    let r = r.snap();
     let radius = r.w * icons.radius.unwrap_or(0.24);
-    draw_pair(&mut ui.p, r, radius, ui.theme.accent, day, night, icons.night);
+    let [a, b, c, d] = colors::field(name).map(crate::Color::rgb_hex);
+    let k = icons.night;
+    let depth = if r.w >= 20. { icons.depth } else { 0. };
+    let etched = icons.etched.get(index).and_then(Option::as_ref);
+    let tint = material.map_or(icons.tint, |v| if v == 1 { 1. } else { 0. });
+    let clear = if etched.is_some() {
+        material.map_or(icons.clear, |v| if matches!(v,1|5) { 1. } else { 0. })
+    } else { 0. };
+    let pearl = crate::Color::rgb_hex(0xdaeeff).mix(crate::Color::rgb_hex(0x96b4ec), k);
+    let pool = crate::Color::rgb_hex(0x304c65).mix(crate::Color::rgb_hex(0x0a1638), k);
+    let accent = ui.theme.accent.mix(crate::Color::rgb_hex(0x091229), 0.15 + k * 0.40);
+    let first = a.mix(c, k).with_alpha(1. - depth * (0.028 + 0.105 * k));
+    let last = b.mix(d, k).with_alpha(1. - depth * (0.011 + 0.073 * k));
+    let accent = accent.with_alpha(1. - 0.38 * depth);
+    let top = pool.mix(pearl, depth * 0.97).with_alpha(0.91 - depth * (0.88 - 0.035 * k)).mix(accent, tint);
+    let bottom = pool.with_alpha(0.96 - depth * (0.84 - 0.06 * k)).mix(accent, tint);
+    let top = first.mix(top, clear);
+    let bottom = last.mix(bottom, clear);
+    ui.p.lens(r, radius, [top, bottom], depth);
+    if depth > 0.002 && r.w >= 38. {
+        // An outside-only shadow shares the same footprint as the glass.
+        // It cannot darken the transparent center of the tile.
+        let dy = r.w * 0.041;
+        let color = crate::Color::rgb_hex(0x020a27).with_alpha(depth * (0.22 + 0.06 * clear));
+        ui.p.shadow(r, radius, crate::gfx::Shadow::new(0., dy, r.w * 0.091, -dy * 0.29, color));
+    }
+    if clear < 1. {
+        if clear > 0. { ui.p.push_opacity(1. - clear); }
+        draw_pair(&mut ui.p, r, radius, ui.theme.accent, day, night, k);
+        if clear > 0. { ui.p.pop_opacity(); }
+    }
+    if clear > 0. {
+        ui.p.push_opacity(clear);
+        ui.p.bitmap_card(r, radius, ui.theme.accent, || etched.cloned());
+        ui.p.pop_opacity();
+    }
     true
 }
 
@@ -119,8 +240,9 @@ pub(crate) fn accent(ui: &mut Ui, r: Rect, icon: Icon) {
     let k = ui.app_icons.night;
     let base = t.accent.mix(crate::Color::rgb_hex(0x181A20), k * 0.92);
     let ink = t.on_accent.mix(t.accent_text, k);
-    ui.p.rect(r, radius, Paint::Solid(base));
-    ui.icon_w(icon, r.inset(r.w * 0.19), ink, 1.16);
+    let depth = if r.w >= 20. { ui.app_icons.depth } else { 0. };
+    ui.lens(r, radius, base.with_alpha(1. - depth * 0.28));
+    ui.icon_w(icon, r.inset(r.w * 0.225), ink, 1.12);
 }
 
 fn destination(app: AppKind) -> String {
@@ -186,16 +308,12 @@ impl Icons {
     }
 }
 
-pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, icon: Icon) -> bool {
+pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, _icon: Icon) -> bool {
     if ui.look.icon_style == 2
         && let Some((_, tile)) = ui.app_icons.overrides.iter().find(|(kind, _)| *kind == app)
     {
         let radius = r.w * ui.app_icons.radius.unwrap_or(0.24);
         ui.p.bitmap_card(r, radius, ui.theme.accent, || Some(tile.clone()));
-        return true;
-    }
-    if ui.look.icon_style == 1 {
-        accent(ui, r, icon);
         return true;
     }
     stock(ui, key(app), r)
@@ -263,6 +381,28 @@ mod tests {
         ui.look.animations = false;
         assert_eq!(frame(&mut ui, 3.01, Dark), light);
         assert!(Arc::ptr_eq(&cached, &ui.p.frame().previews[0].image));
+    }
+
+    #[test]
+    fn clear_style_material_and_mask_are_drawn_once_and_reused() {
+        let mut ui = Ui::new();
+        ui.app_icons.restore(crate::system::DemoSystem::boxed().as_mut());
+        ui.app_icons.depth = 0.9;
+        ui.look.icon_style = 5;
+        ui.look.animations = false;
+        let paint = |ui: &mut Ui, time| {
+            ui.begin(&crate::FrameInput {
+                width: 480, height: 1040, scale: 1., time, ..Default::default()
+            });
+            prepare(ui, crate::tokens::ThemeMode::Dark, 0.24);
+            assert!(stock(ui, "settings", Rect::new(16., 120., 62., 62.)));
+            let frame = ui.p.end_frame();
+            assert_eq!(frame.previews.len(), 1);
+            assert!(frame.instances[0].color1[3] < 0.55);
+            frame.previews[0].image.clone()
+        };
+        let mask = paint(&mut ui, 1.);
+        assert!(Arc::ptr_eq(&mask, &paint(&mut ui, 2.)));
     }
 
     #[test]

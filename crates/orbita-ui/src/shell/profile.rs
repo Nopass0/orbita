@@ -9,16 +9,22 @@ use crate::{
     tokens::{AccentChoice, Theme, motion},
 };
 
-/// Desktop profile v4 adds a software image level. Older profile sizes
-/// preserve their mixer, scale and time zone, at full brightness.
-pub const SIZE: usize = 68;
+/// Desktop profile v6 adds a custom hue and saturation, v5 adds lens strength, icon tone and size. Version 4
+/// stored brightness at byte 60 and required reserved bytes to be zero.
+pub const SIZE: usize = 72;
 
 /// Save compact preferences. The existing theme, layout and preset keep their records.
 pub fn encode(settings: &Settings) -> [u8; SIZE] {
     let s = settings;
     let mut bytes = [0; SIZE];
-    bytes[..5].copy_from_slice(b"OBDP\x04");
-    bytes[5] = s.accent.index() as u8;
+    bytes[..5].copy_from_slice(b"OBDP\x06");
+    if let AccentChoice::Spectrum { hue, saturation } = s.accent {
+        bytes[5] = AccentChoice::ALL.len() as u8;
+        bytes[64..66].copy_from_slice(&hue.to_le_bytes());
+        bytes[66] = saturation;
+    } else {
+        bytes[5] = s.accent.index() as u8;
+    }
     bytes[6] = libm::roundf(s.cursor_size) as u8;
     bytes[7] = libm::roundf(s.look.blur * 100.) as u8;
     bytes[8] = s.animation_hz;
@@ -61,6 +67,9 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
         bytes[58..60].copy_from_slice(&hours.end().to_le_bytes());
     }
     bytes[60] = s.brightness;
+    bytes[61] = s.look.glass;
+    bytes[62] = s.look.icon_tone;
+    bytes[63] = s.look.icon_size;
     let checksum = crc32(&bytes[..SIZE - 4]);
     bytes[SIZE - 4..].copy_from_slice(&checksum.to_le_bytes());
     bytes
@@ -70,10 +79,15 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
 pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     let (levels, muted) = match b.len() {
         24 if b.starts_with(b"OBDP\x01") && b[17..20] == [0; 3] => ([100; 6], false),
-        28 | 64 | SIZE
+        28 | 64 | 68 | SIZE
             if ((b.len() == 28 && b.starts_with(b"OBDP\x02"))
                 || (b.len() == 64 && b.starts_with(b"OBDP\x03"))
-                || (b.len() == SIZE && b.starts_with(b"OBDP\x04") && b[60] <= 100 && b[61..64] == [0;3]))
+                || (((b.len() == 68 && matches!(b[4],4 | 5))
+                    || (b.len() == SIZE && b.starts_with(b"OBDP\x06")))
+                    && b[60] <= 100
+                    && ((b.starts_with(b"OBDP\x04") && b[61..64] == [0; 3])
+                        || ((b.starts_with(b"OBDP\x05") || b[4] == 6) && b[61] <= 100 && b[62] <= 2
+                            && (75..=115).contains(&b[63])))))
                 && b[23] >> 1 <= 5
                 && b[17..23].iter().all(|v| v & 127 <= 100) =>
         {
@@ -86,8 +100,8 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     let end = b.len() - 4;
     if crc32(&b[..end]).to_le_bytes() != b[end..]
         || (b.len() == 24 && b[15] > 7)
-        || b[16] > 4
-        || b[5] as usize >= AccentChoice::ALL.len()
+        || b[16] > if b[4] >= 5 { 5 } else { 4 }
+        || b[5] as usize >= AccentChoice::ALL.len() + usize::from(b[4] == 6)
         || !(16..=64).contains(&b[6])
         || b[7] > 150
         || !matches!(b[8], 30 | 60 | 90 | 120)
@@ -124,10 +138,22 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
             }
         }
     }
-    s.brightness = if b.len() == SIZE { b[60] } else { 100 };
+    let accent = if b[4] == 6 && b[5] as usize == AccentChoice::ALL.len() {
+        let hue = u16::from_le_bytes([b[64], b[65]]);
+        let saturation = b[66];
+        if b[67] != 0 || hue > 360 || saturation > 100 { return false; }
+        AccentChoice::Spectrum { hue, saturation }
+    } else {
+        if b[4] == 6 && b[64..68] != [0; 4] { return false; }
+        AccentChoice::from_index(b[5] as usize)
+    };
+    s.brightness = if b.len() >= 68 { b[60] } else { 100 };
+    s.look.glass = if b[4] >= 5 { b[61] } else { 100 };
+    s.look.icon_tone = if b[4] >= 5 { b[62] } else { 0 };
+    s.look.icon_size = if b[4] >= 5 { b[63] } else { 100 };
     s.region = region;
     s.night_hours = hours;
-    s.accent = AccentChoice::from_index(b[5] as usize);
+    s.accent = accent;
     s.look.icon_style = b[16];
     s.quiet_apps = b[15] >> 3;
     s.cursor_size = b[6].into();
@@ -195,6 +221,55 @@ mod tests {
     use crate::tokens::{DARK, LIGHT};
 
     #[test]
+    fn custom_accent_validates_the_record_and_survives_script_errors() {
+        let mut src = Settings::default();
+        crate::shell::Desktop::shell_command(&mut src, "accent hue 343 73");
+        let expected = AccentChoice::Spectrum { hue: 343, saturation: 73 };
+        assert_eq!(src.accent, expected);
+        let mut loaded = Settings::default();
+        assert!(restore(&mut loaded, &encode(&src)));
+        for bad in ["hue -1 0", "hue 361 3", "hue 23 101", "hue 31", "hue 12 34 extra", "20"] {
+            crate::shell::Desktop::shell_command(&mut loaded, &format!("accent {bad}"));
+            assert_eq!(loaded.accent, expected);
+        }
+        for (offset, bad) in [(65, 3), (66, 101), (67, 255), (5, 1)] {
+            let mut raw = encode(&src);
+            raw[offset] = bad;
+            let checksum = crc32(&raw[..SIZE-4]);
+            raw[SIZE-4..].copy_from_slice(&checksum.to_le_bytes());
+            assert!(!restore(&mut loaded, &raw));
+            assert_eq!(loaded, src);
+        }
+    }
+
+    #[test]
+    fn glass_slider_round_trip_legacy_default_and_invalid_records() {
+        let mut saved = Settings::default();
+        saved.brightness = 37;
+        let mut out = Settings::default();
+        for arg in ["0", "100", "62"] {
+            crate::shell::Desktop::shell_command(&mut saved, &format!("glass {arg}"));
+            assert!(restore(&mut out, &encode(&saved)));
+            assert_eq!(out.look.glass, arg.parse::<u8>().unwrap());
+        }
+        for arg in ["-1", "101", "5.5", "ab", ""] {
+            crate::shell::Desktop::shell_command(&mut saved, &format!("glass {arg}"));
+            assert_eq!(saved.look.glass, 62);
+        }
+        saved.look.glass = 115;
+        assert!(!restore(&mut out, &encode(&saved)));
+        assert_eq!(out.look.glass, 62);
+        let mut legacy: [u8; 68] = encode(&saved)[..68].try_into().unwrap();
+        legacy[4] = 4;
+        legacy[61..64].fill(0);
+        let checksum = crc32(&legacy[..64]);
+        legacy[64..].copy_from_slice(&checksum.to_le_bytes());
+        assert!(restore(&mut out, &legacy));
+        assert_eq!(out.brightness, 37);
+        assert_eq!(out.look.glass, 100);
+    }
+
+    #[test]
     fn brightness_uses_validated_v4_and_v3_keeps_its_region() {
         let mut saved = Settings::default();
         saved.region = Region::find("Europe/Riga");
@@ -223,17 +298,39 @@ mod tests {
     }
 
     #[test]
+    fn scripted_artwork_size_and_tone_are_atomic_and_persistent() {
+        let mut saved = Settings::default();
+        for cmd in ["icons clear dark", "icons size 83"] {
+            crate::shell::Desktop::shell_command(&mut saved, cmd).unwrap();
+        }
+        let mut restored = Settings::default();
+        assert!(restore(&mut restored, &encode(&saved)));
+        assert_eq!(restored.look.icon_size, 83);
+        assert_eq!(restored.look.icon_tone, 2);
+        assert_eq!(restored.look.icon_style, 5);
+        for cmd in ["icons light test", "icons size 74", "icons size 116", "icons size 97 px", "icons accent bad", "icons accent light dark"] {
+            crate::shell::Desktop::shell_command(&mut restored, cmd).unwrap();
+            assert_eq!(restored.look, saved.look);
+        }
+        saved.look.icon_tone = 3;
+        assert!(!restore(&mut restored, &encode(&saved)));
+        saved.look.icon_tone = 0;
+        saved.look.icon_size = 0;
+        assert!(!restore(&mut restored, &encode(&saved)));
+    }
+
+    #[test]
     fn icon_mode_round_trip_and_unknown_values() {
         let mut saved = Settings::default();
         let mut out = Settings::default();
-        for style in 0..=4 {
+        for style in 0..=5 {
             saved.look.icon_style = style;
             assert!(restore(&mut out, &encode(&saved)));
             assert_eq!(out.look.icon_style, style);
         }
-        saved.look.icon_style = 5;
+        saved.look.icon_style = 6;
         assert!(!restore(&mut out, &encode(&saved)));
-        assert_eq!(out.look.icon_style, 4);
+        assert_eq!(out.look.icon_style, 5);
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub mod calculator;
 pub mod editor;
 pub mod explorer;
 mod layout;
+pub(crate) mod accounts;
 pub mod monitor;
 pub mod native;
 pub mod settings;
@@ -167,7 +168,7 @@ impl AppKind {
         match path.rsplit_once('.').map(|(_,ext)| ext) {
             Some(ext) if ["orbpkg", "orbexec", "bin", "exe", "msi", "apk", "deb", "appimage"].iter()
                 .any(|s| ext.eq_ignore_ascii_case(s)) => Self::Packages,
-            Some(ext) if ext.eq_ignore_ascii_case("avi") => Self::Video,
+            Some(ext) if video::extension(ext) => Self::Video,
             Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => Self::Browser,
             _ => Self::Editor,
         }
@@ -248,6 +249,10 @@ pub enum Request {
     Saved(String),
     /// Show notifications, quick settings, or return to the foreground app.
     Center(Option<bool>),
+    /// Customize the control center through its registered section names.
+    CenterLayout(Option<u64>, String),
+    /// Local developer tool or diagnostic session action.
+    Developer(Option<u64>, String),
     /// Queue a typed mobile control action from Settings or Phone.
     Mobile(orbita_mobile::Action),
     /// Explicitly forget recent calls on this device.
@@ -285,7 +290,7 @@ pub enum Request {
     CancelInstall(u64),
     /// Play a literal local WAV file, or stop playback on one desktop channel.
     Play(crate::shell::sound::Source, Option<String>),
-    /// Start or stop the soundtrack of one video window.
+    /// Start or stop a native video or an attached browser element.
     VideoAudio {
         /// Source window identity as supplied in AppCx.
         owner: u64,

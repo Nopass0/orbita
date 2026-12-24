@@ -34,6 +34,13 @@ impl Tab {
     /// Render the navigation bar, selected panel and any live transfer.
     /// Network progress is driven separately by [`Self::poll`].
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        self.session.now = (cx.ui.now * 1000.) as u64;
+        if self.session.timed() {
+            cx.ui.anims.mark_active();
+        }
+        if self.panel != Panel::Page {
+            self.resources.freeze();
+        }
         if body.w < 164. || body.h < 110. {
             return;
         }
@@ -178,7 +185,7 @@ impl Tab {
                     self.navigate(location::HOME, cx.sys);
                     panel = Panel::Page;
                 }
-                "refresh" if self.pending.is_some() => stop = true,
+                "refresh" if self.is_loading() => stop = true,
                 "refresh" => reload = true,
                 "save" => save = true,
                 "bookmark" => bookmark = true,
@@ -289,7 +296,7 @@ impl Tab {
         if panel != self.panel {
             self.show_panel(cx, panel);
         }
-        if stop {
+        if stop && self.is_loading() {
             self.cancel(cx.sys);
         } else if go {
             cx.ui.hide_keyboard = true;
@@ -323,19 +330,27 @@ impl Tab {
         cx.ui
             .p
             .rect(area, 0., Paint::Solid(d.paper.color(cx.ui.theme)));
+        let opacity = self
+            .motion
+            .reveal(cx.ui, self.panel, self.pending.is_some());
+        cx.ui.p.push_opacity(opacity);
         match self.panel {
             Panel::Page if self.url() == location::HOME => self.home(cx, area),
             Panel::Page => {
-                let w = area.w.min(d.reading);
-                let pane = area
-                    .center_box(w, area.h)
-                    .inset_xy(if area.w > 600. { 28. } else { d.inset }, 14.);
+                let pane = if self.prefs.css && !self.document.tree.nodes.is_empty() {
+                    area
+                } else {
+                    let w = area.w.min(d.reading);
+                    area.center_box(w, area.h)
+                        .inset_xy(if area.w > 600. { 28. } else { d.inset }, 14.)
+                };
                 cx.ui.push_clip(area, 0.);
                 self.page(cx, pane, advance);
                 cx.ui.pop_clip();
             }
             _ => self.library(cx, area),
         }
+        cx.ui.p.pop_opacity();
     }
 
     pub(super) fn show_panel(&mut self, cx: &mut AppCx, panel: Panel) {
@@ -456,7 +471,32 @@ impl Tab {
             return;
         }
         let (header, viewport) = pane.split_top(if self.find.is_some() { 24. } else { 0. });
-        let width = (viewport.w - 14.).max(1.);
+        let width = (viewport.w
+            - if self.document.tree.nodes.is_empty() {
+                14.
+            } else {
+                0.
+            })
+        .max(1.);
+        let scale = self.prefs.zoom as f32 / 100.;
+        let view = super::css::Viewport {
+            width: width / scale,
+            height: viewport.h / scale,
+            dark: t.mode == crate::tokens::ThemeMode::Dark,
+            coarse: ui.touch,
+            reduced_motion: !ui.look.animations,
+            hover: self.forms.hover,
+            focus: self.forms.focus,
+            active: self.forms.active,
+        };
+        match self.document.prepare(view) {
+            Ok(true) => self.layout = super::Layout::default(),
+            Ok(false) => {}
+            Err(problem) => {
+                self.problem = Some(problem);
+                return;
+            }
+        }
         let changed = self.layout.changed(width, self.prefs.zoom);
         if self
             .layout
@@ -516,19 +556,20 @@ impl Tab {
             &mut self.scroll,
         );
         ui.push_clip(viewport.inset_xy(-8., 0.), 0.);
-        let clicked = self
-            .layout
-            .draw(ui, scope, &self.document, viewport, offset, selected);
-        ui.pop_clip();
-        if let Some(link) = clicked {
-            match location::follow(self.url(), &self.document.links[link]) {
-                Ok(url) => self.navigate(&url, cx.sys),
-                Err(_) => cx.notify(Notice::new(
-                    lang.text("Ссылка недоступна", "Unsupported link"),
-                    &self.document.links[link],
-                    Status::Warning,
-                )),
-            }
-        }
+        self.layout.draw(
+            cx,
+            scope,
+            &self.document,
+            &mut self.resources,
+            &mut self.forms,
+            &mut self.motion,
+            self.session.enabled,
+            viewport,
+            offset,
+            selected,
+        );
+        self.forms.message(cx.ui, viewport, lang);
+        cx.ui.pop_clip();
+        self.dispatch(cx.sys);
     }
 }

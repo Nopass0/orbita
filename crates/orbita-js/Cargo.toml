@@ -1,0 +1,14 @@
+[package]
+name = "orbita-js"
+description = "Cooperative no_std JavaScript realms for Orbita's native browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+orbita-web = { path = "../orbita-web" }
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
+spin = { workspace = true, features = ["once"] }
+wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "validate", "auto-dispatch", "libm"] }
+zeroize = { version = "1", default-features = false }

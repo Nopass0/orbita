@@ -1,11 +1,17 @@
 //! Native albums and picture viewer for mouse, keyboard and touch input.
 mod album;
+mod collections;
 mod controls;
 pub(crate) mod design;
 mod gallery;
 mod inspect;
+mod library;
+mod paging;
+mod playback;
+mod rails;
 #[cfg(all(test, feature = "system"))]
 mod tests;
+mod tiles;
 mod view;
 mod zoom;
 
@@ -43,7 +49,6 @@ struct Interaction {
     double: bool,
     hide_at: Option<f64>,
     hidden: bool,
-    slide_x: f32,
     focus: Option<(f32, Vec2)>,
 }
 
@@ -51,13 +56,20 @@ struct Interaction {
 /// image is kept at full resolution, independently of the folder size.
 pub struct Photos {
     album: Album,
+    browse: library::Library,
     gallery: bool,
     image: Option<Arc<Picture>>,
     cards: BTreeMap<usize, Option<Thumbnail>>,
+    durations: BTreeMap<usize, f64>,
+    accessed: BTreeMap<usize, u64>,
+    access: u64,
+    stock_preview: crate::shell::wallpaper::PreviewCache,
     pending: Option<Pending>,
     failed: bool,
     zoom: Zoom,
     gesture: Interaction,
+    page: paging::Page,
+    playback: playback::Playback,
     info: bool,
     strip: Option<bool>,
     slide: Option<f64>,
@@ -78,13 +90,20 @@ impl Photos {
         let (album, gallery) = Album::new(sys, arg);
         Self {
             album,
+            browse: library::Library::default(),
             gallery,
             image: None,
             cards: BTreeMap::new(),
+            durations: BTreeMap::new(),
+            accessed: BTreeMap::new(),
+            access: 0,
+            stock_preview: Default::default(),
             pending: None,
             failed: false,
             zoom: Zoom::default(),
             gesture: Interaction::default(),
+            page: paging::Page::default(),
+            playback: playback::Playback::default(),
             info: false,
             strip: None,
             slide: None,
@@ -123,6 +142,7 @@ impl Photos {
         let picture = self.image.as_ref()?;
         (self.album.selected()?.path == path
             && picture.turns == 0
+            && picture.motion.is_none()
             && stamp.is_some()
             && picture.stamp == stamp)
             .then(|| picture.clone())
@@ -147,7 +167,13 @@ impl Photos {
     }
 
     fn select(&mut self, index: usize, direction: f32) {
-        if self.saving() || index >= self.album.entries.len() {
+        if self.saving()
+            || self
+                .album
+                .entries
+                .get(index)
+                .is_none_or(album::Entry::movie)
+        {
             return;
         }
         let same = !self.gallery && index == self.album.index;
@@ -159,6 +185,7 @@ impl Photos {
         self.appear = 0.;
         self.zoom = Zoom::default();
         self.gesture = Interaction::default();
+        self.page = paging::Page::default();
         self.pending = None;
         if !same {
             self.image = None;
@@ -184,13 +211,25 @@ impl Photos {
         self.gesture = Interaction::default();
     }
 
+    fn touch_card(&mut self, index: usize) {
+        self.access = self.access.wrapping_add(1);
+        self.accessed.insert(index, self.access);
+    }
+
     fn cache(&mut self, index: usize, photo: Option<Thumbnail>) {
         if self.cards.len() >= MAX_CARDS
             && !self.cards.contains_key(&index)
-            && let Some(old) = self.cards.keys().copied().max_by_key(|i| i.abs_diff(index))
+            && let Some(old) = self
+                .accessed
+                .iter()
+                .min_by_key(|(_, last)| **last)
+                .map(|(&i, _)| i)
         {
+            self.accessed.remove(&old);
             self.cards.remove(&old);
+            self.durations.remove(&old);
         }
+        self.touch_card(index);
         self.cards.insert(index, photo);
     }
 
@@ -248,14 +287,19 @@ impl Photos {
         let l = cx.settings.language;
         match (op, value) {
             (Operation::Card(i), Some(Output::Card(card))) => self.cache(i, Some(card)),
+            (Operation::Card(i), Some(Output::Poster(card, duration))) => {
+                self.durations.insert(i, duration);
+                self.cache(i, Some(card));
+            }
             (Operation::Card(i), _) => self.cache(i, None),
             (Operation::Decode | Operation::Rotate(_), Some(Output::Picture(picture))) => {
                 if op == Operation::Decode {
-                    self.cache(self.album.index, Some(picture.card()));
+                    self.cache(self.album.index, Some(picture.library_card()));
                 } else {
                     self.direction = 0.;
                 }
                 self.image = Some(picture);
+                self.reset_playback(cx.ui);
                 self.appear = cx.ui.now;
                 self.zoom = Zoom::default();
                 if self.slide.is_some() {
@@ -271,7 +315,7 @@ impl Photos {
                     if let Some(index) = self.album.add_copy(&path)
                         && let Some(pic) = &self.image
                     {
-                        self.cache(index, Some(pic.card()));
+                        self.cache(index, Some(pic.library_card()));
                     }
                     if background {
                         cx.requests

@@ -75,10 +75,19 @@ pub const PHONE_CONTROLS: [&str; 9] = [
 ];
 
 /// Round buttons under the phone level controls.
-pub const PHONE_BUTTONS: [&str; 6] = ["notifications", "display", "mute", "clock", "recent", "search"];
+pub const PHONE_BUTTONS: [&str; 7] = ["notifications", "display", "mute", "clock", "recent", "search", "lock"];
 
 /// Continuous level controls offered by the phone compositor.
 pub const PHONE_LEVELS: [&str; 2] = ["brightness", "volume"];
+
+/// Rows of the home screen customization sheet, in display order.
+pub const PHONE_CUSTOMIZE: [&str; 7] = ["icons", "tone", "accent", "size", "glass", "wallpaper", "spectrum"];
+
+/// Optional sections offered by the interactive control-center editor.
+pub const CENTER_EDITOR: [&str; 5] = ["controls", "buttons", "levels", "quick", "notices"];
+
+/// Appearance switches for the notification history.
+pub const NOTICE_OPTIONS: [&str; 4] = ["preview", "time", "badges", "compact"];
 
 /// Allowed quick settings in the control center.
 pub const QUICK: [&str; 6] = [
@@ -91,7 +100,7 @@ pub const QUICK: [&str; 6] = [
 ];
 
 /// Named navigation destinations in the settings app.
-pub const SETTINGS: [&str; 10] = [
+pub const SETTINGS: [&str; 11] = [
     "display",
     "appearance",
     "network",
@@ -102,7 +111,11 @@ pub const SETTINGS: [&str; 10] = [
     "language",
     "desktop",
     "sound",
+    "developer",
 ];
+
+/// Controls offered in the developer section of Settings.
+pub const DEVELOPER_OPTIONS: [&str; 4] = ["mode", "terminal", "usb", "performance"];
 
 /// Independently moveable parts of the personalization panel.
 pub const APPEARANCE: [&str; 5] = ["theme", "accent", "wallpaper", "effects", "interface"];
@@ -232,8 +245,18 @@ pub const DIALER_KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"
 pub const DIALER_HEADER: [&str; 2] = ["network", "style"];
 
 /// Registered controls for the photos-library section of Photos.
-pub const PHOTOS_LIBRARY: [&str; 5] = [
-    "all", "starred", "folder", "refresh", "style",
+pub const PHOTOS_LIBRARY: [&str; 10] = [
+    "all", "starred", "folder", "refresh", "style", "pictures", "videos", "albums", "search", "options",
+];
+
+/// Global library actions and ordering choices.
+pub const PHOTOS_OPTIONS: [&str; 10] = [
+    "new-album", "remove-album", "source", "name", "clips-first", "density", "folder", "refresh", "style", "search",
+];
+
+/// A menu for a single selected item in the library.
+pub const PHOTOS_ITEM: [&str; 6] = [
+    "open", "favorite", "choose-album", "new-album", "folder", "copy",
 ];
 
 /// Allowed actions for video-sound in the native player.
@@ -247,8 +270,8 @@ pub const VIDEO_TRANSPORT: [&str; 5] = [
 ];
 
 /// Allowed actions for video-tools in the native player.
-pub const VIDEO_TOOLS: [&str; 7] = [
-    "speed", "loop", "captions", "fullscreen", "menu", "save", "fit",
+pub const VIDEO_TOOLS: [&str; 8] = [
+    "speed", "loop", "captions", "fullscreen", "menu", "save", "fit", "library",
 ];
 
 /// Allowed actions for video-phone in the native player.
@@ -257,8 +280,8 @@ pub const VIDEO_PHONE: [&str; 5] = [
 ];
 
 /// Allowed actions for video-menu in the native player.
-pub const VIDEO_MENU: [&str; 11] = [
-    "folder", "save", "captions", "loop", "fit", "speed", "info", "previous", "next", "mute", "style",
+pub const VIDEO_MENU: [&str; 12] = [
+    "folder", "save", "captions", "loop", "fit", "speed", "info", "previous", "next", "mute", "style", "library",
 ];
 
 /// Desktop browser navigation and library controls.
@@ -284,6 +307,17 @@ pub const BROWSER_HOME: [&str; 6] = [
 /// Library and settings views.
 pub const BROWSER_LIBRARY: [&str; 4] = [
     "bookmarks", "history", "downloads", "settings",
+];
+
+/// Optional rows in the browser preferences panel.
+pub const BROWSER_PREFERENCES: [&str; 7] = [
+    "engine", "zoom", "styles", "history", "links", "scripts", "media",
+];
+
+/// Inline media controls. These commands act on an already decoded source
+/// in the active tab, with no path, shell or network capability.
+pub const BROWSER_MEDIA: [&str; 5] = [
+    "play", "seek", "time", "mute", "volume",
 ];
 
 /// Registered controls for the terminal-tabs section.
@@ -331,6 +365,24 @@ pub const EDITOR_STATUS: [&str; 5] = [
     "position", "count", "zoom", "ending", "encoding",
 ];
 
+/// Editable portions of the protected sign-in cover. The security
+/// decision and credential prompt always remain owned by the desktop.
+pub const ACCOUNT_COVER: [&str; 3] = ["lock", "date", "clock"];
+
+/// PIN keypad. All keys must remain reachable.
+pub const ACCOUNT_KEYS: [&str; 12] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "erase", "0", "continue",
+];
+
+/// Credential type selector for enrollment and password changes.
+pub const ACCOUNT_METHODS: [&str; 2] = ["pin", "password"];
+
+/// Account settings order. The controller independently checks permissions.
+pub const ACCOUNT_OPTIONS: [&str; 10] = [
+    "lock", "switch", "password", "timeout", "users", "root", "disable",
+    "storage", "home", "style",
+];
+
 /// Whether `name` is a valid binding for `slot`.
 ///
 /// ```
@@ -344,18 +396,26 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "launcher" | "phone" | "phone-dock" => &DESTINATIONS,
         "window" => &WINDOW,
         "panel" => &PANEL,
-        "quick" => &QUICK,
+        "quick" | "quick-more" => &QUICK,
+        "center-editor" => &CENTER_EDITOR,
+        "notice-options" => &NOTICE_OPTIONS,
         "phone-widgets" => &PHONE_WIDGETS,
         "phone-status" => &PHONE_STATUS,
-        "phone-controls" => &PHONE_CONTROLS,
+        "phone-controls" | "phone-controls-more" => &PHONE_CONTROLS,
         "phone-levels" => &PHONE_LEVELS,
-        "phone-buttons" => &PHONE_BUTTONS,
+        "phone-customize" => &PHONE_CUSTOMIZE,
+        "phone-buttons" | "phone-buttons-more" => &PHONE_BUTTONS,
         "phone-shortcuts" => &DESTINATIONS,
         "settings-nav" => &SETTINGS,
+        "account-cover" => &ACCOUNT_COVER,
+        "account-methods" => &ACCOUNT_METHODS,
+        "account-keys" => &ACCOUNT_KEYS,
+        "account-options" => &ACCOUNT_OPTIONS,
         "appearance" => &APPEARANCE,
         "desktop-options" => &DESKTOP_OPTIONS,
         "display-options" => &DISPLAY_OPTIONS,
         "network-options" => &NETWORK_OPTIONS,
+        "developer-options" => &DEVELOPER_OPTIONS,
         "monitor-actions" => &MONITOR_ACTIONS,
         "files-places" => &FILES_PLACES,
         "files-tags" => &FILES_TAGS,
@@ -373,6 +433,8 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "photos-phone" => &PHOTOS_PHONE,
         "photos-menu" => &PHOTOS_MENU,
         "photos-library" => &PHOTOS_LIBRARY,
+        "photos-options" => &PHOTOS_OPTIONS,
+        "photos-item" => &PHOTOS_ITEM,
         "dialer-tabs" => &DIALER_TABS,
         "dialer-tools" => &DIALER_TOOLS,
         "dialer-header" => &DIALER_HEADER,
@@ -390,6 +452,8 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "browser-menu" => &BROWSER_MENU,
         "browser-home" => &BROWSER_HOME,
         "browser-library" => &BROWSER_LIBRARY,
+        "browser-preferences" => &BROWSER_PREFERENCES,
+        "browser-media" => &BROWSER_MEDIA,
         "terminal-tabs" => &TERMINAL_TABS,
         "terminal-menu" => &TERMINAL_MENU,
         "terminal-keys" => &TERMINAL_KEYS,
@@ -412,6 +476,7 @@ mod tests {
     fn slots_cannot_gain_arbitrary_actions() {
         for slot in SLOTS.into_iter().chain([
             "settings-nav",
+            "account-cover", "account-methods", "account-keys", "account-options",
             "appearance",
             "desktop-options",
             "display-options",

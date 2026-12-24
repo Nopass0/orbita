@@ -72,6 +72,14 @@ impl Desktop {
         if round(&mut self.ui, id("pane-dismiss"), close, Icon::IClose) {
             self.center_open = false;
         }
+        let adjustable = self.center_can_edit(page == Page::Notices);
+        let room = if adjustable {
+            let edit = close.translate(Vec2::new(-52., 0.));
+            if round(&mut self.ui, id("pane-customize"), edit, Icon::IPencil) {
+                self.edit_center(page == Page::Notices);
+            }
+            header.w - 106.
+        } else { header.w - 55. };
         let label = if page == Page::Notices {
             l.text("Уведомления", "Notifications")
         } else {
@@ -80,12 +88,12 @@ impl Desktop {
                 .get("center.title", l.text("Центр управления", "Control Center"))
         };
         let font = tokens::TextStyle {
-            size: if screen.w < 390. { 21. } else { 27. },
+            size: (room * 0.099).clamp(17., 27.),
             line: 34.,
             tracking: -0.65,
             ..text::TITLE_LG
         };
-        let label = self.ui.p.ellipsize(&font, label, header.w - 55.);
+        let label = self.ui.p.ellipsize(&font, label, room);
         self.ui.p.text_in(header, &font, &label, t.ink, 0.);
         // Ease the new page into place if the opposite side of the status
         // bar is tapped while the shade is already open.
@@ -104,16 +112,6 @@ impl Desktop {
         }
         self.ui.p.pop_opacity();
         self.ui.p.pop_transform();
-        let bottom = Rect::new(0., screen.h - BOTTOM, screen.w, BOTTOM);
-        let indicator = bottom
-            .center_box(
-                (screen.w * style.indicator_width).clamp(88., 166.),
-                style.indicator_height,
-            )
-            .translate(Vec2::new(0., 11.));
-        self.ui
-            .p
-            .rect(indicator, style.indicator_height / 2., Paint::Solid(t.ink));
         self.ui.p.pop_opacity();
         self.ui.p.pop_transform();
         self.ui.pop_clip();
@@ -143,7 +141,7 @@ fn round(ui: &mut Ui, key: u64, r: Rect, glyph: Icon) -> bool {
     let k = ui.hover_t(key, resp.down);
     let bg = t.surface_overlay.mix(t.accent_soft, k).with_alpha(0.8);
     let hit = r.inset(2. + 2. * k);
-    ui.p.rect(hit, hit.h / 2., Paint::Solid(bg));
+    ui.lens(hit, hit.h / 2., bg);
     ui.icon_w(glyph, hit.center_box(21., 21.), t.ink, 1.14);
     resp.clicked
 }
@@ -155,11 +153,11 @@ fn caption(ui: &mut Ui, bounds: Rect, label: &str, style: &tokens::TextStyle, co
 
 fn card(ui: &mut Ui, rect: Rect, radius: f32, pressed: f32, active: f32) {
     let t = ui.theme;
-    let base = t.surface_overlay.with_alpha(0.85);
+    let base = t.surface_overlay.with_alpha(0.85 - 0.19 * ui.app_icons.depth);
     let fill = base
         .mix(t.accent_soft.with_alpha(0.98), active)
         .mix(t.ink, 0.085 * pressed);
-    ui.p.rect(rect, radius.min(rect.h / 2.), Paint::Solid(fill));
+    ui.lens(rect, radius.min(rect.h / 2.), fill);
 }
 
 #[cfg(test)]

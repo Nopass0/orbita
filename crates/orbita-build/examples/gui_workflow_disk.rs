@@ -54,6 +54,8 @@ fn main() {
             for (name, data) in [
                 ("light.avi", &include_bytes!("../../orbita-ui/src/apps/video/spiral.avi")[..]),
                 ("light.srt", caption.as_bytes()),
+                ("chart.mp4", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.mp4")[..]),
+                ("album/zz.mov", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.mov")[..]),
                 ("album/alpine.png", &include_bytes!("../../../assets/wallpapers/alpine.png")[..]),
                 ("album/tide.jpg", &include_bytes!("../../../assets/wallpapers/tide-day.jpg")[..]),
             ] {

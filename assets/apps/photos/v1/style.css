@@ -1,6 +1,6 @@
 :root {
-  --surface-dark: #1B1C1F;
-  --surface-light: #F3F4F6;
+  --surface-dark: #151519;
+  --surface-light: #FBFBFD;
   --canvas-dark: #101114;
   --canvas-light: #E7E9ED;
   --floating-dark: #24252A;
@@ -14,7 +14,7 @@
   --strip-placement: overlay;
   --strip-height: 54px;
   --strip-radius: 16px;
-  --strip-opacity: 88%;
+  --strip-opacity: 74%;
   --strip-gap: 4px;
   --thumbnail-radius: 6px;
   --image-margin: 0px;
@@ -23,7 +23,15 @@
   --phone-target: 48px;
   --phone-margin: 14px;
   --phone-strip: 34px;
-  --gallery-thumb: 172px;
+  --gallery-thumb: 180px;
+  --library-sidebar: 184px;
+  --phone-columns: 3;
+  --media-radius: 12px;
+  --library-captions: on;
+  --library-opacity: 79%;
+  --tile-lift: 3px;
+  --transition-distance: 26px;
+  --swipe-gap: 12px;
   --gallery-gap: 12px;
   --slide-duration: 4s;
 }

@@ -11,20 +11,39 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(r: Rect, gap: f32, count: usize, buttons: usize) -> Self {
+    fn new(r: Rect, gap: f32, count: usize, buttons: usize, pinned: bool) -> Self {
         let gap = gap.min((r.h * 0.021).max(5.));
-        let bottom = (r.h * 0.16).clamp(56., 112.).min(r.h * 0.15);
+        let bottom = if pinned {
+            (r.h * 0.16).clamp(56., 112.).min(r.h * 0.15)
+        } else {
+            0.
+        };
         let head = if r.h < 440. {
             r.h * 0.18
         } else {
             (r.h * 0.235).clamp(76., 190.)
         };
-        let pad = ((r.h - 420.) * 0.10).clamp(0., 44.);
+        let pad = ((r.h - 420.) * 0.08).clamp(0., 34.);
         let middle = (r.h - head - bottom - 3. * gap - pad).max(44.);
         let upper = Rect::new(r.x, r.y + gap * 0.5, r.w, head);
         let w = (r.w - gap) * if count > 2 { 0.515 } else { 0.0 };
         let switches = Rect::new(r.x, upper.bottom() + gap, w, middle);
-        let x = if count > 2 { switches.right() + gap } else { r.x };
+        let x = if count > 2 {
+            switches.right() + gap
+        } else {
+            r.x
+        };
+        // Without a pinned application row, the two sliders line up
+        // exactly with the switch stack. Keep the last row within thumb
+        // reach and make the entire row a hit target, even on small phones.
+        if !pinned && buttons > 0 && r.w >= buttons as f32 * 58. && middle >= 162. {
+            let h = (r.w / buttons as f32).clamp(58., 114.).min(middle * 0.28);
+            let stack_h = middle - h - gap;
+            let switches = Rect::new(switches.x, switches.y, w, stack_h);
+            let levels = Rect::new(x, switches.y, r.right() - x, stack_h);
+            let buttons = Rect::new(r.x, switches.bottom() + gap, r.w, h);
+            return Self { upper, switches, levels, buttons, shortcuts: Rect::default(), gap };
+        }
         let slots = buttons.div_ceil(2) as f32;
         let button_spacing = gap * 0.70;
         let buttons_h = if middle < 162. || slots < 1. {
@@ -189,7 +208,11 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         side,
         side,
     );
-    ui.p.rect(badge, side / 2., Paint::Solid(t.ink.fade(0.09).mix(tint, k)));
+    ui.p.rect(
+        badge,
+        side / 2.,
+        Paint::Solid(t.ink.fade(0.09).mix(tint, k)),
+    );
     let size = side * 0.56;
     ui.icon_w(
         icon,
@@ -259,7 +282,13 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
                 d.center_open = false;
                 d.open(AppKind::Settings, Some(page));
             }
-            2 => d.settings.mode = if dark { ThemeMode::Light } else { ThemeMode::Dark },
+            2 => {
+                d.settings.mode = if dark {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
+                }
+            }
             3 => d.settings.dnd = !d.settings.dnd,
             4 => d.toggle_night_light(),
             5 => d.settings.look.animations = !d.settings.look.animations,
@@ -277,6 +306,7 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
         return;
     }
     let n = d.skin.phone_buttons.len();
+    if n==0 {return}
     let cols = if r.w >= n as f32 * 58. && r.h < 135. {
         n
     } else {
@@ -308,6 +338,7 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
             2 => (Icon::IMute, true),
             3 => (Icon::IClock, true),
             4 => (Icon::IRestore, d.windows.iter().any(|w| !w.closing)),
+            6 => (Icon::ILock, d.ui.accounts.current().is_some()),
             _ => (Icon::ISearch, true),
         };
         let diameter = (side - gap * 0.78).clamp(35., 88.) * (1. - 0.08 * press);
@@ -316,10 +347,10 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
             .translate(Vec2::new(0., gap * 0.27));
         let bg = t
             .surface_overlay
-            .with_alpha(0.86)
+            .with_alpha(0.86 - 0.18 * d.ui.app_icons.depth)
             .mix(t.danger, k)
             .mix(t.ink, press * 0.1);
-        d.ui.p.rect(circle, diameter / 2., Paint::Solid(bg));
+        d.ui.lens(circle, diameter / 2., bg);
         let ink = if enabled {
             t.ink.mix(Color::WHITE, k)
         } else {
@@ -355,6 +386,9 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
                     phone.recent = true;
                     phone.keyboard = false;
                     phone.search = false;
+                }
+                6 => {
+                    if d.lock_session() { d.center_open = false; }
                 }
                 _ => d.toggle_launcher(),
             }
@@ -418,12 +452,22 @@ fn level(d: &mut Desktop, r: Rect, volume: bool) {
     let radius = (rail.w / 2.)
         .min(d.skin.style.phone_panel_radius + 14.)
         .min(r.h / 2.);
-    let base = Color::rgb_hex(0x18203a).with_alpha(if t.mode == ThemeMode::Dark { 0.82 } else { 0.45 });
+    let base = Color::rgb_hex(0x18203a).with_alpha(if t.mode == ThemeMode::Dark {
+        0.82
+    } else {
+        0.45
+    });
     let bright = Color::rgb_hex(0xfcfdff);
     let dark = Color::rgb_hex(0x192339);
-    let glyph = if !volume { Color::rgb_hex(0xe78a14) } else { dark };
+    let glyph = if !volume {
+        Color::rgb_hex(0xe78a14)
+    } else {
+        dark
+    };
     ui.p.push_transform(rail.center(), 1. + 0.035 * press, Vec2::ZERO);
-    ui.p.rect(rail, radius, Paint::Solid(base));
+    if v < 1. {
+        ui.lens(rail, radius, base);
+    }
     let size = (rail.w * 0.42).clamp(19., 34.);
     let mark = Rect::new(
         rail.center().x - size / 2.,
@@ -446,7 +490,7 @@ fn level(d: &mut Desktop, r: Rect, volume: bool) {
             Rect::new(rail.x, rail.bottom() - rail.h * v, rail.w, rail.h * v),
             0.,
         );
-        ui.p.rect(rail, radius, Paint::Solid(bright));
+        ui.lens(rail, radius, bright.with_alpha(1. - ui.app_icons.depth * 0.12));
         ui.icon_w(icon, mark, glyph, 1.13);
         ui.p.text_in(text_rect, &font, &label, dark, 0.5);
         ui.p.pop_clip();
@@ -463,15 +507,27 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
             count += 1;
         }
     }
-    let g = Grid::new(area, gap, count, d.skin.phone_buttons.len());
+    let g = Grid::new(
+        area,
+        gap,
+        count,
+        d.skin.phone_buttons.len(),
+        !d.skin.shortcuts.is_empty(),
+    );
     for i in 0..count.min(2) {
-        toggle(d, controls[i], Grid::cell(g.upper, g.gap, count.min(2), i), true);
+        toggle(
+            d,
+            controls[i],
+            Grid::cell(g.upper, g.gap, count.min(2), i),
+            true,
+        );
     }
     if count > 2 {
         let count = count - 2;
         let rows = count as f32;
         let spacing = g.gap.min((g.switches.h / rows * 0.15).max(5.));
-        let row_height = (((g.switches.h + spacing) / rows) - spacing).clamp(44., 108.);
+        let total = (g.switches.h - spacing * (rows - 1.)).max(0.);
+        let row_height = (total / rows).clamp(44., 132.);
         let step = row_height + spacing;
         let content = rows * step - spacing;
         let scroll = if content > g.switches.h {
@@ -532,7 +588,15 @@ mod tests {
             (600., 900.),
         ] {
             for count in 1..=8 {
-                let g = Grid::new(Rect::new(0., 0., w, h), 14., count, 4);
+                let g = Grid::new(Rect::new(0., 0., w, h), 14., count, 4, true);
+                let plain = Grid::new(Rect::new(0., 0., w, h), 14., count, 4, false);
+                assert_eq!(plain.shortcuts.h, 0.);
+                assert!(plain.levels.bottom() <= h + 0.01);
+                assert!(plain.buttons.bottom() <= h + 0.01);
+                assert_eq!(plain.buttons.x, 0.);
+                assert_eq!(plain.buttons.w, w);
+                assert!(plain.buttons.y > plain.levels.bottom());
+                assert_eq!(plain.switches.bottom(), plain.levels.bottom());
                 assert!(g.upper.bottom() < g.levels.y);
                 assert!(g.buttons.bottom() < g.shortcuts.y);
                 assert!((g.levels.bottom() - g.buttons.y).abs() < 0.1);

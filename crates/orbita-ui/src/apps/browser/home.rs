@@ -2,13 +2,14 @@
 //! Neither typing here nor drawing recent sites contacts a search provider.
 use super::{Tab, chrome, location, profile};
 use crate::{
+    anim::Ease,
     apps::{AppCx, AppKind, Request},
     color::Color,
     geom::Rect,
     gfx::{Paint, Shadow},
     icons::Icon,
     shell::{Notice, Status, logo},
-    tokens::text,
+    tokens::{motion, text},
     ui::{CursorKind, TextEdit, id2},
 };
 use orbita_abi::shell_actions as sdk;
@@ -55,6 +56,15 @@ impl Tab {
         }
         ui.push_clip(area, 0.);
         let quick = d.links && self.prefs.shortcuts && d.home.iter().len() > 0;
+        let favorite_count = d.favorites.min(self.bookmarks.len());
+        let columns = ((width / 152.) as usize)
+            .clamp(1, 4)
+            .min(favorite_count.max(1));
+        let favorites = if favorite_count > 0 {
+            52. + favorite_count.div_ceil(columns) as f32 * 62.
+        } else {
+            0.
+        };
         let recent = d.recent && self.prefs.record && !self.visited.is_empty();
         let cols = ((width / 78.) as usize)
             .clamp(1, 6)
@@ -83,7 +93,7 @@ impl Tab {
         } else {
             0.
         };
-        let height = top + brand + 54. + tools + history + 32.;
+        let height = top + brand + 54. + tools + favorites + history + 32.;
         let bias = ((area.h - height) * 0.37).max(0.);
         let scroll = ui.scroll(id2(scope, 4), area, height, &mut self.scroll);
         let origin = area.y + bias + top - scroll;
@@ -117,7 +127,12 @@ impl Tab {
                 Color::BLACK.with_alpha(0.14 + hover * 0.07),
             ),
         );
-        ui.p.rect(field, radius, Paint::Solid(d.address.color(t)));
+        if d.toolbar_glass {
+            ui.p.fresh_lenses();
+            ui.lens(field, radius, d.address.color(t).fade(0.74 + 0.09 * hover));
+        } else {
+            ui.p.rect(field, radius, Paint::Solid(d.address.color(t)));
+        }
         ui.p.stroke_rect(
             field,
             radius,
@@ -174,7 +189,13 @@ impl Tab {
                     "files" => (0xFFCA64, 0xF17A13),
                     _ => (0x39BEFF, 0x1573DD),
                 };
-                let size = if hit.down { 45. } else { 50. + k * 3. };
+                let pressed = ui.anim(
+                    id2(key, 0x260),
+                    if hit.down { 1. } else { 0. },
+                    motion::FAST,
+                    Ease::Soft,
+                );
+                let size = 47. + k * 2. - pressed * 4.;
                 let tile = cell.split_top(57.).0.center_box(size, size);
                 let radius = d.home_radius.min(size * 0.34);
                 let c = Color::rgb_hex(b);
@@ -183,7 +204,16 @@ impl Tab {
                     radius,
                     Shadow::new(0., 4., 10., -3., c.with_alpha(0.25 + 0.18 * k)),
                 );
-                ui.p.rect(tile, radius, Paint::linear(151., Color::rgb_hex(a), c));
+                if d.toolbar_glass {
+                    ui.p.lens(
+                        tile,
+                        radius,
+                        [Color::rgb_hex(a).fade(0.9), c.fade(0.94)],
+                        ui.app_icons.depth,
+                    );
+                } else {
+                    ui.p.rect(tile, radius, Paint::linear(151., Color::rgb_hex(a), c));
+                }
                 ui.p.stroke_rect(tile, radius, 1., Color::WHITE.with_alpha(0.21));
                 ui.icon_w(glyph, tile.inset(size * 0.239), Color::WHITE, 1.15);
                 let label = if step < 85. {
@@ -201,8 +231,90 @@ impl Tab {
             }
         }
         let mut open = None;
-        if recent {
+        if favorite_count > 0 {
             let y = brand + 54. + tools;
+            let head = line(y, 36.);
+            ui.p.text_in(
+                head,
+                &text::TITLE_SM,
+                l.text("Избранное", "Favorites"),
+                t.ink,
+                0.,
+            );
+            let all = head.split_right(85.).1;
+            ui.p.text_in(
+                all,
+                &text::LABEL_13,
+                l.text("Все", "See all"),
+                t.accent_text,
+                1.,
+            );
+            let hit = ui.interact(id2(scope, 13), all);
+            if hit.hovered {
+                ui.cursor = CursorKind::Hand;
+            }
+            if hit.clicked {
+                selected = Some("bookmarks");
+            }
+            let step = (width + 8.) / columns as f32;
+            for (i, url) in self.bookmarks.iter().rev().take(favorite_count).enumerate() {
+                let key = id2(scope, 180 + i as u64);
+                let row = line(y + 44. + (i / columns) as f32 * 62., 54.);
+                let cell = Rect::new(
+                    row.x + step * (i % columns) as f32,
+                    row.y,
+                    (step - 8.).max(1.),
+                    row.h,
+                );
+                let hit = ui.interact(key, cell);
+                let k = ui.hover_t(key, hit.hovered);
+                let pressed = ui.anim(
+                    id2(key, 0x262),
+                    if hit.down { 1. } else { 0. },
+                    motion::FAST,
+                    Ease::Soft,
+                );
+                let rect = cell.inset(pressed * 1.5);
+                let radius = d.home_radius.min(18.);
+                let fill = d.address.color(t).mix(t.accent, 0.035 + 0.11 * k);
+                if d.toolbar_glass {
+                    ui.lens(rect, radius, fill.fade(0.65 + 0.17 * k));
+                } else {
+                    ui.p.rect(rect, radius, Paint::Solid(fill));
+                }
+                ui.p.stroke_rect(rect, radius, 1., t.stroke_subtle);
+                let (badge, body) = rect.split_left(44.);
+                let circle = badge.center_box(30., 30.);
+                ui.p.rect(circle, 15., Paint::Solid(t.accent_soft));
+                ui.icon(
+                    if url.starts_with('/') {
+                        Icon::IFile
+                    } else {
+                        Icon::IGlobe
+                    },
+                    circle.inset(6.),
+                    t.accent_text,
+                );
+                ui.p.text_in(
+                    body.split_right(10.).0,
+                    &text::LABEL_13,
+                    profile::short_title(url),
+                    t.ink,
+                    0.,
+                );
+                if hit.hovered {
+                    ui.cursor = CursorKind::Hand;
+                    if !ui.touch {
+                        ui.show_tooltip(url, cell);
+                    }
+                }
+                if hit.clicked {
+                    open = Some(url.clone());
+                }
+            }
+        }
+        if recent {
+            let y = brand + 54. + tools + favorites;
             let head = line(y + 6., 36.);
             ui.p.text_in(
                 head,

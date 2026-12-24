@@ -69,12 +69,26 @@ pub(super) struct Style {
     pub launcher_radius: f32,
     pub launcher_opacity: f32,
     pub icon_radius: f32,
+    pub lens: f32,
+    pub icon_fit: f32,
+    pub dock_fit: f32,
+    pub phone_headroom: f32,
+    pub phone_dock_inset: f32,
+    pub phone_dock_opacity: Option<f32>,
+    pub customize_radius: f32,
+    pub customize_opacity: f32,
+    pub customize_duration: f32,
+    pub wall_duration: f32,
+    pub phone_dock_icon: f32,
+    pub status_icon: f32,
     pub phone_pointer: PhonePointer,
     pub panel_split: f32,
     pub panel_duration: f32,
     pub phone_panel_radius: f32,
     pub phone_panel_gap: f32,
     pub phone_panel_opacity: f32,
+    pub indicator_linger: f32,
+    pub indicator_fade: f32,
     pub indicator_height: f32,
     pub indicator_width: f32,
     pub widget_height: f32,
@@ -85,6 +99,9 @@ pub(super) struct Style {
     pub phone_columns: usize,
     pub phone_icon: f32,
     pub phone_dock_radius: f32,
+    pub center_edit_height: f32,
+    pub center_edit_radius: f32,
+    pub center_edit_opacity: f32,
     pub center_width: f32,
     pub center_radius: f32,
     pub center_opacity: f32,
@@ -127,6 +144,12 @@ pub(super) struct Skin {
     pub phone_buttons: Vec<usize>,
     pub levels: Vec<usize>,
     pub shortcuts: Vec<usize>,
+    pub customize: Vec<usize>,
+    pub center_editor: Vec<usize>,
+    pub extra_controls: Vec<usize>,
+    pub extra_buttons: Vec<usize>,
+    pub extra_quick: Vec<usize>,
+    pub notice_options: Vec<usize>,
 }
 
 pub(crate) fn number(value: &str, unit: &str, lo: u16, hi: u16) -> Option<u16> {
@@ -148,12 +171,29 @@ impl Style {
             .ok_or("style.css — :root { … }")?;
         // v1 snapshots written before desktop file preferences stay usable.
         let mut out = Self {
+            center_edit_height: 62.,
+            center_edit_radius: 24.,
+            center_edit_opacity: 0.86,
             icon_radius: 0.24,
+            lens: 0.86,
+            icon_fit: 1.,
+            dock_fit: 1.,
+            phone_headroom: 0.,
+            phone_dock_inset: 60.,
+            phone_dock_opacity: None,
+            customize_radius: 42.,
+            customize_opacity: 0.64,
+            customize_duration: 0.32,
+            wall_duration: 0.32,
+            phone_dock_icon: 112.,
+            status_icon: 16.,
             panel_split: 0.50,
             panel_duration: 0.32,
             phone_panel_radius: 32.,
             phone_panel_gap: 14.,
             phone_panel_opacity: 0.88,
+            indicator_linger: 0.55,
+            indicator_fade: 0.30,
             indicator_height: 3.,
             indicator_width: 0.34,
             widget_height: 0.24,
@@ -161,7 +201,7 @@ impl Style {
             widget_opacity: 0.88,
             phone_label_size: 14.,
             phone_row_height: 0.16,
-            desktop_icon: 56.,
+            desktop_icon: 48.,
             desktop_gap: 8.,
             key_radius: 9.,
             key_gap: 3.,
@@ -229,6 +269,24 @@ impl Style {
                 "--launcher-icon" => out.launcher_icon = px(32, 100)?,
                 "--launcher-radius" => out.launcher_radius = px(0, 56)?,
                 "--launcher-opacity" => out.launcher_opacity = pc(65, 100)?,
+                "--wallpaper-duration" => {
+                    out.wall_duration = f32::from(number(raw, "ms", 0, 1200).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--glass-depth" => { out.lens=pc(0,100)?; optional+=1; }
+                "--phone-icon-fit" => { out.icon_fit=pc(55,100)?; optional+=1; }
+                "--dock-icon-fit" => { out.dock_fit=pc(65,100)?; optional+=1; }
+                "--phone-headroom" => { out.phone_headroom = px(0, 78)?; optional += 1; }
+                "--phone-dock-inset" => { out.phone_dock_inset = px(12, 92)?; optional += 1; }
+                "--phone-dock-opacity" => { out.phone_dock_opacity = Some(pc(8, 100)?); optional += 1; }
+                "--phone-customize-radius" => { out.customize_radius = px(0, 62)?; optional += 1; }
+                "--phone-customize-opacity" => { out.customize_opacity = pc(40, 100)?; optional += 1; }
+                "--phone-customize-duration" => {
+                    out.customize_duration = f32::from(number(raw, "ms", 0, 650).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--phone-dock-icon" => { out.phone_dock_icon=px(36,112)?; optional+=1; }
+                "--phone-status-icon" => { out.status_icon=px(14,18)?; optional+=1; }
                 "--icon-radius" => { out.icon_radius = pc(0, 50)?; optional += 1; }
                 "--phone-pointer" => {
                     out.phone_pointer = match raw {
@@ -237,6 +295,14 @@ impl Style {
                         "hidden" => PhonePointer::Hidden,
                         _ => return Err(error()),
                     };
+                    optional += 1;
+                }
+                "--phone-indicator-linger" => {
+                    out.indicator_linger = f32::from(number(raw, "ms", 0, 3000).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--phone-indicator-fade" => {
+                    out.indicator_fade = f32::from(number(raw, "ms", 0, 900).ok_or_else(error)?) / 1000.;
                     optional += 1;
                 }
                 "--phone-indicator-height" => { out.indicator_height = px(2, 8)?; optional += 1; }
@@ -248,15 +314,18 @@ impl Style {
                 }
                 "--phone-panel-gap" => { out.phone_panel_gap = px(6, 22)?; optional += 1; }
                 "--phone-panel-radius" => { out.phone_panel_radius = px(0, 54)?; optional += 1; }
-                "--phone-panel-opacity" => { out.phone_panel_opacity = pc(64, 100)?; optional += 1; }
+                "--phone-panel-opacity" => { out.phone_panel_opacity = pc(45, 100)?; optional += 1; }
                 "--phone-widget-height" => { out.widget_height = pc(0, 36)?; optional += 1; }
                 "--phone-widget-radius" => { out.widget_radius = px(0, 72)?; optional += 1; }
-                "--phone-widget-opacity" => { out.widget_opacity = pc(50, 100)?; optional += 1; }
+                "--phone-widget-opacity" => { out.widget_opacity = pc(30, 100)?; optional += 1; }
                 "--phone-label-size" => { out.phone_label_size = px(11, 19)?; optional += 1; }
                 "--phone-row-height" => { out.phone_row_height = pc(12, 24)?; optional += 1; }
                 "--phone-columns" => out.phone_columns = count(3, 6)?,
                 "--phone-icon" => out.phone_icon = px(44, 112)?,
                 "--phone-dock-radius" => out.phone_dock_radius = px(0, 72)?,
+                "--center-edit-height" => { out.center_edit_height = px(48, 76)?; optional += 1; }
+                "--center-edit-radius" => { out.center_edit_radius = px(0, 36)?; optional += 1; }
+                "--center-edit-opacity" => { out.center_edit_opacity = pc(40, 100)?; optional += 1; }
                 "--center-width" => out.center_width = px(320, 640)?,
                 "--center-radius" => out.center_radius = px(0, 56)?,
                 "--center-opacity" => out.center_opacity = pc(65, 100)?,
@@ -362,13 +431,30 @@ impl Skin {
         let shortcuts = if html.trim_start().starts_with("<nav id=\"phone-shortcuts\">") {
             section(&mut html, "phone-shortcuts")?
         } else {
-            alloc::vec!["browser", "calculator", "downloads", "settings"]
+            Vec::new()
         };
         let status = if html.trim_start().starts_with("<nav id=\"phone-status\">") {
             indices(&section(&mut html, "phone-status")?, &actions::PHONE_STATUS)?
         } else {
             indices(&actions::PHONE_STATUS, &actions::PHONE_STATUS)?
         };
+        let customize = if html.trim_start().starts_with("<nav id=\"phone-customize\">") {
+            indices(&section(&mut html, "phone-customize")?, &actions::PHONE_CUSTOMIZE)?
+        } else {
+            indices(&actions::PHONE_CUSTOMIZE[..6], &actions::PHONE_CUSTOMIZE)?
+        };
+        let mut options = |slot: &str, keys: &[&str]| {
+            if html.trim_start().starts_with(&format!("<nav id=\"{slot}\">")) {
+                indices(&section(&mut html,slot)?,keys)
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        let extra_controls = options("phone-controls-more", &actions::PHONE_CONTROLS)?;
+        let extra_buttons = options("phone-buttons-more", &actions::PHONE_BUTTONS)?;
+        let extra_quick = options("quick-more", &actions::QUICK)?;
+        let notice_options = options("notice-options", &actions::NOTICE_OPTIONS)?;
+        let center_editor = options("center-editor", &actions::CENTER_EDITOR)?;
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || dock.first() != Some(&"launcher")
@@ -418,6 +504,12 @@ impl Skin {
             phone_buttons,
             levels,
             shortcuts: apps(&shortcuts)?,
+            customize,
+            center_editor,
+            extra_controls,
+            extra_buttons,
+            extra_quick,
+            notice_options,
         })
     }
 
@@ -502,7 +594,8 @@ impl<T> Files<T> {
 
 impl Desktop {
     fn apply_skin(&mut self, reset: bool) -> Result<(), String> {
-        let next = SHELL.apply(self.sys.as_mut(), reset)?;
+        let mut next = SHELL.apply(self.sys.as_mut(), reset)?;
+        self.center_layout = super::center_layout::CenterLayout::load(&mut next, self.sys.as_mut());
         if self.skin.dock != next.dock {
             self.dock = super::dock::Dock::from_skin(&next.dock);
         }
@@ -522,6 +615,8 @@ impl Desktop {
             self.shell_design(ShellDesign::Reload);
         } else if path == SETTINGS.layout || path == SETTINGS.style {
             self.settings_design(ShellDesign::Reload);
+        } else if path == super::accounts::PAIR.layout || path == super::accounts::PAIR.style {
+            self.account_design(ShellDesign::Reload);
         } else {
             self.reload_app_file(path);
         }
@@ -608,6 +703,10 @@ mod tests {
         );
         assert_eq!(style.indicator_height, 2.);
         assert_eq!(style.indicator_width, 0.25);
+        assert_eq!(style.indicator_fade, 0.3);
+        assert_eq!(style.indicator_linger, 0.55);
+        assert!(Style::parse(&CSS.replace("fade: 300ms", "fade: 1200ms")).is_err());
+        assert!(Style::parse(&CSS.replace("linger: 550ms", "linger: -1ms")).is_err());
         assert!(Style::parse(&CSS.replace("radius: 24%", "radius: 51%")).is_err());
         assert!(Style::parse(&CSS.replace("height: 3px", "height: 1px")).is_err());
         assert!(Style::parse(&CSS.replace("width: 34%", "width: 8%")).is_err());
@@ -618,7 +717,7 @@ mod tests {
         let legacy=CSS.lines().filter(|s|!s.contains("--desktop-")).collect::<alloc::vec::Vec<_>>().join("\n");
         let stock=Style::parse(CSS).unwrap();
         assert_eq!(Style::parse(&legacy).unwrap(),stock);
-        let custom=CSS.replace("desktop-icon: 56px","desktop-icon: 64px")
+        let custom=CSS.replace("desktop-icon: 48px","desktop-icon: 64px")
             .replace("desktop-side: left","desktop-side: right")
             .replace("desktop-files: all","desktop-files: folder");
         let style=Style::parse(&custom).unwrap();
@@ -626,7 +725,7 @@ mod tests {
         assert_eq!(style.desktop_icon,64.);
         assert_eq!(style.desktop_files,DesktopFiles::Folder);
         assert!(Style::parse(&CSS.replace("--dock-gap: 14px;", "")).is_err());
-        assert!(Style::parse(&CSS.replace("desktop-icon: 56px","desktop-icon: 2px")).is_err());
+        assert!(Style::parse(&CSS.replace("desktop-icon: 48px","desktop-icon: 2px")).is_err());
     }
 
     #[test]
@@ -636,12 +735,12 @@ mod tests {
         assert_eq!(Skin::parse(&legacy, CSS).unwrap().widgets, [2]);
         assert_eq!(Skin::stock().widgets, [0, 1]);
         let swap = HTML
-            .replace("\"clock\"", "\"tmp\"")
+            .replacen("\"clock\"", "\"tmp\"",1)
             .replace("\"calendar\"", "\"clock\"")
             .replace("\"tmp\"", "\"calendar\"");
         assert_eq!(Skin::parse(&swap, CSS).unwrap().widgets, [1, 0]);
         for invalid in ["digital", "exec", "calendar"] {
-            assert!(Skin::parse(&HTML.replace("clock", invalid), CSS).is_err());
+            assert!(Skin::parse(&HTML.replacen("clock", invalid,1), CSS).is_err());
         }
         assert_eq!(
             Style::parse(&CSS.replace("height: 24%", "height: 0%"))
@@ -650,6 +749,32 @@ mod tests {
             0.
         );
         assert!(Style::parse(&CSS.replace("size: 14px", "size: 22px")).is_err());
+    }
+
+    #[test]
+    fn center_palette_cannot_authorize_unregistered_actions_or_break_older_skins() {
+        let old=HTML.split("<nav id=\"phone-controls-more\">").next().unwrap();
+        let legacy=Skin::parse(&format!("{old}</main>"),CSS).unwrap();
+        assert!(legacy.extra_buttons.is_empty() && legacy.center_editor.is_empty());
+        let s=Skin::stock();
+        assert_eq!(s.extra_buttons,[6,3,4]);
+        assert_eq!(s.center_editor,[0,1,2,3,4]);
+        assert!(Skin::parse(&HTML.replace("recent","terminal"),CSS).is_err());
+        assert!(Skin::parse(&HTML.replace("\"badges\"","\"preview\""),CSS).is_err());
+        assert!(Style::parse(&CSS.replace("--center-edit-height: 62px","--center-edit-height: 16px")).is_err());
+    }
+
+    #[test]
+    fn home_style_sheet_respects_order_visibility_and_older_skins() {
+        let head = HTML.split("<nav id=\"phone-customize\">").next().unwrap();
+        let old = Skin::parse(&format!("{head}</main>"), CSS).unwrap();
+        assert_eq!(old.customize, [0, 1, 2, 3, 4, 5]);
+        let custom = format!("{head}<nav id=\"phone-customize\"><button data-action=\"glass\"></button><button data-action=\"size\"></button></nav></main>");
+        assert_eq!(Skin::parse(&custom, CSS).unwrap().customize, [4, 3]);
+        for id in ["terminal", "exec", "size"] {
+            assert!(Skin::parse(&custom.replace("glass", id), CSS).is_err());
+        }
+        assert!(Style::parse(&CSS.replace("customize-duration: 320ms", "customize-duration: 920ms")).is_err());
     }
 
     #[test]
@@ -671,7 +796,10 @@ mod tests {
         assert!(Skin::parse(&HTML.replace("quiet", "sound"), CSS).is_err());
         assert_eq!(s.controls, [0,1,2,3,4,5,8]);
         assert_eq!(s.levels,[0,1]);
-        assert_eq!(s.shortcuts.len(),4);
+        assert!(s.shortcuts.is_empty());
+        let pinned = HTML.replace("<nav id=\"phone-status\">",
+            "<nav id=\"phone-shortcuts\"><button data-action=\"browser\"></button></nav><nav id=\"phone-status\">");
+        assert_eq!(Skin::parse(&pinned, CSS).unwrap().shortcuts.len(), 1);
         assert!(Style::parse(&CSS.replace("320ms","950ms")).is_err());
         assert!(Style::parse(&CSS.replace("split: 50%", "split: 0%")).is_err());
         assert!(Skin::parse(&HTML.replace("brightness", "run"), CSS).is_err());

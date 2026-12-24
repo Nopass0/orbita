@@ -47,6 +47,14 @@ impl BrowserApp {
         self.tabs.len() > 1
     }
 
+    /// Pause presentation clocks and revoke mixer ownership when this
+    /// window is hidden. No rendering context is needed for this.
+    pub(crate) fn freeze_media(&mut self) {
+        for tab in &mut self.tabs {
+            tab.resources.freeze();
+        }
+    }
+
     /// All pending transfers, including ones in background tabs.
     pub fn transfers(&self) -> impl Iterator<Item = (u64, usize, Option<usize>)> + '_ {
         self.tabs.iter().filter_map(Tab::transfer)
@@ -102,6 +110,7 @@ impl BrowserApp {
         }
         // Lists belong to the window and live on the active tab only.
         let old = &mut self.tabs[self.active];
+        old.resources.freeze();
         let (visits, downloads, bookmarks) = (
             core::mem::take(&mut old.visited),
             core::mem::take(&mut old.downloads),
@@ -237,9 +246,8 @@ impl BrowserApp {
             self.closed.clear();
         }
         for tab in &mut self.tabs {
-            tab.prefs.record = prefs.record;
+            tab.apply_preferences(prefs);
         }
-        self.tabs[self.active].apply_preferences(prefs);
     }
 
     fn strip(&mut self, cx: &mut AppCx, strip: Rect) {
@@ -396,6 +404,7 @@ impl BrowserApp {
             area = rest;
         }
         if self.overview {
+            self.tabs[self.active].resources.freeze();
             self.grid(cx, area);
             return;
         }
@@ -407,7 +416,7 @@ impl BrowserApp {
             cx.requests
                 .push(Request::BrowserProfile { forgotten: false });
             for tab in &mut self.tabs {
-                tab.prefs.record = next.record;
+                tab.apply_preferences(next);
             }
             if !next.record {
                 self.closed.clear();

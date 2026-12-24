@@ -67,6 +67,7 @@ pub(super) struct Profile {
     signal: u8,
     ring: Option<Number>,
     control: bool,
+    pub(super) usb_debug: bool,
 }
 impl Profile {
     pub(super) fn parse(args: &[String], phone: bool) -> Result<(Self, Vec<String>), String> {
@@ -79,6 +80,7 @@ impl Profile {
             signal: 18,
             ring: None,
             control: false,
+            usb_debug: false,
         };
         let mut other = Vec::new();
         let mut used = 0u8;
@@ -100,6 +102,12 @@ impl Profile {
             } else if let Some(v) = arg.strip_prefix("--ring=") {
                 p.ring = Some(Number::parse(v).ok_or("ring expects a virtual voice number")?);
                 8
+            } else if arg == "--usb-debug" {
+                if !phone {
+                    return Err("--usb-debug requires --phone".into());
+                }
+                p.usb_debug = true;
+                32
             } else if arg == "--devices" {
                 p.control = true;
                 16
@@ -125,6 +133,16 @@ impl Profile {
     }
 
     pub(super) fn configure(self, command: &mut Command) {
+        if self.usb_debug {
+            command.args([
+                "-device",
+                "qemu-xhci,id=debugusb,p2=1,p3=0",
+                "-chardev",
+                "file,id=diag,path=usb-debug.log",
+                "-device",
+                "usb-serial,bus=debugusb.0,port=1,chardev=diag,always-plugged=on",
+            ]);
+        }
         if self.enabled() {
             command
                 .args([

@@ -17,10 +17,15 @@ impl Error {
     fn message(self, lang: Language) -> &'static str {
         match self {
             Self::Open => lang.text("Файл недоступен", "File unavailable"),
-            Self::Format => lang.text("Неверный формат AVI", "Invalid AVI file"),
-            Self::Codec => lang.text("Нужен кодек MJPEG", "MJPEG required"),
+            Self::Format => lang.text("Неверный формат файла", "Invalid video file"),
+            Self::Codec => lang.text("Неподдерживаемый кодек", "Unsupported codec"),
+            #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
+            Self::RequiresSse2 => lang.text(
+                "Для H.264 нужна сборка SSE2",
+                "H.264 requires the SSE2 build",
+            ),
             Self::Limit => lang.text("Превышен лимит видео", "Video exceeds limits"),
-            Self::Frame => lang.text("Повреждён кадр JPEG", "Damaged JPEG frame"),
+            Self::Frame => lang.text("Повреждён кадр", "Damaged frame"),
         }
     }
 }
@@ -50,10 +55,23 @@ impl VideoApp {
             let bar = self
                 .controls
                 .before(cx, player, subtitles, &self.folder, body);
-            if let Err(error) = player.decode() {
+            player.pipeline.sound = cx.settings.mixer.pcm
+                && player.playing
+                && !player.suspended
+                && !self.controls.scrub.active
+                && cx.ui.active != Some(id2(scope, 2));
+            let reply = player.service(cx.sys);
+            if matches!(reply, Ok(true)) {
+                cx.ui.anims.mark_active();
+            }
+            if let Err(error) = reply {
                 self.player = Err(error);
             } else {
                 player.draw(cx.ui, scope, body, self.controls.cover);
+                cx.ui.p.fresh_lenses();
+                if player.pipeline.waiting {
+                    cx.ui.activity(body.center_box(30., 30.), Color::WHITE);
+                }
                 if !self.controls.captions_hidden {
                     if let Some(cue) = self.subtitles.at(player.position) {
                         subtitle(cx.ui, body, &bar, cue);
@@ -62,11 +80,12 @@ impl VideoApp {
                 if self.controls.info {
                     let m = &player.movie;
                     let info = format!(
-                        "{} × {}   ·   {:.1} fps   ·   MJPEG{}",
+                        "{} × {}   ·   {:.1} fps   ·   {}{}",
                         m.width,
                         m.height,
                         m.fps,
-                        if m.has_audio() { " + PCM" } else { "" }
+                        m.codec(),
+                        m.audio_description()
                     );
                     let label = &self.name;
                     let w = cx
@@ -75,10 +94,18 @@ impl VideoApp {
                         .measure(&text::LABEL_SM, &info)
                         .max(cx.ui.p.measure(&text::LABEL_MD, label))
                         + 36.;
-                    let pane = Rect::new(body.x + 14., body.y + 14., w.min(body.w - 28.), 64.);
-                    cx.ui
-                        .p
-                        .rect(pane, 16., Paint::Solid(Color::BLACK.fade(0.76)));
+                    let top = if bar.header {
+                        cx.ui.views.video.margin + 58.
+                    } else {
+                        14.
+                    };
+                    let pane = Rect::new(body.x + 14., body.y + top, w.min(body.w - 28.), 64.);
+                    let fill = Color::BLACK.fade(0.76);
+                    if cx.ui.views.video.glass {
+                        cx.ui.lens(pane, 21., fill);
+                    } else {
+                        cx.ui.p.rect(pane, 16., Paint::Solid(fill));
+                    }
                     let (title, format) = pane.inset_xy(16., 10.).split_top(24.);
                     cx.ui
                         .p
@@ -98,7 +125,9 @@ impl VideoApp {
             cx.settings.mixer.pcm
                 && p.movie.has_audio()
                 && !p.suspended
+                && !p.pipeline.waiting
                 && p.playing
+                && !self.controls.scrub.active
                 && ui.active != Some(id2(scope, 2))
         });
         let stamp = active.map(|p| (p.revision, p.speed));
@@ -133,12 +162,9 @@ impl VideoApp {
             );
             message.y += 28.;
             let hint = if area.w >= 272. {
-                lang.text(
-                    "AVI · MJPEG · до 1920×1080 и 8 МиБ",
-                    "AVI · MJPEG · up to 1920×1080 and 8 MiB",
-                )
+                lang.text("AVI, MP4, MOV · до 8 МиБ", "AVI, MP4, MOV · up to 8 MiB")
             } else {
-                "AVI · MJPEG"
+                "AVI · MP4 · MOV"
             };
             ui.p.text_in(message, &text::BODY_SM, hint, theme.ink_muted, 0.5);
         }
@@ -174,7 +200,7 @@ impl Player {
         ui.anims.mark_active();
     }
 
-    fn draw(&self, ui: &mut Ui, scope: u64, body: Rect, cover: bool) {
+    pub(super) fn draw(&self, ui: &mut Ui, scope: u64, body: Rect, cover: bool) {
         ui.p.rect(body, 0., Paint::Solid(Color::BLACK));
         if let Some(photo) = &self.picture {
             let (w, h) = (self.movie.width as f32, self.movie.height as f32);

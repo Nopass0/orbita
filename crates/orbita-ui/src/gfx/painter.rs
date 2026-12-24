@@ -187,6 +187,8 @@ pub struct Painter {
     batch_start: u32,
     batch_capture: bool,
     batch_cache: u32,
+    // Pointer, eased intensity. Recomputed by Ui, shared by all instances.
+    pub(crate) illumination: Option<(Vec2, f32)>,
     icon_cache: HashMap<(u16, u16), (u32, u32)>,
     /// Логический размер экрана.
     pub screen: Rect,
@@ -205,6 +207,7 @@ impl Painter {
             batch_start: 0,
             batch_capture: false,
             batch_cache: 0,
+            illumination: None,
             icon_cache: HashMap::new(),
             screen: Rect::ZERO,
         }
@@ -265,6 +268,11 @@ impl Painter {
     /// Assigns a decoded bitmap to the first static wallpaper batch.
     /// Call after `begin_cached` and before drawing other batches. The
     /// caller must change the cache key when the image content changes.
+    pub(crate) fn background_motion(&mut self, fresh: bool, fraction: Option<u16>) {
+        self.frame.fresh_background = fresh;
+        self.frame.background_fraction = fraction;
+    }
+
     pub(crate) fn bitmap_background(&mut self, image: alloc::sync::Arc<super::bitmap::BitmapWallpaper>) {
         self.frame.bitmap_background = Some(image);
     }
@@ -575,6 +583,60 @@ impl Painter {
         self.frame.instances.push(inst);
     }
 
+    /// End the preceding lens group. When a foreground such as an opaque
+    /// video frame covers the old backdrop, the next lens must sample the
+    /// new scene. No capture is submitted if the group stays empty.
+    pub(crate) fn fresh_lenses(&mut self) {
+        if self.batch_capture { self.close_batch(); }
+    }
+
+    /// Tint and refract the previously captured scene. All lenses of one
+    /// batch share the capture, then receive their sharp foregrounds.
+    pub(crate) fn lens(&mut self, rect: Rect, radius: f32, colors: [Color; 2], amount: f32) {
+        if amount <= 0.002 || rect.w.min(rect.h) < 20. {
+            self.rect(rect, radius, Paint::linear(180., colors[0], colors[1]));
+            return;
+        }
+        let strength = amount.min(1.);
+        let dev = self.map_rect(rect);
+        let Some(mut inst) = self.base(Kind::Backdrop, dev) else { return; };
+        if !self.batch_capture {
+            self.close_batch();
+            self.batch_capture = true;
+        }
+        let scale = self.cur_k().max(0.15);
+        let side = dev.w.min(dev.h);
+        let radius = (radius * scale).clamp(0., side * 0.5);
+        // A larger footprint with a superelliptic falloff turns gradually
+        // from a flat side to a corner. A pill or a circle stays circular.
+        let corner = ((0.50 - radius / side) * 1.85).clamp(0., 0.34);
+        let radius = (radius * (1. + corner)).min(side * 0.5);
+        let mut light = Vec2::new(-0.62, -0.785);
+        let mut reaction = 0.;
+        if let Some((at, intensity)) = self.illumination {
+            let delta = at.scale(self.scale).sub(dev.center());
+            let local = Vec2::new(delta.x / dev.w, delta.y / dev.h);
+            let falloff = (1. - local.length() * 1.32).max(0.);
+            reaction = falloff * (2. - falloff) * intensity;
+            light = light.add(Vec2::new(local.x + 0.08, local.y).scale(2.2 * reaction));
+            light = light.scale(1. / light.length().max(0.01));
+        }
+        let edge = (side * 0.15).clamp(2. * scale, 21. * scale);
+        let bend = (side * 0.27).min(36. * scale) * strength * (1. + 0.24 * reaction);
+        inst.radii = [radius; 4];
+        inst.grad0 = [light.x, light.y, reaction, corner];
+        inst.params[1] = 1. / (0.98 * scale).max(1.);
+        inst.params[2] = strength;
+        inst.params[3] = 12. * scale;
+        inst.color0 = [1., 1., 1., self.alpha()];
+        inst.color1 = colors[0].to_array();
+        inst.color2 = colors[1].to_array();
+        inst.extra[1] = 1. + 0.28 * strength;
+        inst.extra[2] = bend;
+        inst.extra[3] = 1. / edge;
+        self.frame.instances.push(inst);
+    }
+
     /// Стеклянная поверхность целиком: тени, размытие, заливка, шум, контур
     /// и световая кромка — в порядке, как их складывает браузер.
     pub fn glass(&mut self, r: Rect, radii: impl Into<Radii>, style: &GlassStyle, shadows: &[Shadow]) {
@@ -868,6 +930,26 @@ fn card_inside_rounded_clip(card: Rect, clip: Rect, radius: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_lenses_share_one_fresh_capture_and_empty_layers_cost_nothing() {
+        let mut p = Painter::new();
+        p.begin_frame(400, 300, 1., Color::WHITE);
+        let r = Rect::new(0., 0., 100., 100.);
+        p.lens(r, 20., [Color::TRANSPARENT; 2], 1.);
+        p.rect(r, 0., Paint::Solid(Color::BLACK));
+        p.fresh_lenses();
+        p.fresh_lenses();
+        p.lens(r, 20., [Color::TRANSPARENT; 2], 1.);
+        p.lens(r.translate(Vec2::new(110., 0.)), 20., [Color::TRANSPARENT; 2], 1.);
+        p.fresh_lenses();
+        let f = p.end_frame();
+        assert_eq!(f.batches.len(), 2);
+        assert_eq!(f.batches[0].capture, 1);
+        assert_eq!(f.batches[1].capture, 1);
+        assert_eq!(f.batches[1].start, 2);
+        assert_eq!(f.batches[1].end, 4);
+    }
 
     #[test]
     fn glass_requests_capture() {

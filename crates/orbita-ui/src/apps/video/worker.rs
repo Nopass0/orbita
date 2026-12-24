@@ -1,0 +1,225 @@
+//! The rendering thread owns the playback clock. A job owns just the
+//! immutable movie, optional codec state and requested presentation index.
+//! Dropping the ticket on close cannot access a window or the filesystem.
+use super::{Error, Movie, Picture, Player};
+use crate::system::{SystemPort, ThumbnailRequest, ThumbnailTicket};
+use alloc::boxed::Box;
+use core::task::Poll;
+
+#[derive(Default)]
+pub(super) struct Stream {
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    cursor: Option<Box<super::avc::Cursor>>,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    aac: Option<Box<super::aac::Producer>>,
+}
+
+impl Stream {
+    pub(super) fn step(&mut self, movie: &Movie, index: usize) -> Result<Option<Picture>, Error> {
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if let Some(config) = &movie.avc {
+            // Bound work between consecutive GUI polls even on one CPU.
+            // Two access units also cover the decoder's one-frame pipeline.
+            return super::avc::Cursor::step(&mut self.cursor, movie, config, index, 2);
+        }
+        movie.picture(index).map(Some)
+    }
+}
+
+/// Encoded, validated video input and exclusive ownership of one codec
+/// cursor. May be transferred to a worker. Contains no UI or volume handle.
+pub struct DecodeJob {
+    stream: Stream,
+    movie: Movie,
+    index: Option<usize>,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    audio: Option<usize>,
+    revision: u64,
+}
+
+/// One completed scheduling slice. The cursor returns even on a partial
+/// decode so a long seek can yield repeatedly without redoing earlier work.
+pub struct DecodeReply {
+    stream: Stream,
+    result: Result<Option<Picture>, Error>,
+    revision: u64,
+}
+
+impl DecodeJob {
+    /// Decode a JPEG or up to two AVC access units and an optional
+    /// batch of up to eight AAC units plus seek preroll.
+    pub fn run(mut self) -> DecodeReply {
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if let (Some(super::pcm::Sound::Aac(track)), Some(first)) = (&self.movie.audio, self.audio)
+        {
+            super::aac::Producer::advance(&mut self.stream.aac, track, &self.movie.data, first);
+        }
+        let result = if let Some(index) = self.index {
+            self.stream.step(&self.movie, index)
+        } else {
+            Ok(None)
+        };
+        DecodeReply {
+            stream: self.stream,
+            result,
+            revision: self.revision,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pipeline {
+    stream: Stream,
+    ticket: Option<Box<dyn ThumbnailTicket<DecodeReply>>>,
+    pub(super) waiting: bool,
+    pub(super) sound: bool,
+    revision: u64,
+}
+
+impl Player {
+    /// Synchronous slice for the browser and ports without a worker.
+    pub(super) fn decode(&mut self) -> Result<(), Error> {
+        let index = self.movie.at(self.position);
+        if self.picture.as_ref().is_none_or(|p| p.index != index) {
+            if let Some(picture) = self.pipeline.stream.step(&self.movie, index)? {
+                self.picture = Some(picture);
+                self.pipeline.revision = self.revision;
+                self.pipeline.waiting = false;
+            } else {
+                self.pipeline.waiting = true;
+            }
+        } else {
+            self.pipeline.waiting = false;
+        }
+        Ok(())
+    }
+
+    fn refill(&self) -> (Option<usize>, bool) {
+        if self.pipeline.sound {
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            if let Some(super::pcm::Sound::Aac(track)) = &self.movie.audio {
+                return track.request(self.position);
+            }
+        }
+        (None, false)
+    }
+
+    pub(super) fn service(&mut self, sys: &mut dyn SystemPort) -> Result<bool, Error> {
+        let index = self.movie.at(self.position);
+        self.pipeline.waiting =
+            self.picture.is_none() || self.pipeline.revision != self.revision || self.refill().1;
+        if let Some(mut ticket) = self.pipeline.ticket.take() {
+            match ticket.poll() {
+                Poll::Pending => {
+                    self.pipeline.ticket = Some(ticket);
+                    return Ok(true);
+                }
+                Poll::Ready(response) => self.accept(response)?,
+            }
+        }
+        let (audio, priming) = self.refill();
+        let missing = self.picture.as_ref().is_none_or(|p| p.index != index);
+        if !missing {
+            self.pipeline.waiting = priming;
+            self.pipeline.revision = self.revision;
+            if audio.is_none() {
+                return Ok(false);
+            }
+        } else {
+            self.pipeline.waiting |= priming;
+        }
+        let mut request = Some(DecodeJob {
+            stream: core::mem::take(&mut self.pipeline.stream),
+            movie: self.movie.clone(),
+            index: missing.then_some(index),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            audio,
+            revision: self.revision,
+        });
+        match sys.video(&mut request) {
+            ThumbnailRequest::Ready(reply) => {
+                self.accept(reply)?;
+                Ok(self
+                    .picture
+                    .as_ref()
+                    .is_none_or(|frame| frame.index != index)
+                    || self.refill().0.is_some())
+            }
+            ThumbnailRequest::Pending(ticket) => {
+                self.pipeline.ticket = Some(ticket);
+                Ok(true)
+            }
+            ThumbnailRequest::Busy => {
+                if let Some(job) = request {
+                    self.pipeline.stream = job.stream;
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    fn accept(&mut self, response: Option<DecodeReply>) -> Result<(), Error> {
+        let reply = response.ok_or(Error::Frame)?;
+        // A drag can supersede a pending seek. Retain the reference pictures,
+        // but do not present a stale result or abort a newer valid seek.
+        if reply.revision == self.revision {
+            if let Some(picture) = reply.result? {
+                self.picture = Some(picture);
+                self.pipeline.revision = reply.revision;
+                self.pipeline.waiting = false;
+            }
+            self.pipeline.waiting |= self.refill().1;
+            if self
+                .picture
+                .as_ref()
+                .is_some_and(|p| p.index == self.movie.at(self.position))
+            {
+                self.pipeline.waiting = self.refill().1;
+            }
+            self.pipeline.stream = reply.stream;
+        } else if reply.result.is_ok() {
+            self.pipeline.stream = reply.stream;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::NullSystem;
+    use alloc::borrow::Cow;
+
+    #[test]
+    fn retiring_a_seek_drops_an_old_picture_and_keeps_the_clock_frozen() {
+        struct Delayed(Option<DecodeReply>, bool);
+        impl ThumbnailTicket<DecodeReply> for Delayed {
+            fn poll(&mut self) -> Poll<Option<DecodeReply>> {
+                if core::mem::replace(&mut self.1, false) {
+                    return Poll::Pending;
+                }
+                Poll::Ready(self.0.take())
+            }
+        }
+        let movie = Movie::parse(Cow::Borrowed(super::super::avi::DEMO)).unwrap();
+        let mut p = Player::new(movie);
+        let job = DecodeJob {
+            stream: Stream::default(),
+            movie: p.movie.clone(),
+            index: Some(0),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            audio: None,
+            revision: 0,
+        };
+        p.pipeline.ticket = Some(Box::new(Delayed(Some(job.run()), true)));
+        p.tick(1., false);
+        p.seek(2.);
+        assert!(p.service(&mut NullSystem).unwrap());
+        p.tick(30., false);
+        assert_eq!(p.position, 2.);
+        assert!(!p.service(&mut NullSystem).unwrap());
+        assert_eq!(p.picture.as_ref().unwrap().index, 24);
+        p.tick(30.5, false);
+        assert_eq!(p.position, 2.5);
+    }
+}

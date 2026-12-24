@@ -53,8 +53,20 @@ pub fn clock_text(c: Option<WallClock>, uptime: f64) -> String {
 
 /// Choose ink from the actual image below the caption, including user wallpapers.
 pub(super) fn wallpaper_ink(ui: &crate::ui::Ui, r: Rect) -> (Color,Color) {
-    let light = ui.p.frame().bitmap_background.as_ref()
-        .map_or(ui.theme.mode == ThemeMode::Light, |image| image.label_luma(ui.screen(), r) > 148);
+    let (light, _) = wallpaper_light(ui, r);
+    caption_colors(light)
+}
+
+fn wallpaper_light(ui: &crate::ui::Ui, r: Rect) -> (bool, u8) {
+    if let Some(image) = &ui.p.frame().bitmap_background {
+        let (mean, range) = image.label_luma(ui.screen(), r);
+        (mean > 148, range)
+    } else {
+        (ui.theme.mode == ThemeMode::Light, 0)
+    }
+}
+
+fn caption_colors(light: bool) -> (Color, Color) {
     if light {
         (Color::rgb_hex(0x061736), Color::hex(0xFFFFFF88))
     } else {
@@ -63,8 +75,26 @@ pub(super) fn wallpaper_ink(ui: &crate::ui::Ui, r: Rect) -> (Color,Color) {
 }
 
 pub(super) fn wallpaper_label(ui: &mut crate::ui::Ui, r: Rect, style: &crate::tokens::TextStyle, value: &str) {
-    let (foreground, shadow) = wallpaper_ink(ui, r);
-    ui.p.text_in(r.translate(Vec2::new(0.,1.)), style, value, shadow, 0.5);
+    let (light, range) = wallpaper_light(ui, r);
+    label_on(ui, r, style, value, light, range);
+}
+
+pub(super) fn uniform_label(ui: &mut crate::ui::Ui, r: Rect, style: &crate::tokens::TextStyle, value: &str, light: bool) {
+    // Keep one ink across the grid. Give glyphs a local keyline if the
+    // opposite end of a diagonal wallpaper is too dark for that ink.
+    let (sample,range) = wallpaper_light(ui,r);
+    label_on(ui,r,style,value,light,if sample != light { 255 } else { range });
+}
+
+fn label_on(ui: &mut crate::ui::Ui, r: Rect, style: &crate::tokens::TextStyle, value: &str, light: bool, range: u8) {
+    let (foreground, shadow) = caption_colors(light);
+    // A thin outline only when a sharp wallpaper edge crosses the caption.
+    if range >= 68 {
+        for (x, y) in [(-1., 0.), (0., -1.), (1., 0.)] {
+            ui.p.text_in(r.translate(Vec2::new(x, y)), style, value, shadow.fade(0.78), 0.5);
+        }
+    }
+    ui.p.text_in(r.translate(Vec2::new(0., 1.)), style, value, shadow, 0.5);
     ui.p.text_in(r, style, value, foreground, 0.5);
 }
 
@@ -359,7 +389,7 @@ pub fn topbar(d: &mut Desktop) {
     };
     let cw = d.ui.p.measure(&text::LABEL_MD,&clock)+18.;
     let clock_x = if bottom { rx-cw } else { (screen.x+(screen.w-cw)*0.5).min(rx-cw) };
-    if clock_x >= screen.x+115. {
+    if clock_x >= screen.x+115. && (bottom || !d.ui.root_active()) {
         let cr = Rect::new(clock_x,cy,cw,30.);
         if chip(d,id("tb-clock"),cr,d.calendar).clicked {
             d.calendar = rtc.is_some() && !d.calendar;
@@ -729,7 +759,7 @@ pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
     use crate::apps::icon_pack;
     if e.arg.is_none() {
         crate::apps::draw_app_icon(&mut d.ui, e.kind, r, false);
-    } else if d.ui.look.icon_style == 1 || !icon_pack::stock(&mut d.ui, e.key(), r) {
+    } else if !icon_pack::stock(&mut d.ui, e.key(), r) {
         icon_pack::accent(&mut d.ui, r, e.glyph);
     }
 }
@@ -762,7 +792,7 @@ pub fn launcher(d: &mut Desktop) {
     let max_h = (screen.h-top-foot).max(176.);
     let rows = d.skin.launcher.len().div_ceil(cols) as f32;
     let icon = if list { 38. } else {
-        style.launcher_icon.min(cell_w - 24.).min(((max_h-150.)/rows-58.).max(42.))
+        (style.launcher_icon * d.ui.app_icons.scale.unwrap_or(1.)).min(cell_w - 24.).min(((max_h-150.)/rows-58.).max(42.))
     };
     let cell_h = if list { 62. } else { icon + 58. };
     let panel_h = max_h.min(150. + rows*cell_h);
@@ -1055,6 +1085,7 @@ pub fn toasts(d: &mut Desktop) {
     let mut drawn=false;
     let ids: Vec<u64> = d.toasts.clone();
     let mut expired = Vec::new();
+    let options=d.center_layout.notices();
     for tid in ids.iter().rev() {
         let Some(n) = d.notices.iter().find(|n| n.id == *tid).cloned() else {
             expired.push(*tid);
@@ -1096,12 +1127,17 @@ pub fn toasts(d: &mut Desktop) {
         let style = d.ui.menu_style();
         let sh = d.ui.menu_shadow();
         d.ui.p.glass(r, radius::XL, &style, &sh);
-        status_badge(&mut d.ui, Rect::new(r.x + 12.0, r.y + 16.0, 40.0, 40.0), n.status, n.icon);
-        let tx = r.x + 64.0;
-        d.ui.p.text_in(Rect::new(tx, r.y + 14.0, r.w - 120.0, 20.0), &text::TITLE_SM.with_face(crate::gfx::text::Face::Sans600), &n.title, t.ink, 0.0);
+        let tx = if options.badges {
+            let icon = Rect::new(r.x + 12.0, r.y + 16.0, 40.0, 40.0);
+            if let Some(kind)=n.sender {
+                crate::apps::draw_app_icon(&mut d.ui,kind,icon,false);
+            } else {status_badge(&mut d.ui, icon, n.status, n.icon);}
+            r.x+64.
+        } else {r.x+15.};
+        d.ui.p.text_in(Rect::new(tx,r.y + 14.0, r.right()-tx-56., 20.0), &text::TITLE_SM.with_face(crate::gfx::text::Face::Sans600), options.title(&n,d.settings.language), t.ink, 0.0);
         let badge = n.progress.map(|percent| if n.indeterminate { String::from("…") } else { format!("{percent}%") });
-        d.ui.p.text(Vec2::new(r.right() - 56.0, r.y + 16.0), &text::LABEL_SM, badge.as_deref().unwrap_or(d.settings.language.text("сейчас","now")), t.ink_muted);
-        d.ui.p.text_in(Rect::new(tx, r.y + 36.0, r.w - 80.0, 18.0), &text::BODY_SM, &n.text, t.ink_muted, 0.0);
+        d.ui.p.text(Vec2::new(r.right() - 56.0, r.y + 16.0), &text::LABEL_SM, badge.as_deref().unwrap_or(if options.time {d.settings.language.text("сейчас","now")} else {""}), t.ink_muted);
+        d.ui.p.text_in(Rect::new(tx, r.y + 36.0, r.right()-tx-16., 18.0), &text::BODY_SM, options.message(&n,d.settings.language), t.ink_muted, 0.0);
         // Полоса оставшегося времени.
         let left = 1.0 - math::clamp((age / TOAST_LIFE) as f32, 0.0, 1.0);
         if let Some(percent) = n.progress {

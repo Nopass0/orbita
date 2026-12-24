@@ -50,6 +50,7 @@ use orbita_std::println;
 mod monitors;
 mod raster;
 mod thumbnails;
+mod accounts;
 mod playback;
 mod devices;
 use orbita_ui::gfx::soft::SoftRenderer;
@@ -82,6 +83,8 @@ pub(crate) struct KernelRefs {
 /// [`SystemPort`] ядра: shell, файлы, сеть, часы RTC.
 struct KernelPort {
     devices: devices::PlatformDevices,
+    debug_usb: Option<orbita_hw::xhci_debug::SerialPort>,
+    next_report: u64,
     k: KernelRefs,
     clock: orbita_ui::system::DisplayClock,
     runtime: ShellRuntime,
@@ -110,6 +113,75 @@ impl ShellOutput for Collect {
 }
 
 impl SystemPort for KernelPort {
+    fn account_store(&mut self, _: accounts::Authority) -> accounts::Storage {
+        self.read_accounts()
+    }
+
+    fn account_commit(&mut self, _: accounts::Authority, bytes: &[u8]) -> bool {
+        self.write_accounts(bytes)
+    }
+
+    fn account_identity(&mut self, _: accounts::Authority, change: accounts::Identity<'_>) -> bool {
+        self.select_account(change)
+    }
+
+    fn account_switch_allowed(&self) -> bool { crate::abi::account_switch_allowed() }
+
+    fn ui_action(&mut self) -> Option<(String, Vec<String>)> {
+        // SAFETY: only the GUI owns the session between shell evaluations.
+        unsafe { (*self.k.env).take_ui_action() }
+    }
+
+    fn account_request(&mut self) -> Option<String> {
+        // SAFETY: only the GUI thread drains commands from this environment.
+        unsafe { (*self.k.env).take_account_request() }
+    }
+
+    fn account_job(&mut self, task: accounts::Task) -> orbita_ui::system::ThumbnailRequest<accounts::Answer> {
+        thumbnails::schedule("account", || Some(task), accounts::Task::run)
+    }
+
+    fn random_bytes(&self, bytes: &mut [u8]) -> bool {
+        #[cfg(target_os = "uefi")]
+        { getrandom::getrandom(bytes).is_ok() }
+        #[cfg(not(target_os = "uefi"))]
+        { let _ = bytes; false }
+    }
+
+    fn debug_usb(&mut self,sample:Option<orbita_ui::system::DebugSample>) -> orbita_ui::system::DebugUsb {
+        use orbita_hw::xhci_debug::Link;
+        use orbita_ui::system::DebugUsb;
+        let Some(port)=&mut self.debug_usb else {return DebugUsb::Missing};
+        let Some(sample)=sample else {
+            if port.link()!=Link::Off {port.stop();}
+            self.next_report=0;
+            return DebugUsb::Off;
+        };
+        // SAFETY: the GUI has exclusive access to the session environment.
+        if !unsafe{(*self.k.env).can_administer()} {
+            port.stop();
+            return DebugUsb::Denied;
+        }
+        let old=port.link();
+        if old==Link::Off {port.start(sample.ms);}
+        let link=port.poll(sample.ms);
+        if link!=old {println!("Orbita OS: USB diagnostics {:?} {:?}",link,port.error());}
+        match link {
+            Link::Starting=>DebugUsb::Connecting,
+            Link::Ready=>{
+                if port.writable() && sample.ms>=self.next_report {
+                    let record=format!("ORB/1 t={} fps={} ui_us={} render_us={}\r\n",
+                        sample.ms,sample.fps,sample.ui_us,sample.render_us);
+                    if port.try_send(record.as_bytes(),sample.ms) {self.next_report=sample.ms.saturating_add(1000);}
+                }
+                DebugUsb::Online(port.sent())
+            }
+            Link::Failed=>DebugUsb::Failed,
+            Link::Unplugged=>DebugUsb::Disconnected,
+            Link::Off=>DebugUsb::Off,
+        }
+    }
+
     fn devices(&mut self, ms: u64) -> orbita_mobile::Devices {
         self.devices.poll(ms)
     }
@@ -168,6 +240,10 @@ impl SystemPort for KernelPort {
         use orbita_fs::diskfs::manual_packages::ManualPackageStore;
         if cfg!(feature = "live-usb") { return None; }
         let name = orbita_shell::interactive_install(line)?;
+        // SAFETY: this synchronous check does not outlive the GUI borrow.
+        if !unsafe { (*self.k.env).can_administer() } {
+            return Some(Err(String::from("pkg: administrator required")));
+        }
         // SAFETY: KernelRefs belong to the GUI thread. No alias escapes the call.
         let (fs, disk, _) = unsafe { &mut *self.k.disk }.as_mut()?;
         let mut start = || {
@@ -208,6 +284,11 @@ impl SystemPort for KernelPort {
     fn install_file(&mut self, bytes: Vec<u8>) -> Result<String,String> {
         use orbita_fs::diskfs::manual_packages::{ManualPackageStore,PackageName};
         if cfg!(feature = "live-usb") { return Err("Live USB".into()); }
+        // Apply the same rule to direct downloads and local packages.
+        // SAFETY: no mutable environment borrow during this GUI call.
+        if !unsafe { (*self.k.env).can_administer() } {
+            return Err(String::from("pkg: administrator required"));
+        }
         let (name,_) = self.inspect_package(&bytes)?;
         let key = PackageName::parse(&name).ok_or("Invalid package name")?;
         // SAFETY: the desktop owns the volume throughout this synchronous handoff.
@@ -270,6 +351,33 @@ impl SystemPort for KernelPort {
         thumbnails::schedule("photo", || task.snapshot(self), |work| work.run())
     }
 
+    fn video(&mut self, job: &mut Option<orbita_ui::apps::video::DecodeJob>)
+        -> orbita_ui::system::ThumbnailRequest<orbita_ui::apps::video::DecodeReply>
+    {
+        // A busy AP may reject submission after the snapshot was taken.
+        // Return the cursor (including reference frames) instead of decoding
+        // it again on the GUI CPU or restarting a long seek from an IDR.
+        let mut parked = None;
+        let result = thumbnails::schedule(
+            "video",
+            || {
+                let slot = alloc::sync::Arc::new(spin::Mutex::new(job.take()));
+                parked = Some(slot.clone());
+                Some(slot)
+            },
+            |slot| {
+                let work = slot.lock().take()?;
+                Some(work.run())
+            },
+        );
+        if matches!(result, orbita_ui::system::ThumbnailRequest::Busy) {
+            if let Some(slot) = parked {
+                *job = slot.lock().take();
+            }
+        }
+        result
+    }
+
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
         let fs = unsafe { &mut *self.k.fs };
         let listing = fs.list_path(path).map_err(|e| format!("{e:?}"))?;
@@ -328,6 +436,21 @@ impl SystemPort for KernelPort {
         let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
         let dns = crate::hosts::fetch_dns(fs);
         net.fetch_start(url, dns).map_err(String::from)
+    }
+
+    fn http_resource(&mut self, url: &str, document: &str) -> Result<u64, String> {
+        // SAFETY: same single-owner network access as the navigation path.
+        let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
+        let dns = crate::hosts::fetch_dns(fs);
+        net.fetch_resource(url, document, dns).map_err(String::from)
+    }
+
+    fn web_job(&mut self, run: Box<dyn FnOnce(bool) + Send>) -> orbita_ui::system::ThumbnailRequest<()> {
+        let worker = orbita_arch_x86_64::smp_ap::online_workers() != 0;
+        thumbnails::schedule("web", || Some(run), move |run| {
+            run(worker);
+            Some(())
+        })
     }
 
     fn http_poll(&mut self, ticket: u64) -> Result<orbita_ui::system::HttpProgress, String> {
@@ -884,7 +1007,7 @@ impl KeyDecoder {
         if let Some(k) = key {
             keys.push(KeyEvent { key: k, down, mods });
         }
-        if !down || mods.ctrl || mods.alt || ext {
+        if !down || mods.ctrl || mods.alt || mods.logo || ext {
             return;
         }
         if let Some(ch) = external.active().and_then(|candidate| candidate.text_for_set1(code, mods.shift)) {
@@ -957,6 +1080,7 @@ fn service_network(
 /// Запускает графический рабочий стол. Не возвращается.
 pub(crate) fn run(
     k: KernelRefs,
+    debug_usb: Option<orbita_hw::xhci_debug::SerialPort>,
     output: Option<orbita_hw::audio::ac97::Ac97>,
     serial: Option<orbita_hw::virtio_serial::Serial>,
     battery: Option<orbita_mobile::Battery>,
@@ -1006,7 +1130,7 @@ pub(crate) fn run(
         renderer: String::from("программный (CPU)"),
         hostname: String::from("orbita"),
     };
-    let port = KernelPort { k, devices: devices::PlatformDevices::new(serial, battery), clock: Default::default(), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
+    let port = KernelPort { k, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery), clock: Default::default(), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
     unsafe {
         seed_home(&mut *k.fs);
         let env = &mut *k.env;
@@ -1260,7 +1384,7 @@ pub(crate) fn run(
             next_writeback = now() + 0.50;
             // SAFETY: no shell, UI, or package store holds either borrow here.
             if let Some((fs, disk, _)) = unsafe { (*k.disk).as_mut() } {
-                let report = fs.poll_mirror(disk, unsafe { &*k.fs }, 8);
+                let report = fs.poll_desktop_mirror(disk, unsafe { &mut *k.fs }, 8);
                 changed += report.saved + report.removed;
                 deferred += report.failed;
                 if report.pending {
@@ -1359,9 +1483,9 @@ pub(crate) fn run(
             keyboard_pointer.apply(&mut input);
         }
         #[cfg(feature = "screenshot-notice-open-pilot")]
-        if viewer.route(&input, framebuffer, &mut back) { continue; }
+        if !desktop.sign_in_active() && viewer.route(&input, framebuffer, &mut back) { continue; }
         #[cfg(feature = "screenshot-preview")]
-        if gpu.is_none() && logged_first && screenshot.route(
+        if !desktop.sign_in_active() && gpu.is_none() && logged_first && screenshot.route(
             &mut input, framebuffer, &mut back,
             |clean_input, fb, scene| {
                 desktop.frame_without_cursor(clean_input);
@@ -1428,7 +1552,9 @@ pub(crate) fn run(
         if gpu.is_some() && !logged_first && desktop.settings.look.animations {
             desktop.intro_start = Some(input.time);
         }
+        let protected = desktop.sign_in_active();
         desktop.frame(&input);
+        if protected || desktop.sign_in_active() { input.clear_sign_in_input(); }
         animating = desktop.animating();
         #[cfg(feature = "screenshot-notice-pilot")]
         if let Some(key) = screenshot_notice_pending.take() {

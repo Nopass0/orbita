@@ -1,0 +1,168 @@
+// The only data crossing the boundary is UTF-8 in private linear memory.
+// The optional module callback yields to the tab for a web resource.
+// No file APIs, process bindings or quickjs-libc.
+#include "quickjs.h"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define EXPORT(name) __attribute__((export_name(#name)))
+static const uint8_t bootstrap[] = {
+#include "browser.inc"
+};
+#define CAPACITY (512u * 1024u)
+static char message[CAPACITY + 1];
+static JSRuntime *runtime;
+static JSContext *context;
+static const char *result;
+static size_t result_len;
+#define URL_MAX_BYTES 2048
+static char script_url[URL_MAX_BYTES + 1] = "page.js";
+
+#define WEB(name) __attribute__((import_module("orbita"), import_name(#name)))
+WEB(resolve) int resolve_module(const char *base, int base_len,
+                              const char *name, int name_len,
+                              char *dst, int capacity);
+WEB(request) int request_module(const char *name, int length);
+WEB(receive) int receive_module(char *dst, int length,
+                              char *url, int url_capacity);
+
+static char *normalize(JSContext *ctx, const char *base, const char *name, void *opaque) {
+    if (base && name) {
+        char url[URL_MAX_BYTES + 1];
+        int n = resolve_module(base, strlen(base), name, strlen(name),
+                               url, URL_MAX_BYTES);
+        if (n > 0 && n <= URL_MAX_BYTES)
+            return js_strndup(ctx, url, n);
+    }
+    JS_ThrowTypeError(ctx, "Unresolvable module specifier");
+    return NULL;
+}
+
+// Compile before evaluating so import.meta.url is visible from the first line.
+// Only the bundled DOM uses QuickJS bytecode. Network modules are UTF-8 text.
+static JSValue compile_module(JSContext *ctx, const char *source, size_t length, const char *url) {
+    JSValue value = JS_Eval(ctx, source, length, url,
+                            JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (JS_IsException(value)) return value;
+    JSValue meta = JS_GetImportMeta(ctx, JS_VALUE_GET_PTR(value));
+    if (JS_IsException(meta) ||
+        JS_DefinePropertyValueStr(ctx, meta, "url", JS_NewString(ctx, url), JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, meta);
+        JS_FreeValue(ctx, value);
+        return JS_EXCEPTION;
+    }
+    JS_FreeValue(ctx, meta);
+    return value;
+}
+
+static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque) {
+    // request_module suspends the Wasm invocation. The browser may return
+    // UTF-8 or a refusal. Never recursively block a worker waiting for I/O.
+    int n = request_module(name, strlen(name));
+    if (n < 0 || n > CAPACITY) {
+        JS_ThrowTypeError(ctx, "Cannot load module");
+        return NULL;
+    }
+    char *source = js_malloc(ctx, (size_t)n + 1);
+    if (!source) return NULL;
+    char url[URL_MAX_BYTES + 1];
+    int length = receive_module(source, n, url, URL_MAX_BYTES);
+    if (length <= 0 || length > URL_MAX_BYTES) {
+        js_free(ctx, source);
+        JS_ThrowTypeError(ctx, "No module source");
+        return NULL;
+    }
+    source[n] = 0;
+    url[length] = 0;
+    JSValue value = compile_module(ctx, source, n, url);
+    js_free(ctx, source);
+    if (JS_IsException(value)) return NULL;
+    JSModuleDef *m = JS_VALUE_GET_PTR(value);
+    // The runtime's module table already owns a reference.
+    JS_FreeValue(ctx, value);
+    return m;
+}
+
+EXPORT(input)
+uintptr_t input(void) { return (uintptr_t)message; }
+
+EXPORT(output)
+uintptr_t output(void) { return (uintptr_t)result; }
+
+EXPORT(size)
+uint32_t size(void) { return result_len; }
+
+static int copy_value(JSValue value, int status) {
+    result = JS_ToCStringLen(context, &result_len, value);
+    JS_FreeValue(context, value);
+    if (!result || result_len > CAPACITY) {
+        result_len = 0;
+        return -1;
+    }
+    return status;
+}
+
+EXPORT(evaluate)
+int evaluate(uint32_t length, int mode) {
+    if (length > CAPACITY)
+        return -1;
+    if (!runtime) {
+        runtime = JS_NewRuntime();
+        if (!runtime) return -1;
+        JS_SetMemoryLimit(runtime, 8 * 1024 * 1024);
+        JS_SetMaxStackSize(runtime, 384 * 1024);
+        JS_SetModuleLoaderFunc(runtime, normalize, load_module, NULL);
+        context = JS_NewContext(runtime);
+        if (!context) return -1;
+    }
+    if (result) JS_FreeCString(context, result);
+    result = NULL;
+    result_len = 0;
+    message[length] = 0;
+    int return_value = mode & 1;
+    JSValue value;
+    if (mode == 5) {
+        if (length > URL_MAX_BYTES) return -1;
+        if (length) memcpy(script_url, message, length + 1);
+        else strcpy(script_url, "page.js");
+        return 0;
+    } else if (mode == 2) {
+        value = compile_module(context, message, length, script_url);
+        if (!JS_IsException(value)) value = JS_EvalFunction(context, value);
+    } else if (mode == 3) {
+        if (length) return -1;
+        return_value = 0;
+        value = JS_ReadObject(context, bootstrap, sizeof(bootstrap), JS_READ_OBJ_BYTECODE);
+        if (!JS_IsException(value)) value = JS_EvalFunction(context, value);
+    } else if (mode == 4) {
+        JSValue payload = JS_ParseJSON(context, message, length, "event.json");
+        if (JS_IsException(payload)) return copy_value(JS_GetException(context), 1);
+        JSValue global = JS_GetGlobalObject(context);
+        JSValue bridge = JS_GetPropertyStr(context, global, "__orbita");
+        JSValue dispatch = JS_GetPropertyStr(context, bridge, "dispatch");
+        value = JS_Call(context, dispatch, bridge, 1, &payload);
+        JS_FreeValue(context, dispatch);
+        JS_FreeValue(context, bridge);
+        JS_FreeValue(context, global);
+        JS_FreeValue(context, payload);
+    } else {
+        value = JS_Eval(context, message, length, script_url, JS_EVAL_TYPE_GLOBAL);
+    }
+    if (JS_IsException(value)) {
+        return copy_value(JS_GetException(context), 1);
+    }
+    if (!return_value) {
+        JS_FreeValue(context, value);
+        value = JS_UNDEFINED;
+    }
+    JSContext *job_context = NULL;
+    int more;
+    while ((more = JS_ExecutePendingJob(runtime, &job_context)) > 0) {}
+    if (more < 0) {
+        JS_FreeValue(context, value);
+        return copy_value(JS_GetException(context), 1);
+    }
+    if (return_value) return copy_value(value, 0);
+    return 0;
+}

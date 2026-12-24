@@ -1,11 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#456CFF" data-night="#313338"/><stop offset="1" stop-color="#4031D8" data-night="#18191D"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#427DFF" data-night="#233050"/><stop offset="1" stop-color="#3723DD" data-night="#0D0A27"/></linearGradient>
+    <radialGradient id="planet" cx=".32" cy=".2" r=".86">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#C1F4FF"/>
+      <stop offset="0.500" stop-color="#98EBFF" data-night="#61BAFC"/>
+      <stop offset="1.000" stop-color="#A29CFD" data-night="#6451E5"/>
+    </radialGradient>
+    <linearGradient id="orbit" x2="1" y2="0">
+      <stop offset="0.000" stop-color="#ACB9FF" data-night="#8DBCFA"/>
+      <stop offset="0.500" stop-color="#FFFFFF" data-night="#E2F7FF"/>
+      <stop offset="1.000" stop-color="#CBEFFF" data-night="#A595FF"/>
+    </linearGradient>
+    <linearGradient id="moon" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFF385" data-night="#FFE8AA"/>
+      <stop offset="1.000" stop-color="#FFA221" data-night="#FF7E39"/>
+    </linearGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <g transform="rotate(-31 64 64)">
-    <circle fill="#FFFFFF" data-night="#A0B2FF" cx="64" cy="64" r="32"/>
-    <path fill="none" stroke="#91FBFF" data-night="#3B8DFF" stroke-width="6" d="M99 50c13 3 20 8 20 14 0 11-25 19-55 19S9 75 9 64q0-9 20-14"/>
-    <circle cx="103" cy="78" r="7" fill="#FFFFFF" data-night="#50F3FC"/>
+  <g transform="rotate(-30 64 64)">
+    <ellipse cx="64" cy="64" rx="53" ry="15.7" fill="none" stroke="url(#orbit)" stroke-width="5"/>
+    <circle cx="64" cy="64" r="35" fill="url(#planet)" stroke="#E7E7FF" data-night="#C7EEFF" stroke-width="1.2"/>
+    <path d="M14 69C32 89 101 85 116 60" stroke="#122B87" data-night="#0A0D49" stroke-opacity=".18" stroke-width="7" fill="none"/>
+    <path d="M11 64a53 15.7 0 0 0 106 0" fill="none" stroke="url(#orbit)" stroke-width="5"/>
+    <circle cx="107" cy="73" r="7" fill="url(#moon)"/>
   </g>
 </svg>

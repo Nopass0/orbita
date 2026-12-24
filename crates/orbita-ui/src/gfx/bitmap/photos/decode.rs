@@ -36,6 +36,10 @@ pub(super) fn raw(w: usize, h: usize, data: &[u8], channels: usize) -> Option<Bi
 }
 
 pub(super) fn png(bytes: &[u8]) -> Option<Source> {
+    png_limited(bytes, MAX_PIXELS)
+}
+
+fn png_limited(bytes: &[u8], limit: usize) -> Option<Source> {
     let mut decoder = ai_png::Decoder::new_with_limits(
         Cursor::new(bytes),
         ai_png::Limits {
@@ -47,7 +51,7 @@ pub(super) fn png(bytes: &[u8]) -> Option<Source> {
     decoder.set_transformations(ai_png::Transformations::normalize_to_color8());
     let info = decoder.read_header_info().ok()?;
     let (w, h) = (info.width as usize, info.height as usize);
-    let n = area(w, h)?;
+    let n = area(w, h).filter(|&n| n <= limit)?;
     let mut r = decoder.read_info().ok()?;
     let camera = r
         .info()
@@ -71,7 +75,7 @@ pub(super) fn png(bytes: &[u8]) -> Option<Source> {
     Some((raw(w, h, &pixels, channels)?, camera, "PNG"))
 }
 
-fn jpeg(bytes: &[u8]) -> Option<Source> {
+fn jpeg(bytes: &[u8], limit: usize) -> Option<Source> {
     use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     let options = DecoderOptions::default()
         .set_max_width(8192)
@@ -82,7 +86,7 @@ fn jpeg(bytes: &[u8]) -> Option<Source> {
     decoder.decode_headers().ok()?;
     let info = decoder.info()?;
     let (w, h) = (info.width as usize, info.height as usize);
-    let n = area(w, h)?;
+    let n = area(w, h).filter(|&n| n <= limit)?;
     let camera = decoder.exif().map(|x| exif::parse(x)).unwrap_or_default();
     let data = decoder.decode().ok()?;
     if data.len() != n * 3 && data.len() != n {
@@ -91,11 +95,12 @@ fn jpeg(bytes: &[u8]) -> Option<Source> {
     Some((raw(w, h, &data, data.len() / n)?, camera, "JPEG"))
 }
 
-fn webp(bytes: &[u8]) -> Option<Source> {
+fn webp(bytes: &[u8], limit: usize) -> Option<Source> {
     let mut decoder = ai_image_webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
     let (w, h) = decoder.dimensions();
     let (w, h) = (w as usize, h as usize);
-    let n = area(w, h)?;
+    let n = area(w, h).filter(|&n| n <= limit)?;
+    if !super::animation::webp_layout(bytes,w,h) {return None;}
     let channels = if decoder.has_alpha() { 4 } else { 3 };
     if decoder.output_buffer_size()? != n * channels {
         return None;
@@ -107,22 +112,22 @@ fn webp(bytes: &[u8]) -> Option<Source> {
         .flatten()
         .map(|d| exif::parse(&d))
         .unwrap_or_default();
-    decoder.set_memory_limit(MAX_PIXELS * 4);
+    decoder.set_memory_limit(limit * 4);
     let mut pixels = vec![0; n * channels];
     decoder.read_image(&mut pixels).ok()?;
     Some((raw(w, h, &pixels, channels)?, camera, "WebP"))
 }
 
-fn gif(bytes: &[u8]) -> Option<BitmapWallpaper> {
+fn gif(bytes: &[u8], limit: usize) -> Option<BitmapWallpaper> {
     let mut options = ai_gif::DecodeOptions::new();
     options.set_color_output(ai_gif::ColorOutput::RGBA);
     options.set_memory_limit(ai_gif::MemoryLimit::Bytes(core::num::NonZeroU64::new(
-        (MAX_PIXELS * 4) as u64,
+        (limit * 4) as u64,
     )?));
     options.check_frame_consistency(true);
     let mut r = options.read_info(Cursor::new(bytes)).ok()?;
     let (w, h) = (r.width() as usize, r.height() as usize);
-    let n = area(w, h)?;
+    let n = area(w, h).filter(|&n| n <= limit)?;
     let frame = r.read_next_frame().ok()??;
     let (x, y) = (frame.left as usize, frame.top as usize);
     let (a, b) = (frame.width as usize, frame.height as usize);
@@ -148,19 +153,29 @@ fn qoi(bytes: &[u8]) -> Option<BitmapWallpaper> {
     raw(w, h, &pixels, header.channels.as_u8() as usize)
 }
 
+pub(super) fn web(data: &[u8], limit: usize) -> Option<Source> {
+    source_limited(data, false, limit.min(MAX_PIXELS), false)
+}
+
 pub(super) fn source(data: &[u8], tga: bool) -> Option<Source> {
+    source_limited(data, tga, MAX_PIXELS, true)
+}
+
+fn source_limited(data: &[u8], tga: bool, limit: usize, local: bool) -> Option<Source> {
     use super::legacy;
-    if data.is_empty() || data.len() > super::MAX_FILE {
+    if data.is_empty() || data.len() > super::MAX_FILE || limit == 0 {
         return None;
     }
     let (img, format) = if data.starts_with(b"\xff\xd8") {
-        return jpeg(data);
+        return jpeg(data, limit);
     } else if data.starts_with(super::super::SIGNATURE) {
-        return png(data);
+        return png_limited(data, limit);
     } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-        return webp(data);
+        return webp(data, limit);
     } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        (gif(data)?, "GIF")
+        (gif(data, limit)?, "GIF")
+    } else if !local {
+        return None;
     } else if data.starts_with(b"qoif") {
         (qoi(data)?, "QOI")
     } else if data.starts_with(b"BM") {

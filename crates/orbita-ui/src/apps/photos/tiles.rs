@@ -1,0 +1,309 @@
+//! Virtualized media grid. Only visible cards are requested. Album changes
+//! and repeated seeks can retire an old thumbnail ticket without blocking.
+use super::{Photos, album::Scope};
+use crate::{
+    anim::Ease,
+    apps::AppCx,
+    color::Color,
+    geom::{Rect, Vec2},
+    gfx::Paint,
+    icons::Icon,
+    tokens::{motion, text},
+    ui::{CursorKind, id2},
+};
+use alloc::format;
+
+impl Photos {
+    pub(super) fn grid(&mut self, cx: &mut AppCx, body: Rect) {
+        let d = cx.ui.views.photos;
+        let compact = cx.ui.touch || body.w < d.sidebar + 486. || body.h < 242.;
+        let (content, tabs) = if compact {
+            let tabs = (d.tap + 29.).min((body.h - 102.).max(0.));
+            body.split_bottom(if tabs >= 46. { tabs } else { 0. })
+        } else {
+            let (rail, content) = body.split_left(d.sidebar);
+            self.library_rail(cx, rail);
+            (content, Rect::default())
+        };
+        let height = (d.tap + if compact { 32. } else { 34. })
+            .min(content.h * 0.43)
+            .max(43.);
+        let (header, viewport) = content.split_top(height);
+        self.library_header(cx, header, compact);
+        if self.browse.albums {
+            self.albums_view(cx, viewport);
+        } else if self.album.grid.is_empty() {
+            self.library_empty(cx, viewport);
+        } else {
+            self.media_tiles(cx, viewport, compact);
+        }
+        if !tabs.is_empty() {
+            cx.ui.p.fresh_lenses();
+            self.library_tabs(cx, tabs);
+        }
+    }
+
+    fn library_empty(&self, cx: &mut AppCx, area: Rect) {
+        let l = cx.settings.language;
+        let t = cx.ui.theme;
+        let (glyph, label) = if !self.album.query.is_empty() {
+            (Icon::ISearch, l.text("Ничего не найдено", "No results"))
+        } else {
+            match &self.album.scope {
+                Scope::Stars => (
+                    Icon::IHeart,
+                    l.text("Пока нет избранного", "No favorites yet"),
+                ),
+                Scope::Videos => (Icon::IFilmstrip, l.text("Пока нет видео", "No videos yet")),
+                Scope::Photos => (Icon::IImage, l.text("Пока нет снимков", "No photos yet")),
+                Scope::Album(_) => (Icon::IBook, l.text("Альбом пуст", "Empty album")),
+                Scope::All => (
+                    Icon::IGrid,
+                    l.text("В папке нет фото и видео", "No photos or videos here"),
+                ),
+            }
+        };
+        let r = area.center_box(area.w, 108.);
+        let (icon, rest) = r.split_top(58.);
+        let (title, hint) = rest.split_top(26.);
+        let label = cx.ui.p.ellipsize(&text::TITLE_SM, label, area.w - 16.);
+        cx.ui.icon(glyph, icon.center_box(40., 40.), t.ink_faint);
+        cx.ui.p.text_in(title, &text::TITLE_SM, &label, t.ink, 0.5);
+        if matches!(&self.album.scope, Scope::Album(_)) && self.album.query.is_empty() {
+            let msg = if cx.ui.touch {
+                l.text("Удерживайте фото в разделе «Все»", "Hold a photo in All")
+            } else {
+                l.text(
+                    "Нажмите правой кнопкой на снимке в разделе «Все»",
+                    "Right-click a photo in All",
+                )
+            };
+            let msg = cx.ui.p.ellipsize(&text::BODY_SM, msg, area.w - 12.);
+            cx.ui
+                .p
+                .text_in(hint, &text::BODY_SM, &msg, t.ink_muted, 0.5);
+        }
+    }
+
+    fn media_tiles(&mut self, cx: &mut AppCx, area: Rect, compact: bool) {
+        let touch = cx.ui.touch;
+        let d = cx.ui.views.photos;
+        let t = cx.ui.theme;
+        let caption = !touch && d.captions;
+        let gap = if touch {
+            (d.spacing * 0.32).clamp(2., 8.)
+        } else {
+            d.spacing
+        };
+        let pad = if touch {
+            (gap * 1.5).min(d.inset)
+        } else if compact {
+            d.inset
+        } else {
+            d.spacing + 8.
+        };
+        let width = (area.w - pad * 2.).max(1.);
+        let min = d.thumb * if self.browse.compact { 0.68 } else { 1. };
+        let mut cols = if touch {
+            d.columns + usize::from(self.browse.compact)
+        } else {
+            ((width + gap) / (min + gap)) as usize
+        };
+        cols = cols
+            .clamp(1, 24)
+            .min(((width + gap) / (56. + gap)) as usize)
+            .max(1);
+        let (w, h, step) = loop {
+            let w = (width + gap) / cols as f32 - gap;
+            let h = if touch { w } else { w * 0.65 };
+            let step = h + gap + if caption { 31. } else { 0. };
+            if cols <= 1 || ((area.h / step) as usize + 2) * cols <= super::MAX_CARDS {
+                break (w, h, step);
+            }
+            cols -= 1;
+        };
+        self.browse.columns = cols;
+        if self.reveal {
+            if let Some(pos) = self.album.grid.iter().position(|&i| i == self.album.index) {
+                let y = (pos / cols) as f32 * step;
+                if y < self.offset || y + step > self.offset + area.h {
+                    self.offset = y - (area.h - step) * 0.5;
+                }
+            }
+            self.reveal = false;
+        }
+        let len = self.album.grid.len();
+        let total = len.div_ceil(cols) as f32 * step + 10.;
+        let off = cx
+            .ui
+            .scroll(cx.id("photo-grid-scroll"), area, total, &mut self.offset);
+        if cx.ui.panning() || cx.ui.input.wheel.y != 0. {
+            self.browse.hold = None;
+        }
+        let scope = cx.id("photo-grid");
+        let first = (off / step) as usize * cols;
+        let last = (((off + area.h) / step) as usize + 1) * cols;
+        let mut open = None;
+        let mut returning = None;
+        let mut menu = None;
+        cx.ui.push_clip(area, 0.);
+        for p in first..last.min(len) {
+            let i = self.album.grid[p];
+            let key = id2(scope, i as u64);
+            let x = area.x + pad + (p % cols) as f32 * (w + gap);
+            let y = area.y + 4. + (p / cols) as f32 * step - off;
+            let r = Rect::new(x, y, w, h);
+            let a = cx.ui.interact(key, Rect::new(x, y, w, step - gap));
+            if let Some((from, k)) = self.page.back(cx.ui, i, r) {
+                returning = Some((i, from, k));
+            }
+            if touch && a.pressed {
+                self.browse.hold = Some((i, cx.ui.mouse, cx.ui.now));
+            }
+            if let Some((index, at, start)) = self.browse.hold
+                && index == i
+            {
+                if at.sub(cx.ui.mouse).length() > 10. || cx.ui.panning() {
+                    self.browse.hold = None;
+                } else if a.down && d.item.iter().len() > 0 {
+                    if cx.ui.now - start >= 0.48 {
+                        self.browse.hold = None;
+                        cx.ui.active = None;
+                        menu = Some((i, at));
+                    } else {
+                        cx.ui.anims.mark_active();
+                    }
+                } else if cx.ui.left_released() {
+                    self.browse.hold = None;
+                    if a.clicked {
+                        open = Some((i, r));
+                    }
+                }
+            }
+            if a.right_clicked {
+                menu = Some((i, cx.ui.mouse));
+            }
+            if !touch && a.clicked {
+                open = Some((i, r));
+            }
+            if a.hovered {
+                cx.ui.cursor = CursorKind::Hand;
+            }
+            let hover = cx.ui.hover_t(key, !touch && a.hovered);
+            let press = cx.ui.hover_t(id2(key, 3), a.down);
+            let fade = cx.ui.anim(
+                id2(key, 4),
+                if self.cards.contains_key(&i) { 1. } else { 0. },
+                motion::BASE,
+                Ease::Soft,
+            );
+            let enter = if let Some(start) = self.browse.jump.filter(|_| cx.ui.look.animations) {
+                let delay = ((p - first).min(12) as f32) * 0.009;
+                let k = (((cx.ui.now - start) as f32 - delay) / motion::BASE).clamp(0., 1.);
+                if k < 1. {
+                    cx.ui.anims.mark_active();
+                }
+                Ease::Out.apply(k)
+            } else {
+                1.
+            };
+            let radius = if touch {
+                d.media_radius.min(gap * 1.65)
+            } else {
+                d.media_radius
+            };
+            let lift = -d.lift * hover + d.travel * (1. - enter) * 0.45;
+            cx.ui.p.push_transform(
+                r.center(),
+                1. + hover * 0.012 - press * 0.045,
+                Vec2::new(0., lift),
+            );
+            cx.ui.p.push_opacity(0.36 + enter * 0.64);
+            if fade < 0.999 {
+                cx.ui.p.rect(r, radius, Paint::Solid(t.ink.fade(0.06)));
+            }
+            let ready = self.cards.contains_key(&i);
+            if ready
+                && fade < 0.999
+                && let Some(stock) = self.album.entries[i].stock
+            {
+                cx.ui.p.wallpaper_preview(
+                    r,
+                    radius,
+                    t.surface_sunken,
+                    stock,
+                    &mut self.stock_preview,
+                );
+            }
+            if ready {
+                cx.ui.p.push_opacity(fade);
+            }
+            self.card(cx.ui, i, r, radius, t);
+            if ready {
+                cx.ui.p.pop_opacity();
+            }
+            let focus = self.browse.focus && i == self.album.index;
+            if hover > 0. || focus {
+                let pad = if touch { 0. } else { -1. };
+                cx.ui.p.stroke_rect(
+                    r.inset(pad),
+                    radius + 1.,
+                    2.,
+                    t.accent_line.fade(if focus { 1. } else { hover * 0.65 }),
+                );
+            }
+            if self.album.starred(i) {
+                let heart = Rect::new(x + 6., r.bottom() - 26., 20., 20.);
+                cx.ui
+                    .icon(Icon::IHeartSolid, heart.inset(-1.), Color::BLACK.fade(0.4));
+                cx.ui.icon(Icon::IHeartSolid, heart, Color::WHITE);
+            }
+            if self.album.entries[i].movie() {
+                let duration = self.durations.get(&i).map(|total| {
+                    let n = libm::ceil(*total) as usize;
+                    format!("{}:{:02}", n / 60, n % 60)
+                });
+                let label = duration.as_deref().filter(|_| w > 94.);
+                let badge = Rect::new(x, r.bottom() - 29., w - 6., 23.);
+                let bw = label.map_or(23., |s| cx.ui.p.measure(&text::LABEL_SM, s) + 32.);
+                let pill = badge.split_right(bw).1;
+                cx.ui
+                    .p
+                    .rect(pill, pill.h / 2., Paint::Solid(Color::BLACK.fade(0.56)));
+                let (glyph, caption) = pill.split_left(23.);
+                cx.ui
+                    .icon(Icon::IPlay, glyph.center_box(14., 14.), Color::WHITE);
+                if let Some(s) = label {
+                    cx.ui
+                        .p
+                        .text_in(caption, &text::LABEL_SM, s, Color::WHITE, 0.);
+                }
+            }
+            let name = self.album.entries[i].name();
+            if caption {
+                let r = Rect::new(x + 2., r.bottom() + 5., w - 4., 23.);
+                let label = cx.ui.p.ellipsize(&text::LABEL_13, name, w - 4.);
+                cx.ui.p.text_in(r, &text::LABEL_13, &label, t.ink, 0.);
+                if a.hovered && name != label {
+                    cx.ui.show_tooltip(name, r);
+                }
+            }
+            cx.ui.p.pop_opacity();
+            cx.ui.p.pop_transform();
+        }
+        cx.ui.pop_clip();
+        if let Some((i, r, k)) = returning {
+            cx.ui.p.push_opacity(1. - k * k);
+            self.card(cx.ui, i, r, d.media_radius * k, t);
+            cx.ui.p.pop_opacity();
+        }
+        if let Some((i, at)) = menu {
+            self.item_menu(cx, i, at);
+        } else if let Some((i, r)) = open {
+            self.open_item(cx, i);
+            if !self.gallery {
+                self.page.open(r, cx.ui);
+            }
+        }
+    }
+}

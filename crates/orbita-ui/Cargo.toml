@@ -13,6 +13,9 @@ default = ["system"]
 system = ["dep:orbita-shell", "dep:orbita-fs"]
 
 [dependencies]
+argon2 = { version = "0.5.3", default-features = false, features = ["zeroize"] }
+subtle = { version = "2.6.1", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 orbita-mobile = { path = "../orbita-mobile" }
 ai-gif = { version = "=0.14.1", default-features = false }
 ai-png = { version = "=0.18.1", default-features = false }
@@ -21,6 +24,13 @@ no_std_io = { version = "0.6", default-features = false, features = ["alloc"] }
 qoi = { version = "0.4.1", default-features = false, features = ["alloc"] }
 orbita-video = { path = "../orbita-video" }
 orbita-web = { path = "../orbita-web" }
+orbita-js = { path = "../orbita-js" }
+base64ct = { version = "1.8", default-features = false, features = ["alloc"] }
+html-escape = { version = "=0.3.1", default-features = false }
+csscolorparser = { version = "=0.9.2", default-features = false, features = ["named-colors"] }
+spin = { workspace = true }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+taffy = { version = "=0.17.0", default-features = false, features = ["alloc", "taffy_tree", "block_layout", "flexbox", "grid"] }
 zune-jpeg = { version = "0.5.15", default-features = false }
 zune-core = { version = "0.5.4", default-features = false }
 orbita-abi = { path = "../orbita-abi" }
@@ -31,6 +41,12 @@ libm = "0.2.11"
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 orbita-shell = { path = "../orbita-shell", optional = true }
 orbita-fs = { path = "../orbita-fs", optional = true }
+
+# The decoder selects an SSE2 backend on x86_64. Standard soft-float
+# UEFI builds retain the native MJPEG path for AVI, MOV and MP4.
+[target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
+rust_h264 = { version = "=0.6.1", default-features = false }
+ruaac = { version = "=0.2.0", default-features = false }
 
 [dev-dependencies]
 png = "0.17"

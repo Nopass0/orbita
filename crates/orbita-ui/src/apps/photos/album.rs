@@ -1,6 +1,7 @@
 //! A stable snapshot of a folder. Filenames are data, never shell commands.
+use super::collections::Collections;
 use crate::{
-    apps::explorer::image_path,
+    apps::{explorer::image_path, video},
     gfx::bitmap::photos::Task,
     shell::Wallpaper,
     system::{SystemPort, join_path, parent_path},
@@ -8,8 +9,9 @@ use crate::{
 use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
 
 pub(super) const PICTURES: &str = "/home/user/Изображения";
-const PLACES: [&str; 4] = [
+const PLACES: [&str; 5] = [
     PICTURES,
+    "/home/user/Видео",
     "/home/user/Рабочий стол",
     "/home/user/Загрузки",
     "/home/user",
@@ -17,6 +19,29 @@ const PLACES: [&str; 4] = [
 const MAX_FILES: usize = 1024;
 const STARS: &str = "/home/user/.orbita-photo-stars";
 const STAR_SIZE: usize = 16 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum Scope {
+    #[default]
+    All,
+    Photos,
+    Videos,
+    Stars,
+    Album(String),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Sort {
+    #[default]
+    Folder,
+    Name,
+    VideosFirst,
+}
+
+fn video_file(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| video::extension(ext))
+}
 
 pub(super) struct Entry {
     pub path: String,
@@ -28,17 +53,24 @@ impl Entry {
         self.path.rsplit('/').next().unwrap_or("")
     }
 
+    pub fn movie(&self) -> bool {
+        self.stock.is_none() && video_file(&self.path)
+    }
+
     pub fn task(&self, small: bool) -> Task {
-        if let Some(preset) = self.stock {
-            let bytes = if small {
-                preset.preview_png()
-            } else {
-                preset.source()
-            };
+        if self.movie() {
+            Task::Poster(self.path.clone())
+        } else if let Some(preset) = self.stock {
             Task::Included {
-                bytes: bytes.unwrap_or_default(),
+                bytes: preset.source().unwrap_or_default(),
                 small,
             }
+        } else if !small
+            && self.path.rsplit_once('.').is_some_and(|(_, ext)| {
+                ext.eq_ignore_ascii_case("gif") || ext.eq_ignore_ascii_case("webp")
+            })
+        {
+            Task::Motion(self.path.clone())
         } else {
             Task::Open {
                 path: self.path.clone(),
@@ -50,7 +82,15 @@ impl Entry {
 
 pub(super) struct Album {
     pub entries: Vec<Entry>,
+    // The viewer and slideshow always traverse pictures, even when the
+    // visible grid also contains movies.
     pub visible: Vec<usize>,
+    pub grid: Vec<usize>,
+    pub counts: [usize; 3],
+    pub catalog: Collections,
+    pub scope: Scope,
+    pub sort: Sort,
+    pub query: String,
     pub index: usize,
     pub filtered: bool,
     pub folder: Option<String>,
@@ -64,7 +104,11 @@ fn read_folder(sys: &mut dyn SystemPort, dir: &str, items: &mut Vec<Entry>) {
         if items.len() >= MAX_FILES {
             break;
         }
-        if !e.is_dir && !e.name.starts_with('.') && !e.name.contains('/') && image_path(&e.name) {
+        if !e.is_dir
+            && !e.name.starts_with('.')
+            && !e.name.contains('/')
+            && (image_path(&e.name) || video_file(&e.name))
+        {
             items.push(Entry {
                 path: join_path(dir, &e.name),
                 stock: None,
@@ -74,20 +118,31 @@ fn read_folder(sys: &mut dyn SystemPort, dir: &str, items: &mut Vec<Entry>) {
     items[base..].sort_by_cached_key(|a| a.name().to_lowercase());
 }
 
-fn read_stars(sys: &mut dyn SystemPort) -> BTreeSet<String> {
-    let data = sys.read_limited(STARS, STAR_SIZE).unwrap_or_default();
-    let text = core::str::from_utf8(&data).unwrap_or_default();
-    text.strip_prefix("photos-v1\n")
-        .unwrap_or_default()
-        .lines()
-        .filter(|s| s.len() <= 512 && !s.contains(char::is_control))
-        .take(MAX_FILES)
-        .map(String::from)
-        .collect()
+fn read_stars(sys: &mut dyn SystemPort) -> Option<BTreeSet<String>> {
+    let Some(data) = sys.read_optional(STARS, STAR_SIZE).ok()? else {
+        return Some(BTreeSet::new());
+    };
+    let text = core::str::from_utf8(&data)
+        .ok()?
+        .strip_prefix("photos-v1\n")?;
+    let mut favorites = BTreeSet::new();
+    for path in text.lines() {
+        if path.is_empty()
+            || path.len() > 512
+            || path.contains(char::is_control)
+            || !favorites.insert(String::from(path))
+            || favorites.len() > MAX_FILES
+        {
+            return None;
+        }
+    }
+    Some(favorites)
 }
 
 impl Album {
     pub fn new(sys: &mut dyn SystemPort, arg: Option<&str>) -> (Self, bool) {
+        let catalog = Collections::load(sys);
+        let favorites = read_stars(sys).unwrap_or_default();
         let mut entries = Vec::new();
         let path = arg.filter(|v| !v.is_empty()).map(|v| {
             if v.starts_with('/') || v.starts_with("orbita:photos/") {
@@ -96,7 +151,7 @@ impl Album {
                 join_path(&sys.cwd(), v)
             }
         });
-        let file = path.as_deref().filter(|v| image_path(v));
+        let file = path.as_deref().filter(|v| image_path(v) || video_file(v));
         let folder = path
             .as_deref()
             .filter(|v| !v.starts_with("orbita:photos/"))
@@ -112,6 +167,24 @@ impl Album {
         } else {
             for dir in PLACES {
                 read_folder(sys, dir, &mut entries);
+            }
+            // A user-created collection may reference a nested folder.
+            // Include its regular files in the root library without a
+            // recursive directory walk or loading their contents.
+            for path in favorites.iter().chain(catalog.entries.values().flatten()) {
+                if entries.len() >= MAX_FILES {
+                    break;
+                }
+                if path.starts_with("/home/user/")
+                    && super::collections::path_ok(path)
+                    && !entries.iter().any(|item| item.path == *path)
+                    && sys.file_stamp(path).is_some()
+                {
+                    entries.push(Entry {
+                        path: path.clone(),
+                        stock: None,
+                    });
+                }
             }
             for preset in Wallpaper::ALL {
                 if let Some(data) = preset.source() {
@@ -141,18 +214,71 @@ impl Album {
         } else {
             0
         };
-        let visible = (0..entries.len()).collect();
-        (
-            Self {
-                entries,
-                visible,
-                index,
-                folder,
-                filtered: false,
-                favorites: read_stars(sys),
-            },
-            file.is_none(),
-        )
+        let scope = match path.as_deref() {
+            Some("orbita:photos/videos") => Scope::Videos,
+            Some("orbita:photos/starred") => Scope::Stars,
+            Some("orbita:photos/pictures") => Scope::Photos,
+            _ => Scope::All,
+        };
+        let mut album = Self {
+            entries,
+            visible: Vec::new(),
+            grid: Vec::new(),
+            counts: [0; 3],
+            index,
+            folder,
+            filtered: false,
+            favorites,
+            query: String::new(),
+            scope,
+            sort: Sort::Folder,
+            catalog,
+        };
+        album.rebuild();
+        (album, file.is_none_or(video_file))
+    }
+
+    pub fn rebuild(&mut self) {
+        self.filtered = self.scope == Scope::Stars;
+        let album = if let Scope::Album(name) = &self.scope {
+            self.catalog.entries.get(name)
+        } else {
+            None
+        };
+        self.grid.clear();
+        self.counts = [0; 3];
+        let query = self.query.trim().to_lowercase();
+        for (id, e) in self.entries.iter().enumerate() {
+            self.counts[usize::from(e.movie())] += 1;
+            self.counts[2] += usize::from(self.starred(id));
+            let matched = match self.scope {
+                Scope::All => true,
+                Scope::Photos => !e.movie(),
+                Scope::Videos => e.movie(),
+                Scope::Stars => self.starred(id),
+                Scope::Album(_) => album.is_some_and(|set| set.contains(&e.path)),
+            };
+            if matched && (query.is_empty() || e.name().to_lowercase().contains(&query)) {
+                self.grid.push(id);
+            }
+        }
+        match self.sort {
+            Sort::Folder => {}
+            Sort::Name => self
+                .grid
+                .sort_by_cached_key(|&i| self.entries[i].name().to_lowercase()),
+            Sort::VideosFirst => self.grid.sort_by_key(|&i| !self.entries[i].movie()),
+        }
+        self.visible.clear();
+        self.visible.extend(
+            self.grid
+                .iter()
+                .copied()
+                .filter(|i| !self.entries[*i].movie()),
+        );
+        if !self.grid.contains(&self.index) {
+            self.index = self.grid.first().copied().unwrap_or(0);
+        }
     }
 
     pub fn add_copy(&mut self, path: &str) -> Option<usize> {
@@ -172,14 +298,12 @@ impl Album {
             path: path.into(),
             stock: None,
         });
-        if !self.filtered {
-            self.visible.push(index);
-        }
+        self.rebuild();
         Some(index)
     }
 
     pub fn position(&self) -> Option<usize> {
-        self.visible.binary_search(&self.index).ok()
+        self.visible.iter().position(|&i| i == self.index)
     }
 
     pub fn selected(&self) -> Option<&Entry> {
@@ -199,16 +323,8 @@ impl Album {
     }
 
     pub fn filter(&mut self, on: bool) {
-        self.filtered = on;
-        self.visible.clear();
-        for i in 0..self.entries.len() {
-            if !on || self.starred(i) {
-                self.visible.push(i);
-            }
-        }
-        if self.position().is_none() {
-            self.index = self.visible.first().copied().unwrap_or(0);
-        }
+        self.scope = if on { Scope::Stars } else { Scope::All };
+        self.rebuild();
     }
 
     pub fn toggle(&mut self, sys: &mut dyn SystemPort) -> Option<()> {
@@ -216,7 +332,8 @@ impl Album {
         if path.len() > 512 || path.contains(char::is_control) {
             return None;
         }
-        let mut next = self.favorites.clone();
+        // Keep stars added in a different window since this view opened.
+        let mut next = read_stars(sys)?;
         if !next.remove(path) {
             next.insert(path.clone());
         }
@@ -230,7 +347,7 @@ impl Album {
         }
         sys.write_file(STARS, text.as_bytes()).ok()?;
         self.favorites = next;
-        self.filter(self.filtered);
+        self.rebuild();
         Some(())
     }
 }

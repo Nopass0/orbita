@@ -381,6 +381,23 @@ mod tests {
     }
 
     #[test]
+    fn a_refracting_rim_tracks_distant_damage_and_expands_input_footprint() {
+        let mut history = History::default();
+        let batches = [(0, 1, false), (1, 2, true)];
+        let mut lens = item([16., 0., 100., 96.], 4);
+        lens.params[2] = 0.91;
+        lens.extra[2] = 36.;
+        let mut objects = [item([61., 44., 2., 2.], 3), lens];
+        history.advance(&list(&objects, &batches));
+        objects[0].rect[0] += 3.;
+        let (changed, read) = history.advance(&list(&objects, &batches));
+        // Include the half pixel antialias fringe on integer tile edges.
+        assert_eq!(changed.0, grid_bounds(&lens, [128, 97]));
+        assert_eq!(read.pixels([128, 97]), [0, 0, 128, 97]);
+        assert!(history.advance(&list(&objects, &batches)).0.empty());
+    }
+
+    #[test]
     fn scene_order_clipping_capture_and_last_partial_tile() {
         let bg = item([0., 0., 128., 97.], 6);
         let icon = item([41., 41., 5., 6.], 3);

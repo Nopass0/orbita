@@ -188,8 +188,74 @@ pub struct EthernetInfo {
     pub dhcp: bool,
 }
 
+/// No user text, titles, paths, account identifiers or addresses cross
+/// the developer USB interface. Times are monotonic, in microseconds.
+#[derive(Debug, Clone, Copy)]
+pub struct DebugSample {
+    /// Elapsed milliseconds since the session began.
+    pub ms: u64,
+    /// Observed frame rate, rounded to whole frames per second.
+    pub fps: u16,
+    /// UI work during the last measured frame.
+    pub ui_us: u32,
+    /// Time spent rendering the last measured frame.
+    pub render_us: u32,
+}
+
+/// Session state reported by the dedicated USB serial driver.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum DebugUsb {
+    /// No compatible controller has been bound.
+    #[default]
+    Missing,
+    /// Available but not started.
+    Off,
+    /// Enumeration or endpoint setup in progress.
+    Connecting,
+    /// Transmitting. The counter counts completed reports.
+    Online(u64),
+    /// No device or cable was detected.
+    Disconnected,
+    /// The host port refused access to this session.
+    Denied,
+    /// Timeout, incompatible adapter or transfer error.
+    Failed,
+}
+
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
+    /// Read the disk-owned account record once when the desktop starts.
+    fn account_store(&mut self, _: crate::shell::accounts::Authority)
+        -> crate::shell::accounts::Storage {
+        crate::shell::accounts::Storage::Unavailable
+    }
+    /// Publish one complete, validated account record. A failed write must
+    /// not silently fall back to a volatile login.
+    fn account_commit(&mut self, _: crate::shell::accounts::Authority, _bytes: &[u8]) -> bool { false }
+    /// Reflect a verified identity in the VFS, shell and process loader.
+    fn account_identity(&mut self, _: crate::shell::accounts::Authority,
+        _change: crate::shell::accounts::Identity<'_>) -> bool { false }
+    /// Is it safe to release this user's handle and process state?
+    fn account_switch_allowed(&self) -> bool { true }
+    /// Take one validated interactive account action from the shell.
+    fn account_request(&mut self) -> Option<String> { None }
+    /// Dequeue a graphical shell action after normal script evaluation.
+    fn ui_action(&mut self) -> Option<(String, Vec<String>)> { None }
+    /// Run a single bounded credential job. Ports with worker support should
+    /// queue the immutable task and return a ticket instead of blocking.
+    fn account_job(&mut self, task: crate::shell::accounts::Task)
+        -> ThumbnailRequest<crate::shell::accounts::Answer> {
+        ThumbnailRequest::Ready(task.run())
+    }
+
+    /// Fill the entire slice from the platform's secure entropy source.
+    /// On failure discard the output. There is no clock-based fallback.
+    fn random_bytes(&self, _bytes: &mut [u8]) -> bool { false }
+
+    /// Poll the diagnostic endpoint, or revoke the session with None.
+    /// The default port has no USB transport.
+    fn debug_usb(&mut self, _sample: Option<DebugSample>) -> DebugUsb { DebugUsb::Missing }
+
     /// Advance the nonblocking device controller at a monotonic timestamp.
     /// Missing capabilities are absent even on the portrait desktop.
     fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { Default::default() }
@@ -205,6 +271,18 @@ pub trait SystemPort {
     /// Queue one GET without blocking the frame loop.
     fn http_start(&mut self, _url: &str) -> Result<u64, String> {
         Err(String::from("HTTP unavailable"))
+    }
+    /// Fetch a document subresource. The port must enforce the origin on
+    /// requests and redirects. Ports with only unrestricted GETs refuse it.
+    fn http_resource(&mut self, _url: &str, _document: &str) -> Result<u64, String> {
+        Err(String::from("HTTP subresources unavailable"))
+    }
+    /// Run a private, bounded browser computation. The callback receives
+    /// true on an application processor, false when sharing the UI thread.
+    /// A busy worker leaves the data in the browser for a later attempt.
+    fn web_job(&mut self, run: Box<dyn FnOnce(bool) + Send>) -> ThumbnailRequest<()> {
+        run(false);
+        ThumbnailRequest::Ready(Some(()))
     }
     /// Advance a request. Completion and failure both consume the ticket.
     fn http_poll(&mut self, _ticket: u64) -> Result<HttpProgress, String> {
@@ -256,6 +334,13 @@ pub trait SystemPort {
         -> ThumbnailRequest<crate::gfx::bitmap::photos::Output>
     {
         ThumbnailRequest::Ready(task.snapshot(self).and_then(|work| work.run()))
+    }
+    /// Advance one video work item. A busy scheduler can leave the input
+    /// intact for retry. On a single CPU, decode just one bounded slice.
+    fn video(&mut self, job: &mut Option<crate::apps::video::DecodeJob>)
+        -> ThumbnailRequest<crate::apps::video::DecodeReply>
+    {
+        ThumbnailRequest::Ready(job.take().map(|work| work.run()))
     }
     /// Содержимое каталога.
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String>;
@@ -370,6 +455,7 @@ mod shell_port {
         host: Box<dyn ShellHost>,
         info: SysInfo,
         clock: Option<fn() -> Option<WallClock>>,
+        devices: orbita_mobile::Devices,
         network: String,
     }
 
@@ -404,7 +490,7 @@ mod shell_port {
                 String::from("auto"),
                 info.cpus,
             ));
-            ShellPort { fs, env, runtime: ShellRuntime::new(), host, info, clock, network: String::from("нет сети") }
+            ShellPort { fs, env, runtime: ShellRuntime::new(), host, info, clock, devices: Default::default(), network: String::from("нет сети") }
         }
 
         /// Порт для эмулятора и тестов: засеянный том, хост без ядра.
@@ -438,6 +524,12 @@ mod shell_port {
             port
         }
 
+        /// Attach a device snapshot for the host preview or a scripted test.
+        /// Real devices are supplied by the kernel port.
+        pub fn set_devices(&mut self, devices: orbita_mobile::Devices) {
+            self.devices = devices;
+        }
+
         /// Обновляет сведения о системе (например, GPU после старта рендерера).
         pub fn set_info(&mut self, info: SysInfo) {
             self.info = info;
@@ -455,6 +547,14 @@ mod shell_port {
     }
 
     impl SystemPort for ShellPort {
+        fn account_store(&mut self, _: crate::shell::accounts::Authority) -> crate::shell::accounts::Storage {
+            self.env.enable_account_controls();
+            crate::shell::accounts::Storage::Unavailable
+        }
+        fn account_request(&mut self) -> Option<String> { self.env.take_account_request() }
+        fn ui_action(&mut self) -> Option<(String, Vec<String>)> { self.env.take_ui_action() }
+
+        fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { self.devices }
         fn info(&self) -> SysInfo {
             self.info.clone()
         }

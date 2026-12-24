@@ -191,6 +191,42 @@ fn shade(i: u32, xy: vec2u, p: vec2f) -> vec4f {
     }
     let d = distance_to_rect(p, rect, radii);
     let coverage = saturate(0.5 - d);
+    if kind == 4u && params.z > 0.0 && extra.w > 0.0 {
+        if layer == 0u { return vec4f(0.0); }
+        // The same continuous corner and directional reflection as soft/lens.
+        let source = data(i, 7u);
+        let h = rect.zw * 0.5;
+        let v = pos - h;
+        let q = abs(v) - h + radii.xx;
+        let a = max(q, vec2f(0.0));
+        let product = a.x * a.y / max(0.00000001, dot(a, a));
+        let bend = source.w * product;
+        let dist = d - length(a) * bend * product;
+        let alpha = color.a * saturate(0.5 - dist) * mask;
+        if alpha <= 0.0 { return vec4f(0.0); }
+        let axis = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), q.x > q.y);
+        let slope = a * (1.0 + 3.0 * bend * product) - (2.0 * bend) * a.yx;
+        let n = select(axis, slope / max(0.00001, length(slope)), any(a > vec2f(0.0))) * sign(v);
+        let edge = saturate(1.0 + dist * extra.w);
+        let curve = edge * edge;
+        let shift = curve * (2.2 - 1.2 * curve) * extra.z;
+        let backdrop = glass(p - n * shift, extra.y);
+        let dye = mix(premul(data(i, 3u)), premul(data(i, 4u)), saturate(pos.y / rect.w))
+            * (1.0 - 0.19 * curve * params.z);
+        let rgb = dye.rgb + backdrop * (1.0 - dye.a);
+        let light = dot(n, source.xy);
+        let along = dot(v / h, source.xy) * 0.705;
+        let spec = clamp(0.64 * light + 0.36 * along, -1.0, 1.0);
+        let square = spec * spec;
+        let sixth = square * square * square;
+        let rim = saturate(1.35 + dist * params.y);
+        let shine = min(0.96, params.z * (1.0 + 0.24 * source.z) *
+            (rim * (0.045 + 0.16 * square + 0.66 * sixth)
+             + curve * (0.018 + 0.10 * square + 0.046 * spec)));
+        let shade = params.z * (0.17 * curve * (1.0 - curve) + 0.064 * curve * (1.0 - square));
+        let lit = rgb * (1.0 - shine - shade) + vec3f(0.97, 0.99, 1.0) * shine;
+        return vec4f(lit, 1.0) * alpha;
+    }
     if coverage == 0.0 { return vec4f(0.0); }
     if kind == 4u {
         if layer == 0u { return vec4f(0.0); }

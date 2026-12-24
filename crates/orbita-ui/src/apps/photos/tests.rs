@@ -314,3 +314,269 @@ fn background_export_owns_old_pixels_after_minimize_close_and_opening_another_fi
         assert_eq!(bytes.get(16..24), Some(&[0, 0, 0, 4, 0, 0, 0, 2][..]));
     }
 }
+
+const CLIP: &str = "/home/user/roll/03 Чайки.mov";
+
+impl Viewer {
+    fn mixed(phone: bool) -> Self {
+        let mut view = Self::new(phone);
+        view.sys
+            .write_file(CLIP, include_bytes!("../video/fixtures/spiral.mov"))
+            .unwrap();
+        view.app = Photos::new(Some(ALBUM), view.sys.as_mut());
+        for _ in 0..6 {
+            view.advance();
+        }
+        view
+    }
+
+    fn text(&mut self, s: &str) {
+        self.input.text.push_str(s);
+        self.advance();
+        self.input.text.clear();
+    }
+}
+
+#[test]
+fn mixed_library_has_real_posters_and_enters_video_on_both_layouts() {
+    for phone in [false, true] {
+        let mut v = Viewer::mixed(phone);
+        assert_eq!(v.app.album.grid, [0, 1, 2]);
+        assert_eq!(v.app.album.visible, [0, 1]);
+        assert_eq!(v.app.album.counts, [2, 1, 0]);
+        assert_eq!(v.app.durations.get(&2), Some(&0.25));
+        let poster = &v.app.cards.get(&2).unwrap().as_ref().unwrap().1;
+        assert_eq!(poster.dimensions(), (192, 108));
+        v.press(Key::End, false);
+        v.press(Key::Char('d'), false);
+        assert!(v.app.album.starred(2));
+        v.press(Key::Enter, false);
+        assert!(v.app.gallery);
+        assert!(
+            matches!(v.requests.last(),Some(Request::Open(AppKind::Video,Some(path))) if path==CLIP)
+        );
+        if phone {
+            v.tap(180., 756.);
+            assert_eq!(v.app.album.scope, album::Scope::Videos);
+            assert!(v.app.album.visible.is_empty());
+            assert_eq!(v.app.album.grid, [2]);
+            v.requests.clear();
+            v.tap(60., 145.);
+            assert!(
+                matches!(v.requests.last(),Some(Request::Open(AppKind::Video,Some(path))) if path==CLIP)
+            );
+            v.tap(48., 756.);
+            assert_eq!(v.app.album.grid, [0, 1, 2]);
+        }
+        v.press(Key::Home, false);
+        v.press(Key::Enter, false);
+        assert_eq!(v.app.selected_path().as_deref(), Some(FIRST));
+        v.press(Key::Right, false);
+        assert_eq!(v.app.selected_path().as_deref(), Some(SECOND));
+        v.press(Key::Right, false);
+        assert_eq!(v.app.selected_path().as_deref(), Some(FIRST));
+    }
+}
+
+#[test]
+fn unicode_search_keeps_shortcut_keys_in_the_field_and_opens_the_result() {
+    for phone in [false, true] {
+        let mut v = Viewer::mixed(phone);
+        v.press(Key::Char('f'), true);
+        v.input.text.push('d');
+        v.press(Key::Char('d'), false);
+        v.input.text.clear();
+        assert_eq!(v.app.album.query, "d");
+        assert!(!v.app.album.starred(0));
+        v.press(Key::Escape, false);
+        assert_eq!(v.app.album.grid.len(), 3);
+        v.press(Key::Char('f'), true);
+        v.text("чАЙ");
+        assert_eq!(v.app.album.grid, [2]);
+        v.press(Key::Enter, false);
+        v.press(Key::Enter, false);
+        assert!(
+            matches!(v.requests.last(),Some(Request::Open(AppKind::Video,Some(path))) if path==CLIP)
+        );
+    }
+}
+
+#[test]
+fn album_form_saves_and_folder_refresh_keeps_the_source_query() {
+    let mut v = Viewer::mixed(false);
+    v.press(Key::Char('n'), true);
+    v.text("Море");
+    v.press(Key::Enter, false);
+    assert_eq!(v.app.album.scope, album::Scope::Album("Море".into()));
+    assert!(v.app.album.grid.is_empty());
+    let mut catalog = collections::Collections::load(v.sys.as_mut());
+    catalog.toggle(v.sys.as_mut(), "Море", FIRST).unwrap();
+    catalog.toggle(v.sys.as_mut(), "Море", CLIP).unwrap();
+    v.press(Key::F(5), false);
+    assert_eq!(v.app.album.grid, [0, 2]);
+    v.press(Key::Char('f'), true);
+    v.text("sAm");
+    v.press(Key::Enter, false);
+    v.press(Key::Enter, false);
+    assert_eq!(v.app.selected_path().as_deref(), Some(FIRST));
+    v.press(Key::F(5), false);
+    assert_eq!(v.app.selected_path().as_deref(), Some(FIRST));
+    assert_eq!(v.app.album.scope, album::Scope::Album("Море".into()));
+    assert_eq!(v.app.album.query, "sAm");
+    assert_eq!(v.app.album.grid, [0]);
+    let combined = Photos::new(None, v.sys.as_mut());
+    assert!(combined.album.entries.iter().any(|e| e.path == CLIP));
+}
+
+#[test]
+fn long_press_opens_item_actions_without_starting_playback_on_release() {
+    let mut v = Viewer::mixed(true);
+    v.pointer(290., 154., true);
+    v.input.time += 0.6;
+    v.pointer(290., 154., true);
+    assert!(v.ui.popup.is_some());
+    v.pointer(290., 154., false);
+    assert!(v.app.gallery);
+    assert!(!v.requests.iter().any(|r| matches!(r, Request::Open(..))));
+}
+
+#[test]
+fn filmstrip_previews_until_release_and_reverts_a_vertical_cancel() {
+    let mut v = Viewer::new(true);
+    for _ in 0..4 {
+        v.advance();
+    }
+    let old = v.app.image.as_ref().unwrap().clone();
+    v.pointer(160., 718., true);
+    v.pointer(200., 718., true);
+    assert_eq!(v.app.page.strip, Some((0, 1)));
+    assert!(Arc::ptr_eq(&old, v.app.image.as_ref().unwrap()));
+    v.pointer(200., 545., false);
+    assert_eq!(v.app.selected_path().as_deref(), Some(FIRST));
+    assert!(v.app.page.strip.is_none());
+    v.pointer(160., 718., true);
+    v.pointer(200., 718., true);
+    v.pointer(200., 718., false);
+    v.advance();
+    assert_eq!(v.app.selected_path().as_deref(), Some(SECOND));
+}
+
+#[test]
+fn swipe_draws_a_neighbor_then_settles_without_retaining_a_second_picture() {
+    let mut v = Viewer::new(true);
+    v.ui.look.animations = true;
+    v.input.time += 0.9;
+    for _ in 0..5 {
+        v.advance();
+    }
+    let original = v.rect();
+    v.pointer(290., 383., true);
+    v.pointer(250., 383., true);
+    assert!(v.rect().x < original.x);
+    v.pointer(250., 383., false);
+    v.advance();
+    assert!(v.rect().x < original.x);
+    v.input.time += 0.4;
+    v.advance();
+    assert_eq!(original, v.rect());
+    v.pointer(304., 390., true);
+    v.pointer(114., 390., true);
+    assert!(
+        v.ui.p
+            .frame()
+            .previews
+            .iter()
+            .any(|image| image.stream.is_none() && image.card[2] > 240)
+    );
+    v.pointer(90., 390., false);
+    v.advance();
+    assert_eq!(v.app.selected_path().as_deref(), Some(SECOND));
+    v.input.time += 0.4;
+    v.advance();
+    assert!((v.rect().center().x - 180.).abs() < 2.);
+}
+
+#[test]
+fn card_eviction_follows_last_use_not_the_folder_index() {
+    let mut v = Viewer::new(true);
+    v.app.cards.clear();
+    v.app.accessed.clear();
+    for i in 0..MAX_CARDS {
+        v.app.cache(i, None);
+    }
+    v.app.touch_card(0);
+    v.app.cache(430, None);
+    assert_eq!(v.app.cards.len(), MAX_CARDS);
+    assert!(v.app.cards.contains_key(&0));
+    assert!(!v.app.cards.contains_key(&1));
+}
+
+#[test]
+fn combined_favorites_find_nested_files_and_invalid_data_is_not_replaced() {
+    let mut v = Viewer::mixed(false);
+    v.press(Key::Char('d'), false);
+    let starred = Photos::new(Some("orbita:photos/starred"), v.sys.as_mut());
+    assert_eq!(starred.album.grid.len(), 1);
+    assert_eq!(starred.album.entries[starred.album.grid[0]].path, FIRST);
+    let path = "/home/user/.orbita-photo-stars";
+    v.sys.write_file(path, b"future-format\n").unwrap();
+    v.press(Key::Char('d'), false);
+    assert_eq!(v.sys.read_file(path).unwrap(), b"future-format\n");
+    assert!(v.app.album.starred(0));
+}
+
+#[test]
+fn opening_a_stale_album_store_cannot_overwrite_an_external_edit() {
+    let mut v = Viewer::mixed(false);
+    let mut other = collections::Collections::load(v.sys.as_mut());
+    other.create(v.sys.as_mut(), "Архив", Some(CLIP)).unwrap();
+    let stale = v
+        .app
+        .album
+        .catalog
+        .create(v.sys.as_mut(), "Из отпуска", Some(FIRST));
+    assert_eq!(stale, Err(collections::Issue::Changed));
+    assert_eq!(other, collections::Collections::load(v.sys.as_mut()));
+    v.press(Key::F(5), false);
+    assert_eq!(v.app.album.catalog, other);
+}
+
+#[test]
+fn animated_photos_start_by_preference_pause_export_and_rotate_the_visible_frame() {
+    let mut v = Viewer::new(true);
+    let path = "/home/user/roll/anim.gif";
+    v.sys
+        .write_file(
+            path,
+            &crate::gfx::bitmap::photos::test_gif(ai_gif::Repeat::Infinite),
+        )
+        .unwrap();
+    v.app = Photos::new(Some(path), v.sys.as_mut());
+    v.advance();
+    assert!(v.app.is_motion());
+    assert!(!v.app.motion_playing());
+    let first = v.app.image.as_ref().unwrap().identity();
+    v.input.time += 0.20;
+    v.advance();
+    assert_eq!(v.app.image.as_ref().unwrap().identity(), first);
+    v.press(Key::Space, false);
+    v.input.time += 0.125;
+    v.advance();
+    assert_ne!(v.app.image.as_ref().unwrap().identity(), first);
+    v.press(Key::Space, false);
+    assert!(!v.app.motion_playing());
+    let frozen = v.app.image.as_ref().unwrap().clone();
+    v.input.time += 0.4;
+    v.advance();
+    assert!(Arc::ptr_eq(v.app.image.as_ref().unwrap(), &frozen));
+    v.press(Key::Char('s'), true);
+    let exported = v.sys.read_file("/home/user/roll/anim-1.png").unwrap();
+    assert_eq!(exported, frozen.image.encode_png().unwrap());
+    v.press(Key::Char('r'), false);
+    assert!(!v.app.is_motion());
+    assert_eq!(v.app.image.as_ref().unwrap().image.dimensions(), (1, 2));
+    v.ui.look.animations = true;
+    v.press(Key::F(5), false);
+    v.advance();
+    assert!(v.app.motion_playing());
+}

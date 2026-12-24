@@ -36,6 +36,18 @@ impl<'a> Document<'a> {
         Ok(Self(html))
     }
 
+    /// Optional sections let older user layouts retain their previous
+    /// controls. Unknown sections still fail validation in end().
+    pub fn optional_nav<const N: usize>(
+        &mut self, slot: &str, actions: [&str; N],
+    ) -> Result<Order<N>, String> {
+        if self.0.trim_start().starts_with(&format!("<nav id=\"{slot}\">")) {
+            self.nav(slot, actions, &[])
+        } else {
+            Ok(Order { ids: [0; N], len: 0 })
+        }
+    }
+
     pub fn nav<const N: usize>(
         &mut self,
         slot: &str,
@@ -106,6 +118,11 @@ impl<'a> Style<'a> {
         }
     }
 
+    /// Check for an optional property without consuming it.
+    pub fn has(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
     fn value(&mut self, key: &str) -> Result<&'a str, String> {
         self.0
             .remove(key)
@@ -124,6 +141,13 @@ impl<'a> Style<'a> {
         number(self.value(key)?, "px", lo, hi)
             .map(f32::from)
             .ok_or_else(|| format!("style.css — {key} ({lo}–{hi}px)"))
+    }
+
+    /// Bounded unitless integer, such as a column count.
+    pub fn count(&mut self, key: &str, lo: u16, hi: u16) -> Result<usize, String> {
+        number(self.value(key)?, "", lo, hi)
+            .map(usize::from)
+            .ok_or_else(|| format!("style.css — {key} ({lo}–{hi})"))
     }
 
     pub fn seconds(&mut self, key: &str, lo: u16, hi: u16) -> Result<f64, String> {

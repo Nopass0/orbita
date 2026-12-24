@@ -15,6 +15,15 @@ struct Job {
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
 static RESULT: Mutex<Option<String>> = Mutex::new(None);
 
+/// Do not switch desktop identities while a native process owns handles.
+pub(crate) fn account_switch_allowed() -> bool {
+    JOB.lock().is_none()
+}
+
+pub(crate) fn clear_job_result() {
+    RESULT.lock().take();
+}
+
 pub(crate) fn job_status() -> String {
     if let Some(job) = JOB.lock().as_ref() {
         return format!("{} running ({})", job.name, job.slices);
