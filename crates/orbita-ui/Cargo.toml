@@ -13,6 +13,7 @@ default = ["system"]
 system = ["dep:orbita-shell", "dep:orbita-fs"]
 
 [dependencies]
+orbita-mobile = { path = "../orbita-mobile" }
 ai-gif = { version = "=0.14.1", default-features = false }
 ai-png = { version = "=0.18.1", default-features = false }
 ai-image-webp = { version = "=0.2.4", default-features = false }

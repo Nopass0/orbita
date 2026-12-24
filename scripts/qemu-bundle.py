@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a packaged x86-64 Orbita build with QEMU and OVMF, without Rust.
 
-Copy this script as run.py alongside orbita_disk.py, desktop/, phone/, server/ and orbita-pkg.img.
+Copy this script as run.py alongside orbita_devices.py, orbita_disk.py, desktop/, phone/, server/ and orbita-pkg.img.
 By default all writable drives live in a temporary directory. --save retains a
 separate 64 MiB OrbitaFS disk for each profile in the extracted bundle.
 """
@@ -9,6 +9,7 @@ import argparse
 import os
 from pathlib import Path
 from orbita_disk import create as create_orbitafs
+import orbita_devices
 import shutil
 import subprocess
 import tempfile
@@ -36,8 +37,17 @@ def disk_image(directory, name):
     return path
 
 
-def smoke(command, work, marker, resolution):
-    with subprocess.Popen(command, cwd=work) as guest:
+def spawn(command, work, devices):
+    if not devices.enabled:
+        return subprocess.Popen(command, cwd=work)
+    guest = subprocess.Popen(command + orbita_devices.arguments("stdio,id=at,signal=off"), cwd=work,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    devices.start(guest)
+    return guest
+
+
+def smoke(command, work, marker, resolution, devices):
+    with spawn(command, work, devices) as guest:
         try:
             end = time.monotonic() + 120
             log = work / "serial.log"
@@ -45,7 +55,12 @@ def smoke(command, work, marker, resolution):
                 data = log.read_bytes() if log.exists() else b""
                 if guest.poll() is not None or b"panic" in data.lower():
                     raise RuntimeError(data[-1600:].decode(errors="replace"))
-                if marker in data:
+                ready = not devices.enabled or (
+                    b"device port Some(SimulatedModem)" in data and
+                    (devices.battery is None or b"battery Some(" in data) and
+                    (devices.sim == "off" or b"radio sim=" in data)
+                )
+                if marker in data and ready:
                     if resolution:
                         selected = f"selected GOP mode {resolution} (orbita-mode.txt)".encode()
                         if selected not in data:
@@ -65,6 +80,11 @@ def smoke(command, work, marker, resolution):
 
 
 def run(args, work):
+    phone = args.profile == "phone"
+    devices = orbita_devices.Modem(args.battery if args.battery is not None else ("87" if phone else "none"),
+                                   args.sim or ("4g" if phone else "off"), args.signal, args.ring)
+    if args.profile == "server" and devices.enabled:
+        raise ValueError("device simulation is available only for desktop and phone")
     root = args.bundle.resolve()
     boot = work / "esp/EFI/BOOT"
     boot.mkdir(parents=True)
@@ -106,7 +126,11 @@ def run(args, work):
         if args.audio:
             command += ["-device", "AC97"]
     if args.smoke:
-        smoke(command + ["-serial", "file:serial.log"], work, MARKERS[args.profile], args.resolution)
+        smoke(command + ["-serial", "file:serial.log"], work, MARKERS[args.profile], args.resolution, devices)
+    elif devices.enabled:
+        with spawn(command + ["-serial", "file:serial.log"], work, devices) as guest:
+            if guest.wait() != 0:
+                raise RuntimeError(f"QEMU exited with status {guest.returncode}")
     else:
         subprocess.run(command + ["-serial", "stdio"], cwd=work, check=True)
 
@@ -124,6 +148,10 @@ def main():
     parser.add_argument("--audio", action="store_true", help="attach a virtual AC97 device")
     parser.add_argument("--resolution", choices=["1024x768", "1280x720", "1366x768", "1600x900", "1920x1080"],
                         help="request a desktop GOP mode from the firmware")
+    parser.add_argument("--battery", help="none or 0..100, add + for charging")
+    parser.add_argument("--sim", choices=orbita_devices.SLOTS, help="local test modem without voice or carrier")
+    parser.add_argument("--signal", type=int, default=18, help="0..31, 99 means unknown")
+    parser.add_argument("--ring", help="receive a local test call from this number")
     args = parser.parse_args()
     if args.resolution and args.profile != "desktop":
         parser.error("--resolution applies to the desktop profile")

@@ -51,6 +51,7 @@ mod monitors;
 mod raster;
 mod thumbnails;
 mod playback;
+mod devices;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
 use orbita_ui::input::session_layouts::SessionLayouts;
@@ -80,6 +81,7 @@ pub(crate) struct KernelRefs {
 
 /// [`SystemPort`] ядра: shell, файлы, сеть, часы RTC.
 struct KernelPort {
+    devices: devices::PlatformDevices,
     k: KernelRefs,
     clock: orbita_ui::system::DisplayClock,
     runtime: ShellRuntime,
@@ -108,6 +110,14 @@ impl ShellOutput for Collect {
 }
 
 impl SystemPort for KernelPort {
+    fn devices(&mut self, ms: u64) -> orbita_mobile::Devices {
+        self.devices.poll(ms)
+    }
+
+    fn mobile_action(&mut self, ms: u64, action: orbita_mobile::Action) -> bool {
+        self.devices.submit(ms, action)
+    }
+
     fn info(&self) -> SysInfo {
         let mut info = self.info.clone();
         if self.active_renderer.get() == Renderer::Vulkan {
@@ -948,6 +958,8 @@ fn service_network(
 pub(crate) fn run(
     k: KernelRefs,
     output: Option<orbita_hw::audio::ac97::Ac97>,
+    serial: Option<orbita_hw::virtio_serial::Serial>,
+    battery: Option<orbita_mobile::Battery>,
     pci: &PciInventory,
     framebuffer: &mut Framebuffer,
     quantum_hz: u64,
@@ -994,7 +1006,7 @@ pub(crate) fn run(
         renderer: String::from("программный (CPU)"),
         hostname: String::from("orbita"),
     };
-    let port = KernelPort { k, clock: Default::default(), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
+    let port = KernelPort { k, devices: devices::PlatformDevices::new(serial, battery), clock: Default::default(), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
     unsafe {
         seed_home(&mut *k.fs);
         let env = &mut *k.env;

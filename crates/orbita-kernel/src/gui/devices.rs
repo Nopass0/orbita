@@ -1,0 +1,68 @@
+//! Device I/O is owned by one event loop and never performed by a widget.
+//! No AT traffic is sent to a UART, a console, or a port with an unknown name.
+use orbita_hw::virtio_serial::{Port, Serial, Service};
+use orbita_mobile::{Action, Battery, Devices, Modem};
+
+pub(super) struct PlatformDevices {
+    serial: Option<Serial>,
+    boot: Option<Battery>,
+    attached: Option<(Port, Modem)>,
+    previous: Devices,
+}
+
+impl PlatformDevices {
+    pub(super) fn new(serial: Option<Serial>, boot: Option<Battery>) -> Self {
+        Self {
+            serial,
+            boot,
+            attached: None,
+            previous: Devices::default(),
+        }
+    }
+
+    pub(super) fn poll(&mut self, ms: u64) -> Devices {
+        let mut data = Devices::default();
+        if let Some(bus) = &mut self.serial {
+            bus.poll();
+            let current = bus
+                .port(Service::SimulatedModem)
+                .or_else(|| bus.port(Service::Modem));
+            if self.attached.as_ref().map(|v| v.0) != current {
+                self.attached =
+                    current.map(|port| (port, Modem::new(port.service() == Service::SimulatedModem)));
+                orbita_std::println!("Orbita OS: device port {:?}", current.map(Port::service));
+            }
+            if let Some((port, modem)) = &mut self.attached {
+                bus.read(*port, |data| modem.input(ms, data));
+                modem.poll(ms, |data| bus.try_send(*port, data));
+                data = modem.devices();
+            }
+        }
+        data.battery = data.battery.or(self.boot);
+        if self.previous != data {
+            if self.previous.battery != data.battery {
+                orbita_std::println!("Orbita OS: battery {:?}", data.battery);
+            }
+            if self.previous.radio != data.radio {
+                if let Some(r) = data.radio {
+                    orbita_std::println!(
+                        "Orbita OS: radio sim={:?} mode={} service={:?} airplane={} call={:?}",
+                        r.sim,
+                        r.access.label(),
+                        r.registration,
+                        r.airplane,
+                        r.call.map(|c| c.phase)
+                    );
+                } else {
+                    orbita_std::println!("Orbita OS: radio removed");
+                }
+            }
+            self.previous = data;
+        }
+        data
+    }
+
+    pub(super) fn submit(&mut self, ms: u64, action: Action) -> bool {
+        self.attached.as_mut().is_some_and(|(_, m)| m.submit(ms, action))
+    }
+}

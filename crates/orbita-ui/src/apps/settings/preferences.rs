@@ -50,6 +50,7 @@ impl Metrics {
             "monitor" => self.monitor_height,
             "frequency" => 72. + line,
             "brightness" => line + 8.,
+            "battery" => 78.,
             "night-light" => line + 72. + if scheduled { self.touch + 24. } else { 0. },
             "scale" => line + 8.,
             _ => unreachable!(),
@@ -105,12 +106,13 @@ pub(super) fn height(
     section: Section,
     scheduled: bool,
     shape: monitors::Shape,
+    battery: bool,
 ) -> f32 {
     let mut m = Metrics::new(d, width, touch);
     m.monitor_height = shape.total(d, width);
     match section {
         Section::Desktop => m.total(d.desktop.iter(), false),
-        Section::Display => m.total(d.display.iter(), scheduled),
+        Section::Display => m.total(d.display.iter().filter(|k| battery || *k != "battery"), scheduled),
         _ => unreachable!(),
     }
 }
@@ -480,7 +482,7 @@ impl SettingsApp {
         m.monitor_height = monitors::Shape::new(cx.ui, &self.monitors).total(design, a.w);
         heading(cx, a, Section::Display);
         let mut top = a.y + 46.;
-        for slot in design.display.iter() {
+        for slot in design.display.iter().filter(|k| *k != "battery" || cx.stats.devices.battery.is_some()) {
             let scheduled = cx.settings.night_hours.is_some();
             let g = Rect::new(a.x, top, a.w, m.size(slot, scheduled));
             let y = g.y + 4.;
@@ -489,6 +491,15 @@ impl SettingsApp {
             group(cx.ui, g);
             match slot {
                 "monitor" => self.output_summary(cx, g),
+                "battery" => {
+                    if let Some(b) = cx.stats.devices.battery {
+                        let desc = crate::shell::indicators::power_text(b, lang);
+                        let icon = if b.charging() { Icon::IBolt } else { Icon::IBattery };
+                        cx.ui.icon(icon, Rect::new(g.x+17.,g.y+25.,28.,28.),cx.ui.theme.accent_text);
+                        let (_, label) = g.split_left(46.);
+                        row_label(cx.ui, label, y+2., lang.text("Питание","Power"), Some(&desc));
+                    }
+                }
                 "brightness" => {
                     let level = format!("{}%", cx.settings.brightness);
                     let control = m.row(cx.ui, g, y, lang.text("Яркость изображения", "Image brightness"), Some(&level));
@@ -692,7 +703,8 @@ mod tests {
                         touch,
                         Section::Display,
                         scheduled,
-                        monitors::Shape::default()
+                        monitors::Shape::default(),
+                        true,
                     )
                 );
             }

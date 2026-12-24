@@ -12,6 +12,7 @@ members = [
     "crates/orbita-hw",
     "crates/orbita-kernel",
     "crates/orbita-mm",
+    "crates/orbita-mobile",
     "crates/orbita-net",
     "crates/orbita-process",
     "crates/orbita-sdk",

@@ -57,6 +57,7 @@ mod install;
 mod actions;
 pub(crate) mod locale;
 mod phone;
+pub(crate) mod indicators;
 mod zoom;
 pub mod profile;
 mod background;
@@ -265,6 +266,8 @@ impl Notice {
 /// Статистика обновлений в госте (для монитора и счётчика).
 #[derive(Clone, Debug)]
 pub struct Stats {
+    /// Last validated power, SIM, registration and call telemetry.
+    pub devices: orbita_mobile::Devices,
     /// Текущая частота обновлений в госте (сообщает платформа).
     pub fps: f32,
     /// CPU-время кадра, мс.
@@ -285,7 +288,7 @@ pub struct Stats {
 
 impl Default for Stats {
     fn default() -> Stats {
-        Stats { fps: 0.0, cpu_ms: 0.0, gpu_ms: 0.0, history: [0.0; 240], head: 0, instances: 0, batches: 0, uptime: 0.0 }
+        Stats { devices: Default::default(), fps: 0.0, cpu_ms: 0.0, gpu_ms: 0.0, history: [0.0; 240], head: 0, instances: 0, batches: 0, uptime: 0.0 }
     }
 }
 
@@ -850,6 +853,7 @@ impl Desktop {
             self.start_time = Some(input.time);
         }
         self.stats.uptime = input.time - self.start_time.unwrap_or(0.0);
+        self.stats.devices = self.sys.devices((self.stats.uptime * 1000.) as u64);
         if input.fps > 0.0 {
             self.stats.fps = input.fps;
             self.stats.history[self.stats.head] = input.fps;
@@ -1031,6 +1035,8 @@ impl Desktop {
                 }
                 Request::Center(Some(controls)) => self.show_center(controls),
                 Request::Center(None) => self.center_open = false,
+                Request::Devices(owner,line) => self.device_command(owner,&line),
+                Request::Mobile(action) => { self.mobile_action(action); },
                 Request::Display(owner,args) => self.display_command(owner,&args),
                 Request::DisplayScale(n) => self.preview_scale(n),
                 Request::RefreshPackages => self.refresh_packages(),

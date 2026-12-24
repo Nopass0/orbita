@@ -306,6 +306,10 @@ pub fn topbar(d: &mut Desktop) {
     let tray_w = if screen.w < 850. {34.} else {48.};
     for i in (0..d.skin.panel.len()).rev() {
         let action = d.skin.panel[i];
+        if action >= 5 {
+            super::indicators::tray(d, action, &mut rx, cy, screen.x + 135.);
+            continue;
+        }
         if rx < screen.x + 82. + tray_w && action != 4 { continue; }
         rx -= tray_w;
         let r = Rect::new(rx+2.,cy,tray_w-4.,30.);

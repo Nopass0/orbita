@@ -1,5 +1,29 @@
 # Галерея Orbita OS
 
+<a id="dec24-devices"></a>
+
+## 24 декабря 2026 года · Показания устройств
+
+| Батарея и 4G | Зарядка и 3G | Без батареи и SIM | Исходящий |
+| --- | --- | --- | --- |
+| ![Дома](media/orbita-dec24-devices-status.webp) | ![Низкий заряд](media/orbita-dec24-devices-charging.webp) | ![Нет SIM](media/orbita-dec24-devices-empty-slot.webp) | ![Набор](media/orbita-dec24-devices-call-done.webp) |
+
+| Рабочий стол с батареей | Уровень и контроллер |
+| --- | --- |
+| ![Индикатор](media/orbita-dec24-power-terminal.webp) | ![Сведения о питании](media/orbita-dec24-power-settings.webp) |
+
+| Браузер | Центр управления | Режим полёта | Настройки |
+| --- | --- | --- | --- |
+| ![Приложение](media/orbita-dec24-devices-browser.webp) | ![В сети](media/orbita-dec24-devices-controls.webp) | ![Без радиосвязи](media/orbita-dec24-devices-flight-controls.webp) | ![Радиосеть](media/orbita-dec24-devices-network.webp) |
+
+QEMU 10.0.13, TCG, q35, 4 vCPU x86-64. Телефон использует VirtIO 2D
+480×1040, ПК использует GOP 1920×1080, программный растр с масштабом
+100%. Полные кадры QMP преобразованы в WebP. Первые три получены
+через `scripts/qemu-devices.py` без E1000, остальные с E1000. Все
+показания батареи и модема получены от [виртуальных устройств](mobile-devices.md).
+Вызов 5551 прошёл через состояния набора, ожидания, соединения и отбоя
+в локальной модели, без передачи аудио.
+
 <a id="dec24-panels"></a>
 
 ## 24 декабря 2026 года · Жесты и панели телефона

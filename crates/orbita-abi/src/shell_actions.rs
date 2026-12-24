@@ -18,7 +18,11 @@ pub const SLOTS: [&str; 7] = [
 pub const WINDOW: [&str; 3] = ["minimize", "maximize", "close"];
 
 /// Personal status and notification controls.
-pub const PANEL: [&str; 5] = ["keyboard", "network", "volume", "desktop", "notifications"];
+pub const PANEL: [&str; 7] = ["keyboard", "network", "volume", "desktop", "notifications", "cellular", "battery"];
+
+/// Indicators in the trailing phone status group. The fallback controls
+/// glyph is used when there is no battery or mobile radio.
+pub const PHONE_STATUS: [&str; 4] = ["cellular", "wired", "battery", "controls"];
 
 /// Named destinations are resolved by the shell, including built-in shortcuts.
 pub const DESTINATIONS: [&str; 18] = [
@@ -64,8 +68,8 @@ pub const PHONE_WIDGETS: [&str; 3] = ["clock", "calendar", "digital"];
 
 /// Buttons in the phone Control Center. Reordering or hiding one cannot
 /// grant actions outside this list.
-pub const PHONE_CONTROLS: [&str; 8] = [
-    "network", "sound", "theme", "quiet", "night-light", "animations", "display", "mute",
+pub const PHONE_CONTROLS: [&str; 9] = [
+    "network", "sound", "theme", "quiet", "night-light", "animations", "display", "mute", "airplane",
 ];
 
 /// Round buttons under the phone level controls.
@@ -113,7 +117,10 @@ pub const DESKTOP_OPTIONS: [&str; 7] = [
 ];
 
 /// Groups of display preferences. The actual output information is mandatory.
-pub const DISPLAY_OPTIONS: [&str; 5] = ["monitor", "frequency", "night-light", "scale", "brightness"];
+pub const DISPLAY_OPTIONS: [&str; 6] = ["battery", "monitor", "frequency", "night-light", "scale", "brightness"];
+
+/// Sections available on the network settings page.
+pub const NETWORK_OPTIONS: [&str; 4] = ["cellular", "airplane", "ethernet", "wireless"];
 
 /// Editable groups inside the monitor panel. Each slider or menu applies
 /// to the selected connector and never supplies a path or command string.
@@ -316,6 +323,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "panel" => &PANEL,
         "quick" => &QUICK,
         "phone-widgets" => &PHONE_WIDGETS,
+        "phone-status" => &PHONE_STATUS,
         "phone-controls" => &PHONE_CONTROLS,
         "phone-levels" => &PHONE_LEVELS,
         "phone-buttons" => &PHONE_BUTTONS,
@@ -324,6 +332,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "appearance" => &APPEARANCE,
         "desktop-options" => &DESKTOP_OPTIONS,
         "display-options" => &DISPLAY_OPTIONS,
+        "network-options" => &NETWORK_OPTIONS,
         "monitor-actions" => &MONITOR_ACTIONS,
         "files-places" => &FILES_PLACES,
         "files-tags" => &FILES_TAGS,

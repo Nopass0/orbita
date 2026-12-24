@@ -122,6 +122,7 @@ pub(super) struct Skin {
     pub phone_dock: Vec<usize>,
     pub quick: Vec<usize>,
     pub widgets: Vec<usize>,
+    pub status: Vec<usize>,
     pub controls: Vec<usize>,
     pub phone_buttons: Vec<usize>,
     pub levels: Vec<usize>,
@@ -363,6 +364,11 @@ impl Skin {
         } else {
             alloc::vec!["browser", "calculator", "downloads", "settings"]
         };
+        let status = if html.trim_start().starts_with("<nav id=\"phone-status\">") {
+            indices(&section(&mut html, "phone-status")?, &actions::PHONE_STATUS)?
+        } else {
+            indices(&actions::PHONE_STATUS, &actions::PHONE_STATUS)?
+        };
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || dock.first() != Some(&"launcher")
@@ -407,6 +413,7 @@ impl Skin {
             window: indices(&window, &actions::WINDOW)?,
             quick: indices(&quick, &actions::QUICK)?,
             widgets,
+            status,
             controls,
             phone_buttons,
             levels,
@@ -651,7 +658,10 @@ mod tests {
         assert_eq!(s.dock, AppKind::DOCK);
         assert_eq!(s.launcher.len(), chrome::LAUNCH.len());
         assert_eq!(chrome::LAUNCH.map(|e| e.key()), actions::DESTINATIONS);
-        assert_eq!(s.panel, [0, 1, 2, 3, 4]);
+        assert_eq!(s.panel, [0, 1, 5, 6, 2, 3, 4]);
+        assert_eq!(s.status, [0,1,2,3]);
+        assert!(Skin::parse(&HTML.replace("wired", "shell"), CSS).is_err());
+        assert!(Skin::parse(&HTML.replace("wired", "cellular"), CSS).is_err());
         assert_eq!(s.window, [0, 1, 2]);
         assert_eq!(s.quick, [0, 1, 2, 3]);
         assert_eq!(s.style.center_width, 416.);
@@ -659,7 +669,7 @@ mod tests {
         assert!(Skin::parse(&HTML.replacen("quiet", "sound", 1), CSS).is_ok());
         // The phone already contains sound, a second binding is ambiguous.
         assert!(Skin::parse(&HTML.replace("quiet", "sound"), CSS).is_err());
-        assert_eq!(s.controls, [0,1,2,3,4,5]);
+        assert_eq!(s.controls, [0,1,2,3,4,5,8]);
         assert_eq!(s.levels,[0,1]);
         assert_eq!(s.shortcuts.len(),4);
         assert!(Style::parse(&CSS.replace("320ms","950ms")).is_err());

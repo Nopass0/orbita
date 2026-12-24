@@ -32,6 +32,7 @@ keyboard-installed-persist = ["keyboard-installed-menu"]
 xhci-firmware-probe = ["dep:r-efi"]
 
 [dependencies]
+orbita-mobile = { path = "../orbita-mobile" }
 spin.workspace = true
 orbita-abi = { path = "../orbita-abi" }
 orbita-core = { path = "../orbita-core" }

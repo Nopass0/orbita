@@ -198,3 +198,43 @@ pub(crate) fn halt_with_status(status: Status) -> ! {
     platform::log_line_fmt(format_args!("Orbita OS halted with status {status:?}"));
     platform::halt_forever()
 }
+
+/// Optional, read-only main battery sample. The compatible v1 and v2
+/// EFI_BATTERY_CHARGING_PROTOCOL interfaces have the same leading function.
+/// No protocol pointer or firmware callback survives ExitBootServices.
+pub(crate) fn battery() -> Option<orbita_mobile::Battery> {
+    use uefi::proto::unsafe_protocol;
+    #[repr(C)]
+    #[unsafe_protocol("840cb643-8198-428a-a8b3-a072ce57cdb9")]
+    struct BatteryProtocol {
+        status:
+            Option<unsafe extern "efiapi" fn(*mut BatteryProtocol, *mut u32, *mut u32, *mut i32) -> Status>,
+    }
+
+    let handle = boot::get_handle_for_protocol::<BatteryProtocol>().ok()?;
+    // GetProtocol does not force an installed charging driver to disconnect.
+    // SAFETY: the call is synchronous and read-only. Boot services are still
+    // active, the interface is not installed, uninstalled or retained by us.
+    let mut protocol = unsafe {
+        boot::open_protocol::<BatteryProtocol>(
+            boot::OpenProtocolParams {
+                handle,
+                agent: boot::image_handle(),
+                controller: None,
+            },
+            boot::OpenProtocolAttributes::GetProtocol,
+        )
+    }
+    .ok()?;
+    let mut level = u32::MAX;
+    let mut rated = u32::MAX;
+    let mut current = i32::MIN;
+    let read = protocol.status?;
+    // SAFETY: protocol pointer is live, output parameters have firmware ABI
+    // widths and point to separate writable stack slots for the whole call.
+    let result = unsafe { read(&mut *protocol, &mut level, &mut rated, &mut current) };
+    if result != Status::SUCCESS {
+        return None;
+    }
+    orbita_mobile::Battery::from_firmware(level, rated, current)
+}

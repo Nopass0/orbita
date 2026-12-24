@@ -239,6 +239,10 @@ pub enum Request {
     Saved(String),
     /// Show notifications, quick settings, or return to the foreground app.
     Center(Option<bool>),
+    /// Queue a typed mobile control action from Settings or Phone.
+    Mobile(orbita_mobile::Action),
+    /// Query or control attached power and cellular devices in the terminal.
+    Devices(Option<u64>, String),
     /// Set one application icon using an explicit local file.
     Icon(AppKind, String),
     /// Import a local PNG under its filename for application and tag menus.

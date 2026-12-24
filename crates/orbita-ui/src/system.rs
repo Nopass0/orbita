@@ -190,6 +190,12 @@ pub struct EthernetInfo {
 
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
+    /// Advance the nonblocking device controller at a monotonic timestamp.
+    /// Missing capabilities are absent even on the portrait desktop.
+    fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { Default::default() }
+    /// Enqueue a typed modem action. A false result leaves the current state unchanged.
+    fn mobile_action(&mut self, _ms: u64, _action: orbita_mobile::Action) -> bool { false }
+
     /// Сведения о системе.
     fn info(&self) -> SysInfo;
     /// Return a connected or disconnected interface only if the platform reports one.

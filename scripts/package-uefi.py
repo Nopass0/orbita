@@ -53,6 +53,7 @@ def assemble(output, profiles, packages):
     files[PACKAGES] = packages
     files["run.py"] = HERE / "qemu-bundle.py"
     files["orbita_disk.py"] = HERE / "orbita_disk.py"
+    files["orbita_devices.py"] = HERE / "orbita_devices.py"
     files["README.txt"] = HERE / "bundle-readme.txt"
     for name, path in files.items():
         check_source(path, name)

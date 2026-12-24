@@ -11,6 +11,9 @@ Rust для запуска готовой сборки не нужен.
   python3 run.py desktop --save --audio
   python3 run.py desktop --resolution 1280x720
   python3 run.py phone
+  python3 run.py phone --battery=23+ --sim=none
+  python3 run.py phone --ring=55501
+  python3 run.py desktop --battery=45
   python3 run.py server
 
 Если прошивка или QEMU расположены в другом месте, добавьте к команде
@@ -44,6 +47,14 @@ Rust для запуска готовой сборки не нужен.
 сверху вниз слева для уведомлений, справа для центра управления.
 Закройте шторку взмахом снизу. Это экспериментальная оболочка
 в виртуальной машине x86-64. Образы не предназначены для прошивки телефона.
+
+В телефоне включена локальная имитация батареи и модема. Ключи
+--battery=none --sim=off отключают оба устройства. Можно выбрать
+--sim=pin, search, denied, 2g, 3g, 4g, 5g или roaming. В Терминале
+доступны battery, sim, airplane on, airplane off, call status,
+call answer, call dial 55501 и call hangup. Пример --ring=55501
+имитирует входящий вызов. Эмулятор не передаёт звук и не подключается
+к оператору. Оставьте orbita_devices.py рядом с run.py.
 
 Server. Управление через COM1 в терминале хоста. HTTP изначально выключен.
 Команда server start включает локальный сервер. Используйте server stop для

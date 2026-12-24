@@ -8,7 +8,7 @@
 use crate::icons::{IconColor, IconDef, IconLayer, IconPaint, LayerMode, Tok};
 
 /// Все точки всех иконок (x, y в единицах viewBox соответствующей иконки).
-pub static ICON_POINTS: [[f32; 2]; 5518] = [
+pub static ICON_POINTS: [[f32; 2]; 5790] = [
     [7.000, 4.000], [7.000, 25.000], [12.600, 19.800], [16.000, 27.400], [19.600, 25.800], [16.200, 18.400],
     [24.000, 18.000], [7.000, 4.000], [7.000, 4.000], [7.000, 25.000], [12.600, 19.800], [16.000, 27.400],
     [19.600, 25.800], [16.200, 18.400], [24.000, 18.000], [7.000, 4.000], [7.000, 4.000], [7.000, 25.000],
@@ -928,7 +928,52 @@ pub static ICON_POINTS: [[f32; 2]; 5518] = [
     [3.373, 6.511], [3.796, 5.996], [4.311, 5.573], [4.899, 5.259], [5.537, 5.065], [6.200, 5.000],
     [7.400, 2.500], [7.400, 6.500], [16.600, 2.500], [16.600, 6.500], [3.000, 10.000], [21.000, 10.000],
     [7.000, 14.000], [7.200, 14.000], [11.900, 14.000], [12.100, 14.000], [16.800, 14.000], [17.000, 14.000],
-    [7.000, 17.500], [7.200, 17.500], [11.900, 17.500], [12.100, 17.500],
+    [7.000, 17.500], [7.200, 17.500], [11.900, 17.500], [12.100, 17.500], [13.700, 0.900], [4.100, 13.200],
+    [3.848, 13.740], [3.812, 14.160], [3.992, 14.460], [4.388, 14.640], [5.000, 14.700], [10.300, 14.700],
+    [8.500, 22.400], [8.452, 22.892], [8.548, 23.168], [8.788, 23.228], [9.172, 23.072], [9.700, 22.700],
+    [19.700, 10.600], [19.950, 10.142], [20.033, 9.767], [19.950, 9.475], [19.700, 9.267], [19.283, 9.142],
+    [18.700, 9.100], [13.000, 9.100], [15.000, 1.500], [15.075, 0.956], [15.033, 0.589], [14.875, 0.400],
+    [14.600, 0.389], [14.208, 0.556], [13.700, 0.900], [10.100, 4.000], [10.130, 3.250], [10.219, 2.600],
+    [10.367, 2.050], [10.575, 1.600], [10.842, 1.250], [11.169, 1.000], [11.555, 0.850], [12.000, 0.800],
+    [12.445, 0.850], [12.831, 1.000], [13.158, 1.250], [13.425, 1.600], [13.633, 2.050], [13.781, 2.600],
+    [13.870, 3.250], [13.900, 4.000], [13.900, 8.000], [22.600, 13.200], [22.600, 15.400], [13.900, 13.000],
+    [13.900, 18.400], [16.700, 20.500], [16.700, 22.500], [12.000, 21.500], [7.300, 22.500], [7.300, 20.500],
+    [10.100, 18.400], [10.100, 13.000], [1.400, 15.400], [1.400, 13.200], [10.100, 8.000], [10.100, 4.000],
+    [5.000, 5.000], [5.000, 20.000], [5.076, 20.383], [5.293, 20.707], [5.617, 20.924], [6.000, 21.000],
+    [17.000, 21.000], [8.000, 3.000], [14.000, 3.000], [19.000, 8.000], [19.000, 17.000], [2.000, 2.000],
+    [22.000, 22.000], [3.000, 20.000], [3.000, 18.000], [9.000, 20.000], [9.000, 13.000], [15.000, 20.000],
+    [15.000, 8.000], [21.000, 20.000], [21.000, 3.000], [5.700, 1.800], [6.234, 1.850], [6.663, 2.005],
+    [7.025, 2.275], [7.358, 2.670], [7.700, 3.200], [9.500, 6.900], [9.728, 7.428], [9.812, 7.932],
+    [9.752, 8.412], [9.548, 8.868], [9.200, 9.300], [7.800, 11.000], [8.161, 11.579], [8.550, 12.141],
+    [8.964, 12.683], [9.404, 13.205], [9.868, 13.706], [10.356, 14.184], [10.865, 14.638], [11.395, 15.068],
+    [11.945, 15.472], [12.514, 15.850], [13.100, 16.200], [14.700, 14.700], [15.181, 14.352], [15.666, 14.148],
+    [16.162, 14.088], [16.671, 14.172], [17.200, 14.400], [20.800, 16.300], [21.330, 16.614], [21.725, 16.961],
+    [21.995, 17.351], [22.150, 17.794], [22.200, 18.300], [22.150, 18.771], [22.041, 19.224], [21.877, 19.654],
+    [21.660, 20.058], [21.393, 20.433], [21.078, 20.777], [20.720, 21.085], [20.320, 21.355], [19.882, 21.583],
+    [19.407, 21.767], [18.900, 21.902], [18.363, 21.986], [17.799, 22.016], [17.210, 21.989], [16.600, 21.900],
+    [15.999, 21.772], [15.397, 21.614], [14.794, 21.427], [14.193, 21.211], [13.593, 20.968], [12.996, 20.699],
+    [12.403, 20.404], [11.816, 20.084], [11.234, 19.741], [10.660, 19.375], [10.094, 18.987], [9.537, 18.578],
+    [8.991, 18.149], [8.456, 17.700], [7.934, 17.234], [7.425, 16.750], [6.931, 16.250], [6.453, 15.734],
+    [5.991, 15.204], [5.547, 14.660], [5.122, 14.103], [4.718, 13.535], [4.334, 12.955], [3.972, 12.366],
+    [3.633, 11.767], [3.319, 11.160], [3.030, 10.546], [2.767, 9.926], [2.531, 9.300], [2.324, 8.670],
+    [2.147, 8.036], [2.000, 7.400], [1.911, 6.790], [1.884, 6.201], [1.914, 5.637], [2.000, 5.100],
+    [2.137, 4.593], [2.323, 4.118], [2.555, 3.680], [2.830, 3.280], [3.145, 2.922], [3.496, 2.607],
+    [3.882, 2.340], [4.298, 2.123], [4.741, 1.959], [5.210, 1.850], [5.700, 1.800], [0.500, 13.300],
+    [0.525, 12.921], [0.597, 12.545], [0.716, 12.174], [0.878, 11.808], [1.084, 11.449], [1.330, 11.096],
+    [1.614, 10.753], [1.936, 10.418], [2.293, 10.093], [2.684, 9.779], [3.106, 9.477], [3.558, 9.188],
+    [4.037, 8.912], [4.544, 8.652], [5.074, 8.406], [5.627, 8.178], [6.201, 7.966], [6.793, 7.773],
+    [7.403, 7.600], [8.028, 7.446], [8.667, 7.314], [9.318, 7.203], [9.978, 7.116], [10.646, 7.052],
+    [11.321, 7.013], [12.000, 7.000], [12.679, 7.013], [13.354, 7.052], [14.022, 7.116], [14.682, 7.203],
+    [15.333, 7.314], [15.972, 7.446], [16.597, 7.600], [17.207, 7.773], [17.799, 7.966], [18.373, 8.178],
+    [18.926, 8.406], [19.456, 8.652], [19.962, 8.912], [20.442, 9.188], [20.894, 9.477], [21.316, 9.779],
+    [21.707, 10.093], [22.064, 10.418], [22.386, 10.753], [22.670, 11.096], [22.916, 11.449], [23.122, 11.808],
+    [23.284, 12.174], [23.403, 12.545], [23.475, 12.921], [23.500, 13.300], [23.458, 13.958], [23.333, 14.533],
+    [23.125, 15.025], [22.833, 15.433], [22.458, 15.758], [22.000, 16.000], [17.500, 15.100], [17.032, 14.936],
+    [16.668, 14.684], [16.408, 14.344], [16.252, 13.916], [16.200, 13.400], [16.200, 11.000], [15.517, 10.804],
+    [14.824, 10.643], [14.125, 10.517], [13.419, 10.427], [12.711, 10.373], [12.000, 10.355], [11.289, 10.373],
+    [10.581, 10.427], [9.875, 10.517], [9.176, 10.643], [8.483, 10.804], [7.800, 11.000], [7.800, 13.400],
+    [7.748, 13.916], [7.592, 14.344], [7.332, 14.684], [6.968, 14.936], [6.500, 15.100], [2.000, 16.000],
+    [1.542, 15.758], [1.167, 15.433], [0.875, 15.025], [0.667, 14.533], [0.542, 13.958], [0.500, 13.300],
 ];
 
 /// Идентификаторы иконок (имена совпадают с символами дизайн-системы).
@@ -1142,11 +1187,23 @@ pub enum Icon {
     IMotion,
     /// Символ `i-calendar` дизайн-системы.
     ICalendar,
+    /// Символ `i-bolt` дизайн-системы.
+    IBolt,
+    /// Символ `i-plane` дизайн-системы.
+    IPlane,
+    /// Символ `i-sim-missing` дизайн-системы.
+    ISimMissing,
+    /// Символ `i-signal` дизайн-системы.
+    ISignal,
+    /// Символ `i-phone` дизайн-системы.
+    IPhone,
+    /// Символ `i-hangup` дизайн-системы.
+    IHangup,
 }
 
 impl Icon {
     /// Все иконки в порядке объявления.
-    pub const ALL: [Icon; 104] = [Icon::CArrow, Icon::CArrowA, Icon::CBusy, Icon::CBusyA, Icon::CCross, Icon::CCrossA, Icon::CHand, Icon::CHandA, Icon::CMove, Icon::CMoveA, Icon::CNo, Icon::CNoA, Icon::CRsz, Icon::CRszA, Icon::CText, Icon::CTextA, Icon::FiCode, Icon::FiDoc, Icon::FiFolder, Icon::FiImg, Icon::FiZip, Icon::IArchive, Icon::IBattery, Icon::IBell, Icon::ICheck, Icon::IChevD, Icon::IChevL, Icon::IChevR, Icon::IChevU, Icon::IClock, Icon::IClose, Icon::ICode, Icon::ICopy, Icon::IDisplay, Icon::IDownload, Icon::IDrive, Icon::IFile, Icon::IFolder, Icon::IGlobe, Icon::IGrid, Icon::IHome, Icon::IImage, Icon::ILink, Icon::IList, Icon::ILock, Icon::IMax, Icon::IMinus, Icon::IOrbit, Icon::IPalette, Icon::IPencil, Icon::IPlus, Icon::IRestore, Icon::IScissors, Icon::ISearch, Icon::IStar, Icon::ITerminal, Icon::ITrash, Icon::ITune, Icon::IUser, Icon::IVolume, Icon::IWifi, Icon::Logo, Icon::IBack, Icon::IForward, Icon::IRefresh, Icon::IMore, Icon::ITabs, Icon::IBookmark, Icon::IBook, Icon::IHistory, Icon::ICompass, Icon::IStarSolid, Icon::IEye, Icon::IShield, Icon::IOpenExternal, Icon::IShare, Icon::IHeart, Icon::IHeartSolid, Icon::IPin, Icon::IFlag, Icon::IInfo, Icon::IPlay, Icon::IPause, Icon::IPrevious, Icon::INext, Icon::IRepeat, Icon::IFullscreen, Icon::ICollapse, Icon::IMute, Icon::IFit, Icon::IRotate, Icon::ISpeed, Icon::ICamera, Icon::IZoomIn, Icon::IZoomOut, Icon::ICaptions, Icon::IFilmstrip, Icon::IRotateLeft, Icon::ISun, Icon::IMoon, Icon::IFocus, Icon::IContrast, Icon::IMotion, Icon::ICalendar];
+    pub const ALL: [Icon; 110] = [Icon::CArrow, Icon::CArrowA, Icon::CBusy, Icon::CBusyA, Icon::CCross, Icon::CCrossA, Icon::CHand, Icon::CHandA, Icon::CMove, Icon::CMoveA, Icon::CNo, Icon::CNoA, Icon::CRsz, Icon::CRszA, Icon::CText, Icon::CTextA, Icon::FiCode, Icon::FiDoc, Icon::FiFolder, Icon::FiImg, Icon::FiZip, Icon::IArchive, Icon::IBattery, Icon::IBell, Icon::ICheck, Icon::IChevD, Icon::IChevL, Icon::IChevR, Icon::IChevU, Icon::IClock, Icon::IClose, Icon::ICode, Icon::ICopy, Icon::IDisplay, Icon::IDownload, Icon::IDrive, Icon::IFile, Icon::IFolder, Icon::IGlobe, Icon::IGrid, Icon::IHome, Icon::IImage, Icon::ILink, Icon::IList, Icon::ILock, Icon::IMax, Icon::IMinus, Icon::IOrbit, Icon::IPalette, Icon::IPencil, Icon::IPlus, Icon::IRestore, Icon::IScissors, Icon::ISearch, Icon::IStar, Icon::ITerminal, Icon::ITrash, Icon::ITune, Icon::IUser, Icon::IVolume, Icon::IWifi, Icon::Logo, Icon::IBack, Icon::IForward, Icon::IRefresh, Icon::IMore, Icon::ITabs, Icon::IBookmark, Icon::IBook, Icon::IHistory, Icon::ICompass, Icon::IStarSolid, Icon::IEye, Icon::IShield, Icon::IOpenExternal, Icon::IShare, Icon::IHeart, Icon::IHeartSolid, Icon::IPin, Icon::IFlag, Icon::IInfo, Icon::IPlay, Icon::IPause, Icon::IPrevious, Icon::INext, Icon::IRepeat, Icon::IFullscreen, Icon::ICollapse, Icon::IMute, Icon::IFit, Icon::IRotate, Icon::ISpeed, Icon::ICamera, Icon::IZoomIn, Icon::IZoomOut, Icon::ICaptions, Icon::IFilmstrip, Icon::IRotateLeft, Icon::ISun, Icon::IMoon, Icon::IFocus, Icon::IContrast, Icon::IMotion, Icon::ICalendar, Icon::IBolt, Icon::IPlane, Icon::ISimMissing, Icon::ISignal, Icon::IPhone, Icon::IHangup];
 
     /// Описание геометрии иконки.
     pub fn def(self) -> &'static IconDef {
@@ -1155,7 +1212,7 @@ impl Icon {
 }
 
 /// Таблица геометрии, индекс = `Icon as usize`.
-pub static ICON_DEFS: [IconDef; 104] = [
+pub static ICON_DEFS: [IconDef; 110] = [
     IconDef { name: "c-arrow", view: 32.0, layers: &[
         IconLayer { mode: LayerMode::Fill, paint: IconPaint::Solid(IconColor::Token(Tok::CursorFill)), opacity: 1.000, width: 0.000, contours: &[(0, 8)] },
         IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Token(Tok::CursorOutline)), opacity: 1.000, width: 1.500, contours: &[(8, 16)] },
@@ -1549,5 +1606,23 @@ pub static ICON_DEFS: [IconDef; 104] = [
     IconDef { name: "i-calendar", view: 24.0, layers: &[
         IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 1.750, contours: &[(5465, 5502)] },
         IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 1.750, contours: &[(5502, 5504), (5504, 5506), (5506, 5508), (5508, 5510), (5510, 5512), (5512, 5514), (5514, 5516), (5516, 5518)] },
+    ] },
+    IconDef { name: "i-bolt", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Fill, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 0.000, contours: &[(5518, 5547)] },
+    ] },
+    IconDef { name: "i-plane", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Fill, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 0.000, contours: &[(5547, 5580)] },
+    ] },
+    IconDef { name: "i-sim-missing", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 1.750, contours: &[(5580, 5587), (5587, 5591), (5591, 5593)] },
+    ] },
+    IconDef { name: "i-signal", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 3.000, contours: &[(5593, 5595), (5595, 5597), (5597, 5599), (5599, 5601)] },
+    ] },
+    IconDef { name: "i-phone", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Fill, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 0.000, contours: &[(5601, 5699)] },
+    ] },
+    IconDef { name: "i-hangup", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Fill, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 0.000, contours: &[(5699, 5790)] },
     ] },
 ];

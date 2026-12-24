@@ -20,6 +20,9 @@ use crate::disk::AhciSectorDisk;
 
 #[path = "drivers_audio.rs"]
 mod audio;
+#[path = "drivers_serial.rs"]
+mod serial;
+pub(crate) use serial::SerialDriver;
 pub(crate) use audio::AudioDriver;
 
 /// PCI storage driver: claims the dedicated SATA/AHCI controller and
@@ -276,7 +279,7 @@ pub(crate) fn pci_probes(inventory: &orbita_hw::PciInventory) -> Vec<DeviceProbe
 
 /// Register the built-in kernel drivers and run the bind pipeline over
 /// `probes`. Returns the manager for later service access.
-pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool) -> (DriverManager, BindReport) {
+pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool, inventory: &orbita_hw::PciInventory) -> (DriverManager, BindReport) {
     let mut manager = DriverManager::new();
     if allow_storage {
         manager.register(orbita_std::Box::new(AhciStorageDriver::new()));
@@ -285,6 +288,9 @@ pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool) 
     manager.register(orbita_std::Box::new(E1000NetDriver::new()));
     if probes.iter().any(AudioDriver::matches) {
         manager.register(orbita_std::Box::new(AudioDriver::default()));
+    }
+    if let Some(serial) = SerialDriver::detect(inventory) {
+        manager.register(orbita_std::Box::new(serial));
     }
     let report = manager.bind_all(probes);
     (manager, report)

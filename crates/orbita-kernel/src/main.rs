@@ -139,6 +139,7 @@ fn main() -> Status {
         None => platform::log_line("Orbita OS: no secure entropy, HTTPS disabled"),
     }
 
+    let battery = boot::battery();
     let (ap_ids, ap_count) = boot::application_processors();
     let trampoline_reserved = uefi_boot::allocate_pages(
         AllocateType::Address(orbita_arch_x86_64::smp_ap::TRAMPOLINE_PHYS as u64),
@@ -178,7 +179,7 @@ fn main() -> Status {
     abi::disable_nx();
 
     kernel_main(
-        boot_info, heap_pages, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count],
+        boot_info, battery, heap_pages, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count],
         #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
         xhci_observation,
     )
@@ -186,6 +187,7 @@ fn main() -> Status {
 
 fn kernel_main(
     boot_info: BootInfo,
+    battery: Option<orbita_mobile::Battery>,
     heap_pages: usize,
     _apps_reserved: bool,
     _trampoline_reserved: bool,
@@ -320,7 +322,7 @@ fn kernel_main(
     if LIVE_USB {
         println!("Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)");
     }
-    let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(&device_probes, !LIVE_USB);
+    let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(&device_probes, !LIVE_USB, &pci_inventory);
     drivers::log_bind_report(&bind_report);
     println!(
         "Orbita OS: drivers registered={} bound={} failed={}",
@@ -1158,9 +1160,14 @@ fn kernel_main(
         let output = driver_manager.by_name_any("ac97")
             .and_then(|driver| driver.downcast_mut::<drivers::AudioDriver>())
             .and_then(drivers::AudioDriver::take);
+        let serial = driver_manager.by_name_any("virtio-serial")
+            .and_then(|driver| driver.downcast_mut::<drivers::SerialDriver>())
+            .and_then(drivers::SerialDriver::take);
         gui::run(
             refs,
             output,
+            serial,
+            battery,
             &pci_inventory,
             &mut framebuffer,
             timer_plan.quantum_hz as u64,

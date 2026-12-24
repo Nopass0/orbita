@@ -25,6 +25,7 @@ pub mod usb_hid;
 pub mod virtio;
 pub mod virtio_gpu;
 pub mod virtio_input;
+pub mod virtio_serial;
 pub mod xhci_layout;
 pub mod xhci_observation;
 

@@ -342,6 +342,10 @@ impl Session {
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
         match cmd {
+            "battery" | "sim" | "airplane" | "call" => {
+                requests.push(Request::Devices(self.owner, trimmed.into()));
+                return;
+            }
             "center" => {
                 let page = match rest {
                     "notifications" | "" => Some(false),

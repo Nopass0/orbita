@@ -65,6 +65,14 @@
 | --- | --- | --- |
 | ![Уведомления](docs/media/orbita-dec24-panel-alerts.webp) | ![Регуляторы](docs/media/orbita-dec24-panel-controls.webp) | ![Светлый вариант](docs/media/orbita-dec24-panel-controls-light.webp) |
 
+[Заряд и связь](docs/mobile-devices.md) появляются при подключении
+устройств. Профиль телефона в Orbita VM включает виртуальные батарею и
+модем. Время, уровень сигнала и заряд видны в приложениях.
+
+| Главный экран | Сеть и SIM | Браузер |
+| --- | --- | --- |
+| ![Состояние](docs/media/orbita-dec24-devices-home.webp) | ![Модем](docs/media/orbita-dec24-devices-network.webp) | ![Время и заряд](docs/media/orbita-dec24-devices-browser.webp) |
+
 [Условия съёмки и проверки касаний](docs/screenshots.md#dec24-portrait).
 QEMU/TCG, x86-64, программный растр при 100%. На ПК вывод через UEFI GOP,
 телефон использует отдельный экран VirtIO 2D 480×1040 и один

@@ -58,7 +58,12 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
     let lang = d.settings.language;
     let muted = !d.settings.output_enabled();
     let night = d.effective_warmth() > 0;
-    let linked = d.sys.wired_link();
+    let radio = d.stats.devices.radio;
+    let cellular = radio.is_some_and(|r| r.online());
+    let network = radio
+        .filter(|r| r.online())
+        .map(|r| format!("{} {}", r.operator.as_str(), r.access.label()));
+    let linked = cellular || d.sys.wired_link();
     let dark = d.settings.mode == ThemeMode::Dark;
     let on = lang.text("Вкл.", "On");
     let off = lang.text("Выкл.", "Off");
@@ -66,7 +71,9 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         0 => (
             Icon::IGlobe,
             lang.text("Сеть", "Network"),
-            if linked {
+            if let Some(label) = network.as_deref() {
+                label
+            } else if linked {
                 "Ethernet"
             } else {
                 lang.text("Нет сети", "Offline")
@@ -127,6 +134,22 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
             muted,
             0xe05251,
         ),
+        8 => {
+            let Some(r) = radio else { return };
+            (
+                Icon::IPlane,
+                lang.text("Авиарежим", "Airplane"),
+                if r.busy {
+                    "…"
+                } else if r.airplane {
+                    on
+                } else {
+                    off
+                },
+                r.airplane,
+                0xec861f,
+            )
+        }
         _ => return,
     };
     let key = id2(id("controls-toggle"), action as u64);
@@ -241,6 +264,9 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
             4 => d.toggle_night_light(),
             5 => d.settings.look.animations = !d.settings.look.animations,
             7 => d.settings.set_output_enabled(muted),
+            8 => {
+                d.mobile_action(orbita_mobile::Action::Airplane(!enabled));
+            }
             _ => {}
         }
     }
@@ -429,15 +455,17 @@ fn level(d: &mut Desktop, r: Rect, volume: bool) {
 }
 
 pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
-    let count = d.skin.controls.len();
+    let mut controls = [0; orbita_abi::shell_actions::PHONE_CONTROLS.len()];
+    let mut count = 0;
+    for &action in &d.skin.controls {
+        if action != 8 || d.stats.devices.radio.is_some() {
+            controls[count] = action;
+            count += 1;
+        }
+    }
     let g = Grid::new(area, gap, count, d.skin.phone_buttons.len());
     for i in 0..count.min(2) {
-        toggle(
-            d,
-            d.skin.controls[i],
-            Grid::cell(g.upper, g.gap, count.min(2), i),
-            true,
-        );
+        toggle(d, controls[i], Grid::cell(g.upper, g.gap, count.min(2), i), true);
     }
     if count > 2 {
         let count = count - 2;
@@ -461,7 +489,7 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
                 row_height,
             );
             if !g.switches.intersect(&rect).is_empty() {
-                toggle(d, d.skin.controls[i + 2], rect, false);
+                toggle(d, controls[i + 2], rect, false);
             }
         }
         d.ui.pop_clip();

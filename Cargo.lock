@@ -1114,6 +1114,7 @@ dependencies = [
  "orbita-fs",
  "orbita-hw",
  "orbita-mm",
+ "orbita-mobile",
  "orbita-net",
  "orbita-platform",
  "orbita-process",
@@ -1139,6 +1140,10 @@ version = "0.1.0"
 dependencies = [
  "spin",
 ]
+
+[[package]]
+name = "orbita-mobile"
+version = "0.1.0"
 
 [[package]]
 name = "orbita-net"
@@ -1243,6 +1248,7 @@ dependencies = [
  "orbita-abi",
  "orbita-calc",
  "orbita-fs",
+ "orbita-mobile",
  "orbita-shell",
  "orbita-video",
  "orbita-web",
@@ -1274,6 +1280,7 @@ name = "orbita-vm"
 version = "0.1.0"
 dependencies = [
  "orbita-fs",
+ "orbita-mobile",
 ]
 
 [[package]]

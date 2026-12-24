@@ -7,4 +7,5 @@ authors.workspace = true
 description = "Host-side VM planner, bounded disk and QEMU reference launcher"
 
 [dependencies]
+orbita-mobile = { path = "../../crates/orbita-mobile" }
 orbita-fs = { path = "../../crates/orbita-fs" }

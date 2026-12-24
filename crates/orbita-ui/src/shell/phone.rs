@@ -246,7 +246,8 @@ impl Desktop {
         title: Option<&str>,
     ) {
         let time_rect = Rect::new(16., 0., 66., TOP);
-        let right_rect = Rect::new(top.w - 84., 0., 72., TOP);
+        let strip = self.phone_strip();
+        let right_rect = strip.frame(top);
         let top_ink = if home {
             chrome::wallpaper_label(&mut self.ui, time_rect, &text::TITLE_MD, time);
             chrome::wallpaper_ink(&self.ui, right_rect).0
@@ -254,16 +255,17 @@ impl Desktop {
             self.ui.p.rect(top, 0., Paint::Solid(bar_color));
             self.ui.p.text_in(time_rect, &text::TITLE_MD, time, bar_ink, 0.5);
             if let Some(title) = title {
-                self.ui.p.text_in(top, &text::TITLE_SM, title, bar_ink, 0.5);
+                let left = top.x + 91.;
+                let right = top.right() - strip.right_width();
+                let width = self.ui.p.measure(&text::TITLE_SM, title).min((right-left).max(0.));
+                let x = (top.center().x-width*0.5).min(right-width).max(left);
+                if width > 12. {
+                    self.ui.p.text_in(Rect::new(x,top.y,width,top.h), &text::TITLE_SM, title, bar_ink, 0.5);
+                }
             }
             bar_ink
         };
-        if self.sys.wired_link() {
-            self.ui
-                .icon(Icon::IGlobe, Rect::new(top.w - 65., 16., 18., 18.), top_ink);
-        }
-        self.ui
-            .icon_w(Icon::ITune, Rect::new(top.w - 39., 14., 22., 22.), top_ink, 1.18);
+        strip.draw(self,top,top_ink);
         if !self.notices.is_empty() {
             self.ui
                 .p

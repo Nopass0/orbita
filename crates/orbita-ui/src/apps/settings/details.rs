@@ -49,9 +49,62 @@ impl SettingsApp {
     pub(super) fn network(&mut self, cx: &mut AppCx, a: Rect) {
         let t = cx.ui.theme;
         let lang = cx.settings.language;
-        heading(cx, a, Section::Network);
+        heading(cx,a,Section::Network);
+        let mut y=a.y+46.;
+        let spacing=cx.ui.settings_design.spacing;
+        for section in cx.ui.settings_design.network.iter() {
+            let g=Rect::new(a.x,y,a.w,78.);
+            match section {
+                "ethernet"=>{y=Self::ethernet(cx,g);continue;}
+                "wireless"=>{Self::wireless(cx,g);y+=144.+spacing;continue;}
+                "airplane"|"cellular"=>{
+                    let Some(r)=cx.stats.devices.radio else {continue};
+                    group(cx.ui,g);
+                    if section=="airplane" {
+                        let mut on=r.airplane;
+                        let (label, control)=g.split_right(76.);
+                        let detail=if r.busy {Some(lang.text("Обновление…","Updating…"))}
+                            else if r.call.is_some(){Some(lang.text("Завершите вызов","End the call first"))}
+                            else{Some(lang.text("Сотовая связь","Cellular radio"))};
+                        row_label(cx.ui,label,g.y+7.,lang.text("Режим полёта","Airplane mode"),detail);
+                        if r.busy||r.call.is_some(){
+                            cx.ui.icon(Icon::IPlane,control.center_box(24.,24.),t.ink_muted);
+                        } else if cx.ui.toggle(cx.id("radio-off"),control.center_box(46.,26.),&mut on).clicked{
+                            cx.requests.push(Request::Mobile(orbita_mobile::Action::Airplane(on)));
+                        }
+                    } else {
+                        let label=crate::shell::indicators::radio_text(r,lang);
+                        device_icon(cx.ui,Rect::new(g.x+14.,y+17.,44.,44.),Icon::ISignal,t.accent);
+                        let (_,row)=g.split_left(48.);
+                        let title=if r.simulated{lang.text("SIM в виртуальной машине","Virtual SIM")}else{lang.text("Мобильная сеть","Mobile network")};
+                        row_label(cx.ui,row,g.y+7.,title,Some(&label));
+                    }
+                    y+=g.h+spacing;
+                }
+                _=>{}
+            }
+        }
+    }
+
+    pub(super) fn network_height(cx:&mut AppCx)->f32{
+        let spacing=cx.ui.settings_design.spacing;
+        let mut total=46.;
+        for section in cx.ui.settings_design.network.iter() {
+            total+=match section{
+                "ethernet"=>84.+spacing+if cx.sys.ethernet().is_some(){308.+spacing}else{0.},
+                "wireless"=>144.+spacing,
+                "airplane"|"cellular" if cx.stats.devices.radio.is_some()=>78.+spacing,
+                _=>0.,
+            };
+        }
+        total
+    }
+
+    fn ethernet(cx:&mut AppCx,a:Rect)->f32{
+        let t=cx.ui.theme;
+        let lang=cx.settings.language;
         let eth = cx.sys.ethernet();
-        let top = Rect::new(a.x, a.y + 46., a.w, 84.);
+        let top = Rect::new(a.x, a.y, a.w, 84.);
         group(cx.ui, top);
         let icon = Rect::new(top.x + 16., top.y + 20., 44., 44.);
         device_icon(cx.ui, icon, Icon::IGlobe, t.accent);
@@ -120,7 +173,12 @@ impl SettingsApp {
                 Some(state),
             );
         }
-        let group_rect = Rect::new(a.x, y, a.w, 144.);
+        y
+    }
+
+    fn wireless(cx:&mut AppCx,a:Rect){
+        let lang=cx.settings.language;
+        let group_rect = Rect::new(a.x, a.y, a.w, 144.);
         group(cx.ui, group_rect);
         for (index, title) in [WIFI_LABEL, "Bluetooth"].into_iter().enumerate() {
             let top = group_rect.y + 8. + 64. * index as f32;

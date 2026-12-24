@@ -1,5 +1,6 @@
 //! Explicit QEMU/TCG reference runner, not an Orbita hypervisor.
 
+use crate::devices::{self, Profile};
 use orbita_vm::{VmPlan, disk::DiskImage};
 use std::{
     env, fs,
@@ -240,6 +241,7 @@ fn build(root: &Path, guest: Guest) -> Result<(), String> {
 /// Constructs QEMU's argv. Paths visible in drive specifications are constant
 /// session-relative filenames, so commas/spaces in parent paths are not syntax.
 fn command(
+    devices: Profile,
     root: &Path,
     session: &Path,
     child_temp: &Path,
@@ -364,10 +366,13 @@ fn command(
         if !gpu {
             child.args(["-display", "none"]);
         }
+    }
+    if smoke || devices.enabled() {
         child.args(["-serial", "file:serial.log"]);
     } else {
         child.args(["-serial", "stdio"]);
     }
+    devices.configure(&mut child);
     child
 }
 
@@ -421,7 +426,7 @@ fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest) -> Result<(), 
 /// Boots a reference guest with the validated vCPUs/RAM and a fresh bounded disk.
 /// `build_first` refreshes the artifacts, `smoke` stops after the first matching guest frame.
 /// Networking is opt-in via user-mode NAT, with no forwarded ports.
-pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool) -> Result<(), String> {
+pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
     let firmware = Firmware::locate(&root)?;
     let temp =
@@ -460,12 +465,13 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
     }
     drop(image);
     {
-        let child = command(&root, &temp.0, &child_temp, plan, guest, smoke, network)
+        let child = command(profile, &root, &temp.0, &child_temp, plan, guest, smoke, network)
             .spawn()
             .map_err(|error| {
                 format!("could not start QEMU reference backend: {error}; check QEMU_BIN or PATH")
             })?;
         let mut emulator = Emulator(child);
+        devices::start(&mut emulator.0, profile)?;
         if smoke {
             verify_boot(&mut emulator, &temp.0.join("serial.log"), guest)?;
         } else {
@@ -495,7 +501,7 @@ mod tests {
         let session = root.join("staging, with spaces");
         let plan = VmPlan::new(CpuBackend::Software, 3, 640, 12).unwrap();
         let scratch = session.join(QEMU_TEMP);
-        let c = command(&root, &session, &scratch, plan, Guest::Desktop, true, false);
+        let c = command(Profile::parse(&[],false).unwrap().0, &root, &session, &scratch, plan, Guest::Desktop, true, false);
         let args: Vec<_> = c
             .get_args()
             .map(|s| s.to_string_lossy().into_owned())
@@ -530,7 +536,7 @@ mod tests {
         let session = Path::new("session");
         let plan = VmPlan::new(CpuBackend::Software, 2, 512, 32).unwrap();
         for guest in [Guest::Desktop, Guest::Phone] {
-            let c = command(Path::new("repo"), session, &session.join(QEMU_TEMP), plan, guest, true, true);
+            let c = command(Profile::parse(&[],false).unwrap().0, Path::new("repo"), session, &session.join(QEMU_TEMP), plan, guest, true, true);
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             for pair in [
                 ["-device", "virtio-rng-pci"],
@@ -549,7 +555,7 @@ mod tests {
         let plan = VmPlan::new(CpuBackend::Software, 4, 896, 32).unwrap();
         for guest in [Guest::Vulkan, Guest::Virgl] {
             for smoke in [false, true] {
-                let c = command(
+                let c = command(Profile::parse(&[],false).unwrap().0,
                     Path::new("repo"),
                     session,
                     &session.join(QEMU_TEMP),
@@ -586,7 +592,7 @@ mod tests {
         let plan = VmPlan::new(CpuBackend::Software, 4, 768, 32).unwrap();
         for count in 1..=4 {
             let kind = Guest::Displays(count);
-            let c = command(root, session, &session.join(QEMU_TEMP), plan, kind, true, false);
+            let c = command(Profile::parse(&[],false).unwrap().0, root, session, &session.join(QEMU_TEMP), plan, kind, true, false);
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             assert!(args.windows(2).any(|w| w == ["-vga", "none"]));
             assert_eq!(args.iter().filter(|s| s.starts_with("virtio-tablet-pci")).count(), count as usize);
@@ -611,14 +617,15 @@ mod tests {
         assert!(guest.kernel_args().windows(2).any(|p| p == ["--features", "phone"]));
         assert!(guest.kernel_args().windows(2).any(|p| p == ["--target-dir", PHONE_TARGET]));
         for smoke in [true, false] {
-            let c = command(root, session, &session.join(QEMU_TEMP), plan, guest, smoke, false);
+            let c = command(Profile::parse(&[],true).unwrap().0, root, session, &session.join(QEMU_TEMP), plan, guest, smoke, false);
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             for pair in [
                 ["-device", "virtio-tablet-pci"],
                 ["-vga", "none"],
                 ["-device", "virtio-vga,id=video,max_outputs=1,xres=480,yres=1040"],
                 ["-net", "none"],
-                ["-serial", if smoke { "file:serial.log" } else { "stdio" }],
+                ["-serial","file:serial.log"],
+                ["-device","virtserialport,bus=handset.0,nr=1,name=org.orbita.modem.sim.v1,chardev=at"],
             ] {
                 assert_eq!(args.windows(2).filter(|w| *w == pair).count(), 1);
             }

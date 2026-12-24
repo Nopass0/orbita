@@ -170,9 +170,9 @@ impl SettingsApp {
             Section::Appearance => appearance::height(cx.ui.settings_design,content.w-10.),
             Section::Desktop | Section::Display => preferences::height(
                 cx.ui.settings_design,content.w-10.,cx.ui.touch,self.section,cx.settings.night_hours.is_some(),
-                monitors::Shape::new(cx.ui,&self.monitors)),
+                monitors::Shape::new(cx.ui,&self.monitors),cx.stats.devices.battery.is_some()),
             Section::Notifications => 586.,
-            Section::Network => 662.,
+            Section::Network => Self::network_height(cx),
             Section::Sound => sound::height(content.w - 10., cx.settings.mixer.pcm),
             Section::Language => if content.w - 10. < 480. { 924. } else { 790. },
             _ => 520.0,

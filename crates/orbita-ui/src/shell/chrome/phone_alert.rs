@@ -21,16 +21,18 @@ pub(in crate::shell) fn visible(d: &Desktop) -> bool {
         })
 }
 
-fn bounds(width: f32, limit: f32) -> Rect {
-    let w = (width - 158.).max(0.).min(limit);
-    Rect::new((width - w) * 0.5 + 8., 0., w, TOP)
+fn bounds(width: f32, limit: f32, right: f32) -> Rect {
+    let room = (width - 87. - right.max(71.)).max(0.);
+    let w = room.min(limit);
+    Rect::new(87.+(room-w)*0.5, 0., w, TOP)
 }
 
 pub(super) fn render(d: &mut Desktop, n: &Notice, key: u64, alpha: f32) -> bool {
+    let right = d.phone_strip().right_width();
     let ui = &mut d.ui;
     let t = ui.theme;
-    let area = bounds(ui.screen().w, d.skin.style.toast_width);
-    if area.w < 80. {
+    let area = bounds(ui.screen().w, d.skin.style.toast_width,right);
+    if area.w < 64. {
         return false;
     }
     ui.layer(super::TOAST_LAYER, area);
@@ -67,7 +69,8 @@ pub(super) fn render(d: &mut Desktop, n: &Notice, key: u64, alpha: f32) -> bool 
     } else {
         n.title.clone()
     };
-    let (title, percent) = text_area.split_right(if n.progress.is_some() && !n.indeterminate {
+    let show_percent = !n.indeterminate && text_area.w >= 75.;
+    let (title, percent) = text_area.split_right(if n.progress.is_some() && show_percent {
         43.
     } else {
         0.
@@ -84,7 +87,7 @@ pub(super) fn render(d: &mut Desktop, n: &Notice, key: u64, alpha: f32) -> bool 
         0.,
     );
     if let Some(p) = n.progress {
-        if !n.indeterminate {
+        if show_percent {
             ui.p.text_in(
                 Rect {
                     y: percent.y + y,
@@ -120,7 +123,7 @@ mod tests {
     #[test]
     fn compact_touch_alerts_leave_clock_bell_and_document_available() {
         for width in [280., 320., 360., 414., 600., 880.] {
-            let r = bounds(width, 364.);
+            let r = bounds(width, 364.,68.);
             assert!(r.x >= 82. && r.right() <= width - 64. && r.bottom() <= TOP);
         }
         let mut d = Desktop::new(DemoSystem::boxed());

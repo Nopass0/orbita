@@ -1,5 +1,14 @@
 # Правила кастомизации интерфейса Orbita
 
+## Индикаторы оборудования
+
+В `ui shell edit` группа `phone-status` задаёт порядок `cellular`,
+`wired`, `battery` и `controls`. В `phone-controls` действие `airplane`
+управляет радиомодулем. На ПК используйте `cellular` и `battery`
+в `panel`. Настройки поддерживают `battery` в `display-options`,
+`cellular` и `airplane` в `network-options`. Отсутствующие устройства
+не занимают места в строке состояния. [Примеры](mobile-devices.md).
+
 ## Значки и экран телефона
 
 В «Настройках» выберите «Рабочий стол» и раскройте список значков.

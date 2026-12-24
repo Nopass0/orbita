@@ -4,7 +4,7 @@
 use super::Section;
 use crate::shell::skin::{LIMIT, number, section, take};
 use alloc::{format, string::String, vec::Vec};
-use orbita_abi::shell_actions::{DESKTOP_OPTIONS, DISPLAY_OPTIONS, MONITOR_ACTIONS};
+use orbita_abi::shell_actions::{DESKTOP_OPTIONS, DISPLAY_OPTIONS, MONITOR_ACTIONS, NETWORK_OPTIONS};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) enum Part {
@@ -72,7 +72,8 @@ pub(crate) struct Design {
     pub(super) gap: f32,
     pub(super) color: bool,
     pub(super) desktop: Blocks<7>,
-    pub(super) display: Blocks<5>,
+    pub(super) display: Blocks<6>,
+    pub(super) network: Blocks<4>,
     pub(super) monitors: Blocks<9>,
     pub(super) map_height: f32,
     pub(super) display_row: f32,
@@ -103,6 +104,7 @@ impl Design {
         let desktop = Blocks::parse(&mut html, "desktop-options", DESKTOP_OPTIONS, "interface")?;
         let display = Blocks::parse(&mut html, "display-options", DISPLAY_OPTIONS, "monitor")?;
         let monitors = Blocks::parse(&mut html, "monitor-actions", MONITOR_ACTIONS, "arrange")?;
+        let network = Blocks::parse(&mut html, "network-options", NETWORK_OPTIONS, "ethernet")?;
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || nav.len() != Section::ALL.len()
@@ -142,6 +144,7 @@ impl Design {
             color: false,
             desktop,
             display,
+            network,
             monitors,
             map_height: 164.,
             display_row: 54.,
@@ -253,7 +256,7 @@ mod tests {
         let css = include_str!("../../../../../assets/settings/v1/style.css");
         let reorder = html
             .replace("account", "a1")
-            .replace("network", "account")
+            .replace("data-action=\"network\"", "data-action=\"account\"")
             .replace("a1", "network")
             .replace("<button data-action=\"effects\"></button>", "");
         let d = Design::parse(&reorder, &css.replace("color", "mono")).unwrap();
@@ -263,6 +266,8 @@ mod tests {
         for bad in [
             html.replace("desktop", "display"),
             html.replace("theme", "exec"),
+            html.replace("cellular", "run"),
+            html.replace("airplane", "ethernet"),
             html.replace("sound", "terminal"),
             html.replace("1", "2"),
             format!("{html}<p>"),
