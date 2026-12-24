@@ -387,8 +387,12 @@ def terminal_clipboard_and_tab_flow(args, capture, send):
     wait_for_disk_sync(args.serial, before)
     typed("ca")
     key("tab")
+    # Both cat and cargo match: the prompt must remain "ca".
+    capture("workspace-terminal-tab-ambiguous")
+    typed("t")
+    key("tab")  # unique command completion inserts the separating space
     typed("a.t")
-    key("tab")
+    key("tab")  # unique filename completion
     capture("workspace-terminal-tab")
     typed("> tab.txt")
     before = disk_sync_count(args.serial)
