@@ -20,7 +20,35 @@ def interior(frame, bounds):
                     for y in range(top, bottom))
 
 
-def exercise(qmp, out, root, verifier, *, avc=False, languages=False, ambient=False):
+def verify_pitch_menu(key, capture, serial):
+    # Keep the selected speed, frame and highlighted menu row identical
+    # through a full round trip. Only the pitch tick should disappear.
+    def select_last(label):
+        key("s")
+        gui["wait_for_gui_cycles"](serial, 2)
+        key("end")
+        gui["wait_for_gui_cycles"](serial, 5)
+        image = capture("pitch-" + label)
+        key("ret" if label != "restored" else "esc")
+        gui["wait_for_gui_cycles"](serial, 2)
+        return image
+
+    key("up")  # 1.25x
+    on = select_last("on")
+    off = select_last("off")
+    restored = select_last("restored")
+    key("down")  # 1x for the remaining checks
+    # Restrict comparisons to the centre of the lower half, away from
+    # the clock, window captions and any changes on the shell's panel.
+    bounds = (756, 540, 1164, 1060)
+    check = changed(on, off, bounds)
+    delta = changed(on, restored, bounds)
+    if not (0.00004 < check < 0.005 and delta < check / 2):
+        raise RuntimeError(f"pitch checkbox failed round trip, changed {check:.6f}/{delta:.6f}")
+    print("verified 1.25x pitch checkbox off and back on", flush=True)
+
+
+def exercise(qmp, out, root, verifier, *, avc=False, languages=False, ambient=False, pitch=False):
     key, command, capture, persisted = actions(qmp, out, root, verifier, "video")
     serial = root / "serial.log"
     gui["wait_ready"](serial, "software", 240)
@@ -44,6 +72,8 @@ def exercise(qmp, out, root, verifier, *, avc=False, languages=False, ambient=Fa
     focus = (804, 428, 1106, 628)
     if changed(first, frame, focus) < 0.24:
         raise RuntimeError("one-second seek did not change the video")
+    if pitch:
+        verify_pitch_menu(key, capture, serial)
     if ambient:
         if not phone:
             raise RuntimeError("--ambient requires the GOP phone EFI")
@@ -189,7 +219,8 @@ if __name__ == "__main__":
     parser.add_argument("--avc", action="store_true", help="also verify MP4/AVC on SSE2 with Pillow")
     parser.add_argument("--languages", action="store_true", help="switch WebVTT languages and SubRip at a paused timestamp")
     parser.add_argument("--ambient", action="store_true", help="toggle phone matte light and check the source pixels")
+    parser.add_argument("--pitch", action="store_true", help="toggle pitch correction at 1.25x in the speed menu")
     args = parser.parse_args()
     run(args, lambda *a: exercise(*a, avc=args.avc, languages=args.languages,
-                                  ambient=args.ambient), seed="seed-media",
+                                  ambient=args.ambient, pitch=args.pitch), seed="seed-media",
         devices=("-audiodev", "none,id=sink", "-device", "AC97,audiodev=sink"))

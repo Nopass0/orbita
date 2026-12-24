@@ -304,6 +304,7 @@ fn ui_sends_audio_only_on_real_playback_transitions() {
             });
         }
         ui.begin(&input);
+        ui.route_popup_keyboard();
         let mut requests = Vec::new();
         settings.mixer.pcm = pcm;
         app.ui(
@@ -344,6 +345,15 @@ fn ui_sends_audio_only_on_real_playback_transitions() {
     assert!(run(&mut app, true, None).is_empty());
     assert!(started(run(&mut app, true, Some(Key::Right))));
     assert!(started(run(&mut app, true, Some(Key::Up))));
+    // Opening the menu and browsing its rows keep the audio binding.
+    // Only activating the checkbox replaces it, at the current speed.
+    assert!(app.player.as_ref().unwrap().preserve_pitch);
+    assert!(run(&mut app, true, Some(Key::Char('s'))).is_empty());
+    assert!(run(&mut app, true, Some(Key::End)).is_empty());
+    assert!(started(run(&mut app, true, Some(Key::Enter))));
+    let player = app.player.as_ref().unwrap();
+    assert!(!player.preserve_pitch);
+    assert_eq!(SPEEDS[player.speed], 1.25);
     assert!(paused(run(&mut app, true, Some(Key::Space))));
     assert!(run(&mut app, true, None).is_empty());
     assert!(started(run(&mut app, true, Some(Key::Space))));

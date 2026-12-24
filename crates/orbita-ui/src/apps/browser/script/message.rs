@@ -72,7 +72,7 @@ pub(super) fn shallow(source: &str) -> bool {
 fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
     let mut controls = Vec::<Control>::new();
     for row in list(rows, 8)? {
-        let [id, action, time, volume, muted, speed @ ..] = list(row, 7)? else {
+        let [id, action, time, volume, muted, speed @ ..] = list(row, 8)? else {
             return Err(Fault::Message);
         };
         let target = key(id)?;
@@ -107,7 +107,15 @@ fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
             },
             _ => None,
         };
-        let caption = if let [_, value] = speed {
+        let preserve_pitch = if let [_, _, value] = speed {
+            Some(value.as_bool().ok_or(Fault::Message)?)
+        } else {
+            None
+        };
+        // JSON encodes a hole as null when only preservesPitch was set.
+        let caption = if let [_, value, ..] = speed
+            && (!value.is_null() || preserve_pitch.is_none())
+        {
             let id = key(value)?;
             Some((id != 0).then_some(id))
         } else {
@@ -116,6 +124,7 @@ fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
         controls.push(Control {
             caption,
             rate,
+            preserve_pitch,
             key: target,
             state,
             seek,

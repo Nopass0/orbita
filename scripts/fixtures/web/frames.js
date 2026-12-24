@@ -1,13 +1,17 @@
 // Use the page's actual halfway seek. Metadata must describe the picture
 // submitted by the native video surface, including when playback is paused.
+const keepSourcePitch = !clip.hasAttribute("data-resample");
 clip.addEventListener("seeking", () => {
     if (clip.currentTime !== 1) return;
+    if (clip.preservesPitch !== true) throw Error("pitch default");
+    if (!keepSourcePitch) clip.preservesPitch = false;
     clip.playbackRate = 1.25;
     let cancelledRan = false;
     const cancelled = clip.requestVideoFrameCallback(() => { cancelledRan = true; });
     clip.cancelVideoFrameCallback(cancelled);
     clip.requestVideoFrameCallback((now, frame) => {
-        if (!cancelledRan && frame.mediaTime === 1 && frame.presentedFrames > 1 &&
+        if (!cancelledRan && clip.preservesPitch === keepSourcePitch &&
+            frame.mediaTime === 1 && frame.presentedFrames > 1 &&
             frame.width === 96 && frame.height === 64 &&
             frame.presentationTime <= now && frame.expectedDisplayTime >= frame.presentationTime) {
             fetch("/studio-frame");
@@ -15,5 +19,5 @@ clip.addEventListener("seeking", () => {
     });
 });
 clip.addEventListener("ratechange", () => {
-    if (clip.playbackRate === 1.25) fetch("/studio-rate");
+    if (clip.playbackRate === 1.25 && clip.preservesPitch === keepSourcePitch) fetch("/studio-rate");
 });

@@ -1877,10 +1877,12 @@ fn video_callbacks_observe_only_new_submitted_pictures_and_quarter_speeds() {
                 try {v.playbackRate=bad;throw Error("accepted bad rate")}
                 catch(e) {if(e.name!=="NotSupportedError") throw e}
             }
+            if(v.preservesPitch!==true) throw Error("pitch default");
             v.playbackRate=1.25;
+            v.preservesPitch=false;
             v.cancelVideoFrameCallback(v.requestVideoFrameCallback(fail));
             v.requestVideoFrameCallback((now,a)=>{
-                if (a.presentedFrames!==1 || a.mediaTime!==0 ||
+                if (v.preservesPitch!==false || a.presentedFrames!==1 || a.mediaTime!==0 ||
                     a.width!==v.videoWidth || a.height!==v.videoHeight ||
                     a.presentationTime>now || a.expectedDisplayTime<a.presentationTime)
                     throw Error("first metadata");
@@ -1890,6 +1892,7 @@ fn video_callbacks_observe_only_new_submitted_pictures_and_quarter_speeds() {
                     if (then<now || b.presentedFrames!==2 ||
                         Math.abs(b.mediaTime-2/12)>0.000001)
                         throw Error("seek should report the frame PTS");
+                    v.preservesPitch=true;
                     document.title="second";
                 });
             });
@@ -1903,6 +1906,7 @@ fn video_callbacks_observe_only_new_submitted_pictures_and_quarter_speeds() {
     assert_eq!(tab.session.fault, None);
     assert_eq!(tab.session.errors, 0);
     assert_eq!(tab.resources.loaded_movie().unwrap().2.rate(), 1.25);
+    assert!(!tab.resources.loaded_movie().unwrap().2.preserves_pitch());
     for _ in 0..4 {
         frame(&mut tab, &mut sys, &mut ui, 390, None, false);
         drain(&mut tab, &mut sys);
@@ -1926,6 +1930,7 @@ fn video_callbacks_observe_only_new_submitted_pictures_and_quarter_speeds() {
     assert_eq!(tab.session.fault, None);
     assert_eq!(tab.session.errors, 0);
     assert_eq!(tab.document.title, "second");
+    assert!(tab.resources.loaded_movie().unwrap().2.preserves_pitch());
     assert_eq!(sys.requests, ["https://example.test/test.mov"]);
 }
 
@@ -1940,6 +1945,7 @@ fn audio_element_selects_pcm_and_tracks_seek_buffer_and_playback_speed() {
     </audio>
     <script>
       const sound=document.getElementById("take");
+      sound.preservesPitch=false;
       const track=sound.addTextTrack("captions","Timing","en");
       track.mode="hidden";
       track.addCue(new VTTCue(.025,.125,"First line"));
@@ -1962,6 +1968,7 @@ fn audio_element_selects_pcm_and_tracks_seek_buffer_and_playback_speed() {
     let (_, _, clip) = tab.resources.loaded_movie().unwrap();
     assert!(clip.audio_only() && clip.muted() && !clip.playing());
     assert_eq!(clip.rate(), 1.5);
+    assert!(!clip.preserves_pitch());
     assert_eq!(tab.document.title, "First line 1.5 0.05");
     let workers = sys.workers;
     for n in 1..=120 {

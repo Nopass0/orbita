@@ -113,6 +113,7 @@ impl Embedded {
         let mut player = Player::new(movie);
         player.playing = self.playing();
         player.speed = self.player.speed;
+        player.preserve_pitch = self.player.preserve_pitch;
         player.seek(at);
         self.freeze();
         self.buffer = Buffer {
@@ -204,6 +205,7 @@ impl Embedded {
             self.freeze();
             let mut player = Player::new(movie.clone());
             player.speed = self.player.speed;
+            player.preserve_pitch = self.player.preserve_pitch;
             player.playing = self.playing();
             self.player = player;
             self.buffer.spans.clear();
@@ -242,6 +244,7 @@ impl Embedded {
             updated.picture = self.player.picture.take();
         }
         updated.speed = self.player.speed;
+        updated.preserve_pitch = self.player.preserve_pitch;
         self.buffer.current = next;
         self.player = updated;
     }
@@ -399,6 +402,7 @@ mod tests {
     fn hls_live_bounded_timeline_retains_one_previous_group_and_recovers_at_the_edge() {
         let mut clip = Embedded::begin_live(alternate(), 1.).unwrap();
         clip.set_volume(63);
+        clip.set_preserves_pitch(false);
         clip.set_muted(false);
         assert!(clip.set_rate(1.5));
         for _ in 0..3 {
@@ -430,6 +434,7 @@ mod tests {
         assert_eq!(clip.buffered(), 1.);
         assert_eq!(clip.rate(), 1.5);
         assert_eq!(clip.volume(), 63);
+        assert!(!clip.preserves_pitch());
         assert!(!clip.buffering() && clip.playing() && !clip.muted());
         clip.finish_live();
         assert!(!clip.live() && !clip.loading());

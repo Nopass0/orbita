@@ -1,5 +1,6 @@
 //! The mixer reads immutable AVI/MOV PCM bytes directly or pins one
 //! of the worker's ready AAC or Opus blocks. All formats share a phase clock.
+mod stretch;
 use alloc::{borrow::Cow, sync::Arc, vec::Vec};
 use core::{
     fmt,
@@ -173,6 +174,7 @@ pub struct AudioTrack {
     phase: u64,
     end: u64,
     step: u64,
+    stretch: Option<stretch::Stretch>,
 }
 
 impl fmt::Debug for AudioTrack {
@@ -188,7 +190,7 @@ impl fmt::Debug for AudioTrack {
 impl AudioTrack {
     #[cfg(test)]
     pub(super) fn new(pcm: Arc<Pcm>, bytes: Data, position: f64, end: f64, speed: f64) -> Self {
-        Self::from_sound(Sound::Pcm(pcm), bytes, position, end, speed)
+        Self::from_sound(Sound::Pcm(pcm), bytes, position, end, speed, false)
     }
 
     pub(super) fn from_sound(
@@ -197,6 +199,7 @@ impl AudioTrack {
         position: f64,
         end: f64,
         speed: f64,
+        preserve_pitch: bool,
     ) -> Self {
         let (rate, _, frames) = sound.format();
         // Playback speeds are exact multiples of 1/4. The phase accumulator
@@ -227,6 +230,11 @@ impl AudioTrack {
             phase,
             end,
             step,
+            stretch: if preserve_pitch {
+                stretch::Stretch::new(phase, end, 4 * rate, step)
+            } else {
+                None
+            },
         }
     }
 
@@ -253,6 +261,7 @@ impl AudioTrack {
     /// On a disposable visualization cursor sample every fourth output
     /// frame. The actual mixer cursor is never passed to this operation.
     pub(super) fn coarsen(&mut self) {
+        self.stretch = None;
         self.step *= 4;
     }
 
@@ -266,11 +275,32 @@ impl AudioTrack {
         if level == STOPPED || self.phase >= self.end {
             return None;
         }
-        let frame = (self.phase / PRECISION) as usize;
-        let frac = (self.phase % PRECISION) as i64;
+        let phase = self.phase;
         self.phase += self.step;
-        let [a, b] = match &mut self.samples {
+        let frame = if let Some(stretch) = &mut self.stretch {
+            stretch.next(&mut self.samples, phase, self.end, self.step)?
+        } else {
+            self.samples.sample(phase)?
+        };
+        Some(if level == 100 {
+            frame
+        } else {
+            frame.map(|value| (i32::from(value) * i32::from(level) / 100) as i16)
+        })
+    }
+}
+
+impl Samples {
+    fn sample(&mut self, phase: u64) -> Option<[i16; 2]> {
+        let frame = (phase / PRECISION) as usize;
+        let frac = (phase % PRECISION) as i64;
+        let [a, b] = match self {
             Samples::Linear { pcm, bytes, block } => {
+                // An overlap search may rewind across an AVI chunk. The
+                // ordinary sequential read still advances a cached index.
+                if pcm.blocks.get(*block)?.first > frame {
+                    *block = pcm.blocks.partition_point(|b| b.end <= frame);
+                }
                 while pcm.blocks.get(*block)?.end <= frame {
                     *block += 1;
                 }
@@ -294,12 +324,7 @@ impl AudioTrack {
         };
         let mix = |ch: usize| {
             let sample = i64::from(a[ch]);
-            let value = sample + (i64::from(b[ch]) - sample) * frac / PRECISION as i64;
-            if level == 100 {
-                value as i16
-            } else {
-                (value * i64::from(level) / 100) as i16
-            }
+            (sample + (i64::from(b[ch]) - sample) * frac / PRECISION as i64) as i16
         };
         Some([mix(0), mix(1)])
     }

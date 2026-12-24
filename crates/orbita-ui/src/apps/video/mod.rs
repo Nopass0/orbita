@@ -120,6 +120,7 @@ struct Player {
     position: f64,
     last: Option<f64>,
     speed: usize,
+    preserve_pitch: bool,
     playing: bool,
     suspended: bool,
     repeat: bool,
@@ -136,6 +137,7 @@ impl Player {
             position: 0.,
             last: None,
             speed: NORMAL_SPEED,
+            preserve_pitch: true,
             playing: true,
             suspended: false,
             repeat: false,
@@ -211,7 +213,7 @@ pub struct VideoApp {
     file_id: Option<u64>,
     pub(crate) library_preview: bool,
     player: Result<Player, Error>,
-    audio: Option<(u64, usize)>,
+    audio: Option<(u64, usize, bool)>,
     edges: Option<(crate::Color, crate::Color)>,
 }
 
@@ -402,12 +404,15 @@ impl VideoApp {
                 && !p.pipeline.waiting
                 && p.playing
         });
-        let stamp = active.map(|p| (p.revision, p.speed));
+        let stamp = active.map(|p| (p.revision, p.speed, p.preserve_pitch));
         if self.audio == stamp {
             return None;
         }
         self.audio = stamp;
-        Some(active.and_then(|p| p.movie.track(p.position, SPEEDS[p.speed])))
+        Some(active.and_then(|p| {
+            p.movie
+                .playback_track(p.position, SPEEDS[p.speed], p.preserve_pitch)
+        }))
     }
 
     /// Freeze the media clock while the shell is hiding this window. Keep

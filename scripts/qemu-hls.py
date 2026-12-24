@@ -270,7 +270,7 @@ def verify_frame(frame, anchor, expected):
     print(f"verified frame {expected}, RGB mean error {distances[expected]}", flush=True)
 
 
-def audio_windows(path, start, *, crossings=(7, 10)):
+def audio_windows(path, start, *, crossings=(7, 10), require_majority=False):
     # The WAV header's final lengths are unknown until QEMU closes the
     # output. Inspect complete stereo samples only, bounded to 8 MiB.
     with path.open("rb") as stream:
@@ -298,6 +298,8 @@ def audio_windows(path, start, *, crossings=(7, 10)):
             observed[up] = observed.get(up, 0) + 1
             if crossings[0] <= up <= crossings[1]:
                 found += 1
+    if require_majority and observed and 2 * found <= sum(observed.values()):
+        raise RuntimeError(f"AC97 pitch outside {crossings} crossings per 20 ms: {observed}")
     if observed and found < 3:
         print(f"AC97 crossings per 20 ms, expected {crossings}: {observed}", flush=True)
     return found

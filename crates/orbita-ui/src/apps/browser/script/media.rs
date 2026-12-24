@@ -28,7 +28,8 @@ impl Snapshot {
                 | (u8::from(clip.buffering()) << 1)
                 | (u8::from(clip.loading()) << 2)
                 | (u8::from(clip.muted()) << 3)
-                | (u8::from(clip.has_audio()) << 4),
+                | (u8::from(clip.has_audio()) << 4)
+                | (u8::from(!clip.preserves_pitch()) << 7),
             rate: (clip.rate() * 100.) as u8,
             volume: clip.volume(),
         }
@@ -172,6 +173,7 @@ pub(in super::super) struct Control {
     pub volume: Option<u8>,
     pub muted: Option<bool>,
     pub rate: Option<u8>,
+    pub preserve_pitch: Option<bool>,
     pub caption: Option<Option<u32>>,
 }
 
@@ -207,6 +209,9 @@ impl Control {
         }
         if let Some(rate) = self.rate {
             clip.set_rate(f64::from(rate) / 100.);
+        }
+        if let Some(preserve) = self.preserve_pitch {
+            clip.set_preserves_pitch(preserve);
         }
         if let Some(t) = self.seek {
             clip.seek((f64::from(t) / 1000.).min(clip.duration()));
@@ -265,11 +270,19 @@ mod tests {
             r#"[[4,1,0,101,false]]"#,
             r#"[[4,0,500,68,0]]"#,
             r#"[[4,1,0,68,false,151]]"#,
+            r#"[[4,0,null,null,null,125,null,1]]"#,
+            r#"[[4,0,null,null,null,125,-1,false]]"#,
+            r#"[[4,0,null,null,null,125,null]]"#,
+            r#"[[4,0,null,null,null,125,null,false,true]]"#,
             r#"[[4,1,500,68,false],[4,2,0,50,true]]"#,
         ] {
             assert!(decode(invalid).is_err(), "{invalid}");
         }
-        let controls = decode("[[4,1,120,70,false,150]]").unwrap();
+        let both = decode("[[4,0,null,null,null,null,9,true]]").unwrap();
+        assert_eq!(both.media[0].caption, Some(Some(9)));
+        assert_eq!(both.media[0].preserve_pitch, Some(true));
+        let controls = decode("[[4,1,120,70,false,150,null,false]]").unwrap();
+        assert_eq!(controls.media[0].caption, None);
         controls.media[0].apply(&mut r, DefaultAction::None);
         let Some(Surface::Movie(clip)) = r.surfaces.get(&4) else {
             panic!()
@@ -281,6 +294,7 @@ mod tests {
             panic!()
         };
         assert!(clip.playing() && !clip.muted());
+        assert!(!clip.preserves_pitch());
         let louder = decode("[[4,2,null,95,null]]").unwrap();
         louder.media[0].apply(&mut r, DefaultAction::None);
         let Some(Surface::Movie(clip)) = r.surfaces.get(&4) else {

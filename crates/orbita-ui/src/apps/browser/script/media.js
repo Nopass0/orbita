@@ -107,6 +107,13 @@ class HTMLMediaElement extends Element {
         this._gain=v;
         if(this.readyState) mediaWrite(this)[3]=Math.round(v*100);
     }
+    get preservesPitch() { return this._preservePitch??true; }
+    set preservesPitch(value) {
+        value=!!value;
+        if(value===this.preservesPitch) return;
+        this._preservePitch=value;
+        if(this.readyState) mediaWrite(this)[7]=value;
+    }
     get playbackRate() { return this._rate??1; }
     set playbackRate(v) {
         const n=Number(v);
@@ -286,6 +293,7 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
     const seek=el.seeking,previous=el.currentTime,oldVolume=el._sound;
     const oldDuration=el.duration,oldBuffer=el._buffer,wasLoading=el._loading;
     const initialGain=el.volume, initialRate=el.playbackRate, oldRate=el._reportedRate;
+    const initialPitch=el.preservesPitch;
     el._error=null;
     el._source=source;
     el._width=width;
@@ -299,12 +307,14 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
     el._muted=!!(flags&8);
     el._gain=volume/100;
     el._reportedRate=el._rate=rate/100;
+    el._preservePitch=!(flags&128);
     el._sound=volume+(el._muted?128:0);
     if(first && !live && activeSource?._element!==el) el._event("loadstart");
     if(oldDuration!==el.duration) el._event("durationchange");
     if(first) {
         if(initialGain!==el.volume) el.volume=initialGain;
         if(initialRate!==el.playbackRate) el.playbackRate=initialRate;
+        if(initialPitch!==el.preservesPitch) el.preservesPitch=initialPitch;
         if(previous>0) el.currentTime=previous;
         el._event("loadedmetadata");
         el._event("loadeddata");

@@ -301,7 +301,7 @@ impl Controls {
             "library" => (l.text("Медиатека", "Library"), IGrid, "G"),
             "save" => (l.text("Сохранить кадр", "Save frame"), ICamera, "Ctrl+S"),
             "loop" => (l.text("Повторять", "Repeat"), IRepeat, "L"),
-            "speed" => (l.text("Скорость", "Speed"), ISpeed, "↑ ↓"),
+            "speed" => (l.text("Скорость", "Speed"), ISpeed, "S · ↑ ↓"),
             "captions" if !state.subtitles => {
                 (l.text("Нет субтитров", "No subtitles"), ICaptions, "")
             }
@@ -413,7 +413,7 @@ impl Controls {
                 cx.notify(notice.from_app(AppKind::Video));
             }
             "speed" => {
-                let list = SPEED_LABELS
+                let mut list: alloc::vec::Vec<_> = SPEED_LABELS
                     .iter()
                     .enumerate()
                     .map(|(i, label)| {
@@ -422,10 +422,18 @@ impl Controls {
                         item
                     })
                     .collect();
+                if p.movie.has_audio() {
+                    list.push(MenuItem::sep());
+                    list.push(
+                        MenuItem::new(l.text("Сохранять высоту звука", "Preserve pitch"), None)
+                            .checked(p.preserve_pitch),
+                    );
+                }
+                let width = if p.movie.has_audio() { 218. } else { 130. };
                 cx.ui.open_keyboard_popup(
                     id2(scope, RATE),
-                    Vec2::new(rect.center().x - 65., rect.bottom() + 4.),
-                    130.,
+                    Vec2::new(rect.center().x - width * 0.5, rect.bottom() + 4.),
+                    width,
                     list,
                 );
             }
@@ -500,12 +508,12 @@ impl Controls {
         {
             self.action(cx, p, &state, folder, i, bar.row);
         }
-        if let Some(i) = cx
-            .ui
-            .take_popup_result(id2(scope, RATE))
-            .filter(|&i| i < SPEED_LABELS.len())
-        {
-            p.speed = i;
+        if let Some(i) = cx.ui.take_popup_result(id2(scope, RATE)) {
+            if i < SPEED_LABELS.len() {
+                p.speed = i;
+            } else if i == SPEED_LABELS.len() + 1 && p.movie.has_audio() {
+                p.preserve_pitch = !p.preserve_pitch;
+            }
             self.wake(cx.ui.now);
         }
         if cx.focused && cx.ui.popup.is_none() && !cx.ui.keys_taken {
@@ -524,6 +532,7 @@ impl Controls {
             } else {
                 for (key, name) in [
                     ('m', "mute"),
+                    ('s', "speed"),
                     ('a', "ambient"),
                     ('c', "captions"),
                     ('i', "info"),

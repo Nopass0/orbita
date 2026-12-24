@@ -131,6 +131,19 @@ impl Embedded {
         true
     }
 
+    /// Whether playback at a different speed should retain the source pitch.
+    pub(in crate::apps) fn preserves_pitch(&self) -> bool {
+        self.player.preserve_pitch
+    }
+
+    /// Replace the audio cursor on the next draw, without seeking the video.
+    pub(in crate::apps) fn set_preserves_pitch(&mut self, value: bool) {
+        if self.player.preserve_pitch != value {
+            self.player.preserve_pitch = value;
+            self.binding = None;
+        }
+    }
+
     /// Loop only at the real end, never at the edge of a partial HLS index.
     pub fn set_loop(&mut self, yes: bool) {
         self.buffer.repeat = yes;
@@ -254,7 +267,11 @@ impl Embedded {
         if !self.player.pipeline.sound || self.player.pipeline.waiting || !self.has_audio() {
             self.binding = None;
         } else if self.binding.as_ref().is_none_or(|b| !b.live()) {
-            if let Some(mut track) = self.player.movie.track(self.player.position, self.rate()) {
+            if let Some(mut track) = self.player.movie.playback_track(
+                self.player.position,
+                self.rate(),
+                self.preserves_pitch(),
+            ) {
                 self.binding = Some(track.attach(self.volume));
                 cx.requests.push(Request::VideoAudio {
                     owner: cx.wid,
