@@ -3,7 +3,7 @@
 from pathlib import Path
 import time
 
-from gui_fixture import arguments, gui, run
+from gui_fixture import actions, arguments, gui, run
 
 WIDTH, HEIGHT = 480, 1040
 GRID = (12, 293, 468, 571)
@@ -110,6 +110,49 @@ def developer_page(phone, *, enable=False, prefix=""):
                        lambda f: fraction(f, dev, (381, 164, 457, 226)) > 0.10)
 
 
+def search(qmp, out, root, verifier):
+    """Open the glass field, test filtering, erase, cancel, and launch."""
+    phone = Phone(qmp, out, root)
+    key, _, _, _ = actions(qmp, out, root, verifier, "find")
+    home = phone.frame("find-home", lambda f: contrast(f, CLOCK) >= 70 and not indicator(f))
+    # Verify the opened page by comparison with the same app launched
+    # directly from the grid, independently of the keyboard screenshot.
+    phone.tap(74, 337)
+    phone.settle(2)
+    browser = phone.frame("find-reference", lambda f: fraction(f, home, GRID) > 0.50)
+    phone.swipe(236, 1035, 237, 650)
+    def returned(frame):
+        return fraction(frame, home, GRID) < 0.02 and fraction(frame, home, DOCK) < 0.02
+    phone.frame("find-return", returned)
+    phone.tap(240, 845)
+    phone.settle(2)
+    keys = (30, 757, 452, 957)
+    listings = (32, 163, 442, 590)
+    results = phone.frame("find-open", lambda f: fraction(f, home, keys) > 0.54
+                          and fraction(f, browser, GRID) > 0.16)
+    for letter in "brow":
+        key(letter)
+    phone.settle()
+    single = phone.frame("find-browser", lambda f: fraction(f, results, listings, 24) > 0.28
+                         and fraction(f, results, keys) < 0.024)
+    phone.tap(374, 705)
+    phone.settle()
+    phone.frame("find-clear", lambda f: fraction(f, results, listings) < 0.024)
+    phone.tap(436, 705)
+    phone.frame("find-closed", returned)
+    phone.tap(240, 845)
+    phone.settle()
+    phone.frame("find-repeat", lambda f: fraction(f, results, keys) < 0.024)
+    for letter in "brow":
+        key(letter)
+    phone.frame("find-confirm", lambda f: fraction(f, single, listings) < 0.036)
+    phone.tap(162, 107)
+    phone.settle(2)
+    phone.frame("find-launched", lambda f: fraction(f, browser, GRID) < 0.056
+                and fraction(f, browser, DOCK) < 0.058)
+    print("PHONE_SEARCH_PASS", flush=True)
+
+
 def exercise(qmp, out, root, _verifier):
     phone = Phone(qmp, out, root)
     # Width/height and both status regions are sampled on the actual scanout.
@@ -191,4 +234,6 @@ def exercise(qmp, out, root, _verifier):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.set_defaults(efi=Path("target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi"))
-    run(parser.parse_args(), exercise, portrait=True)
+    parser.add_argument("--find", action="store_true", help="exercise the glass search field and result launch")
+    args = parser.parse_args()
+    run(args, search if args.find else exercise, portrait=True)
