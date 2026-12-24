@@ -215,6 +215,8 @@ fn verify(emulator: &mut Emulator, path: &Path, options: &Options) -> Result<(),
 pub(crate) fn launch(plan: VmPlan, build_first: bool, rest: &[String]) -> Result<(), String> {
     let options = parse(plan, rest)?;
     let root = env::current_dir().map_err(|e| e.to_string())?;
+    let kernel = root.join(image::IMAGE);
+    super::freshness::report(&root, build_first, &[&kernel]);
     if build_first {
         build()?;
     }
@@ -223,7 +225,7 @@ pub(crate) fn launch(plan: VmPlan, build_first: bool, rest: &[String]) -> Result
     fs::create_dir(&child_temp).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     let child_temp = super::windows_temp::for_qemu(&child_temp).map_err(|e| e.to_string())?;
-    image::stage(&root.join(image::IMAGE), &temp.0.join("phone.Image"))?;
+    image::stage(&kernel, &temp.0.join("phone.Image"))?;
     let disk = temp.0.join("phone.img");
     DiskImage::create_orbitafs(&disk, plan.disk_bytes)
         .map_err(|e| format!("ARM64 temp disk: {e}"))?;

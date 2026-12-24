@@ -14,6 +14,7 @@ use std::{
 
 pub(super) mod arm;
 mod boot_log;
+mod freshness;
 #[cfg(any(windows, test))]
 mod windows_temp;
 
@@ -459,6 +460,8 @@ fn keep_usb(session: &Path, root: &Path) -> io::Result<Option<PathBuf>> {
 
 pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile, camera: Option<crate::camera::Choice>, audio: Option<crate::audio::Output>) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
+    let kernel = guest.efi(&root);
+    freshness::report(&root, build_first, &[&kernel, &root.join(PKG)]);
     let firmware = Firmware::locate(&root)?;
     let temp =
         Session::create().map_err(|error| format!("could not create VM session: {error}"))?;
@@ -477,7 +480,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
         .map_err(|error| format!("could not prepare Windows QEMU temporary path: {error}"))?;
     let boot_dir = temp.0.join("esp/EFI/BOOT");
     fs::create_dir_all(&boot_dir).map_err(|error| error.to_string())?;
-    stage_file(&guest.efi(&root), &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
+    stage_file(&kernel, &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
     stage_file(&root.join(PKG), &temp.0.join("packages.img"), 512 * MIB)?;
     let disk = temp.0.join("disk.img");
     let image = DiskImage::create_orbitafs(&disk, plan.disk_bytes)
