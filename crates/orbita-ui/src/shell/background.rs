@@ -3,7 +3,6 @@
 //! decoded, checked against the current file, and its path persisted.
 use super::{Desktop, Notice, Status, Wallpaper};
 use crate::{
-    apps::App,
     gfx::bitmap::{
         BitmapWallpaper,
         photos::{MAX_FILE, Output, Picture, Task},
@@ -147,7 +146,7 @@ impl Desktop {
                 .rev()
                 .filter(|window| !window.closing)
                 .find_map(|window| {
-                    if let App::Photos(app) = &window.app {
+                    if let Some(app) = window.app.photos() {
                         app.displayed(&job.path, job.stamp)
                     } else {
                         None
@@ -304,7 +303,7 @@ mod tests {
             scale: 1.,
             ..Default::default()
         });
-        let App::Photos(app) = &d.windows.last().unwrap().app else {
+        let Some(app) = d.windows.last().unwrap().app.photos() else {
             panic!()
         };
         let picture = app.displayed(FILE, d.sys.file_stamp(FILE)).unwrap();

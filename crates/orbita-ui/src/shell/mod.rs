@@ -47,6 +47,7 @@ pub(crate) mod sensors;
 mod desktop_files;
 pub(crate) mod monitors;
 mod modules;
+mod nearby;
 pub mod timezone;
 mod dock;
 pub(crate) mod skin;
@@ -387,6 +388,7 @@ pub struct Desktop {
     /// Центр управления открыт.
     pub center_open: bool,
     center_layout: center_layout::CenterLayout,
+    sharing: nearby::Sharing,
     modules: modules::Modules,
     calendar: bool,
     last_cursor: CursorKind,
@@ -527,6 +529,7 @@ impl Desktop {
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default(), selected: 0, navigated: false, scroll: 0., query: String::new() },
             center_open: false,
             center_layout,
+            sharing: Default::default(),
             modules: modules::Modules::default(),
             calendar: false, last_cursor: CursorKind::Arrow,
             desktop_files, file_menu: None, file_tags: Default::default(),
@@ -580,21 +583,8 @@ impl Desktop {
                 }
             }
         }
-        if kind == AppKind::Photos {
-            // Reuse the album and release the previous full-size image.
-            for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
-                if let App::Photos(photos) = &mut w.app {
-                    if arg.is_some() && photos.saving() { continue; }
-                    if arg.is_some() {
-                        *photos = crate::apps::photos::Photos::new(arg, self.sys.as_mut());
-                    } else {
-                        photos.leave_camera();
-                    }
-                    let id = w.id;
-                    self.set_minimized(id, false);
-                    return id;
-                }
-            }
+        if kind == AppKind::Photos && let Some(id) = self.open_catalogue(arg) {
+            return id;
         }
         if let (AppKind::Video, Some(path)) = (kind, arg)
             && let Some(id) = self.library_player(path)
@@ -602,7 +592,7 @@ impl Desktop {
             // An explicitly opened player belongs to the user even if
             // they subsequently minimize it. Do not recycle its window.
             if let Some(Window { app: App::Video(v), .. }) = self.windows.iter_mut().find(|w| w.id == id) {
-                v.library_preview = false;
+                v.reveal_player();
             }
             self.set_minimized(id, false);
             return id;
@@ -708,7 +698,7 @@ impl Desktop {
                     video.cancel_open();
                     video.suspend(true);
                 }
-                if let App::Photos(photos) = &mut w.app {
+                if let Some(photos) = w.app.photos_mut() {
                     photos.cancel_read(true);
                 }
                 if let App::Terminal(terminal) = &mut w.app { terminal.cancel_programs(); }
@@ -975,7 +965,12 @@ impl Desktop {
         self.poll_modules();
         self.poll_developer(false);
         self.observe_devices(live);
+        self.poll_sharing();
         self.follow_rotation(false);
+        // Offers are system prompts. An underlying input field, curtain
+        // or shortcut must not receive the gesture used to answer.
+        let share_input = (self.sharing.visible() && !self.call_in_foreground())
+            .then(|| self.ui.hold_input());
         self.ui.route_popup_keyboard();
         self.poll_browsers();
         self.poll_background();
@@ -997,7 +992,7 @@ impl Desktop {
         // draft when the user leaves Phone or when the call ends.
         let center_editor = (self.center_layout.editor.is_some() && !self.call_in_foreground())
             .then(|| self.ui.hold_input());
-        let shield = self.route_panel() || center_editor.is_some();
+        let shield = share_input.is_some() || self.route_panel() || center_editor.is_some();
         if !shield {
             self.global_shortcuts();
             self.deliver_menu_key();
@@ -1064,6 +1059,10 @@ impl Desktop {
         self.ui.draw_popup();
         self.ui.draw_tooltip();
         if self.phone.is_none() { chrome::intro(self); }
+        if let Some(input) = share_input {
+            self.ui.resume_input(input);
+            self.draw_sharing();
+        }
         self.follow_wallpaper_mode();
 
         // 6. Запросы приложений.
@@ -1075,9 +1074,11 @@ impl Desktop {
                     let order = self.focused
                         .map(|w| self.library_queue(w, &path))
                         .unwrap_or_default();
-                    let target = self.open(AppKind::Video, Some(&path));
+                    let target = self.present_library_file(&path)
+                        .unwrap_or_else(|| self.open(AppKind::Video, Some(&path)));
                     self.attach_queue(target, &path, order);
                 }
+                Request::Open(AppKind::Photos, arg) => self.player_library(arg.as_deref()),
                 Request::Open(kind, arg) => {
                     self.open(kind, arg.as_deref());
                 }
@@ -1134,6 +1135,7 @@ impl Desktop {
                 Request::Module(owner,line) => self.module_command(owner,&line),
                 Request::Developer(owner,line) => self.developer_command(owner,&line),
                 Request::Devices(owner,line) => self.device_command(owner,&line),
+                Request::Nearby(path) => self.show_sharing(path),
                 Request::Mobile(action) => {
                     if !self.mobile_action(action) {
                         let l = self.settings.language;
@@ -1182,7 +1184,7 @@ impl Desktop {
         let anims = &self.ui.anims;
         let mut gone = Vec::new();
         self.windows.retain(|w| {
-            let saving = matches!(&w.app, App::Photos(p) if p.saving());
+            let saving = w.app.photos().is_some_and(|p| p.saving());
             let keep = saving || !(w.closing && anims.finished(win_key(w.id, 1), now));
             if !keep {
                 gone.push(w.id);
@@ -1580,7 +1582,7 @@ impl Desktop {
         // Содержимое строки заголовка от приложения (адресная строка).
         let extra_w = match kind {
             AppKind::Files => self.ui.views.files.bar,
-            AppKind::Photos if matches!(&self.windows[idx].app,App::Photos(p) if !p.in_library()) => self.ui.views.photos.bar,
+            AppKind::Photos if self.windows[idx].app.photos().is_some_and(|p| !p.in_library()) => self.ui.views.photos.bar,
             _ => self.windows[idx].app.title_bar_width(),
         };
         let extra = if let Some(width) = tabs {

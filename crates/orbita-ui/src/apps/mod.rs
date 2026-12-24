@@ -39,6 +39,7 @@ pub mod settings;
 pub mod terminal;
 pub mod video;
 pub mod photos;
+mod media;
 /// Cellular call control and the in-memory list of recent calls.
 pub mod phone;
 pub mod packages;
@@ -262,6 +263,9 @@ pub enum Request {
     Developer(Option<u64>, String),
     /// Queue a typed mobile control action from Settings or Phone.
     Mobile(orbita_mobile::Action),
+    /// Open the local sharing sheet with an optional file. Sending always
+    /// requires an explicit confirmation in the shell.
+    Nearby(Option<String>),
     /// Explicitly forget recent calls on this device.
     ClearRecents,
     /// Query or control attached power and cellular devices in the terminal.
@@ -405,6 +409,7 @@ impl App {
             App::Settings(_) => AppKind::Settings,
             App::Calculator(_) => AppKind::Calculator,
             App::Browser(_) => AppKind::Browser,
+            App::Video(v) if v.catalogue.is_some() => AppKind::Photos,
             App::Video(_) => AppKind::Video,
             App::Photos(_) => AppKind::Photos,
             App::Phone(_) => AppKind::Phone,
@@ -420,12 +425,14 @@ impl App {
 
     /// Localize static captions while preserving the terminal path or document title.
     pub fn title_in(&self, language: orbita_abi::appearance::Language) -> String {
+        if let Some(photos) = self.photos() {
+            return photos.title(language);
+        }
         match self {
             App::Terminal(t) => t.title(),
             App::Native(view) => view.title.clone(),
             App::Editor(e) => e.title_in(language),
             App::Video(v) => v.name.clone(),
-            App::Photos(p) => p.title(language),
             _ => String::from(self.kind().title_in(language)),
         }
     }
@@ -435,6 +442,7 @@ impl App {
         match self {
             App::Files(e) => Some(e.path.clone()),
             App::Photos(p) => p.selected_path(),
+            App::Video(v) => v.catalogue.as_ref().and_then(|c| c.library.selected_path()),
             App::Editor(e) => e.path.clone(),
             App::Settings(s) => Some(String::from(s.section_key())),
             _ => None,
@@ -452,8 +460,8 @@ impl App {
             App::Calculator(_) => Some((ui.views.calculator.surface.color(ui.theme), 0., 1.)),
             App::Editor(_) => Some((ui.views.editor.surface.color(ui.theme), 0., 1.)),
             App::Browser(_) => Some((ui.views.browser.surface.color(ui.theme), 0., 1.)),
-            App::Video(_) => Some((ui.views.video.surface.color(ui.theme),0.,1.)),
-            App::Photos(_) => Some((ui.views.photos.surface.color(ui.theme), 0., 1.)),
+            App::Video(_) if self.player_visible() => Some((ui.views.video.surface.color(ui.theme),0.,1.)),
+            App::Video(_) | App::Photos(_) => Some((ui.views.photos.surface.color(ui.theme), 0., 1.)),
             App::Phone(_) => Some((ui.views.phone.surface.color(ui.theme), 0., 1.)),
             App::Monitor(_) => Some((ui.views.monitor.surface.color(ui.theme), 0., 1.)),
             App::Terminal(_) => Some((ui.views.terminal.surface.color(ui.theme),0.,1.)),
@@ -482,7 +490,9 @@ impl App {
     pub fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
         match self {
             App::Files(e) => e.title_bar(cx, area),
-            App::Photos(p) => p.title_bar(cx, area),
+            App::Photos(_) | App::Video(_) => {
+                if let Some(p) = self.photos_mut() { p.title_bar(cx, area); }
+            }
             App::Editor(e) => e.title_bar(cx, area),
             App::Terminal(t) => t.title_bar(cx, area),
             App::Browser(b) => b.title_bar(cx, area),
@@ -509,7 +519,13 @@ impl App {
             App::Settings(a) => a.ui(cx, body),
             App::Calculator(a) => a.ui(cx, body),
             App::Browser(a) => a.ui(cx, body),
-            App::Video(a) => a.ui(cx, body),
+            App::Video(a) => {
+                if let Some(page) = a.catalogue.as_mut().filter(|c| c.visible) {
+                    page.library.ui(cx, body);
+                } else {
+                    a.ui(cx, body);
+                }
+            }
             App::Photos(p) => p.ui(cx, body),
             App::Phone(p) => p.ui(cx, body),
             App::Packages(a) => a.ui(cx, body),

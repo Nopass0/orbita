@@ -125,7 +125,7 @@ impl ExplorerApp {
     }
 
     /// Refresh through the system port; the view handles failed listings.
-    fn reload(&mut self, sys: &mut dyn SystemPort) {
+    pub(crate) fn reload(&mut self, sys: &mut dyn SystemPort) {
         let listing = sys.list_dir(&self.path);
         self.apply_listing(sys, listing);
     }
@@ -322,6 +322,9 @@ impl ExplorerApp {
                 Target::Directory(path) => self.go(&path, cx.sys),
                 Target::File { path, .. } => open_document(path, cx.requests),
                 Target::Background => {}
+            },
+            Some(Action::Share) => if let Some(path) = target.path() {
+                cx.requests.push(Request::Nearby(Some(path.into())));
             },
             Some(Action::InstallIcon) => if let Some(path) = target.path() {
                 cx.requests.push(Request::InstallIcon(path.into()));

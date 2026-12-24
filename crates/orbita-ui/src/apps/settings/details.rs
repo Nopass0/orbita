@@ -56,6 +56,12 @@ impl SettingsApp {
             let g=Rect::new(a.x,y,a.w,78.);
             match section {
                 "ethernet"=>{y=Self::ethernet(cx,g);continue;}
+                "nearby"=>{
+                    if let Some(status)=cx.sys.nearby().map(|link|link.status()).filter(|s|s.online) {
+                        Self::nearby(cx,g,&status);
+                        y+=g.h+spacing;
+                    }
+                }
                 "wireless"=>{Self::wireless(cx,g);y+=144.+spacing;continue;}
                 "airplane"|"cellular"=>{
                     let Some(r)=cx.stats.devices.radio else {continue};
@@ -92,6 +98,7 @@ impl SettingsApp {
         for section in cx.ui.settings_design.network.iter() {
             total+=match section{
                 "ethernet"=>84.+spacing+if cx.sys.ethernet().is_some(){308.+spacing}else{0.},
+                "nearby" if cx.sys.nearby().is_some_and(|link|link.status().online)=>78.+spacing,
                 "wireless"=>144.+spacing,
                 "airplane"|"cellular" if cx.stats.devices.radio.is_some()=>78.+spacing,
                 _=>0.,
@@ -176,6 +183,28 @@ impl SettingsApp {
         y
     }
 
+    fn nearby(cx:&mut AppCx,g:Rect,status:&orbita_mobile::nearby::Status) {
+        use orbita_mobile::nearby::Mode;
+        let l=cx.settings.language;
+        let t=cx.ui.theme;
+        group(cx.ui,g);
+        let key=cx.id("nearby-share");
+        let response=cx.ui.interact(key,g);
+        let hover=cx.ui.hover_t(key,response.hovered || response.down);
+        let (art,body)=g.split_left(52.);
+        let (label,end)=body.split_right(36.);
+        let detail=match status.mode {
+            None=>l.text("Bluetooth или USB", "Bluetooth or USB"),
+            Some(Mode::Usb) if !status.cable=>l.text("USB · подключите кабель", "USB · connect cable"),
+            Some(Mode::Usb)=>l.text("USB · виртуальный кабель", "USB · virtual cable"),
+            Some(Mode::Bluetooth)=>l.text("Bluetooth · виртуальная сеть", "Bluetooth · virtual link"),
+        };
+        device_icon(cx.ui,art.center_box(40.,40.),Icon::IShare,t.accent);
+        row_label(cx.ui,label,g.y+7.,l.text("Передача рядом","Share nearby"),Some(detail));
+        cx.ui.icon(Icon::IChevR,end.center_box(18.,18.),t.ink_muted.mix(t.accent,hover));
+        if response.clicked{cx.requests.push(Request::Nearby(None));}
+    }
+
     fn wireless(cx:&mut AppCx,a:Rect){
         let lang=cx.settings.language;
         let group_rect = Rect::new(a.x, a.y, a.w, 144.);
@@ -184,6 +213,13 @@ impl SettingsApp {
             let top = group_rect.y + 8. + 64. * index as f32;
             if index > 0 {
                 divider(cx.ui, group_rect, top);
+            }
+            if index==1 && cx.sys.nearby().is_some_and(|link|link.status().online) {
+                let row=Rect::new(group_rect.x,top,group_rect.w,64.);
+                row_label(cx.ui,row,top,title,Some(lang.text("Передача рядом · в ВМ","Nearby sharing · VM")));
+                cx.ui.icon(Icon::IChevR,row.split_right(40.).1.center_box(18.,18.),cx.ui.theme.ink_muted);
+                if cx.ui.interact(cx.id("bt-share"),row).clicked{cx.requests.push(Request::Nearby(None));}
+                continue;
             }
             row_label(
                 cx.ui,

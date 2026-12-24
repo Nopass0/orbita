@@ -139,7 +139,7 @@ pub const DISPLAY_OPTIONS: [&str; 9] = [
 ];
 
 /// Sections available on the network settings page.
-pub const NETWORK_OPTIONS: [&str; 4] = ["cellular", "airplane", "ethernet", "wireless"];
+pub const NETWORK_OPTIONS: [&str; 5] = ["cellular", "airplane", "nearby", "ethernet", "wireless"];
 
 /// Editable groups inside the monitor panel. Each slider or menu applies
 /// to the selected connector and never supplies a path or command string.
@@ -344,8 +344,8 @@ pub const BROWSER_PHONE: [&str; 8] = [
 ];
 
 /// Explicit commands in the browser menu.
-pub const BROWSER_MENU: [&str; 15] = [
-    "new", "home", "forward", "bookmark", "bookmarks", "history", "downloads", "save", "copy", "find", "settings", "style", "tabs", "back", "refresh",
+pub const BROWSER_MENU: [&str; 17] = [
+    "new", "home", "forward", "bookmark", "bookmarks", "history", "downloads", "save", "copy", "find", "settings", "style", "tabs", "back", "refresh", "private", "extensions",
 ];
 
 /// Quick links on a local new tab.
@@ -354,8 +354,8 @@ pub const BROWSER_HOME: [&str; 6] = [
 ];
 
 /// Library and settings views.
-pub const BROWSER_LIBRARY: [&str; 4] = [
-    "bookmarks", "history", "downloads", "settings",
+pub const BROWSER_LIBRARY: [&str; 5] = [
+    "bookmarks", "history", "downloads", "settings", "extensions",
 ];
 
 /// Optional rows in the browser preferences panel.

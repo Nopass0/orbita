@@ -12,6 +12,7 @@
 extern crate alloc;
 
 mod file_snapshot;
+pub mod nearby;
 pub use file_snapshot::FileSnapshot;
 pub(crate) use file_snapshot::ReadFault;
 
@@ -290,6 +291,13 @@ pub trait SystemPort {
     /// Service queues during rasterization and idle time. Never consume
     /// transient input owed to the next call to `devices`.
     fn service_io(&mut self, _ms: u64) {}
+
+    /// Guest-local VM transfer channel. Absent on machines without the bus.
+    fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> { None }
+    /// Save one accepted copy under Downloads without following or replacing aliases.
+    fn store_nearby_copy(&mut self, _name: &str, _bytes: &[u8]) -> Result<String, String> {
+        Err(String::from("Sharing storage unavailable"))
+    }
 
     /// Advance the nonblocking device controller at a monotonic timestamp.
     /// Missing capabilities are absent even on the portrait desktop.
@@ -623,6 +631,7 @@ mod shell_port {
         clock: Option<fn() -> Option<WallClock>>,
         devices: orbita_mobile::Devices,
         camera: Option<Vec<u8>>,
+        nearby: Option<orbita_mobile::nearby::Link>,
         network: String,
     }
 
@@ -657,7 +666,7 @@ mod shell_port {
                 String::from("auto"),
                 info.cpus,
             ));
-            ShellPort { fs, env, runtime: ShellRuntime::new(), host, info, clock, devices: Default::default(), camera: None, network: String::from("нет сети") }
+            ShellPort { fs, env, runtime: ShellRuntime::new(), host, info, clock, devices: Default::default(), camera: None, nearby: None, network: String::from("нет сети") }
         }
 
         /// Порт для эмулятора и тестов: засеянный том, хост без ядра.
@@ -695,6 +704,13 @@ mod shell_port {
         /// Real devices are supplied by the kernel port.
         pub fn set_devices(&mut self, devices: orbita_mobile::Devices) {
             self.devices = devices;
+        }
+
+        /// Attach an explicit test transport. No automatic peer is supplied.
+        pub fn attach_nearby(&mut self) -> &mut orbita_mobile::nearby::Link {
+            let link = self.nearby.get_or_insert_with(Default::default);
+            link.transport_changed(true);
+            link
         }
 
         /// Supply a still JPEG as an explicit virtual input in a preview
@@ -773,6 +789,10 @@ mod shell_port {
         fn account_request(&mut self) -> Option<String> { self.env.take_account_request() }
         fn ui_action(&mut self) -> Option<(String, Vec<String>)> { self.env.take_ui_action() }
 
+        fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> { self.nearby.as_mut() }
+        fn store_nearby_copy(&mut self, name: &str, bytes: &[u8]) -> Result<String, String> {
+            super::nearby::store_copy(&mut self.fs, name, bytes)
+        }
         fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { self.devices }
         fn camera_frame(&mut self, _owner: u64) -> orbita_mobile::camera::Capture {
             use orbita_mobile::camera::Capture;

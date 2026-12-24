@@ -169,7 +169,7 @@ impl Desktop {
     /// or switching to a different foreground app on the phone.
     pub(super) fn poll_photo_exports(&mut self) {
         for w in &mut self.windows {
-            let App::Photos(photos) = &mut w.app else { continue };
+            let Some(photos) = w.app.photos_mut() else { continue };
             if photos.saving() {
                 photos.service(&mut AppCx {
                     ui: &mut self.ui,

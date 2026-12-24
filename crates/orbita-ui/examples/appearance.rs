@@ -146,7 +146,7 @@ fn main() {
             "phone" | "dialer" => { desktop.open(AppKind::Phone, None); }
             "settings-developer-on" => { desktop.open(AppKind::Settings, Some("developer")); }
             "settings-monitors" => {desktop.open(AppKind::Settings,Some("display"));}
-            "photo" | "photo-info" | "photo-zoom" | "photo-full" | "photo-rotate" => {
+            "photo" | "photo-info" | "photo-pinch" | "photo-zoom" | "photo-full" | "photo-rotate" => {
                 desktop.open(AppKind::Photos, Some("orbita:photos/tide.jpg"));
             }
             "camera" | "camera-grid" | "camera-shot" | "camera-portrait" | "camera-video" | "camera-record" | "camera-offline" => {
@@ -155,7 +155,11 @@ fn main() {
             "photo-grid" => {
                 desktop.open(AppKind::Photos, None);
             }
-            "photo-media" | "photo-videos" | "photo-starred" | "video-avc" => {
+            "photo-media" | "photo-videos" | "photo-starred" | "video-avc" | "photo-press"
+            | "photo-drag" | "photo-release" | "photo-tabs" | "photo-inline" => {
+                if page != "video-avc" {
+                    desktop.sys.write_file("/home/user/Проверка стерео.mp3", &recording::chart()).unwrap();
+                }
                 let clip = "/home/user/Палитра.mp4";
                 desktop.sys.write_file(clip, include_bytes!("../src/apps/video/fixtures/chart.mp4")).unwrap();
                 desktop.sys.write_file("/home/user/Спираль.mov", include_bytes!("../src/apps/video/fixtures/spiral.mov")).unwrap();
@@ -168,7 +172,7 @@ fn main() {
                     "photos-v1\n/home/user/Спираль.mov\norbita:photos/tide.jpg\norbita:photos/alpine.png\n".as_bytes(),
                 ).unwrap();
                 match page {
-                    "photo-videos" => { desktop.open(AppKind::Photos, Some("orbita:photos/videos")); }
+                    "photo-videos" | "photo-inline" => { desktop.open(AppKind::Photos, Some("orbita:photos/videos")); }
                     "photo-starred" => { desktop.open(AppKind::Photos, Some("orbita:photos/starred")); }
                     "video-avc" => { desktop.open(AppKind::Video, Some(clip)); }
                     _ => { desktop.open(AppKind::Photos, None); }
@@ -498,6 +502,63 @@ fn main() {
                 }
                 if let (0, Some(key)) = (i, shortcut) {
                     input.keys.push(KeyEvent { key, down: true, mods: input.mods });
+                }
+                desktop.frame_without_cursor(&input);
+                input.keys.clear();
+            }
+        }
+        // Simulate a real contact, retaining actual focus and animation
+        // timing between the rest, drag and release captures.
+        if phone && matches!(page, "photo-press" | "photo-drag" | "photo-release" | "photo-tabs") {
+            let portrait = height > width;
+            let y = if portrait { height as f32 - 92. } else { 90. };
+            let center = width as f32 * 0.5;
+            let pitch = if portrait { (width as f32 - 36.).min(564.) / 6. } else { 94. };
+            let steps = match page {
+                "photo-press" => 8,
+                "photo-drag" => 13,
+                "photo-release" => 19,
+                _ => 38,
+            };
+            for frame in 0..steps {
+                let shift = ((frame as f32 - 7.) / 9.).clamp(0., 1.);
+                input.time += 1. / 60.;
+                input.mouse = Some(orbita_ui::geom::Vec2::new(center + (-2.5 + shift * 2.) * pitch, y));
+                input.buttons = orbita_ui::MouseButtons(u8::from(frame < 16));
+                desktop.frame_without_cursor(&input);
+            }
+        }
+        if page == "photo-pinch" {
+            use orbita_ui::{Touch, TouchPhase, Vec2};
+            let center = Vec2::new(width as f32 * 0.5, height as f32 * 0.51);
+            for frame in 0..17 {
+                let progress = (frame as f32 / 14.).min(1.);
+                let radius = width.min(height) as f32 * (0.068 + 0.158 * progress);
+                let origin = center.add(Vec2::new(22. * progress, -12. * progress));
+                let phase = match frame {
+                    0 => TouchPhase::Start,
+                    15 => TouchPhase::End,
+                    _ => TouchPhase::Move,
+                };
+                input.time += 1. / 60.;
+                let finger = |id, offset| Touch {
+                    id, phase,
+                    position: origin.add(Vec2::new(offset, 0.)),
+                };
+                input.mouse = Some(finger(1, -radius).position);
+                input.buttons = orbita_ui::MouseButtons(u8::from(frame < 15));
+                input.touches.clear();
+                if frame <= 15 {
+                    input.touches.extend([finger(1, -radius), finger(2, radius)]);
+                }
+                desktop.frame_without_cursor(&input);
+            }
+        }
+        if page == "photo-inline" {
+            for frame in 0..18 {
+                input.time += 1. / 60.;
+                if frame <= 1 {
+                    input.keys.push(KeyEvent { key: Key::Enter, down: frame == 0, mods: input.mods });
                 }
                 desktop.frame_without_cursor(&input);
                 input.keys.clear();

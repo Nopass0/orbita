@@ -496,10 +496,9 @@ impl Desktop {
         if !phone.search && self.ui.focus == Some(id("phone-query")) {
             self.ui.focus = None;
         }
-        let cinema = active.is_some_and(|i| match &self.windows[i].app {
-            App::Video(_) => true,
-            App::Photos(p) => self.ui.views.photos.cinema && !p.in_library(),
-            _ => false,
+        let cinema = active.is_some_and(|i| {
+            let app = &self.windows[i].app;
+            app.player_visible() || (self.ui.views.photos.cinema && app.photos().is_some_and(|p| !p.in_library()))
         });
         let dialer = active.is_some_and(|i| matches!(self.windows[i].app, App::Phone(_)));
         if cinema || dialer {
@@ -512,7 +511,7 @@ impl Desktop {
         // The artwork and theme already animate. Retargeting an independent
         // animation for each channel would leave a visible one-frame seam.
         let media = active.filter(|&i| {
-            self.skin.style.phone_player_edges && matches!(self.windows[i].app, App::Video(_))
+            self.skin.style.phone_player_edges && self.windows[i].app.player_visible()
         });
         let browser = active.filter(|&i| matches!(self.windows[i].app, App::Browser(_)));
         let mut bar_ink = if cinema { Color::WHITE } else { t.ink };
@@ -549,7 +548,7 @@ impl Desktop {
         } else { None };
         if let Some((idx, _)) = leaving {
             let app = &self.windows[idx].app;
-            bar_color = if matches!(app, App::Video(_)) { Color::BLACK }
+            bar_color = if app.player_visible() { Color::BLACK }
                 else { app.tinted_bg(&self.ui).unwrap_or(t.surface_base) };
         }
         let web = browser.or_else(|| leaving.and_then(|(i, _)|
@@ -647,9 +646,9 @@ impl Desktop {
         let label = if !home && !finding && web.is_none() && !self.ui.root_active() && !phone.panel.visible() && !chrome::phone_banner_visible(self) {
             let filename;
             let title = if let Some(index) = active {
-                if matches!(&self.windows[index].app,App::Photos(p) if p.is_camera()) {
+                if self.windows[index].app.photos().is_some_and(|p| p.is_camera()) {
                     language.text("Камера", "Camera")
-                } else if matches!(&self.windows[index].app,App::Photos(p) if !p.in_library()) {
+                } else if self.windows[index].app.photos().is_some_and(|p| !p.in_library()) {
                     ""
                 } else if cinema {
                     filename = self.windows[index].app.title_in(language);
@@ -845,7 +844,7 @@ impl Desktop {
                 !w.closing
                     && self.phone_app_visible(entry.kind)
                     && w.app.kind() == entry.kind
-                    && !(entry.arg.is_none() && matches!(&w.app, App::Photos(p) if p.is_camera()))
+                    && !(entry.arg.is_none() && w.app.photos().is_some_and(|p| p.is_camera()))
                     && entry
                         .arg
                         .is_none_or(|arg| w.app.session_arg().as_deref() == Some(arg))

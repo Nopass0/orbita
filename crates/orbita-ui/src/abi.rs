@@ -226,6 +226,7 @@ impl FrameInputC {
             scale: self.scale,
             time: self.time,
             mouse: if self.mouse_in != 0 { Some(Vec2::new(self.mouse_x, self.mouse_y)) } else { None },
+            touches: Vec::new(), // C input v1 has only the emulated pointer.
             buttons: MouseButtons(self.buttons),
             wheel: Vec2::new(self.wheel_x, self.wheel_y),
             keys,
