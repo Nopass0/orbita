@@ -297,6 +297,16 @@ fn main() {
             assert!(fs.read_file(&mut image, SECOND).is_none(), "extra save");
             std::io::stdout().lock().write_all(&png).unwrap();
         }
+        "verify-replacement" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(
+                fs.read_file(&mut image, &format!("{DIR}/a.txt")).as_deref(),
+                Some(&b"zxorbita-notes\r\n"[..]),
+                "the editor did not replace the selected match and preserve CRLF",
+            );
+            println!("Verified editor replacement in {DIR}/a.txt");
+        }
         "verify" | "verify-editor" | "verify-explorer-pointer" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();

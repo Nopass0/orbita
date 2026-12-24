@@ -104,6 +104,7 @@ macro_rules! app_views {
 app_views! {
     files => (Files, apps::explorer::design::Design),
     calculator => (Calculator, apps::calculator::design::Design),
+    editor => (Editor, apps::editor::design::Design),
 }
 
 #[cfg(all(test, feature = "system"))]

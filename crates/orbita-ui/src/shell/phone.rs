@@ -3,7 +3,7 @@
 use super::*;
 use crate::input::KeyEvent;
 
-const TOP: f32 = 50.;
+pub(super) const TOP: f32 = 50.;
 const BOTTOM: f32 = 54.;
 const KEYS: f32 = 244.;
 const HOLD_SECONDS: f64 = 0.46;
@@ -47,6 +47,7 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
 #[derive(Default)]
 pub(super) struct Phone {
     start: Option<(Vec2, f64)>,
+    pressed_toast: bool,
     recent: bool,
     search: bool,
     query: crate::ui::TextEdit,
@@ -92,6 +93,7 @@ impl Phone {
     fn gesture(&mut self, ui: &Ui) -> Option<Gesture> {
         let screen = ui.screen();
         if ui.left_pressed() {
+            self.pressed_toast = ui.hover_layer() == chrome::TOAST_LAYER;
             self.start = screen.contains(ui.mouse).then_some((ui.mouse, ui.now));
         }
         if !ui.left_released() {
@@ -101,7 +103,9 @@ impl Phone {
         let dy = ui.mouse.y - start.y;
         let dx = (ui.mouse.x - start.x).abs();
         let tap = dx < 12. && dy.abs() < 12.;
-        if start.y < TOP && (tap || (dy > 48. && dy > dx)) {
+        // A status banner owns its tap. Swiping from it still pulls down
+        // the center, even if that banner disappears during the gesture.
+        if start.y < TOP && ((tap && !self.pressed_toast) || (dy > 48. && dy > dx)) {
             return Some(Gesture::Center);
         }
         if start.y >= screen.h - BOTTOM {
@@ -135,14 +139,15 @@ impl Phone {
             ["qwertyuiop", "asdfghjkl", "zxcvbnm./"]
         };
         let mut action = None;
+        let step=(area.h-8.)/4.;
         for (i, row) in rows.iter().enumerate() {
             let width = (area.w - 12.) / row.chars().count() as f32;
             for (j, ch) in row.chars().enumerate() {
                 let r = Rect::new(
                     area.x + 6. + width * j as f32,
-                    area.y + 4. + i as f32 * 59.,
+                    area.y + 4. + i as f32 * step,
                     width,
-                    59.,
+                    step,
                 );
                 let glyph = if self.shift {
                     ch.to_uppercase().next().unwrap_or(ch)
@@ -173,7 +178,7 @@ impl Phone {
             if key(
                 ui,
                 128 + i,
-                Rect::new(x, area.bottom() - 62., w, 58.),
+                Rect::new(x, area.bottom() - step - 3., w, step - 1.),
                 label,
             ) {
                 match i {
@@ -369,14 +374,18 @@ impl Desktop {
             }
         }
         let mut area = Rect::new(0., TOP, screen.w, (bottom.y - TOP).max(1.));
-        if phone.keyboard {
-            let h = KEYS.min(area.h * 0.48);
-            if h >= KEYS {
-                area.h -= h;
-                phone.keyboard(&mut self.ui, Rect::new(0., area.bottom(), area.w, h));
-            } else {
-                phone.keyboard = false;
-            }
+        // The home gesture strip never moves underneath a finger. Clip both
+        // painting and hit testing to the revealed part of the keyboard.
+        let h=KEYS.min(area.h*0.48);
+        if h<148. { phone.keyboard=false; }
+        let visible=self.ui.anim(id("phone-keyboard-height"),if phone.keyboard{1.}else{0.},
+            if home || phone.recent {0.}else{motion::BASE},Ease::Out);
+        if visible>0.001 && h>=148. {
+            let revealed=h*visible;
+            area.h-=revealed;
+            self.ui.push_clip(Rect::new(0.,area.bottom(),area.w,revealed),0.);
+            phone.keyboard(&mut self.ui,Rect::new(0., area.bottom(),area.w,h));
+            self.ui.pop_clip();
         }
         let top = Rect::new(0., 0., screen.w, TOP);
         self.ui.layer(600, top);
@@ -413,7 +422,9 @@ impl Desktop {
                 .ui
                 .p
                 .ellipsize(&text::TITLE_SM, title, (top.w - 200.).max(20.));
-            self.ui.p.text_in(top, &text::TITLE_SM, &title, t.ink, 0.5);
+            if !chrome::phone_banner_visible(self) {
+                self.ui.p.text_in(top, &text::TITLE_SM, &title, t.ink, 0.5);
+            }
             t.ink
         };
         self.ui.icon(
@@ -500,6 +511,10 @@ impl Desktop {
             self.phone_home(&mut phone, &time, &day, area);
         }
         self.ui.pop_clip();
+        if self.ui.show_keyboard && !self.center_open && !phone.keyboard && h>=148. {
+            phone.keyboard=true;
+            self.ui.anims.mark_active();
+        }
         if let Some(field) = keyboard_focus {
             self.ui.focus = Some(field);
         }
@@ -1032,6 +1047,34 @@ mod tests {
         input(d, (x, y), false, 0.3);
         input(d, (x, y), true, 0.05);
         input(d, (x, y), false, 0.07);
+    }
+
+    #[test]
+    fn editing_opens_keyboard_on_touch_and_stays_closed_after_manual_hide() {
+        for (width,height) in [(360,640),(320,544),(600,1024)] {
+            let mut d=Desktop::new(DemoSystem::boxed());
+            d.enable_phone();
+            d.settings.look.animations=false;
+            d.open(AppKind::Editor,None);
+            let tap=|d:&mut Desktop,x:f32,y:f32|{
+                for down in [false,true,false] {
+                    d.frame(&FrameInput {
+                        width,height,scale:1.,time:d.ui.now+0.2,
+                        mouse:Some(Vec2::new(x,y)),
+                        buttons:MouseButtons(if down{MouseButtons::LEFT}else{0}),
+                        ..Default::default()
+                    });
+                }
+            };
+            tap(&mut d,63.,159.);
+            assert!(d.phone.as_ref().unwrap().keyboard);
+            let h=KEYS.min((height as f32-TOP-BOTTOM)*0.48);
+            tap(&mut d,15.,height as f32-BOTTOM-h+20.);
+            let App::Editor(e)=&d.windows[0].app else {panic!()};
+            assert_eq!(e.lines[0],"q");
+            tap(&mut d,width as f32-42.,height as f32-20.);
+            assert!(!d.phone.as_ref().unwrap().keyboard);
+        }
     }
 
     #[test]

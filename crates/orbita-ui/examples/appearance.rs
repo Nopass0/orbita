@@ -58,6 +58,25 @@ fn main() {
                 desktop.toggle_launcher();
             }
             "center" => desktop.center_open = true,
+            "editor-text" | "editor-find" | "editor-replace" | "editor-code" => {
+                desktop.open(AppKind::Editor, Some("/home/user/readme.md"));
+                let path = "/home/user/Заметки.txt";
+                let text = "Вечерняя прогулка\n\nВыйти к реке до заката. Взять с собой фотоаппарат и дождаться, когда зажгутся фонари на другом берегу.\n\nМаршрут\n\n  1. Старая площадь\n  2. Набережная\n  3. Смотровая площадка\n\nСнять отражение фонарей в воде.\n";
+                desktop.sys.write_file(path, text.as_bytes()).unwrap();
+                desktop.open(AppKind::Editor, Some(path));
+                if page == "editor-code" {
+                    let _ = desktop.sys.mkdir("/home/user/Interface");
+                    let path = "/home/user/Interface/editor.css";
+                    desktop
+                        .sys
+                        .write_file(
+                            path,
+                            include_bytes!("../../../assets/apps/editor/v1/style.css"),
+                        )
+                        .unwrap();
+                    desktop.open(AppKind::Editor, Some(path));
+                }
+            }
             _ => {
                 let (app, arg) = page
                     .split_once('-')
@@ -95,6 +114,50 @@ fn main() {
                     };
                     input.keys.push(KeyEvent {
                         key: Key::Char(c),
+                        down: true,
+                        mods: input.mods,
+                    });
+                }
+                desktop.frame_without_cursor(&input);
+                input.text.clear();
+                input.mods = Modifiers::default();
+                input.keys.clear();
+                input.time += 0.5;
+                desktop.frame_without_cursor(&input);
+            }
+        }
+        if matches!(page, "editor-text" | "editor-find" | "editor-replace") {
+            for (key, typed, ctrl, alt) in [
+                (Some(Key::Char('z')), "", false, true),
+                (
+                    Some(Key::Char(if page == "editor-replace" { 'h' } else { 'f' })),
+                    "",
+                    true,
+                    false,
+                ),
+                (None, "площад", false, false),
+                (Some(Key::Tab), "", false, false),
+                (None, "Площад", false, false),
+            ] {
+                if phone && alt {
+                    continue;
+                }
+                if !alt && !matches!(page, "editor-find" | "editor-replace") {
+                    break;
+                }
+                if page == "editor-find" && key == Some(Key::Tab) {
+                    break;
+                }
+                input.time += 0.1;
+                input.text = typed.into();
+                input.mods = Modifiers {
+                    ctrl,
+                    alt,
+                    ..Default::default()
+                };
+                if let Some(key) = key {
+                    input.keys.push(KeyEvent {
+                        key,
                         down: true,
                         mods: input.mods,
                     });

@@ -448,6 +448,7 @@ pub struct Ui {
     pub(crate) app_icons: crate::apps::icon_pack::Icons,
     /// Single-pointer touch behavior for a tablet-backed phone session.
     pub touch: bool,
+    pub(crate) show_keyboard: bool,
     touch_scroll: Option<TouchScroll>,
     scroll_grab: Option<(Id,f32)>,
     prev_buttons: MouseButtons,
@@ -503,7 +504,7 @@ impl Ui {
             app_icons: Default::default(),
             views: Default::default(),
             settings_design: Default::default(),
-            touch:false, touch_scroll:None, scroll_grab:None,
+            touch:false, show_keyboard:false, touch_scroll:None, scroll_grab:None,
             prev_buttons: MouseButtons(0),
             hot: None,
             active: None,
@@ -538,6 +539,7 @@ impl Ui {
         self.hot = None;
         self.cursor = CursorKind::Arrow;
         self.keys_taken = false;
+        self.show_keyboard = false;
         self.tooltip = None;
         self.layers_prev = core::mem::take(&mut self.layers_cur);
         self.hover_layer = 0;
@@ -1125,6 +1127,7 @@ impl Ui {
         let erase = Rect::new(r.right()-r.h,r.y,r.h,r.h);
         let field = if clear { Rect { w:r.w-r.h, ..r } } else { r };
         let mut resp = self.interact(id, field);
+        if self.touch && resp.clicked && !self.panning() { self.show_keyboard=true; }
         // A pointer release completes selection. Only Enter submits a text field.
         resp.clicked = false;
         let clear_id = id2(id,0xc3);

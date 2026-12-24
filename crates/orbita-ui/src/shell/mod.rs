@@ -1255,7 +1255,6 @@ impl Desktop {
 
         // Строка заголовка.
         let (bar, body) = r.split_top(WINDOW_BAR_H);
-        let title = self.ui.locale.window(&self.windows[idx].app, self.settings.language);
         let kind = self.windows[idx].app.kind();
         let base = win_key(wid, 10);
         let gap = if skin.dots { 25. } else { 38. };
@@ -1270,11 +1269,16 @@ impl Desktop {
             }
             tx += 29.;
         }
-        let title_color = t.ink_muted.mix(t.ink, fa);
-        let limit = (cx - tx - 10.).max(0.).min(bar.w * 0.4);
-        let title = self.ui.p.ellipsize(&text::TITLE_SM, &title, limit);
-        let tw = self.ui.p.measure(&text::TITLE_SM, &title);
-        self.ui.p.text_in(Rect::new(tx, bar.y, tw + 4., bar.h), &text::TITLE_SM, &title, title_color, 0.0);
+        let tabs = self.windows[idx].app.header_tabs(&self.ui,cx-tx);
+        let tw = if tabs.is_some() { 0. } else {
+            let title = self.ui.locale.window(&self.windows[idx].app, self.settings.language);
+            let title_color = t.ink_muted.mix(t.ink, fa);
+            let limit = (cx - tx - 10.).max(0.).min(bar.w * 0.4);
+            let title = self.ui.p.ellipsize(&text::TITLE_SM, &title, limit);
+            let tw = self.ui.p.measure(&text::TITLE_SM, &title);
+            self.ui.p.text_in(Rect::new(tx, bar.y, tw + 4., bar.h), &text::TITLE_SM, &title, title_color, 0.0);
+            tw
+        };
 
         // Use the same action identities across layouts and window states.
         {
@@ -1291,7 +1295,9 @@ impl Desktop {
 
         // Содержимое строки заголовка от приложения (адресная строка).
         let extra_w = if kind == AppKind::Files { self.ui.views.files.bar } else { self.windows[idx].app.title_bar_width() };
-        let extra = if extra_w > 0.0 {
+        let extra = if let Some(width) = tabs {
+            Some(Rect::new(tx,bar.y+7.,width,bar.h-7.))
+        } else if extra_w > 0.0 {
             let x0 = tx + tw + 20.0;
             let w = if kind == AppKind::Files && self.ui.views.files.compact(body.w, self.ui.touch) {
                 // Leave the drag area intact. Files draws its compact row below the title.
@@ -1305,7 +1311,10 @@ impl Desktop {
         // Перетаскивание за заголовок (двойной клик — развернуть).
         let drag_id = id2(base, 4);
         let drag_right = extra.filter(|r| r.w > 0.0).map_or(cx - 4.0, |r| r.x);
-        let drag_area = Rect::new(start, bar.y, (drag_right - start).max(0.0), bar.h);
+        // The gap beyond a short tab strip remains a drag/double-click target.
+        let drag_area = if let Some(r)=extra.filter(|r| r.w>0. && self.ui.mouse.x>=r.right()){
+            Rect::new(r.right(),bar.y,(cx-r.right()-4.).max(0.),bar.h)
+        } else {Rect::new(start, bar.y, (drag_right - start).max(0.0), bar.h)};
         let mut prev = self.windows[idx].drag_prev;
         let resp = self.ui.drag_area(drag_id, drag_area, &mut prev);
         self.windows[idx].drag_prev = prev;

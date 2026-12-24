@@ -148,9 +148,13 @@ impl<'a> Style<'a> {
     }
 
     pub fn surface(&mut self) -> Result<Surface, String> {
+        self.pair("--surface-dark", "--surface-light")
+    }
+
+    pub fn pair(&mut self, dark: &str, light: &str) -> Result<Surface, String> {
         Ok(Surface {
-            dark: self.shade("--surface-dark", 0, 52)?,
-            light: self.shade("--surface-light", 226, 255)?,
+            dark: self.shade(dark, 0, 52)?,
+            light: self.shade(light, 226, 255)?,
         })
     }
 }

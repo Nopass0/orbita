@@ -46,12 +46,12 @@ pub(super) fn normalize_newlines(text: &str) -> String {
 impl Document {
     /// Число скалярных значений Unicode в строке `l`.
     pub(super) fn line_len(&self, l: usize) -> usize {
-        self.lines[l].chars().count()
+        self.flow.length(l)
     }
 
     /// Преобразует столбец `c` в безопасную байтовую позицию строки `l`.
-    fn byte(&self, l: usize, c: usize) -> usize {
-        self.lines[l].char_indices().nth(c).map(|(i, _)| i).unwrap_or(self.lines[l].len())
+    pub(super) fn byte(&self, l: usize, c: usize) -> usize {
+        self.flow.byte(&self.lines[l], l, c)
     }
 
     /// Упорядоченные границы непустого выделения.
@@ -69,11 +69,14 @@ impl Document {
             self.anchor = None;
         }
         self.cur = pos;
+        self.goal = None;
     }
 
     /// Удаляет выделение, соединяя начало и конец разных строк.
     fn delete_selection(&mut self) {
-        let Some(((first, from), (last, to))) = self.selection() else { return };
+        let Some(((first, from), (last, to))) = self.selection() else {
+            return;
+        };
         let from_byte = self.byte(first, from);
         let to_byte = self.byte(last, to);
         if first == last {
@@ -89,13 +92,28 @@ impl Document {
 
     /// Extracts a bounded copy for clipboard or undo history.
     pub(super) fn selected_text(&self, limit: usize) -> Result<String, TextTooLarge> {
-        let Some(((first, from), (last, to))) = self.selection() else { return Ok(String::new()) };
+        let Some(((first, from), (last, to))) = self.selection() else {
+            return Ok(String::new());
+        };
         let mut text = String::new();
         for line in first..=last {
-            let lo = if line == first { self.byte(first, from) } else { 0 };
-            let hi = if line == last { self.byte(last, to) } else { self.lines[line].len() };
+            let lo = if line == first {
+                self.byte(first, from)
+            } else {
+                0
+            };
+            let hi = if line == last {
+                self.byte(last, to)
+            } else {
+                self.lines[line].len()
+            };
             let piece = &self.lines[line][lo..hi];
-            if text.len().saturating_add(piece.len()).saturating_add(usize::from(line != first)) > limit {
+            if text
+                .len()
+                .saturating_add(piece.len())
+                .saturating_add(usize::from(line != first))
+                > limit
+            {
                 return Err(TextTooLarge);
             }
             if line != first {
@@ -148,15 +166,19 @@ impl Document {
 
     /// Applies a normalized replacement without recording a second undo entry.
     pub(super) fn apply(&mut self, text: &str) {
+        let (start, end) = self.selection().unwrap_or((self.cur, self.cur));
+        let byte = self.byte(start.0, start.1);
+        let was_tabbed = self.flow.has_tabs(start.0);
         self.delete_selection();
-        let (line, col) = self.cur;
-        let byte = self.byte(line, col);
+        let line = self.cur.0;
         if let Some((first, rest)) = text.split_once('\n') {
             let tail = self.lines[line].split_off(byte);
             self.lines[line].push_str(first);
             let mut inserted: Vec<String> = rest.split('\n').map(String::from).collect();
             let rows = inserted.len();
-            let last = inserted.last_mut().expect("split always yields at least one line");
+            let last = inserted
+                .last_mut()
+                .expect("split always yields at least one line");
             self.cur = (line + rows, last.chars().count());
             last.push_str(&tail);
             self.lines.splice(line + 1..line + 1, inserted);
@@ -164,6 +186,15 @@ impl Document {
             self.lines[line].insert_str(byte, text);
             self.cur.1 += text.chars().count();
         }
+        self.flow.changed(
+            &self.lines,
+            start,
+            end,
+            self.cur,
+            was_tabbed || text.contains('\t'),
+        );
+        self.goal = None;
+        self.generation = self.generation.wrapping_add(1);
         self.anchor = None;
         self.message = None;
         self.reveal_cursor = true;
@@ -180,6 +211,103 @@ impl Document {
         if self.selection().is_some() {
             self.replace(String::new());
         }
+    }
+
+    // Track the visual column, preserving hard lines in the stored text.
+    pub(super) fn navigate_view(&mut self, key: Key, shift: bool, ctrl: bool, page: usize) {
+        let row = self.flow.row(self.cur);
+        let (l, span) = self.flow.segment(row);
+        if ctrl && matches!(key, Key::Right | Key::Left) {
+            let c = self.cur.1;
+            let byte = self.byte(l, c);
+            if key == Key::Left && c > 0 {
+                let mut chars = self.lines[l][..byte].chars().rev().peekable();
+                let mut col = c;
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                    col -= 1;
+                }
+                let first = chars.peek().copied().map(class);
+                while chars.peek().is_some_and(|c| Some(class(*c)) == first) {
+                    chars.next();
+                    col -= 1;
+                }
+                self.move_to((l, col), shift);
+                return;
+            } else if key == Key::Right && c < self.line_len(l) {
+                let mut chars = self.lines[l][byte..].chars().peekable();
+                let mut col = c;
+                let first = chars.peek().copied().map(class);
+                while chars.peek().is_some_and(|c| Some(class(*c)) == first) {
+                    chars.next();
+                    col += 1;
+                }
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                    col += 1;
+                }
+                self.move_to((l, col), shift);
+                return;
+            }
+        }
+        if !ctrl && matches!(key, Key::Home | Key::End) {
+            self.move_to(
+                (
+                    l,
+                    if key == Key::Home {
+                        span.start
+                    } else {
+                        span.end
+                    },
+                ),
+                shift,
+            );
+        } else if matches!(key, Key::PageUp | Key::PageDown | Key::Up | Key::Down) {
+            let by = if matches!(key, Key::PageUp | Key::PageDown) {
+                page.max(1)
+            } else {
+                1
+            };
+            let dest = if matches!(key, Key::Up | Key::PageUp) {
+                row.saturating_sub(by)
+            } else {
+                (row + by).min(self.flow.rows() - 1)
+            };
+            let offset = self.goal.filter(|g| g.0 == self.cur).map_or_else(
+                || self.flow.cells(&self.lines[l], l, span.start..self.cur.1),
+                |g| g.1,
+            );
+            let (l, mut span) = self.flow.segment(dest);
+            if span.end < self.line_len(l) {
+                span.end = span.end.saturating_sub(1);
+            }
+            self.move_to((l, self.flow.hit(&self.lines[l], l, span, offset)), shift);
+            self.goal = Some((self.cur, offset));
+        } else {
+            self.navigate(key, shift, ctrl);
+        }
+    }
+
+    pub(super) fn select_word(&mut self, l: usize, c: usize) {
+        let line = &self.lines[l];
+        if line.is_empty() {
+            self.move_to((l, 0), false);
+            return;
+        }
+        let col = c.min(self.line_len(l) - 1);
+        let byte = self.byte(l, col);
+        let kind = class(line[byte..].chars().next().unwrap());
+        let before = line[..byte]
+            .chars()
+            .rev()
+            .take_while(|ch| class(*ch) == kind)
+            .count();
+        let after = line[byte..]
+            .chars()
+            .take_while(|ch| class(*ch) == kind)
+            .count();
+        self.anchor = Some((l, col - before));
+        self.cur = (l, col + after);
     }
 
     /// Обрабатывает перемещение курсора; стрелки без Shift снимают выделение.
@@ -246,16 +374,44 @@ impl Document {
     }
 
     /// Commits the name and dirty state only after the entire write succeeds.
-    pub(super) fn write_to(&mut self, sys: &mut dyn SystemPort, path: String) -> Result<(), String> {
+    pub(super) fn write_to(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        path: String,
+    ) -> Result<(), String> {
         if self.read_only {
             return Err(String::from("этот файл нельзя сохранять как текст UTF-8"));
         }
-        let text = self.lines.join(self.newline.separator());
+        if self.path.as_ref() == Some(&path)
+            && let Some(old) = self.original
+        {
+            let current = sys.read_file(&path)?;
+            if (current.len(), crate::gfx::bitmap::crc32(&current)) != old {
+                return Err(String::from(
+                    "Файл изменён на диске. Используйте «Сохранить как…»",
+                ));
+            }
+        }
+        let mut text = self.lines.join(self.newline.separator());
+        if self.bom {
+            text.insert(0, '\u{feff}');
+        }
         sys.write_file(&path, text.as_bytes())?;
+        self.original = Some((text.len(), crate::gfx::bitmap::crc32(text.as_bytes())));
         self.path = Some(path);
         self.pending_creation = false;
         self.history.mark_saved();
         self.dirty = false;
         Ok(())
+    }
+}
+
+fn class(ch: char) -> u8 {
+    if ch == '_' || ch.is_alphanumeric() {
+        1
+    } else if ch.is_whitespace() {
+        0
+    } else {
+        2
     }
 }

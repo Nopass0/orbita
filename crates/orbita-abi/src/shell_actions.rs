@@ -153,6 +153,36 @@ pub const CALCULATOR_HISTORY: [&str; 4] = [
     "older", "newer", "clear", "close",
 ];
 
+/// Desktop toolbar commands in the editor.
+pub const EDITOR_TOOLS: [&str; 9] = [
+    "file", "edit", "view", "space", "undo", "redo", "find", "save", "options",
+];
+
+/// Compact editor controls.
+pub const EDITOR_PHONE: [&str; 7] = [
+    "open", "undo", "redo", "space", "find", "options", "save",
+];
+
+/// Local document and tab actions.
+pub const EDITOR_FILE: [&str; 5] = [
+    "new", "open", "save", "save-as", "close",
+];
+
+/// Text, clipboard and search actions.
+pub const EDITOR_EDIT: [&str; 9] = [
+    "undo", "redo", "cut", "copy", "paste", "select", "find", "replace", "line",
+];
+
+/// Reading and formatting commands.
+pub const EDITOR_VIEW: [&str; 8] = [
+    "wrap", "numbers", "highlight", "status", "larger", "smaller", "reset", "style",
+];
+
+/// Information along the document footer.
+pub const EDITOR_STATUS: [&str; 5] = [
+    "position", "count", "zoom", "ending", "encoding",
+];
+
 /// Whether `name` is a valid binding for `slot`.
 ///
 /// ```
@@ -181,6 +211,12 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "calculator-standard" => &CALCULATOR_STANDARD,
         "calculator-science" => &CALCULATOR_SCIENCE,
         "calculator-history" => &CALCULATOR_HISTORY,
+        "editor-tools" => &EDITOR_TOOLS,
+        "editor-phone" => &EDITOR_PHONE,
+        "editor-file" => &EDITOR_FILE,
+        "editor-edit" => &EDITOR_EDIT,
+        "editor-view" => &EDITOR_VIEW,
+        "editor-status" => &EDITOR_STATUS,
         _ => return false,
     };
     actions.contains(&name)
@@ -197,6 +233,7 @@ mod tests {
             "appearance",
             "desktop-options",
             "display-options",
+            "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status",
         ]) {
             for key in [
                 "",

@@ -18,7 +18,14 @@ fn frame(
         height: 600,
         scale: 1.0,
         time: ui.now + 0.1,
-        keys: keys.iter().map(|&(key, mods)| KeyEvent { key, mods, down: true }).collect(),
+        keys: keys
+            .iter()
+            .map(|&(key, mods)| KeyEvent {
+                key,
+                mods,
+                down: true,
+            })
+            .collect(),
         mods: keys.last().map_or_else(Modifiers::default, |p| p.1),
         text: String::from(text),
         ..FrameInput::default()
@@ -48,18 +55,54 @@ fn frames_shift_select_copy_cut_paste_and_replace_all() {
     editor.insert("aя\r\nb🌕z");
     assert_eq!(editor.lines.join("\n"), "aя\nb🌕z");
     editor.move_to((1, 2), false);
-    let shift = Modifiers { shift: true, ..Default::default() };
-    let ctrl = Modifiers { ctrl: true, ..Default::default() };
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Up, shift), (Key::Left, shift)], "");
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('c'), ctrl)], "");
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Up, shift), (Key::Left, shift)],
+        "",
+    );
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Char('c'), ctrl)],
+        "",
+    );
     assert_eq!(ui.clipboard.text(), "я\nb🌕");
     assert_eq!(editor.lines.join("\n"), "aя\nb🌕z");
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('x'), ctrl)], "");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Char('x'), ctrl)],
+        "",
+    );
     assert_eq!(editor.lines.join("\n"), "az");
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('v'), ctrl)], "");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Char('v'), ctrl)],
+        "",
+    );
     assert_eq!(editor.lines.join("\n"), "aя\nb🌕z");
 
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('a'), ctrl)], "");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Char('a'), ctrl)],
+        "",
+    );
     frame(&mut editor, &mut sys, &mut ui, &[], "Новый текст");
     assert_eq!(editor.lines.join("\n"), "Новый текст");
     assert_eq!(editor.selection(), None);
@@ -76,7 +119,10 @@ fn refused_cut_does_not_destroy_data() {
     let selection = editor.selection();
     let mut clipboard = Clipboard::default();
     clipboard.set_text("previous").unwrap();
-    assert_eq!(editor.copy_selection(&mut clipboard, true), Err(TextTooLarge));
+    assert_eq!(
+        editor.copy_selection(&mut clipboard, true),
+        Err(TextTooLarge)
+    );
     assert_eq!(clipboard.text(), "previous");
     assert_eq!(editor.lines[0], payload);
     assert_eq!(editor.selection(), selection);
@@ -94,8 +140,17 @@ fn crlf_roundtrip_and_save_in_same_frame() {
     editor.move_to((1, 0), false);
     editor.insert("extra\r\n");
     let mut ui = Ui::new();
-    let ctrl = Modifiers { ctrl: true, ..Default::default() };
-    frame(&mut editor, sys.as_mut(), &mut ui, &[(Key::Char('s'), ctrl)], "x");
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    frame(
+        &mut editor,
+        sys.as_mut(),
+        &mut ui,
+        &[(Key::Char('s'), ctrl)],
+        "x",
+    );
     assert_eq!(sys.read_file(path).unwrap(), b"alpha\r\nextra\r\nxbeta\r\n");
     assert!(!editor.dirty);
 }
@@ -140,18 +195,34 @@ fn window_switch_chords_do_not_edit_the_document() {
     let mut ui = Ui::new();
     let mut editor = EditorApp::new(None, &mut sys);
     editor.insert("text");
-    for mods in
-        [Modifiers { alt: true, ..Default::default() }, Modifiers { ctrl: true, ..Default::default() }]
-    {
+    for mods in [
+        Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+        Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    ] {
         frame(&mut editor, &mut sys, &mut ui, &[(Key::Tab, mods)], "");
         assert_eq!(editor.lines.join("\n"), "text");
     }
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Tab, Modifiers::default())], "");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Tab, Modifiers::default())],
+        "",
+    );
     assert_eq!(editor.lines.join("\n"), "text    ");
 }
 
 fn ctrl() -> Modifiers {
-    Modifiers { ctrl: true, ..Modifiers::default() }
+    Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    }
 }
 
 #[test]
@@ -165,16 +236,31 @@ fn navigation_preserves_unsaved_tabs_selection_and_display_position() {
     editor.scroll = 22.0;
     editor.reveal_cursor = false;
     for _ in 0..7 {
-        frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('t'), ctrl())], "");
+        frame(
+            &mut editor,
+            &mut sys,
+            &mut ui,
+            &[(Key::Char('t'), ctrl())],
+            "",
+        );
     }
     assert_eq!(editor.tabs.len(), 8);
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Tab, ctrl())], "другой");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Tab, ctrl())],
+        "другой",
+    );
     assert_eq!(editor.active, 0);
     assert_eq!(editor.cur, (2, 4));
     assert_eq!(editor.anchor, Some((1, 0)));
     assert_eq!(editor.scroll, 22.0);
     assert!(editor.title_in(Language::English).contains("Untitled 1 •"));
-    let reverse = Modifiers { shift: true, ..ctrl() };
+    let reverse = Modifiers {
+        shift: true,
+        ..ctrl()
+    };
     frame(&mut editor, &mut sys, &mut ui, &[(Key::Tab, reverse)], "");
     assert_eq!(editor.active, 7);
     assert_eq!(editor.lines[0], "другой");
@@ -186,20 +272,59 @@ fn dirty_close_keeps_failed_save_retries_and_cancel_local_to_tab() {
     let mut sys = NullSystem;
     let mut ui = Ui::new();
     let mut editor = EditorApp::new(None, &mut sys);
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('n'), ctrl())], "");
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('w'), ctrl())], "не потерять");
-    assert!(matches!(editor.prompt, Some(Prompt::Close { window: false })));
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Enter, Modifiers::default())], "blocked");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Char('n'), ctrl())],
+        "",
+    );
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Char('w'), ctrl())],
+        "не потерять",
+    );
+    assert!(matches!(
+        editor.prompt,
+        Some(Prompt::Close { window: false })
+    ));
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Enter, Modifiers::default())],
+        "blocked",
+    );
     assert!(editor.dirty);
     assert!(editor.message.is_some());
     assert_eq!(editor.path, None);
     assert!(editor.prompt.is_some());
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Escape, Modifiers::default())], "");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Escape, Modifiers::default())],
+        "",
+    );
     assert!(editor.prompt.is_none());
     assert_eq!(editor.tabs.len(), 2);
     assert_eq!(editor.lines[0], "не потерять");
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('w'), ctrl())], "");
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('d'), ctrl())], "");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Char('w'), ctrl())],
+        "",
+    );
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Char('d'), ctrl())],
+        "",
+    );
     assert_eq!(editor.tabs.len(), 1);
     assert_eq!(editor.active, 0);
     assert!(!editor.dirty);
@@ -217,17 +342,43 @@ fn save_as_preserves_source_refuses_conflicts_and_reopens_utf8() {
     let mut ui = Ui::new();
     let mut editor = EditorApp::new(Some(path), sys.as_mut());
     editor.insert("новая ");
-    let save_as = Modifiers { shift: true, ..ctrl() };
-    frame(&mut editor, sys.as_mut(), &mut ui, &[(Key::Char('s'), save_as)], "");
+    let save_as = Modifiers {
+        shift: true,
+        ..ctrl()
+    };
+    frame(
+        &mut editor,
+        sys.as_mut(),
+        &mut ui,
+        &[(Key::Char('s'), save_as)],
+        "",
+    );
     let enter = (Key::Enter, Modifiers::default());
-    for blocked in ["existing.txt", "../outside.txt", "/missing/copy.txt", ".hidden"] {
-        frame(&mut editor, sys.as_mut(), &mut ui, &[(Key::Char('a'), ctrl()), enter], blocked);
+    for blocked in [
+        "existing.txt",
+        "../outside.txt",
+        "/missing/copy.txt",
+        ".hidden",
+    ] {
+        frame(
+            &mut editor,
+            sys.as_mut(),
+            &mut ui,
+            &[(Key::Char('a'), ctrl()), enter],
+            blocked,
+        );
         assert!(editor.prompt.is_some());
         assert_eq!(editor.path.as_deref(), Some(path));
         assert!(editor.dirty);
         assert_eq!(sys.read_file(existing).unwrap(), b"keep");
     }
-    frame(&mut editor, sys.as_mut(), &mut ui, &[(Key::Char('a'), ctrl()), enter], "копия.txt");
+    frame(
+        &mut editor,
+        sys.as_mut(),
+        &mut ui,
+        &[(Key::Char('a'), ctrl()), enter],
+        "копия.txt",
+    );
     assert!(editor.prompt.is_none());
     assert!(!editor.dirty);
     assert_eq!(editor.path.as_deref(), Some(copy));
@@ -235,7 +386,13 @@ fn save_as_preserves_source_refuses_conflicts_and_reopens_utf8() {
     assert_eq!(sys.read_file(path).unwrap(), b"one\r\ntwo");
     editor.insert("!");
     for target in [path, copy] {
-        frame(&mut editor, sys.as_mut(), &mut ui, &[(Key::Char('o'), ctrl())], "");
+        frame(
+            &mut editor,
+            sys.as_mut(),
+            &mut ui,
+            &[(Key::Char('o'), ctrl())],
+            "",
+        );
         frame(&mut editor, sys.as_mut(), &mut ui, &[enter], target);
         assert_eq!(editor.path.as_deref(), Some(target));
     }
@@ -262,12 +419,21 @@ fn shell_reuses_editor_focus_and_prompts_for_each_dirty_tab() {
             height: 800,
             scale: 1.0,
             time: d.ui.now + 0.25,
-            keys: vec![KeyEvent { key, mods, down: true }],
+            keys: vec![KeyEvent {
+                key,
+                mods,
+                down: true,
+            }],
             text: String::from(text),
             ..Default::default()
         });
     };
-    send(&mut desktop, Key::Char('a'), Modifiers::default(), "draft a");
+    send(
+        &mut desktop,
+        Key::Char('a'),
+        Modifiers::default(),
+        "draft a",
+    );
     desktop.set_minimized(id, true);
     assert_eq!(desktop.open(AppKind::Editor, Some(second)), id);
     send(&mut desktop, Key::Tab, ctrl(), "draft b");
@@ -278,9 +444,20 @@ fn shell_reuses_editor_focus_and_prompts_for_each_dirty_tab() {
     let App::Editor(editor) = &desktop.windows[1].app else {
         panic!("editor lost focus");
     };
-    assert!(matches!(editor.prompt, Some(Prompt::Close { window: false })));
+    assert!(matches!(
+        editor.prompt,
+        Some(Prompt::Close { window: false })
+    ));
     send(&mut desktop, Key::Escape, Modifiers::default(), "");
-    send(&mut desktop, Key::Tab, Modifiers { alt: true, ..Default::default() }, "");
+    send(
+        &mut desktop,
+        Key::Tab,
+        Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+        "",
+    );
     assert_eq!(desktop.focused, Some(files));
     desktop.close(id);
     assert_eq!(desktop.focused, Some(id));
@@ -290,7 +467,10 @@ fn shell_reuses_editor_focus_and_prompts_for_each_dirty_tab() {
         panic!("editor lost focus");
     };
     assert_eq!(editor.path.as_deref(), Some(second));
-    assert!(matches!(editor.prompt, Some(Prompt::Close { window: true })));
+    assert!(matches!(
+        editor.prompt,
+        Some(Prompt::Close { window: true })
+    ));
     send(&mut desktop, Key::Char('d'), ctrl(), "");
     assert!(desktop.sys.read_file(second).is_err());
     assert_eq!(desktop.focused, Some(files));
@@ -354,7 +534,13 @@ fn long_mixed_unicode_line_tracks_the_caret_without_layout_of_invisible_text() {
     frame(&mut editor, &mut sys, &mut ui, &[], &"т🌛".repeat(4000));
     assert!(editor.first_column > 7900);
     assert!(ui.p.instance_count() < 512);
-    frame(&mut editor, &mut sys, &mut ui, &[(Key::Home, Modifiers::default())], "");
+    frame(
+        &mut editor,
+        &mut sys,
+        &mut ui,
+        &[(Key::Home, Modifiers::default())],
+        "",
+    );
     assert_eq!(editor.first_column, 0);
     assert_eq!(editor.cur, (0, 0));
 }
@@ -371,10 +557,22 @@ fn undo_redo_replacements_track_the_saved_revision_and_branches() {
     editor.anchor = Some((0, 1));
     editor.insert("тест");
     assert_eq!(editor.lines[0], "αтестz");
-    frame(&mut editor, sys.as_mut(), &mut ui, &[(Key::Char('z'), ctrl())], "");
+    frame(
+        &mut editor,
+        sys.as_mut(),
+        &mut ui,
+        &[(Key::Char('z'), ctrl())],
+        "",
+    );
     assert_eq!(editor.lines.join("\n"), "αя\n🌕z");
     assert!(!editor.dirty);
-    frame(&mut editor, sys.as_mut(), &mut ui, &[(Key::Char('y'), ctrl())], "");
+    frame(
+        &mut editor,
+        sys.as_mut(),
+        &mut ui,
+        &[(Key::Char('y'), ctrl())],
+        "",
+    );
     assert_eq!(editor.lines[0], "αтестz");
     assert!(editor.dirty);
     editor.undo();
@@ -421,4 +619,97 @@ fn a_new_named_document_never_overwrites_a_later_creation() {
     assert!(editor.save_document(sys.as_mut()).is_err());
     assert!(editor.dirty);
     assert_eq!(sys.read_file(path).unwrap(), b"created elsewhere");
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn utf8_bom_is_not_editable_and_external_changes_are_never_overwritten() {
+    let mut sys = crate::system::DemoSystem::boxed();
+    let path = "/home/user/notes.txt";
+    sys.write_file(path, "\u{feff}строка\r\n".as_bytes())
+        .unwrap();
+    let mut app = EditorApp::new(Some(path), sys.as_mut());
+    assert_eq!(app.lines[0], "строка");
+    app.insert("1 ");
+    app.save_document(sys.as_mut()).unwrap();
+    assert_eq!(
+        sys.read_file(path).unwrap(),
+        "\u{feff}1 строка\r\n".as_bytes()
+    );
+    app.insert("2");
+    sys.write_file(path, "\u{feff}9 строка\r\n".as_bytes())
+        .unwrap();
+    assert!(app.save_document(sys.as_mut()).is_err());
+    assert_eq!(
+        sys.read_file(path).unwrap(),
+        "\u{feff}9 строка\r\n".as_bytes()
+    );
+    assert!(app.dirty);
+    app.write_to(sys.as_mut(), "/home/user/new.txt".into())
+        .unwrap();
+    assert_eq!(
+        sys.read_file("/home/user/new.txt").unwrap(),
+        "\u{feff}1 2строка\r\n".as_bytes()
+    );
+}
+
+#[test]
+fn real_fields_own_text_and_keep_the_document_until_explicit_replace() {
+    let mut sys = NullSystem;
+    let mut ui = Ui::new();
+    let mut editor = EditorApp::new(None, &mut sys);
+    editor.insert("Луна и луна\nЗемля");
+    let mut send = |a: &mut EditorApp, key: Key, mods: Modifiers, txt: &str| {
+        frame(a, &mut sys, &mut ui, &[(key, mods)], txt)
+    };
+    let plain = Modifiers::default();
+    send(&mut editor, Key::Char('h'), ctrl(), "");
+    send(&mut editor, Key::Char('l'), plain, "луна");
+    assert_eq!(editor.search.current(&editor), Some(0));
+    send(&mut editor, Key::F(3), plain, "");
+    assert_eq!(editor.search.current(&editor), Some(1));
+    send(&mut editor, Key::Tab, plain, "");
+    send(&mut editor, Key::Char('x'), plain, "Марс");
+    assert_eq!(editor.lines[0], "Луна и луна");
+    send(&mut editor, Key::Enter, plain, "");
+    assert_eq!(editor.lines[0], "Луна и Марс");
+    send(&mut editor, Key::Escape, plain, "");
+    send(&mut editor, Key::Char('z'), ctrl(), "");
+    assert_eq!(editor.lines[0], "Луна и луна");
+    send(&mut editor, Key::Char('g'), ctrl(), "");
+    send(&mut editor, Key::Char('2'), plain, "2");
+    send(&mut editor, Key::Enter, plain, "");
+    assert_eq!(editor.cur, (1, 0));
+    assert!(editor.search.mode.is_none());
+    send(&mut editor, Key::Char('='), ctrl(), "");
+    assert_eq!(editor.prefs.zoom, 10);
+    send(&mut editor, Key::Char('0'), ctrl(), "");
+    assert_eq!(editor.prefs.zoom, 0);
+    send(
+        &mut editor,
+        Key::Char('z'),
+        Modifiers { alt: true, ..plain },
+        "",
+    );
+    assert_eq!(editor.prefs.wrap, Some(true));
+}
+
+#[test]
+fn wrapped_navigation_is_lossless_and_double_tap_targets_unicode_words() {
+    let mut app = EditorApp::new(None, &mut NullSystem);
+    app.insert("Орбита и звёзды\nСтрока два");
+    let d = &mut *app;
+    d.flow.configure(&d.lines, 7);
+    d.move_to((0, 2), false);
+    d.navigate_view(Key::Down, false, false, 6);
+    assert_eq!(d.cur, (0, 8));
+    d.navigate_view(Key::Down, false, false, 6);
+    assert_eq!(d.cur, (0, 11));
+    d.select_word(0, 10);
+    assert_eq!(d.selected_text(64).unwrap(), "звёзды");
+    d.navigate_view(Key::Left, false, true, 6);
+    assert_eq!(d.cur, (0, 9));
+    d.navigate_view(Key::Right, true, true, 6);
+    assert_eq!(d.selected_text(64).unwrap(), "звёзды");
+    assert_eq!(d.lines.len(), 2);
 }

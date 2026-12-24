@@ -1,0 +1,25 @@
+:root {
+  --surface-dark: #1B1D21;
+  --surface-light: #F4F5F8;
+  --page-dark: #222428;
+  --page-light: #FFFFFF;
+  --tabs: header;
+  --tab-width: 192px;
+  --tab-radius: 9px;
+  --tab-height: 36px;
+  --toolbar-height: 40px;
+  --phone-toolbar: bottom;
+  --phone-height: 52px;
+  --inset: 18px;
+  --phone-inset: 17px;
+  --font-size: 15px;
+  --phone-font-size: 17px;
+  --line-height: 151%;
+  --wrap: phone;
+  --prose: phone;
+  --numbers: code;
+  --highlight: auto;
+  --current-line: 0%;
+  --status: show;
+  --status-height: 32px;
+}

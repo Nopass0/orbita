@@ -5,7 +5,7 @@ use super::Document;
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 
 type Position = (usize, usize);
-const MAX_BYTES: usize = 256 * 1024;
+pub(super) const MAX_BYTES: usize = 256 * 1024;
 const MAX_EDITS: usize = 128;
 
 struct Change {
@@ -35,6 +35,12 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub(super) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
     pub(super) fn mark_saved(&mut self) {
         self.saved = self.revision;
     }
@@ -60,7 +66,15 @@ impl History {
             self.bytes = 0;
             return;
         };
-        let item = Change { start, old_end, new_end, before, after, from, to: self.revision };
+        let item = Change {
+            start,
+            old_end,
+            new_end,
+            before,
+            after,
+            from,
+            to: self.revision,
+        };
         self.bytes += item.bytes();
         self.undo.push_back(item);
         while self.undo.len() > MAX_EDITS || self.bytes > MAX_BYTES {
@@ -72,14 +86,18 @@ impl History {
 impl Document {
     pub(super) fn replace(&mut self, text: String) {
         let (start, end) = self.selection().unwrap_or((self.cur, self.cur));
-        let before = MAX_BYTES.checked_sub(text.len()).and_then(|n| self.selected_text(n).ok());
+        let before = MAX_BYTES
+            .checked_sub(text.len())
+            .and_then(|n| self.selected_text(n).ok());
         self.apply(&text);
         self.history.record(start, end, self.cur, before, text);
         self.dirty = true;
     }
 
     pub(super) fn undo(&mut self) {
-        let Some(edit) = self.history.undo.pop_back() else { return };
+        let Some(edit) = self.history.undo.pop_back() else {
+            return;
+        };
         self.anchor = Some(edit.start);
         self.cur = edit.new_end;
         self.apply(&edit.before);
@@ -89,7 +107,9 @@ impl Document {
     }
 
     pub(super) fn redo(&mut self) {
-        let Some(edit) = self.history.redo.pop() else { return };
+        let Some(edit) = self.history.redo.pop() else {
+            return;
+        };
         self.anchor = Some(edit.start);
         self.cur = edit.old_end;
         self.apply(&edit.after);

@@ -22,6 +22,7 @@
 | [Настройки](../assets/settings/v1/) | `settings.html`, `settings.css` | `ui settings reload` | `ui settings reset` |
 | [Проводник](../assets/apps/files/v1/) | `files.html`, `files.css` | `ui files reload` | `ui files reset` |
 | [Калькулятор](../assets/apps/calculator/v1/) | `calculator.html`, `calculator.css` | `ui calculator reload` | `ui calculator reset` |
+| [Редактор](../assets/apps/editor/v1/) | `editor.html`, `editor.css` | `ui editor reload` | `ui editor reset` |
 
 В «Настройки → Оформление → Вид приложения» выберите приложение
 и нажмите «Править HTML и CSS». В окне приложения этот пункт есть
@@ -37,6 +38,28 @@
 встроенный шаблон. Для восстановления после выключения нужен диск
 OrbitaFS. Настройка [нативных окон OV01](desktop-runtime.md) через
 `ui edit` и `ui reload` работает отдельно.
+
+<a id="editor-layout"></a>
+
+### Страница и вкладки редактора
+
+`ui editor edit` открывает `editor.html` и `editor.css` в Редакторе.
+Чтобы сделать вкладки компактнее, измените `--tab-width` с `192px`
+на `156px` и нажмите Ctrl+S. Состояние вкладок останется на месте.
+Секции `editor-tools` и `editor-phone` задают разные панели,
+`editor-file`, `editor-edit` и `editor-view` задают команды меню.
+Секция `editor-status` меняет состав строки состояния. Можно оставить
+только позицию курсора и масштаб. Сочетания клавиш остаются доступными.
+
+Свойства `--page-dark` и `--page-light` задают бумагу,
+`--line-height` регулирует межстрочное расстояние.
+В макете `--prose: phone` заметки на телефоне набираются шрифтом Onest
+при включённом переносе. Для кода и больших документов используется
+моноширинный шрифт. [Работа с документами](editor.md).
+
+В стиле **оболочки** `--phone-alerts: compact` помещает последнее
+сообщение между часами и колокольчиком. Вариант `cards` возвращает
+стопку карточек. Центр управления доступен в обоих режимах.
 
 <a id="calculator-layout"></a>
 

@@ -175,7 +175,7 @@ impl AppKind {
             AppKind::About => (520.0, 420.0),
             AppKind::Files => (860.0, 540.0),
             AppKind::Terminal => (760.0, 460.0),
-            AppKind::Editor => (760.0, 520.0),
+            AppKind::Editor => (824.0, 564.0),
             AppKind::Monitor => (720.0, 520.0),
             AppKind::Settings => (900.0, 600.0),
             AppKind::Calculator => (384.0, 566.0),
@@ -433,6 +433,7 @@ impl App {
                 Some((d.surface.color(ui.theme), d.side(width, ui.touch, false), d.opacity))
             }
             App::Calculator(_) => Some((ui.views.calculator.surface.color(ui.theme), 0., 1.)),
+            App::Editor(_) => Some((ui.views.editor.surface.color(ui.theme), 0., 1.)),
             _ => None,
         }
     }
@@ -445,10 +446,19 @@ impl App {
         }
     }
 
-    /// Содержимое в строке заголовка (адресная строка проводника).
+    pub(crate) fn header_tabs(&self, ui:&Ui, room:f32)->Option<f32> {
+        match self {
+            App::Editor(e)=>e.header_width(ui,room),
+            _=>None,
+        }
+    }
+
+    /// Содержимое в строке заголовка (адресная строка или вкладки).
     pub fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
-        if let App::Files(e) = self {
-            e.title_bar(cx, area)
+        match self {
+            App::Files(e) => e.title_bar(cx, area),
+            App::Editor(e) => e.title_bar(cx, area),
+            _ => {}
         }
     }
 
@@ -485,7 +495,7 @@ impl App {
 
     pub(crate) fn edit_keys(&self) -> &'static [char] {
         match self {
-            App::Editor(_) => &['c','v','x','a','z','y'],
+            App::Editor(_) => &['c','v','x','a','z','y','f','h','g'],
             App::Calculator(_) => &['c','v','h','m'],
             App::Terminal(_) => &['c','v','x','a','l'],
             App::Browser(_) => &['l','f','j','h','d'],
@@ -520,6 +530,8 @@ impl App {
                 'f'=>MenuItem::new(l.text("Найти","Find"),Some(Icon::ISearch)).kbd("Ctrl F"),
                 'd'=>MenuItem::new(l.text("Закладка","Bookmark"),Some(Icon::IStar)).kbd("Ctrl D"),
                 'j'=>MenuItem::new(l.text("Загрузки","Downloads"),Some(Icon::IDownload)).kbd("Ctrl J"),
+                'h' if matches!(self,App::Editor(_))=>MenuItem::new(l.text("Заменить","Replace"),Some(Icon::IPencil)).kbd("Ctrl H"),
+                'g'=>MenuItem::new(l.text("Перейти к строке","Go to line"),None).kbd("Ctrl G"),
                 'h'=>MenuItem::new(l.text("История","History"),Some(Icon::IClock)).kbd("Ctrl H"),
                 _=>unreachable!(),
             }).collect(),

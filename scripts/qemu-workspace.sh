@@ -38,6 +38,10 @@ if [[ "${ORBITA_GUI_CALCULATOR:-0}" == 1 ]]; then
   args+=(--workspace-calculator)
   limit=390
 fi
+if [[ "${ORBITA_GUI_EDITOR:-0}" == 1 ]]; then
+  args+=(--workspace-editor)
+  limit=$((limit + 230))
+fi
 if [[ "${ORBITA_GUI_TERMINAL:-0}" == 1 ]]; then
   args+=(--workspace-terminal-history)
   limit=$((limit + 300))

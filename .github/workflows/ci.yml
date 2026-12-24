@@ -446,6 +446,7 @@ jobs:
         env:
           ORBITA_GUI_CALCULATOR: "1"
           ORBITA_GUI_TERMINAL: "1"
+          ORBITA_GUI_EDITOR: "1"
         run: |
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
           bash scripts/qemu-workspace.sh target/orbita-esp target/orbita-pkg.img \

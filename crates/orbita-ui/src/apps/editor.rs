@@ -11,8 +11,15 @@ use crate::shell::{Notice, Status};
 use crate::system::{SystemPort, join_path, parent_path};
 use crate::ui::TextEdit;
 
+mod canvas;
+pub(crate) mod design;
 mod document;
+mod find;
+mod flow;
 mod history;
+mod menus;
+mod search;
+mod syntax;
 mod view;
 use document::{Newline, normalize_newlines};
 
@@ -28,6 +35,11 @@ pub struct Document {
     pub cur: (usize, usize),
     anchor: Option<(usize, usize)>,
     newline: Newline,
+    bom: bool,
+    original: Option<(usize, u32)>,
+    flow: flow::Flow,
+    generation: u64,
+    goal: Option<((usize, usize), usize)>,
     read_only: bool,
     dirty: bool,
     scroll: f32,
@@ -66,14 +78,27 @@ impl Document {
             },
             None => String::new(),
         };
-        let newline = Newline::detect(&text);
-        let lines = normalize_newlines(&text).split('\n').map(String::from).collect();
+        let original = (path.is_some() && !read_only && !pending_creation)
+            .then(|| (text.len(), crate::gfx::bitmap::crc32(text.as_bytes())));
+        let bom = text.starts_with('\u{feff}');
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let newline = Newline::detect(text);
+        let lines: Vec<String> = normalize_newlines(text)
+            .split('\n')
+            .map(String::from)
+            .collect();
+        let flow = flow::Flow::new(&lines);
         Self {
             path: path.map(String::from),
             lines,
             cur: (0, 0),
             anchor: None,
             newline,
+            bom,
+            original,
+            flow,
+            generation: 0,
+            goal: None,
             read_only,
             dirty: false,
             scroll: 0.0,
@@ -100,7 +125,10 @@ fn available(sys: &mut dyn SystemPort, path: &str) -> Result<bool, String> {
     let name = path.rsplit('/').next().unwrap_or_default();
     Ok(!name.is_empty()
         && !name.starts_with('.')
-        && !sys.list_dir(&parent_path(path))?.iter().any(|e| e.name == name))
+        && !sys
+            .list_dir(&parent_path(path))?
+            .iter()
+            .any(|e| e.name == name))
 }
 
 enum Prompt {
@@ -114,6 +142,12 @@ pub struct EditorApp {
     active: usize,
     next_number: u64,
     prompt: Option<Prompt>,
+    search: search::Search,
+    header: bool,
+    prefs: design::Preferences,
+    page_rows: usize,
+    menu: Vec<&'static str>,
+    word_down: bool,
 }
 
 impl Deref for EditorApp {
@@ -132,7 +166,18 @@ impl DerefMut for EditorApp {
 impl EditorApp {
     /// Открывает файл или пустой документ в первом окне.
     pub fn new(path: Option<&str>, sys: &mut dyn SystemPort) -> Self {
-        Self { tabs: vec![Document::new(path, 1, sys)], active: 0, next_number: 2, prompt: None }
+        Self {
+            tabs: vec![Document::new(path, 1, sys)],
+            active: 0,
+            next_number: 2,
+            prompt: None,
+            search: Default::default(),
+            header: false,
+            prefs: Default::default(),
+            page_rows: 16,
+            menu: Vec::new(),
+            word_down: false,
+        }
     }
 
     /// Открывает вкладку без потери несохранённых правок. Возвращает false,
@@ -154,14 +199,17 @@ impl EditorApp {
     }
 
     fn cycle(&mut self, reverse: bool) {
-        self.active = (self.active + if reverse { self.tabs.len() - 1 } else { 1 }) % self.tabs.len();
+        self.active =
+            (self.active + if reverse { self.tabs.len() - 1 } else { 1 }) % self.tabs.len();
     }
 
     /// Подтверждение закрытия всего окна относится к каждому изменённому
     /// документу отдельно, включая фоновые вкладки.
     pub(crate) fn request_window_close(&mut self) -> bool {
         if !self.dirty {
-            let Some(index) = self.tabs.iter().position(|tab| tab.dirty) else { return true };
+            let Some(index) = self.tabs.iter().position(|tab| tab.dirty) else {
+                return true;
+            };
             self.active = index;
         }
         self.prompt = Some(Prompt::Close { window: true });
@@ -183,7 +231,9 @@ impl EditorApp {
     }
 
     fn confirm_close(&mut self, cx: &mut AppCx, discard: bool) {
-        let Some(Prompt::Close { window }) = self.prompt else { return };
+        let Some(Prompt::Close { window }) = self.prompt else {
+            return;
+        };
         if !discard && !self.save(cx, None) {
             return;
         }
@@ -217,30 +267,50 @@ impl EditorApp {
     }
 
     fn begin_path(&mut self, save_as: bool) {
-        let name =
-            if save_as { self.path.as_deref().and_then(|p| p.rsplit('/').next()).unwrap_or("") } else { "" };
+        let name = if save_as {
+            self.path
+                .as_deref()
+                .and_then(|p| p.rsplit('/').next())
+                .unwrap_or("")
+        } else {
+            ""
+        };
         let mut edit = TextEdit::new(name);
         edit.anchor = 0;
         self.prompt = Some(Prompt::Path { save_as, edit });
     }
 
     fn directory(&self) -> String {
-        self.path.as_deref().map(parent_path).unwrap_or_else(|| String::from(DOCUMENTS))
+        self.path
+            .as_deref()
+            .map(parent_path)
+            .unwrap_or_else(|| String::from(DOCUMENTS))
     }
 
     fn submit_path(&mut self, cx: &mut AppCx) {
-        let Some(Prompt::Path { edit, save_as }) = &self.prompt else { return };
+        let Some(Prompt::Path { edit, save_as }) = &self.prompt else {
+            return;
+        };
         let language = cx.settings.language;
         let value = edit.text.as_str();
         if value.chars().any(char::is_control)
             || value.trim().is_empty()
-            || value.strip_prefix('/').unwrap_or(value).split('/').any(|s| matches!(s, "" | "." | ".."))
+            || value
+                .strip_prefix('/')
+                .unwrap_or(value)
+                .split('/')
+                .any(|s| matches!(s, "" | "." | ".."))
         {
-            self.message = Some(String::from(language.text("Проверьте путь к файлу", "Check the file path")));
+            self.message = Some(String::from(
+                language.text("Проверьте путь к файлу", "Check the file path"),
+            ));
             return;
         }
-        let path =
-            if value.starts_with('/') { String::from(value) } else { join_path(&self.directory(), value) };
+        let path = if value.starts_with('/') {
+            String::from(value)
+        } else {
+            join_path(&self.directory(), value)
+        };
         if *save_as {
             if self.save(cx, Some(path)) {
                 self.prompt = None;
@@ -254,14 +324,20 @@ impl EditorApp {
     fn save(&mut self, cx: &mut AppCx, new_path: Option<String>) -> bool {
         let lang = cx.settings.language;
         let result = if self.read_only {
-            Err(String::from(lang.text("Файл доступен только для чтения", "Read-only file")))
+            Err(String::from(
+                lang.text("Файл доступен только для чтения", "Read-only file"),
+            ))
         } else if let Some(path) = new_path.filter(|p| Some(p) != self.path.as_ref()) {
             if self.tabs.iter().any(|tab| tab.path.as_ref() == Some(&path)) {
-                Err(String::from(lang.text("Файл уже открыт", "File already open")))
+                Err(String::from(
+                    lang.text("Файл уже открыт", "File already open"),
+                ))
             } else {
                 available(cx.sys, &path).and_then(|free| {
                     if !free {
-                        return Err(String::from(lang.text("Выберите другое имя", "Choose another name")));
+                        return Err(String::from(
+                            lang.text("Выберите другое имя", "Choose another name"),
+                        ));
                     }
                     self.write_to(cx.sys, path)
                 })
@@ -274,8 +350,13 @@ impl EditorApp {
                 self.message = None;
                 let path = self.path.as_deref().unwrap_or_default();
                 cx.notify(
-                    Notice::new(lang.text("Файл сохранён", "File saved"), path, Status::Success)
-                        .with_file(path).refreshable(),
+                    Notice::new(
+                        lang.text("Файл сохранён", "File saved"),
+                        path,
+                        Status::Success,
+                    )
+                    .with_file(path)
+                    .refreshable(),
                 );
                 cx.requests.push(super::Request::Saved(path.into()));
                 true
@@ -296,10 +377,49 @@ impl EditorApp {
         if !cx.focused || cx.ui.keys_taken || cx.ui.popup.is_some() {
             return;
         }
+        let find = self.search.mode.is_some() && self.find_focused(cx);
+        let shortcuts = cx.ui.input.keys.iter().any(|k| {
+            k.down
+                && (matches!(k.key, Key::F(3) | Key::Escape)
+                    || k.mods.ctrl
+                        && matches!(
+                            k.key,
+                            Key::Char(
+                                's' | 'o'
+                                    | 'n'
+                                    | 't'
+                                    | 'w'
+                                    | 'f'
+                                    | 'g'
+                                    | 'h'
+                                    | '='
+                                    | '+'
+                                    | '-'
+                                    | '0'
+                            ) | Key::Tab
+                        ))
+        });
+        if find && !shortcuts {
+            return;
+        }
         cx.ui.keys_taken = true;
         let mut command = None;
-        for k in cx.ui.input.keys.iter().filter(|k| k.down && !k.mods.alt) {
-            if k.mods.ctrl && matches!(k.key, Key::Char('s' | 'n' | 't' | 'o' | 'w') | Key::Tab) {
+        for k in cx.ui.input.keys.iter().filter(|k| k.down) {
+            if k.mods.alt {
+                if !k.mods.ctrl && k.key == Key::Char('z') {
+                    command = Some(*k);
+                }
+                continue;
+            }
+            if (k.mods.ctrl
+                && matches!(
+                    k.key,
+                    Key::Char(
+                        's' | 'n' | 't' | 'o' | 'w' | 'f' | 'g' | 'h' | '=' | '+' | '-' | '0'
+                    ) | Key::Tab
+                ))
+                || matches!(k.key, Key::F(3) | Key::Escape)
+            {
                 command = Some(*k);
                 break;
             }
@@ -313,9 +433,14 @@ impl EditorApp {
                 Key::Char('y' | 'z') if k.mods.ctrl => self.redo(),
                 Key::Char('v') if k.mods.ctrl => self.insert(cx.ui.clipboard.text()),
                 Key::Char('c' | 'x') if k.mods.ctrl => {
-                    if self.copy_selection(&mut cx.ui.clipboard, k.key == Key::Char('x')).is_err() {
+                    if self
+                        .copy_selection(&mut cx.ui.clipboard, k.key == Key::Char('x'))
+                        .is_err()
+                    {
                         self.message = Some(String::from(
-                            cx.settings.language.text("Выделение больше 64 КиБ", "Selection exceeds 64 KiB"),
+                            cx.settings
+                                .language
+                                .text("Выделение больше 64 КиБ", "Selection exceeds 64 KiB"),
                         ));
                     }
                 }
@@ -323,8 +448,16 @@ impl EditorApp {
                 Key::Tab => self.insert("    "),
                 Key::Backspace => self.erase(true),
                 Key::Delete => self.erase(false),
-                Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => {
-                    self.navigate(k.key, k.mods.shift, k.mods.ctrl);
+                Key::Left
+                | Key::Right
+                | Key::Up
+                | Key::Down
+                | Key::Home
+                | Key::End
+                | Key::PageUp
+                | Key::PageDown => {
+                    let page = self.page_rows;
+                    self.navigate_view(k.key, k.mods.shift, k.mods.ctrl, page);
                 }
                 _ => continue,
             }
@@ -332,13 +465,31 @@ impl EditorApp {
         }
         // Text already went through the platform's modifier filtering. Keep
         // letters delivered alongside Ctrl+S / Ctrl+W in the source document.
-        if !cx.ui.input.text.is_empty() {
-            let typed: String = cx.ui.input.text.chars().filter(|c| !c.is_control()).collect();
+        if !find && !cx.ui.input.text.is_empty() {
+            let typed: String = cx
+                .ui
+                .input
+                .text
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
             self.insert(&typed);
             self.reveal_cursor = true;
         }
         if let Some(k) = command {
             match k.key {
+                Key::Escape if self.search.mode.is_some() => self.end_find(cx),
+                Key::F(3) if !self.search.field.text.is_empty() => {
+                    self.search
+                        .step(&mut self.tabs[self.active], k.mods.shift, false)
+                }
+                Key::Char('f') | Key::F(3) => self.command(cx, "find"),
+                Key::Char('g') => self.command(cx, "line"),
+                Key::Char('h') => self.command(cx, "replace"),
+                Key::Char('=' | '+') => self.command(cx, "larger"),
+                Key::Char('-') => self.command(cx, "smaller"),
+                Key::Char('0') => self.command(cx, "reset"),
+                Key::Char('z') if k.mods.alt => self.command(cx, "wrap"),
                 Key::Char('s') if !k.mods.shift => {
                     self.save(cx, None);
                 }
@@ -355,18 +506,34 @@ impl EditorApp {
 
     /// Рисует редактор и обрабатывает ввод активной вкладки.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
-        let (bar, content) = body.inset_xy(12.0, 0.0).split_top(76.0);
-        let (area, status) = content.split_bottom(30.0);
+        if let Some(row) = cx.ui.take_popup_result(cx.id("editor-menu"))
+            && let Some(&action) = self.menu.get(row)
+            && self.prompt.is_none()
+            && cx.focused
+        {
+            self.command(cx, action);
+        }
         if self.prompt.is_none() {
             self.keyboard(cx);
         }
-        if self.prompt.is_some() {
-            self.prompt_ui(cx, bar);
-        } else {
-            self.toolbar(cx, bar);
+        let layout = self.layout(cx.ui, body);
+        if let Some(tabs) = layout.tabs {
+            self.tab_strip(cx, tabs);
         }
-        self.canvas(cx, area);
-        self.status(cx, status);
+        if self.prompt.is_some() {
+            self.prompt_ui(cx, layout.toolbar.inset_xy(10., 0.));
+        } else {
+            if layout.toolbar.h > 0. {
+                self.toolbar(cx, layout.toolbar);
+            }
+            if let Some(find) = layout.find {
+                self.find_ui(cx, find);
+            }
+        }
+        self.canvas(cx, layout.area);
+        if let Some(status) = layout.status {
+            self.status(cx, status);
+        }
     }
 }
 

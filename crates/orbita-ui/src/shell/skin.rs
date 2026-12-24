@@ -75,6 +75,7 @@ pub(super) struct Style {
     pub center_radius: f32,
     pub center_opacity: f32,
     pub toast_width: f32,
+    pub phone_cards: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -184,6 +185,10 @@ impl Style {
                 "--center-radius" => out.center_radius = px(0, 56)?,
                 "--center-opacity" => out.center_opacity = pc(65, 100)?,
                 "--toast-width" => out.toast_width = px(280, 540)?,
+                "--phone-alerts" => {
+                    out.phone_cards=match raw {"compact"=>false,"cards"=>true,_=>return Err(error())};
+                    optional+=1;
+                }
                 _ => return Err(error()),
             }
         }

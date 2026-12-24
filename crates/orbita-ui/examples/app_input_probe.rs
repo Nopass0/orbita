@@ -1,6 +1,6 @@
 //! Local CPU time for a key event up to composed pixels on the same host.
 //!
-//! cargo run --release -p orbita-ui --example app_input_probe -- calculator editor terminal
+//! cargo run --release -p orbita-ui --example app_input_probe -- calculator editor editor-lines editor-long terminal
 //!
 //! The optional calculator-style sample applies a real CSS draft through
 //! the terminal. This is a demo filesystem. Guest I/O and scanout are excluded.
@@ -127,6 +127,17 @@ fn main() {
                 orbita_ui::Rect::new(1010., 160., 760., 506.),
                 false,
             );
+        } else if matches!(app.as_str(), "editor-lines" | "editor-long") {
+            p.desktop.open(AppKind::Editor, None);
+            p.settle();
+            let sample = if app == "editor-lines" {
+                "Пример документа в Orbita OS\n".repeat(8_000)
+            } else {
+                "Хранение и ввод Ω ".repeat(12_000)
+            };
+            p.draw(&sample, None);
+            assert!(matches!(&p.desktop.windows.last().unwrap().app,
+                orbita_ui::apps::App::Editor(e) if e.cur.0 == 8000 || e.cur.1 > 200_000));
         } else {
             let kind = AppKind::from_key(app).expect("known application");
             p.desktop.open(kind, None);

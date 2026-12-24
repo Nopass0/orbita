@@ -1057,6 +1057,10 @@ fn progress_bar(ui: &mut crate::ui::Ui, key: u64, track: Rect, percent: u8, inde
 /// Время жизни тоста, сек.
 const TOAST_LIFE: f64 = 6.0;
 
+pub(super) const TOAST_LAYER: u32 = 70_000;
+mod phone_alert;
+pub(super) use phone_alert::visible as phone_banner_visible;
+
 /// Тосты `ob-toast`: справа сверху, въезжают справа, гаснут через 6 с.
 pub fn toasts(d: &mut Desktop) {
     if d.center_open || d.settings.dnd {
@@ -1069,6 +1073,8 @@ pub fn toasts(d: &mut Desktop) {
     let t = d.ui.theme;
     let now = d.ui.now;
     let mut y = if d.ui.touch { 58. } else { TOPBAR_H + 12.0 };
+    let compact=phone_banner_visible(d);
+    let mut drawn=false;
     let ids: Vec<u64> = d.toasts.clone();
     let mut expired = Vec::new();
     for tid in ids.iter().rev() {
@@ -1091,10 +1097,20 @@ pub fn toasts(d: &mut Desktop) {
             d.ui.anims.mark_active();
         }
         let a = enter * (1.0 - leave);
+        if compact {
+            if !drawn {
+                drawn=true;
+                if phone_alert::render(d,&n,key,a) {
+                    activate_toast(d,&n);
+                    expired.push(n.id);
+                }
+            }
+            continue;
+        }
         let w = if d.ui.touch { screen.w - 32. } else { d.skin.style.toast_width.min(screen.w-32.) };
         let h = 72.0;
         let r = Rect::new(screen.w - w - 16.0, y, w, h);
-        d.ui.layer(70_000, r);
+        d.ui.layer(TOAST_LAYER, r);
         d.ui.p.push_opacity(a);
         let translation = (1.-enter+leave)*32.;
         let shift = if d.ui.touch {Vec2::new(0.,-translation)} else {Vec2::new(translation,0.)};
@@ -1117,10 +1133,7 @@ pub fn toasts(d: &mut Desktop) {
         }
         let resp = d.ui.interact(key, r);
         if resp.clicked {
-            if n.progress.is_some() { d.center_open = true; }
-            else if let Some(path) = n.file { d.open_file(&path); }
-            else if n.capture.is_some() { d.center_open=true; }
-            else if let Some(sender)=n.sender {center::focus_sender(d,sender);}
+            activate_toast(d,&n);
             expired.push(n.id);
         }
         d.ui.p.pop_transform();
@@ -1130,6 +1143,12 @@ pub fn toasts(d: &mut Desktop) {
     for tid in expired {
         d.dismiss_toast(tid);
     }
+}
+
+fn activate_toast(d: &mut Desktop,n:&Notice){
+    if n.progress.is_some() || n.capture.is_some() { d.center_open = true; }
+    else if let Some(path)=&n.file { d.open_file(path); }
+    else if let Some(sender)=n.sender {center::focus_sender(d,sender);}
 }
 
 // ------------------------------------------------------------------ загрузчик
