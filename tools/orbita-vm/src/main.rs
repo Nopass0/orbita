@@ -205,15 +205,29 @@ mod tests {
 
     #[test]
     fn manager_keeps_direct_boot_separate_from_the_qemu_reference() {
-        let yaml = include_str!("../../../dm.yaml").split_once("\naliases:\n").unwrap().1;
-        let cmd = |name:&str| {
-            let prefix=format!("  {name}: ");
-            let mut aliases=yaml.lines().filter_map(|line|line.strip_prefix(&prefix));
-            let value=aliases.next().unwrap().trim_matches('"');
-            assert!(aliases.next().is_none());
-            value
+        let source = include_str!("../../../dm.yaml");
+        let lf = source.replace("\r\n", "\n");
+        for text in [&lf, &lf.replace('\n', "\r\n")] {
+            check_vm_aliases(text);
+        }
+    }
+
+    fn check_vm_aliases(source: &str) {
+        // str::lines handles both Windows and Unix checkouts, including a
+        // final line without a terminator. Stop at the next YAML section.
+        let mut lines = source.lines();
+        assert!(lines.any(|line| line == "aliases:"), "missing aliases in dm.yaml");
+        let section = lines.take_while(|line| {
+            line.is_empty() || line.starts_with(' ') || line.starts_with('#')
+        });
+        let cmd = |name: &str| {
+            let prefix = format!("  {name}: ");
+            let mut aliases = section.clone().filter_map(|line| line.strip_prefix(&prefix));
+            let value = aliases.next().unwrap_or_else(|| panic!("missing alias {name}"));
+            assert!(aliases.next().is_none(), "duplicate alias {name}");
+            value.trim_matches('"')
         };
-        let terminal=cmd("runvm");
+        let terminal = cmd("runvm");
         assert!(terminal.starts_with("cargo kernel --locked && cargo run --locked --release -p orbita-vm"));
         assert!(terminal.contains("-- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal"));
         for name in ["vm", "vm-phone", "runvm"] {
