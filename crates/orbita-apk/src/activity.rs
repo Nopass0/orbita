@@ -415,6 +415,7 @@ struct Frame {
     ip: usize,
     regs: [Option<Value>; MAX_REGISTERS],
     result: Option<Value>,
+    stream_failure: bool,
 }
 impl Frame {
     fn new(p: &Program, method: usize, args: &[Value]) -> Result<Self> {
@@ -433,6 +434,7 @@ impl Frame {
             ip: 0,
             regs,
             result: None,
+            stream_failure: false,
         })
     }
     fn get(&self, r: u8) -> Result<Value> {
@@ -921,6 +923,19 @@ impl State {
             let previous = frame.result.take();
             match op {
                 Op::Nop => {}
+                Op::DiscardException(reg) => {
+                    if !core::mem::take(&mut frame.stream_failure) {
+                        return Err(Bad);
+                    }
+                    // No exception object can be retained or inspected.
+                    // A validated handler can only discard it and decline.
+                    frame.regs[usize::from(reg)] = None;
+                    if let Some(Op::Return(Some(result))) = method.ops.get(frame.ip)
+                        && frame.get(*result)?.int()? != 0
+                    {
+                        return Err(Bad);
+                    }
+                }
                 Op::Move(a, b) => frame.put(a, frame.get(b)?),
                 Op::Result(a) => frame.put(a, previous.ok_or(Bad)?),
                 Op::Const(a, n) => frame.put(a, Value::Int(n)),
@@ -1112,6 +1127,17 @@ impl State {
                             None
                         }
                         Call::Drop(op) => {
+                            if let Some(kind) =
+                                budget.transfer.as_ref().and_then(|g| g.fault(op, params))
+                            {
+                                let guard = method
+                                    .guard
+                                    .filter(|g| g.catches(frame.ip - 1, kind))
+                                    .ok_or(Bad)?;
+                                frame.stream_failure = true;
+                                frame.ip = usize::from(guard.handler);
+                                continue;
+                            }
                             frame.result = self.drop_call(p, op, params, budget)?;
                             None
                         }

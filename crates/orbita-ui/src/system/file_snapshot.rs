@@ -94,14 +94,30 @@ impl FileSnapshot {
         path: &str,
         output: &mut Vec<u8>,
     ) -> Result<bool, ReadFault> {
+        self.read_step_bounded(sys, path, output, Self::CHUNK)
+    }
+
+    /// Foreground workflows can request smaller steps without changing the
+    /// identity check or the upper bound used by background decoders.
+    pub(crate) fn read_step_bounded(
+        self,
+        sys: &dyn super::SystemPort,
+        path: &str,
+        output: &mut Vec<u8>,
+        maximum: usize,
+    ) -> Result<bool, ReadFault> {
+        let amount = maximum.min(Self::CHUNK);
+        if amount == 0 {
+            return Err(ReadFault::Capacity);
+        }
         let len = usize::try_from(self.len).map_err(|_| ReadFault::Capacity)?;
         if output.is_empty() {
             output
                 .try_reserve_exact(len)
                 .map_err(|_| ReadFault::Capacity)?;
         }
-        let end = output.len().saturating_add(Self::CHUNK).min(len);
-        if sys.copy_file_chunk(path, self, output, Self::CHUNK) && output.len() == end {
+        let end = output.len().saturating_add(amount).min(len);
+        if sys.copy_file_chunk(path, self, output, amount) && output.len() == end {
             Ok(end == len)
         } else {
             Err(ReadFault::Changed)

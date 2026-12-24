@@ -5,6 +5,9 @@ use crate::shell::design::ShellDesign;
 
 pub(super) enum Destination<'a> {
     Arrange,
+    Offer,
+    Ineligible,
+    Media,
     Folder(&'a str),
     Blocked,
 }
@@ -22,6 +25,21 @@ impl<'a> Destination<'a> {
         match self {
             Self::Arrange => lang
                 .text("Разместить на рабочем столе", "Arrange on desktop")
+                .into(),
+            Self::Offer => lang
+                .text(
+                    "Передать копию после подтверждения",
+                    "Share a copy after confirmation",
+                )
+                .into(),
+            Self::Ineligible => lang
+                .text(
+                    "Нужен один поддерживаемый файл",
+                    "One supported file required",
+                )
+                .into(),
+            Self::Media => lang
+                .text("Нужен получатель файла", "Drop over a file receiver")
                 .into(),
             Self::Blocked => lang
                 .text("Сюда переместить нельзя", "Cannot move here")
@@ -69,7 +87,10 @@ pub(super) fn paint(
     started: f64,
 ) {
     let theme = ui.theme;
-    let valid = !matches!(target, Destination::Blocked);
+    let valid = !matches!(
+        target,
+        Destination::Blocked | Destination::Ineligible | Destination::Media
+    );
     let accent = if valid {
         theme.accent_text
     } else {

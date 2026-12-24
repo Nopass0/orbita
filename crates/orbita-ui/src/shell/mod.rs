@@ -831,6 +831,12 @@ impl Desktop {
     /// field in the new window before its deferred raise on the next frame.
     fn set_active_window(&mut self, target: Option<u64>) {
         if self.focused != target {
+            if let Some(window) = self.windows.iter_mut().find(|w| Some(w.id) == self.focused)
+                && let App::Packages(app) = &mut window.app
+            {
+                // Revoke only an Android file offer. Keep installer reviews intact.
+                app.revoke_drop();
+            }
             self.ui.focus = None;
             self.focused = target;
         }

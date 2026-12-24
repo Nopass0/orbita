@@ -72,6 +72,9 @@ impl Desktop {
         self.clear_toasts();
         self.audio = Default::default();
         for w in &mut self.windows {
+            if let App::Packages(packages) = &mut w.app {
+                packages.revoke_drop();
+            }
             if let App::Terminal(terminal) = &mut w.app {
                 terminal.cancel_programs();
             }

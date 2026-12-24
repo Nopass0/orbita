@@ -26,7 +26,7 @@ impl Compiler<'_> {
         Ok(n as u8)
     }
 
-    pub fn compile(self) -> Result<Vec<Op>> {
+    pub fn compile(self, guard: Option<read::io::Pending>) -> Result<(Vec<Op>, Option<IoGuard>)> {
         let count = self.words.len() / 2;
         let mut starts = vec![u16::MAX; count];
         let mut ops = Vec::new();
@@ -60,6 +60,7 @@ impl Compiler<'_> {
                 0x02 | 0x08 => Op::Move(a()?, self.reg(take()?)?),
                 0x03 | 0x09 if high == 0 => Op::Move(self.reg(take()?)?, self.reg(take()?)?),
                 0x0a | 0x0c if previous => Op::Result(a()?),
+                0x0d if guard.is_some_and(|g| g.handler == base) => Op::DiscardException(a()?),
                 0x0e if high == 0 && !self.returns => Op::Return(None),
                 0x0f | 0x11 if self.returns => Op::Return(Some(a()?)),
                 0x12 => Op::Const(x()?, i32::from((word as i16) >> 12)),
@@ -283,7 +284,8 @@ impl Compiler<'_> {
                 }
             }
         }
-        Ok(ops)
+        let guard = guard.map(|g| g.resolve(&starts, &ops)).transpose()?;
+        Ok((ops, guard))
     }
 }
 
@@ -309,7 +311,8 @@ mod tests {
             strings: &[],
             returns: false,
         }
-        .compile()
+        .compile(None)
+        .map(|(ops, _)| ops)
     }
 
     #[test]

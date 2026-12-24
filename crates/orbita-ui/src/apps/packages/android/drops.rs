@@ -24,11 +24,14 @@ impl Recipient {
     }
 }
 
+const COPY_STEP: usize = 64 * 1024;
+
 pub(super) struct Offer {
     path: String,
     mime: &'static str,
     stamp: FileSnapshot,
     opened: Option<f64>,
+    copying: Option<Vec<u8>>,
 }
 
 fn mime_type(path: &str) -> Option<&'static str> {
@@ -63,6 +66,20 @@ fn mime_type(path: &str) -> Option<&'static str> {
 }
 
 impl Packages {
+    /// Revoke an outstanding consent dialog before hiding the user session.
+    pub(crate) fn revoke_drop(&mut self) {
+        if self.android.offer.take().is_some() {
+            self.android.sequence = self.android.sequence.wrapping_add(1);
+            self.android.entered = None;
+        }
+    }
+
+    /// A preview may reject a path by shape alone. No icon, thumbnail,
+    /// MIME sniffing or file contents are requested from the filesystem.
+    pub(crate) fn can_offer_path(path: &str) -> bool {
+        mime_type(path).is_some()
+    }
+
     /// A live Android listener is the only eligible recipient.
     pub fn accepts_drop(&self) -> bool {
         self.android.offer.is_none()
@@ -72,11 +89,7 @@ impl Packages {
 
     /// Called after release, not during hover. Only read file metadata until
     /// the user confirms this particular file for this particular Activity.
-    pub fn offer_drop(
-        &mut self,
-        paths: &[String],
-        sys: &mut dyn SystemPort,
-    ) -> Result<(), String> {
+    pub fn offer_drop(&mut self, paths: &[String], sys: &mut dyn SystemPort) -> Result<(), String> {
         let [path] = paths else {
             return Err("Перетащите один файл".into());
         };
@@ -95,7 +108,7 @@ impl Packages {
             .share_snapshot(path)
             .ok_or("Нужен обычный файл без ссылок")?;
         if stamp.size() > MAX_DROP_BYTES as u64 {
-            return Err("Для Android допустим файл до 32 КиБ".into());
+            return Err("Для Android допустим файл до 4 МиБ".into());
         }
         self.android.sequence = self.android.sequence.wrapping_add(1);
         self.android.offer = Some(Offer {
@@ -103,13 +116,18 @@ impl Packages {
             mime,
             stamp,
             opened: None,
+            copying: None,
         });
         Ok(())
     }
 }
 
 impl Android {
-    fn deliver(&mut self, offer: Offer, sys: &mut dyn SystemPort) -> Result<bool, Error> {
+    fn deliver_step(
+        &mut self,
+        offer: &mut Offer,
+        sys: &mut dyn SystemPort,
+    ) -> Result<Option<bool>, Error> {
         let Page::Running { activity, .. } = &mut self.page else {
             return Err(Error::State);
         };
@@ -119,14 +137,24 @@ impl Android {
         {
             return Err(Error::Changed);
         }
-        let mut data = Vec::new();
-        if !sys.copy_file_chunk(&offer.path, offer.stamp, &mut data, MAX_DROP_BYTES)
-            || offer.stamp.size() != data.len() as u64
-            || sys.share_snapshot(&offer.path) != Some(offer.stamp)
+        let data = offer.copying.get_or_insert_with(Vec::new);
+        let done = offer
+            .stamp
+            .read_step_bounded(sys, &offer.path, data, COPY_STEP)
+            .map_err(|_| Error::Changed)?;
+        if sys.share_snapshot(&offer.path) != Some(offer.stamp)
+            || !self.receiver.as_ref().is_some_and(|r| r.current(sys))
         {
             return Err(Error::Changed);
         }
-        activity.drop_file(offer.mime, data)
+        if !done {
+            return Ok(None);
+        }
+        // Move the only allocation into the event. DEX cannot observe a
+        // partial prefix and the URI expires at the end of the callback.
+        activity
+            .drop_file(offer.mime, core::mem::take(data))
+            .map(Some)
     }
 
     pub(super) fn resolve_drop(&mut self, cx: &mut AppCx, allow: bool) {
@@ -139,23 +167,29 @@ impl Android {
         {
             return;
         }
-        let Some(offer) = self.offer.take() else {
+        let Some(mut offer) = self.offer.take() else {
             return;
         };
-        self.sequence = self.sequence.wrapping_add(1);
-        self.entered = None;
+        if offer.copying.is_none() || !allow {
+            self.sequence = self.sequence.wrapping_add(1);
+            self.entered = None;
+            cx.ui.active = None;
+            cx.ui.focus = None;
+        }
         self.armed_at = cx.ui.now + 0.32;
-        cx.ui.active = None;
-        cx.ui.focus = None;
         cx.ui.anims.mark_active();
         if !allow {
             return;
         }
         let l = cx.settings.language;
-        let result = self.deliver(offer, cx.sys);
+        let result = self.deliver_step(&mut offer, cx.sys);
         let why = match result {
-            Ok(true) => return,
-            Ok(false) => l.text(
+            Ok(None) => {
+                self.offer = Some(offer);
+                return;
+            }
+            Ok(Some(true)) => return,
+            Ok(Some(false)) => l.text(
                 "Экран отклонил этот тип файла",
                 "This screen declined the file type",
             ),
@@ -190,6 +224,12 @@ impl Android {
             cx.ui.focus = None;
             cx.ui.hide_keyboard = true;
         }
+        let copying = offer.copying.is_some();
+        if !cx.focused && copying {
+            self.offer = None;
+            self.sequence = self.sequence.wrapping_add(1);
+            return;
+        }
         if !cx.focused {
             offer.opened = None;
         } else if offer.opened.is_none() {
@@ -220,7 +260,11 @@ impl Android {
             .p
             .rect(card, design.radius, Paint::Solid(design.sheet(t)));
         let line = |dy| Rect::new(card.x + 13., card.y + dy, (card.w - 26.).max(1.), 24.);
-        let title = l.text("Передать копию?", "Share a copy?");
+        let title = if copying {
+            l.text("Подготовка копии", "Preparing copy")
+        } else {
+            l.text("Передать копию?", "Share a copy?")
+        };
         view::text_line(cx.ui, line(12.), &text::TITLE_MD, title, t.ink, 0.5);
         let filename = offer.path.rsplit('/').next().unwrap_or("");
         let detail = format!(
@@ -257,17 +301,41 @@ impl Android {
                 t.accent_text,
                 0.5,
             );
-            view::text_line(
-                cx.ui,
-                line(149.),
-                &text::BODY_SM,
-                l.text(
-                    "Одна копия. Доступа к папке нет.",
-                    "One copy. No folder access.",
-                ),
-                t.ink_muted,
-                0.5,
-            );
+            if let Some(data) = &offer.copying {
+                let fraction = data.len() as f32 / offer.stamp.size().max(1) as f32;
+                let line = line(149.);
+                let (progress, percent) = line.split_right(51.);
+                let track = progress.inset_xy(4., 9.);
+                cx.ui.p.rect(track, 3., Paint::Solid(t.stroke_default));
+                cx.ui.p.rect(
+                    Rect {
+                        w: track.w * fraction,
+                        ..track
+                    },
+                    3.,
+                    Paint::Solid(t.accent),
+                );
+                view::text_line(
+                    cx.ui,
+                    percent,
+                    &text::BODY_SM,
+                    &format!("{}%", (fraction * 100.) as u32),
+                    t.accent_text,
+                    1.,
+                );
+            } else {
+                view::text_line(
+                    cx.ui,
+                    line(149.),
+                    &text::BODY_SM,
+                    l.text(
+                        "Одна копия. Доступа к папке нет.",
+                        "One copy. No folder access.",
+                    ),
+                    t.ink_muted,
+                    0.5,
+                );
+            }
         } else {
             view::text_line(
                 cx.ui,
@@ -288,12 +356,17 @@ impl Android {
             43.,
         );
         let half = (controls.w - 8.) * 0.5;
+        let cancel_key = id2(cx.id("apk-drop-cancel"), self.sequence);
         let cancel = cx
             .ui
             .button(
-                id2(cx.id("apk-drop-cancel"), self.sequence),
+                cancel_key,
                 Rect {
-                    w: if visible { half } else { controls.w },
+                    w: if visible && !copying {
+                        half
+                    } else {
+                        controls.w
+                    },
                     ..controls
                 },
                 l.text("Отмена", "Cancel"),
@@ -303,6 +376,7 @@ impl Android {
             )
             .clicked;
         let approve = visible
+            && !copying
             && cx
                 .ui
                 .button(
@@ -329,9 +403,9 @@ impl Android {
                     None,
                 )
                 .clicked;
-        if cx.focused && (cancel || cx.ui.input.pressed(Key::Escape)) {
+        if cx.focused && (cancel || cx.ui.input.pressed(Key::Escape) || (copying && !visible)) {
             self.resolve_drop(cx, false);
-        } else if approve && ready {
+        } else if ready && cx.ui.active != Some(cancel_key) && (approve || copying) {
             self.resolve_drop(cx, true);
         }
     }

@@ -225,6 +225,7 @@ pub(super) enum Call {
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
     Nop,
+    DiscardException(u8),
     Move(u8, u8),
     Result(u8),
     Return(Option<u8>),
@@ -275,7 +276,31 @@ pub(super) enum Op {
     },
 }
 
+/// Only a single typed, terminal stream failure handler is supported.
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub(super) enum IoKind {
+    Io,
+    Missing,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Debug)]
+pub(super) struct IoGuard {
+    pub first: u16,
+    pub limit: u16,
+    pub handler: u16,
+    pub kind: IoKind,
+}
+
+impl IoGuard {
+    pub fn catches(self, ip: usize, error: IoKind) -> bool {
+        self.first as usize <= ip
+            && ip < self.limit as usize
+            && (self.kind == IoKind::Io || self.kind == error)
+    }
+}
+
 pub(super) struct Method {
+    pub guard: Option<IoGuard>,
     pub registers: u8,
     pub params: u8,
     pub ops: Vec<Op>,

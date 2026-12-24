@@ -757,6 +757,9 @@ impl Ui {
     /// surface under a finger. A button sampled in this same frame also
     /// belongs to the old surface. Wait for a new physical press.
     pub(crate) fn interrupt_contact(&mut self) {
+        // A held source cannot survive a lock, incoming call or gesture
+        // cancellation and later become a fresh drop over another window.
+        self.files = Default::default();
         for contact in &mut self.input.touches {
             contact.phase = crate::TouchPhase::Cancel;
         }

@@ -4,6 +4,7 @@
 use super::*;
 use crate::apps::explorer::{Thumb, tags};
 mod preview;
+mod android;
 use crate::geom::Radii;
 use crate::input::MouseButtons;
 use crate::system::{DirEntry, join_path};
@@ -35,6 +36,8 @@ struct Target {
 #[derive(Default)]
 pub(crate) struct DragState {
     selection: Option<Selection>,
+    media: bool,
+    receiver: Option<android::Receiver>,
     target: Option<Target>,
     candidate: Option<(String, Option<Move>)>,
     dragging: bool,
@@ -44,6 +47,7 @@ pub(crate) struct DragState {
 impl DragState {
     pub(crate) fn begin(&mut self, input: &FrameInput) {
         self.target = None;
+        self.receiver = None;
         let Some(selection) = &self.selection else { return };
         if let Some(mouse) = input.mouse.filter(|_| !input.pressed(Key::Escape)
             && !input.buttons.has(MouseButtons::RIGHT)) {
@@ -69,7 +73,7 @@ impl DragState {
     }
 
     pub(crate) fn active(&self) -> bool { self.dragging }
-    pub(crate) fn reject(&mut self) { self.target = None; }
+    pub(crate) fn reject(&mut self) { self.target = None; self.receiver = None; }
 }
 
 impl Ui {
@@ -161,7 +165,14 @@ impl Desktop {
         }
         let live = |owner: u64| self.windows.iter().any(|w| win_key(w.id, 0) == owner &&
             !w.closing && !w.minimized && matches!(w.app, App::Files(_) | App::FilePanel(_)));
-        if !selection.owner.is_none_or(live) { return; }
+        if drag.media {
+            if !selection.owner.is_some_and(|id| self.visible_library(id)) { return; }
+        } else if !selection.owner.is_none_or(live) { return; }
+        drag.receiver = drag.receiver.take().filter(|r| self.ui.unobscured(r.layer));
+        if drag.receiver.is_some() || drag.media {
+            self.finish_android_drag(drag, released);
+            return;
+        }
         let target = drag.target.take().filter(|d| self.ui.unobscured(d.layer) && d.owner.is_none_or(live));
         let rearrange = target.as_ref().is_some_and(|d| d.owner.is_none() && d.path == self.desktop_drop_dir() && selection.from == d.path);
         // Validate a group once per destination. No per-frame rebuilds of

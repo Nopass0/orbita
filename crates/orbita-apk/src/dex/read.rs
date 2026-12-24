@@ -1,5 +1,6 @@
 mod arrays;
 mod classes;
+pub(super) mod io;
 mod link;
 use super::*;
 use Error::Dex as Bad;
@@ -470,7 +471,8 @@ impl<'a> Tables<'a> {
             let params = d.u16(p + 2)?;
             let outs = d.u16(p + 4)?;
             let count = d.word(p + 12)?;
-            if d.u16(p + 6)? != 0 || outs > 5 || registers > MAX_REGISTERS {
+            let tries = d.u16(p + 6)?;
+            if tries > 1 || outs > 5 || registers > MAX_REGISTERS {
                 return Err(Error::Version);
             }
             if params != usize::from(targets[i].argc) || params > registers || count == 0 {
@@ -481,11 +483,22 @@ impl<'a> Tables<'a> {
                 return Err(Error::Limit);
             }
             let code = d.at(p + 16, count * 2)?;
+            let guard = if tries == 1 {
+                if !screens
+                    .values()
+                    .any(|screen| screen.drag == Some(method_base + i))
+                {
+                    return Err(Error::Version);
+                }
+                Some(io::parse(&d, p + 16, count, &types)?)
+            } else {
+                None
+            };
             if clinit == Some(i) {
                 arrays = arrays::decode(code, registers, &types, strings, &mut fields)?;
                 continue;
             }
-            let mut ops = code::Compiler {
+            let (mut ops, guard) = code::Compiler {
                 owner: methods[i].class,
                 methods,
                 field_owners: &field_owners,
@@ -499,9 +512,10 @@ impl<'a> Tables<'a> {
                 strings,
                 returns: targets[i].returns,
             }
-            .compile()?;
+            .compile(guard)?;
             bases.relocate(&mut ops);
             compiled[i] = Some(Method {
+                guard,
                 registers: registers as u8,
                 params: params as u8,
                 ops,

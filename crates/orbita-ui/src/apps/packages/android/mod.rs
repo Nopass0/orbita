@@ -676,7 +676,12 @@ impl Android {
             ),
             Page::Running {
                 activity, editors, ..
-            } => runner::draw(cx, main, activity, &mut self.scroll, editors, self.sequence),
+            } => {
+                if self.receiver.is_some() && activity.accepts_drop() {
+                    cx.ui.drop_android(main, cx.wid);
+                }
+                runner::draw(cx, main, activity, &mut self.scroll, editors, self.sequence)
+            }
             Page::Hidden => None,
         };
         cx.ui.p.pop_transform();

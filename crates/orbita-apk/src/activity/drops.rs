@@ -5,7 +5,7 @@ use super::*;
 use crate::dex::DropOp;
 
 /// Maximum number of bytes in a single confirmed Android drop.
-pub const MAX_DROP_BYTES: usize = 32 * 1024;
+pub const MAX_DROP_BYTES: usize = 4 * 1024 * 1024;
 const START: i32 = 1;
 const ENTER: i32 = 5;
 const DROP: i32 = 3;
@@ -55,11 +55,30 @@ impl Grant {
         })
     }
 
+    /// A real, previously opened stream may have been closed by Java.
+    /// Invalid or revoked grants and exhausted budgets remain hard errors.
+    pub(super) fn fault(&self, op: DropOp, args: &[Value]) -> Option<crate::dex::IoKind> {
+        let [Value::Transfer(Ref::Stream(slot))] = args else {
+            return None;
+        };
+        let pos = usize::from(*slot);
+        (self.action == DROP
+            && matches!(op, DropOp::Read | DropOp::Available)
+            && pos < self.opened
+            && self.positions.get(pos) == Some(&None))
+        .then_some(crate::dex::IoKind::Io)
+    }
+
     fn read_op(&mut self, id: u8, op: DropOp) -> Result<Option<Value>> {
         if self.action != DROP {
             return Err(Bad);
         }
         let slot = self.positions.get_mut(usize::from(id)).ok_or(Bad)?;
+        if op == DropOp::Close && usize::from(id) < self.opened {
+            // Closeable.close() is idempotent for an issued stream.
+            *slot = None;
+            return Ok(None);
+        }
         let cursor = slot.as_mut().ok_or(Bad)?;
         match op {
             DropOp::Read => {
@@ -70,10 +89,6 @@ impl Grant {
                 Ok(Some(Value::Int(item)))
             }
             DropOp::Available => Ok(Some(Value::Int((self.bytes.len() - *cursor) as i32))),
-            DropOp::Close => {
-                *slot = None;
-                Ok(None)
-            }
             _ => Err(Bad),
         }
     }
@@ -212,6 +227,83 @@ mod tests {
         package.launch().unwrap()
     }
 
+    fn inspector() -> Activity {
+        let package =
+            crate::Package::inspect(include_bytes!("../../tests/inspector/Inspector.apk").to_vec())
+                .unwrap();
+        assert_eq!(package.compatible(), Ok(()));
+        assert!(package.info().permissions.is_empty());
+        package.launch().unwrap()
+    }
+
+    #[test]
+    fn stream_inspector_reads_only_the_granted_descriptor_inside_its_drag_callback() {
+        let mut app = inspector();
+        assert!(app.accepts_drop());
+        for (mime, bytes, kind) in [
+            ("image/png", &b"\x89PNG\x0d\x0a\x1a\x0a"[..], "PNG prefix"),
+            ("image/jpeg", &b"\xff\xd8\xff\xe0"[..], "JPEG prefix"),
+            ("application/pdf", &b"%PDF-1.5"[..], "PDF prefix"),
+            ("text/plain", &b"sample"[..], "Other prefix"),
+            ("text/plain", &b""[..], "Empty file"),
+        ] {
+            assert_eq!(app.drop_file(mime, bytes.to_vec()), Ok(true));
+            assert_eq!(app.views()[0].text, kind);
+            assert_eq!(app.views()[1].text, bytes.len().to_string());
+            assert_eq!(app.views()[2].text, mime);
+        }
+    }
+
+    #[test]
+    fn stream_inspector_reads_the_prefix_of_a_maximum_size_file() {
+        let mut app = inspector();
+        let mut image = vec![0; MAX_DROP_BYTES];
+        image[..4].copy_from_slice(&[137, 80, 78, 71]);
+        assert_eq!(app.drop_file("image/png", image), Ok(true));
+        assert_eq!(app.views()[0].text, "PNG prefix");
+        assert_eq!(app.views()[1].text, MAX_DROP_BYTES.to_string());
+        assert_eq!(app.views()[2].text, "image/png");
+        assert_eq!(
+            app.drop_file("image/png", vec![0; MAX_DROP_BYTES + 1]),
+            Err(Error::Budget)
+        );
+        assert_eq!(app.views()[0].text, "PNG prefix");
+    }
+
+    #[test]
+    fn closed_stream_dispatches_only_to_a_matching_decline_handler() {
+        let mut app = inspector();
+        let id = app.state.screen.drag.unwrap();
+        let handler = app.program.methods[id].as_mut().unwrap();
+        // Simulate Java closing its own valid stream before the first read.
+        // The D8 exception table and all its handler code are unchanged.
+        let pos = handler
+            .ops
+            .iter()
+            .position(|op| {
+                matches!(
+                    op,
+                    Op::Invoke {
+                        target: Call::Drop(DropOp::Available),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let Op::Invoke { target, .. } = &mut handler.ops[pos] else {
+            panic!()
+        };
+        *target = Call::Drop(DropOp::Close);
+        assert!(matches!(handler.ops[pos + 1], Op::Result(_)));
+        handler.ops[pos + 1] = Op::Nop;
+        assert_eq!(app.drop_file("image/png", vec![137, 80, 78, 71]), Ok(false));
+        assert_eq!(app.views()[1].text, "Waiting for one file");
+        let handler = app.program.methods[id].as_mut().unwrap();
+        handler.guard.as_mut().unwrap().kind = crate::dex::IoKind::Missing;
+        assert_eq!(app.drop_file("image/png", vec![137, 80, 78, 71]), Err(Bad));
+        assert_eq!(app.views()[1].text, "Waiting for one file");
+    }
+
     #[test]
     fn android_drop_invokes_registered_d8_listener_with_one_uri_then_ends() {
         let mut app = reader();
@@ -278,6 +370,7 @@ mod tests {
                 Ok(Some(Int(expected)))
             );
         }
+        assert_eq!(s.drop_call(p, DropOp::Close, &[stream], &mut b), Ok(None));
         assert_eq!(s.drop_call(p, DropOp::Close, &[stream], &mut b), Ok(None));
         assert_eq!(s.drop_call(p, DropOp::Read, &[stream], &mut b), Err(Bad));
         let second = s
