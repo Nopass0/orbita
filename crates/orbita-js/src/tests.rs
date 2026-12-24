@@ -606,3 +606,79 @@ fn selectors_follow_element_preorder_and_return_static_results_after_edits() {
     .unwrap();
     assert_eq!(result, "true/bac/true/true/2/true/true/c");
 }
+
+#[test]
+fn document_id_hits_and_misses_follow_renames_replacements_and_scope() {
+    let mut realm = Realm::new([3; SEED_BYTES]).unwrap();
+    eval(&mut realm, "", Mode::Browser).unwrap();
+    eval(
+        &mut realm,
+        r##"[0,[
+          [1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],
+          [4,3,"div",[["id","one"]],""],[5,3,"div",[["id","two"]],""]
+        ],"https://example.test/",[480,920,true,true,false,"ru"],[],100]"##,
+        Mode::Message,
+    )
+    .unwrap();
+    // The same selector on a scoped element must use a full scan. Count
+    // start and resume calls to compare work independently of host load.
+    let mut steps = |code: &str| {
+        let mut count = 1;
+        let mut step = realm.start(code, Mode::Value, TIME);
+        while step.is_pending() {
+            count += 1;
+            step = realm.resume(TIME);
+        }
+        assert_eq!(step, Poll::Ready(Ok("two".into())));
+        count
+    };
+    let indexed = steps(
+        r##"for(let i=0;i<16;i++)document.querySelector("#two"); document.querySelector("#two").id"##,
+    );
+    let scoped = steps(
+        r##"for(let i=0;i<16;i++)document.body.querySelector("#two"); document.body.querySelector("#two").id"##,
+    );
+    assert!(indexed < scoped, "{indexed} vs {scoped}");
+    let result = eval(
+        &mut realm,
+        r##"
+        const byId=id=>document.getElementById(id);
+        const a=byId("one"), b=byId("two"), missing=byId("next")===null;
+        a.setAttributeNS(null,"ID","next");
+        const renamed=byId("one")===null && document.querySelector("#next")===a;
+        a.id="two";
+        const duplicate=byId("two")===a && byId("next")===null;
+        a.removeAttribute("id");
+        const removed=byId("two")===b;
+        const shadow=a.attachShadow({mode:"open"}), child=b.cloneNode();
+        shadow.append(child);
+        const scoped=shadow.getElementById("two")===child && byId("two")===b;
+        const c=document.createElement("span");
+        c.id="next";
+        document.body.replaceChild(c,b);
+        const replaced=byId("next")===c && byId("two")===null;
+        [missing,renamed,duplicate,removed,scoped,replaced].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(result, "true/true/true/true/true/true");
+    let classes = eval(
+        &mut realm,
+        r##"
+        const hot=()=>document.querySelector(".hot");
+        const empty=hot()===null;
+        a.className="hot";
+        const single=hot()===a;
+        a.className="hotter";
+        const substring=hot()===null;
+        a.className="cold\thot\nneutral";
+        const combined=hot()===a;
+        a.classList.remove("hot");
+        [empty,single,substring,combined,hot()===null].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(classes, "true/true/true/true/true");
+}

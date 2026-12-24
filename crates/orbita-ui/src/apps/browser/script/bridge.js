@@ -4,6 +4,7 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
     staged=compact===true;
     edits.clear();
     now=stamp;
+    documentIds.clear();
     doc=win.document=new Document();
     doc.characterSet=doc.charset=doc.inputEncoding=charset;
     handles.set(0,doc);
@@ -55,6 +56,10 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
             }else el.namespaceURI="http://www.w3.org/1999/xhtml";
             el._attrs=new Map(row[3]);
             const id=el._attrs.get("id");
+            // The validated snapshot is in document order, so a duplicate
+            // id never replaces the first matching element in the index.
+            if(id && id.length<=MAX_ID_LENGTH && documentIds.size<MAX_IDS && !documentIds.has(id))
+                documentIds.set(id,el);
             if (id && !(id in win)) Object.defineProperty(win,id,{value:el,writable:true,configurable:true});
         }
         handles.set(key,el);
