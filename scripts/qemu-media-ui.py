@@ -12,8 +12,33 @@ import time
 parallel = runpy.run_path(str(Path(__file__).with_name("qemu-parallel-ui.py")))
 Qmp, wait_for = parallel["Qmp"], parallel["wait_for"]
 read_serial, read_ppm = parallel["read_serial"], parallel["read_ppm"]
-VIDEO = (680, 540, (70, 92, 610, 365))
-PHOTO = (640, 444, (60, 91, 580, 392))
+# AppKind::default_size, with one existing terminal on a 1920×1080 desktop.
+# Exclude the window border and controls from every picture comparison.
+VIDEO = (800, 496, (130, 72, 670, 345))
+PHOTO = (892, 604, (186, 171, 706, 472))
+SPEED = (571, 731, 635, 757)
+VOLUME = (1140, 664, 1288, 690)
+TIMELINE_Y = 708
+
+
+def region(rgb, bounds):
+    """Collect RGB in the half-open rectangle on the native scanout."""
+    left, top, right, bottom = bounds
+    return b"".join(rgb[(row * 1920 + left) * 3:(row * 1920 + right) * 3]
+                    for row in range(top, bottom))
+
+
+def paused_label(rgb):
+    """The paused SDK player shows the decoded frame number and timestamp.
+
+    In the stock layout the short seeking message ends before the timestamp
+    band, whereas the playing codec line extends through the right band.
+    Waiting for a paused label keeps a held reference frame during seeking
+    from being mistaken for the settled result of a pause or step.
+    """
+    def ink(x):
+        return sum(g > 100 for g in region(rgb, (x, 668, x + 22, 686))[1::3])
+    return ink(874) > 18 and ink(937) < 5
 
 
 def picture(rgb, width, height, bounds):
@@ -21,8 +46,7 @@ def picture(rgb, width, height, bounds):
     x = (1920 - width) // 2 - 60 + 32
     y = (1080 - height) // 2 - 40 + 28
     left, top, right, bottom = bounds
-    return b"".join(rgb[(row * 1920 + x + left) * 3:(row * 1920 + x + right) * 3]
-                    for row in range(y + top, y + bottom))
+    return region(rgb, (x + left, y + top, x + right, y + bottom))
 
 
 def photo_menu(rgb):
@@ -155,10 +179,23 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         assert (width, height) == (1920, 1080)
         return picture(rgb, *(PHOTO if photo else VIDEO))
 
+    def first_picture(name, photo=False):
+        # The command to display a surface is logged before the compositor
+        # presents it. On TCG the window may stay empty for several frames.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            frame = capture(name, photo)
+            if max(frame) - min(frame) > 80:
+                return frame
+            time.sleep(.35)
+        raise AssertionError(f"{name}: empty picture")
+
     def motion(name):
-        first = capture(name)
-        assert max(first) - min(first) > 80, f"{name}: empty picture"
-        for _ in range(6):
+        first = first_picture(name)
+        # A reference-frame seek may span several guest ticks on TCG.
+        # Still require visible changes in the decoded movie itself.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
             time.sleep(.5)
             delta = changed(first, capture(name + "-moving"))
             if delta > len(first) // 200:
@@ -167,7 +204,7 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         raise AssertionError(f"{name}: no motion in the video surface")
 
     def volume(name, x):
-        move(x, 697)
+        move(x, 677)
         for down in (True, False):
             qmp.call("input-send-event", events=[
                 {"type": "btn", "data": {"button": "left", "down": down}}])
@@ -176,13 +213,11 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         time.sleep(.5)
         capture(name)
         rgb = read_ppm(out / (name + ".ppm"))[2]
-        return b"".join(rgb[(y * 1920 + 1060) * 3:(y * 1920 + 1258) * 3]
-                        for y in range(684, 710))
+        return region(rgb, VOLUME)
 
     def speed_button(name):
         rgb = read_ppm(out / (name + ".ppm"))[2]
-        return b"".join(rgb[(y * 1920 + 612) * 3:(y * 1920 + 674) * 3]
-                        for y in range(753, 779))
+        return region(rgb, SPEED)
 
     def menu_region(name):
         return photo_menu(read_ppm(out / (name + ".ppm"))[2])
@@ -200,10 +235,11 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         # Allow a final in-flight decode to reach the display.
         time.sleep(.5)
         first = capture(name)
-        for _ in range(4):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
             time.sleep(.65)
             second = capture(name + "-stable")
-            if first == second:
+            if first == second and paused_label(read_ppm(out / (name + "-stable.ppm"))[2]):
                 return first
             first = second
         raise AssertionError(f"{name}: playback did not stop")
@@ -259,13 +295,13 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         move(1480, 852)
         assert still("normal") == paused, "menu changed a paused picture"
         assert changed(initial_speed, speed_button("normal-stable")) > 15, "menu speed reset"
-        click(640, 766)  # speed button, 1× to 1.25×
+        click(603, 744)  # speed button, 1× to 1.25×
         move(1480, 852)
         assert still("clicked") == paused, "speed button changed a paused picture"
         assert speed_button("clicked-stable") == initial_speed, "speed button did not advance"
-    quiet = volume("quiet", 1128)
-    loud = volume("loud", 1215)
-    muted = volume("muted", 1030)  # speaker button
+    quiet = volume("quiet", 1165)
+    loud = volume("loud", 1260)
+    muted = volume("muted", 1063)  # speaker button
     assert changed(quiet, loud) > 50 and changed(loud, muted) > 50, "volume controls"
     keys("m")
     # Two 5s steps put the 8s demo at the start, regardless of boot speed.
@@ -285,13 +321,13 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
     assert backward == start, "Left did not restore the first frame"
     # Halfway along the timeline, still paused. Exclude the controls from
     # the image comparison so the focus ring cannot count as a seek.
-    move(755, 725)
+    move(755, TIMELINE_Y)
     for down in (True, False):
         qmp.call("input-send-event", events=[
             {"type": "btn", "data": {"button": "left", "down": down}}])
         time.sleep(.18)
         if down:
-            move(932, 725)
+            move(932, TIMELINE_Y)
             assert capture("drag-preview") == backward, "drag decoded before release"
     move(1480, 852)
     middle = still("timeline")
@@ -323,8 +359,7 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         click(840, 328)
         move(1480, 852)
         time.sleep(.5)
-    photo = capture("images", photo=True)
-    assert max(photo) - min(photo) > 80, "empty photo"
+    photo = first_picture("images", photo=True)
     time.sleep(.6)
     assert capture("images-stable", photo=True) == photo, "unexpected change in still image"
     if controls:

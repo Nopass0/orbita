@@ -138,6 +138,25 @@ class MediaTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             changed(b"\x00", b"")
 
+    def test_speed_and_volume_sample_the_live_buttons_and_exclude_timeline(self):
+        screen = bytearray(1920 * 1080 * 3)
+        for field, point in [("SPEED", (603, 744)), ("VOLUME", (1260, 677))]:
+            def sample():
+                return media["region"](screen, media[field])
+            before = sample()
+            screen[(media["TIMELINE_Y"] * 1920 + point[0]) * 3] = 200
+            self.assertEqual(sample(), before)
+            screen[(point[1] * 1920 + point[0]) * 3] = 200
+            self.assertEqual(changed(sample(), before), 1)
+
+    def test_paused_label_must_extend_past_seeking_and_stop_before_codec_info(self):
+        screen = bytearray(1920 * 1080 * 3)
+        for end, expected in [(860, False), (900, True), (962, False)]:
+            for y in (675, 676):
+                for x in range(785, end):
+                    screen[(y * 1920 + x) * 3 + 1] = 210
+            self.assertEqual(media["paused_label"](screen), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
