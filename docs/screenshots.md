@@ -1,5 +1,151 @@
 # Галерея Orbita OS
 
+<a id="dec24-modules"></a>
+
+## 24 декабря 2026 года · Программы и мультимедиа телефона
+
+### Горячая замена и прерывание жеста на ARM64
+
+Гость `virt` в QEMU, программная отрисовка, VirtIO GPU, 480×1040,
+масштаб 1. В первой проверке [сценарий редактора](../scripts/qemu-modules.py)
+с параметрами `--arm --editor-actions` открывает пример из настроек,
+запускает наблюдение за исходным кодом сочетанием Ctrl+Shift+Enter,
+заменяет 32 на 35 и сохраняет. После ошибки сборки исходный текст
+на диске содержит лишнюю букву, а последний рабочий модуль (107 байт)
+сохранился. И до, и после холодного запуска команда `module eval thermo 20`
+записала в файл `71 °F`.
+
+| Редактор и действия | Ошибка при сборке | После перезапуска |
+|---|---|---|
+| [![Редактор](media/orbita-dec24-64-wat-editor.webp)](media/orbita-dec24-64-wat-editor.webp) | [![Ошибка сборки](media/orbita-dec24-64-wat-invalid.webp)](media/orbita-dec24-64-wat-invalid.webp) | [![Результат](media/orbita-dec24-64-wat-restored.webp)](media/orbita-dec24-64-wat-restored.webp) |
+
+<a id="dec24-arm64-ring"></a>
+
+Во второй проверке два виртуальных ядра и 384 МиБ памяти.
+[Сценарий телефона](../scripts/qemu-arm-phone.py) с `--ring-during-pull`
+удерживает палец посередине экрана при открытии Центра управления.
+Виртуальный модем сообщает о входящем вызове. Оболочка прекращает
+жест и игнорирует отпускание над кнопкой ответа. Сценарий сверяет
+журнал команд модема. Только отдельное касание отвечает на звонок.
+Проверено управление вызовами, голосового канала у стенда нет.
+
+| Панель в движении | Входящий вызов | Ответ |
+|---|---|---|
+| [![Потянуть](media/orbita-dec24-64-ring-ring-pull.webp)](media/orbita-dec24-64-ring-ring-pull.webp) | [![Входящий](media/orbita-dec24-64-ring-interrupted.webp)](media/orbita-dec24-64-ring-interrupted.webp) | [![Ответ](media/orbita-dec24-64-ring-answer.webp)](media/orbita-dec24-64-ring-answer.webp) |
+
+### Сборка модуля в редакторе
+
+На телефоне x86-64 в QEMU [компилятор WAT](modules.md) работает в гостевой
+ОС. Сценарий меняет константу в исходном коде, сохраняет и вносит ошибку.
+При входе после перезагрузки выполняется последний корректный двоичный
+файл. Редактор на этих кадрах ещё без новой панели действий.
+
+| Первый вызов | После правки | Ошибка в тексте | Повторный вход |
+|---|---|---|---|
+| [![Первый вызов](media/orbita-dec24-64-module-compiled.webp)](media/orbita-dec24-64-module-compiled.webp) | [![После правки](media/orbita-dec24-64-module-published.webp)](media/orbita-dec24-64-module-published.webp) | [![Ошибка в тексте](media/orbita-dec24-64-module-invalid.webp)](media/orbita-dec24-64-module-invalid.webp) | [![Повторный вход](media/orbita-dec24-64-module-restored.webp)](media/orbita-dec24-64-module-restored.webp) |
+
+Тот же [сценарий](../scripts/qemu-modules.py) на одном виртуальном
+ядре AArch64. Файлы `thermo.wat` и `thermo.wasm` проверены независимо,
+включая чтение после холодного старта. Для запуска использовался
+`module eval thermo 20` с перенаправлением в обычный файл.
+
+| 68 °F | Код в редакторе | 71 °F после ошибки | 71 °F после перезапуска |
+|---|---|---|---|
+| [![68 °F](media/orbita-dec24-64-arm-module-compiled.webp)](media/orbita-dec24-64-arm-module-compiled.webp) | [![Код в редакторе](media/orbita-dec24-64-arm-module-published.webp)](media/orbita-dec24-64-arm-module-published.webp) | [![71 °F после ошибки](media/orbita-dec24-64-arm-module-last-good.webp)](media/orbita-dec24-64-arm-module-last-good.webp) | [![71 °F после перезапуска](media/orbita-dec24-64-arm-module-restored.webp)](media/orbita-dec24-64-arm-module-restored.webp) |
+
+<a id="dec24-media-range"></a>
+
+### Браузер, кэш изображений и загрузка видео по частям
+
+QEMU x86-64 UEFI, программная отрисовка, масштаб 1.
+Портретные кадры 480×1040. В альбомном режиме изображение повёрнуто на
+90° в координаты экрана 1040×480. На странице [Field notes в первой вкладке](media/orbita-dec24-64-web-web-catalog-1.webp)
+девять операций
+декодирования в каждой вкладке привели к пяти запросам SVG. Между
+вкладками данные не переиспользовались. Сервер с локальным адресом
+через e1000 моделирует промежуточный кэш с возрастом ответа 30 секунд.
+
+В тесте Plyr 3.8.3 первый кадр H.264 виден после ответа HTTP 206 на
+`Range: bytes=0-53496`. Для второй части страница получает
+`Range: bytes=53497-`, принимает данные через `response.body` и
+передаёт их в MediaSource. Кадры 0, 6 и 11 проверены по FFmpeg.
+Ролик с тестовой таблицей 96×64 и двумя секундами AAC-LC запускается
+после касания. Видеоплеер работает с загрузкой по HTTP на локальном
+стенде. Публичные сервисы в этом сценарии не проверяются.
+
+| Каталог во второй вкладке | Первый кадр до второго запроса | Завершение |
+|---|---|---|
+| [![Вторая вкладка каталога](media/orbita-dec24-64-web-web-catalog-2.webp)](media/orbita-dec24-64-web-web-catalog-2.webp) | [![Первая часть](media/orbita-dec24-64-web-player-buffering.webp)](media/orbita-dec24-64-web-player-buffering.webp) | [![Воспроизведение завершилось](media/orbita-dec24-64-web-player-restored.webp)](media/orbita-dec24-64-web-player-restored.webp) |
+
+[![Перемотка к середине после поворота](media/orbita-dec24-64-web-player-seek-logical.webp)](media/orbita-dec24-64-web-player-seek-logical.webp)
+
+<a id="dec24-arm64-android-shortcuts"></a>
+
+### Кэш изображений и просмотр видео на ПК
+
+Стенд UEFI x86‑64 с программной отрисовкой, GOP 1920×1080,
+масштаб 1. Для сравнения с телефоном из кадров QMP вырезана область
+948×648 в точке (460, 200). В двух вкладках одинаковые изображения
+были показаны 18 раз, сервер получил 10 запросов. Локальная
+страница с Plyr показывает первый кадр до запроса второй части
+ролика. [Тест проигрывания](../scripts/qemu-web-player.py) проверяет
+также звук, переход по шкале и сохранение закладки.
+
+![Вторая вкладка каталога](media/orbita-dec24-64-pc-web-catalog-2.webp)
+![Первый кадр при загрузке следующей части](media/orbita-dec24-64-pc-player-buffering.webp)
+![Просмотр после перемотки](media/orbita-dec24-64-pc-player-seek.webp)
+
+### Ярлыки Android, заметки и выбор из списка на телефоне
+
+Кадры QMP получены на Orbita Phone ARM64 в QEMU virt, TCG, два Cortex-A72,
+384 МиБ ОЗУ и VirtIO 480×1040. Каждый WebP без потерь сверен с исходным
+PPM по всем каналам RGB.
+
+| Ярлык из APK | Перед открытием | Предпросмотр заметки | После перезагрузки |
+|---|---|---|---|
+| [![Иконка исходного APK](media/orbita-dec24-64-apk-home.webp)](media/orbita-dec24-64-apk-home.webp) | [![Подтверждение](media/orbita-dec24-64-apk-home-review.webp)](media/orbita-dec24-64-apk-home-review.webp) | [![Второй экран](media/orbita-dec24-64-apk-jot-preview.webp)](media/orbita-dec24-64-apk-jot-preview.webp) | [![Заметка после холодного старта](media/orbita-dec24-64-apk-jot-restored.webp)](media/orbita-dec24-64-apk-jot-restored.webp) |
+
+Для [опубликованного Hello World Self-Aware](apk-release.md) 1.1.0
+сборка 64p показала исходный PNG и метку APK после холодного запуска
+без сети. Карточка потребовала отдельного подтверждения. В
+[приложении Jot](apk-state.md) на сборке 63a строка `12 345` прошла
+через экранную клавиатуру, приватную Activity и сохранение в
+`SharedPreferences`. Записка восстановлена после перезагрузки.
+
+| Подсказка после трёх букв | Выбор в меню | Две отметки | Сетка |
+|---|---|---|---|
+| [![Подсказка lorem](media/orbita-dec24-64-apk-suggestion.webp)](media/orbita-dec24-64-apk-suggestion.webp) | [![Выбрано ipsum](media/orbita-dec24-64-apk-spinner.webp)](media/orbita-dec24-64-apk-spinner.webp) | [![Выбраны две строки](media/orbita-dec24-64-apk-checklist.webp)](media/orbita-dec24-64-apk-checklist.webp) | [![Нажата ячейка amet](media/orbita-dec24-64-apk-grid.webp)](media/orbita-dec24-64-apk-grid.webp) |
+
+Четыре приложения [CommonsWare Selection](apk-controls.md) собраны из
+неизменённых Java-файлов, разметок и ресурсов зафиксированной ревизии.
+В [проверке](../scripts/qemu-apk-adapters.py) сборки 64p каждый APK получил
+отдельный чистый том без сетевой карты. Заголовки обновляют обработчики
+из DEX. Приложения собраны специально для проверки и не входят в образ.
+Эти результаты охватывают лишь часть Android API.
+
+<a id="dec24-codecs"></a>
+
+### AV1 и VP9 в плеере ARM64
+
+В [сценарии плеера](../scripts/qemu-arm-video.py) 384 МиБ ОЗУ,
+одно виртуальное ядро для AV1 и два для VP9. В каждом режиме проверялись
+[контейнеры MP4 и WebM](webm.md). Эталонную таблицу 96×64 декодировали
+встроенным плеером и FFmpeg. Сравнивались RGB экспортированных оригиналов
+в позициях 0 и 6, до увеличения изображения на экране. Число интервалов
+указывает на вывод в VirtIO Sound и зависит от момента остановки.
+Во всех четырёх прогонах пауза прекратила вывод сигнала.
+
+| Видео | Контейнер | Звук | CRC кадра 0 | CRC кадра 6 | Интервалы PCM |
+|---|---|---|---|---|---|
+| AV1 | MP4 | AAC-LC | `27eacbbe` | `6a256ed0` | 8 |
+| AV1 | WebM | Opus | `27eacbbe` | `6a256ed0` | 15 |
+| VP9 | MP4 | AAC-LC | `cabef0f1` | `8198c6f9` | 18 |
+| VP9 | WebM | Opus | `cabef0f1` | `8198c6f9` | 29 |
+
+| AV1, первый кадр | AV1, перемотка | VP9, воспроизведение |
+|---|---|---|
+| [![AV1, первый кадр](media/orbita-dec24-64-av1-start.webp)](media/orbita-dec24-64-av1-start.webp) | [![AV1, перемотка](media/orbita-dec24-64-av1-seek.webp)](media/orbita-dec24-64-av1-seek.webp) | [![VP9, воспроизведение](media/orbita-dec24-64-vp9-webm.webp)](media/orbita-dec24-64-vp9-webm.webp) |
+
 <a id="dec24-install"></a>
 
 ## 24 декабря 2026 года · От загрузки до запуска

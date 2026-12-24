@@ -234,7 +234,9 @@ python3 -B scripts/qemu-arm-apps.py --out target/arm-apps
 cargo test --locked -p orbita-handset -p orbita-vm
 python3 -B scripts/qemu-arm-phone.py --ram 512 --network
 python3 -B scripts/qemu-arm-phone.py --ram 384 --calls --network
+python3 -B scripts/qemu-arm-phone.py --ram 384 --cpus 2 --ring-during-pull
 cargo build --locked -p orbita-build --example gui_workflow_disk
+python3 -B scripts/qemu-modules.py --arm --cpus 1 --editor-actions --out target/arm-workshop
 python3 -B scripts/qemu-arm-devices.py --cpus 2 --ram 384 --out target/arm-devices --verifier target/debug/examples/gui_workflow_disk
 python3 -B scripts/qemu-arm-audio.py --ram 384
 ```
@@ -247,7 +249,15 @@ python3 -B scripts/qemu-arm-audio.py --ram 384
 восстанавливает настройки на том же диске. Третий проверяет побайтную
 неизменность чужого тома. С `--calls` перед этими сеансами отдельно
 проверяется [эмулятор связи](mobile-devices.md). Сценарий с модемом
-требует локальные сокеты AF_UNIX.
+требует локальные сокеты AF_UNIX. Вариант `--ring-during-pull`
+подаёт звонок во время перетягивания центра управления. Сценарий
+отпускает палец над кнопкой «Принять», проверяет отсутствие команд
+ответа и отбоя и начинает разговор отдельным касанием.
+
+Сценарий [модулей](modules.md) с `--editor-actions` открывает пример
+через настройки разработчика, включает пересборку сочетанием
+Ctrl+Shift+Enter, меняет исходник и проверяет файл после перезапуска.
+Программа внутри гостя не использует USB-отладку или инструменты хоста.
 
 ## Граница поддержки
 

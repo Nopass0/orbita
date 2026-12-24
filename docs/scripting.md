@@ -378,6 +378,11 @@ done
 | `icons clear`, `icons clear dark`, `icons accent light` | Прозрачное стекло или окраска. Необязательный параметр тона принимает `auto`, `light` или `dark` |
 | `icons labels off`, `icons labels on` | Скрыть или вернуть подписи приложений на домашнем экране телефона. Выбор сохраняется в профиле |
 | `icons size 95` | Размер значков 75…115% в пределах доступной ячейки |
+| `module sample`, `module new demo`, `module edit demo` | Открыть [пример WebAssembly](modules.md), создать или отредактировать модуль |
+| `module build demo 20`, `module reload demo 20`, `module watch demo 20` | Собрать и проверить, заменить в памяти или следить за сохранениями в редакторе |
+| `module load demo`, `module run demo 20`, `module list` | Загрузить с диска, вызвать активную версию или вывести список |
+| `module eval demo 20 > result.txt` | Однократно вызвать небольшой `.wasm` с диска и записать ответ в файл. Работает в `sh` и конвейере |
+| `module unwatch demo`, `module stop demo`, `module cancel` | Прекратить наблюдение, выгрузить модуль или отменить задания |
 | `developer on`, `developer off`, `developer status` | Видимость инструментов в профиле и состояние диагностики |
 | `developer settings`, `developer terminal` | Открыть страницу разработчика или вернуться в Терминал после включения режима |
 | `developer usb on`, `developer usb off` | Передавать статистику кадров на выделенный виртуальный USB-адаптер. Начало из интерактивного сеанса с правами администратора |
