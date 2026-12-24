@@ -403,7 +403,7 @@ pub struct Look {
     pub animations: bool,
     /// Акцентный набор курсоров.
     pub accent_cursor: bool,
-    /// 0 for the original palette, 1 for accent tiles, 2 for installed PNGs.
+    /// 0 follows the theme, 1 uses the accent, 2 uses custom PNGs, 3 forces light, 4 forces dark.
     pub icon_style: u8,
 }
 

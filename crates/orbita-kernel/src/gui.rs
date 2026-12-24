@@ -338,6 +338,12 @@ impl SystemPort for KernelPort {
         unsafe { (&mut *self.k.net).fetch_cancel(ticket); }
     }
 
+    fn wired_link(&self) -> bool {
+        // SAFETY: the stack is owned by the GUI loop.
+        let net = unsafe { &*self.k.net };
+        net.interfaces.iter().any(|i| i.kind == orbita_net::InterfaceKind::Ethernet && i.up)
+    }
+
     fn ethernet(&self) -> Option<orbita_ui::system::EthernetInfo> {
         // SAFETY: the stack is owned by the GUI loop. This returns only a copy.
         let net = unsafe { &*self.k.net };
@@ -663,6 +669,12 @@ fn init_virgl(pci: &PciInventory, software: &mut Option<VirtioGpu>) -> Option<(V
     let hz = f64::from_bits(TSC_HZ.load(core::sync::atomic::Ordering::Relaxed));
     gpu.set_control_timeout(rdtsc, (hz * 3.0) as u64);
     println!("Orbita OS: {}", gpu.describe());
+    if cfg!(feature = "phone") {
+        // The virtual phone panel owns one fixed portrait scanout, independent
+        // of the size advertised by the host window or the firmware.
+        *software = Some(gpu);
+        return None;
+    }
     let mut compositor = vulkan::Compositor::default();
     let mut venus = None;
     let mut inspected = 0;
@@ -949,13 +961,16 @@ pub(crate) fn run(
     println!("Orbita OS: tsc {} MHz", (tsc_hz / 1.0e6) as u64);
     let now = || rdtsc() as f64 / tsc_hz;
 
-    // A portrait viewport of the actual GOP surface. Keep the firmware pitch.
+    // Fallback for GOP-only machines. Preserve a portrait panel and its pitch.
     // The tablet still reports normalized coordinates of the full display.
     let full = (framebuffer.width(), framebuffer.height());
     let origin = if cfg!(feature = "phone") {
         framebuffer.clear();
-        let w = full.0.min(600);
-        let h = full.1.min(1024);
+        let (w, h) = if full.0 < full.1 {
+            full
+        } else {
+            (full.0.min(600), full.1.min(1024))
+        };
         let origin = ((full.0-w)/2,(full.1-h)/2);
         let info = &mut framebuffer.info;
         let offset = (origin.1*info.stride + origin.0) * info.bytes_per_pixel;
@@ -966,7 +981,7 @@ pub(crate) fn run(
         origin
     } else { (0,0) };
     let mut software_device = None;
-    let virgl = if cfg!(feature = "phone") { None } else { init_virgl(pci, &mut software_device) };
+    let virgl = init_virgl(pci, &mut software_device);
     let virgl_size = virgl.as_ref().map(|(_, w, h)| (*w, *h));
     let active_renderer = Rc::new(Cell::new(Renderer::Firmware));
     let vulkan_adapter = virgl.as_ref().and_then(|(dev, _, _)| dev.compositor.adapter.clone());
@@ -1316,7 +1331,7 @@ pub(crate) fn run(
                 if i==active_tablet {state=Some(report);}
             }
             let s=state.unwrap();
-            input.mouse = if cfg!(feature = "phone") {
+            input.mouse = if cfg!(feature = "phone") && outputs.is_none() {
                 Some(Vec2::new((s.x * full.0 as f32 - origin.0 as f32)/scale,
                           (s.y * full.1 as f32 - origin.1 as f32)/scale))
             } else if let (Some(id),Some(host))=(tablets[active_tablet].panel(),outputs.as_ref()) {

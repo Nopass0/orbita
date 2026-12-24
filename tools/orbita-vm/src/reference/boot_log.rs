@@ -5,7 +5,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 const CHUNK: usize = 4096;
 pub(super) const GUI_MARKER: &str = "Orbita OS: gui first frame (software)";
-pub(super) const PHONE_MARKER: &str = "Orbita OS: phone shell ready";
+pub(super) const PHONE_MARKER: &str = "Orbita OS: phone scanout=480x1040 presented";
 pub(super) const VULKAN_MARKER: &str = "Orbita OS: display compositor=Vulkan/Venus scanout=virtio-gpu";
 pub(super) const VIRGL_MARKER: &str = "Orbita OS: display compositor=VirGL scanout=virtio-gpu";
 const GPU_FRAME: &str = "Orbita OS: gui first frame on GPU";
@@ -100,6 +100,13 @@ mod tests {
         assert!(!scan.poll(&mut reader, CHUNK as u64, 16384).unwrap());
         assert!(scan.poll(&mut reader, source.len() as u64, 16384).unwrap());
         assert_eq!(scan.consumed, source.len() as u64);
+    }
+
+    #[test]
+    fn a_gop_fallback_is_not_a_phone_scanout() {
+        let log = format!("{GUI_MARKER}\nOrbita OS: phone shell ready\nOrbita OS: phone scanout=600x1024 presented");
+        assert!(!BootLog::new(Guest::Phone)
+            .poll(&mut Cursor::new(log.as_bytes()), log.len() as u64, 8192).unwrap());
     }
 
     #[test]

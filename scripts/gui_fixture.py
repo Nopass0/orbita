@@ -93,12 +93,14 @@ def arguments(description):
 
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
-        displays=0, reboot=None):
+        displays=0, reboot=None, portrait=False):
     out = args.out.resolve()
     out.mkdir(parents=True)
     executable = shutil.which(args.qemu)
-    if executable is None or not args.verifier.is_file():
-        raise FileNotFoundError("build gui_workflow_disk and provide a QEMU binary")
+    if executable is None:
+        raise FileNotFoundError("provide a QEMU binary")
+    if (seed or not portrait) and not args.verifier.is_file():
+        raise FileNotFoundError("build gui_workflow_disk")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         boot = root / "esp/EFI/BOOT"
@@ -114,7 +116,12 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         command = [str(Path(executable).resolve())]
         if data := os.getenv("QEMU_DATA"):
             command += ["-L", str(Path(data).resolve())]
-        if displays:
+        if portrait:
+            if graphics or displays:
+                raise ValueError("phone uses one dedicated scanout")
+            command += ["-machine", "q35", "-vga", "none", "-device",
+                        "virtio-vga,id=video,max_outputs=1,xres=480,yres=1040", "-display", "none"]
+        elif displays:
             if not 1 <= displays <= 4 or graphics:
                 raise ValueError("invalid display configuration")
             command += ["-machine", "q35", "-vga", "none", "-device",

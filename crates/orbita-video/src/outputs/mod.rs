@@ -240,8 +240,10 @@ fn oriented(mode: ModeInfo, rotation: u16) -> (u32, u32) {
     }
 }
 fn safe_mode(mode: ModeInfo) -> bool {
-    (640..=4096).contains(&mode.width)
+    // Portrait panels have the same minimum short edge as landscape ones.
+    (480..=4096).contains(&mode.width)
         && (480..=4096).contains(&mode.height)
+        && mode.width.max(mode.height) >= 640
         && mode.refresh_hz >= 24
         && u64::from(mode.width) * u64::from(mode.height) <= PIXEL_LIMIT
 }

@@ -194,6 +194,8 @@ pub trait SystemPort {
     fn info(&self) -> SysInfo;
     /// Return a connected or disconnected interface only if the platform reports one.
     fn ethernet(&self) -> Option<EthernetInfo> { None }
+    /// Low-cost link indicator. No address formatting on each status update.
+    fn wired_link(&self) -> bool { self.ethernet().is_some_and(|i| i.up) }
     /// Queue one GET without blocking the frame loop.
     fn http_start(&mut self, _url: &str) -> Result<u64, String> {
         Err(String::from("HTTP unavailable"))

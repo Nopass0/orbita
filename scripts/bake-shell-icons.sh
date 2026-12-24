@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
-# Generate bounded truecolor PNGs from the editable SVG set. Only needed after an SVG edit.
+# The editable SVG uses its first colour by default. data-night changes
+# only the immediately preceding attribute so paths stay aligned in both sets.
 set -euo pipefail
 cd "$(dirname "$0")/../assets/icons/tide"
-mkdir -p ui
+options=(-alpha off)
+format=PNG24
+if [[ ${1:-} = files ]]; then
+    cd files
+    options=()
+    format=PNG32
+fi
+mkdir -p ui/night
+bake() {
+    inkscape --pipe --export-type=png --export-area-page --export-width=384 --export-filename=- |
+        convert png:- -filter Lanczos -resize 128x128 "${options[@]}" -strip -depth 8 "$format:$1"
+}
 for svg in *.svg; do
-    inkscape --export-type=png --export-area-page --export-width=256 --export-filename=- "$svg" |
-        convert png:- -resize 128x128 -alpha off -strip -depth 8 "PNG24:ui/${svg%.svg}.png"
+    bake "ui/${svg%.svg}.png" < "$svg"
+    sed -E 's/(fill|stroke|stop-color)="(#[0-9A-Fa-f]{6})" data-night="(#[0-9A-Fa-f]{6})"/\1="\3"/g' "$svg" |
+        bake "ui/night/${svg%.svg}.png"
 done

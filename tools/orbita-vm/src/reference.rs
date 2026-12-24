@@ -291,7 +291,7 @@ fn command(
             "none",
             "-no-reboot",
             "-vga",
-            if matches!(guest, Guest::Vulkan | Guest::Virgl | Guest::Displays(_)) {
+            if matches!(guest, Guest::Phone | Guest::Vulkan | Guest::Virgl | Guest::Displays(_)) {
                 "none"
             } else {
                 "std"
@@ -355,12 +355,9 @@ fn command(
         child.args(["-net", "none"]);
     }
     if guest == Guest::Phone {
-        // The guest maps a single absolute pointer to the portrait viewport.
         child.args([
-            "-fw_cfg",
-            "opt/ovmf/XResolution,string=1920",
-            "-fw_cfg",
-            "opt/ovmf/YResolution,string=1080",
+            "-device",
+            "virtio-vga,id=video,max_outputs=1,xres=480,yres=1040",
         ]);
     }
     if smoke {
@@ -459,7 +456,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
         println!("profile=desktop scanout=virtio-2d displays={count} input=per-panel");
     }
     if guest == Guest::Phone {
-        println!("profile=phone input=virtio-tablet-pci");
+        println!("profile=phone input=virtio-tablet-pci scanout=virtio-2d screen=480x1040");
     }
     drop(image);
     {
@@ -618,8 +615,8 @@ mod tests {
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             for pair in [
                 ["-device", "virtio-tablet-pci"],
-                ["-fw_cfg", "opt/ovmf/XResolution,string=1920"],
-                ["-fw_cfg", "opt/ovmf/YResolution,string=1080"],
+                ["-vga", "none"],
+                ["-device", "virtio-vga,id=video,max_outputs=1,xres=480,yres=1040"],
                 ["-net", "none"],
                 ["-serial", if smoke { "file:serial.log" } else { "stdio" }],
             ] {

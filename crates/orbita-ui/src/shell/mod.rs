@@ -859,6 +859,7 @@ impl Desktop {
             self.focus(r);
         }
         self.begin_scaled(input);
+        crate::apps::icon_pack::prepare(&mut self.ui, self.settings.mode, self.skin.style.icon_radius);
         self.update_displays();
         self.ui.route_popup_keyboard();
         self.poll_browsers();
@@ -1063,7 +1064,7 @@ impl Desktop {
 
         // 8. Курсор — последним, поверх всего.
         if draw_cursor {
-            chrome::cursor(self);
+            if self.phone.is_some() { self.phone_pointer(); } else { chrome::cursor(self); }
         }
         self.ui.end();
         let f = self.ui.p.end_frame();
@@ -1533,10 +1534,12 @@ impl Desktop {
             "panel" if matches!(arg, "bottom" | "dock") => { settings.bottom = arg == "bottom"; format!("panel {arg}") }
             "icons" => {
                 match arg {
-                    "default" => settings.look.icon_style = 0,
+                    "default" | "auto" => settings.look.icon_style = 0,
+                    "light" => settings.look.icon_style = 3,
+                    "dark" => settings.look.icon_style = 4,
                     "accent" => settings.look.icon_style = 1,
                     "custom" => settings.look.icon_style = 2,
-                    _ => return Some(alloc::vec!["icons default|accent|custom".into()]),
+                    _ => return Some(alloc::vec!["icons auto|light|dark|accent|custom".into()]),
                 }
                 format!("icons {arg}")
             }

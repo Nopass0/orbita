@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Run the independent phone scanout and its absolute tablet on a private OrbitaFS disk."""
+from pathlib import Path
+import time
+
+from gui_fixture import arguments, gui, run
+
+WIDTH, HEIGHT = 480, 1040
+GRID = (12, 293, 468, 571)
+CLOCK = (16, 11, 82, 39)
+RIGHT = (390, 11, 469, 39)
+DOCK = (36, 863, 445, 968)
+
+
+def fraction(first, second, area, threshold=55):
+    l, t, r, b = area
+    changed = 0
+    for y in range(t, b):
+        for x in range(l, r):
+            p = 3 * (WIDTH * y + x)
+            if sum(abs(first[p + i] - second[p + i]) for i in range(3)) >= threshold:
+                changed += 1
+    return changed / ((r - l) * (b - t))
+
+
+def contrast(data, area, delta=80):
+    """Count high-contrast pixels relative to each scanline's background."""
+    l, t, r, b = area
+    total = 0
+    for y in range(t, b):
+        start = 3 * (WIDTH * y + l)
+        total += sum(abs(data[start + x * 3 + 1] - data[start + 1]) > delta for x in range(r - l))
+    return total
+
+
+class Phone:
+    def __init__(self, qmp, out, root):
+        self.qmp = qmp
+        self.out = out
+        self.log = root / "serial.log"
+        gui["wait_ready"](self.log, "software", 100)
+        self.settle()
+        boot = self.log.read_text(errors="replace")
+        for marker in ("phone shell ready", "phone scanout=480x1040 presented",
+                       "virtio-2d presented 1 heads", "pointer = virtio-tablet count=1"):
+            if marker not in boot:
+                raise RuntimeError(f"phone did not reach {marker}")
+
+    def settle(self, count=1):
+        gui["wait_for_gui_cycles"](self.log, count)
+
+    def move(self, x, y):
+        self.qmp.call("input-send-event", events=[
+            dict(type="abs", data=dict(axis=axis, value=round(v * 32767 / limit)))
+            for axis, v, limit in (("x", x, WIDTH), ("y", y, HEIGHT))
+        ])
+        time.sleep(0.14)
+
+    def button(self, down):
+        self.qmp.call("input-send-event", events=[
+            dict(type="btn", data=dict(button="left", down=down))
+        ])
+        time.sleep(0.14)
+
+    def tap(self, x, y):
+        self.move(x, y)
+        self.button(True)
+        self.button(False)
+
+    def swipe(self, x, y, xx, yy):
+        self.move(x, y)
+        self.button(True)
+        self.move(xx, yy)
+        self.button(False)
+
+    def frame(self, name, check=lambda frame: True):
+        path = self.out / f"{name}.ppm"
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            time.sleep(0.28)
+            self.qmp.call("screendump", filename=str(path))
+            w, h, data = gui["read_ppm"](path)
+            if (w, h) != (WIDTH, HEIGHT):
+                raise RuntimeError(f"wrong scanout size {w}x{h}")
+            if check(data):
+                print(f"verified {name} {w}x{h}", flush=True)
+                return data
+        raise TimeoutError(f"phone did not reach {name}")
+
+
+def exercise(qmp, out, root, _verifier):
+    phone = Phone(qmp, out, root)
+    # Width/height and both status regions are sampled on the actual scanout.
+    home = phone.frame("home", lambda f: contrast(f, CLOCK) >= 70 and contrast(f, RIGHT) >= 45
+                       and contrast(f, (130, 1016, 349, 1033)) in range(210, 820))
+    phone.tap(74, 337)
+    phone.settle()
+    page = phone.frame("browser", lambda f: fraction(f, home, GRID) > 0.50
+                       and contrast(f, CLOCK) >= 64 and contrast(f, RIGHT) >= 42)
+    phone.swipe(236, 1035, 237, 650)
+    phone.frame("home-again", lambda f: fraction(f, home, GRID) < 0.02 and fraction(f, home, DOCK) < 0.02)
+    # Verify the bottom-right dock tile and rightmost grid column. A 1920-wide
+    # viewport offset, a mirrored tablet or a retained desktop scale all fail.
+    phone.tap(398, 905)
+    phone.settle()
+    about = phone.frame("about", lambda f: fraction(f, home, GRID) > 0.5 and fraction(f, page, GRID) > 0.07)
+    phone.swipe(250, 1024, 248, 630)
+    phone.frame("return", lambda f: fraction(f, home, GRID) < 0.02)
+    phone.tap(407, 479)
+    phone.settle()
+    phone.frame("terminal", lambda f: fraction(f, home, GRID) > 0.5 and fraction(f, about, GRID) > 0.05)
+    log = phone.log.read_text(errors="replace")
+    if "PANIC:" in log or "Exception Type" in log or log.count("UEFI entry reached") != 1:
+        raise RuntimeError("guest rebooted or failed")
+
+
+if __name__ == "__main__":
+    parser = arguments(__doc__)
+    parser.set_defaults(efi=Path("target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi"))
+    run(parser.parse_args(), exercise, portrait=True)

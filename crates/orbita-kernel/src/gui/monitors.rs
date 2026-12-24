@@ -108,6 +108,24 @@ impl Monitors {
     }
 
     fn discover(&mut self, desktop: &mut Desktop) -> Result<bool, GpuError> {
+        if cfg!(feature = "phone") {
+            // Never resize a phone to match a desktop EDID or host window.
+            // A display event must not disturb an in-progress touch either.
+            if !self.sinks.is_empty() || self.gpu.scanouts == 0 {
+                return Ok(false);
+            }
+            let panel = Sink::fixed("Orbita Phone", orbita_video::outputs::Driver::Virtio, 480, 1040);
+            let sinks = vec![panel];
+            let Ok(layout) = Layout::initial(&sinks) else {
+                return Ok(false);
+            };
+            if !self.configure(&sinks, &layout) {
+                return Ok(false);
+            }
+            self.sinks = sinks;
+            desktop.attach_displays(self.sinks.clone(), layout);
+            return Ok(true);
+        }
         let mut sinks = Vec::new();
         let mut ports = self.gpu.scanout_info()?;
         // A headless or SDL QEMU session often starts with just head zero
@@ -393,6 +411,10 @@ impl Monitors {
         match self.send(time) {
             Ok(true) if self.needs_frame => {
                 self.needs_frame = false;
+                if cfg!(feature = "phone") {
+                    let (w, h) = self.dimensions();
+                    println!("Orbita OS: phone scanout={w}x{h} presented");
+                }
                 println!(
                     "Orbita OS: virtio-2d presented {} heads",
                     self.buffers.len()

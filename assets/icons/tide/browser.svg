@@ -1,17 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.24" y2="1"><stop offset="0.00" stop-color="#78F9EF"/><stop offset="0.33" stop-color="#0AB5E8"/><stop offset="0.67" stop-color="#025CE6"/><stop offset="1.00" stop-color="#2731BC"/></linearGradient>
-    <radialGradient id="planet" cx=".24" cy=".02" r="1"><stop stop-color="#DEFFFF"/><stop offset=".38" stop-color="#00EDFF"/><stop offset=".8" stop-color="#0089FF"/><stop offset="1" stop-color="#0052BE"/></radialGradient>
-    <linearGradient id="wing" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#FFFFFF"/><stop offset="0.50" stop-color="#D9F2FF"/><stop offset="1.00" stop-color="#89C5FF"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#39BEFF" data-night="#313338"/><stop offset="1" stop-color="#066BFF" data-night="#18191D"/></linearGradient>
   </defs>
-  <path fill="url(#bg)" d="M0 0h128v128H0z"/>
-  <circle cx="64" cy="65" r="51" fill="url(#planet)" stroke="white" stroke-width="3" stroke-opacity=".58"/>
-  <g transform="rotate(28 64 64)" stroke="#FFFFFF" stroke-width="3" fill="none" opacity=".47">
-    <ellipse cx="64" cy="64" rx="25" ry="50"/><path d="M14 64H114M23 34Q64 50 105 34M23 94Q64 78 105 94"/>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <g fill="none" stroke="#FFFFFF" data-night="#50B7FF" stroke-width="6">
+    <circle cx="64" cy="64" r="45"/>
+    <path stroke-linecap="round" d="M64 20v7m0 74v7M20 64h7m74 0h7"/>
   </g>
-  <path d="M26 67L108 28L78 111L56 80Z" fill="#0335B9" opacity=".4"/>
-  <path d="M22 61L108 23L78 105L54 75Z" fill="url(#wing)"/>
-  <path d="M22 61L108 23L54 75Z" fill="#FFFFFF"/>
-  <path d="M54 75L108 23L63 86L47 98Z" fill="#FFBA41"/>
-  <path d="M63 86L47 98L54 75Z" fill="#FF7530"/>
+  <g transform="rotate(39 64 64)">
+    <path fill="#FF4744" data-night="#FF5550" d="M64 7 79 64H49Z"/>
+    <path fill="#FFFFFF" data-night="#E1EDFF" d="M64 121 49 64h30Z"/>
+    <circle cx="64" cy="64" r="5" fill="#1261D0" data-night="#202433"/>
+  </g>
 </svg>

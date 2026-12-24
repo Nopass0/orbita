@@ -1,14 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.24" y2="1"><stop offset="0.00" stop-color="#485777"/><stop offset="0.50" stop-color="#1B233B"/><stop offset="1.00" stop-color="#101427"/></linearGradient>
-    <linearGradient id="pane" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#263253"/><stop offset="0.50" stop-color="#12182C"/><stop offset="1.00" stop-color="#070A16"/></linearGradient>
-    <linearGradient id="bright" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#95FFEB"/><stop offset="1.00" stop-color="#00E2AE"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#222832" data-night="#313338"/><stop offset="1" stop-color="#08090C" data-night="#18191D"/></linearGradient>
   </defs>
-  <path fill="url(#bg)" d="M0 0h128v128H0z"/>
-  <rect x="8" y="16" width="112" height="99" rx="16" fill="#030A22" opacity=".52"/>
-  <rect x="9" y="14" width="110" height="97" rx="15" fill="url(#pane)" stroke="#7585A8" stroke-width="2"/>
-  <path d="M10 40V30Q10 15 25 15H103Q118 15 118 30V40Z" fill="#DEE8FF" opacity=".14"/>
-  <circle cx="25" cy="28" r="4.3" fill="#FF796B"/><circle cx="39" cy="28" r="4.3" fill="#FFCA52"/><circle cx="53" cy="28" r="4.3" fill="#50E79E"/>
-  <path d="M33 57L55 74L33 91" stroke="url(#bright)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-  <path d="M64 90H94" stroke="#F7FFFF" stroke-width="8" stroke-linecap="round"/>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="10">
+    <path stroke="#FFFFFF" data-night="#62EBAE" d="m25 38 28 26-28 26"/>
+    <path stroke="#58E593" data-night="#ECF5FA" d="M64 91h39"/>
+  </g>
 </svg>

@@ -84,7 +84,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     let end = b.len() - 4;
     if crc32(&b[..end]).to_le_bytes() != b[end..]
         || (b.len() == 24 && b[15] > 7)
-        || b[16] > 2
+        || b[16] > 4
         || b[5] as usize >= AccentChoice::ALL.len()
         || !(16..=64).contains(&b[6])
         || b[7] > 150
@@ -189,6 +189,20 @@ mod tests {
     #[cfg(feature="system")]
     use crate::shell::Desktop;
     use crate::tokens::{DARK, LIGHT};
+
+    #[test]
+    fn icon_mode_round_trip_and_unknown_values() {
+        let mut saved = Settings::default();
+        let mut out = Settings::default();
+        for style in 0..=4 {
+            saved.look.icon_style = style;
+            assert!(restore(&mut out, &encode(&saved)));
+            assert_eq!(out.look.icon_style, style);
+        }
+        saved.look.icon_style = 5;
+        assert!(!restore(&mut out, &encode(&saved)));
+        assert_eq!(out.look.icon_style, 4);
+    }
 
     #[test]
     fn validated_preferences_are_atomic_and_leave_theme_alone() {

@@ -84,6 +84,9 @@ impl Ui {
     }
 
     pub(crate) fn trial_displays(&mut self, next: Layout) -> Result<(), Invalid> {
+        if self.touch {
+            return Err(Invalid::Mode);
+        }
         let d = &mut self.displays;
         next.validate(&d.sinks)?;
         if d.reverting || d.request.is_some() {

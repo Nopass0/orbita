@@ -9,6 +9,9 @@ macro_rules! assets {
         pub(super) const ART:&[&[u8]]=&[$(
             include_bytes!(concat!("../../../../../assets/icons/tide/files/ui/",$name,".png")),
         )+];
+        pub(super) const NIGHT:&[&[u8]]=&[$(
+            include_bytes!(concat!("../../../../../assets/icons/tide/files/ui/night/",$name,".png")),
+        )+];
     };
 }
 assets! {
@@ -59,8 +62,8 @@ impl Kind {
         } else if has(&["zip", "gz", "7z", "xz", "tar", "img"]) {
             Self::Archive
         } else if has(&[
-            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pnm", "ppm", "pgm", "pbm", "tga",
-            "qoi", "svg",
+            "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pnm", "ppm", "pgm", "pbm", "tga", "qoi",
+            "svg",
         ]) {
             Self::Image
         } else if has(&[
@@ -104,8 +107,13 @@ pub(crate) fn file(ui: &mut Ui, name: &str, is_dir: bool, r: Rect, ink: crate::C
         ui.icon(kind.fallback(), r, ink);
         return;
     };
-    let tile = tile.clone();
-    ui.p.bitmap_card(r, 0., ui.theme.accent, || Some(tile));
+    let night = ui
+        .app_icons
+        .dark_documents
+        .get(kind as usize)
+        .and_then(Option::as_ref)
+        .unwrap_or(tile);
+    draw_pair(&mut ui.p, r, 0., ui.theme.accent, tile, night, ui.app_icons.night);
     if !is_dir || r.w < 28. {
         return;
     }
@@ -123,15 +131,6 @@ pub(crate) fn file(ui: &mut Ui, name: &str, is_dir: bool, r: Rect, ink: crate::C
     };
     let size = r.w * 0.34;
     let emblem = Rect::new(r.x + (r.w - size) * 0.5, r.y + r.h * 0.445, size, size);
-    ui.icon_w(
-        glyph,
-        Rect {
-            y: emblem.y + 1.,
-            ..emblem
-        },
-        crate::Color::hex(0x025caf98),
-        1.18,
-    );
     ui.icon_w(glyph, emblem, crate::Color::hex(0xfbfefffa), 1.18);
 }
 
@@ -141,7 +140,8 @@ mod tests {
 
     #[test]
     fn every_document_decodes_and_script_and_folder_associations_are_explicit() {
-        for bytes in ART {
+        assert_eq!(ART.len(), NIGHT.len());
+        for bytes in ART.iter().chain(NIGHT) {
             let (_, icon) = decode(bytes).unwrap();
             assert_eq!(icon.dimensions(), (128, 128));
             let mut buf = [0u32; 32 * 32];

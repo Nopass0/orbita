@@ -19,86 +19,30 @@ type Tile = (usize, Arc<BitmapWallpaper>);
 pub(crate) struct Icons {
     overrides: Vec<(AppKind, Tile)>,
     stock: Vec<Option<Tile>>,
+    dark: Vec<Option<Tile>>,
+    night: f32,
+    radius: Option<f32>,
     documents: Vec<Option<Tile>>,
+    dark_documents: Vec<Option<Tile>>,
     library: alloc::collections::BTreeMap<String, Tile>,
 }
 
 // Arc-backed, immutable pixels are shared by the dock, phone and launcher.
 // This table is also the allow-list for the declarative shell layout.
-const TILES: [(&str, &[u8]); 18] = [
-    (
-        "appearance",
-        include_bytes!("../../../../assets/icons/tide/ui/appearance.png"),
-    ),
-    (
-        "browser",
-        include_bytes!("../../../../assets/icons/tide/ui/browser.png"),
-    ),
-    (
-        "calculator",
-        include_bytes!("../../../../assets/icons/tide/ui/calculator.png"),
-    ),
-    (
-        "desktop",
-        include_bytes!("../../../../assets/icons/tide/ui/desktop.png"),
-    ),
-    (
-        "display",
-        include_bytes!("../../../../assets/icons/tide/ui/display.png"),
-    ),
-    (
-        "downloads",
-        include_bytes!("../../../../assets/icons/tide/ui/downloads.png"),
-    ),
-    (
-        "editor",
-        include_bytes!("../../../../assets/icons/tide/ui/editor.png"),
-    ),
-    (
-        "files",
-        include_bytes!("../../../../assets/icons/tide/ui/files.png"),
-    ),
-    (
-        "monitor",
-        include_bytes!("../../../../assets/icons/tide/ui/monitor.png"),
-    ),
-    (
-        "network",
-        include_bytes!("../../../../assets/icons/tide/ui/network.png"),
-    ),
-    (
-        "orbita",
-        include_bytes!("../../../../assets/icons/tide/ui/orbita.png"),
-    ),
-    (
-        "packages",
-        include_bytes!("../../../../assets/icons/tide/ui/packages.png"),
-    ),
-    (
-        "photos",
-        include_bytes!("../../../../assets/icons/tide/ui/photos.png"),
-    ),
-    (
-        "security",
-        include_bytes!("../../../../assets/icons/tide/ui/security.png"),
-    ),
-    (
-        "settings",
-        include_bytes!("../../../../assets/icons/tide/ui/settings.png"),
-    ),
-    (
-        "sound",
-        include_bytes!("../../../../assets/icons/tide/ui/sound.png"),
-    ),
-    (
-        "terminal",
-        include_bytes!("../../../../assets/icons/tide/ui/terminal.png"),
-    ),
-    (
-        "video",
-        include_bytes!("../../../../assets/icons/tide/ui/video.png"),
-    ),
-];
+macro_rules! tiles {
+    ($($name:literal),+ $(,)?) => {
+        const TILES: &[(&str, &[u8], &[u8])] = &[$((
+            $name,
+            include_bytes!(concat!("../../../../assets/icons/tide/ui/", $name, ".png")),
+            include_bytes!(concat!("../../../../assets/icons/tide/ui/night/", $name, ".png")),
+        )),+];
+    };
+}
+tiles! {
+    "appearance", "browser", "calculator", "desktop", "display", "downloads",
+    "editor", "files", "monitor", "network", "orbita", "packages", "photos",
+    "security", "settings", "sound", "terminal", "video",
+}
 
 fn key(kind: AppKind) -> &'static str {
     if matches!(kind, AppKind::About | AppKind::Native) {
@@ -108,37 +52,75 @@ fn key(kind: AppKind) -> &'static str {
     }
 }
 
+/// One shared blend for the entire frame. A change of tint never decodes
+/// another file or builds a per-size raster.
+pub(crate) fn prepare(ui: &mut Ui, mode: crate::tokens::ThemeMode, radius: f32) {
+    let dark = match ui.look.icon_style {
+        3 => false,
+        4 => true,
+        _ => mode == crate::tokens::ThemeMode::Dark,
+    };
+    let duration = if ui.look.animations {
+        crate::tokens::motion::BASE
+    } else {
+        0.
+    };
+    ui.app_icons.night = ui.anim(
+        crate::ui::id("application-night-icons"),
+        if dark { 1. } else { 0. },
+        duration,
+        crate::anim::Ease::Soft,
+    );
+    ui.app_icons.radius = Some(radius);
+}
+
 pub(crate) fn stock(ui: &mut Ui, name: &str, r: Rect) -> bool {
-    let Some(index) = TILES.iter().position(|(k, _)| *k == name) else {
+    let Some(index) = TILES.iter().position(|(k, ..)| *k == name) else {
         return false;
     };
-    let Some(Some(tile)) = ui.app_icons.stock.get(index) else {
+    let icons = &ui.app_icons;
+    let Some(Some(day)) = icons.stock.get(index) else {
         return false;
     };
-    draw(&mut ui.p, r, tile.clone());
+    let night = icons.dark.get(index).and_then(Option::as_ref).unwrap_or(day);
+    let radius = r.w * icons.radius.unwrap_or(0.24);
+    draw_pair(&mut ui.p, r, radius, ui.theme.accent, day, night, icons.night);
     true
 }
 
-fn draw(p: &mut crate::gfx::Painter, r: Rect, source: Tile) {
-    let radius = r.w * 0.235;
-    if r.w >= 32. {
-        p.shadow(
-            r,
-            radius,
-            crate::gfx::Shadow::new(
-                0.,
-                r.w * 0.058,
-                r.w * 0.105,
-                0.,
-                crate::Color::hex(0x0510294C),
-            ),
-        );
+fn draw_pair(
+    painter: &mut crate::gfx::Painter,
+    rect: Rect,
+    radius: f32,
+    fallback: crate::Color,
+    day: &Tile,
+    night: &Tile,
+    k: f32,
+) {
+    if k < 1. {
+        painter.bitmap_card(rect, radius, fallback, || Some(day.clone()));
     }
-    p.bitmap_card(r, radius, crate::Color::rgb_hex(0x467BEC), || Some(source));
-    if r.w >= 24. {
-        p.inset_highlight(r, radius, crate::Color::hex(0xFFFFFF63));
-        p.stroke_rect(r, radius, 1., crate::Color::hex(0xFFFFFF29));
+    if k > 0. {
+        if k < 1. {
+            painter.push_opacity(k);
+        }
+        painter.bitmap_card(rect, radius, fallback, || Some(night.clone()));
+        if k < 1. {
+            painter.pop_opacity();
+        }
     }
+}
+
+/// Recolor a system glyph in accent mode. This is also the fallback in
+/// minimal SDK previews where no bundled sprites have been loaded.
+pub(crate) fn accent(ui: &mut Ui, r: Rect, icon: Icon) {
+    let t = ui.theme;
+    let radius = r.w * ui.app_icons.radius.unwrap_or(0.24);
+    let k = ui.app_icons.night;
+    let base = t.accent.mix(crate::Color::rgb_hex(0x181A20), k * 0.92);
+    let ink = t.on_accent.mix(t.accent_text, k);
+    ui.p.rect(r, radius, Paint::Solid(base));
+    ui.icon_w(icon, r.inset(r.w * 0.19), ink, 1.16);
 }
 
 fn destination(app: AppKind) -> String {
@@ -162,11 +144,13 @@ impl Icons {
         self.overrides.clear();
         self.load_library(sys);
         if self.documents.is_empty() {
-            self.documents
-                .extend(documents::ART.iter().map(|p| decode(p)));
+            self.documents.extend(documents::ART.iter().map(|p| decode(p)));
+            self.dark_documents
+                .extend(documents::NIGHT.iter().map(|p| decode(p)));
         }
         if self.stock.is_empty() {
-            self.stock.extend(TILES.iter().map(|(_, png)| decode(png)));
+            self.stock.extend(TILES.iter().map(|(_, day, _)| decode(day)));
+            self.dark.extend(TILES.iter().map(|(_, _, night)| decode(night)));
         }
         for kind in AppKind::ALL {
             if let Some(raw) = sys.read_limited(&destination(kind), MAX_BYTES) {
@@ -203,32 +187,18 @@ impl Icons {
 }
 
 pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, icon: Icon) -> bool {
-    let theme = ui.theme;
-    let radius = 0.235 * r.w;
-    match ui.look.icon_style {
-        1 => {
-            ui.p.rect(
-                r,
-                radius,
-                Paint::linear(135., theme.accent, theme.accent_hover),
-            );
-            ui.p.stroke_rect(r, radius, 1., theme.glass_border);
-            ui.icon(icon, r.inset(r.w * 0.235), theme.on_accent);
-        }
-        _ => {
-            if ui.look.icon_style == 2 {
-                if let Some((_, source)) =
-                    ui.app_icons.overrides.iter().find(|(kind, _)| *kind == app)
-                {
-                    let source = source.clone();
-                    ui.p.bitmap_card(r, 0., theme.accent, || Some(source));
-                    return true;
-                }
-            }
-            return stock(ui, key(app), r);
-        }
+    if ui.look.icon_style == 2
+        && let Some((_, tile)) = ui.app_icons.overrides.iter().find(|(kind, _)| *kind == app)
+    {
+        let radius = r.w * ui.app_icons.radius.unwrap_or(0.24);
+        ui.p.bitmap_card(r, radius, ui.theme.accent, || Some(tile.clone()));
+        return true;
     }
-    true
+    if ui.look.icon_style == 1 {
+        accent(ui, r, icon);
+        return true;
+    }
+    stock(ui, key(app), r)
 }
 
 #[cfg(all(test, feature = "system"))]
@@ -239,14 +209,60 @@ mod tests {
         let mut tiles = Icons::default();
         tiles.restore(crate::system::DemoSystem::boxed().as_mut());
         let mut ids = Vec::new();
-        for tile in &tiles.stock {
+        assert_eq!(tiles.stock.len(), tiles.dark.len());
+        for tile in tiles.stock.iter().chain(&tiles.dark) {
             let (id, bitmap) = tile.as_ref().unwrap();
             assert!(bitmap.dimensions() == (128, 128) && !ids.contains(id));
             ids.push(*id);
         }
         for kind in AppKind::ALL {
-            assert!(TILES.iter().any(|(name, _)| *name == key(kind)));
+            assert!(TILES.iter().any(|(name, ..)| *name == key(kind)));
         }
+    }
+
+    #[test]
+    fn system_tiles_crossfade_together_and_keep_decoded_pixels() {
+        use crate::tokens::ThemeMode::{Dark, Light};
+        fn frame(ui: &mut Ui, time: f64, mode: crate::tokens::ThemeMode) -> Vec<(usize, f32)> {
+            ui.begin(&crate::FrameInput {
+                time,
+                width: 320,
+                height: 640,
+                scale: 1.,
+                ..Default::default()
+            });
+            prepare(ui, mode, 0.20);
+            assert!(stock(ui, "browser", Rect::new(4., 4., 50., 50.)));
+            documents::file(ui, "a.bin", false, Rect::new(60., 4., 50., 50.), ui.theme.accent);
+            let f = ui.p.frame();
+            assert_eq!(f.previews[0].radius, 10);
+            f.previews
+                .iter()
+                .map(|d| (d.identity, f.instances[d.position].color0[3]))
+                .collect()
+        }
+        let mut ui = Ui::new();
+        ui.app_icons.restore(crate::system::DemoSystem::boxed().as_mut());
+        ui.look.animations = true;
+        let light = frame(&mut ui, 1., Light);
+        let cached = ui.p.frame().previews[0].image.clone();
+        assert_eq!(light.len(), 2);
+        assert_eq!(frame(&mut ui, 2., Dark), light);
+        let fade = frame(&mut ui, 2.12, Dark);
+        assert_eq!(fade.len(), 4);
+        assert!(fade[1].1 > 0. && fade[1].1 < 1.);
+        assert_eq!(fade[1].1, fade[3].1);
+        let dark = frame(&mut ui, 2.3, Dark);
+        assert_eq!(dark.len(), 2);
+        assert_ne!(light[0].0, dark[0].0);
+        assert_ne!(light[1].0, dark[1].0);
+        assert_eq!(fade[3].0, dark[1].0);
+        ui.look.icon_style = 4;
+        assert_eq!(frame(&mut ui, 3., Light), dark);
+        ui.look.icon_style = 3;
+        ui.look.animations = false;
+        assert_eq!(frame(&mut ui, 3.01, Dark), light);
+        assert!(Arc::ptr_eq(&cached, &ui.p.frame().previews[0].image));
     }
 
     #[test]

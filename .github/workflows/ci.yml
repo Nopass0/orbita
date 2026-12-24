@@ -272,6 +272,8 @@ jobs:
             --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd \
             --out target/server-check
           python3 scripts/qemu-phone.py --efi target/bundle/phone/EFI/BOOT/BOOTX64.EFI --out target/phone-check
+          python3 scripts/qemu-mobile.py --efi target/bundle/phone/EFI/BOOT/BOOTX64.EFI \
+            --pkg target/bundle/orbita-pkg.img --out target/mobile-check
       - uses: actions/upload-artifact@v4
         with:
           name: orbita-uefi-x86_64

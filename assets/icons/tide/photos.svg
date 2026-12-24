@@ -1,14 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.24" y2="1"><stop offset="0.00" stop-color="#FFB393"/><stop offset="0.50" stop-color="#FFE48F"/><stop offset="1.00" stop-color="#FFF8BB"/></linearGradient>
-    <linearGradient id="mount" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#AC84DF"/><stop offset="1.00" stop-color="#5353BA"/></linearGradient>
-    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#75FBFF"/><stop offset="0.50" stop-color="#00ABD1"/><stop offset="1.00" stop-color="#0056B3"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FFFFFF" data-night="#313338"/><stop offset="1" stop-color="#FCFDFE" data-night="#18191D"/></linearGradient>
   </defs>
-  <path fill="url(#bg)" d="M0 0h128v128H0z"/>
-  <circle cx="80" cy="39" r="22" fill="#FFFAD4"/>
-  <path d="M0 70L36 24L68 69L93 46L128 76V128H0Z" fill="url(#mount)"/>
-  <path d="M16 51L36 24L55 51L39 43L33 54L31 44Z" fill="#FAFFFF"/>
-  <path d="M0 61L74 83L128 60V128H0Z" fill="#0756A1"/>
-  <path d="M0 74Q55 85 128 73V128H0Z" fill="url(#water)"/>
-  <path d="M56 89H102M28 98H69M70 108H89" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" opacity=".7"/>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <g opacity=".94">
+    <path fill="#FFA10B" data-night="#FFAA10" transform="rotate(0 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+    <path fill="#FF533C" data-night="#FF5E46" transform="rotate(45 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+    <path fill="#F5438C" data-night="#FF528E" transform="rotate(90 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+    <path fill="#AE55DD" data-night="#C06AEF" transform="rotate(135 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+    <path fill="#5369EF" data-night="#758AFF" transform="rotate(180 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+    <path fill="#06BBDB" data-night="#28DAFE" transform="rotate(225 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+    <path fill="#3CC06E" data-night="#48DD83" transform="rotate(270 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+    <path fill="#FFCF0A" data-night="#FFDC39" transform="rotate(315 64 64)" d="M65 53C49 47 46 36 49 25c3-12 21-16 29-6 9 12-2 29-13 34Z"/>
+  </g>
 </svg>

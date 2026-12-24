@@ -1,13 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.24" y2="1"><stop offset="0.00" stop-color="#615D77"/><stop offset="0.50" stop-color="#39364E"/><stop offset="1.00" stop-color="#171829"/></linearGradient>
-    <linearGradient id="silver" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#DBE4F8"/><stop offset="1.00" stop-color="#B4BDD6"/></linearGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#FFCE4B"/><stop offset="1.00" stop-color="#FF861C"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#32343B" data-night="#313338"/><stop offset="1" stop-color="#15161B" data-night="#18191D"/></linearGradient>
   </defs>
-  <path fill="url(#bg)" d="M0 0h128v128H0z"/>
-  <rect x="12" y="12" width="104" height="106" rx="21" fill="#12132A" opacity=".7"/>
-  <rect x="14" y="14" width="46" height="46" rx="13" fill="url(#silver)"/><rect x="68" y="14" width="46" height="46" rx="13" fill="url(#silver)"/>
-  <rect x="14" y="68" width="46" height="46" rx="13" fill="url(#silver)"/><rect x="68" y="68" width="46" height="46" rx="13" fill="url(#gold)"/>
-  <path d="M25 37H49M37 25V49M79 37H103M28 82L46 100M28 100L46 82" stroke="#272A41" stroke-width="7" stroke-linecap="round"/>
-  <path d="M80 85H102M80 97H102" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"/>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <g fill="#F6F7FB" data-night="#DEE1E7">
+    <circle cx="40" cy="40" r="20"/>
+    <circle cx="88" cy="40" r="20"/>
+  </g>
+  <g fill="#FF9F0A" data-night="#FFAE24">
+    <circle cx="40" cy="88" r="20"/>
+    <circle cx="88" cy="88" r="20"/>
+  </g>
+  <g stroke-linecap="round" stroke-width="5.5" fill="none">
+    <path stroke="#22232B" data-night="#181920" d="M31 40h18M40 31v18M79 40h18"/>
+    <path stroke="#FFFFFF" data-night="#241D14" d="m33 81 14 14m0-14L33 95M79 83h18M79 93h18"/>
+  </g>
 </svg>

@@ -334,14 +334,16 @@ impl SettingsApp {
                         lang.text("Значки приложений", "App icons"),
                         None,
                     );
-                    let mut style = cx.settings.look.icon_style as usize;
                     let options = [
-                        lang.text("Цвет", "Color"),
-                        lang.text("Акцент", "Accent"),
+                        lang.text("По теме", "Automatic"),
+                        lang.text("Акцентные", "Tinted"),
                         lang.text("Свои", "Custom"),
+                        lang.text("Светлые", "Light"),
+                        lang.text("Тёмные", "Dark"),
                     ];
-                    if cx.ui.segmented(key, buttons, &options, &mut style) {
-                        cx.settings.look.icon_style = style as u8;
+                    let current = usize::from(cx.settings.look.icon_style).min(options.len()-1);
+                    if let Some(choice) = cx.ui.select(key, buttons, &options, current) {
+                        cx.settings.look.icon_style = choice as u8;
                     }
                     let top = y + m.line() + 5.;
                     let first = Rect::new(g.x + 14., top, g.w - 28., m.touch);

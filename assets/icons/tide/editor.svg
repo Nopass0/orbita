@@ -1,22 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.24" y2="1"><stop offset="0.00" stop-color="#FFD759"/><stop offset="0.50" stop-color="#FF9746"/><stop offset="1.00" stop-color="#F85942"/></linearGradient>
-    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#FFFFFF"/><stop offset="1.00" stop-color="#FFF9E7"/></linearGradient>
-    <linearGradient id="pencil" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#7BF9FB"/><stop offset="0.50" stop-color="#11ACE8"/><stop offset="1.00" stop-color="#004FC2"/></linearGradient>
-    <linearGradient id="cap" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#FB89DB"/><stop offset="1.00" stop-color="#D6369A"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FFFFFF" data-night="#313338"/><stop offset="1" stop-color="#FFFEF7" data-night="#18191D"/></linearGradient>
   </defs>
-  <path fill="url(#bg)" d="M0 0h128v128H0z"/>
-  <g transform="rotate(-7 59 66)">
-    <rect x="22" y="23" width="78" height="90" rx="10" fill="#B13D19" opacity=".36"/>
-    <rect x="22" y="17" width="78" height="90" rx="10" fill="url(#paper)"/>
-    <path d="M37 40h48M37 55H77M37 70H66M37 85H55" stroke="#9DADCE" stroke-width="5.6" stroke-linecap="round"/>
-  </g>
-  <g transform="rotate(-49 82 73)">
-    <path d="M35 77L53 64H119V89L53 90Z" fill="#912718" opacity=".26"/>
-    <rect x="50" y="62" width="65" height="22" fill="url(#pencil)"/>
-    <path d="M50 64H112V70H50Z" fill="#FFF" opacity=".36"/>
-    <path d="M31 73L50 62V84Z" fill="#FFE4AC"/><path d="M31 73L41 67V79Z" fill="#273962"/>
-    <path d="M114 62H121Q128 62 128 70V76Q128 84 121 84H114Z" fill="url(#cap)"/>
-    <rect x="108" y="62" width="8" height="22" fill="#FFFBEC"/>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <path fill="#FFCB28" data-night="#FFCF39" d="M0 0h128v32H0Z"/>
+  <path fill="none" stroke="#B2BAC7" data-night="#848B9A" stroke-width="5" stroke-linecap="round" d="M21 54h69M21 74h44M21 94h26"/>
+  <g transform="rotate(43 86 79)">
+    <path fill="#FFAF14" data-night="#FFD350" d="M76 47h20v57l-10 16-10-16Z"/>
+    <path fill="#FF7049" data-night="#FF8B6A" d="M76 41q0-6 6-6h8q6 0 6 6v5H76Z"/>
+    <path fill="#4E455B" data-night="#F4F0FF" d="m80 111 6 9 6-9Z"/>
   </g>
 </svg>

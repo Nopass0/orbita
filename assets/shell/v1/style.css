@@ -16,6 +16,15 @@
   --launcher-radius: 32px;
   --launcher-opacity: 96%;
 
+  --icon-radius: 24%;
+  --phone-pointer: touch;
+  --phone-indicator-height: 3px;
+  --phone-indicator-width: 34%;
+  --phone-widget-height: 24%;
+  --phone-widget-radius: 34px;
+  --phone-widget-opacity: 88%;
+  --phone-label-size: 14px;
+  --phone-row-height: 16%;
   --phone-columns: 4;
   --phone-icon: 88px;
   --phone-dock-radius: 46px;

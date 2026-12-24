@@ -46,6 +46,7 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
 
 #[derive(Default)]
 pub(super) struct Phone {
+    pointer: Option<Vec2>,
     start: Option<(Vec2, f64)>,
     pressed_toast: bool,
     recent: bool,
@@ -134,6 +135,7 @@ impl Phone {
 }
 
 mod keyboard;
+mod widgets;
 
 impl Desktop {
     /// Use the single-app portrait shell with a touch keyboard and edge gestures.
@@ -144,6 +146,57 @@ impl Desktop {
         self.phone = Some(phone);
         self.ui.touch = true;
         self.welcomed = true;
+    }
+
+    pub(super) fn phone_pointer(&mut self) {
+        use crate::input::MouseButtons;
+        let Some(phone) = &mut self.phone else { return };
+        match self.skin.style.phone_pointer {
+            skin::PhonePointer::Hidden => return,
+            skin::PhonePointer::Cursor => return chrome::cursor(self),
+            skin::PhonePointer::Touch => {}
+        }
+        let ui = &mut self.ui;
+        let Some(at) = ui.input.mouse else {
+            phone.pointer = None;
+            return;
+        };
+        let pressed = ui.input.buttons.has(MouseButtons::LEFT);
+        let moved = phone.pointer.replace(at).is_some_and(|p| p != at);
+        let key = id("phone-touch");
+        if ui.left_released() || (moved && !pressed) {
+            // A mouse in a virtual machine should remain aimable while moving.
+            // Never draw a permanent cursor over the phone or animate an idle frame.
+            let alpha = if ui.left_released() { 1. } else { 0.58 };
+            ui.anims.start(key, alpha, 0., 0.32, Ease::Soft, ui.now);
+        }
+        let a = if pressed {
+            1.
+        } else {
+            ui.anims.get(key, ui.now).unwrap_or(0.)
+        };
+        if a <= 0.001 {
+            return;
+        }
+        if !pressed {
+            ui.anims.mark_active();
+        }
+        let size = self.settings.cursor_size * (if pressed { 1. } else { 0.62 + 0.38 * a });
+        let r = Rect::new(at.x - size / 2., at.y - size / 2., size, size);
+        let ink = if ui.look.accent_cursor {
+            ui.theme.accent
+        } else {
+            Color::WHITE
+        };
+        ui.layer(u32::MAX, Rect::ZERO);
+        ui.p.stroke_rect(r.inset(-1.), size / 2. + 1., 2., Color::BLACK.fade(0.52 * a));
+        ui.p.rect_ex(
+            r,
+            (size / 2.).into(),
+            Paint::Solid(ink.fade(0.22 * a)),
+            2.,
+            ink.fade(a),
+        );
     }
 
     pub(super) fn draw_phone(&mut self) {
@@ -198,9 +251,11 @@ impl Desktop {
             App::Photos(p) => self.ui.views.photos.cinema && !p.in_library(),
             _ => false,
         });
-        if cinema {phone.keyboard=false;}
-        let bar_color = if cinema {Color::BLACK} else {t.surface_base};
-        let bar_ink = if cinema {Color::WHITE} else {t.ink};
+        if cinema {
+            phone.keyboard = false;
+        }
+        let bar_color = if cinema { Color::BLACK } else { t.surface_base };
+        let bar_ink = if cinema { Color::WHITE } else { t.ink };
         let bottom = Rect::new(0., screen.h - BOTTOM, screen.w, BOTTOM);
         let home = active.is_none() && !phone.recent && !phone.search;
         if !home || gesture.is_some() || self.center_open || self.ui.input.pressed(Key::Escape) {
@@ -218,71 +273,63 @@ impl Desktop {
         }
         let gesture_active = phone.start.is_some_and(|(p, _)| p.y >= bottom.y);
         let pull = self.ui.hover_t(id("phone-pull"), gesture_active);
-        self.ui.p.rect(
-            bottom.center_box(134. + pull * 14., 6. + 2. * pull),
-            4.,
-            Paint::Solid(ink),
-        );
-        let recent = if cinema {
-            bottom.center_box(166., BOTTOM)
-        } else {
-            let recent=Rect::new(14., bottom.y, 58., BOTTOM);
-            self.ui.icon(Icon::IRestore, recent.center_box(22., 22.), ink);
-            recent
-        };
-        if self.ui.interact(id("phone-recent"), recent).clicked {
-            self.focused = None;
-            self.center_open = false;
-            self.ui.focus = None;
-            phone.keyboard = false;
-            phone.search = false;
-            phone.recent = !phone.recent && !self.windows.is_empty();
-        }
-        let right = Rect::new(screen.w - 82., bottom.y, 74., BOTTOM);
-        if home {
-            self.ui
-                .icon(Icon::IPalette, right.center_box(23., 23.), ink);
-        } else if !cinema {
-            let label = if phone.keyboard {
-                language.text("Скрыть", "Hide")
+        let style = self.skin.style;
+        let width = (bottom.w * style.indicator_width).clamp(88., 166.);
+        let bar = bottom
+            .center_box(width + pull * 6., style.indicator_height)
+            .translate(Vec2::new(0., 11. - 4. * pull));
+        self.ui
+            .p
+            .rect(bar, style.indicator_height * 0.5, Paint::Solid(ink));
+
+        // Keep the home strip quiet. The whole strip still catches upward
+        // swipes and a long hold on the handle opens the task switcher.
+        if !home && !cinema && (active.is_some() || phone.search) {
+            let right = Rect::new(screen.w - 78., bottom.y, 74., BOTTOM);
+            if phone.keyboard {
+                self.ui
+                    .icon(Icon::IChevD, right.center_box(23., 23.), t.accent_text);
             } else {
-                "ABC"
-            };
-            self.ui
-                .p
-                .text_in(right, &text::LABEL_MD, label, t.accent_text, 0.5);
-        }
-        if !cinema && self.ui.interact(id("phone-keys"), right).clicked {
-            if home {
-                self.settings.mode = if self.settings.mode == ThemeMode::Dark {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                };
-            } else if active.is_some() || phone.search {
+                self.ui
+                    .p
+                    .text_in(right, &text::LABEL_MD, "ABC", t.accent_text, 0.5);
+            }
+            if self.ui.interact(id("phone-keys"), right).clicked {
                 phone.keyboard = !phone.keyboard;
             }
         }
         let mut area = Rect::new(0., TOP, screen.w, (bottom.y - TOP).max(1.));
         // The home gesture strip never moves underneath a finger. Clip both
         // painting and hit testing to the revealed part of the keyboard.
-        let h=KEYS.min(area.h*0.48);
-        if h<148. { phone.keyboard=false; }
-        let visible=self.ui.anim(id("phone-keyboard-height"),if phone.keyboard{1.}else{0.},
-            if cinema || home || phone.recent {0.}else{motion::BASE},Ease::Out);
-        if visible>0.001 && h>=148. {
-            let revealed=h*visible;
-            area.h-=revealed;
-            self.ui.push_clip(Rect::new(0.,area.bottom(),area.w,revealed),0.);
-            phone.keyboard(&mut self.ui,Rect::new(0., area.bottom(),area.w,h),self.skin.style);
+        let h = KEYS.min(area.h * 0.48);
+        if h < 148. {
+            phone.keyboard = false;
+        }
+        let visible = self.ui.anim(
+            id("phone-keyboard-height"),
+            if phone.keyboard { 1. } else { 0. },
+            if cinema || home || phone.recent {
+                0.
+            } else {
+                motion::BASE
+            },
+            Ease::Out,
+        );
+        if visible > 0.001 && h >= 148. {
+            let revealed = h * visible;
+            area.h -= revealed;
+            self.ui
+                .push_clip(Rect::new(0., area.bottom(), area.w, revealed), 0.);
+            phone.keyboard(
+                &mut self.ui,
+                Rect::new(0., area.bottom(), area.w, h),
+                self.skin.style,
+            );
             self.ui.pop_clip();
         }
         let top = Rect::new(0., 0., screen.w, TOP);
         self.ui.layer(600, top);
-        let rtc = self
-            .sys
-            .clock()
-            .map(|c| self.settings.local_clock(c));
+        let rtc = self.sys.clock().map(|c| self.settings.local_clock(c));
         let time = rtc
             .map(|c| format!("{:02}:{:02}", c.hour, c.minute))
             .unwrap_or_else(|| {
@@ -292,49 +339,48 @@ impl Desktop {
                     self.stats.uptime as u64 / 60 % 60
                 )
             });
+        let time_rect = Rect::new(16., 0., 66., TOP);
+        let right_rect = Rect::new(top.w - 84., 0., 72., TOP);
         let top_ink = if home {
-            let label = Rect::new(20., 0., 82., TOP);
-            chrome::wallpaper_label(&mut self.ui, label, &text::TITLE_SM, "Orbita");
-            chrome::wallpaper_ink(&self.ui, Rect::new(screen.w - 56., 0., 44., TOP)).0
+            chrome::wallpaper_label(&mut self.ui, time_rect, &text::TITLE_MD, &time);
+            chrome::wallpaper_ink(&self.ui, right_rect).0
         } else {
             self.ui.p.rect(top, 0., Paint::Solid(bar_color));
-            self.ui.p.text_in(
-                Rect::new(24., 0., 82., TOP),
-                &text::TITLE_SM,
-                &time,
-                bar_ink,
-                0.,
-            );
+            self.ui.p.text_in(time_rect, &text::TITLE_MD, &time, bar_ink, 0.5);
             let filename;
             let title = if let Some(index) = active {
                 if matches!(&self.windows[index].app,App::Photos(p) if !p.in_library()) {
-                    // The photo header already shows the file name.
                     ""
                 } else if cinema {
                     filename = self.windows[index].app.title_in(language);
                     filename.as_str()
-                } else { self.ui.locale.app(self.windows[index].app.kind(), language) }
-            } else { "Orbita" };
+                } else {
+                    self.ui.locale.app(self.windows[index].app.kind(), language)
+                }
+            } else if phone.search {
+                language.text("Поиск", "Search")
+            } else {
+                language.text("Приложения", "Apps")
+            };
             let title = self
                 .ui
                 .p
-                .ellipsize(&text::TITLE_SM, title, (top.w - 200.).max(20.));
+                .ellipsize(&text::TITLE_SM, title, (top.w - 180.).max(20.));
             if !chrome::phone_banner_visible(self) {
                 self.ui.p.text_in(top, &text::TITLE_SM, &title, bar_ink, 0.5);
             }
             bar_ink
         };
-        self.ui.icon(
-            Icon::IBell,
-            Rect::new(screen.w - 48., 14., 22., 22.),
-            top_ink,
-        );
+        if self.sys.wired_link() {
+            self.ui
+                .icon(Icon::IGlobe, Rect::new(top.w - 65., 16., 18., 18.), top_ink);
+        }
+        self.ui
+            .icon_w(Icon::ITune, Rect::new(top.w - 39., 14., 22., 22.), top_ink, 1.18);
         if !self.notices.is_empty() {
-            self.ui.p.rect(
-                Rect::new(screen.w - 30., 12., 8., 8.),
-                4.,
-                Paint::Solid(t.accent),
-            );
+            self.ui
+                .p
+                .rect(Rect::new(77., 21., 7., 7.), 3.5, Paint::Solid(top_ink));
         }
         // A soft-key press is on a different layer from the focused text field.
         // Preserve that field just as a physical keyboard would.
@@ -402,17 +448,14 @@ impl Desktop {
         } else if phone.recent {
             self.phone_recents(&mut phone, area);
         } else {
-            let day = rtc
-                .map(|c| chrome::localized_date(c, language))
-                .unwrap_or_default();
-            self.phone_home(&mut phone, &time, &day, area);
+            self.phone_home(&mut phone, &time, rtc, area);
         }
         self.ui.pop_clip();
         if self.ui.hide_keyboard && phone.keyboard {
-            phone.keyboard=false;
+            phone.keyboard = false;
             self.ui.anims.mark_active();
-        } else if self.ui.show_keyboard && !self.center_open && !phone.keyboard && h>=148. {
-            phone.keyboard=true;
+        } else if self.ui.show_keyboard && !self.center_open && !phone.keyboard && h >= 148. {
+            phone.keyboard = true;
             self.ui.anims.mark_active();
         }
         if let Some(field) = keyboard_focus {
@@ -567,7 +610,7 @@ impl Desktop {
         }
     }
 
-    fn phone_home(&mut self, phone: &mut Phone, time: &str, day: &str, r: Rect) {
+    fn phone_home(&mut self, phone: &mut Phone, time: &str, rtc: Option<crate::system::WallClock>, r: Rect) {
         let t = self.ui.theme;
         let lang = self.settings.language;
         let locale = self.ui.locale.clone();
@@ -585,12 +628,12 @@ impl Desktop {
         let dock = Rect::new(margin, r.bottom() - dock_h - 6., r.w - margin * 2., dock_h);
         let mut glass = self.ui.glass_style();
         glass.fill = t.surface_raised.with_alpha(skin.dock_opacity);
-        let shadows = self.ui.glass_shadow();
+        glass.highlight = Color::TRANSPARENT;
+        glass.border = Color::TRANSPARENT;
         self.ui
             .p
-            .glass(dock, skin.phone_dock_radius, &glass, &shadows);
-
-        let search = Rect::new(r.center().x - 74., dock.y - 72., 148., 44.);
+            .glass(dock, skin.phone_dock_radius.min(dock.h * 0.42), &glass, &[]);
+        let search = Rect::new(r.center().x - 61., dock.y - 72., 122., 44.);
         if let Some((_, origin, start)) = phone.icon_start {
             if !phone.editing {
                 if origin.sub(self.ui.mouse).length() >= 15. {
@@ -609,8 +652,13 @@ impl Desktop {
             let reset = Rect::new(r.center().x - 6. - width, search.y, width, search.h);
             let done = Rect::new(r.center().x + 6., search.y, width, search.h);
             let plate = reset.union(&done).inset(-7.);
-            self.ui.p.rect_ex(plate, 21_f32.into(), Paint::Solid(t.surface_base.with_alpha(0.92)),
-                1.,t.glass_border);
+            self.ui.p.rect_ex(
+                plate,
+                21_f32.into(),
+                Paint::Solid(t.surface_base.with_alpha(0.92)),
+                1.,
+                t.glass_border,
+            );
             if self
                 .ui
                 .button(
@@ -642,24 +690,21 @@ impl Desktop {
             }
         } else {
             let resp = self.ui.interact(id("phone-find"), search);
-            self.ui.p.rect_ex(
-                search,
-                22_f32.into(),
-                Paint::Solid(
-                    t.surface_raised
-                        .percent(if resp.down { 0.94 } else { 0.65 }),
-                ),
-                1.,
-                t.glass_border,
+            let down = self.ui.hover_t(id("phone-find-tint"), resp.down);
+            let pill = search.center_box(104. - down * 4., 35. - down * 2.);
+            self.ui.p.rect(
+                pill,
+                pill.h / 2.,
+                Paint::Solid(t.surface_raised.with_alpha(0.58 + 0.25 * down)),
             );
             self.ui.icon(
                 Icon::ISearch,
-                Rect::new(search.x + 29., search.center().y - 9., 18., 18.),
+                Rect::new(pill.x + 17., pill.center().y - 8., 16., 16.),
                 t.ink,
             );
             self.ui.p.text_in(
-                Rect::new(search.x + 55., search.y, 86., search.h),
-                &text::TITLE_SM,
+                Rect::new(pill.x + 39., pill.y, pill.w - 41., pill.h),
+                &text::LABEL_MD,
                 lang.text("Поиск", "Search"),
                 t.ink,
                 0.,
@@ -671,31 +716,15 @@ impl Desktop {
                 phone.query_scroll = 0.;
             }
         }
-        let head = (r.h * 0.243).min((search.y - r.y) * 0.36).max(68.);
-        let size = (head * 0.47).min(r.w * 0.22).min(112.).max(28.);
-        let clock = tokens::TextStyle {
-            size,
-            line: size * 1.1,
-            tracking: -size * 0.045,
-            ..text::TITLE_LG
-        };
-        let time_y = r.y + head * 0.48;
-        chrome::wallpaper_label(
-            &mut self.ui,
-            Rect::new(0., time_y - size * 0.55, r.w, size * 1.1),
-            &clock,
-            time,
-        );
-        if !day.is_empty() && head > 102. {
-            chrome::wallpaper_label(
-                &mut self.ui,
-                Rect::new(0., time_y + size * 0.58, r.w, 29.),
-                &text::TITLE_MD,
-                day,
-            );
-        }
+        // Leave enough usable icon rows even in a small viewport or a
+        // custom layout with fewer columns. Hidden widgets release their area.
+        let available = (search.y - r.y - 14.).max(0.);
+        let head = (r.h * skin.widget_height)
+            .min(available * 0.42)
+            .min((available - rows * 68.).max(0.));
+        self.phone_widgets(Rect::new(r.x, r.y, r.w, head), time, rtc, phone.editing);
         let cw = (r.w - 2. * margin) / columns as f32;
-        let ch = ((search.y - r.y - head - 14.) / rows).clamp(24., (r.h * 0.184).max(24.));
+        let ch = ((search.y - r.y - head - 14.) / rows).clamp(24., (r.h * skin.phone_row_height).max(24.));
         let side = skin.phone_icon.min(cw - 15.).min(ch - 40.).max(22.);
         let mut launch = None;
         let dock_cw = (dock.w - margin) / dock_count as f32;
@@ -747,9 +776,7 @@ impl Desktop {
             let k = self.ui.hover_t(key, resp.down);
             let size = base * (1. - 0.09 * k);
             let offset = if pinned || ch < 64. { 0. } else { 15. };
-            let icon = cell
-                .center_box(size, size)
-                .translate(Vec2::new(0., -offset));
+            let icon = cell.center_box(size, size).translate(Vec2::new(0., -offset));
             if grabbed {
                 held = Some((idx, item, base));
                 self.ui.p.push_opacity(0.28);
@@ -759,27 +786,31 @@ impl Desktop {
                 self.ui.p.pop_opacity();
             }
             if offset > 0. {
-                let label = if cw >= 121. {
-                    text::TITLE_SM
-                } else {
-                    text::LABEL_13
+                let name = entry.localized(lang, &locale);
+                let mut label = tokens::TextStyle {
+                    size: skin.phone_label_size,
+                    line: 22.,
+                    tracking: -0.2,
+                    ..text::LABEL_MD
                 };
-                let title =
-                    self.ui
-                        .p
-                        .ellipsize(&label, entry.localized(lang, &locale), cell.w - 4.);
+                let full_width = self.ui.p.measure(&label, name);
+                let room = (cell.w - 4.).max(12.);
+                if full_width > room {
+                    label.size = (label.size * room / full_width).max(11.);
+                }
+                let title = self.ui.p.ellipsize(&label, name, room);
                 chrome::wallpaper_label(
                     &mut self.ui,
-                    Rect::new(cell.x, icon.bottom() + 8., cell.w, 23.),
+                    Rect::new(cell.x, icon.bottom() + 5., cell.w, 23.),
                     &label,
                     &title,
                 );
             }
             if !phone.editing
                 && resp.clicked
-                && phone.icon_start.is_some_and(|(key, pos, _)| {
-                    key == idx && pos.sub(self.ui.mouse).length() < 15.
-                })
+                && phone
+                    .icon_start
+                    .is_some_and(|(key, pos, _)| key == idx && pos.sub(self.ui.mouse).length() < 15.)
             {
                 launch = Some((item, icon.center()));
             }
@@ -1095,6 +1126,25 @@ mod tests {
         assert!(!d.phone.as_ref().unwrap().editing);
         tap(&mut d, 110., 355.);
         assert_eq!(d.windows.last().unwrap().app.kind(), AppKind::Browser);
+    }
+
+    #[test]
+    fn a_touch_marker_is_temporary_and_reduced_motion_releases_immediately() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.enable_phone();
+        let pos = (218., 662.);
+        input(&mut d, pos, false, 0.5);
+        let idle = d.ui.p.frame().instances.len();
+        input(&mut d, pos, true, 0.12);
+        assert!(d.ui.p.frame().instances.len() > idle);
+        input(&mut d, pos, false, 0.12);
+        assert!(d.ui.p.frame().instances.len() > idle);
+        input(&mut d, pos, false, 0.5);
+        assert_eq!(d.ui.p.frame().instances.len(), idle);
+        d.settings.look.animations = false;
+        input(&mut d, pos, true, 0.05);
+        input(&mut d, pos, false, 0.05);
+        assert_eq!(d.ui.p.frame().instances.len(), idle);
     }
 
     #[test]

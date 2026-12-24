@@ -16,7 +16,6 @@ use alloc::vec::Vec;
 
 use crate::color::Color;
 use crate::geom::{Rect, Vec2};
-use crate::gfx::{Paint, Shadow};
 use crate::icons::Icon;
 use crate::shell::{Notice, Settings, Stats};
 use crate::system::SystemPort;
@@ -197,52 +196,10 @@ impl AppKind {
     }
 }
 
-/// Рисует иконку приложения `ob-app`: скруглённый квадрат (30% радиуса)
-/// с градиентом ambient-цветов, шумом и белым глифом.
-///
-/// Принимает: контекст, вид приложения, квадрат и признак «в доке»
-/// (в доке радиус 14px, шум слабее, глиф 21px).
-pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
-    let t = ui.theme;
-    if icon_pack::paint(ui, kind, r, kind.glyph()) { return; }
-    let rad = if dock { 14.0 * r.w / 44.0 } else { r.w * 0.3 };
-    let paint = match kind {
-        AppKind::About => Paint::Radial {
-            cx: 0.3,
-            cy: 0.2,
-            rx: 0.8,
-            ry: 0.8,
-            c0: t.amb_cyan,
-            c1: t.amb_blue,
-            c2: t.accent_deep,
-            mid: 0.55,
-            end: 1.0,
-        },
-        AppKind::Files => Paint::linear(145.0, t.amb_cyan, t.amb_blue),
-        AppKind::Terminal => Paint::linear(145.0, Color::rgb_hex(0x2a2d38), Color::rgb_hex(0x0d0e12)),
-        AppKind::Editor => Paint::linear(145.0, t.amb_indigo, t.accent_deep),
-        AppKind::Monitor => Paint::Linear { angle: 145.0, c0: t.amb_teal, c1: t.amb_blue, c2: t.accent_deep, mid: 0.7 },
-        AppKind::Settings => Paint::linear(145.0, Color::rgb_hex(0x6b7385), Color::rgb_hex(0x2c303b)),
-        AppKind::Packages => Paint::linear(145., t.amb_teal, t.accent_deep),
-        AppKind::Video => Paint::linear(145., t.amb_rose, t.amb_indigo),
-        AppKind::Photos => Paint::linear(145., t.amb_amber, t.amb_indigo),
-        AppKind::Browser => Paint::linear(145., t.amb_teal, t.amb_indigo),
-        AppKind::Native | AppKind::Calculator => Paint::linear(145.0, t.amb_amber, t.amb_rose),
-    };
-    let shadow = if dock {
-        Shadow::new(0.0, 2.0, 8.0, 0.0, Color::hex(0x00000033))
-    } else {
-        Shadow::new(0.0, 4.0, 12.0, 0.0, Color::hex(0x00000040))
-    };
-    ui.p.shadow(r, rad, shadow);
-    ui.p.rect(r, rad, paint);
-    ui.p.noise(r, rad, if dock { 0.06 } else { 0.14 });
-    let g = if dock { r.w * 21.0 / 44.0 } else { r.w * 0.5 };
-    if kind == AppKind::About {
-        // Логотип Orbita — ядро с орбитой (символ `logo`), белая версия.
-        ui.icon_w(Icon::IOrbit, r.center_box(g, g), Color::WHITE, 1.9 / 1.75);
-    } else {
-        ui.icon_w(kind.glyph(), r.center_box(g, g), Color::WHITE, if dock { 1.9 / 1.75 } else { 2.0 / 1.75 });
+/// Draw the same theme-aware application tile in the dock and other surfaces.
+pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, _dock: bool) {
+    if !icon_pack::paint(ui, kind, r, kind.glyph()) {
+        icon_pack::accent(ui, r, kind.glyph());
     }
 }
 

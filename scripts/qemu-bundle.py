@@ -17,7 +17,7 @@ import time
 
 MARKERS = {
     "desktop": b"Orbita OS: gui first frame (software)",
-    "phone": b"Orbita OS: phone shell ready",
+    "phone": b"Orbita OS: phone scanout=480x1040 presented",
     "server": b"Orbita OS: server ready (COM1, HTTP stopped)",
 }
 DISK_BYTES = 64 * 1024 * 1024
@@ -99,6 +99,8 @@ def run(args, work):
             "-device", "ide-hd,drive=packages,bus=storage.1",
             "-device", "virtio-tablet-pci",
         ]
+        if args.profile == "phone":
+            command += ["-vga", "none", "-device", "virtio-vga,id=video,max_outputs=1,xres=480,yres=1040"]
         if args.smoke:
             command += ["-display", "none"]
         if args.audio:

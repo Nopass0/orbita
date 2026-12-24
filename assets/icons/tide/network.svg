@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.24" y2="1"><stop offset="0.00" stop-color="#53BAFF"/><stop offset="0.50" stop-color="#1467FD"/><stop offset="1.00" stop-color="#2E27BA"/></linearGradient>
-
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#3FC3FF" data-night="#313338"/><stop offset="1" stop-color="#0278FC" data-night="#18191D"/></linearGradient>
   </defs>
-  <path fill="url(#bg)" d="M0 0h128v128H0z"/>
-  <path d="M17 47Q64 7 111 47M32 64Q64 37 96 64M48 81Q64 68 80 81" fill="none" stroke="#102B8E" stroke-width="14" stroke-linecap="round" transform="translate(0 4)" opacity=".4"/>
-  <path d="M17 47Q64 7 111 47M32 64Q64 37 96 64M48 81Q64 68 80 81" fill="none" stroke="white" stroke-width="12" stroke-linecap="round"/>
-  <circle cx="64" cy="100" r="8" fill="#F1FFFF"/>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <g fill="none" stroke="#FFFFFF" data-night="#4BAFFF" stroke-width="12" stroke-linecap="round">
+    <path d="M18 48q46-38 92 0M34 65q30-25 60 0M50 82q14-12 28 0"/>
+  </g>
+  <circle cx="64" cy="98" r="8" fill="#FFFFFF" data-night="#4BAFFF"/>
 </svg>

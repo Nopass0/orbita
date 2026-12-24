@@ -667,7 +667,6 @@ pub(super) struct LaunchEntry {
     pub(super) kind: AppKind,
     pub(super) arg: Option<&'static str>,
     glyph: Icon,
-    style: u8,
 }
 
 impl LaunchEntry {
@@ -701,66 +700,33 @@ impl LaunchEntry {
 }
 
 pub(super) const LAUNCH: [LaunchEntry; 18] = [
-    LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit, style: 0 },
-    LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder, style: 1 },
-    LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal, style: 2 },
-    LaunchEntry { title: "Монитор", kind: AppKind::Monitor, arg: None, glyph: Icon::IDisplay, style: 3 },
-    LaunchEntry { title: "Настройки", kind: AppKind::Settings, arg: None, glyph: Icon::ITune, style: 4 },
-    LaunchEntry { title: "Редактор", kind: AppKind::Editor, arg: None, glyph: Icon::ICode, style: 5 },
-    LaunchEntry { title: "Калькулятор", kind: AppKind::Calculator, arg: None, glyph: Icon::IPlus, style: 6 },
-    LaunchEntry { title: "Браузер", kind: AppKind::Browser, arg: None, glyph: Icon::IGlobe, style: 3 },
-    LaunchEntry { title: "Фото", kind: AppKind::Photos, arg: None, glyph: Icon::IImage, style: 6 },
-    LaunchEntry { title: "Видео", kind: AppKind::Video, arg: None, glyph: Icon::IDisplay, style: 6 },
-    LaunchEntry { title: "Приложения", kind: AppKind::Packages, arg: None, glyph: Icon::IArchive, style: 3 },
-    LaunchEntry { title: "Загрузки", kind: AppKind::Files, arg: Some("/home/user/Загрузки"), glyph: Icon::IDownload, style: 1 },
-    LaunchEntry { title: "Сеть", kind: AppKind::Settings, arg: Some("network"), glyph: Icon::IWifi, style: 1 },
-    LaunchEntry { title: "Экран", kind: AppKind::Settings, arg: Some("display"), glyph: Icon::IDisplay, style: 5 },
-    LaunchEntry { title: "Оформление", kind: AppKind::Settings, arg: Some("appearance"), glyph: Icon::IPalette, style: 6 },
-    LaunchEntry { title: "Рабочий стол", kind: AppKind::Settings, arg: Some("desktop"), glyph: Icon::IGrid, style: 3 },
-    LaunchEntry { title: "Звук", kind: AppKind::Settings, arg: Some("sound"), glyph: Icon::IVolume, style: 5 },
-    LaunchEntry { title: "Защита", kind: AppKind::Settings, arg: Some("security"), glyph: Icon::ILock, style: 4 },
+    LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit },
+    LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder },
+    LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal },
+    LaunchEntry { title: "Монитор", kind: AppKind::Monitor, arg: None, glyph: Icon::IDisplay },
+    LaunchEntry { title: "Настройки", kind: AppKind::Settings, arg: None, glyph: Icon::ITune },
+    LaunchEntry { title: "Редактор", kind: AppKind::Editor, arg: None, glyph: Icon::ICode },
+    LaunchEntry { title: "Калькулятор", kind: AppKind::Calculator, arg: None, glyph: Icon::IPlus },
+    LaunchEntry { title: "Браузер", kind: AppKind::Browser, arg: None, glyph: Icon::IGlobe },
+    LaunchEntry { title: "Фото", kind: AppKind::Photos, arg: None, glyph: Icon::IImage },
+    LaunchEntry { title: "Видео", kind: AppKind::Video, arg: None, glyph: Icon::IDisplay },
+    LaunchEntry { title: "Приложения", kind: AppKind::Packages, arg: None, glyph: Icon::IArchive },
+    LaunchEntry { title: "Загрузки", kind: AppKind::Files, arg: Some("/home/user/Загрузки"), glyph: Icon::IDownload },
+    LaunchEntry { title: "Сеть", kind: AppKind::Settings, arg: Some("network"), glyph: Icon::IWifi },
+    LaunchEntry { title: "Экран", kind: AppKind::Settings, arg: Some("display"), glyph: Icon::IDisplay },
+    LaunchEntry { title: "Оформление", kind: AppKind::Settings, arg: Some("appearance"), glyph: Icon::IPalette },
+    LaunchEntry { title: "Рабочий стол", kind: AppKind::Settings, arg: Some("desktop"), glyph: Icon::IGrid },
+    LaunchEntry { title: "Звук", kind: AppKind::Settings, arg: Some("sound"), glyph: Icon::IVolume },
+    LaunchEntry { title: "Защита", kind: AppKind::Settings, arg: Some("security"), glyph: Icon::ILock },
 ];
 
 pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
-    let t = d.ui.theme;
-    if e.arg.is_none() && crate::apps::icon_pack::paint(&mut d.ui, e.kind, r, e.glyph) { return; }
-    if e.arg.is_some() && d.ui.look.icon_style != 1 && crate::apps::icon_pack::stock(&mut d.ui, e.key(), r) { return; }
-    let paint = match e.style {
-        0 => Paint::Radial { cx: 0.3, cy: 0.2, rx: 0.8, ry: 0.8, c0: t.amb_cyan, c1: t.amb_blue, c2: t.accent_deep, mid: 0.55, end: 1.0 },
-        1 => Paint::linear(145.0, t.amb_cyan, t.amb_blue),
-        2 => Paint::linear(145.0, Color::rgb_hex(0x2a2d38), Color::rgb_hex(0x0d0e12)),
-        3 => Paint::Linear { angle: 145.0, c0: t.amb_teal, c1: t.amb_blue, c2: t.accent_deep, mid: 0.7 },
-        4 => Paint::linear(145.0, Color::rgb_hex(0x6b7385), Color::rgb_hex(0x2c303b)),
-        5 => Paint::linear(145.0, t.amb_indigo, t.accent_deep),
-        _ => Paint::Linear { angle: 145.0, c0: t.amb_amber, c1: t.amb_rose, c2: t.amb_indigo, mid: 0.6 },
-    };
-    let rad = r.w * 0.3;
-    d.ui.p.shadow(r, rad, Shadow::new(0.0, 4.0, 12.0, 0.0, Color::hex(0x00000040)));
-    d.ui.p.rect(r, rad, paint);
-    // Small flat shapes avoid a full noise pass and stay sharp in list mode.
-    let unit = r.w / 32.;
-    let mut tile = |x:f32,y:f32,w:f32,h:f32,color| {
-        d.ui.p.rect(Rect::new(r.x+x*unit,r.y+y*unit,w*unit,h*unit),unit,Paint::Solid(color));
-    };
-    if e.kind == AppKind::Calculator {
-        tile(8.,6.,16.,4.,Color::WHITE);
-        for col in [8.,14.,20.] {
-            for row in [13.,18.,23.] {
-                if col == 20. && row == 23. { continue; }
-                let tall = col == 20. && row == 18.;
-                tile(col,row,4.,if tall {8.} else {3.},if tall {t.amb_amber} else {Color::WHITE});
-            }
-        }
-        return;
+    use crate::apps::icon_pack;
+    if e.arg.is_none() {
+        crate::apps::draw_app_icon(&mut d.ui, e.kind, r, false);
+    } else if d.ui.look.icon_style == 1 || !icon_pack::stock(&mut d.ui, e.key(), r) {
+        icon_pack::accent(&mut d.ui, r, e.glyph);
     }
-    if e.kind == AppKind::Monitor {
-        for (i,height) in [7.,14.,10.,18.].iter().copied().enumerate() {
-            tile(7.+5.*i as f32,25.-height,3.,height,Color::WHITE);
-        }
-        return;
-    }
-    let g = r.w * 0.5;
-    d.ui.icon_w(e.glyph, r.center_box(g, g), Color::WHITE, 2.0 / 1.75);
 }
 
 /// Floating app picker, sized for the current shell design and viewport.

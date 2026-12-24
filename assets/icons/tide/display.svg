@@ -1,13 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0.24" y2="1"><stop offset="0.00" stop-color="#F7FAFF"/><stop offset="0.50" stop-color="#D5E4F2"/><stop offset="1.00" stop-color="#94A6BD"/></linearGradient>
-    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#21C6FF"/><stop offset="0.50" stop-color="#1270E9"/><stop offset="1.00" stop-color="#5433BE"/></linearGradient>
-    <linearGradient id="stand" x1="0" y1="0" x2="0" y2="1"><stop offset="0.00" stop-color="#435168"/><stop offset="1.00" stop-color="#A7B9CB"/></linearGradient>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#37B5FF" data-night="#313338"/><stop offset="1" stop-color="#0064EF" data-night="#18191D"/></linearGradient>
   </defs>
-  <path fill="url(#bg)" d="M0 0h128v128H0z"/>
-  <rect x="52" y="83" width="24" height="20" fill="url(#stand)"/>
-  <rect x="10" y="23" width="108" height="69" rx="10" fill="#1A233C"/>
-  <rect x="16" y="29" width="96" height="57" rx="5" fill="url(#screen)"/>
-  <path d="M16 69Q37 95 64 65Q94 36 112 49V65Q87 54 66 78Q40 96 16 71" fill="#68DFFF" opacity=".9"/>
-  <rect x="38" y="101" width="52" height="7" rx="3" fill="#E7F1FF"/>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <g stroke="#FFFFFF" data-night="#67B7FF" stroke-width="8" fill="none">
+    <rect x="17" y="26" width="94" height="67" rx="10"/>
+    <path d="M18 76h92M64 93v14M44 107h40" stroke-linecap="round"/>
+  </g>
 </svg>

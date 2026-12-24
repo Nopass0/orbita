@@ -58,6 +58,10 @@ pub const DOCK: [&str; 11] = [
     "photos",
 ];
 
+/// Optional home screen widgets, ordered left to right. The digital
+/// clock occupies the whole row on legacy layouts.
+pub const PHONE_WIDGETS: [&str; 3] = ["clock", "calendar", "digital"];
+
 /// Allowed quick settings in the control center.
 pub const QUICK: [&str; 6] = [
     "network",
@@ -299,6 +303,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "window" => &WINDOW,
         "panel" => &PANEL,
         "quick" => &QUICK,
+        "phone-widgets" => &PHONE_WIDGETS,
         "settings-nav" => &SETTINGS,
         "appearance" => &APPEARANCE,
         "desktop-options" => &DESKTOP_OPTIONS,

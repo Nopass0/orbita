@@ -1,7 +1,7 @@
 //! Render named shell states with the production CPU rasterizer for layout review.
 //!
 //! `cargo run --release -p orbita-ui --example appearance -- target/review dark 1440x900 desktop launcher settings-appearance phone phone-browser`
-//! writes PNGs. A phone uses a 600 × 1024 logical viewport by default. Append
+//! writes PNGs. A phone uses a 480 × 1040 logical viewport by default. Append
 //! `@125` to a desktop resolution to inspect the scale override. Passing a
 //! portrait resolution uses that size for the phone as well, e.g. `360x800`.
 use orbita_ui::{
@@ -25,7 +25,12 @@ fn main() {
     assert!((1..=3840).contains(&dimensions.0) && (1..=2160).contains(&dimensions.1));
     fs::create_dir_all(&folder).unwrap();
     for state in args {
-        let mut desktop = Desktop::new(Box::new(ShellPort::demo("Orbita", "Software")));
+        let mut system = ShellPort::demo("Orbita", "Software");
+        // Deterministic RTC for the clock, calendar and status bar.
+        system.set_clock(|| Some(orbita_ui::system::WallClock {
+            year: 2026, month: 12, day: 24, weekday: 3, hour: 9, minute: 41, second: 22
+        }));
+        let mut desktop = Desktop::new(Box::new(system));
         desktop.settings.mode = mode;
         let phone = state == "phone" || state.starts_with("phone-");
         let (width, height) = if phone {
@@ -33,7 +38,7 @@ fn main() {
             if dimensions.0 < dimensions.1 {
                 dimensions
             } else {
-                (600, 1024)
+                (480, 1040)
             }
         } else {
             desktop.settings.ui_percent = scale.parse().expect("numeric scale");

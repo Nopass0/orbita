@@ -68,6 +68,15 @@ pub(super) struct Style {
     pub launcher_icon: f32,
     pub launcher_radius: f32,
     pub launcher_opacity: f32,
+    pub icon_radius: f32,
+    pub phone_pointer: PhonePointer,
+    pub indicator_height: f32,
+    pub indicator_width: f32,
+    pub widget_height: f32,
+    pub widget_radius: f32,
+    pub widget_opacity: f32,
+    pub phone_label_size: f32,
+    pub phone_row_height: f32,
     pub phone_columns: usize,
     pub phone_icon: f32,
     pub phone_dock_radius: f32,
@@ -79,6 +88,14 @@ pub(super) struct Style {
     pub key_radius: f32,
     pub key_gap: f32,
     pub key_size: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum PhonePointer {
+    #[default]
+    Touch,
+    Cursor,
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -99,6 +116,7 @@ pub(super) struct Skin {
     pub phone: Vec<usize>,
     pub phone_dock: Vec<usize>,
     pub quick: Vec<usize>,
+    pub widgets: Vec<usize>,
 }
 
 pub(crate) fn number(value: &str, unit: &str, lo: u16, hi: u16) -> Option<u16> {
@@ -119,7 +137,22 @@ impl Style {
             .and_then(|s| s.strip_suffix('}'))
             .ok_or("style.css — :root { … }")?;
         // v1 snapshots written before desktop file preferences stay usable.
-        let mut out = Self {desktop_icon:56.,desktop_gap:8.,key_radius:9.,key_gap:3.,key_size:22.,..Self::default()};
+        let mut out = Self {
+            icon_radius: 0.24,
+            indicator_height: 3.,
+            indicator_width: 0.34,
+            widget_height: 0.24,
+            widget_radius: 34.,
+            widget_opacity: 0.88,
+            phone_label_size: 14.,
+            phone_row_height: 0.16,
+            desktop_icon: 56.,
+            desktop_gap: 8.,
+            key_radius: 9.,
+            key_gap: 3.,
+            key_size: 22.,
+            ..Self::default()
+        };
         let mut optional = 0usize;
         let mut seen = Vec::new();
         for declaration in body.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -181,6 +214,23 @@ impl Style {
                 "--launcher-icon" => out.launcher_icon = px(32, 100)?,
                 "--launcher-radius" => out.launcher_radius = px(0, 56)?,
                 "--launcher-opacity" => out.launcher_opacity = pc(65, 100)?,
+                "--icon-radius" => { out.icon_radius = pc(0, 50)?; optional += 1; }
+                "--phone-pointer" => {
+                    out.phone_pointer = match raw {
+                        "cursor" => PhonePointer::Cursor,
+                        "touch" => PhonePointer::Touch,
+                        "hidden" => PhonePointer::Hidden,
+                        _ => return Err(error()),
+                    };
+                    optional += 1;
+                }
+                "--phone-indicator-height" => { out.indicator_height = px(2, 8)?; optional += 1; }
+                "--phone-indicator-width" => { out.indicator_width = pc(20, 52)?; optional += 1; }
+                "--phone-widget-height" => { out.widget_height = pc(0, 36)?; optional += 1; }
+                "--phone-widget-radius" => { out.widget_radius = px(0, 72)?; optional += 1; }
+                "--phone-widget-opacity" => { out.widget_opacity = pc(50, 100)?; optional += 1; }
+                "--phone-label-size" => { out.phone_label_size = px(11, 19)?; optional += 1; }
+                "--phone-row-height" => { out.phone_row_height = pc(12, 24)?; optional += 1; }
                 "--phone-columns" => out.phone_columns = count(3, 6)?,
                 "--phone-icon" => out.phone_icon = px(44, 112)?,
                 "--phone-dock-radius" => out.phone_dock_radius = px(0, 72)?,
@@ -260,6 +310,16 @@ impl Skin {
         let (dock, launcher, panel, window, phone, phone_dock) =
             (dock?, launcher?, panel?, window?, phone?, phone_dock?);
         let quick = quick?;
+        let widgets = if html.trim_start().starts_with("<nav id=\"phone-widgets\">") {
+            let keys = section(&mut html, "phone-widgets")?;
+            if keys.contains(&"digital") && keys.len() > 1 {
+                return Err("layout.html — digital needs its own row".into());
+            }
+            indices(&keys, &actions::PHONE_WIDGETS)?
+        } else {
+            // Preserve the single large clock in earlier user layouts.
+            indices(&["digital"], &actions::PHONE_WIDGETS)?
+        };
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || dock.first() != Some(&"launcher")
@@ -301,6 +361,7 @@ impl Skin {
             panel: indices(&panel, &actions::PANEL)?,
             window: indices(&window, &actions::WINDOW)?,
             quick: indices(&quick, &actions::QUICK)?,
+            widgets,
         })
     }
 
@@ -468,6 +529,35 @@ mod tests {
     use crate::system::ShellPort;
 
     #[test]
+    fn icon_corners_and_gesture_indicator_are_optional_and_bounded() {
+        let legacy = CSS
+            .lines()
+            .filter(|line| !line.contains("--phone-indicator") && !line.contains("--icon-radius"))
+            .collect::<alloc::vec::Vec<_>>()
+            .join("\n");
+        assert_eq!(Style::parse(&legacy).unwrap(), Style::parse(CSS).unwrap());
+        let custom = CSS
+            .replace("radius: 24%", "radius: 50%")
+            .replace("height: 3px", "height: 2px")
+            .replace("width: 34%", "width: 25%");
+        let style = Style::parse(&custom).unwrap();
+        assert_eq!(style.icon_radius, 0.5);
+        assert_eq!(style.phone_pointer, PhonePointer::Touch);
+        assert!(Style::parse(&CSS.replace("pointer: touch", "pointer: arrow")).is_err());
+        assert_eq!(
+            Style::parse(&CSS.replace("pointer: touch", "pointer: cursor"))
+                .unwrap()
+                .phone_pointer,
+            PhonePointer::Cursor
+        );
+        assert_eq!(style.indicator_height, 2.);
+        assert_eq!(style.indicator_width, 0.25);
+        assert!(Style::parse(&CSS.replace("radius: 24%", "radius: 51%")).is_err());
+        assert!(Style::parse(&CSS.replace("height: 3px", "height: 1px")).is_err());
+        assert!(Style::parse(&CSS.replace("width: 34%", "width: 8%")).is_err());
+    }
+
+    #[test]
     fn desktop_styles_are_additive_and_cannot_replace_required_properties(){
         let legacy=CSS.lines().filter(|s|!s.contains("--desktop-")).collect::<alloc::vec::Vec<_>>().join("\n");
         let stock=Style::parse(CSS).unwrap();
@@ -481,6 +571,29 @@ mod tests {
         assert_eq!(style.desktop_files,DesktopFiles::Folder);
         assert!(Style::parse(&CSS.replace("--dock-gap: 14px;", "")).is_err());
         assert!(Style::parse(&CSS.replace("desktop-icon: 56px","desktop-icon: 2px")).is_err());
+    }
+
+    #[test]
+    fn home_widgets_preserve_v1_and_are_strictly_registered() {
+        let before = HTML.split("<nav id=\"phone-widgets\">").next().unwrap();
+        let legacy = format!("{before}</main>");
+        assert_eq!(Skin::parse(&legacy, CSS).unwrap().widgets, [2]);
+        assert_eq!(Skin::stock().widgets, [0, 1]);
+        let swap = HTML
+            .replace("\"clock\"", "\"tmp\"")
+            .replace("\"calendar\"", "\"clock\"")
+            .replace("\"tmp\"", "\"calendar\"");
+        assert_eq!(Skin::parse(&swap, CSS).unwrap().widgets, [1, 0]);
+        for invalid in ["digital", "exec", "calendar"] {
+            assert!(Skin::parse(&HTML.replace("clock", invalid), CSS).is_err());
+        }
+        assert_eq!(
+            Style::parse(&CSS.replace("height: 24%", "height: 0%"))
+                .unwrap()
+                .widget_height,
+            0.
+        );
+        assert!(Style::parse(&CSS.replace("size: 14px", "size: 22px")).is_err());
     }
 
     #[test]

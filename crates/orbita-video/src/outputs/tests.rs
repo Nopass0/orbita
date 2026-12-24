@@ -331,3 +331,16 @@ fn output_pointers_invert_rotation_origin_scaling_and_black_bars() {
     assert!(mirror.pointer(1., 0.9).is_none());
     assert_eq!(mirror.pointer(0.125, 0.), Some((1200, 50)));
 }
+
+#[test]
+fn portrait_screen_uses_full_extent_without_letterboxing() {
+    let panel = Sink::fixed("Phone", Driver::Virtio, 480, 1040);
+    let layout = Layout::initial(&[panel]).unwrap();
+    assert_eq!(layout.size(), (480, 1040));
+    let map = Blit::new(layout.screens[0], layout.source(0).unwrap()).unwrap();
+    assert_eq!(map.pixels(), 480 * 1040);
+    assert_eq!(map.pointer(0., 0.), Some((0, 0)));
+    assert_eq!(map.pointer(1., 1.), Some((479, 1039)));
+    assert!(Sink::virtio(0, 479, 1040, None).is_none());
+    assert!(Sink::virtio(0, 500, 600, None).is_none());
+}
