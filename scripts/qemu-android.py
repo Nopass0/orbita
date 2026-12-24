@@ -63,7 +63,7 @@ def review(phone, restored):
     home = phone.frame(prefix + "home")
     tap(phone, 404, 477)
     native = phone.frame(prefix + "packages", lambda f: fraction(f, home, CARD) > 0.32)
-    tap(phone, 207, 88)
+    tap(phone, 167, 88)  # Android on both the two- and three-tab layouts.
     apps = phone.frame(prefix + "android", lambda f: fraction(f, native, CARD, 26) > 0.055)
     tap(phone, 155, 194, 2)
     return phone.frame(prefix + "review", lambda f: fraction(f, apps, SHEET) > 0.07)

@@ -1,8 +1,11 @@
 //! Cooperative HTTP client. Each poll advances at most one DNS response,
 //! a single TCP write and one bounded read. The kernel drives TCP separately.
+#[cfg(test)]
+mod cors_tests;
 mod decode;
 mod encoding;
 mod request;
+mod scope;
 #[cfg(test)]
 mod request_tests;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -16,6 +19,7 @@ use decode::Decoder;
 use encoding::{Coding, Inflating};
 use orbita_web::{Address, Post};
 use request::Wire;
+use scope::Scope;
 
 const REQUESTS: usize = 4;
 const REDIRECTS: u8 = 6;
@@ -71,7 +75,7 @@ struct Ready {
 struct Job {
     ticket: u64,
     url: Address,
-    confined: bool,
+    scope: Scope,
     dns: Option<(Ipv4Address, u16)>,
     hops: u8,
     expires: u64,
@@ -231,7 +235,7 @@ impl NetworkStack {
         url: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<u64, &'static str> {
-        self.fetch_with_scope(url, dns, false, None)
+        self.fetch_with_scope(url, dns, Scope::Navigation, None)
     }
 
     /// Fetch a resource on behalf of an untrusted page. Check the request
@@ -270,14 +274,14 @@ impl NetworkStack {
         if !owner.same_origin(&Address::parse(url).ok_or(INVALID_URL)?) {
             return Err("Загрузка ресурса с другого источника заблокирована");
         }
-        self.fetch_with_scope(url, dns, true,post)
+        self.fetch_with_scope(url, dns, Scope::SameOrigin,post)
     }
 
     fn fetch_with_scope(
         &mut self,
         url: &str,
         dns: Option<(Ipv4Address, u16)>,
-        confined: bool,
+        scope: Scope,
         post:Option<Post>,
     ) -> Result<u64, &'static str> {
         if self.fetch.jobs.len() + self.fetch.ready.len() >= REQUESTS {
@@ -285,7 +289,7 @@ impl NetworkStack {
         }
         self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
         let ticket = self.fetch.next;
-        self.begin_fetch(url, dns, ticket, 0, confined, post)?;
+        self.begin_fetch(url, dns, ticket, 0, scope, post)?;
         Ok(ticket)
     }
 
@@ -295,7 +299,7 @@ impl NetworkStack {
         dns: Option<(Ipv4Address, u16)>,
         ticket: u64,
         hops: u8,
-        confined: bool,
+        scope: Scope,
         post:Option<Post>,
     ) -> Result<(), &'static str> {
         let target = parse(url)?;
@@ -312,9 +316,14 @@ impl NetworkStack {
         } else {
             None
         };
-        let request=Wire::new(&target.url,post);
+        let request=if let Some(origin)=scope.cors(){
+            if post.is_some() { return Err(scope::DENIED); }
+            Wire::anonymous(&target.url,origin)
+        }else{Wire::new(&target.url,post)};
+        let decoder=Decoder::with_origin(scope.cors().cloned());
         let port = target.url.port();
         let endpoint = if let Some(address) = target.address {
+            scope.destination(self,address)?;
             self.fetch_connect(address, port)?
         } else {
             self.fetch_resolve(target.url.host(), dns)?
@@ -330,12 +339,12 @@ impl NetworkStack {
             endpoint,
             port,
             url: target.url,
-            confined,
+            scope,
             dns,
             hops,
             request,
             sent: 0,
-            decoder: Decoder::default(),
+            decoder,
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             tls,
         });
@@ -378,6 +387,7 @@ impl NetworkStack {
             }
             let addr = crate::dns::parse_response(id, reply).ok_or("DNS не вернул адрес IPv4")?;
             self.udp_close(udp);
+            job.scope.destination(self,addr)?;
             job.endpoint = self.fetch_connect(addr, job.port)?;
             job.expires = self.tcp_now.saturating_add(IDLE_MS);
         }
@@ -518,11 +528,11 @@ impl NetworkStack {
                     // at the submitted URL. A repeated GET is still a loop.
                     let get=job.request.post.is_some() && matches!(job.decoder.status,301|302|303);
                     let next = redirect(&job.url, location, job.hops,get)?;
-                    if job.confined && !next.same_origin(&job.url) {
+                    if !job.scope.allows_redirect(&job.url,&next) {
                         return Err("Перенаправление ресурса на другой источник заблокировано");
                     }
                     let post=if !get && matches!(job.decoder.status,307|308){job.request.post.take()}else{None};
-                    self.begin_fetch(next.as_str(),job.dns,ticket,job.hops+1,job.confined,post)?;
+                    self.begin_fetch(next.as_str(),job.dns,ticket,job.hops+1,job.scope,post)?;
                     return Ok(FetchProgress::Receiving {
                         received: 0,
                         total: None,

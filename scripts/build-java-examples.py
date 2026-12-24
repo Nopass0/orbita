@@ -37,20 +37,30 @@ def build(output, verify):
         jar = root / "orbit.jar"
         subprocess.run([*archive, "--create", "--file", jar, "--main-class", "demo.Orbit",
                         "--date=2026-01-01T00:00:00Z", "-C", root, "demo/Orbit.class"], check=True)
+        entries = ("checkout/Order", "checkout/Labels", "rates/Price")
+        subprocess.run([*compiler, "-source", "17", "-target", "17", "-g:none", "-Xlint:-options",
+                        "-encoding", "UTF-8", "-d", root,
+                        *(SAMPLES / f"{entry}.java" for entry in entries)], check=True)
+        order = root / "order.jar"
+        files = [arg for entry in entries for arg in ("-C", root, f"{entry}.class")]
+        subprocess.run([*archive, "--create", "--file", order, "--main-class", "checkout.Order",
+                        "--date=2026-01-01T00:00:00Z", *files], check=True)
+        check("Items 3 = 447", "-jar", order)
+        check("Items 7 = 1043", "-jar", order, "7")
         check("Sum = 31", "-cp", root, "Sum")
         check("Total = 31", "-cp", root, "Sum", "Total")
         check("F(10) = 55", "-jar", jar)
         check("F(20) = 6765", "-jar", jar, "20")
         if verify:
-            for filename in ("Sum.class", "orbit.jar"):
+            for filename in ("Sum.class", "orbit.jar", "order.jar"):
                 if (output / filename).read_bytes() != (root / filename).read_bytes():
                     raise RuntimeError(f"{filename} differs. Check the JDK version and source.")
             return
         output.mkdir(parents=True, exist_ok=True)
-        for filename in ("Sum.class", "orbit.jar"):
+        for filename in ("Sum.class", "orbit.jar", "order.jar"):
             if (output / filename).exists():
                 raise FileExistsError(f"Choose a new destination for {filename}.")
-        for filename in ("Sum.class", "orbit.jar"):
+        for filename in ("Sum.class", "orbit.jar", "order.jar"):
             shutil.copyfile(root / filename, output / filename)
 
 

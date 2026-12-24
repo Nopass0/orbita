@@ -101,6 +101,10 @@ impl Monitors {
         self.live.size()
     }
 
+    pub(super) fn tablet_output(&self, panel: Option<u8>) -> Option<u8> {
+        self.live.tablet_output(panel)
+    }
+
     pub(super) fn project(&self, id: u8, x: f32, y: f32) -> Option<Vec2> {
         let target = self.buffers.iter().find(|b| b.screen.id == id)?;
         let (u, v) = target.map.pointer(x, y)?;

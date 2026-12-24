@@ -2,7 +2,7 @@
 //! can only target instruction boundaries, never operands or another method.
 use super::{
     Error, Result,
-    class::{BUILDER, Body, Class, Constant, Reader, Signature, Type},
+    class::{BUILDER, Body, Class, Constant, Reader, Signature, Symbols, Type},
 };
 use Error::Class as Bad;
 use alloc::vec::Vec;
@@ -53,16 +53,11 @@ pub(super) enum Op<'a> {
     Return(u8),
 }
 
-fn method<'a>(class: &Class<'a>, op: u8, index: u16) -> Result<Call<'a>> {
+fn method<'a>(class: &Class<'a>, symbols: &Symbols<'a>, op: u8, index: u16) -> Result<Call<'a>> {
     use Call::*;
     let (owner, name, desc) = class.pool.member(index, 10)?;
-    if owner == class.name && op == 0xb8 {
-        let id = class
-            .methods
-            .iter()
-            .position(|m| m.name == name && m.descriptor == desc)
-            .ok_or(Bad)?;
-        return Ok(Local(id));
+    if op == 0xb8 && !owner.starts_with("java/") {
+        return Ok(Local(symbols.resolve(class.name, owner, name, desc)?));
     }
     Ok(match (op, owner, name, desc) {
         (0xb6, "java/io/PrintStream", "println", "()V") => Print(None, true),
@@ -175,6 +170,7 @@ impl BranchTable {
 pub(super) fn decode<'a>(
     class: &Class<'a>,
     body: &Body<'a>,
+    symbols: &Symbols<'a>,
 ) -> Result<(Vec<Op<'a>>, Vec<BranchTable>)> {
     use Op::*;
     let local = |index: u8| -> Result<usize> {
@@ -258,7 +254,7 @@ pub(super) fn decode<'a>(
                 }
                 Stream
             }
-            0xb6..=0xb8 => Invoke(method(class, code, r.short()?)?),
+            0xb6..=0xb8 => Invoke(method(class, symbols, code, r.short()?)?),
             0xba => {
                 let index = r.short()?;
                 if r.short()? != 0 {
@@ -319,6 +315,7 @@ mod tests {
         let class = Class {
             pool: Pool::empty(),
             name: "Test",
+            public: true,
             methods: vec![],
             recipes: vec![],
         };
@@ -326,6 +323,7 @@ mod tests {
             Body {
                 bytes,
                 name: "test",
+                access: 9,
                 descriptor: "()V",
                 stack: 1,
                 locals: 0,
@@ -336,14 +334,17 @@ mod tests {
                 },
             }
         }
-        assert!(decode(&class, &body(&[0xa7, 0, 3, 0xb1])).is_ok());
+        assert!(decode(&class, &body(&[0xa7, 0, 3, 0xb1]), &Symbols::default()).is_ok());
         for code in [
             [0xa7, 0, 1, 0xb1],
             [0xa7, 0, 4, 0xb1],
             [0xa7, 255, 255, 0xb1],
             [0x15, 0, 0, 0xb1],
         ] {
-            assert!(matches!(decode(&class, &body(&code)), Err(Bad)))
+            assert!(matches!(
+                decode(&class, &body(&code), &Symbols::default()),
+                Err(Bad)
+            ))
         }
     }
 }

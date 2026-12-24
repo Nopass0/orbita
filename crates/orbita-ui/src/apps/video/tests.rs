@@ -460,7 +460,7 @@ fn quicktime_track_indexes_original_jpegs_and_rejects_bad_ranges() {
 #[test]
 fn user_files_with_mov_mp4_or_m4v_open_in_video() {
     use crate::apps::{AppKind, Request};
-    for ext in ["mOv", "Mp4", "m4V", "Avi"] {
+    for ext in ["mOv", "Mp4", "m4V", "Avi", "wEbM"] {
         let path = alloc::format!("/home/user/my film.{ext}");
         let mut requests = Vec::new();
         crate::apps::explorer::open_document(path.clone(), &mut requests);

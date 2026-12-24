@@ -26,6 +26,8 @@
   --gallery-thumb: 180px;
   --library-sidebar: 184px;
   --phone-columns: 3;
+  --landscape-columns: 7;
+  --landscape-tabs: header;
   --media-radius: 12px;
   --library-captions: on;
   --library-opacity: 79%;
@@ -35,7 +37,9 @@
   --gallery-gap: 12px;
   --slide-duration: 4s;
   --camera-shutter: 74px;
+  --camera-landscape: right;
   --camera-corner: 24px;
+  --camera-target: 60px;
   --camera-margin: 16px;
   --camera-glass: 58%;
   --camera-ambient: 27%;

@@ -344,3 +344,19 @@ fn portrait_screen_uses_full_extent_without_letterboxing() {
     assert!(Sink::virtio(0, 479, 1040, None).is_none());
     assert!(Sink::virtio(0, 500, 600, None).is_none());
 }
+
+#[test]
+fn unnamed_tablet_uses_the_phones_inverse_rotation_but_keeps_a_global_multihead_axis() {
+    let dual = Layout::initial(&pair()).unwrap();
+    assert_eq!(dual.tablet_output(None), None);
+    assert_eq!(dual.tablet_output(Some(3)), Some(3));
+    assert_eq!(Layout::default().tablet_output(None), None);
+    let mut l = Layout::initial(&[Sink::fixed("Phone", Driver::Virtio, 480, 1040)]).unwrap();
+    assert_eq!(l.tablet_output(Some(3)), Some(3));
+    let id = l.tablet_output(None).unwrap();
+    for (angle, x, y) in [(90, 400.5, 79.5), (270, 79.5, 960.5)] {
+        l.screens[0].rotation = angle;
+        let b = Blit::new(l.screen(id).unwrap(), l.source(id).unwrap()).unwrap();
+        assert_eq!(b.pointer(x / 480., y / 1040.), Some((79, 79)));
+    }
+}

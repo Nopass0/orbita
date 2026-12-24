@@ -15,7 +15,7 @@ mod completion;
 pub(crate) mod design;
 mod find;
 mod history;
-mod java;
+mod program;
 mod search;
 mod selection;
 mod tabs;
@@ -138,7 +138,7 @@ pub struct Session {
     pub input: TextEdit,
     owner: Option<u64>,
     pub(crate) installing: Option<u8>,
-    java: Option<java::Job>,
+    program: Option<program::Job>,
     history: History,
     search: Option<HistorySearch>,
     search_enter_held: bool,
@@ -231,7 +231,7 @@ impl Session {
             input: TextEdit::default(),
             owner: None,
             installing: None,
-            java: None,
+            program: None,
             history: History::default(),
             search: None,
             search_enter_held: false,
@@ -362,10 +362,10 @@ impl Session {
         requests: &mut Vec<Request>,
         icons: Option<&super::icon_pack::Icons>,
     ) {
-        if trimmed.is_empty() || self.java.is_some() {
+        if trimmed.is_empty() || self.program.is_some() {
             return;
         }
-        if trimmed.starts_with("java ") && self.begin_java(cx_sys, settings.language, trimmed) {
+        if self.begin_program(cx_sys, settings.language, trimmed) {
             return;
         }
         // Команды оболочки рабочего стола.
@@ -384,13 +384,13 @@ impl Session {
         // Both the interactive terminal and sh scripts accept the ui prefix
         // for settings. Never reinterpret arbitrary UI text as an app launch.
         let trimmed = prefixed.filter(|s| matches!(
-            s.split_ascii_whitespace().next(), Some("center" | "developer")
+            s.split_ascii_whitespace().next(), Some("center" | "developer" | "sensors")
         )).unwrap_or(trimmed);
         let mut parts = trimmed.splitn(2, ' ');
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
         match cmd {
-            "battery" | "sim" | "airplane" | "call" => {
+            "battery" | "sim" | "airplane" | "call" | "sensors" => {
                 requests.push(Request::Devices(self.owner, trimmed.into()));
                 return;
             }
@@ -484,7 +484,7 @@ impl Session {
                     "shell edit" => requests.push(Request::ShellDesign(super::ShellDesign::Edit)),
                     "shell reload" => requests.push(Request::ShellDesign(super::ShellDesign::Reload)),
                     "shell reset" => requests.push(Request::ShellDesign(super::ShellDesign::Reset)),
-                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files|calculator|editor|terminal|browser|video|photos|phone edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
+                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files|packages|calculator|editor|terminal|browser|video|photos|phone|monitor edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
                 }
                 return;
             }

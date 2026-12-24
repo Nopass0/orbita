@@ -17,6 +17,8 @@ pub(crate) struct Design {
     pub(in crate::apps) camera: crate::apps::camera::Design,
     pub(super) sidebar: f32,
     pub(super) columns: usize,
+    pub(super) landscape_columns: usize,
+    pub(super) landscape_header: bool,
     pub(super) media_radius: f32,
     pub(super) captions: bool,
     pub(super) lift: f32,
@@ -73,6 +75,13 @@ impl Design {
             } else {
                 4
             },
+            landscape_columns: if style.has("--landscape-columns") {
+                style.count("--landscape-columns", 4, 12)?
+            } else {
+                7
+            },
+            landscape_header: !style.has("--landscape-tabs")
+                || style.choice("--landscape-tabs", &["header", "bottom"])? == 0,
             media_radius: if style.has("--media-radius") {
                 style.px("--media-radius", 0, 30)?
             } else {

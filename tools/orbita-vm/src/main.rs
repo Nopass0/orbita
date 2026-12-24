@@ -1,13 +1,15 @@
 //! Host planner, bounded image, and explicit QEMU reference launcher.
 
 mod camera;
+mod endpoint;
+mod sensors;
 mod devices;
 mod reference;
 
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]]";
+const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -124,10 +126,10 @@ fn run_text(args: &[String]) -> Result<(), String> {
         }
         [cmd, rest @ ..] if cmd == "modem" => {
             let (profile, other) = devices::Profile::parse(rest, true)?;
-            if !other.is_empty() || profile.usb_debug || rest.iter().any(|arg|arg=="--devices") {
+            if !other.is_empty() || profile.usb_debug || profile.sensors.is_some() || rest.iter().any(|arg|arg=="--devices") {
                 return Err("modem accepts only device configuration flags".into());
             }
-            devices::run(profile, std::io::stdin().lock(), std::io::stdout()).map_err(|e|e.to_string())
+            devices::run(profile, std::io::stdin().lock(), std::io::stdout(), None).map_err(|e|e.to_string())
         }
         [cmd] if cmd == "--help" || cmd == "-h" => {
             println!("{USAGE}");

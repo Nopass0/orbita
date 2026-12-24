@@ -49,6 +49,8 @@ pub(super) struct Document {
     pub tree: Tree,
     pub boxes: Vec<Element>,
     pub view: Viewport,
+    pub geometry_revision: u32,
+    pub animations: BTreeMap<u32, Vec<super::css::animation::Track>>,
     sheet: Sheet,
     stale: bool,
     pub styles: BTreeMap<u32, String>,
@@ -88,6 +90,10 @@ impl Document {
         self.stale = true;
     }
 
+    pub fn invalidate_media(&mut self) {
+        self.stale = true;
+    }
+
     pub fn resize_media(&mut self, key: u32, size: (usize, usize)) {
         if self.sizes.insert(key, size) != Some(size) {
             self.stale = true;
@@ -108,6 +114,7 @@ impl Document {
             && !(self.sheet.responsive
                 && (old.width != next.width
                     || old.height != next.height
+                    || old.ratio != next.ratio
                     || old.dark != next.dark
                     || old.coarse != next.coarse
                     || old.reduced_motion != next.reduced_motion))
@@ -119,13 +126,16 @@ impl Document {
         self.spans.clear();
         self.boxes.clear();
         self.links.clear();
+        self.animations.clear();
         let mut out = Output {
             spans: &mut self.spans,
+            animations: &mut self.animations,
             links: &mut self.links,
             boxes: &mut self.boxes,
         };
         out.build(&self.tree, &self.sheet, &self.sizes, next)?;
         self.stale = false;
+        self.geometry_revision = self.geometry_revision.wrapping_add(1);
         Ok(true)
     }
 }
@@ -141,6 +151,7 @@ struct Frame {
 
 struct Output<'a> {
     spans: &'a mut Vec<Span>,
+    animations: &'a mut BTreeMap<u32, Vec<super::css::animation::Track>>,
     links: &'a mut Vec<String>,
     boxes: &'a mut Vec<Element>,
 }
@@ -312,7 +323,7 @@ impl Output<'_> {
             }
             let disabled = style.disabled || stack.last().is_some_and(|f| f.disabled);
             let mut kind = match n.tag.as_str() {
-                "img" => Kind::Image,
+                "img" | "svg" => Kind::Image,
                 "video" => Kind::Video,
                 "input" | "select" | "textarea" => Kind::Field,
                 "button" => Kind::Label,
@@ -348,6 +359,12 @@ impl Output<'_> {
                 intrinsic(n, &mut style.layout, sizes.get(&n.key).copied());
             }
             if own {
+                if self.animations.len() < 256 {
+                    let tracks = css.animations(&style, inherited, root);
+                    if !tracks.is_empty() {
+                        self.animations.insert(n.key, tracks);
+                    }
+                }
                 self.drop_space(parent);
             }
             let element = if own {

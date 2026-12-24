@@ -1,11 +1,11 @@
 //! Big-endian class-file reader. All references resolve inside the immutable
-//! class file. No dynamic linking, class loading or reflection is available.
+//! class group. No dynamic linking, class loading or reflection is available.
 use super::{
     Error, MAX_CLASS, Result,
     code::{self, Op},
 };
 use Error::Class as Bad;
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 
 pub(super) const MAX_LOCALS: usize = 64;
 pub(super) const MAX_STACK: usize = 64;
@@ -231,11 +231,14 @@ pub(super) struct Method<'a> {
     pub tables: Vec<code::BranchTable>,
 }
 pub(super) struct Program<'a> {
+    pub name: &'a str,
+    pub classes: usize,
     pub main: usize,
     pub methods: Vec<Method<'a>>,
 }
 
 pub(super) struct Body<'a> {
+    pub access: u16,
     pub name: &'a str,
     pub descriptor: &'a str,
     pub signature: Signature,
@@ -245,6 +248,7 @@ pub(super) struct Body<'a> {
 }
 
 pub(super) struct Class<'a> {
+    pub public: bool,
     pub pool: Pool<'a>,
     pub name: &'a str,
     pub methods: Vec<Body<'a>>,
@@ -284,7 +288,7 @@ fn recipes<'a>(pool: &Pool<'a>, data: Option<&'a [u8]>) -> Result<Vec<&'a str>> 
     Ok(recipes)
 }
 
-pub(super) fn parse<'a>(bytes: &'a [u8], expected: Option<&str>) -> Result<Program<'a>> {
+fn read<'a>(bytes: &'a [u8], expected: Option<&str>) -> Result<Class<'a>> {
     if bytes.len() > MAX_CLASS {
         return Err(Error::Limit);
     }
@@ -302,6 +306,8 @@ pub(super) fn parse<'a>(bytes: &'a [u8], expected: Option<&str>) -> Result<Progr
     if !super::jar::class_name(name, '/')
         || name.starts_with("java/")
         || name.starts_with("javax/")
+        || name.starts_with("jdk/")
+        || name.starts_with("sun/")
         || parent != "java/lang/Object"
         || access & !0x1031 != 0
         || r.short()? != 0
@@ -312,7 +318,6 @@ pub(super) fn parse<'a>(bytes: &'a [u8], expected: Option<&str>) -> Result<Progr
     if expected.is_some_and(|n| n != name) {
         return Err(Error::Main);
     }
-    let mut main = None;
     let mut constructor = false;
     let mut methods: Vec<Body> = Vec::new();
     let mut total = 0;
@@ -320,7 +325,12 @@ pub(super) fn parse<'a>(bytes: &'a [u8], expected: Option<&str>) -> Result<Progr
         let flags = r.short()?;
         let name = pool.utf(r.short()?)?;
         let descriptor = pool.utf(r.short()?)?;
-        if flags & !0x109f != 0 || name.is_empty() || name.len() > 128 || descriptor.len() > 256 {
+        if flags & !0x109f != 0
+            || !matches!(flags & 7, 0 | 1 | 2 | 4)
+            || name.is_empty()
+            || name.len() > 128
+            || descriptor.len() > 256
+        {
             return Err(Error::Unsupported);
         }
         let signature = Signature::parse(descriptor)?;
@@ -371,10 +381,8 @@ pub(super) fn parse<'a>(bytes: &'a [u8], expected: Option<&str>) -> Result<Progr
         {
             return Err(Bad);
         }
-        if flags & 7 == 1 && name == "main" && descriptor == "([Ljava/lang/String;)V" {
-            main = Some(methods.len())
-        }
         methods.push(Body {
+            access: flags,
             name,
             descriptor,
             signature,
@@ -385,25 +393,159 @@ pub(super) fn parse<'a>(bytes: &'a [u8], expected: Option<&str>) -> Result<Progr
     }
     let recipes = recipes(&pool, pool.attributes(&mut r, "BootstrapMethods")?)?;
     r.done()?;
-    let class = Class {
+    Ok(Class {
+        public: access & 1 != 0,
         pool,
         name,
         methods,
         recipes,
-    };
-    let mut methods = Vec::with_capacity(class.methods.len());
-    for m in &class.methods {
-        let (instructions, tables) = code::decode(&class, m)?;
-        methods.push(Method {
-            signature: m.signature,
-            locals: m.locals,
-            stack: m.stack,
-            instructions,
-            tables,
-        });
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Symbols<'a>(BTreeMap<(&'a str, &'a str, &'a str), (usize, bool, u16)>);
+
+impl<'a> Symbols<'a> {
+    pub fn resolve(
+        &self,
+        caller: &str,
+        owner: &'a str,
+        name: &'a str,
+        desc: &'a str,
+    ) -> Result<usize> {
+        let &(id, public, flags) = self.0.get(&(owner, name, desc)).ok_or(Error::Unsupported)?;
+        if caller != owner {
+            fn package(name: &str) -> Option<&str> {
+                name.rsplit_once('/').map(|(pkg, _)| pkg)
+            }
+            let other = package(caller) != package(owner);
+            if flags & 2 != 0 || other && (!public || flags & 1 == 0) {
+                return Err(Error::Unsupported);
+            }
+        }
+        Ok(id)
+    }
+}
+
+// Resolve every call before invoking main. The program is immutable once
+// linked, so the execution loop still indexes one flat method vector.
+fn link<'a>(classes: &[Class<'a>], primary: &str) -> Result<Program<'a>> {
+    let mut symbols = Symbols::default();
+    let mut code_bytes = 0usize;
+    let mut main = None;
+    for (i, class) in classes.iter().enumerate() {
+        if classes[..i].iter().any(|c| c.name == class.name) {
+            return Err(Bad);
+        }
+        for body in &class.methods {
+            let id = symbols.0.len();
+            code_bytes += body.bytes.len();
+            if id >= 64 || code_bytes > 16384 {
+                return Err(Error::Limit);
+            }
+            if class.name == primary
+                && body.access & 7 == 1
+                && body.name == "main"
+                && body.descriptor == "([Ljava/lang/String;)V"
+            {
+                main = Some((id, class.name))
+            }
+            let key = (class.name, body.name, body.descriptor);
+            if symbols
+                .0
+                .insert(key, (id, class.public, body.access))
+                .is_some()
+            {
+                return Err(Bad);
+            }
+        }
+    }
+    let (main, name) = main.ok_or(Error::Main)?;
+    let mut methods = Vec::with_capacity(symbols.0.len());
+    let mut literals = BTreeMap::new();
+    for class in classes {
+        for m in &class.methods {
+            let (mut instructions, tables) = code::decode(class, m, &symbols)?;
+            // Class-local constant-pool indices are not globally unique.
+            // Intern by value so reference equality holds across classes.
+            for op in &mut instructions {
+                if let Op::Text(id, text) = op {
+                    let next = u16::try_from(literals.len()).map_err(|_| Error::Limit)?;
+                    *id = *literals.entry(*text).or_insert(next)
+                }
+            }
+            methods.push(Method {
+                signature: m.signature,
+                locals: m.locals,
+                stack: m.stack,
+                instructions,
+                tables,
+            });
+        }
     }
     Ok(Program {
-        main: main.ok_or(Error::Main)?,
+        main,
+        name,
+        classes: classes.len(),
         methods,
     })
+}
+
+pub(super) fn parse<'a>(bytes: &'a [u8], expected: Option<&str>) -> Result<Program<'a>> {
+    let class = read(bytes, expected)?;
+    let name = class.name;
+    link(&[class], name)
+}
+
+pub(super) fn archive<'a>(
+    data: &'a super::jar::Archive,
+    signal: &super::Cancellation,
+) -> Result<Program<'a>> {
+    let mut classes = Vec::with_capacity(data.classes.len());
+    let mut constants = 0;
+    for (name, bytes) in &data.classes {
+        signal.check()?;
+        let class = read(bytes, Some(name))?;
+        constants += class.pool.0.len();
+        if constants > 2048 {
+            return Err(Error::Limit);
+        }
+        classes.push(class);
+    }
+    signal.check()?;
+    link(&classes, &data.main)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn java_methods_respect_class_package_and_private_access() {
+        let mut table = Symbols::default();
+        for (name, visible, flags) in [
+            ("private", true, 2),
+            ("package", true, 0),
+            ("protected", true, 4),
+            ("public", true, 1),
+            ("hidden", false, 1),
+        ] {
+            table
+                .0
+                .insert(("p/Owner", name, "()I"), (2, visible, flags));
+            assert_eq!(table.resolve("p/Owner", "p/Owner", name, "()I"), Ok(2));
+            assert_eq!(
+                table.resolve("p/Other", "p/Owner", name, "()I").is_ok(),
+                name != "private"
+            );
+            assert_eq!(
+                table.resolve("q/Other", "p/Owner", name, "()I").is_ok(),
+                name == "public"
+            );
+        }
+        assert!(
+            table
+                .resolve("p/Owner", "p/Owner", "public", "(I)I")
+                .is_err()
+        );
+    }
 }

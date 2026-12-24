@@ -40,18 +40,26 @@ pub(super) fn patches(frame: &Frame, dirty: Rect) -> impl Iterator<Item = (Rect,
             if ![l, t, r, b, radius].into_iter().all(|v| v.abs() <= 65536.) || radius < 0. {
                 continue;
             }
-            // Clip edges are rounded to integer pixels at blit time. For
-            // rounded clipping, stay inside both the straight horizontal
-            // strip and the full-opacity part of its coverage ramp.
+            // Pick the largest fully covered strip *within this worker's
+            // rows*. In the centre of a rounded frame that is a horizontal
+            // strip. At its top and bottom the previously skipped vertical
+            // strip avoids re-composing the background below every pixel
+            // between the corners. Keep one pixel for antialiasing.
             let border = if radius > 0. { 1. } else { 0. };
-            let left = (x as f32).max(math::ceil(l + border));
-            let right = ((x + w) as f32).min(math::floor(r - border));
-            let top = (y as f32).max(math::ceil(t + radius + border));
-            let bottom = ((y + h) as f32).min(math::floor(b - radius - border));
-            if left >= right || top >= bottom {
-                continue;
+            let area = |dx: f32, dy: f32| {
+                let left = (x as f32).max(math::ceil(l + dx + border));
+                let right = ((x + w) as f32).min(math::floor(r - dx - border));
+                let top = (y as f32).max(math::ceil(t + dy + border));
+                let bottom = ((y + h) as f32).min(math::floor(b - dy - border));
+                dirty.intersect(&Rect::new(left, top, right - left, bottom - top))
+            };
+            let mut visible = area(0., radius);
+            if radius > 0. && visible.h < dirty.h {
+                let vertical = area(radius, 0.);
+                if vertical.w >= 96. && vertical.w * vertical.h > visible.w * visible.h {
+                    visible = vertical;
+                }
             }
-            let visible = dirty.intersect(&Rect::new(left, top, right - left, bottom - top));
             if visible.w < 96. || visible.w * visible.h < 2048. {
                 continue;
             }
@@ -173,6 +181,23 @@ mod tests {
                     reference[at]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn rounded_edge_workers_skip_opaque_centre_but_preserve_the_corners() {
+        let mut painter = Painter::new();
+        scene(&mut painter, 1., 17.65, 14., 1);
+        let frame = painter.frame();
+        for top in [46., 490.] {
+            let dirty = Rect::new(41., top, 814., 12.);
+            let mut tiles = patches(frame, dirty);
+            let (centre, stream) = tiles.next().unwrap();
+            assert!(stream.is_some());
+            assert_eq!(centre.x, 62.);
+            assert_eq!(centre.right(), 832.);
+            assert_eq!(centre.h, 11.);
+            assert!(tiles.all(|(_, stream)| stream.is_none()));
         }
     }
 

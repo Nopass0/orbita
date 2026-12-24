@@ -8,6 +8,7 @@ pub(super) struct PlatformDevices {
     serial: Option<Serial>,
     camera: camera::State,
     boot: Option<Battery>,
+    sensors: (Option<Port>, orbita_mobile::sensors::Hub),
     attached: Option<(Port, Modem)>,
     previous: Devices,
 }
@@ -18,6 +19,7 @@ impl PlatformDevices {
             serial,
             camera: camera::State::default(),
             boot,
+            sensors: Default::default(),
             attached: None,
             previous: Devices::default(),
         }
@@ -41,9 +43,24 @@ impl PlatformDevices {
                 modem.poll(ms, |data| bus.try_send(*port, data));
                 data = modem.devices();
             }
+            let (attached, hub) = &mut self.sensors;
+            let sensor_port = bus.port(Service::Sensors);
+            if sensor_port != *attached {
+                hub.detach();
+                *attached = sensor_port;
+                orbita_std::println!("Orbita OS: sensor port connected={}", attached.is_some());
+            }
+            if let Some(port) = sensor_port {
+                bus.read(port, |part| hub.input(ms, part));
+                data.sensors = hub.poll(ms, |frame| bus.try_send(port, frame));
+            }
         }
         data.battery = data.battery.or(self.boot);
         if self.previous != data {
+            if self.previous.sensors.is_some() != data.sensors.is_some() {
+                // Never emit locations or motion traces on the kernel console.
+                orbita_std::println!("Orbita OS: sensor samples available={}", data.sensors.is_some());
+            }
             if self.previous.battery != data.battery {
                 orbita_std::println!("Orbita OS: battery {:?}", data.battery);
             }

@@ -162,6 +162,7 @@ impl Video {
             timeline: Some(timeline.into()),
             avc: Some(Arc::new(avc)),
             audio: None,
+            webm: None,
         };
         Ok((movie, first + self.first.ok_or(Error::Format)?))
     }

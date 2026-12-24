@@ -80,6 +80,7 @@ mod tests {
                 ..Default::default()
             }),
             battery: None,
+            sensors: None,
         }
     }
 

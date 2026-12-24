@@ -138,6 +138,10 @@ pub struct Frame {
     pub background_fraction: Option<u16>,
     /// Do not reuse a previous desktop's image while a new user is signing in.
     pub fresh_background: bool,
+    /// Exclusive end of the phone home screen when covered by a pull-down.
+    /// Only the launcher may mark this boundary. Never include an application,
+    /// a notification, an account or a lock surface.
+    pub home_end: Option<usize>,
     /// Ordered bitmap replacements for dynamic instances.
     pub previews: alloc::vec::Vec<PreviewDraw>,
     /// Все примитивы кадра в порядке отрисовки.
@@ -162,6 +166,7 @@ impl Frame {
         self.bitmap_background = None;
         self.background_fraction = None;
         self.fresh_background = false;
+        self.home_end = None;
         self.instances.clear();
         self.previews.clear();
         self.batches.clear();

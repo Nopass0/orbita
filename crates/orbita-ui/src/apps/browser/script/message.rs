@@ -67,8 +67,36 @@ impl Change {
             return Err(Fault::Message);
         }
         let json: Value = serde_json::from_str(source).map_err(|_| Fault::Message)?;
-        let [nodes, fields, requests, delay, prevented, go, focus, errors] = list(&json, 8)? else {
+        let [
+            nodes,
+            fields,
+            requests,
+            delay,
+            prevented,
+            go,
+            focus,
+            errors,
+            extra @ ..,
+        ] = list(&json, 9)?
+        else {
             return Err(Fault::Message);
+        };
+        let (watch_geometry, scroll) = if let [state] = extra {
+            let [watch, y] = list(state, 2)? else {
+                return Err(Fault::Message);
+            };
+            let scroll = if y.is_null() {
+                None
+            } else {
+                let y = key(y)?;
+                if y > 10_000_000 {
+                    return Err(Fault::Message);
+                }
+                Some(y)
+            };
+            (watch.as_bool().ok_or(Fault::Message)?, scroll)
+        } else {
+            (false, None)
         };
         let tree = if nodes.is_null() {
             None
@@ -153,6 +181,8 @@ impl Change {
             go
         };
         Ok(Self {
+            watch_geometry,
+            scroll,
             routes,
             tree,
             values,
@@ -191,6 +221,10 @@ mod tests {
             "[null,[],[],1,false,null,-1,1]",
             "[[],[],[],null,false,null,null,0]",
             "[null,[],[],1,false,null,0,1,0]",
+            "[null,[],[],1,false,null,0,1,[null,10]]",
+            "[null,[],[],1,false,null,0,1,[true,-1]]",
+            "[null,[],[],1,false,null,0,1,[true,10000001]]",
+            "[null,[],[],1,false,null,0,1,[true,0,1]]",
             "[null,[],[[-1,\"a\"]],1,false,null,0,1]",
         ] {
             assert!(Change::decode(bad).is_err());

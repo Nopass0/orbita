@@ -111,6 +111,7 @@ struct Tab {
     downloads: Vec<String>,
     panel: Panel,
     scroll: f32,
+    visible_scroll: f32,
     list_scroll: f32,
     source: Option<Source>,
     document: Document,
@@ -161,6 +162,7 @@ impl Tab {
             downloads: Vec::new(),
             panel: Panel::Page,
             scroll: 0.,
+            visible_scroll: 0.,
             list_scroll: 0.,
             source: None,
             document: Document::default(),
@@ -234,6 +236,7 @@ impl Tab {
         self.redirects = 0;
         self.retune = None;
         self.scroll = 0.;
+        self.visible_scroll = 0.;
         self.panel = Panel::Page;
         self.find = None;
         self.problem = None;
@@ -420,11 +423,18 @@ impl Tab {
             } else if !preview && self.problem.is_none() {
                 // Restyling and media changes must not replay script-side
                 // requests or throw away a partially filled form.
-                if !self.prefs.scripts {
+                let mut allowed = self.prefs;
+                if previous.external && !self.prefs.external && self.resources.foreign_scripts {
+                    // A realm containing foreign code cannot be partially
+                    // revoked. Keep its rendered document without replaying
+                    // scripts or sending another form when the setting changes.
+                    allowed.scripts = false;
+                }
+                if !allowed.scripts {
                     self.session = Default::default();
                 }
                 let url = &self.history[self.current];
-                self.resources.restrict(sys, self.prefs);
+                self.resources.restrict(sys, allowed);
                 self.resources.scan(&mut self.document, url, self.prefs);
                 self.document.restyle(self.prefs.css);
                 self.layout = Default::default();
@@ -457,7 +467,7 @@ impl Tab {
             layout: &self.layout,
             url,
             lang: self.language,
-            scroll: self.scroll,
+            scroll: self.visible_scroll,
             zoom: self.prefs.zoom,
         };
         match self.session.poll(sys, &mut self.resources, page) {
@@ -482,6 +492,11 @@ impl Tab {
                     self.resources.fetch(sys, url, request);
                 }
                 self.script_routes(change.routes);
+                if let Some(y) = change.scroll {
+                    // Only the document's own vertical viewport is affected.
+                    // The native scroll widget applies the current content bound.
+                    self.scroll = y as f32 * f32::from(self.prefs.zoom) / 100.;
+                }
                 if let Some(go) = change.redirect
                     && self.redirects < 4
                     && let Some(target) = resources::same_origin(self.url(), &go)

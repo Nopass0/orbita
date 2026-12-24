@@ -484,6 +484,7 @@ impl Tab {
         let view = super::css::Viewport {
             width: width / scale,
             height: viewport.h / scale,
+            ratio: (ui.input.scale * scale).clamp(0.1, 8.),
             dark: t.mode == crate::tokens::ThemeMode::Dark,
             coarse: ui.touch,
             reduced_motion: !ui.look.animations,
@@ -491,6 +492,13 @@ impl Tab {
             focus: self.forms.focus,
             active: self.forms.active,
         };
+        self.resources.viewport(
+            cx.sys,
+            &mut self.document,
+            &self.history[self.current],
+            self.prefs,
+            view,
+        );
         match self.document.prepare(view) {
             Ok(true) => self.layout = super::Layout::default(),
             Ok(false) => {}
@@ -558,6 +566,7 @@ impl Tab {
             self.layout.height,
             &mut self.scroll,
         );
+        self.visible_scroll = offset;
         ui.push_clip(viewport.inset_xy(-8., 0.), 0.);
         self.layout.draw(
             cx,

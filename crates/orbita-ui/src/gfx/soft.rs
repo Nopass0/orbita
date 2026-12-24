@@ -14,6 +14,7 @@
 
 extern crate alloc;
 mod lens;
+mod home;
 
 mod layers;
 mod media;
@@ -697,6 +698,7 @@ pub struct SoftRenderer {
     /// кадрами, чтобы не аллоцировать HashMap заново каждый раз.
     scratch: HashMap<u64, (u32, Rect)>,
     raster: RasterScratch,
+    home: Option<home::Surface>,
     cache_key: u32,
     cache: Vec<u32>,
     wall_fade: super::dissolve::Dissolve,
@@ -757,6 +759,7 @@ impl SoftRenderer {
             scratch_order: Vec::new(),
             scratch: HashMap::new(),
             raster: RasterScratch::default(),
+            home: None,
             cache_key: 0,
             cache: Vec::new(),
             wall_fade: Default::default(),
@@ -919,6 +922,7 @@ impl SoftRenderer {
             let e = cur.entry(h).or_insert((0, inst_bounds(inst)));
             e.0 += 1;
         }
+        self.prepare_home(frame, atlas, cached_batch, &order);
         let mut damage: Vec<Rect> = Vec::new();
         if self.force_full {
             damage.push(screen);
@@ -997,6 +1001,14 @@ impl SoftRenderer {
         stride: usize,
         scratch: &mut RasterScratch,
     ) {
+        self.compose_prefix(frame, atlas, damage, start, pixels, stride, scratch, frame.instances.len());
+    }
+
+    fn compose_prefix(
+        &self, frame: &Frame, atlas: &Atlas, damage: &[Rect],
+        start: usize, pixels: &mut [u32], stride: usize,
+        scratch: &mut RasterScratch, end: usize,
+    ) {
         assert_eq!((frame.width, frame.height), (self.width, self.height));
         assert!(stride >= self.width as usize);
         if stride == 0 || start >= self.height as usize || damage.is_empty() {
@@ -1016,10 +1028,16 @@ impl SoftRenderer {
             .iter()
             .find(|b| b.cache_key != 0)
             .map(|b| (b.start as usize, b.end as usize));
-        let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
+        let (base, generation, background, blurred) = if let Some(home) = &self.home {
+            (home.end, home.generation, &home.pixels, &home.blur)
+        } else {
+            (0, self.background_generation, &self.cache, &self.blur)
+        };
+        let covers = &self.covers[self.covers.partition_point(|&k| k < base)..self.covers.partition_point(|&k| k < end)];
+        let blur = (blurred.as_slice(), self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
-        let sheet = layers::Sheet::find(frame, &self.covers, self.background_generation, cached_batch);
+        let sheet = layers::Sheet::find(frame, covers, generation, cached_batch);
         for (d, stream) in damage.iter()
             .flat_map(|dirty| layers::Sheet::divide(sheet, dirty.intersect(&rows)))
             .filter(|r| !r.is_empty())
@@ -1030,7 +1048,7 @@ impl SoftRenderer {
             }
             let (x0, y0) = (d.x as u32, d.y as u32);
             let (x1, y1) = ((d.right() as u32).min(self.width), (d.bottom() as u32).min(self.height));
-            let mut first = 0;
+            let mut first = base;
             let mut save = None;
             if let Some(sheet) = sheet
                 && d.bottom() <= sheet.bottom
@@ -1046,9 +1064,9 @@ impl SoftRenderer {
                 first = sheet.span.end;
             } else if let Some(position) = stream {
                 first = position;
-            } else if let Some(cover) = layers::find(frame, &self.covers, d) {
+            } else if let Some(cover) = layers::find(frame, covers, d) {
                 first = cover.first;
-                if let Some(span) = cover.material(frame, self.background_generation, cached_batch) {
+                if let Some(span) = cover.material(frame, generation, cached_batch) {
                     if scratch.material.restore(span.key, d, target, stride) {
                         first = span.end;
                     } else if layers::worth_saving(d, self.width, height) {
@@ -1059,10 +1077,10 @@ impl SoftRenderer {
                 // Фон: кэш обоев или цвет очистки.
                 for y in y0..y1 {
                     let row = (y as usize) * stride;
-                    if !self.cache.is_empty() && cached_batch.is_some() {
+                    if !background.is_empty() && cached_batch.is_some() {
                         let src = (y * self.width) as usize;
                         target[row + x0 as usize..row + x1 as usize]
-                            .copy_from_slice(&self.cache[src + x0 as usize..src + x1 as usize]);
+                            .copy_from_slice(&background[src + x0 as usize..src + x1 as usize]);
                     } else {
                         target[row + x0 as usize..row + x1 as usize].fill(clear);
                     }
@@ -1070,7 +1088,7 @@ impl SoftRenderer {
             }
             let first_preview = frame.previews.partition_point(|p| p.position < first);
             let mut previews = frame.previews[first_preview..].iter().peekable();
-            for (i, inst) in frame.instances.iter().enumerate().skip(first) {
+            for (i, inst) in frame.instances[..end].iter().enumerate().skip(first) {
                 if let Some((s, e)) = cached_batch {
                     if i >= s && i < e {
                         continue;
@@ -1103,9 +1121,11 @@ impl SoftRenderer {
                     continue;
                 }
                 if inst.params[0] as u32 == Kind::Backdrop as u32 && inst.params[2] > 0. {
-                    scratch.lenses.paint(
-                        self.background_generation, inst, b, target, stride, &bd,
-                    );
+                    if !scratch.lenses.paint(
+                        generation, inst, b, target, stride, &bd,
+                    ) {
+                        lens::moving(inst, b, target, stride, &bd, blur, &mut scratch.backdrop_rows);
+                    }
                     continue;
                 }
                 // Reuse interpolation rows on large panes and mobile sheets.
@@ -1459,6 +1479,23 @@ impl BackdropRows {
         let sat = inst.extra[1];
         let x0 = core.x as usize;
         let x1 = core.right() as usize;
+        self.visit(core, (source, w, h), |y, lo, hi, ty| {
+            for ((a, b), dst) in lo.iter().zip(hi).zip(&mut target[y * stride + x0..y * stride + x1]) {
+                let src = backdrop_color(a.mix(*b, ty), sat, alpha);
+                *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
+            }
+        });
+    }
+
+    /// Expand the reduced backdrop once per source row. Keep horizontal
+    /// interpolation ahead of the vertical mix even when a moving lens
+    /// uses a different span on each destination scanline.
+    fn visit(
+        &mut self, core: Rect, (source, w, h): (&[u32], u32, u32),
+        mut visit: impl FnMut(usize, &[Px], &[Px], f32),
+    ) {
+        let x0 = core.x as usize;
+        let x1 = core.right() as usize;
         let y0 = core.y as usize;
         let y1 = core.bottom() as usize;
         let width = x1-x0;
@@ -1486,10 +1523,7 @@ impl BackdropRows {
             }
             let upper = if hi == lo { &self.lo } else { &self.hi };
             let ty = fy - lo as f32;
-            for ((a, b), dst) in self.lo.iter().zip(upper).zip(&mut target[y * stride + x0..y * stride + x1]) {
-                let src = backdrop_color(a.mix(*b, ty), sat, alpha);
-                *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
-            }
+            visit(y, &self.lo, upper, ty);
         }
     }
 

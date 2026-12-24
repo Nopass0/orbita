@@ -354,6 +354,7 @@ impl<'a> Tables<'a> {
                 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
                 avc,
                 audio: None,
+                webm: None,
                 fps,
                 width,
                 height,

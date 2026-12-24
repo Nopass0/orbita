@@ -90,7 +90,6 @@ impl BitmapWallpaper {
     }
 
     /// Accept a frame produced by the native 8-bit video converter.
-    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     pub(crate) fn video(width: usize, height: usize, pixels: Vec<u32>) -> Option<Self> {
         if area(width, height)? != pixels.len() { return None; }
         Some(Self { width, height, pixels, opaque: true })
@@ -176,9 +175,12 @@ pub enum Task {
     Exposure {
         /// Shared with the foreground view for lossless capture.
         data: Arc<Vec<u8>>,
-        /// Integer central crop. Valid values are one and two.
+        /// Integer crop. Valid values are one and two.
         zoom: u8,
-        /// Final centered aspect ratio of the displayed and saved frame.
+        /// Unmirrored target within the 1x view, from 0 to 65535 per axis.
+        /// None preserves the exact integer centre of the source.
+        anchor: Option<[u16; 2]>,
+        /// Final aspect ratio of the displayed and saved frame.
         framing: Framing,
         /// Horizontal reflection in display coordinates.
         mirror: bool,
@@ -273,7 +275,7 @@ impl Work {
                 let (thumb, duration) = crate::apps::video::poster(self.file?)?;
                 return Some(Output::Poster(thumb, duration));
             }
-            Task::Exposure { data, zoom, mirror, framing } => return sensor::exposure(&data, zoom, mirror, framing),
+            Task::Exposure { data, zoom, mirror, framing, anchor } => return sensor::exposure(&data, zoom, mirror, framing, anchor),
             Task::Snapshot(image) => return Some(Output::Png(image.encode_png()?)),
             Task::Included { bytes, small } => (bytes, small, false),
             Task::Rotate(source, clockwise) => {

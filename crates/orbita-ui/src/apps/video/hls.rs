@@ -1,7 +1,11 @@
 //! Finite fMP4 and MPEG-TS HLS playlists. The browser resolves references relative to
 //! the playlist and applies its usual origin and byte limits to each GET.
 //! Parsing never performs I/O or grants access to the local filesystem.
+mod master;
+mod prefix;
 use alloc::{string::String, vec::Vec};
+pub(crate) use master::Variants;
+pub(crate) use prefix::Prefix;
 
 const SEGMENTS: usize = 16;
 const MAX_SECONDS: f64 = 600.;
@@ -10,6 +14,8 @@ const MAX_SECONDS: f64 = 600.;
 /// present, then validate the whole movie. MPEG-TS has in-band headers.
 pub(crate) struct Manifest {
     pub(crate) parts: Vec<String>,
+    pub(crate) mapped: bool,
+    pub(crate) seconds: f64,
 }
 
 fn reference(value: &str) -> Option<String> {
@@ -112,7 +118,11 @@ impl Manifest {
                 return None;
             }
         }
-        ended.then_some(Self { parts })
+        ended.then_some(Self {
+            parts,
+            mapped,
+            seconds: total,
+        })
     }
 }
 

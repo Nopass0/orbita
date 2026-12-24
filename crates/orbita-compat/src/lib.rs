@@ -1,0 +1,307 @@
+//! Small, isolated console compatibility profile. Target machine code is
+//! data for an interpreter, never a native call target or host mapping.
+//! A run can only return a bounded text transcript and an exit status.
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+
+mod cpu;
+mod image;
+mod memory;
+mod platform;
+#[cfg(feature = "storage")]
+pub mod storage;
+
+use alloc::{string::String, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Maximum length of one immutable executable snapshot.
+pub const MAX_FILE: usize = 1024 * 1024;
+/// Maximum virtual image bytes, excluding the separate execution stack.
+pub const MAX_IMAGE: usize = 4 * 1024 * 1024;
+/// Largest explicit standard-input snapshot, including binary data.
+pub const MAX_INPUT: usize = 16 * 1024;
+/// Maximum size of one text transcript, including both output streams.
+pub const MAX_OUTPUT: usize = 16 * 1024;
+
+/// Supported console executable formats and application interfaces.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Platform {
+    /// Static ELF64 executable, Linux x86-64 command-line conventions.
+    Linux,
+    /// PE32+ executable, Windows x64 console subsystem.
+    Windows,
+}
+impl Platform {
+    /// Short, application-independent label to display on the review sheet.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Linux => "Linux · ELF64",
+            Self::Windows => "Windows · PE32+",
+        }
+    }
+}
+
+/// Static reasons a program cannot be inspected, accepted or executed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// The selected file or a directory component is unavailable.
+    Storage,
+    /// A resource bound would be exceeded.
+    Limit,
+    /// Invalid size, contents, path or argument count.
+    Arguments,
+    /// Unknown or incomplete file container.
+    Format,
+    /// Only 64-bit little-endian x86-64 is supported.
+    Architecture,
+    /// Linux dynamic linking, PIE or TLS not supported.
+    Dynamic,
+    /// Windows DLL, GUI, .NET or alternate subsystem.
+    Subsystem,
+    /// Windows imports outside the console allowlist.
+    Import,
+    /// Mapping permission, range or section overlap rejected.
+    Layout,
+    /// Target access outside a permitted virtual region.
+    Address,
+    /// Unsupported instruction, prefix or operand form.
+    Instruction,
+    /// The unsupported iced-x86 Code number from the guest program.
+    InstructionCode(u16),
+    /// Linux syscall number for a rejected request. No arguments are reported.
+    LinuxService(u16),
+    /// Division by zero or a quotient too large for the guest register.
+    Division,
+    /// Requested guest OS call or descriptor is unavailable.
+    Service,
+    /// Unsupported binary or control-character output.
+    Output,
+    /// Instruction count or execution time exhausted.
+    Budget,
+    /// User cancelled the job.
+    Cancelled,
+}
+impl Error {
+    /// Include the decoded instruction or system-service identifier. These
+    /// belong to the guest and contain no stack or host-memory contents.
+    pub fn diagnostic(self, russian: bool) -> String {
+        let label = self.describe(russian);
+        match self {
+            Self::InstructionCode(code) => alloc::format!("{label} · iced-x86 #{code}"),
+            Self::LinuxService(number) => alloc::format!("{label} · Linux syscall #{number}"),
+            _ => String::from(label),
+        }
+    }
+
+    /// Short, non-executable text in the selected language. No untrusted
+    /// filenames or executable symbols are interpolated into the message.
+    pub fn describe(self, russian: bool) -> &'static str {
+        let (ru, en) = match self {
+            Self::Storage => (
+                "Выберите файл в домашней папке",
+                "Choose a local file in your home",
+            ),
+            Self::Limit => (
+                "Превышен лимит размера или памяти",
+                "Image or memory limit exceeded",
+            ),
+            Self::Arguments => (
+                "Проверьте имя файла и аргументы",
+                "Check the file name and arguments",
+            ),
+            Self::Format => (
+                "Нужен исполняемый ELF64 или PE32+",
+                "Expected an ELF64 or PE32+ executable",
+            ),
+            Self::Architecture => ("Поддерживается только x86-64", "Only x86-64 is supported"),
+            Self::Dynamic => (
+                "Нужен статический ELF без загрузчика и TLS",
+                "Requires static ELF without a loader or TLS",
+            ),
+            Self::Subsystem => (
+                "Поддерживается консольный EXE без .NET",
+                "Requires a console EXE without .NET",
+            ),
+            Self::Import => (
+                "Программе нужны другие функции Windows",
+                "Additional Windows APIs required",
+            ),
+            Self::Layout => (
+                "Неподдерживаемая разметка памяти",
+                "Unsupported memory layout",
+            ),
+            Self::Address => (
+                "Доступ вне разрешённой области",
+                "Memory access outside the permitted region",
+            ),
+            Self::Instruction | Self::InstructionCode(_) => (
+                "Команда процессора не поддерживается",
+                "Unsupported processor instruction",
+            ),
+            Self::Division => ("Ошибка целочисленного деления", "Integer division fault"),
+            Self::Service | Self::LinuxService(_) => (
+                "Системная операция недоступна",
+                "System operation unavailable",
+            ),
+            Self::Output => (
+                "Допускается только текстовый вывод",
+                "Only plain text output is supported",
+            ),
+            Self::Budget => ("Достигнут лимит выполнения", "Execution budget exhausted"),
+            Self::Cancelled => ("Выполнение отменено", "Execution cancelled"),
+        };
+        if russian { ru } else { en }
+    }
+}
+type Result<T> = core::result::Result<T, Error>;
+
+/// Structural metadata from a validated executable snapshot. Instruction
+/// compatibility can only be determined for the branches actually run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Info {
+    /// Input container and console API profile.
+    pub platform: Platform,
+    /// Bytes in this executable on disk.
+    pub size: usize,
+    /// Total private bytes mapped for the program image.
+    pub mapped: usize,
+    /// Number of mapped regions.
+    pub regions: usize,
+    /// Statically recognized system interface or runtime.
+    pub interface: &'static str,
+    /// Recognized Windows console imports, empty on Linux.
+    pub imports: Vec<&'static str>,
+}
+
+/// A completed, explicitly requested run. No terminal escape sequences.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Output {
+    /// Buffered standard output.
+    pub stdout: String,
+    /// Buffered diagnostics.
+    pub stderr: String,
+    /// Reported platform exit code.
+    pub code: u32,
+    /// Executed guest instruction count.
+    pub instructions: u32,
+}
+
+/// Signal shared by the foreground terminal and its isolated worker.
+#[derive(Clone)]
+pub struct Cancellation(Arc<AtomicBool>);
+impl Cancellation {
+    /// Ask a worker to stop at the next checkpoint.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release)
+    }
+    fn check(&self) -> Result<()> {
+        if self.0.load(Ordering::Acquire) {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Immutable executable, literal basename and explicitly supplied arguments.
+/// Contains no inherited environment, filesystem handles or host capabilities.
+#[derive(Clone)]
+pub struct Task {
+    source: Arc<Vec<u8>>,
+    argv: Arc<Vec<String>>,
+    stdin: Option<Arc<Vec<u8>>>,
+    signal: Cancellation,
+}
+
+impl Task {
+    /// Capture a program without executing it.
+    pub fn new(name: &str, source: Vec<u8>, args: &[String]) -> Result<Self> {
+        if source.len() > MAX_FILE {
+            return Err(Error::Limit);
+        }
+        if name.len() > 128
+            || matches!(name, "" | "." | "..")
+            || name.contains(['/', '\\'])
+            || !plain(name)
+            || args.len() > 32
+            || args.iter().any(|s| s.len() > 512 || !plain(s))
+            || args.iter().map(String::len).sum::<usize>() > 4096
+        {
+            return Err(Error::Arguments);
+        }
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push(String::from(name));
+        argv.extend_from_slice(args);
+        Ok(Self {
+            source: Arc::new(source),
+            argv: Arc::new(argv),
+            stdin: None,
+            signal: Cancellation(Arc::new(AtomicBool::new(false))),
+        })
+    }
+    /// Attach an explicitly selected stream, never an OS file, path or handle.
+    /// Without this request the program receives end-of-file immediately.
+    pub fn with_stdin(mut self, bytes: Vec<u8>) -> Result<Self> {
+        if bytes.len() > MAX_INPUT {
+            return Err(Error::Limit);
+        }
+        self.stdin = Some(Arc::new(bytes));
+        Ok(self)
+    }
+
+    /// Validate format, architecture, ranges and imports only. Does not
+    /// initialize the processor or send any events.
+    pub fn inspect(&self) -> Result<Info> {
+        Ok(image::Plan::read(&self.source)?.info(self.source.len()))
+    }
+    /// Reviewed file name without the private home path.
+    pub fn name(&self) -> &str {
+        &self.argv[0]
+    }
+    /// A cancellation handle independent of worker ownership.
+    pub fn cancellation(&self) -> Cancellation {
+        self.signal.clone()
+    }
+    /// Consume one explicit request with the background execution budget.
+    pub fn run(self) -> Result<Output> {
+        self.execute(65536)
+    }
+    /// Consume an explicit request with a short budget for inline scripts.
+    pub fn run_inline(self) -> Result<Output> {
+        self.execute(4096)
+    }
+    fn execute(self, budget: u32) -> Result<Output> {
+        self.signal.check()?;
+        let plan = image::Plan::read(&self.source)?;
+        self.signal.check()?;
+        cpu::run(plan, &self.argv, self.stdin, &self.signal, budget)
+    }
+}
+
+/// File manager association only. A recognized suffix is never taken as
+/// evidence that a file may execute. The review validates the actual bytes.
+pub fn candidate(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("elf"))
+}
+
+/// Check the literal home path before handing it to a profile filesystem.
+/// The storage adapter additionally checks each directory and inode kind.
+pub fn user_path(path: &str) -> bool {
+    path.len() <= 1024
+        && path.starts_with("/home/user/")
+        && plain(path)
+        && path.split('/').count() <= 22
+        && !path.contains('\\')
+        && !path[1..].split('/').any(|s| matches!(s, "" | "." | ".."))
+}
+
+fn plain(value: &str) -> bool {
+    !value
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+
+#[cfg(test)]
+mod tests;

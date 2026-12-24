@@ -1,0 +1,258 @@
+//! Explicit review and console output for a single immutable document.
+//! Format, limits and labels are derived from the input bytes. The
+//! document itself supplies no UI markup, callbacks or permission requests.
+mod launch;
+mod output;
+use super::*;
+use crate::{apps::program::Execution, icons::Icon};
+pub(in crate::apps::packages) use launch::{Panel, Reviewed, candidate, installer};
+use orbita_compat::Output;
+
+pub(super) enum Action {
+    Back,
+    Run,
+    Copy,
+}
+
+use crate::{Color, Vec2, tokens::TextStyle, ui::Ui};
+use orbita_abi::appearance::Language;
+
+fn line(ui: &mut Ui, r: Rect, font: &TextStyle, label: &str, color: Color, align: f32) {
+    let text = ui.p.ellipsize(font, label, r.w.max(1.));
+    ui.p.text_in(r, font, &text, color, align);
+}
+
+fn review(cx: &mut AppCx, r: Rect, scroll: &mut f32, program: &Reviewed) {
+    let t = cx.ui.theme;
+    let s = cx.ui.views.packages;
+    let l = cx.settings.language;
+    let (content, note) = r.split_bottom(66.);
+    let imports = if s.compat_facts.contains(3) {
+        program.imports()
+    } else {
+        &[]
+    };
+    let rows = s.compat_facts.iter().count() + imports.len();
+    let height = s.icon + 32. + s.gap + 16. + s.fact * rows as f32;
+    let offset = cx.ui.scroll(cx.id("compat-facts"), content, height, scroll);
+    cx.ui.push_clip(content, 0.);
+    let w = content.w - if height > content.h { 12. } else { 0. };
+    let card = Rect::new(content.x, content.y - offset, w, s.icon + 32.);
+    cx.ui.p.rect(
+        card,
+        s.radius,
+        Paint::linear(136., s.sheet(t).mix(t.accent, 0.10), s.sheet(t)),
+    );
+    let icon = Rect::new(card.x + 14., card.y + 16., s.icon, s.icon);
+    cx.ui.p.rect(
+        icon,
+        s.radius.min(s.icon * 0.32),
+        Paint::linear(157., t.accent.fade(0.22), t.accent.fade(0.08)),
+    );
+    cx.ui.icon_w(
+        Icon::ITerminal,
+        icon.inset(s.icon * 0.22),
+        t.accent_text,
+        1.12,
+    );
+    let heading = Rect::new(
+        icon.right() + 12.,
+        card.center().y - 25.,
+        card.right() - icon.right() - 24.,
+        27.,
+    );
+    line(cx.ui, heading, &text::TITLE_MD, program.name(), t.ink, 0.);
+    line(
+        cx.ui,
+        heading.translate(Vec2::new(0., 24.)),
+        &text::BODY_SM,
+        l.text("Изолированный запуск", "Isolated execution"),
+        t.ink_muted,
+        0.,
+    );
+    let facts = Rect::new(card.x, card.bottom() + s.gap, w, rows as f32 * s.fact + 16.);
+    cx.ui.p.rect(facts, s.radius, Paint::Solid(s.sheet(t)));
+    let mut row = Rect::new(facts.x + 14., facts.y + 8., facts.w - 28., s.fact);
+    for field in s.compat_facts.iter() {
+        let (label, value) = program.field(field, l);
+        let (key, detail) = row.split_left((row.w * 0.38).min(152.));
+        line(cx.ui, key, &text::BODY_MD, label, t.ink_muted, 0.);
+        line(cx.ui, detail, &text::LABEL_MD, &value, t.ink, 1.);
+        row.y += s.fact;
+        if field == 3 {
+            for name in imports {
+                if !row.intersect(&content).is_empty() {
+                    line(cx.ui, row, &text::MONO_SM, name, t.ink_muted, 1.)
+                }
+                row.y += s.fact;
+            }
+        }
+    }
+    cx.ui.pop_clip();
+    let (shield, label) = note.split_left(38.);
+    cx.ui.icon_w(
+        Icon::IShield,
+        shield.center_box(25., 25.),
+        t.accent_text,
+        1.12,
+    );
+    let caption = Rect::new(label.x, label.center().y - 23., label.w, 22.);
+    line(
+        cx.ui,
+        caption,
+        &text::TITLE_SM,
+        l.text("Подпись не проверена", "Signature unverified"),
+        t.ink,
+        0.,
+    );
+    line(
+        cx.ui,
+        caption.translate(Vec2::new(0., 22.)),
+        &text::BODY_SM,
+        l.text(
+            "Только текст. Без файлов и сети.",
+            "Text only. No files or network.",
+        ),
+        t.ink_muted,
+        0.,
+    );
+}
+
+impl Panel {
+    pub(super) fn ui(
+        &mut self,
+        cx: &mut AppCx,
+        r: Rect,
+        scroll: &mut f32,
+        sequence: u64,
+        armed: bool,
+    ) -> Option<Action> {
+        let s = cx.ui.views.packages;
+        let t = cx.ui.theme;
+        let l = cx.settings.language;
+        let (content, controls) = r.split_bottom(s.control);
+        let reviewing = matches!(self, Self::Review(_));
+        let checking = matches!(self, Self::Read(_) | Self::Checking(_));
+        let busy = checking || matches!(self, Self::Running(_));
+        match self {
+            Self::Review(program) => review(cx, content, scroll, program),
+            Self::Done(output) => return output.ui(cx, content, controls, scroll, sequence),
+            Self::Read(_) | Self::Checking(_) | Self::Running(_) | Self::Failed(_) => {
+                let card = content.center_box(content.w.min(456.), content.h.min(216.));
+                cx.ui.p.rect(card, s.radius, Paint::Solid(s.sheet(t)));
+                let symbol = card.center_box(34., 34.).translate(Vec2::new(0., -45.));
+                let caption = Rect::new(card.x + 8., card.center().y - 10., card.w - 16., 28.);
+                if let Self::Failed(e) = self {
+                    cx.ui.icon(Icon::IInfo, symbol, t.danger);
+                    line(
+                        cx.ui,
+                        caption,
+                        &text::TITLE_MD,
+                        l.text("Запуск недоступен", "Cannot run"),
+                        t.ink,
+                        0.5,
+                    );
+                    line(
+                        cx.ui,
+                        caption.translate(Vec2::new(0., 30.)),
+                        &text::BODY_MD,
+                        e.describe(l),
+                        t.ink_muted,
+                        0.5,
+                    );
+                } else {
+                    cx.ui.activity(symbol, t.accent_text);
+                    line(
+                        cx.ui,
+                        caption,
+                        &text::TITLE_MD,
+                        if checking {
+                            l.text("Проверка программы…", "Checking program…")
+                        } else {
+                            l.text("Выполнение…", "Running…")
+                        },
+                        t.ink,
+                        0.5,
+                    )
+                }
+            }
+        }
+        let mut x = controls.x;
+        let cancel_width = if reviewing {
+            (controls.w * 0.34).clamp(80., 168.)
+        } else {
+            controls.w
+        };
+        for action in s.compat_review.iter() {
+            if action == 1 && !reviewing {
+                continue;
+            }
+            let button = Rect {
+                x,
+                w: if action == 0 {
+                    cancel_width
+                } else {
+                    controls.w - cancel_width - s.gap
+                },
+                ..controls
+            };
+            let key = id2(
+                cx.id(if action == 0 {
+                    "compat-back"
+                } else {
+                    "compat-run"
+                }),
+                sequence,
+            );
+            if action == 0 {
+                let label = if busy || reviewing {
+                    l.text("Отмена", "Cancel")
+                } else {
+                    l.text("Готово", "Done")
+                };
+                if cx
+                    .ui
+                    .button(
+                        key,
+                        button,
+                        label,
+                        ButtonKind::Neutral,
+                        ButtonSize::Md,
+                        None,
+                    )
+                    .clicked
+                {
+                    return Some(Action::Back);
+                }
+            } else if !armed {
+                cx.ui.anims.mark_active();
+                cx.ui
+                    .p
+                    .rect(button, button.h * 0.35, Paint::Solid(t.accent.fade(0.14)));
+                line(
+                    cx.ui,
+                    button,
+                    &text::TITLE_SM,
+                    l.text("Запустить", "Run"),
+                    t.accent_text,
+                    0.5,
+                )
+            } else if cx
+                .ui
+                .button(
+                    key,
+                    button,
+                    l.text("Запустить", "Run"),
+                    ButtonKind::Primary,
+                    ButtonSize::Md,
+                    Some(Icon::IPlay),
+                )
+                .clicked
+            {
+                return Some(Action::Run);
+            }
+            x += button.w + s.gap;
+        }
+        None
+    }
+}

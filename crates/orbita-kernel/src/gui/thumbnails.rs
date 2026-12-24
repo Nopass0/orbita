@@ -59,9 +59,11 @@ pub(super) fn schedule<T: Send + 'static, S: Send + 'static>(
         drop(unused);
         return ThumbnailRequest::Busy;
     }
-    use core::sync::atomic::{AtomicU8, Ordering};
-    static REPORTED: AtomicU8 = AtomicU8::new(0);
+    use core::sync::atomic::{AtomicU16, Ordering};
+    static REPORTED: AtomicU16 = AtomicU16::new(0);
     let mask = match kind {
+        "java review" => 256,
+        "compat" => 128,
         "java" => 64,
         "android" => 32,
         "account" => 16,

@@ -24,5 +24,6 @@
   --phone-play-size: 66px;
   --phone-skip-size: 49px;
   --phone-margin: 18px;
+  --phone-landscape-width: 620px;
   --phone-timeline: bottom;
 }

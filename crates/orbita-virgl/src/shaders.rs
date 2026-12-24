@@ -112,10 +112,11 @@ pub fn ui_fragment() -> String {
 
     // Lens constants. Keep in sync with desktop.wgsl and gfx/soft/lens.rs.
     s += "IMM[7] FLT32 { 0.705, 0.64, 0.36, 1.35 }\n";
-    s += "IMM[8] FLT32 { 2.2, 1.2, 0.19, 0.24 }\n";
-    s += "IMM[9] FLT32 { 0.045, 0.16, 0.66, 0.96 }\n";
-    s += "IMM[10] FLT32 { 0.018, 0.10, 0.046, 0.17 }\n";
-    s += "IMM[11] FLT32 { 0.97, 0.99, 1.0, 0.064 }\n";
+    s += "IMM[8] FLT32 { 2.2, 1.2, 0.19, 0.32 }\n";
+    s += "IMM[9] FLT32 { 0.045, 0.24, 0.76, 0.96 }\n";
+    s += "IMM[10] FLT32 { 0.014, 0.083, 0.049, 0.075 }\n";
+    s += "IMM[11] FLT32 { 0.958, 0.985, 0.974, 0.093 }\n";
+    s += "IMM[12] FLT32 { -0.042, 0.0, 0.026, 0.0 }\n";
 
     // Позиция и предумноженные цвета.
     s += "MOV TEMP[0], IN[12]\n";
@@ -400,17 +401,20 @@ MAD TEMP[17].x, TEMP[17].yyyy, TEMP[4].zzzz, TEMP[17].xxxx
 MAD TEMP[17].y, IN[7].zzzz, IMM[8].wwww, IMM[0].yyyy
 MUL TEMP[17].x, TEMP[17].xxxx, TEMP[17].yyyy
 MUL TEMP[17].x, TEMP[17].xxxx, IN[6].zzzz
+MUL TEMP[17].x, TEMP[17].xxxx, IN[8].xxxx
 MIN TEMP[17].x, TEMP[17].xxxx, IMM[9].wwww
 ADD TEMP[17].y, IMM[0].yyyy, -TEMP[4].zzzz
 MUL TEMP[17].y, TEMP[17].yyyy, IMM[10].wwww
-ADD TEMP[17].z, IMM[0].yyyy, -TEMP[16].yyyy
-MAD TEMP[17].y, TEMP[17].zzzz, IMM[11].wwww, TEMP[17].yyyy
 MUL TEMP[17].y, TEMP[17].yyyy, TEMP[4].zzzz
+ADD TEMP[17].z, IMM[0].yyyy, -TEMP[16].yyyy
+MUL TEMP[17].z, TEMP[17].zzzz, TEMP[16].wwww
+MAD TEMP[17].y, TEMP[17].zzzz, IMM[11].wwww, TEMP[17].yyyy
 MUL TEMP[17].y, TEMP[17].yyyy, IN[6].zzzz
 ADD TEMP[17].y, IMM[0].yyyy, -TEMP[17].yyyy
 ADD TEMP[17].y, TEMP[17].yyyy, -TEMP[17].xxxx
 MUL TEMP[15].xyz, TEMP[15].xyzz, TEMP[17].yyyy
-MAD TEMP[15].xyz, IMM[11].xyzz, TEMP[17].xxxx, TEMP[15].xyzz
+MAD TEMP[16].xyz, IMM[12].xyzz, TEMP[16].xxxx, IMM[11].xyzz
+MAD TEMP[15].xyz, TEMP[16].xyzz, TEMP[17].xxxx, TEMP[15].xyzz
 ";
 
 /// Вершинный шейдер полноэкранного прохода: `IN[0] = (ndc.x, ndc.y, u, v)`.

@@ -1,5 +1,6 @@
 //! Native package catalog and explicit, snapshot-based installation review.
 mod android;
+mod compat;
 pub(crate) mod design;
 
 use super::{AppCx, Request};
@@ -82,7 +83,7 @@ impl Packages {
         }
         app
     }
-    pub(crate) fn review_android(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
+    pub(crate) fn review_program(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
         !self.busy && self.review.is_none() && self.remove.is_none() && self.error.is_none()
             && self.android.replace_review(path, sys)
     }
@@ -493,9 +494,10 @@ mod tests {
             assert!(!local(bad));
         }
         let mut sys = DemoSystem::boxed();
-        let app = Packages::new(Some("/home/user/unknown.exe"), sys.as_mut());
+        let app = Packages::new(Some("/home/user/unknown.orbpkg"), sys.as_mut());
         assert!(app.error.is_some() && app.review.is_none());
         assert_eq!(AppKind::document("A.EXE"), AppKind::Packages);
+        assert_eq!(AppKind::document("A.ELF"), AppKind::Packages);
         assert_eq!(AppKind::document("a.bin"), AppKind::Packages);
         assert_eq!(AppKind::document("a.avi"), AppKind::Video);
         assert_eq!(AppKind::document("home.HTML"), AppKind::Browser);

@@ -222,35 +222,26 @@ class FormData extends URLSearchParams {
     }
 }
 function resize(view, rects) {
-    const change = env.length && env.some((n,i)=>n!==view[i]);
+    const change=env.length && env.slice(0,7).some((n,i)=>n!==view[i]);
+    const scrolled=env.length && (env[7]||0)!==(view[7]||0);
+    win.scrollX=win.pageXOffset=0;
+    win.scrollY=win.pageYOffset=view[7]||0;
     env=view;
+    win.devicePixelRatio=(view[6] || 100)/100;
     geometry=new Map(rects);
     win.innerWidth=view[0]; win.innerHeight=view[1];
     win.outerWidth=view[0]; win.outerHeight=view[1];
-    win.screen={width:view[0],height:view[1],availWidth:view[0],availHeight:view[1]};
-    win.navigator={userAgent:"Mozilla/5.0 (Orbita) Orbita/1.0",language:view[5],languages:[view[5]],
-        platform:"Orbita",maxTouchPoints:view[3]?5:0};
-    if (change) win.dispatchEvent(new Event("resize"));
-}
-function matchMedia(q) {
-    q=string(q);
-    const result=new EventTarget();
-    result.media=q;
-    result.matches=q.split(",").some(group=>group.toLowerCase().split(/\s+and\s+/).every(part=>{
-        const match=/\(\s*([\w-]+)\s*:\s*([\w.-]+)\s*\)/.exec(part);
-        if (!match) return /^(all|screen)$/.test(part.trim());
-        const [,key,v]=match;
-        if (key==="prefers-color-scheme") return (env[2]?"dark":"light")===v;
-        if (key==="prefers-reduced-motion") return (env[4]?"reduce":"no-preference")===v;
-        if (key==="pointer") return (env[3]?"coarse":"fine")===v;
-        if (key==="orientation") return (env[0]>env[1]?"landscape":"portrait")===v;
-        if (/^(min|max)-(width|height)$/.test(key)) {
-            const n=env[key.endsWith("width")?0:1];
-            return key.startsWith("min")?n>=parseFloat(v):n<=parseFloat(v);
-        }
-        return false;
-    }));
-    return result;
+    if (!win.screen || change) {
+        win.screen={width:view[0],height:view[1],availWidth:view[0],availHeight:view[1]};
+        win.navigator={userAgent:"Mozilla/5.0 (Orbita) Orbita/1.0",language:view[5],languages:[view[5]],
+            platform:"Orbita",maxTouchPoints:view[3]?5:0};
+    }
+    scheduleLayout();
+    if (scrolled) doc.dispatchEvent(new Event("scroll",{bubbles:true}));
+    if (change) {
+        win.dispatchEvent(new Event("resize"));
+        for(const list of Array.from(observations)) safe(()=>list._check());
+    }
 }
 Object.assign(win, {
     setTimeout:(fn,ms,...args)=>schedule(fn,ms,false,false,args),

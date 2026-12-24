@@ -1,6 +1,11 @@
 //! Run the real browser and QuickJS against an in-memory HTTP(S) transport.
 //! Network policy and UI tests use the production broker and AP queue paths.
+extern crate std;
 use super::*;
+
+// Run this group in one of the three available JS realms so parallel tests
+// cannot consume the user-facing capacity of another integration scenario.
+static JS_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use crate::{
     apps::AppCx,
     geom::{Rect, Vec2},
@@ -13,6 +18,14 @@ use alloc::{boxed::Box, collections::BTreeMap, vec};
 const PNG: &[u8] = include_bytes!("../../../../../assets/icons/tide/ui/browser.png");
 const MOV: &[u8] = include_bytes!("../video/fixtures/spiral.mov");
 const BASE: &str = "https://example.test/lesson";
+const SECURE: &str = "https://read.example.org/article";
+const EXTERNAL_STYLE: &[u8] = b"h1{color:#ff00aa}";
+const EXTERNAL_SCRIPT: &[u8] = br#"
+    import {source} from "./palette.mjs";
+    import("https://icons.example.net/weather.mjs").then(m=>{
+        document.title=source+" "+m.default;
+    });
+"#;
 const JS: &str = r#"
 document.addEventListener("DOMContentLoaded",async () => {
     const el = document.querySelector("form > button#run");
@@ -74,8 +87,21 @@ impl SystemPort for Broker {
         self.queue(url)
     }
     fn http_resource(&mut self, url: &str, page: &str) -> Result<u64, String> {
-        assert_eq!(page, BASE);
+        assert!(
+            page == BASE
+                || (page == "https://example.test/trail" && url == "https://example.test/saved")
+                || (page == "https://example.test/pier"
+                    && url == "https://example.test/harbor-arrived")
+        );
         assert!(url.starts_with("https://example.test/"));
+        self.queue(url)
+    }
+    fn http_anonymous(&mut self, url: &str, page: &str) -> Result<u64, String> {
+        assert_eq!(page, SECURE);
+        assert!(
+            url.starts_with("https://static.example.net/")
+                || url.starts_with("https://icons.example.net/")
+        );
         self.queue(url)
     }
     fn http_post(&mut self, url: &str, page: &str, body: orbita_web::Post) -> Result<u64, String> {
@@ -86,7 +112,45 @@ impl SystemPort for Broker {
     }
     fn http_poll(&mut self, ticket: u64) -> Result<HttpProgress, String> {
         let url = self.routes.remove(&ticket).expect("duplicate poll");
+        if !url.starts_with("https://example.test/") {
+            let (mime, body) = match url.as_str() {
+                "https://static.example.net/theme.css" => ("text/css", EXTERNAL_STYLE),
+                "https://static.example.net/bad.css" => ("", EXTERNAL_STYLE),
+                "https://static.example.net/app.mjs" => ("text/javascript", EXTERNAL_SCRIPT),
+                "https://static.example.net/palette.mjs" => {
+                    ("text/javascript", b"export const source='Coast';" as &[u8])
+                }
+                "https://icons.example.net/weather.mjs" => (
+                    "application/javascript",
+                    b"export default 'sunny';" as &[u8],
+                ),
+                "https://icons.example.net/icon.png" => ("image/png", PNG),
+                "https://icons.example.net/redirect.png" => {
+                    return Ok(HttpProgress::Complete {
+                        url: "https://static.example.net/icon.png".into(),
+                        status: 200,
+                        content_type: "image/png".into(),
+                        body: PNG.to_vec(),
+                    });
+                }
+                _ => panic!("unexpected external resource {url}"),
+            };
+            return Ok(HttpProgress::Complete {
+                url,
+                status: 200,
+                content_type: mime.into(),
+                body: body.to_vec(),
+            });
+        }
         let (mime,body)=match url.strip_prefix("https://example.test").unwrap(){
+            "/motion.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/motion.css") as &[u8]),
+            "/motion.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/motion.js") as &[u8]),
+            "/harbor-ready"|"/harbor-changed"|"/harbor-arrived"=>("text/plain",b"ack" as &[u8]),
+            "/pictures.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/pictures.css") as &[u8]),
+            "/pictures.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/pictures.js") as &[u8]),
+            "/cove.svg"=>("image/svg+xml",include_bytes!("../../../../../scripts/fixtures/web/cove.svg") as &[u8]),
+            "/ridge.svg"=>("image/svg+xml",include_bytes!("../../../../../scripts/fixtures/web/ridge.svg") as &[u8]),
+            "/ready/cove.svg"|"/ready/ridge.svg"|"/saved"=>("text/plain",b"ack" as &[u8]),
             "/post?target=here"=>("text/html",b"<title>Submitted</title>" as &[u8]),
             "/api/json"=>("application/json",br#"{"answer":42}"# as &[u8]),
             "/api/form"=>("text/plain",b"done" as &[u8]),
@@ -105,7 +169,9 @@ impl SystemPort for Broker {
             "/scripts/lib.mjs"=>("application/javascript",b"export const stat=String(7*6);" as &[u8]),
             "/late.mjs"=>("text/javascript",b"export default ':ready';" as &[u8]),
             "/test.mov"=>("video/quicktime",MOV),
-            "/mark.png"=>("image/png",PNG),
+            "/mark.png"|"/phone.png"|"/wide.png"|"/retina.png"=>("image/png",PNG),
+            "/hls/master.m3u8"=>("application/vnd.apple.mpegurl",include_bytes!("../video/fixtures/hls/master.m3u8") as &[u8]),
+            "/hls/large.m3u8"=>("application/vnd.apple.mpegurl",include_bytes!("../video/fixtures/hls/large.m3u8") as &[u8]),
             "/hls/chart.m3u8"=>("application/vnd.apple.mpegurl",include_bytes!("../video/fixtures/hls/chart.m3u8") as &[u8]),
             "/hls/init.mp4"=>("video/mp4",include_bytes!("../video/fixtures/hls/init.mp4") as &[u8]),
             "/hls/part0.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/hls/part0.m4s") as &[u8]),
@@ -253,6 +319,7 @@ fn click(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32, point: Vec2) {
 
 #[test]
 fn real_script_css_media_frame_click_fetch_and_cancelable_form() {
+    let _slot = JS_SLOT.lock().unwrap();
     let mut sys = Broker {
         busy: 2,
         ..Default::default()
@@ -315,6 +382,7 @@ fn real_script_css_media_frame_click_fetch_and_cancelable_form() {
 
 #[test]
 fn no_entropy_does_not_execute_and_navigation_revokes_subrequests() {
+    let _slot = JS_SLOT.lock().unwrap();
     let mut sys = Broker {
         deny_random: true,
         ..Default::default()
@@ -362,6 +430,62 @@ fn media_budget_charged_before_pixel_allocation() {
 }
 
 #[test]
+fn svg_in_page_and_percent_escaped_sources_are_passive() {
+    let mut tab = start(
+        r##"
+        <svg viewBox="0 0 32 24"><path fill="#ff0000" d="M0 0h32v24H0Z"/>
+            <image href="https://other.test/never.png"/></svg>
+        <img src="data:image/svg+xml,%3Csvg%20viewBox='0%200%2040%2024'%3E%3Ccircle%20cx='20'%20cy='12'%20r='6'/%3E%3C/svg%3E">
+    "##,
+    );
+    let mut sys = Broker::default();
+    tab.resources.viewport(
+        &mut sys,
+        &mut tab.document,
+        BASE,
+        tab.prefs,
+        css::Viewport::default(),
+    );
+    drain(&mut tab, &mut sys);
+    assert!(sys.requests.is_empty());
+    assert_eq!(tab.resources.failures, 0);
+    let dimensions = tab
+        .resources
+        .surfaces
+        .values()
+        .map(|s| match s {
+            resources::Surface::Picture(p) => p.dimensions(),
+            resources::Surface::Movie(_) => panic!("unexpected video"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(dimensions, [(32, 24), (40, 24)]);
+}
+
+#[test]
+fn svg_response_uses_preview_without_executing_active_content() {
+    let mut sys = Broker::default();
+    let mut tab = Tab::blank(9);
+    tab.history[0] = "https://example.test/icon.svg".into();
+    tab.accept(
+        br##"<svg viewBox="0 0 96 72">
+        <script>fetch("/never.js")</script><rect width="96" height="72" fill="#567ace"/>
+        </svg>"##
+            .to_vec(),
+        "image/svg+xml",
+    )
+    .unwrap();
+    drain(&mut tab, &mut sys);
+    assert!(sys.requests.is_empty());
+    assert!(!tab.session.enabled);
+    assert!(matches!(
+        tab.source.as_ref().unwrap().kind,
+        Media::Preview(_)
+    ));
+    assert!(matches!(tab.resources.surfaces.first_key_value(),
+        Some((_,resources::Surface::Picture(p))) if p.dimensions()==(96,72)));
+}
+
+#[test]
 fn direct_media_does_not_refetch_or_grant_file_access() {
     let mut sys = Broker::default();
     let mut tab = Tab::blank(8);
@@ -381,6 +505,9 @@ fn direct_media_does_not_refetch_or_grant_file_access() {
     let mut movie = Tab::blank(9);
     movie.history[0] = BASE.into();
     movie.accept(MOV.to_vec(), "video/quicktime").unwrap();
+    assert!(movie.resources.busy());
+    drain(&mut movie, &mut sys);
+    assert!(sys.requests.is_empty());
     assert!(matches!(
         movie.resources.surfaces.first_key_value(),
         Some((_, resources::Surface::Movie(_)))
@@ -489,6 +616,205 @@ fn preact_component_runs_module_render_click_state_update_and_submit_on_phone() 
     assert_eq!(tab.url(), "https://example.test/record?sample=64");
     assert_eq!(tab.document.title, "Saved");
     assert_eq!(sys.requests.len(), 10);
+}
+
+#[test]
+fn actual_viewport_selects_one_svg_and_resolves_dom_decode_on_both_profiles() {
+    let _slot = JS_SLOT.lock().unwrap();
+    for (width, variant) in [(390, "cove"), (910, "ridge")] {
+        let mut tab = start(include_str!(
+            "../../../../../scripts/fixtures/web/pictures.html"
+        ));
+        let mut sys = Broker::default();
+        let mut ui = Ui::new();
+        ui.touch = width < 500;
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.resources.failures, 0);
+        assert_eq!(tab.resources.surfaces.len(), 2);
+        assert_eq!(sys.requests.len(), 4, "{:?}", sys.requests);
+        assert_eq!(
+            sys.requests[3],
+            alloc::format!("https://example.test/ready/{variant}.svg")
+        );
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        let b = button(&tab, &ui, "plan");
+        assert!(b.w > 100. && b.h >= 40., "{b:?}");
+        click(&mut tab, &mut sys, &mut ui, width, b.center());
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.url(), "https://example.test/trail");
+        assert_eq!(sys.requests.len(), 5);
+        assert_eq!(sys.requests[4], "https://example.test/saved");
+    }
+}
+
+#[test]
+fn evening_ferry_click_resumes_css_keyframes_and_observers_follow_native_scroll() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut tab = start(include_str!(
+        "../../../../../scripts/fixtures/web/motion.html"
+    ));
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    ui.look.animations = true;
+    ui.touch = true;
+    let width = 390;
+    let step = |tab: &mut Tab, sys: &mut Broker, ui: &mut Ui, count: usize| {
+        for _ in 0..count {
+            frame(tab, sys, ui, width, None, false);
+            drain(tab, sys);
+            assert_eq!(tab.session.fault, None);
+            assert_eq!(tab.session.errors, 0);
+            assert_eq!(tab.resources.failures, 0);
+        }
+    };
+    step(&mut tab, &mut sys, &mut ui, 4);
+    assert_eq!(
+        sys.requests.last().unwrap(),
+        "https://example.test/harbor-ready"
+    );
+    let first = button(&tab, &ui, "ferry");
+    let depart = button(&tab, &ui, "depart");
+    click(&mut tab, &mut sys, &mut ui, width, depart.center());
+    step(&mut tab, &mut sys, &mut ui, 5);
+    let middle = button(&tab, &ui, "ferry");
+    step(&mut tab, &mut sys, &mut ui, 8);
+    let last = button(&tab, &ui, "ferry");
+    assert!(
+        first.x < middle.x && middle.x < last.x,
+        "{first:?}, {middle:?}, {last:?}"
+    );
+    assert!((last.x - first.x - 118.).abs() < 1.);
+    assert_eq!(
+        sys.requests.last().unwrap(),
+        "https://example.test/harbor-changed"
+    );
+    let pier = button(&tab, &ui, "depart");
+    click(&mut tab, &mut sys, &mut ui, width, pier.center());
+    step(&mut tab, &mut sys, &mut ui, 10);
+    assert_eq!(sys.requests.len(), 5, "{:?}", sys.requests);
+    assert!(tab.visible_scroll > 100.);
+    assert_eq!(
+        sys.requests.last().unwrap(),
+        "https://example.test/harbor-arrived"
+    );
+    assert_eq!(tab.url(), "https://example.test/pier");
+    assert_eq!(tab.document.title, "North Pier");
+}
+
+fn secure_page(html: &str, external: bool) -> Tab {
+    let mut tab = Tab::blank(47);
+    tab.history[0] = SECURE.into();
+    tab.prefs.record = false;
+    tab.prefs.external = external;
+    tab.accept(html.as_bytes().to_vec(), "text/html").unwrap();
+    tab
+}
+
+fn integrity(bytes: &[u8]) -> String {
+    use base64ct::{Base64, Encoding};
+    use sha2::{Digest, Sha384};
+    alloc::format!("sha384-{}", Base64::encode_string(&Sha384::digest(bytes)))
+}
+
+#[test]
+fn cors_modules_styles_and_images_share_policy_and_verify_decoded_content() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = alloc::format!(
+        r#"
+        <link rel=stylesheet href="//static.example.net/theme.css" integrity="{}">
+        <script type=module src="https://static.example.net/app.mjs" integrity="{}"></script>
+        <img src="https://icons.example.net/icon.png"><h1>Trail forecast</h1>
+    "#,
+        integrity(EXTERNAL_STYLE),
+        integrity(EXTERNAL_SCRIPT)
+    );
+    let mut sys = Broker {
+        busy: 2,
+        ..Default::default()
+    };
+    let mut tab = secure_page(&html, true);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "Coast sunny");
+    assert_eq!(tab.resources.failures, 0);
+    assert_eq!(tab.resources.surfaces.len(), 1);
+    assert_eq!(tab.document.styles.len(), 1);
+    assert_eq!(sys.requests.len(), 5);
+    assert!(sys.posts.is_empty() && sys.routes.is_empty());
+    tab.apply_preferences(profile::Preferences {
+        external: false,
+        ..tab.prefs
+    });
+    drain(&mut tab, &mut sys);
+    assert_eq!(sys.requests.len(), 5);
+    assert!(tab.document.styles.is_empty() && tab.resources.surfaces.is_empty());
+    assert!(!tab.session.enabled);
+    let mut off = secure_page(&html, false);
+    drain(&mut off, &mut sys);
+    assert_eq!(sys.requests.len(), 5);
+    assert_ne!(off.document.title, "Coast sunny");
+}
+
+#[test]
+fn cors_never_covers_credential_modes_video_fetch_forms_or_an_unchecked_redirect() {
+    let html = r#"
+        <video src="https://static.example.net/forbidden.mov"></video>
+        <img crossorigin="use-credentials" src="https://icons.example.net/never.png">
+        <img src="http://icons.example.net/never.png">
+        <img src="https://icons.example.net/redirect.png">
+        <link rel=stylesheet href="https://static.example.net/bad.css">
+    "#;
+    let mut tab = secure_page(html, true);
+    let mut sys = Broker::default();
+    tab.resources.fetch(
+        &mut sys,
+        SECURE,
+        script::Fetch::Request {
+            id: 1,
+            path: "https://icons.example.net/data".into(),
+            body: None,
+        },
+    );
+    drain(&mut tab, &mut sys);
+    assert_eq!(sys.requests.len(), 2);
+    assert!(tab.document.styles.is_empty() && tab.resources.surfaces.is_empty());
+    assert_eq!(tab.resources.failures, 5);
+    assert_eq!(tab.resources.replies.pop_front().unwrap().status, 0);
+}
+
+#[test]
+fn cors_deny_on_integrity_mismatch_or_during_pending_requests() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let html = alloc::format!(
+        r#"
+        <link rel=stylesheet href="//static.example.net/theme.css" integrity="{}">
+        <script type=module src="https://static.example.net/app.mjs" integrity="{}"></script>
+    "#,
+        integrity(EXTERNAL_SCRIPT),
+        integrity(EXTERNAL_STYLE)
+    );
+    let mut sys = Broker::default();
+    let mut mismatch = secure_page(&html, true);
+    drain(&mut mismatch, &mut sys);
+    assert_eq!(mismatch.resources.failures, 2);
+    assert!(mismatch.document.styles.is_empty());
+    assert_eq!(sys.requests.len(), 2);
+    assert_eq!(mismatch.document.title, "");
+    mismatch.cancel(&mut sys);
+    let mut pending = secure_page(&html, true);
+    assert!(pending.poll(&mut sys));
+    assert_eq!(sys.routes.len(), 2);
+    pending.apply_preferences(profile::Preferences {
+        external: false,
+        ..pending.prefs
+    });
+    drain(&mut pending, &mut sys);
+    assert_eq!(sys.cancelled.len(), 2);
+    assert!(sys.routes.is_empty() && pending.document.styles.is_empty());
 }
 
 #[test]
@@ -640,4 +966,218 @@ fn cancelling_fetch_cannot_revoke_a_stylesheet_or_another_tab() {
     assert_eq!(a.document.styles.len(), 1);
     assert!(a.resources.replies.is_empty());
     assert_eq!(b.resources.replies.len(), 1);
+}
+
+#[test]
+fn picture_uses_actual_viewport_and_revokes_only_obsolete_image_tickets() {
+    let mut tab = start(
+        r#"
+        <picture>
+          <source media="(max-width:480px)" srcset="/phone.png">
+          <img src="/fallback.jpg" srcset="/wide.png 1x, /retina.png 2x">
+        </picture>"#,
+    );
+    let mut sys = Broker::default();
+    // Parsing alone must not begin a speculative desktop fetch.
+    assert!(!tab.resources.busy());
+    let phone = css::Viewport {
+        width: 390.,
+        ..Default::default()
+    };
+    tab.resources
+        .viewport(&mut sys, &mut tab.document, BASE, tab.prefs, phone);
+    assert!(tab.resources.poll(&mut sys, &mut tab.document, BASE));
+    assert_eq!(sys.requests, ["https://example.test/phone.png"]);
+    let desktop = css::Viewport {
+        width: 900.,
+        ..Default::default()
+    };
+    tab.resources
+        .viewport(&mut sys, &mut tab.document, BASE, tab.prefs, desktop);
+    assert_eq!(sys.cancelled, ["https://example.test/phone.png"]);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.resources.surfaces.len(), 1);
+    let wide = css::Viewport {
+        width: 1100.,
+        ..desktop
+    };
+    tab.resources
+        .viewport(&mut sys, &mut tab.document, BASE, tab.prefs, wide);
+    assert!(!tab.resources.busy());
+    assert_eq!(sys.requests.len(), 2);
+    assert_eq!(sys.requests[1], "https://example.test/wide.png");
+    let retina = css::Viewport { ratio: 2., ..wide };
+    tab.resources
+        .viewport(&mut sys, &mut tab.document, BASE, tab.prefs, retina);
+    drain(&mut tab, &mut sys);
+    assert_eq!(sys.requests.len(), 3);
+    assert_eq!(sys.requests[2], "https://example.test/retina.png");
+    assert_eq!(tab.resources.surfaces.len(), 1);
+    assert_eq!(tab.resources.failures, 0);
+}
+
+#[test]
+fn picture_source_cannot_bypass_origin_checks_by_media_query() {
+    let mut tab = start(
+        r#"<picture><source media="(min-resolution:2dppx)" srcset="//other.test/f.png">
+        <img src="/mark.png"></picture>"#,
+    );
+    let mut sys = Broker::default();
+    let view = css::Viewport {
+        ratio: 2.,
+        ..Default::default()
+    };
+    tab.resources
+        .viewport(&mut sys, &mut tab.document, BASE, tab.prefs, view);
+    drain(&mut tab, &mut sys);
+    assert!(sys.requests.is_empty());
+    assert_eq!(tab.resources.failures, 1);
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn hls_first_group_can_play_before_the_next_body_and_cancel_closes_it() {
+    for cancel in [false, true] {
+        let mut sys = Broker::default();
+        let mut tab = start("<video controls src=/hls/chart.m3u8></video>");
+        for _ in 0..64 {
+            if sys.requests.len() == 4 {
+                break;
+            }
+            tab.session.now += 20;
+            assert!(tab.poll(&mut sys));
+        }
+        assert_eq!(sys.requests.len(), 4);
+        assert!(tab.resources.busy());
+        assert_eq!(sys.routes.len(), 1);
+        let Some(resources::Surface::Movie(clip)) = tab.resources.surfaces.values_mut().next()
+        else {
+            panic!("first segment was not playable while the second request was outstanding");
+        };
+        assert!(clip.loading() && clip.muted());
+        assert_eq!(clip.buffered(), 1.);
+        assert_eq!(clip.duration(), 2.);
+        clip.play();
+        clip.seek(1.5);
+        assert!(clip.buffering() && clip.playing());
+        if cancel {
+            tab.cancel(&mut sys);
+            assert!(tab.resources.surfaces.is_empty());
+            assert!(!tab.resources.busy());
+            assert_eq!(sys.cancelled, ["https://example.test/hls/part1.m4s"]);
+            continue;
+        }
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.resources.failures, 0);
+        let Some(resources::Surface::Movie(clip)) = tab.resources.surfaces.values().next() else {
+            panic!("second segment was not attached");
+        };
+        assert!(!clip.loading() && !clip.buffering());
+        assert_eq!(clip.buffered(), 2.);
+        assert_eq!(clip.position(), 1.5);
+        assert!(clip.playing() && clip.muted());
+    }
+}
+
+#[test]
+fn direct_webm_preserves_the_body_without_granting_a_second_request() {
+    for (source, mime) in [
+        (
+            include_bytes!("../video/fixtures/chart-vp8.webm") as &[u8],
+            "",
+        ),
+        (
+            include_bytes!("../video/fixtures/chart-vp9.webm") as &[u8],
+            "video/webm",
+        ),
+    ] {
+        let mut sys = Broker::default();
+        let mut tab = Tab::blank(9);
+        tab.history[0] = "https://example.test/movie.webm".into();
+        tab.accept(source.to_vec(), mime).unwrap();
+        drain(&mut tab, &mut sys);
+        assert!(sys.requests.is_empty());
+        let Some((_, resources::Surface::Movie(movie))) = tab.resources.surfaces.first_key_value()
+        else {
+            panic!("missing WebM preview");
+        };
+        assert_eq!(movie.size(), (96, 64));
+        assert!(movie.muted() && !movie.playing());
+    }
+    assert!(resources::Preview::detect("video/webm", "/x.webm", b"MZ\0").is_none());
+}
+
+#[test]
+fn direct_video_index_waits_for_a_worker_and_is_revoked_on_cancel() {
+    for cancel in [true, false] {
+        let mut sys = Broker {
+            busy: 2,
+            ..Broker::default()
+        };
+        let mut tab = Tab::blank(11);
+        tab.history[0] = "https://example.test/movie.webm".into();
+        let body = include_bytes!("../video/fixtures/chart-vp9.webm");
+        tab.accept(body.to_vec(), "video/webm").unwrap();
+        for _ in 0..2 {
+            assert!(tab.poll(&mut sys));
+            assert!(tab.resources.busy());
+            assert!(tab.resources.surfaces.is_empty());
+            assert_eq!(sys.workers, 0);
+        }
+        if cancel {
+            tab.cancel(&mut sys);
+            assert!(!tab.resources.busy());
+            assert!(!tab.resources.poll(&mut sys, &mut tab.document, BASE));
+            assert!(tab.resources.surfaces.is_empty());
+            assert_eq!(sys.workers, 0);
+        } else {
+            drain(&mut tab, &mut sys);
+            assert_eq!(sys.workers, 1);
+            assert_eq!(tab.resources.surfaces.len(), 1);
+        }
+        assert!(sys.requests.is_empty());
+    }
+    let mut sys = Broker::default();
+    let mut tab = Tab::blank(12);
+    tab.history[0] = "https://example.test/corrupt.webm".into();
+    tab.accept(vec![0x1a, 0x45, 0xdf, 0xa3, 0x80], "video/webm")
+        .unwrap();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.problem, Some(Problem::Binary));
+    assert!(!tab.resources.busy());
+    assert_eq!(tab.resources.failures, 1);
+    assert!(sys.requests.is_empty());
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn hls_master_avoids_unsupported_and_oversized_variants_before_media_requests() {
+    let mut tab = start("<video controls src=/hls/master.m3u8></video>");
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.resources.failures, 0);
+    assert_eq!(sys.requests, [
+        "https://example.test/hls/master.m3u8",
+        "https://example.test/hls/large.m3u8",
+        "https://example.test/hls/chart.m3u8",
+        "https://example.test/hls/init.mp4",
+        "https://example.test/hls/part0.m4s",
+        "https://example.test/hls/part1.m4s",
+    ]);
+    let Some(resources::Surface::Movie(clip)) = tab.resources.surfaces.values().next() else {
+        panic!("missing chosen rendition")
+    };
+    assert_eq!(clip.duration(), 2.);
+    assert_eq!(clip.size(), (96, 64));
+    assert!(!clip.loading() && !clip.playing() && clip.muted());
+
+    let mut tab = Tab::blank(55);
+    tab.history[0] = BASE.into();
+    let body = include_str!("../video/fixtures/hls/master.m3u8")
+        .replace("ultra.m3u8", "https://unrelated.test/unused.m3u8");
+    assert_eq!(
+        tab.accept(body.into_bytes(), "application/vnd.apple.mpegurl"),
+        Err(Problem::Binary)
+    );
+    assert!(!tab.resources.busy());
 }

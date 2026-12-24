@@ -162,9 +162,12 @@ impl VideoApp {
             );
             message.y += 28.;
             let hint = if area.w >= 272. {
-                lang.text("AVI, MP4, MOV · до 8 МиБ", "AVI, MP4, MOV · up to 8 MiB")
+                lang.text(
+                    "AVI, MP4, MOV, WebM · до 8 МиБ",
+                    "AVI, MP4, MOV, WebM · up to 8 MiB",
+                )
             } else {
-                "AVI · MP4 · MOV"
+                "AVI · MP4 · MOV · WebM"
             };
             ui.p.text_in(message, &text::BODY_SM, hint, theme.ink_muted, 0.5);
         }

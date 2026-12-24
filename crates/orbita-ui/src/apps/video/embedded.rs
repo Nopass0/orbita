@@ -1,6 +1,7 @@
 //! A player for bytes already fetched by a separate, permission-aware caller.
 //! An attached surface may enqueue decode work and a revocable mixer stream.
 //! It never receives a path or requests access to a file or network.
+mod buffer;
 use super::{Movie, Player};
 use crate::{
     apps::{AppCx, Request},
@@ -8,14 +9,15 @@ use crate::{
     geom::Rect,
     ui::Ui,
 };
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::vec::Vec;
 
-const MAX_INLINE: usize = 4 * 1024 * 1024;
+pub(super) const MAX_INLINE: usize = 4 * 1024 * 1024;
 
 /// Muted, paused-by-default video surface for the browser or a native view.
 /// Keep each instance paired with a distinct stream ID for damage tracking.
 pub struct Embedded {
     player: Player,
+    buffer: buffer::Buffer,
     muted: bool,
     volume: u8,
     binding: Option<super::pcm::Binding>,
@@ -25,17 +27,19 @@ impl Embedded {
     /// Take ownership of at most four MiB of encoded video without copying it.
     /// The first compressed frame is decoded lazily at the first draw.
     pub fn parse(bytes: Vec<u8>) -> Option<Self> {
-        if bytes.len() > MAX_INLINE {
-            return None;
-        }
-        let mut player = Player::new(Movie::parse(Cow::Owned(bytes)).ok()?);
+        Some(Self::from_movie(super::hls::Prefix::complete(bytes)?.0))
+    }
+
+    fn from_movie(movie: Movie) -> Self {
+        let mut player = Player::new(movie);
         player.playing = false;
-        Some(Self {
+        Self {
             player,
+            buffer: buffer::Buffer::default(),
             muted: true,
             volume: 100,
             binding: None,
-        })
+        }
     }
 
     /// Encoded width and height in pixels.
@@ -45,12 +49,16 @@ impl Embedded {
 
     /// Playback state. No sound or file operations are initiated here.
     pub fn playing(&self) -> bool {
-        self.player.playing
+        self.buffer
+            .waiting
+            .map_or(self.player.playing, |(_, resume)| resume)
     }
 
     /// Start or resume at the next draw, replaying from zero at the end.
     pub fn play(&mut self) {
-        if !self.playing() {
+        if let Some((_, resume)) = &mut self.buffer.waiting {
+            *resume = true;
+        } else if !self.playing() {
             self.player.toggle();
             self.freeze();
         }
@@ -58,6 +66,9 @@ impl Embedded {
 
     /// Pause without discarding the decoded picture.
     pub fn pause(&mut self) {
+        if let Some((_, resume)) = &mut self.buffer.waiting {
+            *resume = false;
+        }
         self.player.playing = false;
         self.freeze();
     }
@@ -72,19 +83,20 @@ impl Embedded {
     /// Jump within the clip, in seconds. Ignore non-finite arguments.
     pub fn seek(&mut self, seconds: f64) {
         if seconds.is_finite() {
-            self.player.seek(seconds);
-            self.freeze();
+            self.jump(seconds, self.playing());
         }
     }
 
     /// Duration of the current source in seconds.
     pub fn duration(&self) -> f64 {
-        self.player.movie.duration()
+        self.buffer.advertised.unwrap_or(0.).max(self.buffered())
     }
 
     /// Position of the presentation clock in seconds.
     pub fn position(&self) -> f64 {
-        self.player.position
+        self.buffer
+            .waiting
+            .map_or(self.player.position, |(time, _)| time)
     }
 
     /// The container has a supported and usable audio stream.
@@ -128,7 +140,7 @@ impl Embedded {
             self.freeze();
             return true;
         }
-        self.player.tick(cx.ui.now, false);
+        self.advance(cx.ui.now);
         self.player.pipeline.sound =
             !self.muted && self.player.playing && self.has_audio() && cx.settings.mixer.pcm;
         match self.player.service(cx.sys) {
@@ -140,7 +152,7 @@ impl Embedded {
             }
         }
         self.player.draw(cx.ui, scope, r, false);
-        if self.player.pipeline.waiting {
+        if self.buffering() || self.player.pipeline.waiting {
             cx.ui.activity(r.center_box(24., 24.), Color::WHITE);
         }
         if !self.player.pipeline.sound || self.player.pipeline.waiting || !self.has_audio() {
@@ -165,12 +177,12 @@ impl Embedded {
             return true;
         }
         self.binding = None;
-        self.player.tick(ui.now, false);
+        self.advance(ui.now);
         if self.player.decode().is_err() {
             self.pause();
             return false;
         }
-        if self.player.pipeline.waiting {
+        if self.buffering() || self.player.pipeline.waiting {
             ui.anims.mark_active();
         }
         self.player.draw(ui, scope, r, false);

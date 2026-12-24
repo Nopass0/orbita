@@ -1,12 +1,14 @@
 //! Lightweight transitions for the trusted browser surfaces and the author
 //! styles of a document. Pointer hit testing uses the current transforms,
 //! including while an interrupted hover animation changes direction.
+mod timeline;
+use super::css::animation::Values;
 use super::{Document, Layout, Panel, css::Decoration, document::Kind};
 use crate::{
     Color,
     anim::Ease,
     geom::{Rect, Vec2},
-    gfx::{Paint, Shadow},
+    gfx::Shadow,
     ui::Ui,
 };
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -19,7 +21,7 @@ pub(super) struct Motion {
     waiting: bool,
     entered: f64,
     values: BTreeMap<u32, Tween>,
-    transforms: Vec<Transform>,
+    layers: Vec<Layer>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Transform {
@@ -52,16 +54,32 @@ impl Transform {
         )
     }
 }
-#[derive(Clone, Copy, PartialEq)]
-struct Values {
-    d: Decoration,
+#[derive(Clone, Copy)]
+struct Layer {
+    transform: Transform,
+    source: Option<Color>,
     foreground: Option<Color>,
     opacity: f32,
+    original: f32,
 }
+impl Default for Layer {
+    fn default() -> Self {
+        Self {
+            transform: Transform::IDENTITY,
+            source: None,
+            foreground: None,
+            opacity: 1.,
+            original: 1.,
+        }
+    }
+}
+
 struct Tween {
     from: Values,
     target: Values,
     value: Values,
+    painted: Values,
+    timeline: timeline::Timeline,
     at: f64,
     visited: bool,
 }
@@ -96,48 +114,14 @@ fn shadow(from: Option<Shadow>, to: Option<Shadow>, t: f32) -> Option<Shadow> {
         a.color.mix(b.color, t),
     ))
 }
-impl Values {
-    fn blend(self, target: Self, t: f32) -> Self {
-        if t >= 1. {
-            return target;
-        }
-        let (a, b) = (self.d, target.d);
-        let fg = if self.foreground.is_some() && target.foreground.is_some() {
-            blend(self.foreground, target.foreground, t)
-        } else {
-            target.foreground
-        };
-        let fill = match (a.fill, b.fill) {
-            (Some(Paint::Solid(x)), Some(Paint::Solid(y))) => Some(Paint::Solid(x.mix(y, t))),
-            (Some(Paint::Solid(x)), None) => Some(Paint::Solid(x.fade(1. - t))),
-            (None, Some(Paint::Solid(y))) => Some(Paint::Solid(y.fade(t))),
-            _ => b.fill,
-        };
-        Self {
-            d: Decoration {
-                fill,
-                border: blend(a.border, b.border, t),
-                shadow: shadow(a.shadow, b.shadow, t),
-                radius: mix(a.radius, b.radius, t),
-                round: mix(a.round, b.round, t),
-                translate: [
-                    mix(a.translate[0], b.translate[0], t),
-                    mix(a.translate[1], b.translate[1], t),
-                ],
-                scale: mix(a.scale, b.scale, t),
-                ..b
-            },
-            foreground: fg,
-            opacity: mix(self.opacity, target.opacity, t),
-        }
-    }
-}
 impl Tween {
     fn new(value: Values, now: f64) -> Self {
         Self {
             from: value,
             target: value,
             value,
+            painted: value,
+            timeline: Default::default(),
             at: now,
             visited: true,
         }
@@ -150,16 +134,18 @@ impl Tween {
     }
     fn advance(&mut self, next: Values, now: f64) -> bool {
         self.visited = true;
-        let p = self.progress(now);
-        self.value = self.from.blend(self.target, Ease::Soft.apply(p));
-        if next != self.target {
-            self.at = now;
+        let progress = self.progress(now);
+        self.value = self.from.blend(self.target, progress);
+        if self.target != next {
             self.from = self.value;
             self.target = next;
-        } else if p >= 1. {
+            self.at = now + f64::from(next.d.delay);
+            self.value = self.from.blend(next, self.progress(now));
+        } else if progress >= 1. {
             self.from = next;
         }
-        self.value != self.target
+        self.painted = self.value;
+        self.value != self.target && self.progress(now) < 1.
     }
 }
 
@@ -182,10 +168,9 @@ impl Motion {
         0.68 + 0.32 * Ease::Out.apply(p)
     }
     pub fn project(&self, index: usize) -> Transform {
-        self.transforms
+        self.layers
             .get(index)
-            .copied()
-            .unwrap_or(Transform::IDENTITY)
+            .map_or(Transform::IDENTITY, |layer| layer.transform)
     }
     pub fn prepare(
         &mut self,
@@ -194,8 +179,9 @@ impl Motion {
         layout: &Layout,
         zoom: f32,
         enabled: bool,
+        visible: Rect,
     ) {
-        self.transforms.clear();
+        self.layers.clear();
         if !enabled {
             self.values.clear();
             return;
@@ -203,53 +189,94 @@ impl Motion {
         for state in self.values.values_mut() {
             state.visited = false;
         }
-        for (i, (item, geo)) in doc.boxes.iter().zip(&layout.boxes).enumerate() {
-            let parent = self.project(item.parent);
+        for (item, geo) in doc.boxes.iter().zip(&layout.boxes) {
+            let parent = self.layers.get(item.parent).copied().unwrap_or_default();
             if matches!(item.kind, Kind::Lines { .. }) {
-                self.transforms.push(parent);
+                self.layers.push(parent);
                 continue;
             }
-            let mut d = item.decor;
             let key = doc.tree.nodes[item.node].key;
-            if ui.look.animations
-                && d.transition > 0.
+            let tracks = doc.animations.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+            let next = Values {
+                d: item.decor,
+                foreground: item.ink.color,
+                opacity: item.ink.local_alpha,
+            };
+            let mut active = false;
+            let mut current = if ui.look.animations
+                && (!tracks.is_empty() || next.d.transition > 0.)
                 && (self.values.len() < TWEENS || self.values.contains_key(&key))
             {
-                let next = Values {
-                    d,
-                    foreground: item.ink.color,
-                    opacity: item.ink.opacity,
-                };
                 let state = self
                     .values
                     .entry(key)
                     .or_insert_with(|| Tween::new(next, ui.now));
-                if state.advance(next, ui.now) {
-                    ui.anims.mark_active();
-                }
-                d = state.value.d;
+                active = state.advance(next, ui.now);
+                active |= state.timeline.paint(tracks, &mut state.painted, ui.now);
+                state.painted
             } else {
                 self.values.remove(&key);
+                next
+            };
+            if current.foreground == parent.source && current.foreground == next.foreground {
+                current.foreground = parent.foreground;
             }
+            let d = current.d;
             let offset = Vec2::new(
-                (d.translate[0] - item.decor.translate[0]) * zoom,
-                (d.translate[1] - item.decor.translate[1]) * zoom,
+                (d.translate[0] - item.decor.translate[0]) * zoom + d.relative[0] * geo.bounds.w,
+                (d.translate[1] - item.decor.translate[1]) * zoom + d.relative[1] * geo.bounds.h,
             );
-            debug_assert_eq!(i, self.transforms.len());
-            self.transforms
-                .push(parent.compose(geo.bounds.center(), d.scale, offset));
+            let transform = parent
+                .transform
+                .compose(geo.bounds.center(), d.scale, offset);
+            if active
+                && (!transform.apply(geo.bounds).intersect(&visible).is_empty()
+                    || !parent
+                        .transform
+                        .apply(geo.bounds)
+                        .intersect(&visible)
+                        .is_empty())
+            {
+                ui.anims.mark_active();
+            }
+            self.layers.push(Layer {
+                transform,
+                source: item.ink.color,
+                foreground: current.foreground,
+                opacity: (parent.opacity * current.opacity).clamp(0., 1.),
+                original: item.ink.opacity,
+            });
         }
         self.values.retain(|_, state| state.visited);
     }
-    pub fn paint(&self, key: u32, target: Decoration, opacity: f32) -> (Decoration, f32) {
-        self.values
-            .get(&key)
-            .map_or((target, opacity), |v| (v.value.d, v.value.opacity))
+    pub fn paint(
+        &self,
+        index: usize,
+        key: u32,
+        target: Decoration,
+        opacity: f32,
+    ) -> (Decoration, f32) {
+        let decoration = self.values.get(&key).map_or(target, |v| v.painted.d);
+        (
+            decoration,
+            self.layers.get(index).map_or(opacity, |v| v.opacity),
+        )
     }
-    pub fn text(&self, key: u32, target: Option<Color>, opacity: f32) -> (Option<Color>, f32) {
-        self.values
-            .get(&key)
-            .map_or((target, opacity), |v| (v.value.foreground, v.value.opacity))
+    pub fn text(&self, index: usize, target: Option<Color>, opacity: f32) -> (Option<Color>, f32) {
+        let Some(layer) = self.layers.get(index) else {
+            return (target, opacity);
+        };
+        let ink = if target == layer.source {
+            layer.foreground
+        } else {
+            target
+        };
+        let opacity = if layer.original == 0. {
+            layer.opacity
+        } else {
+            (layer.opacity * opacity / layer.original).clamp(0., 1.)
+        };
+        (ink, opacity)
     }
 }
 
@@ -261,6 +288,7 @@ mod tests {
             d: Decoration {
                 scale,
                 transition: 1.,
+                properties: super::super::css::animation::ALL,
                 ..Default::default()
             },
             foreground: None,

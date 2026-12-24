@@ -77,13 +77,22 @@ impl Bar {
             .min((body.w - 188.) / 2.)
             .min((body.h - 110.) / 2.)
             .max(0.);
-        let width = if phone || !d.floating {
+        let landscape = phone && body.w >= 600. && body.w > body.h;
+        let width = if landscape {
+            d.wide
+        } else if phone || !d.floating {
             body.w
         } else {
             d.width
         }
         .min(body.w - 2. * inset);
-        let height = if phone { 94. } else { 88. };
+        let height = if landscape {
+            86.
+        } else if phone {
+            94.
+        } else {
+            88.
+        };
         let rect = Rect::new(
             body.center().x - width / 2.,
             body.bottom() - inset - height,
@@ -835,4 +844,17 @@ fn meter(ui: &mut Ui, r: Rect, fraction: f32, ink: Color, track: Color, thicknes
         size / 2.,
         Paint::Solid(ink),
     );
+}
+
+#[test]
+fn landscape_transport_is_centered_bounded_and_large_enough_for_touch() {
+    let d = Ui::new().views.video;
+    let body = Rect::new(0., 50., 1040., 378.);
+    let bar = Bar::layout(d, body, true);
+    assert!(bar.phone && bar.header && bar.row.h >= 44.);
+    assert_eq!(bar.rect.w, d.wide);
+    assert_eq!(bar.track.center().x, body.center().x);
+    assert!(bar.rect.y > body.center().y + d.play_size / 2.);
+    let portrait = Bar::layout(d, Rect::new(0., 50., 480., 936.), true);
+    assert_eq!(portrait.rect.w, 480. - d.margin * 2.);
 }

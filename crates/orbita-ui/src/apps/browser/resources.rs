@@ -1,6 +1,13 @@
 //! Subresources have distinct tickets and never enter history or Downloads.
-//! GET and typed POST requests stay within the document's origin. Local HTML
+//! Typed POST and active fetches stay on the document origin. External
+//! static resources require anonymous HTTPS, settings and CORS. Local HTML
 //! may use inline data. It cannot access sibling files or network hosts.
+mod integrity;
+mod origin;
+mod pictures;
+mod stream;
+mod vector;
+use super::css::Viewport;
 use super::{
     HttpProgress, SystemPort, document::Document, dom::Tree, location, profile::Preferences,
     worker::Work,
@@ -53,6 +60,8 @@ impl Preview {
             && (mime == "image/webp" || suggested == "webp")
         {
             ("webp", false)
+        } else if (mime == "image/svg+xml" || suggested == "svg") && vector::looks_like_svg(data) {
+            ("svg", false)
         } else if data.starts_with(b"RIFF")
             && data.get(8..12) == Some(b"AVI ")
             && (mime == "video/x-msvideo" || suggested == "avi")
@@ -64,6 +73,10 @@ impl Preview {
             && (mime == "video/quicktime" || suggested == "mov")
         {
             ("mov", true)
+        } else if data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+            && (mime == "video/webm" || suggested == "webm")
+        {
+            ("webm", true)
         } else if data.starts_with(b"#EXTM3U")
             && (matches!(
                 mime,
@@ -102,11 +115,28 @@ pub(super) struct Picture {
 
 impl Picture {
     fn decode(data: &[u8], budget: usize) -> Option<Self> {
-        let motion = web_motion(data, budget, budget);
+        let vector = vector::looks_like_svg(data);
+        let motion = if vector {
+            None
+        } else {
+            web_motion(data, budget, budget)
+        };
         let (image, pixels) = if let Some(frames) = &motion {
             (frames.at(0.).clone(), frames.pixels())
         } else {
-            let image = web_photo(data, budget)?;
+            let image = if vector {
+                use crate::gfx::bitmap::{crc32, svg};
+                let bitmap = svg::render(
+                    data,
+                    svg::Options {
+                        pixels: budget,
+                        ..Default::default()
+                    },
+                )?;
+                (crc32(data) as usize, alloc::sync::Arc::new(bitmap))
+            } else {
+                web_photo(data, budget)?
+            };
             let (w, h) = image.1.dimensions();
             (image, w.checked_mul(h)?)
         };
@@ -164,11 +194,9 @@ enum Role {
     Fetch,
 }
 
-struct Playlist {
-    key: u32,
-    urls: VecDeque<String>,
-    bytes: Vec<u8>,
-}
+use integrity::{Integrity, Verify};
+use origin::Destination;
+use stream::Playlist;
 
 #[derive(Debug)]
 struct Request {
@@ -176,6 +204,21 @@ struct Request {
     role: Role,
     url: String,
     body: Option<orbita_web::Post>,
+    anonymous: bool,
+    integrity: Option<Integrity>,
+}
+
+impl Request {
+    fn local(key: u32, role: Role, url: String) -> Self {
+        Self {
+            key,
+            role,
+            url,
+            body: None,
+            anonymous: false,
+            integrity: None,
+        }
+    }
 }
 
 struct Loading {
@@ -212,6 +255,9 @@ impl Reply {
 pub(super) struct Resources {
     queue: VecDeque<Request>,
     loading: Vec<Loading>,
+    verifying: Vec<Verify>,
+    external: bool,
+    pub foreign_scripts: bool,
     decode: Option<Decode>,
     playlist: Option<Playlist>,
     seen: BTreeMap<(Role, u32), String>,
@@ -221,12 +267,15 @@ pub(super) struct Resources {
     // ready reply. A missing source in a ready reply is a rejected request.
     pub imported: Option<Option<(String, String)>>,
     pub replies: VecDeque<Reply>,
+    pub images: VecDeque<super::script::Event>,
     pub failures: usize,
     used: usize,
     css_bytes: usize,
     script_bytes: usize,
     attempts: usize,
     scanned: bool,
+    viewport: Option<Viewport>,
+    responsive: bool,
     cancelled: bool,
 }
 
@@ -235,12 +284,19 @@ fn data_image(source: &str) -> Option<Vec<u8>> {
         return None;
     }
     let (head, body) = source.split_once(',')?;
+    if matches!(
+        head,
+        "data:image/svg+xml" | "data:image/svg+xml;utf8" | "data:image/svg+xml;charset=utf-8"
+    ) {
+        return vector::unescape(body);
+    }
     if !matches!(
         head,
         "data:image/png;base64"
             | "data:image/jpeg;base64"
             | "data:image/webp;base64"
             | "data:image/gif;base64"
+            | "data:image/svg+xml;base64"
     ) {
         return None;
     }
@@ -260,7 +316,14 @@ pub(super) fn same_origin(page: &str, value: &str) -> Option<String> {
     }
 }
 
-fn candidate<'a>(t: &'a Tree, i: usize, p: Preferences, initial: bool) -> Option<(Role, &'a str)> {
+fn candidate<'a>(
+    t: &'a Tree,
+    i: usize,
+    p: Preferences,
+    initial: bool,
+    view: Option<Viewport>,
+    inline: &'a BTreeMap<u32, String>,
+) -> Option<(Role, &'a str)> {
     let n = &t.nodes[i];
     let role = match n.tag.as_str() {
         "link"
@@ -273,7 +336,8 @@ fn candidate<'a>(t: &'a Tree, i: usize, p: Preferences, initial: bool) -> Option
             return Some((Role::Sheet, n.attr("href")?));
         }
         "script" if p.scripts && initial && n.script() => Role::Script,
-        "img" if p.images => Role::Image,
+        "img" if p.images => return Some((Role::Image, pictures::url(t, i, view)?)),
+        "svg" if p.images => return Some((Role::Image, inline.get(&n.key)?)),
         "video" if p.images => Role::Movie,
         _ => return None,
     };
@@ -283,9 +347,6 @@ fn candidate<'a>(t: &'a Tree, i: usize, p: Preferences, initial: bool) -> Option
                 .map(|i| &t.nodes[i])
                 .find(|v| v.tag == "source")
                 .and_then(|s| s.attr("src"))
-        } else if role == Role::Image {
-            n.attr("srcset")
-                .and_then(|raw| raw.split_ascii_whitespace().next())
         } else {
             None
         }
@@ -301,6 +362,9 @@ impl Resources {
         bytes: &[u8],
     ) -> Result<Document, super::Problem> {
         const CSS: &str = include_str!("../../../../../assets/apps/browser/v1/viewer.css");
+        if media.video && bytes.len() > MAX_VIDEO {
+            return Err(super::Problem::Binary);
+        }
         let element = if media.video {
             "<video controls></video>"
         } else {
@@ -327,12 +391,7 @@ impl Resources {
         self.seen.insert((role, key), url.into());
         self.receive(
             &mut doc,
-            Request {
-                key,
-                role,
-                url: url.into(),
-                body: None,
-            },
+            Request::local(key, role, url.into()),
             200,
             url.into(),
             "",
@@ -344,12 +403,67 @@ impl Resources {
         Ok(doc)
     }
 
+    /// Use the first actual content viewport for picture selection, then
+    /// react to changes of width, density, theme and media conditions.
+    pub fn viewport(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        doc: &mut Document,
+        page: &str,
+        prefs: Preferences,
+        mut view: Viewport,
+    ) {
+        view.hover = None;
+        view.active = None;
+        view.focus = None;
+        if self.viewport.replace(view) == Some(view)
+            || !self.responsive
+            || !prefs.images
+            || self.cancelled
+        {
+            return;
+        }
+        let before = doc.sizes.len();
+        self.scan(doc, page, prefs);
+        if before != doc.sizes.len() {
+            doc.invalidate_media();
+        }
+        let current = |request: &Request| {
+            request.role != Role::Image
+                || self.seen.get(&(Role::Image, request.key)) == Some(&request.url)
+        };
+        self.loading.retain(|pending| {
+            if current(&pending.request) {
+                true
+            } else {
+                sys.http_cancel(pending.ticket);
+                false
+            }
+        });
+        self.queue.retain(current);
+        if self
+            .decode
+            .as_ref()
+            .is_some_and(|decode| !current(&decode.request))
+        {
+            self.decode = None;
+        }
+    }
+
     pub fn scan(&mut self, doc: &mut Document, page: &str, prefs: Preferences) {
         if self.cancelled {
             return;
         }
+        self.external = prefs.external;
         let initial = !self.scanned;
         self.scanned = true;
+        let view = self.viewport;
+        self.responsive = false;
+        let inline = if prefs.images {
+            vector::inline(doc, view)
+        } else {
+            BTreeMap::new()
+        };
         // Reconcile old keys before admitting new requests. Removing a
         // source also drops its frame budget and any active mixer stream.
         if !initial {
@@ -361,13 +475,21 @@ impl Resources {
                     return false;
                 };
                 let Some((candidate_role, value)) =
-                    candidate(&doc.tree, i, prefs, role == Role::Script)
+                    candidate(&doc.tree, i, prefs, role == Role::Script, view, &inline)
                 else {
                     return false;
                 };
+                let external = prefs.external
+                    && !doc.tree.nodes[i]
+                        .get("crossorigin")
+                        .trim()
+                        .eq_ignore_ascii_case("use-credentials");
                 candidate_role == role
-                    && (value == url.as_str()
-                        || same_origin(page, value).as_deref() == Some(url.as_str()))
+                    && ((role == Role::Image
+                        && value.starts_with("data:image/")
+                        && value == url.as_str())
+                        || Destination::resolve(page, value, role, external)
+                            .is_some_and(|d| d.url == *url))
             });
             if let Some(playlist) = &self.playlist
                 && !self.seen.contains_key(&(Role::Movie, playlist.key))
@@ -375,6 +497,13 @@ impl Resources {
                 self.seen.remove(&(Role::Part, playlist.key));
                 self.playlist = None;
             }
+            self.scripts
+                .retain(|&key, _| self.seen.contains_key(&(Role::Script, key)));
+            self.images.retain(|event| {
+                self.seen
+                    .get(&(Role::Image, event.target))
+                    .is_some_and(|url| event.value.as_ref().is_none_or(|s| s == url))
+            });
             self.surfaces.retain(|&key, surface| {
                 let role = match surface {
                     Surface::Picture(_) => Role::Image,
@@ -388,7 +517,8 @@ impl Resources {
         }
         for i in 0..doc.tree.nodes.len() {
             let node = &doc.tree.nodes[i];
-            let Some((role, value)) = candidate(&doc.tree, i, prefs, initial) else {
+            self.responsive |= node.tag == "svg" || pictures::responsive(&doc.tree, i);
+            let Some((role, value)) = candidate(&doc.tree, i, prefs, initial, view, &inline) else {
                 continue;
             };
             if self.attempts >= REQUESTS {
@@ -398,17 +528,34 @@ impl Resources {
             if self.seen.contains_key(&(role, key)) {
                 continue;
             }
-            let url = if role == Role::Image
+            let destination = if role == Role::Image
                 && value.starts_with("data:image/")
                 && value.len() <= INLINE_BYTES
             {
-                Some(String::from(value))
+                Some(Destination {
+                    url: String::from(value),
+                    anonymous: false,
+                })
             } else {
-                same_origin(page, value)
+                let external = prefs.external
+                    && !node
+                        .get("crossorigin")
+                        .trim()
+                        .eq_ignore_ascii_case("use-credentials");
+                Destination::resolve(page, value, role, external)
             };
-            let Some(url) = url else {
+            let Some(Destination { url, anonymous }) = destination else {
                 self.failures += 1;
                 continue;
+            };
+            let integrity = if matches!(role, Role::Sheet | Role::Script) {
+                let Ok(integrity) = Integrity::parse(node.get("integrity")) else {
+                    self.failures += 1;
+                    continue;
+                };
+                integrity
+            } else {
+                None
             };
             if matches!(role, Role::Movie | Role::Image) {
                 self.surfaces.remove(&key);
@@ -424,6 +571,8 @@ impl Resources {
                 role,
                 url,
                 body: None,
+                anonymous,
+                integrity,
             });
         }
         self.queue.make_contiguous().sort_by_key(|q| q.role);
@@ -433,10 +582,13 @@ impl Resources {
         self.imported = None;
         if !self.cancelled
             && self.attempts < REQUESTS
-            && let Some(url) = same_origin(page, value)
+            && let Some(Destination { url, anonymous }) =
+                Destination::resolve(page, value, Role::Import, self.external)
         {
             self.attempts += 1;
             self.queue.push_front(Request {
+                anonymous,
+                integrity: None,
                 key: 0,
                 role: Role::Import,
                 url,
@@ -474,10 +626,8 @@ impl Resources {
         {
             self.attempts += 1;
             self.queue.push_back(Request {
-                key: id,
-                role: Role::Fetch,
-                url,
                 body,
+                ..Request::local(id, Role::Fetch, url)
             });
         } else {
             self.replies.push_back(Reply::rejected(id));
@@ -485,13 +635,18 @@ impl Resources {
     }
 
     pub fn busy(&self) -> bool {
-        !self.queue.is_empty() || !self.loading.is_empty() || self.decode.is_some()
+        !self.queue.is_empty()
+            || !self.loading.is_empty()
+            || !self.verifying.is_empty()
+            || self.decode.is_some()
+            || self.playlist.as_ref().is_some_and(Playlist::indexing)
     }
 
     pub fn blocking(&self) -> bool {
         self.queue
             .iter()
             .chain(self.loading.iter().map(|a| &a.request))
+            .chain(self.verifying.iter().map(|a| &a.request))
             .any(|r| matches!(r.role, Role::Sheet | Role::Script))
     }
 
@@ -503,15 +658,31 @@ impl Resources {
             Role::Image | Role::Movie | Role::Part => prefs.images,
             Role::Sheet => prefs.css,
         };
+        let mut import_aborted = false;
+        let mut permitted = |r: &Request| {
+            let keep = allowed(r.role) && (!r.anonymous || prefs.external);
+            import_aborted |= !keep && r.role == Role::Import;
+            keep
+        };
         self.loading.retain(|r| {
-            if allowed(r.request.role) {
+            if permitted(&r.request) {
                 return true;
             }
             sys.http_cancel(r.ticket);
             false
         });
-        self.queue.retain(|r| allowed(r.role));
+        self.queue.retain(&mut permitted);
+        self.verifying.retain(|v| permitted(&v.request));
+        if import_aborted {
+            self.imported = Some(None);
+        }
+        if !prefs.external && self.decode.as_ref().is_some_and(|d| d.request.anonymous) {
+            self.decode = None;
+        }
         self.seen.retain(|&(role, _), _| allowed(role));
+        if !prefs.images || !prefs.scripts {
+            self.images.clear();
+        }
         if !prefs.images {
             self.freeze();
             self.surfaces.clear();
@@ -530,17 +701,45 @@ impl Resources {
             sys.http_cancel(pending.ticket);
         }
         self.queue.clear();
+        self.verifying.clear();
+        self.images.clear();
         self.decode = None;
-        self.playlist = None;
+        if let Some(stream) = self.playlist.take() {
+            self.surfaces.remove(&stream.key);
+            self.seen.remove(&(Role::Part, stream.key));
+        }
         self.scripts.clear();
         self.imported = None;
         self.replies.clear();
         self.cancelled = true;
     }
 
+    fn image_event(&mut self, request: &Request, dimensions: (usize, usize)) {
+        if self.images.len() >= REQUESTS
+            || self.seen.get(&(Role::Image, request.key)) != Some(&request.url)
+        {
+            return;
+        }
+        self.images.push_back(super::script::Event {
+            kind: "image",
+            target: request.key,
+            value: (request.url.len() <= location::LIMIT).then(|| request.url.clone()),
+            position: [dimensions.0 as i32, dimensions.1 as i32],
+            ..Default::default()
+        });
+    }
+
     fn failed(&mut self, req: Request) {
-        if req.role == Role::Part && self.playlist.as_ref().is_some_and(|s| s.key == req.key) {
+        if req.role == Role::Image {
+            self.image_event(&req, (0, 0));
+        }
+        if req.role == Role::Part
+            && self.playlist.as_ref().is_some_and(|s| s.key == req.key)
+            && self.seen.get(&(Role::Part, req.key)) == Some(&req.url)
+        {
             self.playlist = None;
+            self.seen.remove(&(Role::Part, req.key));
+            self.surfaces.remove(&req.key);
         }
         if req.role == Role::Import {
             self.imported = Some(None);
@@ -571,32 +770,6 @@ impl Resources {
             .min(ALL_PIXELS.saturating_sub(PIXELS.load(Ordering::Relaxed)))
     }
 
-    fn begin_playlist(&mut self, key: u32, url: &str, body: &[u8]) -> bool {
-        use crate::apps::video::hls::Manifest;
-        let Some(manifest) = Manifest::parse(body) else {
-            return false;
-        };
-        if self.attempts + manifest.parts.len() > REQUESTS {
-            return false;
-        }
-        // Validate the complete manifest before starting the first segment.
-        // Relative references use the final origin-checked playlist address.
-        let Some(urls) = manifest
-            .parts
-            .iter()
-            .map(|s| same_origin(url, s))
-            .collect::<Option<VecDeque<_>>>()
-        else {
-            return false;
-        };
-        self.attempts += urls.len();
-        self.playlist = Some(Playlist {
-            key,
-            urls,
-            bytes: Vec::new(),
-        });
-        self.next_part()
-    }
     fn next_part(&mut self) -> bool {
         let Some(playlist) = self.playlist.as_mut() else {
             return false;
@@ -606,29 +779,14 @@ impl Resources {
         };
         let key = playlist.key;
         self.seen.insert((Role::Part, key), url.clone());
-        self.queue.push_front(Request {
-            key,
-            role: Role::Part,
-            url,
-            body: None,
-        });
+        self.queue.push_front(Request::local(key, Role::Part, url));
         true
-    }
-    fn movie(&mut self, doc: &mut Document, key: u32, body: Vec<u8>) -> bool {
-        if let Some(player) = Embedded::parse(body) {
-            doc.resize_media(key, player.size());
-            self.surfaces
-                .insert(key, Surface::Movie(alloc::boxed::Box::new(player)));
-            true
-        } else {
-            false
-        }
     }
 
     fn receive(
         &mut self,
         doc: &mut Document,
-        req: Request,
+        mut req: Request,
         status: u16,
         url: String,
         ty: &str,
@@ -637,7 +795,6 @@ impl Resources {
         if !self.current(doc, &req) {
             return;
         }
-        let key = req.key;
         let n = body.len();
         self.used = self.used.saturating_add(n);
         if self.used > TOTAL || req.role != Role::Fetch && !(200..300).contains(&status) {
@@ -650,9 +807,35 @@ impl Resources {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        if let Some(metadata) = req.integrity.take() {
+            if (req.role == Role::Sheet && n + self.css_bytes > STYLES)
+                || (req.role == Role::Script
+                    && (n > orbita_js::MESSAGE_BYTES || n + self.script_bytes > SCRIPT_BYTES))
+            {
+                self.failed(req);
+            } else {
+                self.verifying
+                    .push(Verify::new(req, url, mime, body, metadata));
+            }
+            return;
+        }
+        self.install(doc, req, status, url, mime, body);
+    }
+    fn install(
+        &mut self,
+        doc: &mut Document,
+        req: Request,
+        status: u16,
+        url: String,
+        mime: String,
+        body: Vec<u8>,
+    ) {
+        let key = req.key;
+        let n = body.len();
         match req.role {
             Role::Sheet
-                if (mime.is_empty() || mime == "text/css") && n + self.css_bytes <= STYLES =>
+                if ((!req.anonymous && mime.is_empty()) || mime == "text/css")
+                    && n + self.css_bytes <= STYLES =>
             {
                 if let Ok(text) = String::from_utf8(body) {
                     self.css_bytes += n;
@@ -674,6 +857,7 @@ impl Resources {
             {
                 if let Ok(text) = String::from_utf8(body) {
                     self.script_bytes += n;
+                    self.foreign_scripts |= req.anonymous;
                     if req.role == Role::Import {
                         self.imported = Some(Some((url, text)));
                     } else {
@@ -696,9 +880,9 @@ impl Resources {
             }
             Role::Image
                 if self.decode.is_none()
-                    && (mime.is_empty()
-                        || mime.starts_with("image/")
-                        || mime == "application/octet-stream") =>
+                    && (mime.starts_with("image/")
+                        || !req.anonymous
+                            && (mime.is_empty() || mime == "application/octet-stream")) =>
             {
                 let budget = self.budget();
                 if budget > 0 {
@@ -721,24 +905,22 @@ impl Resources {
                     if self.begin_playlist(key, &url, &body) {
                         return;
                     }
-                } else if self.movie(doc, key, body) {
+                } else {
+                    self.playlist = Some(Playlist::single(req, body));
+                    return;
+                }
+            }
+            Role::Part if self.playlist.as_ref().is_some_and(Playlist::selecting) => {
+                if self.begin_playlist(key, &url, &body) {
                     return;
                 }
             }
             Role::Part => {
                 if let Some(stream) = self.playlist.as_mut().filter(|p| p.key == key)
-                    && !body.is_empty()
-                    && stream.bytes.len() + n <= MAX_VIDEO
+                    && stream.accept(&req, body)
+                    && (stream.indexing() || self.next_part())
                 {
-                    stream.bytes.extend_from_slice(&body);
-                    if self.next_part() {
-                        return;
-                    }
-                    if let Some(stream) = self.playlist.take()
-                        && self.movie(doc, key, stream.bytes)
-                    {
-                        return;
-                    }
+                    return;
                 }
             }
             _ => {}
@@ -750,6 +932,23 @@ impl Resources {
         if self.cancelled || !self.busy() {
             return false;
         }
+        self.poll_prefix(sys, doc);
+        let mut index = 0;
+        while index < self.verifying.len() {
+            let Poll::Ready(body) = self.verifying[index].poll(sys) else {
+                index += 1;
+                continue;
+            };
+            let done = self.verifying.swap_remove(index);
+            if !self.current(doc, &done.request) {
+                continue;
+            }
+            if let Some(body) = body {
+                self.install(doc, done.request, 200, done.url, done.mime, body);
+            } else {
+                self.failed(done.request);
+            }
+        }
         if let Some(active) = &mut self.decode {
             if let Poll::Ready(result) = active.work.poll(sys) {
                 let active = self.decode.take().unwrap();
@@ -757,6 +956,7 @@ impl Resources {
                     && self.current(doc, &active.request)
                 {
                     let key = active.request.key;
+                    self.image_event(&active.request, image.dimensions());
                     doc.resize_media(key, image.dimensions());
                     self.surfaces.insert(key, Surface::Picture(image));
                 } else {
@@ -782,13 +982,13 @@ impl Resources {
                     url,
                     content_type,
                     body,
-                }) if same_origin(page, &url).is_some() => {
+                }) if pending.request.valid_reply(page, &url, self.external) => {
                     self.receive(doc, pending.request, status, url, &content_type, body)
                 }
                 _ => self.failed(pending.request),
             }
         }
-        while self.loading.len() < PARALLEL {
+        while self.loading.len() + self.verifying.len() < PARALLEL {
             if self.decode.is_some() && self.queue.front().is_some_and(|q| q.role == Role::Image) {
                 break;
             }
@@ -815,6 +1015,13 @@ impl Resources {
                     sys.http_post(&request.url, page, post)
                 }
                 Some(_) => {
+                    self.failed(request);
+                    continue;
+                }
+                None if request.anonymous && self.external => {
+                    sys.http_anonymous(&request.url, page)
+                }
+                None if request.anonymous => {
                     self.failed(request);
                     continue;
                 }

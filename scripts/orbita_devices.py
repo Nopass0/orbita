@@ -4,7 +4,9 @@ Use the Rust orbita-vm launcher for interactive host controls. This backend
 uses only its private QEMU character device. No telephony or network APIs.
 """
 
+import os
 import re
+import sys
 import threading
 
 
@@ -137,6 +139,39 @@ class Modem:
             elif len(command) <= 96:
                 command.extend(data)
 
+    def control(self, command):
+        """Apply an explicit, local modem or battery change."""
+        words = command.split()
+        with self.lock:
+            if not self.output:
+                return False
+            if len(words) == 2 and words[0] == "battery":
+                try:
+                    self.battery = charge(words[1])
+                except ValueError:
+                    return False
+                self.send([self.power()])
+            elif len(words) == 2 and words[0] == "signal" and self.sim != "off":
+                if not words[1].isascii() or not words[1].isdigit() or int(words[1]) not in (*range(32), 99):
+                    return False
+                self.signal = int(words[1])
+                self.send([self.radio()["AT+CSQ"]])
+            elif len(words) == 2 and words[0] == "ring":
+                lines = self.dial_in(words[1])
+                if not lines:
+                    return False
+                self.send(lines)
+            elif words in (["hangup"], ["busy"]) and self.phase is not None:
+                self.phase = self.peer = None
+                self.send(["BUSY" if words == ["busy"] else "NO CARRIER"])
+            elif (len(words) == 2 and words[0] == "sim" and words[1] in SLOTS
+                  and words[1] != "off" and self.sim != "off" and self.phase is None):
+                self.sim = words[1]
+                self.send(list(self.radio().values()))
+            else:
+                return False
+        return True
+
     def start(self, process):
         def run():
             try:
@@ -145,3 +180,39 @@ class Modem:
                 pass
 
         threading.Thread(target=run, daemon=True, name="Orbita virtual modem").start()
+
+
+def console(guest, devices, sensors):
+    """Read bounded, explicit commands from the host's console only."""
+    print("Devices enabled. Try battery 30+, sim 3g, signal 12, ring 55501, hangup.", flush=True)
+    if sensors:
+        print("Try sensor tilt 90 0, sensor light 5, sensor proximity 12, sensor button up, sensor reset.",
+              flush=True)
+    fd = sys.stdin.fileno()
+
+    def run():
+        data = bytearray()
+        try:
+            while guest.poll() is None:
+                # Do not hold the Python IO lock across shutdown.
+                part = os.read(fd, 256)
+                if not part:
+                    return
+                for byte in part:
+                    if byte != 10:
+                        if len(data) < 150:
+                            data.append(byte)
+                        continue
+                    line = data.decode("ascii", "replace").strip()
+                    data.clear()
+                    if not line:
+                        continue
+                    if line.startswith("sensor "):
+                        ok = sensors and sensors.update(line[7:])
+                    else:
+                        ok = len(line) <= 128 and devices.control(line)
+                    print("Updated" if ok else "Setting unavailable or invalid", flush=True)
+        except (BrokenPipeError, OSError):
+            return
+
+    threading.Thread(target=run, daemon=True, name="Orbita device controls").start()

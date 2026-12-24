@@ -1,6 +1,8 @@
 //! Inspectable computed style passed to Taffy and to the Orbita painter.
 use super::{
-    Viewport, grid,
+    Viewport, animation,
+    curve::Curve,
+    grid,
     syntax::{arg, split, words},
     values::{Units, alpha, color, edges, number, paint, ratio, side},
 };
@@ -26,6 +28,7 @@ pub(crate) struct Ink {
     pub pointer: bool,
     pub casing: u8,
     pub opacity: f32,
+    pub local_alpha: f32,
     pub target: usize,
 }
 
@@ -44,6 +47,7 @@ impl Default for Ink {
             pointer: false,
             casing: 0,
             opacity: 1.,
+            local_alpha: 1.,
             target: 0,
         }
     }
@@ -60,14 +64,19 @@ pub(crate) struct Decoration {
     pub clip: bool,
     pub cover: bool,
     pub translate: [f32; 2],
+    pub relative: [f32; 2],
     pub scale: f32,
     pub transition: f32,
+    pub delay: f32,
+    pub curve: Curve,
+    pub properties: u8,
 }
 
 pub(crate) struct Computed {
     pub layout: Style,
     pub ink: Ink,
     pub decor: Decoration,
+    pub(super) animation: animation::Specs,
     pub inline: bool,
     pub hidden: bool,
     pub contents: bool,
@@ -149,6 +158,7 @@ impl Computed {
         let tag = n.tag.as_str();
         let mut ink = parent;
         ink.target = index;
+        ink.local_alpha = 1.;
         let mut layout = Style {
             display: Display::Block,
             box_sizing: BoxSizing::ContentBox,
@@ -156,6 +166,7 @@ impl Computed {
         };
         let mut decor = Decoration {
             scale: 1.,
+            properties: animation::ALL,
             ..Default::default()
         };
         let inline = matches!(
@@ -246,6 +257,7 @@ impl Computed {
         }
         if n.has("disabled") && is_control(tag) {
             ink.opacity *= 0.55;
+            ink.local_alpha = 0.55;
         }
         if let Some(alignment) = n.attr("align") {
             match alignment {
@@ -258,10 +270,24 @@ impl Computed {
             layout,
             ink,
             decor,
+            animation: Default::default(),
             inline,
             hidden,
             contents: false,
             disabled: n.has("disabled"),
+        }
+    }
+
+    pub(super) fn visual(&self) -> Self {
+        Self {
+            layout: Style::default(),
+            ink: self.ink,
+            decor: self.decor,
+            animation: Default::default(),
+            inline: false,
+            hidden: false,
+            contents: false,
+            disabled: false,
         }
     }
 
@@ -401,7 +427,12 @@ impl Computed {
             "cursor" => text.pointer = raw == "pointer",
             "pointer-events" => self.disabled = raw == "none",
             "visibility" => self.hidden |= matches!(raw, "hidden" | "collapse"),
-            "opacity" => set!(text.opacity, alpha(raw).map(|v| parent.opacity * v)),
+            "opacity" => {
+                if let Some(v) = alpha(raw) {
+                    text.opacity = parent.opacity * v;
+                    text.local_alpha = v;
+                }
+            }
             "background" | "background-color" | "background-image" => {
                 if raw == "none" {
                     d.fill = None;
@@ -570,37 +601,65 @@ impl Computed {
             "column-gap" | "grid-column-gap" => set!(s.gap.width, u.length(raw)),
             "row-gap" | "grid-row-gap" => set!(s.gap.height, u.length(raw)),
             _ if key.starts_with("grid-") => grid::apply(s, key, raw, u),
-            "transform" => {
-                for term in words(raw).take(8) {
-                    if let Some(v) = arg(term, "translateY").and_then(|v| u.pixels(v)) {
-                        d.translate[1] = v;
-                    }
-                    if let Some(v) = arg(term, "translateX").and_then(|v| u.pixels(v)) {
-                        d.translate[0] = v;
-                    }
-                    if let Some(v) = arg(term, "translate") {
-                        for (at, term) in split(v, b',').take(2).enumerate() {
-                            set!(d.translate[at], u.pixels(term));
-                        }
-                    }
-                    if let Some(v) = arg(term, "scale").and_then(number) {
-                        d.scale = v.clamp(0.05, 8.);
-                    }
-                }
-            }
-            "transition" | "transition-duration" => {
-                for part in words(raw) {
-                    if let Some(ms) = part.strip_suffix("ms").and_then(number) {
-                        d.transition = (ms / 1000.).clamp(0., 3.);
-                        break;
-                    }
-                    if let Some(sec) = part.strip_suffix('s').and_then(number) {
-                        d.transition = sec.clamp(0., 3.);
-                        break;
-                    }
-                }
-            }
+            "transform" | "translate" | "scale" => d.transform(key, raw, u),
+            _ if key.starts_with("transition") => animation::transition(d, key, raw),
+            _ if key.starts_with("animation") => self.animation.apply(key, raw),
+            _ if key.starts_with("-webkit-animation") => self.animation.apply(&key[8..], raw),
             _ => {}
+        }
+    }
+}
+
+impl Decoration {
+    fn shift(&mut self, index: usize, value: &str, u: Units) {
+        if let Some(amount) = ratio(value) {
+            self.relative[index] += amount;
+        } else if let Some(amount) = u.pixels(value) {
+            self.translate[index] += amount;
+        }
+    }
+    fn transform(&mut self, key: &str, raw: &str, u: Units) {
+        if key != "scale" {
+            self.translate = [0.; 2];
+            self.relative = [0.; 2];
+        }
+        if key != "translate" {
+            self.scale = 1.;
+        }
+        if raw == "none" {
+            return;
+        }
+        if key == "translate" {
+            for (i, v) in words(raw).take(2).enumerate() {
+                self.shift(i, v, u);
+            }
+            return;
+        }
+        if key == "scale" {
+            if let Some(v) = words(raw).next().and_then(number) {
+                self.scale = v.clamp(0.01, 8.);
+            }
+            return;
+        }
+        for term in words(raw).take(8) {
+            if let Some(value) = arg(term, "translateX") {
+                self.shift(0, value, u);
+            }
+            if let Some(value) = arg(term, "translateY") {
+                self.shift(1, value, u);
+            }
+            if let Some(value) = arg(term, "translate").or_else(|| arg(term, "translate3d")) {
+                for (i, v) in split(value, b',').take(2).enumerate() {
+                    self.shift(i, v, u);
+                }
+            }
+            if let Some(scale) = arg(term, "scale")
+                .or_else(|| arg(term, "scale3d"))
+                .and_then(|v| split(v, b',').next())
+                .and_then(number)
+            {
+                self.scale = (self.scale * scale).clamp(0.01, 8.);
+            }
         }
     }
 }

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Exercise the native Java interpreter from a real Orbita guest terminal.
 
-Both programs are built locally from this repository's Java test sources.
+All three programs are built locally from this repository's Java test sources.
 All changes go to a fresh temporary OrbitaFS disk. No network is attached.
 """
 from pathlib import Path
 import runpy
 
-from gui_fixture import actions, arguments, changed, gui, run
+from gui_fixture import actions, arguments, changed, gui, run, touch
 
 
 def require(condition, message):
@@ -54,12 +54,31 @@ def exercise(qmp, out, root, verifier, *, portrait=False):
     command("java -jar orbit.jar 20")
     after_jar = capture("jar")
     require(difference(after_class, after_jar, area) > 0.001, "no new JAR output")
+    command("java -jar order.jar 7")
+    after_link = capture("order")
+    require(difference(after_jar, after_link, area) > 0.001, "no new multi-class output")
     command("java sum.class total > sum")
     require(persisted("sum") == b"total = 31\n", "unexpected class result")
     command("java -jar orbit.jar 12 > fib")
     require(persisted("fib") == b"F(12) = 144\n", "unexpected JAR result")
-    command("cat sum fib")
-    capture("redirect")
+    command("java -jar order.jar > cart")
+    require(persisted("cart") == b"Items 3 = 447\n", "unexpected multi-class output")
+    print("JAVA_MULTICLASS_PASS", flush=True)
+    command("cat sum fib cart")
+    redirected = capture("redirect")
+    command("compat open order.jar")
+    review = capture("review")
+    require("java review offloaded to AP worker" in log.read_text(errors="replace"),
+            "JAR review ran outside the worker")
+    card = (23, 137, 443, 354) if portrait else (655, 392, 1201, 721)
+    require(difference(redirected, review, card) > 0.07, "JAR review missing")
+    if portrait:
+        phone.tap(334, 944)
+    else:
+        touch(qmp, 1024, 755)
+    result = capture("result")
+    require(difference(review, result, card) > 0.02, "no JAR result after approval")
+    print("JAVA_REVIEW_PASS", flush=True)
     markers = log.read_text(errors="replace")
     require(markers.count("UEFI entry reached") == 1, "unexpected second boot")
     require("PANIC:" not in markers and "Exception Type" not in markers, "guest error")

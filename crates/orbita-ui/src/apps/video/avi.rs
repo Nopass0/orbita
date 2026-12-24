@@ -26,6 +26,7 @@ pub(super) struct Movie {
     pub(super) timeline: Option<Arc<[f64]>>,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     pub(super) avc: Option<Arc<super::avc::Config>>,
+    pub(super) webm: Option<Arc<super::webm::Config>>,
     pub(super) fps: f64,
     pub(super) width: usize,
     pub(super) height: usize,
@@ -214,6 +215,9 @@ impl Movie {
         if data.len() > MAX_FILE {
             return Err(Error::Limit);
         }
+        if data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+            return super::webm::parse(data);
+        }
         if data.first() == Some(&0x47) {
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             return super::ts::parse(&data);
@@ -266,6 +270,7 @@ impl Movie {
             audio: audio.filter(Pcm::ready).map(|v| Sound::Pcm(Arc::new(v))),
             frames: frames.into(),
             timeline: None,
+            webm: None,
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             avc: None,
             width,
@@ -279,6 +284,8 @@ impl Movie {
             Some(Sound::Pcm(_)) => true,
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Some(Sound::Aac(track)) => track.playable(),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Some(Sound::Opus(track)) => track.playable(),
             None => false,
         }
     }
@@ -292,6 +299,14 @@ impl Movie {
                     " + AAC"
                 } else {
                     " · AAC ⚠"
+                }
+            }
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Some(Sound::Opus(track)) => {
+                if track.playable() {
+                    " + Opus"
+                } else {
+                    " · Opus ⚠"
                 }
             }
             None => "",
@@ -336,12 +351,18 @@ impl Movie {
         if self.avc.is_some() {
             return "H.264";
         }
+        if let Some(config) = &self.webm {
+            return config.name();
+        }
         "MJPEG"
     }
 
     pub(super) fn jpeg(&self, index: usize) -> Option<&[u8]> {
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if self.avc.is_some() {
+            return None;
+        }
+        if self.webm.is_some() {
             return None;
         }
         self.data.get(self.frames.get(index)?.clone())

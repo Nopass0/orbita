@@ -292,7 +292,11 @@ impl Tab {
                 3 => (l.text("Запись истории", "Record history"), Icon::IHistory),
                 4 => (l.text("Быстрые ссылки", "Quick links"), Icon::IGrid),
                 5 => ("JavaScript", Icon::ICode),
-                _ => (l.text("Фото и видео", "Images and video"), Icon::IImage),
+                6 => (l.text("Фото и видео", "Images and video"), Icon::IImage),
+                _ => (
+                    l.text("Внешние ресурсы", "External resources"),
+                    Icon::IGlobe,
+                ),
             };
             ui.p.rect(bounds, d.home_radius.min(13.), Paint::Solid(d.bar.color(t)));
             let r = bounds.inset_xy(13., 0.);
@@ -346,7 +350,8 @@ impl Tab {
                         3 => &mut p.record,
                         4 => &mut p.shortcuts,
                         5 => &mut p.scripts,
-                        _ => &mut p.images,
+                        6 => &mut p.images,
+                        _ => &mut p.external,
                     };
                     ui.toggle(id, value.center_box(44., 26.), value_ref);
                 }

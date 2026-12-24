@@ -178,6 +178,26 @@ function matches(el, selector) {
     });
 }
 function asNode(v) { return v instanceof Node ? v : new Text(v); }
+function converted(values) {
+    if (values.length===1) return asNode(values[0]);
+    const fragment=new DocumentFragment();
+    for(const v of values) fragment.appendChild(asNode(v));
+    return fragment;
+}
+function detached(target,node) {
+    if (!(node instanceof Node) || node.contains(target)) throw Error("HierarchyRequestError");
+    if (node.nodeType!==11) { node.remove(); return [node]; }
+    const items=node.childNodes.slice();
+    node.childNodes.length=0;
+    for (const item of items) item.parentNode=null;
+    if (items.length) mutation("childList",node,null,null,null,items);
+    return items;
+}
+function changedChildren(target,added,removed,prev,next) {
+    dirty=true;
+    if (mutationJobs.size && (added.length || removed.length))
+        mutation("childList",target,null,null,added,removed,prev,next);
+}
 class Node extends EventTarget {
     constructor(name, type, key) {
         super();
@@ -219,38 +239,57 @@ class Node extends EventTarget {
     hasChildNodes() { return !!this.childNodes.length; }
     appendChild(n) { return this.insertBefore(n,null); }
     insertBefore(n, before) {
-        if (!(n instanceof Node) || n.contains(this) || (before && before.parentNode !== this))
-            throw Error("HierarchyRequestError");
-        if (before === n) return n;
-        if (n.nodeType === 11) {
-            for (const c of n.childNodes.slice()) this.insertBefore(c,before);
-            return n;
+        if (before && before.parentNode!==this) throw Error("NotFoundError");
+        if (before===n) return n;
+        const items=detached(this,n);
+        if (!items.length) return n;
+        let slot=before?this.childNodes.indexOf(before):this.childNodes.length;
+        const prev=this.childNodes[slot-1];
+        for(const item of items) {
+            if(before) this.childNodes.splice(slot++,0,item);
+            else this.childNodes.push(item);
+            item.parentNode=this;
         }
-        n.remove();
-        if (before) this.childNodes.splice(this.childNodes.indexOf(before),0,n);
-        else this.childNodes.push(n);
-        n.parentNode=this; dirty=true;
+        changedChildren(this,items,[],prev,before);
         return n;
     }
     removeChild(n) {
         const i=this.childNodes.indexOf(n);
         if (i < 0) throw Error("NotFoundError");
         this.childNodes.splice(i,1);
-        n.parentNode=null; dirty=true;
+        n.parentNode=null;
+        changedChildren(this,[],[n],this.childNodes[i-1],this.childNodes[i]);
         return n;
     }
-    replaceChild(n,old) { this.insertBefore(n,old); return this.removeChild(old); }
+    replaceChild(n,old) {
+        if (old.parentNode!==this) throw Error("NotFoundError");
+        if (n===old) return old;
+        const items=detached(this,n);
+        const prev=old.previousSibling,next=old.nextSibling;
+        let i=this.childNodes.indexOf(old);
+        this.childNodes.splice(i,1);
+        old.parentNode=null;
+        for (const item of items) {
+            this.childNodes.splice(i++,0,item);
+            item.parentNode=this;
+        }
+        changedChildren(this,items,[old],prev,next);
+        return old;
+    }
     remove() { this.parentNode?.removeChild(this); }
-    replaceWith(...a) { this.before(...a); this.remove(); }
-    append(...a) { for (const n of a) this.appendChild(asNode(n)); }
-    prepend(...a) { const first=this.firstChild; for (const n of a) this.insertBefore(asNode(n),first); }
-    before(...a) { for (const n of a) this.parentNode?.insertBefore(asNode(n),this); }
-    after(...a) { const ref=this.nextSibling; for (const n of a) this.parentNode?.insertBefore(asNode(n),ref); }
+    replaceWith(...a) { this.parentNode?.replaceChild(converted(a),this); }
+    append(...a) { if (a.length) this.appendChild(converted(a)); }
+    prepend(...a) { if (a.length) this.insertBefore(converted(a),this.firstChild); }
+    before(...a) { if (a.length) this.parentNode?.insertBefore(converted(a),this); }
+    after(...a) { if (a.length) this.parentNode?.insertBefore(converted(a),this.nextSibling); }
     replaceChildren(...a) {
-        for (const n of this.childNodes) n.parentNode=null;
+        const items=a.length?detached(this,converted(a)):[];
+        const removed=this.childNodes.slice();
+        for (const n of removed) n.parentNode=null;
         this.childNodes.length=0;
-        this._raw=""; dirty=true;
-        this.append(...a);
+        this._raw="";
+        for (const n of items) {this.childNodes.push(n);n.parentNode=this;}
+        changedChildren(this,items,removed);
     }
     cloneNode(deep = false) {
         if (this.nodeType === 3) return new Text(this._raw);
@@ -269,9 +308,13 @@ class Node extends EventTarget {
     }
     set textContent(value) {
         const s=string(value ?? "");
-        this.replaceChildren();
-        if (this.nodeType === 3 || this.nodeType === 8 || raw.has(this.localName)) this._raw=s;
-        else if (s) this.append(s);
+        if (this.nodeType===3 || this.nodeType===8) {
+            const old=this._raw;
+            this._raw=s;
+            dirty=true;
+            mutation("characterData",this,null,old);
+        } else if (s) this.replaceChildren(new Text(s));
+        else this.replaceChildren();
     }
     get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? this._raw : null; }
     set nodeValue(v) { if (this.nodeValue !== null) this.textContent=v; }

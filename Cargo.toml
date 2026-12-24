@@ -2,6 +2,7 @@
 members = [
     "crates/orbita-abi",
     "crates/orbita-apk",
+    "crates/orbita-compat",
     "crates/orbita-jvm",
     "crates/orbita-zip",
     "crates/orbita-arch-x86_64",
@@ -35,7 +36,7 @@ members = [
     "tools/orbita-vm",
 ]
 resolver = "2"
-exclude = ["vendor/argon2"]
+exclude = ["vendor/argon2", "vendor/fabric_vp8", "vendor/fabric_vp9"]
 
 [patch.crates-io]
 # The upstream crate has no feature to disable its AVX2 dispatch on UEFI.

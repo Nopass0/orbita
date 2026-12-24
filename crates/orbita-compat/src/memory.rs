@@ -1,0 +1,276 @@
+//! Private virtual ranges stored as Rust vectors. Virtual addresses never
+//! refer to host memory. Writes cannot target code or read-only data.
+use super::{Error, Result, image::Plan};
+use Error::Address as Invalid;
+use alloc::{string::String, vec::Vec};
+
+pub(super) const STACK_BASE: u64 = 0x7fff_ff00_0000;
+pub(super) const STACK_TOP: u64 = STACK_BASE + 128 * 1024;
+pub(super) const HEAP_BASE: u64 = STACK_BASE - 256 * 1024;
+const PAGE: u64 = 4096;
+
+struct Region {
+    base: u64,
+    data: Vec<u8>,
+    writable: bool,
+    executable: bool,
+}
+impl Region {
+    fn new(base: u64, size: usize, data: &[u8], writable: bool, executable: bool) -> Result<Self> {
+        if data.len() > size || writable && executable {
+            return Err(Error::Layout);
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| Error::Limit)?;
+        bytes.extend_from_slice(data);
+        bytes.resize(size, 0);
+        Ok(Self {
+            base,
+            data: bytes,
+            writable,
+            executable,
+        })
+    }
+    fn contains(&self, address: u64) -> bool {
+        address >= self.base && address - self.base < self.data.len() as u64
+    }
+    fn offset(&self, address: u64, n: usize) -> Result<core::ops::Range<usize>> {
+        let start =
+            usize::try_from(address.checked_sub(self.base).ok_or(Invalid)?).map_err(|_| Invalid)?;
+        let end = start.checked_add(n).ok_or(Invalid)?;
+        if end > self.data.len() {
+            return Err(Invalid);
+        }
+        Ok(start..end)
+    }
+}
+
+pub(super) struct Memory {
+    regions: Vec<Region>,
+    heap_next: u64,
+}
+impl Memory {
+    pub fn new(plan: &Plan<'_>) -> Result<Self> {
+        let mut regions = Vec::with_capacity(plan.regions.len() + 1);
+        for r in &plan.regions {
+            regions.push(Region::new(r.base, r.size, r.data, r.write, r.execute)?)
+        }
+        regions.push(Region::new(
+            STACK_BASE,
+            (STACK_TOP - STACK_BASE) as usize,
+            &[],
+            true,
+            false,
+        )?);
+        regions.sort_unstable_by_key(|r| r.base);
+        Ok(Self {
+            regions,
+            heap_next: HEAP_BASE,
+        })
+    }
+
+    // Only zero-filled, private, non-executable storage. The cumulative
+    // limit is independent of release order and bounds allocation churn.
+    pub fn allocate(&mut self, length: u64) -> Result<u64> {
+        let base = self.heap_next;
+        let size = length.checked_add(PAGE - 1).ok_or(Error::Limit)? & !(PAGE - 1);
+        if size == 0 || size > STACK_BASE - base {
+            return Err(Error::Limit);
+        }
+        let r = Region::new(base, size as usize, &[], true, false)?;
+        self.regions.try_reserve(1).map_err(|_| Error::Limit)?;
+        let insertion = self.regions.partition_point(|p| p.base < base);
+        self.regions.insert(insertion, r);
+        self.heap_next += size;
+        Ok(base)
+    }
+    // Never release a program segment, the stack or part of an allocation.
+    pub fn release(&mut self, base: u64, length: u64) -> Result<()> {
+        if !(HEAP_BASE..STACK_BASE).contains(&base) {
+            return Err(Invalid);
+        }
+        let i = self.index(base)?;
+        let r = &self.regions[i];
+        let size = length.checked_add(PAGE - 1).ok_or(Invalid)? & !(PAGE - 1);
+        if r.base != base || r.data.len() as u64 != size {
+            return Err(Invalid);
+        }
+        self.regions.remove(i);
+        Ok(())
+    }
+
+    fn index(&self, address: u64) -> Result<usize> {
+        let i = self
+            .regions
+            .partition_point(|r| r.base <= address)
+            .checked_sub(1)
+            .ok_or(Invalid)?;
+        if !self.regions[i].contains(address) {
+            return Err(Invalid);
+        }
+        Ok(i)
+    }
+
+    pub fn fetch(&self, address: u64) -> Result<&[u8]> {
+        let region = &self.regions[self.index(address)?];
+        if !region.executable {
+            return Err(Invalid);
+        }
+        let i = (address - region.base) as usize;
+        Ok(&region.data[i..region.data.len().min(i + 15)])
+    }
+    pub fn read(&self, address: u64, n: usize) -> Result<&[u8]> {
+        let r = &self.regions[self.index(address)?];
+        Ok(&r.data[r.offset(address, n)?])
+    }
+    // Read a C byte string without crossing a region. Bounded strncmp
+    // may stop before a terminator, all other reads must find one.
+    pub fn text(&self, address: u64, max: usize, bounded: bool) -> Result<&[u8]> {
+        let r = &self.regions[self.index(address)?];
+        let start = (address - r.base) as usize;
+        let bytes = &r.data[start..];
+        let slice = &bytes[..max.min(bytes.len())];
+        if let Some(end) = slice.iter().position(|&v| v == 0) {
+            Ok(&slice[..end])
+        } else if bounded && slice.len() == max {
+            Ok(slice)
+        } else if slice.len() < max {
+            Err(Invalid)
+        } else {
+            Err(Error::Limit)
+        }
+    }
+
+    pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        let i = self.index(address)?;
+        let r = &mut self.regions[i];
+        if !r.writable {
+            return Err(Invalid);
+        }
+        let target = r.offset(address, bytes.len())?;
+        r.data[target].copy_from_slice(bytes);
+        Ok(())
+    }
+    pub fn number(&self, address: u64, width: usize) -> Result<u64> {
+        let mut raw = [0u8; 8];
+        raw.get_mut(..width)
+            .ok_or(Invalid)?
+            .copy_from_slice(self.read(address, width)?);
+        Ok(u64::from_le_bytes(raw))
+    }
+    pub fn store(&mut self, address: u64, width: usize, value: u64) -> Result<()> {
+        self.write(address, value.to_le_bytes().get(..width).ok_or(Invalid)?)
+    }
+    pub fn push(&mut self, top: &mut u64, n: u64) -> Result<()> {
+        let at = top
+            .checked_sub(8)
+            .filter(|v| *v >= STACK_BASE)
+            .ok_or(Invalid)?;
+        self.store(at, 8, n)?;
+        *top = at;
+        Ok(())
+    }
+    pub fn pop(&self, top: &mut u64) -> Result<u64> {
+        if *top < STACK_BASE {
+            return Err(Invalid);
+        }
+        let v = self.number(*top, 8)?;
+        *top += 8;
+        Ok(v)
+    }
+    fn append(&mut self, top: &mut u64, bytes: &[u8]) -> Result<u64> {
+        let at = top
+            .checked_sub(bytes.len() as u64)
+            .filter(|v| *v >= STACK_BASE)
+            .ok_or(Invalid)?;
+        self.write(at, bytes)?;
+        *top = at;
+        Ok(at)
+    }
+
+    /// Process entry stack without inherited host arguments or environment.
+    pub fn linux(&mut self, entry: u64, argv: &[String]) -> Result<u64> {
+        let mut top = STACK_TOP;
+        let mut pointers = Vec::with_capacity(argv.len());
+        for s in argv.iter().rev() {
+            self.append(&mut top, &[0])?;
+            let p = if s.is_empty() {
+                top
+            } else {
+                self.append(&mut top, s.as_bytes())?
+            };
+            pointers.push(p);
+        }
+        let auxiliary = [6, 4096, 9, entry, 0, 0];
+        let words = 1 + argv.len() + 2 + auxiliary.len();
+        top = (top - 8 * words as u64) & !15;
+        let mut at = top;
+        for v in core::iter::once(argv.len() as u64)
+            .chain(pointers.into_iter().rev())
+            .chain([0, 0])
+            .chain(auxiliary)
+        {
+            self.store(at, 8, v)?;
+            at += 8;
+        }
+        Ok(top)
+    }
+
+    /// Emulate the public Win64 process-start stack shape, with shadow
+    /// space and a null return address. No host command line is inherited.
+    pub fn windows(&mut self, argv: &[String]) -> Result<(u64, u64, u64)> {
+        let command = windows_line(argv);
+        let mut top = STACK_TOP;
+        self.append(&mut top, &[0])?;
+        let narrow = self.append(&mut top, command.as_bytes())?;
+        top &= !1;
+        let wide = command
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let unicode = self.append(&mut top, &wide)?;
+        Ok(((top & !15) - 40, narrow, unicode))
+    }
+}
+
+fn windows_line(argv: &[String]) -> String {
+    let mut out = String::new();
+    for s in argv {
+        if !out.is_empty() {
+            out.push(' ')
+        }
+        if !s.is_empty() && !s.contains([' ', '"']) {
+            out.push_str(s);
+            continue;
+        }
+        out.push('"');
+        let mut slashes = 0usize;
+        for ch in s.chars() {
+            if ch == '\\' {
+                slashes += 1;
+                continue;
+            }
+            let n = if ch == '"' { slashes * 2 + 1 } else { slashes };
+            out.extend(core::iter::repeat_n('\\', n));
+            slashes = 0;
+            out.push(ch)
+        }
+        out.extend(core::iter::repeat_n('\\', slashes * 2));
+        out.push('"');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn line_uses_only_explicit_parameters_and_handles_empty_quotes() {
+        let inputs = ["app.exe", "one two", "", "a\"b", "trail \\"].map(String::from);
+        assert_eq!(
+            windows_line(&inputs),
+            r#"app.exe "one two" "" "a\"b" "trail \\""#
+        )
+    }
+}

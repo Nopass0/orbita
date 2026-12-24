@@ -178,7 +178,7 @@ impl SettingsApp {
             Section::Appearance => appearance::height(cx.ui.settings_design,content.w-10.),
             Section::Desktop | Section::Display => preferences::height(
                 cx.ui.settings_design,content.w-10.,cx.ui.touch,self.section,cx.settings.night_hours.is_some(),
-                monitors::Shape::new(cx.ui,&self.monitors),cx.stats.devices.battery.is_some()),
+                monitors::Shape::new(cx.ui,&self.monitors),&cx.stats.devices),
             Section::Notifications => 586.,
             Section::Network => Self::network_height(cx),
             Section::Account => account::height(cx.ui, content.w - 10.),

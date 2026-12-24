@@ -22,10 +22,11 @@ struct Layout {
     framing: Rect,
     modes: Rect,
     lens: f32,
+    side: bool,
 }
 
 impl Layout {
-    fn new(r: Rect, d: Design) -> Self {
+    fn new(r: Rect, d: Design, touch: bool) -> Self {
         let margin = d.margin.min(r.w * 0.05).min(r.h * 0.05);
         let lens = 46f32
             .min((r.w - 2. * margin - 8.) / d.tools.iter().len() as f32)
@@ -35,6 +36,48 @@ impl Layout {
             .min((r.w - 2. * margin) / d.actions.iter().len() as f32)
             .min(r.h * 0.32);
         let safe = r.inset(margin);
+        if touch && d.landscape != 2 && safe.w >= 650. && safe.h >= 270. && r.w > r.h {
+            // Keep a large, undistorted image between the two thumb
+            // zones. The mode switch and aspect ratios share one row.
+            let rail = cap + margin;
+            let (left, middle) = safe.split_left(rail);
+            let (middle, right) = middle.split_right(rail);
+            let (tools, capture) = if d.landscape == 0 {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            let lens = lens.min((tools.h - 6.) / d.tools.iter().len() as f32);
+            let tools = tools.center_box(lens, tools.h);
+            let capture = capture.center_box(cap, safe.h.min(354.));
+            let show_modes = d.modes.iter().len() > 1;
+            let show_ratios = d.ratios.iter().len() > 1;
+            let (content, footer) =
+                middle.split_bottom(if show_modes || show_ratios { 52. } else { 0. });
+            let group = footer.center_box(footer.w.min(432.), footer.h);
+            let (ratios, modes) = if show_modes && show_ratios {
+                group.split_right(group.w * 0.47)
+            } else if show_modes {
+                group.split_left(0.)
+            } else {
+                group.split_right(0.)
+            };
+            let modes = modes.center_box((modes.w - 10.).clamp(0., 188.), 42.);
+            let framing = if show_ratios {
+                ratios.center_box((ratios.w - 10.).clamp(0., 224.), 42.)
+            } else {
+                Rect::default()
+            };
+            return Self {
+                content,
+                tools,
+                capture,
+                framing,
+                modes,
+                lens,
+                side: true,
+            };
+        }
         let (tools, rest) = safe.split_top(lens);
         let (middle, capture) = rest.split_bottom(cap);
         let two_rows = r.h >= 510. && r.w >= 228. && d.modes.iter().len() == 2;
@@ -56,10 +99,19 @@ impl Layout {
             framing,
             modes,
             lens,
+            side: false,
         }
     }
 
     fn top(&self, index: usize, count: usize) -> Rect {
+        if self.side {
+            let y = if index == 0 {
+                self.tools.y
+            } else {
+                self.tools.bottom() - self.lens * (count - index) as f32
+            };
+            return Rect::new(self.tools.x, y, self.lens, self.lens);
+        }
         let x = if index == 0 {
             self.tools.x
         } else {
@@ -69,7 +121,7 @@ impl Layout {
     }
 
     fn bottom(&self, index: usize, count: usize) -> Rect {
-        let side = self.capture.h;
+        let side = self.capture.h.min(self.capture.w);
         let progress = if count == 1 {
             0.5
         } else {
@@ -77,7 +129,7 @@ impl Layout {
         };
         Rect::new(
             self.capture.x + (self.capture.w - side) * progress,
-            self.capture.y,
+            self.capture.y + (self.capture.h - side) * progress,
             side,
             side,
         )
@@ -179,7 +231,7 @@ impl Camera {
                 },
             );
         }
-        let layout = Layout::new(body, d);
+        let layout = Layout::new(body, d, cx.ui.touch);
         let key = self.keyboard(cx);
         let gesture = self.gesture(cx, &layout, d);
         self.preview(cx, &layout, d, t);
@@ -191,9 +243,35 @@ impl Camera {
         if let Some(op) = key.or(top).or(bottom).or(framing).or(mode).or(gesture)
             && self.state != State::Paused
         {
+            if op == "zoom" && !self.zoomed && gesture == Some(op) && key.is_none() {
+                self.target_at(cx, &layout);
+            }
             return self.execute(cx, op);
         }
         None
+    }
+
+    fn sensor_rect(&self, stage: Rect) -> Option<Rect> {
+        let (w, h) = self.current.as_ref()?.bitmap.1.dimensions();
+        let fit = (stage.w / w as f32).min(stage.h / h as f32);
+        Some(stage.center_box(w as f32 * fit, h as f32 * fit))
+    }
+
+    fn target_at(&mut self, cx: &AppCx, layout: &Layout) {
+        self.anchor = None;
+        self.reticle = None;
+        let p = cx.ui.mouse;
+        if let Some(area) = self.sensor_rect(layout.content).filter(|r| r.contains(p))
+            && self.ready()
+        {
+            let mut x = (p.x - area.x) / area.w;
+            let y = (p.y - area.y) / area.h;
+            if self.mirror() {
+                x = 1. - x;
+            }
+            self.anchor = Some([(x * 65535. + 0.5) as u16, (y * 65535. + 0.5) as u16]);
+            self.reticle = Some((cx.ui.now, p));
+        }
     }
 
     fn gesture(&mut self, cx: &mut AppCx, g: &Layout, d: Design) -> Option<&'static str> {
@@ -236,7 +314,7 @@ impl Camera {
         let l = cx.settings.language;
         let ui = &mut *cx.ui;
         let stage = layout.content;
-        let Some(frame) = &self.current else {
+        let (Some(frame), Some(mut rect)) = (&self.current, self.sensor_rect(stage)) else {
             if self.state == State::Starting {
                 ui.activity(stage.center_box(32., 32.), t.ink);
                 return;
@@ -260,9 +338,6 @@ impl Camera {
             }
             return;
         };
-        let (w, h) = frame.bitmap.1.dimensions();
-        let fit = (stage.w / w as f32).min(stage.h / h as f32);
-        let mut rect = stage.center_box(w as f32 * fit, h as f32 * fit);
         if ui.look.animations {
             let target = self.pan.map_or(0., |start| {
                 let drag = ui.mouse.sub(start);
@@ -324,6 +399,29 @@ impl Camera {
                 ] {
                     ui.p.rect(line, 0., Paint::Solid(Color::WHITE.fade(0.48 * amount)));
                 }
+            }
+        }
+        if let Some((start, point)) = self.reticle {
+            let phase = ((ui.now - start) / 0.48).clamp(0., 1.) as f32;
+            if phase >= 1. || !ui.look.animations || d.reticle <= 0. || !rect.contains(point) {
+                self.reticle = None;
+            } else {
+                let progress = Ease::Out.apply((phase * 3.).min(1.));
+                let alpha = (1. - phase * phase).max(0.);
+                let size = (d.reticle * (1. - 0.32 * progress)).min(rect.w.min(rect.h));
+                let x = (point.x - size / 2.).max(rect.x).min(rect.right() - size);
+                let y = (point.y - size / 2.).max(rect.y).min(rect.bottom() - size);
+                let outline = Rect::new(x, y, size, size);
+                ui.p.push_clip(rect, radius);
+                ui.p.stroke_rect(outline, size * 0.23, 3., Color::BLACK.fade(alpha * 0.38));
+                ui.p.stroke_rect(
+                    outline.inset(1.),
+                    size * 0.23,
+                    1.5,
+                    Color::WHITE.mix(t.accent, 0.16).fade(alpha),
+                );
+                ui.p.pop_clip();
+                ui.anims.mark_active();
             }
         }
         if let Some(start) = self.flash {
@@ -506,7 +604,11 @@ impl Camera {
         ui.lens(first, g.lens * 0.5, t.surface_raised.fade(d.glass));
         if n > 1 {
             let mut group = g.top(1, n);
-            group.w *= (n - 1) as f32;
+            if g.side {
+                group.h *= (n - 1) as f32;
+            } else {
+                group.w *= (n - 1) as f32;
+            }
             ui.lens(group, g.lens * 0.5, t.surface_raised.fade(d.glass));
         }
         let mut pressed = None;

@@ -45,15 +45,51 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
-        "seed-java" => {
+        _ if action.starts_with("seed-sbase=") || action.starts_with("seed-gunzip=") => {
+            // Only the named fixtures on a fresh test disk. External programs
+            // are copied as bytes. No host command runs on the input files.
+            let (kind, dir) = action.split_once('=').unwrap();
+            let dir = std::path::Path::new(dir);
+            assert!(dir.is_absolute() && dir.is_dir(), "expected the test input directory");
+            let files: &[(&str, &[u8])] = if kind == "seed-sbase" {
+                &[("echo.elf", b"\x7fELF"), ("echo.exe", b"MZ")]
+            } else {
+                &[("gunzip", b"\x7fELF"), ("sample.gz", b"\x1f\x8b")]
+            };
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            for (source, code) in [
-                ("/home/user/sum.class", &include_bytes!("../../orbita-jvm/tests/examples/Sum.class")[..]),
-                ("/home/user/orbit.jar", &include_bytes!("../../orbita-jvm/tests/examples/orbit.jar")[..]),
-            ] {
+            for &(name, magic) in files {
+                let input = dir.join(name);
+                assert!(input.symlink_metadata().unwrap().is_file());
+                let mut bytes = Vec::new();
+                File::open(input).unwrap().take(1_048_577).read_to_end(&mut bytes).unwrap();
+                assert!(bytes.len() <= 1_048_576 && bytes.starts_with(magic));
+                let target = format!("/home/user/{name}");
+                assert!(fs.write_file(&mut image, &target, &bytes));
+                assert_eq!(fs.read_file(&mut image, &target).as_deref(), Some(bytes.as_slice()));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "seed-java" | "seed-compat" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let programs: &[(&str,&[u8])] = if action == "seed-compat" {
+                &[
+                    ("/home/user/hello.elf", &include_bytes!("../../orbita-compat/tests/examples/hello.elf")[..]),
+                    ("/home/user/hello.exe", &include_bytes!("../../orbita-compat/tests/examples/hello.exe")[..]),
+                ]
+            } else {
+                &[
+                    ("/home/user/sum.class", &include_bytes!("../../orbita-jvm/tests/examples/Sum.class")[..]),
+                    ("/home/user/orbit.jar", &include_bytes!("../../orbita-jvm/tests/examples/orbit.jar")[..]),
+                    ("/home/user/order.jar", &include_bytes!("../../orbita-jvm/tests/examples/order.jar")[..]),
+                ]
+            };
+            for &(source, code) in programs {
                 assert!(fs.write_file(&mut image, source, code));
                 assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(code));
             }

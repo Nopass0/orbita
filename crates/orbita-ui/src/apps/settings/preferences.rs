@@ -49,7 +49,8 @@ impl Metrics {
             }
             "monitor" => self.monitor_height,
             "frequency" => 72. + line,
-            "brightness" => line + 8.,
+            "brightness" | "sensors" => line + 8.,
+            "adaptive" | "auto-rotate" => 72.,
             "battery" => 78.,
             "night-light" => line + 72. + if scheduled { self.touch + 24. } else { 0. },
             "scale" => line + 8.,
@@ -99,6 +100,17 @@ impl Metrics {
     }
 }
 
+fn visible(slot: &str, touch: bool, devices: &orbita_mobile::Devices) -> bool {
+    let sample = devices.sensors.as_ref();
+    match slot {
+        "battery" => devices.battery.is_some(),
+        "adaptive" => sample.is_some_and(|s| s.lux.is_some()),
+        "auto-rotate" => touch && sample.is_some_and(|s| s.acceleration.is_some()),
+        "sensors" => sample.is_some(),
+        _ => true,
+    }
+}
+
 pub(super) fn height(
     d: Design,
     width: f32,
@@ -106,13 +118,13 @@ pub(super) fn height(
     section: Section,
     scheduled: bool,
     shape: monitors::Shape,
-    battery: bool,
+    devices: &orbita_mobile::Devices,
 ) -> f32 {
     let mut m = Metrics::new(d, width, touch);
     m.monitor_height = shape.total(d, width);
     match section {
         Section::Desktop => m.total(d.desktop.iter(), false),
-        Section::Display => m.total(d.display.iter().filter(|k| battery || *k != "battery"), scheduled),
+        Section::Display => m.total(d.display.iter().filter(|k| visible(k, touch, devices)), scheduled),
         _ => unreachable!(),
     }
 }
@@ -504,7 +516,9 @@ impl SettingsApp {
         m.monitor_height = monitors::Shape::new(cx.ui, &self.monitors).total(design, a.w);
         heading(cx, a, Section::Display);
         let mut top = a.y + 46.;
-        for slot in design.display.iter().filter(|k| *k != "battery" || cx.stats.devices.battery.is_some()) {
+        let touch = cx.ui.touch;
+        let devices = cx.stats.devices;
+        for slot in design.display.iter().filter(|k| visible(k, touch, &devices)) {
             let scheduled = cx.settings.night_hours.is_some();
             let g = Rect::new(a.x, top, a.w, m.size(slot, scheduled));
             let y = g.y + 4.;
@@ -522,9 +536,42 @@ impl SettingsApp {
                         row_label(cx.ui, label, y+2., lang.text("Питание","Power"), Some(&desc));
                     }
                 }
+                "sensors" => {
+                    let lux = devices.sensors.and_then(|s| s.lux)
+                        .map(|n| format!("{n} {}", lang.text("лк", "lx")));
+                    let control = m.row(cx.ui, g, y, lang.text("Датчики", "Sensors"), lux.as_deref());
+                    if cx.ui.button(
+                        key, control, lang.text("Показания", "Readings"),
+                        ButtonKind::Neutral, ButtonSize::Md, Some(Icon::ICompass),
+                    ).clicked {
+                        cx.requests.push(Request::Open(AppKind::Monitor, Some("sensors".into())));
+                    }
+                }
+                "adaptive" | "auto-rotate" => {
+                    let prefs = cx.ui.sensors.preferences;
+                    let (current, title, enable, disable) = if slot == "adaptive" {
+                        (prefs.automatic, lang.text("Автояркость", "Auto brightness"),
+                         "sensors light auto", "sensors light manual")
+                    } else {
+                        (prefs.rotate, lang.text("Автоповорот", "Auto rotate"),
+                         "sensors rotation auto", "sensors rotation lock")
+                    };
+                    let mut on = current;
+                    toggle(cx.ui, key, g, y, title, &mut on);
+                    if on != current {
+                        cx.requests.push(Request::Devices(None, (if on { enable } else { disable }).into()));
+                    }
+                }
                 "brightness" => {
-                    let level = format!("{}%", cx.settings.brightness);
-                    let control = m.row(cx.ui, g, y, lang.text("Яркость изображения", "Image brightness"), Some(&level));
+                    let adaptive = cx.ui.sensors.preferences.automatic && visible("adaptive", touch, &devices);
+                    let level = if adaptive {
+                        format!("{}% / {}%", cx.ui.sensors.effective(cx.settings.brightness), cx.settings.brightness)
+                    } else {
+                        format!("{}%", cx.settings.brightness)
+                    };
+                    let title = if adaptive { lang.text("Яркость", "Brightness") }
+                        else { lang.text("Яркость изображения", "Image brightness") };
+                    let control = m.row(cx.ui, g, y, title, Some(&level));
                     cx.settings.brightness = percent_slider(cx.ui, key, control, cx.settings.brightness, 0, 100);
                 }
                 "frequency" => {
@@ -711,9 +758,23 @@ mod tests {
             (920., false),
         ] {
             let m = Metrics::new(d, width, touch);
+            let devices = orbita_mobile::Devices {
+                battery: orbita_mobile::Battery::from_cbc("1,87,4000", true),
+                sensors: Some(orbita_mobile::sensors::Snapshot {
+                    acceleration: Some([0, 1000, 0]),
+                    lux: Some(93),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let none = orbita_mobile::Devices::default();
+            for key in ["sensors", "battery", "adaptive", "auto-rotate"] {
+                assert!(!visible(key, touch, &none));
+                assert_eq!(visible(key, touch, &devices), key != "auto-rotate" || touch);
+            }
             for scheduled in [false, true] {
                 let mut y = 46.;
-                for name in d.display.iter() {
+                for name in d.display.iter().filter(|k| visible(k, touch, &devices)) {
                     assert!(m.size(name, scheduled) >= 72.);
                     y += m.size(name, scheduled) + m.gap;
                 }
@@ -726,7 +787,7 @@ mod tests {
                         Section::Display,
                         scheduled,
                         monitors::Shape::default(),
-                        true,
+                        &devices,
                     )
                 );
             }

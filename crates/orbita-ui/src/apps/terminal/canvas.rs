@@ -40,9 +40,9 @@ impl TerminalApp {
             let (rest, progress) = sheet.split_bottom(47.);
             self.progress(cx, progress, percent);
             sheet = rest;
-        } else if self.java.is_some() {
+        } else if self.program.is_some() {
             let (rest, progress) = sheet.split_bottom(47.);
-            self.java_progress(cx, progress);
+            self.program_progress(cx, progress);
             sheet = rest;
         }
         let pad = if touch { v.phone_inset } else { v.inset };
@@ -52,7 +52,7 @@ impl TerminalApp {
             self.owner = Some(cx.wid);
             let start = cx.requests.len();
             self.sync_principal(cx.ui);
-            if self.java.is_none() { self.keys(cx, area); }
+            if self.program.is_none() { self.keys(cx, area); }
             if self.sessions.len() > 1 && matches!(cx.requests.get(start), Some(Request::CloseSelf))
             {
                 cx.requests.remove(start);
@@ -62,7 +62,7 @@ impl TerminalApp {
                 self.menu(cx, cx.ui.mouse);
             }
         }
-        self.poll_java(cx);
+        self.poll_programs(cx);
         cx.ui.input.keys.truncate(len);
     }
 }

@@ -42,6 +42,7 @@ pub mod chrome;
 mod calls;
 mod center_layout;
 pub(crate) mod developer;
+pub(crate) mod sensors;
 mod desktop_files;
 pub(crate) mod monitors;
 pub mod timezone;
@@ -488,6 +489,7 @@ impl Desktop {
         accounts.init_panel(&mut ui, sys.as_mut());
         ui.app_icons.restore(sys.as_mut());
         ui.developer=developer::Panel::load(sys.as_mut());
+        ui.sensors=sensors::Panel::load(sys.as_mut());
         ui.views.restore(sys.as_mut());
         ui.locale.restore(sys.as_mut());
         ui.settings_design = skin::SETTINGS.load(sys.as_mut()).unwrap_or(ui.settings_design);
@@ -561,10 +563,10 @@ impl Desktop {
             }
         }
         if let (AppKind::Packages, Some(path)) = (kind, arg) {
-            // One APK review per desktop, even for a script with many requests.
+            // Reuse one pending program review, including repeated script requests.
             for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
                 if let App::Packages(app) = &mut w.app
-                    && app.review_android(path, self.sys.as_mut())
+                    && app.review_program(path, self.sys.as_mut())
                 {
                     let id = w.id;
                     self.set_minimized(id, false);
@@ -920,13 +922,16 @@ impl Desktop {
         }
         self.begin_scaled(input);
         self.ui.controls = self.skin.style.controls;
+        self.ui.p.reflection = self.skin.style.reflection;
         self.ui.app_icons.depth = self.skin.style.lens
             * (self.ui.look.glass as f32 / 100.)
             * self.ui.look.blur.min(1.);
         crate::apps::icon_pack::prepare(&mut self.ui, self.settings.mode, self.skin.style.icon_radius);
         self.update_displays();
         let live = self.sys.devices((self.stats.uptime * 1000.) as u64);
+        self.sense(live);
         if self.account_gate() {
+            self.follow_rotation(true);
             self.poll_developer(true);
             self.stats.devices = live;
             self.paint_wallpaper(input);
@@ -936,6 +941,7 @@ impl Desktop {
         self.poll_ui_actions();
         self.poll_developer(false);
         self.observe_devices(live);
+        self.follow_rotation(false);
         self.ui.route_popup_keyboard();
         self.poll_browsers();
         self.poll_background();
@@ -1209,14 +1215,15 @@ impl Desktop {
             self.ui.p.rect(screen, 0., Paint::Solid(Color::rgb_hex(0xff8a30).with_alpha(warmth * 0.28)));
         }
 
-        let dim = (100 - self.settings.brightness.min(100)) as f32 * 0.0078;
+        let dim = (100 - self.ui.sensors.effective(self.settings.brightness)) as f32 * 0.0078;
         let dim = self.ui.anim(id("screen-dim"), dim, motion::FAST, Ease::Out);
         if dim > 0.0005 {
             self.ui.p.rect(screen, 0., Paint::Solid(Color::BLACK.with_alpha(dim)));
         }
 
         // 8. Курсор — последним, поверх всего.
-        if draw_cursor {
+        let blanked = self.sensor_overlay(screen);
+        if draw_cursor && !blanked {
             if self.phone.is_some() { self.phone_pointer(); } else { chrome::cursor(self); }
         }
         self.ui.end();

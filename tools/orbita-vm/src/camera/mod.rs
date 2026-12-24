@@ -1,6 +1,7 @@
 //! Explicit virtual camera. File paths remain host-side. Only validated
 //! compressed images cross a local channel, one per complete guest request.
 mod source;
+use crate::endpoint::{Channel, Link};
 
 use orbita_mobile::camera::{REQUEST_SIZE, Request};
 use source::Source;
@@ -9,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     thread,
-    time::{Duration, Instant},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,7 +55,7 @@ impl Choice {
         if !bus {
             cmd.args(["-device", "virtio-serial-pci,id=handset,max_ports=4"]);
         }
-        let link = Link::prepare(cmd, session).map_err(|e| format!("camera channel: {e}"))?;
+        let link = Link::prepare(cmd, session, Channel::Camera).map_err(|e| format!("camera channel: {e}"))?;
         cmd.args([
             "-device",
             "virtserialport,bus=handset.0,nr=3,name=org.orbita.camera.v1,chardev=cam",
@@ -127,91 +127,6 @@ impl Worker {
     }
 }
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-#[cfg(unix)]
-struct Link(std::os::unix::net::UnixListener);
-
-#[cfg(unix)]
-impl Link {
-    fn prepare(cmd: &mut Command, session: &Path) -> io::Result<Self> {
-        // The reference runner owns a newly created 0700 session directory
-        // and sets it as the child's cwd. Keep long paths out of QEMU options.
-        let port = std::os::unix::net::UnixListener::bind(session.join("camera.sock"))?;
-        port.set_nonblocking(true)?;
-        cmd.args(["-chardev", "socket,id=cam,path=camera.sock,server=off"]);
-        Ok(Self(port))
-    }
-    fn connect(self) -> io::Result<std::os::unix::net::UnixStream> {
-        let deadline = Instant::now() + CONNECT_TIMEOUT;
-        loop {
-            match self.0.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false)?;
-                    return Ok(stream);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return Err(io::ErrorKind::TimedOut.into());
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-struct Link(String);
-
-#[cfg(windows)]
-impl Link {
-    fn prepare(cmd: &mut Command, session: &Path) -> io::Result<Self> {
-        // QEMU's Windows pipe backend creates one duplex named pipe.
-        // Use the private session's unique generated name, never a user path.
-        let name = session
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or(io::ErrorKind::InvalidInput)?;
-        let name = format!("{name}-camera");
-        cmd.arg("-chardev").arg(format!("pipe,id=cam,path={name}"));
-        Ok(Self(format!(r"\\.\pipe\{name}")))
-    }
-    fn connect(self) -> io::Result<std::fs::File> {
-        let deadline = Instant::now() + CONNECT_TIMEOUT;
-        loop {
-            match std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.0)
-            {
-                Ok(stream) => return Ok(stream),
-                Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(231) => {
-                    if Instant::now() >= deadline {
-                        return Err(io::ErrorKind::TimedOut.into());
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-struct Link;
-
-#[cfg(not(any(unix, windows)))]
-impl Link {
-    fn prepare(_: &mut Command, _: &Path) -> io::Result<Self> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-    fn connect(self) -> io::Result<std::fs::File> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +177,7 @@ mod tests {
     fn private_socket_round_trip_uses_exactly_one_virtio_port() {
         use orbita_mobile::camera::{Capture, Receiver};
         use std::os::unix::{fs::DirBuilderExt, net::UnixStream};
+        use std::time::Duration;
         let base = std::env::temp_dir().join(format!("orbita-camera-{}", std::process::id()));
         std::fs::DirBuilder::new()
             .mode(0o700)

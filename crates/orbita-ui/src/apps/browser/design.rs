@@ -10,7 +10,7 @@ pub(crate) struct Design {
     pub(super) menu: Order<15>,
     pub(super) home: Order<6>,
     pub(super) library: Order<4>,
-    preferences: Order<7>,
+    preferences: Order<8>,
     media: Order<5>,
     pub(super) settings_height: f32,
     pub(super) media_height: f32,
@@ -45,7 +45,7 @@ impl Design {
     pub(super) fn preferences(self) -> impl Iterator<Item = usize> {
         self.preferences.iter().chain(
             0..if self.preferences.iter().len() == 0 {
-                7
+                8
             } else {
                 0
             },
@@ -161,12 +161,13 @@ mod tests {
                 .replace("--home-favorites: 4;", "")
         );
         let old = Design::parse(&h, &old_style).unwrap();
-        assert!(old.media().eq(0..5) && old.preferences().eq(0..7));
+        assert!(old.media().eq(0..5) && old.preferences().eq(0..8));
         assert_eq!(old.favorites, 0);
         let style = CSS
             .replace("glass", "solid")
             .replace("--page-motion: 190", "--page-motion: 0");
         let current = Design::parse(HTML, &style).unwrap();
+        assert!(current.preferences().eq([0, 1, 2, 5, 6, 7, 4, 3]));
         assert!(!current.media_glass && !current.toolbar_glass);
         assert_eq!(current.motion, 0.);
         assert_eq!(current.favorites, 4);

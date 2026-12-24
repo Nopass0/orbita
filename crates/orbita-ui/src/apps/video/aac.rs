@@ -1,31 +1,22 @@
 //! AAC-LC elementary stream playback. The GUI and mixer only inspect a
 //! bounded ring of ready PCM packets. Decode and preroll run in the same
 //! offloaded jobs as video. A seek changes indices, never the input bytes.
+use super::ring::{Block, Frame, Ring};
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::{
     ops::Range,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use ruaac::{AacDecoder, AudioSpecificConfig, SbrSignal};
-use spin::Mutex;
 
 const UNIT: usize = 1024;
-const SLOTS: usize = 128;
 const BATCH: usize = 8;
-type Frame = [i16; 2];
-type Block = Arc<Vec<Frame>>;
-
-struct Slot {
-    id: AtomicUsize,
-    samples: Mutex<Option<Block>>,
-}
-
 /// Validated sample ranges and immutable decoder configuration for one
 /// movie. An embedded, silent video never allocates decoded audio blocks.
 pub(super) struct Track {
     config: AudioSpecificConfig,
     units: Vec<Range<usize>>,
-    slots: Vec<Slot>,
+    slots: Ring,
     failed: AtomicBool,
     pub(super) rate: u64,
     pub(super) skip: usize,
@@ -53,17 +44,11 @@ impl Track {
         {
             return None;
         }
-        let slots = (0..SLOTS)
-            .map(|_| Slot {
-                id: AtomicUsize::new(usize::MAX),
-                samples: Mutex::new(None),
-            })
-            .collect();
         Some(Self {
             rate: u64::from(config.sample_rate()),
             config,
             units,
-            slots,
+            slots: Ring::new(),
             skip,
             silence,
             frames,
@@ -90,32 +75,12 @@ impl Track {
         let target = (self.rate as usize * 3 / 4).div_ceil(UNIT);
         let last = (first + target).min(self.units.len());
         for id in first..last {
-            if self.slots[id % SLOTS].id.load(Ordering::Acquire) != id {
+            if !self.slots.ready(id) {
                 let ahead = (id * UNIT).saturating_sub(begin);
                 return (Some(id), ahead < self.rate as usize / 8);
             }
         }
         (None, false)
-    }
-
-    fn publish(&self, id: usize, samples: Block) {
-        let slot = &self.slots[id % SLOTS];
-        let mut data = slot.samples.lock();
-        let old = data.replace(samples);
-        slot.id.store(id, Ordering::Release);
-        drop(data);
-        drop(old);
-    }
-
-    fn read(&self, id: usize) -> Option<Block> {
-        let slot = &self.slots[id % SLOTS];
-        // The mixer never waits for the decoder. Tags protect against
-        // reusing a stale ring slot after a large forward or reverse seek.
-        let data = slot.samples.try_lock()?;
-        if slot.id.load(Ordering::Acquire) != id {
-            return None;
-        }
-        data.clone()
     }
 }
 
@@ -181,7 +146,7 @@ impl Producer {
             for i in 0..UNIT {
                 stereo.push([sample(i), sample(right + i)]);
             }
-            track.publish(index, Arc::new(stereo));
+            track.slots.publish(index, Arc::new(stereo));
         }
         Some(())
     }
@@ -218,7 +183,7 @@ impl Reader {
         let id = offset / UNIT;
         let i = offset % UNIT;
         if self.current.as_ref().is_none_or(|(n, _)| *n != id) {
-            self.current = self.track.read(id).map(|block| (id, block));
+            self.current = self.track.slots.read(id).map(|block| (id, block));
         }
         let Some((_, data)) = &self.current else {
             return [[0; 2]; 2];
@@ -229,7 +194,7 @@ impl Reader {
         } else if i + 1 < UNIT {
             data[i + 1]
         } else {
-            self.track.read(id + 1).map_or(a, |next| next[0])
+            self.track.slots.read(id + 1).map_or(a, |next| next[0])
         };
         [a, b]
     }

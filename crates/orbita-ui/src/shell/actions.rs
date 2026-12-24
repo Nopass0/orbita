@@ -11,12 +11,18 @@ impl Desktop {
             let rest = args.join(" ");
             match name.as_str() {
                 "android" => self.android_action(&args),
+                "compat" => {
+                    if let [path] = &args[..] && orbita_compat::user_path(path) {
+                        self.open(AppKind::Packages, Some(&format!("compat:{path}")));
+                    }
+                }
                 "center" => match rest.as_str() {
                     "" | "notifications" => self.show_center(false),
                     "controls" => self.show_center(true),
                     "close" => self.center_open = false,
                     _ => self.center_command(None, &rest),
                 },
+                "sensors" => self.sensor_command(None, &rest),
                 "developer" if rest != "usb on" => self.developer_command(None, &rest),
                 _ => {
                     if Self::shell_command(&mut self.settings, &format!("{name} {rest}")).is_none() {

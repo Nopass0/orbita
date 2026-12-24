@@ -381,8 +381,8 @@ impl TerminalApp {
             }
             let label = if let Some(n) = s.installing {
                 format!("{n}%")
-            } else if s.java.is_some() {
-                String::from("Java")
+            } else if let Some(job) = &s.program {
+                String::from(job.title())
             } else if s.cwd == "/home/user" {
                 String::from("Orbita")
             } else {

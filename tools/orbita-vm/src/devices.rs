@@ -68,6 +68,7 @@ pub(super) struct Profile {
     ring: Option<Number>,
     control: bool,
     pub(super) usb_debug: bool,
+    pub(super) sensors: Option<crate::sensors::Mode>,
 }
 impl Profile {
     pub(super) fn parse(args: &[String], phone: bool) -> Result<(Self, Vec<String>), String> {
@@ -81,6 +82,7 @@ impl Profile {
             ring: None,
             control: false,
             usb_debug: false,
+            sensors: None,
         };
         let mut other = Vec::new();
         let mut used = 0u8;
@@ -102,6 +104,12 @@ impl Profile {
             } else if let Some(v) = arg.strip_prefix("--ring=") {
                 p.ring = Some(Number::parse(v).ok_or("ring expects a virtual voice number")?);
                 8
+            } else if arg == "--sensors" {
+                p.sensors = Some(crate::sensors::Mode::Portrait);
+                64
+            } else if let Some(mode) = arg.strip_prefix("--sensors=") {
+                p.sensors = Some(crate::sensors::Mode::parse(mode)?);
+                64
             } else if arg == "--usb-debug" {
                 if !phone {
                     return Err("--usb-debug requires --phone".into());
@@ -384,6 +392,7 @@ pub(super) fn run(
     profile: Profile,
     mut source: impl Read,
     output: impl Write + Send + 'static,
+    sensors: Option<crate::sensors::Controls>,
 ) -> io::Result<()> {
     use std::sync::{Arc, Mutex};
     let station = Arc::new(Mutex::new((Station::new(profile), output)));
@@ -391,9 +400,15 @@ pub(super) fn run(
         eprintln!(
             "Virtual devices ready. Type battery 30+, battery none, sim 3g, signal 12, ring 55501, busy or hangup."
         );
+        if sensors.is_some() {
+            eprintln!("Sensors enabled. Try sensor tilt 90 0, sensor light 5, sensor proximity 12, sensor button up, sensor reset.");
+        }
         let host = station.clone();
         thread::spawn(move || {
             for line in io::stdin().lines().map_while(Result::ok) {
+                if sensors.as_ref().is_some_and(|s| s.command(&line)) {
+                    continue;
+                }
                 let Ok(mut guard) = host.lock() else { return };
                 let (radio, out) = &mut *guard;
                 let Some(event) = radio.control(&line) else {
@@ -440,7 +455,7 @@ pub(super) fn run(
     }
 }
 
-pub(super) fn start(child: &mut Child, profile: Profile) -> Result<(), String> {
+pub(super) fn start(child: &mut Child, profile: Profile, sensors: Option<crate::sensors::Controls>) -> Result<(), String> {
     if !profile.enabled() {
         return Ok(());
     }
@@ -449,7 +464,7 @@ pub(super) fn start(child: &mut Child, profile: Profile) -> Result<(), String> {
     thread::Builder::new()
         .name("orbita-devices".into())
         .spawn(move || {
-            if let Err(err) = run(profile, from_guest, to_guest) {
+            if let Err(err) = run(profile, from_guest, to_guest, sensors) {
                 eprintln!("modem stream: {err}");
             }
         })

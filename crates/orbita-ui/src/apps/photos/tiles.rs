@@ -17,7 +17,10 @@ impl Photos {
     pub(super) fn grid(&mut self, cx: &mut AppCx, body: Rect) {
         let d = cx.ui.views.photos;
         let compact = cx.ui.touch || body.w < d.sidebar + 486. || body.h < 242.;
-        let (content, tabs) = if compact {
+        let top_tabs = cx.ui.touch && d.landscape_header && body.w >= 760. && body.w > body.h;
+        let (content, tabs) = if top_tabs {
+            (body, Rect::default())
+        } else if compact {
             let tabs = (d.tap + 29.).min((body.h - 102.).max(0.));
             body.split_bottom(if tabs >= 46. { tabs } else { 0. })
         } else {
@@ -29,7 +32,7 @@ impl Photos {
             .min(content.h * 0.43)
             .max(43.);
         let (header, viewport) = content.split_top(height);
-        self.library_header(cx, header, compact);
+        self.library_header(cx, header, compact, top_tabs);
         if self.browse.albums {
             self.albums_view(cx, viewport);
         } else if self.album.grid.is_empty() {
@@ -105,7 +108,13 @@ impl Photos {
         let width = (area.w - pad * 2.).max(1.);
         let min = d.thumb * if self.browse.compact { 0.68 } else { 1. };
         let mut cols = if touch {
-            d.columns + usize::from(self.browse.compact)
+            let landscape = area.w >= 600. && area.w > area.h;
+            let count = if landscape {
+                d.landscape_columns
+            } else {
+                d.columns
+            };
+            count + usize::from(self.browse.compact) * if landscape { 2 } else { 1 }
         } else {
             ((width + gap) / (min + gap)) as usize
         };

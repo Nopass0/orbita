@@ -1,7 +1,9 @@
 //! Retained author stylesheets, indexed selectors, cascading and computed
 //! styles. The browser profile can turn author styles off at any time.
 //! No rules from these documents enter the trusted Orbita design loader.
+pub(super) mod animation;
 mod computed;
+mod curve;
 mod grid;
 mod selector;
 mod syntax;
@@ -27,6 +29,7 @@ const IMPORTANT: u32 = 1 << 31;
 pub(super) struct Viewport {
     pub width: f32,
     pub height: f32,
+    pub ratio: f32,
     pub dark: bool,
     pub coarse: bool,
     pub reduced_motion: bool,
@@ -40,6 +43,7 @@ impl Default for Viewport {
         Self {
             width: 1024.,
             height: 768.,
+            ratio: 1.,
             dark: false,
             coarse: false,
             reduced_motion: false,
@@ -55,6 +59,7 @@ pub(super) struct Sheet {
     pub dynamic: bool,
     pub responsive: bool,
     rules: Vec<Rule>,
+    frames: Vec<animation::Definition>,
     defaults: usize,
     declarations: Vec<Declaration>,
     blocks: Vec<Block>,
@@ -98,7 +103,50 @@ fn pixels(raw: &str) -> Option<f32> {
         .map(|n| n * multiplier)
 }
 
-fn media(query: &str, view: Viewport) -> bool {
+fn resolution(raw: &str) -> Option<f32> {
+    let v = raw.trim();
+    if let Some(dpi) = v.strip_suffix("dpi") {
+        return values::number(dpi).map(|v| v / 96.);
+    }
+    if let Some(dpcm) = v.strip_suffix("dpcm") {
+        return values::number(dpcm).map(|v| v * 2.54 / 96.);
+    }
+    values::number(v.strip_suffix("dppx").or_else(|| v.strip_suffix('x'))?)
+}
+
+/// An image's source size uses the first matching media condition, and
+/// resolves viewport units as CSS pixels before applying the pixel ratio.
+pub(super) fn image_size(raw: &str, view: Viewport, width: &str) -> f32 {
+    let u = Units {
+        view,
+        em: 16.,
+        root: 16.,
+    };
+    if raw.len() <= 4096 {
+        for entry in split(raw, b',').take(24) {
+            let Some(length) = syntax::words(entry).last() else {
+                continue;
+            };
+            let query = entry[..entry.len() - length.len()].trim();
+            if !query.is_empty() && !media(&query.to_ascii_lowercase(), view) {
+                continue;
+            }
+            let n = if length == "auto" {
+                values::number(width)
+            } else if length.contains('%') {
+                None
+            } else {
+                u.pixels(length)
+            };
+            if let Some(n) = n.filter(|n| *n > 0.) {
+                return n;
+            }
+        }
+    }
+    view.width.max(1.)
+}
+
+pub(super) fn media(query: &str, view: Viewport) -> bool {
     split(query, b',').any(|query| {
         let negate = query.starts_with("not ");
         let q = query.trim_start_matches("not ").trim_start_matches("only ");
@@ -123,6 +171,17 @@ fn media(query: &str, view: Viewport) -> bool {
                 "min-width" | "min-device-width" => pixels(v).is_some_and(|n| view.width >= n),
                 "max-width" | "max-device-width" => pixels(v).is_some_and(|n| view.width <= n),
                 "min-height" => pixels(v).is_some_and(|n| view.height >= n),
+                "width" => pixels(v).is_some_and(|n| view.width == n),
+                "height" => pixels(v).is_some_and(|n| view.height == n),
+                "resolution" => resolution(v).is_some_and(|n| (view.ratio - n).abs() < 0.001),
+                "min-resolution" => resolution(v).is_some_and(|n| view.ratio >= n),
+                "max-resolution" => resolution(v).is_some_and(|n| view.ratio <= n),
+                "-webkit-min-device-pixel-ratio" => {
+                    values::number(v).is_some_and(|n| view.ratio >= n)
+                }
+                "-webkit-max-device-pixel-ratio" => {
+                    values::number(v).is_some_and(|n| view.ratio <= n)
+                }
                 "max-height" => pixels(v).is_some_and(|n| view.height <= n),
                 "orientation" => {
                     v == if view.width > view.height {
@@ -219,6 +278,15 @@ impl Sheet {
                 self.compile(body, condition, depth + 1);
                 continue;
             }
+            if let Some(name) = header
+                .strip_prefix("@keyframes")
+                .or_else(|| header.strip_prefix("@-webkit-keyframes"))
+            {
+                if name.starts_with(char::is_whitespace) {
+                    self.keyframes(name, body, condition);
+                }
+                continue;
+            }
             if header.starts_with('@') {
                 continue;
             }
@@ -303,6 +371,7 @@ impl Sheet {
             declarations: Vec::new(),
             candidates: Vec::new(),
             budget: 1_000_000,
+            animated: 0,
         }
     }
 }
@@ -317,6 +386,7 @@ pub(super) struct Cascade<'a> {
     declarations: Vec<(u32, usize)>,
     candidates: Vec<usize>,
     budget: usize,
+    animated: usize,
 }
 
 impl<'a> Cascade<'a> {

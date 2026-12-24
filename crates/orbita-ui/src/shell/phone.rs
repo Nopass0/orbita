@@ -388,6 +388,18 @@ impl Desktop {
         strip.draw(self,bar_bounds,top_ink);
     }
 
+    pub(super) fn cancel_phone_gesture(&mut self) {
+        if let Some(p) = &mut self.phone {
+            p.start = None;
+            p.icon_start = None;
+            p.task_start = None;
+            p.dismissing = None;
+            p.pointer = None;
+            p.space_drag = None;
+            p.delete_due = None;
+        }
+    }
+
     pub(super) fn draw_phone(&mut self) {
         let mut phone = self.phone.take().unwrap_or_default();
         let screen = self.ui.screen();
@@ -605,6 +617,8 @@ impl Desktop {
                 && let Some(idx) = self.windows.iter().position(|w| w.id == wid && !w.closing)
             {
                 self.phone_window(idx, area, pose, false);
+            } else if phone.panel.visible() && held.is_none() && !phone.editing {
+                self.ui.p.mark_home();
             }
         }
         self.ui.pop_clip();

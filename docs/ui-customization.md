@@ -20,6 +20,21 @@
 `cellular` и `airplane` в `network-options`. Отсутствующие устройства
 не занимают места в строке состояния. [Примеры](mobile-devices.md).
 
+Группа `display-options` в настройках принимает `adaptive`,
+`auto-rotate`, `sensors`. Без соответствующего устройства каждая строка
+освобождает своё место. Ранее сохранённые схемы с `monitor` продолжают
+работать. [Как включить датчики](sensors.md).
+
+## Монитор
+
+Порядок вкладок в `monitor-tabs` задают `activity` и `sensors`.
+Действие `style` в `monitor-header` открывает редактирование шаблона.
+Состав строк задают `monitor-activity`, `monitor-options` и
+`monitor-readings`. Текущие показания не сохраняются при правке вида.
+В `monitor.css` можно выбрать `--plot: bars` или `curve`, настроить
+`--chart-height`, `--tabs-width`, `--tabs-height`, `--level-size`,
+`--level-motion`, высоту строк, цвет графика и карточек для обеих тем.
+
 ## Оформление домашнего экрана и шторки
 
 Удерживайте пустое место под значками, чтобы открыть настройку поверх обоев.
@@ -59,6 +74,10 @@ Shift+↑ и Shift+↓. Галочка применяет изменения, к
 | Переменная оболочки | Штатно | Допустимые значения |
 | --- | --- | --- |
 | `--glass-depth` | 86% | 0–100%, умножается на выбранную силу стекла |
+| `--glass-reflection` | 94% | 0–100%, свет на кромке линзы на ПК и телефоне |
+| `--glass-tilt` | 78% | 0–100%, отклонение блика при наклоне телефона. Для статичного света поставьте 0% |
+| `--key-volume-edge` | `left` | Индикатор боковой кнопки слева, справа (`right`) или выключен (`off`) |
+| `--key-volume-height` | 146px | 80–280px, с ограничением по высоте экрана |
 | `--control-material` | `liquid` | `liquid` или `plain`. Если свойства нет в старом файле, используется `plain` |
 | `--control-transmission` | 82% | 0–100% прозрачности регулятора при нажатии с учётом `--glass-depth` |
 | `--control-duration` | 320ms | 0–650ms для движения регуляторов. 0ms отключает инерцию |
@@ -162,6 +181,7 @@ Shift+↑ и Shift+↓. Галочка применяет изменения, к
 | --- | --- | --- | --- |
 | [Оболочка](../assets/shell/v1/) | `layout.html`, `style.css` | `ui shell reload` | `ui shell reset` |
 | [Настройки](../assets/settings/v1/) | `settings.html`, `settings.css` | `ui settings reload` | `ui settings reset` |
+| [Монитор](../assets/apps/monitor/v1/) | `monitor.html`, `monitor.css` | `ui monitor reload` | `ui monitor reset` |
 | [Проводник](../assets/apps/files/v1/) | `files.html`, `files.css` | `ui files reload` | `ui files reset` |
 | [Калькулятор](../assets/apps/calculator/v1/) | `calculator.html`, `calculator.css` | `ui calculator reload` | `ui calculator reset` |
 | [Редактор](../assets/apps/editor/v1/) | `editor.html`, `editor.css` | `ui editor reload` | `ui editor reset` |
@@ -401,7 +421,7 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 
 В конце шаблона v1 можно изменить порядок строк настроек в
 `browser-preferences` и кнопок встроенного плеера в `browser-media`.
-Доступны действия `engine`, `zoom`, `styles`, `scripts`, `media`,
+Доступны действия `engine`, `zoom`, `styles`, `scripts`, `media`, `external`,
 `history`, `links` для настроек и `play`, `seek`, `time`, `mute`,
 `volume` для плеера. Существующие шаблоны без этих секций сохраняют
 стандартное расположение. Для узкой области плеер сначала убирает
@@ -441,6 +461,9 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 задают вид медиатеки. Для движения карточек есть `--tile-lift: 3px`
 и `--transition-distance: 26px`. При свайпе расстояние между снимками
 можно изменить через `--swipe-gap: 12px`.
+В альбомной ориентации `--landscape-columns: 7` позволяет выбрать
+от 4 до 12 колонок. На широком экране `--landscape-tabs: header`
+объединяет разделы с заголовком. Значение `bottom` сохраняет нижнюю панель.
 
 Команда `camera` в `photos-options` открывает [видоискатель](camera.md).
 В `photos-camera` можно переупорядочить `back`, `timer`, `grid`, `zoom` и `video`.
@@ -454,6 +477,12 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 
 В `photos.css` размер затвора задаёт `--camera-shutter: 74px`,
 скругление кадра `--camera-corner: 24px`, отступ `--camera-margin: 16px`.
+При повороте телефона затвор располагается справа. Чтобы перенести его
+влево, задайте `--camera-landscape: left`. Значения `right` и `bottom`
+возвращают кнопки направо или вниз.
+У временной рамки двойного касания `--camera-target: 60px` задаёт
+начальный размер от 0 до 92 px. При нуле или выключенной анимации
+выбранная точка остаётся центром приближения, рамка скрывается.
 Для панелей есть `--camera-glass: 58%`, для оттенка полей
 `--camera-ambient: 27%`. Выберите `--camera-theme: cinema` или `system`.
 Значение `--camera-grid: on` показывает сетку при запуске. Предел
@@ -476,6 +505,8 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 и `system`, второй использует текущую палитру рабочего стола.
 Мобильный плеер сохраняет тёмный фон, поддерживает `--phone-play-size`,
 `--phone-skip-size`, `--phone-margin` и `--phone-timeline`.
+В альбомной ориентации максимальную ширину панели задаёт
+`--phone-landscape-width: 620px`. Принимаются значения от 380 до 1024 px.
 
 Порядок кнопок задают `video-sound`, `video-transport`, `video-tools`,
 `video-phone` и `video-menu`. Для перехода на пять секунд вместо

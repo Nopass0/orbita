@@ -113,9 +113,9 @@ mod tests {
             let mut inst = Instance::default();
             inst.clip = [0.4, 0.31, width as f32 - 0.5, height as f32 + 2.7];
             inst.extra[0] = 16.;
-            let run = |image: &BitmapWallpaper, target: &mut [u32]| {
+            let run = |image: &BitmapWallpaper, target: &mut [u32], split| {
                 for (y0, y1) in [(0, 4), (4, 93), (93, 123)] {
-                    for (x0, x1) in [(2, 788), (788, width as i32)] {
+                    for (x0, x1) in [(2, split), (split, 788), (788, width as i32)] {
                         image.blit_faded_preview(
                             target,
                             (width, height, stride),
@@ -128,13 +128,18 @@ mod tests {
                     }
                 }
             };
-            run(&image, &mut optimized);
-            image.opaque = false;
-            run(&image, &mut reference);
-            assert!(
-                optimized.iter().zip(&reference).all(|(a, b)| a == b),
-                "source {iw}x{ih} destination {w}x{h}"
-            );
+            for split in [2, 27] {
+                optimized.fill(0xff71a3bc);
+                reference.fill(0xff71a3bc);
+                image.opaque = true;
+                run(&image, &mut optimized, split);
+                image.opaque = false;
+                run(&image, &mut reference, split);
+                assert!(
+                    optimized.iter().zip(&reference).all(|(a, b)| a == b),
+                    "source {iw}x{ih} destination {w}x{h} split {split}"
+                );
+            }
         }
     }
 

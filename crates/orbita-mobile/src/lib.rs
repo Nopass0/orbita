@@ -4,6 +4,7 @@
 
 extern crate alloc;
 pub mod camera;
+pub mod sensors;
 mod power;
 pub use power::{Battery, Direction, Source};
 mod cellular;
@@ -18,6 +19,8 @@ pub struct Devices {
     pub battery: Option<Battery>,
     /// A validated cellular modem, even when its SIM slot is empty.
     pub radio: Option<Radio>,
+    /// Recent readings from a separately identified sensor port.
+    pub sensors: Option<sensors::Snapshot>,
 }
 mod at;
 mod line;

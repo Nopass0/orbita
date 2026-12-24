@@ -1,8 +1,17 @@
 //! Parse the main section of a JAR manifest. No dependency or class-path
-//! resolution is performed; exactly one local class can be loaded.
-use super::{Error, MAX_CLASS, Result};
+//! resolution is performed. Every selected class must come from this ZIP.
+use super::{Cancellation, Error, MAX_CLASS, Result};
 use Error::Archive as Bad;
-use alloc::{format, string::String, vec::Vec};
+#[cfg(test)]
+use alloc::format;
+use alloc::{string::String, vec::Vec};
+
+const MAX_CLASSES: usize = 16;
+
+pub(super) struct Archive {
+    pub main: String,
+    pub classes: Vec<(String, Vec<u8>)>,
+}
 
 pub(super) fn class_name(s: &str, separator: char) -> bool {
     !s.is_empty()
@@ -62,15 +71,21 @@ fn manifest(bytes: &[u8]) -> Result<String> {
     found.ok_or(Error::Main)
 }
 
-pub(super) fn load(bytes: &[u8]) -> Result<(String, Vec<u8>)> {
+pub(super) fn load(bytes: &[u8], signal: &Cancellation) -> Result<Archive> {
     let zip = orbita_zip::Archive::open(bytes).map_err(|_| Bad)?;
-    let mut classes = 0;
+    let mut entries = Vec::new();
     for (index, name) in zip.names().enumerate() {
         if index >= 128 {
             return Err(Error::Limit);
         }
-        if name.ends_with(".class") {
-            classes += 1
+        if let Some(class) = name.strip_suffix(".class") {
+            if !class_name(class, '/') {
+                return Err(Bad);
+            }
+            if entries.len() >= MAX_CLASSES {
+                return Err(Error::Limit);
+            }
+            entries.push((class, name));
         }
         if name.starts_with("META-INF/versions/")
             || [".jar", ".so", ".dll", ".dylib"]
@@ -80,19 +95,29 @@ pub(super) fn load(bytes: &[u8]) -> Result<(String, Vec<u8>)> {
             return Err(Error::Unsupported);
         }
     }
-    if classes != 1 {
-        return Err(Error::Unsupported);
-    }
     let data = zip
         .extract("META-INF/MANIFEST.MF", 16 * 1024)
         .map_err(|_| Bad)?
         .ok_or(Bad)?;
-    let name = manifest(&data)?;
-    let bytes = zip
-        .extract(&format!("{name}.class"), MAX_CLASS)
-        .map_err(|_| Bad)?
-        .ok_or(Error::Main)?;
-    Ok((name, bytes))
+    let main = manifest(&data)?;
+    if !entries.iter().any(|(key, _)| *key == main) {
+        return Err(Error::Main);
+    }
+    let mut classes = Vec::with_capacity(entries.len());
+    let mut remaining = MAX_CLASS;
+    for (class, name) in entries {
+        signal.check()?;
+        let data = zip
+            .extract(name, remaining)
+            .map_err(|e| match e {
+                orbita_zip::Error::Limit => Error::Limit,
+                _ => Bad,
+            })?
+            .ok_or(Bad)?;
+        remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
+        classes.push((String::from(class), data))
+    }
+    Ok(Archive { main, classes })
 }
 
 #[cfg(test)]

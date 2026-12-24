@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 192">
+  <defs>
+    <linearGradient id="dusk" x2="0" y2="1">
+      <stop stop-color="#e99374"/><stop offset="1" stop-color="#fff3ab"/>
+    </linearGradient>
+    <path id="pine" fill="#153b4e" d="M0 0L-14 50H-8L-22 95H22L8 50H14Z"/>
+  </defs>
+  <rect width="640" height="192" fill="url(#dusk)"/>
+  <circle cx="248" cy="86" r="41" fill="#ffedb9"/>
+  <path fill="#ce766d" d="M0 82L118 51L203 94L318 113L452 36L640 78V192H0Z"/>
+  <path fill="#886377" d="M0 94L54 62L179 127L332 83L423 124L544 55L640 107V192H0Z"/>
+  <path fill="#4a526b" d="M0 74L199 124L291 152L403 120L640 75V192H0Z"/>
+  <path fill="#153b4e" d="M0 81L86 139L241 171L319 192H0ZM640 93L536 148L396 179L341 192H640Z"/>
+  <use href="#pine" x="72" y="62"/>
+  <use href="#pine" x="111" y="90"/>
+  <use href="#pine" x="519" y="78"/>
+  <use href="#pine" x="563" y="54"/>
+  <use href="#pine" x="581" y="38"/>
+</svg>

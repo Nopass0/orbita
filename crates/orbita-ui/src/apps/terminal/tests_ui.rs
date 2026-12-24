@@ -182,11 +182,43 @@ fn java_ctrl_c_cancels_the_originating_tab_before_worker_dispatch() {
     d.sys.write_file("/home/user/orbit.jar", jar).unwrap();
     {
         let App::Terminal(t) = &mut d.windows[0].app else { panic!() };
-        assert!(t.begin_java(d.sys.as_mut(), d.settings.language, "java -jar orbit.jar 20"));
-        assert!(t.java.is_some());
+        assert!(t.begin_program(d.sys.as_mut(), d.settings.language, "java -jar orbit.jar 20"));
+        assert!(t.program.is_some());
     }
     shortcut(&mut d, Key::Char('c'));
-    assert!(terminal(&d).java.is_none());
+    assert!(terminal(&d).program.is_none());
     assert!(!terminal(&d).lines.iter().any(|line| line.text == "F(20) = 6765"));
+    assert_eq!(d.sys.exec("echo $?").lines, ["130"]);
+}
+
+
+#[test]
+fn compat_two_interactive_formats_and_program_exit_status() {
+    let mut d = desktop();
+    for (name, bytes, expected, status) in [
+        ("hello.elf", &include_bytes!("../../../../orbita-compat/tests/examples/hello.elf")[..], "Hello from Linux", "23"),
+        ("hello.exe", &include_bytes!("../../../../orbita-compat/tests/examples/hello.exe")[..], "Hello from Windows", "27"),
+    ] {
+        d.sys.write_file(&format!("/home/user/{name}"), bytes).unwrap();
+        command(&mut d, &format!("compat run {name}"));
+        press(&mut d, None, "", false, false);
+        assert!(terminal(&d).lines.iter().any(|line| line.text == expected));
+        assert_eq!(d.sys.exec("echo $?").lines, [status]);
+    }
+}
+
+#[test]
+fn compat_ctrl_c_cancels_before_worker_dispatch() {
+    let mut d = desktop();
+    let exe = include_bytes!("../../../../orbita-compat/tests/examples/hello.exe");
+    d.sys.write_file("/home/user/hello.exe", exe).unwrap();
+    {
+        let App::Terminal(t) = &mut d.windows[0].app else { panic!() };
+        assert!(t.begin_program(d.sys.as_mut(), d.settings.language, "compat run hello.exe"));
+        assert!(t.program.is_some());
+    }
+    shortcut(&mut d, Key::Char('c'));
+    assert!(terminal(&d).program.is_none());
+    assert!(!terminal(&d).lines.iter().any(|line| line.text == "Hello from Windows"));
     assert_eq!(d.sys.exec("echo $?").lines, ["130"]);
 }

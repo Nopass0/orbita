@@ -1,4 +1,4 @@
-//! Native Motion JPEG, H.264 and PCM playback driven by the desktop clock.
+//! Native Motion JPEG, H.264, WebM and audio playback driven by the desktop clock.
 //! The reader indexes compressed data once. Repainting a paused window
 //! reuses its bitmap, and slow frames skip directly to the current time.
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -8,10 +8,16 @@ mod avc;
 mod avi;
 mod captions;
 mod controls;
+mod decoded;
 pub(crate) mod design;
 mod embedded;
 pub(crate) mod hls;
 mod mp4;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod opus;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod ring;
+mod webm;
 pub use embedded::Embedded;
 mod pcm;
 mod scrub;
@@ -38,7 +44,7 @@ enum Error {
 }
 
 pub(super) fn extension(ext: &str) -> bool {
-    ["avi", "mp4", "mov", "m4v"]
+    ["avi", "mp4", "mov", "m4v", "webm"]
         .iter()
         .any(|s| ext.eq_ignore_ascii_case(s))
 }

@@ -27,6 +27,7 @@ pub(crate) struct Design {
     pub(super) play_size: f32,
     pub(super) skip_size: f32,
     pub(super) margin: f32,
+    pub(super) wide: f32,
     pub(super) phone_bottom: bool,
     pub(super) glass: bool,
     pub(super) gesture: bool,
@@ -62,6 +63,11 @@ impl Design {
             font: style.px("--caption-size", 14, 32)?,
             play_size: style.px("--phone-play-size", 50, 82)?,
             skip_size: style.px("--phone-skip-size", 38, 62)?,
+            wide: if style.has("--phone-landscape-width") {
+                style.px("--phone-landscape-width", 380, 1024)?
+            } else {
+                620.
+            },
             margin: style.px("--phone-margin", 8, 36)?,
             phone_bottom: style.choice("--phone-timeline", &["bottom", "top"])? == 0,
             glass: !style.has("--controls-glass")

@@ -18,6 +18,7 @@ pub(super) struct Preferences {
     pub shortcuts: bool,
     pub scripts: bool,
     pub images: bool,
+    pub external: bool,
 }
 
 impl Default for Preferences {
@@ -30,6 +31,7 @@ impl Default for Preferences {
             shortcuts: true,
             scripts: true,
             images: true,
+            external: true,
         }
     }
 }
@@ -43,10 +45,11 @@ impl Preferences {
             [1, zoom @ (80 | 100 | 125 | 150), css @ 0..=1] => Self {
                 zoom: zoom.into(),
                 css: css != 0,
+                external: false,
                 ..Self::default()
             },
             [
-                version @ 2..=3,
+                version @ 2..=4,
                 zoom,
                 css @ 0..=1,
                 engine @ 0..=3,
@@ -54,7 +57,7 @@ impl Preferences {
                 shortcuts @ 0..=1,
                 ref options @ ..,
             ] if LEVELS.contains(&(zoom as u16))
-                && matches!((version, options), (2, []) | (3, [0..=3])) =>
+                && matches!((version, options), (2, []) | (3, [0..=3]) | (4, [0..=7])) =>
             {
                 Self {
                     zoom: zoom.into(),
@@ -64,6 +67,7 @@ impl Preferences {
                     shortcuts: shortcuts != 0,
                     scripts: options.first().is_none_or(|v| v & 1 != 0),
                     images: options.first().is_none_or(|v| v & 2 != 0),
+                    external: version >= 4 && options.first().is_some_and(|v| v & 4 != 0),
                 }
             }
             _ => Self::default(),
@@ -74,13 +78,13 @@ impl Preferences {
         sys.write_file(
             PREFS,
             &[
-                3,
+                4,
                 self.zoom as u8,
                 self.css as u8,
                 self.engine as u8,
                 self.record as u8,
                 self.shortcuts as u8,
-                self.scripts as u8 | ((self.images as u8) << 1),
+                self.scripts as u8 | ((self.images as u8) << 1) | ((self.external as u8) << 2),
             ],
         )
     }
@@ -205,7 +209,8 @@ impl Tab {
         let previous = self.prefs;
         let reflow = self.prefs.css != next.css
             || self.prefs.scripts != next.scripts
-            || self.prefs.images != next.images;
+            || self.prefs.images != next.images
+            || self.prefs.external != next.external;
         self.prefs = next;
         if reflow
             && self
@@ -307,14 +312,18 @@ mod tests {
             (p.zoom, p.css, p.engine, p.record, p.shortcuts),
             (150, false, 2, false, true)
         );
-        assert!(p.scripts && p.images);
-        for bits in 0..4 {
+        assert!(p.scripts && p.images && !p.external);
+        sys.write_file(PREFS, &[3, 100, 1, 0, 1, 1, 3]).unwrap();
+        assert!(!Preferences::read(sys.as_mut()).external);
+        for bits in 0..8 {
+            p.external = bits & 4 != 0;
             p.scripts = bits & 1 != 0;
             p.images = bits & 2 != 0;
             p.save(sys.as_mut()).unwrap();
             assert_eq!(Preferences::read(sys.as_mut()), p);
         }
         for broken in [
+            &[4, 80, 1, 0, 0, 1, 8][..],
             &[3, 80, 1, 0, 0, 1, 4][..],
             &[3, 80, 1, 0, 0, 1],
             &[2, 80, 1, 0, 0, 1, 1],

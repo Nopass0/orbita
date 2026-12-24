@@ -18,7 +18,7 @@ pub mod storage;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// Largest supported standalone class file or main class inside a JAR.
+/// Largest standalone class or cumulative class bytes inside one JAR.
 pub const MAX_CLASS: usize = 256 * 1024;
 /// Largest JAR copied into a work request.
 pub const MAX_JAR: usize = 512 * 1024;
@@ -43,6 +43,14 @@ impl Format {
             Self::Class => MAX_CLASS,
             Self::Jar => MAX_JAR,
         }
+    }
+
+    /// Name-based document association. The class and archive parsers
+    /// still validate every byte before main can be reached.
+    pub fn document(path: &str) -> Option<Self> {
+        [Self::Jar, Self::Class]
+            .into_iter()
+            .find(|f| f.accepts(path))
     }
 
     /// Case-insensitive expected extension. A misnamed file still has to
@@ -139,6 +147,21 @@ impl Error {
 
 type Result<T> = core::result::Result<T, Error>;
 
+/// Bounded, verified metadata. No Java methods run during inspection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Info {
+    /// Selected format, validated by the parser.
+    pub format: Format,
+    /// Encoded file size in bytes.
+    pub size: usize,
+    /// Full class name containing main, using Java dot notation.
+    pub main_class: String,
+    /// Number of classes linked into this program.
+    pub classes: usize,
+    /// Number of compiled static methods, including main.
+    pub methods: usize,
+}
+
 /// Completed, isolated invocation. Output is committed only after success.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Output {
@@ -202,6 +225,20 @@ impl Task {
         self.signal.clone()
     }
 
+    /// Read the entire local class group and resolve method calls without
+    /// entering main, reading arguments or executing any JVM instruction.
+    pub fn inspect(&self) -> Result<Info> {
+        self.load(|program| {
+            Ok(Info {
+                format: self.format,
+                size: self.source.len(),
+                main_class: program.name.replace('/', "."),
+                classes: program.classes,
+                methods: program.methods.len(),
+            })
+        })
+    }
+
     /// Execute one background invocation under strict resource limits.
     pub fn run(self) -> Result<Output> {
         self.execute(131072)
@@ -213,19 +250,21 @@ impl Task {
     }
 
     fn execute(self, budget: u32) -> Result<Output> {
+        self.load(|program| execute::run(program, &self.args, &self.signal, budget))
+    }
+
+    fn load<T>(&self, process: impl FnOnce(&class::Program<'_>) -> Result<T>) -> Result<T> {
         self.signal.check()?;
-        let main;
-        let (bytes, name) = match self.format {
-            Format::Class => (self.source.as_slice(), None),
+        let archive;
+        let program = match self.format {
+            Format::Class => class::parse(&self.source, None)?,
             Format::Jar => {
-                main = jar::load(&self.source)?;
-                (main.1.as_slice(), Some(main.0.as_str()))
+                archive = jar::load(&self.source, &self.signal)?;
+                class::archive(&archive, &self.signal)?
             }
         };
         self.signal.check()?;
-        let program = class::parse(bytes, name)?;
-        self.signal.check()?;
-        execute::run(&program, &self.args, &self.signal, budget)
+        process(&program)
     }
 }
 

@@ -87,7 +87,7 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
     let height = d.media_height;
     let radius = d.media_radius.min(height * 0.5);
     let large = area.w >= 118. && area.h >= height + 20. && duration > 0.;
-    let visible = !playing || ui.touch || ui.hovering(area);
+    let visible = !playing || movie.buffering() || ui.touch || ui.hovering(area);
     let alpha = ui.hover_t(id, visible);
     let mut toggle = false;
     if large && alpha > 0.01 {
@@ -150,8 +150,16 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
                 }
                 1 => {
                     let mut progress = (movie.position() / duration).clamp(0., 1.) as f32;
-                    if ui.slider(owner, slot.center_box(width - 20., 6.), &mut progress) {
+                    let track = slot.center_box(width - 20., 6.);
+                    if ui.slider(owner, track, &mut progress) {
                         movie.seek(duration * progress as f64);
+                    }
+                    if movie.loading() {
+                        let buffered = (movie.buffered() / duration).clamp(0., 1.) as f32;
+                        let width = (buffered * track.w).max(2.);
+                        let line = Rect::new(track.x, slot.bottom() - 6., track.w, 2.);
+                        ui.p.rect(line, 1., Paint::Solid(Color::WHITE.fade(0.21)));
+                        ui.p.rect(line.split_left(width).0, 1., Paint::Solid(Color::WHITE.fade(0.90)));
                     }
                 }
                 2 => {

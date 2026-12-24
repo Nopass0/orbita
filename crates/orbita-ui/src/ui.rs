@@ -441,6 +441,8 @@ pub(crate) struct HeldInput {
     prev: MouseButtons,
     pointer: Vec2,
     hover: u32,
+    illumination: Option<(Vec2, f32)>,
+    sky: Option<Vec2>,
     active: Option<Id>,
     focus: Option<Id>,
     scroll: Option<TouchScroll>,
@@ -474,6 +476,7 @@ pub struct Ui {
     pub(crate) settings_design: crate::apps::settings::Design,
     pub(crate) accounts: crate::shell::accounts::Panel,
     pub(crate) developer: crate::shell::developer::Panel,
+    pub(crate) sensors: crate::shell::sensors::Panel,
     pub(crate) app_icons: crate::apps::icon_pack::Icons,
     pub(crate) controls: ControlStyle,
     control_origin: Option<(Id, Vec2)>,
@@ -561,6 +564,7 @@ impl Ui {
             locale: Default::default(),
             accounts: Default::default(),
             developer: Default::default(),
+            sensors: Default::default(),
             app_icons: Default::default(),
             controls: Default::default(),
             control_origin: None,
@@ -671,6 +675,8 @@ impl Ui {
             input: core::mem::replace(&mut self.input, empty),
             prev: core::mem::take(&mut self.prev_buttons),
             pointer: core::mem::replace(&mut self.mouse, Vec2::new(-1e6, -1e6)),
+            illumination: self.p.illumination.take(),
+            sky: self.p.sky.take(),
             hover: core::mem::replace(&mut self.hover_layer, u32::MAX),
             active: self.active.take(),
             focus: self.focus,
@@ -685,6 +691,8 @@ impl Ui {
         self.input = held.input;
         self.prev_buttons = held.prev;
         self.mouse = held.pointer;
+        self.p.illumination = held.illumination;
+        self.p.sky = held.sky;
         self.hover_layer = held.hover;
         self.active = held.active;
         self.focus = held.focus;

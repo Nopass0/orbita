@@ -1,5 +1,7 @@
 mod accounts;
 mod android;
+mod compat;
+pub use compat::interactive_compat;
 mod java;
 pub use java::interactive_java;
 mod actions;
@@ -413,8 +415,9 @@ impl ShellRuntime {
         let result = match name.word.as_str() {
             "help" => help_text(),
             "android" => android::command(env, fs, &args),
+            "compat" => compat::command(env, fs, &args),
             "java" => java::command(env, fs, &args),
-            "ui" | "developer" | "center" | "icons" | "glass" => {
+            "ui" | "developer" | "center" | "icons" | "glass" | "sensors" => {
                 actions::command(env, name.word.as_str(), &args)
             }
             "whoami" | "id" | "lock" | "su" | "passwd" | "account" => {
@@ -561,6 +564,7 @@ fn help_text() -> CommandResult {
             "ui <setting> [value...]  icons  glass  center  developer",
             "id  whoami  account [list|setup|switch|add|root|drop]  passwd  lock",
             "android [list|inspect FILE.apk|install FILE.apk|open ID|remove ID]",
+            "compat inspect FILE | compat open FILE | compat run FILE [args]",
             "java FILE.class [args] | java -jar FILE.jar [args] | java -version",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
@@ -1152,8 +1156,8 @@ fn command_path_dispatch(
 /// ```
 pub fn builtin_command_names() -> &'static [&'static str] {
     &[
-        "id", "whoami", "lock", "su", "passwd", "account", "android", "java",
-        "ui", "icons", "glass", "center", "developer",
+        "id", "whoami", "lock", "su", "passwd", "account", "android", "java", "compat",
+        "ui", "icons", "glass", "center", "developer", "sensors",
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping", "server", "fetch",
@@ -1837,6 +1841,32 @@ fn expand_arg_with_substitution(
 
     // Remaining `$VAR` / `$(( ))` in the spliced text.
     expand_argument_from(env, scoped, &CommandArg::new(out, arg.quoted, true))
+}
+
+// Only standalone literal invocations may enter a background worker.
+// Expansions, chaining and redirections retain the shell's ordering.
+fn literal_arguments(line: &str, name: &str) -> Option<Vec<String>> {
+    if !line.strip_prefix(name).is_some_and(|s| s.starts_with(' ')) || line.contains(['$', '`']) {
+        return None;
+    }
+    let script = ShellParser::new().parse_script(line).ok()?;
+    let [pipeline] = script.pipelines.as_slice() else {
+        return None;
+    };
+    let [command] = pipeline.commands.as_slice() else {
+        return None;
+    };
+    if command.name.as_ref()?.word != name
+        || !command.assignments.is_empty()
+        || !command.redirects.is_empty()
+    {
+        return None;
+    }
+    Some(command
+        .args
+        .iter()
+        .map(|s| s.word.clone())
+        .collect::<Vec<_>>())
 }
 
 fn resolve_path(cwd: &str, input: &str) -> String {

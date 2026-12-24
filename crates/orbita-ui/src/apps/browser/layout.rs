@@ -74,10 +74,13 @@ impl Layout {
         let scale = zoom as f32 / 100.;
         self.fragments.clear();
         self.boxes.clear();
-        self.effects = doc.boxes.iter().any(|b| {
-            !matches!(b.kind, Kind::Lines { .. })
-                && (b.decor.transition > 0. || b.decor.scale != 1.)
-        });
+        self.effects = !doc.animations.is_empty()
+            || doc.boxes.iter().any(|b| {
+                !matches!(b.kind, Kind::Lines { .. })
+                    && (b.decor.transition > 0.
+                        || b.decor.scale != 1.
+                        || b.decor.relative != [0.; 2])
+            });
         if !doc.tree.nodes.is_empty() {
             self.height = boxes::reflow(
                 doc,
@@ -191,13 +194,20 @@ impl Layout {
                     break;
                 }
                 if r.bottom() >= area.y {
-                    self.run(ui, doc, i, r, found, motion, 1.);
+                    self.run(ui, doc, i, r, found, motion, None, 1.);
                 }
             }
             return;
         }
         let zoom = self.zoom as f32 / 100.;
-        motion.prepare(ui, doc, self, zoom, self.effects);
+        motion.prepare(
+            ui,
+            doc,
+            self,
+            zoom,
+            self.effects,
+            Rect::new(0., offset, area.w, area.h),
+        );
         forms.interact(ui, scope, doc, self, motion, area, delta, interactive);
         // A transparent document root propagates the body's background to
         // the canvas, including short pages and the margins around the body.
@@ -209,7 +219,7 @@ impl Layout {
         if let Some(i) = canvas {
             let b = &doc.boxes[i];
             if let Some(fill) = motion
-                .paint(doc.tree.nodes[b.node].key, b.decor, b.ink.opacity)
+                .paint(i, doc.tree.nodes[b.node].key, b.decor, b.ink.opacity)
                 .0
                 .fill
             {
@@ -230,8 +240,12 @@ impl Layout {
             if let Some(clip) = geo.clip {
                 ui.push_clip(motion.project(item.parent).apply(clip).translate(delta), 0.);
             }
-            let (d, opacity) =
-                motion.paint(doc.tree.nodes[item.node].key, item.decor, item.ink.opacity);
+            let (d, opacity) = motion.paint(
+                index,
+                doc.tree.nodes[item.node].key,
+                item.decor,
+                item.ink.opacity,
+            );
             if !matches!(item.kind, Kind::Lines { .. }) {
                 ui.p.push_opacity(opacity);
                 let radius = d.radius.max(d.round * r.w.min(r.h) / scale) * scale;
@@ -300,7 +314,7 @@ impl Layout {
                 let f = &self.fragments[i];
                 let r = transform.apply(f.bounds).translate(delta);
                 if r.y < area.bottom() && r.bottom() >= area.y {
-                    self.run(ui, doc, i, r, found, motion, transform.scale);
+                    self.run(ui, doc, i, r, found, motion, Some(index), transform.scale);
                 }
             }
             if geo.clip.is_some() {
@@ -317,6 +331,7 @@ impl Layout {
         r: Rect,
         found: Option<usize>,
         motion: &super::motion::Motion,
+        layer: Option<usize>,
         scale: f32,
     ) {
         let t = ui.theme;
@@ -324,9 +339,9 @@ impl Layout {
         let span = &doc.spans[f.span];
         let mut style = span.style;
         if self.effects
-            && let Some(n) = doc.tree.nodes.get(style.target)
+            && let Some(index) = layer
         {
-            (style.color, style.opacity) = motion.text(n.key, style.color, style.opacity);
+            (style.color, style.opacity) = motion.text(index, style.color, style.opacity);
         }
         ui.p.push_opacity(style.opacity);
         if let Some(bg) = style.background {

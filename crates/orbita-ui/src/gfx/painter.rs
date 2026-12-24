@@ -189,6 +189,9 @@ pub struct Painter {
     batch_cache: u32,
     // Pointer, eased intensity. Recomputed by Ui, shared by all instances.
     pub(crate) illumination: Option<(Vec2, f32)>,
+    // Normalized key light, relative to the panel's current orientation.
+    pub(crate) sky: Option<Vec2>,
+    pub(crate) reflection: f32,
     icon_cache: HashMap<(u16, u16), (u32, u32)>,
     /// Логический размер экрана.
     pub screen: Rect,
@@ -208,6 +211,8 @@ impl Painter {
             batch_capture: false,
             batch_cache: 0,
             illumination: None,
+            sky: None,
+            reflection: 1.,
             icon_cache: HashMap::new(),
             screen: Rect::ZERO,
         }
@@ -241,6 +246,12 @@ impl Painter {
     /// Текущий кадр (после `end_frame`).
     pub fn frame(&self) -> &Frame {
         &self.frame
+    }
+
+    /// Mark the home screen separately from an incoming notification or
+    /// quick settings sheet. No content from a foreground app belongs here.
+    pub(crate) fn mark_home(&mut self) {
+        self.frame.home_end = Some(self.frame.instances.len());
     }
 
     fn close_batch(&mut self) {
@@ -611,7 +622,7 @@ impl Painter {
         // from a flat side to a corner. A pill or a circle stays circular.
         let corner = ((0.50 - radius / side) * 1.85).clamp(0., 0.34);
         let radius = (radius * (1. + corner)).min(side * 0.5);
-        let mut light = Vec2::new(-0.62, -0.785);
+        let mut light = self.sky.unwrap_or(Vec2::new(-0.62, -0.785));
         let mut reaction = 0.;
         if let Some((at, intensity)) = self.illumination {
             let delta = at.scale(self.scale).sub(dev.center());
@@ -621,10 +632,13 @@ impl Painter {
             light = light.add(Vec2::new(local.x + 0.08, local.y).scale(2.2 * reaction));
             light = light.scale(1. / light.length().max(0.01));
         }
-        let edge = (side * 0.15).clamp(2. * scale, 21. * scale);
+        // A narrow optical rim avoids shading the broad, flat body of a
+        // white tile. A pressed surface spreads a little more of the light.
+        let edge = (side * (0.105 + 0.022 * reaction)).clamp(2. * scale, 17. * scale);
         let bend = (side * 0.27).min(36. * scale) * strength * (1. + 0.24 * reaction);
         inst.radii = [radius; 4];
         inst.grad0 = [light.x, light.y, reaction, corner];
+        inst.grad1[0] = self.reflection;
         inst.params[1] = 1. / (0.98 * scale).max(1.);
         inst.params[2] = strength;
         inst.params[3] = 12. * scale;

@@ -1,5 +1,5 @@
-//! The Android shell is styled through the same per-user v1 registry as
-//! native applications. An APK cannot supply or alter this markup.
+//! The program catalog is styled through the same per-user v1 registry as
+//! native applications. A program cannot supply or alter this markup.
 use crate::{
     Color,
     apps::layout::{Document, Order, Style, Surface},
@@ -10,10 +10,14 @@ use orbita_abi::shell_actions as sdk;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Design {
-    pub(super) tabs: Order<2>,
+    pub(super) tabs: Order<3>,
     pub(super) tools: Order<3>,
     pub(super) facts: Order<5>,
     pub(super) review: Order<3>,
+    pub(super) compat_facts: Order<4>,
+    pub(super) compat_review: Order<2>,
+    pub(super) compat_output: Order<2>,
+    pub(super) console_inset: f32,
     surface: Surface,
     sheet: Surface,
     pub(super) radius: f32,
@@ -33,10 +37,22 @@ impl Design {
         let mut h = Document::read(html)?;
         let mut c = Style::read(css)?;
         let design = Self {
-            tabs: h.nav("packages-tabs", sdk::PACKAGES_TABS, &sdk::PACKAGES_TABS)?,
+            tabs: h.nav("packages-tabs", sdk::PACKAGES_TABS, &["orbita", "android"])?,
             tools: h.nav("packages-tools", sdk::PACKAGES_TOOLS, &["refresh"])?,
             facts: h.nav("android-facts", sdk::ANDROID_FACTS, &["dex", "permissions"])?,
             review: h.nav("android-review", sdk::ANDROID_REVIEW, &sdk::ANDROID_REVIEW)?,
+            compat_facts: h.nav_or_default("compat-facts", sdk::COMPAT_FACTS, &["format"])?,
+            compat_review: h.nav_or_default(
+                "compat-review",
+                sdk::COMPAT_REVIEW,
+                &sdk::COMPAT_REVIEW,
+            )?,
+            compat_output: h.nav_or_default("compat-output", sdk::COMPAT_OUTPUT, &["done"])?,
+            console_inset: if c.has("--console-inset") {
+                c.px("--console-inset", 8, 24)?
+            } else {
+                16.
+            },
             surface: c.surface()?,
             sheet: c.pair("--sheet-dark", "--sheet-light")?,
             radius: c.px("--card-radius", 8, 32)?,
@@ -68,6 +84,31 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../assets/apps/packages/v1/layout.html");
     const CSS: &str = include_str!("../../../../../assets/apps/packages/v1/style.css");
+    #[test]
+    fn compat_design_requires_a_decision_and_supports_existing_v1_layouts() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        assert!(design.tabs.contains(2));
+        assert!(sdk::allows("compat-review", "run"));
+        assert!(!sdk::allows("compat-review", "auto"));
+        assert!(Design::parse(&HTML.replace("action=\"run\"", "action=\"auto\""), CSS).is_err());
+        assert!(
+            Design::parse(
+                &HTML.replace("<button data-action=\"back\"></button>", ""),
+                CSS
+            )
+            .is_err()
+        );
+        let prior = HTML
+            .split_once("<nav id=\"compat-facts\">")
+            .unwrap()
+            .0
+            .replace("<button data-action=\"console\"></button>", "")
+            + "</main>";
+        let prior = Design::parse(&prior, CSS).unwrap();
+        assert!(!prior.tabs.contains(2));
+        assert_eq!(prior.compat_review.iter().count(), 2);
+    }
+
     #[test]
     fn android_design_keeps_approval_and_isolation_in_rust() {
         assert!(Design::parse(HTML, CSS).is_ok());

@@ -46,11 +46,33 @@ def route_event(step):
     return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
 
 
-def prepare(server, post, app=None):
+def prepare(server, post, app=None, pictures=False, motion=False):
     server.seen = []
     server.sources = dict(SOURCES)
     server.posts = {}
     server.app = app
+    server.pictures = pictures
+    server.motion = motion
+    if motion:
+        server.final = "/pier"
+        server.sources = {
+            "/": ("text/html; charset=utf-8", (TEST_SITE / "motion.html").read_bytes()),
+            "/motion.css": ("text/css", (TEST_SITE / "motion.css").read_bytes()),
+            "/motion.js": ("text/javascript", (TEST_SITE / "motion.js").read_bytes()),
+            "/harbor-ready": ("text/plain", b"ack"),
+            "/harbor-changed": ("text/plain", b"ack"),
+            "/harbor-arrived": ("text/plain", b"ack"),
+        }
+        return
+    if pictures:
+        server.final = "/trail"
+        server.sources = {
+            "/": ("text/html; charset=utf-8", (TEST_SITE / "pictures.html").read_bytes()),
+            "/pictures.css": ("text/css", (TEST_SITE / "pictures.css").read_bytes()),
+            "/pictures.js": ("text/javascript", (TEST_SITE / "pictures.js").read_bytes()),
+            "/saved": ("text/plain", b"ack"),
+        }
+        return
     if app:
         server.final = "/walk"
         server.sources = {
@@ -157,12 +179,32 @@ def button_center(screen, rgb):
     return tuple(sum(v) // len(v) for v in zip(*lines))
 
 
+def require_area(screen, rgb, minimum):
+    """Check a sizeable area of an actual fill, allowing for slight rounding."""
+    width, height, pixels = screen
+    count = 0
+    for y in range(0, height, 2):
+        for k in range(y * width * 3, (y + 1) * width * 3, 6):
+            if (abs(pixels[k] - rgb[0]) <= 4 and abs(pixels[k + 1] - rgb[1]) <= 4
+                    and abs(pixels[k + 2] - rgb[2]) <= 4):
+                count += 4
+                if count >= minimum:
+                    return
+    raise RuntimeError(f"only {count} pixels of {rgb} in rendered page, expected {minimum}")
+
+
 def exercise(qmp, out, root, server, verifier):
     serial = root / "serial.log"
     gui["wait_ready"](serial, "software", 100)
     gui["wait_for_gui_cycles"](serial, 1)
-    if "phone shell ready" in serial.read_text(errors="replace"):
+    phone = "phone shell ready" in serial.read_text(errors="replace")
+    if phone:
         enable_developer(qmp, serial)
+    if server.pictures:
+        picture = "cove.svg" if phone else "ridge.svg"
+        confirmed = "/ready/" + picture
+        server.sources["/" + picture] = ("image/svg+xml", (TEST_SITE / picture).read_bytes())
+        server.sources[confirmed] = ("text/plain", b"ack")
     key, command, capture, persisted = actions(qmp, out, root, verifier, "web")
     base = f"http://10.0.2.2:{server.server_port}"
     key("ctrl", "alt", "t")
@@ -172,7 +214,29 @@ def exercise(qmp, out, root, server, verifier):
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
     command(base + "/")
-    if server.app:
+    if server.motion:
+        # The SRI-checked script confirms a 220 px layout. The badge starts
+        # paused one quarter of the way through the real CSS keyframes.
+        wait_for(server, "/harbor-ready", serial, timeout=160)
+        initial = capture("ready")
+        before = button_center(initial, (6, 124, 108))
+        touch(qmp, *button_center(initial, (47, 82, 126)))
+        wait_for(server, "/harbor-changed", serial)
+        gui["wait_for_gui_cycles"](serial, 2)
+        changed = capture("changed")
+        after = button_center(changed, (185, 45, 83))
+        if abs(after[0] - before[0] - 118) > 4 or abs(after[1] - before[1]) > 4:
+            raise RuntimeError(f"unexpected painted animation displacement {before!r} -> {after!r}")
+        touch(qmp, *button_center(changed, (105, 66, 154)))
+        wait_for(server, "/harbor-arrived", serial)
+    elif server.pictures:
+        wait_for(server, confirmed, serial, timeout=160)
+        first = capture("ready")
+        require_area(first, (195, 51, 80), 400)
+        require_area(first, (49, 143, 153) if phone else (136, 99, 119), 1200)
+        touch(qmp, *button_center(first, (19, 105, 97)))
+        wait_for(server, "/saved", serial)
+    elif server.app:
         # No HTML endpoint exists at either of the pushed URLs. Reloading
         # the document instead of dispatching popstate will fail the test.
         wait_for(server, route_event(1), serial, timeout=240)
@@ -193,13 +257,21 @@ def exercise(qmp, out, root, server, verifier):
         updated = capture("changed")
         touch(qmp, *button_center(updated, (100, 53, 173)))
         wait_for(server, server.final, serial)
-    capture("result")
+    result = capture("result")
+    if server.motion:
+        require_area(result, (17, 80, 113), 12000)
     key("ctrl", "d")
     persisted(".orbita-bookmarks", (base + server.final).encode())
     if sorted(server.seen) != sorted(server.sources):
         raise RuntimeError(f"wrong request set {server.seen!r}")
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("guest rebooted")
+    if server.motion:
+        print("verified SRI, CSS keyframes, mutation, resize and intersection observers, scroll and saved URL")
+        return
+    if server.pictures:
+        print(f"verified {picture}, responsive source selection, image.decode, two vector fills, click and saved URL")
+        return
     if server.app:
         print(f"verified {server.app}, Pico CSS, rendered click, pushState, two popstate events and saved URL")
         return
@@ -213,9 +285,11 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--app", choices=FRAMEWORKS, help="exercise an SPA using Pico CSS")
     scenario.add_argument("--post", action="store_true", help="check JSON POST, a form POST and 303")
+    scenario.add_argument("--pictures", action="store_true", help="check responsive and inline SVG")
+    scenario.add_argument("--motion", action="store_true", help="check keyframes and DOM observers")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
-        prepare(server, args.post, args.app)
+        prepare(server, args.post, args.app, args.pictures, args.motion)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:

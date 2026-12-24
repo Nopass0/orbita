@@ -32,7 +32,10 @@ fn normalize(data: &[u8], base: i32, size: i32, name: i32, length: i32) -> Optio
         return None;
     }
     let url = base.resolve(name)?;
-    base.same_origin(&url).then_some(url)
+    // Normalization performs no I/O. A foreign module still needs the
+    // embedder's explicit response after its anonymous CORS checks.
+    (base.same_origin(&url) || orbita_web::CorsOrigin::between(&base, &url).is_some())
+        .then_some(url)
 }
 
 pub(super) fn resolve(

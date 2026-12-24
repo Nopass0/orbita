@@ -390,9 +390,9 @@ impl Drop for Emulator {
 
 /// Polls a bounded serial capture until the selected renderer produces a frame.
 /// On error the caller-owned process guard terminates the emulator.
-fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest) -> Result<(), String> {
+fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest, sensors: bool) -> Result<(), String> {
     let start = Instant::now();
-    let mut scan = BootLog::new(guest);
+    let mut scan = BootLog::new(guest).with_sensors(sensors);
     while start.elapsed() < BOOT_TIMEOUT {
         let ready = match fs::File::open(log) {
             Ok(mut file) => {
@@ -413,13 +413,16 @@ fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest) -> Result<(), 
         }
         if ready {
             println!("guest confirmed: {}", guest.marker());
+            if sensors {
+                println!("guest confirmed: {}", boot_log::SAMPLE);
+            }
             return Ok(());
         }
         thread::sleep(Duration::from_millis(150));
     }
     Err(format!(
-        "Orbita boot not confirmed within {} seconds (expected {})",
-        BOOT_TIMEOUT.as_secs(), guest.marker()
+        "Orbita boot not confirmed within {} seconds (expected {}{})",
+        BOOT_TIMEOUT.as_secs(), guest.marker(), if sensors { " and a sensor sample" } else { "" }
     ))
 }
 
@@ -490,24 +493,35 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
     }
     drop(image);
     let camera_worker;
+    let sensor_worker;
     {
         let mut cmd = command(profile, &root, &temp.0, &child_temp, plan, guest, smoke, network);
-        let endpoint = camera.map(|input| input.attach(&mut cmd, &temp.0, profile.enabled())).transpose()?;
+        let sensors = profile.sensors.map(|mode| {
+            mode.attach(&mut cmd, &temp.0, profile.enabled())
+        }).transpose()?;
+        let endpoint = camera.map(|input| {
+            input.attach(&mut cmd, &temp.0, profile.enabled() || sensors.is_some())
+        }).transpose()?;
         let child = cmd.spawn()
             .map_err(|error| {
                 format!("could not start QEMU reference backend: {error}; check QEMU_BIN or PATH")
             })?;
         let mut emulator = Emulator(child);
         camera_worker = endpoint.map(|device| device.start()).transpose()?;
-        devices::start(&mut emulator.0, profile)?;
+        let (controls, worker) = sensors.map(|device| device.start()).transpose()?.unzip();
+        sensor_worker = worker;
+        devices::start(&mut emulator.0, profile, controls)?;
         if smoke {
-            verify_boot(&mut emulator, &temp.0.join("serial.log"), guest)?;
+            verify_boot(&mut emulator, &temp.0.join("serial.log"), guest, profile.sensors.is_some())?;
         } else {
             let status = emulator.0.wait().map_err(|error| error.to_string())?;
             if !status.success() {
                 return Err(format!("QEMU reference backend exited: {status}"));
             }
         }
+    }
+    if let Some(worker) = sensor_worker {
+        worker.finish()?;
     }
     if let Some(worker) = camera_worker {
         worker.finish()?;
@@ -734,8 +748,8 @@ mod tests {
             assert_eq!(child.0.wait().unwrap().code(), Some(code));
             fs::write(&log, if marker { GUI_MARKER } else { "booting" }).unwrap();
             match expected {
-                Some(message) => assert!(verify_boot(&mut child, &log, Guest::Desktop).unwrap_err().contains(message)),
-                None => verify_boot(&mut child, &log, Guest::Desktop).unwrap(),
+                Some(message) => assert!(verify_boot(&mut child, &log, Guest::Desktop, false).unwrap_err().contains(message)),
+                None => verify_boot(&mut child, &log, Guest::Desktop, false).unwrap(),
             }
         }
     }

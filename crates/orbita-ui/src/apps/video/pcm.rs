@@ -1,5 +1,5 @@
 //! The mixer reads immutable AVI/MOV PCM bytes directly or pins one
-//! of the AAC worker's decoded blocks. All formats share a phase clock.
+//! of the worker's ready AAC or Opus blocks. All formats share a phase clock.
 use alloc::{borrow::Cow, sync::Arc, vec::Vec};
 use core::{
     fmt,
@@ -86,6 +86,8 @@ pub(super) enum Sound {
     Pcm(Arc<Pcm>),
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     Aac(Arc<super::aac::Track>),
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    Opus(Arc<super::opus::Track>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -97,6 +99,8 @@ enum Samples {
     },
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     Aac(super::aac::Reader),
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    Opus(super::opus::Reader),
 }
 
 // Browser surfaces can disappear during a navigation or while background
@@ -136,7 +140,7 @@ impl Drop for Binding {
 }
 
 /// Seekable producer of 48 kHz stereo for the desktop mixer. Clones
-/// share the immutable movie data or its bounded AAC playback cache.
+/// share the immutable movie data or its bounded playback cache.
 #[derive(Clone, PartialEq)]
 pub struct AudioTrack {
     samples: Samples,
@@ -173,6 +177,8 @@ impl AudioTrack {
             Sound::Pcm(pcm) => (pcm.rate, pcm.frames),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Sound::Aac(t) => (t.rate, t.frames - t.skip + t.silence),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Sound::Opus(t) => (RATE, t.frames()),
         };
         // Playback speeds are exact multiples of 1/4. The phase accumulator
         // avoids cumulative rounding drift, including at 44.1 kHz.
@@ -189,6 +195,8 @@ impl AudioTrack {
             }
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Sound::Aac(track) => Samples::Aac(super::aac::Reader::new(track)),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Sound::Opus(track) => Samples::Opus(super::opus::Reader::new(track)),
         };
         Self {
             samples,
@@ -250,6 +258,8 @@ impl AudioTrack {
             }
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Samples::Aac(reader) => reader.pair(frame),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Samples::Opus(reader) => reader.pair(frame),
         };
         let mix = |ch: usize| {
             let sample = i64::from(a[ch]);

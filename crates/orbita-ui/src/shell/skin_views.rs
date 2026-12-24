@@ -111,6 +111,7 @@ app_views! {
     video => (Video, apps::video::design::Design),
     photos => (Photos, apps::photos::design::Design),
     phone => (Phone, apps::phone::design::Design),
+    monitor => (Monitor, apps::monitor::design::Design),
 }
 
 #[cfg(all(test, feature = "system"))]

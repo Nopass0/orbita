@@ -2,7 +2,8 @@
 //! sampling point. Reconstructing the normal from a rounded rectangle keeps
 //! the glass circular on buttons and independent of aspect ratio on docks.
 use super::{
-    Destination, Instance, Px, Rect, backdrop_color, clip_coverage, coverage, math, pack, unpack,
+    BackdropRows, Destination, Instance, Px, Rect, backdrop_color, clip_coverage, coverage, math,
+    pack, unpack,
 };
 use alloc::vec::Vec;
 
@@ -85,17 +86,21 @@ pub(super) fn sample(
     let square = spec * spec;
     let sixth = square * square * square;
     let rim = (1.35 + distance * i.params[1]).clamp(0., 1.);
+    // A small, sharp reflection runs inside a broader, translucent rim.
+    // The longer tail on the illuminated arc is cooler. On the opposite
+    // side it picks up a warmer bounce. Keep neutral areas achromatic.
     let shine = (strength
-        * (1. + 0.24 * i.grad0[2])
-        * (rim * (0.045 + 0.16 * square + 0.66 * sixth)
-            + curve * (0.018 + 0.10 * square + 0.046 * spec)))
+        * i.grad1[0]
+        * (1. + 0.32 * i.grad0[2])
+        * (rim * (0.045 + 0.24 * square + 0.76 * sixth)
+            + curve * (0.014 + 0.083 * square + 0.049 * spec)))
         .min(0.96);
-    let shade = strength * (0.17 * curve * (1. - curve) + 0.064 * curve * (1. - square));
+    let shade = strength * (0.075 * curve * (1. - curve) + 0.093 * rim * (1. - square));
     let gain = 1. - shine - shade;
     Px {
-        r: glass.r * gain + shine * 0.97,
-        g: glass.g * gain + shine * 0.99,
-        b: glass.b * gain + shine,
+        r: glass.r * gain + shine * (0.958 - 0.042 * spec),
+        g: glass.g * gain + shine * 0.985,
+        b: glass.b * gain + shine * (0.974 + 0.026 * spec),
         a: 1.,
     }
     .scale(mask)
@@ -170,6 +175,124 @@ fn raster(
     }
 }
 
+// The rounded lens uses a circular distance minus a non-negative
+// superellipse correction. An inset circle is therefore a conservative
+// bound even at its four corners. Leave an additional eighth pixel for
+// coordinate rounding and the reciprocal in the edge falloff.
+#[inline]
+fn inset(y: f32, top: f32, h: f32, radius: f32, margin: f32) -> Option<f32> {
+    let half = h * 0.5;
+    let side = half - (y - (top + half)).abs();
+    if side < margin {
+        return None;
+    }
+    if side >= radius || radius <= margin {
+        return Some(margin);
+    }
+    let u = radius - margin;
+    let v = radius - side;
+    Some(radius - math::sqrt((u * u - v * v).max(0.)))
+}
+
+#[inline]
+fn interior(i: &Instance, y: f32, x0: usize, x1: usize) -> Option<(usize, usize)> {
+    let [x, t, w, h] = i.rect;
+    let [l, a, r, b] = i.clip;
+    let margin = (1. / i.extra[3]).max(0.5) + 0.125;
+    let pad = inset(y, t, h, i.radii[0], margin)?;
+    let clip = if i.extra[0] <= 0. {
+        if y < a || y > b {
+            return None;
+        }
+        0.
+    } else {
+        inset(
+            y,
+            a,
+            b - a,
+            i.extra[0].min((r - l) * 0.5).min((b - a) * 0.5),
+            0.625,
+        )?
+    };
+    // Round into the proven span. The two omitted half pixels still use
+    // full coverage, composition and refraction through the edge path.
+    let left = (((x + pad).max(l + clip) + 0.5) as usize).max(x0);
+    let right = (((x + w - pad).min(r - clip) + 0.5) as usize).min(x1);
+    (left < right).then_some((left, right))
+}
+
+#[inline]
+fn edges(
+    i: &Instance,
+    row: &mut [u32],
+    x0: usize,
+    y: f32,
+    color: Px,
+    background: &impl Fn(f32, f32) -> Px,
+) {
+    for (x, dst) in (x0..).zip(row) {
+        let px = x as f32 + 0.5;
+        let clip = clip_coverage(i, px, y);
+        if clip > 0. {
+            let src = sample(i, px, y, color, background).scale(clip);
+            if src.a == 1. {
+                *dst = pack(src);
+            } else if src.a > 0.0005 {
+                *dst = pack(src.over(unpack(*dst)));
+            }
+        }
+    }
+}
+
+pub(super) fn moving(
+    i: &Instance,
+    area: Rect,
+    target: &mut (impl Destination + ?Sized),
+    stride: usize,
+    background: &impl Fn(f32, f32) -> Px,
+    blur: (&[u32], u32, u32),
+    scratch: &mut BackdropRows,
+) {
+    let x0 = area.x as usize;
+    let x1 = area.right() as usize;
+    let alpha = i.color0[3];
+    let sat = i.extra[1];
+    if blur.0.is_empty()
+        || !(24..=4096).contains(&x1.saturating_sub(x0))
+        || area.h < 4.
+        || alpha <= 0.0005
+        || !(0.0..=0.34).contains(&i.grad0[3])
+    {
+        return draw(i, area, target, stride, background);
+    }
+    scratch.visit(area, blur, |y, lower, upper, ty| {
+        let py = y as f32 + 0.5;
+        let color = tint(i, py);
+        let row = &mut target[y * stride + x0..y * stride + x1];
+        let Some((l, r)) = interior(i, py, x0, x1) else {
+            return edges(i, row, x0, py, color, background);
+        };
+        let (left, rest) = row.split_at_mut(l - x0);
+        let (center, right) = rest.split_at_mut(r - l);
+        edges(i, left, x0, py, color, background);
+        edges(i, right, r, py, color, background);
+        let span = l - x0..r - x0;
+        let source = lower[span.clone()].iter().zip(&upper[span]);
+        if alpha == 1. {
+            for ((a, b), dst) in source.zip(center) {
+                *dst = pack(color.over(backdrop_color(a.mix(*b, ty), sat, 1.)));
+            }
+        } else {
+            for ((a, b), dst) in source.zip(center) {
+                let src = color
+                    .over(backdrop_color(a.mix(*b, ty), sat, 1.))
+                    .scale(alpha);
+                *dst = pack(src.over(unpack(*dst)));
+            }
+        }
+    });
+}
+
 // Per worker, independent of the target stride. A zero marker requires
 // compositing against the live destination (anti-aliased corners). No window
 // contents or underlying label can be copied from one frame into another.
@@ -194,6 +317,8 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    /// Return false on a moving or uncached lens. The caller handles that
+    /// case with the row-interpolating rasterizer.
     pub(super) fn paint(
         &mut self,
         generation: usize,
@@ -202,14 +327,14 @@ impl Cache {
         target: &mut (impl Destination + ?Sized),
         stride: usize,
         background: &impl Fn(f32, f32) -> Px,
-    ) {
+    ) -> bool {
         let x = area.x as usize;
         let y = area.y as usize;
         let w = (area.right() as usize).saturating_sub(x);
         let h = (area.bottom() as usize).saturating_sub(y);
         let count = w.saturating_mul(h);
         if i.color0[3] != 1. || generation == 0 || !(256..=LIMIT).contains(&count) {
-            return draw(i, area, target, stride, background);
+            return false;
         }
         if self.generation != generation {
             self.generation = generation;
@@ -228,25 +353,25 @@ impl Cache {
             {
                 raster(i, area, target, stride, background, None, Some(&p));
                 self.patches.push(p);
-                return;
+                return true;
             }
             // A small repaint must not evict a more valuable large patch.
             if count < p.pixels.len() {
                 self.patches.push(p);
-                return draw(i, area, target, stride, background);
+                return false;
             }
             self.allocated -= p.pixels.capacity();
             p.pixels.clear();
             let requested = p.pixels.capacity().max(count);
             while self.allocated + requested > LIMIT {
                 if !self.evict() {
-                    return draw(i, area, target, stride, background);
+                    return false;
                 }
             }
             if p.pixels.try_reserve_exact(count).is_err()
                 || self.allocated + p.pixels.capacity() > LIMIT
             {
-                return draw(i, area, target, stride, background);
+                return false;
             }
             p.x = x;
             p.y = y;
@@ -263,7 +388,7 @@ impl Cache {
             );
             self.allocated += p.pixels.capacity();
             self.patches.push(p);
-            return;
+            return true;
         }
         // Only remember the key of a moving lens. Allocate pixels after
         // seeing the same geometry, tint and clipping a second time.
@@ -281,7 +406,7 @@ impl Cache {
                 pixels: Vec::new(),
             });
         }
-        draw(i, area, target, stride, background);
+        false
     }
     fn evict(&mut self) -> bool {
         let Some((index, _)) = self
@@ -378,7 +503,9 @@ mod tests {
                 calls.set(calls.get() + 1);
                 source(x, y + 14. * generation as f32)
             };
-            cache.paint(generation, &i, area, &mut actual[..], 131, &bg);
+            if !cache.paint(generation, &i, area, &mut actual[..], 131, &bg) {
+                draw(&i, area, &mut actual[..], 131, &bg);
+            }
             if round == 2 {
                 assert!(calls.get() < 300);
             }
@@ -391,6 +518,74 @@ mod tests {
             draw(&i, area, &mut expected[..], 131, &bg);
             assert_eq!(actual, expected);
             assert!(cache.allocated <= LIMIT);
+        }
+    }
+
+    #[test]
+    fn moving_lenses_match_every_pixel_including_border_rows_and_rotated_slices() {
+        use super::super::sample_blur;
+        let mut p = Painter::new();
+        let mut scratch = BackdropRows::default();
+        let sky = (0..37 * 31)
+            .map(|k: u32| k.wrapping_mul(0x891492ab))
+            .collect::<Vec<_>>();
+        let sample = |x, y| sample_blur(&sky, 37, 31, x, y);
+        let stride = 151;
+        for (seed, w, h, radius, clip) in [
+            (0, 132., 98., 32., 0.),
+            (1, 91., 90., 45., 30.),
+            (2, 64., 135., 32., 35.),
+            (3, 111., 51., 0., 135.),
+            (4, 143., 84., 6., 0.2),
+        ] {
+            for (alpha, scale) in [(0.147, 1.), (1., 1.), (0.754, 1.25), (1., 0.75)] {
+                p.begin_frame(148, 124, scale, Color::BLACK);
+                p.push_opacity(alpha);
+                p.push_clip(Rect::new(3.5 + seed as f32, 4.71, 130., 129.), clip);
+                p.lens(
+                    Rect::new(-0.5, 1.68, w, h),
+                    radius,
+                    [Color::BLACK.fade(0.13), Color::WHITE.fade(0.85)],
+                    0.86,
+                );
+                let i = p.end_frame().instances[0];
+                for area in [
+                    Rect::new(0., 0., 148., 124.),
+                    Rect::new(1., 22., 48., 11.),
+                    Rect::new(51., 34., 88., 68.),
+                    Rect::new(65., 45., 34., 19.),
+                ] {
+                    let mut actual = alloc::vec![0xff953f16;stride*124];
+                    let mut expected = actual.clone();
+                    moving(
+                        &i,
+                        area,
+                        &mut actual[..],
+                        stride,
+                        &sample,
+                        (&sky, 37, 31),
+                        &mut scratch,
+                    );
+                    super::super::draw_sampled(
+                        &i,
+                        &[],
+                        &p.fonts.atlas,
+                        area,
+                        &mut expected[..],
+                        stride,
+                        &sample,
+                    );
+                    if let Some(pixel) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
+                        panic!(
+                            "lens {seed} {alpha} x{scale} area={area:?} at {}x{} got {:x} reference {:x}",
+                            pixel % stride,
+                            pixel / stride,
+                            actual[pixel],
+                            expected[pixel]
+                        );
+                    }
+                }
+            }
         }
     }
 

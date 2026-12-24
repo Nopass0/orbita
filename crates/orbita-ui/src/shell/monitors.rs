@@ -22,6 +22,7 @@ pub(crate) struct Displays {
     profile: Option<Profile>,
     trial: Option<Trial>,
     request: Option<Layout>,
+    sensor_rotation: Option<u16>,
     reverting: bool,
 }
 
@@ -129,6 +130,7 @@ impl Desktop {
         }
         let state = &mut self.ui.displays;
         state.sinks = sinks;
+        state.sensor_rotation = None;
         state.trial = None;
         state.request = None;
         state.reverting = false;
@@ -150,6 +152,23 @@ impl Desktop {
         }
     }
 
+    // The internal panel never changes mode, storage, driver or resolution.
+    // Its orientation is ephemeral and cannot create a desktop profile.
+    pub(super) fn request_phone_rotation(&mut self, degrees: u16) {
+        let state = &mut self.ui.displays;
+        if self.phone.is_none() || state.previewing() { return }
+        let [panel] = state.sinks.as_slice() else { return };
+        if panel.driver != Driver::Virtio
+            || state.active.screen(panel.id).is_none_or(|s| s.rotation == degrees) {
+            return;
+        }
+        if let Ok(next) = state.active.edit(&state.sinks, panel.id, |s| s.rotation = degrees) {
+            state.sensor_rotation = Some(degrees);
+            state.request = Some(next);
+            self.ui.anims.mark_active();
+        }
+    }
+
     /// Retrieve a validated, single-use setting request between raster jobs.
     pub fn take_display_request(&mut self) -> Option<Layout> {
         self.ui.displays.request.take()
@@ -161,6 +180,10 @@ impl Desktop {
         let state = &mut self.ui.displays;
         if layout.validate(&state.sinks).is_err() {
             self.display_failed();
+            return;
+        }
+        if state.sensor_rotation.take().is_some() {
+            self.activate_displays(layout);
             return;
         }
         if state.reverting || state.trial.as_ref().is_some_and(|t| t.original == layout) {
@@ -183,6 +206,10 @@ impl Desktop {
     pub fn display_failed(&mut self) {
         let state = &mut self.ui.displays;
         state.request = None;
+        if let Some(rotation) = state.sensor_rotation.take() {
+            self.rotation_failed(rotation);
+            return;
+        }
         if state.reverting {
             state.trial = None;
             state.reverting = false;

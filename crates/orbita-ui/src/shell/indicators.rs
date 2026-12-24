@@ -374,6 +374,7 @@ mod tests {
         for w in [280., 320., 360., 390., 414., 480., 600.] {
             let data = Devices {
                 battery: power,
+                sensors: None,
                 radio: Some(Radio {
                     sim: Sim::Ready,
                     registration: Registration::Roaming,
@@ -408,6 +409,11 @@ impl Desktop {
     }
 
     pub(super) fn device_command(&mut self, owner: Option<u64>, line: &str) {
+        if let Some(args) = line.strip_prefix("sensors")
+            && (args.is_empty() || args.starts_with(' ')) {
+            self.sensor_command(owner, args);
+            return;
+        }
         use orbita_mobile::{Action, Number};
         let data = self.stats.devices;
         let words: Vec<_> = line.split_ascii_whitespace().collect();

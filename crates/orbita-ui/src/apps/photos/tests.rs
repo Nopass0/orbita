@@ -580,3 +580,25 @@ fn animated_photos_start_by_preference_pause_export_and_rotate_the_visible_frame
     v.advance();
     assert!(v.app.motion_playing());
 }
+
+#[test]
+fn rotation_keeps_the_phone_grid_accessible_and_restores_portrait_columns() {
+    let mut v = Viewer::mixed(true);
+    let d = v.ui.views.photos;
+    v.input.width = 1040;
+    v.input.height = 378;
+    v.advance();
+    assert_eq!(v.app.browse.columns, d.landscape_columns);
+    v.tap(520., 40.);
+    v.advance();
+    assert_eq!(v.app.album.scope, super::album::Scope::Videos);
+    v.tap(334., 40.);
+    v.advance();
+    assert_eq!(v.app.album.scope, super::album::Scope::All);
+    v.input.width = 480;
+    v.input.height = 920;
+    v.advance();
+    assert_eq!(v.app.browse.columns, d.columns);
+    v.tap(60., 156.);
+    assert!(!v.app.gallery);
+}

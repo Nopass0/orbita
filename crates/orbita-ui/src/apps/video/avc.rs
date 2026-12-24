@@ -1,20 +1,17 @@
 //! Bounded AVC decoding. Keep the DPB across forward seeks and reset it
 //! only on jumps to another IDR or a frame no longer in the reorder queue.
 //! The MP4 sample order and presentation order may differ.
+use super::decoded::{Reservation, Yuv};
 use super::{Error, Movie, Picture};
-use crate::gfx::bitmap::BitmapWallpaper;
 #[cfg(test)]
 use crate::gfx::bitmap::crc32;
-use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::ops::Range;
 use rust_h264::{
     decoder::{Decoder, Frame},
     nal::{self, NalUnitType, SpsInfo},
 };
 
-// One namespace per source. Reserve a power-of-two range so assigning
-// a frame identity is O(1), without checksumming a file on the UI thread.
-static NEXT_STREAM: AtomicUsize = AtomicUsize::new(1usize << (usize::BITS - 1));
 const MAX_REORDER: usize = 8;
 const MAX_SLICES: usize = 16;
 
@@ -95,7 +92,7 @@ impl Config {
             decode,
             display,
             keys,
-            id: NEXT_STREAM.fetch_add(super::avi::MAX_FRAMES, Ordering::Relaxed),
+            id: super::decoded::identity(),
         })
     }
 
@@ -116,23 +113,17 @@ impl Config {
         }
         let bt709 = self.info.matrix == 1 || (self.info.matrix == 2 && height >= 720);
         let matrix = Yuv::new(self.info.full_range, bt709);
-        let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(width * height)
-            .map_err(|_| Error::Limit)?;
-        for (j, row) in frame.y.chunks_exact(width).enumerate() {
-            let base = (j / 2) * (width / 2);
-            for (i, pair) in row.chunks_exact(2).enumerate() {
-                let rgb = matrix.chroma(frame.u[base + i], frame.v[base + i]);
-                pixels.push(matrix.pixel(pair[0], rgb));
-                pixels.push(matrix.pixel(pair[1], rgb));
-            }
-        }
-        Ok(Picture {
+        matrix.picture(
             index,
-            identity: self.id ^ index,
-            image: Arc::new(BitmapWallpaper::video(width, height, pixels).ok_or(Error::Frame)?),
-        })
+            self.id,
+            width,
+            height,
+            [
+                (&frame.y, width),
+                (&frame.u, width / 2),
+                (&frame.v, width / 2),
+            ],
+        )
     }
 }
 
@@ -183,45 +174,6 @@ fn inspect(mut data: &[u8], length: usize) -> Result<bool, Error> {
     (slices != 0).then_some(key).ok_or(Error::Format)
 }
 
-struct Yuv {
-    y: i32,
-    offset: i32,
-    rv: i32,
-    gu: i32,
-    gv: i32,
-    bu: i32,
-}
-impl Yuv {
-    fn new(full: bool, bt709: bool) -> Self {
-        // Fixed-point Q8 coefficients rounded from BT.601 and BT.709.
-        let [y, offset, rv, gu, gv, bu] = match (full, bt709) {
-            (false, false) => [298, 16, 409, 100, 208, 516],
-            (false, true) => [298, 16, 459, 55, 136, 541],
-            (true, false) => [256, 0, 359, 88, 183, 454],
-            (true, true) => [256, 0, 403, 48, 120, 475],
-        };
-        Self {
-            y,
-            offset,
-            rv,
-            gu,
-            gv,
-            bu,
-        }
-    }
-    #[inline]
-    fn chroma(&self, u: u8, v: u8) -> [i32; 3] {
-        let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
-        [self.rv * v, -self.gu * u - self.gv * v, self.bu * u]
-    }
-    #[inline]
-    fn pixel(&self, y: u8, channels: [i32; 3]) -> u32 {
-        let luma = (i32::from(y) - self.offset) * self.y + 128;
-        let [r, g, b] = channels.map(|ch| ((luma + ch) >> 8).clamp(0, 255) as u8);
-        u32::from_be_bytes([255, r, g, b])
-    }
-}
-
 /// A decoder is owned either by one worker or by the window, never both.
 pub(super) struct Cursor {
     decoder: Box<Decoder>,
@@ -230,17 +182,7 @@ pub(super) struct Cursor {
     // the next one. Record its exact MP4 index until that point.
     pending: Option<usize>,
     future: Vec<(usize, Frame)>,
-    budget: usize,
-}
-
-use core::sync::atomic::{AtomicUsize, Ordering};
-static RESERVED: AtomicUsize = AtomicUsize::new(0);
-const BUDGET: usize = 96 * 1024 * 1024;
-
-impl Drop for Cursor {
-    fn drop(&mut self) {
-        RESERVED.fetch_sub(self.budget, Ordering::Relaxed);
-    }
+    _budget: Reservation,
 }
 
 impl Cursor {
@@ -251,17 +193,13 @@ impl Cursor {
         let budget = (info.coded_width * info.coded_height) as usize
             * (24 + 6 * info.reference_frames as usize)
             + 1024 * 1024;
-        RESERVED
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-                old.checked_add(budget).filter(|&v| v <= BUDGET)
-            })
-            .map_err(|_| Error::Limit)?;
+        let budget = Reservation::new(budget)?;
         let mut state = Self {
             decoder: Box::new(Decoder::new()),
             next: start,
             pending: None,
             future: Vec::new(),
-            budget,
+            _budget: budget,
         };
         let cfg = nal::parse_avcc_config(&config.setup).map_err(|_| Error::Format)?;
         for nal in cfg.sps_nals.iter().chain(&cfg.pps_nals) {

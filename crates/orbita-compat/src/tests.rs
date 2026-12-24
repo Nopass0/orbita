@@ -1,0 +1,281 @@
+use super::*;
+
+const LINUX: &[u8] = include_bytes!("../tests/examples/hello.elf");
+const WINDOWS: &[u8] = include_bytes!("../tests/examples/hello.exe");
+
+#[test]
+fn gnu_static_elf_entry_stack_arguments_and_exit() {
+    let task = Task::new("hello", LINUX.to_vec(), &[String::from(" · Orbita")]).unwrap();
+    let info = task.inspect().unwrap();
+    assert_eq!(info.platform, Platform::Linux);
+    assert!(info.imports.is_empty());
+    assert!(info.regions >= 2);
+    assert!(info.mapped <= MAX_IMAGE);
+    let out = task.run().unwrap();
+    assert_eq!(out.stdout, "Hello from Linux · Orbita\n");
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, 23);
+    assert!(out.instructions > 20);
+}
+
+#[test]
+fn rust_win64_console_imports_and_exit() {
+    let task = Task::new("hello.exe", WINDOWS.to_vec(), &[]).unwrap();
+    let info = task.inspect().unwrap();
+    assert_eq!(info.platform, Platform::Windows);
+    assert_eq!(info.imports.len(), 3);
+    for name in ["GetStdHandle", "WriteFile", "ExitProcess"] {
+        assert!(info.imports.contains(&name));
+    }
+    let out = task.run().unwrap();
+    assert_eq!(out.stdout, "Hello from Windows\r\n");
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, 27);
+    assert!(out.instructions > 10);
+}
+
+#[test]
+fn cancellation_and_budget_do_not_return_partial_output() {
+    for bytes in [LINUX, WINDOWS] {
+        let task = Task::new("test", bytes.to_vec(), &[]).unwrap();
+        assert_eq!(task.clone().execute(1), Err(Error::Budget));
+        task.cancellation().cancel();
+        assert_eq!(task.run(), Err(Error::Cancelled));
+    }
+}
+
+#[test]
+fn mapped_code_is_read_only_stack_is_not_executable() {
+    for bytes in [LINUX, WINDOWS] {
+        let plan = image::Plan::read(bytes).unwrap();
+        let mut mem = memory::Memory::new(&plan).unwrap();
+        assert!(mem.fetch(plan.entry).is_ok());
+        assert_eq!(mem.write(plan.entry, &[0]), Err(Error::Address));
+        assert_eq!(mem.fetch(memory::STACK_BASE), Err(Error::Address));
+        assert_eq!(mem.store(memory::STACK_TOP - 1, 2, 0), Err(Error::Address));
+        assert_eq!(mem.fetch(u64::MAX), Err(Error::Address));
+    }
+}
+
+#[test]
+fn reject_truncated_input_and_nonliteral_arguments() {
+    for bytes in [LINUX, WINDOWS] {
+        for n in [0, 1, 2, 4, 16, 32, 63] {
+            assert!(image::Plan::read(&bytes[..n]).is_err())
+        }
+    }
+    assert!(Task::new("hello", LINUX.to_vec(), &[String::from("a\nb")]).is_err());
+    assert!(Task::new("../test", LINUX.to_vec(), &[]).is_err());
+    assert!(Task::new("hello", LINUX.to_vec(), &[String::from("a").repeat(513)]).is_err());
+    assert!(candidate("Downloads/Test.EXE"));
+    assert!(candidate("Downloads/Test.Elf"));
+    assert!(!candidate("Downloads/Test.exe.log"));
+}
+
+#[test]
+fn linux_heap_is_private_zero_filled_bounded_and_non_executable() {
+    let plan = image::Plan::read(LINUX).unwrap();
+    let mut mem = memory::Memory::new(&plan).unwrap();
+    let base = mem.allocate(17).unwrap();
+    assert_eq!(mem.read(base, 17).unwrap(), &[0; 17]);
+    assert!(mem.fetch(base).is_err());
+    mem.store(base, 8, 0x44332211).unwrap();
+    assert_eq!(mem.number(base, 4).unwrap(), 0x44332211);
+    assert!(mem.release(plan.entry, 4096).is_err());
+    assert!(mem.release(memory::STACK_BASE, 4096).is_err());
+    assert!(mem.release(base + 4, 17).is_err());
+    assert!(mem.release(base, 8192).is_err());
+    mem.release(base, 17).unwrap();
+    assert!(mem.read(base, 1).is_err());
+    assert!(mem.allocate(u64::MAX).is_err());
+    let _ = mem.allocate(256 * 1024 - 4096).unwrap();
+    assert_eq!(mem.allocate(1), Err(Error::Limit));
+}
+
+#[test]
+fn console_streams_cannot_acquire_a_file_mapping_or_an_executable_buffer() {
+    use platform::{Console, Reply};
+    let plan = image::Plan::read(LINUX).unwrap();
+    let mut mem = memory::Memory::new(&plan).unwrap();
+    let mut console = Console::default();
+    for args in [
+        [0, 4096, 7, 0x22, 0, 0],
+        [0, 4096, 3, 0x22, 7, 0],
+        [0, 4096, 3, 2, 0, 0],
+        [2, 4096, 3, 0x22, 0, 0],
+    ] {
+        assert_eq!(console.linux(&mut mem, 9, args), Err(Error::Service));
+    }
+    assert_eq!(
+        console.linux(&mut mem, 9, [0, 4096, 3, 0x22, u64::MAX, 0]),
+        Ok(Reply::Value(memory::HEAP_BASE))
+    );
+    assert_eq!(
+        console.linux(&mut mem, 16, [1, 0x5401, 0, 0, 0, 0]),
+        Ok(Reply::Value((-25i64) as u64))
+    );
+    assert_eq!(
+        console.linux(&mut mem, 3, [1, 0, 0, 0, 0, 0]),
+        Ok(Reply::Value(0))
+    );
+    assert_eq!(
+        console.linux(&mut mem, 1, [1, 0, 0, 0, 0, 0]),
+        Err(Error::Service)
+    );
+}
+
+#[cfg(feature = "storage")]
+#[test]
+fn review_requires_a_regular_file_without_symlinks_in_its_home_path() {
+    use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+    let block = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block,
+        2048,
+        FsCapabilities {
+            block_size: block,
+            features: &[],
+        },
+    );
+    fs.create_dir_all("/home/user/bin").unwrap();
+    fs.replace_file_path("/home/user/bin/greeting", LINUX)
+        .unwrap();
+    fs.create_symlink_path("/home/user/link", "/home/user/bin")
+        .unwrap();
+    fs.create_symlink_path("/home/user/hello", "/home/user/bin/greeting")
+        .unwrap();
+    for path in [
+        "/home/user/link/greeting",
+        "/home/user/hello",
+        "/home/user/bin",
+        "/home/user/bin/../hello",
+        "/home/user/bin//greeting",
+        "/etc/name",
+        "https://example.org/path.exe",
+    ] {
+        assert!(
+            matches!(storage::snapshot(&fs, path, &[]), Err(Error::Storage)),
+            "{path}"
+        );
+    }
+    let task = storage::snapshot(&fs, "/home/user/bin/greeting", &[]).unwrap();
+    fs.replace_file_path("/home/user/input", &alloc::vec![0;MAX_INPUT+1])
+        .unwrap();
+    assert!(matches!(
+        storage::with_stdin(&fs, task.clone(), "/home/user/input"),
+        Err(Error::Limit)
+    ));
+    assert!(matches!(
+        storage::with_stdin(&fs, task.clone(), "/home/user/hello"),
+        Err(Error::Storage)
+    ));
+    fs.replace_file_path("/home/user/input", b"original")
+        .unwrap();
+    let fed = storage::with_stdin(&fs, task, "/home/user/input").unwrap();
+    fs.replace_file_path("/home/user/input", b"changed")
+        .unwrap();
+    assert_eq!(fed.stdin.unwrap().as_slice(), b"original");
+    assert_eq!(
+        storage::snapshot(&fs, "/home/user/bin/greeting", &[])
+            .unwrap()
+            .name(),
+        "greeting"
+    )
+}
+
+#[test]
+fn explicit_standard_input_is_bounded_read_only_and_exhaustible() {
+    use platform::{Api, Console, Reply};
+    let bytes = alloc::vec![0xff, 0x00, b'A'];
+    let task = Task::new("x", LINUX.to_vec(), &[])
+        .unwrap()
+        .with_stdin(bytes.clone())
+        .unwrap();
+    assert!(matches!(
+        task.clone().with_stdin(alloc::vec![0;MAX_INPUT+1]),
+        Err(Error::Limit)
+    ));
+    let plan = image::Plan::read(LINUX).unwrap();
+    let mut mem = memory::Memory::new(&plan).unwrap();
+    let mut console = Console::default();
+    let p = memory::STACK_BASE;
+    assert_eq!(
+        console.linux(&mut mem, 0, [0, p, 2, 0, 0, 0]),
+        Ok(Reply::Value(0))
+    );
+    console.stdin = task.stdin.clone();
+    assert_eq!(
+        console.linux(&mut mem, 0, [1, p, 2, 0, 0, 0]),
+        Err(Error::Service)
+    );
+    assert_eq!(
+        console.linux(&mut mem, 0, [0, plan.entry, 2, 0, 0, 0]),
+        Err(Error::Address)
+    );
+    assert_eq!(
+        console.linux(&mut mem, 0, [0, p, 2, 0, 0, 0]),
+        Ok(Reply::Value(2))
+    );
+    assert_eq!(
+        console.linux(&mut mem, 0, [0, p + 2, u64::MAX, 0, 0, 0]),
+        Ok(Reply::Value(1))
+    );
+    assert_eq!(mem.read(p, 3).unwrap(), bytes);
+    assert_eq!(
+        console.linux(&mut mem, 0, [0, p, 2, 0, 0, 0]),
+        Ok(Reply::Value(0))
+    );
+    assert_eq!(console.linux(&mut mem, 3, [0; 6]), Ok(Reply::Value(0)));
+    assert_eq!(
+        console.linux(&mut mem, 0, [0, p, 2, 0, 0, 0]),
+        Err(Error::Service)
+    );
+
+    let mut win = Console::default();
+    win.stdin = task.stdin;
+    let input = win
+        .windows(&mut mem, Api::GetStdHandle, [(-10i64) as u64, 0, 0, 0], p)
+        .unwrap();
+    let Reply::Value(handle) = input else {
+        panic!()
+    };
+    for stream in [1, 2, 99] {
+        assert_eq!(
+            win.windows(&mut mem, Api::ReadFile, [stream, p + 10, 10, p + 20], p),
+            Err(Error::Service)
+        );
+    }
+    let read = [handle, p + 10, 10, p + 20];
+    mem.store(p + 40, 8, 1).unwrap();
+    assert_eq!(
+        win.windows(&mut mem, Api::ReadFile, read, p),
+        Err(Error::Service)
+    );
+    mem.store(p + 40, 8, 0).unwrap();
+    assert_eq!(
+        win.windows(&mut mem, Api::ReadFile, read, p),
+        Ok(Reply::Value(1))
+    );
+    assert_eq!(mem.number(p + 20, 4).unwrap(), 3);
+    assert_eq!(mem.read(p + 10, 3).unwrap(), bytes);
+    assert_eq!(
+        win.windows(&mut mem, Api::ReadFile, read, p),
+        Ok(Reply::Value(1))
+    );
+    assert_eq!(mem.number(p + 20, 4).unwrap(), 0)
+}
+
+#[test]
+fn compat_diagnostics_only_report_guest_instruction_or_syscall_number() {
+    assert_eq!(
+        Error::LinuxService(123).diagnostic(false),
+        "System operation unavailable · Linux syscall #123"
+    );
+    assert!(
+        Error::InstructionCode(456)
+            .diagnostic(true)
+            .ends_with("iced-x86 #456")
+    );
+    assert_eq!(Error::Limit.diagnostic(true), Error::Limit.describe(true));
+}

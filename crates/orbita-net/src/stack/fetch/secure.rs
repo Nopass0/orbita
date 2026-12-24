@@ -248,7 +248,11 @@ mod tests {
     }
 
     fn server() -> (ServerConnection, RootCertStore) {
-        let pair = rcgen::generate_simple_self_signed(alloc::vec!["notes.example".into()]).unwrap();
+        server_for("notes.example")
+    }
+
+    fn server_for(host: &str) -> (ServerConnection, RootCertStore) {
+        let pair = rcgen::generate_simple_self_signed(alloc::vec![host.into()]).unwrap();
         let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
         let mut roots = RootCertStore::empty();
         roots.add(pair.cert.der().clone()).unwrap();
@@ -273,12 +277,23 @@ mod tests {
     }
 
     fn exchange_request(
+        client: Client,
+        peer: ServerConnection,
+        reply: &[u8],
+        request: &[u8],
+    ) -> Result<Vec<u8>, &'static str> {
+        exchange_scoped(client, peer, reply, request, "notes.example", None)
+    }
+
+    fn exchange_scoped(
         mut client: Client,
         mut peer: ServerConnection,
         reply: &[u8],
         request: &[u8],
+        server_name: &str,
+        origin: Option<orbita_web::CorsOrigin>,
     ) -> Result<Vec<u8>, &'static str> {
-        let mut decoder = Decoder::default();
+        let mut decoder = Decoder::with_origin(origin);
         let mut wire = Vec::new();
         let mut got = Vec::new();
         let mut replied = false;
@@ -303,7 +318,7 @@ mod tests {
                         }
                     }
                     if got == request && !replied {
-                        assert_eq!(peer.server_name(), Some("notes.example"));
+                        assert_eq!(peer.server_name(), Some(server_name));
                         peer.writer().write_all(reply).unwrap();
                         peer.send_close_notify();
                         replied = true;
@@ -326,6 +341,35 @@ mod tests {
             }
         }
         panic!("handshake did not complete")
+    }
+
+    #[test]
+    fn cors_authenticated_tls_delivery_requires_explicit_access_on_every_response() {
+        use orbita_web::{Address, CorsOrigin};
+        let owner = Address::parse("https://read.example.org/view?name=local").unwrap();
+        let resource = Address::parse("https://static.example.net/site.css").unwrap();
+        let origin = CorsOrigin::between(&owner, &resource).unwrap();
+        let wire = super::super::request::Wire::anonymous(&resource, &origin);
+        for (header, allowed) in [
+            ("Access-Control-Allow-Origin: https://read.example.org\r\n", true),
+            ("Access-Control-Allow-Origin: *\r\n", true),
+            ("Access-Control-Allow-Origin: https://else.example.org\r\n", false),
+            ("", false),
+        ] {
+            let (peer, roots) = server_for(resource.host());
+            let client = Client::connect(resource.host(), Some(clock), roots).unwrap();
+            let response = alloc::format!(
+                "HTTP/1.1 200 OK\r\n{header}Content-Type: text/css\r\nContent-Length: 3\r\n\r\ncss"
+            );
+            let result = exchange_scoped(
+                client, peer, response.as_bytes(), &wire, resource.host(), Some(origin.clone()),
+            );
+            if allowed {
+                assert_eq!(result.unwrap(), b"css");
+            } else {
+                assert_eq!(result.unwrap_err(), super::super::scope::DENIED);
+            }
+        }
     }
 
     #[test]

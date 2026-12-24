@@ -1,6 +1,7 @@
 //! Incremental HTTP/1.0 and 1.1 response framing for a single GET request.
-use super::encoding::Coding;
+use super::{encoding::Coding, scope::DENIED};
 use alloc::{string::String, vec::Vec};
+use orbita_web::CorsOrigin;
 
 const HEADERS: usize = 16 * 1024;
 const BODY: usize = 2 * 1024 * 1024;
@@ -28,6 +29,7 @@ pub(super) struct Decoder {
     pub(super) body: Vec<u8>,
     pub(super) encoding: Option<Coding>,
     pub(super) location: Option<String>,
+    origin: Option<CorsOrigin>,
     interim: u8,
     framing: Framing,
     line: Vec<u8>,
@@ -35,6 +37,13 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
+    pub(super) fn with_origin(origin: Option<CorsOrigin>) -> Self {
+        Self {
+            origin,
+            ..Self::default()
+        }
+    }
+
     fn headers(&mut self) -> Result<(), &'static str> {
         let text = core::str::from_utf8(&self.line[..self.line.len() - 4]).map_err(|_| INVALID)?;
         let mut lines = text.split("\r\n");
@@ -49,6 +58,8 @@ impl Decoder {
             .filter(|n| (200..600).contains(n) || matches!(n, 100 | 102 | 103))
             .ok_or(INVALID)?;
         let mut chunked = false;
+        let mut allowed = false;
+        let mut typed = false;
         for line in lines {
             let (key, value) = line.split_once(':').ok_or(INVALID)?;
             if key.is_empty()
@@ -56,6 +67,21 @@ impl Decoder {
                 || value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
             {
                 return Err(INVALID);
+            }
+            if self.status >= 200
+                && let Some(origin) = &self.origin
+            {
+                if key.eq_ignore_ascii_case("Access-Control-Allow-Origin") {
+                    if allowed || !origin.permits(value) {
+                        return Err(DENIED);
+                    }
+                    allowed = true;
+                } else if key.eq_ignore_ascii_case("Content-Type") {
+                    if typed {
+                        return Err(INVALID);
+                    }
+                    typed = true;
+                }
             }
             let value = value.trim();
             if key.eq_ignore_ascii_case("Content-Length") {
@@ -102,6 +128,11 @@ impl Decoder {
             self.content_type.clear();
             self.encoding = None;
             return Ok(());
+        }
+        // Interim and trailer fields cannot grant access. Reject before
+        // the first byte of an unapproved body enters the decoder buffer.
+        if self.origin.is_some() && !allowed {
+            return Err(DENIED);
         }
         if matches!(self.status, 204 | 304) {
             self.encoding = None;

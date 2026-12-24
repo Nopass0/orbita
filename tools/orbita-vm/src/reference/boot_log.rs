@@ -8,6 +8,7 @@ pub(super) const GUI_MARKER: &str = "Orbita OS: gui first frame (software)";
 pub(super) const PHONE_MARKER: &str = "Orbita OS: phone scanout=480x1040 presented";
 pub(super) const VULKAN_MARKER: &str = "Orbita OS: display compositor=Vulkan/Venus scanout=virtio-gpu";
 pub(super) const VIRGL_MARKER: &str = "Orbita OS: display compositor=VirGL scanout=virtio-gpu";
+pub(super) const SAMPLE: &str = "Orbita OS: sensor samples available=true";
 const GPU_FRAME: &str = "Orbita OS: gui first frame on GPU";
 const OVERLAP: usize = VULKAN_MARKER.len() - 1;
 
@@ -16,6 +17,7 @@ pub(super) struct BootLog {
     guest: Guest,
     saw_frame: bool,
     saw_profile: bool,
+    need_sample: bool,
     consumed: u64,
     tail: Option<([u8; OVERLAP], usize)>,
 }
@@ -23,6 +25,11 @@ pub(super) struct BootLog {
 impl BootLog {
     pub(super) fn new(guest: Guest) -> Self {
         Self { guest, ..Self::default() }
+    }
+
+    pub(super) fn with_sensors(mut self, attached: bool) -> Self {
+        self.need_sample = attached;
+        self
     }
 
     /// Scan only new bytes up to this poll's observed file length.
@@ -63,6 +70,9 @@ impl BootLog {
             let profile = self.guest.marker();
             self.saw_frame |= buf[..end].windows(frame.len()).any(|text| text == frame.as_bytes());
             self.saw_profile |= buf[..end].windows(profile.len()).any(|text| text == profile.as_bytes());
+            if self.need_sample {
+                self.need_sample = !buf[..end].windows(SAMPLE.len()).any(|text| text == SAMPLE.as_bytes());
+            }
             carried = OVERLAP.min(end);
             buf.copy_within(end - carried..end, 0);
             self.consumed += incoming as u64;
@@ -70,7 +80,7 @@ impl BootLog {
         let mut tail = [0; OVERLAP];
         tail[..carried].copy_from_slice(&buf[..carried]);
         self.tail = Some((tail, carried));
-        Ok(self.saw_frame && self.saw_profile)
+        Ok(self.saw_frame && self.saw_profile && !self.need_sample)
     }
 }
 
@@ -88,6 +98,21 @@ mod tests {
         data.push_str(&VULKAN_MARKER[16..]);
         assert!(scan.poll(&mut Cursor::new(data.as_bytes()),data.len()as u64,8192).unwrap());
         assert!(!BootLog::new(Guest::Virgl).poll(&mut Cursor::new(GPU_FRAME),GPU_FRAME.len()as u64,8192).unwrap());
+    }
+
+    #[test]
+    fn sensor_smoke_requires_a_real_sample_and_a_frame_in_either_order() {
+        let first = format!("{GUI_MARKER}\n{PHONE_MARKER}\nOrbita OS: sensor port connected=true\n");
+        for log in [format!("{first}{SAMPLE}"), format!("{SAMPLE}\n{first}")] {
+            let mut scan = BootLog::new(Guest::Phone).with_sensors(true);
+            let mut reader = Cursor::new(log.as_bytes());
+            let split = if log.starts_with(SAMPLE) { SAMPLE.len() + 5 } else { first.len() + 12 };
+            assert!(!scan.poll(&mut reader, split as u64, 8192).unwrap());
+            assert!(scan.poll(&mut reader, log.len() as u64, 8192).unwrap());
+        }
+        let mut scan = BootLog::new(Guest::Phone).with_sensors(true);
+        let stale = format!("{first}Orbita OS: sensor samples available=false");
+        assert!(!scan.poll(&mut Cursor::new(stale.as_bytes()), stale.len() as u64, 8192).unwrap());
     }
 
     #[test]

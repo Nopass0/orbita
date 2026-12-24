@@ -154,7 +154,13 @@ impl Photos {
         }
     }
 
-    pub(super) fn library_header(&mut self, cx: &mut AppCx, r: Rect, compact: bool) {
+    pub(super) fn library_header(
+        &mut self,
+        cx: &mut AppCx,
+        r: Rect,
+        compact: bool,
+        top_tabs: bool,
+    ) {
         let d = cx.ui.views.photos;
         let l = cx.settings.language;
         let t = cx.ui.theme;
@@ -185,6 +191,14 @@ impl Photos {
             left.split_right((left.w * 0.52).min(258.))
         } else {
             left.split_right(0.)
+        };
+        let title = if top_tabs {
+            let reserve = (tools.w + 8.).max(178.).min(r.w * 0.29);
+            let tabs = r.inset_xy(reserve, 0.);
+            self.library_tabs(cx, tabs);
+            title.split_left((tabs.x - title.x - 4.).max(0.)).0
+        } else {
+            title
         };
         self.library_heading(cx, title, compact);
         if field.w > 88. {

@@ -1,7 +1,7 @@
 //! Encode a request for an already validated HTTP(S) address. Headers have
 //! one source of truth. POST content is appended only after the blank line.
 use alloc::{format, vec::Vec};
-use orbita_web::{Address, Post};
+use orbita_web::{Address, CorsOrigin, Post};
 use zeroize::Zeroizing;
 
 pub(super) struct Wire {
@@ -10,6 +10,16 @@ pub(super) struct Wire {
 }
 
 impl Wire {
+    pub fn anonymous(url: &Address, origin: &CorsOrigin) -> Self {
+        let mut request = Self::new(url, None);
+        let body = request.bytes.len() - 2;
+        request.bytes.truncate(body);
+        request.bytes.extend_from_slice(b"Origin: ");
+        request.bytes.extend_from_slice(origin.as_str().as_bytes());
+        request.bytes.extend_from_slice(b"\r\n\r\n");
+        request
+    }
+
     pub fn new(url: &Address, post: Option<Post>) -> Self {
         let method = if post.is_some() { "POST" } else { "GET" };
         let mut bytes=Zeroizing::new(format!(

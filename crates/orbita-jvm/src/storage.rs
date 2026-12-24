@@ -10,7 +10,10 @@ pub fn snapshot(fs: &MemoryVolume, format: Format, path: &str, args: &[String]) 
     if path.len() > 1024
         || !path.starts_with("/home/user/")
         || !format.accepts(path)
-        || path.chars().any(char::is_control)
+        || path.contains('\\')
+        || path.chars().any(|ch| {
+            ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
         || path.split('/').count() > 22
         || path[1..].split('/').any(|s| matches!(s, "" | "." | ".."))
     {

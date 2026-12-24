@@ -254,6 +254,16 @@ impl Layout {
         self.screens.iter().copied().find(|s| s.id == id)
     }
 
+    /// Bind an unnamed absolute tablet when the physical output is
+    /// unambiguous. The generic tablet still spans the full desktop in
+    /// multi-output configurations. An explicit binding is never remapped.
+    pub fn tablet_output(&self, panel: Option<u8>) -> Option<u8> {
+        panel.or_else(|| match self.screens.as_slice() {
+            [only] if only.role != Role::Off => Some(only.id),
+            _ => None,
+        })
+    }
+
     /// Screens with independent coordinates.
     pub fn extended(&self) -> impl Iterator<Item = Screen> + '_ {
         self.screens

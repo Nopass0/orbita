@@ -45,6 +45,8 @@ pub(super) struct Change {
     pub redirect: Option<String>,
     pub routes: Vec<super::history::Route>,
     pub focus: Option<u32>,
+    pub scroll: Option<u32>,
+    watch_geometry: bool,
     pub errors: u32,
 }
 
@@ -80,7 +82,9 @@ pub(super) struct Page<'a> {
     pub zoom: u16,
 }
 
-type View = (u16, u16, bool, bool, bool, &'static str);
+// Keep scroll and layout at the tail. A page without observers does not
+// receive a new script task for every pixel of a touch scroll.
+type View = (u16, u16, bool, bool, bool, &'static str, u16, u32, u32, u32);
 impl Page<'_> {
     fn view(&self) -> View {
         let v = self.doc.view;
@@ -91,9 +95,13 @@ impl Page<'_> {
             v.coarse,
             v.reduced_motion,
             self.lang.key(),
+            (v.ratio * 100.) as u16,
+            (self.scroll * 100. / f32::from(self.zoom)) as u32,
+            self.doc.geometry_revision,
+            (self.layout.height * 100. / f32::from(self.zoom)) as u32,
         )
     }
-    fn rects(&self) -> Vec<(u32, [i32; 4])> {
+    fn rects(&self) -> Vec<(u32, [i32; 8])> {
         let scale = 100. / f32::from(self.zoom);
         self.doc
             .boxes
@@ -103,7 +111,18 @@ impl Page<'_> {
             .take(MAX_RECTS)
             .map(|(b, geo)| {
                 let r = geo.bounds;
-                let bounds = [r.x, r.y - self.scroll, r.w, r.h].map(|n| (n * scale) as i32);
+                let c = geo.content;
+                let bounds = [
+                    r.x,
+                    r.y - self.scroll,
+                    r.w,
+                    r.h,
+                    c.x - r.x,
+                    c.y - r.y,
+                    c.w,
+                    c.h,
+                ]
+                .map(|n| (n * scale) as i32);
                 (self.doc.tree.nodes[b.node].key, bounds)
             })
             .collect()
@@ -163,6 +182,7 @@ pub(super) struct Session {
     offset: u64,
     deadline: Option<u64>,
     view: Option<View>,
+    watch_geometry: bool,
     ready: Option<Box<Engine>>,
     work: Option<Work<State>>,
     events: VecDeque<Event>,
@@ -261,30 +281,41 @@ impl Session {
     fn next(&mut self, r: &mut Resources, p: &Page) -> Result<bool, Fault> {
         let view = p.view();
         let resize = self.view != Some(view);
-        if !resize
+        let interested = resize
+            && (self.watch_geometry
+                || self.view.is_none_or(|mut last| {
+                    (last.7, last.8, last.9) = (view.7, view.8, view.9);
+                    last != view
+                }));
+        if !interested
             && self.events.is_empty()
+            && r.images.is_empty()
             && r.replies.is_empty()
             && self.deadline.is_none_or(|d| d > self.now)
         {
             return Ok(false);
         }
         let realm = self.ready.take().ok_or(Fault::Engine)?;
-        let event = self.events.pop_front().map(|e| {
-            self.action = e.action;
-            let btn = match e.action {
-                DefaultAction::Submit { submitter, .. } => submitter,
-                _ => 0,
-            };
-            (
-                e.kind,
-                e.target,
-                e.value,
-                e.checked,
-                e.position[0],
-                e.position[1],
-                btn,
-            )
-        });
+        let event = self
+            .events
+            .pop_front()
+            .or_else(|| r.images.pop_front())
+            .map(|e| {
+                self.action = e.action;
+                let btn = match e.action {
+                    DefaultAction::Submit { submitter, .. } => submitter,
+                    _ => 0,
+                };
+                (
+                    e.kind,
+                    e.target,
+                    e.value,
+                    e.checked,
+                    e.position[0],
+                    e.position[1],
+                    btn,
+                )
+            });
         let reply = r
             .replies
             .pop_front()
@@ -389,6 +420,7 @@ impl Session {
                 self.initial = false;
                 self.ready = Some(realm);
                 self.errors = self.errors.saturating_add(change.errors);
+                self.watch_geometry = change.watch_geometry;
                 self.deadline = change.delay.map(|ms| self.now.saturating_add(ms.into()));
                 if change.tree.is_some() {
                     self.view = None;

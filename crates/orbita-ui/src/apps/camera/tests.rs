@@ -181,6 +181,7 @@ fn memory_and_transform_limits_are_applied_before_decoding() {
         let task = Task::Exposure {
             data: Arc::new(jpeg()),
             zoom,
+            anchor: None,
             mirror: false,
             framing: Framing::Sensor,
         };
@@ -432,4 +433,93 @@ fn jpeg_arriving_in_a_previously_held_tick_replaces_only_the_hold() {
     assert_eq!(&bytes[232..232 + first.len()], &first[..]);
     let next = 232 + first.len() + (first.len() & 1);
     assert_eq!(&bytes[next + 8..next + 13], &frame.jpeg[..]);
+}
+
+#[test]
+fn exif_camera_orientation_survives_record_and_library_poster() {
+    let original = jpeg();
+    let mut v = View::new(true);
+    v.press(Key::Char('v'));
+    for orientation in 1..=8 {
+        let tags = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0";
+        let mut source = b"\xff\xd8\xff\xe1".to_vec();
+        source.extend_from_slice(&((tags.len() + 10) as u16).to_be_bytes());
+        source.extend_from_slice(tags);
+        source.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
+        source.extend_from_slice(&original[2..]);
+        assert!(v.sys.set_camera_input(Some(source.clone())));
+        v.draw(0.2, true);
+        v.press(Key::Space);
+        let live = &v.camera.current.as_ref().unwrap().bitmap.1;
+        let dimensions = if orientation >= 5 {
+            (108, 192)
+        } else {
+            (192, 108)
+        };
+        assert_eq!(live.dimensions(), dimensions);
+        let visible = live.encode_png().unwrap();
+        v.draw(0.5, true);
+        v.press(Key::Space);
+        let data = v.sys.read_file(&v.recent_path()).unwrap();
+        assert_eq!(&data[232..232 + source.len()], &source[..]);
+        let player = crate::apps::video::Embedded::parse(data.clone()).unwrap();
+        assert_eq!(player.size(), dimensions);
+        let ((_, poster), _) = crate::apps::video::poster(data).unwrap();
+        assert_eq!(poster.dimensions(), dimensions);
+        assert_eq!(poster.encode_png().unwrap(), visible, "EXIF {orientation}");
+    }
+}
+
+#[test]
+fn double_tap_reframes_around_the_displayed_point_and_button_resets_to_center() {
+    for mirror in [true, false] {
+        let mut v = View::new(true);
+        if mirror {
+            v.press(Key::Char('m'));
+            v.draw(0.1, true);
+        }
+        v.ui.look.animations = true;
+        v.tap(44., 244.);
+        v.tap(44., 244.);
+        v.draw(0.1, true);
+        let frame = v.camera.current.as_ref().unwrap();
+        let [ax, _] = frame.anchor.unwrap();
+        assert_eq!(frame.zoom, 2);
+        assert!(if mirror { ax > 56000 } else { ax < 10000 });
+        assert!(v.camera.reticle.is_some());
+        let crop = frame.bitmap.1.encode_png().unwrap();
+        v.draw(0.5, true);
+        assert!(v.camera.reticle.is_none());
+        v.press(Key::Space);
+        v.draw(0.1, true);
+        assert_eq!(v.sys.read_file(&v.recent_path()).unwrap(), crop);
+        v.press(Key::Char('z'));
+        v.draw(0.1, true);
+        v.press(Key::Char('z'));
+        v.draw(0.1, true);
+        let centered = v.camera.current.as_ref().unwrap();
+        assert_eq!(centered.anchor, None);
+        assert_ne!(centered.bitmap.1.encode_png().unwrap(), crop);
+    }
+}
+
+#[test]
+fn landscape_capture_modes_and_mirrored_handedness_share_the_same_result() {
+    for left in [false, true] {
+        let mut v = View::new(true);
+        v.input.width = 1040;
+        v.input.height = 378;
+        v.ui.views.photos.camera.landscape = usize::from(left);
+        v.draw(0.1, true);
+        let x = if left { 61. } else { 979. };
+        v.tap(x, 189.);
+        let path = v.recent_path();
+        assert_eq!(v.sys.read_file(&path).unwrap(), jpeg());
+        v.tap(664., 334.);
+        assert!(v.camera.video);
+        v.tap(562., 334.);
+        assert!(!v.camera.video);
+        let preview = &v.ui.p.frame().previews[0];
+        assert!(preview.card[2] > 500 && preview.card[3] > 270);
+    }
 }

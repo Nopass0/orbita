@@ -220,11 +220,12 @@ fn shade(i: u32, xy: vec2u, p: vec2f) -> vec4f {
         let square = spec * spec;
         let sixth = square * square * square;
         let rim = saturate(1.35 + dist * params.y);
-        let shine = min(0.96, params.z * (1.0 + 0.24 * source.z) *
-            (rim * (0.045 + 0.16 * square + 0.66 * sixth)
-             + curve * (0.018 + 0.10 * square + 0.046 * spec)));
-        let shade = params.z * (0.17 * curve * (1.0 - curve) + 0.064 * curve * (1.0 - square));
-        let lit = rgb * (1.0 - shine - shade) + vec3f(0.97, 0.99, 1.0) * shine;
+        let shine = min(0.96, params.z * data(i, 8u).x * (1.0 + 0.32 * source.z) *
+            (rim * (0.045 + 0.24 * square + 0.76 * sixth)
+             + curve * (0.014 + 0.083 * square + 0.049 * spec)));
+        let shade = params.z * (0.075 * curve * (1.0 - curve) + 0.093 * rim * (1.0 - square));
+        let light_color = vec3f(0.958 - 0.042 * spec, 0.985, 0.974 + 0.026 * spec);
+        let lit = rgb * (1.0 - shine - shade) + light_color * shine;
         return vec4f(lit, 1.0) * alpha;
     }
     if coverage == 0.0 { return vec4f(0.0); }

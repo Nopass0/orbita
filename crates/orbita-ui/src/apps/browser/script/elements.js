@@ -74,7 +74,7 @@ function parseFragment(markup) {
                 if (stack[n].localName === tag) { stack.length=n; break; }
         } else if (token.length>1 && token[0]==="<") {
             const tag=token.match(/^<([\w:-]+)/)[1].toLowerCase();
-            const node=new Element(tag);
+            const node=tag==="img"?new HTMLImageElement():new Element(tag);
             const attributes=token.slice(tag.length+1,-1);
             for (const m of attributes.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g))
                 node.setAttribute(m[1],decode(m[2] ?? m[3] ?? m[4] ?? ""));
@@ -114,12 +114,18 @@ class Element extends Node {
     getAttribute(k) { return this._attrs.get(string(k).toLowerCase()) ?? null; }
     setAttribute(k,v) {
         k=string(k).toLowerCase(); v=string(v);
-        if (this._attrs.get(k) !== v) { this._attrs.set(k,v); dirty=true; }
+        const old=this._attrs.get(k);
+        if (old!==v) { this._attrs.set(k,v); dirty=true; }
+        mutation("attributes",this,k,old);
     }
     getAttributeNS(ns,k) { return this.getAttribute(k); }
     hasAttributeNS(ns,k) { return this.hasAttribute(k); }
     setAttributeNS(ns,k,v) { this.setAttribute(k,v); }
-    removeAttribute(k) { if (this._attrs.delete(string(k).toLowerCase())) dirty=true; }
+    removeAttribute(k) {
+        k=string(k).toLowerCase();
+        const old=this._attrs.get(k);
+        if (this._attrs.delete(k)) { dirty=true; mutation("attributes",this,k,old); }
+    }
     removeAttributeNS(ns,k) { this.removeAttribute(k); }
     toggleAttribute(k,force) {
         const active=force === undefined ? !this.hasAttribute(k) : !!force;
@@ -192,14 +198,31 @@ class Element extends Node {
     get elements() { return this.querySelectorAll("input,textarea,select,button"); }
     getBoundingClientRect() {
         const [x,y,width,height]=geometry.get(this._key) || [0,0,0,0];
-        return {x,y,width,height,top:y,left:x,bottom:y+height,right:x+width};
+        return new DOMRect(x,y,width,height);
+    }
+    getClientRects() { return list(geometry.has(this._key)?[this.getBoundingClientRect()]:[]); }
+    get scrollTop() { return this===doc.documentElement || this===doc.body?win.scrollY:0; }
+    set scrollTop(v) { if(this===doc.documentElement || this===doc.body) scrollRequest(v,false); }
+    get scrollLeft() { return 0; }
+    get scrollWidth() { return this.clientWidth; }
+    get scrollHeight() {
+        return this===doc.documentElement || this===doc.body?
+            Math.max(win.innerHeight,env[9]||0):this.clientHeight;
+    }
+    scrollIntoView(options={}) {
+        if (!this.isConnected || !geometry.has(this._key)) return;
+        const r=this.getBoundingClientRect(), block=options===false?"end":options?.block;
+        if(block==="nearest" && r.top>=0 && r.bottom<=win.innerHeight) return;
+        const delta=block==="center"?r.top+(r.height-win.innerHeight)*0.5:
+            block==="end" || block==="nearest" && r.top>=0?r.bottom-win.innerHeight:r.top;
+        scrollRequest(win.scrollY+delta,false);
     }
     get clientWidth() { return this.getBoundingClientRect().width; }
     get clientHeight() { return this.getBoundingClientRect().height; }
     get offsetWidth() { return this.clientWidth; }
     get offsetHeight() { return this.clientHeight; }
 }
-for (const name of ["id","className","name","type","src","href","title","alt","target","rel","placeholder","action","method","htmlFor"]) {
+for (const name of ["id","className","name","type","src","srcset","sizes","loading","href","title","alt","target","rel","placeholder","action","method","htmlFor"]) {
     const attr=({className:"class",htmlFor:"for"})[name] || name;
     Object.defineProperty(Element.prototype,name,{
         get() {
@@ -224,6 +247,43 @@ class SVGElement extends Element {
 class MathMLElement extends Element {
     constructor(tag,key){super(tag,key);this.namespaceURI=mathNS;}
 }
+class HTMLImageElement extends Element {
+    constructor(width,height) {
+        super("img");
+        if (width!=null) this.width=width;
+        if (height!=null) this.height=height;
+    }
+    get complete(){ return this._ready ?? !(this.src || this.srcset); }
+    get currentSrc(){ return this._chosen || this.src; }
+    get naturalWidth(){ return this._naturalWidth || 0; }
+    get naturalHeight(){ return this._naturalHeight || 0; }
+    get width(){ return this.clientWidth || Number(this.getAttribute("width")) || this.naturalWidth; }
+    set width(v){ this.setAttribute("width",Math.max(0,Math.trunc(v)||0)); }
+    get height(){ return this.clientHeight || Number(this.getAttribute("height")) || this.naturalHeight; }
+    set height(v){ this.setAttribute("height",Math.max(0,Math.trunc(v)||0)); }
+    setAttribute(key,value) {
+        if (/^(src|srcset|sizes)$/i.test(key) && this.getAttribute(key)!==string(value)) {
+            this._ready=false;
+            this._naturalWidth=this._naturalHeight=0;
+            this._chosen=null;
+        }
+        super.setAttribute(key,value);
+    }
+    decode() {
+        const failure=()=>new DOMException("The image could not be decoded","EncodingError");
+        if (this.complete || !this.isConnected) return this.naturalWidth?Promise.resolve():Promise.reject(failure());
+        return new Promise((resolve,reject)=>{
+            const done=event=>{
+                this.removeEventListener("load",done);
+                this.removeEventListener("error",done);
+                if (event.type==="load" && this.naturalWidth) resolve();
+                else reject(failure());
+            };
+            this.addEventListener("load",done);
+            this.addEventListener("error",done);
+        });
+    }
+}
 class HTMLIFrameElement extends Element {
     constructor(){super("iframe");}
     static [Symbol.hasInstance](n){return n instanceof Element && n.localName==="iframe";}
@@ -242,23 +302,24 @@ class Document extends Node {
         this.compatMode="CSS1Compat";
         this.characterSet="UTF-8";
     }
+    get scrollingElement() { return this.documentElement; }
     get forms() { return this.querySelectorAll("form"); }
     get links() { return this.querySelectorAll("a[href]"); }
     get scripts() { return this.querySelectorAll("script"); }
     get images() { return this.querySelectorAll("img"); }
-    get title() { return this.querySelector("title")?.textContent || ""; }
+    get title() { return this.head.querySelector("title")?.textContent || ""; }
     set title(v) {
-        let title=this.querySelector("title");
+        let title=this.head.querySelector("title");
         if (!title) this.head.appendChild(title=new Element("title"));
         title.textContent=v;
     }
     get URL() { return this.location.href; }
     get baseURI() { return this.URL; }
-    createElement(tag) { return new Element(tag); }
+    createElement(tag) { return string(tag).toLowerCase()==="img"?new HTMLImageElement():new Element(tag); }
     createElementNS(ns,tag) {
         if(ns===svgNS) return new SVGElement(tag);
         if(ns===mathNS) return new MathMLElement(tag);
-        const n=new Element(tag); n.namespaceURI=ns; return n;
+        const n=this.createElement(tag); n.namespaceURI=ns; return n;
     }
     createTextNode(value) { return new Text(value); }
     createComment(value) { return new Comment(value); }
@@ -270,7 +331,7 @@ class Document extends Node {
 }
 Object.assign(win, {
     window:win, self:win, top:win, parent:win,
-    Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement,
+    Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
     Text, Comment, Document, DocumentFragment,
     Event, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => el.style

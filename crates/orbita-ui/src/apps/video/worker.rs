@@ -8,6 +8,9 @@ use core::task::Poll;
 
 #[derive(Default)]
 pub(super) struct Stream {
+    webm: Option<Box<super::webm::Cursor>>,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    opus: Option<Box<super::opus::Producer>>,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     cursor: Option<Box<super::avc::Cursor>>,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -21,6 +24,9 @@ impl Stream {
             // Bound work between consecutive GUI polls even on one CPU.
             // Two access units also cover the decoder's one-frame pipeline.
             return super::avc::Cursor::step(&mut self.cursor, movie, config, index, 2);
+        }
+        if let Some(config) = &movie.webm {
+            return super::webm::Cursor::step(&mut self.webm, movie, config, index);
         }
         movie.picture(index).map(Some)
     }
@@ -46,13 +52,18 @@ pub struct DecodeReply {
 }
 
 impl DecodeJob {
-    /// Decode a JPEG or up to two AVC access units and an optional
-    /// batch of up to eight AAC units plus seek preroll.
+    /// Decode one JPEG, one VP8 or VP9 packet, or up to two AVC
+    /// access units plus up to eight AAC or Opus packets.
     pub fn run(mut self) -> DecodeReply {
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if let (Some(super::pcm::Sound::Aac(track)), Some(first)) = (&self.movie.audio, self.audio)
         {
             super::aac::Producer::advance(&mut self.stream.aac, track, &self.movie.data, first);
+        }
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if let (Some(super::pcm::Sound::Opus(track)), Some(first)) = (&self.movie.audio, self.audio)
+        {
+            super::opus::Producer::advance(&mut self.stream.opus, track, &self.movie.data, first);
         }
         let result = if let Some(index) = self.index {
             self.stream.step(&self.movie, index)
@@ -98,6 +109,10 @@ impl Player {
         if self.pipeline.sound {
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             if let Some(super::pcm::Sound::Aac(track)) = &self.movie.audio {
+                return track.request(self.position);
+            }
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            if let Some(super::pcm::Sound::Opus(track)) = &self.movie.audio {
                 return track.request(self.position);
             }
         }

@@ -55,6 +55,7 @@ struct Exposure {
     jpeg: Arc<Vec<u8>>,
     bitmap: Thumbnail,
     zoom: u8,
+    anchor: Option<[u16; 2]>,
     mirror: bool,
     framing: Framing,
 }
@@ -82,6 +83,8 @@ pub(super) struct Camera {
     clip: Option<Recording>,
     video: bool,
     zoomed: bool,
+    anchor: Option<[u16; 2]>,
+    reticle: Option<(f64, crate::geom::Vec2)>,
     mirror: bool,
     framing: Framing,
     palette: Option<[crate::color::Color; 2]>,
@@ -125,8 +128,13 @@ impl Camera {
         if !self.video && self.zoomed { 2 } else { 1 }
     }
 
+    fn target(&self) -> Option<[u16; 2]> {
+        self.anchor.filter(|_| self.zoom() == 2)
+    }
+
     fn matches(&self, frame: &Exposure) -> bool {
         self.zoom() == frame.zoom
+            && self.target() == frame.anchor
             && self.mirror() == frame.mirror
             && self.framing() == frame.framing
     }
@@ -150,12 +158,14 @@ impl Camera {
         self.deadline = None;
         self.acquired = None;
         self.pan = None;
+        self.reticle = None;
     }
 
     fn decode(&mut self, data: Arc<Vec<u8>>) {
         self.decoding = Some(Work::new(Task::Exposure {
             data,
             zoom: self.zoom(),
+            anchor: self.target(),
             mirror: self.mirror(),
             framing: self.framing(),
         }));
@@ -227,6 +237,7 @@ impl Camera {
                 Task::Exposure {
                     data,
                     zoom,
+                    anchor,
                     mirror,
                     framing,
                 },
@@ -248,6 +259,7 @@ impl Camera {
                 jpeg: data,
                 bitmap,
                 zoom,
+                anchor,
                 mirror,
                 framing,
             });
@@ -376,6 +388,7 @@ impl Camera {
             "video" => {
                 self.deadline = None;
                 self.video = !self.video;
+                self.reticle = None;
                 self.update_transform();
             }
             "back" if self.deadline.is_some() => self.deadline = None,
@@ -400,6 +413,8 @@ impl Camera {
             }
             "sensor" | "square" | "portrait" => {
                 self.deadline = None;
+                self.reticle = None;
+                self.anchor = None;
                 self.framing = match op {
                     "square" => Framing::Square,
                     "portrait" => Framing::Portrait,
@@ -411,6 +426,10 @@ impl Camera {
                 self.deadline = None;
                 if op == "zoom" {
                     self.zoomed = !self.zoomed;
+                    if !self.zoomed {
+                        self.anchor = None;
+                        self.reticle = None;
+                    }
                 } else {
                     self.mirror = !self.mirror;
                 }

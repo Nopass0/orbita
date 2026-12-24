@@ -17,7 +17,7 @@ fn symbol(ui: &mut Ui, r: Rect, icon: Icon, tint: Color) {
     ui.icon_w(icon, r.inset(r.w * 0.22), tint, 1.16);
 }
 
-pub(super) fn tabs(cx: &mut AppCx, r: Rect, android: bool) -> Option<Event> {
+pub(super) fn tabs(cx: &mut AppCx, r: Rect, active: usize) -> Option<Event> {
     let t = cx.ui.theme;
     let s = cx.ui.views.packages;
     let mut event = None;
@@ -31,15 +31,20 @@ pub(super) fn tabs(cx: &mut AppCx, r: Rect, android: bool) -> Option<Event> {
     let width = (r.w - 44. * n as f32 - 12.).clamp(142., 258.);
     let row = Rect { w: width, ..r };
     cx.ui.p.rect(row, 15., Paint::Solid(t.stroke_subtle));
+    let cell_width = (width - 6.) / s.tabs.iter().len() as f32;
     for (i, tab) in s.tabs.iter().enumerate() {
         let cell = Rect::new(
-            row.x + 3. + i as f32 * (width - 6.) * 0.5,
+            row.x + 3. + i as f32 * cell_width,
             row.y + 3.,
-            (width - 6.) * 0.5,
+            cell_width,
             row.h - 6.,
         );
-        let label = if tab == 0 { "Orbita" } else { "Android" };
-        let selected = android == (tab == 1);
+        let label = match tab {
+            0 => "Orbita",
+            1 => "Android",
+            _ => cx.settings.language.text("ПК", "PC"),
+        };
+        let selected = tab == active;
         let key = id2(cx.id("package-tab"), tab as u64);
         let hit = cx.ui.interact(key, cell);
         let hover = cx.ui.hover_t(key, hit.hovered);
@@ -51,12 +56,16 @@ pub(super) fn tabs(cx: &mut AppCx, r: Rect, android: bool) -> Option<Event> {
                 .p
                 .rect(cell, 12., Paint::Solid(t.accent.fade(0.09 * hover)))
         }
-        text_line(cx.ui, cell, &text::TITLE_SM, label, ink, 0.5);
+        if cell_width < 66. && tab == 1 {
+            cx.ui.icon(Icon::IPhone, cell.center_box(19., 19.), ink)
+        } else {
+            text_line(cx.ui, cell, &text::TITLE_SM, label, ink, 0.5)
+        }
         if hit.clicked && !selected {
-            event = Some(if tab == 1 {
-                Event::Catalog
-            } else {
-                Event::Native
+            event = Some(match tab {
+                1 => Event::Catalog,
+                2 => Event::PcList,
+                _ => Event::Native,
             })
         }
     }
@@ -84,7 +93,8 @@ pub(super) fn tabs(cx: &mut AppCx, r: Rect, android: bool) -> Option<Event> {
             event = Some(match action {
                 0 => Event::Files,
                 1 => Event::Edit,
-                _ if android => Event::Catalog,
+                _ if active == 2 => Event::PcList,
+                _ if active == 1 => Event::Catalog,
                 _ => Event::RefreshNative,
             })
         }
@@ -109,6 +119,8 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
         Page::Review {
             installed: true, ..
         } => l.text("Приложение", "Installed app"),
+        Page::Console(compat::Panel::Done(_)) => l.text("Результат", "Result"),
+        Page::Console(_) => l.text("Консоль", "Console"),
         Page::Failed(_) => l.text("Проверка APK", "APK review"),
         _ => l.text("Установка", "Installation"),
     };
@@ -130,7 +142,11 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
         cx.ui,
         Rect::new(mark.x + 36., mark.y, 75., mark.h),
         &text::LABEL_MD,
-        "Android",
+        if let Page::Console(panel) = page {
+            panel.badge()
+        } else {
+            "Android"
+        },
         t.accent_text,
         0.,
     );
@@ -217,6 +233,7 @@ pub(super) fn list(
     entries: &[Entry],
     scroll: &mut f32,
     selected: &mut Option<usize>,
+    pc: bool,
 ) -> Option<Event> {
     let t = cx.ui.theme;
     let s = cx.ui.views.packages;
@@ -233,7 +250,11 @@ pub(super) fn list(
             cx.ui,
             title,
             &text::TITLE_MD,
-            l.text("Приложения Android", "Android apps"),
+            if pc {
+                "Windows · Linux · Java"
+            } else {
+                l.text("Приложения Android", "Android apps")
+            },
             t.ink,
             0.5,
         );
@@ -241,7 +262,14 @@ pub(super) fn list(
             cx.ui,
             title.translate(Vec2::new(0., 32.)),
             &text::BODY_MD,
-            l.text("Откройте файл APK в Проводнике", "Open an APK in Files"),
+            if pc {
+                l.text(
+                    "Откройте файл EXE, ELF, JAR или CLASS",
+                    "Open an EXE, ELF, JAR or CLASS file",
+                )
+            } else {
+                l.text("Откройте файл APK в Проводнике", "Open an APK in Files")
+            },
             t.ink_muted,
             0.5,
         );
@@ -299,7 +327,9 @@ pub(super) fn list(
     let mut event = None;
     for (index, entry) in entries.iter().enumerate() {
         if previous != Some(entry.installed) {
-            let label = if entry.installed {
+            let label = if pc {
+                l.text("Консольные программы", "Console programs")
+            } else if entry.installed {
                 l.text("Установлены в этом профиле", "Installed in this profile")
             } else {
                 l.text("Файлы APK", "APK files")
@@ -333,7 +363,9 @@ pub(super) fn list(
         symbol(
             cx.ui,
             at,
-            if entry.installed {
+            if pc {
+                Icon::ITerminal
+            } else if entry.installed {
                 Icon::IPhone
             } else {
                 Icon::IArchive

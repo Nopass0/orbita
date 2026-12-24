@@ -8,6 +8,7 @@ use miniz_oxide::inflate::{core::{DecompressorOxide, decompress, inflate_flags},
 
 mod spans;
 pub mod photos;
+pub mod svg;
 
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
@@ -360,8 +361,11 @@ impl BitmapWallpaper {
                 if x0 as f32+0.5<clip[0]+1. || x1 as f32-0.5>clip[2]-1. {
                     high=low;
                 } else {
-                    low=low.max(libm::ceilf(clip[1]+r+1.-start as f32) as i32);
-                    high=high.min(libm::floorf(clip[3]-r-1.-start as f32) as i32);
+                    // Between the left and right corner boxes every
+                    // row inside the straight clip edges is opaque.
+                    let edge=if (x0 as f32)>=clip[0]+r+1. && (x1 as f32)<=clip[2]-r-1. {0.} else {r};
+                    low=low.max(libm::ceilf(clip[1]+edge+1.-start as f32) as i32);
+                    high=high.min(libm::floorf(clip[3]-edge-1.-start as f32) as i32);
                 }
             }
             if low<high {

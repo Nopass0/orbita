@@ -17,9 +17,13 @@
   --launcher-opacity: 78%;
 
   --glass-depth: 86%;
+  --glass-tilt: 78%;
+  --glass-reflection: 94%;
   --control-material: liquid;
   --control-transmission: 82%;
   --control-duration: 320ms;
+  --key-volume-edge: left;
+  --key-volume-height: 146px;
   --wallpaper-duration: 320ms;
   --icon-radius: 24%;
   --dock-icon-fit: 86%;

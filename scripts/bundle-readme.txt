@@ -15,6 +15,7 @@ Rust для запуска готовой сборки не нужен.
   python3 run.py phone --ring=55501
   python3 run.py phone --usb-debug --audio
   python3 run.py phone --camera
+  python3 run.py phone --save --sensors --devices --camera
   python3 run.py desktop --camera=example.avi
   python3 run.py desktop --battery=45
   python3 run.py server
@@ -60,6 +61,23 @@ call answer, call dial 55501 и call hangup. Пример --ring=55501
 На ПК доступна команда open phone. Во время вызова проведите снизу
 вверх и нажмите на зелёные часы слева для возврата. Эмулятор не передаёт звук и не подключается
 к оператору. Оставьте orbita_devices.py рядом с run.py.
+
+В режиме --sensors --devices откройте «Монитор → Датчики» и меняйте
+показания в консоли, из которой запускали QEMU. Команды подавайте по одной.
+
+  sensor tilt 36 20
+  sensor pose right
+  sensor pose portrait
+  sensor button up
+  sensor light 12
+  sensor light 8000
+
+При включённой автояркости освещение меняет яркость экрана. Наклон
+меняет блики, а в браузере, фото, камере, видео и мониторе ещё и поворот.
+Во время активного вызова sensor proximity 15 гасит экран и блокирует
+касания, sensor proximity 150 возвращает изображение. Команда sensor reset
+возвращает начальные показания. Оставьте orbita_port.py и orbita_sensors.py
+рядом с run.py. На ПК для проверки датчиков добавьте --sensors=desk.
 
 Виртуальная камера выключена по умолчанию. Оставьте orbita_camera.py
 и camera.mjpg рядом с run.py. С --camera показывается тестовый ролик,

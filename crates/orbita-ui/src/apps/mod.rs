@@ -25,6 +25,7 @@ mod literal;
 pub mod about;
 pub mod browser;
 mod camera;
+mod program;
 pub(crate) mod icon_pack;
 pub mod calculator;
 pub mod editor;
@@ -167,7 +168,7 @@ impl AppKind {
     pub fn document(path: &str) -> Self {
         if explorer::image_path(path) { return Self::Photos; }
         match path.rsplit_once('.').map(|(_,ext)| ext) {
-            Some(ext) if ["orbpkg", "orbexec", "bin", "exe", "msi", "apk", "deb", "appimage"].iter()
+            Some(ext) if ["orbpkg", "orbexec", "bin", "exe", "elf", "msi", "apk", "deb", "appimage", "rpm", "jar", "class"].iter()
                 .any(|s| ext.eq_ignore_ascii_case(s)) => Self::Packages,
             Some(ext) if video::extension(ext) => Self::Video,
             Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => Self::Browser,
@@ -374,7 +375,7 @@ impl App {
             AppKind::Files => App::Files(explorer::ExplorerApp::new(arg.unwrap_or("/home/user"), sys)),
             AppKind::Terminal => App::Terminal(terminal::TerminalApp::new_at(arg, sys)),
             AppKind::Editor => App::Editor(editor::EditorApp::new(arg, sys)),
-            AppKind::Monitor => App::Monitor(monitor::MonitorApp::new()),
+            AppKind::Monitor => App::Monitor(monitor::MonitorApp::open(arg)),
             AppKind::Settings => App::Settings(settings::SettingsApp::new(arg)),
             AppKind::Calculator => App::Calculator(calculator::CalculatorApp::default()),
             AppKind::Packages => App::Packages(packages::Packages::new(arg, sys)),
@@ -447,6 +448,7 @@ impl App {
             App::Video(_) => Some((ui.views.video.surface.color(ui.theme),0.,1.)),
             App::Photos(_) => Some((ui.views.photos.surface.color(ui.theme), 0., 1.)),
             App::Phone(_) => Some((ui.views.phone.surface.color(ui.theme), 0., 1.)),
+            App::Monitor(_) => Some((ui.views.monitor.surface.color(ui.theme), 0., 1.)),
             App::Terminal(_) => Some((ui.views.terminal.surface.color(ui.theme),0.,1.)),
             _ => None,
         }

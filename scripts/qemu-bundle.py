@@ -2,7 +2,7 @@
 """Run a packaged x86-64 Orbita build with QEMU and OVMF, without Rust.
 
 Copy this script as run.py alongside orbita_camera.py, camera.mjpg,
-orbita_devices.py, orbita_disk.py, desktop/, phone/, server/ and orbita-pkg.img.
+orbita_devices.py, orbita_disk.py, orbita_port.py, orbita_sensors.py, desktop/, phone/, server/ and orbita-pkg.img.
 By default all writable drives live in a temporary directory. --save retains a
 separate 64 MiB OrbitaFS disk for each profile in the extracted bundle.
 """
@@ -13,6 +13,7 @@ from pathlib import Path
 from orbita_disk import create as create_orbitafs
 import orbita_devices
 import orbita_camera
+import orbita_sensors
 import shutil
 import subprocess
 import tempfile
@@ -41,22 +42,29 @@ def disk_image(directory, name):
 
 
 @contextmanager
-def spawn(command, work, devices, camera_source):
+def spawn(command, work, devices, camera_source, sensors=None, controls=False):
     """Attach one shared VirtIO controller, then each enabled port."""
     with ExitStack() as stack:
         pipes = {}
-        if devices.enabled:
+        if devices.enabled or controls:
             command += orbita_devices.arguments("stdio,id=at,signal=off")
             pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        if sensors:
+            stack.callback(sensors.close)
+            command += sensors.arguments(work, devices.enabled or controls)
         camera = None
         if camera_source is not None:
             camera = orbita_camera.Camera(camera_source)
             stack.callback(camera.close)
-            command += camera.arguments(work, devices.enabled)
+            command += camera.arguments(work, devices.enabled or controls or sensors is not None)
         with subprocess.Popen(command, cwd=work, **pipes) as guest:
             try:
-                if devices.enabled:
+                if sensors:
+                    sensors.start(guest)
+                if devices.enabled or controls:
                     devices.start(guest)
+                    if controls:
+                        orbita_devices.console(guest, devices, sensors)
                 if camera:
                     camera.start(guest)
                 yield guest
@@ -70,8 +78,8 @@ def spawn(command, work, devices, camera_source):
                         guest.wait()
 
 
-def smoke(command, work, marker, resolution, devices, camera_source):
-    with spawn(command, work, devices, camera_source) as guest:
+def smoke(command, work, marker, resolution, devices, camera_source, sensors=None):
+    with spawn(command, work, devices, camera_source, sensors) as guest:
         end = time.monotonic() + 120
         log = work / "serial.log"
         while time.monotonic() < end:
@@ -84,7 +92,8 @@ def smoke(command, work, marker, resolution, devices, camera_source):
                 (devices.sim == "off" or b"radio sim=" in data)
             )
             attached = camera_source is None or b"virtual camera connected=true" in data
-            if marker in data and ready and attached:
+            sampled = sensors is None or b"sensor samples available=true" in data
+            if marker in data and ready and attached and sampled:
                 if resolution:
                     selected = f"selected GOP mode {resolution} (orbita-mode.txt)".encode()
                     if selected not in data:
@@ -92,6 +101,8 @@ def smoke(command, work, marker, resolution, devices, camera_source):
                     print(selected.decode())
                 if camera_source is not None:
                     print("Guest confirmed virtual camera")
+                if sensors:
+                    print("Guest confirmed sensor readings")
                 print(marker.decode())
                 return
             time.sleep(0.3)
@@ -104,6 +115,7 @@ def run(args, work):
                                    args.sim or ("4g" if phone else "off"), args.signal, args.ring)
     if args.profile == "server" and devices.enabled:
         raise ValueError("device simulation is available only for desktop and phone")
+    sensors = orbita_sensors.Sensors(args.sensors[0]) if args.sensors else None
     root = args.bundle.resolve()
     camera_source = None
     if args.camera:
@@ -156,10 +168,10 @@ def run(args, work):
             command += ["-device", "AC97"]
     if args.smoke:
         smoke(command + ["-serial", "file:serial.log"], work, MARKERS[args.profile],
-              args.resolution, devices, camera_source)
-    elif devices.enabled or camera_source is not None:
-        serial = "file:serial.log" if devices.enabled else "stdio"
-        with spawn(command + ["-serial", serial], work, devices, camera_source) as guest:
+              args.resolution, devices, camera_source, sensors)
+    elif devices.enabled or camera_source is not None or sensors or args.devices:
+        serial = "file:serial.log" if devices.enabled or args.devices else "stdio"
+        with spawn(command + ["-serial", serial], work, devices, camera_source, sensors, args.devices) as guest:
             if guest.wait() != 0:
                 raise RuntimeError(f"QEMU exited with status {guest.returncode}")
     else:
@@ -192,6 +204,9 @@ def main():
                         help="attach a phone USB diagnostics device (still disabled in guest)")
     parser.add_argument("--camera", action="append", nargs="?", const=True, metavar="FILE",
                         help="attach the bundled MJPEG camera or one selected JPEG/MJPEG/AVI")
+    parser.add_argument("--sensors", action="append", nargs="?", const="portrait",
+                        choices=tuple(orbita_sensors.POSES), help="attach a simulated sensor hub")
+    parser.add_argument("--devices", action="store_true", help="accept local hardware controls on stdin")
     parser.add_argument("--audio", action="store_true", help="attach a virtual AC97 device")
     parser.add_argument("--resolution", choices=["1024x768", "1280x720", "1366x768", "1600x900", "1920x1080"],
                         help="request a desktop GOP mode from the firmware")
@@ -202,6 +217,10 @@ def main():
     args = parser.parse_args()
     if args.camera and (args.profile == "server" or len(args.camera) != 1 or not args.camera[0]):
         parser.error("use one --camera or --camera=FILE on phone or desktop")
+    if args.sensors and (args.profile == "server" or len(args.sensors) != 1):
+        parser.error("use one --sensors option on phone or desktop")
+    if args.devices and (args.profile == "server" or args.smoke):
+        parser.error("--devices requires an interactive phone or desktop")
     if args.usb_debug and args.profile != "phone":
         parser.error("--usb-debug is available in the phone profile")
     if args.resolution and args.profile != "desktop":

@@ -285,6 +285,12 @@ pub trait SystemPort {
     fn http_resource(&mut self, _url: &str, _document: &str) -> Result<u64, String> {
         Err(String::from("HTTP subresources unavailable"))
     }
+    /// Anonymous GET of a cross-origin HTTPS resource. Implementations must
+    /// check public addressing, TLS, every redirect and final CORS permission.
+    /// Never fall back to navigation or an ordinary unrestricted request.
+    fn http_anonymous(&mut self, _url: &str, _document: &str) -> Result<u64, String> {
+        Err(String::from("Anonymous HTTPS unavailable"))
+    }
     /// Submit a body to the exact protocol, host and port of a document.
     /// Never downgrade this operation to an ordinary navigation or command.
     fn http_post(&mut self, _url: &str, _document: &str, _body: HttpPost) -> Result<u64, String> {
@@ -314,6 +320,16 @@ pub trait SystemPort {
     /// Start only plain, interactive installs. Return None to run the shell
     /// normally (including scripts, compounds and volatile volumes).
     fn begin_install(&mut self, _line: &str) -> Option<Result<String, String>> { None }
+    /// Capture a class or JAR by its literal path without constructing a command.
+    fn java_snapshot(&mut self, _format: orbita_jvm::Format, _path: &str) -> Result<orbita_jvm::Task, orbita_jvm::Error> {
+        Err(orbita_jvm::Error::Storage)
+    }
+    /// Inspect class metadata and static links without executing bytecode.
+    fn java_review(&mut self, task: orbita_jvm::Task)
+        -> ThumbnailRequest<Result<orbita_jvm::Info, orbita_jvm::Error>>
+    {
+        ThumbnailRequest::Ready(Some(task.inspect()))
+    }
     /// Snapshot a plain, interactive Java command. Complex lines stay with
     /// the normal shell for expansion, pipelines and redirection.
     fn java_task(&mut self, _cwd: &str, _line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> { None }
@@ -323,8 +339,20 @@ pub trait SystemPort {
     {
         ThumbnailRequest::Ready(Some(task.run_inline()))
     }
-    /// Commit the terminal exit status after a foreground Java task ends.
-    fn java_status(&mut self, _status: u32) {}
+    /// Capture a local ELF or EXE for interactive review. No code runs.
+    fn compat_snapshot(&mut self, _path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
+        Err(orbita_compat::Error::Storage)
+    }
+    /// Recognize a standalone, explicitly requested console invocation.
+    fn compat_task(&mut self, _cwd: &str, _line: &str) -> Option<Result<orbita_compat::Task, orbita_compat::Error>> { None }
+    /// Schedule one confirmed text-only program in private virtual memory.
+    fn compat_run(&mut self, task: orbita_compat::Task)
+        -> ThumbnailRequest<Result<orbita_compat::Output, orbita_compat::Error>>
+    {
+        ThumbnailRequest::Ready(Some(task.run_inline()))
+    }
+    /// Commit the terminal exit status after a foreground program ends.
+    fn program_status(&mut self, _status: u32) {}
     /// Read the APK filenames in this user's private application directory.
     fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)
@@ -600,10 +628,19 @@ mod shell_port {
     }
 
     impl SystemPort for ShellPort {
+        fn java_snapshot(&mut self, format: orbita_jvm::Format, path: &str) -> Result<orbita_jvm::Task, orbita_jvm::Error> {
+            orbita_jvm::storage::snapshot(&self.fs, format, path, &[])
+        }
         fn java_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> {
             orbita_shell::interactive_java(&self.fs, cwd, line)
         }
-        fn java_status(&mut self, status: u32) { self.env.set_last_status(status); }
+        fn compat_snapshot(&mut self, path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
+            orbita_compat::storage::snapshot(&self.fs, path, &[])
+        }
+        fn compat_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_compat::Task, orbita_compat::Error>> {
+            orbita_shell::interactive_compat(&self.fs, cwd, line)
+        }
+        fn program_status(&mut self, status: u32) { self.env.set_last_status(status); }
 
         fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
             orbita_apk::storage::catalog(&self.fs)

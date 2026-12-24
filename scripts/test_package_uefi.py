@@ -42,7 +42,9 @@ class BundleTests(unittest.TestCase):
         checksum = bundle.assemble(self.output, self.profiles, self.packages)
         self.assertEqual(checksum, hashlib.sha256(self.output.read_bytes()).hexdigest())
         with ZipFile(self.output) as archive:
-            self.assertEqual(len(archive.namelist()), 10)
+            self.assertEqual(len(archive.namelist()), 12)
+            for name in ("orbita_sensors.py", "orbita_port.py"):
+                self.assertEqual(archive.read(name), (bundle.HERE / name).read_bytes())
             self.assertEqual(archive.read("orbita_camera.py"), (bundle.HERE / "orbita_camera.py").read_bytes())
             self.assertEqual(archive.read("camera.mjpg"), b"".join(bundle.camera_frames(bundle.DEMO)))
             self.assertEqual(archive.read("orbita_devices.py"), (bundle.HERE / "orbita_devices.py").read_bytes())

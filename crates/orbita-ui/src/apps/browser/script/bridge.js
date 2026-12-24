@@ -22,6 +22,9 @@ function initialize(rows,url,view,rects,stamp) {
             }else if(tag==="math" || parent.namespaceURI===mathNS){
                 Object.setPrototypeOf(el,MathMLElement.prototype);
                 el.namespaceURI=mathNS;
+            }else if(tag==="img"){
+                Object.setPrototypeOf(el,HTMLImageElement.prototype);
+                el.namespaceURI="http://www.w3.org/1999/xhtml";
             }else if(tag==="iframe"){
                 Object.setPrototypeOf(el,HTMLIFrameElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
@@ -57,6 +60,16 @@ function input([type,key,value,checked,x,y,submitter]) {
     }
     const el=handles.get(key);
     if (!el) { prevented=true; return; }
+    if (type==="image") {
+        if (el instanceof HTMLImageElement) {
+            el._chosen=value;
+            el._naturalWidth=x;
+            el._naturalHeight=y;
+            el._ready=true;
+            el.dispatchEvent(new Event(x>0?"load":"error"));
+        }
+        return;
+    }
     if (value!==null) el._value=value;
     if (checked!==null) el._checked=checked;
     if (type==="focus" || type==="blur") {
@@ -99,7 +112,11 @@ function flush() {
     const deadlines=Array.from(timers.values(),t=>t.at);
     const delay=deadlines.length ? Math.max(0,Math.ceil(Math.min(...deadlines)-now)) : null;
     const destination=routes.length?[routes,nextLocation]:nextLocation;
-    const message=stringify([rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors]);
+    const packet=[rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors];
+    const watch=wantsGeometry();
+    if (watch || nextScroll!==null) packet.push([watch,nextScroll]);
+    const message=stringify(packet);
+    nextScroll=null;
     routes.length=0;
     requests.length=0;
     fields.clear();

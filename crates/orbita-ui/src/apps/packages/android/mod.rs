@@ -43,6 +43,8 @@ enum Page {
     #[default]
     Hidden,
     Catalog(Vec<Entry>),
+    PcList(Vec<Entry>),
+    Console(compat::Panel),
     Loading(Job),
     Review {
         package: Package,
@@ -76,6 +78,9 @@ pub(super) enum Frame {
 
 enum Event {
     Catalog,
+    PcList,
+    RunConsole,
+    CopyConsole,
     Native,
     RefreshNative,
     Files,
@@ -120,10 +125,21 @@ impl Android {
     /// A new request can supersede a pending review. A running application
     /// belongs to the user and must not be closed by another script.
     pub(super) fn replace_review(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
-        !matches!(self.page, Page::Running { .. } | Page::Hidden) && self.route(path, sys)
+        !matches!(
+            self.page,
+            Page::Running { .. } | Page::Console(compat::Panel::Running(_)) | Page::Hidden
+        ) && self.route(path, sys)
     }
 
     pub(super) fn route(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
+        if let Some(path) = path.strip_prefix("compat:") {
+            self.review_program(String::from(path));
+            return true;
+        }
+        if compat::candidate(path) || compat::installer(path) {
+            self.review_program(String::from(path));
+            return true;
+        }
         if path == "android" {
             self.catalog(sys);
             return true;
@@ -144,6 +160,11 @@ impl Android {
             return true;
         }
         false
+    }
+
+    fn review_program(&mut self, path: String) {
+        self.set(Page::Console(compat::Panel::Read(path)));
+        self.armed_at = f64::INFINITY;
     }
 
     fn select(&mut self, path: String, remove: bool) {
@@ -177,6 +198,10 @@ impl Android {
                 return;
             }
         }
+        self.downloads(sys, items, false);
+    }
+
+    fn downloads(&mut self, sys: &mut dyn SystemPort, mut items: Vec<Entry>, pc: bool) {
         let installed = items.len();
         for dir in ["/home/user/Загрузки", "/home/user/Downloads", "/home/user"] {
             let Ok(names) = sys.list_dir(dir) else {
@@ -186,16 +211,18 @@ impl Android {
                 if items.len() >= installed + 24 {
                     break;
                 }
-                if file.is_dir
-                    || !file
-                        .name
+                let matches = if pc {
+                    compat::candidate(&file.name)
+                } else {
+                    file.name
                         .rsplit_once('.')
                         .is_some_and(|(_, s)| s.eq_ignore_ascii_case("apk"))
-                {
+                };
+                if file.is_dir || !matches {
                     continue;
                 }
                 let path = format!("{dir}/{}", file.name);
-                if user_apk(&path) {
+                if (pc && orbita_compat::user_path(&path)) || (!pc && user_apk(&path)) {
                     items.push(Entry {
                         name: file.name,
                         path,
@@ -204,10 +231,29 @@ impl Android {
                 }
             }
         }
-        self.set(Page::Catalog(items));
+        self.set(if pc {
+            Page::PcList(items)
+        } else {
+            Page::Catalog(items)
+        });
     }
 
     fn poll(&mut self, cx: &mut AppCx) {
+        if let Page::Console(panel) = &mut self.page {
+            if matches!(
+                panel,
+                compat::Panel::Read(_) | compat::Panel::Checking(_) | compat::Panel::Running(_)
+            ) {
+                match panel.poll(cx.sys, cx.ui.now) {
+                    Poll::Ready(next) => {
+                        self.set(Page::Console(next));
+                        self.armed_at = cx.ui.now + 0.42;
+                    }
+                    Poll::Pending => cx.ui.anims.mark_active(),
+                }
+            }
+            return;
+        }
         let Page::Loading(job) = &mut self.page else {
             return;
         };
@@ -309,6 +355,21 @@ impl Android {
         match event {
             Event::Native | Event::RefreshNative => self.set(Page::Hidden),
             Event::Catalog => self.catalog(cx.sys),
+            Event::PcList => self.downloads(cx.sys, Vec::new(), true),
+            Event::Select(path) if matches!(self.page, Page::PcList(_)) => {
+                self.review_program(path)
+            }
+            Event::RunConsole if cx.ui.now >= self.armed_at => {
+                if let Page::Console(compat::Panel::Review(program)) = &self.page {
+                    self.set(Page::Console(program.start()));
+                    self.armed_at = f64::INFINITY;
+                }
+            }
+            Event::CopyConsole if cx.ui.now >= self.armed_at => {
+                if let Page::Console(compat::Panel::Done(out)) = &self.page {
+                    out.copy(cx)
+                }
+            }
             Event::Select(path) => self.select(path, false),
             Event::Files => cx.requests.push(Request::Open(
                 AppKind::Files,
@@ -318,7 +379,8 @@ impl Android {
                 .requests
                 .push(Request::AppDesign(AppKind::Packages, ShellDesign::Edit)),
             Event::Back => match &mut self.page {
-                Page::Catalog(_) => self.set(Page::Hidden),
+                Page::Catalog(_) | Page::PcList(_) => self.set(Page::Hidden),
+                Page::Console(_) => self.downloads(cx.sys, Vec::new(), true),
                 Page::Review { deleting, .. } if *deleting => {
                     *deleting = false;
                     self.sequence = self.sequence.wrapping_add(1);
@@ -357,7 +419,11 @@ impl Android {
 
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
         let was_visible = !matches!(self.page, Page::Hidden);
-        let catalog = matches!(self.page, Page::Catalog(_));
+        let tab = match self.page {
+            Page::Catalog(_) => 1,
+            Page::PcList(_) => 2,
+            _ => 0,
+        };
         if !was_visible && !show_tabs {
             return Frame::Native;
         }
@@ -371,8 +437,8 @@ impl Android {
             let t = cx.ui.theme;
             cx.ui.p.rect(body, 0., Paint::Solid(design.surface(t)));
         }
-        if !was_visible || catalog {
-            event = view::tabs(cx, title, catalog)
+        if !was_visible || tab > 0 {
+            event = view::tabs(cx, title, tab)
         } else if view::title(cx, title, &self.page) {
             event = Some(Event::Back)
         }
@@ -402,15 +468,33 @@ impl Android {
             1.,
             Vec2::new(0., design.distance * (1. - progress)),
         );
-        let inner = match &self.page {
+        let inner = match &mut self.page {
             Page::Loading(_) => {
                 view::loading(cx, main);
                 None
             }
             Page::Failed(e) => view::failure(cx, main, *e),
-            Page::Catalog(entries) => {
-                view::list(cx, main, entries, &mut self.scroll, &mut self.selected)
-            }
+            Page::Catalog(entries) | Page::PcList(entries) => view::list(
+                cx,
+                main,
+                entries,
+                &mut self.scroll,
+                &mut self.selected,
+                tab == 2,
+            ),
+            Page::Console(panel) => panel
+                .ui(
+                    cx,
+                    main,
+                    &mut self.scroll,
+                    self.sequence,
+                    now >= self.armed_at,
+                )
+                .map(|event| match event {
+                    compat::Action::Back => Event::Back,
+                    compat::Action::Run => Event::RunConsole,
+                    compat::Action::Copy => Event::CopyConsole,
+                }),
             Page::Review {
                 package,
                 installed,

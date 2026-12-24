@@ -271,6 +271,17 @@ impl SystemPort for KernelPort {
         Some(result)
     }
 
+    fn java_snapshot(&mut self, format: orbita_jvm::Format, path: &str) -> Result<orbita_jvm::Task, orbita_jvm::Error> {
+        // SAFETY: the GUI thread returns only an immutable copy from this volume.
+        orbita_jvm::storage::snapshot(unsafe { &*self.k.fs }, format, path, &[])
+    }
+
+    fn java_review(&mut self, task: orbita_jvm::Task)
+        -> orbita_ui::system::ThumbnailRequest<Result<orbita_jvm::Info, orbita_jvm::Error>>
+    {
+        thumbnails::schedule("java review", || Some(task), |task| Some(task.inspect()))
+    }
+
     fn java_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> {
         // SAFETY: only an immutable copy leaves this GUI-thread volume borrow.
         orbita_shell::interactive_java(unsafe { &*self.k.fs }, cwd, line)
@@ -285,7 +296,26 @@ impl SystemPort for KernelPort {
         thumbnails::schedule("java", || Some(task), |task| Some(task.run()))
     }
 
-    fn java_status(&mut self, status: u32) {
+    fn compat_snapshot(&mut self, path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
+        // SAFETY: this GUI-thread borrow only produces an owned local snapshot.
+        orbita_compat::storage::snapshot(unsafe { &*self.k.fs }, path, &[])
+    }
+
+    fn compat_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_compat::Task, orbita_compat::Error>> {
+        // SAFETY: only the GUI thread can access the volume while presenting.
+        orbita_shell::interactive_compat(unsafe { &*self.k.fs }, cwd, line)
+    }
+
+    fn compat_run(&mut self, task: orbita_compat::Task)
+        -> orbita_ui::system::ThumbnailRequest<Result<orbita_compat::Output, orbita_compat::Error>>
+    {
+        if orbita_arch_x86_64::smp_ap::online_workers() == 0 {
+            return orbita_ui::system::ThumbnailRequest::Ready(Some(task.run_inline()));
+        }
+        thumbnails::schedule("compat", || Some(task), |task| Some(task.run()))
+    }
+
+    fn program_status(&mut self, status: u32) {
         // SAFETY: only the GUI thread touches the shell during presentation.
         unsafe { (*self.k.env).set_last_status(status) }
     }
@@ -496,6 +526,14 @@ impl SystemPort for KernelPort {
         let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
         let dns = crate::hosts::fetch_dns(fs);
         net.fetch_resource(url, document, dns).map_err(String::from)
+    }
+
+    fn http_anonymous(&mut self, url: &str, document: &str) -> Result<u64, String> {
+        // SAFETY: same single-owner access as navigation. The transport
+        // constructs the Origin header and authenticates each response.
+        let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
+        let dns = crate::hosts::fetch_dns(fs);
+        net.fetch_anonymous(url, document, dns).map_err(String::from)
     }
 
     fn http_post(&mut self, url: &str, document: &str, body: orbita_ui::system::HttpPost) -> Result<u64, String> {
@@ -1531,7 +1569,9 @@ pub(crate) fn run(
             input.mouse = if cfg!(feature = "phone") && outputs.is_none() {
                 Some(Vec2::new((s.x * full.0 as f32 - origin.0 as f32)/scale,
                           (s.y * full.1 as f32 - origin.1 as f32)/scale))
-            } else if let (Some(id),Some(host))=(tablets[active_tablet].panel(),outputs.as_ref()) {
+            } else if let Some(host) = outputs.as_ref()
+                && let Some(id) = host.tablet_output(tablets[active_tablet].panel())
+            {
                 host.project(id,s.x,s.y).map(|p|p.scale(1./scale))
             } else {
                 Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale))

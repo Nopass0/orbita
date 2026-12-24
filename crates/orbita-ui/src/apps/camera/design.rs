@@ -10,8 +10,10 @@ pub(in crate::apps) struct Design {
     pub(super) ratios: Order<3>,
     pub(super) modes: Order<2>,
     pub(super) ambient: f32,
+    pub(super) landscape: usize,
     pub(super) shutter: f32,
     pub(super) corner: f32,
+    pub(super) reticle: f32,
     pub(super) margin: f32,
     pub(super) glass: f32,
     pub(super) seconds: usize,
@@ -30,6 +32,11 @@ impl Design {
             actions: doc.nav_or_default("photos-capture", sdk::PHOTOS_CAPTURE, &["shutter"])?,
             ratios: doc.nav_or_default("photos-framing", sdk::PHOTOS_FRAMING, &["sensor"])?,
             modes: doc.nav_or_default("photos-modes", sdk::PHOTOS_MODES, &["photo"])?,
+            landscape: if s.has("--camera-landscape") {
+                s.choice("--camera-landscape", &["right", "left", "bottom"])?
+            } else {
+                0
+            },
             ambient: if s.has("--camera-ambient") {
                 s.percent("--camera-ambient", 0, 40)?
             } else {
@@ -44,6 +51,11 @@ impl Design {
                 s.px("--camera-corner", 0, 36)?
             } else {
                 24.
+            },
+            reticle: if s.has("--camera-target") {
+                s.px("--camera-target", 0, 92)?
+            } else {
+                60.
             },
             margin: if s.has("--camera-margin") {
                 s.px("--camera-margin", 4, 28)?
@@ -109,5 +121,13 @@ mod tests {
         .unwrap()
         .camera;
         assert!(updated.grid && !updated.cinema);
+        assert_eq!(updated.reticle, 60.);
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace("--camera-target: 60px", "--camera-target: 98px")
+            )
+            .is_err()
+        );
     }
 }

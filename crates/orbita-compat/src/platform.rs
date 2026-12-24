@@ -1,0 +1,264 @@
+//! Console-only API projections. These operations do not perform a host
+//! syscall, open a DLL, use inherited file handles or write to the host.
+mod crt;
+use super::{Error, MAX_OUTPUT, Output, Result, memory::Memory};
+use alloc::{string::String, sync::Arc, vec::Vec};
+
+const INPUT_HANDLE: u64 = 0x100;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Api {
+    GetStdHandle,
+    WriteFile,
+    ReadFile,
+    WriteConsoleA,
+    WriteConsoleW,
+    GetCommandLineA,
+    GetCommandLineW,
+    ExitProcess,
+    Runtime(crt::Call),
+}
+
+impl Api {
+    pub fn parse(module: &[u8], name: &[u8]) -> Result<Self> {
+        if module.eq_ignore_ascii_case(b"msvcrt.dll") {
+            return Ok(Self::Runtime(crt::Call::parse(name)?));
+        }
+        if !module.eq_ignore_ascii_case(b"kernel32.dll") {
+            return Err(Error::Import);
+        }
+        Ok(match name {
+            b"GetStdHandle" => Self::GetStdHandle,
+            b"WriteFile" => Self::WriteFile,
+            b"ReadFile" => Self::ReadFile,
+            b"WriteConsoleA" => Self::WriteConsoleA,
+            b"WriteConsoleW" => Self::WriteConsoleW,
+            b"GetCommandLineA" => Self::GetCommandLineA,
+            b"GetCommandLineW" => Self::GetCommandLineW,
+            b"ExitProcess" => Self::ExitProcess,
+            _ => return Err(Error::Import),
+        })
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GetStdHandle => "GetStdHandle",
+            Self::WriteFile => "WriteFile",
+            Self::ReadFile => "ReadFile",
+            Self::WriteConsoleA => "WriteConsoleA",
+            Self::WriteConsoleW => "WriteConsoleW",
+            Self::GetCommandLineA => "GetCommandLineA",
+            Self::GetCommandLineW => "GetCommandLineW",
+            Self::ExitProcess => "ExitProcess",
+            Self::Runtime(call) => call.name(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Reply {
+    Value(u64),
+    Exit(u32),
+}
+
+#[derive(Default)]
+pub(super) struct Console {
+    pub stdin: Option<Arc<Vec<u8>>>,
+    position: usize,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    closed: [bool; 3],
+    crt: crt::State,
+    pub narrow: u64,
+    pub unicode: u64,
+}
+
+impl Console {
+    fn read(&mut self, mem: &mut Memory, buffer: u64, count: u64) -> Result<u64> {
+        let Some(stream) = &self.stdin else {
+            return Ok(0);
+        };
+        let rest = stream.get(self.position..).ok_or(Error::Address)?;
+        let n = count.min(rest.len() as u64) as usize;
+        if n > 0 {
+            mem.write(buffer, &rest[..n])?;
+            self.position += n;
+        }
+        Ok(n as u64)
+    }
+    fn write(&mut self, fd: u64, data: &[u8]) -> Result<()> {
+        if self.stdout.len() + self.stderr.len() + data.len() > MAX_OUTPUT {
+            return Err(Error::Limit);
+        }
+        let stream = match fd {
+            1 => &mut self.stdout,
+            2 => &mut self.stderr,
+            _ => return Err(Error::Service),
+        };
+        stream.extend_from_slice(data);
+        Ok(())
+    }
+    pub fn linux(&mut self, mem: &mut Memory, number: u64, args: [u64; 6]) -> Result<Reply> {
+        let [a, b, c, d, e, f] = args;
+        match number {
+            0 if a == 0 && !self.closed[0] => self.read(mem, b, c).map(Reply::Value),
+            1 if matches!(a, 1 | 2) && !self.closed[a as usize] => {
+                if c > MAX_OUTPUT as u64 {
+                    return Err(Error::Limit);
+                }
+                let data = if c == 0 {
+                    &[]
+                } else {
+                    mem.read(b, c as usize)?
+                };
+                self.write(a, data)?;
+                Ok(Reply::Value(c))
+            }
+            3 if a <= 2 && !self.closed[a as usize] => {
+                self.closed[a as usize] = true;
+                Ok(Reply::Value(0))
+            }
+            // Virtual streams are unseekable pipes. No backing file or time.
+            8 if a <= 2 && !self.closed[a as usize] => Ok(Reply::Value((-29i64) as u64)),
+            // No signals are delivered and no guest handler can be registered.
+            13 => Ok(Reply::Value((-1i64) as u64)),
+            // statx(fd, "", AT_EMPTY_PATH [| AT_NO_AUTOMOUNT], ...).
+            // Return the minimal public attributes of the synthetic pipe.
+            332 if a <= 2
+                && !self.closed[a as usize]
+                && matches!(c, 0x1000 | 0x1800)
+                && mem.number(b, 1)? == 0 =>
+            {
+                let mut stat = [0u8; 256];
+                stat[..4].copy_from_slice(&7u32.to_le_bytes()); // TYPE | MODE | NLINK
+                stat[4..8].copy_from_slice(&4096u32.to_le_bytes());
+                stat[16..20].copy_from_slice(&1u32.to_le_bytes());
+                let mode: u16 = if a == 0 { 0o10400 } else { 0o10200 };
+                stat[28..30].copy_from_slice(&mode.to_le_bytes());
+                mem.write(e, &stat)?;
+                Ok(Reply::Value(0))
+            }
+            // Linux MAP_PRIVATE | MAP_ANONYMOUS, read/write, no requested
+            // address, file backing or offset. Only Rust-owned bytes exist.
+            9 if a == 0
+                && c == 3
+                && d == 0x22
+                && matches!(e, 0 | 0xffff_ffff | u64::MAX)
+                && f == 0 =>
+            {
+                Ok(Reply::Value(mem.allocate(b)?))
+            }
+            11 => {
+                mem.release(a, b)?;
+                Ok(Reply::Value(0))
+            }
+            // The three virtual standard streams are pipes. TCGETS
+            // reports ENOTTY without touching a terminal device or buffer.
+            16 if a <= 2 && !self.closed[a as usize] && b == 0x5401 => {
+                Ok(Reply::Value((-25i64) as u64))
+            }
+            60 | 231 => Ok(Reply::Exit(u32::from(a as u8))),
+            _ => Err(Error::Service),
+        }
+    }
+    pub fn prepare_crt(&mut self, mem: &mut Memory, argv: &[String]) -> Result<()> {
+        self.crt.prepare(mem, argv)
+    }
+    pub fn windows(
+        &mut self,
+        mem: &mut Memory,
+        api: Api,
+        args: [u64; 4],
+        sp: u64,
+    ) -> Result<Reply> {
+        let [a, b, c, d] = args;
+        match api {
+            Api::Runtime(call) => self.runtime(mem, call, args, sp),
+            Api::GetStdHandle => match a as i32 {
+                -10 => Ok(Reply::Value(INPUT_HANDLE)),
+                -11 => Ok(Reply::Value(1)),
+                -12 => Ok(Reply::Value(2)),
+                _ => Err(Error::Service),
+            },
+            Api::ExitProcess => Ok(Reply::Exit(a as u32)),
+            Api::GetCommandLineA => Ok(Reply::Value(self.narrow)),
+            Api::GetCommandLineW => Ok(Reply::Value(self.unicode)),
+            Api::ReadFile => {
+                if a != INPUT_HANDLE
+                    || d == 0
+                    || mem.number(sp.checked_add(40).ok_or(Error::Address)?, 8)? != 0
+                {
+                    return Err(Error::Service);
+                }
+                let count = self.read(mem, b, u64::from(c as u32))?;
+                mem.store(d, 4, count)?;
+                Ok(Reply::Value(1))
+            }
+            Api::WriteFile | Api::WriteConsoleA | Api::WriteConsoleW => {
+                // Fifth argument is the OVERLAPPED or reserved parameter.
+                // This console supports synchronous output only.
+                if mem.number(sp.checked_add(40).ok_or(Error::Address)?, 8)? != 0 {
+                    return Err(Error::Service);
+                }
+                let count = c as u32 as usize;
+                if count > MAX_OUTPUT {
+                    return Err(Error::Limit);
+                }
+                if count != 0 {
+                    if api == Api::WriteConsoleW {
+                        let data = mem.read(b, count * 2)?;
+                        let decoded = char::decode_utf16(
+                            data.chunks_exact(2)
+                                .map(|x| u16::from_le_bytes([x[0], x[1]])),
+                        )
+                        .collect::<core::result::Result<String, _>>()
+                        .map_err(|_| Error::Output)?;
+                        self.write(a, decoded.as_bytes())?;
+                    } else {
+                        self.write(a, mem.read(b, count)?)?;
+                    }
+                } else {
+                    self.write(a, &[])?;
+                }
+                if d != 0 {
+                    mem.store(d, 4, count as u64)?
+                } else if api == Api::WriteFile {
+                    return Err(Error::Address);
+                }
+                Ok(Reply::Value(1))
+            }
+        }
+    }
+    pub fn finish(self, code: u32, instructions: u32) -> Result<Output> {
+        fn convert(bytes: Vec<u8>) -> Result<String> {
+            let text = String::from_utf8(bytes).map_err(|_| Error::Output)?;
+            if text.bytes().filter(|&ch| ch == b'\n').count() > 256
+                || text.chars().any(|ch| {
+                    ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')
+                        || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+            {
+                return Err(Error::Output);
+            }
+            Ok(text)
+        }
+        Ok(Output {
+            stdout: convert(self.stdout)?,
+            stderr: convert(self.stderr)?,
+            code,
+            instructions,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_implicit_environment_device_or_untrusted_escape_strings() {
+        assert!(Api::parse(b"kernel32.dll", b"OpenFile").is_err());
+        let mut output = Console::default();
+        assert_eq!(output.write(3, b"test"), Err(Error::Service));
+        output.write(1, b"\x1b[2J").unwrap();
+        assert_eq!(output.finish(0, 1), Err(Error::Output));
+    }
+}

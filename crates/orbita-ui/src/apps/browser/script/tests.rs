@@ -263,3 +263,137 @@ fn history_events_state_and_url_update_as_one_document() {
         "https://example.test/index#chapter|2|1/https://example.test/index#chapter"
     );
 }
+
+#[test]
+fn density_listener_and_attached_image_decode_follow_native_selection() {
+    let mut realm = Realm::new([0xd3; 64]).unwrap();
+    let mut eval = |mode, input: &str| {
+        let mut run = realm.start(input, mode, 1_800_000_000_000);
+        while run.is_pending() {
+            run = realm.resume(1_800_000_000_000);
+        }
+        let Poll::Ready(value) = run else {
+            unreachable!()
+        };
+        value.unwrap()
+    };
+    eval(Mode::Browser, "");
+    eval(
+        Mode::Message,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],[4,3,"img",[["src","/base.png"],["srcset","/retina.png 2x"]],""]],"https://example.test/",[390,804,true,true,false,"en",100],[],17000]"#,
+    );
+    eval(
+        Mode::Script,
+        r#"
+        const density=matchMedia("screen and (min-resolution: 192dpi) and (min-width: 30em)");
+        let notifications=[];
+        function changed(e){notifications.push([e.matches,e.target===density].join(":"));density.removeListener(changed);}
+        density.addListener(changed);
+        const picture=document.querySelector("img");
+        const copy=new Image(44,22);
+        if (!(picture instanceof HTMLImageElement) || copy.width!==44 || picture.complete) throw Error();
+        picture.decode().then(()=>notifications.push("decoded"));
+        picture.onload=()=>notifications.push([picture.currentSrc,picture.naturalWidth,picture.naturalHeight].join(":"));
+    "#,
+    );
+    eval(
+        Mode::Message,
+        r#"[3,17020,[900,510,false,false,false,"en",200],[],["image",4,"https://example.test/retina.png",null,64,32],null]"#,
+    );
+    assert_eq!(
+        eval(
+            Mode::Value,
+            "[window.devicePixelRatio,density.matches,picture.complete].join('|')"
+        ),
+        "2|true|true"
+    );
+    eval(
+        Mode::Message,
+        r#"[3,17040,[390,800,false,true,false,"en",100],[],null,null]"#,
+    );
+    assert_eq!(
+        eval(Mode::Value, "notifications.join('|')"),
+        "true:true|https://example.test/retina.png:64:32|decoded"
+    );
+    assert_eq!(eval(Mode::Value, "String(density.matches)"), "false");
+}
+
+#[test]
+fn mutation_batches_layout_observers_and_scroll_snapshots() {
+    let mut realm = Realm::new([0xb3; 64]).unwrap();
+    let mut run = |mode, input: &str| {
+        let mut n = realm.start(input, mode, 1_800_000_000_000);
+        while n.is_pending() {
+            n = realm.resume(1_800_000_000_000);
+        }
+        let Poll::Ready(reply) = n else {
+            unreachable!()
+        };
+        reply.unwrap()
+    };
+    run(Mode::Browser, "");
+    run(
+        Mode::Message,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],[4,3,"img",[["src","/icon.png"]],""]],"https://example.test/",[390,804,true,true,false,"en",100,0,1,1200],[[4,[10,824,128,64,2,2,124,60]]],17000]"#,
+    );
+    run(
+        Mode::Script,
+        r#"
+        const log=[];
+        const photo=document.querySelector("img");
+        const box=document.createElement("div");
+        const a=document.createTextNode("A");
+        document.body.append(box);
+        const observer=new MutationObserver((records,owner)=>{
+            if (owner!==observer || records[2].addedNodes.item(1)!==a ||
+                records[4].removedNodes[1]!==a || records[0].target!==box)
+                throw Error("observer contents");
+            log.push(records.map(m=>m.type+":"+(m.attributeName || m.addedNodes.length)+":"+(m.oldValue || "-")).join(","));
+        });
+        observer.observe(box,{subtree:true,attributeFilter:["class"],attributeOldValue:true,childList:true,characterDataOldValue:true});
+        box.setAttribute("id","untouched");
+        box.className="blue";
+        box.className="green";
+        box.append("Head",a);
+        a.data="B";
+        box.replaceChildren("Only");
+        const size=new ResizeObserver(entries=>log.push("w"+entries[0].contentRect.width));
+        size.observe(photo);
+        const enter=new IntersectionObserver(entries=>log.push("i"+entries[0].isIntersecting));
+        enter.observe(photo);
+        window.onscroll=()=>log.push("y"+window.scrollY);
+        window.scrollBy(0,120);
+    "#,
+    );
+    let packet = super::Change::decode(&run(Mode::Value, "__orbita.flush()")).unwrap();
+    assert_eq!(packet.errors, 0);
+    assert_eq!(packet.scroll, Some(120));
+    assert!(packet.watch_geometry);
+    let update = r#"[3,17020,[390,804,true,true,false,"en",100,120,2,1200],[[4,[10,704,154,64,2,2,150,60]]],null,null]"#;
+    run(Mode::Message, update);
+    run(Mode::Message, update);
+    assert_eq!(
+        run(Mode::Value, "log.join('|')"),
+        "attributes:class:-,attributes:class:blue,childList:2:-,characterData:0:A,childList:1:-|w124|ifalse|y120|w150|itrue"
+    );
+    run(
+        Mode::Script,
+        r#"
+        size.unobserve(photo);
+        enter.disconnect();
+        window.onscroll=null;
+        box.removeAttribute("class");
+        const pending=observer.takeRecords();
+        if(pending.length!==1 || pending[0].oldValue!=="green") throw Error("missing record");
+        box.className="blue";
+        observer.disconnect();
+        box.className="orange";
+        photo.scrollIntoView({block:"center"});
+    "#,
+    );
+    let packet = super::Change::decode(&run(Mode::Value, "__orbita.flush()")).unwrap();
+    assert_eq!(packet.errors, 0);
+    assert_eq!(packet.scroll, Some(454));
+    assert!(!packet.watch_geometry);
+    assert_eq!(run(Mode::Value, "String(log.length)"), "6");
+}

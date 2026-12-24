@@ -20,27 +20,7 @@ fn prepare(fs: &MemoryVolume, cwd: &str, args: &[String]) -> Result<Task, Error>
 /// expansion, assignments, pipelines, substitutions and redirections remain
 /// with the normal shell. No Java bytecode is executed here.
 pub fn interactive_java(fs: &MemoryVolume, cwd: &str, line: &str) -> Option<Result<Task, Error>> {
-    if !line.starts_with("java ") || line.contains(['$', '`']) {
-        return None;
-    }
-    let script = ShellParser::new().parse_script(line).ok()?;
-    let [pipeline] = script.pipelines.as_slice() else {
-        return None;
-    };
-    let [command] = pipeline.commands.as_slice() else {
-        return None;
-    };
-    if command.name.as_ref()?.word != "java"
-        || !command.assignments.is_empty()
-        || !command.redirects.is_empty()
-    {
-        return None;
-    }
-    let args = command
-        .args
-        .iter()
-        .map(|s| s.word.clone())
-        .collect::<Vec<_>>();
+    let args = literal_arguments(line, "java")?;
     if matches!(&args[..],[v] if matches!(v.as_str(),"-version"|"--version")) {
         return None;
     }
@@ -102,6 +82,8 @@ mod tests {
         ));
         let mut env = ShellEnvironment::new(ShellSystemInfo::new("test", "gpu", "1M", "80x25", 1));
         env.set_cwd(cwd);
+        let order = include_bytes!("../../../orbita-jvm/tests/examples/order.jar");
+        fs.replace_file_path("/home/user/order.jar", order).unwrap();
         let mut output = CapturedOutput::default();
         ShellRuntime::new().execute_line(
             &mut env,
@@ -112,6 +94,16 @@ mod tests {
         );
         assert_eq!(env.last_status(), 0);
         assert_eq!(output.text.trim(), "F(20) = 6765");
+        let mut output = CapturedOutput::default();
+        ShellRuntime::new().execute_line(
+            &mut env,
+            &mut fs,
+            &mut output,
+            &mut NoopShellHost,
+            "java -jar order.jar 7 > receipt; cat receipt",
+        );
+        assert_eq!(env.last_status(), 0);
+        assert_eq!(output.text.trim(), "Items 7 = 1043");
         ShellRuntime::new().execute_line(
             &mut env,
             &mut fs,

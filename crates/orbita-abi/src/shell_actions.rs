@@ -133,7 +133,10 @@ pub const DESKTOP_OPTIONS: [&str; 7] = [
 ];
 
 /// Groups of display preferences. The actual output information is mandatory.
-pub const DISPLAY_OPTIONS: [&str; 6] = ["battery", "monitor", "frequency", "night-light", "scale", "brightness"];
+pub const DISPLAY_OPTIONS: [&str; 9] = [
+    "battery", "monitor", "frequency", "night-light", "scale", "brightness",
+    "adaptive", "auto-rotate", "sensors",
+];
 
 /// Sections available on the network settings page.
 pub const NETWORK_OPTIONS: [&str; 4] = ["cellular", "airplane", "ethernet", "wireless"];
@@ -222,6 +225,21 @@ pub const PHOTOS_PHONE: [&str; 10] = [
 /// Registered controls for the photos-menu section of Photos.
 pub const PHOTOS_MENU: [&str; 15] = [
     "save", "rotate", "left", "actual", "fit", "favorite", "info", "play", "strip", "folder", "copy", "wallpaper", "refresh", "style", "fullscreen",
+];
+
+/// Monitor pages. A template can change their order, never synthesize readings.
+pub const MONITOR_TABS: [&str; 2] = ["activity", "sensors"];
+/// Local layout editor for the monitor.
+pub const MONITOR_HEADER: [&str; 1] = ["style"];
+/// Measurements obtained from the renderer and platform.
+pub const MONITOR_ACTIVITY: [&str; 8] = [
+    "cpu-time", "render", "primitives", "captures", "gpu", "cores", "memory", "uptime",
+];
+/// Per-session controls. Rendering a view never changes an option.
+pub const MONITOR_OPTIONS: [&str; 3] = ["automatic", "rotate", "proximity"];
+/// Sensor channels allowed in the local tool.
+pub const MONITOR_READINGS: [&str; 10] = [
+    "light", "distance", "gravity", "gyro", "magnetic", "temperature", "pressure", "humidity", "steps", "position",
 ];
 
 /// Views of the system dialer. Opening one never dials a number.
@@ -323,8 +341,8 @@ pub const BROWSER_LIBRARY: [&str; 4] = [
 ];
 
 /// Optional rows in the browser preferences panel.
-pub const BROWSER_PREFERENCES: [&str; 7] = [
-    "engine", "zoom", "styles", "history", "links", "scripts", "media",
+pub const BROWSER_PREFERENCES: [&str; 8] = [
+    "engine", "zoom", "styles", "history", "links", "scripts", "media", "external",
 ];
 
 /// Inline media controls. These commands act on an already decoded source
@@ -378,10 +396,10 @@ pub const EDITOR_STATUS: [&str; 5] = [
     "position", "count", "zoom", "ending", "encoding",
 ];
 
-/// Native and isolated Android catalogs.
-pub const PACKAGES_TABS: [&str; 2] = ["orbita", "android"];
+/// Native, Android and console program catalogs.
+pub const PACKAGES_TABS: [&str; 3] = ["orbita", "android", "console"];
 
-/// Header controls shared by both catalogs.
+/// Header controls shared by all program catalogs.
 pub const PACKAGES_TOOLS: [&str; 3] = ["files", "style", "refresh"];
 
 /// Metadata fields on the Android review sheet.
@@ -389,6 +407,16 @@ pub const ANDROID_FACTS: [&str; 5] = ["version", "sdk", "dex", "activity", "perm
 
 /// Human actions. The review cannot omit confirmation or hide the back button.
 pub const ANDROID_REVIEW: [&str; 3] = ["back", "remove", "confirm"];
+
+/// Fields of a local console program. No template value conveys trust.
+pub const COMPAT_FACTS: [&str; 4] = ["format", "size", "memory", "interfaces"];
+
+/// Both controls must be accessible. These actions cannot invoke a program
+/// outside the current review or synthesize a user's decision.
+pub const COMPAT_REVIEW: [&str; 2] = ["back", "run"];
+
+/// Optional text export after a completed run. Done is always reachable.
+pub const COMPAT_OUTPUT: [&str; 2] = ["copy", "done"];
 
 /// Editable portions of the protected sign-in cover. The security
 /// decision and credential prompt always remain owned by the desktop.
@@ -436,6 +464,9 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "packages-tools" => &PACKAGES_TOOLS,
         "android-facts" => &ANDROID_FACTS,
         "android-review" => &ANDROID_REVIEW,
+        "compat-facts" => &COMPAT_FACTS,
+        "compat-review" => &COMPAT_REVIEW,
+        "compat-output" => &COMPAT_OUTPUT,
         "account-cover" => &ACCOUNT_COVER,
         "account-methods" => &ACCOUNT_METHODS,
         "account-keys" => &ACCOUNT_KEYS,
@@ -468,6 +499,11 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "photos-capture" => &PHOTOS_CAPTURE,
         "photos-framing" => &PHOTOS_FRAMING,
         "photos-modes" => &PHOTOS_MODES,
+        "monitor-tabs" => &MONITOR_TABS,
+        "monitor-header" => &MONITOR_HEADER,
+        "monitor-activity" => &MONITOR_ACTIVITY,
+        "monitor-options" => &MONITOR_OPTIONS,
+        "monitor-readings" => &MONITOR_READINGS,
         "dialer-tabs" => &DIALER_TABS,
         "dialer-tools" => &DIALER_TOOLS,
         "dialer-header" => &DIALER_HEADER,

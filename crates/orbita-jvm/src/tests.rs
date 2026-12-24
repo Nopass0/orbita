@@ -139,3 +139,75 @@ fn a_task_keeps_only_the_verified_snapshot_of_its_profile() {
     assert!(storage::snapshot(&fs, Format::Class, file, &[]).is_err());
     assert_eq!(task.run().unwrap().text, "Sum = 31\n");
 }
+
+const ORDER: &[u8] = include_bytes!("../tests/examples/order.jar");
+
+#[test]
+fn java_jar_links_package_helpers_overloads_and_shared_literals() {
+    for (args, expected) in [
+        (&[][..], "Items 3 = 447\n"),
+        (&["7"][..], "Items 7 = 1043\n"),
+        (&["-1"][..], "Use 0 to 100 items\n"),
+    ] {
+        let out = task(Format::Jar, ORDER, args).run_inline().unwrap();
+        assert_eq!(out.text, expected)
+    }
+}
+
+#[test]
+fn java_jar_checks_source_names_duplicates_and_call_targets_before_running() {
+    let job = task(Format::Jar, ORDER, &[]);
+    let load = || jar::load(ORDER, &job.signal).unwrap();
+    let mut data = load();
+    assert_eq!(data.classes.len(), 3);
+    data.classes.retain(|(name, _)| name != "rates/Price");
+    assert!(matches!(
+        class::archive(&data, &job.signal),
+        Err(Error::Unsupported)
+    ));
+    let mut data = load();
+    data.classes[0].0 = String::from("other/Name");
+    assert!(matches!(
+        class::archive(&data, &job.signal),
+        Err(Error::Main)
+    ));
+    let mut data = load();
+    data.classes.push(data.classes[0].clone());
+    assert!(matches!(
+        class::archive(&data, &job.signal),
+        Err(Error::Class)
+    ));
+    let mut data = load();
+    data.main = String::from("rates/Price");
+    assert!(matches!(
+        class::archive(&data, &job.signal),
+        Err(Error::Main)
+    ));
+    job.cancellation().cancel();
+    assert!(matches!(
+        jar::load(ORDER, &job.signal),
+        Err(Error::Cancelled)
+    ));
+}
+
+#[test]
+fn java_review_checks_method_resolution_without_invoking_main() {
+    for (file, bytes, class, count) in [
+        ("SUM.CLASS", CLASS, "Sum", 1),
+        ("folder with spaces/order.Jar", ORDER, "checkout.Order", 3),
+    ] {
+        let format = Format::document(file).unwrap();
+        let program = task(format, bytes, &[]);
+        let info = program.inspect().unwrap();
+        assert_eq!(info.main_class, class);
+        assert_eq!(info.classes, count);
+        assert_eq!(info.size, bytes.len());
+        assert_eq!(info.format, format);
+        assert!(info.methods >= count);
+        assert!(program.run().is_ok());
+    }
+    let task = task(Format::Jar, JAR, &["not-an-integer"]);
+    assert!(task.inspect().is_ok());
+    assert_eq!(task.run(), Err(Error::Value));
+    assert!(Format::document("sum.class.exe").is_none());
+}

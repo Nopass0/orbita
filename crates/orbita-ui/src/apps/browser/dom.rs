@@ -474,7 +474,7 @@ impl Tree {
     pub fn title(&self) -> String {
         self.nodes
             .iter()
-            .find(|n| n.tag == "title")
+            .find(|n| n.tag == "title" && self.nodes[n.parent].tag == "head")
             .map(|n| n.text.trim().chars().take(120).collect())
             .unwrap_or_default()
     }
@@ -642,6 +642,12 @@ mod tests {
         assert_eq!(t.contents(list[1]), "Б\u{a0}в");
         assert_eq!(t.contents(items[1]), "4 < 5");
         assert_eq!(t.contents(items[2]), "6 > 1");
+    }
+
+    #[test]
+    fn inline_vector_title_stays_out_of_browser_chrome() {
+        let doc = Tree::parse("<main><svg><title>Badge</title></svg></main>").unwrap();
+        assert_eq!(doc.title(), "");
     }
 
     #[test]

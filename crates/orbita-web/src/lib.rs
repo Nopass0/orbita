@@ -3,6 +3,8 @@
 
 extern crate alloc;
 
+mod cors;
+pub use cors::CorsOrigin;
 mod post;
 pub use post::{POST_LIMIT, Post};
 

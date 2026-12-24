@@ -70,6 +70,8 @@ pub(super) struct Style {
     pub launcher_opacity: f32,
     pub icon_radius: f32,
     pub lens: f32,
+    pub tilt: f32,
+    pub reflection: f32,
     pub controls: crate::ui::ControlStyle,
     pub icon_fit: f32,
     pub dock_fit: f32,
@@ -92,6 +94,8 @@ pub(super) struct Style {
     pub indicator_fade: f32,
     pub indicator_height: f32,
     pub indicator_width: f32,
+    pub volume_edge: Option<bool>,
+    pub volume_height: f32,
     pub widget_height: f32,
     pub widget_radius: f32,
     pub widget_opacity: f32,
@@ -177,6 +181,8 @@ impl Style {
             center_edit_opacity: 0.86,
             icon_radius: 0.24,
             lens: 0.86,
+            tilt: 0.78,
+            reflection: 0.94,
             controls: Default::default(),
             icon_fit: 1.,
             dock_fit: 1.,
@@ -198,6 +204,8 @@ impl Style {
             indicator_fade: 0.30,
             indicator_height: 3.,
             indicator_width: 0.34,
+            volume_edge: Some(false),
+            volume_height: 146.,
             widget_height: 0.24,
             widget_radius: 34.,
             widget_opacity: 0.88,
@@ -287,6 +295,8 @@ impl Style {
                     optional += 1;
                 }
                 "--glass-depth" => { out.lens=pc(0,100)?; optional+=1; }
+                "--glass-tilt" => { out.tilt=pc(0,100)?; optional+=1; }
+                "--glass-reflection" => { out.reflection=pc(0,100)?; optional+=1; }
                 "--phone-icon-fit" => { out.icon_fit=pc(55,100)?; optional+=1; }
                 "--dock-icon-fit" => { out.dock_fit=pc(65,100)?; optional+=1; }
                 "--phone-headroom" => { out.phone_headroom = px(0, 78)?; optional += 1; }
@@ -310,6 +320,13 @@ impl Style {
                     };
                     optional += 1;
                 }
+                "--key-volume-edge" => {
+                    out.volume_edge = match raw {
+                        "left" => Some(false), "right" => Some(true), "off" => None, _ => return Err(error()),
+                    };
+                    optional += 1;
+                }
+                "--key-volume-height" => { out.volume_height = px(80, 280)?; optional += 1; }
                 "--phone-indicator-linger" => {
                     out.indicator_linger = f32::from(number(raw, "ms", 0, 3000).ok_or_else(error)?) / 1000.;
                     optional += 1;
@@ -691,6 +708,27 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::system::ShellPort;
+
+    #[test]
+    fn volume_key_layout_supports_both_edges_and_optional_hud() {
+        let still = Style::parse(&CSS.replace("glass-tilt: 78%", "glass-tilt: 0%")).unwrap();
+        assert_eq!(still.tilt, 0.);
+        let muted = Style::parse(&CSS.replace("glass-reflection: 94%", "glass-reflection: 0%")).unwrap();
+        assert_eq!(muted.reflection, 0.);
+        assert!(Style::parse(&CSS.replace("glass-tilt: 78%", "glass-tilt: 101%")).is_err());
+        let legacy = CSS.lines().filter(|line| !line.contains("--key-volume") && !line.contains("--glass-tilt"))
+            .collect::<alloc::vec::Vec<_>>().join("\n");
+        assert_eq!(Style::parse(&legacy).unwrap(), Style::parse(CSS).unwrap());
+        let changed = CSS.replace("volume-edge: left", "volume-edge: right")
+            .replace("volume-height: 146px", "volume-height: 185px");
+        let parsed = Style::parse(&changed).unwrap();
+        assert_eq!(parsed.volume_edge, Some(true));
+        assert_eq!(parsed.volume_height, 185.);
+        let off = CSS.replace("volume-edge: left", "volume-edge: off");
+        assert_eq!(Style::parse(&off).unwrap().volume_edge, None);
+        assert!(Style::parse(&CSS.replace("volume-edge: left", "volume-edge: both")).is_err());
+        assert!(Style::parse(&changed.replace("height: 185px", "height: 281px")).is_err());
+    }
 
     #[test]
     fn icon_corners_and_gesture_indicator_are_optional_and_bounded() {

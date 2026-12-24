@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a finite HLS clip on a private site in desktop or phone QEMU.
+"""Check a finite HLS or WebM clip on a private site in desktop or phone QEMU.
 
 Pillow verifies the actual framebuffer. The disposable WAV sink is inspected
 while QEMU runs and discarded with the guest disk. No host speaker is used.
@@ -8,6 +8,7 @@ import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
+import subprocess
 import threading
 import time
 
@@ -61,6 +62,37 @@ FRAMES = {
 }
 
 
+def master_site():
+    """Only the lower variant's segment bodies may be requested."""
+    responses = RESPONSES.copy()
+    del responses["/"]
+    return {
+        "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", b"master.m3u8")),
+        "/v/master.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / "master.m3u8").read_bytes()),
+        "/v/large.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / "large.m3u8").read_bytes()),
+        **responses,
+    }
+
+
+def webm_site(codec):
+    """Use separate RGB reference frames for each WebM transcode."""
+    path = FIXTURES.parent / f"chart-{codec}.webm"
+    raw = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", str(path),
+        "-map", "0:v", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"
+    ], timeout=15)
+    stride = 96 * 64 * 3
+    if len(raw) != 12 * stride:
+        raise RuntimeError("expected a twelve-frame chart")
+    for i in FRAMES:
+        full = Image.frombytes("RGB", (96, 64), raw[stride*i:stride*(i+1)])
+        FRAMES[i] = full.crop((0, 0, 96, 44)).resize((8, 4), Image.Resampling.BOX).tobytes()
+    return {
+        "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", path.name.encode())),
+        "/v/" + path.name: ("video/webm", path.read_bytes()),
+    }
+
+
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.seen.append(self.path)
@@ -72,6 +104,17 @@ class Site(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
+        if self.server.progressive and self.path == next(reversed(self.server.responses)):
+            # Keep the connection active while preventing completion of
+            # the last part. The guest has to present frame zero first.
+            self.server.started.set()
+            deadline = time.monotonic() + 40
+            while not self.server.release.wait(0.5):
+                if time.monotonic() >= deadline or len(data) <= 1:
+                    self.server.expired.set()
+                    break
+                self.wfile.write(data[:1])
+                data = data[1:]
         self.wfile.write(data)
 
 
@@ -170,6 +213,30 @@ def exercise(qmp, out, root, reader, server):
     else:
         raise TimeoutError(f"missing segment or video worker, requests={server.seen!r}")
 
+    if server.progressive:
+        try:
+            if not server.started.wait(5):
+                raise RuntimeError("final response did not reach the body")
+            path = out / "hls-buffered.ppm"
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                time.sleep(0.4)
+                qmp.call("screendump", filename=str(path))
+                w, h, rgb = gui["read_ppm"](path)
+                first = Image.frombytes("RGB", (w, h), rgb)
+                try:
+                    verify_frame(first, locate(first), 0)
+                except RuntimeError:
+                    continue
+                if server.expired.is_set():
+                    raise RuntimeError("video only appeared after the last response ended")
+                print("verified decoded first frame during partial final response", flush=True)
+                break
+            else:
+                raise TimeoutError("initial group was not playable during the next download")
+        finally:
+            server.release.set()
+
     def shot(name):
         w, h, rgb = capture(name)
         return Image.frombytes("RGB", (w, h), rgb)
@@ -202,21 +269,40 @@ def exercise(qmp, out, root, reader, server):
     verify_frame(last, anchor, 11)
     windows = audio_windows(wav, start)
     if windows < 3:
-        raise RuntimeError(f"insufficient decoded AAC in guest output ({windows} windows)")
+        raise RuntimeError(f"insufficient decoded audio in guest output ({windows} windows)")
     if server.seen != list(server.responses):
         raise RuntimeError(f"unexpected request order {server.seen!r}")
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("unexpected reboot")
-    print(f"verified HLS order, AP playback, seek across segments, unmute and {windows} PCM windows")
+    print(f"verified {server.kind} order, AP playback, seek, unmute and {windows} PCM windows")
 
 
 def main():
     parser = arguments(__doc__)
-    parser.add_argument("--ts", action="store_true", help="use two MPEG-TS media segments")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--webm", choices=("vp8", "vp9"),
+                        help="check a direct WebM clip with Opus instead of HLS")
+    source.add_argument("--master", action="store_true",
+                        help="choose an affordable HLS rendition before requesting segments")
+    source.add_argument("--ts", action="store_true", help="use two MPEG-TS media segments")
+    parser.add_argument("--progressive", action="store_true",
+                        help="require the first frame while the final HTTP body is incomplete")
     args = parser.parse_args()
+    if args.webm and args.progressive:
+        parser.error("--progressive applies to segmented HLS only")
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
-        server.responses = TS_RESPONSES if args.ts else RESPONSES
+        server.kind = (args.webm.upper() + "/Opus") if args.webm else "HLS"
+        if args.webm:
+            server.responses = webm_site(args.webm)
+        elif args.master:
+            server.responses = master_site()
+        else:
+            server.responses = TS_RESPONSES if args.ts else RESPONSES
         server.seen = []
+        server.progressive = args.progressive
+        server.started = threading.Event()
+        server.release = threading.Event()
+        server.expired = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -225,6 +311,7 @@ def main():
                 "-device", "AC97,audiodev=sink",
             ))
         finally:
+            server.release.set()
             server.shutdown()
             thread.join(timeout=5)
 

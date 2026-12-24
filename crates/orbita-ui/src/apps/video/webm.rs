@@ -1,0 +1,310 @@
+//! A bounded, sequential EBML index for complete WebM files. Cue offsets
+//! are never used to locate payloads. The AP decodes from the preceding
+//! coded key frame, including any hidden reference packets.
+mod ebml;
+#[cfg(test)]
+mod tests;
+mod tracks;
+mod vpx;
+
+use super::{
+    Error, Movie,
+    avi::{MAX_FRAME, MAX_FRAMES},
+    pcm::Sound,
+};
+use alloc::{borrow::Cow, sync::Arc, vec::Vec};
+use core::ops::Range;
+use ebml::{Block, Element};
+use tracks::{Tracks, replace};
+pub(super) use vpx::Cursor;
+
+const SECONDS: f64 = 600.;
+const MAX_AUDIO: usize = 32768;
+const MAX_PACKETS: usize = MAX_FRAMES * 2;
+const MAX_CLUSTER: usize = 4096;
+type Result<T> = core::result::Result<T, Error>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Codec {
+    Vp8,
+    Vp9,
+}
+
+pub(super) struct Config {
+    codec: Codec,
+    colors: Option<(bool, bool)>,
+    packets: Vec<Range<usize>>,
+    visible: Vec<usize>,
+    keys: Vec<usize>,
+    id: usize,
+}
+
+impl Config {
+    pub(super) fn name(&self) -> &'static str {
+        match self.codec {
+            Codec::Vp8 => "VP8",
+            Codec::Vp9 => "VP9",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Index {
+    packets: Vec<Range<usize>>,
+    keys: Vec<usize>,
+    visible: Vec<usize>,
+    timeline: Vec<f64>,
+    first: Option<u64>,
+    last: Option<u64>,
+    end: Option<u64>,
+    audio: Vec<(u64, Range<usize>)>,
+    padding: Option<u64>,
+}
+
+impl Index {
+    fn push(
+        &mut self,
+        source: &[u8],
+        tracks: &Tracks<'_>,
+        block: Block<'_>,
+        duration: Option<u64>,
+        padding: Option<u64>,
+    ) -> Result<()> {
+        if block.track == tracks.video.number {
+            if padding.is_some() || self.packets.len() >= MAX_PACKETS {
+                return Err(Error::Limit);
+            }
+            let span = block.video()?;
+            if span.len() > MAX_FRAME {
+                return Err(Error::Limit);
+            }
+            let (key, display) = vpx::inspect(&source[span.clone()], &tracks.video)?;
+            if key {
+                self.keys.push(self.packets.len());
+            }
+            if self.keys.is_empty() {
+                return Err(Error::Codec);
+            }
+            if display && block.flags & 8 == 0 {
+                if self.visible.len() >= MAX_FRAMES {
+                    return Err(Error::Limit);
+                }
+                let first = *self.first.get_or_insert(block.stamp);
+                let elapsed = block.stamp.checked_sub(first).ok_or(Error::Format)?;
+                if self.last.is_some_and(|n| n >= elapsed) || elapsed > 600_000_000_000 {
+                    return Err(Error::Format);
+                }
+                self.last = Some(elapsed);
+                self.end = duration.and_then(|d| elapsed.checked_add(d));
+                self.visible.push(self.packets.len());
+                self.timeline.push(elapsed as f64 * 1e-9);
+            }
+            self.packets.push(span);
+        } else if tracks
+            .audio
+            .as_ref()
+            .is_some_and(|t| t.number == block.track)
+        {
+            if self.padding.is_some() || self.audio.last().is_some_and(|(ts, _)| *ts > block.stamp)
+            {
+                return Err(Error::Format);
+            }
+            self.padding = padding.filter(|&ns| ns != 0);
+            block.audio(|r| {
+                if self.audio.len() >= MAX_AUDIO || r.len() > 8192 {
+                    return Err(Error::Limit);
+                }
+                self.audio.push((block.stamp, r));
+                Ok(())
+            })?;
+        } else {
+            return Err(Error::Format);
+        }
+        Ok(())
+    }
+
+    fn cluster(
+        &mut self,
+        source: &[u8],
+        tracks: &Tracks<'_>,
+        scale: u64,
+        cluster: Element,
+    ) -> Result<()> {
+        let mut time = None;
+        cluster.children(MAX_AUDIO + MAX_PACKETS + 128, |e| {
+            match e.id {
+                0xe7 => replace(&mut time, e.uint()?)?,
+                0xa3 => self.push(
+                    source,
+                    tracks,
+                    e.block(time.ok_or(Error::Format)?, scale)?,
+                    None,
+                    None,
+                )?,
+                0xa0 => {
+                    let (mut block, mut duration, mut padding) = (None, None, None);
+                    e.children(32, |sub| {
+                        match sub.id {
+                            0xa1 => replace(&mut block, sub)?,
+                            0x9b => replace(
+                                &mut duration,
+                                sub.uint()?.checked_mul(scale).ok_or(Error::Limit)?,
+                            )?,
+                            0x75a2 => replace(
+                                &mut padding,
+                                u64::try_from(sub.signed()?).map_err(|_| Error::Codec)?,
+                            )?,
+                            0x75a1 | 0xa2 => return Err(Error::Codec),
+                            _ => {}
+                        }
+                        Ok(())
+                    })?;
+                    let block = block
+                        .ok_or(Error::Format)?
+                        .block(time.ok_or(Error::Format)?, scale)?;
+                    self.push(source, tracks, block, duration, padding)?;
+                }
+                0xaf => return Err(Error::Codec),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        time.ok_or(Error::Format)?;
+        Ok(())
+    }
+
+    fn sound(&mut self, source: &[u8], tracks: &Tracks<'_>) -> Option<Sound> {
+        let setup = tracks.audio.as_ref()?;
+        let head = setup.setup;
+        if head.len() != 19
+            || &head[..8] != b"OpusHead"
+            || head[8] != 1
+            || usize::from(head[9]) != setup.channels
+            || head[18] != 0
+        {
+            return None;
+        }
+        let preskip = usize::from(u16::from_le_bytes([head[10], head[11]]));
+        let gain = i16::from_le_bytes([head[16], head[17]]);
+        let delay = setup
+            .delay
+            .unwrap_or((preskip as u64 * 1_000_000_000) / 48_000);
+        if delay > 1_000_000_000
+            || ((delay * 48_000 + 500_000_000) / 1_000_000_000).abs_diff(preskip as u64) > 1
+        {
+            return None;
+        }
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        {
+            let track = super::opus::Track::new(
+                source,
+                core::mem::take(&mut self.audio),
+                super::opus::Config {
+                    channels: setup.channels,
+                    preskip,
+                    first: self.first?,
+                    padding: self.padding.unwrap_or(0),
+                    gain,
+                },
+            )?;
+            Some(Sound::Opus(Arc::new(track)))
+        }
+        #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
+        {
+            let _ = (source, gain);
+            None
+        }
+    }
+}
+
+pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
+    let (mut header, mut segment) = (None, None);
+    Element::root(&source).children(16, |e| {
+        match e.id {
+            0x1a45dfa3 if segment.is_none() => replace(&mut header, tracks::doc(e)?)?,
+            0x18538067 if header.is_some() => replace(&mut segment, e)?,
+            _ => return Err(Error::Format),
+        }
+        Ok(())
+    })?;
+    let (mut info, mut tracks) = (None, None);
+    let mut clusters = Vec::new();
+    segment
+        .ok_or(Error::Format)?
+        .children(MAX_CLUSTER + 64, |e| {
+            match e.id {
+                0x1549a966 => replace(&mut info, tracks::timing(e)?)?,
+                0x1654ae6b => replace(&mut tracks, tracks::read(e)?)?,
+                0x1f43b675 if clusters.len() < MAX_CLUSTER => clusters.push(e),
+                0x114d9b74 | 0x1c53bb6b | 0x1254c367 | 0x1043a770 | 0x1941a469 => {}
+                _ => return Err(Error::Format),
+            }
+            Ok(())
+        })?;
+    let (scale, duration) = info.ok_or(Error::Format)?;
+    let tracks = tracks.ok_or(Error::Format)?;
+    let mut index = Index::default();
+    for c in clusters {
+        index.cluster(&source, &tracks, scale, c)?;
+    }
+    let n = index.visible.len();
+    let last = *index.timeline.last().ok_or(Error::Format)?;
+    let end = if let Some(end) = index.end {
+        end as f64 * 1e-9
+    } else if let Some(period) = tracks.video.period {
+        last + period as f64 * 1e-9
+    } else if let Some(total) = duration {
+        total - index.first.unwrap_or(0) as f64 * 1e-9
+    } else if n >= 2 {
+        last + (last - index.timeline[n - 2])
+    } else {
+        return Err(Error::Format);
+    };
+    let audio = index.sound(&source, &tracks);
+    // Millisecond time bases round the final video timestamp while
+    // CodecDelay and DiscardPadding retain exact sample precision.
+    // Use that boundary only when the two agree to within one tick.
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    let end = match &audio {
+        Some(Sound::Opus(track)) => {
+            let exact = track.frames() as f64 / 48_000.;
+            if exact > last && (exact - end).abs() <= scale.min(2_000_000) as f64 * 1e-9 {
+                exact
+            } else {
+                end
+            }
+        }
+        _ => end,
+    };
+    let fps = n as f64 / end;
+    if !(last < end && end <= SECONDS && (1.0..=60.1).contains(&fps)) {
+        return Err(Error::Limit);
+    }
+    index.timeline.push(end);
+    let (width, height) = tracks.video.size;
+    let frames = index
+        .visible
+        .iter()
+        .map(|&i| index.packets[i].clone())
+        .collect::<Vec<_>>();
+    let config = Config {
+        packets: index.packets,
+        visible: index.visible,
+        keys: index.keys,
+        codec: tracks.video.codec,
+        colors: tracks.video.colors,
+        id: super::decoded::identity(),
+    };
+    Ok(Movie {
+        data: Arc::new(source),
+        audio,
+        frames: frames.into(),
+        timeline: Some(index.timeline.into()),
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        avc: None,
+        webm: Some(Arc::new(config)),
+        fps,
+        width,
+        height,
+    })
+}

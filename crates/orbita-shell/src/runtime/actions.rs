@@ -29,6 +29,7 @@ const SETTINGS: &[&str] = &[
     "anim",
     "center",
     "developer",
+    "sensors",
 ];
 
 impl ShellEnvironment {

@@ -3,15 +3,15 @@
 One immutable source is selected before QEMU starts. The guest cannot
 supply a path, open a camera or request any other host operation.
 """
-from contextlib import ExitStack
 import os
 from pathlib import Path
-import secrets
-import socket
 import stat
 import struct
-import threading
-import time
+
+try:
+    from orbita_port import Channel
+except ModuleNotFoundError:
+    from scripts.orbita_port import Channel
 
 INPUT_LIMIT = 16 << 20
 FRAME_LIMIT = 512 << 10
@@ -153,69 +153,16 @@ def serve(port, images):
                 remaining = remaining[n:]
 
 
-class Camera:
-    """A single private socket on Unix or a QEMU duplex pipe on Windows."""
+class Camera(Channel):
+    """File-backed virtual camera on its own port."""
 
     def __init__(self, source):
         self.images = load(source)
-        self.worker = None
-        self.error = None
-        self.handles = ExitStack()
-        self.listener = None
+        super().__init__("camera", "cam", 3, PORT)
 
-    def arguments(self, work, bus):
-        if os.name == "nt":
-            self.name = "orbita-camera-" + secrets.token_hex(16)
-            backend = "pipe,id=cam,path=" + self.name
-        else:
-            self.listener = self.handles.enter_context(socket.socket(socket.AF_UNIX))
-            self.listener.bind(str(work / "camera.sock"))
-            self.listener.listen(1)
-            self.listener.settimeout(0.15)
-            backend = "socket,id=cam,path=camera.sock,server=off"
-        return ([] if bus else ["-device", "virtio-serial-pci,id=handset,max_ports=4"]) + [
-            "-chardev", backend,
-            "-device", f"virtserialport,bus=handset.0,nr=3,name={PORT},chardev=cam",
-        ]
-
-    def connect(self, process):
-        end = time.monotonic() + 15
-        while process.poll() is None and time.monotonic() < end:
-            if self.listener is not None:
-                try:
-                    conn = self.handles.enter_context(self.listener.accept()[0])
-                except socket.timeout:
-                    continue
-                self.listener.close()
-                conn.settimeout(None)
-                return self.handles.enter_context(conn.makefile("rwb", buffering=0))
-            try:
-                return self.handles.enter_context(open("\\\\.\\pipe\\" + self.name, "r+b", buffering=0))
-            except OSError as exc:
-                if getattr(exc, "winerror", None) not in (2, 231):
-                    raise
-                time.sleep(0.04)
-        raise TimeoutError("QEMU camera connection failed")
+    def serve(self, port):
+        serve(port, self.images)
 
     def start(self, process):
-        port = self.connect(process)
-
-        def worker():
-            try:
-                serve(port, self.images)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                pass
-            except (OSError, ValueError) as exc:
-                if process.poll() is None:
-                    self.error = exc
-
-        self.worker = threading.Thread(target=worker, daemon=True, name="Orbita virtual camera")
-        self.worker.start()
+        super().start(process)
         print(f"Camera connected, {len(self.images)} input frames", flush=True)
-
-    def close(self):
-        if self.worker is not None:
-            self.worker.join(timeout=3)
-        self.handles.close()
-        if self.error is not None:
-            raise self.error
