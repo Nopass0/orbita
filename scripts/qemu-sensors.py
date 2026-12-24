@@ -58,7 +58,11 @@ def tilt(phone, pose, angle):
 
 def side_controls(p, readings):
     # A right turn rotates logical (x,y) into tablet (479-y,x). Drag from
-    # the top right, then operate the actual modem from the fifth switch.
+    # the top right, then operate the upper-left radio tile in landscape.
+    # Test both the guest's physical scanout and the virtual modem.
+    flight = (299, 68, 367, 136)
+    cell = (299, 188, 367, 256)
+    colors = radio["colors"]
     p.swipe(466, 930, 131, 917)
     p.settle(2)
     rect = (44, 26, 340, 963)
@@ -68,19 +72,24 @@ def side_controls(p, readings):
         fraction(f, readings, (3, 200, 20, 930), 30) > 0.96 and
         sum(f[3 * (y * 480 + x) + 1] > 176
             for y in range(622, 670) for x in range(80, 115)) > 1000 and
+        colors(f, cell, 1, 0) > 1550 and
+        radio["contrast"](f, flight) > 90 and
         fraction(f, readings, rect, 30) > 0.45))
     for enabled in (True, False):
         start = len(p.log.read_text(errors="replace"))
-        p.tap(83, 409)
+        p.tap(479 - 147, 102)
         marker(p, "airplane=true" if enabled else "mode=4G", start)
         p.settle()
         with station.lock:
             assert station.airplane == enabled, "incorrect switch after rotating"
-        region = (62, 306, 106, 370)
+            assert ("AT+CFUN=4" if enabled else "AT+CFUN=1") in station.requested
         if enabled:
-            p.frame("side-flight", lambda f: fraction(f, controls, region, 24) > 0.24)
+            p.frame("side-flight", lambda f: colors(f, flight, 0, 1) > 1550
+                    and colors(f, cell, 1, 0) < 100)
         else:
-            p.frame("side-online", lambda f: fraction(f, controls, region, 24) < 0.05)
+            p.frame("side-online", lambda f: colors(f, cell, 1, 0) > 1550
+                    and colors(f, flight, 0, 1) < 100
+                    and fraction(f, controls, flight, 24) < 0.05)
     p.tap(402, 986)
     p.settle(2)
     p.frame("side-dismissed", lambda f: fraction(f, readings, (348, 90, 430, 450), 24) < 0.06)
