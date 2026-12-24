@@ -43,12 +43,14 @@ impl NetworkStack {
         self.fetch_with_scope(url, dns, Scope::Asset(group), None)
     }
 
-    /// Release the document's idle transports. In-flight tickets keep their
-    /// owner and their redirect policy, but cannot re-enter the pool later.
+    /// Release the document's idle transports, cached bodies and pending
+    /// cache hits. Active network tickets keep their owner and redirect
+    /// policy but cannot re-enter the cache or connection pool later.
     pub fn fetch_close_assets(&mut self, group: u64) {
         if group == 0 {
             return;
         }
+        self.forget_cached(group);
         for job in &mut self.fetch.jobs {
             if job.scope.group() == Some(group) {
                 job.scope = Scope::SameOrigin;

@@ -2,6 +2,7 @@
 //! a single TCP write and one bounded read. The kernel drives TCP separately.
 #[cfg(test)]
 mod cors_tests;
+mod cache;
 mod decode;
 mod encoding;
 mod request;
@@ -47,6 +48,10 @@ pub enum FetchProgress {
         status: u16,
         /// Raw Content-Type value or an empty string.
         content_type: String,
+        /// Content-Length exactly as declared on the wire, when present.
+        wire_length: Option<usize>,
+        /// Validated and CORS-exposed Content-Range, if any.
+        content_range: Option<orbita_web::ContentRange>,
         /// Body after transfer framing and content decompression.
         body: Vec<u8>,
     },
@@ -64,11 +69,13 @@ pub(super) struct Fetches {
     pub(super) udp: Vec<usize>,
     closing: Vec<(usize, u64)>,
     idle: Vec<persistent::Idle>,
+    cache: cache::Cache,
 }
 
 #[derive(Debug)]
 struct Ready {
     ticket: u64,
+    cached: Option<u64>,
     expires: u64,
     result: Result<FetchProgress, &'static str>,
 }
@@ -76,6 +83,7 @@ struct Ready {
 #[derive(Debug)]
 struct Job {
     ticket: u64,
+    permit: Option<cache::Permit>,
     url: Address,
     scope: Scope,
     dns: Option<(Ipv4Address, u16)>,
@@ -293,7 +301,11 @@ impl NetworkStack {
         }
         self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
         let ticket = self.fetch.next;
+        let mutating = post.is_some();
         self.begin_fetch(url, dns, ticket, 0, scope, post)?;
+        if mutating {
+            self.invalidate_representations();
+        }
         Ok(ticket)
     }
 
@@ -312,9 +324,17 @@ impl NetworkStack {
             return Err("Для HTTPS выберите сборку Orbita с SSE2");
         }
         let group = scope.group().filter(|_| hops == 0 && post.is_none());
+        let permit = self.cache_permit(group);
+        if permit.is_some()
+            && let Some(group) = group
+            && self.cached_asset(group, dns, &target.url, ticket)
+        {
+            return Ok(());
+        }
         if let Some(idle) = group.and_then(|id| self.take_idle(&target.url, id, dns)) {
             self.fetch.jobs.push(Job {
                 ticket,
+                permit,
                 expires: self.tcp_now.saturating_add(IDLE_MS),
                 endpoint: Endpoint::Tcp(idle.id),
                 port: target.url.port(),
@@ -340,7 +360,10 @@ impl NetworkStack {
         } else {
             None
         };
-        let request=if let Some(origin)=scope.cors(){
+        let request=if let Some(range)=scope.range() {
+            if post.is_some() { return Err(scope::DENIED); }
+            Wire::range(&target.url,range,scope.cors())
+        } else if let Some(origin)=scope.cors(){
             if post.is_some() { return Err(scope::DENIED); }
             Wire::anonymous(&target.url,origin)
         } else if group.is_some() {
@@ -348,7 +371,8 @@ impl NetworkStack {
         } else {
             Wire::new(&target.url,post)
         };
-        let decoder=Decoder::with_origin(scope.cors().cloned());
+        let mut decoder=Decoder::with_origin(scope.cors().cloned());
+        decoder.range=scope.range();
         let port = target.url.port();
         let endpoint = if let Some(address) = target.address {
             scope.destination(self,address)?;
@@ -363,6 +387,7 @@ impl NetworkStack {
         });
         self.fetch.jobs.push(Job {
             ticket,
+            permit,
             expires,
             endpoint,
             port,
@@ -506,6 +531,7 @@ impl NetworkStack {
         }
         self.fetch.ready.push(Ready {
             ticket,
+            cached: None,
             expires: self.tcp_now.saturating_add(60_000),
             result,
         });
@@ -583,9 +609,12 @@ impl NetworkStack {
                     self.fetch.jobs.push(job);
                     return Ok(FetchProgress::Receiving { received, total });
                 }
+                self.remember_asset(&job);
                 Ok(FetchProgress::Complete {
                     url: job.url.into_string(),
                     status: job.decoder.status,
+                    wire_length: job.decoder.total,
+                    content_range: job.decoder.content_range,
                     content_type: job.decoder.content_type,
                     body: job.decoder.body,
                 })

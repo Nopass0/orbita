@@ -3,6 +3,7 @@
 (() => {
     const video = document.getElementById("screenvideo");
     const paired = video.getAttribute("data-tracks") === "paired";
+    const ranged = video.getAttribute("data-tracks") === "ranged";
     const source = window.segments = new MediaSource();
     const url = URL.createObjectURL(source);
     const status = document.getElementById("status");
@@ -22,6 +23,28 @@
             buffer.appendBuffer(data);
         });
     }
+    async function interval(buffer, last) {
+        const edge = Number(video.getAttribute("data-edge"));
+        const total = Number(video.getAttribute("data-total"));
+        const start = last ? edge : 0;
+        const stop = last ? total : edge;
+        const range = last ? "bytes=" + start + "-" : "bytes=0-" + (stop - 1);
+        const response = await fetch("/reel.mp4", {headers: {Range: range}});
+        if (response.status !== 206 ||
+            response.headers.get("Content-Range") !== "bytes " + start + "-" + (stop - 1) + "/" + total ||
+            Number(response.headers.get("Content-Length")) !== stop - start) {
+            throw new Error("Expected a partial response");
+        }
+        let count = 0, bytes = 0;
+        for await (const chunk of response.body) {
+            bytes += chunk.length;
+            await append(buffer, chunk);
+            count++;
+        }
+        if (!response.bodyUsed || response.body.locked || bytes !== stop - start || (!last && count < 2)) {
+            throw new Error("Partial body");
+        }
+    }
     async function load() {
         URL.revokeObjectURL(url);
         const videoType = paired ? 'video/mp4; codecs="avc1.64000a"' :
@@ -32,7 +55,9 @@
         source.duration = 2;
         const picture = source.addSourceBuffer(videoType);
         const sound = paired ? source.addSourceBuffer(audioType) : null;
-        if (paired) {
+        if (ranged) {
+            await interval(picture, false);
+        } else if (paired) {
             const init = await Promise.all([read("/dash/init-0.m4s"), read("/dash/init-1.m4s")]);
             await Promise.all([append(picture, init[0]), append(sound, init[1])]);
             await append(picture, await read("/dash/part-0-1.m4s"));
@@ -51,7 +76,9 @@
             source.activeSourceBuffers.length !== (paired ? 2 : 1)) throw new Error("buffer");
         status.textContent = "First frames ready";
         await fetch("/studio-buffering");
-        if (paired) {
+        if (ranged) {
+            await interval(picture, true);
+        } else if (paired) {
             await append(picture, await read("/dash/part-0-2.m4s"));
             await append(sound, await read("/dash/part-1-3.m4s"));
         } else {
