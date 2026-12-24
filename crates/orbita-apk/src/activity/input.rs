@@ -1,5 +1,5 @@
-//! Plain text accepted by visible Android EditText controls. An edit only
-//! changes the named field. No listener or Android code runs on a keystroke.
+//! Plain text accepted by visible Android EditText controls. A registered
+//! TextWatcher receives only edits to its own field, with a shared budget.
 use super::*;
 
 /// Negotiated constraints for one Android EditText. Read-only labels and
@@ -62,6 +62,12 @@ impl Activity {
         }
         if view.text == text {
             return Ok(());
+        }
+        let field = self.state.object(view.object)?;
+        if field.watcher || field.kind == Node::Auto {
+            let mut next = self.state.clone();
+            next.change_text(&self.program, view.object, text, true)?;
+            return self.publish(next);
         }
         let value = self.state.capture(text)?;
         self.state.objects[view.object].text = value;

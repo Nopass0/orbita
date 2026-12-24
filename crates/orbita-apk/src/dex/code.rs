@@ -6,7 +6,7 @@ use alloc::vec;
 
 pub(super) struct Compiler<'a> {
     pub owner: usize,
-    pub screens: &'a alloc::collections::BTreeMap<usize, Screen>,
+    pub screens: &'a alloc::collections::BTreeMap<usize, usize>,
     pub methods: &'a [Ref],
     pub field_owners: &'a [usize],
     pub words: &'a [u8],
@@ -76,10 +76,8 @@ impl Compiler<'_> {
                 }
                 0x1c => {
                     let target = usize::from(take()?);
-                    if !self.screens.contains_key(&target) {
-                        return Err(Error::Framework);
-                    }
-                    Op::Class(a()?, target)
+                    let screen = self.screens.get(&target).ok_or(Error::Framework)?;
+                    Op::Class(a()?, *screen)
                 }
                 0x1f => {
                     let target = *self.types.get(usize::from(take()?)).ok_or(Bad)?;
@@ -107,7 +105,18 @@ impl Compiler<'_> {
                         Op::NewAdapter(a()?)
                     } else {
                         let class = Node::from_class(ty)?;
-                        if matches!(class, Node::Compound | Node::List) {
+                        if matches!(
+                            class,
+                            Node::Compound
+                                | Node::List
+                                | Node::Grid
+                                | Node::Auto
+                                | Node::Spinner
+                                | Node::Progress
+                                | Node::Radio
+                                | Node::RadioGroup
+                                | Node::ToggleButton
+                        ) {
                             return Err(Error::Framework);
                         }
                         Op::New(a()?, class)

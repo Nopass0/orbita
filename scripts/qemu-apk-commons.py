@@ -54,7 +54,11 @@ SAVED = "/home/user/Android/com.commonsware.android.list.apk"
 TITLE, BODY = (40, 128, 210, 156), (44, 168, 424, 912)
 
 
-def build(args, work):
+def build(args, work, *, files=FILES, url=ROOT, resources=None):
+    # Only one pinned, local, non-generated application source file.
+    entry, = (Path(name) for name in files if name.startswith("java/") and name.endswith(".java"))
+    package = entry.parent.relative_to("java")
+    compiled = work / package / entry.with_suffix(".class").name
     def run(*command):
         subprocess.run(command, cwd=work, check=True, timeout=150)
 
@@ -62,27 +66,34 @@ def build(args, work):
         release["materialize"](("", *info), work / name, args.tools / name, False)
     aapt = work / "aapt2"
     aapt.chmod(0o700)
-    for name, info in FILES.items():
+    for name, info in files.items():
         target = work / name
         target.parent.mkdir(exist_ok=True, parents=True)
         local = args.source / name if args.source else None
-        release["materialize"]((ROOT + name, *info), target, local, args.download)
+        release["materialize"]((url + name, *info), target, local, args.download)
 
     app, apk = work / "unsigned.apk", work / "List.apk"
     assets, keys = work / "res.zip", work / "keys.p12"
     sdk = work / "android.jar"
-    package = Path("com/commonsware/android/list")
+    platform = sdk
+    if resources is not None:
+        # Some upstream layouts use platform styles from API 21. Reference
+        # only the pinned resources. Class compilation still uses android.jar.
+        platform = work / "android-all.jar"
+        release["materialize"](("", 57_432_352,
+            "edced221f686f89ad592b3354bb7fbfeca8537268298cc0d8a2b0b62e740316a"),
+            platform, resources, False)
     run(aapt, "compile", "--dir", work / "res", "-o", assets)
-    run(aapt, "link", "--manifest", work / "AndroidManifest.xml", "-I", sdk, "--java", work,
+    run(aapt, "link", "--manifest", work / "AndroidManifest.xml", "-I", platform, "--java", work,
         "-o", app, assets)
     javac = (shutil.which("javac"),) if shutil.which("javac") else (
         "java", "-m", "jdk.compiler/com.sun.tools.javac.Main")
     run(*javac, "-proc:none", "-g:none", "-source", "8", "-target", "8", "-Xlint:-options",
-        "-cp", sdk, "-d", work, work / "java" / package / "ListViewDemo.java",
+        "-cp", sdk, "-d", work, work / entry,
         work / package / "R.java")
     run("java", "-XX:ActiveProcessorCount=1", "-Xmx192m", "-cp", work / "r8.jar",
         "com.android.tools.r8.D8", "--min-api", "14", "--lib", sdk, "--output", work,
-        work / package / "ListViewDemo.class")
+        compiled)
     with zipfile.ZipFile(app, "a") as archive:
         archive.writestr(zipfile.ZipInfo("classes.dex"), (work / "classes.dex").read_bytes(),
                          compress_type=zipfile.ZIP_DEFLATED)
@@ -92,7 +103,8 @@ def build(args, work):
     run("java", "-XX:ActiveProcessorCount=1", "-Xmx96m", "-cp", work / "apksig.jar",
         HERE.parent / "crates/orbita-apk/tests/counter/Sign.java", apk, keys, app, "--api14")
     with zipfile.ZipFile(apk) as archive:
-        for name in ["AndroidManifest.xml", "classes.dex", "resources.arsc", "res/layout/main.xml"]:
+        layouts = sorted(p for p in files if p.startswith("res/layout/"))
+        for name in ["AndroidManifest.xml", "classes.dex", "resources.arsc", *layouts]:
             print(name, hashlib.sha256(archive.read(name)).hexdigest())
     print("APK_COMMONS_BUILD_PASS", flush=True)
     return apk

@@ -12,6 +12,14 @@ use alloc::{string::String, vec::Vec};
 
 const CONTEXT: &str = "Landroid/content/Context;";
 const LIST_ACTIVITY: &str = "Landroid/app/ListActivity;";
+const AUTO: &str = "Landroid/widget/AutoCompleteTextView;";
+const SPINNER: &str = "Landroid/widget/Spinner;";
+const GRID: &str = "Landroid/widget/GridView;";
+const ITEM_HANDLER: &str = "(Landroid/widget/AdapterView;Landroid/view/View;IJ)V";
+const CHANGE_TEXT: &str = "(Ljava/lang/CharSequence;III)V";
+const WATCHER: &str = "Landroid/text/TextWatcher;";
+const SELECTION: &str = "Landroid/widget/AdapterView$OnItemSelectedListener;";
+const ITEM_CLICK: &str = "Landroid/widget/AdapterView$OnItemClickListener;";
 const LIST_VIEW: &str = "Landroid/widget/ListView;";
 const ADAPTER: &str = "Landroid/widget/ArrayAdapter;";
 const STRING_ARRAY: &str = "[Ljava/lang/String;";
@@ -24,6 +32,16 @@ const EDITABLE: &str = "Landroid/text/Editable;";
 const CHAR_SEQUENCE: &str = "Ljava/lang/CharSequence;";
 const BUTTON: &str = "Landroid/widget/Button;";
 const CHECKBOX: &str = "Landroid/widget/CheckBox;";
+const SEEK: &str = "Landroid/widget/SeekBar;";
+const PROGRESS: &str = "Landroid/widget/ProgressBar;";
+const SEEK_LISTENER: &str = "Landroid/widget/SeekBar$OnSeekBarChangeListener;";
+const TRACK_SEEK: &str = "(Landroid/widget/SeekBar;)V";
+const CHANGE_SEEK: &str = "(Landroid/widget/SeekBar;IZ)V";
+const RADIO: &str = "Landroid/widget/RadioButton;";
+const RADIO_GROUP: &str = "Landroid/widget/RadioGroup;";
+const RADIO_LISTENER: &str = "Landroid/widget/RadioGroup$OnCheckedChangeListener;";
+const CHANGE_RADIO: &str = "(Landroid/widget/RadioGroup;I)V";
+const TOGGLE_BUTTON: &str = "Landroid/widget/ToggleButton;";
 const SWITCH: &str = "Landroid/widget/Switch;";
 const COMPOUND: &str = "Landroid/widget/CompoundButton;";
 const CHECKED_LISTENER: &str = "Landroid/widget/CompoundButton$OnCheckedChangeListener;";
@@ -45,19 +63,39 @@ pub(super) enum Node {
     Button,
     CheckBox,
     Switch,
+    Radio,
+    RadioGroup,
+    ToggleButton,
+    Seek,
+    Progress,
     // Cast target only. The abstract base class cannot be instantiated.
     Compound,
     Column,
     Row,
     Scroll,
     List,
+    Auto,
+    Spinner,
+    Grid,
 }
 impl Node {
     pub(super) fn container(self) -> bool {
-        matches!(self, Self::Column | Self::Row | Self::Scroll | Self::List)
+        matches!(
+            self,
+            Self::Column | Self::Row | Self::Scroll | Self::List | Self::Grid | Self::RadioGroup
+        )
+    }
+    pub(super) fn editable(self) -> bool {
+        matches!(self, Self::Edit | Self::Auto)
+    }
+    pub(super) fn meter(self) -> bool {
+        matches!(self, Self::Seek | Self::Progress)
     }
     pub(super) fn checkable(self) -> bool {
-        matches!(self, Self::CheckBox | Self::Switch)
+        matches!(
+            self,
+            Self::CheckBox | Self::Switch | Self::Radio | Self::ToggleButton
+        )
     }
     fn from_class(s: &str) -> Result<Self> {
         match s {
@@ -65,10 +103,18 @@ impl Node {
             EDIT => Ok(Self::Edit),
             BUTTON => Ok(Self::Button),
             CHECKBOX => Ok(Self::CheckBox),
+            RADIO_GROUP => Ok(Self::RadioGroup),
+            RADIO => Ok(Self::Radio),
+            TOGGLE_BUTTON => Ok(Self::ToggleButton),
             SWITCH => Ok(Self::Switch),
+            SEEK => Ok(Self::Seek),
+            PROGRESS => Ok(Self::Progress),
             COMPOUND => Ok(Self::Compound),
             LAYOUT => Ok(Self::Column),
             SCROLL => Ok(Self::Scroll),
+            AUTO => Ok(Self::Auto),
+            SPINNER => Ok(Self::Spinner),
+            GRID => Ok(Self::Grid),
             LIST_VIEW => Ok(Self::List),
             _ => Err(Error::Framework),
         }
@@ -98,6 +144,11 @@ pub(super) enum Call {
     FilledArray,
     AdapterInit,
     SetAdapter,
+    BindAdapter(Node),
+    SetDropDown,
+    WatchText,
+    OnSelected,
+    OnItem,
     Format,
     Integer,
     ApplicationContext,
@@ -136,6 +187,16 @@ pub(super) enum Call {
     ContentEquals,
     SetTitle,
     SetListener,
+    SetSeekListener,
+    Progress,
+    Maximum,
+    SetProgress,
+    SetMaximum,
+    Increment,
+    SetRadioListener,
+    SelectedRadio,
+    CheckRadio,
+    ClearRadio,
     SetCheckedListener,
     Checked,
     SetChecked,
@@ -225,6 +286,11 @@ pub(super) struct Screen {
     pub change: Option<usize>,
     pub long_click: Option<usize>,
     pub list_click: Option<usize>,
+    pub watcher: Option<[usize; 3]>,
+    pub seek: Option<[usize; 3]>,
+    pub radio: Option<usize>,
+    pub selected: Option<usize>,
+    pub item_click: Option<usize>,
     pub list_activity: bool,
 }
 
@@ -270,6 +336,24 @@ impl Target {
             (ADAPTER, "<init>", "(Landroid/content/Context;I[Ljava/lang/Object;)V") => {
                 (AdapterInit, false)
             }
+            (ADAPTER, "setDropDownViewResource", "(I)V") => (SetDropDown, false),
+            (AUTO | GRID | LIST_VIEW, "setAdapter", "(Landroid/widget/ListAdapter;)V")
+            | (SPINNER, "setAdapter", "(Landroid/widget/SpinnerAdapter;)V") => {
+                (BindAdapter(Node::from_class(owner)?), false)
+            }
+            (AUTO | EDIT | TEXT, "addTextChangedListener", "(Landroid/text/TextWatcher;)V") => {
+                (WatchText, false)
+            }
+            (
+                SPINNER,
+                "setOnItemSelectedListener",
+                "(Landroid/widget/AdapterView$OnItemSelectedListener;)V",
+            ) => (OnSelected, false),
+            (
+                LIST_VIEW | GRID,
+                "setOnItemClickListener",
+                "(Landroid/widget/AdapterView$OnItemClickListener;)V",
+            ) => (OnItem, false),
             (_, "setListAdapter", "(Landroid/widget/ListAdapter;)V")
                 if own || owner == LIST_ACTIVITY =>
             {
@@ -329,7 +413,7 @@ impl Target {
             ) => (SetLongListener, false),
             (ACTIVITY | LIST_ACTIVITY, "onCreate", BUNDLE) => (BaseCreate, false),
             (
-                TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | LAYOUT,
+                TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | SEEK | LAYOUT,
                 "<init>",
                 "(Landroid/content/Context;)V",
             ) => (Construct(Node::from_class(owner)?), false),
@@ -349,24 +433,27 @@ impl Target {
                 (GetString, false)
             }
             (
-                TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH | VIEW | LAYOUT,
+                TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON
+                | SEEK | PROGRESS | VIEW | LAYOUT,
                 "getId",
                 "()I",
             ) => (GetId, false),
-            (TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH, "setText", "(I)V") => {
-                (TextResource, false)
-            }
             (
-                TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH,
+                TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,
+                "setText",
+                "(I)V",
+            ) => (TextResource, false),
+            (
+                TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,
                 "getText",
                 "()Ljava/lang/CharSequence;",
             )
-            | (EDIT, "getText", "()Landroid/text/Editable;") => (GetText, false),
-            (EDIT | TEXT, "setSingleLine", "()V" | "(Z)V") => (SingleLine, false),
-            (EDIT | TEXT, "setInputType", "(I)V") => (InputType, false),
-            (EDIT | TEXT, "setHint", "(Ljava/lang/CharSequence;)V") => (SetHint, false),
-            (EDIT | TEXT, "setHint", "(I)V") => (HintResource, false),
-            (EDIT | TEXT, "getHint", "()Ljava/lang/CharSequence;") => (GetHint, false),
+            | (EDIT | AUTO, "getText", "()Landroid/text/Editable;") => (GetText, false),
+            (EDIT | AUTO | TEXT, "setSingleLine", "()V" | "(Z)V") => (SingleLine, false),
+            (EDIT | AUTO | TEXT, "setInputType", "(I)V") => (InputType, false),
+            (EDIT | AUTO | TEXT, "setHint", "(Ljava/lang/CharSequence;)V") => (SetHint, false),
+            (EDIT | AUTO | TEXT, "setHint", "(I)V") => (HintResource, false),
+            (EDIT | AUTO | TEXT, "getHint", "()Ljava/lang/CharSequence;") => (GetHint, false),
             (
                 STRING | EDITABLE | CHAR_SEQUENCE | "Ljava/lang/Object;",
                 "toString",
@@ -381,34 +468,66 @@ impl Target {
             (LAYOUT, "setOrientation", "(I)V") => (SetOrientation, false),
             (LAYOUT | "Landroid/view/ViewGroup;", "addView", ONE_VIEW) => (AddView, false),
             (
-                TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH,
+                TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,
                 "setText",
                 "(Ljava/lang/CharSequence;)V",
             ) => (SetText, false),
-            (TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH, "setTextSize", "(F)V") => {
-                (SetSize, false)
-            }
             (
-                TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH | LAYOUT | VIEW,
+                TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,
+                "setTextSize",
+                "(F)V",
+            ) => (SetSize, false),
+            (
+                TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON
+                | LAYOUT | VIEW,
                 "setPadding",
                 "(IIII)V",
             ) => (SetPadding, false),
-            (TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH, "setGravity", "(I)V") => {
-                (SetGravity, false)
-            }
-            (TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH | VIEW, "setEnabled", "(Z)V") => {
-                (SetEnabled, false)
-            }
             (
-                TEXT | BUTTON | VIEW | COMPOUND | CHECKBOX | SWITCH,
+                TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,
+                "setGravity",
+                "(I)V",
+            ) => (SetGravity, false),
+            (
+                TEXT | BUTTON | EDIT | AUTO | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON
+                | SEEK | PROGRESS | VIEW,
+                "setEnabled",
+                "(Z)V",
+            ) => (SetEnabled, false),
+            (
+                TEXT | BUTTON | VIEW | COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,
                 "setOnClickListener",
                 "(Landroid/view/View$OnClickListener;)V",
             ) => (SetListener, false),
-            (COMPOUND | CHECKBOX | SWITCH, "isChecked", "()Z") => (Checked, false),
-            (COMPOUND | CHECKBOX | SWITCH, "setChecked", "(Z)V") => (SetChecked, false),
-            (COMPOUND | CHECKBOX | SWITCH, "toggle", "()V") => (Toggle, false),
+            (RADIO_GROUP, "getCheckedRadioButtonId", "()I") => (SelectedRadio, false),
+            (RADIO_GROUP, "check", "(I)V") => (CheckRadio, false),
+            (RADIO_GROUP, "clearCheck", "()V") => (ClearRadio, false),
             (
-                COMPOUND | CHECKBOX | SWITCH,
+                RADIO_GROUP,
+                "setOnCheckedChangeListener",
+                "(Landroid/widget/RadioGroup$OnCheckedChangeListener;)V",
+            ) => (SetRadioListener, false),
+            (SEEK | PROGRESS, "getProgress", "()I") => (Progress, false),
+            (SEEK | PROGRESS, "getMax", "()I") => (Maximum, false),
+            (SEEK | PROGRESS, "setProgress", "(I)V") => (SetProgress, false),
+            (SEEK | PROGRESS, "setMax", "(I)V") => (SetMaximum, false),
+            (SEEK | PROGRESS, "incrementProgressBy", "(I)V") => (Increment, false),
+            (
+                SEEK,
+                "setOnSeekBarChangeListener",
+                "(Landroid/widget/SeekBar$OnSeekBarChangeListener;)V",
+            ) => (SetSeekListener, false),
+            (COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON, "isChecked", "()Z") => {
+                (Checked, false)
+            }
+            (COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON, "setChecked", "(Z)V") => {
+                (SetChecked, false)
+            }
+            (COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON, "toggle", "()V") => {
+                (Toggle, false)
+            }
+            (
+                COMPOUND | CHECKBOX | SWITCH | RADIO | TOGGLE_BUTTON,
                 "setOnCheckedChangeListener",
                 "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V",
             ) => (SetCheckedListener, false),
@@ -444,6 +563,9 @@ impl Target {
                     | IsSpace
                     | ContentEquals
                     | Checked
+                    | SelectedRadio
+                    | Progress
+                    | Maximum
             ),
         })
     }

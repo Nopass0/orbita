@@ -1,6 +1,7 @@
 //! Android ResTable (resources.arsc), one 0x7f package with dense
 //! type tables and optional translations. Sizes and offsets are relative to their chunk.
 use super::*;
+mod icon;
 use locale::{Locale, MAX_VARIANTS};
 use xml::{pool, short, word};
 
@@ -9,6 +10,7 @@ pub(super) struct Table {
     pub res: Resources,
     pub ids: BTreeSet<u32>,
     pub paths: BTreeMap<u32, String>,
+    pub icon: Option<(u16, String)>,
 }
 
 struct Chunk<'a> {
@@ -36,7 +38,7 @@ fn strings(rest: &mut &[u8]) -> Result<Vec<String>> {
     pool(chunk.bytes, chunk.header)
 }
 
-pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
+pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Result<Table> {
     let root = take(&mut bytes, 2)?;
     if !bytes.is_empty() || root.header != 12 {
         return Err(Bad);
@@ -133,6 +135,17 @@ pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
                 }
                 if ignored.len() > MAX_VARIANTS {
                     return Err(Error::Limit);
+                }
+                // An optional density-specific app icon never becomes a
+                // layout or resolves anything outside this ZIP directory.
+                if let Some(wanted) = icon_id
+                    && matches!(kind.as_str(), "mipmap" | "drawable")
+                    && wanted >> 16 == 0x7f00 | u32::from(id)
+                    && let Some((distance, path)) =
+                        icon::png(raw, h, start, wanted as u16, configuration, &values, kind)
+                    && table.icon.as_ref().is_none_or(|(best, _)| distance < *best)
+                {
+                    table.icon = Some((distance, String::from(path)));
                 }
                 if !rest.starts_with(&0x201u16.to_le_bytes()) {
                     break;

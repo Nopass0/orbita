@@ -1,5 +1,6 @@
 mod arrays;
 mod classes;
+mod link;
 use super::*;
 use Error::Dex as Bad;
 use alloc::{collections::BTreeMap, format};
@@ -101,10 +102,10 @@ impl<'a> File<'a> {
         }
         String::from_utf16(&chars).map_err(|_| Bad)
     }
-    fn check(&self) -> Result<()> {
+    fn check(&self, budget: &mut link::Budget) -> Result<()> {
         let bytes = self.0;
         if bytes.len() < 112
-            || bytes.len() > 4 * 1024 * 1024
+            || bytes.len() > crate::DEX_LIMIT
             || !bytes.starts_with(b"dex\n")
             || self.word(32)? != bytes.len()
             || self.word(36)? != 112
@@ -132,14 +133,8 @@ impl<'a> File<'a> {
             return Err(Error::Version);
         }
         let mut end = 112;
-        for (pos, width, limit) in [
-            (56, 4, 2048),
-            (64, 4, 512),
-            (72, 12, 512),
-            (80, 8, 128),
-            (88, 8, 512),
-            (96, 32, classes::MAX_CLASSES),
-        ] {
+        for (i, (pos, width, limit)) in link::SECTIONS.into_iter().enumerate() {
+            budget.charge(i, self.word(pos)?)?;
             let mut r = self.section(pos, width, limit)?;
             if let Some(start) = r.next() {
                 if start < end {
@@ -161,24 +156,84 @@ struct Body {
     access: usize,
 }
 
+struct Tables<'a> {
+    d: File<'a>,
+    strings: Vec<String>,
+    types: Vec<usize>,
+    protos: Vec<Proto>,
+    methods: Vec<Ref>,
+}
+
 impl Program {
-    pub(crate) fn parse(bytes: &[u8], launcher: &str, activities: &[String]) -> Result<Self> {
+    pub(crate) fn parse(files: &[Vec<u8>], launcher: &str, activities: &[String]) -> Result<Self> {
+        if !(1..=crate::DEX_NAMES.len()).contains(&files.len()) {
+            return Err(Error::Multidex);
+        }
+        let mut budget = link::Budget::default();
+        let mut tables = Vec::with_capacity(files.len());
+        let mut symbols = Vec::with_capacity(files.len());
+        let mut remaining = crate::DEX_LIMIT;
+        for bytes in files {
+            remaining = remaining.checked_sub(bytes.len()).ok_or(Error::Limit)?;
+            let (unit, syms) = Tables::read(bytes, launcher, activities, &mut budget)?;
+            tables.push(unit);
+            symbols.push(syms);
+        }
+        let mut links = link::Links::default();
+        for (unit, syms) in tables.iter().zip(&symbols) {
+            links.declare(unit, syms)?;
+        }
+        let mut out = Self {
+            arrays: Vec::new(),
+            entry: usize::MAX,
+            screens: BTreeMap::new(),
+            persistent: false,
+            strings: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            resources: Default::default(),
+        };
+        let mut string_base = 0;
+        for (unit, syms) in tables.iter().zip(symbols) {
+            unit.compile(syms, &links, &mut out, string_base, &mut budget)?;
+            string_base += unit.strings.len();
+        }
+        if out.entry == usize::MAX {
+            return Err(Error::Launcher);
+        }
+        drop(links);
+        out.strings.reserve_exact(string_base);
+        for unit in tables {
+            out.strings.extend(unit.strings);
+        }
+        Ok(out)
+    }
+}
+
+impl<'a> Tables<'a> {
+    fn read(
+        bytes: &'a [u8],
+        launcher: &str,
+        activities: &[String],
+        budget: &mut link::Budget,
+    ) -> Result<(Self, classes::Symbols)> {
         let d = File(bytes);
-        d.check()?;
+        d.check(budget)?;
         let mut strings = Vec::new();
-        let mut total = 0;
         for p in d.section(56, 4, 2048)? {
             let s = d.string(d.word(p)?)?;
-            total += s.len();
-            if total > 256 * 1024 {
+            budget.text += s.len();
+            if budget.text > 256 * 1024 {
                 return Err(Error::Limit);
             }
             strings.push(s);
         }
         let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
         let mut types = Vec::new();
+        let mut indices = Vec::new();
         for p in d.section(64, 4, 512)? {
-            let descriptor = string(d.word(p)?)?;
+            let index = d.word(p)?;
+            let descriptor = string(index)?;
             if descriptor.is_empty()
                 || descriptor.len() > 256
                 || descriptor.chars().any(char::is_control)
@@ -186,6 +241,7 @@ impl Program {
                 return Err(Bad);
             }
             types.push(descriptor);
+            indices.push(index);
         }
         let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let mut protos = Vec::new();
@@ -213,10 +269,10 @@ impl Program {
             }
             descriptor.push(')');
             descriptor.push_str(result);
-            // The only 64-bit value accepted is ListActivity's row ID.
+            // Only a row ID may occupy two registers in UI callbacks.
             // The callback is dispatched by the UI. No wide arithmetic.
             if wide {
-                if descriptor != LIST_HANDLER {
+                if !matches!(descriptor.as_str(), LIST_HANDLER | ITEM_HANDLER) {
                     return Err(Error::Version);
                 }
                 count += 1;
@@ -242,19 +298,74 @@ impl Program {
             methods.push(m);
         }
 
+        let symbols = classes::read(&d, launcher, activities, &strings, &types, &methods)?;
+        Ok((
+            Self {
+                d,
+                strings,
+                types: indices,
+                protos,
+                methods,
+            },
+            symbols,
+        ))
+    }
+
+    fn compile(
+        &self,
+        symbols: classes::Symbols,
+        links: &link::Links<'_>,
+        out: &mut Program,
+        string_base: usize,
+        budget: &mut link::Budget,
+    ) -> Result<()> {
+        let Self {
+            d,
+            strings,
+            types: indices,
+            protos,
+            methods,
+        } = self;
+        let types: Vec<_> = indices.iter().map(|&i| strings[i].as_str()).collect();
+        let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
+        let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let classes::Symbols {
             owner,
             mut fields,
             mut bodies,
             mut screens,
             field_owners,
-        } = classes::read(&d, launcher, activities, &strings, &types, &methods)?;
+        } = symbols;
+        let screen_ids: BTreeMap<usize, usize> = types
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| links.screens.get(*name).map(|&id| (i, id)))
+            .collect();
+        if owner != usize::MAX {
+            out.entry = screen_ids[&owner];
+        }
+        let method_base = out.methods.len();
+        let bases = link::Bases {
+            fields: out.fields.len() as u16,
+            strings: string_base as u16,
+            arrays: out.arrays.len() as u8,
+        };
         let mut targets = Vec::new();
         let mut clinit = None;
         for (i, m) in methods.iter().enumerate() {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
             let Some(body) = bodies.get(&i) else {
+                let key = (class(m.class)?, name, proto.descriptor.as_str());
+                if let Some(&id) = links.helpers.get(&key) {
+                    targets.push(Target {
+                        call: Call::Local(id),
+                        argc: proto.count,
+                        is_static: true,
+                        returns: !proto.descriptor.ends_with(")V"),
+                    });
+                    continue;
+                }
                 targets.push(Target::framework(
                     class(m.class)?,
                     screens.contains_key(&m.class),
@@ -269,8 +380,13 @@ impl Program {
             let list_handler = handler.as_ref().is_some_and(|h| h.list)
                 && name == "onListItemClick"
                 && proto.descriptor == LIST_HANDLER;
+            let item_handler = proto.descriptor == ITEM_HANDLER
+                && handler.as_ref().is_some_and(|h| {
+                    h.has_selected && name == "onItemSelected"
+                        || h.has_item && name == "onItemClick"
+                });
             let static_literals = name == "<clinit>";
-            if (argc > 5 && !list_handler)
+            if (argc > 5 && !list_handler && !item_handler)
                 || (static_literals
                     && (handler.is_none()
                         || !is_static
@@ -283,13 +399,27 @@ impl Program {
                 ("<init>", "()V") => Some(&mut h.init),
                 ("onCreate", BUNDLE) => Some(&mut h.create),
                 _ if list_handler => Some(&mut h.list_click),
+                ("onItemClick", ITEM_HANDLER) if h.has_item => Some(&mut h.item_click),
+                ("onItemSelected", ITEM_HANDLER) if h.has_selected => Some(&mut h.selected),
+                ("onNothingSelected", "(Landroid/widget/AdapterView;)V") if h.has_selected => {
+                    Some(&mut h.nothing)
+                }
+                ("onCheckedChanged", CHANGE_RADIO) if h.has_radio => Some(&mut h.radio),
+                ("onStartTrackingTouch", TRACK_SEEK) if h.has_seek => Some(&mut h.seek[0]),
+                ("onProgressChanged", CHANGE_SEEK) if h.has_seek => Some(&mut h.seek[1]),
+                ("onStopTrackingTouch", TRACK_SEEK) if h.has_seek => Some(&mut h.seek[2]),
+                ("beforeTextChanged", CHANGE_TEXT) if h.has_watcher => Some(&mut h.watcher[0]),
+                ("onTextChanged", CHANGE_TEXT) if h.has_watcher => Some(&mut h.watcher[1]),
+                ("afterTextChanged", "(Landroid/text/Editable;)V") if h.has_watcher => {
+                    Some(&mut h.watcher[2])
+                }
                 ("onClick", ONE_VIEW) if h.has_click => Some(&mut h.click),
                 ("onCheckedChanged", ONE_CHANGE) if h.has_change => Some(&mut h.change),
                 ("onLongClick", "(Landroid/view/View;)Z") if h.has_long => Some(&mut h.long_click),
                 _ => None,
             });
             if let Some(role) = special
-                && (is_static || role.replace(i).is_some())
+                && (is_static || role.replace(method_base + i).is_some())
             {
                 return Err(Bad);
             }
@@ -297,7 +427,7 @@ impl Program {
                 call: if static_literals {
                     Call::Initializer
                 } else {
-                    Call::Local(i)
+                    Call::Local(method_base + i)
                 },
                 argc,
                 is_static,
@@ -306,10 +436,9 @@ impl Program {
         }
         let screens = screens
             .into_iter()
-            .map(|(id, h)| Ok((id, h.resolve()?)))
+            .map(|(id, h)| Ok((screen_ids[&id], h.resolve()?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
         let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
-        let mut total_words = 0usize;
         let mut arrays = Vec::new();
         let literals = clinit.and_then(|k| bodies.remove_entry(&k));
         for (i, body) in literals.into_iter().chain(bodies) {
@@ -324,30 +453,31 @@ impl Program {
             if params != usize::from(targets[i].argc) || params > registers || count == 0 {
                 return Err(Bad);
             }
-            total_words = total_words.checked_add(count).ok_or(Error::Limit)?;
-            if total_words > 32768 {
+            budget.words = budget.words.checked_add(count).ok_or(Error::Limit)?;
+            if budget.words > 32768 {
                 return Err(Error::Limit);
             }
             let code = d.at(p + 16, count * 2)?;
             if clinit == Some(i) {
-                arrays = arrays::decode(code, registers, &types, &strings, &mut fields)?;
+                arrays = arrays::decode(code, registers, &types, strings, &mut fields)?;
                 continue;
             }
-            let ops = code::Compiler {
+            let mut ops = code::Compiler {
                 owner: methods[i].class,
-                methods: &methods,
+                methods,
                 field_owners: &field_owners,
-                screens: &screens,
+                screens: &screen_ids,
                 words: code,
                 registers: registers as u8,
                 outs: outs as u8,
                 types: &types,
                 targets: &targets,
                 fields: &fields,
-                strings: &strings,
+                strings,
                 returns: targets[i].returns,
             }
             .compile()?;
+            bases.relocate(&mut ops);
             compiled[i] = Some(Method {
                 registers: registers as u8,
                 params: params as u8,
@@ -357,17 +487,24 @@ impl Program {
         if fields.contains(&Field::Strings(None)) {
             return Err(Error::Framework);
         }
-        Ok(Self {
-            arrays,
-            entry: owner,
-            screens,
-            persistent: targets
-                .iter()
-                .any(|t| matches!(t.call, Call::Preferences(_))),
-            strings,
-            fields,
-            methods: compiled,
-            resources: Default::default(),
-        })
+        if out.arrays.len() + arrays.len() > 4 {
+            return Err(Error::Limit);
+        }
+        for field in &mut fields {
+            if let Field::Strings(Some(slot)) = field {
+                *slot += bases.arrays;
+            }
+        }
+        for text in arrays.iter_mut().flatten() {
+            *text += bases.strings;
+        }
+        out.persistent |= targets
+            .iter()
+            .any(|t| matches!(t.call, Call::Preferences(_)));
+        out.arrays.extend(arrays);
+        out.screens.extend(screens);
+        out.fields.extend(fields);
+        out.methods.extend(compiled);
+        Ok(())
     }
 }

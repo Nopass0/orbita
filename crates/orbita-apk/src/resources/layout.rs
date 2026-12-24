@@ -13,7 +13,10 @@ pub(super) fn read(bytes: &[u8], res: &mut Resources, ids: &BTreeSet<u32>) -> Re
         stack: Vec::new(),
     };
     xml::walk(bytes, &mut tree)?;
-    if let Some(i) = tree.items.iter().position(|item| item.kind == Node::List)
+    if let Some(i) = tree
+        .items
+        .iter()
+        .position(|item| matches!(item.kind, Node::List | Node::Grid))
         && (i + 1 != tree.items.len()
             || (i > 0 && (tree.items[i].parent != Some(0) || tree.items[0].kind != Node::Column)))
     {
@@ -22,11 +25,33 @@ pub(super) fn read(bytes: &[u8], res: &mut Resources, ids: &BTreeSet<u32>) -> Re
     if tree.items.is_empty()
         || tree.items.iter().enumerate().any(|(index, item)| {
             item.kind.container()
-                && item.kind != Node::List
+                && !matches!(item.kind, Node::List | Node::Grid)
                 && !tree.items.iter().any(|child| child.parent == Some(index))
         })
     {
         return Err(Bad);
+    }
+    // A checkedButton reference must name a direct RadioButton in
+    // this group. IDs from another subtree cannot change its selection.
+    for group in 0..tree.items.len() {
+        if tree.items[group].kind != Node::RadioGroup {
+            continue;
+        }
+        let id = tree.items[group].radio_id;
+        let mut found = false;
+        for item in tree.items.iter_mut().filter(|i| i.parent == Some(group)) {
+            if item.id < 0 || item.kind != Node::Radio {
+                return Err(Bad);
+            }
+            item.checked |= id == item.id;
+            if item.checked && (found || id >= 0 && item.id != id) {
+                return Err(Bad);
+            }
+            found |= item.checked;
+        }
+        if id >= 0 && !found {
+            return Err(Bad);
+        }
     }
     Ok(tree.items)
 }
@@ -44,6 +69,18 @@ impl Visitor for Tree<'_> {
             return Err(Error::Limit);
         }
         let kind = match tag {
+            "GridView" | "android.widget.GridView" => Node::Grid,
+            "RadioButton" | "android.widget.RadioButton" => Node::Radio,
+            "RadioGroup" | "android.widget.RadioGroup"
+                if attrs.number("orientation").unwrap_or(1) == 1 =>
+            {
+                Node::RadioGroup
+            }
+            "ToggleButton" | "android.widget.ToggleButton" => Node::ToggleButton,
+            "SeekBar" | "android.widget.SeekBar" => Node::Seek,
+            "ProgressBar" | "android.widget.ProgressBar" => Node::Progress,
+            "Spinner" | "android.widget.Spinner" => Node::Spinner,
+            "AutoCompleteTextView" | "android.widget.AutoCompleteTextView" => Node::Auto,
             "ListView" | "android.widget.ListView" => Node::List,
             "ScrollView" | "android.widget.ScrollView" if depth == 0 => Node::Scroll,
             "TextView" | "android.widget.TextView" => Node::Text,
@@ -69,7 +106,8 @@ impl Visitor for Tree<'_> {
                 false
             }
             Some(Node::Column) if kind != Node::Scroll => false,
-            Some(Node::Row) if !kind.container() && kind != Node::Edit => {
+            Some(Node::RadioGroup) if kind == Node::Radio => false,
+            Some(Node::Row) if !kind.container() && !kind.editable() && kind != Node::Spinner => {
                 if self
                     .items
                     .iter()
@@ -98,10 +136,26 @@ impl Visitor for Tree<'_> {
             ) && !(kind == Node::Text
                 && matches!(
                     *name,
-                    "textAppearance" | "textColor" | "lineSpacingMultiplier"
+                    "textAppearance" | "textColor" | "lineSpacingMultiplier" | "ems"
                 ))
+                && !(row && *name == "layout_marginRight")
+                && !(kind.meter() && matches!(*name, "max" | "progress" | "indeterminate"))
+                && !(kind == Node::RadioGroup && *name == "checkedButton")
+                && !(kind == Node::ToggleButton && matches!(*name, "textOn" | "textOff"))
                 && !(kind.checkable() && *name == "checked")
-                && !(kind == Node::Edit
+                && !(kind == Node::Auto && *name == "completionThreshold")
+                && !(matches!(kind, Node::List | Node::Grid)
+                    && matches!(*name, "choiceMode" | "drawSelectorOnTop"))
+                && !(kind == Node::Grid
+                    && matches!(
+                        *name,
+                        "horizontalSpacing"
+                            | "verticalSpacing"
+                            | "stretchMode"
+                            | "columnWidth"
+                            | "numColumns"
+                    ))
+                && !(kind.editable()
                     && matches!(*name, "hint" | "singleLine" | "maxLength" | "inputType"))
         }) {
             return Err(Bad);
@@ -119,8 +173,14 @@ impl Visitor for Tree<'_> {
             None => -1,
             _ => return Err(Bad),
         };
-        // Only equal-weight horizontal cells and vertical rows are supported.
-        if row {
+        // A short labelled value (e.g. 2 ems before a SeekBar) consumes
+        // only its requested width. Remaining cells get equal weights.
+        let ems = match attrs.0.get("ems") {
+            None => 0,
+            Some(Value::Integer(n @ 1..=10)) if row && kind == Node::Text => *n as u8,
+            _ => return Err(Bad),
+        };
+        if row && ems == 0 {
             let weight = match attrs.0.get("layout_weight") {
                 Some(Value::Float(v)) => f32::from_bits(*v),
                 Some(Value::Integer(v)) => *v as f32,
@@ -151,9 +211,33 @@ impl Visitor for Tree<'_> {
         };
         let text = label("text")?;
         let hint = label("hint")?;
+        let off = label("textOff")?;
+        let on = label("textOn")?;
+        if kind == Node::ToggleButton && text.is_some() {
+            return Err(Bad);
+        }
+        let toggle = if kind == Node::ToggleButton {
+            Some([
+                match off {
+                    Some(v) => v,
+                    None => self.res.literal("OFF")?,
+                },
+                match on {
+                    Some(v) => v,
+                    None => self.res.literal("ON")?,
+                },
+            ])
+        } else {
+            None
+        };
+        let radio_id = match attrs.0.get("checkedButton") {
+            Some(Value::Reference(id)) if self.ids.contains(id) => *id as i32,
+            None => -1,
+            _ => return Err(Bad),
+        };
         // A one-line, non-secret field. Passwords and unsupported input
         // modes must never fall back to a visible plain text widget.
-        let max_units = if kind == Node::Edit {
+        let max_units = if kind.editable() {
             if !attrs.yes("singleLine")
                 || (attrs.0.contains_key("inputType") && attrs.number("inputType") != Some(1))
             {
@@ -198,14 +282,19 @@ impl Visitor for Tree<'_> {
         if !(1.0..=3.0).contains(&spacing) {
             return Err(Bad);
         }
-        let size = dimension(&attrs, "textSize", 2)?
+        let units = match attrs.0.get("textSize") {
+            Some(Value::Dimension(raw)) if raw & 0xcf == 1 => 1,
+            _ => 2,
+        };
+        let size = dimension(&attrs, "textSize", units)?
             .map(|v| v.clamp(10., 42.))
             .or(fallback);
         let padding = dimension(&attrs, "padding", 1)?
             .unwrap_or(0.)
             .clamp(0., 40.) as u16;
         if (kind.container() && (text.is_some() || size.is_some() || (depth > 0 && padding > 0)))
-            || (!matches!(kind, Node::Column | Node::Row) && attrs.0.contains_key("orientation"))
+            || (!matches!(kind, Node::Column | Node::Row | Node::RadioGroup)
+                && attrs.0.contains_key("orientation"))
         {
             return Err(Bad);
         }
@@ -220,6 +309,7 @@ impl Visitor for Tree<'_> {
             text,
             hint,
             max_units,
+            picker: picker(&attrs, kind)?,
             size,
             spacing,
             color,
@@ -230,7 +320,19 @@ impl Visitor for Tree<'_> {
                 Some(Value::Integer(value)) => *value != 0,
                 _ => return Err(Bad),
             },
-            padding: [padding; 4],
+            meter: meter(&attrs, kind)?,
+            ems,
+            radio_id,
+            toggle,
+            padding: [
+                padding,
+                padding,
+                padding
+                    + dimension(&attrs, "layout_marginRight", 1)?
+                        .unwrap_or(0.)
+                        .clamp(0., 40.) as u16,
+                padding,
+            ],
         });
         Ok(())
     }
@@ -254,4 +356,78 @@ fn dimension(attrs: &Attrs<'_>, name: &str, unit: u32) -> Result<Option<f32>> {
         None => Ok(None),
         _ => Err(Bad),
     }
+}
+
+// Match only the control's supported XML contract. In particular, a
+// multiple-choice list needs a multiple-choice Android item layout as well.
+fn meter(attrs: &Attrs<'_>, kind: Node) -> Result<super::Meter> {
+    let mut range = super::Meter::default();
+    if kind.meter() {
+        if !matches!(attrs.0.get("indeterminate"), None | Some(Value::Integer(0)))
+            || attrs.0.contains_key("text")
+            || attrs.0.contains_key("textSize")
+        {
+            return Err(Bad);
+        }
+        let number = |key, fallback| match attrs.0.get(key) {
+            None => Ok(fallback),
+            Some(Value::Integer(v)) => u16::try_from(*v).map_err(|_| Bad),
+            _ => Err(Bad),
+        };
+        range.maximum = number("max", 100)?;
+        range.value = number("progress", 0)?.min(range.maximum);
+    }
+    Ok(range)
+}
+
+fn picker(attrs: &Attrs<'_>, kind: Node) -> Result<Picker> {
+    let mut spec = Picker::default();
+    if matches!(kind, Node::List | Node::Grid) {
+        if !matches!(
+            attrs.0.get("drawSelectorOnTop"),
+            None | Some(Value::Integer(0))
+        ) {
+            return Err(Bad);
+        }
+        spec.choice = match attrs.0.get("choiceMode") {
+            None | Some(Value::Integer(0)) => Choice::Plain,
+            Some(Value::Integer(1)) if kind == Node::List => Choice::Single,
+            Some(Value::Integer(2)) if kind == Node::List => Choice::Multiple,
+            _ => return Err(Bad),
+        };
+    }
+    if kind == Node::Grid {
+        let gap = |name| -> Result<u8> {
+            let n = dimension(attrs, name, 1)?.unwrap_or(0.);
+            if n > 72. {
+                return Err(Bad);
+            }
+            Ok(n as u8)
+        };
+        spec.columns = match attrs.0.get("numColumns") {
+            Some(Value::Integer(0xffff_ffff)) => 0,
+            Some(Value::Integer(n @ 1..=6)) => *n as u8,
+            None => 1,
+            _ => return Err(Bad),
+        };
+        let width = dimension(attrs, "columnWidth", 1)?.unwrap_or(72.);
+        if !(40.0..=480.0).contains(&width)
+            || !matches!(attrs.0.get("stretchMode"), None | Some(Value::Integer(2)))
+        {
+            return Err(Bad);
+        }
+        spec.width = width as u16;
+        spec.row_gap = gap("verticalSpacing")?;
+        spec.gap = gap("horizontalSpacing")?;
+    }
+    if kind == Node::Auto {
+        spec.threshold = match attrs.0.get("completionThreshold") {
+            None => 2,
+            Some(Value::Integer(n)) if *n <= u32::from(crate::activity::MAX_UNITS) => {
+                (*n as u16).max(1)
+            }
+            _ => return Err(Bad),
+        };
+    }
+    Ok(spec)
 }

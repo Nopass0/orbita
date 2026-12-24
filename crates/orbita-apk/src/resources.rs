@@ -16,6 +16,41 @@ const MAX_LAYOUTS: usize = 8;
 const MAX_ENTRIES: usize = 256;
 pub(crate) const MAX_NODES: usize = 48;
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    #[default]
+    Plain,
+    Single,
+    Multiple,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Picker {
+    pub choice: Choice,
+    pub threshold: u16,
+    pub width: u16,
+    pub columns: u8,
+    pub row_gap: u8,
+    pub gap: u8,
+}
+
+/// Determinate progress. Integer scaling is bounded independently of the
+/// number of controls, and invalid XML never changes the native slider range.
+#[derive(Clone, Copy)]
+pub(crate) struct Meter {
+    pub value: u16,
+    pub maximum: u16,
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self {
+            value: 0,
+            maximum: 100,
+        }
+    }
+}
+
 /// A validated, parent-first, shallow hierarchy. Every index and literal
 /// belongs to this particular APK. Inflation doesn't touch the ZIP or VFS.
 pub(crate) struct Item {
@@ -25,6 +60,11 @@ pub(crate) struct Item {
     pub text: Option<u16>,
     pub hint: Option<u16>,
     pub max_units: u16,
+    pub picker: Picker,
+    pub meter: Meter,
+    pub ems: u8,
+    pub toggle: Option<[u16; 2]>,
+    pub radio_id: i32,
     pub size: Option<f32>,
     pub spacing: f32,
     pub color: Option<u32>,
@@ -60,7 +100,7 @@ impl Resources {
         let Some(raw) = zip.extract("resources.arsc", 256 * 1024)? else {
             return Ok(Self::default());
         };
-        let mut table = table::read(&raw, package).map_err(xml_error)?;
+        let mut table = table::read(&raw, package, None).map_err(xml_error)?;
         let mut total = 0;
         for (id, path) in table.paths {
             let bytes = zip.extract(&path, 64 * 1024)?.ok_or(Bad)?;
@@ -72,6 +112,22 @@ impl Resources {
             table.res.layouts.insert(id, items);
         }
         Ok(table.res)
+    }
+
+    pub(super) fn shortcut(
+        zip: &Archive<'_>,
+        package: &str,
+        icon: Option<u32>,
+    ) -> Result<(Self, Option<Vec<u8>>)> {
+        let Some(raw) = zip.extract("resources.arsc", 256 * 1024)? else {
+            return Ok((Self::default(), None));
+        };
+        let table = table::read(&raw, package, icon).map_err(xml_error)?;
+        let png = table
+            .icon
+            .and_then(|(_, path)| zip.extract(&path, 160 * 1024).ok().flatten())
+            .filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"));
+        Ok((table.res, png))
     }
 
     fn literal(&mut self, text: &str) -> Result<u16> {

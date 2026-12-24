@@ -17,7 +17,18 @@ pub(super) struct Symbols {
 pub(super) struct Handlers {
     pub has_click: bool,
     pub has_change: bool,
+    pub has_seek: bool,
+    pub has_radio: bool,
+    pub radio: Option<usize>,
+    pub seek: [Option<usize>; 3],
     pub has_long: bool,
+    pub has_watcher: bool,
+    pub has_selected: bool,
+    pub has_item: bool,
+    pub watcher: [Option<usize>; 3],
+    pub selected: Option<usize>,
+    pub nothing: Option<usize>,
+    pub item_click: Option<usize>,
     pub list: bool,
     pub init: Option<usize>,
     pub create: Option<usize>,
@@ -32,6 +43,12 @@ impl Handlers {
         if self.has_click != self.click.is_some()
             || self.has_change != self.change.is_some()
             || self.has_long != self.long_click.is_some()
+            || self.has_item != self.item_click.is_some()
+            || self.has_selected != self.selected.is_some()
+            || self.has_selected != self.nothing.is_some()
+            || self.has_radio != self.radio.is_some()
+            || self.seek.iter().any(|m| self.has_seek != m.is_some())
+            || self.watcher.iter().any(|m| self.has_watcher != m.is_some())
         {
             return Err(Error::Framework);
         }
@@ -43,6 +60,19 @@ impl Handlers {
             long_click: self.long_click,
             list_click: self.list_click,
             list_activity: self.list,
+            radio: self.radio,
+            seek: if let [Some(start), Some(progress), Some(stop)] = self.seek {
+                Some([start, progress, stop])
+            } else {
+                None
+            },
+            watcher: if let [Some(before), Some(changed), Some(after)] = self.watcher {
+                Some([before, changed, after])
+            } else {
+                None
+            },
+            selected: self.selected,
+            item_click: self.item_click,
         })
     }
 }
@@ -158,11 +188,16 @@ pub(super) fn read(
             d.data(interfaces, 4)?;
             let count = d.word(interfaces)?;
             let handler = symbols.screens.get_mut(&owner).ok_or(Error::Framework)?;
-            if !(1..=3).contains(&count) {
+            if !(1..=8).contains(&count) {
                 return Err(Error::Framework);
             }
             for i in 0..count {
                 match class(d.u16(interfaces + 4 + 2 * i)?)? {
+                    RADIO_LISTENER if !handler.has_radio => handler.has_radio = true,
+                    SEEK_LISTENER if !handler.has_seek => handler.has_seek = true,
+                    WATCHER if !handler.has_watcher => handler.has_watcher = true,
+                    SELECTION if !handler.has_selected => handler.has_selected = true,
+                    ITEM_CLICK if !handler.has_item => handler.has_item = true,
                     LISTENER if !handler.has_click => handler.has_click = true,
                     CHECKED_LISTENER if !handler.has_change => handler.has_change = true,
                     LONG_LISTENER if !handler.has_long => handler.has_long = true,
@@ -221,8 +256,9 @@ pub(super) fn read(
                     (false, "I" | "Z") => Field::Int,
                     (
                         false,
-                        TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | COMPOUND | LAYOUT | SCROLL
-                        | VIEW,
+                        TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | RADIO | RADIO_GROUP
+                        | TOGGLE_BUTTON | SEEK | PROGRESS | COMPOUND | LAYOUT | SCROLL | VIEW
+                        | LIST_VIEW | AUTO | SPINNER | GRID,
                     ) => Field::View,
                     (false, preferences::STORE) => Field::Preferences,
                     (false, STRING | CHAR_SEQUENCE) => Field::String,
@@ -255,9 +291,6 @@ pub(super) fn read(
                 }
             }
         }
-    }
-    if symbols.owner == usize::MAX {
-        return Err(Error::Launcher);
     }
     symbols.field_owners = fields.iter().map(|m| m.class).collect();
     symbols.fields = fields

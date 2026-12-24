@@ -1,6 +1,7 @@
 use super::*;
 mod basket;
 mod locale;
+mod multidex;
 
 const COUNTER: &[u8] = include_bytes!("../tests/counter/Counter.apk");
 
@@ -78,7 +79,7 @@ fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 #[test]
-fn native_and_split_dex_metadata_remain_readable_but_do_not_execute() {
+fn native_and_duplicate_dex_metadata_remain_readable_but_do_not_execute() {
     let (manifest, dex) = parts();
     let main = [
         ("AndroidManifest.xml", manifest.as_slice()),
@@ -287,6 +288,34 @@ mod stored {
         fs.replace_file_path(&dest, COUNTER).unwrap();
         storage::remove(&mut fs, &package).unwrap();
         assert_eq!(fs.read_file_path(path).unwrap(), b"later");
+    }
+
+    #[test]
+    fn shortcuts_follow_the_active_profile_manifest_identity_and_language() {
+        let mut fs = volume();
+        let id = "dev.orbita.words";
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        let pkg = Package::inspect(WORDS.to_vec()).unwrap();
+        assert!(storage::shortcut(&fs, id, "fr").is_err());
+        storage::install(&mut fs, &pkg).unwrap();
+        for (tag, title) in [("en-US", "Word count"), ("de", "Wortzahl"), ("ru", "Words")] {
+            let shortcut = storage::shortcut(&fs, id, tag).unwrap();
+            assert_eq!(shortcut.label, title);
+            assert!(shortcut.png.is_none());
+        }
+        assert!(storage::shortcut(&fs, "../words", "en").is_err());
+        fs.select_desktop_home(1001, [1; 16], false).unwrap();
+        assert!(storage::shortcut(&fs, id, "en").is_err());
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        let path = installed_path(id).unwrap();
+        fs.replace_file_path(&path, COUNTER).unwrap();
+        assert_eq!(storage::shortcut(&fs, id, "en").err(), Some(Error::Changed));
+        fs.remove_path(&path).unwrap();
+        fs.replace_file_path("/home/user/source.apk", WORDS)
+            .unwrap();
+        fs.create_symlink_path(&path, "/home/user/source.apk")
+            .unwrap();
+        assert!(storage::shortcut(&fs, id, "de").is_err());
     }
 
     #[test]

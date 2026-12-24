@@ -14,6 +14,7 @@ struct Context {
     activity: Option<String>,
     activity_label: Option<String>,
     activity_label_id: Option<u32>,
+    activity_icon: Option<u32>,
     main: bool,
     launcher: bool,
 }
@@ -69,6 +70,9 @@ impl Visitor for Context {
             (1, "manifest", "application") if !self.application => {
                 self.application = true;
                 self.disabled = !attrs.yes("enabled");
+                if let Some(Value::Reference(id)) = attrs.0.get("icon") {
+                    info.icon = Some(*id);
+                }
                 if let Some(Value::Reference(id)) = attrs.0.get("label") {
                     self.label = Some(*id);
                 }
@@ -103,6 +107,7 @@ impl Visitor for Context {
                 self.activity = None;
                 self.activity_label = None;
                 self.activity_label_id = None;
+                self.activity_icon = None;
                 if self.disabled || !attrs.yes("enabled") {
                     return Ok(());
                 }
@@ -126,6 +131,9 @@ impl Visitor for Context {
                             .filter(|s| visible(s, 96))
                             .map(String::from);
                     }
+                }
+                if let Some(Value::Reference(id)) = attrs.0.get("icon") {
+                    self.activity_icon = Some(*id);
                 }
                 self.activity = Some(class);
             }
@@ -153,6 +161,9 @@ impl Visitor for Context {
         {
             self.info.launcher = self.activity.clone();
             if self.info.launcher.is_some() {
+                if let Some(id) = self.activity_icon {
+                    self.info.icon = Some(id);
+                }
                 if let Some(id) = self.activity_label_id {
                     self.label = Some(id);
                 }

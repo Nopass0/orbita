@@ -44,6 +44,9 @@ impl Activity {
     /// Restore the previous Activity and its fields without invoking DEX.
     /// Returns false at the root, where the caller handles app dismissal.
     pub fn back(&mut self) -> Result<bool> {
+        if self.dismiss_picker()? {
+            return Ok(true);
+        }
         if self.history.is_empty() || self.closed {
             return Ok(false);
         }
@@ -146,6 +149,7 @@ impl State {
         };
         state.event(p, screen.init, &[Value::This])?;
         state.event(p, screen.create, &[Value::This, Value::Int(0)])?;
+        state.select_initial(p)?;
         // onCreate redirects would recursively consume budgets without input.
         if state.pending.is_some() {
             return Err(Bad);

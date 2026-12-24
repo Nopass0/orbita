@@ -23,6 +23,14 @@ use orbita_zip::Archive;
 
 /// Maximum input size before reading an APK into the desktop.
 pub const MAX_APK: usize = orbita_zip::MAX_ARCHIVE;
+/// A package shares all DEX resource budgets across its executable files.
+const DEX_LIMIT: usize = 4 * 1024 * 1024;
+const DEX_NAMES: [&str; 4] = [
+    "classes.dex",
+    "classes2.dex",
+    "classes3.dex",
+    "classes4.dex",
+];
 /// Installed APKs live under this alias within the current user's home.
 pub const DIRECTORY: &str = "/home/user/Android";
 /// Maximum number of installed packages listed in a profile.
@@ -67,7 +75,7 @@ pub enum Error {
     Resources,
     /// No supported MAIN and LAUNCHER activity.
     Launcher,
-    /// More than one DEX or no main executable DEX.
+    /// Missing, non-contiguous or excessive DEX files, or a duplicated class.
     Multidex,
     /// The APK includes native shared libraries.
     Native,
@@ -126,8 +134,8 @@ impl Error {
                 "No launchable Activity",
             ),
             Self::Multidex => (
-                "Требуется один classes.dex",
-                "Exactly one classes.dex is required",
+                "Нарушен порядок, лимит DEX или повторяются классы",
+                "Missing, extra or conflicting DEX files",
             ),
             Self::Native => (
                 "Нужны нативные библиотеки Android",
@@ -214,6 +222,9 @@ pub struct Info {
     /// Declarative manifest requirements outside the Activity runtime.
     /// Each component kind comes from a fixed allowlist of framework names.
     pub components: Vec<(&'static str, String)>,
+    /// Optional app icon resource referenced by the launcher or application.
+    /// Only local static PNG entries are eligible for menu presentation.
+    pub icon: Option<u32>,
     /// Requested permission identifiers. These are informational only.
     pub permissions: Vec<String>,
     /// Number of root classes*.dex entries.
@@ -302,21 +313,74 @@ impl Info {
         Ok((info, label))
     }
 
+    fn dex_names(&self, zip: &Archive<'_>) -> Result<&'static [&'static str]> {
+        // A package cannot hide code behind a non-canonical number, a gap
+        // or an extra executable past the first missing part.
+        let names = DEX_NAMES.get(..self.dex_files).ok_or(Error::Multidex)?;
+        if names.is_empty() || !names.iter().all(|&name| zip.names().any(|n| n == name)) {
+            return Err(Error::Multidex);
+        }
+        Ok(names)
+    }
+
     fn load(&self, zip: &Archive<'_>) -> Result<dex::Program> {
         if !self.abis.is_empty() {
             return Err(Error::Native);
         }
-        if self.dex_files != 1 {
-            return Err(Error::Multidex);
-        }
+        let names = self.dex_names(zip)?;
         if self.custom_application || !valid_id(&self.id) {
             return Err(Error::Framework);
         }
         let class = self.launcher.as_deref().ok_or(Error::Launcher)?;
-        let dex = zip
-            .extract("classes.dex", 4 * 1024 * 1024)?
-            .ok_or(Error::Multidex)?;
-        dex::Program::parse(&dex, class, &self.activities)
+        let mut remaining = DEX_LIMIT;
+        let mut files = Vec::with_capacity(names.len());
+        for &name in names {
+            let bytes = zip.extract(name, remaining)?.ok_or(Error::Multidex)?;
+            remaining -= bytes.len();
+            files.push(bytes);
+        }
+        dex::Program::parse(&files, class, &self.activities)
+    }
+}
+
+/// Menu metadata. This value has no program, paths, or execution capability.
+pub struct Shortcut {
+    /// Localized title from the reviewed APK. It is untrusted plain text.
+    pub label: String,
+    /// Optional complete PNG file. Always decode with dimensional limits.
+    pub png: Option<Vec<u8>>,
+}
+
+impl Shortcut {
+    /// Resolve a single installed shortcut without reading or executing DEX.
+    /// The manifest must match the installation selected by the profile.
+    pub fn inspect(bytes: &[u8], id: &str, language: &str) -> Result<Self> {
+        let archive = Archive::open(bytes)?;
+        let (mut info, label) = Info::read(&archive)?;
+        if !valid_id(id)
+            || id != info.id
+            || info.launcher.is_none()
+            || info.custom_application
+            || info.dex_names(&archive).is_err()
+            || !info.abis.is_empty()
+        {
+            return Err(Error::Changed);
+        }
+        let mut png = None;
+        if (info.icon.is_some() || label.is_some())
+            && let Ok((mut strings, image)) =
+                resources::Resources::shortcut(&archive, id, info.icon)
+        {
+            strings.select_language(language);
+            if let Some(id) = label {
+                info.resolve_label(id, &strings);
+            }
+            png = image;
+        }
+        Ok(Self {
+            label: info.label,
+            png,
+        })
     }
 }
 
