@@ -60,22 +60,25 @@ def exercise(qmp, serial, out):
 
     def expect(offset, pattern, description):
         regex = re.compile(pattern)
-        log = wait_for(serial, 45, lambda s: regex.search(s[offset:]), description)
+        try:
+            log = wait_for(serial, 45, lambda s: regex.search(s[offset:]), description)
+        except TimeoutError:
+            # Shell diagnostics and unsaved-document prompts are on the
+            # desktop, while serial only carries process lifecycle events.
+            shot("workspace-timeout")
+            raise
         match = regex.search(log[offset:])
         print(match.group(), flush=True)
         return match
 
     identities = {}
 
-    def launch(name, command=None):
+    def launch(name, command):
         offset = len(read_serial(serial))
-        if command is None:
-            keys("ctrl", "alt", "t")
-        else:
-            type_text(command)
-            keys("ret")
+        type_text(command)
+        keys("ret")
         match = expect(offset, rf"desktop: workspace {name} pid=(\d+) window=Some\((\d+)\)",
-                       f"{name} process and window after {command or 'Ctrl+Alt+T'}")
+                       f"{name} process and window after {command}")
         pid, window = map(int, match.groups())
         assert pid > 0 and all(pid != p and window != w for p, w in identities.values())
         identities[name] = (pid, window)
@@ -93,7 +96,15 @@ def exercise(qmp, serial, out):
     assert "boots=1 " in log, "use a fresh disposable disk"
     assert "pointer = virtio-tablet" in log, "Settings tabs require a virtio tablet"
     move(1480, 852)
-    launch("terminal")
+    # The shortcut opens the built-in console. Launch the package from it,
+    # verify the PID and window, then dismiss just the original console.
+    keys("ctrl", "alt", "t")
+    time.sleep(.9)
+    launch("terminal", "bg terminal")
+    keys("alt", "tab")
+    time.sleep(.4)
+    keys("alt", "f4")
+    time.sleep(.8)
     path = "/home/user/ws" + secrets.token_hex(4) + ".txt"
     print("guest test file", path, flush=True)
     type_text(f"write {path} seed")

@@ -60,6 +60,7 @@ impl EditorApp {
         let t = cx.ui.theme;
         let old_cursor = self.cur;
         let mut save_requested = false;
+        let mut close_requested = false;
 
         // Клавиатура.
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
@@ -76,6 +77,7 @@ impl EditorApp {
                 for k in input.keys.iter().filter(|k| k.down) {
                     match k.key {
                         Key::Char('s') if k.mods.ctrl => save_requested = true,
+                        Key::Char('w') if k.mods.ctrl && !k.mods.alt => close_requested = true,
                         Key::Char('a') if k.mods.ctrl => {
                             let last = self.lines.len() - 1;
                             self.anchor = Some((0, 0));
@@ -113,6 +115,11 @@ impl EditorApp {
         }
         if save_requested {
             self.save(cx, None);
+        }
+        if close_requested {
+            // The shell checks for unsaved changes after the whole input
+            // batch, including text that arrived just before the shortcut.
+            cx.requests.push(Request::CloseSelf);
         }
 
         let language = cx.settings.language;

@@ -680,7 +680,7 @@ impl Session {
                 return;
             }
         }
-        let out = cx_sys.exec_at(&mut self.cwd, trimmed);
+        let out = cx_sys.exec_session(&mut self.cwd, trimmed, settings);
         if out.clear {
             self.lines.clear();
         }

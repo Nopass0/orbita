@@ -52,6 +52,19 @@ fn command(d: &mut Desktop, text: &str) {
 }
 
 #[test]
+fn closing_a_workspace_terminal_preserves_the_launching_shell() {
+    let mut d = desktop();
+    let parent = d.focused;
+    let child = d.mount_workspace(9, "terminal", None).unwrap();
+    press(&mut d, None, "", false, false);
+    assert_eq!(d.focused, Some(child));
+    shortcut(&mut d, Key::Char('w'));
+    press(&mut d, None, "", false, false);
+    assert_eq!(d.focused, parent);
+    assert!(!d.windows.iter().any(|w| w.id == child && !w.closing));
+}
+
+#[test]
 fn closing_a_child_window_does_not_replay_ctrl_w_on_the_terminal() {
     let mut d = desktop();
     let term = d.focused;
