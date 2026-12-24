@@ -24,12 +24,13 @@ extern "efiapi" fn orbita_vm_boot_v1(cookie: u64) -> ! {
     ACTIVE.store(true, Ordering::Relaxed);
     orbita_platform::init_early_console();
     orbita_platform::log_line("Orbita OS: native VM direct entry");
+    let (width, height) = dimensions(input(DISPLAY));
     let info = FramebufferInfo {
         base: FRAME as *mut u8,
-        size_bytes: WIDTH * HEIGHT * 4,
-        width: WIDTH,
-        height: HEIGHT,
-        stride: WIDTH,
+        size_bytes: width * height * 4,
+        width,
+        height,
+        stride: width,
         bytes_per_pixel: 4,
         format: PixelFormat::Bgr,
     };
@@ -102,8 +103,13 @@ pub(crate) fn cpu_report() -> String {
         dst.copy_from_slice(&word.to_le_bytes());
     }
     let signature = core::arch::x86_64::__cpuid(1).eax;
+    let backend = match input(PROCESSOR) {
+        CPU_KVM => "kvm",
+        CPU_WHP => "whp",
+        _ => "software-x86_64",
+    };
     format!(
-        "guest CPUID vendor={} signature={signature:#010x} vcpus=1 backend=software-x86_64",
+        "guest CPUID vendor={} signature={signature:#010x} vcpus=1 backend={backend}",
         core::str::from_utf8(&vendor).unwrap_or("unknown")
     )
 }
@@ -137,8 +143,9 @@ pub(crate) fn triangle_test() -> Result<String, String> {
     core::sync::atomic::compiler_fence(Ordering::SeqCst);
     output(TRIANGLE, 1);
     core::sync::atomic::compiler_fence(Ordering::SeqCst);
+    let (width, height) = dimensions(input(DISPLAY));
     let result = RESULT_FRAME as *const u32;
-    let center = unsafe { result.add(HEIGHT / 2 * WIDTH + WIDTH / 2).read_volatile() };
+    let center = unsafe { result.add(height / 2 * width + width / 2).read_volatile() };
     let corner = unsafe { result.read_volatile() };
     if center != 0xff085a8f || corner != unsafe { (FRAME as *const u32).read_volatile() } {
         return Err(format!(

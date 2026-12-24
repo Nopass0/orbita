@@ -1550,6 +1550,7 @@ pub(crate) fn run(
     let mut dhcp6_logged = false;
     let mut logged_first = false;
     let mut vm_line = Vec::new();
+    let mut vm_pointer = None;
     let mut last_display_check = now();
     let mut pacer = orbita_ui::anim::FramePacer::default();
     let mut standby = raster::IdleWallpaper::default();
@@ -1754,7 +1755,16 @@ pub(crate) fn run(
         let layout_shortcut = desktop.settings.layout_shortcut;
         #[cfg(feature = "screenshot-notice-open-pilot")]
         let layout_shortcut = if viewer.active() { LayoutShortcut::Disabled } else { layout_shortcut };
-        let keyboard_input = pacer.poll_keyboard(input.time, || {
+        // The host reports ordered transitions. Consume at most one pointer
+        // transition per frame, rather than collapsing a tap into its release.
+        let vm_event = if crate::vm::active() {
+            if logged_first {
+                let locked = desktop.sign_in_active();
+                vm_console(&k, desktop.sys.as_mut(), &mut vm_line, locked);
+            }
+            orbita_proto::vm::Sample::decode(crate::vm::input(orbita_proto::vm::EVENT))
+        } else { None };
+        let mut keyboard_input = pacer.poll_keyboard(input.time, || {
             let Some(sc) = poll_ps2_data() else { return false };
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
             true
@@ -1765,8 +1775,28 @@ pub(crate) fn run(
         for &sc in &usb.keys {
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
         }
+        match vm_event {
+            Some(orbita_proto::vm::Sample::Key { scan, extended, down }) => {
+                let mut feed = |code| keys.feed(code, &mut input.keys, &mut input.text,
+                    &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
+                if extended { feed(0xe0); }
+                feed(scan | if down { 0 } else { 0x80 });
+                keyboard_input = true;
+            }
+            Some(orbita_proto::vm::Sample::Pointer { x, y, buttons, wheel }) => {
+                vm_pointer = Some((Vec2::new(
+                    (x as f32).min(width.saturating_sub(1) as f32) / scale,
+                    (y as f32).min(height.saturating_sub(1) as f32) / scale,
+                ), MouseButtons(buttons)));
+                input.wheel.y = -(wheel as f32) * 48.;
+            }
+            _ => {}
+        }
         input.mods = keys.mods.logical();
-        if !tablets.is_empty() {
+        if let Some((position, buttons)) = vm_pointer {
+            input.mouse = Some(position);
+            input.buttons = buttons;
+        } else if !tablets.is_empty() {
             // Consume at most one complete report across all queues in
             // a frame. An idle device cannot undo a click on another head.
             let mut state=None;
@@ -1923,7 +1953,11 @@ pub(crate) fn run(
                 }
                 crate::abi::warm_launch();
             }
-            core::hint::spin_loop();
+            if crate::vm::active() {
+                crate::vm::output(orbita_proto::vm::IDLE, 1);
+            } else {
+                core::hint::spin_loop();
+            }
             continue;
         }
         if let Some((line, _, _)) = completed.filter(|(_, id, status)| id.is_none() || *status != 0) {
@@ -2092,8 +2126,6 @@ pub(crate) fn run(
                 core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
                 crate::vm::output(orbita_proto::vm::PRESENT, 1);
             }
-            let locked = desktop.sign_in_active();
-            vm_console(&k, desktop.sys.as_mut(), &mut vm_line, locked);
         }
         let t2 = now();
         if pipeline.is_none() && updated { timings.presented(stamp, t2); }

@@ -4,22 +4,30 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Host-side VM planner, bounded disk and QEMU reference launcher"
+description = "Orbita VM direct x86-64, Vulkan display, disks and QEMU reference launcher"
 
 [dependencies]
 orbita-mobile = { path = "../../crates/orbita-mobile" }
 orbita-fs = { path = "../../crates/orbita-fs" }
 orbita-proto = { path = "../../crates/orbita-proto", optional = true }
 object = { version = "0.38", default-features = false, features = ["read_core", "pe", "std", "unaligned"], optional = true }
-unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_x86"], optional = true }
 time = { version = "0.3", optional = true }
 wgpu = { version = "26.0.1", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
 pollster = { version = "0.4", optional = true }
 winit = { version = "0.30", optional = true, default-features = false, features = ["rwh_06", "x11"] }
 
+# Only the explicit software profile needs a native C toolchain.
+unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_x86"], optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+kvm-bindings = { version = "0.14.2", optional = true }
+kvm-ioctls = { version = "0.25.1", optional = true }
+
 [features]
-machine = ["dep:unicorn-engine", "dep:object", "dep:time", "dep:wgpu", "dep:pollster", "dep:orbita-proto", "dep:libc"]
+machine = ["dep:object", "dep:time", "dep:wgpu", "dep:pollster", "dep:orbita-proto", "dep:libc", "dep:kvm-bindings", "dep:kvm-ioctls"]
 window = ["machine", "dep:winit"]
+
+software = ["machine", "dep:unicorn-engine"]

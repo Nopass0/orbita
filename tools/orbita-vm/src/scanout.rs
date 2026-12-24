@@ -1,21 +1,25 @@
 //! Persistent Vulkan graphics queue for guest scanout and triangle commands.
+#[cfg(test)]
 use orbita_proto::vm::{HEIGHT, WIDTH};
 use std::error::Error;
 use wgpu::*;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
-const PITCH: u32 = (WIDTH as u32 * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
-
+#[cfg_attr(feature = "window", derive(Clone))]
 pub(super) struct Scanout {
+    #[cfg(feature = "window")]
+    instance: Instance,
+    #[cfg(feature = "window")]
+    physical: Adapter,
+    pitch: u32,
     device: Device,
     queue: Queue,
     pub(super) adapter: String,
-    input: Texture,
+    scratch: Texture,
+    previous: Option<SubmissionIndex>,
     target: Texture,
     view: TextureView,
-    texture_binding: BindGroup,
-    desktop: RenderPipeline,
     triangle: RenderPipeline,
     vertices: Buffer,
     readback: Buffer,
@@ -23,7 +27,17 @@ pub(super) struct Scanout {
 }
 
 impl Scanout {
-    pub(super) fn new(require_gpu: bool) -> Result<Self> {
+    #[cfg(feature = "window")]
+    pub(crate) fn screen(&self) -> (Instance, Adapter, Device, Queue, Texture) {
+        (
+            self.instance.clone(),
+            self.physical.clone(),
+            self.device.clone(),
+            self.queue.clone(),
+            self.target.clone(),
+        )
+    }
+    pub(super) fn new(require_gpu: bool, width: u32, height: u32) -> Result<Self> {
         let instance = Instance::new(&InstanceDescriptor {
             backends: Backends::VULKAN,
             ..Default::default()
@@ -57,9 +71,10 @@ impl Scanout {
         );
         let (device, queue) =
             pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
+        let pitch = (width * 4).next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT);
         let extent = Extent3d {
-            width: WIDTH as u32,
-            height: HEIGHT as u32,
+            width,
+            height,
             depth_or_array_layers: 1,
         };
         let texture = |label, usage| {
@@ -74,15 +89,17 @@ impl Scanout {
                 view_formats: &[],
             })
         };
-        let input = texture(
-            "Guest framebuffer",
-            TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+        // The readback test is never bound to a window. On the desktop path
+        // BGRA already matches the Vulkan texture so no fullscreen pass is needed.
+        let scratch = texture(
+            "Guest geometry test",
+            TextureUsages::COPY_DST | TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT,
         );
         let target = texture(
             "Vulkan scanout",
-            TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            TextureUsages::COPY_DST | TextureUsages::COPY_SRC | TextureUsages::TEXTURE_BINDING,
         );
-        let view = target.create_view(&Default::default());
+        let view = scratch.create_view(&Default::default());
         let shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Orbita VM display"),
             source: ShaderSource::Wgsl(include_str!("scanout.wgsl").into()),
@@ -110,21 +127,12 @@ impl Scanout {
                 cache: None,
             })
         };
-        let desktop = pipeline("screen", "pixel", &[]);
         let layout = VertexBufferLayout {
             array_stride: 12,
             step_mode: VertexStepMode::Vertex,
             attributes: &vertex_attr_array![0 => Float32x2, 1 => Unorm8x4],
         };
         let triangle = pipeline("triangle", "color", &[layout]);
-        let texture_binding = device.create_bind_group(&BindGroupDescriptor {
-            label: None,
-            layout: &desktop.get_bind_group_layout(0),
-            entries: &[BindGroupEntry {
-                binding: 0,
-                resource: BindingResource::TextureView(&input.create_view(&Default::default())),
-            }],
-        });
         let vertices = device.create_buffer(&BufferDescriptor {
             label: None,
             size: 36,
@@ -133,19 +141,23 @@ impl Scanout {
         });
         let readback = device.create_buffer(&BufferDescriptor {
             label: None,
-            size: u64::from(PITCH) * HEIGHT as u64,
+            size: u64::from(pitch) * height as u64,
             mapped_at_creation: false,
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         });
         Ok(Self {
+            #[cfg(feature = "window")]
+            instance,
+            #[cfg(feature = "window")]
+            physical: adapter,
+            pitch,
             device,
             queue,
             adapter: name,
-            input,
+            scratch,
+            previous: None,
             target,
             view,
-            texture_binding,
-            desktop,
             triangle,
             vertices,
             readback,
@@ -154,68 +166,75 @@ impl Scanout {
     }
 
     pub(super) fn draw(
-        &self,
+        &mut self,
         pixels: &[u8],
         triangle: Option<&[u8; 36]>,
         readback: bool,
     ) -> Result<Option<Vec<u8>>> {
-        if pixels.len() != WIDTH * HEIGHT * 4 {
+        if pixels.len() != (self.extent.width * self.extent.height * 4) as usize {
             return Err("incorrect guest framebuffer length".into());
         }
+        let output = if triangle.is_some() {
+            &self.scratch
+        } else {
+            &self.target
+        };
         self.queue.write_texture(
-            self.input.as_image_copy(),
+            output.as_image_copy(),
             pixels,
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(WIDTH as u32 * 4),
+                bytes_per_row: Some(self.extent.width * 4),
                 rows_per_image: None,
             },
             self.extent,
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        if let Some(vertices) = triangle {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &self.view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: Operations {
-                        load: LoadOp::Clear(Color::BLACK),
+                        load: LoadOp::Load,
                         store: StoreOp::Store,
                     },
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.desktop);
-            pass.set_bind_group(0, &self.texture_binding, &[]);
+            self.queue.write_buffer(&self.vertices, 0, vertices);
+            pass.set_pipeline(&self.triangle);
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..3, 0..1);
-            if let Some(vertices) = triangle {
-                self.queue.write_buffer(&self.vertices, 0, vertices);
-                pass.set_pipeline(&self.triangle);
-                pass.set_vertex_buffer(0, self.vertices.slice(..));
-                pass.draw(0..3, 0..1);
-            }
         }
         if readback {
-            encoder.copy_texture_to_buffer(
-                self.target.as_image_copy(),
-                TexelCopyBufferInfo {
-                    buffer: &self.readback,
-                    layout: TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(PITCH),
-                        rows_per_image: None,
-                    },
-                },
-                self.extent,
-            );
+            return self.capture(encoder, output).map(Some);
         }
-        let submission = self.queue.submit([encoder.finish()]);
-        if !readback {
+        // Leave one submission in flight. Waiting on the *previous* frame
+        // bounds staging memory without serializing CPU and GPU every frame.
+        let submitted = self.queue.submit([encoder.finish()]);
+        if let Some(previous) = self.previous.replace(submitted) {
             self.device
-                .poll(PollType::WaitForSubmissionIndex(submission))?;
-            return Ok(None);
+                .poll(PollType::WaitForSubmissionIndex(previous))?;
         }
+        Ok(None)
+    }
+
+    fn capture(&self, mut encoder: CommandEncoder, output: &Texture) -> Result<Vec<u8>> {
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &self.readback,
+                layout: TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.pitch),
+                    rows_per_image: None,
+                },
+            },
+            self.extent,
+        );
+        self.queue.submit([encoder.finish()]);
         let slice = self.readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(MapMode::Read, move |r| {
@@ -223,12 +242,12 @@ impl Scanout {
         });
         self.device.poll(PollType::Wait)?;
         rx.recv()??;
-        let mut out = Vec::with_capacity(pixels.len());
-        for row in slice.get_mapped_range().chunks_exact(PITCH as usize) {
-            out.extend_from_slice(&row[..WIDTH * 4]);
+        let mut out = Vec::with_capacity((self.extent.width * self.extent.height * 4) as usize);
+        for row in slice.get_mapped_range().chunks_exact(self.pitch as usize) {
+            out.extend_from_slice(&row[..self.extent.width as usize * 4]);
         }
         self.readback.unmap();
-        Ok(Some(out))
+        Ok(out)
     }
 }
 
@@ -238,7 +257,7 @@ mod tests {
     #[test]
     #[ignore = "needs a Vulkan ICD"]
     fn guest_vertices_change_only_covered_pixels() {
-        let scanout = Scanout::new(false).unwrap();
+        let mut scanout = Scanout::new(false, WIDTH as u32, HEIGHT as u32).unwrap();
         let bg = [31, 42, 71, 255].repeat(WIDTH * HEIGHT);
         let original = scanout.draw(&bg, None, true).unwrap().unwrap();
         assert_eq!(original, bg);
@@ -256,5 +275,17 @@ mod tests {
         let center = (HEIGHT / 2 * WIDTH + WIDTH / 2) * 4;
         assert_eq!(&out[center..center + 4], &[143, 90, 8, 255]);
         assert_eq!(&out[..4], &bg[..4]);
+        let live = scanout
+            .capture(
+                scanout.device.create_command_encoder(&Default::default()),
+                &scanout.target,
+            )
+            .unwrap();
+        assert_eq!(
+            live, bg,
+            "a test triangle must not change the visible desktop"
+        );
+        scanout.draw(&bg, None, false).unwrap();
+        scanout.draw(&bg, None, false).unwrap();
     }
 }

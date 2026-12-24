@@ -1,5 +1,8 @@
 //! Orbita VM direct boot, host planner, disk tools and QEMU reference profiles.
 
+// The winit / Vulkan event endpoint crosses the guest thread boundary.
+#![cfg_attr(feature = "window", recursion_limit = "256")]
+
 mod audio;
 mod camera;
 mod endpoint;
@@ -15,7 +18,7 @@ mod scanout;
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm boot <kernel.efi> <disk.img> [--terminal] [--frame new.ppm] [--require-gpu] (feature machine)\norbita-vm probe\norbita-vm pair <init|show|run|status|event|scenario|usb|connect|disconnect|qmp|stats|start|stop> <dir> [...]\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
+const USAGE: &str = "orbita-vm boot <kernel.efi> <disk.img> [--terminal | --window [--phone]] [--accel=auto|software|kvm|whp] [--frame new.ppm] [--require-gpu] (feature machine)\norbita-vm probe\norbita-vm pair <init|show|run|status|event|scenario|usb|connect|disconnect|qmp|stats|start|stop> <dir> [...]\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///

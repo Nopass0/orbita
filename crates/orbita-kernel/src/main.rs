@@ -419,7 +419,7 @@ fn kernel_main(
         net_stack.interfaces.len(),
         net_stack.arp.len()
     );
-    let local_apic = probe_local_apic();
+
     let idt = install_bootstrap_idt();
     // Stage-D portion 3: socket syscalls need the live stack + an echo
     // service on 127.0.0.1:9090 so SDK `TcpStream` apps have a peer.
@@ -484,7 +484,12 @@ fn kernel_main(
     orbita_arch_x86_64::syscall::set_dispatcher(Some(abi::syscall_entry));
     register_handler(TIMER_VECTOR, on_timer_irq);
     register_handler(KEYBOARD_VECTOR, on_keyboard_irq);
-    let interrupt_bootstrap = bootstrap_interrupts(local_apic, KEYBOARD_VECTOR);
+    let interrupt_bootstrap = if vm::active() {
+        orbita_hw::InterruptBootstrap::polled(KEYBOARD_VECTOR)
+    } else {
+        bootstrap_interrupts(probe_local_apic(), KEYBOARD_VECTOR)
+    };
+    let local_apic = interrupt_bootstrap.local_apic;
     println!(
         "Orbita OS: apic present={} enabled={} x2apic={} bsp={} base=0x{:x}",
         local_apic.present,
@@ -991,7 +996,9 @@ fn kernel_main(
         &{
             // 64-битные BAR'ы (virtio-gpu/virtio-input) могут лежать
             // выше 4 ГиБ, вне карты памяти UEFI — отображаем явно.
-            let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
+            let mut extra = if vm::active() { alloc::vec::Vec::new() } else {
+                alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)]
+            };
             for dev in pci_inventory.devices() {
                 if let Some(region) = orbita_hw::virtio_gpu::venus::shared_window(dev) {
                     extra.push(region);

@@ -2,6 +2,14 @@
 //! devices, address space, disk access and display submissions live here.
 use crate::scanout::Scanout;
 mod image;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod kvm;
+#[cfg(feature = "software")]
+mod software;
+#[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
+mod whp;
+#[cfg(feature = "window")]
+mod window;
 use image::Image;
 use orbita_proto::vm::*;
 use orbita_vm::disk::DiskImage;
@@ -10,6 +18,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
+#[cfg(feature = "software")]
 use unicorn_engine::{
     RegisterX86, Unicorn,
     unicorn_const::{Arch, Mode, Prot},
@@ -19,7 +28,78 @@ type Error = Box<dyn std::error::Error>;
 const CAPACITY: u64 = 5 * 1024 * 1024 * 1024;
 const PCI_VENDOR: u32 = 0xfffe; // Machine-local IDs, never forwarded to host config space.
 
+#[cfg(any(
+    test,
+    all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    )
+))]
+const PML4: u64 = 0x100000;
+#[cfg(any(
+    test,
+    all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    )
+))]
+const GDT: u64 = 0x110000;
+#[cfg(any(
+    test,
+    all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    )
+))]
+const GDT_LIMIT: u16 = 23;
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Accel {
+    #[default]
+    Auto,
+    Software,
+    Kvm,
+    Whp,
+}
+
+impl Accel {
+    fn software(reason: &str) -> Result<Self, Error> {
+        if cfg!(feature = "software") {
+            eprintln!("Orbita VM: {reason}. Using software x86-64.");
+            Ok(Self::Software)
+        } else {
+            let host = if cfg!(windows) {
+                "Enable Windows Hypervisor Platform (HypervisorPlatform) and CPU virtualization"
+            } else {
+                "Allow access to /dev/kvm on Linux x86-64"
+            };
+            Err(format!("{reason}. {host}, or run dmx runvm-soft / vm-soft / vm-phone-soft (--features software).").into())
+        }
+    }
+    fn resolve(self) -> Result<Self, Error> {
+        if self == Self::Software {
+            return Self::software("requested by --accel=software");
+        }
+        let result: Result<Self, Error> = match self {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            Self::Auto | Self::Kvm => kvm::available().map(|()| Self::Kvm),
+            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+            Self::Auto | Self::Whp => whp::available().map(|()| Self::Whp),
+            _ => Err(format!("no {self:?} accelerator on this platform").into()),
+        };
+        match result {
+            Err(e) if self == Self::Auto => Self::software(&e.to_string()),
+            other => other,
+        }
+    }
+}
+
 struct Devices {
+    accel: Accel,
+    display: u32,
+    #[cfg(feature = "window")]
+    port: Option<window::Port>,
+    closing: Option<Instant>,
     gpu: Scanout,
     disk: DiskImage,
     input: Receiver<u8>,
@@ -32,7 +112,6 @@ struct Devices {
     frame_path: Option<PathBuf>,
     frames: u64,
     exited: bool,
-    error: Option<String>,
 }
 
 fn save_ppm(path: &Path, (w, h): (u32, u32), pixels: &[u8]) -> Result<(), Error> {
@@ -63,114 +142,167 @@ fn pci_read(address: u32) -> u32 {
     }
 }
 
-fn input(cpu: &mut Unicorn<Devices>, port: u32, size: usize) -> u32 {
-    let d = cpu.get_data_mut();
-    match port as u16 {
-        0xcfc..=0xcff => pci_read(d.config) >> ((port - 0xcfc) * 8),
-        0x3fd => 0x60, // UART transmitter idle
-        0x61 => {
-            if d.pit_start.elapsed() >= Duration::from_millis(50) {
-                0x21
-            } else {
-                1
-            }
+impl Devices {
+    fn adapter_name(&self) -> [u8; 256] {
+        let mut name = [0; 256];
+        let label = &self.gpu.adapter;
+        let mut end = label.len().min(255);
+        while !label.is_char_boundary(end) {
+            end -= 1;
         }
-        0x71 => {
-            let now = time::OffsetDateTime::now_utc();
-            match d.cmos {
-                0 => now.second().into(),
-                2 => now.minute().into(),
-                4 => now.hour().into(),
-                7 => now.day().into(),
-                8 => now.month() as u32,
-                9 => (now.year() % 100) as u32,
-                0x0b => 6,
-                _ => 0,
-            }
-        }
-        SECTORS if size == 4 => (d.disk.capacity() / 512) as u32,
-        STATUS if size == 4 => u32::from(d.status),
-        CONSOLE if size == 4 => match d.input.try_recv() {
-            Ok(byte) => byte.into(),
-            Err(TryRecvError::Empty) => u32::MAX,
-            Err(TryRecvError::Disconnected) => 256,
-        },
-        _ => 0,
+        name[..end].copy_from_slice(&label.as_bytes()[..end]);
+        name
     }
-}
 
-fn output(cpu: &mut Unicorn<Devices>, port: u32, size: usize, value: u32) -> Result<(), Error> {
-    match port as u16 {
-        0xcf8 if size == 4 => cpu.get_data_mut().config = value,
-        0x3fb => cpu.get_data_mut().uart_lcr = value as u8,
-        0x3f8 if cpu.get_data().uart_lcr & 0x80 == 0 => {
-            let mut out = io::stdout().lock();
-            out.write_all(&[value as u8])?;
-            if value as u8 == b' ' || value as u8 == b'\n' {
-                out.flush()?;
+    fn event(&mut self) -> u32 {
+        #[cfg(feature = "window")]
+        if let Some(sample) = self.port.as_mut().and_then(window::Port::poll) {
+            if sample == Sample::Close {
+                self.closing.get_or_insert_with(Instant::now);
             }
+            return sample.encode();
         }
-        0x70 => cpu.get_data_mut().cmos = (value & 0x7f) as u8,
-        0x61 if value & 1 != 0 => cpu.get_data_mut().pit_start = Instant::now(),
-        READ | WRITE if size == 4 => {
-            let mut sector = [0; 512];
-            let offset = u64::from(value) * 512;
-            if offset >= cpu.get_data().disk.capacity() {
-                cpu.get_data_mut().status = false;
-            } else {
-                if port == u32::from(READ) {
-                    cpu.get_data_mut().disk.read_at(offset, &mut sector)?;
-                    cpu.mem_write(BOUNCE, &sector)?;
-                } else {
-                    cpu.mem_read(BOUNCE, &mut sector)?;
-                    cpu.get_data_mut().disk.write_at(offset, &sector)?;
-                }
-                cpu.get_data_mut().status = true;
-            }
-        }
-        PRESENT | TRIANGLE if size == 4 && value == 1 => {
-            let pixels = cpu.mem_read_as_vec(FRAME, WIDTH * HEIGHT * 4)?;
-            let mut vertices = [0; 36];
-            let triangle = if port == u32::from(TRIANGLE) {
-                cpu.mem_read(VERTICES, &mut vertices)?;
-                Some(&vertices)
-            } else {
-                None
-            };
-            let capture = triangle.is_none() && cpu.get_data().frame_path.is_some();
-            let rendered =
-                cpu.get_data()
-                    .gpu
-                    .draw(&pixels, triangle, capture || triangle.is_some())?;
-            if let Some(image) = rendered {
-                if triangle.is_some() {
-                    cpu.mem_write(RESULT_FRAME, &image)?;
-                } else if let Some(path) = cpu.get_data_mut().frame_path.take() {
-                    save_ppm(&path, (WIDTH as u32, HEIGHT as u32), &image)?;
-                }
-            }
-            if triangle.is_none() {
-                cpu.get_data_mut().frames += 1;
-                if cpu.get_data().frames == 1 {
-                    eprintln!(
-                        "Orbita VM: first frame {WIDTH}x{HEIGHT} in {} ms",
-                        cpu.get_data().boot_start.elapsed().as_millis()
-                    );
-                }
-            }
-        }
-        EXIT if size == 4 && value == 0 => {
-            cpu.get_data().disk.sync_all()?;
-            cpu.get_data_mut().exited = true;
-            cpu.emu_stop()?;
-        }
-        _ => {}
+        0
     }
-    Ok(())
+
+    fn check_timeout(&self) -> Result<(), Error> {
+        if self.frames == 0 && self.boot_start.elapsed() > Duration::from_secs(180) {
+            return Err("guest timed out before its first frame".into());
+        }
+        if self
+            .closing
+            .is_some_and(|t| t.elapsed() > Duration::from_secs(20))
+        {
+            return Err("guest did not acknowledge shutdown".into());
+        }
+        Ok(())
+    }
+
+    fn input(&mut self, port: u16, size: usize) -> u32 {
+        let d = self;
+        match port {
+            PROCESSOR if size == 4 => match d.accel {
+                Accel::Kvm => CPU_KVM,
+                Accel::Whp => CPU_WHP,
+                _ => 0,
+            },
+            DISPLAY if size == 4 => d.display,
+            EVENT if size == 4 => d.event(),
+            CONSOLE if size == 4 && d.closing.is_some() => 256,
+            CONSOLE if size == 4 && d.display != 0 => u32::MAX,
+            0xcfc..=0xcff => pci_read(d.config) >> ((port - 0xcfc) * 8),
+            0x3fd => 0x60, // UART transmitter idle
+            0x61 => {
+                if d.pit_start.elapsed() >= Duration::from_millis(50) {
+                    0x21
+                } else {
+                    1
+                }
+            }
+            0x71 => {
+                let now = time::OffsetDateTime::now_utc();
+                match d.cmos {
+                    0 => now.second().into(),
+                    2 => now.minute().into(),
+                    4 => now.hour().into(),
+                    7 => now.day().into(),
+                    8 => now.month() as u32,
+                    9 => (now.year() % 100) as u32,
+                    0x0b => 6,
+                    _ => 0,
+                }
+            }
+            SECTORS if size == 4 => (d.disk.capacity() / 512) as u32,
+            STATUS if size == 4 => u32::from(d.status),
+            CONSOLE if size == 4 => match d.input.try_recv() {
+                Ok(byte) => byte.into(),
+                Err(TryRecvError::Empty) => u32::MAX,
+                Err(TryRecvError::Disconnected) => {
+                    d.closing = Some(Instant::now());
+                    256
+                }
+            },
+            _ => 0,
+        }
+    }
+
+    fn output(&mut self, port: u16, size: usize, value: u32, low: &mut [u8]) -> Result<(), Error> {
+        match port {
+            IDLE if size == 4 => std::thread::park_timeout(Duration::from_micros(700)),
+            0xcf8 if size == 4 => self.config = value,
+            0x3fb => self.uart_lcr = value as u8,
+            0x3f8 if self.uart_lcr & 0x80 == 0 => {
+                let mut out = io::stdout().lock();
+                out.write_all(&[value as u8])?;
+                if value as u8 == b' ' || value as u8 == b'\n' {
+                    out.flush()?;
+                }
+            }
+            0x70 => self.cmos = (value & 0x7f) as u8,
+            0x61 if value & 1 != 0 => self.pit_start = Instant::now(),
+            READ | WRITE if size == 4 => {
+                let offset = u64::from(value) * 512;
+                self.status = false;
+                if offset < self.disk.capacity() {
+                    let sector = &mut low[BOUNCE as usize..BOUNCE as usize + 512];
+                    if port == READ {
+                        self.disk.read_at(offset, sector)?;
+                    } else {
+                        self.disk.write_at(offset, sector)?;
+                    }
+                    self.status = true;
+                }
+            }
+            PRESENT | TRIANGLE if size == 4 && value == 1 => {
+                let (w, h) = dimensions(self.display);
+                let pixels = &low[FRAME as usize..FRAME as usize + w * h * 4];
+                let triangle = (port == TRIANGLE).then(|| {
+                    low[VERTICES as usize..VERTICES as usize + 36]
+                        .try_into()
+                        .unwrap()
+                });
+                let rendered = self.gpu.draw(
+                    pixels,
+                    triangle,
+                    self.frame_path.is_some() || triangle.is_some(),
+                )?;
+                if let Some(image) = rendered {
+                    if port == TRIANGLE {
+                        low[RESULT_FRAME as usize..RESULT_FRAME as usize + image.len()]
+                            .copy_from_slice(&image);
+                    } else if let Some(path) = self.frame_path.take() {
+                        save_ppm(&path, (w as u32, h as u32), &image)?;
+                    }
+                }
+                if port == PRESENT {
+                    self.frames += 1;
+                    #[cfg(feature = "window")]
+                    if let Some(port) = &self.port {
+                        port.presented();
+                    }
+                    if self.frames == 1 {
+                        eprintln!(
+                            "Orbita VM: first frame {w}x{h} in {} ms",
+                            self.boot_start.elapsed().as_millis()
+                        );
+                    }
+                }
+            }
+            EXIT if size == 4 && value == 0 => {
+                self.disk.sync_all()?;
+                self.exited = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 pub(super) struct Options {
+    window: bool,
+    phone: bool,
+    accel: Option<Accel>,
     frame: Option<PathBuf>,
     require_gpu: bool,
     terminal: bool,
@@ -186,8 +318,28 @@ impl Options {
                 }
                 "--require-gpu" if !options.require_gpu => options.require_gpu = true,
                 "--terminal" if !options.terminal => options.terminal = true,
+                "--window" if !options.window => options.window = true,
+                "--phone" if !options.phone => options.phone = true,
+                arg if arg.starts_with("--accel=") && options.accel.is_none() => {
+                    options.accel = Some(match &arg["--accel=".len()..] {
+                        "auto" => Accel::Auto,
+                        "kvm" => Accel::Kvm,
+                        "whp" => Accel::Whp,
+                        "software" => Accel::Software,
+                        _ => return Err("expected --accel=auto|software|kvm|whp".into()),
+                    })
+                }
                 _ => return Err(format!("unknown or duplicate boot option {option:?}")),
             }
+        }
+        if options.window && options.terminal {
+            return Err("use either --window or --terminal".into());
+        }
+        if options.phone && !options.window {
+            return Err("native --phone requires --window".into());
+        }
+        if options.window && !cfg!(feature = "window") {
+            return Err("build with --features window for graphical output".into());
         }
         Ok(options)
     }
@@ -214,14 +366,24 @@ pub(super) fn boot(kernel: &Path, disk: &Path, options: Options) -> Result<(), E
         image.entry
     );
     let (tx, rx) = sync_channel(4096);
-    let gpu = Scanout::new(options.require_gpu)?;
-    let mut label = [0u8; 256];
-    let mut end = gpu.adapter.len().min(255);
-    while !gpu.adapter.is_char_boundary(end) {
-        end -= 1;
-    }
-    label[..end].copy_from_slice(&gpu.adapter.as_bytes()[..end]);
+    let accel = options.accel.unwrap_or_default().resolve()?;
+    eprintln!("Orbita VM: processor {accel:?}");
+    let display = if options.phone {
+        PHONE
+    } else if options.window {
+        DESKTOP
+    } else {
+        0
+    };
+    let (width, height) = dimensions(display);
+    let (w, h) = (width as u32, height as u32);
+    let gpu = Scanout::new(options.require_gpu, w, h)?;
     let devices = Devices {
+        display,
+        accel,
+        #[cfg(feature = "window")]
+        port: None,
+        closing: None,
         gpu,
         disk: DiskImage::open_volume(disk, CAPACITY)?,
         input: rx,
@@ -234,26 +396,18 @@ pub(super) fn boot(kernel: &Path, disk: &Path, options: Options) -> Result<(), E
         frames: 0,
         frame_path: options.frame,
         exited: false,
-        error: None,
     };
-    let mut cpu = Unicorn::new_with_data(Arch::X86, Mode::MODE_64, devices)?;
-    image.install(&mut cpu)?;
-    cpu.mem_map(0, RAM_END, Prot::ALL)?;
-    cpu.mem_map(RAM_END, 1024 * 1024, Prot::ALL)?; // native application region
-    // The existing kernel probes the architectural APIC MMIO pages during startup.
-    cpu.mem_map(0xfee0_0000, 4096, Prot::READ | Prot::WRITE)?;
-    cpu.mem_map(0xfec0_0000, 4096, Prot::READ | Prot::WRITE)?;
-    cpu.mem_write(ADAPTER_NAME, &label)?;
-    cpu.reg_write(RegisterX86::RSP, STACK_TOP - 40)?;
-    cpu.reg_write(RegisterX86::RCX, COOKIE)?;
-    cpu.reg_write(RegisterX86::CR4, 0x600)?; // OSFXSR, OSXMMEXCPT for the SSE2 kernel
-    cpu.add_insn_in_hook(input)?;
-    cpu.add_insn_out_hook(|cpu, port, size, value| {
-        if let Err(e) = output(cpu, port, size, value) {
-            cpu.get_data_mut().error = Some(e.to_string());
-            let _ = cpu.emu_stop();
-        }
-    })?;
+    #[cfg(feature = "window")]
+    if options.window {
+        let gpu = devices.gpu.clone();
+        return window::run(&gpu, w, h, options.phone, move |port| {
+            std::thread::spawn(move || {
+                let mut devices = devices;
+                devices.port = Some(port);
+                run(image, devices).map_err(|error| error.to_string())
+            })
+        });
+    }
     std::thread::spawn(move || {
         for byte in io::BufReader::new(console_input(options.terminal)).bytes() {
             let Ok(byte) = byte else { break };
@@ -262,34 +416,73 @@ pub(super) fn boot(kernel: &Path, disk: &Path, options: Options) -> Result<(), E
             }
         }
     });
-    let outcome = cpu.emu_start(image.entry, 0, 0, 0);
-    if let Some(error) = cpu.get_data_mut().error.take() {
-        return Err(error.into());
+    run(image, devices)
+}
+
+fn run(image: Image, mut devices: Devices) -> Result<(), Error> {
+    match devices.accel {
+        #[cfg(feature = "software")]
+        Accel::Software => return software::run(&image, devices),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        Accel::Kvm => kvm::run(&image, &mut devices)?,
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        Accel::Whp => whp::run(&image, &mut devices)?,
+        _ => return Err("requested processor unavailable".into()),
     }
-    if !cpu.get_data().exited {
-        return Err(format!(
-            "guest stopped at RIP={:#x}: {outcome:?}",
-            cpu.reg_read(RegisterX86::RIP)?
-        )
-        .into());
+    devices.done()
+}
+
+impl Devices {
+    fn done(&self) -> Result<(), Error> {
+        if !self.exited {
+            return Err("guest stopped without shutdown".into());
+        }
+        eprintln!("Orbita VM: guest shutdown, {} Vulkan presents", self.frames);
+        Ok(())
     }
-    outcome?;
-    eprintln!(
-        "Orbita VM: guest shutdown, {} Vulkan presents",
-        cpu.get_data().frames
-    );
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn validate_acceleration_and_profiles_before_boot() {
+        let parse = |line: &str| {
+            Options::parse(
+                &line
+                    .split_whitespace()
+                    .map(OsString::from)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for bad in [
+            "--accel=tcg",
+            "--accel=kvm --accel=whp",
+            "--phone",
+            "--terminal --window",
+            "--window --window",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            parse("--accel=software").unwrap().accel,
+            Some(Accel::Software)
+        );
+        assert_eq!(
+            parse("--window --phone --accel=auto").is_ok(),
+            cfg!(feature = "window")
+        );
+    }
+
+    #[test]
     fn saved_frame_is_binary_ppm_with_rgb_channels() {
-        let path = std::env::temp_dir().join(format!("orbita-frame-{}.ppm",std::process::id()));
-        save_ppm(&path,(1,1),&[99,58,12,255]).unwrap();
-        assert_eq!(&std::fs::read(&path).unwrap(),b"P6\n1 1\n255\n\x0c\x3a\x63");
-        assert!(save_ppm(&path,(1,1),&[0;4]).is_err());
+        let path = std::env::temp_dir().join(format!("orbita-frame-{}.ppm", std::process::id()));
+        save_ppm(&path, (1, 1), &[99, 58, 12, 255]).unwrap();
+        assert_eq!(
+            &std::fs::read(&path).unwrap(),
+            b"P6\n1 1\n255\n\x0c\x3a\x63"
+        );
+        assert!(save_ppm(&path, (1, 1), &[0; 4]).is_err());
         std::fs::remove_file(path).unwrap();
     }
 

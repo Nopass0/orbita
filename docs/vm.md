@@ -2,23 +2,67 @@
 
 ## Запуск ядра прямо в Orbita VM
 
-Из корня репозитория после `git pull --ff-only origin main` выполни `dmx runvm`
-(или `dm alias runvm`). Это терминальный профиль. Команда собирает актуальное
-ядро и запускает его через экспорт `orbita_vm_boot_v1`. Та же последовательность
-без менеджера команд, по одной строке в терминале:
+Выполни `git pull --ff-only origin main` из корня репозитория. Команды
+`dmx` каждый раз запрашивают сборку текущего ядра и запускают хост
+`orbita-vm` через экспорт `orbita_vm_boot_v1`. Вместо `dmx` можно написать
+`dm alias`.
+
+| Сценарий | Аппаратный процессор | Программный процессор |
+| --- | --- | --- |
+| Терминал гостя | `dmx runvm` | `dmx runvm-soft` |
+| Рабочий стол 1280×800 | `dmx vm` | `dmx vm-soft` |
+| Телефон 480×1040 | `dmx vm-phone` | `dmx vm-phone-soft` |
+
+На Windows x64 проверь, что виртуализация процессора включена в UEFI,
+а в компонентах Windows включена «Платформа низкоуровневой оболочки Windows»
+(Windows Hypervisor Platform, `HypervisorPlatform`). После изменения этого
+компонента Windows может попросить перезагрузку. На Linux x86-64 требуется
+доступ к `/dev/kvm`, для окна также X11 или XWayland. Для всех трёх режимов
+нужны Rust из репозитория, штатный линкер платформы и драйвер Vulkan.
+Стандартная сборка под Windows не компилирует Unicorn и не вызывает
+CMake, Ninja или bindgen для него. После ошибки `CMAKE_MAKE_PROGRAM is not set`
+достаточно обновить исходники и снова запустить обычный `dmx runvm`.
+Старый диск сохраняется, `cargo clean` не нужен.
+
+На аппаратном пути виртуальный процессор исполняется через Windows Hypervisor
+Platform или Linux KVM. Программа проверяет доступность до открытия диска.
+Явный выбор через `--accel=whp` или `--accel=kvm` не допускает подмены.
+Опциональный `--features software` подключает библиотеку Unicorn с транслятором
+на базе QEMU. Только при такой сборке `--accel=auto` может перейти на программный
+процессор, если нет аппаратного. `--accel=software` выбирает его сразу.
+Путь `-soft` медленнее и требует Python 3, CMake, C/C++ compiler, libclang
+со стандартными заголовками Clang и Ninja на Windows.
+[Сценарий](../scripts/vm_software.py) находит комплект CMake и Ninja через
+`vswhere` и стандартные каталоги Visual Studio, включая Insiders. Он
+передаёт пути только дочернему процессу. Для нестандартной установки LLVM
+задай `LIBCLANG_PATH` на каталог с `libclang.dll`. В Linux подходят clang,
+libclang-dev, build-essential, cmake, pkg-config и Vulkan ICD видеокарты
+или Mesa lavapipe.
+
+### Команды без dm
 
 ```sh
 cargo kernel --locked
 cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal
 ```
 
-Нужны установленный Rust toolchain проекта, CMake, C/C++ compiler, Python,
-libclang с заголовками стандартной библиотеки Clang и драйвер Vulkan.
-На Windows используй терминал разработчика Visual Studio для x64. Если
-bindgen не находит `libclang.dll`, задай `LIBCLANG_PATH` на каталог LLVM
-с этой библиотекой. В Linux подходят clang, libclang-dev, build-essential,
-cmake, pkg-config и Vulkan ICD видеокарты или Mesa lavapipe.
-Первая сборка компилирует и движок процессора.
+Для рабочего стола замени `--features machine` на `--features window`,
+а `--terminal` на `--window`. Для телефона обе команды отличаются.
+
+```sh
+cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
+cargo run --locked --release -p orbita-vm --features window -- boot target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-phone-5g.img --window --phone
+```
+
+### Окно и управление
+
+В окне работают абсолютное позиционирование, клики, прокрутка,
+один контакт сенсорного экрана и скан-коды клавиатуры. `Ctrl+Alt+T`
+открывает [терминал рабочего стола](screenshots.md#native-vm-window).
+Удерживай **правый Ctrl** и нажми `Enter` для полного экрана, `1`
+для масштаба 1:1, `G` для смены фильтра, `U` для возврата указателя
+хоста или `H` для справки. Крестик окна отправляет запрос гостю на
+сохранение файлов и выключение. У телефона отдельный диск.
 
 После строки `Orbita OS: native VM direct entry` в терминале гостя попробуй
 `cat /proc/vm.txt`, `vmgpu` и `cat /boot/counter`. EOF закрывает сессию
@@ -33,8 +77,7 @@ OrbitaFS, а ядро читается заново из текущей сбор
 сразу в нескольких экземплярах VM и не указывай физический диск.
 
 Загрузчик PE, память, протокол ввода-вывода, PCI, диск, часы и отправка
-кадров принадлежат Orbita VM. Процессор x86-64 исполняет библиотека Unicorn,
-которая использует транслятор на базе QEMU. Запуск `qemu-system-*` и OVMF
+кадров принадлежат Orbita VM. Процесс `qemu-system-*` и OVMF
 для этого пути не требуются. Настольный UI пока растеризуется в госте,
 Vulkan выводит его и исполняет тест гостевой геометрии. Эта конфигурация
 изолирована от сети. Используй только собственную доверенную сборку ядра.

@@ -33,6 +33,18 @@
 и штатные обои `Glacier.png`, без сетевого устройства. См.
 [ограничения передачи](apk-drop.md) и [проверку](../scripts/qemu-android-drop.py).
 
+<a id="native-vm-window"></a>
+
+## 24 декабря 2026 года · Рабочий стол в собственном окне Orbita VM
+
+| Рабочий стол | Терминал после `Ctrl+Alt+T` |
+| --- | --- |
+| [![Рабочий стол](media/native-vm-desktop.webp)](media/native-vm-desktop.webp) | [![Ответ на echo ok](media/native-vm-terminal.webp)](media/native-vm-terminal.webp) |
+
+Оба снимка окна сделаны на X11 с нативным размером 1280×800.
+В гостевую OS переданы нажатия клавиш и ввод `echo ok`. Здесь
+использовались программный процессор и Vulkan llvmpipe.
+
 <a id="native-vm-first"></a>
 
 ## 24 декабря 2026 года · Первая отрисовка в Orbita VM
