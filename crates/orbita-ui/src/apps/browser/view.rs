@@ -1,6 +1,8 @@
 //! Native browser chrome and reader. All filesystem and network operations
 //! require an explicit navigation, settings change or save action.
 
+mod network;
+
 use super::{Find, Panel, Problem, Tab, TabAction, chrome, location, profile};
 use crate::{
     apps::{AppCx, AppKind, Request, ShellDesign},
@@ -417,6 +419,10 @@ impl Tab {
             return;
         }
         if let Some(error) = &self.problem {
+            let details = match error {
+                Problem::Transport(reason) => network::explain(reason, lang),
+                _ => None,
+            };
             let status;
             let message = match error {
                 Problem::Invalid => lang.text(
@@ -435,7 +441,7 @@ impl Tab {
                     status = format!("HTTP {code}");
                     &status
                 }
-                Problem::Transport(reason) => reason,
+                Problem::Transport(reason) => details.map_or(reason.as_str(), |d| d.title),
             };
             let download = matches!(error, Problem::Binary) && self.source.is_some();
             let bounds = pane.center_box(pane.w, pane.h.min(158.));
@@ -444,7 +450,7 @@ impl Tab {
                 if download {
                     Icon::IDownload
                 } else {
-                    Icon::ICompass
+                    details.map_or(Icon::ICompass, |d| d.icon)
                 },
                 glyph.center_box(36., 36.),
                 t.ink_muted,
@@ -452,7 +458,8 @@ impl Tab {
             let (title, rest) = rest.split_top(34.);
             ui.p.text_in(title, &text::TITLE_MD, message, t.ink, 0.5);
             let (caption, rest) = rest.split_top(26.);
-            ui.p.text_in(caption, &text::BODY_SM, self.url(), t.ink_muted, 0.5);
+            let hint = details.map_or_else(|| self.url(), |d| d.hint);
+            ui.p.text_in(caption, &text::BODY_SM, hint, t.ink_muted, 0.5);
             let (name, glyph) = if download {
                 (lang.text("Сохранить", "Save file"), Icon::IDownload)
             } else {

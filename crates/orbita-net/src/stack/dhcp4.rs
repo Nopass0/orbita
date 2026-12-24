@@ -231,7 +231,8 @@ impl NetworkStack {
         nic.ipv6_router = None;
         nic.ipv6_router_lifetime = 0;
         nic.ipv6_dns.clear();
-        self.v6 = Default::default();
+        self.reset_fetch_link();
+        self.v6.reset_link();
         self.pending_tx.clear();
         self.pending_arp.clear();
         self.arp = ArpCache::new();

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::net::{IpAddr, Ipv6Addr};
 
 const RESPONSE_LIMIT: usize = 16 * 1024;
-const BAD_STREAM: &str = "Не удалось прочитать ответ DNS по TCP";
+use orbita_web::network::{BAD_STREAM, DNS_BUSY, NO_V6, STREAM_TIMEOUT};
 
 pub(in super::super) fn source6(
     net: &NetworkStack,
@@ -22,8 +22,7 @@ pub(in super::super) fn source6(
     if addr.is_unicast_link_local() {
         return net.ipv6_link_local().ok_or(NO_ROUTE);
     }
-    net.ipv6_global()
-        .ok_or("У сайта есть только адрес IPv6, у устройства нет маршрута IPv6")
+    net.ipv6_global().ok_or(NO_V6)
 }
 
 pub(super) fn bind(
@@ -33,7 +32,6 @@ pub(super) fn bind(
 ) -> Result<usize, &'static str> {
     let ports = (0..32).map(|offset| 49152 + (seed.wrapping_add(offset) & 0x3fff));
     let (address, port) = server;
-    let busy = "Нет свободного порта DNS";
     match address {
         IpAddr::V4(ip) => {
             let ip = Ipv4Address(ip.octets());
@@ -41,7 +39,7 @@ pub(super) fn bind(
             let mut ports = ports;
             ports
                 .find_map(|port| net.udp_bind(local, port))
-                .ok_or(busy)?;
+                .ok_or(DNS_BUSY)?;
             let free = net.fetch.udp.iter().copied().find(|id| !net.udp[*id].open);
             let socket = reserve(&mut net.udp, &mut net.fetch.udp, free);
             if !net.udp_connect(socket, ip, port) {
@@ -55,7 +53,7 @@ pub(super) fn bind(
             let mut ports = ports;
             ports
                 .find_map(|port| net.udp6_bind(local, port))
-                .ok_or(busy)?;
+                .ok_or(DNS_BUSY)?;
             let free = net
                 .fetch
                 .udp6
@@ -132,7 +130,7 @@ impl Stream {
 
     pub fn advance(&mut self, net: &mut NetworkStack) -> Result<Option<&[u8]>, &'static str> {
         if net.tcp_now >= self.until {
-            return Err("Истекло время ожидания DNS по TCP");
+            return Err(STREAM_TIMEOUT);
         }
         let socket = self.socket;
         match net.tcp_state(socket) {

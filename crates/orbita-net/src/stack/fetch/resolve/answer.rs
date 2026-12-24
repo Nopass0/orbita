@@ -1,6 +1,6 @@
 //! DNS responses for a single HTTP authority. Match the name, class, type
 //! and every alias edge, not just the first A record in the answer section.
-use crate::dns::{MAX_HOST, QTYPE_A, QTYPE_AAAA};
+use crate::dns::{MAX_HOST, QTYPE_A, QTYPE_AAAA, QTYPE_SOA, parse_soa_minimum};
 use alloc::{string::String, vec::Vec};
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -10,10 +10,10 @@ pub(super) const MAX_ALIASES: usize = 8;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Answer {
-    Address(IpAddr),
-    Alias(String, usize),
-    Empty,
-    Missing,
+    Address(IpAddr, usize, u32),
+    Alias(String, usize, u32),
+    Empty(u32),
+    Missing(u32),
     RetryPlain,
     Truncated,
     Failed,
@@ -64,6 +64,45 @@ fn name(data: &[u8], mut at: usize) -> Option<(String, usize)> {
     None
 }
 
+// RFC 2181 treats values with the high bit set as zero.
+fn ttl(data: &[u8], head: usize) -> Option<u32> {
+    let value = u32::from_be_bytes(data.get(head + 4..head + 8)?.try_into().ok()?);
+    Some(if value <= i32::MAX as u32 { value } else { 0 })
+}
+
+/// An NXDOMAIN or NODATA without a usable SOA is still a valid answer
+/// for this ticket. Only an authority covering the final name may give
+/// it a lifetime, never an unrelated zone or additional-section record.
+fn negative_ttl(data: &[u8], mut at: usize, host: &str) -> Option<u32> {
+    let count = usize::from(short(data, 8)?);
+    if count > MAX_RECORDS {
+        return None;
+    }
+    let mut limit = None;
+    for _ in 0..count {
+        let (zone, head) = name(data, at)?;
+        let begin = head + 10;
+        let length = usize::from(short(data, head + 8)?);
+        at = begin + length;
+        data.get(begin..at)?;
+        if short(data, head)? != QTYPE_SOA || short(data, head + 2)? != 1 {
+            continue;
+        }
+        let covers = zone.is_empty()
+            || host.eq_ignore_ascii_case(&zone)
+            || host
+                .get(host.len().saturating_sub(zone.len() + 1)..)
+                .and_then(|s| s.strip_prefix('.'))
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(&zone));
+        if covers {
+            let minimum = parse_soa_minimum(data, begin, length)?;
+            let seconds = ttl(data, head)?.min(minimum);
+            limit = Some(seconds.min(limit.unwrap_or(u32::MAX)));
+        }
+    }
+    limit
+}
+
 enum Data {
     Host(String),
     Address(IpAddr),
@@ -109,10 +148,7 @@ pub(super) fn parse(packet: &[u8], id: u16, host: &str, qtype: u16) -> Option<An
     if retry_plain {
         return Some(Answer::RetryPlain);
     }
-    if rcode == 3 {
-        return Some(Answer::Missing);
-    }
-    if rcode != 0 {
+    if !matches!(rcode, 0 | 3) {
         return Some(Answer::Failed);
     }
     let count = usize::from(short(packet, 6)?);
@@ -149,18 +185,20 @@ pub(super) fn parse(packet: &[u8], id: u16, host: &str, qtype: u16) -> Option<An
             }
             _ => continue,
         };
-        records.push((owner, value));
+        records.push((owner, value, ttl(packet, head)?));
     }
     // Records need not be sorted. Only the answer section can complete
     // resolution. Additional-section glue has no authority over HTTP.
+    let mut lifetime = u32::MAX;
     let mut current = host;
     for depth in 0..=MAX_ALIASES {
         let mut next = None;
         let mut resolved = None;
-        for (owner, value) in &records {
+        for (owner, value, seconds) in &records {
             if !owner.eq_ignore_ascii_case(current) {
                 continue;
             }
+            lifetime = lifetime.min(*seconds);
             match value {
                 Data::Host(alias) => {
                     if next.is_some_and(|other: &str| !alias.eq_ignore_ascii_case(other)) {
@@ -175,10 +213,21 @@ pub(super) fn parse(packet: &[u8], id: u16, host: &str, qtype: u16) -> Option<An
         }
         match (next, resolved) {
             (Some(_), Some(_)) => return None,
-            (None, Some(addr)) => return Some(Answer::Address(addr)),
+            (None, Some(_)) if rcode == 3 => return None,
+            (None, Some(addr)) => return Some(Answer::Address(addr, depth, lifetime)),
             (Some(alias), None) => current = alias,
-            (None, None) if depth > 0 => return Some(Answer::Alias(String::from(current), depth)),
-            (None, None) => return Some(Answer::Empty),
+            (None, None) if rcode == 3 => {
+                let seconds = negative_ttl(packet, at, current).unwrap_or(0);
+                return Some(Answer::Missing(seconds.min(lifetime)));
+            }
+            (None, None) if depth > 0 => {
+                return Some(Answer::Alias(String::from(current), depth, lifetime));
+            }
+            (None, None) => {
+                return Some(Answer::Empty(
+                    negative_ttl(packet, at, current).unwrap_or(0),
+                ));
+            }
         }
     }
     Some(Answer::Failed)

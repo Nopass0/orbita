@@ -279,6 +279,25 @@ pub struct State {
     fragments: Vec<FragmentBuffer>,
 }
 
+impl State {
+    /// Preserve numeric socket ownership and local traffic across a carrier
+    /// transition. Dropping the endpoint table would let a stale DNS or SDK
+    /// handle close a new, unrelated socket at the same index.
+    pub(super) fn reset_link(&mut self) {
+        self.neighbors.clear();
+        self.pending.clear();
+        self.fragments.clear();
+        for socket in &mut self.udp {
+            if !socket.local.is_loopback() {
+                socket.open = false;
+                socket.rx.clear();
+                socket.multicast.clear();
+                socket.peer = None;
+            }
+        }
+    }
+}
+
 fn add_words(sum: &mut u32, data: &[u8]) {
     let mut index = 0;
     while index + 1 < data.len() {

@@ -353,6 +353,11 @@ fn ordered_manual_failover_never_leaks_the_query_to_dhcp() {
 fn distinguish_missing_link_from_missing_nameserver_and_unresponsive_peer() {
     let mut net = NetworkStack::new();
     assert_eq!(net.fetch_start(URL, None).unwrap_err(), NO_ADAPTER);
+    assert_eq!(
+        net.fetch_start(URL, Some((Ipv4Address([10, 0, 2, 2]), 53)))
+            .unwrap_err(),
+        NO_ADAPTER
+    );
     let mut net = stack_with_nic();
     let adapter = net
         .interfaces
@@ -432,3 +437,5 @@ fn cname_cycles_across_packets_stop_without_following_external_glue() {
     assert_eq!(net.udp.len(), 2);
     assert!(!net.udp[1].open);
 }
+
+mod reuse;

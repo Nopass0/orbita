@@ -38,7 +38,7 @@ impl Services {
     fn online(&mut self) -> Result<&mut Link, String> {
         self.net
             .as_mut()
-            .ok_or_else(|| String::from("Нет сетевого адаптера. Подключите сеть и повторите попытку"))
+            .ok_or_else(|| String::from(orbita_net::resolver::NO_ADAPTER))
     }
 
     fn online_dns(&mut self) -> Result<(&mut Link, FetchDns), String> {

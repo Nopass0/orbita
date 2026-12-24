@@ -14,12 +14,10 @@ use answer::Answer;
 use core::net::{IpAddr, Ipv4Addr};
 pub(super) use transport::source6;
 
-const NO_ADAPTER: &str = "Нет сетевого адаптера. Подключите сеть и повторите попытку";
-const LINK_DOWN: &str = "Сетевое подключение отключено";
-const NO_DNS: &str = "Нет DNS-сервера. Проверьте подключение к сети";
-const NO_REPLY: &str = "DNS-сервер не отвечает. Проверьте подключение к сети";
-const NO_REQUEST: &str = "Ошибка отправки запроса DNS";
-const BAD_ANSWER: &str = "Не удалось получить адрес от DNS-сервера";
+use orbita_web::network::{
+    ALIAS_LIMIT, BAD_ANSWER, LINK_DOWN, NAME_MISSING, NO_ADAPTER, NO_ADDRESS, NO_DNS, NO_REPLY,
+    NO_REQUEST,
+};
 
 type Server = (IpAddr, u16);
 
@@ -39,6 +37,7 @@ pub(super) struct Lookup {
     name: String,
     aliases: usize,
     qtype: u16,
+    pub(super) valid_until: u64,
     id: u16,
     plain: bool,
     wire: Vec<u8>,
@@ -48,11 +47,64 @@ fn v4(ip: Ipv4Address) -> IpAddr {
     IpAddr::V4(Ipv4Addr::from(ip.0))
 }
 
+/// Choose the DNS identifier and the UDP source port independently.
+/// Keep DNS available for plain HTTP on early boots without an entropy
+/// provider. TLS still checks the provider separately before any request.
+fn query_pair(net: &mut NetworkStack) -> (u16, u16) {
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    {
+        let mut bytes = [0u8; 4];
+        if getrandom::getrandom(&mut bytes).is_ok() {
+            let [a, b, c, d] = bytes;
+            return (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]));
+        }
+    }
+    net.fetch.dns_id = net.fetch.dns_id.wrapping_add(1);
+    let counter = net.fetch.dns_id;
+    (counter ^ (net.tcp_now.rotate_left(7) as u16), counter)
+}
+
 impl NetworkStack {
+    fn learned_dns(&self) -> FetchDns {
+        let servers = self.interfaces.iter().filter(|nic| nic.up).flat_map(|nic| {
+            nic.ipv4_dns
+                .iter()
+                .copied()
+                .map(|ip| NameServer::V4(ip, 53))
+                .chain(
+                    nic.ipv6_dns
+                        .iter()
+                        .copied()
+                        .map(|ip| NameServer::V6(ip, 53)),
+                )
+        });
+        let profile = FetchDns::learned(servers);
+        if profile.servers().next().is_some() {
+            return profile;
+        }
+        let gateway = self
+            .interfaces
+            .iter()
+            .filter(|i| i.up)
+            .find_map(|i| i.gateway)
+            .map(|ip| NameServer::V4(ip, 53));
+        FetchDns::learned(gateway.into_iter())
+    }
+
+    /// Capture the actual resolver order in every cache and pool key.
+    /// Leave a pending DHCP bootstrap to the pollable lookup.
+    pub(super) fn effective_dns(&self, dns: FetchDns) -> FetchDns {
+        if dns.servers().next().is_some() || self.awaiting_boot_dns() {
+            dns
+        } else {
+            self.learned_dns()
+        }
+    }
+
     pub(super) fn fetch_resolve(
         &mut self,
         host: &str,
-        explicit: FetchDns,
+        profile: FetchDns,
     ) -> Result<Endpoint, &'static str> {
         let mut lookup = Box::new(Lookup {
             stage: Stage::Closed,
@@ -61,24 +113,17 @@ impl NetworkStack {
             name: String::from(host),
             aliases: 0,
             qtype: QTYPE_A,
+            valid_until: u64::MAX,
             id: 0,
             plain: false,
             wire: Vec::new(),
         });
-        if explicit.servers().next().is_some() {
-            for server in explicit.servers() {
-                match server {
-                    NameServer::V4(ip, port) => lookup.server(v4(ip), port),
-                    NameServer::V6(ip, port) => lookup.server(IpAddr::V6(ip).to_canonical(), port),
-                }
-            }
-            lookup.start(self)?;
-        } else if self.awaiting_boot_dns() {
+        if profile.servers().next().is_none() && self.awaiting_boot_dns() {
             // Do not send the first URL to the gateway while a DHCP ACK is
             // in flight. Unlike the synchronous SDK resolver, yield the GUI.
             lookup.stage = Stage::Waiting(self.tcp_now.saturating_add(750));
         } else {
-            lookup.configure(self);
+            lookup.configure(profile);
             lookup.start(self)?;
         }
         Ok(Endpoint::Dns(lookup))
@@ -98,36 +143,25 @@ impl Lookup {
         }
     }
 
-    fn configure(&mut self, net: &NetworkStack) {
-        for nic in net.interfaces.iter().filter(|nic| nic.up) {
-            for &ip in &nic.ipv4_dns {
-                self.server(v4(ip), 53);
+    fn configure(&mut self, profile: FetchDns) {
+        for server in profile.servers() {
+            match server {
+                NameServer::V4(ip, port) => self.server(v4(ip), port),
+                NameServer::V6(ip, port) => self.server(IpAddr::V6(ip).to_canonical(), port),
             }
-            for &ip in &nic.ipv6_dns {
-                self.server(IpAddr::V6(ip).to_canonical(), 53);
-            }
-        }
-        if self.servers.is_empty()
-            && let Some(gateway) = net
-                .interfaces
-                .iter()
-                .filter(|i| i.up)
-                .find_map(|i| i.gateway)
-        {
-            self.server(v4(gateway), 53);
         }
     }
 
     fn query(&mut self, net: &mut NetworkStack) -> Result<(), &'static str> {
         let server = self.servers[self.index];
-        net.fetch.dns_id = net.fetch.dns_id.wrapping_add(1);
-        self.id = net.fetch.dns_id ^ (net.tcp_now.rotate_left(7) as u16);
+        let (id, port_seed) = query_pair(net);
+        self.id = id;
         self.wire.resize(512, 0);
         let len =
             build_query_type(self.id, &self.name, self.qtype, &mut self.wire).ok_or(INVALID_URL)?;
         self.wire.truncate(len);
         self.plain = false;
-        let socket = transport::bind(net, server, self.id)?;
+        let socket = transport::bind(net, server, port_seed)?;
         if !transport::send(net, socket, server, &self.wire) {
             net.udp_close(socket);
             return Err(NO_REQUEST);
@@ -141,7 +175,8 @@ impl Lookup {
 
     fn start(&mut self, net: &mut NetworkStack) -> Result<(), &'static str> {
         let mut last = NO_DNS;
-        if self.servers.is_empty() {
+        // Explicit loopback resolvers still work on an isolated machine.
+        if !self.servers.iter().any(|(ip, _)| ip.is_loopback()) {
             let mut links = net
                 .interfaces
                 .iter()
@@ -174,6 +209,12 @@ impl Lookup {
             }
             _ => {}
         }
+    }
+
+    pub(super) fn uses_link(&self) -> bool {
+        self.servers
+            .get(self.index)
+            .is_some_and(|(ip, _)| !ip.is_loopback())
     }
 
     pub(super) fn owns_stream(&self, id: usize) -> bool {
@@ -219,7 +260,7 @@ impl Lookup {
                 if net.awaiting_boot_dns() && net.tcp_now < *deadline {
                     return Ok(None);
                 }
-                self.configure(net);
+                self.configure(net.learned_dns());
                 self.start(net)?;
                 return Ok(None);
             }
@@ -256,18 +297,26 @@ impl Lookup {
             Stage::Closed => return Err(BAD_ANSWER),
         };
         self.close(net);
+        // Apply the shortest remaining TTL over all packets. In particular
+        // a late A response must not extend a previously received CNAME.
+        let (count, ttl) = match answer {
+            Answer::Address(_, count, ttl) | Answer::Alias(_, count, ttl) => (count, ttl),
+            Answer::Empty(ttl) | Answer::Missing(ttl) => (0, ttl),
+            _ => return self.next_server(net, BAD_ANSWER),
+        };
+        self.aliases += count;
+        if self.aliases > answer::MAX_ALIASES {
+            return Err(ALIAS_LIMIT);
+        }
+        self.valid_until = self
+            .valid_until
+            .min(net.tcp_now.saturating_add(u64::from(ttl) * 1_000));
         match answer {
-            Answer::Address(address) => return Ok(Some(address)),
-            Answer::Alias(alias, count) => {
-                self.aliases += count;
-                if self.aliases > answer::MAX_ALIASES {
-                    return Err("Слишком длинная цепочка CNAME в DNS");
-                }
-                self.name = alias;
-            }
-            Answer::Empty if self.qtype == QTYPE_A => self.qtype = QTYPE_AAAA,
-            Answer::Empty => return Err("У сайта нет адресов IPv4 или IPv6"),
-            Answer::Missing => return Err("Имя сайта не найдено (DNS NXDOMAIN)"),
+            Answer::Address(address, _, _) => return Ok(Some(address)),
+            Answer::Alias(alias, _, _) => self.name = alias,
+            Answer::Empty(_) if self.qtype == QTYPE_A => self.qtype = QTYPE_AAAA,
+            Answer::Empty(_) => return Err(NO_ADDRESS),
+            Answer::Missing(_) => return Err(NAME_MISSING),
             _ => return self.next_server(net, BAD_ANSWER),
         }
         self.start(net)?;
