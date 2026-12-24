@@ -50,7 +50,7 @@ def route_event(step):
     return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
 
 
-def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False):
+def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False, cache=False):
     server.seen = []
     server.sources = dict(SOURCES)
     server.posts = {}
@@ -64,6 +64,17 @@ def prepare(server, post, app=None, pictures=False, motion=False, suggestions=Fa
     server.bootstrap = bootstrap
     server.lit = lit
     server.trails = trails
+    server.cache = cache
+    if cache:
+        server.sources = {
+            "/notes/ridge.svg": ("image/svg+xml", (TEST_SITE / "ridge.svg").read_bytes()),
+            "/notes/private.svg": ("image/svg+xml", (TEST_SITE / "cove.svg").read_bytes()),
+            "/notes/expired.svg": ("image/svg+xml", (TEST_SITE / "cove.svg").read_bytes()),
+        }
+        for edition in ("1", "2"):
+            server.sources["/catalog?edition=" + edition] = ("text/html", (TEST_SITE / "catalog.html").read_bytes())
+            server.sources["/catalog-done?edition=" + edition] = ("text/plain", b"ok")
+        return
     if trails:
         server.sources = {
             "/trails": ("text/html; charset=utf-8", (TEST_SITE / "trails.html").read_bytes()),
@@ -180,6 +191,15 @@ def prepare(server, post, app=None, pictures=False, motion=False, suggestions=Fa
 
 
 class Site(BaseHTTPRequestHandler):
+    def date_time_string(self, timestamp=None):
+        # Model a representation served by an intermediary, generated 30 s
+        # earlier. Resolve host and guest clocks independently. A one-second
+        # RTC rounding difference must not turn this fixture into future data.
+        if (timestamp is None and getattr(self.server, "cache", False)
+                and self.path.startswith("/notes/")):
+            timestamp = time.time() - 30
+        return super().date_time_string(timestamp)
+
     def do_POST(self):
         expected = self.server.posts.get(self.path)
         if expected is None:
@@ -207,6 +227,14 @@ class Site(BaseHTTPRequestHandler):
 
     def serve(self):
         self.server.seen.append(self.path)
+        if getattr(self.server, "cache", False) and self.path in ("/catalog1", "/catalog2"):
+            # The shared keyboard helper types letters, digits and path
+            # separators. Let a real navigation supply the query string.
+            self.send_response(302)
+            self.send_header("Location", "/catalog?edition=" + self.path[-1])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if getattr(self.server, "trails", False) and self.path == "/guides/ui.css":
             self.send_response(302)
             self.send_header("Location", "/assets/styles/trails.css")
@@ -230,6 +258,13 @@ class Site(BaseHTTPRequestHandler):
                 return self.send_error(406)
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        if getattr(self.server, "cache", False) and self.path.startswith("/notes/"):
+            self.send_header("Vary", "Accept-Encoding")
+            if self.path.endswith("/private.svg"):
+                self.send_header("Cache-Control", "private, no-store, max-age=300")
+            else:
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.send_header("Age", "300" if self.path.endswith("/expired.svg") else "30")
         if compressed:
             self.send_header("Content-Encoding", "br")
             body = (TEST_SITE / "pier.mjs.br").read_bytes()
@@ -341,6 +376,32 @@ def check_connections(qmp, server, key, command, capture, serial, base):
         raise RuntimeError("guest rebooted")
 
 
+def check_cache(server, key, command, capture, serial, base):
+    """Five uses of one fresh SVG and two uses each of no-store and stale responses."""
+    for edition in ("1", "2"):
+        start = len(server.seen)
+        if edition == "2":
+            key("ctrl", "t")
+            gui["wait_for_gui_cycles"](serial, 2)
+            key("ctrl", "l")
+            gui["wait_for_gui_cycles"](serial, 1)
+        page, done = "/catalog?edition=" + edition, "/catalog-done?edition=" + edition
+        entry = "/catalog" + edition
+        command(base + entry)
+        wait_for(server, done, serial, timeout=200)
+        wanted = [entry, page, "/notes/ridge.svg", "/notes/private.svg", "/notes/expired.svg",
+                  "/notes/private.svg", "/notes/expired.svg", done]
+        if server.seen[start:] != wanted:
+            raise RuntimeError(f"incorrect fresh, private or stale asset reuse {server.seen[start:]!r}")
+        gui["wait_for_gui_cycles"](serial, 2)
+        shot = capture("catalog-" + edition)
+        require_area(shot, (74, 82, 107), 2200)
+        require_area(shot, (20, 83, 92), 850)
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted while switching documents")
+    print("verified 18 image decodes on 10 GETs, fresh only, separate document caches")
+
+
 def check_trails(tap, server, command, capture, serial, base):
     """An imported Lit component changes the CSS of the same DOM element."""
     command(base + "/trails")
@@ -435,6 +496,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if server.cache:
+        check_cache(server, key, command, capture, serial, base)
+        return
     if server.trails:
         check_trails(tap, server, command, capture, serial, base)
         return
@@ -622,6 +686,7 @@ def main():
     scenario.add_argument("--lit", action="store_true", help="check autonomous elements and binary responses with Lit")
     scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
+    scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
     parser.add_argument("--phone", action="store_true", help="use a dedicated 480x1040 phone scanout")
     parser.add_argument("--brotli", action="store_true", help="send the Lit app module compressed with Brotli")
@@ -634,7 +699,7 @@ def main():
         args.bootstrap = args.lit = True
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails)
+        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache)
         server.brotli = args.brotli
         server.sent_brotli = False
         worker = threading.Thread(target=server.serve_forever, daemon=True)

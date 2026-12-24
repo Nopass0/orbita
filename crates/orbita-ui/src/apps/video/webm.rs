@@ -26,14 +26,16 @@ const MAX_PACKETS: usize = MAX_FRAMES * 2;
 const MAX_CLUSTER: usize = 4096;
 type Result<T> = core::result::Result<T, Error>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Codec {
     Vp8,
     Vp9,
+    Av1(fabric_av1::fixed::Limits),
 }
 
 pub(super) struct Config {
     codec: Codec,
+    setup: Vec<u8>,
     colors: Option<(bool, bool)>,
     packets: Vec<Range<usize>>,
     visible: Vec<usize>,
@@ -42,10 +44,60 @@ pub(super) struct Config {
 }
 
 impl Config {
+    /// Reuse the packet decoder for an unfragmented ISO-BMFF track.
+    /// Presentation and decode order must agree, with one visible frame
+    /// per sample. Sync flags cannot substitute for an in-band coded key.
+    pub(super) fn mp4(
+        data: &[u8],
+        samples: &[Range<usize>],
+        size: (usize, usize),
+        av1c: Option<&[u8]>,
+        colors: Option<(bool, bool)>,
+    ) -> Result<Self> {
+        let (width, height) = size;
+        if !(1..=MAX_FRAMES).contains(&samples.len()) {
+            return Err(Error::Limit);
+        }
+        let codec = match av1c {
+            Some(setup) => {
+                let limits = fabric_av1::fixed::Limits::new(width as u32, height as u32, setup)
+                    .map_err(|_| Error::Codec)?;
+                Codec::Av1(limits)
+            }
+            None => Codec::Vp9,
+        };
+        // Validate before storing offsets and before any plane allocation.
+        vpx::charge(codec, width, height)?;
+        let mut keys = Vec::new();
+        for (i, span) in samples.iter().enumerate() {
+            let bytes = data.get(span.clone()).ok_or(Error::Format)?;
+            if bytes.len() > MAX_FRAME {
+                return Err(Error::Limit);
+            }
+            let (key, display) = vpx::inspect(bytes, codec, size)?;
+            if key {
+                keys.push(i);
+            }
+            if !display || keys.is_empty() {
+                return Err(Error::Codec);
+            }
+        }
+        Ok(Self {
+            codec,
+            setup: av1c.unwrap_or_default().to_vec(),
+            colors,
+            packets: samples.to_vec(),
+            visible: (0..samples.len()).collect(),
+            keys,
+            id: super::decoded::identity(),
+        })
+    }
+
     pub(super) fn name(&self) -> &'static str {
         match self.codec {
             Codec::Vp8 => "VP8",
             Codec::Vp9 => "VP9",
+            Codec::Av1(_) => "AV1",
         }
     }
 }
@@ -80,7 +132,7 @@ impl Index {
             if span.len() > MAX_FRAME {
                 return Err(Error::Limit);
             }
-            let (key, display) = vpx::inspect(&source[span.clone()], video)?;
+            let (key, display) = vpx::inspect(&source[span.clone()], video.codec, video.size)?;
             if key {
                 self.keys.push(self.packets.len());
             }
@@ -299,6 +351,7 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
         visible: index.visible,
         keys: index.keys,
         codec: video.codec,
+        setup: video.setup.to_vec(),
         colors: video.colors,
         id: super::decoded::identity(),
     };

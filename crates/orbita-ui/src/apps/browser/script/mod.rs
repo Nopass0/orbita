@@ -41,8 +41,11 @@ pub(super) enum Fetch {
         id: u32,
         path: String,
         body: Option<orbita_web::Post>,
+        range: Option<orbita_web::ByteRange>,
+        cors: bool,
     },
     Abort(u32),
+    Read(u32),
 }
 
 pub(super) struct Change {
@@ -461,10 +464,20 @@ impl Session {
                     btn,
                 )
             });
-        let reply = r
-            .replies
-            .pop_front()
-            .map(|m| (m.id, m.status, m.url, m.mime, m.text, m.binary));
+        let reply = r.replies.pop_front().map(|m| {
+            (
+                m.id,
+                m.status,
+                m.url,
+                m.mime,
+                m.text,
+                m.binary,
+                m.content_range,
+                m.deferred,
+                m.anonymous,
+                m.wire_length,
+            )
+        });
         let data = (
             3,
             self.now,

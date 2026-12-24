@@ -3,6 +3,7 @@
 //! references. Every byte range must lie wholly inside a local mdat.
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod audio;
+mod codecs;
 mod fragments;
 pub(super) mod media_source;
 use super::{
@@ -98,6 +99,9 @@ impl<'a> Tables<'a> {
         let sample = next(&mut entries)?;
         if !entries.is_empty() || u16_at(sample.body, 6)? != 1 {
             return Err(Error::Format);
+        }
+        if fragmented && matches!(&sample.kind, b"av01" | b"vp09") {
+            return Err(Error::Codec);
         }
         let sizes = required(table, b"stsz")?;
         let fixed = u32_at(sizes, 4)?;
@@ -325,6 +329,7 @@ impl<'a> Tables<'a> {
 
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         let mut avc = None;
+        let mut webm = None;
         match &self.sample.kind {
             b"jpeg" | b"mjpg" | b"mjpa" => {
                 if !frames
@@ -334,6 +339,19 @@ impl<'a> Tables<'a> {
                     return Err(Error::Frame);
                 }
                 frames = pts.into_iter().map(|(_, i)| frames[i].clone()).collect();
+            }
+            b"av01" | b"vp09" => {
+                if pts.iter().enumerate().any(|(i, &(_, index))| i != index)
+                    || *timeline.last().ok_or(Error::Format)? > 600.
+                {
+                    return Err(Error::Codec);
+                }
+                webm = Some(Arc::new(codecs::index(
+                    &self.sample,
+                    &data,
+                    &frames,
+                    (width, height),
+                )?));
             }
             b"avc1" | b"avc3" => {
                 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -360,7 +378,7 @@ impl<'a> Tables<'a> {
                 audio: None,
                 playable_until: None,
                 audio_only: None,
-                webm: None,
+                webm,
                 fps,
                 width,
                 height,
@@ -480,6 +498,27 @@ pub(super) fn parse(data: Cow<'static, [u8]>) -> R<Movie> {
         }
         return Movie::audio(data, audio.ok_or(Error::Codec)?, "M4A");
     };
+    // Rewrapping a WebM packet stream into MP4 often rounds the last
+    // video duration to milliseconds. Keep the final AAC samples when
+    // both ends agree to one rounding tick and no PTS would be lost.
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    if movie.webm.is_some()
+        && let Some(Sound::Aac(track)) = &audio
+        && let Some(samples) = (track.frames - track.skip).checked_add(track.silence)
+        && let Some(timeline) = movie.timeline.as_mut().and_then(Arc::get_mut)
+        && let Some((end, frames)) = timeline.split_last_mut()
+    {
+        let exact = samples as f64 / track.rate as f64;
+        let fps = frames.len() as f64 / exact;
+        if (exact - *end).abs() <= 0.001_001
+            && frames.last().is_some_and(|&t| t < exact)
+            && exact <= 600.
+            && (1.0..=60.001).contains(&fps)
+        {
+            *end = exact;
+            movie.fps = fps;
+        }
+    }
     movie.audio = audio;
     Ok(movie)
 }

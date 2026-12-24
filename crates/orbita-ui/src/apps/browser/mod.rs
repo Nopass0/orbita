@@ -602,6 +602,7 @@ impl Tab {
                 status,
                 content_type,
                 body,
+                ..
             }) => {
                 if orbita_web::Address::parse(&url).is_none()
                     || transfer.confined

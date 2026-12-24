@@ -11,6 +11,7 @@ impl Desktop {
             let rest = args.join(" ");
             match name.as_str() {
                 "android" => self.android_action(&args),
+                "module" => self.module_command(None, &rest),
                 "compat" => {
                     if let [path] = &args[..] && orbita_compat::user_path(path) {
                         self.open(AppKind::Packages, Some(&format!("compat:{path}")));
@@ -86,6 +87,7 @@ impl Desktop {
     }
 
     pub(super) fn reload_saved(&mut self, path: &str) {
+        self.module_saved(path);
         self.reload_shell_file(path);
         self.reload_locale(path);
         let lang = self.settings.language;

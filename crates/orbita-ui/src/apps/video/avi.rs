@@ -31,6 +31,7 @@ pub(super) struct Movie {
     pub(super) timeline: Option<Arc<[f64]>>,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     pub(super) avc: Option<Arc<super::avc::Config>>,
+    // Shared packet decoder for VP8, VP9 and AV1 in WebM or MP4.
     pub(super) webm: Option<Arc<super::webm::Config>>,
     pub(super) fps: f64,
     pub(super) width: usize,

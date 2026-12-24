@@ -16,6 +16,7 @@ use orbita_abi::appearance::Language;
 impl Error {
     fn message(self, lang: Language) -> &'static str {
         match self {
+            Self::Opening => lang.text("Открытие", "Opening"),
             Self::Open => lang.text("Файл недоступен", "File unavailable"),
             Self::Format => lang.text("Неверный формат файла", "Invalid video file"),
             Self::Codec => lang.text("Неподдерживаемый кодек", "Unsupported codec"),
@@ -34,6 +35,10 @@ impl VideoApp {
     /// Draw one player frame. The desktop can sleep when playback is paused.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         self.edges = None;
+        if self.opening.is_some() {
+            self.loading_view(cx, body);
+            return;
+        }
         if body.w < 188. || body.h < 116. {
             if let Ok(player) = &mut self.player {
                 player.last = None;

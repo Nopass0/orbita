@@ -99,6 +99,7 @@ enum Event {
     Confirm,
     Click(usize),
     LongClick(usize),
+    Seek(usize, u16, bool),
     Input(usize, String),
 }
 
@@ -396,6 +397,7 @@ impl Android {
         let before = activity.depth();
         match event {
             Event::Click(i) => activity.click(i)?,
+            Event::Seek(i, value, dragging) => activity.seek(i, value, dragging)?,
             Event::LongClick(i) => {
                 if activity.long_click(i)? {
                     cx.ui.active = None;
@@ -528,7 +530,9 @@ impl Android {
                     self.set(Page::Failed(e));
                 }
             }
-            Event::LongClick(_) | Event::Click(_) if cx.ui.now >= self.armed_at && cx.focused => {
+            Event::LongClick(_) | Event::Click(_) | Event::Seek(..)
+                if cx.ui.now >= self.armed_at && cx.focused =>
+            {
                 if let Err(e) = self.dispatch(cx, event) {
                     self.set(Page::Failed(e))
                 }

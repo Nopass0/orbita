@@ -140,6 +140,14 @@ impl SystemPort for KernelPort {
         unsafe { (*self.k.env).take_account_request() }
     }
 
+    fn module_task(&mut self, task: orbita_modules::Task)
+        -> orbita_ui::system::ThumbnailRequest<Result<orbita_modules::Candidate, orbita_modules::Error>>
+    {
+        if orbita_arch_x86_64::smp_ap::online_workers() == 0 {
+            return orbita_ui::system::cooperative_module(task);
+        }
+        thumbnails::schedule("module", || Some(task), |task| Some(task.execute()))
+    }
     fn account_job(&mut self, task: accounts::Task) -> orbita_ui::system::ThumbnailRequest<accounts::Answer> {
         thumbnails::schedule("account", || Some(task), accounts::Task::run)
     }
@@ -334,6 +342,12 @@ impl SystemPort for KernelPort {
         orbita_apk::storage::catalog(unsafe { &*self.k.fs })
     }
 
+    fn android_shortcut(&mut self, id: &str, tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
+        // SAFETY: the volume is borrowed only on its owning GUI thread.
+        // The returned label and optional PNG are owned values.
+        orbita_apk::storage::shortcut(unsafe { &*self.k.fs }, id, tag)
+    }
+
     fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
         // SAFETY: the GUI thread exclusively borrows its volume for this call.
         // Only owned manifest data and a byte count are returned.
@@ -454,6 +468,17 @@ impl SystemPort for KernelPort {
         Some((meta.inode.0,meta.generation))
     }
 
+    fn file_snapshot(&self, path: &str) -> Option<orbita_ui::system::FileSnapshot> {
+        // SAFETY: only the UI owner accesses the volume. No borrow leaves this call.
+        orbita_ui::system::FileSnapshot::select(unsafe { &*self.k.fs }, path)
+    }
+
+    fn copy_file_chunk(&self, path: &str, snapshot: orbita_ui::system::FileSnapshot,
+        dest: &mut Vec<u8>, maximum: usize) -> bool {
+        // SAFETY: the GUI copies a bounded slice into a separate owned buffer.
+        snapshot.append(unsafe { &*self.k.fs }, path, dest, maximum)
+    }
+
     fn thumbnail(&mut self, path:&str) -> orbita_ui::system::ThumbnailRequest {
         let name = String::from(path);
         thumbnails::schedule("thumbnail",
@@ -467,31 +492,16 @@ impl SystemPort for KernelPort {
         thumbnails::schedule("photo", || task.snapshot(self), |work| work.run())
     }
 
+    fn photo_work(&mut self, job: &mut Option<orbita_ui::gfx::bitmap::photos::Work>)
+        -> orbita_ui::system::ThumbnailRequest<orbita_ui::gfx::bitmap::photos::Output>
+    {
+        thumbnails::schedule_owned("photo", job, |work| work.run())
+    }
+
     fn video(&mut self, job: &mut Option<orbita_ui::apps::video::DecodeJob>)
         -> orbita_ui::system::ThumbnailRequest<orbita_ui::apps::video::DecodeReply>
     {
-        // A busy AP may reject submission after the snapshot was taken.
-        // Return the cursor (including reference frames) instead of decoding
-        // it again on the GUI CPU or restarting a long seek from an IDR.
-        let mut parked = None;
-        let result = thumbnails::schedule(
-            "video",
-            || {
-                let slot = alloc::sync::Arc::new(spin::Mutex::new(job.take()));
-                parked = Some(slot.clone());
-                Some(slot)
-            },
-            |slot| {
-                let work = slot.lock().take()?;
-                Some(work.run())
-            },
-        );
-        if matches!(result, orbita_ui::system::ThumbnailRequest::Busy) {
-            if let Some(slot) = parked {
-                *job = slot.lock().take();
-            }
-        }
-        result
+        thumbnails::schedule_owned("video", job, |work| Some(work.run()))
     }
 
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
@@ -512,7 +522,7 @@ impl SystemPort for KernelPort {
     }
 
     fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        match unsafe { &*self.k.fs }.stat_path_nofollow(path) {
+        match unsafe { &*self.k.fs }.metadata_literal_file(path) {
             Err(orbita_fs::FsError::NotFound) => Ok(None),
             Ok(meta) if meta.is_file() && meta.size_bytes <= limit as u64 => self.read_file(path).map(Some),
             _ => Err(String::from("Cannot safely update file")),
@@ -580,6 +590,13 @@ impl SystemPort for KernelPort {
         net.fetch_anonymous(url, document, dns).map_err(String::from)
     }
 
+    fn http_range(&mut self, url: &str, document: &str, range: orbita_ui::system::HttpRange, anonymous: bool) -> Result<u64, String> {
+        // SAFETY: same owner as http_resource. The network stack validates
+        // origin, redirects and response framing before publishing any bytes.
+        let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
+        net.fetch_range(url, document, crate::hosts::fetch_dns(fs), range, anonymous).map_err(String::from)
+    }
+
     fn http_post(&mut self, url: &str, document: &str, body: orbita_ui::system::HttpPost) -> Result<u64, String> {
         // SAFETY: the GUI owns the network stack for this call. The body
         // is delivered exclusively to the origin-checked HTTP client.
@@ -603,8 +620,8 @@ impl SystemPort for KernelPort {
         let net = unsafe { &mut *self.k.net };
         Ok(match net.fetch_poll(ticket)? {
             FetchProgress::Receiving { received, total } => HttpProgress::Receiving { received, total },
-            FetchProgress::Complete { url, status, content_type, body } => {
-                HttpProgress::Complete { url, status, content_type, body }
+            FetchProgress::Complete { url, status, content_type, wire_length, content_range, body } => {
+                HttpProgress::Complete { url, status, content_type, wire_length, content_range, body }
             }
         })
     }

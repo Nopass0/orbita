@@ -211,8 +211,8 @@ fn shade(i: u32, xy: vec2u, p: vec2f) -> vec4f {
         let curve = edge * edge;
         let shift = curve * (2.2 - 1.2 * curve) * extra.z;
         let backdrop = glass(p - n * shift, extra.y);
-        let dye = mix(premul(data(i, 3u)), premul(data(i, 4u)), saturate(pos.y / rect.w))
-            * (1.0 - 0.23 * curve * params.z);
+        let tint = mix(premul(data(i, 3u)), premul(data(i, 4u)), saturate(pos.y / rect.w));
+        let dye = tint * (1.0 - 0.23 * curve * params.z);
         let rgb = dye.rgb + backdrop * (1.0 - dye.a);
         let light = dot(n, source.xy);
         let along = dot(v / h, source.xy) * 0.705;
@@ -226,9 +226,10 @@ fn shade(i: u32, xy: vec2u, p: vec2f) -> vec4f {
         let shine = min(0.96, params.z * data(i, 8u).x * (1.0 + 0.32 * source.z) *
             (rim * (0.062 + 0.29 * square + 0.71 * sixth)
              + curve * (0.009 + 0.056 * square + 0.035 * spec) + focus));
-        let shade = params.z * (0.087 * curve * (1.0 - curve) + 0.076 * rim * (1.0 - square));
+        let contrast = 1.0 + 3.1 * (1.0 - tint.a) * dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+        let shade = params.z * contrast * (0.087 * curve * (1.0 - curve) + 0.076 * rim * (1.0 - square));
         let light_color = vec3f(0.958 - 0.042 * spec, 0.985, 0.974 + 0.026 * spec);
-        let lit = rgb * (1.0 - shine - shade) + light_color * shine;
+        let lit = rgb * ((1.0 - shine) * (1.0 - shade)) + light_color * shine;
         return vec4f(lit, 1.0) * alpha;
     }
     if coverage == 0.0 { return vec4f(0.0); }

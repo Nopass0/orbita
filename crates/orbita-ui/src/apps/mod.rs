@@ -255,6 +255,8 @@ pub enum Request {
     Center(Option<bool>),
     /// Customize the control center through its registered section names.
     CenterLayout(Option<u64>, String),
+    /// Compile, watch or run a private user module in the current session.
+    Module(Option<u64>, String),
     /// Local developer tool or diagnostic session action.
     Developer(Option<u64>, String),
     /// Queue a typed mobile control action from Settings or Phone.

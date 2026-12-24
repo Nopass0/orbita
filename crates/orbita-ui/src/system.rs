@@ -11,11 +11,15 @@
 
 extern crate alloc;
 
+mod file_snapshot;
+pub use file_snapshot::FileSnapshot;
+pub(crate) use file_snapshot::ReadFault;
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 /// A bounded request body with a validated HTTP Content-Type.
-pub use orbita_web::Post as HttpPost;
+pub use orbita_web::{ByteRange as HttpRange, Post as HttpPost};
 
 /// Content identifier and immutable 96×60 BGRA image shared by preview clients.
 pub type Thumbnail = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
@@ -46,6 +50,20 @@ pub enum ThumbnailRequest<T = Thumbnail> {
     Pending(Box<dyn ThumbnailTicket<T>>),
     /// Finished, including a negative cache entry for an invalid or missing file.
     Ready(Option<T>),
+}
+
+/// Poll one slice on machines that have no dedicated extension worker.
+/// Dropping this ticket immediately cancels any future execution.
+pub fn cooperative_module(task: orbita_modules::Task)
+    -> ThumbnailRequest<Result<orbita_modules::Candidate, orbita_modules::Error>>
+{
+    struct Ticket(orbita_modules::Job);
+    impl ThumbnailTicket<Result<orbita_modules::Candidate, orbita_modules::Error>> for Ticket {
+        fn poll(&mut self) -> core::task::Poll<Option<Result<orbita_modules::Candidate, orbita_modules::Error>>> {
+            self.0.step().map(Some)
+        }
+    }
+    ThumbnailRequest::Pending(Box::new(Ticket(task.begin())))
 }
 
 /// Запись каталога для проводника.
@@ -163,6 +181,10 @@ pub enum HttpProgress {
         status: u16,
         /// Media type reported by the peer.
         content_type: String,
+        /// Declared Content-Length before decoding, when present.
+        wire_length: Option<usize>,
+        /// Validated Content-Range, subject to CORS exposure rules.
+        content_range: Option<orbita_web::ContentRange>,
         /// Received body without the HTTP headers.
         body: Vec<u8>,
     },
@@ -243,6 +265,13 @@ pub trait SystemPort {
     fn account_request(&mut self) -> Option<String> { None }
     /// Dequeue a graphical shell action after normal script evaluation.
     fn ui_action(&mut self) -> Option<(String, Vec<String>)> { None }
+    /// Schedule immutable extension work. The worker never accesses the
+    /// volume. The GUI publishes the result after rechecking both files.
+    fn module_task(&mut self, task: orbita_modules::Task)
+        -> ThumbnailRequest<Result<orbita_modules::Candidate, orbita_modules::Error>>
+    {
+        cooperative_module(task)
+    }
     /// Run a single bounded credential job. Ports with worker support should
     /// queue the immutable task and return a ticket instead of blocking.
     fn account_job(&mut self, task: crate::shell::accounts::Task)
@@ -303,6 +332,11 @@ pub trait SystemPort {
     /// Never fall back to navigation or an ordinary unrestricted request.
     fn http_anonymous(&mut self, _url: &str, _document: &str) -> Result<u64, String> {
         Err(String::from("Anonymous HTTPS unavailable"))
+    }
+    /// A single GET interval. Anonymous requests require the same TLS,
+    /// public address and CORS checks as http_anonymous.
+    fn http_range(&mut self, _url: &str, _document: &str, _range: HttpRange, _anonymous: bool) -> Result<u64, String> {
+        Err(String::from("HTTP byte ranges unavailable"))
     }
     /// Submit a body to the exact protocol, host and port of a document.
     /// Never downgrade this operation to an ordinary navigation or command.
@@ -374,6 +408,11 @@ pub trait SystemPort {
     fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)
     }
+    /// Menu label and optional raster icon. Only installed IDs in this
+    /// profile are eligible. This never opens the application.
+    fn android_shortcut(&mut self, _id: &str, _tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
+        Err(orbita_apk::Error::Storage)
+    }
     /// Read manifest metadata only, even if the file exceeds installer limits.
     fn android_metadata(&mut self, _path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
         Err(orbita_apk::Error::Limit)
@@ -420,6 +459,13 @@ pub trait SystemPort {
     fn fs_revision(&self) -> Option<u64> { None }
     /// Stable RAM inode and content generation for a previously listed file.
     fn file_stamp(&self, _path:&str) -> Option<(u64,u64)> { None }
+    /// A port implementing bounded reads checks this identity before
+    /// every copy. Simpler ports keep the legacy whole-file fallback.
+    fn file_snapshot(&self, _path: &str) -> Option<FileSnapshot> { None }
+    /// Append at most maximum bytes from the original file at dest.len().
+    /// A replaced file must return false without appending any data.
+    fn copy_file_chunk(&self, _path: &str, _snapshot: FileSnapshot,
+        _dest: &mut Vec<u8>, _maximum: usize) -> bool { false }
     /// Prepare a card for a visible file. Small or single-threaded ports
     /// decode at most one card per idle tick.
     fn thumbnail(&mut self, path:&str) -> ThumbnailRequest {
@@ -433,6 +479,12 @@ pub trait SystemPort {
     {
         ThumbnailRequest::Ready(task.snapshot(self).and_then(|work| work.run()))
     }
+    /// Submit an already copied file. Busy leaves it available for retry.
+    fn photo_work(&mut self, job: &mut Option<crate::gfx::bitmap::photos::Work>)
+        -> ThumbnailRequest<crate::gfx::bitmap::photos::Output>
+    {
+        ThumbnailRequest::Ready(job.take().and_then(|work| work.run()))
+    }
     /// Advance one video work item. A busy scheduler can leave the input
     /// intact for retry. On a single CPU, decode just one bounded slice.
     fn video(&mut self, job: &mut Option<crate::apps::video::DecodeJob>)
@@ -445,6 +497,7 @@ pub trait SystemPort {
     /// Прочитать файл целиком.
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String>;
     /// Read regular-file metadata and bytes for a read-modify-write operation.
+    /// Volume ports require an absolute path without aliases.
     /// Only a positively missing file is represented by `Ok(None)`. Ports that
     /// cannot distinguish absence and failure conservatively return an error.
     fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
@@ -676,6 +729,9 @@ mod shell_port {
         fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
             orbita_apk::storage::catalog(&self.fs)
         }
+        fn android_shortcut(&mut self, id: &str, tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
+            orbita_apk::storage::shortcut(&self.fs, id, tag)
+        }
         fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
             orbita_apk::storage::metadata(&self.fs, path)
         }
@@ -733,6 +789,13 @@ mod shell_port {
             let meta=self.fs.stat_path_nofollow(path).ok()?;
             Some((meta.inode.0,meta.generation))
         }
+        fn file_snapshot(&self, path: &str) -> Option<FileSnapshot> {
+            FileSnapshot::select(&self.fs, path)
+        }
+        fn copy_file_chunk(&self, path: &str, snapshot: FileSnapshot,
+            dest: &mut Vec<u8>, maximum: usize) -> bool {
+            snapshot.append(&self.fs, path, dest, maximum)
+        }
         fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
             let listing = self.fs.list_path(path).map_err(|e| alloc::format!("{e:?}"))?;
             let mut v: Vec<DirEntry> = listing
@@ -754,7 +817,7 @@ mod shell_port {
         }
 
         fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
-            match self.fs.stat_path_nofollow(path) {
+            match self.fs.metadata_literal_file(path) {
                 Err(orbita_fs::FsError::NotFound) => Ok(None),
                 Ok(meta) if meta.is_file() && meta.size_bytes <= limit as u64 => self.read_file(path).map(Some),
                 _ => Err(String::from("Cannot safely update file")),

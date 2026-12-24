@@ -1,6 +1,6 @@
 //! The container indexes only genuine coded keyframes. A decoder is
 //! bounded to its track's original geometry before it sees any data.
-use super::{Codec, Config, Error, Movie, Result, tracks::Video};
+use super::{Codec, Config, Error, Movie, Result};
 use crate::apps::video::{
     Picture,
     decoded::{Reservation, Yuv},
@@ -9,8 +9,12 @@ use alloc::boxed::Box;
 #[cfg(test)]
 use alloc::vec::Vec;
 
-pub(super) fn inspect(data: &[u8], video: &Video) -> Result<(bool, bool)> {
-    match video.codec {
+pub(super) fn inspect(
+    data: &[u8],
+    codec: Codec,
+    dimensions: (usize, usize),
+) -> Result<(bool, bool)> {
+    match codec {
         Codec::Vp8 => {
             let tag = data.get(..3).ok_or(Error::Format)?;
             let key = tag[0] & 1 == 0;
@@ -24,13 +28,14 @@ pub(super) fn inspect(data: &[u8], video: &Video) -> Result<(bool, bool)> {
                     return Err(Error::Format);
                 }
                 let dim = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]) as usize;
-                if (dim(6), dim(8)) != video.size {
+                if (dim(6), dim(8)) != dimensions {
                     return Err(Error::Codec);
                 }
             }
             Ok((key, tag[0] & 0x10 != 0))
         }
         Codec::Vp9 => vp9_packet(data),
+        Codec::Av1(limits) => limits.inspect(data).map_err(|_| Error::Frame),
     }
 }
 
@@ -114,17 +119,32 @@ fn vp9_superframes_preserve_visibility_and_validate_every_part() {
 enum Decoder {
     Vp8(Box<fabric_vp8::Decoder>),
     Vp9(Box<fabric_vp9::Decoder>),
+    Av1(Box<fabric_av1::fixed::Fixed>),
 }
 
 pub(super) enum Surface {
     Vp8(fabric_vp8::Picture),
     Vp9(fabric_vp9::Picture),
+    Av1(fabric_av1::Picture),
 }
 
 impl Surface {
     fn planes(&self) -> Result<[(&[u8], usize); 3]> {
         match self {
             Surface::Vp8(p) => Ok([(&p.y, p.y_stride), (&p.u, p.uv_stride), (&p.v, p.uv_stride)]),
+            Surface::Av1(p) => {
+                fn plane(s: &fabric_av1::Samples, stride: usize) -> Result<(&[u8], usize)> {
+                    match s {
+                        fabric_av1::Samples::Eight(data) => Ok((data.as_slice(), stride)),
+                        _ => Err(Error::Codec),
+                    }
+                }
+                Ok([
+                    plane(&p.y, p.y_stride)?,
+                    plane(&p.u, p.uv_stride)?,
+                    plane(&p.v, p.uv_stride)?,
+                ])
+            }
             Surface::Vp9(p) => {
                 let plane = |i: usize| {
                     let p = &p.planes[i];
@@ -152,6 +172,7 @@ impl Surface {
         let color = config.colors.unwrap_or_else(|| match &self {
             Self::Vp8(_) => (false, false),
             Self::Vp9(p) => (p.full_range, p.color_space == 2),
+            Self::Av1(p) => (p.full_range, p.matrix_coefficients == 1),
         });
         Yuv::new(color.0, color.1).picture(index, config.id, w, h, self.planes()?)
     }
@@ -163,18 +184,32 @@ pub(in crate::apps::video) struct Cursor {
     _budget: Reservation,
 }
 
+// Geometry was checked while reading TrackEntry. Include padded planes,
+// reference slots, motion fields, entropy contexts and RGBA conversion.
+// No decoder is constructed until the shared budget accepts the charge.
+pub(super) fn charge(codec: Codec, w: usize, h: usize) -> Result<usize> {
+    if !(1..=1280).contains(&w) || !(1..=1280).contains(&h) || w * h > 1280 * 720 {
+        return Err(Error::Limit);
+    }
+    let (block, cost, overhead_mib) = match codec {
+        Codec::Vp8 => (64, 20, 1),
+        Codec::Vp9 => (64, 52, 1),
+        Codec::Av1(_) => (128, 72, 4),
+    };
+    Ok(1024 * 1024 * overhead_mib + w.next_multiple_of(block) * h.next_multiple_of(block) * cost)
+}
+
 impl Cursor {
     pub(super) fn new(movie: &Movie, config: &Config, start: usize) -> Result<Self> {
         let (w, h) = (movie.width, movie.height);
-        // VP9 internally uses u16 planes and up to eight references.
-        // Count padded planes, macroblock metadata and the output bitmap.
-        let stride = w.next_multiple_of(64);
-        let rows = h.next_multiple_of(64);
-        let cost = if config.codec == Codec::Vp8 { 20 } else { 52 };
-        let budget = Reservation::new(1024 * 1024 + stride * rows * cost)?;
+        let budget = Reservation::new(charge(config.codec, w, h)?)?;
         let decoder = match config.codec {
             Codec::Vp8 => Decoder::Vp8(Box::new(
                 fabric_vp8::Decoder::fixed(w, h).map_err(|_| Error::Limit)?,
+            )),
+            Codec::Av1(_) => Decoder::Av1(Box::new(
+                fabric_av1::fixed::Fixed::new(w as u32, h as u32, &config.setup)
+                    .map_err(|_| Error::Codec)?,
             )),
             Codec::Vp9 => Decoder::Vp9(Box::new(
                 fabric_vp9::Decoder::fixed(w, h).map_err(|_| Error::Limit)?,
@@ -197,6 +232,10 @@ impl Cursor {
             Decoder::Vp8(d) => d
                 .decode(bytes)
                 .map(|p| p.map(Surface::Vp8))
+                .map_err(|_| Error::Frame),
+            Decoder::Av1(d) => d
+                .decode(bytes)
+                .map(|p| p.map(Surface::Av1))
                 .map_err(|_| Error::Frame),
             Decoder::Vp9(d) => d
                 .decode(bytes)

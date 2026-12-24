@@ -16,6 +16,7 @@
 
 extern crate alloc;
 
+mod accessory;
 mod filtered_field;
 mod liquid;
 mod spectrum;
@@ -703,6 +704,17 @@ impl Ui {
         self.scroll_grab = held.grab;
         self.keys_taken = held.taken;
         self.tooltip = None;
+    }
+
+    /// End any pointer transaction when a system event changes the
+    /// surface under a finger. A button sampled in this same frame also
+    /// belongs to the old surface. Wait for a new physical press.
+    pub(crate) fn interrupt_contact(&mut self) {
+        self.active = None;
+        self.hot = None;
+        self.prev_buttons = self.input.buttons;
+        self.last_click = None;
+        self.previous_click = None;
     }
 
     /// Левая кнопка нажата в этом кадре.

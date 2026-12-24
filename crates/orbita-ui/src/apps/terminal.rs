@@ -384,7 +384,7 @@ impl Session {
         // Both the interactive terminal and sh scripts accept the ui prefix
         // for settings. Never reinterpret arbitrary UI text as an app launch.
         let trimmed = prefixed.filter(|s| matches!(
-            s.split_ascii_whitespace().next(), Some("center" | "developer" | "sensors")
+            s.split_ascii_whitespace().next(), Some("center" | "developer" | "sensors" | "module")
         )).unwrap_or(trimmed);
         let mut parts = trimmed.splitn(2, ' ');
         let cmd = parts.next().unwrap_or("");
@@ -392,6 +392,11 @@ impl Session {
         match cmd {
             "battery" | "sim" | "airplane" | "call" | "sensors" => {
                 requests.push(Request::Devices(self.owner, trimmed.into()));
+                return;
+            }
+            "module" if rest.split_ascii_whitespace().next() != Some("eval")
+                && !rest.contains([';', '|', '&', '$', '>', '<', '\'', '"', '\\']) => {
+                requests.push(Request::Module(self.owner,rest.into()));
                 return;
             }
             "developer" => {
@@ -1045,6 +1050,7 @@ mod tests {
             ("ui center notifications", Request::Center(Some(false))),
             ("ui center edit notices", Request::CenterLayout(None,"edit notices".into())),
             ("center set buttons lock", Request::CenterLayout(None,"set buttons lock".into())),
+            ("module watch thermo -20", Request::Module(None,"watch thermo -20".into())),
             ("developer settings", Request::Developer(None,"settings".into())),
             ("ui developer status", Request::Developer(None,"status".into())) ,
             ("ui edit", Request::ViewDesign { edit: true }),

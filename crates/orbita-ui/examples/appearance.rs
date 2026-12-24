@@ -1,12 +1,16 @@
 //! Render named shell states with the production CPU rasterizer for layout review.
 //!
 //! `cargo run --release -p orbita-ui --example appearance -- target/review dark 1440x900 desktop launcher settings-appearance phone phone-browser`
-//! writes PNGs. A phone uses a 480 × 1040 logical viewport by default. Append
+//! writes PNGs. Set `ORBITA_PREVIEW_WALLPAPER` to a preset key (for example
+//! `rainforest` or `flat`) to compare contrast on the same scene.
+//! A phone uses a 480 × 1040 logical viewport by default. Append
 //! `@125` to a desktop resolution to inspect the scale override. Passing a
 //! portrait resolution uses that size for the phone as well, e.g. `360x800`.
 //! `ORBITA_PREVIEW_LANDSCAPE=1` also accepts a wide logical phone viewport,
 //! e.g. `1040x480 phone-center`. The QEMU rotation test additionally checks
 //! the actual transformation to and from physical tablet coordinates.
+#[path = "../../../scripts/fixtures/large_media.rs"]
+mod large_media;
 #[path = "../../../scripts/fixtures/recording.rs"]
 mod recording;
 
@@ -50,7 +54,7 @@ fn main() {
             });
             system.set_devices(devices);
         }
-        if state.starts_with("phone-terminal") || state == "phone-settings-developer-on" {
+        if state.starts_with("phone-terminal") || matches!(state.as_str(), "phone-settings-developer-on" | "phone-editor-module") {
             use orbita_ui::system::SystemPort;
             system.write_file("/home/user/.orbita-developer", b"developer-v1 on\n").unwrap();
         }
@@ -60,6 +64,10 @@ fn main() {
         }
         let mut desktop = Desktop::new(Box::new(system));
         desktop.settings.mode = mode;
+        if let Ok(key) = std::env::var("ORBITA_PREVIEW_WALLPAPER") {
+            let preset = orbita_ui::shell::Wallpaper::from_key(&key).expect("wallpaper key");
+            desktop.restore_wallpaper(preset);
+        }
         let phone = state == "phone" || state.starts_with("phone-");
         let (width, height) = if phone {
             desktop.enable_phone();
@@ -177,6 +185,11 @@ fn main() {
                     }
                 }
             }
+            "video-opening" | "video-opening-paused" => {
+                let path = "/home/user/Вечерний маршрут.avi";
+                desktop.sys.write_file(path, &large_media::avi()).unwrap();
+                desktop.open(AppKind::Video, Some(path));
+            }
             "video" | "video-paused" | "video-info" | "video-fit" | "video-full"
             | "video-captions" | "video-vtt" | "video-vtt-menu" => {
                 if matches!(page, "video-captions" | "video-vtt" | "video-vtt-menu") {
@@ -226,6 +239,13 @@ fn main() {
                 desktop.show_center(false);
             }
             "notifications-empty" => desktop.show_center(false),
+            "editor-module" => {
+                let _ = desktop.sys.mkdir("/home/user/Modules");
+                let path = "/home/user/Modules/thermo.wat";
+                let text = include_bytes!("../src/shell/modules/sample.wat");
+                desktop.sys.write_file(path, text).unwrap();
+                desktop.open(AppKind::Editor, Some(path));
+            }
             "editor-text" | "editor-find" | "editor-replace" | "editor-code" => {
                 desktop.open(AppKind::Editor, Some("/home/user/readme.md"));
                 let path = "/home/user/Заметки.txt";
@@ -472,7 +492,7 @@ fn main() {
                 input.keys.clear();
             }
         }
-        if page.starts_with("video-") {
+        if page.starts_with("video-") && page != "video-opening" {
             let key = match page {
                 "video-info" => Key::Char('i'),
                 "video-fit" => Key::Char('z'),

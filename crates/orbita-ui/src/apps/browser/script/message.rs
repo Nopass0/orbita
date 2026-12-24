@@ -278,15 +278,36 @@ impl Change {
             if admitted > 16 {
                 return Err(Fault::Message);
             }
-            let (id, url, body) = match list(row, 4)? {
-                [id, url] => (id, url, None),
+            let (id, url, body, range, cors) = match list(row, 4)? {
+                [id, read] if read.as_bool() == Some(false) => {
+                    fetch.push(Fetch::Read(key(id)?));
+                    continue;
+                }
+                [id, url] => (id, url, None, None, false),
+                [id, url, interval, policy] if policy.is_boolean() => {
+                    let range = if interval.is_null() {
+                        None
+                    } else {
+                        Some(
+                            orbita_web::ByteRange::parse(interval.as_str().ok_or(Fault::Message)?)
+                                .ok_or(Fault::Message)?,
+                        )
+                    };
+                    (
+                        id,
+                        url,
+                        None,
+                        range,
+                        policy.as_bool().ok_or(Fault::Message)?,
+                    )
+                }
                 [id, url, mime, data] => {
                     let body = orbita_web::Post::new(
                         mime.as_str().ok_or(Fault::Message)?,
                         text(data, orbita_web::POST_LIMIT)?,
                     )
                     .ok_or(Fault::Message)?;
-                    (id, url, Some(body))
+                    (id, url, Some(body), None, false)
                 }
                 _ => return Err(Fault::Message),
             };
@@ -294,6 +315,8 @@ impl Change {
                 id: key(id)?,
                 path: text(url, LIMIT)?,
                 body,
+                range,
+                cors,
             });
         }
         let mut routes = Vec::new();

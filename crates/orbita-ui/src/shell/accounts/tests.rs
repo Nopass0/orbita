@@ -22,6 +22,7 @@ struct Medium {
     busy_jobs: u8,
     async_job: bool,
     jobs: u32,
+    photo_offsets: Vec<usize>,
 }
 
 type Disk = Rc<RefCell<Medium>>;
@@ -139,6 +140,21 @@ impl SystemPort for Backend {
     }
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
         self.port.list_dir(path)
+    }
+    fn file_snapshot(&self, path: &str) -> Option<crate::system::FileSnapshot> {
+        self.port.file_snapshot(path)
+    }
+    fn copy_file_chunk(
+        &self,
+        path: &str,
+        plan: crate::system::FileSnapshot,
+        dest: &mut Vec<u8>,
+        maximum: usize,
+    ) -> bool {
+        if path == "/home/user/large.ppm" {
+            self.disk.borrow_mut().photo_offsets.push(dest.len());
+        }
+        self.port.copy_file_chunk(path, plan, dest, maximum)
     }
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
         self.port.read_file(path)
@@ -728,4 +744,39 @@ fn protected_screen_discards_background_audio_and_its_resume_cursor() {
     r.desktop.close(id);
     r.wait(0.6);
     assert!(!playing(&mut r));
+}
+
+#[test]
+fn protected_screen_discards_photo_prefix_before_unlock_and_close() {
+    let mut r = Rig::new(true);
+    r.create("mira", "123456");
+    let path = "/home/user/large.ppm";
+    let mut image = b"P3\n1 1\n255\n120 84 50\n".to_vec();
+    image.resize(3 * 1024 * 1024, b' ');
+    r.desktop.sys.write_file(path, &image).unwrap();
+    let id = r.desktop.open(AppKind::Photos, Some(path));
+    for _ in 0..3 {
+        r.tick();
+    }
+    assert_eq!(r.disk.borrow().photo_offsets.first(), Some(&0));
+    assert!(r.desktop.lock_session());
+    r.tick();
+    assert!(r.desktop.sign_in_active());
+    let count = r.disk.borrow().photo_offsets.len();
+    for _ in 0..4 {
+        r.tick();
+    }
+    assert_eq!(r.disk.borrow().photo_offsets.len(), count);
+    r.enter("123456");
+    r.done();
+    for _ in 0..3 {
+        r.tick();
+    }
+    assert_eq!(r.disk.borrow().photo_offsets.get(count), Some(&0));
+    r.desktop.close(id);
+    let count = r.disk.borrow().photo_offsets.len();
+    for _ in 0..4 {
+        r.tick();
+    }
+    assert_eq!(r.disk.borrow().photo_offsets.len(), count);
 }

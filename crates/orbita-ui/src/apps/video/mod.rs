@@ -30,6 +30,7 @@ mod opus;
 mod ring;
 mod webm;
 pub use embedded::Embedded;
+mod opening;
 mod pcm;
 pub(in crate::apps) mod queue;
 mod scrub;
@@ -46,6 +47,7 @@ use avi::{Movie, Picture};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Error {
+    Opening,
     Open,
     Format,
     Codec,
@@ -193,6 +195,7 @@ pub struct VideoApp {
     pub(super) name: String,
     controls: controls::Controls,
     subtitles: captions::Local,
+    opening: Option<alloc::boxed::Box<opening::Opening>>,
     folder: String,
     demo: bool,
     file_id: Option<u64>,
@@ -257,6 +260,10 @@ impl VideoApp {
     /// Toggle from a system transport. Reset the clock so the next update
     /// cannot charge time spent on pause, including a replay at the end.
     pub(crate) fn toggle_playback(&mut self) {
+        if let Some(source) = &mut self.opening {
+            source.paused = !source.paused;
+            return;
+        }
         if self.playing_item().is_some()
             && let Ok(p) = &mut self.player
         {
@@ -290,6 +297,9 @@ impl VideoApp {
 
     /// Only explicit standalone recordings can continue after leaving the app.
     pub(crate) fn standalone(&self) -> bool {
+        if let Some(source) = &self.opening {
+            return source.audio;
+        }
         !self.demo
             && self
                 .player
@@ -360,6 +370,9 @@ impl VideoApp {
     /// Freeze the media clock while the shell is hiding this window. Keep
     /// user pause/play state, and rebuild the soundtrack on the next draw.
     pub(crate) fn suspend(&mut self, hidden: bool) -> bool {
+        if let Some(source) = &mut self.opening {
+            return source.suspend(hidden);
+        }
         let Ok(p) = &mut self.player else {
             return false;
         };
@@ -383,6 +396,13 @@ impl VideoApp {
     /// Open a local video path, or play the included four-second test clip
     /// if the user launched Video without selecting a file.
     pub fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
+        let opening = arg.and_then(|path| opening::Opening::new(path, sys));
+        let player = if opening.is_some() {
+            Err(Error::Opening)
+        } else {
+            Movie::open(arg, sys).map(opening::ready)
+        };
+        let eager = opening.is_none();
         Self {
             name: String::from(
                 arg.and_then(|p| p.rsplit('/').next())
@@ -391,16 +411,14 @@ impl VideoApp {
             folder: arg
                 .map(parent_path)
                 .unwrap_or_else(|| String::from("/home/user")),
-            player: Movie::open(arg, sys).map(|movie| {
-                let mut player = Player::new(movie);
-                player.pipeline.want_tags = player.movie.audio_only.is_some();
-                player
-            }),
+            opening,
+            player,
             controls: controls::Controls::default(),
             subtitles: captions::Local::new(
                 arg.filter(|p| {
-                    p.rsplit_once('.')
-                        .is_some_and(|(_, ext)| !audio_extension(ext))
+                    eager
+                        && p.rsplit_once('.')
+                            .is_some_and(|(_, ext)| !audio_extension(ext))
                 }),
                 sys,
             ),

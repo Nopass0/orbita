@@ -147,6 +147,8 @@ impl Link {
                 url,
                 status,
                 content_type,
+                wire_length,
+                content_range,
                 body,
             } => {
                 log!("ARM64 HTTP status={status} bytes={}", body.len());
@@ -154,6 +156,8 @@ impl Link {
                     url,
                     status,
                     content_type,
+                    wire_length,
+                    content_range,
                     body,
                 }
             }

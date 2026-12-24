@@ -229,7 +229,6 @@ mod tests {
         r.install(
             &mut doc,
             foreign,
-            200,
             "https://cdn.example/base.css".into(),
             "text/css".into(),
             b"@import 'other.css'; p{color:orange}".to_vec(),

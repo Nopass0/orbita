@@ -15,12 +15,14 @@ pub(crate) struct Design {
     pub(super) tools: Order<9>,
     pub(super) phone: Order<7>,
     pub(super) file: Order<5>,
+    pub(super) module: Order<4>,
     pub(super) edit: Order<9>,
     pub(super) view: Order<8>,
     pub(super) status: Order<5>,
     pub(in crate::apps) surface: Surface,
     pub(super) page: Surface,
     in_header: bool,
+    pub(super) action_glass: f32,
     pub(super) tab_width: f32,
     pub(super) tab_radius: f32,
     tab_height: f32,
@@ -81,12 +83,18 @@ impl Design {
                 sdk::EDITOR_FILE,
                 &["save", "save-as", "open"],
             )?,
+            module: doc.nav_or_default("editor-module", sdk::EDITOR_MODULE, &["module-reload"])?,
             edit: doc.nav("editor-edit", sdk::EDITOR_EDIT, &["find", "replace"])?,
             view: doc.nav("editor-view", sdk::EDITOR_VIEW, &["style"])?,
             status: doc.nav("editor-status", sdk::EDITOR_STATUS, &["position"])?,
             surface: s.surface()?,
             page: s.pair("--page-dark", "--page-light")?,
             in_header: s.choice("--tabs", &["header", "separate"])? == 0,
+            action_glass: if s.has("--phone-action-glass") {
+                s.percent("--phone-action-glass", 0, 100)?
+            } else {
+                0.
+            },
             tab_width: s.px("--tab-width", 135, 285)?,
             tab_radius: s.px("--tab-radius", 0, 18)?,
             tab_height: s.px("--tab-height", 32, 52)?,
@@ -213,6 +221,17 @@ mod tests {
     fn templates_are_strict_and_actions_survive_reordering() {
         let d = Design::parse(HTML, CSS).unwrap();
         assert_eq!(d.tools.iter().len(), 8);
+        let old = CSS.replace("  --phone-action-glass: 90%;", "");
+        assert_eq!(Design::parse(HTML, &old).unwrap().action_glass, 0.);
+        assert_eq!(d.action_glass, 0.9);
+        assert!(Design::parse(HTML, &CSS.replace("90%", "101%")).is_err());
+        let mut legacy = String::from(HTML);
+        legacy.replace_range(
+            HTML.find("<nav id=\"editor-module\">").unwrap()
+                ..HTML.find("<nav id=\"editor-edit\">").unwrap(),
+            "",
+        );
+        assert_eq!(Design::parse(&legacy, CSS).unwrap().module, d.module);
         let order = HTML
             .replacen("file\"", "tmp\"", 1)
             .replacen("edit\"", "file\"", 1)

@@ -168,11 +168,32 @@ impl Photos {
             .is_some_and(|p| !matches!(p.operation, Operation::Card(_)))
             || self.needs_image()
         {
-            let rect = p.area.center_box(52., 52.);
+            let progress = self.pending.as_ref().and_then(|p| p.progress());
+            let width = if progress.is_some() && p.area.w >= 150. {
+                cx.ui.views.photos.opening_width.min(p.area.w - 28.)
+            } else {
+                52.
+            };
+            let rect = p.area.center_box(width, 52.);
+            cx.ui.p.fresh_lenses();
             cx.ui
-                .p
-                .rect(rect, 26., Paint::Solid(t.surface_raised.fade(0.92)));
-            cx.ui.activity(rect.center_box(26., 26.), t.accent_text);
+                .lens(rect, 26., t.surface_raised.fade(cx.ui.views.photos.glass));
+            let (spinner, label) = rect.split_left(52.);
+            cx.ui.activity(spinner.center_box(26., 26.), t.accent_text);
+            if let Some(ratio) = progress.filter(|_| label.w > 0.) {
+                let list = label.inset_xy(10., 8.).translate(Vec2::new(-5., 0.));
+                let (header, track) = list.split_bottom(4.);
+                let value = alloc::format!("{:.0}%", ratio * 100.);
+                cx.ui.p.text_in(header, &text::LABEL_MD, &value, t.ink, 0.5);
+                cx.ui.p.rect(track, 2., Paint::Solid(t.ink.fade(0.14)));
+                if ratio > 0. {
+                    cx.ui.p.rect(
+                        track.split_left(track.w * ratio).0,
+                        2.,
+                        Paint::Solid(t.accent),
+                    );
+                }
+            }
         }
     }
 
@@ -214,7 +235,8 @@ impl Photos {
                     Exit::Movie(path) => {
                         self.action(cx, "refresh", body);
                         cx.requests.push(crate::apps::Request::Open(
-                            crate::apps::AppKind::Video, Some(path),
+                            crate::apps::AppKind::Video,
+                            Some(path),
                         ));
                     }
                     Exit::Album => self.action(cx, "refresh", body),

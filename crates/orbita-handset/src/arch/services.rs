@@ -137,6 +137,18 @@ impl SystemPort for Services {
             .fetch_anonymous(url, doc, None)
             .map_err(String::from)
     }
+    fn http_range(
+        &mut self,
+        url: &str,
+        doc: &str,
+        range: orbita_ui::system::HttpRange,
+        anonymous: bool,
+    ) -> Result<u64, String> {
+        self.online()?
+            .stack
+            .fetch_range(url, doc, None, range, anonymous)
+            .map_err(String::from)
+    }
     fn http_post(&mut self, url: &str, doc: &str, body: HttpPost) -> Result<u64, String> {
         self.online()?
             .stack
@@ -169,6 +181,18 @@ impl SystemPort for Services {
     }
     fn file_stamp(&self, path: &str) -> Option<(u64, u64)> {
         self.local.file_stamp(path)
+    }
+    fn file_snapshot(&self, path: &str) -> Option<orbita_ui::system::FileSnapshot> {
+        self.local.file_snapshot(path)
+    }
+    fn copy_file_chunk(
+        &self,
+        path: &str,
+        snapshot: orbita_ui::system::FileSnapshot,
+        dest: &mut Vec<u8>,
+        maximum: usize,
+    ) -> bool {
+        self.local.copy_file_chunk(path, snapshot, dest, maximum)
     }
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
         self.local.list_dir(path)
@@ -230,6 +254,9 @@ impl SystemPort for Services {
     }
     fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         self.local.android_catalog()
+    }
+    fn android_shortcut(&mut self, id: &str, tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
+        self.local.android_shortcut(id, tag)
     }
     fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
         self.local.android_metadata(path)

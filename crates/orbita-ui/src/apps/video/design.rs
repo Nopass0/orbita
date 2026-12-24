@@ -13,6 +13,8 @@ pub(crate) struct Design {
     pub(super) audio_tools: Order<5>,
     pub(super) audio_menu: Order<11>,
     pub(super) queue: Order<5>,
+    pub(super) open_actions: Order<2>,
+    pub(super) open_width: f32,
     pub(in crate::apps) surface: Surface,
     pub(super) controls: Surface,
     pub(super) cinema: bool,
@@ -71,6 +73,16 @@ impl Design {
                 &["style"],
             )?,
             queue: doc.optional_nav("video-queue", sdk::VIDEO_TRANSPORT)?,
+            open_actions: doc.nav_or_default(
+                "video-opening",
+                sdk::VIDEO_OPENING,
+                &["pause", "cancel"],
+            )?,
+            open_width: if style.has("--opening-width") {
+                style.px("--opening-width", 244, 640)?
+            } else {
+                376.
+            },
 
             surface: style.surface()?,
             controls: style.pair("--controls-dark", "--controls-light")?,
@@ -227,6 +239,36 @@ mod tests {
         assert!(design.header && !design.glass && design.range == 180.);
         assert!(Design::parse(HTML, &CSS.replace("90s;", "700s;")).is_err());
         assert!(Design::parse(HTML, &CSS.replace("15%;", "70%;")).is_err());
+    }
+
+    #[test]
+    fn loading_actions_reorder_with_keyboard_fallback_and_keep_old_themes() {
+        let compact = CSS.replace("--opening-width: 376px", "--opening-width: 244px");
+        let swapped = HTML
+            .replace("\"cancel\"", "\"swap\"")
+            .replace("\"pause\"", "\"cancel\"")
+            .replace("\"swap\"", "\"pause\"");
+        let d = Design::parse(&swapped, &compact).unwrap();
+        assert_eq!(d.open_width, 244.);
+        assert!(d.open_actions.iter().eq([1, 0]));
+        let legacy = alloc::format!(
+            "{}</main>",
+            HTML.split_once("<nav id=\"video-opening\">").unwrap().0
+        );
+        let d = Design::parse(&legacy, &CSS.replace("--opening-width: 376px;", "")).unwrap();
+        assert_eq!(d.open_width, 376.);
+        assert!(d.open_actions.iter().eq([0, 1]));
+        assert!(
+            Design::parse(
+                &HTML.replace("<button data-action=\"cancel\"></button>", ""),
+                CSS
+            )
+            .is_err()
+        );
+        assert!(Design::parse(&HTML.replace("\"pause\"", "\"cancel\""), CSS).is_err());
+        for n in ["243px", "641px"] {
+            assert!(Design::parse(HTML, &CSS.replace("376px", n)).is_err());
+        }
     }
 
     #[test]

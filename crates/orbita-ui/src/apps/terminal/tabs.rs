@@ -483,8 +483,35 @@ impl TerminalApp {
         let t = cx.ui.theme;
         let d = cx.ui.views.terminal;
         cx.ui.p.rect(row, 0., Paint::Solid(d.surface.color(t)));
+        let depth = cx.ui.accessory_depth(d.action_glass);
         let row = row.inset_xy(3., 2.);
         let width = row.w / d.keys.iter().len().max(1) as f32;
+        if depth > 0.002 {
+            cx.ui.p.fresh_lenses();
+            let class = |id: usize| match sdk::TERMINAL_KEYS[id] {
+                "esc" | "tab" | "ctrl" => 0,
+                "paste" => 2,
+                _ => 1,
+            };
+            let mut first = 0;
+            let mut keys = d.keys.iter().enumerate().peekable();
+            while let Some((index, key)) = keys.next() {
+                if keys
+                    .peek()
+                    .is_some_and(|&(_, next)| class(next) == class(key))
+                {
+                    continue;
+                }
+                let rect = Rect::new(
+                    row.x + width * first as f32,
+                    row.y - 2.,
+                    width * (index + 1 - first) as f32,
+                    row.h + 4.,
+                );
+                cx.ui.accessory_group(rect, d.surface.color(t), depth);
+                first = index + 1;
+            }
+        }
         for (i, index) in d.keys.iter().enumerate() {
             let slot = Rect::new(row.x + i as f32 * width, row.y, width, row.h).inset_xy(1., 1.);
             let key = sdk::TERMINAL_KEYS[index];
@@ -493,9 +520,20 @@ impl TerminalApp {
             let selected = key == "ctrl" && self.ctrl_latch;
             let active = cx.ui.hover_t(id, resp.down || selected);
             let ink = t.ink.mix(t.accent_text, active);
+            let press = if depth > 0.002 {
+                cx.ui.accessory_contact(id, slot, resp.down)
+            } else {
+                0.
+            };
+            let (face, radius) = if depth > 0.002 {
+                let face = slot.inset(2. + press);
+                (face, face.h * 0.5)
+            } else {
+                (slot, 8.)
+            };
             cx.ui
                 .p
-                .rect(slot, 8., Paint::Solid(t.accent.fade(0.16 * active)));
+                .rect(face, radius, Paint::Solid(t.accent.fade(0.24 * active)));
             let (label, icon, k) = match key {
                 "esc" => ("Esc", None, Key::Escape),
                 "tab" => ("Tab", None, Key::Tab),
@@ -506,10 +544,18 @@ impl TerminalApp {
                 "down" => ("", Some(Icon::IChevD), Key::Down),
                 _ => ("", Some(Icon::IFile), Key::Char('v')),
             };
+            if press.abs() > 0.001 {
+                cx.ui
+                    .p
+                    .push_transform(slot.center(), 1. - 0.11 * press, Vec2::ZERO);
+            }
             if let Some(ic) = icon {
                 cx.ui.icon(ic, slot.center_box(20., 20.), ink)
             } else {
                 cx.ui.p.text_in(slot, &text::LABEL_13, label, ink, 0.5);
+            }
+            if press.abs() > 0.001 {
+                cx.ui.p.pop_transform();
             }
             if resp.clicked {
                 if key == "ctrl" {

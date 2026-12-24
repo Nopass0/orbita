@@ -5,6 +5,7 @@ mod choice;
 mod feedback;
 mod layout;
 mod list;
+mod meter;
 use crate::ui::TextEdit;
 use orbita_apk::{View, Widget};
 
@@ -14,6 +15,7 @@ pub(super) struct Editors {
     fields: Vec<(usize, TextEdit)>,
     rejected_until: f64,
     previous: Option<(u64, f32)>,
+    tracking: Option<u64>,
 }
 
 fn field_key(cx: &AppCx, sequence: u64, view: &View) -> u64 {
@@ -148,6 +150,11 @@ pub(super) fn draw(
             "Проверьте длину и символы",
             "Check text length and characters",
         )
+    } else if app.observes_input() {
+        l.text(
+            "Приложение видит ввод · без паролей",
+            "App can see typing · no passwords",
+        )
     } else if app.views().iter().any(|v| v.input.is_some()) {
         l.text(
             "Изолировано · не вводите пароли",
@@ -172,6 +179,8 @@ pub(super) fn draw(
         ..r
     };
     let [start, before, end, _] = app.insets().map(f32::from);
+    let width = (area.w - 14.).clamp(1., 442.);
+    let grid = app.arrange_grid((width - s.inset * 2. - start - end).max(1.) as u16);
     let (metrics, h) = layout::Metrics::fit(s, app, area.h);
     editors.reveal(cx, sequence, app, metrics, area.h, scroll);
     editors.feedback.begin(cx, app);
@@ -181,11 +190,16 @@ pub(super) fn draw(
         .filter(|(bounds, _)| bounds.contains(cx.ui.mouse))
         .map(|_| cx.ui.hold_input());
     let header = metrics.header(app, area.h);
+    let frozen = layout::Metrics::frozen_rows(app);
     let (saved, viewport) = area.split_top(header);
     let offset = cx
         .ui
         .scroll(cx.id("android-content"), viewport, h - saved.h, scroll);
-    let card = area.center_box((area.w - 14.).clamp(1., 442.), h.min(area.h));
+    let mut card = area.center_box(width, h.min(area.h));
+    // Opening a menu must not move the editor or selector under a finger.
+    if app.has_picker() || grid.is_some() {
+        card.y = area.y;
+    }
     cx.ui.p.rect(card, s.radius, Paint::Solid(s.sheet(t)));
     cx.ui.push_clip(card, s.radius);
     let mut y = card.y + metrics.inset + before;
@@ -196,25 +210,37 @@ pub(super) fn draw(
     let mut event = None;
     let mut first = 0;
     for views in app.rows() {
-        if first == 1 && header > 0. {
+        if first == frozen && header > 0. {
             clip = card.split_top(header).1;
             cx.ui.push_clip(clip, 0.);
             y -= offset;
         }
         let total = metrics.row(views);
-        let count = views.len() as f32;
+        let cells = grid.filter(|_| views[0].kind == Widget::GridCell);
+        let count = cells.map_or(views.len(), |g| g.0) as f32;
         let usable = (card.w - s.inset * 2. - start - end).max(1.);
-        let gap = s.column_gap.min(usable / (count * 4.));
-        let width = ((usable - gap * (count - 1.)) / count).max(1.);
+        let gap = cells
+            .map_or(s.column_gap, |g| f32::from(g.1))
+            .min(usable / (count * 4.));
+        let available = (usable - gap * (count - 1.)).max(1.);
+        let fixed = |v: &View| {
+            (f32::from(v.ems()) * v.text_sp.unwrap_or(16.)).min(available / (count * 1.15))
+        };
+        let reserved = views.iter().map(fixed).sum::<f32>();
+        let weighted = (count - views.iter().filter(|v| v.ems() != 0).count() as f32).max(1.);
+        let width = ((available - reserved) / weighted).max(1.);
+        let mut x = card.x + s.inset + start;
         for (column, v) in views.iter().enumerate() {
+            let width = if v.ems() != 0 { fixed(v) } else { width };
             let index = first + column;
             let [left, top, right, bottom] = v.padding.map(f32::from);
             let row = Rect::new(
-                card.x + s.inset + start + column as f32 * (width + gap) + left,
+                x + left,
                 y + top,
                 (width - left - right).max(1.),
                 total - top - bottom,
             );
+            x += width + gap;
             let clipped = row.intersect(&clip);
             if clipped.is_empty() {
                 continue;
@@ -226,13 +252,36 @@ pub(super) fn draw(
                 continue;
             }
             let key = id2(id2(cx.id("android-widget"), sequence), v.identity() as u64);
-            if v.kind == Widget::ListRow {
-                if list::draw(cx, row, clipped, v, key) {
+            if let Some(range) = v.progress() {
+                if let Some(next) =
+                    meter::draw(cx, row, key, v, range, &mut editors.tracking, index)
+                {
+                    event = Some(next);
+                }
+                continue;
+            }
+            if matches!(v.kind, Widget::Spinner | Widget::GridCell) {
+                if list::tile(cx, row, clipped, v, key) {
+                    cx.ui.focus = None;
+                    cx.ui.hide_keyboard = true;
                     event = Some(Event::Click(index));
                 }
                 continue;
             }
-            if matches!(v.kind, Widget::CheckBox | Widget::Switch) {
+            if matches!(v.kind, Widget::ListRow | Widget::ChoiceRow) {
+                if list::draw(cx, row, clipped, v, key) {
+                    if app.picker_open() {
+                        cx.ui.focus = None;
+                        cx.ui.hide_keyboard = true;
+                    }
+                    event = Some(Event::Click(index));
+                }
+                continue;
+            }
+            if matches!(
+                v.kind,
+                Widget::CheckBox | Widget::Switch | Widget::RadioButton | Widget::ToggleButton
+            ) {
                 if choice::draw(cx, row, v, key) {
                     event = Some(Event::Click(index));
                 }

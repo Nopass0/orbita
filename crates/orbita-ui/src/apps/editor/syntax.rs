@@ -13,6 +13,7 @@ pub(super) enum Syntax {
     Markup,
     Style,
     Source,
+    Wasm,
     Config,
     Shell,
     Markdown,
@@ -22,6 +23,7 @@ impl Document {
     pub(super) fn syntax(&self) -> Option<Syntax> {
         let ext = self.path.as_deref()?.rsplit_once('.')?.1;
         match ext {
+            "wat" | "wast" => Some(Syntax::Wasm),
             "css" | "scss" => Some(Syntax::Style),
             "xml" | "html" | "htm" | "svg" => Some(Syntax::Markup),
             "rs" | "js" | "ts" | "c" | "cc" | "h" | "cpp" | "java" | "kt" => Some(Syntax::Source),
@@ -55,6 +57,7 @@ impl Syntax {
         let b = s.as_bytes()[0];
         if (matches!(self, Self::Shell | Self::Config) && b == b'#')
             || (self == Self::Source && s.starts_with("//"))
+            || (self == Self::Wasm && s.starts_with(";;"))
             || (self == Self::Markup && s.starts_with("<!--"))
             || (self == Self::Style && s.starts_with("/*"))
         {
@@ -82,10 +85,24 @@ impl Syntax {
         if b.is_ascii_alphabetic() || matches!(b, b'_' | b'-' | b'$') {
             let n = s
                 .bytes()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'-' | b'$'))
+                .take_while(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(*c, b'_' | b'-' | b'$')
+                        || self == Self::Wasm && *c == b'.'
+                })
                 .count();
             let word = &s[..n];
-            let color = if self == Self::Style
+            let color = if self == Self::Wasm {
+                if word.starts_with('$') {
+                    t.term_yellow
+                } else if word.contains('.') {
+                    t.term_blue
+                } else if matches!(word, "i32" | "i64" | "f32" | "f64") {
+                    t.term_cyan
+                } else {
+                    t.term_magenta
+                }
+            } else if self == Self::Style
                 || self == Self::Markup
                 || s.as_bytes().get(n) == Some(&b'(')
             {
@@ -155,6 +172,17 @@ impl Syntax {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wat_instructions_keep_the_type_and_opcode_in_one_token() {
+        let t = Ui::new().theme;
+        let token = |text| Syntax::Wasm.token(t, text);
+        assert_eq!(token("i32.const 12"), (9, t.term_blue));
+        assert_eq!(token("$n)"), (2, t.term_yellow));
+        assert_eq!(token("module "), (6, t.term_magenta));
+        let comment = ";; degrees °F";
+        assert_eq!(token(comment), (comment.len(), t.ink_muted));
+    }
+
     #[test]
     fn tokenize_visible_utf8_and_unfinished_strings() {
         for language in [

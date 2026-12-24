@@ -248,6 +248,20 @@ pub struct Work {
 }
 
 impl Task {
+    pub(crate) fn file_path(&self) -> Option<&str> {
+        match self {
+            Self::Open { path, .. } | Self::Poster(path) | Self::Motion(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_file(self, file: Vec<u8>, stamp: Option<(u64, u64)>) -> Option<Work> {
+        if self.file_path().is_none() || file.len() > MAX_FILE {
+            return None;
+        }
+        Some(Work { task: self, file: Some(file), stamp })
+    }
+
     /// Copy at most one bounded snapshot on the filesystem's owning CPU.
     pub fn snapshot(self, sys: &mut (impl crate::system::SystemPort + ?Sized)) -> Option<Work> {
         let (file, stamp) = match &self {

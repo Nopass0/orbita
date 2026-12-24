@@ -833,8 +833,10 @@ pub fn launcher(d: &mut Desktop) {
     let top = if d.settings.bottom { 18. } else { TOPBAR_H + 12. };
     let foot = if d.settings.bottom { TOPBAR_H + 14. } else { f32::from(d.settings.dock_size)+46. };
     let max_h = (screen.h-top-foot).max(176.);
-    let rows = d.skin.launcher.len().div_ceil(grid_cols).max(1) as f32;
-    let list_rows = d.skin.launcher.len().div_ceil(list_cols) as f32;
+    d.prepare_android_menu();
+    let total = d.skin.launcher.len() + d.android_menu.len();
+    let rows = total.div_ceil(grid_cols).max(1) as f32;
+    let list_rows = total.div_ceil(list_cols) as f32;
     let tile = (style.launcher_icon * d.ui.app_icons.scale.unwrap_or(1.))
         .min(wide / grid_cols as f32 - 24.).min(((max_h-150.)/rows-58.).max(42.));
     let icon = if list { 38. } else { tile.min(cell_w - 24.) };
@@ -895,7 +897,7 @@ pub fn launcher(d: &mut Desktop) {
     let gy = head.bottom()+8.;
     let viewport = Rect::new(panel.x+8., gy, panel.w-16., (panel.bottom()-gy-16.).max(1.));
     let mut launched = None;
-    let mut entries = [0usize; LAUNCH.len()];
+    let mut entries = [0usize; super::android_menu::CAPACITY];
     let mut shown = 0;
     for &i in &d.skin.launcher {
         let e = &LAUNCH[i];
@@ -905,6 +907,7 @@ pub fn launcher(d: &mut Desktop) {
             shown += 1;
         }
     }
+    d.android_menu.append(&mut entries, &mut shown, &q);
     let l = &mut d.launcher;
     if l.query != q {
         l.navigated = !q.is_empty();
@@ -931,21 +934,18 @@ pub fn launcher(d: &mut Desktop) {
             l.scroll = l.scroll.min(top).max(top+cell_h-viewport.h);
         }
         if resp.clicked {
-            let e = &LAUNCH[entries[l.selected]];
-            launched = Some((e.kind, e.arg));
+            launched = Some(entries[l.selected]);
         }
     }
     let offset = d.ui.scroll(id("launcher-scroll"), viewport, shown.div_ceil(cols) as f32 * cell_h, &mut l.scroll);
     d.ui.push_clip(viewport, 0.);
     d.ui.p.push_opacity(visibility);
     for (position,&i) in entries[..shown].iter().enumerate() {
-        let e = &LAUNCH[i];
-        let title = e.localized(language, &locale);
         let col = position % cols;
         let row = position / cols;
         let cell = Rect::new(gx + col as f32 * cell_w, gy + row as f32 * cell_h - offset, cell_w - 8.0, cell_h - 8.0);
         if cell.intersect(&viewport).is_empty() { continue; }
-        let key = id2(id("launch"), i as u64);
+        let key = d.android_menu.key(id("launch"), i);
         let r = if d.launcher.open && list == requested && visibility > 0.50 {
             d.ui.interact(key, cell)
         } else { Default::default() };
@@ -967,14 +967,15 @@ pub fn launcher(d: &mut Desktop) {
         let ir = if list { Rect::new(cell.x+12.,cell.center().y-icon*0.5,icon,icon) }
             else { Rect::new(cell.center().x-icon*0.5,cell.y+10.-h*2.,icon,icon) };
         let face = crate::apps::icon_pack::pressed(&mut d.ui, key, ir, r.down);
-        launch_icon(d,e,face);
+        d.draw_menu_icon(i,face);
+        let title = d.android_menu.title(i, language, &locale);
         let lr = if list { Rect::new(ir.right()+14.,cell.y,cell.w-76.,cell.h) }
             else { Rect::new(cell.x,ir.bottom()+10.,cell.w,20.) };
         let label = d.ui.p.ellipsize(&text::LABEL_MD,title,lr.w);
         d.ui.p.text_in(lr,&text::LABEL_MD,&label,t.ink,if list {0.} else {0.5});
         d.ui.p.pop_transform();
         if r.clicked {
-            launched = Some((e.kind, e.arg));
+            launched = Some(i);
         }
         if r.hovered {
             d.ui.cursor = CursorKind::Hand;
@@ -993,9 +994,14 @@ pub fn launcher(d: &mut Desktop) {
     if bg.clicked && !panel.contains(d.ui.mouse) {
         d.launcher.open = false;
     }
-    if let Some((kind, arg)) = launched.filter(|_| d.launcher.open) {
+    if let Some(item) = launched.filter(|_| d.launcher.open) {
         d.launcher.open = false;
         d.ui.focus = None;
+        let Some(entry) = LAUNCH.get(item) else {
+            d.open_android_review(item);
+            return;
+        };
+        let (kind, arg) = (entry.kind, entry.arg);
         let package = match (kind,arg) {
             (AppKind::About,None) => Some("about"),
             (AppKind::Monitor,None) => Some("monitor"),

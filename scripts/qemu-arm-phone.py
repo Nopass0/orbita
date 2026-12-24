@@ -32,7 +32,11 @@ def arguments():
     cli.add_argument("--network", action="store_true",
                      help="Use user-mode networking for an HTTP fixture on the local host")
     cli.add_argument("--calls", action="store_true", help="Also test simulated power, SIM and calls")
-    return cli.parse_args()
+    cli.add_argument("--ring-during-pull", action="store_true",
+                     help="Receive a call during an active shade drag and verify input isolation")
+    args = cli.parse_args()
+    args.calls |= args.ring_during_pull
+    return args
 
 
 class Handset(mobile["Phone"]):
@@ -196,6 +200,7 @@ def calls(args, root):
         worker.start()
         with boot(args, root, "modem", devices=args_modem) as phone:
             phone.wait_for("ARM64 modem response")
+            phone.call_during_panel = args.ring_during_pull
             radio["verify_devices"](phone, station, True)
             log = phone.log.read_text(errors="replace")
             if log.count("Orbita Phone ARM64 EL1") != 1 or "ARM64 fault" in log or "panic" in log:

@@ -28,6 +28,7 @@ pub(crate) struct Design {
     pub(super) captions: bool,
     pub(super) lift: f32,
     pub(super) glass: f32,
+    pub(super) opening_width: f32,
     pub(super) travel: f32,
     pub(super) slide_gap: f32,
     pub(in crate::apps) surface: Surface,
@@ -70,6 +71,11 @@ impl Design {
             options: doc.optional_nav("photos-options", sdk::PHOTOS_OPTIONS)?,
             item: doc.optional_nav("photos-item", sdk::PHOTOS_ITEM)?,
             recording: doc.nav_or_default("photos-recording", sdk::PHOTOS_RECORDING, &["open"])?,
+            opening_width: if style.has("--opening-width") {
+                style.px("--opening-width", 122, 220)?
+            } else {
+                138.
+            },
             audio_button: if style.has("--audio-button-size") {
                 style.px("--audio-button-size", 28, 44)?
             } else {
@@ -168,6 +174,15 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../assets/apps/photos/v1/layout.html");
     const CSS: &str = include_str!("../../../../../assets/apps/photos/v1/style.css");
+    #[test]
+    fn opening_progress_width_is_optional_and_bounded() {
+        let fallback = CSS.replace("--opening-width: 138px;", "");
+        assert_eq!(Design::parse(HTML, &fallback).unwrap().opening_width, 138.);
+        let custom = CSS.replace("--opening-width: 138px", "--opening-width: 180px");
+        assert_eq!(Design::parse(HTML, &custom).unwrap().opening_width, 180.);
+        assert!(Design::parse(HTML, &custom.replace("180px", "910px")).is_err());
+    }
+
     #[test]
     fn library_groups_are_optional_and_new_actions_are_checked() {
         let old = alloc::format!(

@@ -86,6 +86,10 @@ fn label(ui: &mut Ui, r: Rect, style: &tokens::TextStyle, title: &str, ink: Colo
 }
 
 impl Editor {
+    pub(in crate::shell) fn suspend_grab(&mut self) {
+        self.grab = None;
+    }
+
     pub(super) fn new(draft: Layout, groups: Vec<usize>, notices: bool, now: f64) -> Self {
         let tab = groups
             .iter()

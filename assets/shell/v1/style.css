@@ -14,6 +14,7 @@
   --desktop-panel-motion: flow;
   --desktop-panel-duration: 360ms;
   --launcher-width: 836px;
+  --launcher-apks: 1;
   --launcher-columns: 6;
   --launcher-icon: 54px;
   --launcher-radius: 38px;
@@ -44,6 +45,8 @@
   --phone-customize-radius: 42px;
   --phone-customize-opacity: 48%;
   --phone-customize-duration: 320ms;
+  --phone-launch-duration: 410ms;
+  --phone-return-duration: 360ms;
   --phone-indicator-height: 3px;
   --phone-indicator-linger: 550ms;
   --phone-indicator-fade: 300ms;
@@ -51,6 +54,7 @@
   --phone-widget-height: 24%;
   --phone-widget-radius: 34px;
   --phone-widget-opacity: 48%;
+  --phone-wallpaper-contrast: 82%;
   --phone-label-size: 14px;
   --phone-row-height: 12%;
   --phone-panel-split: 50%;
@@ -63,6 +67,7 @@
   --phone-control-cover: 64px;
   --phone-player-edges: artwork;
   --phone-control-radius: 46px;
+  --phone-apk-rows: 1;
   --phone-columns: 4;
   --phone-icon: 76px;
   --phone-dock-radius: 46px;

@@ -1,6 +1,6 @@
 //! Subresources have distinct tickets and never enter history or Downloads.
-//! Typed POST and active fetches stay on the document origin. External
-//! static resources require anonymous HTTPS, settings and CORS. Local HTML
+//! POST stays on the document origin. External GETs require anonymous
+//! HTTPS, explicit control of the destination, settings and CORS. Local HTML
 //! may use inline data. It cannot access sibling files or network hosts.
 mod backgrounds;
 pub(super) mod captions;
@@ -9,6 +9,8 @@ mod integrity;
 mod live;
 mod origin;
 mod pictures;
+mod responses;
+use responses::{Body, Reply};
 mod sheets;
 pub(super) mod source;
 mod sources;
@@ -139,7 +141,6 @@ const PARALLEL: usize = 2;
 const TOTAL: usize = 8 * 1024 * 1024;
 const STYLES: usize = 768 * 1024;
 const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
-const FETCH_BYTES: usize = 128 * 1024;
 const INLINE_BYTES: usize = 384 * 1024;
 const PAGE_PIXELS: usize = 1536 * 1024;
 const ALL_PIXELS: usize = 4 * 1024 * 1024;
@@ -252,6 +253,7 @@ struct Request {
     role: Role,
     url: String,
     body: Option<orbita_web::Post>,
+    range: Option<orbita_web::ByteRange>,
     anonymous: bool,
     integrity: Option<Integrity>,
 }
@@ -263,6 +265,7 @@ impl Request {
             role,
             url,
             body: None,
+            range: None,
             anonymous: false,
             integrity: None,
         }
@@ -278,28 +281,6 @@ struct Loading {
 struct Decode {
     request: Request,
     work: Work<Option<Picture>>,
-}
-
-pub(super) struct Reply {
-    pub id: u32,
-    pub status: u16,
-    pub url: String,
-    pub mime: String,
-    pub text: String,
-    pub binary: bool,
-}
-
-impl Reply {
-    fn rejected(id: u32) -> Self {
-        Self {
-            id,
-            status: 0,
-            url: String::new(),
-            mime: String::new(),
-            text: String::new(),
-            binary: false,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -329,6 +310,7 @@ pub(super) struct Resources {
     // ready reply. A missing source in a ready reply is a rejected request.
     pub imported: Option<Option<(String, String)>>,
     pub replies: VecDeque<Reply>,
+    bodies: BTreeMap<u32, Body>,
     pub images: VecDeque<super::script::Event>,
     pub failures: usize,
     used: usize,
@@ -755,6 +737,7 @@ impl Resources {
                 role,
                 url,
                 body: None,
+                range: None,
                 anonymous,
                 integrity,
             });
@@ -778,44 +761,10 @@ impl Resources {
                 role: Role::Import,
                 url,
                 body: None,
+                range: None,
             });
         } else {
             self.imported = Some(None);
-        }
-    }
-
-    pub fn fetch(&mut self, sys: &mut dyn SystemPort, page: &str, request: super::script::Fetch) {
-        let (id, path, body) = match request {
-            super::script::Fetch::Abort(id) => {
-                // Script request IDs have no correspondence with system
-                // tickets. Cancellation cannot affect a different tab,
-                // navigation, image, import or player.
-                let abort = |r: &Request| r.role == Role::Fetch && r.key == id;
-                self.queue.retain(|r| !abort(r));
-                self.replies.retain(|r| r.id != id);
-                self.loading.retain(|r| {
-                    if !abort(&r.request) {
-                        return true;
-                    }
-                    sys.http_cancel(r.ticket);
-                    false
-                });
-                return;
-            }
-            super::script::Fetch::Request { id, path, body } => (id, path, body),
-        };
-        let value = path.as_str();
-        if !self.cancelled
-            && self.attempts < REQUESTS
-            && let Some(url) = same_origin(page, value)
-        {
-            self.attempts += 1;
-            self.queue.push_back(Request {
-                body,
-                ..Request::local(id, Role::Fetch, url)
-            });
-        } else {
-            self.replies.push_back(Reply::rejected(id));
         }
     }
 
@@ -840,6 +789,8 @@ impl Resources {
     /// A setting change revokes the queued and in-flight work it owns.
     /// Keep unrelated network tickets, sources and script state alive.
     pub fn restrict(&mut self, sys: &mut dyn SystemPort, prefs: Preferences) {
+        self.external = prefs.external;
+        self.revoke_fetches(prefs.external, prefs.scripts);
         let allowed = |role: Role| match role {
             Role::Script | Role::Import | Role::Fetch => prefs.scripts,
             Role::Image | Role::Poster | Role::Movie | Role::Part | Role::Caption => prefs.images,
@@ -901,7 +852,6 @@ impl Resources {
         if !prefs.scripts {
             self.scripts.clear();
             self.imported = None;
-            self.replies.clear();
         }
     }
 
@@ -926,6 +876,7 @@ impl Resources {
         self.scripts.clear();
         self.imported = None;
         self.replies.clear();
+        self.bodies.clear();
         self.cancelled = true;
         if self.group != 0 {
             sys.http_close_assets(core::mem::take(&mut self.group));
@@ -1068,7 +1019,7 @@ impl Resources {
         }
         let n = body.len();
         self.used = self.used.saturating_add(n);
-        if self.used > TOTAL || req.role != Role::Fetch && !(200..300).contains(&status) {
+        if self.used > TOTAL || !(200..300).contains(&status) {
             self.failed(req);
             return;
         }
@@ -1086,13 +1037,12 @@ impl Resources {
             }
             return;
         }
-        self.install(doc, req, status, url, mime, body);
+        self.install(doc, req, url, mime, body);
     }
     fn install(
         &mut self,
         doc: &mut Document,
         req: Request,
-        status: u16,
         url: String,
         ty: String,
         body: Vec<u8>,
@@ -1187,30 +1137,6 @@ impl Resources {
                     }
                     return;
                 }
-            }
-            Role::Fetch if n <= FETCH_BYTES => {
-                // Preserve arbitrary bytes without replacement characters in the
-                // JSON envelope. Keep the common textual path allocation-free.
-                let (text, binary) = match String::from_utf8(body) {
-                    Ok(text)
-                        if !text
-                            .bytes()
-                            .any(|b| b < 32 && !matches!(b, b'\r' | b'\n' | b'\t')) =>
-                    {
-                        (text, false)
-                    }
-                    Ok(text) => (Base64::encode_string(text.as_bytes()), true),
-                    Err(err) => (Base64::encode_string(err.as_bytes()), true),
-                };
-                self.replies.push_back(Reply {
-                    id: key,
-                    status,
-                    url,
-                    mime,
-                    text,
-                    binary,
-                });
-                return;
             }
             Role::Image | Role::Poster | Role::Background
                 if self.decode.is_none()
@@ -1307,7 +1233,7 @@ impl Resources {
                 continue;
             }
             if let Some(body) = body {
-                self.install(doc, done.request, 200, done.url, done.mime, body);
+                self.install(doc, done.request, done.url, done.mime, body);
             } else {
                 self.failed(done.request);
             }
@@ -1359,7 +1285,21 @@ impl Resources {
                     url,
                     content_type,
                     body,
+                    content_range,
+                    wire_length,
                 }) if pending.request.valid_reply(page, &url, self.external) => {
+                    if pending.request.role == Role::Fetch {
+                        self.finish_fetch(
+                            pending.request,
+                            status,
+                            url,
+                            content_type,
+                            wire_length,
+                            content_range,
+                            body,
+                        );
+                        continue;
+                    }
                     if pending.request.role == Role::Part
                         && status == 200
                         && self.current(doc, &pending.request)
@@ -1403,23 +1343,28 @@ impl Resources {
                 }
                 continue;
             }
-            let result = match request.body.take() {
-                Some(post) if request.role == Role::Fetch => {
+            let result = match (request.body.take(), request.range) {
+                (Some(post), None) if request.role == Role::Fetch && !request.anonymous => {
                     sys.http_post(&request.url, page, post)
                 }
-                Some(_) => {
-                    self.failed(request);
-                    continue;
+                (None, Some(range))
+                    if request.role == Role::Fetch && (!request.anonymous || self.external) =>
+                {
+                    sys.http_range(&request.url, page, range, request.anonymous)
                 }
-                None if request.anonymous && self.external => {
+                (None, None) if request.anonymous && self.external => {
                     sys.http_anonymous(&request.url, page)
                 }
-                None if request.anonymous => {
+                (None, None) if !request.anonymous && request.role == Role::Fetch => {
+                    sys.http_resource(&request.url, page)
+                }
+                (None, None) if !request.anonymous => {
+                    sys.http_asset(&request.url, page, self.asset_group())
+                }
+                _ => {
                     self.failed(request);
                     continue;
                 }
-                None if request.role == Role::Fetch => sys.http_resource(&request.url, page),
-                None => sys.http_asset(&request.url, page, self.asset_group()),
             };
             match result {
                 Ok(ticket) => self.loading.push(Loading {

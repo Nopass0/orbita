@@ -411,13 +411,14 @@ impl EditorApp {
                 }
                 continue;
             }
-            if (k.mods.ctrl
-                && matches!(
-                    k.key,
-                    Key::Char(
-                        's' | 'n' | 't' | 'o' | 'w' | 'f' | 'g' | 'h' | '=' | '+' | '-' | '0'
-                    ) | Key::Tab
-                ))
+            if (k.mods.ctrl && k.key == Key::Enter && self.module_name().is_some())
+                || (k.mods.ctrl
+                    && matches!(
+                        k.key,
+                        Key::Char(
+                            's' | 'n' | 't' | 'o' | 'w' | 'f' | 'g' | 'h' | '=' | '+' | '-' | '0'
+                        ) | Key::Tab
+                    ))
                 || matches!(k.key, Key::F(3) | Key::Escape)
             {
                 command = Some(*k);
@@ -478,6 +479,14 @@ impl EditorApp {
         }
         if let Some(k) = command {
             match k.key {
+                Key::Enter if k.mods.ctrl => self.command(
+                    cx,
+                    if k.mods.shift {
+                        "module-watch"
+                    } else {
+                        "module-reload"
+                    },
+                ),
                 Key::Escape if self.search.mode.is_some() => self.end_find(cx),
                 Key::F(3) if !self.search.field.text.is_empty() => {
                     self.search

@@ -5,6 +5,11 @@ use crate::apps::phone::Record;
 use orbita_mobile::{Devices, Phase};
 
 impl Desktop {
+    pub(super) fn call_in_foreground(&self) -> bool {
+        self.stats.devices.radio.is_some_and(|r| r.call.is_some())
+            && self.focused_index().is_some_and(|i| matches!(self.windows[i].app, App::Phone(_)))
+    }
+
     pub(super) fn background_call(&self) -> bool {
         self.stats.devices.radio.is_some_and(|r| r.call.is_some())
             && !self
@@ -43,8 +48,15 @@ impl Desktop {
         }
         if call.is_some_and(|c| c.phase == Phase::Incoming) && !self.settings.dnd {
             // Never transfer a press already in progress to Answer or Decline.
-            self.ui.active = None;
+            self.ui.interrupt_contact();
             self.ui.popup = None;
+            self.notice_drag = None;
+            if let Some(phone) = &mut self.phone {
+                phone.interrupt_for_call();
+            }
+            if let Some(editor) = &mut self.center_layout.editor {
+                editor.suspend_grab();
+            }
             self.launcher.open = false;
             self.center_open = false;
             self.calendar = false;
@@ -112,6 +124,70 @@ mod tests {
         d.clear_recents();
         assert_eq!(d.notices.len(), 1);
         assert!(d.stats.recent_calls.is_empty());
+    }
+
+    #[test]
+    fn incoming_interrupts_a_live_pull_and_cannot_inherit_the_release_or_a_press() {
+        use crate::input::MouseButtons;
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.enable_phone();
+        let input = |time, x, y, held| FrameInput {
+            time, mouse: Some(Vec2::new(x, y)),
+            buttons: MouseButtons(if held { MouseButtons::LEFT } else { 0 }),
+            width: 480, height: 1040, scale: 1., ..Default::default()
+        };
+        d.ui.begin(&input(1., 411., 13., true));
+        assert!(d.route_panel());
+        d.ui.end();
+        d.ui.begin(&input(1.15, 359., 736., true));
+        assert!(d.route_panel());
+        assert!(d.phone.as_ref().unwrap().panel.visible());
+        d.observe_devices(ring(1));
+        assert!(!d.route_panel());
+        assert!(d.call_in_foreground());
+        assert!(!d.center_open && !d.phone.as_ref().unwrap().panel.visible());
+        d.ui.end();
+
+        let target = Rect::new(284., 795., 113., 118.);
+        let answer = id("call-interruption-answer");
+        d.ui.begin(&input(1.2, 336., 851., false));
+        assert!(!d.route_panel());
+        assert!(!d.center_open);
+        assert!(!d.ui.interact(answer, target).clicked);
+        d.ui.end();
+        d.ui.begin(&input(2., 336., 851., true));
+        assert!(d.ui.left_pressed());
+        d.observe_devices(ring(2));
+        assert!(!d.ui.left_pressed());
+        assert!(!d.ui.interact(answer, target).pressed);
+        d.ui.end();
+        d.ui.begin(&input(2.1, 336., 851., false));
+        assert!(!d.ui.interact(answer, target).clicked);
+        d.ui.end();
+        d.ui.begin(&input(2.2, 336., 851., true));
+        assert!(d.ui.interact(answer, target).pressed);
+        d.ui.end();
+        d.ui.begin(&input(2.3, 336., 851., false));
+        assert!(d.ui.interact(answer, target).clicked);
+        d.ui.end();
+    }
+
+    #[test]
+    fn interruption_keeps_layout_draft_and_obeys_do_not_disturb() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.enable_phone();
+        assert!(d.customize_center(false));
+        d.settings.dnd = true;
+        d.observe_devices(ring(1));
+        assert!(d.center_open && d.center_layout.editor.is_some());
+        assert!(!d.call_in_foreground());
+        d.settings.dnd = false;
+        d.observe_devices(ring(2));
+        assert!(!d.center_open && d.center_layout.editor.is_some());
+        assert!(d.call_in_foreground());
+        d.observe_devices(Devices::default());
+        assert!(!d.call_in_foreground());
+        assert!(d.center_layout.editor.is_some());
     }
 
     #[test]

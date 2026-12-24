@@ -7,7 +7,7 @@ use crate::{
     icons::Icon,
     ui::MenuItem,
 };
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use orbita_abi::shell_actions as sdk;
 
 impl EditorApp {
@@ -15,6 +15,23 @@ impl EditorApp {
         let view = self.appearance(cx.ui);
         let lang = cx.settings.language;
         match key {
+            "module-watch" | "module-reload" | "module-stop" | "module-unwatch" => {
+                let Some(name) = self.module_name().map(String::from) else {
+                    return;
+                };
+                let verb = key.trim_start_matches("module-");
+                if matches!(verb, "watch" | "reload") {
+                    // Never run the saved copy if an edited buffer failed to save.
+                    if !self.current_module_source(cx) {
+                        return;
+                    }
+                    if self.dirty && !self.save(cx, None) {
+                        return;
+                    }
+                }
+                cx.requests
+                    .push(Request::Module(None, format!("{verb} {name}")));
+            }
             "new" => {
                 self.open_tab(None, cx.sys);
             }
@@ -64,8 +81,41 @@ impl EditorApp {
         self.reveal_cursor = true;
     }
 
+    pub(super) fn module_name(&self) -> Option<&str> {
+        if self.read_only {
+            return None;
+        }
+        orbita_modules::source_name(self.path.as_deref()?)
+    }
+
+    fn current_module_source(&mut self, cx: &mut AppCx) -> bool {
+        let current = cx.sys.read_optional(
+            self.path.as_deref().unwrap_or_default(),
+            orbita_modules::SOURCE_LIMIT,
+        );
+        let Ok(bytes) = current else {
+            self.message = Some(String::from(cx.settings.language.text(
+                "Проверьте путь и размер модуля",
+                "Check the module path and size",
+            )));
+            return false;
+        };
+        let version = bytes.map(|b| (b.len(), crate::gfx::bitmap::crc32(&b)));
+        if self.original != version {
+            self.message = Some(String::from(cx.settings.language.text(
+                "Файл изменён вне редактора",
+                "File changed outside the editor",
+            )));
+            return false;
+        }
+        true
+    }
+
     pub(super) fn enabled(&self, key: &str) -> bool {
         match key {
+            "module-watch" | "module-reload" | "module-stop" | "module-unwatch" => {
+                self.module_name().is_some()
+            }
             "undo" => self.history.can_undo(),
             "redo" => self.history.can_redo(),
             "copy" => self.selection().is_some(),
@@ -90,7 +140,14 @@ impl EditorApp {
                 self.menu.push("");
             }
             match name {
-                "file" => self.menu.extend(d.file.iter().map(|i| sdk::EDITOR_FILE[i])),
+                "file" => {
+                    self.menu.extend(d.file.iter().map(|i| sdk::EDITOR_FILE[i]));
+                    if self.module_name().is_some() {
+                        self.menu.push("");
+                        self.menu
+                            .extend(d.module.iter().map(|i| sdk::EDITOR_MODULE[i]));
+                    }
+                }
                 "edit" => self.menu.extend(d.edit.iter().map(|i| sdk::EDITOR_EDIT[i])),
                 _ => self.menu.extend(d.view.iter().map(|i| sdk::EDITOR_VIEW[i])),
             }
@@ -110,6 +167,14 @@ impl EditorApp {
                     "close" => {
                         item("Закрыть вкладку", "Close tab", Some(Icon::IClose)).kbd("Ctrl W")
                     }
+                    "module-reload" => {
+                        item("Собрать и обновить", "Build and reload", Some(Icon::ICode))
+                            .kbd("Ctrl Enter")
+                    }
+                    "module-watch" => item("При сохранении", "Watch changes", Some(Icon::IPlay))
+                        .kbd("Ctrl ⇧ Enter"),
+                    "module-unwatch" => item("Вручную", "Stop watching", Some(Icon::IPause)),
+                    "module-stop" => item("Выгрузить модуль", "Unload module", Some(Icon::IClose)),
                     "copy" => item("Копировать", "Copy", Some(Icon::ICopy)).kbd("Ctrl C"),
                     "cut" => item("Вырезать", "Cut", Some(Icon::IScissors)).kbd("Ctrl X"),
                     "paste" => item("Вставить", "Paste", Some(Icon::IFile)).kbd("Ctrl V"),

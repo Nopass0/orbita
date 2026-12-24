@@ -120,7 +120,8 @@ pub(super) fn on_play(d: Design, r: Rect, at: crate::geom::Vec2) -> bool {
 impl Photos {
     /// For display only. The shell verifies the full file path again on
     /// every button action, never using the compact display key as a grant.
-    pub(crate) fn set_recording(&mut self, state: Option<(u64, bool, f32)>) {
+    pub(crate) fn set_recording(&mut self, state: Option<(u64, bool, f32)>, opening: Option<u64>) {
+        self.browse.opening_recording = opening;
         self.browse.recording = state;
     }
 
@@ -206,7 +207,7 @@ impl Photos {
             .filter(|_| ui.views.video.artwork);
         let labels = self.labels.get(&index).filter(|_| ui.views.video.metadata);
         let duration = self.durations.get(&index).copied();
-        let pending = !self.cards.contains_key(&index);
+        let pending = !self.cards.contains_key(&index) || self.browse.opening_recording == Some(identity);
         let broken = !pending && duration.is_none();
         let current = self.browse.recording.filter(|s| s.0 == identity);
         let playing = current.is_some_and(|s| s.1);

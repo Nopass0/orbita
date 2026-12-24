@@ -99,9 +99,22 @@ def verify_devices(phone, station, with_calls):
     phone.swipe(239, 1027, 238, 462)
     phone.settle()
     if with_calls:
-        # Let a complete frame reach scanout before starting a second,
-        # asynchronous interaction with the modem on a busy TCG host.
+        # A completed scanout separates the control toggles from the call test.
         phone.frame("call-home", lambda f: fraction(f, initial, mobile["GRID"]) < 0.035)
+        if getattr(phone, "call_during_panel", False):
+            # Interrupt a pull before the finger comes up. The modem event
+            # must clear both the capture and the half-open panel.
+            phone.move(416, 13)
+            phone.button(True)
+            phone.move(394, 526)
+            phone.settle()
+            # Confirm both sides of the live edge. With the finger down the
+            # rail is bright at y=427 but still clipped below the touch.
+            def half_open(f):
+                high, low = 3 * (427 * 480 + 320), 3 * (645 * 480 + 320)
+                return (min(f[high:high+3]) > 195 and min(f[low:low+3]) < 130
+                        and fraction(f, initial, (45, 70, 405, 340)) > 0.28)
+            phone.frame("ring-pull", half_open)
         calls(phone, station)
 
 
@@ -110,9 +123,18 @@ def calls(phone, station):
     with station.lock:
         station.send(station.dial_in("5550100"))
     marker(phone, "call=Some(Incoming)", start)
+    if getattr(phone, "call_during_panel", False):
+        # Keep the original pointer held, then release over the answer target.
+        phone.frame("interrupted", lambda f: colors(f, (97, 795, 389, 914), 0, 1) > 3200
+                    and max(f[3*(480*97+252):3*(480*97+252)+3]) < 48)
+        phone.move(336, 851)
+        phone.button(False)
     phone.settle()
     incoming = phone.frame("incoming", lambda f: colors(f, (97, 795, 389, 914), 0, 1) > 3200
                            and colors(f, (97, 795, 389, 914), 1, 0) > 3200)
+    with station.lock:
+        if "ATA" in station.requested or "AT+CHUP" in station.requested:
+            raise AssertionError("a previous gesture answered or declined this call")
     phone.tap(336, 851)
     marker(phone, "call=Some(Active)", start)
     phone.settle()

@@ -14,7 +14,7 @@ mod colors;
 pub(crate) mod documents;
 pub(crate) mod library;
 const MAX_BYTES: usize = 256 * 1024;
-type Tile = (usize, Arc<BitmapWallpaper>);
+pub(crate) type Tile = (usize, Arc<BitmapWallpaper>);
 #[derive(Default)]
 pub(crate) struct Icons {
     overrides: Vec<(AppKind, Tile)>,
@@ -163,8 +163,8 @@ fn prepare_etched(icons: &mut Icons) {
 fn veil(average: f32, depth: f32, night: f32) -> [f32; 2] {
     let w = ((average - 92.) / 150.).clamp(0., 1.);
     let w = w * w * (3. - 2. * w);
-    [0.96 - depth * (0.88 - 0.075 * night - 0.24 * w),
-     0.98 - depth * (0.81 - 0.08 * night - 0.18 * w)]
+    [0.96 - depth * (0.88 - 0.075 * night - 0.465 * w),
+     0.98 - depth * (0.81 - 0.08 * night - 0.435 * w)]
 }
 
 /// Use one of the installed tiles in the material selector. No duplicate
@@ -224,23 +224,23 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
         material.map_or(icons.clear, |v| if matches!(v,1|5) { 1. } else { 0. })
     } else { 0. };
     let pearl = crate::Color::rgb_hex(0xe6f6ff).mix(crate::Color::rgb_hex(0xafcfff), k);
-    let pool = crate::Color::rgb_hex(0x1e4e92).mix(crate::Color::rgb_hex(0x030d2e), k);
+    let pool = crate::Color::rgb_hex(0x193d78).mix(crate::Color::rgb_hex(0x030d2e), k);
     let accent = ui.theme.accent.mix(crate::Color::rgb_hex(0x091229), 0.10 + k * 0.39);
     let first = a.mix(c, k).with_alpha(1. - depth * (0.043 + 0.14 * k));
     let last = b.mix(d, k).with_alpha(1. - depth * (0.018 + 0.092 * k));
     let mut pool = pool;
     let average = if clear > 0. && depth > 0. {
-        ui.p.frame().bitmap_background.as_ref().map_or(192. - k * 128., |bitmap| {
+        ui.p.frame().bitmap_background.as_ref().map_or(226. - k * 156., |bitmap| {
             let light = f32::from(bitmap.label_luma(ui.screen(), r).0);
             // Pass the local hue through the shade on bright wallpaper.
             // This keeps light blue or green fields from going flat grey.
             let sample = bitmap.cover_color(ui.screen(), r.center());
-            pool = pool.mix(sample.mix(crate::Color::BLACK, 0.43), (light / 370.) * (1. - k * 0.61));
+            pool = pool.mix(sample.mix(crate::Color::BLACK, 0.63), (light / 470.) * (1. - k * 0.61));
             light
         })
     } else { 0. };
     let [face, foot] = veil(average, depth, k);
-    let pearl = pool.mix(pearl, depth * (0.91 - (average / 255.) * 0.51));
+    let pearl = pool.mix(pearl, depth * (0.91 - (average / 255.) * 0.70));
     let accent_top = accent.mix(ui.theme.accent, 0.52).with_alpha(1. - 0.39 * depth);
     let accent_bottom = accent.mix(pool, 0.22).with_alpha(1. - 0.23 * depth);
     let top = pearl.with_alpha(face).mix(accent_top, tint);
@@ -314,7 +314,7 @@ fn destination(app: AppKind) -> String {
     format!("/home/user/.orbita-icon-{}.png", app.key())
 }
 
-fn decode(raw: &[u8]) -> Option<Tile> {
+pub(crate) fn decode(raw: &[u8]) -> Option<Tile> {
     if raw.len() > MAX_BYTES || !raw.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
@@ -376,7 +376,7 @@ impl Icons {
 /// Frame an imported image without painting over its colors. Transparent
 /// pixels let the wallpaper through. An opaque image still leaves a thin
 /// strip of refracting glass. Keep older skins and small favicons pixel-exact.
-fn custom(ui: &mut Ui, r: Rect, tile: Tile) {
+pub(crate) fn custom(ui: &mut Ui, r: Rect, tile: Tile) {
     let icons = &ui.app_icons;
     let radius = r.w * icons.radius.unwrap_or(0.24);
     let amount = icons.custom_glass * icons.depth;
@@ -462,11 +462,11 @@ mod tests {
                 let v = veil(luma as f32, 1., tone);
                 for i in 0..2 {
                     assert!(v[i] >= last[i] && v[i]-last[i] < 0.005);
-                    assert!(v[i] > 0. && v[i] < 0.56);
+                    assert!(v[i] > 0. && v[i] < 0.70);
                 }
                 last = v;
             }
-            assert!(last[0] > 0.31);
+            assert!(last[0] > 0.54);
             assert!(veil(255., 0., tone)[0] > 0.90);
         }
     }
