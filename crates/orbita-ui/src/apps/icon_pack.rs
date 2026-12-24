@@ -44,7 +44,7 @@ macro_rules! tiles {
     };
 }
 tiles! {
-    "appearance", "browser", "calculator", "desktop", "display", "downloads",
+    "appearance", "browser", "calculator", "camera", "desktop", "display", "downloads",
     "editor", "files", "monitor", "network", "orbita", "packages", "photos", "phone",
     "security", "settings", "sound", "terminal", "video",
 }

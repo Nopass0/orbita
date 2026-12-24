@@ -1,10 +1,12 @@
-//! Native form encoding for explicit GET submissions. Keep passwords out
+//! Native form encoding for explicit GET and POST submissions. Keep passwords out
 //! of the address, history, logs and bookmark store even on HTTPS.
 use super::super::resources::same_origin;
 use super::{Forms, Status, Tree, ancestor, location};
 use alloc::string::String;
+use orbita_web::{POST_LIMIT, Post};
+use zeroize::Zeroizing;
 
-fn encode(out: &mut String, s: &str) -> Result<(), Status> {
+fn encode(out: &mut String, s: &str, limit: usize) -> Result<(), Status> {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     for byte in s.bytes() {
         match byte {
@@ -18,7 +20,7 @@ fn encode(out: &mut String, s: &str) -> Result<(), Status> {
                 out.push(HEX[usize::from(byte & 15)] as char);
             }
         }
-        if out.len() > location::LIMIT {
+        if out.len() > limit {
             return Err(Status::TooLong);
         }
     }
@@ -32,7 +34,7 @@ impl Forms {
         index: usize,
         submitter: u32,
         page: &str,
-    ) -> Result<String, Status> {
+    ) -> Result<(String, Option<Post>), Status> {
         let form = &t.nodes[index];
         let button = t
             .index(submitter)
@@ -41,7 +43,15 @@ impl Forms {
         let method = button
             .and_then(|n| n.attr("formmethod"))
             .unwrap_or_else(|| form.get("method"));
-        if !method.is_empty() && !method.eq_ignore_ascii_case("get") {
+        let post = method.eq_ignore_ascii_case("post");
+        if post {
+            let kind = button
+                .and_then(|b| b.attr("formenctype"))
+                .unwrap_or_else(|| form.get("enctype"));
+            if !kind.is_empty() && !kind.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
+                return Err(Status::Unsupported);
+            }
+        } else if !method.is_empty() && !method.eq_ignore_ascii_case("get") {
             return Err(Status::Unsupported);
         }
         let action = button
@@ -49,11 +59,13 @@ impl Forms {
             .unwrap_or_else(|| form.get("action"));
         let mut dest = same_origin(page, if action.is_empty() { page } else { action })
             .ok_or(Status::Offline)?;
-        if let Some(i) = dest.find('?') {
+        if !post && let Some(i) = dest.find('?') {
             dest.truncate(i);
         }
         let check = !form.has("novalidate") && !button.is_some_and(|btn| btn.has("formnovalidate"));
-        let mut delimiter = '?';
+        let mut details = Zeroizing::new(String::new());
+        let limit = if post { POST_LIMIT } else { location::LIMIT };
+        let secure = post && dest.starts_with("https://");
         for i in index + 1..form.end {
             let n = &t.nodes[i];
             if !matches!(n.tag.as_str(), "input" | "select" | "button" | "textarea")
@@ -72,8 +84,8 @@ impl Forms {
             if kind == "file" {
                 return Err(Status::Unsupported);
             }
-            let value = self.value(t, i);
-            if kind == "password" && !value.is_empty() {
+            let value = Zeroizing::new(self.value(t, i));
+            if kind == "password" && !value.is_empty() && !secure {
                 return Err(Status::Password);
             }
             if matches!(kind.as_str(), "checkbox" | "radio") && !self.checked(n) {
@@ -130,12 +142,29 @@ impl Forms {
             if name.is_empty() {
                 continue;
             }
-            dest.push(delimiter);
-            delimiter = '&';
-            encode(&mut dest, name)?;
-            dest.push('=');
-            encode(&mut dest, &value)?;
+            if !details.is_empty() {
+                details.push('&');
+            }
+            encode(&mut details, name, limit)?;
+            details.push('=');
+            encode(&mut details, &value, limit)?;
+            if details.len() > limit {
+                return Err(Status::TooLong);
+            }
         }
-        same_origin(page, &dest).ok_or(Status::TooLong)
+        if post {
+            let body = Post::new(
+                "application/x-www-form-urlencoded",
+                core::mem::take(&mut *details),
+            )
+            .ok_or(Status::TooLong)?;
+            Ok((dest, Some(body)))
+        } else {
+            if !details.is_empty() {
+                dest.push('?');
+                dest.push_str(&details);
+            }
+            Ok((same_origin(page, &dest).ok_or(Status::TooLong)?, None))
+        }
     }
 }

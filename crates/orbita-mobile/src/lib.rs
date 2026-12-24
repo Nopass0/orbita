@@ -3,6 +3,7 @@
 //! This crate does not access physical ports or firmware directly.
 
 extern crate alloc;
+pub mod camera;
 mod power;
 pub use power::{Battery, Direction, Source};
 mod cellular;

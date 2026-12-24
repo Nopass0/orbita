@@ -1,4 +1,4 @@
-//! Finite fMP4 HLS playlists. The browser resolves references relative to
+//! Finite fMP4 and MPEG-TS HLS playlists. The browser resolves references relative to
 //! the playlist and applies its usual origin and byte limits to each GET.
 //! Parsing never performs I/O or grants access to the local filesystem.
 use alloc::{string::String, vec::Vec};
@@ -6,8 +6,8 @@ use alloc::{string::String, vec::Vec};
 const SEGMENTS: usize = 16;
 const MAX_SECONDS: f64 = 600.;
 
-/// The first entry is the initialization section. Concatenate it and the
-/// remaining segments in order before validating the movie as a whole.
+/// Concatenate the entries, including the initialization section when
+/// present, then validate the whole movie. MPEG-TS has in-band headers.
 pub(crate) struct Manifest {
     pub(crate) parts: Vec<String>,
 }
@@ -33,7 +33,7 @@ fn seconds(extinf: &str) -> Option<f64> {
 }
 
 impl Manifest {
-    /// Accept a complete media playlist with one local initialization
+    /// Accept a complete media playlist with an optional initialization
     /// section. Reject unknown EXT directives, including any encryption,
     /// byte-range, discontinuity and alternate rendition directives.
     pub(crate) fn parse(input: &[u8]) -> Option<Self> {
@@ -48,6 +48,7 @@ impl Manifest {
         let mut total = 0.;
         let mut ended = false;
         let mut pending = false;
+        let mut mapped = false;
         let mut target = None;
         for line in lines {
             if line.is_empty() || (line.starts_with('#') && !line.starts_with("#EXT")) {
@@ -60,9 +61,10 @@ impl Manifest {
                 if !parts.is_empty() || pending {
                     return None;
                 }
+                mapped = true;
                 parts.push(reference(map.strip_suffix('"')?)?);
             } else if let Some(time) = line.strip_prefix("#EXTINF:") {
-                if parts.is_empty() || pending || parts.len() > SEGMENTS {
+                if pending || parts.len() >= SEGMENTS + usize::from(mapped) {
                     return None;
                 }
                 let duration = seconds(time)?;
@@ -75,7 +77,7 @@ impl Manifest {
                 }
                 pending = true;
             } else if line == "#EXT-X-ENDLIST" {
-                if pending || parts.len() < 2 {
+                if pending || parts.len() <= usize::from(mapped) {
                     return None;
                 }
                 ended = true;
@@ -94,6 +96,16 @@ impl Manifest {
             ) {
                 continue;
             } else if !line.starts_with('#') && pending {
+                if !mapped {
+                    let path = line.split('?').next()?;
+                    if path.rsplit_once('.').is_some_and(|(_, ext)| {
+                        ["m4s", "mp4", "m4v", "mov"]
+                            .iter()
+                            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+                    }) {
+                        return None;
+                    }
+                }
                 parts.push(reference(line)?);
                 pending = false;
             } else {
@@ -147,6 +159,28 @@ mod tests {
             ("1.000000,", "1.6,"),
         ] {
             assert!(Manifest::parse(LIST.replace(before, after).as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn ts_uses_its_own_headers_and_keeps_the_same_segment_budget() {
+        let list = include_str!("fixtures/hls/chart-ts.m3u8");
+        assert_eq!(
+            Manifest::parse(list.as_bytes()).unwrap().parts,
+            ["ts0.ts", "ts1.ts"]
+        );
+        assert!(
+            Manifest::parse(list.replace("#EXTINF:1.000000,\nts1.ts\n", "").as_bytes()).is_some()
+        );
+        for n in [SEGMENTS - 2, SEGMENTS - 1] {
+            let input = list.replace(
+                "#EXT-X-ENDLIST",
+                &("#EXTINF:1,\nx.ts\n".repeat(n) + "#EXT-X-ENDLIST"),
+            );
+            assert_eq!(
+                Manifest::parse(input.as_bytes()).is_some(),
+                n == SEGMENTS - 2
+            );
         }
     }
 

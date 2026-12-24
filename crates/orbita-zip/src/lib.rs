@@ -1,0 +1,279 @@
+//! Single-disk ZIP32. Only entries explicitly requested by the parser are
+//! materialized. No archive member is ever extracted to a guest path.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+use Error::Archive as Bad;
+
+/// Hard upper bound for any borrowed ZIP32 archive.
+pub const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
+
+/// Bounded archive processing failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// Invalid directory, file name, size or unsupported compression.
+    Archive,
+    /// Malformed compressed stream or CRC mismatch.
+    Integrity,
+    /// A configured resource bound was exceeded.
+    Limit,
+}
+type Result<T> = core::result::Result<T, Error>;
+use alloc::{collections::BTreeMap, vec::Vec};
+use miniz_oxide::inflate::{
+    TINFLStatus,
+    core::{
+        DecompressorOxide, decompress, inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+    },
+};
+
+fn short(input: &[u8], pos: usize) -> Result<usize> {
+    let b = input.get(pos..pos + 2).ok_or(Bad)?;
+    Ok(u16::from_le_bytes([b[0], b[1]]) as usize)
+}
+
+fn long(input: &[u8], pos: usize) -> Result<usize> {
+    let b = input.get(pos..pos + 4).ok_or(Bad)?;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+}
+
+struct Entry<'a> {
+    packed: &'a [u8],
+    size: usize,
+    crc: u32,
+    deflated: bool,
+}
+
+/// Validated ZIP32 directory referencing immutable, untrusted input.
+pub struct Archive<'a>(BTreeMap<&'a str, Entry<'a>>);
+
+impl<'a> Archive<'a> {
+    /// Validate local and central headers, file ranges, metadata and names.
+    pub fn open(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.len() > MAX_ARCHIVE {
+            return Err(Error::Limit);
+        }
+        let last = bytes.len().checked_sub(22).ok_or(Bad)?;
+        let end = (last.saturating_sub(65535)..=last)
+            .rev()
+            .find(|&n| &bytes[n..n + 4] == b"PK\x05\x06" && short(bytes, n + 20) == Ok(last - n))
+            .ok_or(Bad)?;
+        let count = short(bytes, end + 10)?;
+        if count > 2048 {
+            return Err(Error::Limit);
+        }
+        let mut pos = long(bytes, end + 16)?;
+        let central = pos;
+        if count == 0
+            || short(bytes, end + 8)? != count
+            || long(bytes, end + 4)? != 0
+            || pos.checked_add(long(bytes, end + 12)?) != Some(end)
+        {
+            return Err(Bad);
+        }
+        let prefix = bytes.get(..central).ok_or(Bad)?;
+        let mut files = BTreeMap::new();
+        let mut ranges = Vec::with_capacity(count);
+        let mut total = 0usize;
+        for _ in 0..count {
+            let entry = bytes.get(pos..end).ok_or(Bad)?;
+            if !entry.starts_with(b"PK\x01\x02") || short(entry, 34)? != 0 {
+                return Err(Bad);
+            }
+            let flags = short(entry, 8)?;
+            let method = short(entry, 10)?;
+            let crc = long(entry, 16)?;
+            let compressed = long(entry, 20)?;
+            let size = long(entry, 24)?;
+            let n = short(entry, 28)?;
+            let kind = (long(entry, 38)? >> 16) & 0xf000;
+            if !(1..=240).contains(&n)
+                || flags & !0x80e != 0
+                || !matches!(method, 0 | 8)
+                || !matches!(kind, 0 | 0x8000 | 0x4000)
+                || (method == 0 && size != compressed)
+            {
+                return Err(Bad);
+            }
+            total = total.checked_add(size).ok_or(Error::Limit)?;
+            if total > 24 * 1024 * 1024 {
+                return Err(Error::Limit);
+            }
+            let name = core::str::from_utf8(entry.get(46..46 + n).ok_or(Bad)?).map_err(|_| Bad)?;
+            if name.contains(['\\', ':'])
+                || name.chars().any(char::is_control)
+                || name
+                    .strip_suffix('/')
+                    .unwrap_or(name)
+                    .split('/')
+                    .any(|s| matches!(s, "" | "." | ".."))
+                || name.ends_with('/') && size != 0
+            {
+                return Err(Bad);
+            }
+            pos += 46 + n + short(entry, 30)? + short(entry, 32)?;
+            let origin = long(entry, 42)?;
+            let local = prefix.get(origin..).ok_or(Bad)?;
+            if !local.starts_with(b"PK\x03\x04")
+                || short(local, 6)? != flags
+                || short(local, 8)? != method
+                || short(local, 26)? != n
+                || local.get(30..30 + n) != Some(name.as_bytes())
+            {
+                return Err(Bad);
+            }
+            let offset = 30 + n + short(local, 28)?;
+            let mut stop = offset.checked_add(compressed).ok_or(Bad)?;
+            let packed = local.get(offset..stop).ok_or(Bad)?;
+            if flags & 8 != 0 {
+                let signature = long(local, stop)? == 0x08074b50;
+                if signature {
+                    stop += 4;
+                }
+                if local.get(stop..stop + 12) != entry.get(16..28) {
+                    return Err(Bad);
+                }
+                stop += 12;
+                for i in [0, 4, 8] {
+                    let v = long(local, 14 + i)?;
+                    if v != 0 && v != long(entry, 16 + i)? {
+                        return Err(Bad);
+                    }
+                }
+            } else if local.get(14..26) != entry.get(16..28) {
+                return Err(Bad);
+            }
+            ranges.push((origin, origin + stop));
+            let record = Entry {
+                packed,
+                size,
+                crc: crc as u32,
+                deflated: method == 8,
+            };
+            if files.insert(name, record).is_some() {
+                return Err(Bad);
+            }
+        }
+        ranges.sort_unstable();
+        if pos != end || ranges.windows(2).any(|r| r[0].1 > r[1].0) {
+            return Err(Bad);
+        }
+        Ok(Self(files))
+    }
+
+    /// Enumerate UTF-8 names with no implicit extraction or I/O.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.0.keys().copied()
+    }
+
+    /// Check a single entry's length and CRC and decompress up to `limit` bytes.
+    pub fn extract(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        let Some(e) = self.0.get(name) else {
+            return Ok(None);
+        };
+        if e.size > limit {
+            return Err(Error::Limit);
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(e.size).map_err(|_| Error::Limit)?;
+        if e.deflated {
+            out.resize(e.size, 0);
+            let (status, read, written) = decompress(
+                &mut DecompressorOxide::new(),
+                e.packed,
+                &mut out,
+                0,
+                TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+            );
+            if status != TINFLStatus::Done || read != e.packed.len() || written != e.size {
+                return Err(Error::Integrity);
+            }
+        } else {
+            out.extend_from_slice(e.packed);
+        }
+        if crc32fast::hash(&out) != e.crc {
+            return Err(Error::Integrity);
+        }
+        Ok(Some(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A self-contained ZIP32 file with one stored, zero-length member.
+    fn archive(name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&[0; 20]);
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&[0; 2]);
+        out.extend_from_slice(name.as_bytes());
+        let start = out.len();
+        out.extend_from_slice(b"PK\x01\x02");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_within(4..30);
+        out.extend_from_slice(&[0; 14]);
+        out.extend_from_slice(name.as_bytes());
+        let size = out.len() - start;
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&[1, 0, 1, 0]);
+        out.extend_from_slice(&(size as u32).to_le_bytes());
+        out.extend_from_slice(&(start as u32).to_le_bytes());
+        out.extend_from_slice(&[0; 2]);
+        out
+    }
+
+    #[test]
+    fn explicit_extract_distinguishes_empty_missing_and_malformed() {
+        let bytes = archive("assets/icon");
+        let z = Archive::open(&bytes).unwrap();
+        assert_eq!(z.names().next(), Some("assets/icon"));
+        assert_eq!(z.extract("assets/icon", 0), Ok(Some(Vec::new())));
+        assert_eq!(z.extract("missing", 0), Ok(None));
+        for len in 0..bytes.len() {
+            assert!(Archive::open(&bytes[..len]).is_err())
+        }
+        for name in [
+            "",
+            "/absolute",
+            "./local",
+            "a//b",
+            "../parent",
+            "a\\b",
+            "x:\n",
+        ] {
+            assert!(Archive::open(&archive(name)).is_err())
+        }
+    }
+
+    #[test]
+    fn crc_directory_and_member_identity_are_checked_separately() {
+        let mut data = archive("small");
+        let start = 35;
+        data[14] = 1;
+        assert!(Archive::open(&data).is_err());
+        data[start + 16] = 1;
+        assert_eq!(
+            Archive::open(&data).unwrap().extract("small", 1),
+            Err(Error::Integrity)
+        );
+        let data = archive("small");
+        for offset in [
+            30,
+            start + 46,
+            start + 42,
+            start + 34,
+            data.len() - 18,
+            data.len() - 6,
+        ] {
+            let mut edited = data.clone();
+            edited[offset] ^= 1;
+            assert!(Archive::open(&edited).is_err(), "offset {offset}")
+        }
+    }
+}

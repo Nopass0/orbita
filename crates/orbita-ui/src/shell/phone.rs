@@ -31,29 +31,48 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
     }
     let text = core::str::from_utf8(bytes).ok()?;
     let mut allowed = defaults(skin);
-    let mut extra = None;
+    let mut add_phone = false;
+    let mut add_row = false;
     let mut retire = None;
     let header = profile_header(skin);
     let keys = if let Some(keys) = text.strip_prefix(&header) {
         keys
     } else {
-        // Only upgrade a known stock set. Never guess which app an edited
-        // skin removed, and validate the full old permutation before mapping.
-        const STOCK: &str = "orbita-home-v1 8\nbrowser photos video editor calculator downloads monitor packages phone files settings about \n";
-        let mut prior = header.clone();
-        if header == STOCK {
-            prior = header.replace("packages phone files", "terminal phone files packages");
-            let terminal = chrome::LAUNCH.iter().position(|e| e.kind == AppKind::Terminal)?;
-            allowed.push(terminal);
-            retire = Some(terminal);
-        }
-        if let Some(keys) = text.strip_prefix(&prior) {
+        // Validate the entire old layout before applying a stock migration.
+        // An edited layout may have used any of the same shortcuts in other
+        // positions, so a matching number of cells on its own is not enough.
+        const STOCK: &str = "orbita-home-v1 12\nbrowser photos video editor calculator downloads monitor packages camera appearance sound network phone files settings about \n";
+        const PREVIOUS: &str = "orbita-home-v1 8\nbrowser photos video editor calculator downloads monitor packages phone files settings about \n";
+        let base = if header == STOCK {
+            allowed.drain(8..12);
+            add_row = true;
+            PREVIOUS
+        } else {
+            header.as_str()
+        };
+        if let Some(keys) = text.strip_prefix(base) {
             keys
         } else {
-            let &pin = skin.phone_dock.first()?;
-            if chrome::LAUNCH[pin].kind != AppKind::Phone { return None; }
-            extra = Some(allowed.remove(skin.phone.len()));
-            text.strip_prefix(&prior.replacen("phone ", "", 1))?
+            let mut prior = String::from(base);
+            let count = if base == PREVIOUS {
+                prior = base.replace("packages phone files", "terminal phone files packages");
+                let terminal = chrome::LAUNCH.iter().position(|e| e.kind == AppKind::Terminal)?;
+                allowed.push(terminal);
+                retire = Some(terminal);
+                8
+            } else {
+                skin.phone.len()
+            };
+            if let Some(keys) = text.strip_prefix(&prior) {
+                keys
+            } else {
+                let &pin = skin.phone_dock.first()?;
+                if chrome::LAUNCH[pin].kind != AppKind::Phone { return None; }
+                if *allowed.get(count)? != pin { return None; }
+                allowed.remove(count);
+                add_phone = true;
+                text.strip_prefix(&prior.replacen("phone ", "", 1))?
+            }
         }
     };
     let mut order = Vec::with_capacity(allowed.len());
@@ -65,7 +84,10 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
         order.push(index);
     }
     if order.len() != allowed.len() { return None; }
-    if let Some(pin) = extra { order.insert(skin.phone.len(), pin); }
+    if add_phone {
+        let count = if add_row { 8 } else { skin.phone.len() };
+        order.insert(count, skin.phone_dock[0]);
+    }
     if let Some(terminal) = retire {
         let package = skin.phone[7];
         // Keep a custom position for Packages. Only transfer the Terminal
@@ -77,6 +99,9 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
         } else {
             order.retain(|&v| v != terminal);
         }
+    }
+    if add_row {
+        order.splice(8..8, skin.phone[8..12].iter().copied());
     }
     Some(order)
 }
@@ -511,7 +536,9 @@ impl Desktop {
         let label = if !home && !self.ui.root_active() && !phone.panel.visible() && !chrome::phone_banner_visible(self) {
             let filename;
             let title = if let Some(index) = active {
-                if matches!(&self.windows[index].app,App::Photos(p) if !p.in_library()) {
+                if matches!(&self.windows[index].app,App::Photos(p) if p.is_camera()) {
+                    language.text("Камера", "Camera")
+                } else if matches!(&self.windows[index].app,App::Photos(p) if !p.in_library()) {
                     ""
                 } else if cinema {
                     filename = self.windows[index].app.title_in(language);
@@ -538,11 +565,8 @@ impl Desktop {
         let keyboard_focus = (self.ui.left_pressed() && self.ui.mouse.y >= area.bottom())
             .then_some(self.ui.focus)
             .flatten();
-        let level = phone.customize.progress(
-            &mut self.ui,
-            self.skin.style,
-            home && gesture.is_none() && !self.center_open,
-        );
+        let can_customize = home && gesture.is_none() && !self.center_open;
+        let level = phone.customize.progress(self, can_customize);
         let held = (level > 0. || phone.customize.open).then(|| self.ui.hold_input());
         self.ui.push_clip(area, 0.);
         self.ui.layer(100, area);
@@ -657,6 +681,7 @@ impl Desktop {
                 !w.closing
                     && self.phone_app_visible(entry.kind)
                     && w.app.kind() == entry.kind
+                    && !(entry.arg.is_none() && matches!(&w.app, App::Photos(p) if p.is_camera()))
                     && entry
                         .arg
                         .is_none_or(|arg| w.app.session_arg().as_deref() == Some(arg))
@@ -909,9 +934,16 @@ impl Desktop {
             .min((available - rows * 68.).max(0.));
         let head = if skin.widget_height == 0. { 0. } else { head };
         let pad = headroom.min(head * 0.22);
-        self.phone_widgets(phone, Rect::new(r.x, r.y + pad, r.w, head-pad), time, rtc);
         let cw = (r.w - 2. * margin) / columns as f32;
         let ch = ((search.y - r.y - head - 14.) / rows).clamp(24., (r.h * skin.phone_row_height).max(24.));
+        let preview = phone.customize.preview(r.y, head, ch);
+        if preview.hide_widgets < 1. {
+            if preview.hide_widgets > 0. {
+                self.ui.p.push_opacity(1. - preview.hide_widgets);
+            }
+            self.phone_widgets(phone, Rect::new(r.x, r.y + pad - preview.lift, r.w, head-pad), time, rtc);
+            if preview.hide_widgets > 0. { self.ui.p.pop_opacity(); }
+        }
         let side = skin.phone_icon.min(cw * skin.icon_fit).min(cw - 12.).min(ch - 34.).max(22.);
         let occupied = r.y + head + ch * rows;
         let free = Rect::new(r.x, occupied, r.w, (search.y - occupied).max(0.));
@@ -971,7 +1003,11 @@ impl Desktop {
                 held = Some((idx, item, tiles::lift(&mut self.ui,key,aim)));
                 continue;
             }
-            let icon = tiles::settle(&mut self.ui,key,aim,phone.editing);
+            let mut icon = tiles::settle(&mut self.ui,key,aim,phone.editing);
+            if !pinned { icon.y -= preview.lift; }
+            let opacity = preview.opacity(icon.bottom() + if pinned { 0. } else { 28. }, ch);
+            if opacity <= 0. { continue; }
+            if opacity < 1. { self.ui.p.push_opacity(opacity); }
             chrome::launch_icon(self, entry, icon);
             if offset > 0. {
                 let name = entry.localized(lang, &locale);
@@ -995,6 +1031,7 @@ impl Desktop {
                     chrome::wallpaper_label(&mut self.ui,label_area,&label,&title);
                 }
             }
+            if opacity < 1. { self.ui.p.pop_opacity(); }
             if !phone.editing
                 && resp.clicked
                 && phone
@@ -1322,11 +1359,38 @@ mod tests {
 
     #[cfg(feature = "system")]
     #[test]
+    fn camera_and_photos_shortcuts_share_one_window_and_select_the_right_view() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.enable_phone();
+        let mut phone = d.phone.take().unwrap();
+        for key in ["camera", "camera", "photos", "camera", "photos"] {
+            let item = chrome::LAUNCH.iter().position(|e| e.key() == key).unwrap();
+            d.phone_open(&mut phone, item, Vec2::new(88., 576.));
+            assert_eq!(d.windows.len(), 1);
+            let App::Photos(p) = &d.windows[0].app else { panic!("wrong app") };
+            assert_eq!(p.is_camera(), key == "camera");
+        }
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn stock_camera_row_preserves_customized_positions_and_rejects_missing_items() {
+        let d = Desktop::new(crate::system::DemoSystem::boxed());
+        let old = b"orbita-home-v1 8\nbrowser photos video editor calculator downloads monitor packages phone files settings about \nphone photos video editor calculator downloads monitor packages browser files settings about\n";
+        let mut expected = defaults(&d.skin);
+        expected.swap(0, d.skin.phone.len());
+        assert_eq!(decode_home(&d.skin, old), Some(expected));
+        assert!(decode_home(&d.skin, &old[..old.len()-7]).is_none());
+        assert!(decode_home(&d.skin, &[old.as_slice(), b"camera"].concat()).is_none());
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
     fn previous_dock_keeps_user_permutation_on_phone_upgrade() {
         let d=Desktop::new(crate::system::DemoSystem::boxed());
         let legacy = b"orbita-home-v1 8\nbrowser photos video editor calculator downloads monitor terminal files packages settings about \nfiles photos video editor calculator downloads monitor terminal browser packages settings about\n";
         let mut expected=defaults(&d.skin);
-        expected.swap(0,9);
+        expected.swap(0, d.skin.phone.len() + 1);
         assert_eq!(decode_home(&d.skin,legacy),Some(expected));
         assert!(decode_home(&d.skin,&[legacy.as_slice(),b"phone"].concat()).is_none());
         let corrupt=core::str::from_utf8(legacy).unwrap().replace("files photos","about photos");

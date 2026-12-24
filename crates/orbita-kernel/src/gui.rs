@@ -186,6 +186,10 @@ impl SystemPort for KernelPort {
         self.devices.poll(ms)
     }
 
+    fn camera_frame(&mut self, owner: u64) -> orbita_mobile::camera::Capture {
+        self.devices.camera_frame(owner)
+    }
+
     fn mobile_action(&mut self, ms: u64, action: orbita_mobile::Action) -> bool {
         self.devices.submit(ms, action)
     }
@@ -265,6 +269,55 @@ impl SystemPort for KernelPort {
         let result = start();
         if result.is_err() { unsafe { (*self.k.env).set_last_status(1) }; }
         Some(result)
+    }
+
+    fn java_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> {
+        // SAFETY: only an immutable copy leaves this GUI-thread volume borrow.
+        orbita_shell::interactive_java(unsafe { &*self.k.fs }, cwd, line)
+    }
+
+    fn java_run(&mut self, task: orbita_jvm::Task)
+        -> orbita_ui::system::ThumbnailRequest<Result<orbita_jvm::Output, orbita_jvm::Error>>
+    {
+        if orbita_arch_x86_64::smp_ap::online_workers() == 0 {
+            return orbita_ui::system::ThumbnailRequest::Ready(Some(task.run_inline()));
+        }
+        thumbnails::schedule("java", || Some(task), |task| Some(task.run()))
+    }
+
+    fn java_status(&mut self, status: u32) {
+        // SAFETY: only the GUI thread touches the shell during presentation.
+        unsafe { (*self.k.env).set_last_status(status) }
+    }
+
+    fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+        // SAFETY: only the GUI thread can access this volume during a frame.
+        orbita_apk::storage::catalog(unsafe { &*self.k.fs })
+    }
+
+    fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
+        // SAFETY: only the owned snapshot leaves this synchronous call.
+        orbita_apk::storage::snapshot(unsafe { &*self.k.fs }, path)
+    }
+
+    fn android_review(&mut self, source: alloc::sync::Arc<Vec<u8>>)
+        -> orbita_ui::system::ThumbnailRequest<Result<orbita_apk::Package, orbita_apk::Error>>
+    {
+        thumbnails::schedule("android", || Some(source), |bytes| {
+            Some(orbita_apk::Package::inspect_snapshot(bytes))
+        })
+    }
+
+    fn android_apply(&mut self, op: orbita_apk::Operation, package: &orbita_apk::Package)
+        -> Result<(), orbita_apk::Error>
+    {
+        // SAFETY: neither the disk mirror nor native code runs during this call.
+        if op != orbita_apk::Operation::Check
+            && (cfg!(feature = "live-usb") || unsafe { (*self.k.disk).is_none() }) {
+            return Err(orbita_apk::Error::Storage);
+        }
+        // SAFETY: the GUI owns the volume. APK code receives no host references.
+        orbita_apk::storage::apply(unsafe { &mut *self.k.fs }, op, package)
     }
 
     fn inspect_package(&self, bytes: &[u8]) -> Result<(String,String),String> {
@@ -443,6 +496,14 @@ impl SystemPort for KernelPort {
         let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
         let dns = crate::hosts::fetch_dns(fs);
         net.fetch_resource(url, document, dns).map_err(String::from)
+    }
+
+    fn http_post(&mut self, url: &str, document: &str, body: orbita_ui::system::HttpPost) -> Result<u64, String> {
+        // SAFETY: the GUI owns the network stack for this call. The body
+        // is delivered exclusively to the origin-checked HTTP client.
+        let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
+        let dns = crate::hosts::fetch_dns(fs);
+        net.fetch_post(url, document, dns, body).map_err(String::from)
     }
 
     fn web_job(&mut self, run: Box<dyn FnOnce(bool) + Send>) -> orbita_ui::system::ThumbnailRequest<()> {

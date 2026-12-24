@@ -15,7 +15,7 @@
 ## Три профиля для QEMU
 
 [Оформление и скорость](docs/desktop-design.md) ·
-[Галерея проверок](docs/screenshots.md#dec24-glass) ·
+[Галерея проверок](docs/screenshots.md#dec24-motion) ·
 [Редактирование HTML и CSS из Orbita](docs/ui-customization.md) ·
 [Сервер без графики](docs/server.md) · [Телефонная оболочка](docs/vm.md)
 
@@ -25,9 +25,12 @@
 ползунок оттенка и посмотрите результат прямо на домашнем экране.
 На ПК откройте «Настройки → Оформление». [Те же действия в сценариях](docs/scripting.md#управление-интерфейсом-из-сценария).
 
-| Домашний экран | Стекло | Свой оттенок | После перезапуска |
+Можно перетащить переключатель или коснуться подписи. При нажатии
+сквозь прозрачный бегунок видна шкала. [Настройка отклика](docs/desktop-design.md#отклик-регуляторов).
+
+| Домашний экран | Перетаскивание | Свой оттенок | После перезапуска |
 | --- | --- | --- | --- |
-| ![Заряд и сеть](docs/media/orbita-dec24-glass-status.webp) | ![Выбор стиля](docs/media/orbita-dec24-glass-glass.webp) | ![Шкалы оттенка](docs/media/orbita-dec24-glass-violet.webp) | ![Размер и палитра](docs/media/orbita-dec24-glass-reboot.webp) |
+| ![Значки с камерой](docs/media/orbita-dec24-motion-home.webp) | ![Под пальцем](docs/media/orbita-dec24-motion-tone-contact.webp) | ![Шкалы оттенка](docs/media/orbita-dec24-motion-violet.webp) | ![Размер и палитра](docs/media/orbita-dec24-motion-reboot.webp) |
 
 | Люмен · день | Люмен · ночь |
 | --- | --- |
@@ -41,7 +44,7 @@
 
 | Меню в тёмной теме | Стеклянные значки в светлой теме |
 | --- | --- |
-| ![Обычные значки](docs/media/orbita-dec24-glass-launcher.webp) | ![Со стеклом](docs/media/orbita-dec24-glass-clear-day.webp) |
+| ![Обычные значки](docs/media/orbita-dec24-motion-launcher.webp) | ![Со стеклом](docs/media/orbita-dec24-glass-clear-day.webp) |
 
 В **Настройках → Аккаунт** можно задать пароль или PIN, завести второго
 пользователя и включить автоблокировку. На ПК нажмите Super+L, чтобы
@@ -55,15 +58,34 @@
 | --- | --- | --- | --- |
 | ![Телефон заблокирован](docs/media/orbita-dec24-glass-mobile-lock.webp) | ![Клавиатура](docs/media/orbita-dec24-glass-mobile-passcode.webp) | ![Порядок](docs/media/orbita-dec24-glass-editor.webp) | ![Диагностика по USB](docs/media/orbita-dec24-glass-usb-connected.webp) |
 
-В [браузере](docs/browser.md) тестовая страница на Preact загружает данные
-JSON с локального сервера и пересчитывает показания по нажатию.
-[Видеоплеер](docs/video.md) и браузер декодируют H.264 и AAC в поддерживаемых
-вариантах MP4. Для HLS проверен короткий ролик в формате fMP4.
-В [медиатеке](docs/photos.md) можно создавать альбомы.
+Попробуйте [виртуальную камеру](docs/camera.md) через `--camera`.
+Снимите фото, смахните по видоискателю для перехода в режим видео.
+Остановите запись и коснитесь миниатюры, чтобы проверить результат
+в [медиатеке](docs/photos.md).
 
-| Preact и проигрыватель в браузере | Фото и фильмы |
+| Камера | Запись видео | Фото и клипы | Страница на Vue |
+| --- | --- | --- | --- |
+| ![Кадр](docs/media/orbita-dec24-motion-camera-live.webp) | ![Идёт запись](docs/media/orbita-dec24-motion-camera-record.webp) | ![Медиатека](docs/media/orbita-dec24-motion-camera-library.webp) | ![Vue 3](docs/media/orbita-dec24-motion-vue-web-result.webp) |
+
+В [браузере](docs/browser.md) на ПК и телефоне проверяются локальные
+страницы с Preact, React и Vue, переходы внутри документа, отправка
+форм и JSON. [Видеоплеер](docs/video.md) и браузер декодируют H.264
+и AAC в поддерживаемых вариантах MP4, конечные списки HLS с fMP4
+или MPEG-TS. Поддержка любых сайтов и прямых эфиров пока не подтверждена.
+
+| Маршрут в тесте React | Отправка формы с перенаправлением |
 | --- | --- |
-| ![Страница с показаниями](docs/media/orbita-dec24-glass-web-changed.webp) | ![Медиатека](docs/media/orbita-dec24-glass-photos-library.webp) |
+| ![React 19 на ПК](docs/media/orbita-dec24-motion-react-web-changed.webp) | ![Сохранённое значение](docs/media/orbita-dec24-motion-post-web-result.webp) |
+
+Два встроенных интерпретатора выполняют [небольшие приложения Android](docs/apk.md)
+и [программы Java](docs/java.md). В «Приложениях» можно посмотреть
+запрошенные разрешения и установить тестовый APK. В госте пока нет
+проверки подписи APK. Используйте только знакомые тестовые примеры.
+Telegram для Android требует функций, которых пока нет.
+
+| Проверка APK | После нажатия +7 | После нажатия −3 | Запуск Java |
+| --- | --- | --- | --- |
+| ![Сведения о пакете](docs/media/orbita-dec24-motion-review.webp) | ![27](docs/media/orbita-dec24-motion-counter-27.webp) | ![24](docs/media/orbita-dec24-motion-counter-24.webp) | ![CLASS и JAR](docs/media/orbita-dec24-motion-java-jar.webp) |
 
 | Светлая тема | Центр управления |
 | --- | --- |
@@ -237,7 +259,7 @@ HTTP-сервис по команде с COM1. [Как запустить три
 | Стандартная C libc (план C11) | `██░░░░░░░░` **20% · 2/10** | Зачтены основы памяти и строк, а также `ctype` в локали C. Файлы, форматирование, время и потоки покрыты частично. |
 | Rust `std` | `█░░░░░░░░░` **13% · 1/8** | Зачтены экспериментальная цель и sysroot с upstream `std`. [Обычный Cargo-проект с `fn main()`](docs/rust-std.md) запускается в QEMU; платформенный слой ещё неполон. |
 | Стандартная библиотека C++ | `░░░░░░░░░░` **0% · 0/8** | Целевая реализация — настоящая libc++ (LLVM libc++), а не собственный freestanding STL. C++17-запуск и C SDK доступны; порт libc++ ещё не завершён. |
-| Кросс-сборка программ по языкам | `███░░░░░░░` **33% · 3/9** | Rust (SDK и `std`), C11 и C++17: сборка на хосте, запуск в госте. Rust считается одним языком. |
+| Кросс-сборка программ по языкам | `████░░░░░░` **44% · 4/9** | Rust (SDK и `std`), C11, C++17 и [Java](docs/java.md). Для Java проверены OpenJDK 21 на хосте, Sum.class и orbit.jar на встроенном интерпретаторе ограниченного профиля. |
 | Компиляция внутри Orbita | `░░░░░░░░░░` **0% · 0/9** | Сборка, упаковка и запуск самим гостем ещё не проверены. |
 | Приоритетные Rust-крейты | `██████░░░░` **60% · 3/5** | [Serde + Postcard](docs/rust-crate-ports.md) проверены в профилях `no_std + alloc` и upstream `std`; `serde_json` подтверждён с `std`. Rayon и wgpu не зачтены. |
 | Готовые программы Linux и Windows | `░░░░░░░░░░` **0% · 0/2** | Нативный ORBEXEC не запускает Linux ELF или Windows PE/Win32 как есть. |

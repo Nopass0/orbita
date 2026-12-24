@@ -36,13 +36,83 @@ SOURCES = {
 }
 
 
+FRAMEWORKS = {
+    "react": "react-19.3.1/react.client.mjs",
+    "vue": "vue-3.5.48/vue.runtime.esm-browser.prod.js",
+}
+
+
+def route_event(step):
+    return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
+
+
+def prepare(server, post, app=None):
+    server.seen = []
+    server.sources = dict(SOURCES)
+    server.posts = {}
+    server.app = app
+    if app:
+        server.final = "/walk"
+        server.sources = {
+            "/": ("text/html; charset=utf-8", (TEST_SITE / "routes.html").read_bytes()),
+            "/pico.min.css": ("text/css", (TEST_SITE / "vendor/pico-2.1.1/pico.min.css").read_bytes()),
+            "/app.js": ("text/javascript", (TEST_SITE / f"routes-{app}.js").read_bytes()),
+            "/routes.js": ("text/javascript", (TEST_SITE / "routes.js").read_bytes()),
+            "/framework.mjs": ("text/javascript", (TEST_SITE / "vendor" / FRAMEWORKS[app]).read_bytes()),
+        }
+        for step in range(1, 5):
+            server.sources[route_event(step)] = ("text/plain", b"ack")
+        return
+    server.final = "/record?sample=64"
+    if not post:
+        return
+    server.sources["/"] = (SOURCES["/"][0], PAGE.replace(
+        b'<form action="/record">', b'<form action="/record?trial=1" method="post">'))
+    server.sources["/garden.js"] = (SOURCES["/garden.js"][0], SCRIPT.replace(
+        b'fetch("readings")',
+        b'fetch("readings",{method:"POST",headers:{"Content-Type":"application/json"},'
+        b'body:JSON.stringify({sensor:7})})'))
+    server.sources["/saved"] = server.sources.pop(server.final)
+    server.final = "/saved"
+    server.sources["/record?trial=1"] = None
+    server.posts = {
+        "/readings": ("application/json", b'{"sensor":7}'),
+        "/record?trial=1": ("application/x-www-form-urlencoded;charset=UTF-8", b"sample=64"),
+    }
+
+
 class Site(BaseHTTPRequestHandler):
+    def do_POST(self):
+        expected = self.server.posts.get(self.path)
+        if expected is None:
+            return self.send_error(405)
+        mime, body = expected
+        origin = f"http://10.0.2.2:{self.server.server_port}"
+        if (self.headers.get("Origin") != origin
+                or self.headers.get("Content-Type") != mime
+                or self.headers.get("Content-Length") != str(len(body))
+                or self.rfile.read(len(body)) != body):
+            return self.send_error(400)
+        if self.server.sources[self.path] is None:
+            self.server.seen.append(self.path)
+            self.send_response(303)
+            self.send_header("Location", self.server.final)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.serve()
+
     def do_GET(self):
+        if self.path in self.server.posts:
+            return self.send_error(405)
+        self.serve()
+
+    def serve(self):
         self.server.seen.append(self.path)
-        if self.path not in SOURCES:
+        if self.path not in self.server.sources:
             self.send_error(404)
             return
-        content_type, body = SOURCES[self.path]
+        content_type, body = self.server.sources[self.path]
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         if self.path.endswith((".js", ".mjs", ".css")):
@@ -102,27 +172,50 @@ def exercise(qmp, out, root, server, verifier):
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
     command(base + "/")
-    wait_for(server, "/ready?mean=22.5", serial)
-    first = capture("ready")
-    touch(qmp, *button_center(first, (3, 120, 110)))
-    wait_for(server, "/ready?value=64", serial)
-    updated = capture("changed")
-    touch(qmp, *button_center(updated, (100, 53, 173)))
-    wait_for(server, "/record?sample=64", serial)
+    if server.app:
+        # No HTML endpoint exists at either of the pushed URLs. Reloading
+        # the document instead of dispatching popstate will fail the test.
+        wait_for(server, route_event(1), serial, timeout=240)
+        first = capture("ready")
+        touch(qmp, *button_center(first, (1, 114, 173)))
+        wait_for(server, route_event(2), serial)
+        capture("changed")
+        key("alt", "left")
+        wait_for(server, route_event(3), serial)
+        capture("back")
+        key("alt", "right")
+        wait_for(server, route_event(4), serial)
+    else:
+        wait_for(server, "/ready?mean=22.5", serial)
+        first = capture("ready")
+        touch(qmp, *button_center(first, (3, 120, 110)))
+        wait_for(server, "/ready?value=64", serial)
+        updated = capture("changed")
+        touch(qmp, *button_center(updated, (100, 53, 173)))
+        wait_for(server, server.final, serial)
     capture("result")
     key("ctrl", "d")
-    persisted(".orbita-bookmarks", (base + "/record?sample=64").encode())
-    if sorted(server.seen) != sorted(SOURCES):
+    persisted(".orbita-bookmarks", (base + server.final).encode())
+    if sorted(server.seen) != sorted(server.sources):
         raise RuntimeError(f"wrong request set {server.seen!r}")
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("guest rebooted")
+    if server.app:
+        print(f"verified {server.app}, Pico CSS, rendered click, pushState, two popstate events and saved URL")
+        return
+    if server.posts:
+        print("verified JSON POST, form POST, exact body, origin and 303 redirect to GET")
     print("verified one boot, CSS, JS modules, Preact, JSON, animation frame, click, form and final URL")
 
 
 def main():
-    args = arguments(__doc__).parse_args()
+    parser = arguments(__doc__)
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--app", choices=FRAMEWORKS, help="exercise an SPA using Pico CSS")
+    scenario.add_argument("--post", action="store_true", help="check JSON POST, a form POST and 303")
+    args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
-        server.seen = []
+        prepare(server, args.post, args.app)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:

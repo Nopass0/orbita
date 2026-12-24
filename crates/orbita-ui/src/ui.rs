@@ -16,7 +16,9 @@
 
 extern crate alloc;
 
+mod liquid;
 mod spectrum;
+pub(crate) use liquid::ControlStyle;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -473,6 +475,8 @@ pub struct Ui {
     pub(crate) accounts: crate::shell::accounts::Panel,
     pub(crate) developer: crate::shell::developer::Panel,
     pub(crate) app_icons: crate::apps::icon_pack::Icons,
+    pub(crate) controls: ControlStyle,
+    control_origin: Option<(Id, Vec2)>,
     /// Single-pointer touch behavior for a tablet-backed phone session.
     pub touch: bool,
     pub(crate) show_keyboard: bool,
@@ -558,6 +562,8 @@ impl Ui {
             accounts: Default::default(),
             developer: Default::default(),
             app_icons: Default::default(),
+            controls: Default::default(),
+            control_origin: None,
             displays: Default::default(),
             views: Default::default(),
             fullscreen: None,
@@ -1134,6 +1140,9 @@ impl Ui {
 
     /// Переключатель `ob-toggle` 44×26.
     pub fn toggle(&mut self, id: Id, r: Rect, on: &mut bool) -> Resp {
+        if self.controls.liquid {
+            return self.liquid_switch(id, r, on);
+        }
         let hit = if self.touch { r.inset_xy(-4., -9.) } else { r };
         let resp = self.interact(id, hit);
         if resp.clicked {
@@ -1220,6 +1229,10 @@ impl Ui {
     /// Принимает: значение `v ∈ [0, 1]`. Возвращает `true`, если изменилось.
     pub fn slider(&mut self, id: Id, r: Rect, v: &mut f32) -> bool {
         let (resp, changed) = self.slider_value(id,r,v);
+        if self.controls.liquid {
+            self.liquid_slider(id, r, *v, resp);
+            return changed;
+        }
         let t = self.theme;
         let track = Rect::new(r.x, r.y + (r.h - 6.0) * 0.5, r.w, 6.0);
         self.p.rect_ex(track, Radii::all(3.0), Paint::Solid(t.surface_sunken), 1.0, t.stroke_default);
@@ -1237,6 +1250,9 @@ impl Ui {
     ///
     /// Возвращает `true`, если выбор изменился.
     pub fn segmented(&mut self, id: Id, r: Rect, options: &[&str], selected: &mut usize) -> bool {
+        if self.controls.liquid {
+            return self.liquid_segments(id, r, options, selected);
+        }
         let t = self.theme;
         self.p.rect_ex(r, Radii::all(radius::MD), Paint::Solid(t.surface_sunken), 1.0, t.stroke_default);
         let inner = r.inset(3.0);

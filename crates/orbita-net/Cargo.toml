@@ -11,6 +11,7 @@ authors.workspace = true
 https-probe = []
 
 [dependencies]
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 orbita-web = { path = "../orbita-web" }
 orbita-std = { path = "../orbita-std" }
 crc32fast = { version = "1.5", default-features = false }

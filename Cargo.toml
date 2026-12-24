@@ -1,6 +1,9 @@
 [workspace]
 members = [
     "crates/orbita-abi",
+    "crates/orbita-apk",
+    "crates/orbita-jvm",
+    "crates/orbita-zip",
     "crates/orbita-arch-x86_64",
     "crates/orbita-build",
     "crates/orbita-calc",

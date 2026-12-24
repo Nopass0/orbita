@@ -3,6 +3,9 @@
 
 extern crate alloc;
 
+mod post;
+pub use post::{POST_LIMIT, Post};
+
 use alloc::string::String;
 use url::{Host, Position, Url};
 

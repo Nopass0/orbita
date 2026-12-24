@@ -103,6 +103,7 @@ macro_rules! app_views {
 
 app_views! {
     files => (Files, apps::explorer::design::Design),
+    packages => (Packages, apps::packages::design::Design),
     calculator => (Calculator, apps::calculator::design::Design),
     editor => (Editor, apps::editor::design::Design),
     terminal => (Terminal, apps::terminal::design::Design),

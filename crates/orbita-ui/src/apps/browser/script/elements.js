@@ -116,6 +116,8 @@ class Element extends Node {
         k=string(k).toLowerCase(); v=string(v);
         if (this._attrs.get(k) !== v) { this._attrs.set(k,v); dirty=true; }
     }
+    getAttributeNS(ns,k) { return this.getAttribute(k); }
+    hasAttributeNS(ns,k) { return this.hasAttribute(k); }
     setAttributeNS(ns,k,v) { this.setAttribute(k,v); }
     removeAttribute(k) { if (this._attrs.delete(string(k).toLowerCase())) dirty=true; }
     removeAttributeNS(ns,k) { this.removeAttribute(k); }
@@ -200,7 +202,12 @@ class Element extends Node {
 for (const name of ["id","className","name","type","src","href","title","alt","target","rel","placeholder","action","method","htmlFor"]) {
     const attr=({className:"class",htmlFor:"for"})[name] || name;
     Object.defineProperty(Element.prototype,name,{
-        get() { return this.getAttribute(attr) ?? ""; },
+        get() {
+            const value=this.getAttribute(attr);
+            if (value!=null && (name==="src" || name==="href" || name==="action"))
+                return URL.parse(value,doc.baseURI)?.href??value;
+            return value??"";
+        },
         set(v) { this.setAttribute(attr,v); }, configurable:true
     });
 }
@@ -209,6 +216,19 @@ for (const name of ["disabled","hidden","required","readOnly","multiple","select
         get() { return this.hasAttribute(name); },
         set(v) { this.toggleAttribute(name,!!v); }, configurable:true
     });
+}
+const svgNS="http://www.w3.org/2000/svg", mathNS="http://www.w3.org/1998/Math/MathML";
+class SVGElement extends Element {
+    constructor(tag,key){super(tag,key);this.namespaceURI=svgNS;}
+}
+class MathMLElement extends Element {
+    constructor(tag,key){super(tag,key);this.namespaceURI=mathNS;}
+}
+class HTMLIFrameElement extends Element {
+    constructor(){super("iframe");}
+    static [Symbol.hasInstance](n){return n instanceof Element && n.localName==="iframe";}
+    get contentWindow(){return null;}
+    get contentDocument(){return null;}
 }
 class Document extends Node {
     constructor() {
@@ -235,7 +255,11 @@ class Document extends Node {
     get URL() { return this.location.href; }
     get baseURI() { return this.URL; }
     createElement(tag) { return new Element(tag); }
-    createElementNS(ns,tag) { const n=new Element(tag); n.namespaceURI=ns; return n; }
+    createElementNS(ns,tag) {
+        if(ns===svgNS) return new SVGElement(tag);
+        if(ns===mathNS) return new MathMLElement(tag);
+        const n=new Element(tag); n.namespaceURI=ns; return n;
+    }
     createTextNode(value) { return new Text(value); }
     createComment(value) { return new Comment(value); }
     createDocumentFragment() { return new DocumentFragment(); }
@@ -246,7 +270,8 @@ class Document extends Node {
 }
 Object.assign(win, {
     window:win, self:win, top:win, parent:win,
-    Node, Element, HTMLElement:Element, Text, Comment, Document, DocumentFragment,
+    Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement,
+    Text, Comment, Document, DocumentFragment,
     Event, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => el.style
 });

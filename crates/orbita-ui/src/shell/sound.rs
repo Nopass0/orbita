@@ -391,6 +391,10 @@ impl Desktop {
             let hidden = window.minimized
                 || window.closing
                 || ((self.phone.is_some() || self.ui.fullscreen.is_some()) && self.focused != Some(window.id));
+            if let super::App::Photos(photos) = &mut window.app {
+                if hidden { photos.suspend_camera(); }
+                continue;
+            }
             if let super::App::Browser(browser) = &mut window.app {
                 if hidden {
                     browser.freeze_media();

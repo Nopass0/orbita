@@ -48,6 +48,20 @@ impl<'a> Document<'a> {
         }
     }
 
+    /// A new surface may need mandatory controls even when the user's
+    /// layout predates it. In that case use its registered SDK ordering.
+    pub fn nav_or_default<const N: usize>(
+        &mut self, slot: &str, actions: [&str; N], required: &[&str],
+    ) -> Result<Order<N>, String> {
+        if self.0.trim_start().starts_with(&format!("<nav id=\"{slot}\">")) {
+            self.nav(slot, actions, required)
+        } else if N <= 256 {
+            Ok(Order { ids: core::array::from_fn(|i| i as u8), len: N })
+        } else {
+            Err(format!("layout.html — {slot}"))
+        }
+    }
+
     pub fn nav<const N: usize>(
         &mut self,
         slot: &str,

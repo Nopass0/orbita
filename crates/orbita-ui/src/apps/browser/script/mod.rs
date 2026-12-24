@@ -27,13 +27,23 @@ pub(super) enum Fault {
     Engine,
 }
 
+pub(super) enum Fetch {
+    Request {
+        id: u32,
+        path: String,
+        body: Option<orbita_web::Post>,
+    },
+    Abort(u32),
+}
+
 pub(super) struct Change {
     pub tree: Option<Tree>,
     pub values: Vec<(u32, String, bool)>,
-    pub fetch: Vec<(u32, String)>,
+    pub fetch: Vec<Fetch>,
     pub delay: Option<u32>,
     pub prevented: bool,
     pub redirect: Option<String>,
+    pub routes: Vec<super::history::Route>,
     pub focus: Option<u32>,
     pub errors: u32,
 }
@@ -188,6 +198,11 @@ impl Session {
                 .is_some_and(|last| last.kind == "input" && last.target == input.target)
         {
             self.events.pop_back();
+        }
+        // The latest native history index must reach JS even when an
+        // unresponsive page has accumulated pointer or keyboard events.
+        if input.kind == "navigation" && self.events.len() >= MAX_EVENTS {
+            self.events.pop_front();
         }
         if self.events.len() < MAX_EVENTS {
             self.events.push_back(input);

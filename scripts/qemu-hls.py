@@ -39,6 +39,13 @@ RESPONSES = {
     "/v/part1.m4s": ("video/iso.segment", (FIXTURES / "part1.m4s").read_bytes()),
 }
 
+TS_RESPONSES = {
+    "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", b"chart-ts.m3u8")),
+    "/v/chart-ts.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / "chart-ts.m3u8").read_bytes()),
+    "/v/ts0.ts": ("video/mp2t", (FIXTURES / "ts0.ts").read_bytes()),
+    "/v/ts1.ts": ("video/mp2t", (FIXTURES / "ts1.ts").read_bytes()),
+}
+
 # Independent FFmpeg RGB decode. Compare the upper 44 of 64 rows, away
 # from all transport affordances. Small block means tolerate resampling.
 FRAMES = {
@@ -57,10 +64,10 @@ FRAMES = {
 class Site(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.seen.append(self.path)
-        if self.path not in RESPONSES:
+        if self.path not in self.server.responses:
             self.send_error(404)
             return
-        mime, data = RESPONSES[self.path]
+        mime, data = self.server.responses[self.path]
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
@@ -157,7 +164,7 @@ def exercise(qmp, out, root, reader, server):
         log = serial.read_text(errors="replace")
         if "PANIC:" in log or log.count("UEFI entry reached") > 1:
             raise RuntimeError("browser stopped while loading the movie")
-        if "video offloaded to AP worker" in log and "/v/part1.m4s" in server.seen:
+        if "video offloaded to AP worker" in log and next(reversed(server.responses)) in server.seen:
             break
         time.sleep(.22)
     else:
@@ -196,7 +203,7 @@ def exercise(qmp, out, root, reader, server):
     windows = audio_windows(wav, start)
     if windows < 3:
         raise RuntimeError(f"insufficient decoded AAC in guest output ({windows} windows)")
-    if server.seen != list(RESPONSES):
+    if server.seen != list(server.responses):
         raise RuntimeError(f"unexpected request order {server.seen!r}")
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("unexpected reboot")
@@ -204,8 +211,11 @@ def exercise(qmp, out, root, reader, server):
 
 
 def main():
-    args = arguments(__doc__).parse_args()
+    parser = arguments(__doc__)
+    parser.add_argument("--ts", action="store_true", help="use two MPEG-TS media segments")
+    args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
+        server.responses = TS_RESPONSES if args.ts else RESPONSES
         server.seen = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

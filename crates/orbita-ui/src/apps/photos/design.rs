@@ -12,8 +12,9 @@ pub(crate) struct Design {
     pub(super) phone: Order<10>,
     pub(super) menu: Order<15>,
     pub(super) library: Order<10>,
-    pub(super) options: Order<10>,
+    pub(super) options: Order<11>,
     pub(super) item: Order<6>,
+    pub(in crate::apps) camera: crate::apps::camera::Design,
     pub(super) sidebar: f32,
     pub(super) columns: usize,
     pub(super) media_radius: f32,
@@ -61,6 +62,7 @@ impl Design {
             library: doc.nav("photos-library", sdk::PHOTOS_LIBRARY, &["all"])?,
             options: doc.optional_nav("photos-options", sdk::PHOTOS_OPTIONS)?,
             item: doc.optional_nav("photos-item", sdk::PHOTOS_ITEM)?,
+            camera: crate::apps::camera::Design::parse(&mut doc, &mut style)?,
             sidebar: if style.has("--library-sidebar") {
                 style.px("--library-sidebar", 144, 248)?
             } else {

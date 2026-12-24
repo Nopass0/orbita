@@ -1,5 +1,5 @@
-// This code runs *inside* the unprivileged QuickJS realm. It has no host
-// callbacks. Native code treats even the bridge's own replies as page data.
+// This code runs inside an unprivileged QuickJS realm. Its URL parser is
+// pure. Native code treats even the bridge's own replies as page data.
 (() => {
 "use strict";
 const win = globalThis;
@@ -61,7 +61,9 @@ class MouseEvent extends Event {
 class EventTarget {
     constructor() { this._listeners = new Map(); }
     addEventListener(name, listener, options) {
-        if (!listener) return;
+        if (!listener || options?.signal?.aborted) return;
+        if (options?.signal) options.signal.addEventListener("abort",
+            ()=>this.removeEventListener(name,listener,options),{once:true});
         const capture = options === true || !!options?.capture;
         const listeners = (this._listeners ||= new Map()).get(name) || [];
         if (!listeners.some(e => e.fn === listener && e.capture === capture))

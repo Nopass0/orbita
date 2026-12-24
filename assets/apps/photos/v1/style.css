@@ -34,4 +34,13 @@
   --swipe-gap: 12px;
   --gallery-gap: 12px;
   --slide-duration: 4s;
+  --camera-shutter: 74px;
+  --camera-corner: 24px;
+  --camera-margin: 16px;
+  --camera-glass: 58%;
+  --camera-ambient: 27%;
+  --camera-fps: 15;
+  --camera-seconds: 60;
+  --camera-grid: off;
+  --camera-theme: cinema;
 }

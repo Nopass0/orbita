@@ -230,10 +230,10 @@ impl Forms {
                 "Form method unsupported",
             ),
             Status::Password => l.text(
-                "Пароли по ссылке не отправляются",
-                "Passwords cannot be sent in URLs",
+                "Для паролей нужен POST через HTTPS",
+                "Passwords require HTTPS POST",
             ),
-            Status::TooLong => l.text("Адрес слишком длинный", "Address too long"),
+            Status::TooLong => l.text("Слишком много данных формы", "Form data too long"),
             Status::Link => l.text("Ссылка недоступна", "Link unavailable"),
             Status::Offline => l.text("Для отправки нужен тот же сайт", "Same-site form required"),
         };
@@ -289,7 +289,15 @@ impl Tab {
                     match n.tag.as_str() {
                         "a" if n.has("href") => {
                             let href = n.get("href").trim();
-                            if let Some(fragment) = href.strip_prefix('#') {
+                            if orbita_web::Address::parse(self.url()).is_some() {
+                                if let Ok(url) = location::follow(self.url(), href)
+                                    .and_then(|v| location::with_anchor(v, href))
+                                {
+                                    self.navigate(&url, sys);
+                                    return true;
+                                }
+                                self.forms.status = Some(Status::Link);
+                            } else if let Some(fragment) = href.strip_prefix('#') {
                                 if fragment.is_empty() {
                                     self.scroll = 0.;
                                 } else if let Some(i) = t.nodes.iter().position(|n| {
@@ -346,8 +354,8 @@ impl Tab {
             DefaultAction::Submit { form, submitter } => {
                 if let Some(i) = t.index(form).filter(|&i| t.nodes[i].tag == "form") {
                     match self.forms.destination(t, i, submitter, self.url()) {
-                        Ok(url) => {
-                            self.navigate(&url, sys);
+                        Ok((url, post)) => {
+                            self.submit_form(url, post, sys);
                             return true;
                         }
                         Err(e) => self.forms.status = Some(e),

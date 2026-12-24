@@ -1,4 +1,7 @@
 mod accounts;
+mod android;
+mod java;
+pub use java::interactive_java;
 mod actions;
 
 use alloc::collections::BTreeMap;
@@ -409,6 +412,8 @@ impl ShellRuntime {
 
         let result = match name.word.as_str() {
             "help" => help_text(),
+            "android" => android::command(env, fs, &args),
+            "java" => java::command(env, fs, &args),
             "ui" | "developer" | "center" | "icons" | "glass" => {
                 actions::command(env, name.word.as_str(), &args)
             }
@@ -555,6 +560,8 @@ fn help_text() -> CommandResult {
             "server start [port] [lan] | publish <file> | status | stop",
             "ui <setting> [value...]  icons  glass  center  developer",
             "id  whoami  account [list|setup|switch|add|root|drop]  passwd  lock",
+            "android [list|inspect FILE.apk|install FILE.apk|open ID|remove ID]",
+            "java FILE.class [args] | java -jar FILE.jar [args] | java -version",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
@@ -1145,7 +1152,7 @@ fn command_path_dispatch(
 /// ```
 pub fn builtin_command_names() -> &'static [&'static str] {
     &[
-        "id", "whoami", "lock", "su", "passwd", "account",
+        "id", "whoami", "lock", "su", "passwd", "account", "android", "java",
         "ui", "icons", "glass", "center", "developer",
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",

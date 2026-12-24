@@ -6,41 +6,92 @@ pub(super) struct Sheet {
     pub(super) open: bool,
     drag: Option<(f32, f32)>,
     scroll: f32,
+    geometry: Option<Geometry>,
+}
+
+#[derive(Clone, Copy)]
+struct Geometry {
+    rect: Rect,
+    margin: f32,
+    dy: f32,
+    content: f32,
+    spectrum: f32,
+}
+
+/// A sliding sheet hides whole rows, not the lower halves of glyphs.
+/// On short displays the two widgets recede to keep an icon row visible.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Preview {
+    pub(super) lift: f32,
+    pub(super) hide_widgets: f32,
+    edge: Option<f32>,
+}
+
+impl Preview {
+    pub(super) fn opacity(self, bottom: f32, row_height: f32) -> f32 {
+        self.edge.map_or(1., |edge| {
+            let fade = (row_height * 0.40).max(12.);
+            ((edge - bottom + fade) / fade).clamp(0., 1.)
+        })
+    }
 }
 
 impl Sheet {
-    pub(super) fn progress(&mut self, ui: &mut Ui, style: skin::Style, home: bool) -> f32 {
-        if !home || ui.input.pressed(Key::Escape) {
+    pub(super) fn preview(&self, origin: f32, head: f32, row: f32) -> Preview {
+        let Some(layout) = self.geometry else {
+            return Preview::default();
+        };
+        let edge = layout.rect.y - 7.;
+        let hide = ((origin + head + row + 6. - edge) / (row * 0.54).max(1.)).clamp(0., 1.);
+        let hide = hide * hide * (3. - 2. * hide);
+        Preview {
+            lift: head * hide,
+            hide_widgets: hide,
+            edge: Some(edge),
+        }
+    }
+
+    pub(super) fn progress(&mut self, d: &mut Desktop, home: bool) -> f32 {
+        let style = d.skin.style;
+        self.geometry = None;
+        if !home || d.ui.input.pressed(Key::Escape) {
             self.open = false;
             self.drag = None;
         }
         let target = if self.open { 1. } else { 0. };
-        ui.anim(
+        let level = d.ui.anim(
             id("phone-style-sheet"),
             target,
             if home { style.customize_duration } else { 0. },
             Ease::Out,
-        )
-    }
-
-    pub(super) fn draw(&mut self, d: &mut Desktop, level: f32) {
+        );
         if level <= 0.001 {
-            return;
+            return 0.;
         }
-        let style = d.skin.style;
-        let t = d.ui.theme;
         let screen = d.ui.screen();
-        let language = d.settings.language;
         let margin = (screen.w * 0.027).clamp(9., 18.);
         let width = (screen.w - 2. * margin).min(540.);
         let spectrum = d.ui.anim(
             id("style-spectrum-height"),
-            if d.settings.look.icon_style == 1 { 1. } else { 0. },
-            if d.ui.look.animations { style.customize_duration } else { 0. },
+            if d.settings.look.icon_style == 1 {
+                1.
+            } else {
+                0.
+            },
+            if d.ui.look.animations {
+                style.customize_duration
+            } else {
+                0.
+            },
             Ease::Soft,
         );
-        let content: f32 = d.skin.customize.iter().map(|&i| height(i, width, spectrum)).sum();
-        let h = (content + 98.).min(screen.h - TOP - margin * 2.).max(80.);
+        let content: f32 = d
+            .skin
+            .customize
+            .iter()
+            .map(|&i| height(i, width, spectrum))
+            .sum();
+        let h = (content + 98.).min(screen.h - TOP - margin - 114.).max(80.);
         let dy = self
             .drag
             .map_or(0., |(start, _)| (d.ui.mouse.y - start).max(0.));
@@ -53,6 +104,33 @@ impl Sheet {
             width,
             h,
         );
+        self.geometry = Some(Geometry {
+            rect,
+            margin,
+            dy,
+            content,
+            spectrum,
+        });
+        level
+    }
+
+    pub(super) fn draw(&mut self, d: &mut Desktop, level: f32) {
+        let Some(Geometry {
+            rect,
+            margin,
+            dy,
+            content,
+            spectrum,
+        }) = self.geometry
+        else {
+            return;
+        };
+        let width = rect.w;
+        let h = rect.h;
+        let screen = d.ui.screen();
+        let t = d.ui.theme;
+        let style = d.skin.style;
+        let language = d.settings.language;
         let header = Rect::new(rect.x, rect.y, rect.w, 74.);
         d.ui.layer(42_000, screen);
         let done = Rect::new(rect.right() - 60., rect.y + 19., 44., 44.);
@@ -95,18 +173,50 @@ impl Sheet {
         );
         let grip = Rect::new(header.center().x - 19., header.y + 10., 38., 4.);
         d.ui.p.rect(grip, 2., Paint::Solid(t.ink.fade(0.37)));
-        let title = Rect::new(header.x + 20., header.y + 19., header.w - 86., 44.);
-        d.ui.p.text_in(
-            title,
-            &text::TITLE_LG,
-            language.text("Оформление", "Customize"),
-            t.ink,
-            0.,
-        );
-        if d.ui
-            .icon_button(id("style-done"), done, Icon::ICheck, false)
-            .clicked
-        {
+        let liquid = d.ui.controls.liquid;
+        let title = if liquid {
+            Rect::new(
+                header.x + 56.,
+                header.y + 19.,
+                (header.w - 112.).max(0.),
+                44.,
+            )
+        } else {
+            Rect::new(
+                header.x + 20.,
+                header.y + 19.,
+                (header.w - 86.).max(0.),
+                44.,
+            )
+        };
+        let font = if liquid {
+            text::TITLE_MD
+        } else {
+            text::TITLE_LG
+        };
+        let label =
+            d.ui.p
+                .ellipsize(&font, language.text("Оформление", "Customize"), title.w);
+        d.ui.p
+            .text_in(title, &font, &label, t.ink, if liquid { 0.5 } else { 0. });
+        let key = id("style-done");
+        let accept = if liquid {
+            let hit = d.ui.interact(key, done);
+            let pushed = d.ui.hover_t(key, hit.down);
+            let cap = done.inset(4. + pushed * 2.);
+            d.ui.p.rect_ex(
+                cap,
+                crate::geom::Radii::all(cap.h * 0.5),
+                Paint::linear(160., t.ink.fade(0.17 + pushed * 0.09), t.ink.fade(0.085)),
+                0.9,
+                t.ink.fade(0.17),
+            );
+            d.ui.icon_w(Icon::ICheck, cap.inset(7.), t.ink, 1.34);
+            hit.clicked
+        } else {
+            d.ui.icon_button(key, done, Icon::ICheck, false).clicked
+        };
+        if accept {
             self.open = false;
             d.ui.anims.mark_active();
         }
@@ -126,7 +236,10 @@ impl Sheet {
             y += item.h;
             if !item.intersect(&body).is_empty() && self.row(d, what, item) {
                 self.open = false;
-                d.open(AppKind::Settings, Some("appearance"));
+                d.open(
+                    AppKind::Settings,
+                    Some(if what == 1 { "desktop" } else { "appearance" }),
+                );
             }
         }
         d.ui.pop_clip();
@@ -164,13 +277,28 @@ impl Sheet {
                         look.icon_style = [0, 3, 4][index];
                     }
                 } else if look.icon_style == 2 {
+                    let key = id("phone-icon-library");
+                    let hit = ui.interact(key, r);
+                    let button = r.inset_xy(3., 5.);
+                    let pressure = ui.hover_t(key, hit.down);
+                    ui.p.rect(
+                        button,
+                        button.h * 0.5,
+                        Paint::Solid(theme.ink.fade(0.11 + 0.07 * pressure)),
+                    );
                     ui.p.text_in(
-                        r,
+                        button.inset_xy(26., 0.),
                         &text::LABEL_MD,
-                        lang.text("Значки из вашей коллекции", "Icons from your collection"),
+                        lang.text("Назначить свои значки", "Choose custom icons"),
                         theme.ink,
                         0.5,
                     );
+                    ui.icon(
+                        Icon::IChevR,
+                        Rect::new(button.right() - 31., button.center().y - 9., 18., 18.),
+                        theme.ink,
+                    );
+                    return hit.clicked;
                 }
             }
             2 => {
@@ -255,10 +383,16 @@ impl Sheet {
                 let held = (dim < 0.93).then(|| ui.hold_input());
                 ui.push_clip(r, 0.);
                 ui.p.push_opacity(dim);
-                ui.spectrum(id("style-spectrum"), r.center_box(r.w - 14., 94.), &mut d.settings.accent);
+                ui.spectrum(
+                    id("style-spectrum"),
+                    r.center_box(r.w - 14., 94.),
+                    &mut d.settings.accent,
+                );
                 ui.p.pop_opacity();
                 ui.pop_clip();
-                if let Some(held) = held { ui.resume_input(held); }
+                if let Some(held) = held {
+                    ui.resume_input(held);
+                }
             }
             _ => {}
         }
@@ -288,6 +422,16 @@ fn modes(ui: &mut Ui, look: &mut crate::ui::Look, l: orbita_abi::appearance::Lan
         (1, l.text("Цвет", "Tinted")),
         (2, l.text("Свои", "Custom")),
     ];
+    let current_index = options
+        .iter()
+        .position(|&(mode, _)| mode == current)
+        .unwrap_or(0);
+    let selection = ui.anim(
+        id("style-selection"),
+        current_index as f32,
+        ui.controls.duration,
+        Ease::Settle,
+    );
     for (index, (mode, label)) in options.into_iter().enumerate() {
         let key = id2(id("style-mode"), mode as u64);
         let w = area.w / 4.;
@@ -310,7 +454,7 @@ fn modes(ui: &mut Ui, look: &mut crate::ui::Look, l: orbita_abi::appearance::Lan
         let side = (r.h - 40.).min(w - 13.).min(56.) * (0.94 + 0.06 * k - 0.08 * press);
         let tile = r.center_box(side, side).translate(Vec2::new(0., -12.));
         let radius = side * 0.25;
-        if !crate::apps::icon_pack::sample(ui,mode,tile) {
+        if !crate::apps::icon_pack::sample(ui, mode, tile) {
             let fill = if mode == 2 {
                 [Color::rgb_hex(0xFA9F63), Color::rgb_hex(0xDE3255)]
             } else {
@@ -318,11 +462,17 @@ fn modes(ui: &mut Ui, look: &mut crate::ui::Look, l: orbita_abi::appearance::Lan
             };
             ui.p.lens(tile, radius, fill, ui.app_icons.depth);
             ui.icon_w(
-                if mode==2 { Icon::IPalette } else { Icon::IGlobe },
-                tile.inset(side * 0.2),Color::WHITE,1.05,
+                if mode == 2 {
+                    Icon::IPalette
+                } else {
+                    Icon::IGlobe
+                },
+                tile.inset(side * 0.2),
+                Color::WHITE,
+                1.05,
             );
         }
-        if k > 0.001 {
+        if k > 0.001 && !ui.controls.liquid {
             ui.p.stroke_rect(tile.inset(-3.5), radius + 3.5, 2.1, t.ink.fade(k));
         }
         let text_box = Rect::new(r.x, r.bottom() - 24., w, 22.);
@@ -332,6 +482,69 @@ fn modes(ui: &mut Ui, look: &mut crate::ui::Look, l: orbita_abi::appearance::Lan
             text::LABEL_MD
         };
         let text = ui.p.ellipsize(&font, label, w - 2.);
-        ui.p.text_in(text_box, &font, &text, t.ink, 0.5);
+        let ink = if ui.controls.liquid {
+            t.ink.fade(0.83 + k * 0.17)
+        } else {
+            t.ink
+        };
+        ui.p.text_in(text_box, &font, &text, ink, 0.5);
+    }
+    if ui.controls.liquid {
+        let w = area.w / options.len() as f32;
+        let n = (area.h - 40.).min(w - 13.).min(56.) + 8.;
+        let x = selection.clamp(0., 3.);
+        let stretch = (x - current_index as f32).abs().min(1.) * 9.;
+        let ring = area
+            .center_box(n + stretch, n)
+            .translate(Vec2::new((x - 1.5) * w, -12.));
+        ui.p.stroke_rect(ring, n * 0.28, 2., t.ink.fade(0.91));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_preview_has_room_for_icons_even_on_compact_phones() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.ui.look.animations = false;
+        for (w, h, head, row) in [
+            (320, 640, 145., 68.),
+            (360, 800, 181., 88.),
+            (480, 1040, 262., 116.),
+        ] {
+            for mode in [0, 1] {
+                let mut sheet = Sheet {
+                    open: true,
+                    ..Sheet::default()
+                };
+                d.settings.look.icon_style = mode;
+                d.ui.begin(&FrameInput {
+                    width: w,
+                    height: h,
+                    scale: 1.,
+                    time: 1.,
+                    ..Default::default()
+                });
+                let level = sheet.progress(&mut d, true);
+                assert_eq!(level, 1.);
+                let preview = sheet.preview(TOP, head, row);
+                let first = TOP + head + row - preview.lift;
+                assert!(preview.opacity(first, row) > 0.98, "{w} x {h}, mode {mode}");
+                assert!(preview.opacity(h as f32, row) < 0.01);
+                if w == 480 {
+                    assert_eq!(preview.lift, 0.)
+                }
+                if w <= 360 && mode == 1 {
+                    assert_eq!(preview.hide_widgets, 1.)
+                }
+                sheet.progress(&mut d, false);
+                let preview = sheet.preview(TOP, head, row);
+                assert_eq!(preview.lift, 0.);
+                assert_eq!(preview.opacity(h as f32, row), 1.);
+                d.ui.end();
+            }
+        }
     }
 }

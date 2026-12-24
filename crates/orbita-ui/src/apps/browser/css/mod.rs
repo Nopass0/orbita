@@ -272,7 +272,7 @@ impl Sheet {
             if value.is_empty() {
                 continue;
             }
-            self.responsive |= ["vw", "vh", "vmin", "vmax"]
+            self.responsive |= ["vw", "vh", "vmin", "vmax", "auto-fit", "auto-fill"]
                 .iter()
                 .any(|p| value.contains(p));
             self.declarations.push(Declaration {

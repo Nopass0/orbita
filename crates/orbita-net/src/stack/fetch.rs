@@ -1,15 +1,21 @@
-//! Cooperative HTTP GET client. Each poll advances at most one DNS response,
+//! Cooperative HTTP client. Each poll advances at most one DNS response,
 //! a single TCP write and one bounded read. The kernel drives TCP separately.
 mod decode;
 mod encoding;
+mod request;
+#[cfg(test)]
+mod request_tests;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod secure;
 use super::{Ipv4Address, NetworkStack, TcpState};
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
+#[cfg(test)]
+use alloc::format;
 use core::net::Ipv4Addr;
 use decode::Decoder;
 use encoding::{Coding, Inflating};
-use orbita_web::Address;
+use orbita_web::{Address, Post};
+use request::Wire;
 
 const REQUESTS: usize = 4;
 const REDIRECTS: u8 = 6;
@@ -18,7 +24,7 @@ const DNS_MS: u64 = 6_000;
 const INVALID_URL: &str = "Некорректный адрес HTTP";
 const NO_ROUTE: &str = "Нет маршрута к серверу";
 
-/// Result of polling an HTTP GET ticket.
+/// Result of polling an HTTP ticket.
 #[derive(Debug)]
 pub enum FetchProgress {
     /// DNS, the TCP handshake or body transfer is still in progress.
@@ -71,7 +77,7 @@ struct Job {
     expires: u64,
     endpoint: Endpoint,
     port: u16,
-    request: Vec<u8>,
+    request: Wire,
     sent: usize,
     decoder: Decoder,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -92,7 +98,6 @@ enum Endpoint {
 struct Target {
     url: Address,
     address: Option<Ipv4Address>,
-    request: Vec<u8>,
 }
 
 fn parse(url: &str) -> Result<Target, &'static str> {
@@ -110,22 +115,17 @@ fn parse(url: &str) -> Result<Target, &'static str> {
             .ok()
             .map(|ip| Ipv4Address(ip.octets()))
     };
-    let request = format!("GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Orbita/0.1\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n", url.target(), url.authority()).into_bytes();
-    Ok(Target {
-        url,
-        address,
-        request,
-    })
+    Ok(Target { url, address })
 }
 
-fn redirect(base: &Address, location: &str, hops: u8) -> Result<Address, &'static str> {
+fn redirect(base: &Address, location: &str, hops: u8, changing_to_get:bool) -> Result<Address, &'static str> {
     let next = base
         .resolve(location)
         .ok_or("Недопустимый адрес перенаправления")?;
     if base.secure() && !next.secure() {
         return Err("Перенаправление с HTTPS на HTTP заблокировано");
     }
-    if hops >= REDIRECTS || base == &next {
+    if hops >= REDIRECTS || (base == &next && !changing_to_get) {
         return Err("Слишком много перенаправлений HTTP");
     }
     Ok(next)
@@ -231,7 +231,7 @@ impl NetworkStack {
         url: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<u64, &'static str> {
-        self.fetch_with_scope(url, dns, false)
+        self.fetch_with_scope(url, dns, false, None)
     }
 
     /// Fetch a resource on behalf of an untrusted page. Check the request
@@ -243,11 +243,34 @@ impl NetworkStack {
         document: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<u64, &'static str> {
+        self.confined_request(url,document,dns,None)
+    }
+
+    /// Submit data to the origin of a web document. Credentials and header
+    /// names cannot be supplied by the page. Redirects keep the original
+    /// origin restriction even if the method changes to GET.
+    pub fn fetch_post(
+        &mut self,
+        url:&str,
+        document:&str,
+        dns:Option<(Ipv4Address,u16)>,
+        body:Post,
+    )->Result<u64,&'static str>{
+        self.confined_request(url,document,dns,Some(body))
+    }
+
+    fn confined_request(
+        &mut self,
+        url:&str,
+        document:&str,
+        dns:Option<(Ipv4Address,u16)>,
+        post:Option<Post>,
+    )->Result<u64,&'static str>{
         let owner = Address::parse(document).ok_or(INVALID_URL)?;
         if !owner.same_origin(&Address::parse(url).ok_or(INVALID_URL)?) {
             return Err("Загрузка ресурса с другого источника заблокирована");
         }
-        self.fetch_with_scope(url, dns, true)
+        self.fetch_with_scope(url, dns, true,post)
     }
 
     fn fetch_with_scope(
@@ -255,13 +278,14 @@ impl NetworkStack {
         url: &str,
         dns: Option<(Ipv4Address, u16)>,
         confined: bool,
+        post:Option<Post>,
     ) -> Result<u64, &'static str> {
         if self.fetch.jobs.len() + self.fetch.ready.len() >= REQUESTS {
             return Err("Одновременно доступны четыре загрузки");
         }
         self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
         let ticket = self.fetch.next;
-        self.begin_fetch(url, dns, ticket, 0, confined)?;
+        self.begin_fetch(url, dns, ticket, 0, confined, post)?;
         Ok(ticket)
     }
 
@@ -272,6 +296,7 @@ impl NetworkStack {
         ticket: u64,
         hops: u8,
         confined: bool,
+        post:Option<Post>,
     ) -> Result<(), &'static str> {
         let target = parse(url)?;
         #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
@@ -287,6 +312,7 @@ impl NetworkStack {
         } else {
             None
         };
+        let request=Wire::new(&target.url,post);
         let port = target.url.port();
         let endpoint = if let Some(address) = target.address {
             self.fetch_connect(address, port)?
@@ -307,7 +333,7 @@ impl NetworkStack {
             confined,
             dns,
             hops,
-            request: target.request,
+            request,
             sent: 0,
             decoder: Decoder::default(),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -488,11 +514,15 @@ impl NetworkStack {
                         .push((id, self.tcp_now.saturating_add(IDLE_MS)));
                 }
                 if let Some(location) = &job.decoder.location {
-                    let next = redirect(&job.url, location, job.hops)?;
+                    // A POST -> GET transition may legitimately point back
+                    // at the submitted URL. A repeated GET is still a loop.
+                    let get=job.request.post.is_some() && matches!(job.decoder.status,301|302|303);
+                    let next = redirect(&job.url, location, job.hops,get)?;
                     if job.confined && !next.same_origin(&job.url) {
                         return Err("Перенаправление ресурса на другой источник заблокировано");
                     }
-                    self.begin_fetch(next.as_str(), job.dns, ticket, job.hops + 1, job.confined)?;
+                    let post=if !get && matches!(job.decoder.status,307|308){job.request.post.take()}else{None};
+                    self.begin_fetch(next.as_str(),job.dns,ticket,job.hops+1,job.confined,post)?;
                     return Ok(FetchProgress::Receiving {
                         received: 0,
                         total: None,
@@ -718,7 +748,7 @@ mod tests {
         assert_eq!(t.address, Some(Ipv4Address::LOCALHOST));
         assert_eq!(t.url.port(), 8000);
         assert!(
-            t.request
+            Wire::new(&t.url,None)
                 .starts_with(b"GET /?x=a HTTP/1.1\r\nHost: 127.0.0.1:8000\r\n")
         );
         let secure = parse("HTTPS://example.org").unwrap();
@@ -849,11 +879,11 @@ mod tests {
             "/test#same",
             "https://example.org/test",
         ] {
-            assert!(redirect(&base, name, 0).is_err(), "{name}");
+            assert!(redirect(&base, name, 0,false).is_err(), "{name}");
         }
-        assert!(redirect(&base, "/different", REDIRECTS).is_err());
+        assert!(redirect(&base, "/different", REDIRECTS,false).is_err());
         assert_eq!(
-            redirect(&base, "//other.org/path", 1).unwrap().as_str(),
+            redirect(&base, "//other.org/path", 1,false).unwrap().as_str(),
             "https://other.org/path"
         );
         let mut d = Decoder::default();

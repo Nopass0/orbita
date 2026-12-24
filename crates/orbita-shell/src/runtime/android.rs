@@ -1,0 +1,150 @@
+//! Android requests inspect or queue a review. They never launch bytecode,
+//! accept permissions or mutate a profile from a script.
+use super::*;
+use orbita_apk::{storage, user_apk, valid_id};
+
+fn ask(env: &mut ShellEnvironment, args: &[String]) -> CommandResult {
+    match env.request_ui("android", args) {
+        Ok(()) => CommandResult::ok(String::from("android: review in Packages"), None),
+        Err(e) => CommandResult::err(e, None),
+    }
+}
+
+pub(super) fn command(
+    env: &mut ShellEnvironment,
+    fs: &MemoryVolume,
+    args: &[String],
+) -> CommandResult {
+    match args {
+        [] => ask(env, &[]),
+        [verb] if verb == "list" => match storage::catalog(fs) {
+            Ok(names) => CommandResult::ok(names.join("\n"), None),
+            Err(e) => CommandResult::err(e.describe(false), None),
+        },
+        [verb, file] if verb == "inspect" || verb == "install" => {
+            let path = resolve_path(env.cwd(), file);
+            if !user_apk(&path) {
+                return CommandResult::err("android: select a local .apk in /home/user", None);
+            }
+            if verb == "install" {
+                return ask(env, &[verb.clone(), path]);
+            }
+            let info = match storage::inspect(fs, &path) {
+                Ok(info) => info,
+                Err(e) => return CommandResult::err(e.describe(false), None),
+            };
+            let api = |v: Option<u32>| v.map_or_else(|| String::from("-"), |n| n.to_string());
+            let mut lines = vec![
+                format!("{} {} (code {})", info.id, info.version, info.version_code),
+                format!("label {}", info.label),
+                format!(
+                    "minSdk {} targetSdk {}",
+                    api(info.min_sdk),
+                    api(info.target_sdk)
+                ),
+                format!("activity {}", info.launcher.as_deref().unwrap_or("-")),
+                format!(
+                    "dex {} native ABI {}",
+                    info.dex_files,
+                    if info.abis.is_empty() {
+                        String::from("-")
+                    } else {
+                        info.abis.join(", ")
+                    }
+                ),
+                String::from("signature unverified, no permissions granted"),
+            ];
+            if info.custom_application {
+                lines.push(String::from(
+                    "custom Application requires Android framework",
+                ))
+            }
+            for name in info.permissions {
+                lines.push(format!("requested {name}"))
+            }
+            CommandResult::ok(lines.join("\n"), None)
+        }
+        [verb, id] if matches!(verb.as_str(), "open" | "remove") && valid_id(id) => ask(env, args),
+        _ => CommandResult::err(
+            "android [list|inspect FILE.apk|install FILE.apk|open ID|remove ID]",
+            None,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbita_fs::{BlockSize, FsCapabilities, VolumeId};
+
+    #[test]
+    fn apk_manager_alias_is_unchanged_and_android_requires_human_review() {
+        let mut env = ShellEnvironment::new(ShellSystemInfo::new("test", "gpu", "1M", "80x25", 1));
+        let block = BlockSize(4096);
+        let mut fs = MemoryVolume::new(
+            VolumeId(1),
+            block,
+            2048,
+            FsCapabilities {
+                block_size: block,
+                features: &[],
+            },
+        );
+        fs.create_dir_all("/home/user").unwrap();
+        fs.replace_file_path(
+            "/home/user/Counter.apk",
+            include_bytes!("../../../orbita-apk/tests/counter/Counter.apk"),
+        )
+        .unwrap();
+        env.set_cwd("/home/user");
+        fn run(env: &mut ShellEnvironment, fs: &mut MemoryVolume, line: &str) -> (u32, String) {
+            let mut out = CapturedOutput::default();
+            ShellRuntime::new().execute_line(env, fs, &mut out, &mut NoopShellHost, line);
+            (env.last_status(), out.text)
+        }
+        assert_eq!(run(&mut env, &mut fs, "apk list").0, 0);
+        let (s, text) = run(&mut env, &mut fs, "android inspect Counter.apk");
+        assert_eq!(s, 0);
+        assert!(text.contains("dev.orbita.counter 1.0") && text.contains("signature unverified"));
+        assert_ne!(run(&mut env, &mut fs, "android install Counter.apk").0, 0);
+        env.enable_account_controls();
+        for line in [
+            "android open ../bad",
+            "android install /etc/file.apk",
+            "android remove root",
+            "android run a.b",
+            "android open a.b extra",
+        ] {
+            assert_ne!(run(&mut env, &mut fs, line).0, 0, "{line}");
+        }
+        assert!(env.take_ui_action().is_none());
+        let (status, _) = run(&mut env, &mut fs, "android install Counter.apk");
+        assert_eq!(status, 0);
+        assert_eq!(
+            env.take_ui_action(),
+            Some((
+                "android".into(),
+                vec!["install".into(), "/home/user/Counter.apk".into()]
+            ))
+        );
+        assert!(storage::catalog(&fs).unwrap().is_empty());
+        for op in ["open", "remove"] {
+            assert_eq!(
+                run(
+                    &mut env,
+                    &mut fs,
+                    &format!("android {op} dev.orbita.counter")
+                )
+                .0,
+                0
+            );
+            assert_eq!(
+                env.take_ui_action(),
+                Some((
+                    "android".into(),
+                    vec![op.into(), "dev.orbita.counter".into()]
+                ))
+            );
+        }
+    }
+}

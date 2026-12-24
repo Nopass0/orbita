@@ -1,4 +1,7 @@
 //! Native package catalog and explicit, snapshot-based installation review.
+mod android;
+pub(crate) mod design;
+
 use super::{AppCx, Request};
 use crate::{
     Rect,
@@ -23,6 +26,7 @@ struct Candidate {
 /// refers to the same file contents, even if the source changes on disk.
 #[derive(Default)]
 pub struct Packages {
+    android: android::Android,
     installed: Option<Vec<String>>,
     entries: Vec<(String, bool)>,
     review: Option<Candidate>,
@@ -78,9 +82,15 @@ impl Packages {
         }
         app
     }
+    pub(crate) fn review_android(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
+        !self.busy && self.review.is_none() && self.remove.is_none() && self.error.is_none()
+            && self.android.replace_review(path, sys)
+    }
+
     fn select(&mut self, path: &str, sys: &mut dyn SystemPort) {
         self.review = None;
         self.error = None;
+        if self.android.route(path, sys) { return; }
         match inspect(path, sys) {
             Ok(candidate) => self.review = Some(candidate),
             Err(error) => self.error = Some(error),
@@ -138,17 +148,23 @@ impl Packages {
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let t = cx.ui.theme;
         let lang = cx.settings.language;
+        let catalog = self.review.is_none() && self.remove.is_none() && self.error.is_none();
+        match self.android.ui(cx, body, catalog) {
+            android::Frame::Rendered => return,
+            android::Frame::RefreshNative => self.refresh(cx.sys),
+            android::Frame::Native => {}
+        }
         let area = body.inset(20.);
         let right = area.right();
         let refresh = Rect::new(right - 42., area.y, 42., 40.);
-        cx.ui.p.text_in(
+        if !catalog { cx.ui.p.text_in(
             Rect::new(area.x, area.y, area.w - 54., 40.),
             &text::TITLE_LG,
             lang.text("Приложения Orbita", "Orbita packages"),
             t.ink,
             0.,
-        );
-        if cx
+        ); }
+        if !catalog && cx
             .ui
             .icon_button(cx.id("reload"), refresh, Icon::IRestore, false)
             .clicked

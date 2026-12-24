@@ -10,6 +10,7 @@ impl Desktop {
             self.ui.anims.mark_active();
             let rest = args.join(" ");
             match name.as_str() {
+                "android" => self.android_action(&args),
                 "center" => match rest.as_str() {
                     "" | "notifications" => self.show_center(false),
                     "controls" => self.show_center(true),
@@ -26,6 +27,20 @@ impl Desktop {
                     }
                 }
             }
+        }
+    }
+
+    fn android_action(&mut self, args: &[String]) {
+        // A shell command can open a review but cannot click its buttons.
+        let destination = match args {
+            [] => Some(String::from("android")),
+            [verb, path] if verb == "install" && orbita_apk::user_apk(path) => Some(path.clone()),
+            [verb, id] if verb == "open" => orbita_apk::installed_path(id),
+            [verb, id] if verb == "remove" && orbita_apk::valid_id(id) => Some(format!("android-remove:{id}")),
+            _ => None,
+        };
+        if let Some(arg) = destination {
+            self.open(AppKind::Packages, Some(&arg));
         }
     }
 

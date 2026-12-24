@@ -1103,6 +1103,17 @@ name = "orbita-abi"
 version = "0.1.0"
 
 [[package]]
+name = "orbita-apk"
+version = "0.1.0"
+dependencies = [
+ "adler2",
+ "crc32fast",
+ "orbita-fs",
+ "orbita-zip",
+ "sha1",
+]
+
+[[package]]
 name = "orbita-arch-x86_64"
 version = "0.1.0"
 dependencies = [
@@ -1169,18 +1180,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbita-jvm"
+version = "0.1.0"
+dependencies = [
+ "orbita-fs",
+ "orbita-zip",
+]
+
+[[package]]
 name = "orbita-kernel"
 version = "0.1.0"
 dependencies = [
  "getrandom",
  "naga",
  "orbita-abi",
+ "orbita-apk",
  "orbita-arch-x86_64",
  "orbita-core",
  "orbita-desktop",
  "orbita-drivers",
  "orbita-fs",
  "orbita-hw",
+ "orbita-jvm",
  "orbita-mm",
  "orbita-mobile",
  "orbita-net",
@@ -1226,6 +1247,7 @@ dependencies = [
  "rustls",
  "rustls-rustcrypto",
  "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -1276,8 +1298,10 @@ dependencies = [
 name = "orbita-shell"
 version = "0.1.0"
 dependencies = [
+ "orbita-apk",
  "orbita-core",
  "orbita-fs",
+ "orbita-jvm",
 ]
 
 [[package]]
@@ -1318,9 +1342,11 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "no_std_io",
  "orbita-abi",
+ "orbita-apk",
  "orbita-calc",
  "orbita-fs",
  "orbita-js",
+ "orbita-jvm",
  "orbita-mobile",
  "orbita-shell",
  "orbita-video",
@@ -1368,6 +1394,15 @@ name = "orbita-web"
 version = "0.1.0"
 dependencies = [
  "url",
+ "zeroize",
+]
+
+[[package]]
+name = "orbita-zip"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "miniz_oxide 0.8.9",
 ]
 
 [[package]]
@@ -1902,6 +1937,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest",
 ]
 
 [[package]]

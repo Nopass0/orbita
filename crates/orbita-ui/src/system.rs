@@ -14,6 +14,8 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+/// A bounded request body with a validated HTTP Content-Type.
+pub use orbita_web::Post as HttpPost;
 
 /// Content identifier and immutable 96×60 BGRA image shared by preview clients.
 pub type Thumbnail = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
@@ -259,6 +261,12 @@ pub trait SystemPort {
     /// Advance the nonblocking device controller at a monotonic timestamp.
     /// Missing capabilities are absent even on the portrait desktop.
     fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { Default::default() }
+    /// Request one image for a visible camera view. A platform without
+    /// a named camera source reports it as unavailable.
+    fn camera_frame(&mut self, _owner: u64) -> orbita_mobile::camera::Capture {
+        orbita_mobile::camera::Capture::Offline
+    }
+
     /// Enqueue a typed modem action. A false result leaves the current state unchanged.
     fn mobile_action(&mut self, _ms: u64, _action: orbita_mobile::Action) -> bool { false }
 
@@ -276,6 +284,11 @@ pub trait SystemPort {
     /// requests and redirects. Ports with only unrestricted GETs refuse it.
     fn http_resource(&mut self, _url: &str, _document: &str) -> Result<u64, String> {
         Err(String::from("HTTP subresources unavailable"))
+    }
+    /// Submit a body to the exact protocol, host and port of a document.
+    /// Never downgrade this operation to an ordinary navigation or command.
+    fn http_post(&mut self, _url: &str, _document: &str, _body: HttpPost) -> Result<u64, String> {
+        Err(String::from("HTTP POST unavailable"))
     }
     /// Run a private, bounded browser computation. The callback receives
     /// true on an application processor, false when sharing the UI thread.
@@ -301,6 +314,35 @@ pub trait SystemPort {
     /// Start only plain, interactive installs. Return None to run the shell
     /// normally (including scripts, compounds and volatile volumes).
     fn begin_install(&mut self, _line: &str) -> Option<Result<String, String>> { None }
+    /// Snapshot a plain, interactive Java command. Complex lines stay with
+    /// the normal shell for expansion, pipelines and redirection.
+    fn java_task(&mut self, _cwd: &str, _line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> { None }
+    /// Schedule bounded bytecode execution without exposing host capabilities.
+    fn java_run(&mut self, task: orbita_jvm::Task)
+        -> ThumbnailRequest<Result<orbita_jvm::Output, orbita_jvm::Error>>
+    {
+        ThumbnailRequest::Ready(Some(task.run_inline()))
+    }
+    /// Commit the terminal exit status after a foreground Java task ends.
+    fn java_status(&mut self, _status: u32) {}
+    /// Read the APK filenames in this user's private application directory.
+    fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+        Err(orbita_apk::Error::Storage)
+    }
+    /// Capture a bounded, immutable source after checking every path component.
+    fn android_snapshot(&mut self, _path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
+        Err(orbita_apk::Error::Storage)
+    }
+    /// Parse one immutable APK without launching it or accessing the system.
+    fn android_review(&mut self, source: alloc::sync::Arc<Vec<u8>>)
+        -> ThumbnailRequest<Result<orbita_apk::Package, orbita_apk::Error>>
+    {
+        ThumbnailRequest::Ready(Some(orbita_apk::Package::inspect_snapshot(source)))
+    }
+    /// Apply one reviewed operation in the current user's private home.
+    fn android_apply(&mut self, _op: orbita_apk::Operation, _package: &orbita_apk::Package)
+        -> Result<(), orbita_apk::Error> { Err(orbita_apk::Error::Storage) }
+
     /// Inspect a local package and return its canonical app ID and declared version.
     /// No program is executed. The host must validate again on installation.
     fn inspect_package(&self, _bytes: &[u8]) -> Result<(String, String), String> {
@@ -456,6 +498,7 @@ mod shell_port {
         info: SysInfo,
         clock: Option<fn() -> Option<WallClock>>,
         devices: orbita_mobile::Devices,
+        camera: Option<Vec<u8>>,
         network: String,
     }
 
@@ -490,7 +533,7 @@ mod shell_port {
                 String::from("auto"),
                 info.cpus,
             ));
-            ShellPort { fs, env, runtime: ShellRuntime::new(), host, info, clock, devices: Default::default(), network: String::from("нет сети") }
+            ShellPort { fs, env, runtime: ShellRuntime::new(), host, info, clock, devices: Default::default(), camera: None, network: String::from("нет сети") }
         }
 
         /// Порт для эмулятора и тестов: засеянный том, хост без ядра.
@@ -530,6 +573,16 @@ mod shell_port {
             self.devices = devices;
         }
 
+        /// Supply a still JPEG as an explicit virtual input in a preview
+        /// or test. Passing None simulates unplugging the source.
+        pub fn set_camera_input(&mut self, jpeg: Option<Vec<u8>>) -> bool {
+            if jpeg.as_ref().is_some_and(|b| b.len() > orbita_mobile::camera::FRAME_LIMIT) {
+                return false;
+            }
+            self.camera = jpeg;
+            true
+        }
+
         /// Обновляет сведения о системе (например, GPU после старта рендерера).
         pub fn set_info(&mut self, info: SysInfo) {
             self.info = info;
@@ -547,6 +600,22 @@ mod shell_port {
     }
 
     impl SystemPort for ShellPort {
+        fn java_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> {
+            orbita_shell::interactive_java(&self.fs, cwd, line)
+        }
+        fn java_status(&mut self, status: u32) { self.env.set_last_status(status); }
+
+        fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+            orbita_apk::storage::catalog(&self.fs)
+        }
+        fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
+            orbita_apk::storage::snapshot(&self.fs, path)
+        }
+        fn android_apply(&mut self, op: orbita_apk::Operation, package: &orbita_apk::Package)
+            -> Result<(), orbita_apk::Error> {
+            orbita_apk::storage::apply(&mut self.fs, op, package)
+        }
+
         fn account_store(&mut self, _: crate::shell::accounts::Authority) -> crate::shell::accounts::Storage {
             self.env.enable_account_controls();
             crate::shell::accounts::Storage::Unavailable
@@ -555,6 +624,10 @@ mod shell_port {
         fn ui_action(&mut self) -> Option<(String, Vec<String>)> { self.env.take_ui_action() }
 
         fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { self.devices }
+        fn camera_frame(&mut self, _owner: u64) -> orbita_mobile::camera::Capture {
+            use orbita_mobile::camera::Capture;
+            self.camera.clone().map_or(Capture::Offline, Capture::Jpeg)
+        }
         fn info(&self) -> SysInfo {
             self.info.clone()
         }

@@ -5,10 +5,30 @@ use crate::apps::browser::document::Kind;
 use alloc::vec::Vec;
 use taffy::{
     geometry::Size,
-    prelude::{AvailableSpace, Display, TaffyTree},
+    prelude::{AvailableSpace, Display, GridTemplateComponent, TaffyTree},
+    style::{RepetitionCount, Style},
 };
 
 const MAX_CSS_POSITION: f32 = 4_194_304.;
+
+fn fit_tracks(style: &mut Style, children: usize) {
+    for template in [
+        &mut style.grid_template_columns,
+        &mut style.grid_template_rows,
+    ] {
+        let fixed = template.len().saturating_sub(1);
+        for track in template {
+            if let GridTemplateComponent::Repeat(repeat) = track
+                && let RepetitionCount::Count(limit) = &mut repeat.count
+            {
+                let needed = children
+                    .saturating_sub(fixed)
+                    .div_ceil(repeat.tracks.len().max(1));
+                *limit = needed.clamp(1, usize::from(*limit)) as u16;
+            }
+        }
+    }
+}
 
 pub(super) fn reflow(
     doc: &Document,
@@ -26,12 +46,19 @@ pub(super) fn reflow(
     let mut nodes = Vec::with_capacity(doc.boxes.len());
     let mut lines = Lines::new(&doc.spans, fonts)?;
     let mut counts = alloc::vec![0u16;doc.boxes.len()];
+    for child in doc.boxes.iter().skip(1) {
+        counts[child.parent] += 1;
+    }
     for (idx, item) in doc.boxes.iter().enumerate() {
         let mut style = item.layout.clone();
         // Large sparse grids can otherwise allocate a dense cell matrix
         // many times larger than the rendered document.
-        if style.display == Display::Grid && item.end - idx > 512 {
-            style.display = Display::Block;
+        if style.display == Display::Grid {
+            if item.end - idx > 512 {
+                style.display = Display::Block;
+            } else {
+                fit_tracks(&mut style, usize::from(counts[idx]));
+            }
         }
         let id = match item.kind {
             Kind::Lines { first, end } => engine.new_leaf_with_context(style, (first, end)),
@@ -40,7 +67,6 @@ pub(super) fn reflow(
         .map_err(|_| Problem::Limit)?;
         if idx > 0 {
             let parent = nodes[item.parent];
-            counts[item.parent] += 1;
             if counts[item.parent] > 1024 && doc.boxes[item.parent].layout.display == Display::Flex
             {
                 return Err(Problem::Limit);

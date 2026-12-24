@@ -25,7 +25,7 @@ pub const PANEL: [&str; 7] = ["keyboard", "network", "volume", "desktop", "notif
 pub const PHONE_STATUS: [&str; 4] = ["cellular", "wired", "battery", "controls"];
 
 /// Named destinations are resolved by the shell, including built-in shortcuts.
-pub const DESTINATIONS: [&str; 19] = [
+pub const DESTINATIONS: [&str; 20] = [
     "about",
     "files",
     "terminal",
@@ -45,6 +45,7 @@ pub const DESTINATIONS: [&str; 19] = [
     "sound",
     "security",
     "phone",
+    "camera",
 ];
 
 /// Dock pins accept only applications and the app picker. There are no
@@ -250,14 +251,26 @@ pub const PHOTOS_LIBRARY: [&str; 10] = [
 ];
 
 /// Global library actions and ordering choices.
-pub const PHOTOS_OPTIONS: [&str; 10] = [
-    "new-album", "remove-album", "source", "name", "clips-first", "density", "folder", "refresh", "style", "search",
+pub const PHOTOS_OPTIONS: [&str; 11] = [
+    "new-album", "remove-album", "source", "name", "clips-first", "density", "folder", "refresh", "style", "search", "camera",
 ];
 
 /// A menu for a single selected item in the library.
 pub const PHOTOS_ITEM: [&str; 6] = [
     "open", "favorite", "choose-album", "new-album", "folder", "copy",
 ];
+
+/// Actions for the virtual camera viewfinder.
+pub const PHOTOS_CAMERA: [&str; 5] = ["back", "timer", "grid", "zoom", "video"];
+
+/// Camera shutter, recent shot and reflection toggle.
+pub const PHOTOS_CAPTURE: [&str; 3] = ["recent", "shutter", "mirror"];
+
+/// Aspect ratios available in the camera preview.
+pub const PHOTOS_FRAMING: [&str; 3] = ["sensor", "square", "portrait"];
+
+/// Ordered camera modes shown on tall viewfinders.
+pub const PHOTOS_MODES: [&str; 2] = ["photo", "video"];
 
 /// Allowed actions for video-sound in the native player.
 pub const VIDEO_SOUND: [&str; 4] = [
@@ -365,6 +378,18 @@ pub const EDITOR_STATUS: [&str; 5] = [
     "position", "count", "zoom", "ending", "encoding",
 ];
 
+/// Native and isolated Android catalogs.
+pub const PACKAGES_TABS: [&str; 2] = ["orbita", "android"];
+
+/// Header controls shared by both catalogs.
+pub const PACKAGES_TOOLS: [&str; 3] = ["files", "style", "refresh"];
+
+/// Metadata fields on the Android review sheet.
+pub const ANDROID_FACTS: [&str; 5] = ["version", "sdk", "dex", "activity", "permissions"];
+
+/// Human actions. The review cannot omit confirmation or hide the back button.
+pub const ANDROID_REVIEW: [&str; 3] = ["back", "remove", "confirm"];
+
 /// Editable portions of the protected sign-in cover. The security
 /// decision and credential prompt always remain owned by the desktop.
 pub const ACCOUNT_COVER: [&str; 3] = ["lock", "date", "clock"];
@@ -407,6 +432,10 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "phone-buttons" | "phone-buttons-more" => &PHONE_BUTTONS,
         "phone-shortcuts" => &DESTINATIONS,
         "settings-nav" => &SETTINGS,
+        "packages-tabs" => &PACKAGES_TABS,
+        "packages-tools" => &PACKAGES_TOOLS,
+        "android-facts" => &ANDROID_FACTS,
+        "android-review" => &ANDROID_REVIEW,
         "account-cover" => &ACCOUNT_COVER,
         "account-methods" => &ACCOUNT_METHODS,
         "account-keys" => &ACCOUNT_KEYS,
@@ -435,6 +464,10 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "photos-library" => &PHOTOS_LIBRARY,
         "photos-options" => &PHOTOS_OPTIONS,
         "photos-item" => &PHOTOS_ITEM,
+        "photos-camera" => &PHOTOS_CAMERA,
+        "photos-capture" => &PHOTOS_CAPTURE,
+        "photos-framing" => &PHOTOS_FRAMING,
+        "photos-modes" => &PHOTOS_MODES,
         "dialer-tabs" => &DIALER_TABS,
         "dialer-tools" => &DIALER_TOOLS,
         "dialer-header" => &DIALER_HEADER,
@@ -476,6 +509,7 @@ mod tests {
     fn slots_cannot_gain_arbitrary_actions() {
         for slot in SLOTS.into_iter().chain([
             "settings-nav",
+            "packages-tabs", "packages-tools", "android-facts", "android-review",
             "account-cover", "account-methods", "account-keys", "account-options",
             "appearance",
             "desktop-options",

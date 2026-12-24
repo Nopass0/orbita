@@ -8,6 +8,7 @@ mod document;
 mod dom;
 mod forms;
 mod grid;
+mod history;
 mod home;
 mod layout;
 mod library;
@@ -73,6 +74,7 @@ enum TabAction {
 
 struct Transfer {
     ticket: u64,
+    confined: bool,
     received: usize,
     total: Option<usize>,
 }
@@ -103,6 +105,7 @@ struct Tab {
     query: TextEdit,
     confirm_clear: bool,
     history: Vec<String>,
+    routes: history::Routes,
     current: usize,
     bookmarks: Vec<String>,
     downloads: Vec<String>,
@@ -118,7 +121,7 @@ struct Tab {
     forms: forms::Forms,
     motion: motion::Motion,
     redirects: u8,
-    retune: bool,
+    retune: Option<profile::Preferences>,
     problem: Option<Problem>,
     find: Option<Find>,
     language: Language,
@@ -134,7 +137,7 @@ fn bookmarks(sys: &mut dyn SystemPort) -> Vec<String> {
         && let Ok(text) = core::str::from_utf8(&data)
     {
         for line in text.lines().take(MAX_ITEMS) {
-            if let Ok(path) = location::typed(line)
+            if let Ok(path) = location::display(line)
                 && !result.contains(&path)
             {
                 result.push(path);
@@ -152,6 +155,7 @@ impl Tab {
             query: TextEdit::default(),
             confirm_clear: false,
             history: alloc::vec![location::HOME.into()],
+            routes: Default::default(),
             current: 0,
             bookmarks: Vec::new(),
             downloads: Vec::new(),
@@ -167,7 +171,7 @@ impl Tab {
             forms: Default::default(),
             motion: Default::default(),
             redirects: 0,
-            retune: false,
+            retune: None,
             problem: None,
             find: None,
             language: Language::Russian,
@@ -192,7 +196,7 @@ impl Tab {
     }
 
     fn navigate(&mut self, input: &str, sys: &mut dyn SystemPort) {
-        let address = location::typed(input);
+        let address = location::display(input);
         let url = address.unwrap_or_else(|_| {
             if input.len() <= location::LIMIT && !input.contains(char::is_control) {
                 input.into()
@@ -200,6 +204,14 @@ impl Tab {
                 String::new()
             }
         });
+        if self.follow_anchor(&url) {
+            return;
+        }
+        self.target(url);
+        self.load(sys);
+    }
+
+    fn target(&mut self, url: String) {
         if self.url() != url {
             self.history.truncate(self.current + 1);
             if self.history.len() == MAX_ITEMS {
@@ -208,16 +220,19 @@ impl Tab {
             self.current = self.history.len();
             self.history.push(url);
         }
-        self.load(sys);
     }
 
-    fn load(&mut self, sys: &mut dyn SystemPort) {
+    fn prepare_target(&mut self, sys: &mut dyn SystemPort) {
         self.cancel(sys);
+        self.routes.reset(
+            self.current,
+            self.url().contains('#') && orbita_web::Address::parse(self.url()).is_some(),
+        );
         self.resources = Default::default();
         self.forms = Default::default();
         self.motion = Default::default();
         self.redirects = 0;
-        self.retune = false;
+        self.retune = None;
         self.scroll = 0.;
         self.panel = Panel::Page;
         self.find = None;
@@ -230,6 +245,43 @@ impl Tab {
         } else {
             self.url()
         });
+    }
+
+    /// Native, user-confirmed form submission. The URL was resolved as
+    /// HTTP(S) against the document. A body is never interpreted as an
+    /// address or command, and history never replays a POST on reload.
+    fn submit_form(
+        &mut self,
+        url: String,
+        body: Option<orbita_web::Post>,
+        sys: &mut dyn SystemPort,
+    ) {
+        let page = String::from(self.url());
+        let Some(url) = resources::same_origin(&page, &url) else {
+            return;
+        };
+        self.target(url);
+        self.prepare_target(sys);
+        let result = match body {
+            Some(post) => sys.http_post(self.url(), &page, post),
+            None => sys.http_resource(self.url(), &page),
+        };
+        match result {
+            Ok(ticket) => {
+                self.pending = Some(Transfer {
+                    ticket,
+                    confined: true,
+                    received: 0,
+                    total: None,
+                })
+            }
+            Err(e) => self.problem = Some(Problem::Transport(e)),
+        }
+        self.visit(sys);
+    }
+
+    fn load(&mut self, sys: &mut dyn SystemPort) {
+        self.prepare_target(sys);
         let result = match location::typed(self.url()) {
             Ok(url) if url == location::HOME => {
                 self.query = TextEdit::default();
@@ -260,6 +312,7 @@ impl Tab {
                 .map(|ticket| {
                     self.pending = Some(Transfer {
                         ticket,
+                        confined: false,
                         received: 0,
                         total: None,
                     });
@@ -350,12 +403,32 @@ impl Tab {
     }
 
     fn poll_page(&mut self, sys: &mut dyn SystemPort) -> bool {
-        if self.retune {
-            self.retune = false;
-            self.cancel(sys);
-            self.resources = Default::default();
-            self.forms = Default::default();
-            self.problem = self.parse().err();
+        if let Some(previous) = self.retune.take() {
+            let preview = self
+                .source
+                .as_ref()
+                .is_some_and(|s| matches!(s.kind, Media::Preview(_)));
+            if (preview && self.prefs.images != previous.images)
+                || (!preview && self.prefs.scripts && !previous.scripts)
+            {
+                // Enabling a script context needs its original source.
+                // Parse the retained document, never resubmit its form.
+                self.cancel(sys);
+                self.resources = Default::default();
+                self.forms = Default::default();
+                self.problem = self.parse().err();
+            } else if !preview && self.problem.is_none() {
+                // Restyling and media changes must not replay script-side
+                // requests or throw away a partially filled form.
+                if !self.prefs.scripts {
+                    self.session = Default::default();
+                }
+                let url = &self.history[self.current];
+                self.resources.restrict(sys, self.prefs);
+                self.resources.scan(&mut self.document, url, self.prefs);
+                self.document.restyle(self.prefs.css);
+                self.layout = Default::default();
+            }
             return true;
         }
         if self.problem.is_some()
@@ -405,13 +478,15 @@ impl Tab {
                 if let Some(key) = change.focus {
                     self.forms.next_focus = Some(key);
                 }
-                for (id, path) in change.fetch {
-                    self.resources.fetch(id, url, &path);
+                for request in change.fetch {
+                    self.resources.fetch(sys, url, request);
                 }
+                self.script_routes(change.routes);
                 if let Some(go) = change.redirect
                     && self.redirects < 4
-                    && let Some(target) =
-                        resources::same_origin(url, &go).filter(|target| target != url)
+                    && let Some(target) = resources::same_origin(self.url(), &go)
+                        .and_then(|v| location::with_anchor(v, &go).ok())
+                        .filter(|target| target != self.url())
                 {
                     let n = self.redirects + 1;
                     self.navigate(&target, sys);
@@ -450,9 +525,18 @@ impl Tab {
                 content_type,
                 body,
             }) => {
-                if orbita_web::Address::parse(&url).is_none() {
+                if orbita_web::Address::parse(&url).is_none()
+                    || transfer.confined
+                        && resources::same_origin(&self.history[self.current], &url).is_none()
+                {
                     Err(Problem::Invalid)
                 } else {
+                    let url = if self.url().split('#').next() == Some(url.as_str()) {
+                        location::with_anchor(url.clone(), self.url()).unwrap_or(url)
+                    } else {
+                        self.routes.anchor = false;
+                        url
+                    };
                     if self.address.text == self.url() {
                         self.address = TextEdit::new(&url);
                     }
@@ -483,7 +567,7 @@ impl Tab {
     }
 
     fn toggle_bookmark(&mut self, sys: &mut dyn SystemPort) -> Result<(), String> {
-        let url = location::typed(self.url())
+        let url = location::display(self.url())
             .map_err(|_| self.language.text("Некорректный адрес", "Invalid address"))?;
         let mut updated = bookmarks(sys);
         if url == location::HOME {

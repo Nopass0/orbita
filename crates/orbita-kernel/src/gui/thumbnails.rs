@@ -62,6 +62,8 @@ pub(super) fn schedule<T: Send + 'static, S: Send + 'static>(
     use core::sync::atomic::{AtomicU8, Ordering};
     static REPORTED: AtomicU8 = AtomicU8::new(0);
     let mask = match kind {
+        "java" => 64,
+        "android" => 32,
         "account" => 16,
         "video" => 8,
         "web" => 4,

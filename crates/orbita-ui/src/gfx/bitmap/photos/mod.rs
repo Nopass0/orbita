@@ -7,6 +7,8 @@ pub(crate) use animation::{Animation,web_motion};
 mod decode;
 mod exif;
 mod legacy;
+mod sensor;
+pub use sensor::Framing;
 
 use super::{BitmapWallpaper, crc32};
 use alloc::{sync::Arc, vec, vec::Vec};
@@ -170,6 +172,19 @@ pub enum Task {
     /// Inspect a movie in the library. The worker decodes its first
     /// frame, then releases both the source bytes and decoder state.
     Poster(alloc::string::String),
+    /// Decode one bounded virtual sensor JPEG on the photo worker.
+    Exposure {
+        /// Shared with the foreground view for lossless capture.
+        data: Arc<Vec<u8>>,
+        /// Integer central crop. Valid values are one and two.
+        zoom: u8,
+        /// Final centered aspect ratio of the displayed and saved frame.
+        framing: Framing,
+        /// Horizontal reflection in display coordinates.
+        mirror: bool,
+    },
+    /// Export exactly the transformed pixels visible at shutter time.
+    Snapshot(Arc<BitmapWallpaper>),
     /// An immutable image shipped with the operating system.
     Included {
         /// Original or preview bytes embedded at build time.
@@ -191,6 +206,8 @@ pub enum Output {
     Card(crate::system::Thumbnail),
     /// A small image and the movie's presentation duration in seconds.
     Poster(crate::system::Thumbnail, f64),
+    /// A viewfinder picture without the library histogram or metadata.
+    Exposure(crate::system::Thumbnail),
     /// Encoded PNG snapshot.
     Png(Vec<u8>),
 }
@@ -256,6 +273,8 @@ impl Work {
                 let (thumb, duration) = crate::apps::video::poster(self.file?)?;
                 return Some(Output::Poster(thumb, duration));
             }
+            Task::Exposure { data, zoom, mirror, framing } => return sensor::exposure(&data, zoom, mirror, framing),
+            Task::Snapshot(image) => return Some(Output::Png(image.encode_png()?)),
             Task::Included { bytes, small } => (bytes, small, false),
             Task::Rotate(source, clockwise) => {
                 return Some(Output::Picture(Arc::new(source.rotated(clockwise))));

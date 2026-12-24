@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Run a packaged x86-64 Orbita build with QEMU and OVMF, without Rust.
 
-Copy this script as run.py alongside orbita_devices.py, orbita_disk.py, desktop/, phone/, server/ and orbita-pkg.img.
+Copy this script as run.py alongside orbita_camera.py, camera.mjpg,
+orbita_devices.py, orbita_disk.py, desktop/, phone/, server/ and orbita-pkg.img.
 By default all writable drives live in a temporary directory. --save retains a
 separate 64 MiB OrbitaFS disk for each profile in the extracted bundle.
 """
 import argparse
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 from orbita_disk import create as create_orbitafs
 import orbita_devices
+import orbita_camera
 import shutil
 import subprocess
 import tempfile
@@ -37,46 +40,62 @@ def disk_image(directory, name):
     return path
 
 
-def spawn(command, work, devices):
-    if not devices.enabled:
-        return subprocess.Popen(command, cwd=work)
-    guest = subprocess.Popen(command + orbita_devices.arguments("stdio,id=at,signal=off"), cwd=work,
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    devices.start(guest)
-    return guest
-
-
-def smoke(command, work, marker, resolution, devices):
-    with spawn(command, work, devices) as guest:
-        try:
-            end = time.monotonic() + 120
-            log = work / "serial.log"
-            while time.monotonic() < end:
-                data = log.read_bytes() if log.exists() else b""
-                if guest.poll() is not None or b"panic" in data.lower():
-                    raise RuntimeError(data[-1600:].decode(errors="replace"))
-                ready = not devices.enabled or (
-                    b"device port Some(SimulatedModem)" in data and
-                    (devices.battery is None or b"battery Some(" in data) and
-                    (devices.sim == "off" or b"radio sim=" in data)
-                )
-                if marker in data and ready:
-                    if resolution:
-                        selected = f"selected GOP mode {resolution} (orbita-mode.txt)".encode()
-                        if selected not in data:
-                            raise RuntimeError(f"No supported GOP mode {resolution}")
-                        print(selected.decode())
-                    print(marker.decode())
-                    return
-                time.sleep(0.3)
-            raise TimeoutError("Boot marker missing after 120 seconds")
-        finally:
-            guest.terminate()
+@contextmanager
+def spawn(command, work, devices, camera_source):
+    """Attach one shared VirtIO controller, then each enabled port."""
+    with ExitStack() as stack:
+        pipes = {}
+        if devices.enabled:
+            command += orbita_devices.arguments("stdio,id=at,signal=off")
+            pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        camera = None
+        if camera_source is not None:
+            camera = orbita_camera.Camera(camera_source)
+            stack.callback(camera.close)
+            command += camera.arguments(work, devices.enabled)
+        with subprocess.Popen(command, cwd=work, **pipes) as guest:
             try:
-                guest.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                guest.kill()
-                guest.wait()
+                if devices.enabled:
+                    devices.start(guest)
+                if camera:
+                    camera.start(guest)
+                yield guest
+            finally:
+                if guest.poll() is None:
+                    guest.terminate()
+                    try:
+                        guest.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        guest.kill()
+                        guest.wait()
+
+
+def smoke(command, work, marker, resolution, devices, camera_source):
+    with spawn(command, work, devices, camera_source) as guest:
+        end = time.monotonic() + 120
+        log = work / "serial.log"
+        while time.monotonic() < end:
+            data = log.read_bytes() if log.exists() else b""
+            if guest.poll() is not None or b"panic" in data.lower():
+                raise RuntimeError(data[-1600:].decode(errors="replace"))
+            ready = not devices.enabled or (
+                b"device port Some(SimulatedModem)" in data and
+                (devices.battery is None or b"battery Some(" in data) and
+                (devices.sim == "off" or b"radio sim=" in data)
+            )
+            attached = camera_source is None or b"virtual camera connected=true" in data
+            if marker in data and ready and attached:
+                if resolution:
+                    selected = f"selected GOP mode {resolution} (orbita-mode.txt)".encode()
+                    if selected not in data:
+                        raise RuntimeError(f"No supported GOP mode {resolution}")
+                    print(selected.decode())
+                if camera_source is not None:
+                    print("Guest confirmed virtual camera")
+                print(marker.decode())
+                return
+            time.sleep(0.3)
+        raise TimeoutError("Boot marker missing after 120 seconds")
 
 
 def run(args, work):
@@ -86,6 +105,9 @@ def run(args, work):
     if args.profile == "server" and devices.enabled:
         raise ValueError("device simulation is available only for desktop and phone")
     root = args.bundle.resolve()
+    camera_source = None
+    if args.camera:
+        camera_source = root / "camera.mjpg" if args.camera[0] is True else Path(args.camera[0])
     boot = work / "esp/EFI/BOOT"
     boot.mkdir(parents=True)
     shutil.copyfile(root / args.profile / "EFI/BOOT/BOOTX64.EFI", boot / "BOOTX64.EFI")
@@ -133,9 +155,11 @@ def run(args, work):
         if args.audio:
             command += ["-device", "AC97"]
     if args.smoke:
-        smoke(command + ["-serial", "file:serial.log"], work, MARKERS[args.profile], args.resolution, devices)
-    elif devices.enabled:
-        with spawn(command + ["-serial", "file:serial.log"], work, devices) as guest:
+        smoke(command + ["-serial", "file:serial.log"], work, MARKERS[args.profile],
+              args.resolution, devices, camera_source)
+    elif devices.enabled or camera_source is not None:
+        serial = "file:serial.log" if devices.enabled else "stdio"
+        with spawn(command + ["-serial", serial], work, devices, camera_source) as guest:
             if guest.wait() != 0:
                 raise RuntimeError(f"QEMU exited with status {guest.returncode}")
     else:
@@ -166,6 +190,8 @@ def main():
     mode.add_argument("--smoke", action="store_true", help="verify a temporary headless boot and quit")
     parser.add_argument("--usb-debug", action="store_true",
                         help="attach a phone USB diagnostics device (still disabled in guest)")
+    parser.add_argument("--camera", action="append", nargs="?", const=True, metavar="FILE",
+                        help="attach the bundled MJPEG camera or one selected JPEG/MJPEG/AVI")
     parser.add_argument("--audio", action="store_true", help="attach a virtual AC97 device")
     parser.add_argument("--resolution", choices=["1024x768", "1280x720", "1366x768", "1600x900", "1920x1080"],
                         help="request a desktop GOP mode from the firmware")
@@ -174,12 +200,17 @@ def main():
     parser.add_argument("--signal", type=int, default=18, help="0..31, 99 means unknown")
     parser.add_argument("--ring", help="receive a local test call from this number")
     args = parser.parse_args()
+    if args.camera and (args.profile == "server" or len(args.camera) != 1 or not args.camera[0]):
+        parser.error("use one --camera or --camera=FILE on phone or desktop")
     if args.usb_debug and args.profile != "phone":
         parser.error("--usb-debug is available in the phone profile")
     if args.resolution and args.profile != "desktop":
         parser.error("--resolution applies to the desktop profile")
     with tempfile.TemporaryDirectory(prefix="orbita-bundle-") as temp:
-        run(args, Path(temp))
+        try:
+            run(args, Path(temp))
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
 
 
 if __name__ == "__main__":

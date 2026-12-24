@@ -24,6 +24,7 @@ use crate::ui::Ui;
 mod literal;
 pub mod about;
 pub mod browser;
+mod camera;
 pub(crate) mod icon_pack;
 pub mod calculator;
 pub mod editor;

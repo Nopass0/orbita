@@ -133,7 +133,11 @@ fn headers(data: &[u8], mut headers: Range<usize>) -> Result<(Video, Option<Pcm>
             return Err(Error::Format);
         }
         let fps = rate as f64 / scale as f64;
-        if width > 1920 || height > 1080 || !(1.0..=60.0).contains(&fps) {
+        if width > 1920
+            || height > 1920
+            || width * height > 1920 * 1080
+            || !(1.0..=60.0).contains(&fps)
+        {
             return Err(Error::Limit);
         }
         video = Some(Video {
@@ -209,6 +213,12 @@ impl Movie {
     pub(super) fn parse(data: Cow<'static, [u8]>) -> Result<Self, Error> {
         if data.len() > MAX_FILE {
             return Err(Error::Limit);
+        }
+        if data.first() == Some(&0x47) {
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            return super::ts::parse(&data);
+            #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
+            return Err(Error::RequiresSse2);
         }
         if &four(&data, 0)? != b"RIFF" {
             return super::mp4::parse(data);
@@ -339,19 +349,17 @@ impl Movie {
 
     pub(super) fn picture(&self, index: usize) -> Result<Picture, Error> {
         let jpeg = self.jpeg(index).ok_or(Error::Frame)?;
-        let image = BitmapWallpaper::picture(jpeg).ok_or(Error::Frame)?;
+        // Share the sensor's orientation and pre-decode pixel budget.
+        let (identity, image) =
+            crate::gfx::bitmap::photos::web_photo(jpeg, orbita_mobile::camera::PIXEL_LIMIT)
+                .ok_or(Error::Frame)?;
         if image.dimensions() != (self.width, self.height) {
             return Err(Error::Frame);
         }
-        // Both software damage tracking and the virgl texture cache use
-        // this key. Allocator addresses can be reused after just two frames.
-        let identity = jpeg.iter().fold(crate::ui::id("video:mjpg"), |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        }) as usize;
         Ok(Picture {
             index,
             identity,
-            image: Arc::new(image),
+            image,
         })
     }
 }

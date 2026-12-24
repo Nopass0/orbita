@@ -118,6 +118,9 @@ pub enum Ease {
     Out,
     /// `--ob-ease-soft` — мягкий ease-in-out для цвета.
     Soft,
+    /// Damped displacement for a control that has just been released.
+    /// Geometry can travel slightly past its target. Use Soft for colors.
+    Settle,
 }
 
 impl Ease {
@@ -133,6 +136,14 @@ impl Ease {
             Ease::Linear => math::clamp(t, 0.0, 1.0),
             Ease::Out => out_curve().eval(t),
             Ease::Soft => soft_curve().eval(t),
+            Ease::Settle => {
+                let t = t.clamp(0., 1.);
+                if t == 1. { return 1.; }
+                // Step response of a damped oscillator, evaluated from elapsed
+                // time rather than accumulating error between steps at 30/120 Hz.
+                let a = t * 8.;
+                1. - libm::expf(-a) * (libm::cosf(a) + libm::sinf(a))
+            }
         }
     }
 }

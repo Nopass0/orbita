@@ -268,20 +268,25 @@ mod tests {
         (ServerConnection::new(Arc::new(config)).unwrap(), roots)
     }
 
-    fn exchange(
+    fn exchange(client:Client,peer:ServerConnection,reply:&[u8])->Result<Vec<u8>,&'static str>{
+        exchange_request(client,peer,reply,REQUEST)
+    }
+
+    fn exchange_request(
         mut client: Client,
         mut peer: ServerConnection,
         reply: &[u8],
+        request: &[u8],
     ) -> Result<Vec<u8>, &'static str> {
         let mut decoder = Decoder::default();
         let mut wire = Vec::new();
         let mut got = Vec::new();
         let mut replied = false;
         for _ in 0..16_384 {
-            match client.advance(REQUEST, &mut decoder)? {
+            match client.advance(request, &mut decoder)? {
                 Step::Send => {
                     let bytes = client.pending();
-                    assert!(!bytes.windows(REQUEST.len()).any(|data| data == REQUEST));
+                    assert!(!bytes.windows(request.len()).any(|data| data == request));
                     let n = bytes.len().min(17);
                     assert!(n > 0);
                     let written = peer.read_tls(&mut &bytes[..n]).unwrap();
@@ -289,10 +294,15 @@ mod tests {
                     let ready = peer.process_new_packets().unwrap();
                     if ready.plaintext_bytes_to_read() > 0 {
                         let mut data = [0u8; 128];
-                        let n = peer.reader().read(&mut data).unwrap();
-                        got.extend_from_slice(&data[..n]);
+                        let mut left=ready.plaintext_bytes_to_read();
+                        while left>0{
+                            let n=peer.reader().read(&mut data).unwrap();
+                            assert!(n>0);
+                            got.extend_from_slice(&data[..n]);
+                            left-=n;
+                        }
                     }
-                    if got == REQUEST && !replied {
+                    if got == request && !replied {
                         assert_eq!(peer.server_name(), Some("notes.example"));
                         peer.writer().write_all(reply).unwrap();
                         peer.send_close_notify();
@@ -309,13 +319,24 @@ mod tests {
                 }
                 Step::Complete => {
                     assert!(replied);
-                    assert_eq!(got, REQUEST);
+                    assert_eq!(got, request);
                     return Ok(decoder.body);
                 }
                 Step::Yield => {}
             }
         }
         panic!("handshake did not complete")
+    }
+
+    #[test]
+    fn post_maximal_utf8_body_and_long_target_fit_verified_tls_flight(){
+        let (peer,roots)=server();
+        let client=Client::connect("notes.example",Some(clock),roots).unwrap();
+        let url=orbita_web::Address::parse(&alloc::format!("https://notes.example/{}","p".repeat(2000))).unwrap();
+        let body=orbita_web::Post::new("text/plain","Я".repeat(orbita_web::POST_LIMIT/2)).unwrap();
+        let wire=super::super::request::Wire::new(&url,Some(body));
+        let result=exchange_request(client,peer,b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",&wire).unwrap();
+        assert_eq!(result,b"ok");
     }
 
     #[test]

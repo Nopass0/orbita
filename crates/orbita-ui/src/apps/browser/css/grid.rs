@@ -45,6 +45,7 @@ fn track(raw: &str, u: Units) -> Option<TrackSizingFunction> {
 
 pub(super) fn template(style: &mut Style, horizontal: bool, raw: &str, u: Units) -> Option<()> {
     let mut tracks = Vec::new();
+    let mut fit = None;
     if raw != "none" {
         for term in words(raw) {
             if term.starts_with('[') && term.ends_with(']') {
@@ -84,6 +85,12 @@ pub(super) fn template(style: &mut Style, horizontal: bool, raw: &str, u: Units)
                 if repeats == 0 || repeats > (TRACKS - first) / count {
                     return None;
                 }
+                if n.trim() == "auto-fit" {
+                    if fit.is_some() {
+                        return None;
+                    }
+                    fit = Some((first, count, repeats));
+                }
                 for _ in 1..repeats {
                     tracks.extend_from_within(first..first + count);
                 }
@@ -98,7 +105,29 @@ pub(super) fn template(style: &mut Style, horizontal: bool, raw: &str, u: Units)
         &mut style.grid_template_rows
     };
     target.clear();
-    target.extend(tracks.into_iter().map(GridTemplateComponent::Single));
+    // The child count is not known until the box tree is complete.
+    // Carry a *bounded* repetition count there so auto-fit can collapse
+    // its unused tracks without unbounded allocation by the layout engine.
+    if let Some((start, count, repeats)) = fit {
+        target.extend(
+            tracks[..start]
+                .iter()
+                .copied()
+                .map(GridTemplateComponent::Single),
+        );
+        target.push(repeat(
+            repeats as u16,
+            tracks[start..start + count].to_vec(),
+        ));
+        target.extend(
+            tracks[start + count * repeats..]
+                .iter()
+                .copied()
+                .map(GridTemplateComponent::Single),
+        );
+    } else {
+        target.extend(tracks.into_iter().map(GridTemplateComponent::Single));
+    }
     Some(())
 }
 

@@ -1,0 +1,87 @@
+//! The Android shell is styled through the same per-user v1 registry as
+//! native applications. An APK cannot supply or alter this markup.
+use crate::{
+    Color,
+    apps::layout::{Document, Order, Style, Surface},
+    tokens::Theme,
+};
+use alloc::string::String;
+use orbita_abi::shell_actions as sdk;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Design {
+    pub(super) tabs: Order<2>,
+    pub(super) tools: Order<3>,
+    pub(super) facts: Order<5>,
+    pub(super) review: Order<3>,
+    surface: Surface,
+    sheet: Surface,
+    pub(super) radius: f32,
+    pub(super) control: f32,
+    pub(super) row: f32,
+    pub(super) fact: f32,
+    pub(super) button: f32,
+    pub(super) icon: f32,
+    pub(super) inset: f32,
+    pub(super) gap: f32,
+    pub(super) duration: f32,
+    pub(super) distance: f32,
+}
+
+impl Design {
+    pub(crate) fn parse(html: &str, css: &str) -> Result<Self, String> {
+        let mut h = Document::read(html)?;
+        let mut c = Style::read(css)?;
+        let design = Self {
+            tabs: h.nav("packages-tabs", sdk::PACKAGES_TABS, &sdk::PACKAGES_TABS)?,
+            tools: h.nav("packages-tools", sdk::PACKAGES_TOOLS, &["refresh"])?,
+            facts: h.nav("android-facts", sdk::ANDROID_FACTS, &["dex", "permissions"])?,
+            review: h.nav("android-review", sdk::ANDROID_REVIEW, &sdk::ANDROID_REVIEW)?,
+            surface: c.surface()?,
+            sheet: c.pair("--sheet-dark", "--sheet-light")?,
+            radius: c.px("--card-radius", 8, 32)?,
+            control: c.px("--control-height", 44, 60)?,
+            row: c.px("--entry-height", 52, 86)?,
+            fact: c.px("--fact-height", 31, 50)?,
+            button: c.px("--button-height", 44, 72)?,
+            icon: c.px("--icon-size", 32, 60)?,
+            inset: c.px("--content-inset", 8, 26)?,
+            gap: c.px("--row-gap", 4, 18)?,
+            duration: c.count("--transition-ms", 100, 500)? as f32 / 1000.,
+            distance: c.px("--transition-distance", 0, 32)?,
+        };
+        h.end()?;
+        c.end()?;
+        Ok(design)
+    }
+
+    pub(super) fn surface(self, t: Theme) -> Color {
+        self.surface.color(t)
+    }
+    pub(super) fn sheet(self, t: Theme) -> Color {
+        self.sheet.color(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const HTML: &str = include_str!("../../../../../assets/apps/packages/v1/layout.html");
+    const CSS: &str = include_str!("../../../../../assets/apps/packages/v1/style.css");
+    #[test]
+    fn android_design_keeps_approval_and_isolation_in_rust() {
+        assert!(Design::parse(HTML, CSS).is_ok());
+        for word in ["autorun", "grant", "usb", "root", "delete"] {
+            assert!(Design::parse(&HTML.replace("confirm", word), CSS).is_err());
+            assert!(!sdk::allows("android-review", word));
+        }
+        assert!(Design::parse(HTML, &CSS.replace("240;", "1;")).is_err());
+        assert!(
+            Design::parse(
+                &HTML.replace("<button data-action=\"permissions\"></button>", ""),
+                CSS
+            )
+            .is_err()
+        );
+    }
+}

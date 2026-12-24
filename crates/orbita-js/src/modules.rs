@@ -57,6 +57,42 @@ pub(super) fn resolve(
     bytes.len() as i32
 }
 
+/// Pure web URL parsing for new URL(input, base). Returning a canonical URL
+/// does not grant the page access to that origin. Fetch and module loading
+/// independently validate their destinations at the network boundary.
+pub(super) fn url(
+    mut c: Caller<Host>,
+    base: i32,
+    size: i32,
+    name: i32,
+    length: i32,
+    out: i32,
+    cap: i32,
+) -> i32 {
+    let Some(memory) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+        return -1;
+    };
+    let data = memory.data(&c);
+    let Some(input) = field(data, name, length) else {
+        return -1;
+    };
+    let address = if size == 0 {
+        Address::parse(input)
+    } else {
+        field(data, base, size)
+            .and_then(Address::parse)
+            .and_then(|u| u.resolve(input))
+    };
+    let Some(url) = address else {
+        return -1;
+    };
+    let bytes = url.as_str().as_bytes();
+    if cap < 0 || bytes.len() > cap as usize || memory.write(&mut c, out as usize, bytes).is_err() {
+        return -1;
+    }
+    bytes.len() as i32
+}
+
 pub(super) fn request(mut c: Caller<Host>, name: i32, length: i32) -> Result<i32, wasmi::Error> {
     let Some(memory) = c.get_export("memory").and_then(|e| e.into_memory()) else {
         return Ok(-1);
@@ -119,6 +155,7 @@ impl Realm {
         {
             return Err(Error::Input);
         }
+        self.allow_source(text.len());
         self.store.data_mut().exchange = Exchange {
             url: None,
             source: Some((final_url, text)),

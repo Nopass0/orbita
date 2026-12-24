@@ -24,9 +24,9 @@ def check_record(root, tool):
         if result.returncode == 0 and len(raw) == 72 and raw.startswith(b"OBDP\x06\x07") \
                 and zlib.crc32(raw[:-4]) == int.from_bytes(raw[-4:], "little"):
             hue = int.from_bytes(raw[64:66], "little")
-            if raw[16] == 1 and 289 <= hue <= 318 and 64 <= raw[66] <= 78 \
+            if raw[16] == 1 and raw[62] == 2 and 289 <= hue <= 318 and 64 <= raw[66] <= 78 \
                     and 62 <= raw[61] <= 74 and 81 <= raw[63] <= 90:
-                print(f"verified hue={hue} saturation={raw[66]} glass={raw[61]} size={raw[63]}", flush=True)
+                print(f"verified tone=dark hue={hue} saturation={raw[66]} glass={raw[61]} size={raw[63]}", flush=True)
                 return
         time.sleep(0.25)
     raise AssertionError(f"unexpected saved preferences: {raw[:72].hex()}")
@@ -44,6 +44,17 @@ def exercise(qmp, out, root, verifier):
     p.tap(188, 670)
     p.settle(2)
     clear = p.frame("glass", lambda f: fraction(sheet, f, ICONS, 50) > 0.32)
+    # A sliding selector tracks its owner across all three cells. A tap-only
+    # implementation would leave the original automatic selection in place.
+    p.move(88, 760)
+    p.button(True)
+    p.move(235, 760)
+    p.settle()
+    p.frame("tone-contact", lambda f: fraction(clear, f, (41, 744, 306, 774), 19) > 0.35)
+    p.move(392, 760)
+    p.button(False)
+    p.settle(2)
+    p.frame("tone-dark", lambda f: fraction(clear, f, (331, 744, 436, 774), 14) > 0.34)
     p.tap(295, 670)
     p.settle(2)
     tinted = p.frame("tint", lambda f: fraction(clear, f, COLOR, 34) > 0.40)
@@ -54,13 +65,13 @@ def exercise(qmp, out, root, verifier):
     p.tap(321, 820)
     p.settle(2)
     p.frame("violet", lambda f: fraction(tinted, f, ICONS, 42) > 0.21)
-    p.tap(198, 874)
-    p.tap(307, 926)
+    p.swipe(297, 874, 198, 874)
+    p.swipe(386, 926, 307, 926)
     p.settle(2)
     p.tap(428, 507)
     p.settle(2)
     p.frame("selected", lambda f: fraction(home, f, ICONS, 32) > 0.47
-            and fraction(home, f, (49, 590, 431, 794), 20) < 0.025)
+            and fraction(home, f, (49, 695, 431, 793), 20) < 0.025)
     check_record(root, verifier)
 
 

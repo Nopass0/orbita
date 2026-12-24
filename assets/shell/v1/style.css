@@ -17,6 +17,9 @@
   --launcher-opacity: 78%;
 
   --glass-depth: 86%;
+  --control-material: liquid;
+  --control-transmission: 82%;
+  --control-duration: 320ms;
   --wallpaper-duration: 320ms;
   --icon-radius: 24%;
   --dock-icon-fit: 86%;

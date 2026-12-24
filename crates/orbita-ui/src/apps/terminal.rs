@@ -15,6 +15,7 @@ mod completion;
 pub(crate) mod design;
 mod find;
 mod history;
+mod java;
 mod search;
 mod selection;
 mod tabs;
@@ -137,6 +138,7 @@ pub struct Session {
     pub input: TextEdit,
     owner: Option<u64>,
     pub(crate) installing: Option<u8>,
+    java: Option<java::Job>,
     history: History,
     search: Option<HistorySearch>,
     search_enter_held: bool,
@@ -229,6 +231,7 @@ impl Session {
             input: TextEdit::default(),
             owner: None,
             installing: None,
+            java: None,
             history: History::default(),
             search: None,
             search_enter_held: false,
@@ -359,7 +362,10 @@ impl Session {
         requests: &mut Vec<Request>,
         icons: Option<&super::icon_pack::Icons>,
     ) {
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || self.java.is_some() {
+            return;
+        }
+        if trimmed.starts_with("java ") && self.begin_java(cx_sys, settings.language, trimmed) {
             return;
         }
         // Команды оболочки рабочего стола.

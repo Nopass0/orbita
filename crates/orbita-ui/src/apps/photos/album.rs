@@ -8,10 +8,11 @@ use crate::{
 };
 use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
 
+const VIDEOS: &str = "/home/user/Видео";
 pub(super) const PICTURES: &str = "/home/user/Изображения";
 const PLACES: [&str; 5] = [
     PICTURES,
-    "/home/user/Видео",
+    VIDEOS,
     "/home/user/Рабочий стол",
     "/home/user/Загрузки",
     "/home/user",
@@ -360,17 +361,40 @@ pub(super) fn save_copy(sys: &mut dyn SystemPort, entry: &Entry, bytes: &[u8]) -
     } else {
         parent_path(&entry.path)
     };
+    let original = entry.name().rsplit_once('.').map_or("Photo", |p| p.0);
+    save_unique(sys, dir, original, "png", bytes)
+}
+
+pub(in crate::apps) fn save_exposure(
+    sys: &mut dyn SystemPort,
+    adjusted: bool,
+    bytes: &[u8],
+) -> Option<String> {
+    let ext = if adjusted { "png" } else { "jpg" };
+    save_unique(sys, PICTURES.into(), "IMG", ext, bytes)
+}
+
+pub(in crate::apps) fn save_clip(sys: &mut dyn SystemPort, bytes: &[u8]) -> Option<String> {
+    save_unique(sys, VIDEOS.into(), "VID", "avi", bytes)
+}
+
+fn save_unique(
+    sys: &mut dyn SystemPort,
+    dir: String,
+    original: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> Option<String> {
     let list = sys
         .list_dir(&dir)
         .or_else(|error| {
-            if dir != PICTURES {
+            if dir != PICTURES && dir != VIDEOS {
                 return Err(error);
             }
-            sys.mkdir(PICTURES)?;
-            sys.list_dir(PICTURES)
+            sys.mkdir(&dir)?;
+            sys.list_dir(&dir)
         })
         .ok()?;
-    let original = entry.name().rsplit_once('.').map_or("Photo", |p| p.0);
     let mut name = String::new();
     for c in original.chars() {
         if c.is_control() || c == '/' || name.len() + c.len_utf8() > 34 {
@@ -386,7 +410,7 @@ pub(super) fn save_copy(sys: &mut dyn SystemPort, entry: &Entry, bytes: &[u8]) -
         let Some((stem, extension)) = item.name.rsplit_once('.') else {
             continue;
         };
-        if !extension.eq_ignore_ascii_case("png") {
+        if !extension.eq_ignore_ascii_case(ext) {
             continue;
         }
         let Some((prefix, suffix)) = stem.rsplit_once('-') else {
@@ -403,7 +427,7 @@ pub(super) fn save_copy(sys: &mut dyn SystemPort, entry: &Entry, bytes: &[u8]) -
         if used {
             continue;
         }
-        let candidate = format!("{name}-{index}.png");
+        let candidate = format!("{name}-{index}.{ext}");
         let path = join_path(&dir, &candidate);
         if sys.read_optional(&path, 0).ok()?.is_some() {
             continue;

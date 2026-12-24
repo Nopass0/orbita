@@ -196,7 +196,33 @@ impl Photos {
     /// Draw either the library or the selected file.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         let header = core::mem::take(&mut self.header);
-        self.keyboard(cx, body);
+        if core::mem::take(&mut self.reload_after_capture) {
+            self.action(cx, "refresh", body);
+        }
+        if self.camera.is_none() {
+            self.keyboard(cx, body);
+        }
+        if let Some(camera) = self.camera.as_mut() {
+            use crate::apps::camera::Exit;
+            cx.ui.push_clip(body, 0.);
+            let exit = camera.ui(cx, body);
+            cx.ui.pop_clip();
+            if let Some(next) = exit {
+                self.camera = None;
+                match next {
+                    Exit::Photo(path) => *self = Self::new(Some(&path), cx.sys),
+                    Exit::Movie(path) => {
+                        self.action(cx, "refresh", body);
+                        cx.requests.push(crate::apps::Request::Open(
+                            crate::apps::AppKind::Video, Some(path),
+                        ));
+                    }
+                    Exit::Album => self.action(cx, "refresh", body),
+                }
+                cx.ui.anims.mark_active();
+            }
+            return;
+        }
         self.advance(cx);
         if body.w < 168. || body.h < 108. {
             return;

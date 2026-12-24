@@ -560,6 +560,18 @@ impl Desktop {
                 }
             }
         }
+        if let (AppKind::Packages, Some(path)) = (kind, arg) {
+            // One APK review per desktop, even for a script with many requests.
+            for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
+                if let App::Packages(app) = &mut w.app
+                    && app.review_android(path, self.sys.as_mut())
+                {
+                    let id = w.id;
+                    self.set_minimized(id, false);
+                    return id;
+                }
+            }
+        }
         if kind == AppKind::Photos {
             // Reuse the album and release the previous full-size image.
             for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
@@ -567,6 +579,8 @@ impl Desktop {
                     if arg.is_some() && photos.saving() { continue; }
                     if arg.is_some() {
                         *photos = crate::apps::photos::Photos::new(arg, self.sys.as_mut());
+                    } else {
+                        photos.leave_camera();
                     }
                     let id = w.id;
                     self.set_minimized(id, false);
@@ -905,6 +919,7 @@ impl Desktop {
             self.focus(r);
         }
         self.begin_scaled(input);
+        self.ui.controls = self.skin.style.controls;
         self.ui.app_icons.depth = self.skin.style.lens
             * (self.ui.look.glass as f32 / 100.)
             * self.ui.look.blur.min(1.);

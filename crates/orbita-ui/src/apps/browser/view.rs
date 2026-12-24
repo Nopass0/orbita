@@ -305,11 +305,9 @@ impl Tab {
             }
             cx.ui.focus = None;
         } else if back && self.current > 0 {
-            self.current -= 1;
-            self.load(cx.sys);
+            self.move_history(self.current - 1, cx.sys);
         } else if next && self.current + 1 < self.history.len() {
-            self.current += 1;
-            self.load(cx.sys);
+            self.move_history(self.current + 1, cx.sys);
         } else if reload {
             self.load(cx.sys);
         }
@@ -337,13 +335,7 @@ impl Tab {
         match self.panel {
             Panel::Page if self.url() == location::HOME => self.home(cx, area),
             Panel::Page => {
-                let pane = if self.prefs.css && !self.document.tree.nodes.is_empty() {
-                    area
-                } else {
-                    let w = area.w.min(d.reading);
-                    area.center_box(w, area.h)
-                        .inset_xy(if area.w > 600. { 28. } else { d.inset }, 14.)
-                };
+                let pane = self.page_viewport(area, d);
                 cx.ui.push_clip(area, 0.);
                 self.page(cx, pane, advance);
                 cx.ui.pop_clip();
@@ -385,6 +377,16 @@ impl Tab {
                 Status::Warning,
             ),
         });
+    }
+
+    pub(super) fn page_viewport(&self, area: Rect, d: super::design::Design) -> Rect {
+        if self.prefs.css && !self.document.tree.nodes.is_empty() {
+            area
+        } else {
+            let width = area.w.min(d.reading);
+            area.center_box(width, area.h)
+                .inset_xy(if area.w > 600. { 28. } else { d.inset }, 14.)
+        }
     }
 
     fn page(&mut self, cx: &mut AppCx, pane: Rect, advance: Option<bool>) {
@@ -506,6 +508,7 @@ impl Tab {
             self.problem = Some(Problem::Limit);
             return;
         }
+        self.anchor_scroll();
         let mut selected = None;
         if let Some(find) = &mut self.find {
             let new_query = changed || find.query != find.edit.text;

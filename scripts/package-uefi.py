@@ -3,11 +3,18 @@
 
 import argparse
 from hashlib import sha256
+from io import BytesIO
 import os
 from pathlib import Path
 import shutil
 import struct
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
+
+try:
+    from orbita_camera import load as camera_frames
+except ModuleNotFoundError:
+    from scripts.orbita_camera import load as camera_frames
+
 
 HERE = Path(__file__).resolve().parent
 VALIDATED = HERE.parent / "target" / "validated"
@@ -15,6 +22,7 @@ PROFILES = ("desktop", "phone", "server")
 EFI = "EFI/BOOT/BOOTX64.EFI"
 PACKAGES = "orbita-pkg.img"
 CHUNK = 1024 * 1024
+DEMO = HERE.parent / 'crates/orbita-ui/src/apps/video/spiral.avi'
 
 
 def digest(stream):
@@ -47,6 +55,10 @@ def check_source(path, name):
                 raise ValueError(f"Package image length disagrees with its FAT header: {path}")
 
 
+def open_source(source):
+    return BytesIO(source) if isinstance(source, bytes) else source.open("rb")
+
+
 def assemble(output, profiles, packages):
     """Write only a new archive. Never include saved disks or firmware."""
     files = {f"{p}/{EFI}": profiles[p] for p in PROFILES}
@@ -54,9 +66,12 @@ def assemble(output, profiles, packages):
     files["run.py"] = HERE / "qemu-bundle.py"
     files["orbita_disk.py"] = HERE / "orbita_disk.py"
     files["orbita_devices.py"] = HERE / "orbita_devices.py"
+    files["orbita_camera.py"] = HERE / "orbita_camera.py"
     files["README.txt"] = HERE / "bundle-readme.txt"
     for name, path in files.items():
         check_source(path, name)
+    # JPEG chunks only. Do not copy audio, host files or a saved session.
+    files["camera.mjpg"] = b"".join(camera_frames(DEMO))
 
     output.parent.mkdir(parents=True, exist_ok=True)
     dest = output.open("x+b")
@@ -69,14 +84,14 @@ def assemble(output, profiles, packages):
                     info.compress_type = ZIP_DEFLATED
                     info.create_system = 3
                     info.external_attr = 0o100644 << 16
-                    with source.open("rb") as src, archive.open(info, "w") as member:
+                    with open_source(source) as src, archive.open(info, "w") as member:
                         shutil.copyfileobj(src, member, CHUNK)
             with ZipFile(dest, "r") as archive:
                 if archive.namelist() != list(files):
                     raise BadZipFile("Unexpected UEFI bundle contents")
                 for name, source in files.items():
                     # A complete read checks ZIP CRCs as well as source equality.
-                    with archive.open(name) as member, source.open("rb") as src:
+                    with archive.open(name) as member, open_source(source) as src:
                         if digest(member) != digest(src):
                             raise BadZipFile(f"Bundle differs from input: {source}")
             dest.seek(0)

@@ -23,9 +23,30 @@ static char script_url[URL_MAX_BYTES + 1] = "page.js";
 WEB(resolve) int resolve_module(const char *base, int base_len,
                               const char *name, int name_len,
                               char *dst, int capacity);
+WEB(url) int resolve_url(const char *base, int base_len, const char *name,
+                         int length, char *dst, int capacity);
 WEB(request) int request_module(const char *name, int length);
 WEB(receive) int receive_module(char *dst, int length,
                               char *url, int url_capacity);
+
+// A pure URL parser shared with the native address bar. No network I/O.
+static JSValue parse_url(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc != 2) return JS_ThrowTypeError(ctx, "URL input required");
+    size_t name_len, base_len;
+    const char *name = JS_ToCStringLen(ctx, &name_len, argv[0]);
+    if (!name) return JS_EXCEPTION;
+    const char *base = JS_ToCStringLen(ctx, &base_len, argv[1]);
+    if (!base) {
+        JS_FreeCString(ctx, name);
+        return JS_EXCEPTION;
+    }
+    char url[URL_MAX_BYTES + 1];
+    int n = resolve_url(base, base_len, name, name_len, url, URL_MAX_BYTES);
+    JS_FreeCString(ctx, name);
+    JS_FreeCString(ctx, base);
+    if (n <= 0 || n > URL_MAX_BYTES) return JS_ThrowTypeError(ctx, "Invalid web URL");
+    return JS_NewStringLen(ctx, url, n);
+}
 
 static char *normalize(JSContext *ctx, const char *base, const char *name, void *opaque) {
     if (base && name) {
@@ -133,6 +154,11 @@ int evaluate(uint32_t length, int mode) {
     } else if (mode == 3) {
         if (length) return -1;
         return_value = 0;
+        JSValue global = JS_GetGlobalObject(context);
+        int installed = JS_DefinePropertyValueStr(context, global, "__orbitaURL",
+            JS_NewCFunction(context, parse_url, "parseURL", 2), JS_PROP_CONFIGURABLE);
+        JS_FreeValue(context, global);
+        if (installed < 0) return -1;
         value = JS_ReadObject(context, bootstrap, sizeof(bootstrap), JS_READ_OBJ_BYTECODE);
         if (!JS_IsException(value)) value = JS_EvalFunction(context, value);
     } else if (mode == 4) {
@@ -152,7 +178,7 @@ int evaluate(uint32_t length, int mode) {
     if (JS_IsException(value)) {
         return copy_value(JS_GetException(context), 1);
     }
-    if (!return_value) {
+    if (!return_value && mode != 2) {
         JS_FreeValue(context, value);
         value = JS_UNDEFINED;
     }
@@ -162,6 +188,16 @@ int evaluate(uint32_t length, int mode) {
     if (more < 0) {
         JS_FreeValue(context, value);
         return copy_value(JS_GetException(context), 1);
+    }
+    if (mode == 2) {
+        // JS_EvalFunction on an ES module returns a promise. Surface
+        // synchronous module failures after the first microtask checkpoint.
+        if (JS_PromiseState(context, value) == JS_PROMISE_REJECTED) {
+            JSValue reason = JS_PromiseResult(context, value);
+            JS_FreeValue(context, value);
+            return copy_value(reason, 1);
+        }
+        JS_FreeValue(context, value);
     }
     if (return_value) return copy_value(value, 0);
     return 0;

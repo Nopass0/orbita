@@ -6,4 +6,5 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 url = { version = "2.5.8", default-features = false }

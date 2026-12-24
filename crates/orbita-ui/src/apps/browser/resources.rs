@@ -1,6 +1,6 @@
 //! Subresources have distinct tickets and never enter history or Downloads.
-//! Only same-origin GETs are permitted. Local HTML can use inline content,
-//! but does not have a read capability for sibling files or network hosts.
+//! GET and typed POST requests stay within the document's origin. Local HTML
+//! may use inline data. It cannot access sibling files or network hosts.
 use super::{
     HttpProgress, SystemPort, document::Document, dom::Tree, location, profile::Preferences,
     worker::Work,
@@ -175,6 +175,7 @@ struct Request {
     key: u32,
     role: Role,
     url: String,
+    body: Option<orbita_web::Post>,
 }
 
 struct Loading {
@@ -330,6 +331,7 @@ impl Resources {
                 key,
                 role,
                 url: url.into(),
+                body: None,
             },
             200,
             url.into(),
@@ -358,7 +360,9 @@ impl Resources {
                 let Some(i) = doc.tree.index(key) else {
                     return false;
                 };
-                let Some((candidate_role, value)) = candidate(&doc.tree, i, prefs, false) else {
+                let Some((candidate_role, value)) =
+                    candidate(&doc.tree, i, prefs, role == Role::Script)
+                else {
                     return false;
                 };
                 candidate_role == role
@@ -415,7 +419,12 @@ impl Resources {
             }
             self.seen.insert((role, key), url.clone());
             self.attempts += 1;
-            self.queue.push_back(Request { key, role, url });
+            self.queue.push_back(Request {
+                key,
+                role,
+                url,
+                body: None,
+            });
         }
         self.queue.make_contiguous().sort_by_key(|q| q.role);
     }
@@ -431,13 +440,34 @@ impl Resources {
                 key: 0,
                 role: Role::Import,
                 url,
+                body: None,
             });
         } else {
             self.imported = Some(None);
         }
     }
 
-    pub fn fetch(&mut self, id: u32, page: &str, value: &str) {
+    pub fn fetch(&mut self, sys: &mut dyn SystemPort, page: &str, request: super::script::Fetch) {
+        let (id, path, body) = match request {
+            super::script::Fetch::Abort(id) => {
+                // Script request IDs have no correspondence with system
+                // tickets. Cancellation cannot affect a different tab,
+                // navigation, image, import or player.
+                let abort = |r: &Request| r.role == Role::Fetch && r.key == id;
+                self.queue.retain(|r| !abort(r));
+                self.replies.retain(|r| r.id != id);
+                self.loading.retain(|r| {
+                    if !abort(&r.request) {
+                        return true;
+                    }
+                    sys.http_cancel(r.ticket);
+                    false
+                });
+                return;
+            }
+            super::script::Fetch::Request { id, path, body } => (id, path, body),
+        };
+        let value = path.as_str();
         if !self.cancelled
             && self.attempts < REQUESTS
             && let Some(url) = same_origin(page, value)
@@ -447,6 +477,7 @@ impl Resources {
                 key: id,
                 role: Role::Fetch,
                 url,
+                body,
             });
         } else {
             self.replies.push_back(Reply::rejected(id));
@@ -462,6 +493,36 @@ impl Resources {
             .iter()
             .chain(self.loading.iter().map(|a| &a.request))
             .any(|r| matches!(r.role, Role::Sheet | Role::Script))
+    }
+
+    /// A setting change revokes the queued and in-flight work it owns.
+    /// Keep unrelated network tickets, sources and script state alive.
+    pub fn restrict(&mut self, sys: &mut dyn SystemPort, prefs: Preferences) {
+        let allowed = |role: Role| match role {
+            Role::Script | Role::Import | Role::Fetch => prefs.scripts,
+            Role::Image | Role::Movie | Role::Part => prefs.images,
+            Role::Sheet => prefs.css,
+        };
+        self.loading.retain(|r| {
+            if allowed(r.request.role) {
+                return true;
+            }
+            sys.http_cancel(r.ticket);
+            false
+        });
+        self.queue.retain(|r| allowed(r.role));
+        self.seen.retain(|&(role, _), _| allowed(role));
+        if !prefs.images {
+            self.freeze();
+            self.surfaces.clear();
+            self.decode = None;
+            self.playlist = None;
+        }
+        if !prefs.scripts {
+            self.scripts.clear();
+            self.imported = None;
+            self.replies.clear();
+        }
     }
 
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
@@ -549,6 +610,7 @@ impl Resources {
             key,
             role: Role::Part,
             url,
+            body: None,
         });
         true
     }
@@ -730,7 +792,7 @@ impl Resources {
             if self.decode.is_some() && self.queue.front().is_some_and(|q| q.role == Role::Image) {
                 break;
             }
-            let Some(request) = self.queue.pop_front() else {
+            let Some(mut request) = self.queue.pop_front() else {
                 break;
             };
             if !self.current(doc, &request) {
@@ -748,7 +810,17 @@ impl Resources {
                 }
                 continue;
             }
-            match sys.http_resource(&request.url, page) {
+            let result = match request.body.take() {
+                Some(post) if request.role == Role::Fetch => {
+                    sys.http_post(&request.url, page, post)
+                }
+                Some(_) => {
+                    self.failed(request);
+                    continue;
+                }
+                None => sys.http_resource(&request.url, page),
+            };
+            match result {
                 Ok(ticket) => self.loading.push(Loading { ticket, request }),
                 Err(_) => self.failed(request),
             }

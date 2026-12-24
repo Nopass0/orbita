@@ -71,6 +71,29 @@ pub(super) fn typed(input: &str) -> Result<String, Problem> {
     Err(Problem::Invalid)
 }
 
+/// Keep fragments for same-document navigation and bookmarks. Network
+/// endpoints always use the separate typed()/follow() normalization.
+pub(super) fn display(input: &str) -> Result<String, Problem> {
+    let url = typed(input)?;
+    with_anchor(url, input.trim())
+}
+
+pub(super) fn with_anchor(mut url: String, raw: &str) -> Result<String, Problem> {
+    if let Some((_, name)) = raw.split_once('#')
+        && Address::parse(&url).is_some()
+    {
+        if name.contains(char::is_control) || name.contains('\\') || name.len() > LIMIT {
+            return Err(Problem::Invalid);
+        }
+        url.push('#');
+        url.push_str(&name.replace(' ', "%20"));
+        if url.len() > LIMIT {
+            return Err(Problem::Invalid);
+        }
+    }
+    Ok(url)
+}
+
 /// Resolve a link relative to a trusted origin. Never apply the address bar's
 /// local-path shortcut to a reference in a fetched HTTP document.
 pub(super) fn follow(base: &str, href: &str) -> Result<String, Problem> {

@@ -1,10 +1,12 @@
 //! Device I/O is owned by one event loop and never performed by a widget.
 //! No AT traffic is sent to a UART, a console, or a port with an unknown name.
+mod camera;
 use orbita_hw::virtio_serial::{Port, Serial, Service};
 use orbita_mobile::{Action, Battery, Devices, Modem};
 
 pub(super) struct PlatformDevices {
     serial: Option<Serial>,
+    camera: camera::State,
     boot: Option<Battery>,
     attached: Option<(Port, Modem)>,
     previous: Devices,
@@ -14,6 +16,7 @@ impl PlatformDevices {
     pub(super) fn new(serial: Option<Serial>, boot: Option<Battery>) -> Self {
         Self {
             serial,
+            camera: camera::State::default(),
             boot,
             attached: None,
             previous: Devices::default(),
@@ -24,6 +27,7 @@ impl PlatformDevices {
         let mut data = Devices::default();
         if let Some(bus) = &mut self.serial {
             bus.poll();
+            self.camera.poll(bus, ms);
             let current = bus
                 .port(Service::SimulatedModem)
                 .or_else(|| bus.port(Service::Modem));

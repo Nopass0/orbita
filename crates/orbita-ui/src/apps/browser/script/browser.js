@@ -28,7 +28,14 @@ class Headers {
         this._m=new Map();
         for (const [k,v] of (values[Symbol.iterator]?values:Object.entries(values))) this.set(k,v);
     }
-    set(k,v) { this._m.set(string(k).toLowerCase(),string(v)); }
+    set(k,v) {
+        const key=string(k).toLowerCase(),value=string(v);
+        if (!key || /[^!#$%&'*+.^_~0-9a-z-]/.test(key) || /[\r\n\0]/.test(value))
+            throw TypeError("Invalid HTTP header");
+        this._m.set(key,value.trim());
+    }
+    append(k,v) { this.set(k,this.has(k)?this.get(k)+", "+v:v); }
+    forEach(fn,scope) { for(const [k,v] of this) fn.call(scope,v,k,this); }
     has(k) { return this._m.has(string(k).toLowerCase()); }
     get(k) { return this._m.get(string(k).toLowerCase()) ?? null; }
     delete(k) { this._m.delete(string(k).toLowerCase()); }
@@ -57,22 +64,73 @@ class Response {
         return new Response(this._text,this);
     }
 }
+class Request {
+    constructor(resource, init={}) {
+        const raw=string(resource?.url ?? resource);
+        this.url=URL.parse(raw,doc.baseURI)?.href ?? raw;
+        this.method=string(init.method ?? resource?.method ?? "GET").toUpperCase();
+        this.headers=new Headers(init.headers ?? resource?.headers);
+        this.body=init.body ?? resource?.body ?? null;
+        this.bodyUsed=false;
+        this.signal=init.signal ?? resource?.signal ?? null;
+        if (this.url.length>2048 || !["GET","POST"].includes(this.method))
+            throw TypeError("Unsupported request");
+        for (const [name,value] of this.headers) {
+            if (name==="accept" && value==="*/*") continue;
+            if (name!=="content-type" || this.method!=="POST")
+                throw TypeError("Unsupported request header");
+        }
+        if (this.method==="GET") {
+            if (this.body!==null) throw TypeError("GET has no request body");
+            return;
+        }
+        const encoded=this.body instanceof URLSearchParams && !(this.body instanceof FormData);
+        if (!encoded && this.body!==null && typeof this.body!=="string")
+            throw TypeError("Expected text or URLSearchParams");
+        if (!this.headers.has("content-type")) this.headers.set("content-type",encoded?
+            "application/x-www-form-urlencoded;charset=UTF-8":"text/plain;charset=UTF-8");
+        const kind=this.headers.get("content-type");
+        if (kind.length>96 || !/^(text\/plain|application\/json|application\/x-www-form-urlencoded)(\s*;\s*charset\s*=\s*utf-8)?$/i.test(kind))
+            throw TypeError("Unsupported request media type");
+        this.body=string(this.body??"");
+        if (this.body.length>12288 || encodeURIComponent(this.body).replace(/%../g,".").length>12288)
+            throw RangeError("Request body too large");
+    }
+    clone() {
+        if (this.bodyUsed) throw TypeError("Already read");
+        return new Request(this);
+    }
+}
 function fetch(resource, init={}) {
     return new Promise((resolve,reject)=>{
-        const path=string(resource?.url ?? resource);
-        if (string(init.method ?? resource?.method ?? "GET").toUpperCase() !== "GET" ||
-            init.body != null || init.headers && Array.from(new Headers(init.headers)).length ||
-            pending.size >= 16 || path.length > 2048)
-            throw TypeError("Unsupported request");
+        const req=new Request(resource,init);
+        if (pending.size>=16 || requests.length>=16) throw TypeError("Request limit");
+        if (resource instanceof Request && resource.body!==null) {
+            if (resource.bodyUsed) throw TypeError("Already read");
+            resource.bodyUsed=true;
+        }
+        const signal=req.signal;
+        signal?.throwIfAborted();
         const id=++serial;
-        pending.set(id,{resolve,reject});
-        requests.push([id,path]);
+        const stop=()=>{
+            if (!pending.delete(id)) return;
+            const index=requests.findIndex(row=>row[0]===id);
+            if(index!==-1) requests.splice(index,1);
+            else requests.push([id]);
+            reject(signal.reason);
+        };
+        signal?.addEventListener("abort",stop,{once:true});
+        pending.set(id,{resolve,reject,signal,stop});
+        const args=[id,req.url];
+        if (req.method==="POST") args.push(req.headers.get("content-type"),req.body);
+        requests.push(args);
     });
 }
 function receive([id,status,url,mime,text]) {
     const p=pending.get(id);
     if (!p) return;
     pending.delete(id);
+    p.signal?.removeEventListener("abort",p.stop);
     if (status) p.resolve(new Response(text,{status,url,headers:{"content-type":mime}}));
     else p.reject(TypeError("Network error"));
 }
@@ -80,27 +138,40 @@ class XMLHttpRequest extends EventTarget {
     constructor() { super(); this.readyState=0; this.status=0; this.responseText=""; this.responseType=""; }
     _ready(n) { this.readyState=n; this.dispatchEvent(new Event("readystatechange")); }
     open(method,url,async=true) {
-        if (!async || method.toUpperCase()!=="GET") throw Error("NotSupportedError");
-        this._url=url; this._ready(1);
+        const verb=string(method).toUpperCase();
+        if (!async || !["GET","POST"].includes(verb)) throw Error("NotSupportedError");
+        this._run?.controller.abort();
+        this._run={method:verb,headers:new Headers(),sent:false,controller:new AbortController()};
+        this._url=string(url); this.status=0; this._headers=null; this._ready(1);
     }
-    send(data) {
-        if (data != null || this.readyState !== 1) throw Error("InvalidStateError");
-        this._aborted=false;
-        fetch(this._url).then(async response=>{
-            if (this._aborted) return;
+    setRequestHeader(k,v) {
+        if (!this._run || this._run.sent) throw Error("InvalidStateError");
+        this._run.headers.set(k,v);
+    }
+    send(data=null) {
+        const run=this._run;
+        if (!run || run.sent || this.readyState!==1) throw Error("InvalidStateError");
+        run.sent=true;
+        this.dispatchEvent(new Event("loadstart"));
+        fetch(this._url,{method:run.method,headers:run.headers,signal:run.controller.signal,body:run.method==="GET"?null:data})
+          .then(async response=>{
+            if (this._run!==run) return;
             this.status=response.status; this.responseURL=response.url; this._headers=response.headers;
             this._ready(2); this._ready(3);
-            this.responseText=await response.text();
-            this.response=this.responseType==="json"?safe(()=>JSON.parse(this.responseText))??null:this.responseText;
+            const text=await response.text();
+            if (this._run!==run) return;
+            this.responseText=text;
+            this.response=this.responseType==="json"?safe(()=>JSON.parse(text))??null:text;
             this._ready(4); this.dispatchEvent(new Event("load"));
         },()=>{
-            if (this._aborted) return;
+            if (this._run!==run) return;
             this._ready(4); this.dispatchEvent(new Event("error"));
-        }).finally(()=>{if(!this._aborted)this.dispatchEvent(new Event("loadend"));});
+        }).finally(()=>{if(this._run===run)this.dispatchEvent(new Event("loadend"));});
     }
     getResponseHeader(k) { return this._headers?.get(k) ?? null; }
     abort() {
-        this._aborted=true; this.status=0; this._ready(0);
+        this._run?.controller.abort();
+        this._run=null; this.status=0; this._ready(0);
         this.dispatchEvent(new Event("abort"));
     }
 }
@@ -117,9 +188,19 @@ class URLSearchParams {
         } else for (const [k,v] of src[Symbol.iterator]?src:Object.entries(src)) this.append(k,v);
     }
     get size() { return this._items.length; }
-    append(k,v) { this._items.push([string(k),string(v)]); }
-    delete(k) { this._items=this._items.filter(([key])=>key!==string(k)); }
-    set(k,v) { this.delete(k); this.append(k,v); }
+    append(k,v) { this._items.push([string(k),string(v)]); this._change?.(); }
+    delete(k) { this._items=this._items.filter(([key])=>key!==string(k)); this._change?.(); }
+    set(k,v) {
+        const name=string(k);
+        const at=this._items.findIndex(row=>row[0]===name);
+        this._items=this._items.filter(([key])=>key!==name);
+        this._items.splice(at<0?this._items.length:at,0,[name,string(v)]);
+        this._change?.();
+    }
+    sort() {
+        this._items.sort(([a],[b])=>a<b?-1:a>b?1:0);
+        this._change?.();
+    }
     getAll(k) { return this._items.filter(([key])=>key===string(k)).map(x=>x[1]); }
     get(k) { return this.getAll(k)[0] ?? null; }
     has(k) { return this.get(k) !== null; }
@@ -171,25 +252,13 @@ function matchMedia(q) {
     }));
     return result;
 }
-function address(href) {
-    const [_,protocol,host,pathname,search,hash]=/^(\w+:)\/\/([^/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(href) || [];
-    const go=v=>{nextLocation=string(v);};
-    let current=protocol?href:"about:blank";
-    const location={
-        protocol:protocol||"about:",host:host||"",hostname:host?.replace(/:\d+$/,"")||"",
-        origin:protocol?protocol+"//"+host:"null",port:host?.match(/:(\d+)$/)?.[1]||"",
-        pathname:pathname||"/",search:search||"",hash:hash||"",
-        get href(){return current;},set href(v){go(v);},assign:go,replace:go,toString:()=>current
-    };
-    for (const target of [win,doc]) Object.defineProperty(target,"location",{get:()=>location,set:go});
-    win.origin=location.origin;
-}
 Object.assign(win, {
     setTimeout:(fn,ms,...args)=>schedule(fn,ms,false,false,args),
     setInterval:(fn,ms,...args)=>schedule(fn,ms,true,false,args),
     requestAnimationFrame:fn=>schedule(fn,16,false,true,[]),
     clearTimeout:cancel,clearInterval:cancel,cancelAnimationFrame:cancel,
     queueMicrotask:enqueueMicrotask, performance:{now:()=>now}, devicePixelRatio:1,
-    fetch, Headers, Response, XMLHttpRequest, URLSearchParams, FormData, matchMedia,
+    URL, AbortController, AbortSignal, DOMException,
+    fetch, Headers, Request, Response, XMLHttpRequest, URLSearchParams, FormData, matchMedia,
     console:{log(){},info(){},debug(){},warn(){},error(){errors++;}}
 });

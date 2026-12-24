@@ -135,7 +135,7 @@ fn parse_entries(bytes: &[u8], path: &str) -> Vec<String> {
     let mut result = Vec::new();
     if let Ok(text) = core::str::from_utf8(bytes) {
         for raw in text.lines().take(MAX_ITEMS) {
-            let Ok(url) = location::typed(raw) else {
+            let Ok(url) = location::display(raw) else {
                 continue;
             };
             if url == location::HOME || result.contains(&url) {
@@ -187,6 +187,7 @@ impl Tab {
         self.visited.clear();
         self.history = alloc::vec![self.url().into()];
         self.current = 0;
+        self.routes.reset(0, false);
         Ok(())
     }
 
@@ -201,6 +202,7 @@ impl Tab {
     }
 
     pub(super) fn apply_preferences(&mut self, next: Preferences) {
+        let previous = self.prefs;
         let reflow = self.prefs.css != next.css
             || self.prefs.scripts != next.scripts
             || self.prefs.images != next.images;
@@ -211,7 +213,7 @@ impl Tab {
                 .as_ref()
                 .is_some_and(|s| matches!(s.kind, super::Media::Html | super::Media::Preview(_)))
         {
-            self.retune = true;
+            self.retune.get_or_insert(previous);
         }
     }
 

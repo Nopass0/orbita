@@ -448,7 +448,7 @@ fn keep_usb(session: &Path, root: &Path) -> io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile) -> Result<(), String> {
+pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool, profile: Profile, camera: Option<crate::camera::Choice>) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
     let firmware = Firmware::locate(&root)?;
     let temp =
@@ -489,13 +489,16 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
         println!("usb=xhci-ftdi enable-in-guest=developer log={}", temp.0.join("usb-debug.log").display());
     }
     drop(image);
+    let camera_worker;
     {
-        let child = command(profile, &root, &temp.0, &child_temp, plan, guest, smoke, network)
-            .spawn()
+        let mut cmd = command(profile, &root, &temp.0, &child_temp, plan, guest, smoke, network);
+        let endpoint = camera.map(|input| input.attach(&mut cmd, &temp.0, profile.enabled())).transpose()?;
+        let child = cmd.spawn()
             .map_err(|error| {
                 format!("could not start QEMU reference backend: {error}; check QEMU_BIN or PATH")
             })?;
         let mut emulator = Emulator(child);
+        camera_worker = endpoint.map(|device| device.start()).transpose()?;
         devices::start(&mut emulator.0, profile)?;
         if smoke {
             verify_boot(&mut emulator, &temp.0.join("serial.log"), guest)?;
@@ -505,6 +508,9 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
                 return Err(format!("QEMU reference backend exited: {status}"));
             }
         }
+    }
+    if let Some(worker) = camera_worker {
+        worker.finish()?;
     }
     if profile.usb_debug && !smoke {
         if let Some(path) = keep_usb(&temp.0, &root.join("target"))

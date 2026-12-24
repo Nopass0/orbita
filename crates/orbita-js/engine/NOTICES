@@ -9,5 +9,5 @@ To regenerate use scripts/build-js.py. The WASI target has no ambient host
 access. The WebAssembly artifact is a private engine for JavaScript execution.
 It contains the published QuickJS-NG core, the local entry point in realm.c,
 and the browser's DOM and event bootstrap compiled by bootstrap.c from
-crates/orbita-ui/src/apps/browser/script/{dom,elements,browser,bridge}.js.
+crates/orbita-ui/src/apps/browser/script/{dom,elements,web,browser,bridge}.js.
 The loader accepts only this built-in bytecode, never bytes supplied by a page.

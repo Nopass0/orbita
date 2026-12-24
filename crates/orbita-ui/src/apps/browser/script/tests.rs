@@ -117,3 +117,149 @@ fn field_notes_site_executes_with_bounded_slices() {
     );
     assert!(counts.iter().sum::<usize>() < 512, "phase steps {counts:?}");
 }
+
+#[test]
+fn vue_creates_a_button_and_updates_reactive_state_after_real_event_dispatch() {
+    framework(
+        include_str!(
+            "../../../../../../scripts/fixtures/web/vendor/vue-3.5.48/vue.runtime.esm-browser.prod.js"
+        ),
+        r#"
+        import { h, createApp, ref } from './ui.mjs';
+        createApp({
+            setup(){
+                const count=ref(41);
+                return ()=>h("button",{onClick:()=>count.value++},"Count "+count.value);
+            }
+        }).mount('#mount');
+    "#,
+    );
+}
+
+#[test]
+fn react_dom_client_delegates_click_and_updates_use_state() {
+    framework(
+        include_str!("../../../../../../scripts/fixtures/web/vendor/react-19.3.1/react.client.mjs"),
+        r#"
+        import {React, ReactDOM, client} from './ui.mjs';
+        function Counter() {
+            const [count,setCount]=React.useState(41);
+            return React.createElement("button",{onClick:()=>setCount(v=>v+1)},"Count "+count);
+        }
+        const root=client.createRoot(document.getElementById("mount"));
+        ReactDOM.flushSync(()=>root.render(React.createElement(Counter)));
+        "#,
+    );
+}
+
+fn framework(source: &str, main: &str) {
+    let mut realm = Realm::new([43; 64]).unwrap();
+    let mut slices = 0;
+    let mut evaluate = |mode: Mode, input: &str| -> String {
+        slices += 1;
+        let mut result = realm.start(input, mode, 1_800_000_000_000);
+        while result.is_pending() {
+            if let Some(url) = realm.requested_module() {
+                assert_eq!(url, "https://example.test/modules/ui.mjs");
+                realm.supply_module(url.into(), source.into()).unwrap();
+            }
+            result = realm.resume(1_800_000_000_000);
+            slices += 1;
+        }
+        let Poll::Ready(result) = result else {
+            unreachable!()
+        };
+        result.unwrap()
+    };
+    evaluate(Mode::Browser, "");
+    evaluate(Mode::Base, "https://example.test/modules/site.js");
+    evaluate(
+        Mode::Message,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],[4,3,"main",[["id","mount"]],""]],"https://example.test/",[390,804,true,true,false,"en"],[],17000]"#,
+    );
+    evaluate(Mode::Module, main);
+    evaluate(Mode::Message, "[2]");
+    let first = evaluate(Mode::Value, "__orbita.flush()");
+    assert!(first.contains("Count 41"), "{first}");
+    let snapshot: serde_json::Value = serde_json::from_str(&first).unwrap();
+    let rows = snapshot[0].as_array().unwrap();
+    let key = rows.iter().find(|e| e[2] == "button").unwrap()[0]
+        .as_u64()
+        .unwrap();
+    evaluate(
+        Mode::Message,
+        &alloc::format!(r#"[3,20,null,null,["click",{key},null,null,2,3],null]"#),
+    );
+    let second = evaluate(Mode::Value, "__orbita.flush()");
+    assert!(second.contains("Count 42"), "{second}");
+    assert!(slices < 1024, "{slices} slices");
+}
+
+#[test]
+fn history_events_state_and_url_update_as_one_document() {
+    let mut realm = Realm::new([73; 64]).unwrap();
+    let mut eval = |mode, input: &str| {
+        let mut run = realm.start(input, mode, 1_800_000_000_000);
+        while run.is_pending() {
+            run = realm.resume(1_800_000_000_000);
+        }
+        let Poll::Ready(value) = run else {
+            unreachable!()
+        };
+        value.unwrap()
+    };
+    eval(Mode::Browser, "");
+    eval(
+        Mode::Message,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"https://example.test/",[390,804,true,true,false,"en"],[],17000]"#,
+    );
+    eval(
+        Mode::Script,
+        r##"
+        let events=[];
+        let denied=0;
+        onpopstate=e=>events.push(e.state?.section);
+        onhashchange=e=>events.push(e.newURL);
+        for(const target of ["file:///etc/a","orbita:home","http://example.test/a","https://foreign.test/"]) {
+            try{history.pushState({},"",target);}catch(e){if(e.name==="SecurityError")denied++;}
+        }
+        history.replaceState({section:1},"","/index");
+        const state={section:2};
+        history.pushState(state,"","/photos/?view=list");
+        state.section=20;
+        history.back();
+    "##,
+    );
+    assert_eq!(
+        eval(
+            Mode::Value,
+            "[denied,history.state.section,history.length,location.pathname,location.search].join('|')"
+        ),
+        "4|2|2|/photos/|?view=list"
+    );
+    let msg = eval(Mode::Value, "__orbita.flush()");
+    let batch = super::Change::decode(&msg).unwrap();
+    assert_eq!(batch.routes.len(), 3);
+    assert!(batch.redirect.is_none());
+    let route =
+        serde_json::to_string(&("https://example.test/index", r#"{"section":1}"#, 2, 0, true))
+            .unwrap();
+    let encoded = serde_json::to_string(&(
+        3,
+        18,
+        None::<u16>,
+        None::<u16>,
+        ("navigation", 0, route),
+        None::<u16>,
+    ))
+    .unwrap();
+    eval(Mode::Message, &encoded);
+    eval(Mode::Script, "location.hash='chapter';");
+    assert_eq!(
+        eval(
+            Mode::Value,
+            "[document.URL,history.length,events.join('/')].join('|')"
+        ),
+        "https://example.test/index#chapter|2|1/https://example.test/index#chapter"
+    );
+}

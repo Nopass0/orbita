@@ -1,0 +1,637 @@
+//! Catalog, permission summary and explicit approval controls. All text
+//! coming from an APK is bounded plain text, never markup or a shell path.
+use super::*;
+
+fn text_line(ui: &mut Ui, rect: Rect, font: &TextStyle, value: &str, color: Color, align: f32) {
+    let text = ui.p.ellipsize(font, value, rect.w.max(1.));
+    ui.p.text_in(rect, font, &text, color, align);
+}
+
+fn symbol(ui: &mut Ui, r: Rect, icon: Icon, tint: Color) {
+    let radius = (r.w * 0.27).min(16.);
+    ui.p.rect(
+        r,
+        radius,
+        Paint::linear(150., tint.fade(0.21), tint.fade(0.07)),
+    );
+    ui.icon_w(icon, r.inset(r.w * 0.22), tint, 1.16);
+}
+
+pub(super) fn tabs(cx: &mut AppCx, r: Rect, android: bool) -> Option<Event> {
+    let t = cx.ui.theme;
+    let s = cx.ui.views.packages;
+    let mut event = None;
+    let n = s.tools.iter().count().min(if r.w < 310. {
+        1
+    } else if r.w < 345. {
+        2
+    } else {
+        3
+    });
+    let width = (r.w - 44. * n as f32 - 12.).clamp(142., 258.);
+    let row = Rect { w: width, ..r };
+    cx.ui.p.rect(row, 15., Paint::Solid(t.stroke_subtle));
+    for (i, tab) in s.tabs.iter().enumerate() {
+        let cell = Rect::new(
+            row.x + 3. + i as f32 * (width - 6.) * 0.5,
+            row.y + 3.,
+            (width - 6.) * 0.5,
+            row.h - 6.,
+        );
+        let label = if tab == 0 { "Orbita" } else { "Android" };
+        let selected = android == (tab == 1);
+        let key = id2(cx.id("package-tab"), tab as u64);
+        let hit = cx.ui.interact(key, cell);
+        let hover = cx.ui.hover_t(key, hit.hovered);
+        let ink = if selected { t.accent_text } else { t.ink_muted };
+        if selected {
+            cx.ui.p.rect(cell, 12., Paint::Solid(s.sheet(t)))
+        } else if hover > 0. {
+            cx.ui
+                .p
+                .rect(cell, 12., Paint::Solid(t.accent.fade(0.09 * hover)))
+        }
+        text_line(cx.ui, cell, &text::TITLE_SM, label, ink, 0.5);
+        if hit.clicked && !selected {
+            event = Some(if tab == 1 {
+                Event::Catalog
+            } else {
+                Event::Native
+            })
+        }
+    }
+    let mut x = r.right() - 44. * n as f32;
+    let compact = s.tools.iter().count() > n;
+    let mut count = 0;
+    for action in s.tools.iter() {
+        if compact && (action == 0 || (n == 1 && action != 2)) {
+            continue;
+        }
+        if count == n {
+            break;
+        }
+        let at = Rect::new(x, r.y, 42., 42.);
+        let icon = match action {
+            0 => Icon::IFolder,
+            1 => Icon::IPalette,
+            _ => Icon::IRestore,
+        };
+        if cx
+            .ui
+            .icon_button(id2(cx.id("package-tools"), action as u64), at, icon, false)
+            .clicked
+        {
+            event = Some(match action {
+                0 => Event::Files,
+                1 => Event::Edit,
+                _ if android => Event::Catalog,
+                _ => Event::RefreshNative,
+            })
+        }
+        x += 44.;
+        count += 1;
+    }
+    event
+}
+
+pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
+    let t = cx.ui.theme;
+    let l = cx.settings.language;
+    let title = match page {
+        Page::Running { label, activity } => {
+            if activity.title().is_empty() {
+                label.as_str()
+            } else {
+                activity.title()
+            }
+        }
+        Page::Review { deleting: true, .. } => l.text("Удаление", "Remove app"),
+        Page::Review {
+            installed: true, ..
+        } => l.text("Приложение", "Installed app"),
+        Page::Failed(_) => l.text("Проверка APK", "APK review"),
+        _ => l.text("Установка", "Installation"),
+    };
+    let back = cx.ui.icon_button(
+        cx.id("android-back"),
+        Rect { w: 42., ..r },
+        Icon::IChevL,
+        false,
+    );
+    let mark = Rect::new(r.right() - 111., r.center().y - 15., 111., 30.);
+    cx.ui.p.rect(mark, 15., Paint::Solid(t.accent.fade(0.10)));
+    cx.ui.icon_w(
+        Icon::IShield,
+        Rect::new(mark.x + 12., mark.y + 6., 18., 18.),
+        t.accent_text,
+        1.16,
+    );
+    text_line(
+        cx.ui,
+        Rect::new(mark.x + 36., mark.y, 75., mark.h),
+        &text::LABEL_MD,
+        "Android",
+        t.accent_text,
+        0.,
+    );
+    text_line(
+        cx.ui,
+        Rect::new(r.x + 47., r.y, r.w - 164., r.h),
+        &text::TITLE_MD,
+        title,
+        t.ink,
+        0.,
+    );
+    back.clicked
+}
+
+pub(super) fn loading(cx: &mut AppCx, r: Rect) {
+    let t = cx.ui.theme;
+    let l = cx.settings.language;
+    cx.ui.activity(
+        r.center_box(32., 32.).translate(Vec2::new(0., -20.)),
+        t.accent,
+    );
+    let line = Rect::new(r.x, r.center().y + 12., r.w, 28.);
+    text_line(
+        cx.ui,
+        line,
+        &text::LABEL_MD,
+        l.text("Проверяем APK…", "Checking APK…"),
+        t.ink_muted,
+        0.5,
+    );
+}
+
+pub(super) fn failure(cx: &mut AppCx, r: Rect, e: Error) -> Option<Event> {
+    let t = cx.ui.theme;
+    let l = cx.settings.language;
+    let card = r.center_box(r.w.min(450.), r.h.min(250.));
+    cx.ui.p.rect(
+        card,
+        cx.ui.views.packages.radius,
+        Paint::Solid(cx.ui.views.packages.sheet(t)),
+    );
+    symbol(
+        cx.ui,
+        card.center_box(48., 48.).translate(Vec2::new(0., -69.)),
+        Icon::IInfo,
+        t.danger,
+    );
+    let heading = Rect::new(card.x + 12., card.center().y - 32., card.w - 24., 28.);
+    text_line(
+        cx.ui,
+        heading,
+        &text::TITLE_MD,
+        l.text("Действие недоступно", "Action unavailable"),
+        t.ink,
+        0.5,
+    );
+    text_line(
+        cx.ui,
+        heading.translate(Vec2::new(0., 30.)),
+        &text::BODY_MD,
+        e.describe(l == Language::Russian),
+        t.ink_muted,
+        0.5,
+    );
+    let action = card
+        .center_box((card.w - 24.).min(224.), 44.)
+        .translate(Vec2::new(0., 66.));
+    cx.ui
+        .button(
+            cx.id("android-return"),
+            action,
+            l.text("Назад", "Back"),
+            ButtonKind::Neutral,
+            ButtonSize::Md,
+            None,
+        )
+        .clicked
+        .then_some(Event::Back)
+}
+
+pub(super) fn list(
+    cx: &mut AppCx,
+    r: Rect,
+    entries: &[Entry],
+    scroll: &mut f32,
+    selected: &mut Option<usize>,
+) -> Option<Event> {
+    let t = cx.ui.theme;
+    let s = cx.ui.views.packages;
+    let l = cx.settings.language;
+    if entries.is_empty() {
+        symbol(
+            cx.ui,
+            r.center_box(66., 66.).translate(Vec2::new(0., -84.)),
+            Icon::IArchive,
+            t.accent_text,
+        );
+        let title = Rect::new(r.x, r.center().y - 36., r.w, 32.);
+        text_line(
+            cx.ui,
+            title,
+            &text::TITLE_MD,
+            l.text("Приложения Android", "Android apps"),
+            t.ink,
+            0.5,
+        );
+        text_line(
+            cx.ui,
+            title.translate(Vec2::new(0., 32.)),
+            &text::BODY_MD,
+            l.text("Откройте файл APK в Проводнике", "Open an APK in Files"),
+            t.ink_muted,
+            0.5,
+        );
+        let button = r
+            .center_box(r.w.min(212.), 46.)
+            .translate(Vec2::new(0., 75.));
+        return cx
+            .ui
+            .button(
+                cx.id("android-files"),
+                button,
+                l.text("Загрузки", "Downloads"),
+                ButtonKind::Primary,
+                ButtonSize::Md,
+                Some(Icon::IFolder),
+            )
+            .clicked
+            .then_some(Event::Files);
+    }
+    let groups = if entries.first()?.installed != entries.last()?.installed {
+        2.
+    } else {
+        1.
+    };
+    if cx.focused && cx.ui.input.mods == Default::default() {
+        let up = cx.ui.input.pressed(Key::Up);
+        let down = cx.ui.input.pressed(Key::Down);
+        if up || down {
+            let last = entries.len() - 1;
+            let i = match (*selected, up) {
+                (None, true) => last,
+                (None, false) => 0,
+                (Some(i), true) => i.saturating_sub(1),
+                (Some(i), false) => (i + 1).min(last),
+            };
+            let group = if entries[i].installed { 1. } else { groups };
+            let top = group * 43. + i as f32 * (s.row + s.gap);
+            *scroll = (*scroll).min(top).max(top + s.row - r.h);
+            *selected = Some(i)
+        }
+        if cx.ui.input.pressed(Key::Enter)
+            && let Some(item) = selected.and_then(|i| entries.get(i))
+        {
+            return Some(Event::Select(item.path.clone()));
+        }
+    }
+    let offset = cx.ui.scroll(
+        cx.id("android-catalog"),
+        r,
+        groups * 43. + entries.len() as f32 * (s.row + s.gap),
+        scroll,
+    );
+    let mut y = r.y - offset;
+    let mut previous = None;
+    let mut event = None;
+    for (index, entry) in entries.iter().enumerate() {
+        if previous != Some(entry.installed) {
+            let label = if entry.installed {
+                l.text("Установлены в этом профиле", "Installed in this profile")
+            } else {
+                l.text("Файлы APK", "APK files")
+            };
+            text_line(
+                cx.ui,
+                Rect::new(r.x + 4., y, r.w - 16., 39.),
+                &text::TITLE_SM,
+                label,
+                t.ink_muted,
+                0.,
+            );
+            previous = Some(entry.installed);
+            y += 43.;
+        }
+        let row = Rect::new(r.x, y, r.w - 10., s.row);
+        y += s.row + s.gap;
+        if row.intersect(&r).is_empty() {
+            continue;
+        }
+        let key = id2(cx.id("android-item"), index as u64);
+        let hit = cx.ui.interact(key, row);
+        let hover = cx.ui.hover_t(key, hit.hovered || *selected == Some(index));
+        cx.ui.p.rect(
+            row,
+            s.radius,
+            Paint::Solid(s.sheet(t).mix(t.accent, hover * 0.10)),
+        );
+        let side = (s.row - 16.).min(s.icon);
+        let at = Rect::new(row.x + 11., row.center().y - side / 2., side, side);
+        symbol(
+            cx.ui,
+            at,
+            if entry.installed {
+                Icon::IPhone
+            } else {
+                Icon::IArchive
+            },
+            if entry.installed {
+                t.success
+            } else {
+                t.accent_text
+            },
+        );
+        let first = Rect::new(
+            at.right() + 12.,
+            row.center().y - 21.,
+            row.right() - at.right() - 51.,
+            22.,
+        );
+        text_line(cx.ui, first, &text::TITLE_SM, &entry.name, t.ink, 0.);
+        let hint = if entry.installed {
+            l.text("Открыть или удалить", "Open or remove")
+        } else {
+            entry.path.as_str()
+        };
+        text_line(
+            cx.ui,
+            first.translate(Vec2::new(0., 21.)),
+            &text::BODY_SM,
+            hint,
+            t.ink_muted,
+            0.,
+        );
+        cx.ui.icon(
+            Icon::IChevR,
+            Rect::new(row.right() - 30., row.center().y - 10., 20., 20.),
+            t.ink_muted,
+        );
+        if hit.clicked {
+            event = Some(Event::Select(entry.path.clone()))
+        }
+    }
+    event
+}
+
+pub(super) fn review(
+    cx: &mut AppCx,
+    r: Rect,
+    package: &Package,
+    installed: bool,
+    deleting: bool,
+    scroll: &mut f32,
+    sequence: u64,
+) -> Option<Event> {
+    let t = cx.ui.theme;
+    let s = cx.ui.views.packages;
+    let l = cx.settings.language;
+    let info = package.info();
+    let unsupported = package.compatible().err();
+    let controls = Rect::new(r.x, r.bottom() - s.control, r.w, s.control);
+    let note = Rect::new(r.x, controls.y - 67., r.w, 58.);
+    let content = Rect::new(r.x, r.y, r.w, (note.y - r.y - s.gap).max(1.));
+    let count = info.permissions.len();
+    let n = s.facts.iter().count() + count;
+    let h = s.icon + 34. + s.gap + s.fact * n as f32 + 18.;
+    let offset = cx.ui.scroll(cx.id("android-sheet"), content, h, scroll);
+    cx.ui.push_clip(content, 0.);
+    let width = content.w - if h > content.h { 12. } else { 0. };
+    let card = Rect::new(r.x, r.y - offset, width, s.icon + 34.);
+    cx.ui.p.rect(
+        card,
+        s.radius,
+        Paint::linear(125., s.sheet(t).mix(t.accent, 0.09), s.sheet(t)),
+    );
+    let mark = Rect::new(card.x + 15., card.y + 17., s.icon, s.icon);
+    symbol(cx.ui, mark, Icon::IArchive, t.accent_text);
+    let title = Rect::new(
+        mark.right() + 13.,
+        card.center().y - 26.,
+        card.right() - mark.right() - 26.,
+        28.,
+    );
+    text_line(cx.ui, title, &text::TITLE_MD, &info.label, t.ink, 0.);
+    text_line(
+        cx.ui,
+        title.translate(Vec2::new(0., 25.)),
+        &text::BODY_SM,
+        &info.id,
+        t.ink_muted,
+        0.,
+    );
+    let panel = Rect::new(
+        card.x,
+        card.bottom() + s.gap,
+        width,
+        s.fact * n as f32 + 16.,
+    );
+    cx.ui.p.rect(panel, s.radius, Paint::Solid(s.sheet(t)));
+    let mut row = Rect::new(panel.x + 14., panel.y + 8., panel.w - 28., s.fact);
+    let level = |v: Option<u32>| v.map_or_else(|| String::from("—"), |n| format!("{n}"));
+    let mut permissions = 0;
+    for fact in s.facts.iter() {
+        let (key, value) = match fact {
+            0 => (
+                l.text("Версия", "Version"),
+                format!(
+                    "{} · {}",
+                    info.version,
+                    crate::system::format_size(package.size() as u64)
+                ),
+            ),
+            1 => (
+                "Android API",
+                format!("{} → {}", level(info.min_sdk), level(info.target_sdk)),
+            ),
+            2 => (
+                "DEX / ABI",
+                format!(
+                    "{} · {}",
+                    info.dex_files,
+                    if info.abis.is_empty() {
+                        String::from("Dalvik")
+                    } else {
+                        info.abis.join(", ")
+                    }
+                ),
+            ),
+            3 => (
+                "Activity",
+                String::from(
+                    info.launcher
+                        .as_deref()
+                        .and_then(|v| v.rsplit('.').next())
+                        .unwrap_or("—"),
+                ),
+            ),
+            _ => {
+                permissions = count;
+                (
+                    l.text("Разрешения", "Permissions"),
+                    if count == 0 {
+                        String::from(l.text("Нет", "None"))
+                    } else {
+                        format!("{} · {count}", l.text("Запрошено", "Requested"))
+                    },
+                )
+            }
+        };
+        let key_width = (row.w * 0.44).min(156.);
+        text_line(
+            cx.ui,
+            Rect {
+                w: key_width,
+                ..row
+            },
+            &text::BODY_SM,
+            key,
+            t.ink_muted,
+            0.,
+        );
+        text_line(
+            cx.ui,
+            Rect::new(row.x + key_width + 4., row.y, row.w - key_width - 4., row.h),
+            &text::LABEL_MD,
+            &value,
+            t.ink,
+            1.,
+        );
+        row.y += s.fact;
+        for permission in info.permissions.iter().take(permissions) {
+            if !row.intersect(&content).is_empty() {
+                let label = permission
+                    .strip_prefix("android.permission.")
+                    .unwrap_or(permission);
+                text_line(cx.ui, row, &text::MONO_SM, label, t.ink_muted, 0.);
+            }
+            row.y += s.fact;
+        }
+        permissions = 0;
+    }
+    cx.ui.pop_clip();
+
+    let (label, sub, ink) = if deleting {
+        (
+            l.text("Удалить приложение?", "Remove application?"),
+            l.text(
+                "Удалится локальная копия APK",
+                "The local APK copy will be deleted",
+            ),
+            t.danger,
+        )
+    } else if let Some(e) = unsupported {
+        (
+            l.text("Запуск недоступен", "Cannot run"),
+            e.describe(l == Language::Russian),
+            t.danger,
+        )
+    } else {
+        (
+            l.text("Подпись не проверена", "Signature unverified"),
+            l.text("Без доступа к файлам и сети", "No file or network access"),
+            t.ink,
+        )
+    };
+    let icon = Rect::new(note.x + 3., note.center().y - 13., 26., 26.);
+    cx.ui.icon_w(Icon::IShield, icon, ink, 1.1);
+    let label_box = Rect::new(icon.right() + 10., note.center().y - 22., note.w - 40., 22.);
+    text_line(cx.ui, label_box, &text::TITLE_SM, label, ink, 0.);
+    text_line(
+        cx.ui,
+        label_box.translate(Vec2::new(0., 21.)),
+        &text::BODY_SM,
+        sub,
+        t.ink_muted,
+        0.,
+    );
+
+    let trash = installed && !deleting;
+    let primary = deleting || unsupported.is_none();
+    let gap = 8.;
+    let back_width = if primary {
+        (controls.w * 0.31).clamp(70., 145.)
+    } else if trash {
+        controls.w - 48. - gap
+    } else {
+        controls.w
+    };
+    let mut x = controls.x;
+    let mut event = None;
+    for action in s.review.iter() {
+        match action {
+            0 => {
+                let button = Rect {
+                    x,
+                    w: back_width,
+                    ..controls
+                };
+                if cx
+                    .ui
+                    .button(
+                        id2(cx.id("apk-cancel"), sequence),
+                        button,
+                        l.text("Назад", "Back"),
+                        ButtonKind::Neutral,
+                        ButtonSize::Md,
+                        None,
+                    )
+                    .clicked
+                {
+                    event = Some(Event::Back)
+                }
+                x += button.w + gap;
+            }
+            1 if trash => {
+                let button = Rect {
+                    x,
+                    w: 48.,
+                    ..controls
+                };
+                if cx
+                    .ui
+                    .icon_button(
+                        id2(cx.id("apk-remove"), sequence),
+                        button,
+                        Icon::ITrash,
+                        true,
+                    )
+                    .clicked
+                {
+                    event = Some(Event::Remove)
+                }
+                x += button.w + gap;
+            }
+            2 if primary => {
+                let w = controls.w - back_width - gap - if trash { 48. + gap } else { 0. };
+                let button = Rect { x, w, ..controls };
+                let (kind, label) = if deleting {
+                    (ButtonKind::Danger, l.text("Удалить", "Remove"))
+                } else if installed {
+                    (ButtonKind::Primary, l.text("Открыть", "Open"))
+                } else {
+                    (ButtonKind::Primary, l.text("Установить", "Install"))
+                };
+                if cx
+                    .ui
+                    .button(
+                        id2(cx.id("apk-confirm"), sequence),
+                        button,
+                        label,
+                        kind,
+                        ButtonSize::Md,
+                        None,
+                    )
+                    .clicked
+                {
+                    event = Some(Event::Confirm)
+                }
+                x += w + gap;
+            }
+            _ => {}
+        }
+    }
+    event
+}

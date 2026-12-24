@@ -34,6 +34,12 @@ pub const STEP: u64 = 4_000_000;
 // tightly than DOM processing, which is proportional to the node count.
 const SCRIPT_FUEL: u64 = 512_000_000;
 const DOM_FUEL: u64 = 2_048_000_000;
+// Parsing a minified module also consumes Wasm fuel before the first JS
+// opcode runs. Allow a size-dependent extension, shared by all imports
+// inside the 1,024-slice page batch. In particular a large module graph
+// does not receive a fresh allowance on any suspension or nested import.
+const PARSE_FUEL_PER_BYTE: u64 = 16_000;
+const COMPILED_FUEL: u64 = 4_096_000_000;
 
 /// A pending call cannot be replaced. Fatal errors permanently retire the
 /// affected realm, avoiding a second call into a partially unwound C stack.
@@ -143,6 +149,7 @@ fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
     linker.func_wrap(wasi, "clock_time_get", clock)?;
     linker.func_wrap(wasi, "random_get", random)?;
     linker.func_wrap("orbita", "resolve", modules::resolve)?;
+    linker.func_wrap("orbita", "url", modules::url)?;
     linker.func_wrap("orbita", "request", modules::request)?;
     linker.func_wrap("orbita", "receive", modules::receive)?;
     Ok(linker)
@@ -179,6 +186,7 @@ pub struct Realm {
     size: TypedFunc<(), i32>,
     pending: Option<Pending>,
     remaining: u64,
+    parse_left: u64,
     stopped: bool,
 }
 
@@ -231,8 +239,17 @@ impl Realm {
             size,
             pending: None,
             remaining: 0,
+            parse_left: 0,
             stopped: false,
         })
+    }
+
+    fn allow_source(&mut self, n: usize) {
+        let extra = self
+            .parse_left
+            .min((n.saturating_sub(4096) as u64).saturating_mul(PARSE_FUEL_PER_BYTE));
+        self.parse_left -= extra;
+        self.remaining += extra;
     }
 
     /// Whether [Self::resume] can continue the current evaluation.
@@ -264,6 +281,11 @@ impl Realm {
             Mode::Script | Mode::Module => SCRIPT_FUEL,
             _ => DOM_FUEL,
         };
+        self.parse_left = match mode {
+            Mode::Script | Mode::Module => COMPILED_FUEL - SCRIPT_FUEL,
+            _ => 0,
+        };
+        self.allow_source(text.len());
         self.step(Some((text.len() as i32, mode as i32)), unix_ms)
     }
 

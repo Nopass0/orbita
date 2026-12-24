@@ -72,6 +72,12 @@ impl Desktop {
             if let App::Video(video) = &mut w.app {
                 video.suspend(true);
             }
+            if let App::Photos(photos) = &mut w.app {
+                photos.suspend_camera();
+            }
+            if let App::Browser(browser) = &mut w.app {
+                browser.freeze_media();
+            }
         }
         self.ui.anims.mark_active();
     }

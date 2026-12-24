@@ -233,6 +233,7 @@ impl BrowserApp {
             tab.visited.clear();
             tab.history = vec![tab.url().into()];
             tab.current = 0;
+            tab.routes.reset(0, false);
             tab.confirm_clear = false;
         }
     }

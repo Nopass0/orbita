@@ -15,6 +15,8 @@ mod mp4;
 pub use embedded::Embedded;
 mod pcm;
 mod scrub;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod ts;
 pub use pcm::AudioTrack;
 mod view;
 mod worker;

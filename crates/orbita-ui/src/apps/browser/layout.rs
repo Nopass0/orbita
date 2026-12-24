@@ -437,6 +437,87 @@ mod tests {
     }
 
     #[test]
+    fn unmodified_pico_container_grid_controls_and_color_modes() {
+        const PICO: &str =
+            include_str!("../../../../../scripts/fixtures/web/vendor/pico-2.1.1/pico.min.css");
+        let html = alloc::format!(
+            r#"<style>{PICO}</style><main class=container id=wrap>
+            <h1 id=title>Forecast</h1><div class=grid>
+            <article id=today>Today</article>
+            <article id=later>Tomorrow</article>
+            </div><button id=toggle>Change city</button></main>"#
+        );
+        let mut doc = Document::html(&html, true).unwrap();
+        let mut fonts = Fonts::new();
+        for (width, dark) in [(390., true), (900., false), (1300., true)] {
+            let mut layout = Layout::default();
+            doc.prepare(super::super::css::Viewport {
+                width,
+                dark,
+                ..Default::default()
+            })
+            .unwrap();
+            layout.reflow(&doc, &mut fonts, width, 100).unwrap();
+            let wrap = by_id(&doc, &layout, "wrap");
+            let today = by_id(&doc, &layout, "today");
+            let later = by_id(&doc, &layout, "later");
+            let button = by_id(&doc, &layout, "toggle");
+            let em = if width < 768. {
+                16.
+            } else if width < 1280. {
+                18.
+            } else {
+                20.
+            };
+            let expected = if width < 768. {
+                390.
+            } else if width < 1280. {
+                700.
+            } else {
+                1200.
+            };
+            assert!(
+                (wrap.w - expected).abs() < 0.1 && (wrap.x * 2. + wrap.w - width).abs() < 0.1,
+                "width {width}: {wrap:?}"
+            );
+            assert!(
+                button.y >= later.bottom() && button.w > 100. && button.h >= 2. * em,
+                "button {button:?}; later {later:?}"
+            );
+            let heading = doc
+                .boxes
+                .iter()
+                .find(|e| doc.tree.nodes[e.node].get("id") == "title")
+                .unwrap();
+            assert_eq!(heading.ink.text.size, 2. * em);
+            let root = doc.boxes.first().unwrap();
+            let Some(Paint::Solid(bg)) = root.decor.fill else {
+                panic!("page background missing")
+            };
+            assert!(
+                (bg.r - if dark { 19. / 255. } else { 1. }).abs() < 0.001,
+                "dark {dark}: {bg:?}"
+            );
+            if width < 768. {
+                assert!(
+                    later.y >= today.bottom() && today.x == later.x,
+                    "{today:?} {later:?}"
+                );
+                assert!(
+                    (today.w - (width - 2. * em)).abs() < 0.1,
+                    "mobile card {today:?}"
+                );
+            } else {
+                assert!(
+                    (today.w * 2. + em - expected).abs() < 0.1,
+                    "desktop cards {today:?} {later:?}"
+                );
+                assert!(today.y == later.y && (later.x - today.right() - em).abs() < 0.1);
+            }
+        }
+    }
+
+    #[test]
     fn intrinsic_image_height_and_following_paragraph_reflow_together() {
         let mut d = Document::html(
             "<body style='margin:0'><img id=img src='/a.png'><div id=caption>Caption</div>",

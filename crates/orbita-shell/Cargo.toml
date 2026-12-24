@@ -6,5 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+orbita-apk = { path = "../orbita-apk", features = ["storage"] }
+orbita-jvm = { path = "../orbita-jvm", features = ["storage"] }
 orbita-core = { path = "../orbita-core" }
 orbita-fs = { path = "../orbita-fs" }

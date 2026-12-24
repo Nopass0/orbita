@@ -40,6 +40,7 @@ struct Broker {
     routes: BTreeMap<u64, String>,
     requests: Vec<String>,
     cancelled: Vec<String>,
+    posts: Vec<orbita_web::Post>,
     deny_random: bool,
     busy: usize,
     workers: usize,
@@ -77,9 +78,18 @@ impl SystemPort for Broker {
         assert!(url.starts_with("https://example.test/"));
         self.queue(url)
     }
+    fn http_post(&mut self, url: &str, page: &str, body: orbita_web::Post) -> Result<u64, String> {
+        assert_eq!(page, BASE);
+        assert!(url.starts_with("https://example.test/"));
+        self.posts.push(body);
+        self.queue(url)
+    }
     fn http_poll(&mut self, ticket: u64) -> Result<HttpProgress, String> {
         let url = self.routes.remove(&ticket).expect("duplicate poll");
         let (mime,body)=match url.strip_prefix("https://example.test").unwrap(){
+            "/post?target=here"=>("text/html",b"<title>Submitted</title>" as &[u8]),
+            "/api/json"=>("application/json",br#"{"answer":42}"# as &[u8]),
+            "/api/form"=>("text/plain",b"done" as &[u8]),
             "/garden.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/garden.js") as &[u8]),
             "/preact.mjs"=>("application/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/preact-11.3.0/preact.mjs") as &[u8]),
             "/garden.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/garden.css") as &[u8]),
@@ -217,14 +227,24 @@ fn button(t: &Tab, ui: &Ui, tag: &str) -> Rect {
         .iter()
         .position(|b| t.document.tree.nodes[b.node].get("id") == tag)
         .unwrap();
-    let offset = if ui.touch && ui.views.browser.bottom {
-        0.
+    let design = ui.views.browser;
+    let screen = ui.screen();
+    let phone = ui.touch || screen.w < 430.;
+    let h = if phone {
+        design.phone_height
     } else {
-        ui.views.browser.height
+        design.height
     };
-    t.layout.boxes[index]
-        .bounds
-        .translate(Vec2::new(0., offset))
+    let area = if phone && design.bottom {
+        screen.split_bottom(h).0
+    } else {
+        screen.split_top(h).1
+    };
+    let pane = t.page_viewport(area, design);
+    t.motion
+        .project(index)
+        .apply(t.layout.boxes[index].bounds)
+        .translate(Vec2::new(pane.x, pane.y - t.scroll))
 }
 fn click(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32, point: Vec2) {
     frame(t, sys, ui, width, Some(point), true);
@@ -271,6 +291,15 @@ fn real_script_css_media_frame_click_fetch_and_cancelable_form() {
             .contains("Measured")
     );
     assert_eq!(tab.url(), BASE);
+    tab.apply_preferences(profile::Preferences {
+        images: false,
+        css: false,
+        ..tab.prefs
+    });
+    drain(&mut tab, &mut sys);
+    assert!(tab.resources.surfaces.is_empty() && tab.document.styles.is_empty());
+    assert_eq!(tab.document.title, "Complete");
+    assert!(tab.session.enabled);
     frame(&mut tab, &mut sys, &mut ui, 920, None, false);
     let save = button(&tab, &ui, "save");
     click(&mut tab, &mut sys, &mut ui, 920, save.center());
@@ -423,6 +452,8 @@ fn module_graph_resolves_against_script_urls_and_yields_to_network() {
     assert_eq!(sys.requests[3], "https://example.test/other");
     assert_eq!(tab.document.title, "rest");
     assert_eq!(tab.session.errors, 2);
+    tab.cancel(&mut sys);
+    typed_fetch_and_xhr_bodies();
 }
 
 #[test]
@@ -458,4 +489,155 @@ fn preact_component_runs_module_render_click_state_update_and_submit_on_phone() 
     assert_eq!(tab.url(), "https://example.test/record?sample=64");
     assert_eq!(tab.document.title, "Saved");
     assert_eq!(sys.requests.len(), 10);
+}
+
+#[test]
+fn submitted_body_never_enters_addresses_or_replays_on_reload() {
+    let mut tab = start(
+        r#"<form action="/post?target=here" method="post">
+        <input name=q value="a | b & c">
+        <button id=go>Submit</button></form>"#,
+    );
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    frame(&mut tab, &mut sys, &mut ui, 900, None, false);
+    let b = button(&tab, &ui, "go");
+    click(&mut tab, &mut sys, &mut ui, 900, b.center());
+    drain(&mut tab, &mut sys);
+    assert_eq!(sys.posts.len(), 1);
+    assert_eq!(sys.posts[0].bytes(), b"q=a+%7C+b+%26+c");
+    assert_eq!(tab.url(), "https://example.test/post?target=here");
+    assert_eq!(tab.document.title, "Submitted");
+    assert_eq!(tab.address.text, tab.url());
+    assert_eq!(tab.history.len(), 2);
+    tab.load(&mut sys);
+    drain(&mut tab, &mut sys);
+    assert_eq!(sys.requests.len(), 2);
+    assert_eq!(sys.posts.len(), 1);
+}
+
+fn typed_fetch_and_xhr_bodies() {
+    let mut tab = start(
+        r#"
+        <script>
+        (async()=>{
+            let denied=0;
+            const url=new URL("./data?unit=C",location.href);
+            url.searchParams.set("sensor","A B");
+            url.hash='#current';
+            if(url.href!=="https://example.test/data?unit=C&sensor=A+B#current") throw Error(url.href);
+            const controller=new AbortController();
+            const ignored=fetch("/cancel",{signal:controller.signal});
+            controller.abort();
+            try {await ignored;}catch(error){if(error.name==="AbortError") denied++;}
+            for(const args of [
+                ["https://elsewhere.test/blocked",{method:"POST",body:"secret"}],
+                ["/api/json",{method:"POST",headers:{"Content-Length":"3"},body:"a"}],
+                ["/api/json",{method:"POST",headers:{"Content-Type":"text/html"},body:"b"}],
+                ["/api/json",{method:"DELETE"}]
+            ]){try{await fetch(...args);}catch(_){denied++;}}
+            const req=new Request("/api/json",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:"orbit"})});
+            const {answer}=await (await fetch(req)).json();
+            const xhr=new XMLHttpRequest();
+            xhr.onload=()=>{document.title=[denied,answer,xhr.status,xhr.responseText].join("/")};
+            xhr.open("POST","/api/form");
+            xhr.send(new URLSearchParams({q:"a b"}));
+        })();
+        </script>"#,
+    );
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(
+        sys.requests,
+        [
+            "https://example.test/api/json",
+            "https://example.test/api/form"
+        ]
+    );
+    assert_eq!(tab.document.title, "5/42/200/done");
+    assert_eq!(sys.posts.len(), 2);
+    assert_eq!(sys.posts[0].bytes(), br#"{"name":"orbit"}"#);
+    assert_eq!(sys.posts[0].content_type(), "application/json");
+    assert_eq!(sys.posts[1].bytes(), b"q=a+b");
+    tab.apply_preferences(profile::Preferences {
+        css: false,
+        ..tab.prefs
+    });
+    drain(&mut tab, &mut sys);
+    tab.apply_preferences(profile::Preferences {
+        images: false,
+        css: true,
+        ..tab.prefs
+    });
+    drain(&mut tab, &mut sys);
+    assert_eq!(
+        sys.posts.len(),
+        2,
+        "rendering preferences replayed an outgoing body"
+    );
+    assert_eq!(tab.document.title, "5/42/200/done");
+    tab.apply_preferences(profile::Preferences {
+        scripts: false,
+        ..tab.prefs
+    });
+    drain(&mut tab, &mut sys);
+    assert!(!tab.session.enabled);
+    assert_eq!(sys.posts.len(), 2);
+}
+
+#[test]
+fn turning_off_script_and_image_loads_revokes_only_their_tickets() {
+    let mut sys = Broker::default();
+    let mut tab = start(HTML);
+    assert!(tab.poll(&mut sys));
+    assert_eq!(sys.routes.len(), 2);
+    tab.apply_preferences(profile::Preferences {
+        scripts: false,
+        images: false,
+        ..tab.prefs
+    });
+    drain(&mut tab, &mut sys);
+    assert_eq!(sys.cancelled, ["https://example.test/script.js"]);
+    assert_eq!(sys.requests.len(), 2);
+    assert_eq!(tab.document.styles.len(), 1);
+    assert!(tab.resources.surfaces.is_empty());
+    assert!(!tab.session.enabled);
+}
+
+#[test]
+fn cancelling_fetch_cannot_revoke_a_stylesheet_or_another_tab() {
+    let mut sys = Broker::default();
+    let mut a = start("<link rel=stylesheet href=/style.css>");
+    let mut b = start("<p>Second</p>");
+    let id = a
+        .document
+        .tree
+        .nodes
+        .iter()
+        .find(|n| n.tag == "link")
+        .unwrap()
+        .key;
+    for t in [&mut a, &mut b] {
+        t.resources.fetch(
+            &mut sys,
+            BASE,
+            script::Fetch::Request {
+                id,
+                path: "/answer".into(),
+                body: None,
+            },
+        );
+        t.resources.poll(&mut sys, &mut t.document, BASE);
+    }
+    assert_eq!(sys.routes.len(), 3);
+    a.resources.fetch(&mut sys, BASE, script::Fetch::Abort(id));
+    assert_eq!(sys.cancelled, ["https://example.test/answer"]);
+    assert_eq!(sys.routes.len(), 2);
+    drain(&mut a, &mut sys);
+    drain(&mut b, &mut sys);
+    assert_eq!(a.document.styles.len(), 1);
+    assert!(a.resources.replies.is_empty());
+    assert_eq!(b.resources.replies.len(), 1);
 }

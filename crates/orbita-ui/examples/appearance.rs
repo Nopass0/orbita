@@ -48,6 +48,10 @@ fn main() {
             use orbita_ui::system::SystemPort;
             system.write_file("/home/user/.orbita-developer", b"developer-v1 on\n").unwrap();
         }
+        if matches!(state.strip_prefix("phone-").unwrap_or(&state), "camera" | "camera-grid" | "camera-shot" | "camera-portrait" | "camera-video" | "camera-record") {
+            let photo = include_bytes!("../../../assets/wallpapers/tide-day.jpg");
+            assert!(system.set_camera_input(Some(photo.to_vec())));
+        }
         let mut desktop = Desktop::new(Box::new(system));
         desktop.settings.mode = mode;
         let phone = state == "phone" || state.starts_with("phone-");
@@ -104,6 +108,9 @@ fn main() {
             "settings-monitors" => {desktop.open(AppKind::Settings,Some("display"));}
             "photo" | "photo-info" | "photo-zoom" | "photo-full" | "photo-rotate" => {
                 desktop.open(AppKind::Photos, Some("orbita:photos/tide.jpg"));
+            }
+            "camera" | "camera-grid" | "camera-shot" | "camera-portrait" | "camera-video" | "camera-record" | "camera-offline" => {
+                desktop.open(AppKind::Photos, Some("camera"));
             }
             "photo-grid" => {
                 desktop.open(AppKind::Photos, None);
@@ -369,8 +376,12 @@ fn main() {
                 desktop.frame_without_cursor(&input);
             }
         }
-        if page.starts_with("photo") {
+        if page.starts_with("photo") || page.starts_with("camera") {
             let shortcut = match page {
+                "camera-grid" => Some(Key::Char('g')),
+                "camera-shot" => Some(Key::Space),
+                "camera-portrait" => Some(Key::Char('3')),
+                "camera-video" | "camera-record" => Some(Key::Char('v')),
                 "photo-info" => Some(Key::Char('i')),
                 "photo-zoom" => Some(Key::Char('=')),
                 "photo-full" => Some(Key::F(11)),
@@ -379,6 +390,9 @@ fn main() {
             };
             for i in 0..20 {
                 input.time += 0.1;
+                if page == "camera-record" && i == 5 {
+                    input.keys.push(KeyEvent { key: Key::Space, down:true, mods:input.mods });
+                }
                 if let (0, Some(key)) = (i, shortcut) {
                     input.keys.push(KeyEvent { key, down: true, mods: input.mods });
                 }

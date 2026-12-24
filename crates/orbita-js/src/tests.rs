@@ -195,3 +195,31 @@ fn static_dynamic_and_nested_web_modules_resume_with_no_filesystem() {
     }
     assert_eq!(eval(&mut ctx, "2+2", Mode::Value).unwrap(), "4");
 }
+
+#[test]
+fn url_parsing_has_no_network_authority_and_module_graph_has_one_compile_cap() {
+    let mut ctx = Realm::new([6; SEED_BYTES]).unwrap();
+    eval(&mut ctx, "", Mode::Browser).unwrap();
+    let result = eval(
+        &mut ctx,
+        r#"
+        const u=new URL("../news?sort=top","https://site.test/docs/index.html");
+        u.searchParams.set("q","hello world");
+        [u.href, URL.canParse("file:///private"),typeof __orbitaURL].join("|")
+    "#,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        "https://site.test/news?sort=top&q=hello+world|false|undefined"
+    );
+    assert!(ctx.requested_module().is_none());
+    ctx.remaining = SCRIPT_FUEL;
+    ctx.parse_left = COMPILED_FUEL - SCRIPT_FUEL;
+    for _ in 0..32 {
+        ctx.allow_source(MESSAGE_BYTES);
+    }
+    assert_eq!(ctx.remaining, COMPILED_FUEL);
+    assert_eq!(ctx.parse_left, 0);
+}

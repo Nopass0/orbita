@@ -70,6 +70,7 @@ pub(super) struct Style {
     pub launcher_opacity: f32,
     pub icon_radius: f32,
     pub lens: f32,
+    pub controls: crate::ui::ControlStyle,
     pub icon_fit: f32,
     pub dock_fit: f32,
     pub phone_headroom: f32,
@@ -176,6 +177,7 @@ impl Style {
             center_edit_opacity: 0.86,
             icon_radius: 0.24,
             lens: 0.86,
+            controls: Default::default(),
             icon_fit: 1.,
             dock_fit: 1.,
             phone_headroom: 0.,
@@ -271,6 +273,17 @@ impl Style {
                 "--launcher-opacity" => out.launcher_opacity = pc(65, 100)?,
                 "--wallpaper-duration" => {
                     out.wall_duration = f32::from(number(raw, "ms", 0, 1200).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--control-material" => {
+                    out.controls.liquid = match raw {
+                        "liquid" => true, "plain" => false, _ => return Err(error()),
+                    };
+                    optional += 1;
+                }
+                "--control-transmission" => { out.controls.transmission = pc(0,100)?; optional += 1; }
+                "--control-duration" => {
+                    out.controls.duration = f32::from(number(raw, "ms", 0, 650).ok_or_else(error)?) / 1000.;
                     optional += 1;
                 }
                 "--glass-depth" => { out.lens=pc(0,100)?; optional+=1; }
@@ -790,6 +803,13 @@ mod tests {
         assert_eq!(s.window, [0, 1, 2]);
         assert_eq!(s.quick, [0, 1, 2, 3]);
         assert_eq!(s.style.center_width, 416.);
+        assert!(s.style.controls.liquid);
+        assert!(Skin::parse(HTML, &CSS.replace("--control-material: liquid", "--control-material: plain")).is_ok_and(|s| !s.style.controls.liquid));
+        for edit in ["--control-material: smooth", "--control-duration: 651ms","--control-transmission: 101%"] {
+            let key = edit.split_once(':').unwrap().0;
+            let original = CSS.lines().map(str::trim).find(|l|l.starts_with(key)).unwrap();
+            assert!(Skin::parse(HTML, &CSS.replace(original, &format!("{edit};"))).is_err());
+        }
         assert!(Skin::parse(&HTML.replace("quiet", "exec"), CSS).is_err());
         assert!(Skin::parse(&HTML.replacen("quiet", "sound", 1), CSS).is_ok());
         // The phone already contains sound, a second binding is ambiguous.

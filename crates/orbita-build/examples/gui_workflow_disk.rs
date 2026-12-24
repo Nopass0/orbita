@@ -45,6 +45,35 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-java" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (source, code) in [
+                ("/home/user/sum.class", &include_bytes!("../../orbita-jvm/tests/examples/Sum.class")[..]),
+                ("/home/user/orbit.jar", &include_bytes!("../../orbita-jvm/tests/examples/orbit.jar")[..]),
+            ] {
+                assert!(fs.write_file(&mut image, source, code));
+                assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(code));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "seed-android" | "seed-android-desktop" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let counter = include_bytes!("../../orbita-apk/tests/counter/Counter.apk");
+            let source = if action == "seed-android-desktop" {
+                "/home/user/counter.apk"
+            } else {
+                "/home/user/Загрузки/Counter.apk"
+            };
+            assert!(fs.write_file(&mut image, source, counter));
+            assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(&counter[..]));
+            image.0.sync_all().unwrap();
+        }
         "seed-media" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();

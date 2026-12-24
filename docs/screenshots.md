@@ -1,5 +1,57 @@
 # Галерея Orbita OS
 
+<a id="dec24-motion"></a>
+
+## 24 декабря 2026 года · Касание, съёмка и приложения
+
+| Значок камеры и быстрые настройки | Плашка под пальцем | Выбор оттенка | Сохранённый вид |
+| --- | --- | --- | --- |
+| ![Значок камеры и быстрые настройки](media/orbita-dec24-motion-home.webp) | ![Плашка под пальцем](media/orbita-dec24-motion-tone-contact.webp) | ![Выбор оттенка](media/orbita-dec24-motion-violet.webp) | ![Сохранённый вид](media/orbita-dec24-motion-reboot.webp) |
+
+| Камера в меню ПК | Переключатели и док |
+| --- | --- |
+| ![Камера в меню ПК](media/orbita-dec24-motion-launcher.webp) | ![Переключатели и док](media/orbita-dec24-motion-controls.webp) |
+
+| Видоискатель | Запись клипа | Фото и видео в медиатеке | Ролик HLS в браузере |
+| --- | --- | --- | --- |
+| ![Видоискатель](media/orbita-dec24-motion-camera-live.webp) | ![Запись клипа](media/orbita-dec24-motion-camera-record.webp) | ![Фото и видео в медиатеке](media/orbita-dec24-motion-camera-library.webp) | ![Ролик HLS в браузере](media/orbita-dec24-motion-ts-hls-played.webp) |
+
+| Vue 3 | Выбор маршрута | Назад | Вперёд |
+| --- | --- | --- | --- |
+| ![Vue 3](media/orbita-dec24-motion-vue-web-ready.webp) | ![Выбор маршрута](media/orbita-dec24-motion-vue-web-changed.webp) | ![Назад](media/orbita-dec24-motion-vue-web-back.webp) | ![Вперёд](media/orbita-dec24-motion-vue-web-result.webp) |
+
+| Тот же маршрут на React 19 | Отправка формы |
+| --- | --- |
+| ![Тот же маршрут на React 19](media/orbita-dec24-motion-react-web-changed.webp) | ![Отправка формы](media/orbita-dec24-motion-post-web-result.webp) |
+
+| Сведения об APK | Начальное значение | Нажатие +7 | Нажатие −3 |
+| --- | --- | --- | --- |
+| ![Сведения об APK](media/orbita-dec24-motion-review.webp) | ![Начальное значение](media/orbita-dec24-motion-counter-20.webp) | ![Нажатие +7](media/orbita-dec24-motion-counter-27.webp) | ![Нажатие −3](media/orbita-dec24-motion-counter-24.webp) |
+
+| APK на ПК | Java и проверка вывода на ПК |
+| --- | --- |
+| ![APK на ПК](media/orbita-dec24-motion-desktop-counter-27.webp) | ![Java и проверка вывода на ПК](media/orbita-dec24-motion-java-redirect.webp) |
+
+| Камера закрыта | Java на телефоне |
+| --- | --- |
+| ![Камера закрыта](media/orbita-dec24-motion-camera-hidden.webp) | ![Java на телефоне](media/orbita-dec24-motion-java-jar.webp) |
+
+Все кадры получены через QMP в QEMU 10.0.13 с TCG. Масштаб интерфейса 1×.
+На ПК используется программный рендер и GOP 1920×1080. Снимки страниц
+и окно APK обрезаны до области приложения. Портретные снимки камеры,
+оформления, Java и APK сделаны на VirtIO 2D с экраном 480×1040.
+Мобильные страницы и HLS сняты в профиле 600×1024 внутри GOP 1920×1080.
+Чёрные поля вокруг экрана удалены.
+
+В `scripts/qemu-personalize.py` проверяются удержание, смещение,
+отпускание и запись настроек в OrbitaFS до и после перезапуска.
+`scripts/qemu-camera.py --portrait` проверяет съёмку и остановку
+источника при выходе. Камера эмулируется. Локальный сервер
+`scripts/qemu-web.py` регистрирует запросы и события навигации,
+`scripts/qemu-hls.py --ts` сверяет кадры с FFmpeg и выдачу PCM.
+Для Java и APK использованы [собственные примеры](java.md) и
+[проверки установки, выполнения и удаления](apk.md).
+
 <a id="dec24-glass"></a>
 
 ## 24 декабря 2026 года · Стекло, оформление и вход

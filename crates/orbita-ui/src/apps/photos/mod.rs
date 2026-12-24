@@ -23,6 +23,7 @@ use crate::{
     system::{SystemPort, Thumbnail, ThumbnailRequest, ThumbnailTicket},
 };
 use album::Album;
+pub(in crate::apps) use album::{save_clip, save_exposure};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc};
 use orbita_abi::appearance::Language;
 use zoom::{Pose, Zoom};
@@ -55,8 +56,10 @@ struct Interaction {
 /// One picture window. The library holds small cards. Only the selected
 /// image is kept at full resolution, independently of the folder size.
 pub struct Photos {
+    camera: Option<Box<super::camera::Camera>>,
     album: Album,
     browse: library::Library,
+    reload_after_capture: bool,
     gallery: bool,
     image: Option<Arc<Picture>>,
     cards: BTreeMap<usize, Option<Thumbnail>>,
@@ -87,10 +90,13 @@ impl Photos {
     /// Open a local image or folder. No argument opens a combined library
     /// of pictures, desktop files, downloads and the bundled backgrounds.
     pub fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
-        let (album, gallery) = Album::new(sys, arg);
+        let camera = arg == Some("camera");
+        let (album, gallery) = Album::new(sys, arg.filter(|_| !camera));
         Self {
+            camera: camera.then(Box::default),
             album,
             browse: library::Library::default(),
+            reload_after_capture: false,
             gallery,
             image: None,
             cards: BTreeMap::new(),
@@ -119,6 +125,9 @@ impl Photos {
     }
 
     pub(super) fn title(&self, l: Language) -> String {
+        if self.camera.is_some() {
+            return l.text("Камера", "Camera").into();
+        }
         if self.gallery {
             return AppKind::Photos.title_in(l).into();
         }
@@ -128,10 +137,26 @@ impl Photos {
     }
 
     pub(super) fn selected_path(&self) -> Option<String> {
+        if self.camera.is_some() {
+            return Some(String::from("camera"));
+        }
         if self.gallery {
             return self.album.folder.clone();
         }
         Some(self.album.selected()?.path.clone())
+    }
+
+    pub(crate) fn is_camera(&self) -> bool {
+        self.camera.is_some()
+    }
+
+    pub(crate) fn leave_camera(&mut self) {
+        if self.camera.is_some() && !self.saving() {
+            self.suspend_camera();
+            self.camera = None;
+            self.gallery = true;
+            self.reload_after_capture = true;
+        }
     }
 
     pub(crate) fn in_library(&self) -> bool {
@@ -148,7 +173,16 @@ impl Photos {
             .then(|| picture.clone())
     }
 
+    pub(crate) fn suspend_camera(&mut self) {
+        if let Some(camera) = self.camera.as_mut() {
+            camera.pause();
+        }
+    }
+
     pub(crate) fn saving(&self) -> bool {
+        if self.camera.as_ref().is_some_and(|camera| camera.saving() || camera.recording()) {
+            return true;
+        }
         self.pending
             .as_ref()
             .is_some_and(|p| matches!(p.operation, Operation::Save { .. }))
@@ -251,6 +285,9 @@ impl Photos {
     }
 
     pub(crate) fn service(&mut self, cx: &mut AppCx) {
+        if let Some(camera) = &mut self.camera {
+            return camera.service(cx);
+        }
         if self.needs_image() && self.pending.is_none() {
             self.schedule(Operation::Decode);
         }

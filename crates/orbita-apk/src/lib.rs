@@ -1,0 +1,306 @@
+//! A small, isolated Android application profile for Orbita.
+//!
+//! Inspecting and installing only validate bytes. The caller must explicitly
+//! launch an activity. Its DEX interpreter has no filesystem, network,
+//! process, JNI, system service or privileged callback interface.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+mod activity;
+mod dex;
+mod manifest;
+#[cfg(feature = "storage")]
+pub mod storage;
+
+pub use activity::{Activity, View, Widget};
+
+use alloc::{format, string::String, sync::Arc, vec::Vec};
+use orbita_zip::Archive;
+
+/// Maximum input size before reading an APK into the desktop.
+pub const MAX_APK: usize = orbita_zip::MAX_ARCHIVE;
+/// Installed APKs live under this alias within the current user's home.
+pub const DIRECTORY: &str = "/home/user/Android";
+/// Maximum number of installed packages listed in a profile.
+pub const MAX_INSTALLED: usize = 24;
+
+/// Desktop operations permitted on one reviewed, immutable snapshot.
+/// None of these operations are accessible to Android bytecode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// Store the user-confirmed APK under its canonical ID.
+    Install,
+    /// Check the on-disk copy before launch or removal.
+    Check,
+    /// Delete the explicitly confirmed, unchanged installation.
+    Remove,
+}
+
+/// Failure during bounded input parsing or isolated execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    /// The selected user file or directory is unavailable.
+    Storage,
+    /// A previously reviewed file changed, or an installation already exists.
+    Changed,
+    /// The file exceeds a documented limit.
+    Limit,
+    /// Invalid or unsupported ZIP layout, entry name, flags or method.
+    Archive,
+    /// Invalid stream or file integrity checksum.
+    Integrity,
+    /// Missing or malformed binary Android manifest.
+    Manifest,
+    /// No supported MAIN and LAUNCHER activity.
+    Launcher,
+    /// More than one DEX or no main executable DEX.
+    Multidex,
+    /// The APK includes native shared libraries.
+    Native,
+    /// Malformed or inconsistent DEX or instruction.
+    Dex,
+    /// Unsupported Dalvik version or class features.
+    Version,
+    /// Unsupported Android framework class, method or service.
+    Framework,
+    /// Unimplemented Dalvik instruction.
+    Opcode,
+    /// A type, view hierarchy or state was invalid during execution.
+    State,
+    /// A step, memory or invocation budget was exhausted.
+    Budget,
+}
+
+impl From<orbita_zip::Error> for Error {
+    fn from(value: orbita_zip::Error) -> Self {
+        match value {
+            orbita_zip::Error::Archive => Self::Archive,
+            orbita_zip::Error::Integrity => Self::Integrity,
+            orbita_zip::Error::Limit => Self::Limit,
+        }
+    }
+}
+
+impl Error {
+    /// A short, static diagnostic for a review sheet or shell.
+    pub fn describe(self, russian: bool) -> &'static str {
+        let (ru, en) = match self {
+            Self::Storage => (
+                "Файл недоступен в домашней папке",
+                "File unavailable in this home",
+            ),
+            Self::Changed => (
+                "Пакет уже установлен или изменён",
+                "Package already installed or changed",
+            ),
+            Self::Limit => (
+                "Превышен лимит размера APK или ресурса",
+                "APK or resource exceeds a size limit",
+            ),
+            Self::Archive => ("Неподдерживаемый архив APK", "Unsupported APK archive"),
+            Self::Integrity => ("Не совпала контрольная сумма", "Integrity check failed"),
+            Self::Manifest => (
+                "Проверьте AndroidManifest.xml",
+                "Invalid AndroidManifest.xml",
+            ),
+            Self::Launcher => (
+                "Нет доступной Activity для запуска",
+                "No launchable Activity",
+            ),
+            Self::Multidex => (
+                "Требуется один classes.dex",
+                "Exactly one classes.dex is required",
+            ),
+            Self::Native => (
+                "Нужны нативные библиотеки Android",
+                "Native Android libraries required",
+            ),
+            Self::Dex => ("Некорректный файл DEX", "Malformed DEX"),
+            Self::Version => ("Неподдерживаемый профиль DEX", "Unsupported DEX profile"),
+            Self::Framework => (
+                "Требуется дополнительный API Android",
+                "Additional Android API required",
+            ),
+            Self::Opcode => (
+                "Команда Dalvik не поддерживается",
+                "Unsupported Dalvik instruction",
+            ),
+            Self::State => (
+                "Activity вернула недопустимое состояние",
+                "Invalid Activity state",
+            ),
+            Self::Budget => ("Превышен лимит выполнения", "Execution budget exhausted"),
+        };
+        if russian { ru } else { en }
+    }
+}
+
+type Result<T> = core::result::Result<T, Error>;
+
+/// Exact Java package syntax accepted as a single safe OrbitaFS basename.
+/// OrbitaFS reserves 56 bytes per component, including the ".apk" suffix.
+pub fn valid_id(id: &str) -> bool {
+    id.len() <= 52 && id.contains('.') && id.split('.').all(segment)
+}
+
+/// Return the canonical per-user installation path for a validated package.
+pub fn installed_path(id: &str) -> Option<String> {
+    valid_id(id).then(|| format!("{DIRECTORY}/{id}.apk"))
+}
+
+/// Literal APK path in the current user's home, before inode-level validation.
+pub fn user_apk(path: &str) -> bool {
+    path.len() <= 1024
+        && path.starts_with("/home/user/")
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("apk"))
+        && !path.chars().any(char::is_control)
+        && path.split('/').count() <= 22
+        && path[1..]
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | ".."))
+}
+
+fn segment(s: &str) -> bool {
+    s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+/// Untrusted, bounded manifest data. No permissions are granted. Reading
+/// this metadata never executes bytecode or verifies a publisher identity.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Info {
+    /// Manifest package identifier.
+    pub id: String,
+    /// Literal application label or the package name for resource labels.
+    pub label: String,
+    /// Version name when present as a literal.
+    pub version: String,
+    /// Manifest versionCode.
+    pub version_code: u32,
+    /// Requested minimum Android API level.
+    pub min_sdk: Option<u32>,
+    /// Requested target Android API level.
+    pub target_sdk: Option<u32>,
+    /// Qualified main activity class with the LAUNCHER category.
+    pub launcher: Option<String>,
+    /// Requested permission identifiers. These are informational only.
+    pub permissions: Vec<String>,
+    /// Number of root classes*.dex entries.
+    pub dex_files: usize,
+    /// Names of native ABI directories in the archive.
+    pub abis: Vec<String>,
+    /// A nonstandard Application subclass needs an Android lifecycle.
+    pub custom_application: bool,
+}
+
+impl Info {
+    /// Read only the bounded ZIP directory and binary manifest.
+    pub fn inspect(bytes: &[u8]) -> Result<Self> {
+        Self::read(&Archive::open(bytes)?)
+    }
+
+    fn read(zip: &Archive<'_>) -> Result<Self> {
+        let raw = zip
+            .extract("AndroidManifest.xml", 256 * 1024)?
+            .ok_or(Error::Manifest)?;
+        let mut info = manifest::read(&raw)?;
+        for name in zip.names() {
+            if let Some(index) = name
+                .strip_prefix("classes")
+                .and_then(|s| s.strip_suffix(".dex"))
+                && index.bytes().all(|b| b.is_ascii_digit())
+            {
+                info.dex_files += 1;
+            }
+            if let Some((abi, library)) = name.strip_prefix("lib/").and_then(|s| s.split_once('/'))
+                && library.ends_with(".so")
+                && !info.abis.iter().any(|s| s == abi)
+            {
+                if info.abis.len() >= 16
+                    || abi.len() > 32
+                    || !abi
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return Err(Error::Limit);
+                }
+                info.abis.push(String::from(abi));
+            }
+        }
+        Ok(info)
+    }
+
+    fn load(&self, zip: &Archive<'_>) -> Result<dex::Program> {
+        if !self.abis.is_empty() {
+            return Err(Error::Native);
+        }
+        if self.dex_files != 1 {
+            return Err(Error::Multidex);
+        }
+        if self.custom_application || !valid_id(&self.id) {
+            return Err(Error::Framework);
+        }
+        let class = self.launcher.as_deref().ok_or(Error::Launcher)?;
+        let dex = zip
+            .extract("classes.dex", 4 * 1024 * 1024)?
+            .ok_or(Error::Multidex)?;
+        dex::Program::parse(&dex, class)
+    }
+}
+
+/// A validated snapshot for one human review. The immutable archive, parsed
+/// metadata and program cannot become mismatched when a source file changes.
+pub struct Package {
+    bytes: Arc<Vec<u8>>,
+    info: Info,
+    program: Result<dex::Program>,
+}
+
+impl Package {
+    /// Parse the archive and check supported instructions, without calling
+    /// constructors, activities, event handlers or framework APIs.
+    pub fn inspect(bytes: Vec<u8>) -> Result<Self> {
+        Self::inspect_snapshot(Arc::new(bytes))
+    }
+
+    /// Inspect the same immutable bytes across attempts to queue a worker.
+    pub fn inspect_snapshot(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        let zip = Archive::open(&bytes)?;
+        let info = Info::read(&zip)?;
+        let program = info.load(&zip);
+        Ok(Self {
+            bytes,
+            info,
+            program,
+        })
+    }
+
+    /// Metadata read from this candidate's manifest and ZIP directory.
+    pub fn info(&self) -> &Info {
+        &self.info
+    }
+
+    /// Size of this precise snapshot.
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Static compatibility check. Execution can still fail on invalid
+    /// state, an unsupported runtime value or a resource limit.
+    pub fn compatible(&self) -> Result<()> {
+        self.program.as_ref().map(|_| ()).map_err(|e| *e)
+    }
+
+    /// Execute a fresh Activity constructor and onCreate after the user
+    /// explicitly chooses to launch this package.
+    pub fn launch(self) -> Result<Activity> {
+        Activity::new(self.program?)
+    }
+}
+
+#[cfg(test)]
+mod tests;

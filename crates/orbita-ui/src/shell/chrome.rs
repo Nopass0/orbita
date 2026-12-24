@@ -717,6 +717,7 @@ impl LaunchEntry {
         let english = match self.arg {
             Some("/home/user/Загрузки") => "Downloads",
             Some("network") => "Network",
+            Some("camera") => "Camera",
             Some("desktop") => "Desktop",
             Some("sound") => "Sound",
             Some("display") => "Display",
@@ -727,13 +728,14 @@ impl LaunchEntry {
         let base = language.text(self.title, english);
         match self.arg {
             Some("/home/user/Загрузки") => locale.get("launcher.downloads", base),
+            Some("camera") => locale.get("launcher.camera", base),
             Some(section) => locale.section(section, base),
             None => locale.app(self.kind, language),
         }
     }
 }
 
-pub(super) const LAUNCH: [LaunchEntry; 19] = [
+pub(super) const LAUNCH: [LaunchEntry; 20] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal },
@@ -753,6 +755,7 @@ pub(super) const LAUNCH: [LaunchEntry; 19] = [
     LaunchEntry { title: "Звук", kind: AppKind::Settings, arg: Some("sound"), glyph: Icon::IVolume },
     LaunchEntry { title: "Защита", kind: AppKind::Settings, arg: Some("security"), glyph: Icon::ILock },
     LaunchEntry { title: "Телефон", kind: AppKind::Phone, arg: None, glyph: Icon::IPhone },
+    LaunchEntry { title: "Камера", kind: AppKind::Photos, arg: Some("camera"), glyph: Icon::ICamera },
 ];
 
 pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {

@@ -1,7 +1,7 @@
 //! Decode the entire untrusted reply before publishing any part. Reject
 //! oversized lists and deep JSON before recursive deserialization on an AP.
-use super::super::{dom::Tree, location::LIMIT};
-use super::{Change, Fault};
+use super::super::{dom::Tree, history::Route, location::LIMIT};
+use super::{Change, Fault, Fetch};
 use alloc::{string::String, vec::Vec};
 use serde_json::Value;
 
@@ -90,13 +90,70 @@ impl Change {
             ));
         }
         let mut fetch = Vec::new();
-        for row in list(requests, 16)? {
-            let [id, url] = list(row, 2)? else {
+        // Up to sixteen new operations and cancellations of older requests.
+        let mut admitted = 0;
+        for row in list(requests, 32)? {
+            if let [id] = list(row, 4)? {
+                fetch.push(Fetch::Abort(key(id)?));
+                continue;
+            }
+            admitted += 1;
+            if admitted > 16 {
+                return Err(Fault::Message);
+            }
+            let (id, url, body) = match list(row, 4)? {
+                [id, url] => (id, url, None),
+                [id, url, mime, data] => {
+                    let body = orbita_web::Post::new(
+                        mime.as_str().ok_or(Fault::Message)?,
+                        text(data, orbita_web::POST_LIMIT)?,
+                    )
+                    .ok_or(Fault::Message)?;
+                    (id, url, Some(body))
+                }
+                _ => return Err(Fault::Message),
+            };
+            fetch.push(Fetch::Request {
+                id: key(id)?,
+                path: text(url, LIMIT)?,
+                body,
+            });
+        }
+        let mut routes = Vec::new();
+        let go = if go.is_array() {
+            let [ops, redirect] = list(go, 2)? else {
                 return Err(Fault::Message);
             };
-            fetch.push((key(id)?, text(url, LIMIT)?));
-        }
+            for row in list(ops, 16)? {
+                let route = match list(row, 3)? {
+                    [op, n] if key(op)? == 3 => Route::Traverse(
+                        n.as_i64()
+                            .and_then(|n| i32::try_from(n).ok())
+                            .filter(|n| (-63..=63).contains(n))
+                            .ok_or(Fault::Message)?,
+                    ),
+                    [op, url, state] => {
+                        let op = key(op)?;
+                        if !matches!(op, 0 | 1 | 2 | 4) {
+                            return Err(Fault::Message);
+                        }
+                        Route::State {
+                            target: text(url, LIMIT)?,
+                            json: text(state, 4096)?,
+                            replace: matches!(op, 1 | 4),
+                            anchor: matches!(op, 2 | 4),
+                        }
+                    }
+                    _ => return Err(Fault::Message),
+                };
+                routes.push(route);
+            }
+            redirect
+        } else {
+            go
+        };
         Ok(Self {
+            routes,
             tree,
             values,
             fetch,
@@ -128,6 +185,9 @@ mod tests {
     fn validate_the_whole_batch_including_shape_and_depth() {
         assert!(Change::decode(r#"[null,[[7,"]\"[",false]],[],1,false,null,0,1]"#).is_ok());
         for bad in [
+            r#"[null,[],[[1,"/data","text/plain\r\nHost: other","value"]],1,false,null,0,1]"#,
+            r#"[null,[],[[1,"/data","application/json","value","ignored"]],1,false,null,0,1]"#,
+            r#"[null,[],[[1,"/data","DELETE"]],1,false,null,0,1]"#,
             "[null,[],[],1,false,null,-1,1]",
             "[[],[],[],null,false,null,null,0]",
             "[null,[],[],1,false,null,0,1,0]",

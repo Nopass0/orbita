@@ -61,6 +61,7 @@ impl Photos {
             "albums" => (l.text("Альбомы", "Albums"), IBook),
             "search" => (l.text("Поиск", "Search"), ISearch),
             "options" => (l.text("Параметры", "Options"), ITune),
+            "camera" => (l.text("Камера", "Camera"), ICamera),
             "new-album" => (l.text("Новый альбом", "New album"), IPlus),
             "remove-album" => (l.text("Удалить альбом", "Remove album"), ITrash),
             "source" => (l.text("По папкам", "By folder"), IFolder),
@@ -380,6 +381,11 @@ impl Photos {
                 cx.ui.show_keyboard = cx.ui.touch;
             }
             "options" => self.option_menu(cx, Vec2::new(area.x, area.bottom() + 4.)),
+            "camera" if !self.saving() => {
+                self.clear_query(cx);
+                self.pending = None;
+                self.camera = Some(alloc::boxed::Box::default());
+            }
             "new-album" => self.begin_album(cx, None),
             "remove-album" => {
                 if let Scope::Album(name) = &self.album.scope {
@@ -454,6 +460,10 @@ impl Photos {
         let stride = self.browse.columns.max(1);
         use Key::*;
         let move_to = match (ev.mods.ctrl, ev.key) {
+            (false, Char('c')) => {
+                self.library_action(cx, "camera", area);
+                None
+            }
             (true, Char('f')) => {
                 self.library_action(cx, "search", area);
                 None

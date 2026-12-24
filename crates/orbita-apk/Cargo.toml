@@ -1,0 +1,20 @@
+[package]
+name = "orbita-apk"
+description = "Bounded APK inspection and isolated Dalvik activity execution for Orbita"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+storage = ["dep:orbita-fs"]
+
+[dependencies]
+adler2 = { version = "2", default-features = false }
+orbita-zip = { path = "../orbita-zip" }
+# The DEX header requires SHA-1 as a file integrity checksum.
+sha1 = { version = "0.10.6", default-features = false, features = ["force-soft"] }
+orbita-fs = { path = "../orbita-fs", optional = true }
+
+[dev-dependencies]
+crc32fast = { version = "1.5", default-features = false }

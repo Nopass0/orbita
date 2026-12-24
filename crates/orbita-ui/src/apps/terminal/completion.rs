@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 use crate::{input::{FrameInput, Key}, system::{SystemPort, join_path}, ui::TextEdit};
 
 const DESKTOP_COMMANDS: &[&str] = &[
-    "account", "lock", "passwd", "id", "whoami", "su",
+    "account", "android", "java", "lock", "passwd", "id", "whoami", "su",
     "accent", "anim", "blur", "glass", "edit", "exit", "fps", "layout", "locale", "nano", "notify",
     "battery", "sim", "airplane", "call", "display", "brightness", "center", "developer", "open", "theme", "vim", "vsync", "wallpaper", "cursor", "dnd", "dock", "icon", "icons",
     "alerts", "scale", "launcher", "night", "panel", "play", "rate", "timezone", "ui",

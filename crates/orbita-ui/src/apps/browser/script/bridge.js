@@ -16,7 +16,16 @@ function initialize(rows,url,view,rects,stamp) {
         if (!text) {
             el.localName=tag;
             el.tagName=name;
-            el.namespaceURI="http://www.w3.org/1999/xhtml";
+            if(tag==="svg" || parent.namespaceURI===svgNS && parent.localName!=="foreignobject") {
+                Object.setPrototypeOf(el,SVGElement.prototype);
+                el.namespaceURI=svgNS;
+            }else if(tag==="math" || parent.namespaceURI===mathNS){
+                Object.setPrototypeOf(el,MathMLElement.prototype);
+                el.namespaceURI=mathNS;
+            }else if(tag==="iframe"){
+                Object.setPrototypeOf(el,HTMLIFrameElement.prototype);
+                el.namespaceURI="http://www.w3.org/1999/xhtml";
+            }else el.namespaceURI="http://www.w3.org/1999/xhtml";
             el._attrs=new Map(row[3]);
             const id=el._attrs.get("id");
             if (id && !(id in win)) Object.defineProperty(win,id,{value:el,writable:true,configurable:true});
@@ -42,6 +51,10 @@ function ready() {
     win.dispatchEvent(new Event("load"));
 }
 function input([type,key,value,checked,x,y,submitter]) {
+    if(type==="navigation") {
+        receiveRoute(value);
+        return;
+    }
     const el=handles.get(key);
     if (!el) { prevented=true; return; }
     if (value!==null) el._value=value;
@@ -85,7 +98,9 @@ function flush() {
     const rows=dirty ? flatten() : null;
     const deadlines=Array.from(timers.values(),t=>t.at);
     const delay=deadlines.length ? Math.max(0,Math.ceil(Math.min(...deadlines)-now)) : null;
-    const message=stringify([rows,Array.from(fields.values()),requests,delay,prevented,nextLocation,focus,errors]);
+    const destination=routes.length?[routes,nextLocation]:nextLocation;
+    const message=stringify([rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors]);
+    routes.length=0;
     requests.length=0;
     fields.clear();
     focus=nextLocation=null;

@@ -158,3 +158,35 @@ fn schema_rejects_unregistered_keys_and_retains_state_on_live_reload() {
     assert_eq!(terminal(&d).sessions.len(), 2);
     assert_eq!(terminal(&d).input.text, "draft");
 }
+
+
+#[test]
+fn java_in_terminal_uses_the_current_tab_and_preserves_shell_redirection() {
+    let mut d = desktop();
+    let jar = include_bytes!("../../../../orbita-jvm/tests/examples/orbit.jar");
+    d.sys.write_file("/home/user/orbit.jar", jar).unwrap();
+    command(&mut d, "java -jar orbit.jar 20");
+    press(&mut d, None, "", false, false);
+    assert!(terminal(&d).lines.iter().any(|line| line.text == "F(20) = 6765"));
+    command(&mut d, "java -jar orbit.jar 12 > answer");
+    assert_eq!(d.sys.read_file("/home/user/answer").unwrap(), b"F(12) = 144\n");
+    command(&mut d, "java -jar orbit.jar bad");
+    press(&mut d, None, "", false, false);
+    assert!(terminal(&d).lines.iter().any(|line| line.tone == Tone::Error));
+}
+
+#[test]
+fn java_ctrl_c_cancels_the_originating_tab_before_worker_dispatch() {
+    let mut d = desktop();
+    let jar = include_bytes!("../../../../orbita-jvm/tests/examples/orbit.jar");
+    d.sys.write_file("/home/user/orbit.jar", jar).unwrap();
+    {
+        let App::Terminal(t) = &mut d.windows[0].app else { panic!() };
+        assert!(t.begin_java(d.sys.as_mut(), d.settings.language, "java -jar orbit.jar 20"));
+        assert!(t.java.is_some());
+    }
+    shortcut(&mut d, Key::Char('c'));
+    assert!(terminal(&d).java.is_none());
+    assert!(!terminal(&d).lines.iter().any(|line| line.text == "F(20) = 6765"));
+    assert_eq!(d.sys.exec("echo $?").lines, ["130"]);
+}
