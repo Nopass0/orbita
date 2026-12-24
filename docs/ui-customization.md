@@ -21,16 +21,40 @@
 | [Оболочка](../assets/shell/v1/) | `layout.html`, `style.css` | `ui shell reload` | `ui shell reset` |
 | [Настройки](../assets/settings/v1/) | `settings.html`, `settings.css` | `ui settings reload` | `ui settings reset` |
 | [Проводник](../assets/apps/files/v1/) | `files.html`, `files.css` | `ui files reload` | `ui files reset` |
+| [Калькулятор](../assets/apps/calculator/v1/) | `calculator.html`, `calculator.css` | `ui calculator reload` | `ui calculator reset` |
+
+В «Настройки → Оформление → Вид приложения» выберите приложение
+и нажмите «Править HTML и CSS». В окне приложения этот пункт есть
+также в меню «Вид» верхней панели. «Вернуть исходный вид» сбрасывает
+оформление только выбранного приложения.
 
 Копии шаблонов находятся в `/system/ui/shell/v1/`,
-`/system/ui/settings/v1/` и `/system/ui/apps/files/v1/`. Экспорт создаёт только недостающие файлы.
+`/system/ui/settings/v1/` и `/system/ui/apps/<приложение>/v1/`. Экспорт создаёт только недостающие файлы.
 Для сброса активного оформления достаточно команды `reset`. Содержимое
 черновиков сохраняется. Последние рабочие пары лежат отдельно в
-`.active-v1`, `.settings-v1` и `.files-v1`. При запуске проверяются длина, контрольная
+`.active-v1`, `.settings-v1` или `.<приложение>-v1`. При запуске проверяются длина, контрольная
 сумма, кодировка и сама схема. Если снимок повреждён, используется
 встроенный шаблон. Для восстановления после выключения нужен диск
 OrbitaFS. Настройка [нативных окон OV01](desktop-runtime.md) через
 `ui edit` и `ui reload` работает отдельно.
+
+<a id="calculator-layout"></a>
+
+### Клавиатура калькулятора
+
+Команда `ui calculator edit` открывает два файла. В HTML секции
+`calculator-standard` и `calculator-science` задают порядок 24 и 40
+кнопок. Поменяйте местами элементы `percent` и `entry`. Обе кнопки
+сохранят свои действия. В `calculator-tools` можно убрать `copy`,
+а в `calculator-history` оставить только `close`.
+
+В CSS свойство `--key-radius` скругляет кнопки, `--digit-size`
+меняет размер цифр, `--operator-fill` задаёт долю акцентного цвета.
+Для телефона есть отдельные размеры с префиксом `--phone-`.
+Значение `manual` у `--history-pane` отключает автоматическое
+открытие истории в широком окне. Ctrl+H доступно при любом оформлении.
+История, память и выражение принадлежат Rust-приложению и сохраняются
+при смене стиля.
 
 ### Схема v1
 

@@ -225,6 +225,24 @@ impl Parser<'_> {
             b"acos" => from_rad(libm::acos(value)),
             b"atan" => from_rad(libm::atan(value)),
             b"sqrt" => libm::sqrt(value),
+            b"sqr" => value * value,
+            b"cube" => value * value * value,
+            b"inv" if value == 0.0 => return Err(CalcError::DivisionByZero),
+            b"inv" => 1.0 / value,
+            b"sinh" => libm::sinh(value),
+            b"cosh" => libm::cosh(value),
+            b"tanh" => libm::tanh(value),
+            b"asinh" => libm::asinh(value),
+            b"acosh" => libm::acosh(value),
+            b"atanh" if value.abs() >= 1.0 => return Err(CalcError::Domain),
+            b"atanh" => libm::atanh(value),
+            b"floor" => libm::floor(value),
+            b"ceil" => libm::ceil(value),
+            b"round" => libm::round(value),
+            b"ten" => libm::pow(10., value),
+            b"two" => libm::pow(2., value),
+            b"lb" if value <= 0.0 => return Err(CalcError::Domain),
+            b"lb" => libm::log2(value),
             b"cbrt" => libm::cbrt(value),
             b"ln" | b"log" if value <= 0.0 => return Err(CalcError::Domain),
             b"ln" => libm::log(value),
@@ -303,6 +321,9 @@ mod tests {
     #[test]
     fn arithmetic_precedence_and_functions() {
         for (input, expected) in [
+            ("asinh(sinh(1))+acosh(cosh(3))+atanh(tanh(2))", 6.),
+            ("cube(2)-round(inv(2))+floor(3.5)-ceil(2.2)", 7.),
+            ("ten(2)+two(3)+lb(16)", 112.),
             ("2^3^2", 512.0),
             ("-2^2", -4.0),
             ("(-2)^2", 4.0),
@@ -344,6 +365,10 @@ mod tests {
     fn domain_errors_and_nonfinite_values_never_become_results() {
         use CalcError::*;
         for (input, error) in [
+            ("atanh(-1)", Domain),
+            ("acosh(0)", Domain),
+            ("lb(0)", Domain),
+            ("inv(0)", DivisionByZero),
             ("sqrt(-1)", Domain),
             ("log(0)", Domain),
             ("ln(-1)", Domain),

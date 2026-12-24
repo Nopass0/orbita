@@ -123,6 +123,36 @@ pub const FILES_PHONE: [&str; 5] = [
     "places", "back", "location", "search", "options",
 ];
 
+/// Toolbar actions over the readout.
+pub const CALCULATOR_TOOLS: [&str; 4] = [
+    "mode", "angle", "copy", "history",
+];
+
+/// Memory register operations available on both keyboards.
+pub const CALCULATOR_MEMORY: [&str; 5] = [
+    "clear", "recall", "add", "subtract", "store",
+];
+
+/// Standard keypad including decimal square root.
+pub const CALCULATOR_STANDARD: [&str; 24] = [
+    "percent", "entry", "clear", "erase", "inverse", "square", "root", "divide", "7", "8",
+    "9", "multiply", "4", "5", "6", "minus", "1", "2", "3", "plus", "sign", "0",
+    "decimal", "equals",
+];
+
+/// Scientific keypad. Shift and hyperbolic operate locally in this view.
+pub const CALCULATOR_SCIENCE: [&str; 40] = [
+    "second", "sin", "cos", "tan", "hyperbolic", "pi", "e", "abs", "clear", "erase",
+    "square", "inverse", "root", "percent", "factorial", "power", "open", "close",
+    "entry", "divide", "log", "7", "8", "9", "multiply", "ln", "4", "5", "6", "minus",
+    "exp", "1", "2", "3", "plus", "ten", "sign", "0", "decimal", "equals",
+];
+
+/// History actions for previously completed calculations.
+pub const CALCULATOR_HISTORY: [&str; 4] = [
+    "older", "newer", "clear", "close",
+];
+
 /// Whether `name` is a valid binding for `slot`.
 ///
 /// ```
@@ -146,6 +176,11 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "files-nav" => &FILES_NAV,
         "files-tools" => &FILES_TOOLS,
         "files-phone" => &FILES_PHONE,
+        "calculator-tools" => &CALCULATOR_TOOLS,
+        "calculator-memory" => &CALCULATOR_MEMORY,
+        "calculator-standard" => &CALCULATOR_STANDARD,
+        "calculator-science" => &CALCULATOR_SCIENCE,
+        "calculator-history" => &CALCULATOR_HISTORY,
         _ => return false,
     };
     actions.contains(&name)

@@ -5,8 +5,8 @@
 //! `@125` to a desktop resolution to inspect the scale override. Passing a
 //! portrait resolution uses that size for the phone as well, e.g. `360x800`.
 use orbita_ui::{
-    Desktop, FrameInput, apps::AppKind, gfx::soft::SoftRenderer, system::ShellPort,
-    tokens::ThemeMode,
+    Desktop, FrameInput, Key, KeyEvent, Modifiers, apps::AppKind, gfx::soft::SoftRenderer,
+    system::ShellPort, tokens::ThemeMode,
 };
 use std::{fs, io::BufWriter, path::Path};
 
@@ -68,6 +68,44 @@ fn main() {
         for i in 0..12 {
             input.time = 9. + i as f64 / 12.;
             desktop.frame_without_cursor(&input);
+        }
+        if matches!(
+            page,
+            "calculator-science" | "calculator-history" | "calculator-result"
+        ) {
+            for (key, typed) in [
+                (None, "1250*1.08="),
+                (None, "12.5/4="),
+                (Some('m'), ""),
+                (None, "sin(30)+sqrt(9)="),
+                (Some('h'), ""),
+            ] {
+                if key == Some('m') && page == "calculator-result" {
+                    break;
+                }
+                if key == Some('h') && page != "calculator-history" {
+                    break;
+                }
+                input.time += 0.1;
+                input.text = typed.into();
+                if let Some(c) = key {
+                    input.mods = Modifiers {
+                        ctrl: true,
+                        ..Default::default()
+                    };
+                    input.keys.push(KeyEvent {
+                        key: Key::Char(c),
+                        down: true,
+                        mods: input.mods,
+                    });
+                }
+                desktop.frame_without_cursor(&input);
+                input.text.clear();
+                input.mods = Modifiers::default();
+                input.keys.clear();
+                input.time += 0.5;
+                desktop.frame_without_cursor(&input);
+            }
         }
         let mut renderer = SoftRenderer::new(width, height);
         let mut pixels = vec![0; (width * height) as usize];

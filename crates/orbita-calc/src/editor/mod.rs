@@ -99,7 +99,20 @@ impl Editor {
         if input.len() > EXPRESSION_CAPACITY - self.len {
             return Err(EditError::Full);
         }
-        if !input.bytes().all(|b| {
+        let mut rest = input.as_bytes();
+        while !rest.is_empty() && self.mode == Mode::Decimal {
+            if let Some(tail) = rest.strip_prefix(b"sqrt(")
+                .or_else(|| rest.strip_prefix(b"sqr("))
+                .or_else(|| rest.strip_prefix(b"inv("))
+            {
+                rest = tail;
+            } else if is_expression_byte(rest[0]) {
+                rest = &rest[1..];
+            } else {
+                return Err(EditError::UnsupportedInput);
+            }
+        }
+        if !rest.iter().copied().all(|b| {
             is_expression_byte(b)
                 || self.mode != Mode::Decimal && (b.is_ascii_alphabetic() || matches!(b, b'^' | b'!'))
         }) {

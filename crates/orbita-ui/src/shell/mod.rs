@@ -384,6 +384,9 @@ pub struct Desktop {
     requests: Vec<Request>,
     /// Открытое меню верхней панели (индекс «Файл/Правка/Вид»).
     pub topbar_menu: Option<usize>,
+    // The menu is painted after the app. Deliver one local command on the
+    // next frame only while the very same window still owns the keyboard.
+    menu_key: Option<(u64,char)>,
     welcomed: bool,
     raise: Option<u64>,
     /// Время старта анимации загрузки (`None` — загрузчик завершён).
@@ -496,7 +499,7 @@ impl Desktop {
             stats: Stats::default(),
             start_time: None,
             requests: Vec::new(),
-            topbar_menu: None,
+            topbar_menu: None, menu_key: None,
             welcomed: false,
             raise: None,
             intro_start: None,
@@ -812,6 +815,7 @@ impl Desktop {
         }
 
         self.global_shortcuts();
+        self.deliver_menu_key();
 
         // 1. Обои — статичный кэшируемый пакет.
         // Rebuild a procedural background at most once per theme change.
@@ -1010,9 +1014,31 @@ impl Desktop {
         }
     }
 
+    fn deliver_menu_key(&mut self) {
+        let Some((wid, ch)) = self.menu_key.take() else {return};
+        let Some(i) = self.focused_index() else {return};
+        let win = &self.windows[i];
+        if win.id != wid || win.minimized || win.closing || self.ui.popup.is_some()
+            || self.ui.keys_taken || self.launcher.open || self.center_open
+            || !win.app.edit_keys().contains(&ch) {return;}
+        if !self.ui.input.text.is_empty() || self.ui.input.keys.iter().any(|k|k.down) {
+            self.menu_key = Some((wid,ch));
+            self.ui.anims.mark_active();
+            return;
+        }
+        let mods=crate::input::Modifiers {
+            ctrl:true,
+            shift:ch=='c' && matches!(win.app,App::Terminal(_)),
+            ..Default::default()
+        };
+        self.ui.input.mods=mods;
+        self.ui.input.keys.push(crate::input::KeyEvent {key:Key::Char(ch),mods,down:true});
+    }
+
     fn global_shortcuts(&mut self) {
-        let input = self.ui.input.clone();
-        for k in &input.keys {
+        if !self.ui.input.keys.iter().any(|key|key.down) {return;}
+        let keys = self.ui.input.keys.clone();
+        for k in &keys {
             if !k.down {
                 continue;
             }

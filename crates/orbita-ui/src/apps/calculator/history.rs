@@ -1,6 +1,9 @@
 //! Session-local calculator history and reversible navigation.
 
-use alloc::collections::VecDeque;
+use alloc::{
+    collections::VecDeque,
+    string::{String, ToString},
+};
 use orbita_calc::editor::Editor;
 
 pub(super) const LIMIT: usize = 16;
@@ -9,6 +12,7 @@ pub(super) const LIMIT: usize = 16;
 #[derive(Default)]
 pub(super) struct History {
     entries: VecDeque<Editor>,
+    answers: VecDeque<String>,
     selected: Option<usize>,
     draft: Option<Editor>,
 }
@@ -25,8 +29,27 @@ impl History {
         }
         if self.entries.len() == LIMIT {
             self.entries.pop_front();
+            self.answers.pop_front();
         }
         self.entries.push_back(entry.clone());
+        self.answers.push_back(match entry.value() {
+            Some(Ok(n)) => n.to_string(),
+            _ => String::new(),
+        });
+    }
+
+    pub(super) fn entry(&self, position: usize) -> Option<(&Editor, &str)> {
+        let index = self.entries.len().checked_sub(1)?.checked_sub(position)?;
+        Some((self.entries.get(index)?, self.answers.get(index)?))
+    }
+
+    pub(super) fn select(&mut self, position: usize, current: &Editor) -> Option<Editor> {
+        let index = self.entries.len().checked_sub(1)?.checked_sub(position)?;
+        if self.selected.is_none() {
+            self.draft = Some(current.clone());
+        }
+        self.selected = Some(index);
+        self.entries.get(index).cloned()
     }
 
     /// Returns the number of stored calculations, at most [`LIMIT`].
@@ -36,7 +59,8 @@ impl History {
 
     /// Returns whether an older entry is available for recall.
     pub(super) fn has_older(&self) -> bool {
-        self.selected.map_or(!self.entries.is_empty(), |index| index > 0)
+        self.selected
+            .map_or(!self.entries.is_empty(), |index| index > 0)
     }
 
     /// Returns whether forward navigation can restore a newer entry or the draft.
@@ -80,6 +104,7 @@ impl History {
     }
 
     /// Returns the maximum number of stored calculations (16).
+    #[cfg(test)]
     pub(super) const fn capacity(&self) -> usize {
         LIMIT
     }

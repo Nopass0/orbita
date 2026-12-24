@@ -243,7 +243,7 @@ impl TerminalApp {
                     "shell edit" => requests.push(Request::ShellDesign(super::ShellDesign::Edit)),
                     "shell reload" => requests.push(Request::ShellDesign(super::ShellDesign::Reload)),
                     "shell reset" => requests.push(Request::ShellDesign(super::ShellDesign::Reset)),
-                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
+                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files|calculator edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
                 }
                 return;
             }
@@ -463,7 +463,7 @@ impl TerminalApp {
             let label = cx.settings.language.text("Установка", "Installing");
             cx.ui.p.text(Vec2::new(area.x, track.bottom()+6.), &text::MONO_SM,
                 &format!("{label}  {percent}%    Ctrl+C"), t.term_fg);
-            if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() && cx.ui.input.ctrl('c')
+            if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() && cx.ui.input.ctrl('c') && !cx.ui.input.mods.shift
                 && self.input.anchor == self.input.cursor && self.output_selection.is_none() {
                 cx.requests.push(Request::CancelInstall(cx.wid));
                 cx.ui.keys_taken = true;
@@ -907,6 +907,7 @@ mod tests {
             ("ui files edit", Request::AppDesign(AppKind::Files, Edit)),
             ("ui files reload", Request::AppDesign(AppKind::Files, Reload)),
             ("ui files reset", Request::AppDesign(AppKind::Files, Reset)),
+            ("ui calculator edit", Request::AppDesign(AppKind::Calculator, Edit)) ,
         ] {
             term.run(cmd, &mut sys, &mut settings, &mut requests);
             assert_eq!(requests, [request], "{cmd}");

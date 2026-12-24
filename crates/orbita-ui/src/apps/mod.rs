@@ -178,7 +178,7 @@ impl AppKind {
             AppKind::Editor => (760.0, 520.0),
             AppKind::Monitor => (720.0, 520.0),
             AppKind::Settings => (900.0, 600.0),
-            AppKind::Calculator => (380.0, 400.0),
+            AppKind::Calculator => (384.0, 566.0),
             AppKind::Browser => (900., 620.),
             AppKind::Video => (520., 410.),
             AppKind::Packages => (640., 536.),
@@ -432,6 +432,7 @@ impl App {
                 let d = ui.views.files;
                 Some((d.surface.color(ui.theme), d.side(width, ui.touch, false), d.opacity))
             }
+            App::Calculator(_) => Some((ui.views.calculator.surface.color(ui.theme), 0., 1.)),
             _ => None,
         }
     }
@@ -476,27 +477,65 @@ impl App {
         }
     }
 
-    /// Пункты меню «Файл / Правка / Вид» верхней панели для приложения.
+    /// Default labels for clients requesting the whole menu bar.
     pub fn menus(&self) -> [(&'static str, Vec<crate::ui::MenuItem>); 3] {
+        let names = ["Файл","Правка","Вид"];
+        core::array::from_fn(|n| (names[n],self.menu_items(n,orbita_abi::appearance::Language::Russian)))
+    }
+
+    pub(crate) fn edit_keys(&self) -> &'static [char] {
+        match self {
+            App::Editor(_) => &['c','v','x','a','z','y'],
+            App::Calculator(_) => &['c','v','h','m'],
+            App::Terminal(_) => &['c','v','x','a','l'],
+            App::Browser(_) => &['l','f','j','h','d'],
+            App::Files(_) => &['a','f','l'],
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn menu_items(&self,n:usize,l:orbita_abi::appearance::Language)->Vec<crate::ui::MenuItem> {
         use crate::ui::MenuItem;
-        let file = alloc::vec![
-            MenuItem::new("Новое окно", Some(Icon::IPlus)).kbd("Ctrl N"),
-            MenuItem::new("Открыть проводник", Some(Icon::IFolder)),
-            MenuItem::sep(),
-            MenuItem::new("Закрыть окно", Some(Icon::IClose)).kbd("Ctrl W"),
-        ];
-        let edit = alloc::vec![
-            MenuItem::new("Копировать", Some(Icon::ICopy)).kbd("Ctrl C"),
-            MenuItem::new("Вставить", Some(Icon::IFile)).kbd("Ctrl V"),
-            MenuItem::new("Вырезать", Some(Icon::IScissors)).kbd("Ctrl X"),
-        ];
-        let view = alloc::vec![
-            MenuItem::new("Развернуть", Some(Icon::IMax)).kbd("F11"),
-            MenuItem::new("Свернуть", Some(Icon::IMinus)),
-            MenuItem::sep(),
-            MenuItem::new("Оформление…", Some(Icon::IPalette)),
-        ];
-        [("Файл", file), ("Правка", edit), ("Вид", view)]
+        match n {
+            0 => {
+                let mut file=alloc::vec![
+                    MenuItem::new(l.text("Новое окно","New window"),Some(Icon::IPlus)),
+                    MenuItem::new(l.text("Открыть проводник","Open Files"),Some(Icon::IFolder)),
+                    MenuItem::sep(),
+                    MenuItem::new(l.text("Закрыть окно","Close window"),Some(Icon::IClose)).kbd("Alt F4"),
+                ];
+                if matches!(self, App::Native(_)) {file[0].disabled=true;}
+                file
+            }
+            1 => self.edit_keys().iter().map(|k|match k {
+                'c'=>MenuItem::new(l.text("Копировать","Copy"),Some(Icon::ICopy)).kbd(if matches!(self,App::Terminal(_)){"Ctrl Shift C"}else{"Ctrl C"}),
+                'v'=>MenuItem::new(l.text("Вставить","Paste"),Some(Icon::IFile)).kbd("Ctrl V"),
+                'x'=>MenuItem::new(l.text("Вырезать","Cut"),Some(Icon::IScissors)).kbd("Ctrl X"),
+                'a'=>MenuItem::new(l.text("Выделить всё","Select all"),None).kbd("Ctrl A"),
+                'z'=>MenuItem::new(l.text("Отменить","Undo"),None).kbd("Ctrl Z"),
+                'y'=>MenuItem::new(l.text("Повторить","Redo"),None).kbd("Ctrl Y"),
+                'm'=>MenuItem::new(l.text("Сменить режим","Switch mode"),None).kbd("Ctrl M"),
+                'l' if matches!(self,App::Terminal(_))=>MenuItem::new(l.text("Очистить экран","Clear screen"),None).kbd("Ctrl L"),
+                'l'=>MenuItem::new(l.text("Адрес","Address"),Some(Icon::ILink)).kbd("Ctrl L"),
+                'f'=>MenuItem::new(l.text("Найти","Find"),Some(Icon::ISearch)).kbd("Ctrl F"),
+                'd'=>MenuItem::new(l.text("Закладка","Bookmark"),Some(Icon::IStar)).kbd("Ctrl D"),
+                'j'=>MenuItem::new(l.text("Загрузки","Downloads"),Some(Icon::IDownload)).kbd("Ctrl J"),
+                'h'=>MenuItem::new(l.text("История","History"),Some(Icon::IClock)).kbd("Ctrl H"),
+                _=>unreachable!(),
+            }).collect(),
+            _ => {
+                let mut view=alloc::vec![
+                    MenuItem::new(l.text("Развернуть","Maximize"),Some(Icon::IMax)).kbd("F11"),
+                    MenuItem::new(l.text("Свернуть","Minimize"),Some(Icon::IMinus)),
+                    MenuItem::sep(),
+                    MenuItem::new(l.text("Оформление…","Appearance…"),Some(Icon::IPalette)),
+                ];
+                if crate::shell::skin_views::EDITABLE.contains(&self.kind()) {
+                    view.push(MenuItem::new(l.text("Править HTML и CSS…","Edit HTML and CSS…"),Some(Icon::ICode)));
+                }
+                view
+            }
+        }
     }
 }
 

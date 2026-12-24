@@ -30,6 +30,8 @@ macro_rules! app_views {
             (concat!("/system/ui/apps/", stringify!($name), "/v1/style.css"), $name::PAIR.css),
         )+];
 
+        pub(crate) const EDITABLE: &[AppKind] = &[AppKind::Settings, $( AppKind::$kind, )+];
+
         pub(crate) struct Views {
             $( pub(crate) $name: $schema, )+
         }
@@ -101,6 +103,7 @@ macro_rules! app_views {
 
 app_views! {
     files => (Files, apps::explorer::design::Design),
+    calculator => (Calculator, apps::calculator::design::Design),
 }
 
 #[cfg(all(test, feature = "system"))]

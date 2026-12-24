@@ -90,9 +90,9 @@ impl Part {
             }
             Part::Interface => {
                 if w < 428. {
-                    104.
+                    200.
                 } else {
-                    76.
+                    132.
                 }
             }
         }
@@ -549,36 +549,78 @@ impl SettingsApp {
         }
     }
 
-    fn interface(&self, cx: &mut AppCx, a: Rect) {
+    fn interface(&mut self, cx: &mut AppCx, a: Rect) {
+        use crate::shell::skin_views::EDITABLE;
         let l = cx.settings.language;
         group(cx.ui, a);
+        let mut options = [""; EDITABLE.len()];
+        for (s, &kind) in options.iter_mut().zip(EDITABLE) {
+            *s = kind.title_in(l);
+        }
         let narrow = a.w < 428.;
-        let b = Rect::new(
-            a.right() - if narrow { a.w - 16. } else { 218. },
-            a.bottom() - if narrow { 50. } else { 56. },
-            if narrow { a.w - 32. } else { 202. },
-            38.,
-        );
+        let area = a.inset_xy(16., 12.);
+        let (head, rest) = area.split_top(if narrow { 80. } else { 46. });
+        let (title, choose) = if narrow {
+            head.split_bottom(44.)
+        } else {
+            head.split_right(204.)
+        };
         cx.ui.p.text_in(
-            Rect::new(a.x + 16., a.y, a.w - 32., if narrow { 54. } else { a.h }),
+            title,
             &text::TITLE_SM,
-            l.text("Дизайн настроек", "Settings design"),
+            l.text("Вид приложения", "App layout"),
             cx.ui.theme.ink,
             0.,
         );
-        if cx
+        if let Some(n) = cx
             .ui
-            .button(
-                cx.id("preferences-edit"),
-                b,
-                l.text("Править HTML и CSS", "Edit HTML and CSS"),
-                ButtonKind::Neutral,
-                ButtonSize::Md,
-                Some(Icon::ICode),
-            )
-            .clicked
+            .select(cx.id("layout-target"), choose, &options, self.design_target)
         {
-            cx.requests.push(Request::SettingsDesign(ShellDesign::Edit));
+            self.design_target = n;
+        }
+        let kind = EDITABLE[self.design_target];
+        for (i, (caption, action)) in [
+            (
+                l.text("Править HTML и CSS", "Edit HTML and CSS"),
+                ShellDesign::Edit,
+            ),
+            (
+                l.text("Вернуть исходный вид", "Restore defaults"),
+                ShellDesign::Reset,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let width = (rest.w - 8.) * 0.5;
+            let button = if narrow {
+                Rect::new(rest.x, rest.y + 6. + i as f32 * 48., rest.w, 44.)
+            } else {
+                Rect::new(
+                    rest.x + i as f32 * (width + 8.),
+                    rest.bottom() - 44.,
+                    width,
+                    44.,
+                )
+            };
+            if cx
+                .ui
+                .button(
+                    id2(cx.id("layout-action"), i as u64),
+                    button,
+                    caption,
+                    ButtonKind::Neutral,
+                    ButtonSize::Md,
+                    None,
+                )
+                .clicked
+            {
+                cx.requests.push(if kind == AppKind::Settings {
+                    Request::SettingsDesign(action)
+                } else {
+                    Request::AppDesign(kind, action)
+                });
+            }
         }
     }
 }

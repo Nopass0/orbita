@@ -406,29 +406,36 @@ pub fn topbar(d: &mut Desktop) {
     chip(d, id("tb-app"), r, false);
     d.ui.p.text_in(r, &st_app, app_name, t.ink, 0.5);
     x += w + 2.0;
-    let menus = fi.map(|i| d.windows[i].app.menus());
+    let owner = fi.map(|i| d.windows[i].id).unwrap_or_default();
     let menu_names = [language.text("Файл", "File"), language.text("Правка", "Edit"), language.text("Вид", "View")];
     for (mi, name) in menu_names.iter().enumerate() {
+        if mi == 1 && fi.is_none_or(|i| d.windows[i].app.edit_keys().is_empty()) {continue;}
         let w = d.ui.p.measure(&text::LABEL_MD, name) + 20.0;
         let r = Rect::new(x, cy, w, 30.0);
         if r.right() > rx { break; }
-        let key = id2(id("tb-menu"), mi as u64);
+        let key = id2(id2(id("tb-menu"), owner), mi as u64);
         let open = d.ui.popup_open_for(key);
         let resp = chip(d, key, r, open);
         d.ui.p.text_in(r, &text::LABEL_MD, name, t.ink, 0.5);
         if resp.clicked {
-            let items = match &menus {
-                Some(m) => m[mi].1.clone(),
-                None => alloc::vec![
-                    MenuItem::new("Терминал", Some(Icon::ITerminal)),
-                    MenuItem::new("Проводник", Some(Icon::IFolder)),
-                    MenuItem::new("Настройки", Some(Icon::ITune)),
-                ],
+            let items = if let Some(i) = fi {
+                d.windows[i].app.menu_items(mi, language)
+            } else if mi==2 {
+                alloc::vec![
+                    MenuItem::new(language.text("Оформление…", "Appearance…"),Some(Icon::IPalette)),
+                    MenuItem::new(language.text("Рабочий стол…", "Desktop…"),Some(Icon::ITune)),
+                ]
+            } else {
+                alloc::vec![
+                    MenuItem::new(language.text("Терминал","Terminal"),Some(Icon::ITerminal)),
+                    MenuItem::new(language.text("Проводник","Files"),Some(Icon::IFolder)),
+                    MenuItem::new(language.text("Настройки","Settings"),Some(Icon::ITune)),
+                ]
             };
-            d.ui.open_popup(key, Vec2::new(r.x, TOPBAR_H + 4.0), 220.0, items);
+            d.ui.open_popup(key, Vec2::new(r.x, TOPBAR_H + 4.0), 256.0, items);
         }
         if let Some(choice) = d.ui.take_popup_result(key) {
-            topbar_menu_action(d, mi, choice, menus.is_some());
+            topbar_menu_action(d, mi, choice, fi.is_some());
         }
         x += w + 2.0;
     }
@@ -579,6 +586,10 @@ fn calendar_handles_centuries() {
 fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: bool) {
     let focused = d.focused;
     if !has_window {
+        if menu==2 {
+            d.open(AppKind::Settings,Some(if choice==0 {"appearance"}else{"desktop"}));
+            return;
+        }
         match choice {
             0 => {
                 d.open(AppKind::Terminal, None);
@@ -605,6 +616,25 @@ fn topbar_menu_action(d: &mut Desktop, menu: usize, choice: usize, has_window: b
         (0, 3) => {
             if let Some(f) = focused {
                 d.close(f);
+            }
+        }
+        (1, index) => {
+            if let Some(i)=d.focused_index() {
+                let win=&d.windows[i];
+                if let Some(&ch)=win.app.edit_keys().get(index) {
+                    d.menu_key=Some((win.id,ch));
+                    d.ui.anims.mark_active();
+                }
+            }
+        }
+        (2, 4) => {
+            if let Some(i)=d.focused_index() {
+                let kind=d.windows[i].app.kind();
+                if kind==AppKind::Settings {
+                    d.settings_design(crate::apps::ShellDesign::Edit);
+                }else{
+                    d.app_design(kind,crate::apps::ShellDesign::Edit);
+                }
             }
         }
         (2, 0) => {
@@ -1184,4 +1214,40 @@ pub fn cursor(d: &mut Desktop) {
     d.ui.layer(u32::MAX, Rect::ZERO);
     let theme = d.ui.theme;
     d.ui.p.icon(icon, r, theme.cursor_fill, &theme, 1.0);
+}
+
+#[cfg(all(test, feature="system"))]
+mod action_tests {
+    use super::*;
+    use crate::{FrameInput,system::DemoSystem};
+
+    #[test]
+    fn menu_edit_reaches_only_the_original_focused_window_once() {
+        let mut d=Desktop::new(DemoSystem::boxed());
+        let mut f=FrameInput{width:1024,height:768,scale:1.,..Default::default()};
+        d.frame_without_cursor(&f);
+        d.open(AppKind::Calculator,None);
+        f.time=2.;
+        d.frame_without_cursor(&f);
+        d.ui.clipboard.set_text("2+3").unwrap();
+        topbar_menu_action(&mut d,1,1,true);
+        f.time+=0.1;
+        d.frame_without_cursor(&f);
+        assert!(d.menu_key.is_none());
+        f.time+=0.1;
+        d.frame_without_cursor(&f);
+        d.ui.clipboard.set_text("unchanged").unwrap();
+        topbar_menu_action(&mut d,1,0,true);
+        f.time+=0.1;
+        d.frame_without_cursor(&f);
+        assert_eq!(d.ui.clipboard.text(),"2+3");
+        topbar_menu_action(&mut d,1,0,true);
+        d.ui.clipboard.set_text("another window").unwrap();
+        d.open(AppKind::Calculator,None);
+        d.frame_without_cursor(&f);
+        assert!(d.menu_key.is_none());
+        assert_eq!(d.ui.clipboard.text(),"another window");
+        topbar_menu_action(&mut d,2,4,true);
+        assert!(d.windows.iter().any(|w| w.app.kind()==AppKind::Editor));
+    }
 }
