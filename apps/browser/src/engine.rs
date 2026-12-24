@@ -12,6 +12,7 @@ const WEB_SOURCES: usize = 208;
 const BYTES: usize = 512 * 1024;
 const RESULT: usize = 224 * 1024;
 const TIME: Duration = Duration::from_millis(500);
+const BOOTSTRAP_TIME: Duration = Duration::from_millis(2400);
 
 /// Execution policy for one script. Strict mode is used for the CLI and for
 /// host-side lifecycle code. The two web modes report errors to the page.
@@ -25,6 +26,8 @@ pub(crate) enum Mode {
     Document,
     /// Run document tasks with a native microtask checkpoint between tasks.
     Tasks,
+    /// Host-only marker between installing the DOM and the first page script.
+    BeginPage,
 }
 
 /// Source and origin label, copied into the engine for the current turn.
@@ -64,6 +67,7 @@ type Resolve = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -
 type Loader<'a> = dyn FnMut(Option<&str>, &str) -> Option<String> + 'a;
 struct Turn<'a> {
     deadline: Instant,
+    page_time: Option<Duration>,
     loader: Option<&'a mut Loader<'a>>,
     result: Option<CString>,
 }
@@ -77,18 +81,35 @@ unsafe extern "C" {
         count: usize,
         output: *mut u8,
         capacity: usize,
-        expired: unsafe extern "C" fn(*const c_void) -> i32,
+        expired: unsafe extern "C" fn(*mut c_void, i32) -> i32,
         turn: *mut c_void,
         resolve: Option<Resolve>,
         parse: Option<Resolve>,
+        random: Option<unsafe extern "C" fn(*mut c_void, *mut u8, usize) -> i32>,
     ) -> usize;
 }
 
-unsafe extern "C" fn expired(opaque: *const c_void) -> i32 {
+impl Turn<'_> {
+    fn expired(&mut self, now: Instant, begin_page: bool) -> bool {
+        if now >= self.deadline {
+            return true;
+        }
+        if begin_page {
+            // A page cannot replenish its allowance by scheduling more work.
+            let Some(limit) = self.page_time.take().and_then(|t| now.checked_add(t)) else {
+                return true;
+            };
+            self.deadline = limit;
+        }
+        false
+    }
+}
+
+unsafe extern "C" fn expired(opaque: *mut c_void, begin_page: i32) -> i32 {
     // SAFETY: all callbacks run synchronously on this thread, never during
     // evaluation of a different callback or after the C entry point returns.
-    let turn = unsafe { &*opaque.cast::<Turn<'_>>() };
-    i32::from(Instant::now() >= turn.deadline)
+    let turn = unsafe { &mut *opaque.cast::<Turn<'_>>() };
+    i32::from(turn.expired(Instant::now(), begin_page != 0))
 }
 
 unsafe extern "C" fn resolve(
@@ -136,6 +157,16 @@ unsafe extern "C" fn resolve(
     turn.result
         .as_ref()
         .map_or(std::ptr::null(), |s| s.as_ptr())
+}
+
+unsafe extern "C" fn web_random(opaque: *mut c_void, out: *mut u8, size: usize) -> i32 {
+    if out.is_null() || size > 65536 || unsafe { expired(opaque, 0) } != 0 {
+        return 0;
+    }
+    // SAFETY: fill_random_view supplies a private zeroed scratch buffer.
+    // The synchronous provider cannot re-enter JS or retain this address.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(out, size) };
+    i32::from(getrandom::fill(bytes).is_ok())
 }
 
 unsafe extern "C" fn parse(
@@ -221,13 +252,14 @@ impl Realm {
             && scripts.iter().any(|s| {
                 matches!(s.mode, Mode::Module | Mode::Classic) && s.code.len() > 1024 * 1024
             });
-        let deadline = Instant::now().checked_add(if large_bundle {
+        let bootstrap = web && scripts.iter().any(|s| matches!(s.mode, Mode::BeginPage));
+        let page_time = if large_bundle {
             Duration::from_millis(2400)
         } else if initial_large_page {
             Duration::from_millis(1200)
         } else {
             TIME
-        })?;
+        };
         let maximum = if web { WEB_SOURCES } else { SOURCES };
         if scripts.len() > maximum || result.is_empty() {
             return None;
@@ -250,7 +282,12 @@ impl Realm {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(capacity).ok()?;
         let mut turn = Turn {
-            deadline,
+            deadline: Instant::now().checked_add(if bootstrap {
+                BOOTSTRAP_TIME
+            } else {
+                page_time
+            })?,
+            page_time: bootstrap.then_some(page_time),
             loader,
             result: None,
         };
@@ -269,6 +306,7 @@ impl Realm {
                 (&raw mut turn).cast(),
                 if web { Some(resolve) } else { None },
                 if web { Some(parse) } else { None },
+                if web { Some(web_random) } else { None },
             )
         };
         if len > capacity {
@@ -310,7 +348,7 @@ mod tests {
 
     #[test]
     fn no_os_loader_network_file_or_process_bindings() {
-        assert_eq!(execute(&[], "['os','std','process','require','fetch','XMLHttpRequest','Deno','WebSocket','readFile','console','Atomics'].every(k => !(k in globalThis))")
+        assert_eq!(execute(&[], "['os','std','process','require','fetch','XMLHttpRequest','Deno','WebSocket','readFile','console','Atomics','crypto','__orbitaRandom'].every(k => !(k in globalThis))")
             .as_deref(),Some("true"));
         assert_eq!(execute(&["import x from './other.js'"], "x"), None);
         assert_eq!(execute(&["throw Error('no')"], "'partial'"), None);
@@ -331,6 +369,82 @@ mod tests {
         };
         assert_eq!(sequence(42), sequence(42));
         assert_ne!(sequence(42), sequence(43));
+    }
+
+    #[test]
+    fn bootstrap_is_bounded_and_cannot_refresh_the_page_watchdog() {
+        let now = Instant::now();
+        let new_turn = || Turn {
+            deadline: now + BOOTSTRAP_TIME,
+            page_time: Some(TIME),
+            loader: None,
+            result: None,
+        };
+        let ready = now + TIME * 2;
+        let mut turn = new_turn();
+        assert!(!turn.expired(ready, true));
+        assert_eq!(turn.deadline, ready + TIME);
+        assert!(!turn.expired(ready + TIME / 2, false));
+        assert!(turn.expired(ready + TIME / 2, true));
+        assert!(turn.expired(ready + TIME, false));
+        assert!(new_turn().expired(now + BOOTSTRAP_TIME, true));
+    }
+
+    #[test]
+    fn crypto_source_failure_never_publishes_a_partial_result() {
+        unsafe extern "C" fn refuse(_: *mut c_void, output: *mut u8, len: usize) -> i32 {
+            // Emulate a provider stopping after one initialized byte.
+            if len > 0 {
+                // SAFETY: fill_random_view supplies a private buffer of len bytes.
+                unsafe { output.write(42) };
+            }
+            0
+        }
+        let realm = Realm::new(3).unwrap();
+        let source = CString::new(concat!(
+            "(()=>{'use strict';",
+            include_str!("../../../crates/orbita-ui/src/apps/browser/script/crypto.js"),
+            r#"
+            class DOMException extends Error { constructor(message,name){super(message);this.name=name;} }
+            installCrypto(globalThis,DOMException,{protocol:'https:',hostname:'example.test'});
+            const a=new Uint8Array(513).fill(99);
+            let failures=0;
+            for(const run of [()=>crypto.getRandomValues(a),()=>crypto.randomUUID()]) {
+                try { run(); } catch(e) { if(e.name==='OperationError') ++failures; }
+            }
+            return failures===2 && a.every(x=>x===99) ? 'ok' : 'failed';
+            })()"#
+        ))
+        .unwrap();
+        let input = RawScript {
+            code: source.as_ptr(),
+            name: c"host-test".as_ptr(),
+            kind: Mode::Strict as u8,
+        };
+        let mut turn = Turn {
+            deadline: Instant::now() + TIME,
+            page_time: None,
+            loader: None,
+            result: None,
+        };
+        let mut output = [0; 16];
+        // SAFETY: as in Realm::evaluate, all buffers and the turn live until
+        // the synchronous call completes. The test exercises both adapters.
+        let size = unsafe {
+            orbita_js_eval(
+                realm.0.as_ptr(),
+                &raw const input,
+                1,
+                output.as_mut_ptr(),
+                output.len(),
+                expired,
+                (&raw mut turn).cast(),
+                None,
+                Some(parse),
+                Some(refuse),
+            )
+        };
+        assert_eq!(output.get(..size), Some(&b"ok"[..]));
     }
 
     #[test]

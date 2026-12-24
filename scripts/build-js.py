@@ -42,7 +42,7 @@ def build(temp: Path) -> None:
     ], cwd=temp, check=True)
     root = ENGINE.parent.parent / "orbita-ui/src/apps/browser/script"
     bootstrap = b"".join((root / (name + ".js")).read_bytes()
-                         for name in ("dom", "elements", "components", "web", "encoding", "responsive", "streams", "browser", "history", "observers", "viewport", "media", "source", "captions", "storage", "shadow", "cssom", "scripts", "bridge"))
+                         for name in ("dom", "elements", "components", "web", "crypto", "encoding", "responsive", "streams", "browser", "history", "observers", "viewport", "media", "source", "captions", "storage", "shadow", "cssom", "scripts", "bridge"))
     compiled = subprocess.run([compiler], input=bootstrap, stdout=subprocess.PIPE,
                               cwd=temp, check=True).stdout
     (temp / "browser.inc").write_text(",".join(map(str, compiled)), encoding="ascii")

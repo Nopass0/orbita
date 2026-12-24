@@ -570,6 +570,87 @@ fn snapshot_reactor_has_fixed_table_no_start_and_only_stack_pointer_mutable() {
     assert_eq!(found, 2);
 }
 
+fn web_crypto_realm(url: &str) -> Realm {
+    let mut ctx = Realm::new([0xa5; SEED_BYTES]).unwrap();
+    assert_eq!(
+        eval(&mut ctx, "typeof crypto", Mode::Value).unwrap(),
+        "undefined"
+    );
+    eval(&mut ctx, "", Mode::Browser).unwrap();
+    assert_eq!(
+        eval(&mut ctx, "typeof __orbitaRandom", Mode::Value).unwrap(),
+        "undefined"
+    );
+    eval(
+        &mut ctx,
+        &alloc::format!(
+            r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"{url}",[480,920,true,true,false,"ru"],[],100]"#
+        ),
+        Mode::Message,
+    )
+    .unwrap();
+    ctx
+}
+
+#[test]
+fn crypto_integer_arrays_and_uuids_in_a_parked_browser_realm() {
+    let mut ctx = web_crypto_realm("https://example.test/");
+    assert_eq!(
+        eval(
+            &mut ctx,
+            include_str!("../../../tests/ports/web-random.js"),
+            Mode::Value
+        )
+        .unwrap(),
+        "ok"
+    );
+    let first = eval(&mut ctx, "crypto.randomUUID()", Mode::Value).unwrap();
+    let mut restored = park_page(ctx, 16).restore().ok().unwrap();
+    assert_ne!(
+        eval(&mut restored, "crypto.randomUUID()", Mode::Value).unwrap(),
+        first
+    );
+    let mut other = web_crypto_realm("https://example.test/");
+    assert_ne!(
+        eval(&mut other, "crypto.randomUUID()", Mode::Value).unwrap(),
+        first
+    );
+}
+
+#[test]
+fn crypto_quota_is_shared_until_the_evaluation_completes() {
+    let mut ctx = web_crypto_realm("http://example.test/");
+    assert_eq!(
+        eval(
+            &mut ctx,
+            r#"(()=>{
+              if(isSecureContext || "randomUUID" in crypto) return "origin";
+              const target=new Uint8Array(65536);
+              for(let n=0;n<16;n++) crypto.getRandomValues(target);
+              try { crypto.getRandomValues(new Uint8Array(1)); } catch (e) { return e.name; }
+              return "unbounded";
+            })()"#,
+            Mode::Value
+        )
+        .unwrap(),
+        "QuotaExceededError"
+    );
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "crypto.getRandomValues(new Int16Array(8)).length",
+            Mode::Value
+        )
+        .unwrap(),
+        "8"
+    );
+    let mut local = web_crypto_realm("http://localhost/");
+    assert_eq!(
+        eval(&mut local, "typeof crypto.randomUUID", Mode::Value).unwrap(),
+        "function"
+    );
+}
+
 #[test]
 fn selectors_follow_element_preorder_and_return_static_results_after_edits() {
     let mut realm = Realm::new([3; SEED_BYTES]).unwrap();

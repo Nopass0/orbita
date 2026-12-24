@@ -3,6 +3,7 @@
 #include "quickjs.h"
 #include <stdlib.h>
 #include <string.h>
+#include "../../../crates/orbita-js/engine/web_random.h"
 
 /* Each realm has a fixed independent memory budget. Segregated free lists
  * and immediate coalescing keep short-lived JS allocations local. */
@@ -104,10 +105,10 @@ static void *resize_memory(JSMallocState *s, void *ptr, size_t size) {
     return next;
 }
 
-typedef int (*Expired)(const void *);
+typedef int (*Expired)(void *, int);
 typedef struct Budget {
     Expired expired;
-    const void *deadline;
+    void *deadline;
     unsigned checks;
     int stopped;
 } Budget;
@@ -115,7 +116,7 @@ typedef struct Budget {
 static int interrupt(JSRuntime *rt, void *opaque) {
     (void)rt;
     Budget *budget = opaque;
-    if (budget->stopped || !budget->checks-- || budget->expired(budget->deadline))
+    if (budget->stopped || !budget->checks-- || budget->expired(budget->deadline, 0))
         budget->stopped = 1;
     return budget->stopped;
 }
@@ -180,7 +181,16 @@ typedef struct Modules {
 typedef struct Parser {
     Resolve parse;
     void *host;
+    WebRandom random;
+    size_t remaining;
 } Parser;
+
+static JSValue web_random(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    Parser *p = JS_GetContextOpaque(ctx);
+    if (!p) return JS_NewInt32(ctx, 2);
+    return fill_random_view(ctx, argc, argv, &p->remaining, p->random, p->host);
+}
 
 /* Drop only the sender's in-realm data after a successful structured copy.
  * There are no external ArrayBuffers or shared memory in document realms. */
@@ -297,7 +307,8 @@ static int checkpoint(JSRuntime *rt, Budget *budget, unsigned *jobs, size_t *res
 /* Scripts are NUL-terminated UTF-8. The final expression follows pending
  * promise jobs. No object or pointer to the Rust host escapes this call. */
 size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
-                      uint8_t *out, size_t limit, Expired expired, void *host, Resolve resolve, Resolve parse) {
+                      uint8_t *out, size_t limit, Expired expired, void *host, Resolve resolve, Resolve parse,
+                      WebRandom random) {
     Budget budget = { expired, host, 12000, 0 };
     Modules modules = { resolve, host, 0 };
     JSRuntime *rt = realm->rt;
@@ -307,7 +318,7 @@ size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
     JS_UpdateStackTop(rt);
     JS_SetInterruptHandler(rt, interrupt, &budget);
     if (resolve) JS_SetModuleLoaderFunc(rt, normalize, load_module, &modules);
-    Parser parser = { parse, host };
+    Parser parser = { parse, host, random, WEB_RANDOM_BUDGET };
     if (parse) {
         JS_SetContextOpaque(ctx, &parser);
         if (!realm->web) {
@@ -320,6 +331,11 @@ size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
                 ok = !JS_IsException(fn) &&
                     JS_SetPropertyStr(ctx, global, "__detachBuffer", fn) >= 0;
             }
+            if (ok) {
+                fn = JS_NewCFunction(ctx, web_random, "__orbitaRandom", 1);
+                ok = !JS_IsException(fn) &&
+                    JS_SetPropertyStr(ctx, global, "__orbitaRandom", fn) >= 0;
+            }
             JS_FreeValue(ctx, global);
             if (!ok) goto done;
             realm->web = 1;
@@ -329,6 +345,15 @@ size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
     for (size_t i = 0; i < count; i++) {
         if (interrupt(rt, &budget)) goto done;
         const Script *script = &scripts[i];
+        if (script->kind == 5) {
+            /* Only the host that constructs the batch can begin page time.
+             * Instruction and microtask counters span both phases. */
+            if (!resolve || i == count - 1 || expired(host, 1)) {
+                budget.stopped = 1;
+                goto done;
+            }
+            continue;
+        }
         if (script->kind == 3) {
             if (!resolve || i == count - 1) goto done;
             JSValue text = JS_NewStringLen(ctx, script->code, strlen(script->code));

@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+getrandom = { version = "0.2.17", features = ["custom"] }
 orbita-web = { path = "../orbita-web" }
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 spin = { workspace = true, features = ["once"] }

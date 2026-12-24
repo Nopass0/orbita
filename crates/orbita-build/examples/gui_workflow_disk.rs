@@ -50,6 +50,22 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-web-crypto" => {
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let page = include_str!("../../../scripts/fixtures/web/crypto.html").replace(
+                "/* WEB_RANDOM_PROBE */",
+                include_str!("../../../tests/ports/web-random.js"),
+            );
+            let file = "/home/user/colors.html";
+            assert!(fs.write_file(&mut image, file, page.as_bytes()));
+            assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(page.as_bytes()));
+            image.0.sync_all().unwrap();
+        }
         "seed-nearby-a" | "seed-nearby-b" => {
             // Separate new volumes. The payload crosses packet, sector and
             // per-frame I/O boundaries. The last packet is deliberately short.

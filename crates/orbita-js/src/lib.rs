@@ -2,7 +2,8 @@
 //! An isolated JavaScript realm per web document, for the native browser.
 //!
 //! Only the pinned QuickJS-NG reactor is loaded as WebAssembly. Scripts enter
-//! it as UTF-8 text and get no host capabilities beyond a clock and one seed.
+//! it as UTF-8 text. In addition to the initial seed and clock, the browser
+//! bootstrap gets bounded random bytes for the Web Crypto integer APIs.
 //! The engine and translated instructions are shared, whereas globals, stack,
 //! entropy and memory are private to a realm. A caller may abandon a realm at
 //! any yield point. Execution cannot outlive its owning tab.
@@ -30,7 +31,7 @@ use zeroize::Zeroize;
 /// Maximum size of one input or output, in UTF-8 bytes.
 pub const MESSAGE_BYTES: usize = 512 * 1024;
 /// Initial randomness requested by QuickJS-NG for its hash keys and Math.random.
-/// A page cannot request arbitrary entropy from the operating system.
+/// Web Crypto never consumes this seed or the state used by Math.random.
 pub const SEED_BYTES: usize = 64;
 /// Default step budget, in Wasmi units. An indivisible Wasm instruction
 /// may request a larger slice, still charged to the same evaluation limit.
@@ -154,6 +155,26 @@ fn random(mut c: Caller<Host>, ptr: i32, n: i32) -> i32 {
     0
 }
 
+// Separate from WASI random_get. Only the embedded browser bootstrap is
+// given this capability. Repeated calls and long requests are also metered
+// in web_random.h before crossing the Wasm boundary.
+fn web_random(mut c: Caller<Host>, ptr: i32, n: i32) -> i32 {
+    if !(1..=65536).contains(&n) {
+        return 0;
+    }
+    let Some(memory) = c.get_export("memory").and_then(|e| e.into_memory()) else {
+        return 0;
+    };
+    let Some(dst) = memory
+        .data_mut(&mut c)
+        .get_mut(ptr as usize..)
+        .and_then(|b| b.get_mut(..n as usize))
+    else {
+        return 0;
+    };
+    i32::from(getrandom::getrandom(dst).is_ok())
+}
+
 fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
     let mut linker = Linker::<Host>::new(engine);
     let wasi = "wasi_snapshot_preview1";
@@ -164,6 +185,7 @@ fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
     linker.func_wrap(wasi, "fd_write", |_: i32, _: i32, _: i32, _: i32| BAD_FD)?;
     linker.func_wrap(wasi, "clock_time_get", clock)?;
     linker.func_wrap(wasi, "random_get", random)?;
+    linker.func_wrap("orbita", "web_random", web_random)?;
     linker.func_wrap("orbita", "resolve", modules::resolve)?;
     linker.func_wrap("orbita", "url", modules::url)?;
     linker.func_wrap("orbita", "style", style::probe)?;
