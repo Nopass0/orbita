@@ -3,6 +3,7 @@
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod ogg;
 mod panel;
+pub(super) use panel::level;
 pub(super) mod tags;
 #[cfg(test)]
 mod tests;

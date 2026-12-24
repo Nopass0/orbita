@@ -2,6 +2,7 @@
 //! are never used to locate payloads. The AP decodes from the preceding
 //! coded key frame, including any hidden reference packets.
 mod ebml;
+pub(super) mod media_source;
 mod tags;
 #[cfg(test)]
 mod tests;
@@ -273,8 +274,21 @@ impl Index {
 }
 
 pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
+    indexed(source, false, None).map(|(movie, _)| movie)
+}
+
+struct Demux<'a> {
+    tracks: Tracks<'a>,
+    scale: u64,
+    duration: Option<f64>,
+    index: Index,
+}
+
+/// Each WebM input owns its own EBML document, TimecodeScale, track
+/// numbers and byte offsets. Keep these independent until both are valid.
+fn demux(source: &[u8]) -> Result<Demux<'_>> {
     let (mut header, mut segment) = (None, None);
-    Element::root(&source).children(16, |e| {
+    Element::root(source).children(16, |e| {
         match e.id {
             0x1a45dfa3 if segment.is_none() => replace(&mut header, tracks::doc(e)?)?,
             0x18538067 if header.is_some() => replace(&mut segment, e)?,
@@ -300,11 +314,66 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
     let tracks = tracks.ok_or(Error::Format)?;
     let mut index = Index::default();
     for c in clusters {
-        index.cluster(&source, &tracks, scale, c)?;
+        index.cluster(source, &tracks, scale, c)?;
+    }
+    Ok(Demux {
+        tracks,
+        scale,
+        duration,
+        index,
+    })
+}
+
+/// A partially published stream does not have the duration of the entire
+/// Segment. Return its first presentation timestamp for MSE eviction.
+/// In a paired stream both documents share one immutable backing store.
+fn indexed(
+    source: Cow<'static, [u8]>,
+    streaming: bool,
+    paired_at: Option<usize>,
+) -> Result<(Movie, u64)> {
+    let split = paired_at.unwrap_or(source.len());
+    let Demux {
+        mut tracks,
+        scale: _tick_ns,
+        duration,
+        mut index,
+    } = demux(source.get(..split).ok_or(Error::Format)?)?;
+    if paired_at.is_some() {
+        let mut other = demux(source.get(split..).ok_or(Error::Format)?)?;
+        if !streaming
+            || tracks.video.is_none()
+            || tracks.audio.is_some()
+            || other.tracks.video.is_some()
+            || other.tracks.audio.is_none()
+        {
+            return Err(Error::Codec);
+        }
+        // Rebase Opus offsets only. Capture times are already in nanoseconds.
+        for (_, range) in &mut other.index.audio {
+            if range.end > source.len() - split || range.start >= range.end {
+                return Err(Error::Format);
+            }
+            range.start += split;
+            range.end += split;
+        }
+        let first = index.first.ok_or(Error::Format)?;
+        let start = other.index.audio.first().ok_or(Error::Format)?.0;
+        // Removal may leave an earlier fragment for decoder pre-roll.
+        // Never hide missing audio at the beginning with a long silence.
+        if start > first.saturating_add(80_000_000) {
+            return Err(Error::Format);
+        }
+        tracks.audio = other.tracks.audio;
+        index.audio = other.index.audio;
+        index.padding = other.index.padding;
     }
     let Some(video) = tracks.video.as_ref() else {
         let audio = index.sound(&source, &tracks).ok_or(Error::Codec)?;
-        return Movie::audio(source, audio, "WebM");
+        if streaming {
+            return Err(Error::Codec);
+        }
+        return Movie::audio(source, audio, "WebM").map(|movie| (movie, 0));
     };
     let n = index.visible.len();
     let last = *index.timeline.last().ok_or(Error::Format)?;
@@ -312,7 +381,7 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
         end as f64 * 1e-9
     } else if let Some(period) = video.period {
         last + period as f64 * 1e-9
-    } else if let Some(total) = duration {
+    } else if let Some(total) = duration.filter(|_| !streaming) {
         total - index.first.unwrap_or(0) as f64 * 1e-9
     } else if n >= 2 {
         last + (last - index.timeline[n - 2])
@@ -320,6 +389,9 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
         return Err(Error::Format);
     };
     let audio = index.sound(&source, &tracks);
+    if paired_at.is_some() && audio.is_none() {
+        return Err(Error::Codec);
+    }
     // Millisecond time bases round the final video timestamp while
     // CodecDelay and DiscardPadding retain exact sample precision.
     // Use that boundary only when the two agree to within one tick.
@@ -327,7 +399,7 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
     let end = match &audio {
         Some(Sound::Opus(track)) => {
             let exact = track.frames() as f64 / 48_000.;
-            if exact > last && (exact - end).abs() <= scale.min(2_000_000) as f64 * 1e-9 {
+            if exact > last && (exact - end).abs() <= _tick_ns.min(2_000_000) as f64 * 1e-9 {
                 exact
             } else {
                 end
@@ -355,18 +427,22 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
         colors: video.colors,
         id: super::decoded::identity(),
     };
-    Ok(Movie {
-        data: Arc::new(source),
-        audio,
-        playable_until: None,
-        audio_only: None,
-        frames: frames.into(),
-        timeline: Some(index.timeline.into()),
-        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-        avc: None,
-        webm: Some(Arc::new(config)),
-        fps,
-        width,
-        height,
-    })
+    let first = index.first.ok_or(Error::Format)?;
+    Ok((
+        Movie {
+            data: Arc::new(source),
+            audio,
+            playable_until: None,
+            audio_only: None,
+            frames: frames.into(),
+            timeline: Some(index.timeline.into()),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            avc: None,
+            webm: Some(Arc::new(config)),
+            fps,
+            width,
+            height,
+        },
+        first,
+    ))
 }

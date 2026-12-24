@@ -9,6 +9,7 @@ pub(in crate::apps) use audio::{layout as channel_layout, sample_rate};
 mod avc;
 mod avi;
 mod captions;
+mod cinema;
 pub(in crate::apps) use captions::{
     CaptionChoice, SubtitleStyle, Track as CaptionTrack, caption_menu, language_label,
 };
@@ -23,7 +24,9 @@ pub(crate) mod hls;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod mp3;
 mod mp4;
-pub(crate) use mp4::media_source::{Append, Fault, MediaSource};
+pub(crate) use mp4::media_source::{Append, Fault};
+mod source;
+pub(crate) use source::MediaSource;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod opus;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -32,7 +35,10 @@ mod webm;
 pub use embedded::Embedded;
 mod opening;
 mod pcm;
+mod playback;
+pub use playback::Playback;
 pub(in crate::apps) mod queue;
+pub(crate) use queue::LibraryQueue;
 mod scrub;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod ts;

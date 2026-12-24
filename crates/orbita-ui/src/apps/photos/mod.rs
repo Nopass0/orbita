@@ -10,7 +10,7 @@ mod loading;
 mod paging;
 mod playback;
 mod rails;
-mod recordings;
+pub(in crate::apps) mod recordings;
 #[cfg(all(test, feature = "system"))]
 mod tests;
 mod tiles;

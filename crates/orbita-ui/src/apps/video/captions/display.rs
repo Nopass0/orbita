@@ -4,7 +4,7 @@ use super::Track;
 use crate::{
     Color,
     geom::{Rect, Vec2},
-    gfx::{Paint, Painter},
+    gfx::{Paint, Painter, Shadow},
     tokens::{TextStyle, text},
     ui::{MenuItem, Ui},
 };
@@ -147,6 +147,17 @@ impl Track {
         seconds: f64,
         style: SubtitleStyle,
     ) {
+        self.paint_tinted(ui, area, seconds, style, None);
+    }
+
+    pub(in crate::apps::video) fn paint_tinted(
+        &self,
+        ui: &mut Ui,
+        area: Rect,
+        seconds: f64,
+        style: SubtitleStyle,
+        tint: Option<Color>,
+    ) {
         let Some(cue) = self.active(seconds) else {
             return;
         };
@@ -218,18 +229,29 @@ impl Track {
         } else {
             d.caption_tone
         };
+        let plain = Color::rgb_hex(0x090a0f);
         let (ink, fill) = match tone {
             1 => (Color::WHITE, Color::BLACK),
             2 => (Color::rgb_hex(0xffec74), Color::BLACK),
             3 => (Color::BLACK, Color::WHITE.fade(d.caption_opacity.max(0.8))),
             _ => (
                 Color::WHITE,
-                Color::rgb_hex(0x090a0f).fade(d.caption_opacity),
+                match tint {
+                    Some(light) => plain.mix(light, 0.30).fade(d.caption_opacity.max(0.8)),
+                    None => plain.fade(d.caption_opacity),
+                },
             ),
         };
         let corner = d.caption_radius.min(h * 0.5);
         ui.p.push_opacity(if tone == 2 { 1. } else { 0.72 + 0.28 * k });
         if tone == 0 && d.glass {
+            if let Some(light) = tint {
+                ui.p.shadow(
+                    plate,
+                    corner,
+                    Shadow::new(0., 1., 11., 1., light.fade(0.37)),
+                );
+            }
             ui.lens(plate, corner, fill);
         } else {
             ui.p.rect(plate, corner, Paint::Solid(fill));

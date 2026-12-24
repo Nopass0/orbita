@@ -5,7 +5,22 @@ from pathlib import Path
 from gui_fixture import actions, arguments, changed, enable_developer, gui, run, touch
 
 
-def exercise(qmp, out, root, verifier, *, avc=False, languages=False):
+def tint_sample(frame, bounds):
+    left, top, right, bottom = bounds
+    width, _, pixels = frame
+    rows = [pixels[(y * width + left) * 3:(y * width + right) * 3]
+            for y in range(top, bottom)]
+    return sum(map(sum, rows)) / (len(rows) * (right - left) * 3)
+
+
+def interior(frame, bounds):
+    left, top, right, bottom = bounds
+    width, _, pixels = frame
+    return b"".join(pixels[(y * width + left) * 3:(y * width + right) * 3]
+                    for y in range(top, bottom))
+
+
+def exercise(qmp, out, root, verifier, *, avc=False, languages=False, ambient=False):
     key, command, capture, persisted = actions(qmp, out, root, verifier, "video")
     serial = root / "serial.log"
     gui["wait_ready"](serial, "software", 240)
@@ -29,6 +44,27 @@ def exercise(qmp, out, root, verifier, *, avc=False, languages=False):
     focus = (804, 428, 1106, 628)
     if changed(first, frame, focus) < 0.24:
         raise RuntimeError("one-second seek did not change the video")
+    if ambient:
+        if not phone:
+            raise RuntimeError("--ambient requires the GOP phone EFI")
+        # The native movie occupies only the middle of the 600x1024 GOP
+        # viewport. Inspect the gap near its top border independently of the
+        # caption plate and the glass transport over the center.
+        matte = (758, 296, 1156, 346)
+        picture = (668, 419, 803, 637)
+        key("a")
+        gui["wait_for_gui_cycles"](serial, 4)
+        black = capture("black")
+        key("a")
+        gui["wait_for_gui_cycles"](serial, 5)
+        lit = capture("ambient")
+        off, on = [tint_sample(f, matte) for f in (black, lit)]
+        if off > 0.5 or on < off + 2.:
+            raise RuntimeError(f"unchanged black or lit matte {off:.2f}/{on:.2f}")
+        if interior(black, picture) != interior(lit, picture):
+            raise RuntimeError("ambient lighting changed pixels inside the movie")
+        print(f"ambient matte mean {on:.2f}, black {off:.2f}, unchanged movie", flush=True)
+        frame = lit
     key("c")
     clean = capture("no-cc")
     captions = (750, 800, 1170, 884) if phone else (785, 601, 1085, 668)
@@ -152,6 +188,8 @@ if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--avc", action="store_true", help="also verify MP4/AVC on SSE2 with Pillow")
     parser.add_argument("--languages", action="store_true", help="switch WebVTT languages and SubRip at a paused timestamp")
+    parser.add_argument("--ambient", action="store_true", help="toggle phone matte light and check the source pixels")
     args = parser.parse_args()
-    run(args, lambda *a: exercise(*a, avc=args.avc, languages=args.languages), seed="seed-media",
+    run(args, lambda *a: exercise(*a, avc=args.avc, languages=args.languages,
+                                  ambient=args.ambient), seed="seed-media",
         devices=("-audiodev", "none,id=sink", "-device", "AC97,audiodev=sink"))

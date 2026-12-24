@@ -25,6 +25,7 @@ pub(super) const CC: u64 = 13;
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub(super) halo: super::cinema::Halo,
     pub(super) queue: super::queue::Queue,
     pub(super) cover: bool,
     pub(super) captions_hidden: bool,
@@ -47,6 +48,7 @@ pub(super) struct Bar {
     phone: bool,
     pub(super) header: bool,
     pub(super) opacity: f32,
+    sidebar: f32,
 }
 
 pub(super) fn timestamp(seconds: f64) -> String {
@@ -78,6 +80,7 @@ impl Bar {
     }
 
     pub(super) fn recording_area(&self, body: Rect) -> Rect {
+        let body = body.split_right(self.sidebar).0;
         let bottom = if self.phone {
             self.buttons_y(body, true) - 49.
         } else {
@@ -153,6 +156,7 @@ impl Bar {
             timeline,
             track,
             phone,
+            sidebar: 0.,
             header: phone && d.header && body.h >= 356.,
             opacity: 1.,
         }
@@ -208,23 +212,38 @@ pub(super) fn save_frame(sys: &mut dyn SystemPort, player: &Player) -> Result<St
 }
 
 struct State {
+    body: Rect,
     lang: Language,
     available: bool,
     muted: bool,
     subtitles: bool,
     audio_only: bool,
+    ambient: bool,
+    ambient_allowed: bool,
     full: bool,
 }
 
 impl State {
-    fn new(cx: &AppCx, p: &Player, subtitles: bool) -> Self {
+    fn new(
+        cx: &AppCx,
+        p: &Player,
+        subtitles: bool,
+        halo: &super::cinema::Halo,
+        body: Rect,
+    ) -> Self {
         let level = cx.settings.mixer.levels[VIDEO];
         Self {
+            body,
             lang: cx.settings.language,
             available: cx.settings.mixer.pcm && p.movie.has_audio(),
             muted: level & 128 != 0 || level == 0,
             subtitles,
             audio_only: p.movie.audio_only.is_some(),
+            ambient: halo.enabled(cx.ui.views.video, cx.ui.look.animations),
+            ambient_allowed: super::cinema::Halo::available(
+                cx.ui.views.video,
+                cx.ui.look.animations,
+            ),
             full: cx.ui.fullscreen == Some(cx.wid),
         }
     }
@@ -298,6 +317,7 @@ impl Controls {
             "mute" if state.muted => (l.text("Включить звук", "Unmute"), IMute, "M"),
             "mute" => (l.text("Выключить звук", "Mute"), IVolume, "M"),
             "info" => (l.text("О видео", "Video info"), IInfo, "I"),
+            "ambient" => (l.text("Подсветка кадра", "Ambient light"), ISun, "A"),
             "style" => (l.text("Дизайн плеера", "Player design"), IPalette, ""),
             _ => (l.text("Ещё", "More"), IMore, ""),
         }
@@ -310,6 +330,7 @@ impl Controls {
             "captions" => state.subtitles && self.captions_ready && !self.captions_hidden,
             "speed" => p.speed != 2,
             "fit" => self.cover,
+            "ambient" => !state.audio_only && state.ambient,
             _ => false,
         }
     }
@@ -318,6 +339,7 @@ impl Controls {
         match action {
             "mute" | "volume" => state.available,
             "captions" => state.subtitles,
+            "ambient" => !state.audio_only && state.ambient_allowed,
             "save" | "fit" => !state.audio_only,
             _ => true,
         }
@@ -339,13 +361,14 @@ impl Controls {
         let l = state.lang;
         match action {
             "play" => p.toggle(),
-            "queue" if self.queue.enabled() => self.queue.menu(cx.ui, scope, rect, l),
+            "queue" if self.queue.enabled() => self.queue.menu(cx.ui, scope, rect, l, state.body),
             "previous" | "next" if self.queue.enabled() => self.queue.skip(p, action == "next"),
             "previous" => p.step(-1),
             "next" => p.step(1),
             "rewind" => p.seek(p.position - 5.),
             "forward" => p.seek(p.position + 5.),
             "loop" => p.repeat = !p.repeat,
+            "ambient" => self.halo.toggle(cx.ui.views.video, cx.ui.look.animations),
             "fit" => self.cover = !self.cover,
             "info" => self.info = !self.info,
             "captions" => self.captions_requested = Some(rect),
@@ -451,7 +474,7 @@ impl Controls {
         let d = cx.ui.views.video;
         let scope = cx.id("video");
         let mut bar = Bar::layout(d, body, cx.ui.touch);
-        let state = State::new(cx, p, subtitles);
+        let state = State::new(cx, p, subtitles, &self.halo, body);
         let slider = id2(scope, 2);
         let dragging = self.scrub.advance(cx.ui, p, body, &bar);
         p.tick(
@@ -498,6 +521,7 @@ impl Controls {
             } else {
                 for (key, name) in [
                     ('m', "mute"),
+                    ('a', "ambient"),
                     ('c', "captions"),
                     ('i', "info"),
                     ('f', "fullscreen"),
@@ -550,6 +574,11 @@ impl Controls {
             Ease::Soft,
         );
         let motion = Vec2::new(0., d.travel * (1. - bar.opacity));
+        if state.audio_only {
+            // Fade the transport in place without moving the artwork.
+            bar.opacity *= 1. - self.queue.visibility(ui.look.animations);
+            bar.sidebar = self.queue.sidebar_space(body, ui);
+        }
         bar.rect = bar.rect.translate(motion);
         bar.track = bar.track.translate(motion);
         bar.timeline = bar.timeline.translate(motion);
@@ -585,12 +614,12 @@ impl Controls {
     ) {
         let d = cx.ui.views.video;
         let scope = cx.id("video");
-        let state = State::new(cx, p, subtitles);
+        let state = State::new(cx, p, subtitles, &self.halo, body);
         let ui = &mut *cx.ui;
         let mut command: Option<(&'static str, Rect)> = None;
         let mut over = false;
         if bar.opacity > 0.001 {
-            let t = if (d.cinema || bar.phone) && !state.audio_only {
+            let t = if (d.cinema || bar.phone) && !state.audio_only || state.audio_only && d.black {
                 DARK
             } else {
                 ui.theme

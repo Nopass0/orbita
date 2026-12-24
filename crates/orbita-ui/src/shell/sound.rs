@@ -502,12 +502,22 @@ impl Desktop {
             .unwrap_or_default()
     }
 
-    pub(super) fn attach_queue(&mut self, target: u64, path: &str, order: Vec<String>) {
-        if order.len() > 1
+    pub(super) fn library_queue(&self, viewer: u64, path: &str) -> crate::apps::video::LibraryQueue {
+        let paths = self.recording_order(viewer, path);
+        let labels = self.windows.iter().find_map(|w| match &w.app {
+            super::App::Photos(p) if w.id == viewer && !w.closing && self.ui.touch && paths.len() > 1 =>
+                Some(p.recording_details(&paths)),
+            _ => None,
+        }).unwrap_or_default();
+        crate::apps::video::LibraryQueue { paths, labels }
+    }
+
+    pub(super) fn attach_queue(&mut self, target: u64, path: &str, order: crate::apps::video::LibraryQueue) {
+        if order.paths.len() > 1
             && let Some(window) = self.windows.iter_mut().find(|w| w.id == target && !w.closing)
             && let super::App::Video(v) = &mut window.app
         {
-            v.set_queue(path, order);
+            v.set_library_queue(path, order);
         }
     }
 
@@ -526,7 +536,7 @@ impl Desktop {
         {
             return;
         }
-        let order = self.recording_order(viewer, path);
+        let order = self.library_queue(viewer, path);
         let field = self.ui.focus.filter(|_| self.focused == Some(viewer));
         let same = self.windows.iter().rposition(|w| !w.closing
             && matches!(&w.app, super::App::Video(v) if v.recording_matches(path)));

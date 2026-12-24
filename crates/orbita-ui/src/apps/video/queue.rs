@@ -1,5 +1,7 @@
 //! A snapshot of the audio rows the user selected. Later search and
 //! sort changes in Photos never reorder a queue that is already playing.
+mod rows;
+mod sheet;
 use super::{Player, VideoApp, audio_extension, opening::Import};
 use crate::{
     geom::{Rect, Vec2},
@@ -11,6 +13,8 @@ use crate::{
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::task::Poll;
 use orbita_abi::appearance::Language;
+pub(crate) use rows::LibraryQueue;
+pub(in crate::apps) use rows::Row;
 
 /// Per window, cap retained filenames at 96 × 1024 bytes. Only one
 /// additional file may be in the process of being indexed.
@@ -40,6 +44,8 @@ fn valid(path: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Queue {
     paths: Vec<String>,
+    rows: Vec<Row>,
+    sheet: Option<Box<sheet::Sheet>>,
     index: usize,
     continue_playing: bool,
     pending: Option<Box<Transfer>>,
@@ -71,6 +77,7 @@ impl Queue {
     }
 
     pub(super) fn cancel(&mut self) {
+        self.sheet = None;
         self.pending = None;
         self.failed = None;
     }
@@ -120,8 +127,8 @@ impl Queue {
         }
     }
 
-    pub(super) fn menu(&self, ui: &mut Ui, scope: u64, rect: Rect, lang: Language) {
-        if !self.enabled() {
+    pub(super) fn menu(&mut self, ui: &mut Ui, scope: u64, rect: Rect, lang: Language, body: Rect) {
+        if !self.enabled() || self.show_panel(ui, scope, body) {
             return;
         }
         let mut items = Vec::with_capacity(self.paths.len() + 2);
@@ -168,6 +175,30 @@ impl VideoApp {
         if !self.controls.queue.enabled() && self.recording_matches(path) {
             self.controls.queue = Queue::from_paths(paths, path);
         }
+    }
+
+    pub(crate) fn set_library_queue(&mut self, path: &str, source: LibraryQueue) {
+        if self.controls.queue.enabled() {
+            return;
+        }
+        self.set_queue(path, source.paths);
+        let q = &mut self.controls.queue;
+        if source.labels.len() == q.paths.len() {
+            q.rows = source.labels;
+        }
+    }
+
+    #[cfg(all(test, feature = "system"))]
+    pub(crate) fn queue_panel_info(&self) -> Option<(usize, &str, bool)> {
+        let q = &self.controls.queue;
+        if !q.panel_open() {
+            return None;
+        }
+        Some((
+            q.paths.len(),
+            q.paths.get(q.cursor())?.as_str(),
+            q.continue_playing,
+        ))
     }
 
     pub(crate) fn take_queue_failure(&mut self) -> Option<String> {

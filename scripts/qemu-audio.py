@@ -35,7 +35,7 @@ def verify_cover(data, name, x, y, side):
     print(f"verified {name} artwork, RGB mean error {error:.2f}", flush=True)
 
 
-def check(qmp, out, root, verifier, *, phone, flac, cover, library, queue):
+def check(qmp, out, root, verifier, *, phone, flac, cover, library, queue, edit_queue=False):
     serial = root / "serial.log"
     wav = root / "guest.wav"
     key, command, desktop_shot, _ = actions(qmp, out, root, verifier, "audio")
@@ -141,6 +141,56 @@ def check(qmp, out, root, verifier, *, phone, flac, cover, library, queue):
         menu = shot("queue")
         if mobile["fraction"](active, menu, (198, 562, 448, 945), 25) < 0.08:
             raise RuntimeError("native queue not shown over the player")
+        if edit_queue:
+            # All seven entries fit the 480x1040 phone. Use the real drag
+            # handles, the edit button and the checkbox rather than calling
+            # the application API directly. The current MP3 is the third row.
+            def drag_handle(y, target):
+                p.move(433, y)
+                wait(1)
+                p.button(True)
+                wait(2)
+                p.move(433, target)
+                wait(2)
+                p.button(False)
+                wait(3)
+
+            wait(3)
+            ready = shot("queue-ready")
+            drag_handle(601, 533)
+            moved = shot("queue-moved")
+            art = (35, 579, 80, 621)
+            if mobile["fraction"](ready, moved, art, 26) < 0.45:
+                raise RuntimeError("the active artwork did not follow the drag handle")
+            drag_handle(533, 601)
+            restored = shot("queue-restored")
+            if mobile["fraction"](ready, restored, art, 26) > 0.10:
+                raise RuntimeError("a return drag did not restore the active artwork")
+            p.tap(422, 939)
+            wait(3)
+            changed = shot("queue-autoplay-off")
+            if mobile["fraction"](restored, changed, (393, 924, 447, 954), 26) < 0.18:
+                raise RuntimeError("autoplay toggle did not respond")
+            p.tap(422, 939)
+            wait(3)
+            p.tap(389, 400)
+            wait(3)
+            edit = shot("queue-edit")
+            if mobile["fraction"](restored, edit, (34, 454, 55, 475), 26) < 0.25:
+                raise RuntimeError("edit did not reveal the remove buttons")
+            # Remove the last WAV only from the queue. The sheet adapts to
+            # six entries and the active MP3 remains at the same index.
+            p.tap(45, 873)
+            wait(4)
+            shorter = shot("queue-removed")
+            if mobile["fraction"](edit, shorter, (37, 370, 449, 415), 26) < 0.22:
+                raise RuntimeError("removing a row did not shorten the sheet")
+            p.tap(389, 468)
+            wait(3)
+            key("home")
+            key("down")
+            key("down")
+            print("verified queue drag, autoplay and removal in the native sheet", flush=True)
         # Move from chart.mp3 to chart.opus. Only the MP3 has artwork.
         key("down")
         key("ret")
@@ -203,13 +253,17 @@ if __name__ == "__main__":
     parser.add_argument("--cover", action="store_true", help="verify ID3 artwork in player and mobile controls")
     parser.add_argument("--library", action="store_true", help="tap the mobile audio list and verify playback in place")
     parser.add_argument("--queue", action="store_true", help="open the queue from the audio list and verify MP3, Opus, paused traversal and repeat")
+    parser.add_argument("--edit-queue", action="store_true", help="also verify touch reordering, autoplay and removal")
     args = parser.parse_args()
+    if args.edit_queue:
+        args.queue = True
     if args.queue:
         args.library = True
     if (args.cover or args.library) and not args.phone:
         parser.error("--cover, --library and --queue require --phone")
     run(args, lambda *params: check(*params, phone=args.phone, flac=args.flac,
-                                    cover=args.cover, library=args.library, queue=args.queue),
+                                    cover=args.cover, library=args.library, queue=args.queue,
+                                    edit_queue=args.edit_queue),
         seed="seed-audio", portrait=args.phone,
         devices=("-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
                  "-device", "AC97,audiodev=sink"))

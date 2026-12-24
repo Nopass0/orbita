@@ -792,10 +792,17 @@ fn library_queue_uses_the_sorted_selection_and_keyboard_without_duplicate_player
         let player = d.library_player(paths[1]).expect("selected the second recording");
         assert_eq!(d.focused, Some(player));
         send(&mut d, Some(Key::Char('q')), false);
-        let items = &d.ui.popup.as_ref().expect("playback queue").items;
-        assert_eq!(items.len(), 5);
-        assert_eq!(items[1].label, "02.wav");
-        assert!(items[1].checked && items[3].separator && items[4].checked);
+        if phone {
+            let crate::apps::App::Video(v) = &d.windows.iter().find(|w| w.id == player).unwrap().app
+                else { panic!("recording window vanished") };
+            assert!(d.ui.popup.is_none());
+            assert_eq!(v.queue_panel_info(), Some((3, paths[1], true)));
+        } else {
+            let items = &d.ui.popup.as_ref().expect("playback queue").items;
+            assert_eq!(items.len(), 5);
+            assert_eq!(items[1].label, "02.wav");
+            assert!(items[1].checked && items[3].separator && items[4].checked);
+        }
         for command in [Key::Down, Key::Enter] {
             send(&mut d, Some(command), false);
         }
