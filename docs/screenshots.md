@@ -1,5 +1,27 @@
 # Галерея Orbita OS
 
+<a id="dec24-terminal"></a>
+
+## 24 декабря 2026 года · терминал и экранная клавиатура
+
+QEMU q35 TCG, OVMF, 4 vCPU, 768 МиБ, Software/GOP 1920×1080,
+100%. Рабочая область терминала показана с небольшим полем вокруг окна.
+
+| Во второй вкладке `cd /etc`, `pwd` и `ls` | Поиск `etc` через Ctrl+Shift+F |
+| --- | --- |
+| ![Разные каталоги](media/orbita-dec24-term-tabs.webp) | ![Четыре вхождения](media/orbita-dec24-term-output.webp) |
+| **После команды `theme light`** | **Скопировали двойным щелчком имя network.toml и Ctrl+Shift+C** |
+| ![Светлое окно](media/orbita-dec24-term-light.webp) | ![Команда echo](media/orbita-dec24-term-copy.webp) |
+| **Меню вкладок и команд** | **Два увеличения шрифта** |
+| ![Меню](media/orbita-dec24-term-options.webp) | ![Масштаб](media/orbita-dec24-term-large.webp) |
+
+В отдельном запуске телефонного профиля `scripts/qemu-phone.py` нажал
+каждую букву команды `echo orbita`, пробел и клавишу возврата через
+виртуальный планшет. Проверка сопоставила пиксели аргумента и ответа
+в разных строках на экране 600×1024.
+
+<img src="media/orbita-dec24-terminal-command.webp" width="366" alt="Над экранной клавиатурой ряд стрелок и модификаторов, в терминале показан результат echo">
+
 <a id="dec24-editor"></a>
 
 ## 24 декабря 2026 года · редактор и уведомления на телефоне

@@ -483,10 +483,34 @@ pub struct Ui {
     pub keys_taken: bool,
     /// Текст-подсказка под курсором (рисуется поверх всего).
     pub tooltip: Option<(String, Rect)>,
+    tip_start: Option<(Id,f64)>,
 }
 
 /// Номер слоя для всплывающих меню (выше всего, кроме курсора).
 pub const LAYER_POPUP: u32 = 1_000_000;
+
+pub(crate) fn backspace_icon(ui: &mut Ui, r: Rect, c: Color) {
+    let s = (r.h * 0.47)
+        .min(if ui.touch { 25. } else { 20. })
+        .min(r.w * 0.54);
+    let p = r.center();
+    let point = |x: f32, y: f32| Vec2::new(p.x + x * s, p.y + y * s);
+    let mut stroke = |path: &[Vec2]| {
+        ui.p.polyline(path, false, (s * 0.068).max(1.1), 0.8, Paint::Solid(c), r)
+    };
+    stroke(&[
+        point(-0.51, 0.),
+        point(-0.19, -0.34),
+        point(0.41, -0.34),
+        point(0.5, -0.26),
+        point(0.5, 0.26),
+        point(0.41, 0.34),
+        point(-0.19, 0.34),
+        point(-0.51, 0.),
+    ]);
+    stroke(&[point(-0.06, -0.15), point(0.24, 0.15)]);
+    stroke(&[point(0.24, -0.15), point(-0.06, 0.15)]);
+}
 
 impl Ui {
     /// Создаёт контекст с тёмной темой.
@@ -525,6 +549,7 @@ impl Ui {
             popup_consumed_until_release: 0,
             keys_taken: false,
             tooltip: None,
+            tip_start:None,
         }
     }
 
@@ -1516,20 +1541,38 @@ impl Ui {
 
     /// Подсказка рядом с элементом (`ob-dock__tip`).
     pub fn show_tooltip(&mut self, text: &str, anchor: Rect) {
-        if self.touch {return;}
+        if self.touch || self.popup.is_some() || self.active.is_some(){return;}
         self.tooltip = Some((String::from(text), anchor));
     }
 
     /// Рисует подсказку (вызывается оболочкой поверх всего).
     pub fn draw_tooltip(&mut self) {
-        let Some((txt, anchor)) = self.tooltip.clone() else { return };
+        let Some((txt,anchor))=self.tooltip.as_ref().filter(|_|self.popup.is_none() && self.active.is_none()) else {
+            self.tip_start=None;
+            return;
+        };
+        let tag=id2(id(txt),self.hot.unwrap_or(0));
+        let since=self.tip_start.filter(|(key,_)|*key==tag).map_or(self.now,|(_,t)|t);
+        self.tip_start=Some((tag,since));
+        let elapsed=(self.now-since)as f32;
+        let factor=if self.look.animations{((elapsed-0.24)/motion::FAST).clamp(0.,1.)}else{1.};
+        if factor<1. {self.anims.mark_active();}
+        if factor<=0.{return}
         let t = self.theme;
-        let w = self.p.measure(&text::LABEL_SM, &txt) + 20.0;
-        let r = Rect::new(anchor.center().x - w * 0.5, anchor.y - 14.0 - 24.0, w, 24.0);
+        let screen=self.screen();
+        let limit=(screen.w-36.).max(1.);
+        let txt=self.p.ellipsize(&text::LABEL_SM,txt,limit);
+        let w = self.p.measure(&text::LABEL_SM, &txt) + 20.;
+        let x=(anchor.center().x-w*0.5).clamp(8.,(screen.w-w-8.).max(8.));
+        let above=anchor.y>=44.;
+        let y=if above{anchor.y-36.+3.*(1.-factor)}else{anchor.bottom()+10.-3.*(1.-factor)};
+        let r=Rect::new(x,y.clamp(6.,(screen.h-30.).max(6.)),w,24.);
         let style = self.menu_style();
         let sh = self.menu_shadow();
+        self.p.push_opacity(factor);
         self.p.glass(r, radius::MD, &style, &sh);
         self.p.text_in(r, &text::LABEL_SM, &txt, t.ink, 0.5);
+        self.p.pop_opacity();
     }
 }
 
@@ -1802,6 +1845,31 @@ mod tests {
         assert!(frame(1.35, "b", 22., 1));
         frame(1.4, "b", 22., 0);
         assert!(!frame(1.5, "b", 22., 1));
+    }
+
+    #[test]
+    fn tooltips_delay_and_yield_to_popups_even_if_opened_after_the_button(){
+        let mut ui=Ui::new();
+        ui.look.animations=true;
+        let mut frame=FrameInput{width:360,height:480,time:0.1,scale:1.,..Default::default()};
+        let tip=Rect::new(0.,0.,29.,26.);
+        ui.begin(&frame);
+        ui.show_tooltip("First",tip);
+        let base=ui.p.instance_count();
+        ui.draw_tooltip();
+        assert_eq!(ui.p.instance_count(),base);
+        ui.end();
+        frame.time=0.75;ui.begin(&frame);
+        ui.show_tooltip("First",tip);
+        ui.draw_tooltip();
+        assert!(ui.p.instance_count()>base);
+        ui.end();
+        frame.time=0.9;ui.begin(&frame);
+        ui.show_tooltip("First",tip);
+        ui.open_popup(10,tip.center(),120.,alloc::vec![MenuItem::new("First",None)]);
+        ui.draw_tooltip();
+        assert_eq!(ui.p.instance_count(),base);
+        assert!(ui.tip_start.is_none());
     }
 
     #[test]

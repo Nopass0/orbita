@@ -153,6 +153,21 @@ pub const CALCULATOR_HISTORY: [&str; 4] = [
     "older", "newer", "clear", "close",
 ];
 
+/// Registered controls for the terminal-tabs section.
+pub const TERMINAL_TABS: [&str; 3] = [
+    "new", "find", "menu",
+];
+
+/// Registered controls for the terminal-menu section.
+pub const TERMINAL_MENU: [&str; 13] = [
+    "new", "window", "close", "find", "history", "copy", "paste", "select", "clear", "larger", "smaller", "reset", "style",
+];
+
+/// Registered controls for the terminal-keys section.
+pub const TERMINAL_KEYS: [&str; 8] = [
+    "esc", "tab", "ctrl", "left", "right", "up", "down", "paste",
+];
+
 /// Desktop toolbar commands in the editor.
 pub const EDITOR_TOOLS: [&str; 9] = [
     "file", "edit", "view", "space", "undo", "redo", "find", "save", "options",
@@ -211,6 +226,9 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "calculator-standard" => &CALCULATOR_STANDARD,
         "calculator-science" => &CALCULATOR_SCIENCE,
         "calculator-history" => &CALCULATOR_HISTORY,
+        "terminal-tabs" => &TERMINAL_TABS,
+        "terminal-menu" => &TERMINAL_MENU,
+        "terminal-keys" => &TERMINAL_KEYS,
         "editor-tools" => &EDITOR_TOOLS,
         "editor-phone" => &EDITOR_PHONE,
         "editor-file" => &EDITOR_FILE,
@@ -233,6 +251,7 @@ mod tests {
             "appearance",
             "desktop-options",
             "display-options",
+            "terminal-tabs", "terminal-menu", "terminal-keys",
             "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status",
         ]) {
             for key in [

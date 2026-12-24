@@ -1,6 +1,6 @@
 //! Local CPU time for a key event up to composed pixels on the same host.
 //!
-//! cargo run --release -p orbita-ui --example app_input_probe -- calculator editor editor-lines editor-long terminal
+//! cargo run --release -p orbita-ui --example app_input_probe -- calculator editor editor-lines editor-long terminal terminal-log
 //!
 //! The optional calculator-style sample applies a real CSS draft through
 //! the terminal. This is a demo filesystem. Guest I/O and scanout are excluded.
@@ -127,6 +127,27 @@ fn main() {
                 orbita_ui::Rect::new(1010., 160., 760., 506.),
                 false,
             );
+        } else if app == "terminal-log" {
+            use orbita_ui::apps::{
+                App,
+                terminal::{Line, Tone},
+            };
+            p.desktop.open(AppKind::Terminal, None);
+            p.settle();
+            let App::Terminal(session) = &mut p.desktop.windows.last_mut().unwrap().app else {
+                unreachable!()
+            };
+            for i in 0..1980 {
+                let text = format!(
+                    "{i:04} [check] {}",
+                    "Список каталогов в /home/user — ok   ".repeat(5)
+                );
+                session.lines.push(Line {
+                    text,
+                    tone: Tone::Normal,
+                    cwd: String::new(),
+                });
+            }
         } else if matches!(app.as_str(), "editor-lines" | "editor-long") {
             p.desktop.open(AppKind::Editor, None);
             p.settle();

@@ -22,6 +22,7 @@ use crate::shell::{Notice, Settings, Stats};
 use crate::system::SystemPort;
 use crate::ui::Ui;
 
+mod literal;
 pub mod about;
 pub mod browser;
 pub(crate) mod icon_pack;
@@ -434,6 +435,7 @@ impl App {
             }
             App::Calculator(_) => Some((ui.views.calculator.surface.color(ui.theme), 0., 1.)),
             App::Editor(_) => Some((ui.views.editor.surface.color(ui.theme), 0., 1.)),
+            App::Terminal(_) => Some((ui.views.terminal.surface.color(ui.theme),0.,1.)),
             _ => None,
         }
     }
@@ -441,7 +443,7 @@ impl App {
     /// Base surface of the application, also used by the phone shell.
     pub fn tinted_bg(&self, ui: &Ui) -> Option<Color> {
         match self {
-            App::Terminal(_) => Some(ui.theme.term_bg),
+            App::Terminal(_) => Some(ui.views.terminal.surface.color(ui.theme)),
             _ => self.material(ui, ui.screen().w).map(|s| s.0),
         }
     }
@@ -449,6 +451,7 @@ impl App {
     pub(crate) fn header_tabs(&self, ui:&Ui, room:f32)->Option<f32> {
         match self {
             App::Editor(e)=>e.header_width(ui,room),
+            App::Terminal(t)=>t.header_width(ui,room),
             _=>None,
         }
     }
@@ -458,6 +461,7 @@ impl App {
         match self {
             App::Files(e) => e.title_bar(cx, area),
             App::Editor(e) => e.title_bar(cx, area),
+            App::Terminal(t) => t.title_bar(cx, area),
             _ => {}
         }
     }

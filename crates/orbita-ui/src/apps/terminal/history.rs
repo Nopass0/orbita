@@ -1,4 +1,4 @@
-//! Per-window command history, with reversible navigation through a draft.
+//! Per-tab command history, with reversible navigation through a draft.
 
 use alloc::{collections::VecDeque, string::String};
 use crate::ui::TextEdit;

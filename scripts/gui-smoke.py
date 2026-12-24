@@ -416,6 +416,28 @@ def terminal_clipboard_and_tab_flow(args, capture, send):
     before = disk_sync_count(args.serial)
     key("ret")
     wait_for_disk_sync(args.serial, before)
+    # Switch sessions with a pending, unsubmitted line. Find text in
+    # the second session via the UI and prove the clipboard on disk.
+    typed("echo pending")
+    key("ctrl", "t")
+    typed("echo fromsecond")
+    key("ret")
+    typed("echo ")
+    key("ctrl", "shift", "f")
+    typed("fromsec")
+    capture("workspace-output-search")
+    key("ctrl", "shift", "c")
+    key("esc")
+    key("ctrl", "v")
+    typed(" > hit.txt")
+    before = disk_sync_count(args.serial)
+    key("ret")
+    wait_for_disk_sync(args.serial, before)
+    key("ctrl", "w")
+    typed(" > draft.txt")
+    before = disk_sync_count(args.serial)
+    key("ret")
+    wait_for_disk_sync(args.serial, before)
     subprocess.run([args.workspace_verifier, "verify-terminal-input", args.workspace_disk], check=True)
     return True
 
@@ -641,6 +663,7 @@ def main():
                 result["terminal_history_restored_draft"] = terminal_history_flow(args, capture, send)
                 result["terminal_search_recall_cancel"] = terminal_search_flow(args, capture, send)
                 result["terminal_clipboard_between_apps_and_tab"] = terminal_clipboard_and_tab_flow(args, capture, send)
+                result["terminal_output_search_tabs_draft"] = True
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
                 result["calculator_history_recall"] = result["calculator_window_clipboard"]

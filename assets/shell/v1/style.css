@@ -19,6 +19,9 @@
   --phone-columns: 4;
   --phone-icon: 88px;
   --phone-dock-radius: 46px;
+  --phone-key-radius: 9px;
+  --phone-key-gap: 3px;
+  --phone-key-size: 22px;
 
   --center-width: 416px;
   --center-radius: 28px;

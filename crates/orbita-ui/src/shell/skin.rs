@@ -76,6 +76,9 @@ pub(super) struct Style {
     pub center_opacity: f32,
     pub toast_width: f32,
     pub phone_cards: bool,
+    pub key_radius: f32,
+    pub key_gap: f32,
+    pub key_size: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -116,7 +119,7 @@ impl Style {
             .and_then(|s| s.strip_suffix('}'))
             .ok_or("style.css — :root { … }")?;
         // v1 snapshots written before desktop file preferences stay usable.
-        let mut out = Self {desktop_icon:56.,desktop_gap:8.,..Self::default()};
+        let mut out = Self {desktop_icon:56.,desktop_gap:8.,key_radius:9.,key_gap:3.,key_size:22.,..Self::default()};
         let mut optional = 0usize;
         let mut seen = Vec::new();
         for declaration in body.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -185,6 +188,9 @@ impl Style {
                 "--center-radius" => out.center_radius = px(0, 56)?,
                 "--center-opacity" => out.center_opacity = pc(65, 100)?,
                 "--toast-width" => out.toast_width = px(280, 540)?,
+                "--phone-key-radius" => { out.key_radius=px(0,18)?; optional+=1; }
+                "--phone-key-gap" => { out.key_gap=px(1,5)?; optional+=1; }
+                "--phone-key-size" => { out.key_size=px(16,27)?; optional+=1; }
                 "--phone-alerts" => {
                     out.phone_cards=match raw {"compact"=>false,"cards"=>true,_=>return Err(error())};
                     optional+=1;

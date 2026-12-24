@@ -1078,13 +1078,15 @@ impl Desktop {
 
     fn global_shortcuts(&mut self) {
         if !self.ui.input.keys.iter().any(|key|key.down) {return;}
-        let keys = self.ui.input.keys.clone();
-        for k in &keys {
+        // A focus change must not replay the same shortcut on the newly
+        // focused app (e.g. Ctrl+W used to close two windows at once).
+        let mut keys = core::mem::take(&mut self.ui.input.keys);
+        keys.retain(|k| {
             if !k.down {
-                continue;
+                return true;
             }
             let tabbed_app = self.windows.iter().any(|w| {
-                Some(w.id) == self.focused && (matches!(w.app, App::Editor(_))
+                Some(w.id) == self.focused && (matches!(w.app, App::Editor(_) | App::Terminal(_))
                     || matches!(&w.app, App::Browser(b) if b.multiple_tabs()))
             });
             match k.key {
@@ -1099,6 +1101,8 @@ impl Desktop {
                         self.calendar = false;
                     } else if self.center_open {
                         self.center_open = false;
+                    } else {
+                        return true;
                     }
                 }
                 Key::Char('t') if k.mods.ctrl && k.mods.alt => {
@@ -1106,6 +1110,7 @@ impl Desktop {
                         .and_then(|id| self.windows.iter().find(|w| w.id == id && !w.closing && !w.minimized))
                         .and_then(|w| match &w.app {
                             App::Files(files) => Some(files.path.clone()),
+                            App::Terminal(t) => Some(t.directory().into()),
                             App::Editor(editor) => editor.path.as_deref().map(crate::system::parent_path),
                             _ => None,
                         });
@@ -1121,7 +1126,8 @@ impl Desktop {
                         self.close(f);
                     }
                 }
-                Key::Char('n') if k.mods.ctrl && k.mods.shift => {
+                Key::Char('n') if k.mods.ctrl && k.mods.shift
+                    && !self.windows.iter().any(|w| self.focused==Some(w.id) && matches!(w.app,App::Terminal(_))) => {
                     self.open(AppKind::Files, None);
                 }
                 Key::F(11) => {
@@ -1135,9 +1141,11 @@ impl Desktop {
                         self.set_minimized(w, false);
                     }
                 }
-                _ => {}
+                _ => return true,
             }
-        }
+            false
+        });
+        self.ui.input.keys = keys;
     }
 
     /// Открывает/закрывает лаунчер.
@@ -1262,7 +1270,7 @@ impl Desktop {
         let start = if skin.left { bar.x + ctrl_w } else { bar.x };
         let cx = if skin.left { bar.right() - 8. } else { bar.right() - ctrl_w };
         let mut tx = start + 16.;
-        if cx - tx > 90. {
+        if cx - tx > 90. && !(kind==AppKind::Terminal && self.windows[idx].app.header_tabs(&self.ui,cx-tx).is_some()) {
             let slot = Rect::new(tx, bar.center().y - 10., 20., 20.);
             if !crate::apps::icon_pack::paint(&mut self.ui,kind,slot,kind.glyph()) {
                 self.ui.icon(kind.glyph(),slot,t.ink_muted);

@@ -62,6 +62,10 @@ pub(super) struct Phone {
     symbols: bool,
     russian: bool,
     shift: bool,
+    caps: bool,
+    last_shift: Option<f64>,
+    delete_due: Option<f64>,
+    space_drag: Option<(f32,bool)>,
 }
 
 #[derive(PartialEq, Debug)]
@@ -127,135 +131,9 @@ impl Phone {
         None
     }
 
-    fn keyboard(&mut self, ui: &mut Ui, area: Rect) {
-        let t = ui.theme;
-        ui.layer(700, area);
-        ui.p.rect(area, 0., Paint::Solid(t.surface_sunken));
-        let rows = if self.symbols {
-            ["1234567890", "-/:;()$&@", "+=_*#?!.,'"]
-        } else if self.russian {
-            ["йцукенгшщзхъ", "фывапролджэё", "ячсмитьбю."]
-        } else {
-            ["qwertyuiop", "asdfghjkl", "zxcvbnm./"]
-        };
-        let mut action = None;
-        let step=(area.h-8.)/4.;
-        for (i, row) in rows.iter().enumerate() {
-            let width = (area.w - 12.) / row.chars().count() as f32;
-            for (j, ch) in row.chars().enumerate() {
-                let r = Rect::new(
-                    area.x + 6. + width * j as f32,
-                    area.y + 4. + i as f32 * step,
-                    width,
-                    step,
-                );
-                let glyph = if self.shift {
-                    ch.to_uppercase().next().unwrap_or(ch)
-                } else {
-                    ch
-                };
-                if key(ui, i * 32 + j, r, glyph.encode_utf8(&mut [0; 4])) {
-                    action = Some(glyph);
-                }
-            }
-        }
-        let labels = [
-            if self.symbols { "ABC" } else { "123" },
-            if self.russian { "РУ" } else { "EN" },
-            if self.shift { "Aa" } else { "aa" },
-            if self.russian {
-                "Пробел"
-            } else {
-                "Space"
-            },
-            if self.russian { "Стер." } else { "Del" },
-            if self.russian { "Ввод" } else { "Enter" },
-        ];
-        let unit = (area.w - 12.) / 8.;
-        let mut x = area.x + 6.;
-        for (i, label) in labels.into_iter().enumerate() {
-            let w = if i == 3 { unit * 3. } else { unit };
-            if key(
-                ui,
-                128 + i,
-                Rect::new(x, area.bottom() - step - 3., w, step - 1.),
-                label,
-            ) {
-                match i {
-                    0 => self.symbols = !self.symbols,
-                    1 => {
-                        self.russian = !self.russian;
-                        self.symbols = false;
-                    }
-                    2 => self.shift = !self.shift,
-                    3 => action = Some(' '),
-                    _ => ui.input.keys.push(KeyEvent {
-                        key: if i == 4 { Key::Backspace } else { Key::Enter },
-                        down: true,
-                        mods: Default::default(),
-                    }),
-                }
-            }
-            x += w;
-        }
-        if let Some(ch) = action {
-            ui.input.text.push(ch);
-            self.shift = false;
-        }
-    }
 }
 
-fn key(ui: &mut Ui, index: usize, r: Rect, label: &str) -> bool {
-    let t = ui.theme;
-    let key = id2(id("phone-key"), index as u64);
-    let resp = ui.interact(key, r);
-    let action = index == 133;
-    let modifier = index >= 128 && index != 131;
-    let fill = match (t.mode, modifier) {
-        (ThemeMode::Dark, false) => t.surface_raised.mix(t.ink, 0.155),
-        (ThemeMode::Dark, true) => t.surface_raised.mix(t.ink, 0.055),
-        (ThemeMode::Light, false) => t.surface_base,
-        (ThemeMode::Light, true) => t.surface_sunken.mix(t.ink_muted, 0.17),
-    };
-    let base = if action { t.accent } else { fill };
-    let pressed = ui.anim(id2(key, 1), f32::from(resp.down), motion::FAST, Ease::Out);
-    let tile = r.inset(3.5);
-    let face = tile.translate(Vec2::new(0., pressed * 2. - 1.));
-    ui.p.rect(
-        tile.translate(Vec2::new(0., 1.5)),
-        12.,
-        Paint::Solid(t.shadow.percent(0.32)),
-    );
-    ui.p.rect_ex(
-        face,
-        12_f32.into(),
-        Paint::Solid(base.mix(t.accent, pressed)),
-        1.,
-        t.stroke_subtle,
-    );
-    let font = if index < 128 {
-        tokens::TextStyle {
-            size: 23.,
-            line: 28.,
-            ..text::LABEL_MD
-        }
-    } else {
-        text::TITLE_SM
-    };
-    let name = ui.p.ellipsize(&font, label, (r.w - 10.).max(4.));
-    ui.p.text_in(
-        face,
-        &font,
-        &name,
-        if action {
-            t.on_accent
-        } else {
-            t.ink.mix(t.on_accent, pressed)
-        },
-        0.5,
-    );
-    resp.clicked
-}
+mod keyboard;
 
 impl Desktop {
     /// Use the single-app portrait shell with a touch keyboard and edge gestures.
@@ -384,7 +262,7 @@ impl Desktop {
             let revealed=h*visible;
             area.h-=revealed;
             self.ui.push_clip(Rect::new(0.,area.bottom(),area.w,revealed),0.);
-            phone.keyboard(&mut self.ui,Rect::new(0., area.bottom(),area.w,h));
+            phone.keyboard(&mut self.ui,Rect::new(0., area.bottom(),area.w,h),self.skin.style);
             self.ui.pop_clip();
         }
         let top = Rect::new(0., 0., screen.w, TOP);

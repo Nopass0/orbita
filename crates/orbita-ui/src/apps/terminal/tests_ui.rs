@@ -1,0 +1,160 @@
+//! Route through Desktop to cover shortcut precedence and tab lifetime.
+use super::*;
+use crate::{FrameInput, KeyEvent, Modifiers, apps::App, system::ShellPort};
+
+fn terminal(d: &Desktop) -> &TerminalApp {
+    let App::Terminal(t) = &d.windows[0].app else {
+        panic!("expected a terminal")
+    };
+    t
+}
+
+fn desktop() -> Desktop {
+    let mut d = Desktop::new(alloc::boxed::Box::new(ShellPort::demo("test", "gpu")));
+    d.settings.look.animations = false;
+    d.open(AppKind::Terminal, None);
+    for _ in 0..3 {
+        press(&mut d, None, "", false, false);
+    }
+    d
+}
+
+fn press(d: &mut Desktop, key: Option<Key>, text: &str, ctrl: bool, shift: bool) {
+    let mods = Modifiers {
+        ctrl,
+        shift,
+        ..Default::default()
+    };
+    d.frame(&FrameInput {
+        width: 980,
+        height: 704,
+        scale: 1.,
+        time: d.ui.now + 0.2,
+        text: text.into(),
+        keys: key
+            .into_iter()
+            .map(|key| KeyEvent {
+                key,
+                down: true,
+                mods,
+            })
+            .collect(),
+        mods,
+        ..Default::default()
+    });
+}
+
+fn shortcut(d: &mut Desktop, key: Key) {
+    press(d, Some(key), "", true, false);
+}
+fn command(d: &mut Desktop, text: &str) {
+    press(d, Some(Key::Enter), text, false, false);
+}
+
+#[test]
+fn closing_a_child_window_does_not_replay_ctrl_w_on_the_terminal() {
+    let mut d = desktop();
+    let term = d.focused;
+    press(&mut d, None, "echo pending", false, false);
+    d.open(AppKind::Calculator, None);
+    shortcut(&mut d, Key::Char('w'));
+    press(&mut d, None, "", false, false);
+    assert_eq!(d.focused, term);
+    assert!(!d.windows[0].closing);
+    assert_eq!(terminal(&d).input.text, "echo pending");
+}
+
+#[test]
+fn switch_and_close_tabs_without_touching_other_cwd_history_or_draft() {
+    let mut d = desktop();
+    command(&mut d, "cd /home");
+    press(&mut d, None, "echo тест", false, false);
+    shortcut(&mut d, Key::Char('t'));
+    assert_eq!(terminal(&d).directory(), "/home");
+    assert!(terminal(&d).input.text.is_empty());
+    command(&mut d, "cd /");
+    command(&mut d, "pwd");
+    assert_eq!(terminal(&d).lines.last().unwrap().text, "/");
+    shortcut(&mut d, Key::Tab);
+    assert_eq!(terminal(&d).input.text, "echo тест");
+    press(&mut d, Some(Key::Up), "", false, false);
+    assert_eq!(terminal(&d).input.text, "cd /home");
+    press(&mut d, Some(Key::Down), "", false, false);
+    press(&mut d, Some(Key::Tab), "", true, true);
+    command(&mut d, "exit");
+    assert_eq!(terminal(&d).sessions.len(), 1);
+    assert_eq!(terminal(&d).input.text, "echo тест");
+    assert_eq!(terminal(&d).directory(), "/home");
+    shortcut(&mut d, Key::Char('t'));
+    shortcut(&mut d, Key::Char('w'));
+    assert_eq!(d.windows.len(), 1);
+    assert!(!d.windows[0].closing);
+    assert_eq!(terminal(&d).input.text, "echo тест");
+    press(&mut d, Some(Key::Char('n')), "", true, true);
+    assert_eq!(d.windows.len(), 2);
+    assert!(matches!(&d.windows[1].app,App::Terminal(t) if t.directory()=="/home"));
+}
+
+#[test]
+fn finding_and_copying_unicode_from_output_never_executes_the_draft() {
+    let mut d = desktop();
+    command(&mut d, "echo Первая Строка");
+    press(&mut d, None, "echo второй", false, false);
+    let count = terminal(&d).lines.len();
+    press(&mut d, Some(Key::Char('f')), "", true, true);
+    press(&mut d, None, "строка", false, false);
+    assert_eq!(terminal(&d).find.hits.len(), 2);
+    assert_eq!(terminal(&d).find.pos, 1);
+    press(&mut d, Some(Key::Enter), "", false, false);
+    assert_eq!(terminal(&d).find.pos, 0);
+    press(&mut d, Some(Key::F(3)), "", false, true);
+    assert_eq!(terminal(&d).find.pos, 1);
+    press(&mut d, Some(Key::Char('c')), "", true, true);
+    assert_eq!(d.ui.clipboard.text(), "Строка");
+    shortcut(&mut d, Key::Char('='));
+    assert_eq!(terminal(&d).zoom, 10);
+    press(&mut d, Some(Key::Escape), "", false, false);
+    assert!(!terminal(&d).find.open);
+    assert_eq!(terminal(&d).lines.len(), count);
+    assert_eq!(terminal(&d).input.text, "echo второй");
+    command(&mut d, "");
+    assert_eq!(terminal(&d).lines.last().unwrap().text, "второй");
+}
+
+#[test]
+fn extremely_long_output_has_a_utf8_byte_budget() {
+    let mut session = TerminalApp::new(&mut ShellPort::demo("test", "gpu"));
+    session.lines.push(Line {
+        text: "😀я".repeat(180_000),
+        tone: Tone::Normal,
+        cwd: String::new(),
+    });
+    session.trim_scrollback();
+    assert_eq!(session.lines.len(), 1);
+    assert!(session.lines[0].text.len() <= 1024 * 1024);
+    assert!(session.lines[0].text.ends_with("😀я"));
+    assert!(session.lines[0].text.starts_with('…'));
+    assert_eq!(short_path("/home/username"), "/home/username");
+}
+
+#[test]
+fn schema_rejects_unregistered_keys_and_retains_state_on_live_reload() {
+    let html = include_str!("../../../../../assets/apps/terminal/v1/layout.html");
+    let css = include_str!("../../../../../assets/apps/terminal/v1/style.css");
+    assert!(design::Design::parse(&html.replace("paste", "run"), css).is_err());
+    assert!(design::Design::parse(html, &css.replace("bar;", "bad;")).is_err());
+    let mut d = desktop();
+    shortcut(&mut d, Key::Char('t'));
+    press(&mut d, None, "draft", false, false);
+    let v = design::Design::parse(
+        html,
+        &css.replace("bar;", "block;")
+            .replace("header;", "separate;"),
+    )
+    .unwrap();
+    d.ui.views.terminal = v;
+    press(&mut d, None, "", false, false);
+    assert_eq!(d.ui.views.terminal.cursor, 1);
+    assert_eq!(terminal(&d).sessions.len(), 2);
+    assert_eq!(terminal(&d).input.text, "draft");
+}

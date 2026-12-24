@@ -39,6 +39,8 @@
 | ![Калькулятор](docs/media/orbita-dec24-calc-degree.webp) | ![После сохранения CSS](docs/media/orbita-dec24-calc-custom.webp) |
 | **[Редактор](docs/editor.md) · замена во всём файле** | **Стиль вкладок после Ctrl+S** |
 | ![Поиск и замена](docs/media/orbita-dec24-editor-replace.webp) | ![Стиль вкладок](docs/media/orbita-dec24-editor-reload.webp) |
+| **[Терминал](docs/terminal.md) · поиск в выводе** | **Вкладки и команды** |
+| ![Поиск по выводу](docs/media/orbita-dec24-term-output.webp) | ![Меню терминала](docs/media/orbita-dec24-term-options.webp) |
 | **Прилив · день** | **Прилив · ночь** |
 | ![Светлые обои](assets/wallpapers/tide-day.jpg) | ![Тёмные обои](assets/wallpapers/tide.jpg) |
 

@@ -52,6 +52,9 @@ fn main() {
         let page = state.strip_prefix("phone-").unwrap_or(&state);
         match page {
             "desktop" | "phone" => {}
+            "terminal-tabs" | "terminal-find" => {
+                desktop.open(AppKind::Terminal, None);
+            }
             "bottom" => desktop.settings.bottom = true,
             "launcher" | "list" => {
                 desktop.settings.list_launcher = page == "list";
@@ -114,6 +117,42 @@ fn main() {
                     };
                     input.keys.push(KeyEvent {
                         key: Key::Char(c),
+                        down: true,
+                        mods: input.mods,
+                    });
+                }
+                desktop.frame_without_cursor(&input);
+                input.text.clear();
+                input.mods = Modifiers::default();
+                input.keys.clear();
+                input.time += 0.5;
+                desktop.frame_without_cursor(&input);
+            }
+        }
+        if matches!(page, "terminal-tabs" | "terminal-find") {
+            for (key, typed, ctrl) in [
+                (Some(Key::Enter), "echo Hello from Orbita", false),
+                (Some(Key::Char('t')), "", true),
+                (Some(Key::Enter), "cd /home/user/Документы", false),
+                (Some(Key::Enter), "pwd", false),
+                (Some(Key::Enter), "echo Список каталогов Orbita", false),
+                (Some(Key::Enter), "ls /home/user", false),
+                (None, "echo ", false),
+                (Some(Key::Char('f')), "", true),
+                (None, "Orbita", false),
+            ] {
+                if key == Some(Key::Char('f')) && page != "terminal-find" {
+                    break;
+                }
+                input.time += 0.1;
+                input.text = typed.into();
+                input.mods = Modifiers {
+                    ctrl,
+                    ..Default::default()
+                };
+                if let Some(key) = key {
+                    input.keys.push(KeyEvent {
+                        key,
                         down: true,
                         mods: input.mods,
                     });

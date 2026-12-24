@@ -105,6 +105,7 @@ app_views! {
     files => (Files, apps::explorer::design::Design),
     calculator => (Calculator, apps::calculator::design::Design),
     editor => (Editor, apps::editor::design::Design),
+    terminal => (Terminal, apps::terminal::design::Design),
 }
 
 #[cfg(all(test, feature = "system"))]

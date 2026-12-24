@@ -32,11 +32,11 @@ def echoed(data):
         return {(x, y) for y in range(16) for x in range(52)
                 if data[3 * ((28 + y0 + y) * 1920 + 660 + x0 + x)] > 100}
 
-    output = ink(20, 167)
-    if len(output) < 120 or ink(72, 167):
+    output = ink(13, 170)
+    if len(output) < 120 or ink(65, 170):
         return False
     # Allow one pixel of rounding in the rasterized origin of the argument.
-    return any(2 * len(output & arg) > len(output | arg) for arg in (ink(196, 145), ink(197, 145)))
+    return any(2 * len(output & arg) > len(output | arg) for arg in (ink(189, 149), ink(190, 149)))
 
 
 def exercise(qmp, out, serial):
@@ -104,7 +104,7 @@ def exercise(qmp, out, serial):
                 if ch in row:
                     touch(6 + (row.index(ch) + 0.5) * 588 / len(row), 759 + 59 * index)
                     break
-    capture("typed", lambda data: difference(keyboard, data, (155, 137, 268, 167)) > 0.06)
+    capture("typed", lambda data: difference(keyboard, data, (148, 147, 258, 168)) > 0.06)
     touch(556, 937)
     result = capture("command", echoed)
     touch(280, 15, 300)

@@ -44,7 +44,7 @@ if [[ "${ORBITA_GUI_EDITOR:-0}" == 1 ]]; then
 fi
 if [[ "${ORBITA_GUI_TERMINAL:-0}" == 1 ]]; then
   args+=(--workspace-terminal-history)
-  limit=$((limit + 300))
+  limit=$((limit + 420))
 fi
 timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \

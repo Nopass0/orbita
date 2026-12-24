@@ -1,4 +1,4 @@
-//! Reverse substring search over the bounded per-window terminal history.
+//! Reverse substring search over the bounded per-tab terminal history.
 
 use super::History;
 use crate::{clipboard::Clipboard, input::{FrameInput, Key}, ui::TextEdit};

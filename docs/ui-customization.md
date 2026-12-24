@@ -23,6 +23,7 @@
 | [Проводник](../assets/apps/files/v1/) | `files.html`, `files.css` | `ui files reload` | `ui files reset` |
 | [Калькулятор](../assets/apps/calculator/v1/) | `calculator.html`, `calculator.css` | `ui calculator reload` | `ui calculator reset` |
 | [Редактор](../assets/apps/editor/v1/) | `editor.html`, `editor.css` | `ui editor reload` | `ui editor reset` |
+| [Терминал](../assets/apps/terminal/v1/) | `terminal.html`, `terminal.css` | `ui terminal reload` | `ui terminal reset` |
 
 В «Настройки → Оформление → Вид приложения» выберите приложение
 и нажмите «Править HTML и CSS». В окне приложения этот пункт есть
@@ -38,6 +39,20 @@
 встроенный шаблон. Для восстановления после выключения нужен диск
 OrbitaFS. Настройка [нативных окон OV01](desktop-runtime.md) через
 `ui edit` и `ui reload` работает отдельно.
+
+<a id="terminal-layout"></a>
+
+### Вкладки терминала и клавиатура
+
+Выполните `ui terminal edit`. В `terminal.css` попробуйте
+`--cursor: block` или `--cursor: line`, `--tabs: separate` и свои цвета
+`--paper-dark` / `--paper-light`. Меню команд задаёт `terminal-menu`,
+кнопки справа от вкладок — `terminal-tabs`, модификаторы над клавиатурой —
+`terminal-keys`. Сочетания и жесты описаны в [руководстве](terminal.md).
+
+Во всех приложениях на телефоне действуют `--phone-key-radius`,
+`--phone-key-size` и `--phone-key-gap` из `ui shell edit`.
+Буквы автоматически уменьшаются на узких клавишах.
 
 <a id="editor-layout"></a>
 

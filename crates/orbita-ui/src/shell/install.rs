@@ -42,7 +42,7 @@ impl Desktop {
             return false;
         }
         let terminal = self.windows.iter_mut().find_map(|w| match &mut w.app {
-            App::Terminal(term) if win_key(w.id, 0) == job.owner => Some(term),
+            App::Terminal(term) if win_key(w.id, 0) == job.owner => term.installing_session(),
             _ => None,
         });
         if let Ok(percent @ 0..=99) = result {
@@ -106,6 +106,69 @@ mod tests {
                 .iter()
                 .any(|n| n.id == job && n.progress == Some(0))
         );
+    }
+
+    #[test]
+    fn background_install_delivers_only_to_its_tab_or_to_the_notification() {
+        for close in [false, true] {
+            let mut d = Desktop::new(DemoSystem::boxed());
+            d.settings.look.animations = false;
+            let id = d.open(AppKind::Terminal, None);
+            let step = |d: &mut Desktop, key: Option<Key>| {
+                let mods = crate::Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                };
+                d.frame(&FrameInput {
+                    width: 900,
+                    height: 700,
+                    time: d.ui.now + 0.2,
+                    scale: 1.,
+                    keys: key
+                        .into_iter()
+                        .map(|key| crate::KeyEvent {
+                            key,
+                            down: true,
+                            mods,
+                        })
+                        .collect(),
+                    mods,
+                    ..Default::default()
+                });
+            };
+            step(&mut d, None);
+            let App::Terminal(t) = &mut d.windows[0].app else {
+                panic!()
+            };
+            t.installing = Some(42);
+            d.track_install(win_key(id, 0), "images".into());
+            step(&mut d, Some(Key::Char('t')));
+            if close {
+                step(&mut d, Some(Key::Tab));
+                step(&mut d, Some(Key::Char('w')));
+            }
+            let App::Terminal(t) = &mut d.windows[0].app else {
+                panic!()
+            };
+            assert_eq!(t.installing, None);
+            t.input.set("echo draft");
+            let before = t.lines.len();
+            assert!(d.service_install());
+            let App::Terminal(t) = &d.windows[0].app else {
+                panic!()
+            };
+            assert_eq!(t.input.text, "echo draft");
+            assert_eq!(t.lines.len(), before);
+            if !close {
+                step(&mut d, Some(Key::Tab));
+                let App::Terminal(t) = &d.windows[0].app else {
+                    panic!()
+                };
+                assert_eq!(t.installing, None);
+                assert_eq!(t.lines.last().unwrap().text, "install unavailable");
+            }
+            assert_eq!(d.notices[0].status, Status::Danger);
+        }
     }
 
     #[test]

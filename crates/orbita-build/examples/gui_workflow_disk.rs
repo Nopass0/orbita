@@ -260,12 +260,13 @@ fn main() {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             for (name, expected) in [("clip.txt", &b"echo payload"[..]),
+                ("hit.txt", &b"fromsec"[..]), ("draft.txt", &b"pending"[..]),
                 ("clip-run.txt", &b"payload"[..]), ("tab.txt", &b"zxorbita-workflow\r\n"[..])] {
                 let got = fs.read_file(&mut image, &format!("{DIR}/{name}"))
                     .unwrap_or_else(|| panic!("missing terminal input proof {name}"));
                 assert_eq!(got, expected, "wrong contents in {name}");
             }
-            println!("Verified terminal/editor clipboard, keypad Enter and Tab in {DIR}");
+            println!("Verified output search, session drafts, terminal/editor clipboard, keypad Enter and Tab in {DIR}");
         }
         "verify-explorer-tag" => {
             let mut image = Image(File::open(path).unwrap());

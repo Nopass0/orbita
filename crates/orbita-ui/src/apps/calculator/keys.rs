@@ -162,7 +162,7 @@ impl CalculatorApp {
             ui.p.rect_ex(rect, radius.into(), Paint::Solid(bg), 1., stroke);
         }
         if name == "erase" {
-            backspace(ui, rect, color);
+            crate::ui::backspace_icon(ui, rect, color);
         } else {
             let digit = match key.kind {
                 Kind::Op | Kind::Equal => 1.18,
@@ -229,29 +229,6 @@ impl CalculatorApp {
             }
         }
     }
-}
-
-fn backspace(ui: &mut Ui, r: Rect, c: Color) {
-    let s = (r.h * 0.47)
-        .min(if ui.touch { 25. } else { 20. })
-        .min(r.w * 0.54);
-    let p = r.center();
-    let point = |x: f32, y: f32| Vec2::new(p.x + x * s, p.y + y * s);
-    let mut stroke = |path: &[Vec2]| {
-        ui.p.polyline(path, false, (s * 0.068).max(1.1), 0.8, Paint::Solid(c), r)
-    };
-    stroke(&[
-        point(-0.51, 0.),
-        point(-0.19, -0.34),
-        point(0.41, -0.34),
-        point(0.5, -0.26),
-        point(0.5, 0.26),
-        point(0.41, 0.34),
-        point(-0.19, 0.34),
-        point(-0.51, 0.),
-    ]);
-    stroke(&[point(-0.06, -0.15), point(0.24, 0.15)]);
-    stroke(&[point(0.24, -0.15), point(-0.06, 0.15)]);
 }
 
 #[cfg(test)]

@@ -1,9 +1,10 @@
 //! Literal, non-overlapping search in logical lines. Positions always refer
 //! to the original string, even when the lower-case form has a different size.
 use super::{Document, TextEdit, flow::Pos, history::MAX_BYTES};
-use alloc::{string::String, vec, vec::Vec};
-
-const LIMIT: usize = 16_384;
+#[cfg(test)]
+use crate::apps::literal::LIMIT;
+use crate::apps::literal::Literal;
+use alloc::{string::String, vec::Vec};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -55,45 +56,15 @@ impl Search {
         self.key = Some(key);
         self.hits.clear();
         self.limited = false;
-        let case = self.case;
-        let fold = |ch: char| {
-            if case {
-                ch
-            } else {
-                ch.to_lowercase().next().unwrap_or(ch)
-            }
-        };
-        let pattern: Vec<_> = self.needle.chars().map(fold).collect();
+        let pattern = Literal::new(&self.needle, self.case);
         self.length = pattern.len();
-        if pattern.is_empty() {
-            return true;
-        }
-        // Prefix fallback keeps repeated-prefix input linear, including a
-        // pasted expression close to the clipboard size limit.
-        let mut back = vec![0; self.length];
-        let advance = |mut n: usize, ch: char, fallback: &[usize]| {
-            while n > 0 && pattern[n] != ch {
-                n = fallback[n - 1];
-            }
-            n + usize::from(pattern[n] == ch)
-        };
-        for i in 1..self.length {
-            back[i] = advance(back[i - 1], pattern[i], &back);
-        }
-        for (l, line) in doc.lines.iter().enumerate() {
-            if doc.line_len(l) < self.length {
-                continue;
-            }
-            let mut n = 0;
-            for (i, ch) in line.chars().enumerate() {
-                n = advance(n, fold(ch), &back);
-                if n == self.length {
-                    if self.hits.len() == LIMIT {
-                        self.limited = true;
-                        return true;
-                    }
-                    self.hits.push((l, i + 1 - self.length));
-                    n = 0;
+        if self.length > 0 {
+            for (i, line) in doc.lines.iter().enumerate() {
+                if doc.line_len(i) >= self.length
+                    && !pattern.collect(i, line.chars(), &mut self.hits)
+                {
+                    self.limited = true;
+                    break;
                 }
             }
         }
