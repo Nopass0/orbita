@@ -17,6 +17,45 @@ pub(crate) fn open_graphics_output() -> Result<ScopedProtocol<GraphicsOutput>, S
     boot::open_protocol_exclusive::<GraphicsOutput>(handle).map_err(|err| err.status())
 }
 
+/// Total installed system RAM, if the firmware provides a complete
+/// inventory. Read it before ExitBootServices. Only the resulting count
+/// survives, never a pointer to a reclaimable configuration table.
+pub(crate) fn installed_memory() -> Option<u64> {
+    use orbita_hw::smbios::{installed_bytes, table_bounds};
+    use uefi::mem::memory_map::MemoryMap;
+    use uefi::table::cfg::ConfigTableEntry;
+
+    let map = boot::memory_map(UefiMemoryType::LOADER_DATA).ok()?;
+    let read = |address: u64, len: usize| {
+        let end = address.checked_add(len as u64)?;
+        if address == 0 || end > 1 << 47 || !map.entries().any(|d|
+            matches!(d.ty, UefiMemoryType::ACPI_RECLAIM | UefiMemoryType::ACPI_NON_VOLATILE
+                | UefiMemoryType::BOOT_SERVICES_DATA | UefiMemoryType::RUNTIME_SERVICES_DATA)
+                && address >= d.phys_start
+                && end - d.phys_start <= d.page_count.saturating_mul(4096)) {
+            return None;
+        }
+        // SAFETY: UEFI supplies these immutable tables in its identity
+        // map. The extent fits a single firmware RAM descriptor above.
+        Some(unsafe { core::slice::from_raw_parts(address as *const u8, len) })
+    };
+    uefi::system::with_config_table(|tables| {
+        for (guid, length) in [
+            (ConfigTableEntry::SMBIOS3_GUID, 24),
+            (ConfigTableEntry::SMBIOS_GUID, 31),
+        ] {
+            for entry in tables.iter().filter(|e| e.guid == guid) {
+                if let Some((address, length)) = read(entry.address as u64, length).and_then(table_bounds)
+                    && let Some(bytes) = read(address, length).and_then(installed_bytes)
+                {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    })
+}
+
 /// Enabled, healthy xAPIC destinations from firmware, excluding the BSP.
 /// Kept inline because the kernel heap is not available during enumeration.
 pub(crate) fn application_processors() -> ([u8; 7], usize) {
@@ -67,11 +106,11 @@ fn requested_mode() -> Option<(usize, usize)> {
     boot_mode::parse(&record[..used])
 }
 
-pub(crate) fn select_best_mode(gop: &mut GraphicsOutput) {
+pub(crate) fn select_best_mode(gop: &mut GraphicsOutput, heap_bytes: usize) {
     log_gop_modes(gop);
 
     let current = gop.current_mode_info().resolution();
-    let current_aspect = aspect_ratio(current.0, current.1);
+    println!("Orbita OS: firmware GOP mode {}x{}", current.0, current.1);
 
     #[cfg(not(any(feature = "phone", feature = "server")))]
     if let Some((width, height)) = requested_mode() {
@@ -91,15 +130,18 @@ pub(crate) fn select_best_mode(gop: &mut GraphicsOutput) {
     let best_mode = gop
         .modes()
         .filter(|mode| is_direct_framebuffer_mode(mode))
-        .max_by_key(|mode| mode_score(mode, current_aspect));
+        .max_by_key(|mode| orbita_video::boot_mode_key(mode.info().resolution(), current, heap_bytes));
 
     if let Some(mode) = best_mode {
         let (width, height) = mode.info().resolution();
+        if let Err(error) = gop.set_mode(&mode) {
+            println!("Orbita OS: cannot set GOP mode {}x{}: {:?}", width, height, error.status());
+            return;
+        }
         println!(
             "Orbita OS: selected GOP mode {}x{}",
             width, height
         );
-        let _ = gop.set_mode(&mode);
     }
 }
 
@@ -125,34 +167,6 @@ pub(crate) fn log_gop_modes(gop: &GraphicsOutput) {
 
 pub(crate) fn is_direct_framebuffer_mode(mode: &Mode) -> bool {
     matches!(mode.info().pixel_format(), UefiPixelFormat::Rgb | UefiPixelFormat::Bgr)
-}
-
-pub(crate) fn mode_score(mode: &Mode, current_aspect: (usize, usize)) -> (u8, u8, u8, usize, usize) {
-    let (width, height) = mode.info().resolution();
-    let aspect = aspect_ratio(width, height);
-    let full_hd = if width == 1920 && height == 1080 { 1 } else { 0 };
-    let widescreen_16_9 = if aspect == (16, 9) { 1 } else { 0 };
-    let aspect_match = if aspect == current_aspect { 1 } else { 0 };
-    let non_square_area = if width != height { area_or_zero(width, height) } else { 0 };
-    (full_hd, widescreen_16_9, aspect_match, non_square_area, width)
-}
-
-pub(crate) fn area_or_zero(width: usize, height: usize) -> usize {
-    width.saturating_mul(height)
-}
-
-pub(crate) fn aspect_ratio(width: usize, height: usize) -> (usize, usize) {
-    let gcd = gcd(width.max(1), height.max(1));
-    (width / gcd, height / gcd)
-}
-
-pub(crate) fn gcd(mut a: usize, mut b: usize) -> usize {
-    while b != 0 {
-        let rem = a % b;
-        a = b;
-        b = rem;
-    }
-    a.max(1)
 }
 
 pub(crate) fn framebuffer_from_gop(gop: &mut GraphicsOutput) -> Result<FramebufferInfo, Status> {

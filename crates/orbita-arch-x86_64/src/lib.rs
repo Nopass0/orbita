@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod smp_ap;
+pub mod ap_user;
 pub mod gdt;
 pub mod syscall;
 pub mod user_timer;
@@ -396,9 +397,50 @@ pub mod serial {
     const DATA: u16 = COM1_BASE;
     const INTERRUPT_ENABLE: u16 = COM1_BASE + 1;
     const FIFO_CONTROL: u16 = COM1_BASE + 2;
+    const INTERRUPT_ID: u16 = COM1_BASE + 2;
     const LINE_CONTROL: u16 = COM1_BASE + 3;
     const MODEM_CONTROL: u16 = COM1_BASE + 4;
     const LINE_STATUS: u16 = COM1_BASE + 5;
+
+    // The FIFO control register is write-only. On a 16550A the top two
+    // bits of IIR confirm working FIFOs. Ignore floating bus and reserved
+    // encodings. Old or unrecognised ports retain per-byte polling.
+    const fn tx_limit(iir: u8) -> u8 {
+        if iir & 0xf0 == 0xc0 { 16 } else { 1 }
+    }
+
+    // Room is valid only during a single call holding the console lock.
+    // There are no buffered bytes left to flush on panic or early return.
+    struct Transmission<F> {
+        limit: u8,
+        room: u8,
+        send: F,
+    }
+
+    impl<F: FnMut(bool, u8)> Transmission<F> {
+        fn byte(&mut self, byte: u8) {
+            let poll = self.room == 0;
+            if poll { self.room = self.limit; }
+            (self.send)(poll, byte);
+            self.room -= 1;
+        }
+
+        fn line(&mut self, args: fmt::Arguments<'_>) {
+            let _ = self.write_fmt(args);
+            self.byte(b'\r');
+            self.byte(b'\n');
+        }
+    }
+
+    impl<F: FnMut(bool, u8)> Write for Transmission<F> {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            for byte in s.bytes() {
+                if byte == b'\n' { self.byte(b'\r'); }
+                self.byte(byte);
+            }
+            Ok(())
+        }
+    }
 
     #[inline]
     unsafe fn out8(port: u16, value: u8) {
@@ -429,6 +471,7 @@ pub mod serial {
     #[derive(Debug, Copy, Clone)]
     pub struct SerialPort {
         base: u16,
+        limit: u8,
     }
 
     /// Data was lost or damaged in the UART receive FIFO.
@@ -437,7 +480,7 @@ pub mod serial {
 
     impl SerialPort {
         pub const fn com1() -> Self {
-            Self { base: COM1_BASE }
+            Self { base: COM1_BASE, limit: 1 }
         }
 
         pub fn init(&mut self) {
@@ -449,6 +492,26 @@ pub mod serial {
                 out8(LINE_CONTROL, 0x03);
                 out8(FIFO_CONTROL, 0xC7);
                 out8(MODEM_CONTROL, 0x0B);
+                self.limit = tx_limit(in8(INTERRUPT_ID));
+            }
+        }
+
+        /// Number of bytes allowed after each empty-transmitter indication.
+        pub const fn tx_limit(&self) -> u8 { self.limit }
+
+        fn transmission(&mut self) -> Transmission<impl FnMut(bool, u8) + '_> {
+            Transmission {
+                limit: self.limit,
+                room: 0,
+                send: |poll, byte| {
+                    if poll {
+                        // THRE denotes an empty transmit FIFO in FIFO mode.
+                        while unsafe { in8(LINE_STATUS) } & 0x20 == 0 {
+                            core::hint::spin_loop();
+                        }
+                    }
+                    unsafe { out8(self.base, byte) };
+                },
             }
         }
 
@@ -463,26 +526,63 @@ pub mod serial {
         }
 
         pub fn write_byte(&mut self, byte: u8) {
-            while unsafe { in8(LINE_STATUS) } & 0x20 == 0 {}
-            unsafe { out8(self.base, byte) };
+            self.transmission().byte(byte);
         }
 
         pub fn write_line(&mut self, message: &str) {
-            let _ = self.write_str(message);
-            self.write_byte(b'\r');
-            self.write_byte(b'\n');
+            self.write_line_fmt(format_args!("{message}"));
+        }
+
+        /// Write a formatted line with CRLF. Formatting fragments share one
+        /// transmitter budget, with no heap allocation or deferred output.
+        pub fn write_line_fmt(&mut self, args: fmt::Arguments<'_>) {
+            self.transmission().line(args);
         }
     }
 
     impl Write for SerialPort {
         fn write_str(&mut self, s: &str) -> fmt::Result {
-            for byte in s.bytes() {
-                if byte == b'\n' {
-                    self.write_byte(b'\r');
-                }
-                self.write_byte(byte);
+            self.transmission().write_str(s)
+        }
+
+        fn write_fmt(&mut self, args: fmt::Arguments<'_>) -> fmt::Result {
+            self.transmission().write_fmt(args)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn com1_fallback_is_bytewise_before_probe_and_for_unknown_uart() {
+            assert_eq!(SerialPort::com1().tx_limit(), 1);
+            for status in [0x00, 0x01, 0x41, 0x81, 0xe1, 0xff] {
+                assert_eq!(tx_limit(status), 1);
             }
-            Ok(())
+            for status in [0xc1, 0xc2, 0xc4, 0xc6, 0xcc] {
+                assert_eq!(tx_limit(status), 16);
+            }
+        }
+
+        #[test]
+        fn formatted_utf8_and_crlf_respect_fifo_room_across_formatting_fragments() {
+            let expected = "0123456789abcde\r\nГость 3440×1440\r\n".as_bytes();
+            for limit in [1, 16] {
+                let mut pos = 0;
+                let mut tx = Transmission {
+                    limit, room: 0,
+                    send: |poll, byte| {
+                        assert_eq!(poll, pos % usize::from(limit) == 0);
+                        assert_eq!(byte, expected[pos]);
+                        pos += 1;
+                    },
+                };
+                tx.write_str("0123456789abcde\n").unwrap();
+                let (width, height) = (3440, 1440);
+                tx.line(format_args!("Гость {width}×{height}"));
+                assert_eq!(pos, expected.len());
+            }
         }
     }
 }

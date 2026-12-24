@@ -222,6 +222,16 @@ pub trait ShellHost {
     fn background(&mut self, _enabled: bool) -> bool { false }
     /// Current native job or the most recently collected result.
     fn jobs(&self) -> String { String::from("idle") }
+
+    /// Get or modify a preference on the desktop that launched this shell.
+    fn preference(&mut self, _key: &str, _value: Option<&str>) -> Result<String, &'static str> {
+        Err("desktop session unavailable")
+    }
+
+    /// Query the portable disk, or ask the desktop to flush its latest state.
+    fn usb_profile(&self, _operation: &str) -> Result<String, &'static str> {
+        Err("USB profile requires Orbita Live")
+    }
     /// Return authoritative package names, or None in volatile mode.
     fn manual_packages(&mut self) -> Option<Vec<String>> { None }
     /// Validate and save a named delivery image to persistent storage.
@@ -247,8 +257,10 @@ pub trait ShellHost {
     fn server(&mut self, _fs: &mut MemoryVolume, _command: ServerCommand) -> Result<String, String> {
         Err(String::from("HTTP service unavailable"))
     }
-    /// Send one ICMP echo request and return a human-readable result line.
-    fn ping(&mut self, target: &str) -> String;
+    /// Snapshot the running network stack when one is installed.
+    fn network_status(&self) -> Option<String> { None }
+    /// Send one ICMP echo request. The result controls the shell exit status.
+    fn ping(&mut self, target: &str) -> Result<String, String>;
 }
 
 /// A [`ShellHost`] used in tests/offline contexts: every service is
@@ -270,8 +282,8 @@ impl ShellHost for NoopShellHost {
         Vec::new()
     }
 
-    fn ping(&mut self, _target: &str) -> String {
-        String::from("ping: network unreachable")
+    fn ping(&mut self, _target: &str) -> Result<String, String> {
+        Err(String::from("ping: network unreachable"))
     }
 }
 
@@ -417,6 +429,10 @@ impl ShellRuntime {
             "android" => android::command(env, fs, &args),
             "compat" => compat::command(env, fs, &args),
             "java" => java::command(env, fs, &args),
+            "ui" if matches!(args.first().map(String::as_str), Some("path" | "edit" | "reset")) => match crate::design::command(fs, &args) {
+                Ok(path) => CommandResult::ok(path, None),
+                Err(message) => CommandResult::err(message, None),
+            },
             "ui" | "developer" | "center" | "icons" | "glass" | "sensors" => {
                 actions::command(env, name.word.as_str(), &args)
             }
@@ -447,9 +463,19 @@ impl ShellRuntime {
             "svcrun" => command_config_file(fs, "/run/services/status.toml", "svcrun"),
             "events" => command_config_file(fs, "/run/events.log", "events"),
             "desktop" => command_config_file(fs, "/run/desktop/session.toml", "desktop"),
+            "prefs" if (1..=2).contains(&args.len()) => match host.preference(&args[0], args.get(1).map(String::as_str)) {
+                Ok(value) => CommandResult::ok(value, Some(String::from("ok"))),
+                Err(message) => CommandResult::err(&format!("prefs: {message}"), Some(String::from("prefs failed"))),
+            },
+            "prefs" => CommandResult::err("usage: prefs NAME [VALUE]", None),
             "launch" => command_launch(env, &args),
             "toolchains" => command_config_file(fs, "/etc/toolchains.toml", "toolchains"),
-            "netcfg" => command_netcfg(fs),
+            "netcfg" => command_netcfg(fs, host),
+            "ifconfig" if args.is_empty() => match host.network_status() {
+                Some(status) => CommandResult::ok(status, Some(String::from("ok"))),
+                None => CommandResult::err("ifconfig: no running stack", Some(String::from("ifconfig failed"))),
+            },
+            "ifconfig" => CommandResult::err("ifconfig: read-only, usage ifconfig", Some(String::from("ifconfig failed"))),
             "ping" => command_ping(host, &args),
             "fetch" => command_fetch(env, fs, host, &args),
             "server" => command_server(env, fs, host, &args),
@@ -457,7 +483,61 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args, env.can_administer())
             }
             "run" => command_run(env, fs, host, &args, false),
+            "elf" | "node" | "bun" | "tcc" | "qjs" | "chromium" | "servo" | "zed"
+            | "gcc" | "g++" | "make" | "ninja" | "python3" | "rustc" | "cargo" => {
+                let mut launch = Vec::from([String::from("elf")]);
+                if name.word != "elf" {
+                    launch.push(name.word.clone());
+                }
+                launch.extend(args.iter().cloned());
+                command_run(env, fs, host, &launch, false)
+            }
+            "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes" | "native"))
+                || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && matches!(project.as_str(), "tcc" | "node" | "zed" | "bun" | "servo")) => {
+                let mut launch = Vec::from([String::from("elf")]);
+                match args[0].as_str() {
+                    "install" | "build" | "native" => launch.push(args[0].clone()),
+                    "runtimes" => launch.push(String::from("list")),
+                    _ => {}
+                }
+                launch.extend(args.iter().skip(1).cloned());
+                command_run(env, fs, host, &launch, false)
+            }
+            "cc" => {
+                let mut launch = Vec::from([String::from("cc")]);
+                launch.extend(args.iter().cloned());
+                command_run(env, fs, host, &launch, false)
+            }
+            "js" | "ports" => {
+                let catalog = name.word == "ports";
+                let option = if catalog { "--ports" } else { "--js" };
+                let wait = catalog && args.first().is_some_and(|s| s == "--wait");
+                // Network checks can take many seconds. The desktop may run
+                // them independently. Scripts can request a blocking result.
+                let background = catalog && !wait
+                    && matches!(args.first().map(String::as_str), Some("get" | "check" | "build" | "source"))
+                    && host.background(true);
+                let mut launch = Vec::from([String::from("browser"), String::from(option)]);
+                launch.extend(args.iter().skip(usize::from(wait)).cloned());
+                let mut result = command_run(env, fs, host, &launch, background);
+                if background {
+                    host.background(false);
+                    if result.status == 0 { result.stdout.push_str("\nports: jobs"); }
+                }
+                result
+            }
             "jobs" => CommandResult::ok(host.jobs(), None),
+            "usb" => {
+                let operation = match args.first().map(String::as_str) {
+                    None => "status",
+                    Some(op @ ("status" | "sync" | "eject" | "devices")) if args.len() == 1 => op,
+                    _ => return CommandResult::err("usb [status|sync|eject|devices]", None),
+                };
+                match host.usb_profile(operation) {
+                    Ok(line) => CommandResult::ok(line, None),
+                    Err(message) => CommandResult::err(message, None),
+                }
+            }
             "bg" => {
                 if !host.background(true) {
                     return CommandResult::err("bg: desktop unavailable", None);
@@ -558,7 +638,7 @@ fn help_text() -> CommandResult {
             "mkdir <path>  write <path> <text>  append <path> <text>  rm <path>",
             "mv <old> <new>  cp <src> <dst>  df  echo <text>  clear",
             "history  uname  meminfo  gpuinfo  apps  services  svcrun  events  desktop",
-            "launch <app-id>  netcfg  ping <ip>  which <cmd>  motd  env  export",
+            "launch <app-id>  netcfg  ifconfig  ping <ip>  which <cmd>  motd  env  export",
             "fetch start <url> | poll | save <new-file> | cancel",
             "server start [port] [lan] | publish <file> | status | stop",
             "ui <setting> [value...]  icons  glass  center  developer",
@@ -568,6 +648,18 @@ fn help_text() -> CommandResult {
             "java FILE.class [args] | java -jar FILE.jar [args] | java -version",
             "pkg list | install <name> | remove <name> | info <name>",
             "run <app> [args]   bg <app> [args]   jobs   ps",
+            "usb status | usb sync | usb eject | usb devices  (Live USB)",
+            "ports runtimes | install NAME [DIR] | run NAME [ARGS] | build tcc [DIR]",
+            "ports build node [--configure | --base] [DIR]",
+            "ports native [--full] FILE.c|cc|cpp|cxx|rs -o NAME.orbexec",
+            "ports build {zed snippet | bun test_schedule | servo xpath} [DIR]",
+            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs tcc servo chromium zed",
+            "gcc g++ make ninja python3 rustc cargo    tools installed by ports install NAME",
+            "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
+            "ports [--wait] source NAME [commit]   ports verify NAME",
+            "ports [--wait] build node-libs [main|commit|--offline]   ports test node-libs",
+            "cc file.c [-o output.orbexec] | cc --demo | cc --memory",
+            "ui path|edit|reset <shell|app>   prefs NAME [VALUE]",
             "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
             "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
         ]
@@ -1160,8 +1252,8 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "ui", "icons", "glass", "center", "developer", "sensors",
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
-        "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping", "server", "fetch",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "ps", "which", "type", "motd",
+        "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "ping",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "chromium", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1429,6 +1521,22 @@ fn command_run(
             Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
+    // Keep explicit file paths and manually installed packages literal. Old
+    // desktop shortcuts launch a full workspace, even on upgraded volumes
+    // that still contain the previous demonstration bundles.
+    let legacy = match name.as_str() {
+        "files" => Some(("explorer", None)),
+        "settings" => Some(("preferences", None)),
+        "monitor" => Some(("preferences", Some("display"))),
+        "about" => Some(("preferences", Some("about"))),
+        _ => None,
+    };
+    if let Some((package, page)) = legacy {
+        let mut launch = Vec::from([String::from(package)]);
+        launch.extend(page.map(String::from));
+        launch.extend(args[1..].iter().cloned());
+        return command_run(env, fs, host, &launch, background);
+    }
     let candidates = [
         direct,
         format!("{PKG_APPS_DIR}/{stem}.orbexec"),
@@ -1436,7 +1544,7 @@ fn command_run(
         format!("/bin/{}.orbexec", stem),
     ];
     for candidate in &candidates {
-        if fs.read_file_path(candidate).is_ok() {
+        if fs.resolve_regular_file(candidate).is_ok() {
             return run_result(background, &stem, host.exec_app(env, fs, candidate, &args[1..]));
         }
     }
@@ -1534,26 +1642,26 @@ fn command_server(
 }
 
 fn command_ping(host: &mut dyn ShellHost, args: &[String]) -> CommandResult {
-    let Some(target) = args.first() else {
+    let [target] = args else {
         return CommandResult::err("ping: usage ping <ip>", Some(String::from("ping failed")));
     };
-    let line = host.ping(target);
-    let failed = line.contains("unreachable") || line.contains("failed");
-    if failed {
-        CommandResult::err(&line, Some(String::from("ping failed")))
-    } else {
-        CommandResult::ok(line, Some(String::from("ok")))
+    match host.ping(target) {
+        Ok(line) => CommandResult::ok(line, Some(String::from("ok"))),
+        Err(line) => CommandResult::err(&line, Some(String::from("ping failed"))),
     }
 }
 
-fn command_netcfg(fs: &mut MemoryVolume) -> CommandResult {
+fn command_netcfg(fs: &mut MemoryVolume, host: &dyn ShellHost) -> CommandResult {
     let mut out = String::new();
+    let live = host.network_status();
     for path in ["/etc/network.toml", "/run/network/status.toml"] {
+        if path.starts_with("/run/") && live.is_some() { continue; }
         if let Ok(bytes) = fs.read_file_path(path) {
             let _ = writeln!(&mut out, "{}:", path);
             let _ = writeln!(&mut out, "{}", String::from_utf8_lossy(&bytes));
         }
     }
+    if let Some(status) = live { out.push_str(&status); }
     if out.is_empty() {
         out.push_str("netcfg: no network configuration files");
     }
@@ -1950,25 +2058,66 @@ mod file_command_tests {
         fs
     }
 
+    #[test]
+    fn script_can_select_stock_then_reactivate_an_existing_design() {
+        let mut fs = volume();
+        let mut design = crate::design::Design::new("calculator").unwrap();
+        design.install(&mut fs, "layout", "style").unwrap();
+        assert_eq!(run(&mut fs, "ui edit calculator").0, 0);
+        let path = "/home/user/ui/apps/calculator/style.css";
+        fs.replace_file_path(path, b"custom").unwrap();
+        design.install(&mut fs, "layout", "updated").unwrap();
+        assert_eq!(design.refresh(&fs, |_,c| c == "custom"), Some(true));
+        assert_eq!(run(&mut fs, "ui reset calculator").0, 0);
+        assert_eq!(design.refresh(&fs, |_,c| c == "updated"), Some(true));
+        assert_eq!(run(&mut fs, "ui edit calculator").0, 0);
+        assert_eq!(design.refresh(&fs, |_,c| c == "custom"), Some(true));
+        assert!(run(&mut fs, "ui path calculator").1.contains("/system/ui/apps/calculator"));
+        assert_ne!(run(&mut fs, "ui edit ../etc").0, 0);
+    }
+
     #[derive(Default)]
     struct ManualTestHost {
         images: BTreeMap<String, Vec<u8>>,
         fail: bool,
+        background: bool,
     }
 
     impl ShellHost for ManualTestHost {
-        fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, _: &[String])
+        fn preference(&mut self, key: &str, value: Option<&str>) -> Result<String, &'static str> {
+            if key != "previews" { return Err("unknown preference"); }
+            if let Some(v) = value {
+                if !matches!(v, "hide" | "show") { return Err("unknown value"); }
+                self.images.insert("preview-value".into(), v.as_bytes().to_vec());
+            }
+            Ok(String::from_utf8_lossy(self.images.get("preview-value").map_or(&b"show"[..], Vec::as_slice)).into_owned())
+        }
+        fn background(&mut self, enabled: bool) -> bool {
+            self.background = enabled;
+            true
+        }
+        fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
             -> Result<(i32, String), String>
         {
+            if matches!(path, "/apps/preferences.orbpkg" | "/apps/explorer.orbpkg") {
+                return Ok((0, format!("{}:{}", path, args.join("|"))));
+            }
+            if matches!(path, "/apps/browser.orbpkg" | "/apps/cc.orbpkg" | "/apps/elf.orbpkg") { return Ok((0, args.join("|"))); }
             Ok((0, String::from_utf8_lossy(&fs.read_file_path(path).unwrap()).into_owned()))
         }
         fn process_rows(&mut self) -> Vec<(u32, String, String)> { Vec::new() }
-        fn ping(&mut self, _: &str) -> String { String::new() }
         fn fetch(&mut self, _: &mut MemoryVolume, command: FetchCommand<'_>) -> Result<String, String> {
             Ok(format!("{command:?}"))
         }
         fn server(&mut self, _: &mut MemoryVolume, command: ServerCommand) -> Result<String, String> {
             Ok(format!("{command:?}"))
+        }
+        fn network_status(&self) -> Option<String> {
+            Some(String::from("eth-virtio-net 10.71.0.15/24 up"))
+        }
+        fn ping(&mut self, target: &str) -> Result<String, String> {
+            if target == "10.71.0.2" { Ok(String::from("reply")) }
+            else { Err(String::from("request timed out")) }
         }
         fn manual_packages(&mut self) -> Option<Vec<String>> {
             Some(self.images.keys().cloned().collect())
@@ -2019,12 +2168,151 @@ mod file_command_tests {
     }
 
     #[test]
+    fn network_commands_report_current_state_and_real_ping_status() {
+        let mut fs = volume();
+        fs.create_dir_all("/run/network").unwrap();
+        fs.create_file_path("/run/network/status.toml", b"stale").unwrap();
+        let mut host = ManualTestHost::default();
+        for command in ["ifconfig", "netcfg"] {
+            let (code, value) = run_with_host(&mut fs, &mut host, command);
+            assert_eq!(code, 0);
+            assert!(value.contains("eth-virtio-net 10.71.0.15/24 up"));
+            assert!(!value.contains("stale"));
+        }
+        assert!(run(&mut fs, "netcfg").1.contains("stale"));
+        assert_ne!(run(&mut fs, "ifconfig").0, 0);
+        assert_ne!(run_with_host(&mut fs, &mut host, "ifconfig eth0 down").0, 0);
+        assert_ne!(run_with_host(&mut fs, &mut host, "ping 10.71.0.5").0, 0);
+        assert_ne!(run_with_host(&mut fs, &mut host, "ping 10.71.0.2 extra").0, 0);
+        assert_eq!(run_with_host(&mut fs, &mut host, "ping 10.71.0.2").0, 0);
+    }
+
+    #[test]
     fn background_requires_a_pump_and_does_not_report_a_fake_exit() {
         let (code, _) = run_with_host(&mut volume(), &mut NoopShellHost, "bg hello");
         assert_ne!(code, 0);
         let result = run_result(true, "hello", Ok((0, String::from("started"))));
         assert_eq!(result.stdout, "started");
         assert_eq!(run_with_host(&mut volume(), &mut NoopShellHost, "jobs").0, 0);
+        assert_ne!(run_with_host(&mut volume(), &mut NoopShellHost, "usb sync").0, 0);
+        assert_ne!(run_with_host(&mut volume(), &mut NoopShellHost, "usb eject").0, 0);
+        assert!(run_with_host(&mut volume(), &mut NoopShellHost, "usb status").1.contains("Live"));
+        assert!(run_with_host(&mut volume(), &mut NoopShellHost, "usb sync all").1.contains("status|sync"));
+    }
+
+    #[test]
+    fn old_desktop_shortcuts_use_real_workspaces_and_leave_explicit_bundles_alone() {
+        let mut host = ManualTestHost::default();
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        for name in ["preferences", "explorer", "monitor"] {
+            fs.create_file_path(&format!("/apps/{name}.orbpkg"), b"old demo").unwrap();
+        }
+        for (cmd, expected) in [
+            ("bg settings network", "/apps/preferences.orbpkg:network"),
+            ("bg monitor", "/apps/preferences.orbpkg:display"),
+            ("bg about", "/apps/preferences.orbpkg:about"),
+            ("bg files '/home/My notes'", "/apps/explorer.orbpkg:/home/My notes"),
+            ("bg /apps/monitor.orbpkg", "old demo"),
+        ] {
+            let (code, output) = run_with_host(&mut fs, &mut host, cmd);
+            assert_eq!((code, output.trim()), (0, expected), "{cmd}");
+            assert!(!host.background);
+        }
+        host.images.insert(String::from("monitor"), b"installed by user".to_vec());
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg monitor").1.trim(), "installed by user");
+    }
+
+    #[test]
+    fn desktop_preferences_work_in_scripts_and_propagate_exit_status() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        fs.create_file_path("/work/prefs.sh", b"v=hide\nprefs previews $v > log && prefs previews\n").unwrap();
+        let (status, out) = run_with_host(&mut fs, &mut host, "sh prefs.sh");
+        assert_eq!(status, 0, "{out}");
+        assert_eq!(out.trim(), "hide");
+        assert_eq!(fs.read_file_path("/work/log").unwrap(), b"hide");
+        for bad in ["prefs", "prefs other", "prefs previews a b", "prefs previews 'show; echo bad'"] {
+            assert_ne!(run_with_host(&mut fs, &mut host, bad).0, 0);
+        }
+        assert_eq!(run_with_host(&mut fs, &mut host, "prefs previews").1.trim(), "hide");
+        assert_ne!(run(&mut fs, "prefs previews").0, 0);
+    }
+
+    #[test]
+    fn native_runtime_aliases_preserve_argument_boundaries() {
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        fs.create_file_path("/apps/elf.orbpkg", b"fixture").unwrap();
+        let mut host = ManualTestHost::default();
+        for (cmd, expected) in [
+            ("node -e 'console.log(6 * 7)'", "node|-e|console.log(6 * 7)"),
+            ("elf --input hello.c tcc -run hello.c", "--input|hello.c|tcc|-run|hello.c"),
+            ("ports install qjs", "install|qjs"),
+            ("ports runtimes", "list"),
+            ("ports build tcc", "build|tcc"),
+            ("ports build tcc /home/src", "build|tcc|/home/src"),
+            ("ports build node --base /home/mirror", "build|node|--base|/home/mirror"),
+            ("ports build node --configure", "build|node|--configure"),
+            ("ports build node", "build|node"),
+            ("ports native proof.rs -o app.orbexec", "native|proof.rs|-o|app.orbexec"),
+            ("ports native --full 'my test.cc' -o demo.orbexec", "native|--full|my test.cc|-o|demo.orbexec"),
+            ("ports build zed snippet", "build|zed|snippet"),
+            ("ports build bun test_schedule", "build|bun|test_schedule"),
+            ("ports build servo xpath /home/source", "build|servo|xpath|/home/source"),
+            ("ports run node-built -v", "node-built|-v"),
+            ("ports run tcc-built -version", "tcc-built|-version"),
+            ("ports run qjs -e 'two words'", "qjs|-e|two words"),
+            ("bun --version", "bun|--version"),
+            ("servo --version", "servo|--version"),
+            ("zed --version", "zed|--version"),
+            ("ports install zed", "install|zed"),
+            ("gcc --version", "gcc|--version"),
+            ("g++ --version", "g++|--version"),
+            ("make -v", "make|-v"),
+            ("ninja --version", "ninja|--version"),
+            ("python3 -V", "python3|-V"),
+            ("rustc -V", "rustc|-V"),
+            ("cargo --version", "cargo|--version"),
+            ("chromium --version", "chromium|--version"),
+            ("ports install servo /home/mirror", "install|servo|/home/mirror"),
+        ] {
+            let (code, output) = run_with_host(&mut fs, &mut host, cmd);
+            assert_eq!(code, 0, "{cmd}: {output}");
+            assert_eq!(output.lines().next(), Some(expected));
+            assert!(!host.background);
+        }
+    }
+
+    #[test]
+    fn browser_tools_pass_literal_arguments_to_the_guest() {
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        fs.create_file_path("/apps/browser.orbpkg", b"fixture").unwrap();
+        fs.create_file_path("/apps/cc.orbpkg", b"fixture").unwrap();
+        let mut host = ManualTestHost::default();
+        for (cmd, expected) in [
+            ("js -e '6 * 7'", "--js|-e|6 * 7"),
+            ("js --node-libs -e '6 * 7'", "--js|--node-libs|-e|6 * 7"),
+            ("ports check servo", "--ports|check|servo"),
+            ("ports source servo", "--ports|source|servo"),
+            ("ports build node-libs", "--ports|build|node-libs"),
+            ("ports build node-libs --offline", "--ports|build|node-libs|--offline"),
+            ("cc 'my app.c' -o prog.orbexec", "my app.c|-o|prog.orbexec"),
+        ] {
+            let (code, output) = run_with_host(&mut fs, &mut host, cmd);
+            assert_eq!(code, 0);
+            assert_eq!(output.lines().next(), Some(expected));
+            assert!(!host.background);
+            assert_eq!(output.contains("ports: jobs"), cmd.starts_with("ports"));
+        }
+        let (_, waiting) = run_with_host(&mut fs, &mut host, "ports --wait get bun");
+        assert_eq!(waiting.lines().next(), Some("--ports|get|bun"));
+        assert!(!waiting.contains("ports: jobs"));
+        let (_, verified) = run_with_host(&mut fs, &mut host, "ports verify all");
+        assert_eq!(verified.lines().next(), Some("--ports|verify|all"));
+        assert!(!verified.contains("ports: jobs"));
+        assert!(!host.background);
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub(super) fn candidate(inst: &Instance) -> bool {
         && h >= 40.
         && inst.color0[3] == 1.
         && (flat(inst)
-            || inst.params[0] == Kind::Backdrop as u32 as f32 && inst.extra[1].is_finite())
+            || inst.params[0] == Kind::Backdrop as u32 as f32 && inst.params[2] <= 0. && inst.extra[1].is_finite())
 }
 
 pub(super) struct Cover {

@@ -24,7 +24,7 @@ pub(crate) fn handle_console_action(
     fs: &mut MemoryVolume,
     process_engine: &mut Option<ProcessEngine>,
     net_stack: &mut NetworkStack,
-    live_nic: &mut Option<orbita_hw::E1000>,
+    live_nic: &mut Option<orbita_hw::network::NetworkDevice>,
     system_disk: Option<(&mut orbita_fs::diskfs::OrbitaDiskFs, &mut crate::disk::AhciSectorDisk)>,
     shell_runtime: &ShellRuntime,
     shell_env: &mut ShellEnvironment,
@@ -109,7 +109,7 @@ pub(crate) fn handle_console_action(
             console.cursor_visible = true;
             let host = console.hostname.clone();
             console.push_line_fmt(format_args!("{}:{}# {command}", host, shell_env.cwd()));
-            let mut shell_host = KernelShellHost { background: None, process_engine, net_stack, live_nic, system_disk };
+            let mut shell_host = KernelShellHost { preferences: None, background: None, process_engine, net_stack, live_nic, system_disk };
             shell_runtime.execute_line(shell_env, fs, console, &mut shell_host, &command);
             drop(shell_host);
             // Process round-trip: the same command also flows through the

@@ -42,7 +42,7 @@ timeout 300 python3 "$here/gui-smoke.py" --serial "$out/serial.log" --output "$o
   -netdev user,id=net -device e1000,netdev=net -device virtio-rng-pci -display none -serial "file:$out/serial.log" \
   -boot strict=on -no-reboot || result=$?
 (cd "$out" && sha256sum -c before.sha256) || result=1
-grep -aFq 'Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)' "$out/serial.log" || result=1
+grep -aFq 'Orbita OS: live USB (internal storage disabled; verified USB profile only)' "$out/serial.log" || result=1
 # Assert exactly one xHCI observation with the separate EHCI present.
 [[ $(grep -acF '  pci xhci ' "$out/serial.log" || true) == 1 ]] || result=1
 grep -aEq 'pci xhci [0-9a-f:]+\.[0-7] 1b36:000d mmio64 BAR0=0x[1-9a-f][0-9a-f]* \(inventory only\)' "$out/serial.log" || result=1

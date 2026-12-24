@@ -1,6 +1,8 @@
 //! Adaptive calculator. Key order and geometry come from the validated SDK profile.
 pub(crate) mod design;
 mod history;
+mod hosted;
+use super::hosted::Panel;
 mod keys;
 mod state;
 
@@ -21,8 +23,11 @@ use orbita_abi::{appearance::Language, shell_actions as sdk};
 use orbita_calc::Mode;
 
 /// Decimal and scientific calculator with a private history and memory.
-#[derive(Default)]
 pub struct CalculatorApp {
+    pub(super) panel: Panel<hosted::Action>,
+    hosted: bool,
+    rendered: Option<Language>,
+    function_page: usize,
     state: State,
     second: bool,
     hyperbolic: bool,
@@ -37,6 +42,10 @@ pub struct CalculatorApp {
 impl CalculatorApp {
     /// Update the focused editor, the responsive keypad and the optional side pane.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        if self.hosted {
+            self.draw_hosted(cx, body);
+            return;
+        }
         if body.w < 128. || body.h < 130. {
             return;
         }

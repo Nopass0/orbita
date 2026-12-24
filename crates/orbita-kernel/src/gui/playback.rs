@@ -14,6 +14,7 @@ pub(super) struct Output {
 impl Output {
     pub(super) fn new(card: Option<Ac97>, desktop: &mut Desktop) -> Self {
         desktop.settings.mixer.pcm = card.is_some();
+        crate::drivers::pcm_enable(card.is_some());
         println!(
             "Orbita OS: audio output = {}",
             if card.is_some() {
@@ -38,11 +39,16 @@ impl Output {
         let settings = &mut desktop.settings;
         if let Some(card) = &mut self.card {
             let producing = desktop.audio.prepare(settings);
-            if (producing || card.running())
-                && let Err(error) = card.pump(|samples| desktop.audio.render(settings, samples))
+            if (producing || card.running() || crate::drivers::pcm_active())
+                && let Err(error) = card.pump(|samples| {
+                    let native = desktop.audio.render(settings, samples);
+                    let gain = settings.mixer.gain(orbita_ui::shell::sound::Source::Video);
+                    crate::drivers::pcm_mix(samples, settings.volume * f32::from(gain) / 100., native)
+                })
             {
                 println!("Orbita OS: {}. Falling back to PC speaker", error);
                 self.card = None;
+                crate::drivers::pcm_enable(false);
                 settings.mixer.pcm = false;
                 desktop.audio = Default::default();
             }

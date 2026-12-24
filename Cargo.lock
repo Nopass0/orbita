@@ -1492,6 +1492,7 @@ dependencies = [
  "orbita-js",
  "orbita-jvm",
  "orbita-mobile",
+ "orbita-sdk",
  "orbita-shell",
  "orbita-video",
  "orbita-web",

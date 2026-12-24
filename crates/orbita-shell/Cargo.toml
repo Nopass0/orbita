@@ -5,9 +5,13 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["runtime"]
+runtime = ["dep:orbita-core", "dep:orbita-fs", "dep:orbita-apk", "dep:orbita-jvm", "dep:orbita-compat"]
+
 [dependencies]
-orbita-apk = { path = "../orbita-apk", features = ["storage"] }
-orbita-jvm = { path = "../orbita-jvm", features = ["storage"] }
-orbita-compat = { path = "../orbita-compat", features = ["storage"] }
-orbita-core = { path = "../orbita-core" }
-orbita-fs = { path = "../orbita-fs" }
+orbita-apk = { path = "../orbita-apk", features = ["storage"], optional = true }
+orbita-jvm = { path = "../orbita-jvm", features = ["storage"], optional = true }
+orbita-compat = { path = "../orbita-compat", features = ["storage"], optional = true }
+orbita-core = { path = "../orbita-core", optional = true }
+orbita-fs = { path = "../orbita-fs", optional = true }

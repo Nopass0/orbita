@@ -17,6 +17,8 @@ mod document;
 mod find;
 mod flow;
 mod history;
+mod hosted;
+mod remote;
 mod menus;
 mod search;
 mod syntax;
@@ -27,6 +29,10 @@ const DOCUMENTS: &str = "/home/user/Документы";
 
 /// Состояние одной вкладки. Позиции в тексте считаются в символах Unicode.
 pub struct Document {
+    // A process-bound editor owns precisely this tab. Ordinary tabs never
+    // have a channel, even when opened while an SDK editor is active.
+    pub(in crate::apps) remote: Option<super::workspace::Endpoint>,
+    transfer: remote::Transfer,
     /// Путь файла, если он уже задан.
     pub path: Option<String>,
     /// Строки текста без разделителей.
@@ -89,6 +95,8 @@ impl Document {
             .collect();
         let flow = flow::Flow::new(&lines);
         Self {
+            remote: None,
+            transfer: Default::default(),
             path: path.map(String::from),
             lines,
             cur: (0, 0),
@@ -138,6 +146,9 @@ enum Prompt {
 
 /// Состояние окна. Поля и методы документа относятся к активной вкладке.
 pub struct EditorApp {
+    pub(super) panel: super::hosted::Panel<hosted::Action>,
+    hosted: bool,
+    close_after_ack: bool,
     tabs: Vec<Document>,
     active: usize,
     next_number: u64,
@@ -167,6 +178,9 @@ impl EditorApp {
     /// Открывает файл или пустой документ в первом окне.
     pub fn new(path: Option<&str>, sys: &mut dyn SystemPort) -> Self {
         Self {
+            panel: hosted::mount(path),
+            hosted: false,
+            close_after_ack: false,
             tabs: vec![Document::new(path, 1, sys)],
             active: 0,
             next_number: 2,
@@ -183,7 +197,7 @@ impl EditorApp {
     /// Открывает вкладку без потери несохранённых правок. Возвращает false,
     /// пока пользователь отвечает на вопрос или вводит путь.
     pub(crate) fn open_tab(&mut self, path: Option<&str>, sys: &mut dyn SystemPort) -> bool {
-        if self.prompt.is_some() {
+        if self.hosted || self.prompt.is_some() {
             return false;
         }
         if path.is_some()
@@ -323,6 +337,14 @@ impl EditorApp {
 
     fn save(&mut self, cx: &mut AppCx, new_path: Option<String>) -> bool {
         let lang = cx.settings.language;
+        if self.remote.is_some() {
+            // Remote documents must never fall through to local writes.
+            if !self.read_only && !self.transfer.loading && new_path.is_none() {
+                self.close_after_ack = matches!(self.prompt, Some(Prompt::Close { .. }));
+                self.send_snapshot();
+            }
+            return false;
+        }
         let result = if self.read_only {
             Err(String::from(
                 lang.text("Файл доступен только для чтения", "Read-only file"),
@@ -506,6 +528,10 @@ impl EditorApp {
 
     /// Рисует редактор и обрабатывает ввод активной вкладки.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        if self.hosted {
+            self.draw_hosted(cx, body);
+            return;
+        }
         if let Some(row) = cx.ui.take_popup_result(cx.id("editor-menu"))
             && let Some(&action) = self.menu.get(row)
             && self.prompt.is_none()

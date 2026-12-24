@@ -88,7 +88,7 @@ mod tests {
             opaque: true,
             pixels: (0..w * h)
                 .map(|i| 0xff000000 | (i as u32).wrapping_mul(173239) & 0x00ffffff)
-                .collect(),
+                .collect::<alloc::vec::Vec<_>>().into(),
         }
     }
 

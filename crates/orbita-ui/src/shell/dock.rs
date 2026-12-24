@@ -39,6 +39,7 @@ pub(super) struct Dock {
     hover: Option<AppKind>,
     hover_since: f64,
     menu: Option<(Id, Vec<MenuAction>)>,
+    custom: bool,
     loaded: bool,
     revealed: bool,
     drag: Option<(AppKind, f32, bool)>,
@@ -49,7 +50,7 @@ impl Default for Dock {
         Self {
             preset: AppKind::DOCK.to_vec(),
             pins: AppKind::DOCK.to_vec(), hover: None, hover_since: 0.0,
-            menu: None, loaded: false, revealed: false, drag: None,
+            menu: None, loaded: false, custom: false, revealed: false, drag: None,
         }
     }
 }
@@ -57,6 +58,30 @@ impl Default for Dock {
 impl Dock {
     pub(super) fn from_skin(pins: &[AppKind]) -> Self {
         Self { pins: pins.to_vec(), preset: pins.to_vec(), ..Self::default() }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(pins: &[AppKind], port: &mut dyn crate::system::SystemPort) -> Self {
+        let mut dock = Self::from_skin(pins);
+        dock.load(port);
+        dock
+    }
+
+    pub(super) fn pins(&self) -> &[AppKind] {
+        &self.pins
+    }
+
+    pub(super) fn apply_design(&mut self, defaults: &[AppKind], ui: &mut crate::ui::Ui) {
+        if !self.custom {
+            self.preset = defaults.to_vec();
+            self.pins.clear();
+            self.pins.extend_from_slice(defaults);
+        }
+        self.hover = None;
+        if let Some((owner, _)) = self.menu.take() {
+            if ui.popup_open_for(owner) { ui.popup = None; }
+            ui.take_popup_result(owner);
+        }
     }
 
     fn profile_header(&self) -> String {
@@ -78,6 +103,7 @@ impl Dock {
         let legacy = version == "orbita-dock-v1" && self.preset == AppKind::DOCK;
         if !legacy && version != self.profile_header() { return }
         self.pins = decode_pins(keys);
+        self.custom = true;
     }
 
     fn move_pin(&mut self, kind: AppKind, slot: usize) -> bool {
@@ -90,14 +116,15 @@ impl Dock {
     }
 
     pub(super) fn kinds(&self, windows: &[super::Window]) -> Vec<AppKind> {
-        let mut kinds = groups(&self.pins, windows.iter().filter(|w| !w.closing).map(|w| w.app.kind()));
+        let mut kinds = groups(&self.pins, windows.iter().filter(|w| !w.closing).map(|w| w.kind()));
         kinds[self.pins.len()..].sort_by_key(|k| k.key());
         kinds
     }
 
     /// Saves stable keys instead of window IDs (which only live for a session).
     fn toggle_pin(&mut self, kind: AppKind, port: &mut dyn crate::system::SystemPort) -> bool {
-        if kind == AppKind::About { return true }
+        if matches!(kind, AppKind::About | AppKind::Native) { return true }
+        self.custom = true;
         if let Some(at) = self.pins.iter().position(|&pin| pin == kind) {
             self.pins.remove(at);
         } else {
@@ -150,7 +177,7 @@ impl super::Window {
 
 pub(super) fn open_or_toggle(d: &mut Desktop, kind: AppKind) {
     if kind == AppKind::About { d.toggle_launcher(); return; }
-    let found = d.windows.iter().rev().find(|w| w.app.kind() == kind && !w.closing)
+    let found = d.windows.iter().rev().find(|w| w.kind() == kind && !w.closing)
         .map(|w| (w.id, w.minimized));
     match found {
         Some((wid, false)) if d.focused == Some(wid) => d.set_minimized(wid, true),
@@ -162,9 +189,11 @@ pub(super) fn open_or_toggle(d: &mut Desktop, kind: AppKind) {
 }
 
 pub(super) fn launch_menu(d: &mut Desktop, kind: AppKind, recent: Option<u64>, owner: Id) {
-    let mut actions = alloc::vec![MenuAction::Open(kind)];
+    let mut actions = Vec::new();
+    if kind!=AppKind::Native { actions.push(MenuAction::Open(kind)); }
     let mut items = alloc::vec![MenuItem::new("Новое окно", Some(Icon::IPlus))];
-    if kind != AppKind::About {
+    if kind==AppKind::Native { items.clear(); }
+    else if kind != AppKind::About {
         let pinned = d.dock.pins.contains(&kind);
         items.push(MenuItem::new(if pinned { "Открепить от дока" } else { "Закрепить в доке" }, None));
         actions.push(MenuAction::TogglePin(kind));
@@ -173,6 +202,7 @@ pub(super) fn launch_menu(d: &mut Desktop, kind: AppKind, recent: Option<u64>, o
         items.push(MenuItem::new("Закрыть окно", Some(Icon::IClose)).danger());
         actions.push(MenuAction::Close(wid));
     }
+    if items.is_empty() { return; }
     d.ui.open_popup(owner, d.ui.mouse, 220.0, items);
     d.dock.menu = Some((owner, actions));
 }
@@ -183,7 +213,7 @@ pub(super) fn perform_menu(d: &mut Desktop) {
         let action = actions.get(choice).copied();
         d.dock.menu = None;
         match action {
-            Some(MenuAction::Open(kind)) => { d.open(kind, None); }
+            Some(MenuAction::Open(kind)) => { d.launch(kind, None); }
             Some(MenuAction::Close(wid)) => d.close(wid),
             Some(MenuAction::TogglePin(kind)) => {
                 if !d.dock.toggle_pin(kind, d.sys.as_mut()) {
@@ -203,7 +233,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
     let Some(kind) = d.dock.hover else { return };
     if d.ui.popup.is_some() { return }
     let Some(index) = kinds.iter().position(|&k| k == kind) else { d.dock.hover = None; return };
-    let running = d.windows.iter().rev().filter(|w| w.app.kind() == kind && !w.closing).count();
+    let running = d.windows.iter().rev().filter(|w| w.kind() == kind && !w.closing).count();
     if running == 0 { d.dock.hover = None; return }
     let count = running.min(MAX_CARDS);
     let cell = 152.0_f32.min((screen.w - 24.0).max(32.0) / count as f32);
@@ -227,7 +257,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
         1.0, t.stroke_default);
     let mut clicked = None;
     let mut secondary = None;
-    for (i, w) in d.windows.iter().rev().filter(|w| w.app.kind() == kind && !w.closing).take(count).enumerate() {
+    for (i, w) in d.windows.iter().rev().filter(|w| w.kind() == kind && !w.closing).take(count).enumerate() {
         let card = Rect::new(panel.x + 6.0 + cell * i as f32, panel.y + 6.0, cell - 6.0, panel.h - 12.0);
         let key = id2(id("dock-preview"), w.id);
         let resp = d.ui.interact(key, card);
@@ -242,7 +272,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
         });
         if !painted {
             let size = 35.0;
-            draw_app_icon(&mut d.ui, kind, Rect::new(image.center().x - size * 0.5, image.center().y - size * 0.5, size, size), true);
+            d.design.app_icon(&mut d.ui, d.settings.icon_style, kind, Rect::new(image.center().x - size * 0.5, image.center().y - size * 0.5, size, size), true);
         }
         let title = d.ui.locale.window(&w.app, d.settings.language);
         let label = if w.minimized { format!("↘ {title}") } else { title };
@@ -255,16 +285,81 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
     if let Some((owner, wid)) = secondary { launch_menu(d, kind, Some(wid), owner); }
 }
 
+// Keep the existing centre, neighbouring and resting sizes. Interpolating
+// between them avoids a step when the pointer crosses adjacent cells.
+fn magnification(distance: f32) -> f32 {
+    if distance < 1. {
+        math::lerp(1., 0.42, math::smoothstep(0., 1., distance))
+    } else {
+        0.42 * (1. - math::smoothstep(1., 1.5, distance))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn dock_magnification_is_continuous_across_cell_edges() {
+    assert_eq!(magnification(0.), 1.);
+    assert_eq!(magnification(1.), 0.42);
+    assert_eq!(magnification(1.5), 0.);
+    let mut prev = 1.;
+    for i in 1..=200 {
+        let current = magnification(i as f32 / 100.);
+        assert!(current <= prev && prev - current < 0.014);
+        prev = current;
+    }
+}
+
+// Fit the full running count (up to three marks) into the icon cell on
+// narrow screens. The focused mark expands symmetrically around the group.
+fn indicators(cell: Rect, count: usize, dot: f32, first: f32) -> impl Iterator<Item = Rect> {
+    let count = count.min(3);
+    let span = first + count.saturating_sub(1) as f32 * (dot + 3.);
+    let scale = (cell.w / span).min(1.);
+    let left = cell.center().x - span * scale * 0.5;
+    (0..count).map(move |i| {
+        let x = if i == 0 { 0. } else { first + 3. + (i - 1) as f32 * (dot + 3.) };
+        let w = if i == 0 { first } else { dot };
+        Rect::new(left + x * scale, cell.bottom() + 6. - dot * 0.5, w * scale, dot)
+    })
+}
+
+#[test]
+fn running_marks_stay_centered_and_separate_on_narrow_docks() {
+    for width in [12., 24., 44., 72.] {
+        let cell = Rect::new(123., 11., width, width);
+        for running in 1..=6 {
+            for active in [4., 14., 24.] {
+                let marks: Vec<_> = indicators(cell, running, 4., active).collect();
+                assert_eq!(marks.len(), running.min(3));
+                let left = marks[0].x;
+                let right = marks.last().unwrap().right();
+                assert!(left >= cell.x && right <= cell.right() + 0.0001);
+                assert!(((left + right) * 0.5 - cell.center().x).abs() < 0.0001);
+                assert!(marks.windows(2).all(|pair| pair[0].right() < pair[1].x));
+            }
+        }
+    }
+}
+
 /// Draws dock buttons, live indicators and hover cards from the desktop inventory.
 pub(super) fn draw(d: &mut Desktop) {
     let screen = d.ui.primary_screen();
     let t = d.ui.theme;
-    let skin = d.skin.style;
+    let mut skin = d.skin.style;
+    let mut size=f32::from(d.settings.dock_size);
+    let mut margin=14.;
+    if d.design.workspace {
+        skin.dock_gap=d.design.dock_gap;
+        skin.dock_radius=d.design.dock_radius;
+        skin.dock_lift=d.design.dock_lift;
+        if d.settings.dock_size==super::Settings::default().dock_size {size=d.design.dock_size;}
+        margin=d.design.dock_margin;
+    }
     let kinds = d.dock.kinds(&d.windows);
-    let pinned = d.dock.pins.len();
+    let pinned = d.dock.pins().len();
     let n = kinds.len() as f32;
     let gap = skin.dock_gap.min((screen.w / n * 0.32).max(2.));
-    let item = f32::from(d.settings.dock_size).min(((screen.w - 36.0 - (n - 1.0) * gap) / n).max(12.0));
+    let item = size.min(((screen.w - 36.0 - (n - 1.0) * gap) / n).max(12.0));
     let w = n * item + (n - 1.0) * gap + 28.0;
     let h = item + 20.0;
     let hide = d.settings.auto_hide && d.focused_index().map(|i| d.windows[i].maximized && !d.windows[i].minimized).unwrap_or(false);
@@ -274,7 +369,7 @@ pub(super) fn draw(d: &mut Desktop) {
         || d.dock.menu.is_some() || d.dock.drag.is_some();
     let hidden = d.ui.anim(id("dock-hide"), if d.dock.revealed { 0. } else { 1. }, motion::BASE, Ease::Out);
     let rise = d.ui.anim(id("dock-rise"), 1.0, motion::SLOW, Ease::Out);
-    let y = screen.bottom() - h - 14.0 + (1.0 - rise) * 24.0 + hidden * (h + 30.0);
+    let y = screen.bottom() - h - margin + (1.0 - rise) * 24.0 + hidden * (h + 30.0);
     let r = Rect::new(screen.x + (screen.w - w) * 0.5, y, w, h);
     d.ui.layer(LAYER, r.inset(-8.0));
     d.ui.p.push_opacity(rise);
@@ -312,8 +407,7 @@ pub(super) fn draw(d: &mut Desktop) {
         if floating == Some(kind) { continue; }
         let dist = math::abs(d.ui.mouse.x - cell.center().x) / (item + gap);
         let target = if d.settings.magnify && over && floating.is_none() {
-            let x = (dist / 1.8).min(1.);
-            1. - x*x*(3.-2.*x)
+            magnification(dist)
         } else { 0. };
         let m = if skin.desktop_flow {
             d.ui.anim(id2(key, 1), target, skin.desktop_duration * 0.77, Ease::Settle).clamp(0., 1.044)
@@ -325,14 +419,20 @@ pub(super) fn draw(d: &mut Desktop) {
         let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - item * (1.-fit) * 0.5 - skin.dock_lift * m, size, size);
         let face = crate::apps::icon_pack::pressed(&mut d.ui, key, ic, resp.down);
         draw_app_icon(&mut d.ui, kind, face, true);
-        let mut windows = d.windows.iter().rev().filter(|w| w.app.kind() == kind && !w.closing);
+        let mut windows = d.windows.iter().rev().filter(|w| w.kind() == kind && !w.closing);
         let recent = windows.next().map(|w| w.id);
         let running = recent.into_iter().count() + windows.count();
         if running > 0 {
-            let n = running.min(3) as f32;
-            for j in 0..n as u8 {
-                let dot = Rect::new(cell.center().x - n * 3.5 + j as f32 * 7.0, cell.bottom() + 4.0, 4.0, 4.0);
-                d.ui.p.rect(dot, 2.0, Paint::Solid(t.ink_muted));
+            let selected = d.focused_index().is_some_and(|i| {
+                let w = &d.windows[i];
+                !w.closing && !w.minimized && w.kind() == kind
+            });
+            let focus = d.ui.anim(id2(key, 3), if selected { 1. } else { 0. },
+                d.design.dock_duration, Ease::Soft);
+            let first = math::lerp(d.design.indicator, d.design.active_indicator, focus);
+            for (index, dot) in indicators(cell, running, d.design.indicator, first).enumerate() {
+                let ink = if index == 0 { t.ink_muted.mix(t.accent, focus) } else { t.ink_muted };
+                d.ui.p.rect(dot, dot.h * 0.5, Paint::Solid(ink));
             }
         }
         if resp.hovered {
@@ -462,12 +562,10 @@ mod tests {
     #[test]
     fn pinned_profile_round_trips_through_the_real_system_port() {
         let mut port = crate::system::DemoSystem::boxed();
-        let mut a = Dock::default();
-        a.load(port.as_mut());
+        let mut a = Dock::new(&AppKind::DOCK, port.as_mut());
         assert!(a.toggle_pin(AppKind::Calculator, port.as_mut()));
         assert!(a.toggle_pin(AppKind::Files, port.as_mut()));
-        let mut b = Dock::default();
-        b.load(port.as_mut());
+        let b = Dock::new(&AppKind::DOCK, port.as_mut());
         assert_eq!(b.pins, a.pins);
         assert!(!b.pins.contains(&AppKind::Files));
         assert!(b.pins.contains(&AppKind::Calculator));
@@ -499,6 +597,48 @@ mod tests {
         frame(&mut d,2.2,terminal,0);
         frame(&mut d,2.3,terminal,0);
         assert!(d.dock.revealed);
+    }
+
+    #[test]
+    fn opening_many_packages_keeps_every_close_button_reachable() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.frame(&crate::FrameInput { width: 1024, height: 700, scale: 1., ..Default::default() });
+        for _ in 0..8 { d.open_native("calculator"); }
+        assert!(d.windows.iter().all(|w| w.rect.right() <= 1024. && w.rect.bottom() <= 700.));
+    }
+
+    #[test]
+    fn generic_sdk_windows_only_offer_close_and_never_leave_a_pin() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        let wid = d.open_native("custom-app");
+        let owner = id("dock-test");
+        let kind = d.windows.last().unwrap().kind();
+        launch_menu(&mut d, kind, Some(wid), owner);
+        let actions = &d.dock.menu.as_ref().unwrap().1;
+        assert!(matches!(actions.as_slice(), [MenuAction::Close(target)] if *target == wid));
+        assert_eq!(d.ui.popup.as_ref().unwrap().items.len(), 1);
+        d.dock.toggle_pin(kind, d.sys.as_mut());
+        assert!(!d.dock.pins.contains(&kind));
+        d.close(wid);
+        assert!(groups(&d.dock.pins, d.windows.iter().filter(|w| !w.closing).map(|w| w.kind()))
+            .iter().all(|&k| k != kind));
+    }
+
+    #[test]
+    fn sdk_windows_toggle_independently_under_their_own_icon() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        let monitor = d.open_native("monitor");
+        let calc = d.open_native("calculator");
+        open_or_toggle(&mut d, AppKind::Monitor);
+        assert_eq!(d.focused, Some(monitor));
+        open_or_toggle(&mut d, AppKind::Monitor);
+        assert!(d.windows.iter().find(|w| w.id == monitor).unwrap().minimized);
+        assert_eq!(d.focused, Some(calc));
+        open_or_toggle(&mut d, AppKind::Calculator);
+        assert_eq!(d.focused, None);
+        open_or_toggle(&mut d, AppKind::Monitor);
+        assert_eq!(d.focused, Some(monitor));
+        assert_eq!(d.windows.len(), 2);
     }
 
     #[test]

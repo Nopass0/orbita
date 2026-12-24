@@ -25,7 +25,7 @@ pub(crate) fn cover(raw: &[u8], small: bool) -> Option<(Thumbnail, [Color; 2])> 
         BitmapWallpaper {
             width,
             height,
-            pixels,
+            pixels: pixels.into(),
             opaque: image.opaque,
         }
     } else {

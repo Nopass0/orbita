@@ -1,0 +1,359 @@
+//! Shared xHCI transport for the Live environment.
+mod controller;
+mod device;
+
+use alloc::{string::String, vec, vec::Vec};
+use controller::Host;
+use core::fmt::Write;
+use device::Device;
+use orbita_hw::{
+    PciInventory, is_xhci_class,
+    usb_hid::Transition,
+    xhci::{PortAction, RootPort, set1},
+};
+use orbita_std::println;
+use spin::Mutex;
+
+pub(crate) use controller::reserve_dma32;
+
+type Result<T> = core::result::Result<T, &'static str>;
+
+fn now() -> f64 {
+    crate::gui::now_s()
+}
+
+fn delay(seconds: f64) {
+    let end = now() + seconds;
+    while now() < end {
+        core::hint::spin_loop();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Input {
+    pub keys: Vec<u8>,
+    pub mouse: bool,
+    pub buttons: u8,
+    pub dx: i32,
+    pub dy: i32,
+    pub wheel: i32,
+}
+
+impl Input {
+    fn key(&mut self, edge: Transition) {
+        if let Some((prefix, code)) = set1(edge) {
+            if prefix != 0 {
+                self.keys.push(prefix);
+            }
+            self.keys.push(code);
+        }
+    }
+}
+
+struct Bus {
+    host: Host,
+    devices: Vec<Device>,
+    ports: Vec<RootPort>,
+}
+
+impl Bus {
+    fn scan(&mut self, input: &mut Input, disks: &mut usize) {
+        for port in 1..=self.host.ports() {
+            // Use one sample for deciding whether to retire a slot and
+            // whether to attach a replacement. A late CSC remains latched
+            // for the next scan or the disk's check before every transfer.
+            let status = if self.host.failed {
+                0
+            } else {
+                self.host.status(port)
+            };
+            let root = self
+                .devices
+                .iter()
+                .find(|d| d.port == port && d.parent.is_none());
+            let state = &mut self.ports[port as usize];
+            let action = state.observe(
+                status,
+                root.is_some(),
+                root.is_some_and(Device::input_halted),
+            );
+            if action == PortAction::Keep {
+                continue;
+            }
+            let mut retired = true;
+            if root.is_some() {
+                // Children are appended after their hub. Disable them first.
+                for i in (0..self.devices.len()).rev() {
+                    if self.devices[i].port == port {
+                        let old = self.devices.remove(i);
+                        println!("usb: detach port={} slot={}", old.port, old.slot);
+                        retired &= old.detach(&mut self.host, input);
+                    }
+                }
+            }
+            if self.host.failed {
+                continue;
+            }
+            if !retired {
+                self.host.acknowledge(port);
+                state.stop();
+                continue;
+            }
+            if action == PortAction::Idle {
+                if status & 1 == 0 && status & ((127 << 17) | 1 << 9) != 1 << 9 {
+                    self.host.acknowledge(port);
+                }
+                continue;
+            }
+            self.host.acknowledge(port);
+            match Device::attach(&mut self.host, port) {
+                Ok(mut device) => {
+                    if device.storage() {
+                        device.disk = Some(*disks);
+                        // Never reuse a disk ID. A reconnect must not inherit
+                        // the original drive's permission to store user data.
+                        *disks += 1;
+                    }
+                    self.devices.push(device);
+                }
+                Err(error) => {
+                    // Retry transport failures on the next periodic scan,
+                    // without spinning on unsupported interfaces or bad DMA.
+                    if !matches!(
+                        error,
+                        "port reset timeout"
+                            | "unknown port speed"
+                            | "control error"
+                            | "xHCI completion timeout"
+                    ) {
+                        state.stop();
+                    }
+                    println!("usb: port={} skipped ({})", port, error);
+                }
+            }
+        }
+        self.hubs(input);
+    }
+
+    fn hubs(&mut self, input: &mut Input) {
+        // Check only changed ports. Outside of enumeration no control requests
+        // are issued until the hub's interrupt endpoint reports a change.
+        let mut i = 0;
+        while i < self.devices.len() && !self.host.failed {
+            let hub = &mut self.devices[i];
+            i += 1;
+            let Some(info) = hub.hub else { continue };
+            let changes = core::mem::take(&mut hub.changes);
+            let (root, speed, slot) = (hub.port, hub.speed, hub.slot);
+            for port in 1..=info.ports {
+                if changes & (1 << port) == 0 {
+                    continue;
+                }
+                let parent = Some((slot, port, speed));
+                let status = self.devices[i - 1].hub_status(&mut self.host, port);
+                if let Some(index) = self.devices.iter().position(|d| d.parent == parent) {
+                    if status.is_ok_and(|s| s.same_device()) {
+                        continue;
+                    }
+                    let old = self.devices.remove(index);
+                    println!(
+                        "usb: detach port={} downstream={} slot={}",
+                        root, port, old.slot
+                    );
+                    if !old.detach(&mut self.host, input) {
+                        continue;
+                    }
+                }
+                let Ok(status) = status else {
+                    println!(
+                        "usb: hub port={} downstream={} status unavailable",
+                        root, port
+                    );
+                    continue;
+                };
+                if !status.connected() {
+                    continue;
+                }
+                let child = self.devices[i - 1]
+                    .hub_reset(&mut self.host, port)
+                    .and_then(|s| Device::address(&mut self.host, root, s, parent));
+                match child {
+                    Ok(d) => {
+                        println!("usb: hub port={} downstream={} slot={}", root, port, d.slot);
+                        self.devices.push(d);
+                    }
+                    Err(error) => println!(
+                        "usb: hub port={} downstream={} skipped ({})",
+                        root, port, error
+                    ),
+                }
+            }
+        }
+    }
+}
+
+struct Inventory {
+    buses: Vec<Bus>,
+    disks: usize,
+    next_scan: f64,
+}
+static USB: Mutex<Inventory> = Mutex::new(Inventory {
+    buses: Vec::new(),
+    disks: 0,
+    next_scan: 0.,
+});
+
+/// Claim compatible controllers exactly once after firmware services stop and
+/// the monotonic clock, MMIO and identity-mapped DMA heap are available.
+pub(crate) fn init(pci: &PciInventory) {
+    let mut inventory = USB.lock();
+    if !inventory.buses.is_empty() || now() <= 0. {
+        return;
+    }
+    for device in pci.devices().iter().filter(|d| is_xhci_class(d.class_code)) {
+        match Host::start(device) {
+            Ok(host) => {
+                println!(
+                    "usb: xHCI {} ports={} context={} dma64={} dma32_pool={}",
+                    device.address_string(),
+                    host.ports(),
+                    host.stride * 4,
+                    host.wide,
+                    host.uses_dma32()
+                );
+                let ports = vec![RootPort::default(); usize::from(host.ports()) + 1];
+                for port in 1..=host.ports() {
+                    host.acknowledge(port);
+                }
+                inventory.buses.push(Bus {
+                    host,
+                    devices: Vec::new(),
+                    ports,
+                });
+            }
+            Err(error) => println!("usb: xHCI {} skipped ({})", device.address_string(), error),
+        }
+    }
+    if inventory.buses.is_empty() {
+        return;
+    }
+    delay(0.1);
+    let state = &mut *inventory;
+    for bus in &mut state.buses {
+        bus.scan(&mut Input::default(), &mut state.disks);
+    }
+    state.next_scan = now() + 0.25;
+    println!("usb: enumeration complete disks={}", state.disks);
+}
+
+pub(crate) fn has_mouse() -> bool {
+    USB.lock()
+        .buses
+        .iter()
+        .any(|b| b.devices.iter().any(Device::has_mouse))
+}
+
+/// Service a bounded batch without waiting for an interrupt report.
+/// Rearm endpoints only after consuming the batch to preserve click edges.
+pub(crate) fn poll(time: f64) -> Input {
+    let mut inventory = USB.lock();
+    let state = &mut *inventory;
+    let mut input = Input::default();
+    for bus in &mut state.buses {
+        if time >= state.next_scan {
+            bus.scan(&mut input, &mut state.disks);
+        }
+        if bus.host.failed {
+            continue;
+        }
+        for _ in 0..64 {
+            let Some(e) = bus.host.next() else { break };
+            if let Some(device) = bus.devices.iter_mut().find(|d| d.slot == e.slot) {
+                device.poll(e, &mut input);
+            }
+        }
+        for device in &mut bus.devices {
+            device.rearm(&bus.host, &mut input, time);
+        }
+    }
+    if time >= state.next_scan {
+        state.next_scan = time + 0.25;
+    }
+    input
+}
+
+/// Count issued IDs, including any subsequently detached storage.
+pub(crate) fn disks() -> usize {
+    USB.lock().disks
+}
+
+/// Snapshot of attached functions without accessing device control endpoints.
+/// A concurrent transfer or hotplug scan must not block a shell invocation.
+pub(crate) fn devices() -> String {
+    let Some(state) = USB.try_lock() else {
+        return String::from("USB bus busy, retry");
+    };
+    if state.buses.is_empty() {
+        return String::from("No active xHCI controllers");
+    }
+    let mut out = String::new();
+    for bus in &state.buses {
+        let pci = bus.host.pci;
+        let _ = writeln!(
+            out,
+            "xHCI {:02x}:{:02x}.{} ports={}{}",
+            pci.bus,
+            pci.device,
+            pci.function,
+            bus.host.ports(),
+            if bus.host.failed { " offline" } else { "" }
+        );
+        for device in &bus.devices {
+            device.describe(&mut out);
+        }
+    }
+    out
+}
+
+fn with_disk<T>(id: usize, f: impl FnOnce(&mut Device, &mut Host) -> T) -> Option<T> {
+    let mut usb = USB.lock();
+    for bus in &mut usb.buses {
+        if let Some(device) = bus.devices.iter_mut().find(|d| d.disk == Some(id)) {
+            return Some(f(device, &mut bus.host));
+        }
+    }
+    None
+}
+
+/// Full PCI endpoint, one-based xHCI root port and BOT interface number.
+pub(crate) fn location(disk: usize) -> Option<(orbita_hw::PciAddress, u8, u8)> {
+    with_disk(disk, |device, host| {
+        if device.parent.is_some() || host.failed {
+            return None;
+        }
+        Some((host.pci, device.port, device.storage_interface?))
+    })?
+}
+
+/// One BOT bulk OUT transfer of at most 64 KiB.
+pub(crate) fn bulk_out(disk: usize, data: &[u8]) -> Result<usize> {
+    with_disk(disk, |d, host| d.bulk(host, Some(data), None)).ok_or("no USB disk")?
+}
+
+/// One BOT bulk IN transfer of at most 64 KiB.
+pub(crate) fn bulk_in(disk: usize, data: &mut [u8]) -> Result<usize> {
+    with_disk(disk, |d, host| d.bulk(host, None, Some(data))).ok_or("no USB disk")?
+}
+
+/// Copy a complete outgoing command and its payload before returning.
+/// Only the command wrapper is submitted here. The data stage and reply
+/// follow their matching completion events.
+pub(crate) fn start_out(disk: usize, cbw: &[u8; 31], data: &[u8]) -> Result<()> {
+    with_disk(disk, |d, host| d.start_out(host, cbw, data)).ok_or("no USB disk")?
+}
+
+/// Advance one BOT command, data or status stage. Unrelated transfers remain
+/// queued. Only a complete 13-byte reply modifies `data`.
+pub(crate) fn poll_status(disk: usize, data: &mut [u8; 13]) -> Result<bool> {
+    with_disk(disk, |d, host| d.poll_status(host, data)).ok_or("no USB disk")?
+}

@@ -1,4 +1,4 @@
-//! Intel e1000 NIC driver (8254x family, QEMU `e1000` device).
+//! Intel e1000 NIC driver (8254x and 82574L legacy descriptors).
 //!
 //! Supports interrupt-driven receive and explicit drains: device reset, MAC
 //! from EEPROM, RX/TX descriptor rings in identity-mapped DMA memory, and
@@ -45,14 +45,20 @@ const EERD_DONE: u32 = 1 << 4;
 const RXCTRL_EN: u32 = 1 << 1;
 // Accept broadcast (DHCP/ARP) and multicast (IPv6 ND) frames.
 const RXCTRL_BAM: u32 = 1 << 15;
-const RXCTRL_MPE: u32 = 1 << 19;
- // Strip the trailing CRC from received frames.
+const RXCTRL_MPE: u32 = 1 << 4;
+// Strip the trailing CRC from received frames.
 const RXCTRL_SECRC: u32 = 1 << 26;
 const TCTL_EN: u32 = 1 << 1;
 const TCTL_PSP: u32 = 1 << 3;
 
-const RX_RING_LEN: usize = 32;
-const TX_RING_LEN: usize = 16;
+const RX_RING_LEN: usize = 128;
+const TX_RING_LEN: usize = 64;
+// Notify the adapter during long bursts, including before running out
+// of descriptors. Never wait for a second packet before publishing.
+const TX_BURST: usize = 16;
+// RCTL.BSIZE = 00, BSEX = 0. The DMA slot must fit the programmed
+// size even when a received frame will be rejected by the stack.
+const RX_BUFFER_LEN: usize = 2048;
 const MAX_FRAME: usize = 1518;
 
 /// Errors reported by [`E1000::probe`].
@@ -129,6 +135,7 @@ pub struct E1000 {
     rx_buffers: Vec<Vec<u8>>,
     rx_addrs: [u64; RX_RING_LEN],
     rx_tail: usize,
+    discarding: bool,
     tx_descriptors: Vec<TxDescriptor>,
     tx_buffers: Vec<Vec<u8>>,
     tx_addrs: [u64; TX_RING_LEN],
@@ -183,6 +190,10 @@ impl E1000 {
 
     /// Initialize the controller at its mapped register BAR.
     pub fn probe(base: u64) -> Result<Self, E1000Error> {
+        Self::probe_model(base, false)
+    }
+
+    pub(crate) fn probe_model(base: u64, pcie: bool) -> Result<Self, E1000Error> {
         if base == 0 {
             return Err(E1000Error::NoMmioBar);
         }
@@ -197,6 +208,7 @@ impl E1000 {
             rx_buffers,
             rx_addrs,
             rx_tail: 0,
+            discarding: false,
             tx_descriptors: vec![TxDescriptor::default(); TX_RING_LEN],
             tx_buffers,
             tx_addrs,
@@ -205,7 +217,7 @@ impl E1000 {
             stats: E1000Stats::default(),
         };
         for _ in 0..RX_RING_LEN {
-            let (storage, _address) = aligned_buffer(MAX_FRAME + 2);
+            let (storage, _address) = aligned_buffer(RX_BUFFER_LEN);
             device.rx_buffers.push(storage);
         }
         for index in 0..RX_RING_LEN {
@@ -219,19 +231,26 @@ impl E1000 {
             device.tx_addrs[index] = aligned_view(&device.tx_buffers[index]);
         }
         device.reset()?;
-        let mut device = device;
-        device.init_rings()?;
-        device.mac = device.read_mac()?;
+        // Read identity before publishing any DMA addresses. Failed probes
+        // must never leave the hardware pointing at freed heap storage.
+        device.mac = device.read_mac(pcie)?;
         device.program_receive_filters();
+        device.write32(REG_CTRL, device.read32(REG_CTRL) | CTRL_SLU | CTRL_ASDE);
+        device.init_rings()?;
         Ok(device)
     }
 
-    fn reset(&self) -> Result<(), E1000Error> {
+    pub(crate) fn reset(&self) -> Result<(), E1000Error> {
+        self.write32(REG_IMC, u32::MAX);
+        self.write32(REG_RXCTRL, 0);
+        self.write32(REG_TCTL, TCTL_PSP);
         let ctrl = self.read32(REG_CTRL);
-        self.write32(REG_CTRL, ctrl | CTRL_RST | CTRL_SLU | CTRL_ASDE);
+        self.write32(REG_CTRL, ctrl | CTRL_RST);
         // Wait for the RST bit to self-clear (bounded spin).
         for _ in 0..100_000 {
             if self.read32(REG_CTRL) & CTRL_RST == 0 {
+                self.write32(REG_IMC, u32::MAX);
+                self.clear_interrupts();
                 return Ok(());
             }
             core::hint::spin_loop();
@@ -249,6 +268,7 @@ impl E1000 {
             descriptor.buffer = self.rx_addrs[index];
             descriptor.status = 0;
         }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
         let rx_phys = self.rx_descriptors.as_ptr() as u64;
         self.write32(REG_RDBAL, rx_phys as u32);
         self.write32(REG_RDBAH, (rx_phys >> 32) as u32);
@@ -289,26 +309,35 @@ impl E1000 {
         }
     }
 
-    fn read_mac(&self) -> Result<[u8; 6], E1000Error> {
+    fn read_mac(&self, pcie: bool) -> Result<[u8; 6], E1000Error> {
+        // Hardware normally auto-loads the address from NVM on reset.
+        let lo = self.read32(REG_RAL0).to_le_bytes();
+        let hi = self.read32(REG_RAH0).to_le_bytes();
+        let mac = [lo[0], lo[1], lo[2], lo[3], hi[0], hi[1]];
+        if hi[3] & 0x80 != 0 && crate::network::valid_mac(mac) {
+            return Ok(mac);
+        }
         let mut words = [0u16; 3];
         for (index, word) in words.iter_mut().enumerate() {
-            *word = self.read_eeprom_word(index as u8).ok_or(E1000Error::MacUnavailable)?;
+            *word = self.read_eeprom_word(index as u8, pcie).ok_or(E1000Error::MacUnavailable)?;
         }
-        Ok([
+        let mac = [
             words[0] as u8,
             (words[0] >> 8) as u8,
             words[1] as u8,
             (words[1] >> 8) as u8,
             words[2] as u8,
             (words[2] >> 8) as u8,
-        ])
+        ];
+        crate::network::valid_mac(mac).then_some(mac).ok_or(E1000Error::MacUnavailable)
     }
 
-    fn read_eeprom_word(&self, address: u8) -> Option<u16> {
-        self.write32(REG_EERD, EERD_START | u32::from(address) << 8);
+    fn read_eeprom_word(&self, address: u8, pcie: bool) -> Option<u16> {
+        let (shift, done) = if pcie { (2, 1 << 1) } else { (8, EERD_DONE) };
+        self.write32(REG_EERD, EERD_START | u32::from(address) << shift);
         for _ in 0..100_000 {
             let value = self.read32(REG_EERD);
-            if value & EERD_DONE != 0 {
+            if value & done != 0 {
                 return Some((value >> 16) as u16);
             }
             core::hint::spin_loop();
@@ -318,7 +347,21 @@ impl E1000 {
 
     /// Whether the physical link negotiated up.
     pub fn link_up(&self) -> bool {
-        self.read32(REG_STATUS) & STATUS_LU != 0
+        let status = self.read32(REG_STATUS);
+        status != u32::MAX && status & STATUS_LU != 0
+    }
+
+    /// Current negotiated link speed. Zero means no carrier.
+    pub fn speed_mbps(&self) -> u32 {
+        let status = self.read32(REG_STATUS);
+        if status == u32::MAX || status & STATUS_LU == 0 {
+            return 0;
+        }
+        match (status >> 6) & 3 {
+            0 => 10,
+            1 => 100,
+            _ => 1000,
+        }
     }
 
     /// The burned-in MAC address.
@@ -348,8 +391,10 @@ impl E1000 {
     /// descriptor to the NIC. The borrowed bytes are valid only during the call,
     /// so a synchronous network stack can parse them without copying.
     pub fn drain_rx_with(&mut self, mut consume: impl FnMut(&[u8])) {
-        let head = self.read32(REG_RDH) as usize % RX_RING_LEN;
-        while self.rx_tail != head {
+        // DD is written last. Polling host RAM avoids a PCI read (and
+        // often a VM exit) on every idle iteration. Bound the work per tick.
+        let mut last = None;
+        for _ in 0..RX_RING_LEN {
             let rx = self.rx_tail;
             let descriptor = self.rx_descriptors.as_mut_ptr().wrapping_add(rx);
             // SAFETY: rx is a ring index and the active descriptor is mapped
@@ -364,9 +409,13 @@ impl E1000 {
             let length = unsafe {
                 core::ptr::read_volatile(core::ptr::addr_of!((*descriptor).length))
             } as usize;
-            if length > 0 && length <= MAX_FRAME {
+            // Ignore checksum-offload annotations, but discard damaged
+            // frames and every fragment up to and including its EOP.
+            let errors = unsafe { core::ptr::addr_of!((*descriptor).errors).read_volatile() };
+            let eop = status & 2 != 0;
+            if !self.discarding && eop && errors & 0x97 == 0 && (14..=MAX_FRAME).contains(&length) {
                 let aligned = self.rx_addrs[rx] as *const u8;
-                // SAFETY: rx_addrs holds owned DMA storage of MAX_FRAME bytes.
+                // SAFETY: rx_addrs holds owned DMA storage of RX_BUFFER_LEN bytes.
                 // The slice does not survive the callback or descriptor return.
                 consume(unsafe { core::slice::from_raw_parts(aligned, length) });
                 self.stats.rx_frames += 1;
@@ -376,9 +425,13 @@ impl E1000 {
             }
             // SAFETY: software owns this descriptor until notifying the NIC.
             unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!((*descriptor).status), 0) };
+            self.discarding = !eop;
+            last = Some(rx);
+            self.rx_tail = (rx + 1) % RX_RING_LEN;
+        }
+        if let Some(rx) = last {
             core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
             self.write32(REG_RDT, rx as u32);
-            self.rx_tail = (rx + 1) % RX_RING_LEN;
         }
     }
 
@@ -388,6 +441,35 @@ impl E1000 {
     /// is no reclaimable slot. On backpressure it does not touch the
     /// pending DMA buffers. A `true` result means queued, not delivered.
     pub fn send(&mut self, frame: &[u8]) -> bool {
+        if !self.stage_tx(frame) { return false; }
+        self.publish_tx();
+        true
+    }
+
+    /// Submit ordered Ethernet frames without changing their bytes or
+    /// boundaries. One tail write publishes up to `TX_BURST` descriptors.
+    /// Returning early (including a full ring) still publishes the prefix.
+    pub(crate) fn send_burst(&mut self, submit: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool)) {
+        let mut staged = 0;
+        submit(&mut |frame| {
+            if !self.stage_tx(frame) { return false; }
+            staged += 1;
+            if staged == TX_BURST {
+                self.publish_tx();
+                staged = 0;
+            }
+            true
+        });
+        if staged != 0 { self.publish_tx(); }
+    }
+
+    fn publish_tx(&self) {
+        // All descriptor and buffer writes precede the MMIO tail update.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+        self.write32(REG_TDT, self.tx_tail as u32);
+    }
+
+    fn stage_tx(&mut self, frame: &[u8]) -> bool {
         if frame.is_empty() || frame.len() > MAX_FRAME {
             return false;
         }
@@ -412,9 +494,6 @@ impl E1000 {
         descriptor.special = 0;
 
         self.tx_tail = next;
-        // Memory barrier: descriptor writes must land before the tail bump.
-        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
-        self.write32(REG_TDT, self.tx_tail as u32);
         self.stats.tx_frames += 1;
         self.stats.tx_bytes += frame.len() as u64;
         true
@@ -478,6 +557,54 @@ mod rx_tests {
     use super::*;
 
     #[test]
+    fn transmit_publishes_every_prefix_on_flush_and_never_reuses_a_busy_descriptor() {
+        let mut mmio = vec![0u32; REG_TDT / 4 + 1];
+        let tail = mmio.as_mut_ptr().wrapping_add(REG_TDT / 4);
+        let mut nic = E1000 {
+            base: mmio.as_mut_ptr(), mac: [0; 6],
+            rx_descriptors: Vec::new(), rx_buffers: Vec::new(),
+            rx_addrs: [0; RX_RING_LEN], rx_tail: 0, discarding: false,
+            tx_descriptors: vec![TxDescriptor::default(); TX_RING_LEN],
+            tx_buffers: Vec::new(), tx_addrs: [0; TX_RING_LEN],
+            tx_tail: 0, tx_next_cleanup: 0, stats: E1000Stats::default(),
+        };
+        for addr in &mut nic.tx_addrs {
+            let (buffer, address) = aligned_buffer(MAX_FRAME);
+            nic.tx_buffers.push(buffer);
+            *addr = address;
+        }
+        // SAFETY: the fake MMIO vector remains live and unresized for this test.
+        let published = || unsafe { tail.read_volatile() } as usize;
+        nic.send_burst(|send| {
+            for i in 0..TX_RING_LEN - 1 {
+                assert!(send(&[i as u8; 64]));
+                assert_eq!(published(), (i + 1) / TX_BURST * TX_BURST);
+            }
+            assert!(!send(&[0xee; 64]));
+        });
+        assert_eq!(published(), TX_RING_LEN - 1);
+        for (index, descriptor) in nic.tx_descriptors[..TX_RING_LEN - 1].iter().enumerate() {
+            assert_eq!(descriptor.length, 64);
+            assert_eq!(descriptor.cmd, TxDescriptor::CMD_EOP | TxDescriptor::CMD_IFCS | TxDescriptor::CMD_RS);
+            // SAFETY: each descriptor refers to an owned tx_buffers allocation.
+            assert_eq!(unsafe { core::slice::from_raw_parts(descriptor.buffer as *const u8, 64) }, [index as u8; 64]);
+        }
+        nic.tx_descriptors[1].status = TxDescriptor::STATUS_DD;
+        assert!(!nic.send(&[0xdd; 64]));
+        nic.tx_descriptors[0].status = TxDescriptor::STATUS_DD;
+        nic.send_burst(|send| {
+            assert!(send(&[0xcc; 60]));
+            assert!(send(&[0xbb; 60]));
+            assert!(!send(&[0xaa; 60]));
+        });
+        assert_eq!(published(), 1);
+        assert_eq!(nic.tx_descriptors[0].length, 60);
+        assert_eq!(nic.tx_descriptors[1].length, 64);
+        assert_eq!(nic.stats().tx_frames, (TX_RING_LEN + 1) as u64);
+        assert_eq!(nic.stats().tx_backpressure, 3);
+    }
+
+    #[test]
     fn callback_borrows_completed_frame_before_returning_the_slot() {
         let mut mmio = vec![0u32; (REG_RDT.max(REG_RDH) / 4) + 1];
         mmio[REG_RDH / 4] = 1;
@@ -493,6 +620,7 @@ mod rx_tests {
             rx_buffers: vec![buffer],
             rx_addrs: [0; RX_RING_LEN],
             rx_tail: 0,
+            discarding: false,
             tx_descriptors: Vec::new(),
             tx_buffers: Vec::new(),
             tx_addrs: [0; TX_RING_LEN],
@@ -502,7 +630,7 @@ mod rx_tests {
         };
         nic.rx_addrs[0] = address;
         nic.rx_descriptors[0].length = payload.len() as u16;
-        nic.rx_descriptors[0].status = 1;
+        nic.rx_descriptors[0].status = 3;
         let mut observed = 0;
         nic.drain_rx_with(|frame| {
             assert_eq!(frame.as_ptr() as u64, address);
@@ -514,5 +642,27 @@ mod rx_tests {
         assert_eq!(nic.rx_descriptors[0].status, 0);
         assert_eq!(nic.stats().rx_frames, 1);
         nic.drain_rx_with(|_| panic!("empty ring must not invoke receiver"));
+
+        // Simulate a split packet, a corrupt one and an oversized one.
+        for (i, (status, errors, length)) in [(1, 0, 64), (3, 0, 64), (3, 1, 64), (3, 0, 2048)]
+            .into_iter().enumerate()
+        {
+            nic.rx_descriptors[1 + i] = RxDescriptor {
+                status, errors, length, ..RxDescriptor::default()
+            };
+        }
+        nic.drain_rx_with(|_| panic!("invalid frames must be dropped"));
+        assert_eq!(nic.stats().rx_dropped, 4);
+        assert_eq!(mmio[REG_RDT / 4], 4);
+        assert_eq!(nic.rx_tail, 5);
+        assert!(!nic.discarding);
+    }
+
+    #[test]
+    fn receive_slots_match_programmed_size_and_multicast_filter() {
+        let (buf, start) = aligned_buffer(RX_BUFFER_LEN);
+        assert!(start + 2048 <= buf.as_ptr() as u64 + buf.len() as u64);
+        assert_eq!(RXCTRL_MPE, 1 << 4);
+        assert_eq!(RXCTRL_MPE & (7 << 17), 0);
     }
 }

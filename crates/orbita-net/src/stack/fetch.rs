@@ -195,7 +195,7 @@ impl NetworkStack {
                 self.interfaces
                     .iter()
                     .filter(|i| i.up)
-                    .find_map(|i| i.ipv4_dns.or(i.gateway))
+                    .find_map(|i| i.ipv4_dns.first().copied().or(i.gateway))
                     .map(|ip| (ip, 53))
             })
             .ok_or("Нет DNS-сервера")?;

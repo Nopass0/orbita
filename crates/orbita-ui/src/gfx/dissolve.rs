@@ -1,20 +1,25 @@
 //! One extra buffer during a wallpaper change. Static frames pay no blending
 //! cost. The target is prepared once, including the small frosted image used
 //! by the software compositor. Guest DMA buffers keep their original address.
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 /// A transition to a fully rasterized image. The current image is owned by
 /// the caller. Replacing a pending goal starts from the displayed pixels.
 #[derive(Default)]
 pub struct Dissolve {
-    goal: Vec<u32>,
+    goal: Option<Arc<Vec<u32>>>,
     amount: u16,
 }
 
 impl Dissolve {
     /// Accept the next image by move. Repeated changes discard stale goals.
     pub fn begin(&mut self, pixels: Vec<u32>) {
-        self.goal = pixels;
+        self.begin_shared(Arc::new(pixels));
+    }
+
+    /// Accept a decoded image without copying its immutable storage.
+    pub(super) fn begin_shared(&mut self, pixels: Arc<Vec<u32>>) {
+        self.goal = Some(pixels);
         self.amount = 0;
     }
 
@@ -23,20 +28,52 @@ impl Dissolve {
         *self = Self::default();
     }
 
+    /// Whether a partial dissolve still owns a destination image.
+    pub fn active(&self) -> bool {
+        self.goal.is_some()
+    }
+
+    // A desktop, its inactive theme and a decoded source may share the
+    // same pixels. Copy the current frame only when a partial blend must
+    // overwrite a shared source. At completion install the new Arc itself.
+    pub(super) fn advance_shared(&mut self, live: &mut Arc<Vec<u32>>, fraction: Option<u16>) -> bool {
+        let Some(goal) = &self.goal else { return false };
+        if live.is_empty() || goal.len() != live.len() {
+            self.discard();
+            return false;
+        }
+        let next = fraction.unwrap_or(256).min(256);
+        if next <= self.amount { return false; }
+        if next < 256 {
+            if Arc::get_mut(live).is_none() {
+                let mut private = Vec::new();
+                if private.try_reserve_exact(live.len()).is_ok() {
+                    private.extend_from_slice(live);
+                    *live = Arc::new(private);
+                }
+            }
+            if let Some(pixels) = Arc::get_mut(live) {
+                return self.advance(pixels, Some(next));
+            }
+            // A failed optional allocation degrades to an instant change.
+        }
+        *live = self.goal.take().expect("active goal");
+        self.amount = 0;
+        true
+    }
+
     /// Advance to a 0..256 fraction of the transition. A missing fraction
     /// finishes immediately (reduced motion or an interrupted frame).
     /// Returns true only when the texture was written.
     pub fn advance(&mut self, live: &mut [u32], fraction: Option<u16>) -> bool {
-        if self.goal.is_empty() {
-            return false;
-        }
-        if self.goal.len() != live.len() {
+        let Some(goal) = &self.goal else { return false };
+        if goal.is_empty() || goal.len() != live.len() {
             self.discard();
             return false;
         }
         let next = fraction.unwrap_or(256).min(256);
         if next >= 256 {
-            live.copy_from_slice(&self.goal);
+            live.copy_from_slice(goal);
             self.discard();
             return true;
         }
@@ -46,7 +83,7 @@ impl Dissolve {
         let remaining = 256 - u32::from(self.amount);
         let k = (256 * u32::from(next - self.amount) + remaining / 2) / remaining;
         self.amount = next;
-        blend(live, &self.goal, k);
+        blend(live, goal, k);
         true
     }
 }
@@ -67,6 +104,24 @@ fn blend(pixels: &mut [u32], next: &[u32], k: u32) {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn shared_surfaces_stay_immutable_and_completion_reuses_the_actual_decode() {
+        let old = Arc::new(vec![0xff00_0000; 5]);
+        let next = Arc::new(vec![0xffff_ffff; 5]);
+        let mut live = old.clone();
+        let mut film = Dissolve::default();
+        film.begin_shared(next.clone());
+        assert!(!film.advance_shared(&mut live, Some(0)));
+        assert!(Arc::ptr_eq(&old, &live));
+        assert!(film.advance_shared(&mut live, Some(128)));
+        assert_eq!(old[0], 0xff00_0000);
+        assert_eq!(live[0], 0xff80_8080);
+        assert!(!film.advance_shared(&mut live, Some(128)));
+        assert!(film.advance_shared(&mut live, None));
+        assert!(Arc::ptr_eq(&next, &live));
+        assert!(!film.active());
+    }
 
     #[test]
     fn each_lane_matches_a_scalar_blend_at_every_weight() {

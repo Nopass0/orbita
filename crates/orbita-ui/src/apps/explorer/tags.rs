@@ -243,6 +243,21 @@ impl Tags {
         self.serialize()
     }
 
+    pub(crate) fn moved(mut self, plan: &orbita_sdk::view::workspace::transfer::Move) -> Option<String> {
+        let mut changed = false;
+        for group in &mut self.entries {
+            for path in core::mem::take(group) {
+                if let Some(new) = plan.relocated(&path) {
+                    changed = true;
+                    group.insert(new);
+                } else {
+                    group.insert(path);
+                }
+            }
+        }
+        if changed { self.serialize() } else { None }
+    }
+
     fn serialize(self) -> Option<String> {
         if self.invalid {
             return None;

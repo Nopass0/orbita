@@ -4,7 +4,7 @@ project_name: orbita-os
 # ---------------------------------------------------------------------------
 # Orbita OS — dev_manager (dm) configuration.
 #
-#   dm build              assemble the UEFI image (cargo parallelizes over all cores)
+#   dm build              assemble the UEFI image (bounded compiler jobs)
 #   dm start              boot in QEMU with hot reload (rebuild + reboot on change)
 #   dm alias run          rebuild + boot
 #   dm alias vm-run       build + start an isolated QEMU/TCG reference guest
@@ -46,13 +46,14 @@ build:
       source: .
       command: 'scripts\dm-build.cmd apps'
       artifacts:
+        - "target/orbita-pkg.img"
         - "target/orbita-pkg/hello.orbpkg"
         - "target/orbita-pkg/sysinfo.orbpkg"
 
-    # 1 — compile the no_std UEFI kernel (cargo uses every host core).
+    # 1 — compile the no_std UEFI kernel in the same workspace build queue.
     - name: "1. kernel (x86_64-orbita-uefi: UEFI + SSE2, release)"
       source: .
-      command: "cargo kernel"
+      command: 'python scripts\build_budget.py -- cargo kernel --locked'
       artifacts:
         - "target/x86_64-orbita-uefi/release/orbita-kernel.efi"
 
@@ -83,11 +84,12 @@ linter:
   duplicates: true
 
 aliases:
+  live: 'python scripts\build_budget.py -- python scripts\build-live.py'
   vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"
-  run: "dm build && dm start --only=qemu"
+  run: 'set "ORBITA_SKIP_BUILD=0" && scripts\qemu-run.cmd'
   os: "dm start --only=qemu"
   doctor: "qemu-system-x86_64 --version && qemu-system-x86_64 -device help"
-  pkgbuild: "cargo run --release -p orbita-build -- pack-all && dm build"
+  pkgbuild: "dm build"
   appnew: "cargo run --release -p orbita-build -- new"
-  test: "cargo test --workspace --exclude orbita-kernel"
-  doc: "cargo doc --no-deps --workspace --exclude orbita-kernel"
+  test: 'python scripts\build_budget.py -- cargo test --workspace --exclude orbita-kernel'
+  doc: 'python scripts\build_budget.py -- cargo doc --no-deps --workspace --exclude orbita-kernel'

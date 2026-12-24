@@ -1,10 +1,12 @@
-<h1 id="name">Фото</h1>
-<img id="photo" src="photo" ondblclick="photo.toggle()">
-<p id="size">…</p>
-<row id="tools">
-<button id="less" data-action="photo.less">−</button>
-<button id="more" data-action="photo.more">+</button>
-<button id="close" data-action="close">Закрыть</button>
-<button id="rotate" data-action="photo.rotate">90°</button>
-<button id="fit" data-action="photo.fit">Целиком</button>
-</row>
+<video id="media" data-menu="photo-actions" data-action="images.toggle" accesskey="Space" ondblclick="images.toggle()">
+<menu id="photo-actions">
+<button id="zoom-in" data-action="images.in" icon="i-plus" data-en="Zoom in">Увеличить</button>
+<button id="zoom-out" data-action="images.out" icon="i-minus" data-en="Zoom out">Уменьшить</button>
+<button id="fit" data-action="images.fit" icon="i-restore" data-en="Fit to window">Вписать в окно</button>
+<button id="left" data-action="images.left" icon="i-chev-l" data-en="Show left">Левее</button>
+<button id="right" data-action="images.right" icon="i-chev-r" data-en="Show right">Правее</button>
+<button id="up" data-action="images.up" icon="i-chev-u" data-en="Show top">Выше</button>
+<button id="down" data-action="images.down" icon="i-chev-d" data-en="Show bottom">Ниже</button>
+<button id="rotate" data-action="images.rotate" data-en="Rotate 90°">Повернуть на 90°</button>
+<button id="folder" data-action="images.folder" icon="i-folder" data-en="Browse files">Открыть папку</button>
+</menu>

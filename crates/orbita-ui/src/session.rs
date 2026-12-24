@@ -40,6 +40,12 @@ pub fn save(d: &Desktop) -> String {
     out.push_str(&format!("noise={}\n", b(s.look.noise)));
     out.push_str(&format!("anim={}\n", b(s.look.animations)));
     out.push_str(&format!("cursor={}\n", b(s.look.accent_cursor)));
+    out.push_str(&format!("icons={}\n", s.icon_style.key()));
+    out.push_str(&format!("redact={}\n", b(s.redact)));
+    out.push_str(&format!("volume={}\n", s.volume));
+    out.push_str(&format!("sounds={}\n", b(s.sounds)));
+    out.push_str(&format!("pointer={}\n", s.cursor_size));
+    out.push_str(&format!("offset={}\n", s.utc_offset));
     out.push_str(&format!("fps={}\n", b(s.show_fps)));
     out.push_str(&format!("vsync={}\n", b(s.vsync)));
     out.push_str(&format!("dnd={}\n", b(s.dnd)));
@@ -71,6 +77,9 @@ pub fn save(d: &Desktop) -> String {
 
 /// Восстанавливает сессию (неизвестные ключи игнорируются).
 pub fn restore(d: &mut Desktop, text: &str) {
+    // The previous SDK shell represented Info and Display as pages in
+    // Settings. Newer native sessions carry a complete appearance profile.
+    let legacy = !text.lines().any(|line| line.starts_with("profile="));
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let s = &mut d.settings;
@@ -87,6 +96,12 @@ pub fn restore(d: &mut Desktop, text: &str) {
             "noise" => s.look.noise = v == "1",
             "anim" => s.look.animations = v == "1",
             "cursor" => s.look.accent_cursor = v == "1",
+            "redact" => s.redact = v == "1",
+            "sounds" => s.sounds = v == "1",
+            "volume" => if let Some(n) = v.parse::<f32>().ok().filter(|n| (0.0..=1.0).contains(n)) { s.volume = n; },
+            "pointer" => if let Some(n) = v.parse::<f32>().ok().filter(|n| (16.0..=64.0).contains(n)) { s.cursor_size = n; },
+            "offset" => if let Ok(n @ -840..=840) = v.parse() { s.utc_offset = n; },
+            "icons" => if let Some(style) = crate::shell::IconStyle::parse(v) { s.icon_style = style; },
             "fps" => s.show_fps = v == "1",
             "vsync" => s.vsync = v == "1",
             "dnd" => s.dnd = v == "1",
@@ -111,6 +126,11 @@ pub fn restore(d: &mut Desktop, text: &str) {
                 let num = |i: usize| f[i].parse::<f32>().unwrap_or(100.0);
                 let rect = Rect::new(num(1), num(2), num(3), num(4));
                 let arg = if f[7].is_empty() { None } else { Some(f[7]) };
+                let (kind,arg)=match (legacy,kind,arg) {
+                    (true,AppKind::Monitor,None)=>(AppKind::Settings,Some("display")),
+                    (true,AppKind::About,None)=>(AppKind::Settings,Some("about")),
+                    _=>(kind,arg),
+                };
                 let id = d.open_at(kind, arg, rect, f[5] == "1");
                 if f[6] == "1" {
                     d.set_minimized(id, true);

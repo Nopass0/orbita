@@ -8,18 +8,81 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Desktop, Notice, Status, TOPBAR_H, status_badge, win_key};
+use super::{Desktop, Notice, Status, TOPBAR_H, panel, status_badge, win_key};
 use crate::anim::Ease;
 use crate::apps::AppKind;
 use crate::color::Color;
 use crate::geom::{Radii, Rect, Vec2};
 use crate::gfx::{GlassStyle, Paint, Shadow};
 use crate::icons::Icon;
-use crate::input::{MouseButtons, layout_shortcut::KeyboardLayout};
+use crate::input::{Key, MouseButtons, layout_shortcut::KeyboardLayout};
 use crate::math;
 use crate::system::WallClock;
 use crate::tokens::{ThemeMode, blur, motion, radius, text};
 use crate::ui::{CursorKind, MenuItem, id, id2};
+
+// A minute-resolution panel and calendar share the last consistent UTC
+// reading. On real hardware the register pair is slow. Under virtualization
+// every port access may leave the guest. Never poll it per animation frame.
+#[derive(Default)]
+pub(super) struct PanelClock {
+    cached: Option<WallClock>,
+    checked: Option<f64>,
+    refresh: f64,
+    expires: f64,
+}
+
+impl PanelClock {
+    fn sample(&mut self, now: f64, read: impl FnOnce() -> Option<WallClock>) -> Option<WallClock> {
+        if !now.is_finite() { return read(); }
+        if let Some(last) = self.checked {
+            if now < last {
+                *self = Self::default();
+            } else if now < self.refresh {
+                return self.cached;
+            }
+        }
+        self.checked = Some(now);
+        if let Some(clock) = read() {
+            // Refresh before the earliest possible minute rollover, bounded
+            // to four seconds to notice external clock changes promptly.
+            let left = 59u8.saturating_sub(clock.second);
+            self.refresh = now + f64::from(left).clamp(0.125, 4.);
+            self.expires = self.refresh + 1.;
+            self.cached = Some(clock);
+        } else {
+            // UIP might be active. A short retry is preferable to waiting
+            // inside an animation frame or keeping a broken clock forever.
+            self.refresh = now + 0.125;
+            if now >= self.expires { self.cached = None; }
+        }
+        self.cached
+    }
+}
+
+fn panel_clock(d: &mut Desktop) -> Option<WallClock> {
+    d.panel_clock.sample(d.stats.uptime, || d.sys.clock())
+}
+
+#[test]
+fn panel_and_calendar_reuse_one_read_and_retry_a_busy_clock_without_waiting() {
+    let mut panel = PanelClock::default();
+    let first = WallClock { minute: 54, second: 57, ..Default::default() };
+    let last = WallClock { second: 59, ..first };
+    let next = WallClock { minute: 55, second: 0, ..last };
+    assert_eq!(panel.sample(1., || Some(first)), Some(first));
+    for i in 0..200 {
+        assert_eq!(panel.sample(1. + i as f64 / 100., || panic!()), Some(first));
+    }
+    assert_eq!(panel.sample(3., || Some(last)), Some(last));
+    assert_eq!(panel.sample(3.125, || None), Some(last));
+    assert_eq!(panel.sample(3.16, || panic!()), Some(last));
+    assert_eq!(panel.sample(3.25, || Some(next)), Some(next));
+    assert_eq!(panel.sample(7.24, || panic!()), Some(next));
+    assert_eq!(panel.sample(8.26, || None), None);
+    assert_eq!(panel.sample(0., || Some(first)), Some(first));
+    assert_eq!(panel.sample(f64::NAN, || None), None);
+}
 
 const WEEKDAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const MONTHS_EN: [&str;12] = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -106,33 +169,54 @@ pub fn desktop_icons(d: &mut Desktop) {
     use crate::apps::Request;
     use crate::system::parent_path;
     let menu = id("desktop-file");
-    let style=d.skin.style;
-    let size=style.desktop_icon;
-    let width=(size+36.).max(82.);
-    let height=size+42.;
-    let stride=width+style.desktop_gap;
-    let mut x = screen.x + if style.desktop_right {screen.w-18.-width} else {18.};
-    let mut y = screen.y + TOPBAR_H + 16.0;
+    let style = d.skin.style;
+    let size = style.desktop_icon;
+    let width = (size + 36.).max(82.);
+    let home = d.desktop_drop_dir();
+    if d.ui.input.pressed(Key::F(5)) { d.refresh_icons(); }
+    let (rows, capacity) = d.grid();
+    if d.icon_positions.values().any(|&slot| slot >= capacity) { d.icon_positions.clear(); }
+    if d.design.icons && !matches!(style.desktop_files, super::skin::DesktopFiles::Hidden) { d.ui.drop_folder(screen, home, None); }
     let mut open: Option<(String, bool)> = None;
     let marquee_rect = d.marquee.map(|start| Rect::from_min_max(start, d.ui.mouse));
-    for i in 0..d.icons.len() {
-        if y+height > screen.bottom()-80. {
-            x+=if style.desktop_right {-stride} else {stride};
-            y=screen.y+TOPBAR_H+16.;
+    let count = if d.design.icons { d.icons.len().min(capacity) } else { 0 };
+    let mut free = 0;
+    for i in 0..count {
+        let slot = if let Some(&slot) = d.icon_positions.get(&d.icons[i].path) { slot } else {
+            while d.icon_positions.values().any(|&slot| slot == free) { free += 1; }
+            d.icon_positions.insert(d.icons[i].path.clone(), free);
+            free
+        };
+        let r = d.icon_rect(slot, rows);
+        if d.ui.drag_hover(r) {
+            if d.icons[i].is_dir {
+                d.ui.drop_folder(r, &d.icons[i].path, None);
+            } else {
+                d.ui.files.reject();
+            }
         }
-        if x<screen.x || x+width>screen.right() {break;}
-        let r = Rect::new(x, y, width, height);
         let rid = id2(id("dicon"), id(&d.icons[i].path));
         let resp = d.ui.interact(rid, r);
         if let Some(m) = marquee_rect {
             d.icons[i].selected = !m.intersect(&r).is_empty();
         }
         if resp.pressed {
-            for (j, ic) in d.icons.iter_mut().enumerate() {
-                ic.selected = j == i;
+            if d.ui.input.mods.ctrl {
+                d.icons[i].selected ^= true;
+            } else if !d.icons[i].selected {
+                for (j, ic) in d.icons.iter_mut().enumerate() {
+                    ic.selected = j == i;
+                }
             }
-            if resp.double_clicked {
+            if resp.double_clicked && !d.ui.input.mods.ctrl {
                 open = Some((d.icons[i].path.clone(), d.icons[i].is_dir));
+            } else if d.icons[i].selected {
+                let source = &d.icons[i];
+                let parent = parent_path(&source.path);
+                let names = d.icons.iter().filter(|item| item.selected && parent_path(&item.path) == parent)
+                    .map(|item| item.name.clone()).collect();
+                let photo = d.desktop_files.previews.get(i);
+                d.ui.files.arm(d.ui.mouse, None, &parent, names, (&source.name, source.icon, photo));
             }
         }
         if resp.right_clicked {
@@ -168,10 +252,12 @@ pub fn desktop_icons(d: &mut Desktop) {
         if s > 0.5 {
             d.ui.p.rect(nr, 6., Paint::Solid(t.accent));
             d.ui.p.text_in(nr, &text::LABEL_13, &name, t.on_accent, 0.5);
+        } else if d.design.workspace {
+            d.ui.p.rect(nr, 6., Paint::Solid(d.design.label_background));
+            d.ui.p.text_in(nr,&text::LABEL_13,&name,d.design.label_ink,0.5);
         } else {
             wallpaper_label(&mut d.ui, nr, &text::LABEL_13, &name);
         }
-        y += height+style.desktop_gap-2.;
     }
     if let Some(index) = d.ui.take_popup_result(menu) {
         if let Some(target) = d.file_menu.take() {
@@ -218,7 +304,7 @@ pub fn desktop_icons(d: &mut Desktop) {
     let bg = id("desktop-bg");
     let resp = d.ui.interact(bg, screen);
     if resp.pressed && d.ui.hot == Some(bg) {
-        d.marquee = Some(d.ui.mouse);
+        d.marquee = d.design.icons.then_some(d.ui.mouse);
         for ic in d.icons.iter_mut() {
             ic.selected = false;
         }
@@ -291,18 +377,26 @@ fn chip(d: &mut Desktop, key: u64, r: Rect, on: bool) -> crate::ui::Resp {
     resp
 }
 
-/// Верхняя панель `ob-topbar` (v3): во всю ширину, 40px, плотное стекло.
+pub(crate) fn panel_tint(theme: &crate::tokens::Theme) -> Color {
+    theme.surface_base.with_alpha(if theme.mode == ThemeMode::Dark { 0.70 } else { 0.86 })
+}
+
+/// Верхняя или нижняя панель оболочки.
 pub fn topbar(d: &mut Desktop) {
     let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     let bottom = d.settings.bottom;
-    let bar = Rect::new(screen.x, if bottom { screen.bottom() - TOPBAR_H } else { screen.y }, screen.w, TOPBAR_H);
+    let height=d.design.panel_height;
+    let bar = Rect::new(screen.x, if bottom { screen.bottom() - height } else { screen.y }, screen.w, height);
     d.ui.layer(10_000, bar);
     let k = d.ui.anim(id("topbar-in"), 1.0, 0.6, Ease::Soft);
+    let fi = d.focused_index();
+    let attached = fi.is_some_and(|i| d.windows[i].maximized);
     let style = GlassStyle {
-        blur: blur::LG * d.ui.look.blur,
+        blur: if attached { 0. } else { blur::LG * d.ui.look.blur },
         saturate: 1.12,
-        fill: t.surface_base.with_alpha(if bottom { d.skin.style.panel_opacity.max(0.79) } else { d.skin.style.panel_opacity }),
+        fill: if attached {d.design.panel_surface.color(&t)}
+            else {t.surface_base.with_alpha(if bottom { d.skin.style.panel_opacity.max(0.79) } else { d.skin.style.panel_opacity })},
         border: Color::TRANSPARENT,
         highlight: Color::TRANSPARENT,
         noise: if d.ui.look.noise { 0.014 } else { 0.0 },
@@ -311,15 +405,14 @@ pub fn topbar(d: &mut Desktop) {
     d.ui.p.glass(bar, 0.0, &style, &[]);
     d.ui.p.rect(Rect::new(screen.x, if bottom { bar.y } else { bar.bottom() - 1.0 }, screen.w, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
 
-    let cy = bar.y + 5.;
-    let fi = d.focused_index();
+    let cy = bar.center().y - 15.;
     let language = d.settings.language;
     let mut rx = screen.right() - 12.;
     if let Some(i) = fi.filter(|&i| d.windows[i].maximized) {
         let wid = d.windows[i].id;
         let gap = if d.skin.style.dots {25.} else {38.};
         rx -= d.skin.window.len() as f32 * gap;
-        if let Some(action) = super::window_controls::group(&mut d.ui,win_key(wid,20),&d.skin.window,
+        if let Some(action) = super::window_controls::group(&mut d.ui, d.design.controls,win_key(wid,20),&d.skin.window,
             Rect::new(rx,cy,gap,30.),d.skin.style.dots,true) {
             match action {
                 0 => d.set_minimized(wid,true),
@@ -336,6 +429,7 @@ pub fn topbar(d: &mut Desktop) {
     let tray_w = if screen.w < 850. {34.} else {48.};
     for i in (0..d.skin.panel.len()).rev() {
         let action = d.skin.panel[i];
+        if (action==1 && !d.design.show_network) || (action==2 && !d.design.show_volume) {continue;}
         if action >= 5 {
             super::indicators::tray(d, action, &mut rx, cy, screen.x + 135.);
             continue;
@@ -372,7 +466,7 @@ pub fn topbar(d: &mut Desktop) {
             d.ui.p.rect_ex(Rect::new(icon.right()-5.,icon.y-2.,8.,8.),Radii::all(4.),Paint::Solid(t.accent_line),1.,t.surface_base);
         }
     }
-    if d.settings.show_fps && rx > screen.x+340. {
+    if d.design.show_activity && d.settings.show_fps && rx > screen.x+340. {
         let fps = format!("{:>4.0} FPS",d.stats.fps);
         let w = d.ui.p.measure(&text::MONO_SM,&fps)+24.;
         rx -= w;
@@ -380,7 +474,7 @@ pub fn topbar(d: &mut Desktop) {
         if chip(d,id("tb-fps"),r,false).clicked { d.open(AppKind::Monitor,None); }
         d.ui.p.text_in(r,&text::MONO_SM,&fps,t.accent_text,0.5);
     }
-    let rtc = d.sys.clock().map(|c| d.settings.local_clock(c));
+    let rtc = panel_clock(d).map(|c| d.settings.local_clock(c));
     let clock = match rtc {
         Some(c) if bottom || screen.w < 870. => format!("{:02}:{:02}",c.hour,c.minute),
         Some(c) if language == orbita_abi::appearance::Language::English =>
@@ -437,10 +531,27 @@ pub fn topbar(d: &mut Desktop) {
     let app_name = app_name.as_str();
     let w = (d.ui.p.measure(&st_app, app_name) + 20.0).min(196.);
     let r = Rect::new(x, cy, w, 30.0);
-    chip(d, id("tb-app"), r, false);
+    if chip(d, id("tb-app"), r, d.ui.popup_open_for(panel::key(5))).clicked {
+        panel::open(d, None, Vec2::new(r.x, bar.bottom() + 4.));
+    }
     d.ui.p.text_in(r, &st_app, app_name, t.ink, 0.5);
     x += w + 2.0;
     let owner = fi.map(|i| d.windows[i].id).unwrap_or_default();
+    if d.design.workspace {
+        for index in 0..d.design.menus.len() {
+            let m=&d.design.menus[index];
+            if !m.visible(d) {continue;}
+            let name=m.title(language);
+            let w=d.ui.p.measure(&text::LABEL_MD,name)+2.*d.design.menu_padding;
+            let r=Rect::new(x,cy,w,30.);
+            if r.right()>rx {break;}
+            let key=panel::key(index);
+            let on=d.ui.popup_open_for(key);
+            d.ui.p.text_in(r,&text::LABEL_MD,name,t.ink,0.5);
+            if chip(d,key,r,on).clicked {panel::open(d,Some(index),Vec2::new(x,bar.bottom()+4.));}
+            x+=w+2.;
+        }
+    } else {
     let menu_names = [language.text("Файл", "File"), language.text("Правка", "Edit"), language.text("Вид", "View")];
     for (mi, name) in menu_names.iter().enumerate() {
         if mi == 1 && fi.is_none_or(|i| d.windows[i].app.edit_keys().is_empty()) {continue;}
@@ -450,6 +561,7 @@ pub fn topbar(d: &mut Desktop) {
         let key = id2(id2(id("tb-menu"), owner), mi as u64);
         let open = d.ui.popup_open_for(key);
         let resp = chip(d, key, r, open);
+        let name = d.design.menus.get(mi).map_or(*name, |m| m.title(language));
         d.ui.p.text_in(r, &text::LABEL_MD, name, t.ink, 0.5);
         if resp.clicked {
             let items = if let Some(i) = fi {
@@ -473,7 +585,7 @@ pub fn topbar(d: &mut Desktop) {
         }
         x += w + 2.0;
     }
-
+    }
     }
     d.ui.p.pop_opacity();
 }
@@ -583,7 +695,7 @@ fn timezone_rolls_date_and_weekday() {
 
 pub(super) fn calendar(d: &mut Desktop) {
     if !d.calendar { return; }
-    let Some(c) = d.sys.clock() else { return };
+    let Some(c) = panel_clock(d) else { return };
     let offset = d.settings.offset_at(c);
     let c = local_time(c, offset);
     let screen = d.ui.primary_screen();
@@ -799,9 +911,58 @@ fn launcher_cascade_reverses_and_changes_layout_between_frames() {
     }
 }
 
+fn workspace_icon(ui: &mut crate::ui::Ui, e: &super::design::LaunchEntry, r: Rect) {
+    if e.kind == AppKind::About {
+        crate::apps::draw_app_icon(ui, e.kind, r, false);
+        return;
+    }
+    let t = ui.theme;
+    let paint = match e.style {
+        0 => Paint::Radial { cx: 0.3, cy: 0.2, rx: 0.8, ry: 0.8, c0: t.amb_cyan, c1: t.amb_blue, c2: t.accent_deep, mid: 0.55, end: 1.0 },
+        1 => Paint::linear(145.0, t.amb_cyan, t.amb_blue),
+        2 => Paint::linear(145.0, Color::rgb_hex(0x2a2d38), Color::rgb_hex(0x0d0e12)),
+        3 => Paint::Linear { angle: 145.0, c0: t.amb_teal, c1: t.amb_blue, c2: t.accent_deep, mid: 0.7 },
+        4 => Paint::linear(145.0, Color::rgb_hex(0x6b7385), Color::rgb_hex(0x2c303b)),
+        5 => Paint::linear(145.0, t.amb_indigo, t.accent_deep),
+        _ => Paint::Linear { angle: 145.0, c0: t.amb_amber, c1: t.amb_rose, c2: t.amb_indigo, mid: 0.6 },
+    };
+    let rad = r.w * 0.3;
+    ui.p.shadow(r, rad, Shadow::new(0.0, 4.0, 12.0, 0.0, Color::hex(0x00000040)));
+    ui.p.rect(r, rad, paint);
+    // Small flat shapes avoid a full noise pass and stay sharp in list mode.
+    let unit = r.w / 32.;
+    let mut tile = |x:f32,y:f32,w:f32,h:f32,color| {
+        ui.p.rect(Rect::new(r.x+x*unit,r.y+y*unit,w*unit,h*unit),unit,Paint::Solid(color));
+    };
+    if e.kind == AppKind::Calculator && e.glyph == e.kind.glyph() {
+        tile(8.,6.,16.,4.,Color::WHITE);
+        for col in [8.,14.,20.] {
+            for row in [13.,18.,23.] {
+                if col == 20. && row == 23. { continue; }
+                let tall = col == 20. && row == 18.;
+                tile(col,row,4.,if tall {8.} else {3.},if tall {t.amb_amber} else {Color::WHITE});
+            }
+        }
+        return;
+    }
+    if e.kind == AppKind::Monitor {
+        for (i,height) in [7.,14.,10.,18.].iter().copied().enumerate() {
+            tile(7.+5.*i as f32,25.-height,3.,height,Color::WHITE);
+        }
+        return;
+    }
+    let g = r.w * 0.5;
+    ui.icon_w(e.glyph, r.center_box(g, g), Color::WHITE, 2.0 / 1.75);
+}
+
 /// Floating app picker, sized for the current shell design and viewport.
 pub fn launcher(d: &mut Desktop) {
-    let style = d.skin.style;
+    let mut style = d.skin.style;
+    let workspace=d.design.workspace;
+    if workspace {
+        style.launcher_width=d.design.launcher_width;
+        style.launcher_radius=d.design.launcher_radius;
+    }
     let flow = style.desktop_flow && d.ui.look.animations;
     let duration = if flow { style.desktop_duration } else { motion::BASE + 0.06 };
     let k = d.ui.anim(id("launcher"), if d.launcher.open { 1.0 } else { 0.0 }, duration, Ease::Out);
@@ -833,8 +994,9 @@ pub fn launcher(d: &mut Desktop) {
     let top = if d.settings.bottom { 18. } else { TOPBAR_H + 12. };
     let foot = if d.settings.bottom { TOPBAR_H + 14. } else { f32::from(d.settings.dock_size)+46. };
     let max_h = (screen.h-top-foot).max(176.);
-    let rows = d.skin.launcher.len().div_ceil(grid_cols).max(1) as f32;
-    let list_rows = d.skin.launcher.len().div_ceil(list_cols) as f32;
+    let count=if workspace{d.design.shortcuts.len()}else{d.skin.launcher.len()};
+    let rows = count.div_ceil(grid_cols).max(1) as f32;
+    let list_rows = count.div_ceil(list_cols) as f32;
     let tile = (style.launcher_icon * d.ui.app_icons.scale.unwrap_or(1.))
         .min(wide / grid_cols as f32 - 24.).min(((max_h-150.)/rows-58.).max(42.));
     let icon = if list { 38. } else { tile.min(cell_w - 24.) };
@@ -897,6 +1059,14 @@ pub fn launcher(d: &mut Desktop) {
     let mut launched = None;
     let mut entries = [0usize; LAUNCH.len()];
     let mut shown = 0;
+    if workspace {
+        for (index,shortcut) in d.design.shortcuts.iter().enumerate() {
+            if shortcut.matches(&q) {
+                entries[shown]=index;
+                shown+=1;
+            }
+        }
+    } else {
     for &i in &d.skin.launcher {
         let e = &LAUNCH[i];
         if q.is_empty() || e.kind.key().contains(&q) || e.localized(language, &locale).to_lowercase().contains(&q)
@@ -904,6 +1074,7 @@ pub fn launcher(d: &mut Desktop) {
             entries[shown] = i;
             shown += 1;
         }
+    }
     }
     let l = &mut d.launcher;
     if l.query != q {
@@ -917,7 +1088,10 @@ pub fn launcher(d: &mut Desktop) {
     if l.open && shown > 0 {
         use crate::input::Key;
         for event in d.ui.input.keys.iter().filter(|e| e.down) {
+            let page = ((viewport.h / cell_h) as usize).max(1)*cols;
             l.selected = match event.key {
+                Key::PageDown => (l.selected+page).min(last),
+                Key::PageUp => l.selected.saturating_sub(page),
                 Key::Up => l.selected.saturating_sub(cols),
                 Key::Down => (l.selected+cols).min(last),
                 Key::Left if l.query.is_empty() => l.selected.saturating_sub(1),
@@ -931,16 +1105,22 @@ pub fn launcher(d: &mut Desktop) {
             l.scroll = l.scroll.min(top).max(top+cell_h-viewport.h);
         }
         if resp.clicked {
-            let e = &LAUNCH[entries[l.selected]];
-            launched = Some((e.kind, e.arg));
+            let index=entries[l.selected];
+            launched=Some(if workspace {
+                let action=d.design.shortcuts[index].action;
+                (action.kind,action.arg)
+            } else {
+                let e=&LAUNCH[index];
+                (e.kind,e.arg)
+            });
         }
     }
     let offset = d.ui.scroll(id("launcher-scroll"), viewport, shown.div_ceil(cols) as f32 * cell_h, &mut l.scroll);
+    d.launcher_scroll=l.scroll;
     d.ui.push_clip(viewport, 0.);
     d.ui.p.push_opacity(visibility);
     for (position,&i) in entries[..shown].iter().enumerate() {
-        let e = &LAUNCH[i];
-        let title = e.localized(language, &locale);
+        let entry=if workspace {Some(&d.design.shortcuts[i])}else{None};
         let col = position % cols;
         let row = position / cols;
         let cell = Rect::new(gx + col as f32 * cell_w, gy + row as f32 * cell_h - offset, cell_w - 8.0, cell_h - 8.0);
@@ -967,14 +1147,23 @@ pub fn launcher(d: &mut Desktop) {
         let ir = if list { Rect::new(cell.x+12.,cell.center().y-icon*0.5,icon,icon) }
             else { Rect::new(cell.center().x-icon*0.5,cell.y+10.-h*2.,icon,icon) };
         let face = crate::apps::icon_pack::pressed(&mut d.ui, key, ir, r.down);
-        launch_icon(d,e,face);
+        let (title,kind,arg)=if let Some(shortcut)=entry {
+            let e=&shortcut.action;
+            if let Some(tile)=d.design.tile(d.settings.icon_style) {tile.draw(&mut d.ui,e.glyph,face);}
+            else {workspace_icon(&mut d.ui,e,face);}
+            (shortcut.localized(language),e.kind,e.arg)
+        } else {
+            let e=&LAUNCH[i];
+            launch_icon(d,e,face);
+            (e.localized(language,&locale),e.kind,e.arg)
+        };
         let lr = if list { Rect::new(ir.right()+14.,cell.y,cell.w-76.,cell.h) }
             else { Rect::new(cell.x,ir.bottom()+10.,cell.w,20.) };
         let label = d.ui.p.ellipsize(&text::LABEL_MD,title,lr.w);
         d.ui.p.text_in(lr,&text::LABEL_MD,&label,t.ink,if list {0.} else {0.5});
         d.ui.p.pop_transform();
         if r.clicked {
-            launched = Some((e.kind, e.arg));
+            launched = Some((kind, arg));
         }
         if r.hovered {
             d.ui.cursor = CursorKind::Hand;
@@ -1148,7 +1337,8 @@ pub fn toasts(d: &mut Desktop) {
     let mut drawn=false;
     let ids: Vec<u64> = d.toasts.clone();
     let mut expired = Vec::new();
-    let options=d.center_layout.notices();
+    let mut options=d.center_layout.notices();
+    options.preview &= !d.settings.redact;
     for tid in ids.iter().rev() {
         let Some(n) = d.notices.iter().find(|n| n.id == *tid).cloned() else {
             expired.push(*tid);
@@ -1235,8 +1425,7 @@ pub const INTRO_HOLD: f64 = 0.18;
 /// Длительность растворения заставки в рабочий стол.
 pub const INTRO_FADE: f64 = 0.28;
 
-/// Анимированный загрузчик: логотип Orbita на плавно переплетающихся
-/// ambient-градиентах, затем растворение в рабочий стол.
+/// The boot planet continues its orbit while the desktop fades in.
 ///
 /// Рисуется поверх всего (кроме курсора) в первые
 /// `INTRO_HOLD + INTRO_FADE` секунд после первого кадра. Первый кадр
@@ -1244,7 +1433,8 @@ pub const INTRO_FADE: f64 = 0.28;
 pub fn intro(d: &mut Desktop) {
     let Some(t0) = d.intro_start else { return };
     let t = d.ui.now - t0;
-    if t >= INTRO_HOLD + INTRO_FADE {
+    if t >= INTRO_HOLD + INTRO_FADE || !d.ui.look.animations ||
+        d.ui.input.buttons.0 != 0 || !d.ui.input.keys.is_empty() {
         d.intro_start = None;
         return;
     }
@@ -1255,15 +1445,10 @@ pub fn intro(d: &mut Desktop) {
     let fade = if t < INTRO_HOLD { 1.0 } else { 1.0 - crate::anim::Ease::Soft.apply(((t - INTRO_HOLD) / INTRO_FADE) as f32) };
     d.ui.layer(90_000, if fade > 0.5 { screen } else { Rect::ZERO });
     d.ui.p.push_opacity(fade);
-    d.ui.p.rect(screen, 0.0, Paint::Solid(th.surface_base));
-    let ph = t as f32;
-    // Логотип: лёгкое «дыхание», при растворении — увеличение.
-    let c = screen.center();
-    let breathe = 1.0 + 0.03 * math::sin(ph * 2.4);
-    let grow = 1.0 + 0.25 * (1.0 - fade);
-    // Спутник облетает планету — индикатор загрузки (≈1.6 с на круг).
-    let angle = -0.45 + ph * 3.9;
-    super::logo::draw(&mut d.ui.p, c, 128.0 * breathe * grow, &th, angle, 1.0);
+    d.ui.p.rect(screen, 0.0, Paint::Solid(super::logo::GROUND));
+    let size = super::logo::SIZE / d.ui.p.scale * (1. + 0.08 * (1. - fade));
+    let angle = super::logo::START + t as f32 * core::f32::consts::TAU;
+    super::logo::draw(&mut d.ui.p, screen.center(), size, &th, angle, 1.0);
     d.ui.p.pop_opacity();
 }
 
@@ -1278,9 +1463,12 @@ pub fn cursor(d: &mut Desktop) {
     let key = id("cursor-transition");
     if d.last_cursor != d.ui.cursor {
         d.last_cursor = d.ui.cursor;
-        d.ui.anims.start(key, 0.76, 1., 0.115, Ease::Out, d.ui.now);
+        d.ui.anims.start(key, 0., 1., if d.ui.look.animations { 0.125 } else { 0. }, Ease::Soft, d.ui.now);
     }
-    let size = d.settings.cursor_size * d.ui.anims.get(key,d.ui.now).unwrap_or(1.);
+    // Preserve pointer alignment. A small ease-in/out pulse replaces the
+    // abrupt size jump on each transition between text, links, and arrows.
+    let t = d.ui.anims.get(key, d.ui.now).unwrap_or(1.);
+    let size = d.settings.cursor_size * (1. - 0.24 * t * (1. - t));
     if !d.ui.anims.finished(key, d.ui.now) { d.ui.anims.mark_active(); }
     let m = d.ui.mouse;
     d.ui.layer(u32::MAX, Rect::ZERO);
@@ -1302,6 +1490,7 @@ pub fn cursor(d: &mut Desktop) {
         CursorKind::Hand => (if accent { Icon::CHandA } else { Icon::CHand }, Vec2::new(14.0, 4.0)),
         CursorKind::Text => (if accent { Icon::CTextA } else { Icon::CText }, Vec2::new(16.0, 16.0)),
         CursorKind::Move => (if accent { Icon::CMoveA } else { Icon::CMove }, Vec2::new(16.0, 16.0)),
+        CursorKind::Forbidden => (if accent { Icon::CNoA } else { Icon::CNo }, Vec2::new(16., 16.)),
         CursorKind::ResizeH | CursorKind::ResizeV | CursorKind::ResizeDown | CursorKind::ResizeUp => unreachable!(),
         CursorKind::Busy => (if accent { Icon::CBusyA } else { Icon::CBusy }, Vec2::new(16.0, 16.0)),
     };

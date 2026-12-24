@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Exercise four process-backed workspaces on a fresh 1920x1080 guest with a tablet."""
+import argparse
+from pathlib import Path
+import re
+import runpy
+import secrets
+import subprocess
+import time
+
+media = runpy.run_path(str(Path(__file__).with_name("qemu-media-ui.py")))
+Qmp, wait_for = media["Qmp"], media["wait_for"]
+read_serial, read_ppm, changed = media["read_serial"], media["read_ppm"], media["changed"]
+
+KEYS = {
+    " ": ("spc",), "/": ("slash",), ".": ("dot",), "=": ("equal",),
+    "$": ("shift", "4"), "(": ("shift", "9"), ")": ("shift", "0"),
+    "&": ("shift", "7"), "|": ("shift", "backslash"),
+}
+
+
+def exercise(qmp, serial, out):
+    def keys(*codes):
+        qmp.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes],
+                 **{"hold-time": 35})
+        time.sleep(.11)
+
+    def type_text(text):
+        for c in text:
+            keys(*KEYS.get(c, (c,)))
+
+    def move(x, y):
+        qmp.call("input-send-event", events=[
+            {"type": "abs", "data": {"axis": axis, "value": round(pos * 32767 / size)}}
+            for axis, pos, size in [("x", x, 1920), ("y", y, 1080)]])
+        time.sleep(.16)
+
+    def click(x, y):
+        move(x, y)
+        for down in (True, False):
+            qmp.call("input-send-event", events=[
+                {"type": "btn", "data": {"button": "left", "down": down}}])
+            time.sleep(.16)
+
+    def shot(name):
+        time.sleep(.7)
+        path = (out / (name + ".ppm")).resolve()
+        qmp.call("screendump", filename=str(path))
+        width, height, rgb = read_ppm(path)
+        assert (width, height) == (1920, 1080)
+        # Both the Explorer listing and Settings page occupy this area.
+        # Exclude title, sidebar, pointer over the tabs and the taskbar.
+        return b"".join(rgb[(y * width + 736) * 3:(y * width + 1310) * 3]
+                        for y in range(344, 706))
+
+    def expect_change(before, after, action):
+        diff = changed(before, after)
+        assert diff > 3000, f"{action}: only {diff} RGB components changed"
+        print(action, diff, "changed components", flush=True)
+
+    def expect(offset, pattern, description):
+        regex = re.compile(pattern)
+        log = wait_for(serial, 45, lambda s: regex.search(s[offset:]), description)
+        match = regex.search(log[offset:])
+        print(match.group(), flush=True)
+        return match
+
+    identities = {}
+
+    def launch(name, command=None):
+        offset = len(read_serial(serial))
+        if command is None:
+            keys("ctrl", "alt", "t")
+        else:
+            type_text(command)
+            keys("ret")
+        match = expect(offset, rf"desktop: workspace {name} pid=(\d+) window=Some\((\d+)\)",
+                       f"{name} process and window after {command or 'Ctrl+Alt+T'}")
+        pid, window = map(int, match.groups())
+        assert pid > 0 and all(pid != p and window != w for p, w in identities.values())
+        identities[name] = (pid, window)
+        return shot(name)
+
+    def close(name):
+        offset = len(read_serial(serial))
+        keys("ctrl", "w")
+        pid, _ = identities[name]
+        expect(offset, rf"desktop job {name} exit=0 slices=\d+ pid={pid}\b",
+               f"clean exit of {name} pid={pid}")
+        time.sleep(.7)
+
+    log = wait_for(serial, 60, lambda s: "gui timings backend=gop" in s, "ready desktop")
+    assert "boots=1 " in log, "use a fresh disposable disk"
+    assert "pointer = virtio-tablet" in log, "Settings tabs require a virtio tablet"
+    move(1480, 852)
+    launch("terminal")
+    path = "/home/user/ws" + secrets.token_hex(4) + ".txt"
+    print("guest test file", path, flush=True)
+    type_text(f"write {path} seed")
+    keys("ret")
+    time.sleep(.5)
+    # Overwrite the test file first so silently losing the whole draft
+    # cannot pass the editor readback.
+    for command in (f"write {path} pending", "pwd", "history 3"):
+        type_text(command)
+        keys("ret")
+        time.sleep(.45)
+    # Search the transcript with a partial command in the prompt. There
+    # are two copies of "seed", in the prompt and in history 3.
+    type_text(f"write {path} se")
+    before = shot("terminal-draft")
+    keys("ctrl", "f")
+    type_text("seed")
+    found = shot("terminal-find")
+    keys("ret")
+    older = shot("terminal-find-older")
+    for label, a, b in (("find output", before, found), ("older match", found, older)):
+        diff = changed(a, b)
+        # A blinking 9x22 prompt cursor alone changes at most 594 components.
+        assert diff > 1200, f"terminal {label}: only {diff} RGB components changed"
+        print("terminal", label, diff, "changed components", flush=True)
+    keys("esc")
+    keys("ctrl", "u")
+    type_text("pwd")
+    keys("ret")
+    time.sleep(.45)
+    keys("ctrl", "y")
+    # Complete "se" to "seed" with the suggestion. The editor readback
+    # below will see "sesaved" instead if Right did not accept the suffix.
+    keys("right")
+    keys("ret")
+    time.sleep(.5)
+    launch("editor", f"bg editor {path}")
+    keys("end")
+    type_text("saved")
+    keys("ctrl", "s")
+    shot("editor-saved")
+    close("editor")
+
+    # This proves the editor read the existing prefix and committed the edit
+    # at the requested path. The shell opens Explorer only on an exact match.
+    listing = launch("explorer", f"test $(cat {path}) = seedsaved && bg explorer /home/user")
+    keys("backspace")
+    expect_change(listing, shot("explorer-parent"), "Explorer parent folder")
+    close("explorer")
+
+    # With only Terminal in the background, Settings starts at (482,228).
+    # Its first tab is centred at y=343, the remaining tabs have 38px pitch.
+    # The settings process may start only if the previous writes persisted
+    # across commands and an out-of-range volume took the failure branch.
+    for command in ("prefs previews show", "prefs volume 23", "prefs volume 101 || prefs previews hide"):
+        type_text(command)
+        keys("ret")
+        time.sleep(.5)
+    appearance = launch("preferences",
+                        "test $(prefs previews) = hide && test $(prefs volume) = 23 && bg preferences appearance")
+    click(578, 343 + 2 * 38)
+    network = shot("preferences-network")
+    expect_change(appearance, network, "Appearance to Network")
+    click(578, 343 + 6 * 38)
+    about = shot("preferences-about")
+    expect_change(network, about, "Network to About")
+    close("preferences")
+    close("terminal")
+
+    log = read_serial(serial)
+    assert log.count("UEFI entry reached") == 1
+    assert "exit=139" not in log and "panic" not in log.lower()
+    print("workspace launches, saved file readback, navigation and exits passed", identities)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(exist_ok=True, parents=True)
+    with subprocess.Popen([*args.qemu, "-qmp", "stdio"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            exercise(Qmp(proc.stdout, proc.stdin), args.serial, args.output)
+        finally:
+            proc.terminate()
+
+
+if __name__ == "__main__":
+    main()

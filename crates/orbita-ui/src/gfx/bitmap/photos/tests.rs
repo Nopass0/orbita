@@ -18,12 +18,12 @@ fn rotations_and_mirrors_preserve_all_pixel_corners() {
         let photo = BitmapWallpaper {
             width: 3,
             height: 2,
-            pixels: (1..=6).collect(),
+            pixels: (1..=6).collect::<Vec<_>>().into(),
             opaque: true,
         }
         .oriented(code);
         assert_eq!(photo.dimensions(), if code >= 5 { (2, 3) } else { (3, 2) });
-        assert_eq!(photo.pixels, expected);
+        assert_eq!(photo.pixels.as_slice(), expected);
     }
 }
 
@@ -36,7 +36,7 @@ fn rotate_png_roundtrip_preserves_source_and_histogram() {
     let saved = Picture::load(&bytes, false).unwrap();
     assert_eq!(photo.image.pixels, before);
     assert_eq!(
-        saved.image.pixels,
+        saved.image.pixels.as_slice(),
         [before[2], before[0], before[3], before[1]]
     );
     assert_ne!(turn.identity(), photo.identity());
@@ -61,7 +61,7 @@ fn webp_gif_qoi_and_jpeg() {
     let gif =
         b"GIF89a\x01\0\x01\0\x80\0\0\x12\x34\x56\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
     assert_eq!(
-        Picture::load(gif, false).unwrap().image.pixels,
+        Picture::load(gif, false).unwrap().image.pixels.as_slice(),
         [0xff123456]
     );
     let jpeg = crate::shell::Wallpaper::Tide.source().unwrap();
@@ -82,13 +82,13 @@ fn all_six_portable_bitmap_types_support_comments_and_big_endian_samples() {
         b"P6\r\n2 1\r\n255\r\n\0\0\0\xff\xff\xff",
     ] {
         let p = Picture::load(image, false).unwrap();
-        assert_eq!(p.image.pixels, [0xff000000, 0xffffffff]);
+        assert_eq!(p.image.pixels.as_slice(), [0xff000000, 0xffffffff]);
     }
     assert_eq!(
         Picture::load(b"P5\n1 1\n255\n ", false)
             .unwrap()
             .image
-            .pixels,
+            .pixels.as_slice(),
         [0xff202020]
     );
     assert!(Picture::load(b"P2 1 1 2 3", false).is_none());
@@ -126,7 +126,7 @@ fn dib_masks_tga_rle_and_non_square_ico() {
     bmp[28] = 24;
     bmp.extend([0, 0, 255, 0, 255, 0, 0, 0]);
     let colors = Picture::load(&bmp, false).unwrap();
-    assert_eq!(colors.image.pixels, [0xffff0000, 0xff00ff00]);
+    assert_eq!(colors.image.pixels.as_slice(), [0xffff0000, 0xff00ff00]);
     let mut ico = vec![0; 22];
     ico[2] = 1;
     ico[4] = 1;
@@ -139,7 +139,7 @@ fn dib_masks_tga_rle_and_non_square_ico() {
     ico.extend(&bmp[14..]);
     ico.extend([64, 0, 0, 0]);
     assert_eq!(
-        Picture::load(&ico, false).unwrap().image.pixels,
+        Picture::load(&ico, false).unwrap().image.pixels.as_slice(),
         [0xffff0000, 0]
     );
     let mut tga = vec![0; 18];
@@ -155,7 +155,7 @@ fn dib_masks_tga_rle_and_non_square_ico() {
     );
     tga[18] = 129;
     assert_eq!(
-        Picture::load(&tga, true).unwrap().image.pixels,
+        Picture::load(&tga, true).unwrap().image.pixels.as_slice(),
         [0xff00ff00; 2]
     );
     tga[18] = 255;

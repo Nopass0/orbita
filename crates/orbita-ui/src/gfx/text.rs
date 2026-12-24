@@ -12,7 +12,6 @@
 extern crate alloc;
 
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, VariableFont, point};
-use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
@@ -114,14 +113,18 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    fn new() -> Atlas {
-        Atlas {
-            pixels: vec![0u8; (ATLAS_SIZE * ATLAS_SIZE) as usize],
+    fn try_new() -> Option<Atlas> {
+        let mut pixels = Vec::new();
+        let len = (ATLAS_SIZE * ATLAS_SIZE) as usize;
+        pixels.try_reserve_exact(len).ok()?;
+        pixels.resize(len, 0);
+        Some(Atlas {
+            pixels,
             shelves: Vec::new(),
             next_y: 0,
             dirty: None,
             generation: 1,
-        }
+        })
     }
 
     fn clear(&mut self) {
@@ -174,6 +177,8 @@ impl Atlas {
             pixels: self.pixels.clone(), shelves: Vec::new(), next_y: 0,
             dirty: None, generation: self.generation,
         });
+        // Preserve the high-water mark for compact off-screen snapshots.
+        target.next_y = self.next_y;
         if target.generation != self.generation {
             target.pixels.copy_from_slice(&self.pixels);
             target.generation = self.generation;
@@ -183,6 +188,37 @@ impl Atlas {
                 target.pixels[range.clone()].copy_from_slice(&self.pixels[range]);
             }
         }
+    }
+
+    /// Byte count of the exact glyph rows required by a preview.
+    pub(super) fn snapshot_len(&self, frame: &super::Frame) -> usize {
+        // Layout packs glyphs in contiguous shelves with a guard pixel.
+        // A hand-built frame may reference arbitrary UVs, in which case
+        // retain the complete atlas instead. One extra row covers rounding.
+        let mut rows = (self.next_y + 1).min(ATLAS_SIZE);
+        for g in &frame.instances {
+            if g.params[0] as u32 != super::Kind::Glyph as u32 { continue; }
+            let h = g.rect[3];
+            let (v0, v1) = (g.uv[1] * ATLAS_SIZE as f32, g.uv[3] * ATLAS_SIZE as f32);
+            if !(h >= 1. && h <= ATLAS_SIZE as f32 && v0 >= 0. && v1 - v0 == h
+                && v1 <= self.next_y as f32 && g.rect[1].abs() <= 65_536.) {
+                rows = ATLAS_SIZE;
+                break;
+            }
+        }
+        (rows * ATLAS_SIZE) as usize
+    }
+
+    /// Private, read-only copy for speculative off-screen work. The normal
+    /// renderer keeps both its dirty range and its existing glyph storage.
+    pub(super) fn try_snapshot(&self, frame: &super::Frame) -> Option<Self> {
+        let len = self.snapshot_len(frame);
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(len).ok()?;
+        pixels.extend_from_slice(self.pixels.get(..len)?);
+        Some(Self {
+            pixels, shelves: Vec::new(), next_y: self.next_y, dirty: None, generation: self.generation,
+        })
     }
 
     /// Покрытие пикселя (для программного растеризатора).
@@ -219,6 +255,11 @@ impl Fonts {
     /// assert!(fonts.measure(&orbita_ui::tokens::text::BODY_MD, "Проводник", 1.0) > 40.0);
     /// ```
     pub fn new() -> Fonts {
+        Self::try_new().expect("font atlas")
+    }
+
+    pub(super) fn try_new() -> Option<Fonts> {
+        let atlas = Atlas::try_new()?;
         let mut faces = Vec::new();
         let mut upem = [1000.0; 6];
         for (i, face) in Face::ALL.iter().enumerate() {
@@ -228,7 +269,7 @@ impl Fonts {
             upem[i] = f.units_per_em().unwrap_or(1000.0);
             faces.push(f);
         }
-        Fonts { faces, upem, cache: HashMap::new(), chars: HashMap::new(), atlas: Atlas::new() }
+        Some(Fonts { faces, upem, cache: HashMap::new(), chars: HashMap::new(), atlas })
     }
 
     fn font(&self, face: Face) -> &FontRef<'static> {
@@ -438,7 +479,10 @@ impl Fonts {
                 let entry = match self.cache.get(&key) {
                     Some(e) => *e,
                     None => {
-                        let e = self.rasterize(style.face, id, size, sub);
+                        // Rasterize the size encoded by the key. Otherwise a
+                        // transient scale during window opening determines
+                        // the cached coverage for all later frames.
+                        let e = self.rasterize(style.face, id, f32::from(size_q) * 0.25, sub);
                         self.cache.insert(key, e);
                         e
                     }
@@ -538,6 +582,23 @@ mod tests {
         atlas.sync_raster(&mut copy);
         assert_eq!(copy.unwrap().sample(1,1), !old);
         assert!(atlas.take_dirty().is_none());
+    }
+
+    #[test]
+    fn animation_cannot_change_the_cached_glyph_at_rest() {
+        let mut cold = Fonts::new();
+        let mut warm = Fonts::new();
+        let mut style = text::BODY_MD;
+        style.size = 16.;
+        // 15.9 and 16 occupy the same quarter-pixel cache slot.
+        warm.layout(&style, "Я", 2.25, 20., 15.9 / 16., |_| {});
+        let mut before = None;
+        let mut after = None;
+        cold.layout(&style, "Я", 2.25, 20., 1., |g| before = Some(g.rect));
+        warm.layout(&style, "Я", 2.25, 20., 1., |g| after = Some(g.rect));
+        assert!(before.is_some());
+        assert_eq!(before, after);
+        assert!(cold.atlas.pixels == warm.atlas.pixels);
     }
 
     #[test]

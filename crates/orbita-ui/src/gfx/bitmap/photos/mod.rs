@@ -44,7 +44,7 @@ pub struct Picture {
 impl BitmapWallpaper {
     fn histogram(&self)->[u32;64] {
         let mut histogram = [0; 64];
-        for &pixel in &self.pixels {
+        for &pixel in self.pixels.iter() {
             let [a, r, g, b] = pixel.to_be_bytes();
             if a != 0 {
                 // Approximate Rec.709 luma. Samples are premultiplied.
@@ -86,7 +86,7 @@ impl BitmapWallpaper {
         Self {
             width,
             height,
-            pixels,
+            pixels: pixels.into(),
             opaque: self.opaque,
         }
     }
@@ -94,7 +94,7 @@ impl BitmapWallpaper {
     /// Accept a frame produced by the native 8-bit video converter.
     pub(crate) fn video(width: usize, height: usize, pixels: Vec<u32>) -> Option<Self> {
         if area(width, height)? != pixels.len() { return None; }
-        Some(Self { width, height, pixels, opaque: true })
+        Some(Self { width, height, pixels: pixels.into(), opaque: true })
     }
 
     /// Aspect-preserving gallery card. A slot never stores more than
@@ -108,7 +108,7 @@ impl BitmapWallpaper {
         let height = ((h as f32*scale) as usize).max(1);
         let mut pixels = vec![0; width*height];
         self.fill_cover(&mut pixels, width,height);
-        let card = Self {width,height,pixels,opaque:self.opaque};
+        let card = Self {width,height,pixels:pixels.into(),opaque:self.opaque};
         // Do not alias the 96 × 60 Explorer card or full image in an atlas.
         (identity ^ 0x6477_3027, Arc::new(card))
     }
@@ -119,7 +119,7 @@ impl BitmapWallpaper {
         Self {
             width: 96,
             height: 60,
-            pixels,
+            pixels: pixels.into(),
             opaque: self.opaque,
         }
     }
@@ -352,7 +352,7 @@ impl BitmapWallpaper {
         let mut buf = Vec::new();
         buf.try_reserve_exact(w * h * if opaque { 3 } else { 4 })
             .ok()?;
-        for pixel in &self.pixels {
+        for pixel in self.pixels.iter() {
             let [a, r, g, b] = pixel.to_be_bytes();
             if opaque {
                 buf.extend([r, g, b]);

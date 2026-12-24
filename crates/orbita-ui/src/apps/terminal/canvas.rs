@@ -12,6 +12,24 @@ impl TerminalApp {
     /// Render the tab strip, focused prompt and visible scrollback. Keyboard
     /// shortcuts resolve to the same tab actions as the menu and touch keys.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        if self.hosted {
+            let mut area = body;
+            if let Some(percent) = self.installing {
+                let (rest, progress) = area.split_bottom(47.);
+                self.progress(cx, progress, percent);
+                area = rest;
+            } else if self.program.is_some() {
+                let (rest, progress) = area.split_bottom(47.);
+                self.program_progress(cx, progress);
+                area = rest;
+            }
+            let current = &mut self.sessions[self.active];
+            current.owner = Some(cx.wid);
+            current.sync_principal(cx.ui);
+            current.draw_hosted(cx, area, &mut self.panel);
+            self.poll_programs(cx);
+            return;
+        }
         let v = cx.ui.views.terminal;
         let t = cx.ui.theme;
         let touch = cx.ui.touch;
@@ -58,7 +76,7 @@ impl TerminalApp {
                 cx.requests.remove(start);
                 self.close_session(cx, self.active);
             }
-            if self.output(cx, area, style) {
+            if self.draw_output(cx, area, style) {
                 self.menu(cx, cx.ui.mouse);
             }
         }
@@ -192,7 +210,7 @@ impl Session {
         cx.ui.keys_taken = true;
     }
 
-    fn output(&mut self, cx: &mut AppCx, area: Rect, style: TextStyle) -> bool {
+    fn draw_output(&mut self, cx: &mut AppCx, area: Rect, style: TextStyle) -> bool {
         let line_h = style.line;
         let pitch = cx.ui.p.measure(&style, "M");
         let width = (area.w / pitch).max(1.) as usize;

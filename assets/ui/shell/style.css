@@ -1,0 +1,28 @@
+#panel { display: flex; height: 40px; }
+#panel menu { padding: 10px; min-width: 264px; }
+#panel .activity { display: flex; }
+#panel .volume { display: flex; }
+#panel .network { display: flex; }
+#panel:fullscreen { background: var(--surface-base); }
+#desktop { display: flex; }
+#icons .tinted { color: var(--accent-text); background: var(--surface-raised); border-radius: 30%; padding: 20%; }
+#icons .mono { color: var(--ink); background: var(--surface-base); border-radius: 50%; padding: 22%; }
+#desktop label { color: #ffffffff; background: #090d1bad; }
+#popup { border-radius: 14px; }
+#popup .surface { opacity: 96%; }
+#drag { max-width: 350px; height: 64px; border-radius: 16px; padding: 10px; transition-duration: 140ms; }
+#drag .preview { display: flex; width: 44px; border-radius: 10px; }
+#drag .stack { display: flex; gap: 3px; }
+#dock { display: flex; gap: 8px; margin-bottom: 12px; border-radius: 22px; }
+#dock button { width: 44px; transition-duration: 165ms; }
+#dock button:hover { margin-bottom: 7px; }
+#dock .indicator { width: 4px; }
+#dock button:focus .indicator { width: 14px; }
+#launcher { width: 814px; border-radius: 22px; }
+#window { border-radius: 18px; animation-duration: 300ms; transition-duration: 220ms; }
+#window .grain { opacity: 0%; }
+#window header { height: 46px; }
+#window:fullscreen header { height: 44px; }
+#window:fullscreen header .caption { display: none; }
+#window header button { padding: 2px; border-radius: 9px; transition-duration: 125ms; }
+#window header button:active { padding: 4px; }

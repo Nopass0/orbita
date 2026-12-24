@@ -80,6 +80,8 @@ pub enum CursorKind {
     Text,
     /// Перемещение (перетаскивание окна).
     Move,
+    /// Drop is not allowed at the pointer.
+    Forbidden,
     /// Изменение размера по горизонтали.
     ResizeH,
     /// Vertical resize.
@@ -319,6 +321,10 @@ impl TextEdit {
 /// Пункт меню (`ob-menu__item`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
+    /// Optional text tint supplied by a retained menu stylesheet.
+    pub color: Option<Color>,
+    /// Optional icon tint supplied by a retained menu stylesheet.
+    pub icon_color: Option<Color>,
     /// Подпись.
     pub label: String,
     /// Иконка слева.
@@ -341,6 +347,8 @@ impl MenuItem {
     /// Обычный пункт.
     pub fn new(label: &str, icon: Option<Icon>) -> MenuItem {
         MenuItem {
+            color: None,
+            icon_color: None,
             label: String::from(label),
             icon,
             image: None,
@@ -453,8 +461,23 @@ pub(crate) struct HeldInput {
     taken: bool,
 }
 
+/// Menus have to remain legible across both a document and the wallpaper.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct PopupSurface {
+    pub radius: f32,
+    pub opacity: f32,
+}
+
+impl Default for PopupSurface {
+    fn default() -> Self {
+        Self { radius: 14., opacity: 0.96 }
+    }
+}
+
 /// Контекст интерфейса на кадр.
 pub struct Ui {
+    pub(crate) popup_surface: PopupSurface,
+    pub(crate) files: crate::shell::transfer::DragState,
     /// Рисовальщик.
     pub p: Painter,
     /// Текущая тема (с учётом акцента).
@@ -518,6 +541,7 @@ pub struct Ui {
     popup_reveal: bool,
     popup_keyboard_row: Option<usize>,
     popup_pointer: Vec2,
+    app_popup_live: Option<bool>,
     popup_consumed_until_release: u8,
     /// Клавиши уже обработаны фокусным элементом (не передавать дальше).
     pub keys_taken: bool,
@@ -556,7 +580,9 @@ impl Ui {
     /// Создаёт контекст с тёмной темой.
     pub fn new() -> Ui {
         Ui {
+            popup_surface: PopupSurface::default(),
             p: Painter::new(),
+            files: Default::default(),
             theme: tokens::DARK,
             look: Look::default(),
             anims: Anims::new(),
@@ -594,6 +620,7 @@ impl Ui {
             popup_extent: None, popup_scroll: 0., popup_reveal: false,
             popup_keyboard_row: None,
             popup_pointer: Vec2::ZERO,
+            app_popup_live: None,
             popup_consumed_until_release: 0,
             keys_taken: false,
             tooltip: None,
@@ -615,6 +642,7 @@ impl Ui {
             self.anim(id("glass-press"), target, if target == 1. { 0.115 } else { 0.34 }, Ease::Soft)
         } else { 0. };
         self.p.illumination = (shine > 0.001 && self.input.mouse.is_some()).then_some((self.mouse, shine));
+        self.files.begin(&self.input);
         self.hot = None;
         self.cursor = CursorKind::Arrow;
         self.keys_taken = false;
@@ -627,6 +655,12 @@ impl Ui {
             if r.contains(self.mouse) && *layer >= self.hover_layer {
                 self.hover_layer = *layer;
             }
+        }
+        if self.app_popup_live.is_some() && self.popup.is_some() {
+            // An outside press dismisses a native popup without activating
+            // the underlying window. The owner must renew it every frame.
+            self.hover_layer = LAYER_POPUP;
+            self.app_popup_live = Some(false);
         }
         self.layer = 0;
         self.hit_clip.clear();
@@ -738,6 +772,18 @@ impl Ui {
     /// Текущий слой.
     pub fn current_layer(&self) -> u32 {
         self.layer
+    }
+
+    pub(crate) fn unobscured(&self, layer: u32) -> bool {
+        !self.layers_cur.iter().any(|(z, r)| *z > layer && r.contains(self.mouse))
+    }
+
+    /// Capture may have raised the source window since the press. The
+    /// previous frame's layer index is then stale. Drop targets use this
+    /// frame's clips and are checked for occlusion again after all windows.
+    pub(crate) fn drag_hover(&self, rect: Rect) -> bool {
+        self.files.active() && rect.contains(self.mouse)
+            && self.hit_clip.last().is_none_or(|clip| clip.contains(self.mouse))
     }
 
     /// Находится ли курсор над текущим слоем (и он верхний под курсором).
@@ -875,10 +921,16 @@ impl Ui {
         self.popup_pointer = self.mouse;
         self.popup_extent = None;
         self.popup_scroll = 0.;
-        self.popup_reveal = true;
+        self.popup_reveal = false;
         self.anims.remove(id2(id2(owner, 0x78), 0x5c));
         self.popup = Some(Popup { owner, at, min_w, items, opened: now });
         self.popup_keyboard_row = None;
+        self.app_popup_live = None;
+    }
+
+    pub(crate) fn keep_app_popup(&mut self) {
+        self.app_popup_live = Some(true);
+        self.tooltip = None;
     }
 
     /// Opens a menu with arrow/Enter/Escape navigation. The checked enabled
@@ -889,6 +941,8 @@ impl Ui {
             .or_else(|| items.iter().position(eligible));
         self.open_popup(owner, at, min_w, items);
         self.popup_keyboard_row = first;
+        self.popup_reveal = first.is_some();
+        self.popup_pointer = self.mouse;
     }
 
     /// Routes the current frame's input before global shortcuts and windows.
@@ -954,7 +1008,7 @@ impl Ui {
         self.input.keys.clear();
         self.input.text.clear();
         self.keys_taken = true;
-        if self.popup_reveal { self.popup_pointer = self.mouse; }
+        if self.popup_keyboard_row != Some(row) { self.popup_pointer = self.mouse; }
         if completion.is_some() {
             self.popup_result = choice;
             self.popup = None;
@@ -1015,8 +1069,8 @@ impl Ui {
         }
     }
 
-    /// Стиль плотного стекла меню и тостов (`ob-menu`, `ob-toast`).
-    pub fn menu_style(&self) -> GlassStyle {
+    /// Desktop material used by the dock and the window frame.
+    pub(crate) fn layer_style(&self) -> GlassStyle {
         let t = &self.theme;
         GlassStyle {
             blur: blur::LG * self.look.blur,
@@ -1028,9 +1082,28 @@ impl Ui {
         }
     }
 
+    /// Theme-coloured floating surfaces for popups, notifications and the calendar.
+    pub fn menu_style(&self) -> GlassStyle {
+        let t = &self.theme;
+        let opacity = self.popup_surface.opacity;
+        GlassStyle {
+            blur: if opacity >= 1. { 0. } else { blur::MD * self.look.blur },
+            saturate: 1.,
+            fill: (if t.mode == ThemeMode::Dark {t.surface_overlay.mix(t.surface_base,0.28)}
+                   else {t.surface_overlay}).with_alpha(opacity),
+            border: t.stroke_default,
+            highlight: Color::TRANSPARENT,
+            noise: 0.,
+        }
+    }
+
     /// Тень меню (`shadow-menu`).
     pub fn menu_shadow(&self) -> [Shadow; 1] {
-        match self.theme.mode {
+        Self::menu_shadow_for(self.theme.mode)
+    }
+
+    pub(crate) fn menu_shadow_for(mode: ThemeMode) -> [Shadow; 1] {
+        match mode {
             ThemeMode::Dark => [Shadow::new(0.0, 16.0, 48.0, 0.0, Color::hex(0x000000a6))],
             ThemeMode::Light => [Shadow::new(0.0, 16.0, 48.0, 0.0, Color::hex(0x1e3a8a33))],
         }
@@ -1313,17 +1386,24 @@ impl Ui {
     ///
     /// Возвращает: [`Resp`]; `clicked` здесь означает Enter.
     pub fn text_field(&mut self, id: Id, r: Rect, edit: &mut TextEdit, placeholder: &str, icon: Option<Icon>) -> Resp {
-        self.field_content(id,r,edit,placeholder,icon,true,None)
+        self.field_content(id,r,edit,placeholder,icon,true,None,None)
     }
 
     /// Plain text input for an app-provided frame, preserving hit testing,
     /// cursor scrolling, selection, clipboard and phone keyboard behavior.
     pub(crate) fn inline_field(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str) -> Resp {
-        self.field_content(id,r,edit,placeholder,None,false,None)
+        self.field_content(id,r,edit,placeholder,None,false,None,None)
+    }
+
+    /// A bounded single-line field with a caller-owned horizontal offset.
+    /// Pointer hit testing uses the same scroll position as the caret.
+    pub(crate) fn scrolling_field(&mut self, id: Id, r: Rect, edit: &mut TextEdit,
+        placeholder: &str, icon: Option<Icon>, offset: &mut f32, limit: usize) -> Resp {
+        self.field_content(id, r, edit, placeholder, icon, true, None, Some((offset, limit)))
     }
 
     fn field_content(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str, icon:Option<Icon>, framed:bool,
-        filter:Option<&mut filtered_field::Filter<'_>>) -> Resp {
+        filter:Option<&mut filtered_field::Filter<'_>>, scrolling: Option<(&mut f32, usize)>) -> Resp {
         let search = icon == Some(Icon::ISearch);
         let clear = search && !edit.text.is_empty() && r.w >= 118.;
         let erase = Rect::new(r.right()-r.h,r.y,r.h,r.h);
@@ -1376,7 +1456,7 @@ impl Ui {
         };
         if resp.pressed || resp.down {
             let carets = self.p.fonts.caret_positions(&style, &edit.text);
-            let hit_x = self.mouse.x - x + if resp.pressed && !was_focused { 0. } else { scroll(&carets,edit.cursor) };
+            let hit_x = self.mouse.x - x + if let Some((off, _)) = scrolling.as_ref() { **off } else if resp.pressed && !was_focused { 0. } else { scroll(&carets,edit.cursor) };
             let column = carets.windows(2).position(|pair| hit_x < (pair[0] + pair[1]) * 0.5)
                 .unwrap_or(carets.len().saturating_sub(1));
             if resp.pressed && !self.input.mods.shift {
@@ -1395,9 +1475,28 @@ impl Ui {
             }
             self.keys_taken = true;
         }
+        let managed = scrolling.is_some();
+        if let Some((offset, limit)) = scrolling {
+            if edit.text.len() > limit {
+                edit.text.truncate(edit.text.floor_char_boundary(limit));
+                let len = edit.text.chars().count();
+                edit.cursor = edit.cursor.min(len);
+                edit.anchor = edit.anchor.min(len);
+            }
+            if focused {
+                let carets = self.p.fonts.caret_positions(&style, &edit.text);
+                let current = carets[edit.cursor.min(carets.len() - 1)];
+                let width = (area.w - 3.).max(0.);
+                let max = (carets.last().copied().unwrap_or(0.) - width).max(0.);
+                *offset = (*offset).max(current - width).min(current).min(max);
+                x -= *offset;
+            } else {
+                *offset = 0.;
+            }
+        }
         self.push_clip(area, 0.0);
         let carets = self.p.fonts.caret_positions(&style, &edit.text);
-        if focused { x -= scroll(&carets,edit.cursor); }
+        if focused && !managed { x -= scroll(&carets,edit.cursor); }
         if edit.text.is_empty() {
             self.p.text(Vec2::new(x, ty), &style, placeholder, t.ink_faint);
         } else {
@@ -1487,29 +1586,30 @@ impl Ui {
     }
 
     /// Пункт меню-поповера; возвращает true при клике.
-    fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32, keyboard_focus: bool) -> bool {
+    fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32, focus: Option<bool>, gutter: bool) -> bool {
         let resp = self.interact(id, r);
         let t = self.theme;
-        let h = if item.disabled { 0.0 } else { self.hover_t(id, keyboard_focus || (self.popup_keyboard_row.is_none() && resp.hovered)) };
+        let h = if item.disabled { 0.0 } else { self.hover_t(id, focus.unwrap_or(resp.hovered)) };
         let bg = if item.danger { t.danger.with_alpha(0.16 * h) } else { t.accent_soft.fade(h) };
         self.p.rect(r, radius::SM, Paint::Solid(bg));
         if item.disabled {
             self.p.push_opacity(0.45);
         }
-        let fg = if item.danger { t.danger } else { t.ink };
-        let ic = if item.danger { t.danger } else { t.ink_muted.mix(t.accent_text, h) };
+        let fg = if item.danger { t.danger } else { item.color.unwrap_or(t.ink) };
+        let ic = if item.danger { t.danger } else { item.icon_color.unwrap_or(t.ink_muted.mix(t.accent_text, h)) };
         let mut x = r.x + 12.0;
         if item.checked {
             self.icon(Icon::ICheck, Rect::new(x, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), t.accent_text);
-            x += 28.0;
         } else if item.image.as_deref().is_some_and(|name|
             crate::apps::icon_pack::library::draw(self,name,Rect::new(x, r.center().y-10.,20.,20.))) {
-            x += 30.;
+            // The common icon gutter also keeps custom bitmaps aligned.
         } else if let Some(i) = item.icon {
             self.icon(i, Rect::new(x, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0), ic);
+        }
+        if gutter || item.checked || item.icon.is_some() || item.image.is_some() {
             x += 30.0;
         }
-        self.p.text_in(Rect::new(x, r.y, r.right() - x - kbd_w - 12.0, r.h), &text::BODY_MD, &item.label, fg, 0.0);
+        self.p.text_in(Rect::new(x, r.y, (r.right() - x - kbd_w - 12.).max(0.), r.h), &text::BODY_MD, &item.label, fg, 0.0);
         if let Some(k) = item.kbd {
             let st = tokens::TextStyle { face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0 };
             self.p.text_in(Rect::new(r.right() - kbd_w - 12.0, r.y, kbd_w, r.h), &st, k, t.ink_muted, 1.0);
@@ -1522,6 +1622,7 @@ impl Ui {
 
     /// Рисует открытое меню (вызывается оболочкой поверх всего).
     pub fn draw_popup(&mut self) {
+        if self.app_popup_live == Some(false) { self.popup = None; }
         // Move the vector out only for this draw. Cloning it would allocate
         // one String per row on every frame, including invisible rows.
         let Some(popup) = self.popup.take() else { return };
@@ -1539,7 +1640,7 @@ impl Ui {
                     continue;
                 }
                 height += row_h;
-                let extra = if item.icon.is_some() || item.checked { 30. } else { 0. };
+                let extra = if item.icon.is_some() || item.image.is_some() || item.checked { 30. } else { 0. };
                 label = label.max(self.p.measure(&text::BODY_MD, &item.label) + extra);
                 if let Some(key) = item.kbd {
                     kbd = kbd.max(self.p.measure(&st_kbd, key));
@@ -1549,7 +1650,9 @@ impl Ui {
         });
         let mut h = content_h + 12.;
         h = h.min(408.).min((screen.h - 16.).max(12.));
-        let w = math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0)).min((screen.w-16.).max(0.));
+        let app_menu = self.app_popup_live.is_some();
+        let gutter = !app_menu && popup.items.iter().any(|it| it.checked || it.icon.is_some() || it.image.is_some());
+        let w = if app_menu { popup.min_w } else { math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0)) }.min((screen.w-16.).max(0.));
         let mut x = popup.at.x;
         let mut y = popup.at.y;
         if x + w > screen.right() - 8.0 {
@@ -1570,7 +1673,7 @@ impl Ui {
         self.p.push_transform(Vec2::new(r.center().x, r.y), 0.97 + 0.03 * k, Vec2::new(0.0, 6.0 * (1.0 - k)));
         let style = self.menu_style();
         let shadow = self.menu_shadow();
-        self.p.glass(r, radius::LG, &style, &shadow);
+        self.p.glass(r, self.popup_surface.radius, &style, &shadow);
         let viewport = r.inset(6.);
         let mut target = self.popup_scroll;
         if core::mem::take(&mut self.popup_reveal) {
@@ -1586,8 +1689,10 @@ impl Ui {
         // pointer. Never highlight a different action from the Enter target.
         let moved = core::mem::replace(&mut self.popup_pointer, self.mouse) != self.mouse;
         let mut yy = r.y + 6.0 - offset;
+        // A keyboard menu can be opened before its first layer has been
+        // recorded. Use this frame's bounds when reconciling hover.
         if self.popup_keyboard_row.is_some() && (self.left_pressed() || (moved && !self.touch))
-            && self.hovering(viewport) {
+            && viewport.contains(self.mouse) && self.unobscured(LAYER_POPUP) {
             let mut top = yy;
             for (i, item) in popup.items.iter().enumerate() {
                 let height = if item.separator { 9. } else { row_h };
@@ -1611,10 +1716,12 @@ impl Ui {
                 yy += 9.0;
                 continue;
             }
-            let row = Rect::new(r.x + 6.0, yy + 1.0, r.w - if content_h > viewport.h { 22. } else { 12. }, row_h - 2.);
-            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row == Some(i)) {
+            let row = Rect::new(r.x + 6.0, yy + 1.0, (r.w - if content_h > viewport.h { 22. } else { 12. }).max(0.), (row_h - 2.).max(0.));
+            self.push_clip(row, 0.);
+            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row.map(|row| row == i), gutter) {
                 chosen = Some(i);
             }
+            self.pop_clip();
             yy += row_h;
         }
         self.pop_clip();
@@ -1622,6 +1729,7 @@ impl Ui {
         self.p.pop_opacity();
         if let Some(i) = chosen {
             self.popup_result = Some((popup.owner, i));
+            self.anims.mark_active();
             self.popup = None;
         } else if self.now != popup.opened
             && (self.left_pressed() || self.right_pressed()) && !r.contains(self.mouse) {
@@ -2165,6 +2273,35 @@ mod tests {
     }
 
     #[test]
+    fn popup_retains_contrast_across_a_dark_desktop_and_a_white_page() {
+        use crate::gfx::soft::SoftRenderer;
+        for theme in [tokens::DARK, tokens::LIGHT] {
+            for blur in [0., 1.] {
+                let mut ui = Ui::new();
+                ui.theme = theme;
+                ui.look.blur = blur;
+                ui.open_popup(id("file"), Vec2::new(16., 16.), 288.,
+                    alloc::vec![MenuItem::new("A", Some(Icon::IFolder))]);
+                ui.begin(&FrameInput { width: 320, height: 100, time: 1., scale: 1., ..Default::default() });
+                ui.p.rect(ui.screen(), 0., Paint::Solid(Color::BLACK));
+                ui.p.rect(Rect::new(160., 0., 160., 100.), 0., Paint::Solid(Color::WHITE));
+                ui.draw_popup();
+                ui.p.end_frame();
+                let mut pixels = alloc::vec![0; 320 * 100];
+                SoftRenderer::new(320, 100).render(ui.p.frame(), &ui.p.fonts.atlas, &mut pixels, 320);
+                let left = pixels[40 * 320 + 108] & 255;
+                let right = pixels[40 * 320 + 240] & 255;
+                assert!(left.abs_diff(right) <= 15, "blur={blur}, left={left}, right={right}");
+                if theme.mode == ThemeMode::Dark {
+                    assert!(right < 70 && left < 70);
+                } else {
+                    assert!(left > 225 && right > 225);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn toggle_flips() {
         let mut ui = Ui::new();
         let mut on = false;
@@ -2237,6 +2374,29 @@ mod keyboard_popup_tests {
         ui.route_popup_keyboard();
         assert_eq!(ui.input.keys.len(), 1);
         assert_eq!(ui.input.text, "ignored");
+    }
+
+    #[test]
+    fn menu_pointer_and_keyboard_share_the_same_selection() {
+        let mut ui = Ui::new();
+        let owner = id("menu");
+        ui.open_keyboard_popup(owner, Vec2::ZERO, 220., menu());
+        for (y, keys, row) in [
+            (20., &[][..], 0),          // pointer moves to the first row
+            (20., &[Key::Up][..], 4),   // stationary pointer keeps keyboard focus
+            (100., &[][..], 4),         // disabled rows cannot take focus
+            (50., &[][..], 1),
+        ] {
+            let mut frame = frame_with(keys);
+            frame.mouse = Some(Vec2::new(50., y));
+            ui.begin(&frame);
+            ui.route_popup_keyboard();
+            ui.draw_popup();
+            assert_eq!(ui.popup_keyboard_row, Some(row));
+        }
+        ui.begin(&frame_with(&[Key::Enter]));
+        ui.route_popup_keyboard();
+        assert_eq!(ui.take_popup_result(owner), Some(1));
     }
 
     #[test]

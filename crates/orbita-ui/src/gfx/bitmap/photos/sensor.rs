@@ -90,7 +90,7 @@ pub(super) fn exposure(
     let image = BitmapWallpaper {
         width,
         height,
-        pixels,
+        pixels: pixels.into(),
         opaque: source.opaque,
     };
     Some(Output::Exposure((identity, Arc::new(image))))

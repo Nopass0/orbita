@@ -16,12 +16,14 @@ use crate::{
 use alloc::{vec, vec::Vec};
 
 mod gesture;
+mod sdk;
 
 const MAX_TABS: usize = 8;
 
 /// One browser window. Each tab retains a bounded source, history, viewport
 /// and find state. Background transfers are advanced by the desktop.
 pub struct BrowserApp {
+    sdk: Option<alloc::boxed::Box<crate::apps::sdk_browser::BrowserApp>>,
     pub(super) tabs: Vec<Tab>,
     pub(super) active: usize,
     in_header: bool,
@@ -37,8 +39,13 @@ pub struct BrowserApp {
 impl BrowserApp {
     /// Open the home page, a literal file path or an HTTP URL.
     pub fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
+        Self::with_tab(Tab::new(arg, sys))
+    }
+
+    fn with_tab(tab: Tab) -> Self {
         Self {
-            tabs: vec![Tab::new(arg, sys)],
+            sdk: None,
+            tabs: vec![tab],
             active: 0,
             in_header: false,
             overview: false,
@@ -77,6 +84,9 @@ impl BrowserApp {
     /// Collect each independent transfer once. Do not short-circuit on the
     /// first active tab, which could otherwise starve all later requests.
     pub fn poll(&mut self, sys: &mut dyn SystemPort) -> bool {
+        if self.sdk.is_some() {
+            return false;
+        }
         let mut updated = false;
         let mut refresh = false;
         // Give an incoming gesture or render-blocking script the first
@@ -186,6 +196,9 @@ impl BrowserApp {
     }
 
     pub(in crate::apps) fn header_width(&self, ui: &Ui, room: f32) -> Option<f32> {
+        if self.sdk.is_some() {
+            return (!ui.touch && room >= 208.).then(|| 920_f32.min(room - 32.));
+        }
         let d = ui.views.browser;
         (d.header && !ui.touch && room >= 254.)
             .then(|| (d.width * self.tabs.len() as f32 + 76.).min(room - 48.))
@@ -193,6 +206,10 @@ impl BrowserApp {
 
     pub(in crate::apps) fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
         self.in_header = true;
+        if let Some(app) = self.sdk.as_deref_mut() {
+            app.title_bar(cx, area);
+            return;
+        }
         self.strip(cx, area);
     }
 
@@ -275,6 +292,9 @@ impl BrowserApp {
     }
 
     pub(crate) fn sync_profile(&mut self, sys: &mut dyn SystemPort, forgotten: bool) {
+        if self.sdk.is_some() {
+            return;
+        }
         if forgotten {
             self.forget_history();
         }
@@ -436,6 +456,19 @@ impl BrowserApp {
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         self.hidden = false;
         let header = core::mem::take(&mut self.in_header);
+        if let Some(app) = self.sdk.as_deref_mut() {
+            // On phones there is no desktop title bar. Retain the entire
+            // SDK engine selector and address field in the app viewport.
+            let pane = if header {
+                body
+            } else {
+                let (bar, rest) = body.split_top(cx.ui.views.browser.height.min(body.h));
+                app.title_bar(cx, bar);
+                rest
+            };
+            app.ui(cx, pane);
+            return;
+        }
         let count = self.tabs.len();
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
             let input = &cx.ui.input;

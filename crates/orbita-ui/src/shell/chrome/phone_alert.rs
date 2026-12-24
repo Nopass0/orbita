@@ -28,7 +28,8 @@ fn bounds(width: f32, limit: f32, right: f32) -> Rect {
 
 pub(super) fn render(d: &mut Desktop, n: &Notice, key: u64, alpha: f32) -> bool {
     let right = d.phone_strip().right_width();
-    let options = d.center_layout.notices();
+    let mut options = d.center_layout.notices();
+    options.preview &= !d.settings.redact;
     let ui = &mut d.ui;
     let t = ui.theme;
     let area = bounds(ui.screen().w, d.skin.style.toast_width,right);

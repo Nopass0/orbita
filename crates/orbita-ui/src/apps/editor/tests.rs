@@ -713,3 +713,84 @@ fn wrapped_navigation_is_lossless_and_double_tap_targets_unicode_words() {
     assert_eq!(d.selected_text(64).unwrap(), "звёзды");
     assert_eq!(d.lines.len(), 2);
 }
+
+#[test]
+fn process_commits_acknowledged_rows_and_resends_after_a_rejected_delta() {
+    let mut sys = NullSystem;
+    let mut ui = Ui::new();
+    let mut e = EditorApp::connect(Some("/a"), &mut sys).unwrap();
+    let mut exchange = |e: &mut EditorApp, request: &str, reply: &str| {
+        let remote = e.remote.as_mut().unwrap();
+        assert_eq!(remote.take().unwrap(), request.as_bytes());
+        remote.reply(reply.as_bytes().to_vec());
+        frame(e, &mut sys, &mut ui, &[], "");
+    };
+    exchange(&mut e, "load\n/a", "loaded\nabc\n");
+    e.insert("X\nЯ");
+    exchange(&mut e, "splice\n0:1\nX\nЯabc", "edited");
+    e.erase(true);
+    exchange(&mut e, "splice\n1:1\nabc", "edited");
+    e.erase(true);
+    exchange(&mut e, "splice\n0:2\nXabc", "edited");
+    e.send_snapshot();
+    exchange(&mut e, "commit", "saved\n/a");
+    assert!(!e.dirty);
+    e.erase(false);
+    exchange(&mut e, "splice\n0:1\nXbc", "resync");
+    e.send_snapshot();
+    exchange(&mut e, "save\nXbc\n", "saved\n/a");
+    assert!(!e.dirty);
+}
+
+#[test]
+fn process_preserves_input_while_loading_and_defers_a_second_save() {
+    let mut sys = NullSystem;
+    let mut ui = Ui::new();
+    let mut editor = EditorApp::connect(Some("/a"), &mut sys).unwrap();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let take = |e: &mut EditorApp| String::from_utf8(e.remote.as_mut().unwrap().take().unwrap()).unwrap();
+    assert_eq!(take(&mut editor), "load\n/a");
+    frame(&mut editor, &mut sys, &mut ui, &[], "Я");
+    editor.remote.as_mut().unwrap().reply("loaded\n!".as_bytes().to_vec());
+    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('s'), ctrl)], "");
+    assert_eq!(take(&mut editor), "splice\n0:1\nЯ!");
+    editor.remote.as_mut().unwrap().reply(b"edited".to_vec());
+    frame(&mut editor, &mut sys, &mut ui, &[], "");
+    assert_eq!(take(&mut editor), "save\nЯ!");
+    frame(&mut editor, &mut sys, &mut ui, &[(Key::Char('s'), ctrl)], "зыки");
+    editor.remote.as_mut().unwrap().reply(b"saved\n/a".to_vec());
+    frame(&mut editor, &mut sys, &mut ui, &[], "");
+    assert!(editor.dirty);
+    assert_eq!(take(&mut editor), "save\nЯзыки!");
+    editor.remote.as_mut().unwrap().reply(b"saved\n/a".to_vec());
+    frame(&mut editor, &mut sys, &mut ui, &[], "");
+    assert!(!editor.dirty);
+}
+
+/// An overflowing cut keeps text, selection and the existing clipboard.
+
+#[test]
+fn wheel_scroll_survives_idle_frames_until_caret_moves() {
+    let mut editor = EditorApp::hosted(None, &mut NullSystem);
+    editor.insert(&"first\n".repeat(50));
+    editor.move_to((0, 0), false);
+    let mut ui = Ui::new();
+    ui.look.animations = false;
+    let mut input = FrameInput {
+        width: 720, height: 500, scale: 1.,
+        mouse: Some(crate::Vec2::new(150., 220.)), wheel: crate::Vec2::new(0., 96.),
+        ..FrameInput::default()
+    };
+    for _ in 0..2 {
+        ui.begin(&input);
+        editor.ui(&mut AppCx {
+            ui: &mut ui, sys: &mut NullSystem, settings: &mut Settings::default(),
+            stats: &Stats::default(), requests: &mut Vec::new(), focused: true, wid: 1,
+        }, Rect::new(0., 0., 720., 500.));
+        ui.end();
+        assert_eq!(editor.scroll, 96.);
+        input.wheel.y = 0.;
+    }
+    frame(&mut editor, &mut NullSystem, &mut ui, &[(Key::Down, Modifiers::default())], "");
+    assert_eq!(editor.scroll, 22.);
+}

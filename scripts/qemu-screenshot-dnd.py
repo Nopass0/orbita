@@ -45,7 +45,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         h["wait_ready"](serial, "software", 90)
         assert "pointer = virtio-tablet" in log()
         if a.assert_live_readonly:
-            assert "live USB (RAM-only; storage drivers disabled, changes are not saved)" in log()
+            assert "live USB (internal storage disabled; verified USB profile only)" in log()
 
         def step():
             if a.save_verifier or a.assert_live_readonly or a.assert_preview:

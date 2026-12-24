@@ -1,0 +1,120 @@
+/* Run with TinyCC in the guest. The two middle pages straddle a PDE. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { PAGE = 4096, BLOCK = 2 * 1024 * 1024, ROUNDS = 1250 };
+
+static long long micros(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
+    return (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+}
+
+static int sync_test(void) {
+    const char *path = "/tmp/sync-test";
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0 || ftruncate(fd, PAGE + 1)) return 34;
+    volatile unsigned char *rw = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                      MAP_SHARED, fd, PAGE);
+    if (rw == MAP_FAILED) return 35;
+    unsigned char value[2];
+    rw[0] = 77;
+    rw[1] = 88;
+    if (msync((void *)rw, 1, MS_SYNC) ||
+        pread(fd, value, 2, PAGE) != 1 || value[0] != 77) return 36;
+    rw[0] = 81;
+    if (mprotect((void *)rw, PAGE, PROT_NONE) ||
+        pread(fd, value, 2, PAGE) != 1 || value[0] != 81) return 37;
+    if (mprotect((void *)rw, PAGE, PROT_READ | PROT_WRITE)) return 38;
+    rw[0] = 92;
+    if (munmap((void *)rw, PAGE) ||
+        pread(fd, value, 2, PAGE) != 1 || value[0] != 92) return 39;
+    if (close(fd) || unlink(path)) return 40;
+    puts("shared mmap writeback verified");
+    return 0;
+}
+
+static int alias_test(void) {
+    const char *path = "/tmp/shared-test";
+    int writer = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (writer < 0 || ftruncate(writer, 2 * PAGE)) return 21;
+    int reader = open(path, O_RDONLY);
+    if (reader < 0) return 22;
+    volatile unsigned char *rx = mmap(NULL, PAGE, PROT_READ | PROT_EXEC,
+                                      MAP_SHARED, reader, PAGE);
+    volatile unsigned char *copy = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                        MAP_PRIVATE, reader, PAGE);
+    if (rx == MAP_FAILED || copy == MAP_FAILED || unlink(path)) return 23;
+    volatile unsigned char *rw = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE,
+                                      MAP_SHARED, writer, 0);
+    volatile unsigned char *anon = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (rw == MAP_FAILED || anon == MAP_FAILED || close(reader) || close(writer)) return 24;
+    rw[PAGE] = 42;
+    if (rx[0] != 42 || copy[0] != 0) return 25;
+    if (mprotect((void *)rx, PAGE, PROT_WRITE) != -1 || errno != EACCES) return 26;
+    pid_t pid = fork();
+    if (pid < 0) return 27;
+    if (pid == 0) {
+        rw[PAGE] = 73;
+        anon[0] = 41;
+        copy[0] = 39;
+        if (munmap((void *)rw, 2 * PAGE)) _exit(28);
+        _exit(rx[0] == 73 ? 0 : 29);
+    }
+    int status;
+    if (waitpid(pid, &status, 0) != pid || status != 0) return 30;
+    if (rx[0] != 73 || rw[PAGE] != 73 || anon[0] != 41 || copy[0] != 0) return 31;
+    if (munmap((void *)rw, 2 * PAGE) || rx[0] != 73) return 32;
+    if (munmap((void *)rx, PAGE) || munmap((void *)copy, PAGE) ||
+        munmap((void *)anon, PAGE)) return 33;
+    puts("shared mmap aliases and fork verified");
+    return 0;
+}
+
+int main(void) {
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+    int rw = PROT_READ | PROT_WRITE;
+    char *area = mmap(NULL, 2 * BLOCK, PROT_NONE, flags, -1, 0);
+    if (area == MAP_FAILED) return 1;
+    uintptr_t edge = ((uintptr_t)area + 2 * PAGE + BLOCK - 1) & ~(uintptr_t)(BLOCK - 1);
+    char *pages = (char *)(edge - PAGE);
+    volatile unsigned char *data = (volatile unsigned char *)pages;
+    if (mprotect(pages - PAGE, 4 * PAGE, rw)) return 2;
+    data[-1] = 17;
+    data[2 * PAGE] = 23;
+    long long start = micros();
+    if (start < 0) return 3;
+    for (unsigned i = 0; i < ROUNDS; ++i) {
+        size_t length = (1 + (i & 1)) * PAGE;
+        unsigned char n = (unsigned char)i;
+        data[0] = n;
+        data[PAGE] = n ^ 87;
+        if (mprotect(pages, length, PROT_READ)) return 4;
+        if (data[0] != n || data[PAGE] != (n ^ 87)) return 5;
+        if (mprotect(pages, length, rw)) return 6;
+    }
+    long long elapsed = micros() - start;
+    if (elapsed < 0) return 7;
+    printf("mprotect transitions 2500 elapsed_us %lld\n", elapsed);
+
+    if (mprotect(pages - PAGE, 4 * PAGE, PROT_NONE) ||
+        mprotect(pages - PAGE, 4 * PAGE, rw)) return 8;
+    if (data[-1] != 17 || data[2 * PAGE] != 23) return 9;
+    if (munmap(pages + PAGE, PAGE)) return 10;
+    if (mprotect(pages, 2 * PAGE, PROT_READ) != -1 || errno != ENOMEM) return 11;
+    data[0] = 42;
+    if (mmap(pages + PAGE, PAGE, rw, flags, -1, 0) != pages + PAGE) return 12;
+    if (data[0] != 42 || data[PAGE] != 0 || data[2 * PAGE] != 23) return 13;
+    if (munmap(area, 2 * BLOCK)) return 14;
+    puts("mprotect boundary and hole verified");
+    int rc = alias_test();
+    return rc ? rc : sync_test();
+}

@@ -5,11 +5,14 @@ use crate::{
     tokens::Theme,
 };
 
-const GALLERY: [Wallpaper; 17] = [
+const GALLERY: [Wallpaper; Wallpaper::ALL.len()] = [
     Wallpaper::TideDay,
     Wallpaper::Tide,
     Wallpaper::LumenDay,
     Wallpaper::Lumen,
+    Wallpaper::Dawn,
+    Wallpaper::Orbit,
+    Wallpaper::Lagoon,
     Wallpaper::GlacierArc,
     Wallpaper::Alpine,
     Wallpaper::Rainforest,
@@ -33,6 +36,9 @@ fn name(w: Wallpaper, l: Language) -> &'static str {
             Wallpaper::Tide => "Tide · Night",
             Wallpaper::LumenDay => "Lumen · Day",
             Wallpaper::Lumen => "Lumen · Night",
+            Wallpaper::Dawn => "Dawn",
+            Wallpaper::Orbit => "Orbit",
+            Wallpaper::Lagoon => "Lagoon",
             Wallpaper::GlacierArc => "Glacier arc",
             Wallpaper::Alpine => "Alpine lake",
             Wallpaper::Rainforest => "Mist forest",

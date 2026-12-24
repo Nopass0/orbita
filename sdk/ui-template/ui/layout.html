@@ -1,5 +1,13 @@
-<img id="mountain" src="alpine">
+<img id="mountain" data-menu="tools" src="alpine">
 <p id="caption">ALPINE JOURNAL</p>
-<h1 id="altitude">0 m</h1>
-<button id="up" onclick="climb()">+ 100 m</button>
-<button id="reset">Reset</button>
+<h1 id="altitude" data-menu="tools">0 m</h1>
+<button id="up" onclick="climb()" accesskey="+">+ 100 m</button>
+<row id="actions">
+<button id="reset" accesskey="r">Reset</button>
+<button id="tools-btn" data-popup="tools" data-en="Altitude">Высота</button>
+</row>
+<menu id="tools">
+  <button id="raise" data-action="climb" icon="i-plus">+ 100 m</button>
+  <button id="lower" data-action="descend" icon="i-minus">− 100 m</button>
+  <button id="clear" data-action="reset" data-en="Reset">Сбросить</button>
+</menu>

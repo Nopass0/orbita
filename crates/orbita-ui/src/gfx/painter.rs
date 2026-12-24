@@ -177,6 +177,7 @@ struct Xform {
 /// перевыделяются между кадрами).
 pub struct Painter {
     frame: Frame,
+    cursor: Option<core::ops::Range<usize>>,
     /// Система шрифтов и атлас глифов.
     pub fonts: Fonts,
     /// Масштаб экрана (физические px на логический).
@@ -202,9 +203,14 @@ pub struct Painter {
 impl Painter {
     /// Новый рисовальщик со встроенными шрифтами.
     pub fn new() -> Painter {
-        Painter {
+        Self::try_new().expect("font atlas")
+    }
+
+    pub(super) fn try_new() -> Option<Painter> {
+        Some(Painter {
             frame: Frame::default(),
-            fonts: Fonts::new(),
+            cursor: None,
+            fonts: Fonts::try_new()?,
             scale: 1.0,
             clips: Vec::new(),
             opacity: Vec::new(),
@@ -218,7 +224,7 @@ impl Painter {
             glass_focus: 0.76,
             icon_cache: HashMap::new(),
             screen: Rect::ZERO,
-        }
+        })
     }
 
     /// Начинает кадр.
@@ -227,6 +233,7 @@ impl Painter {
     pub fn begin_frame(&mut self, width: u32, height: u32, scale: f32, clear: Color) {
         self.scale = if scale > 0.0 { scale } else { 1.0 };
         self.frame.reset(width, height, clear.to_array());
+        self.cursor = None;
         self.screen = Rect::new(0.0, 0.0, width as f32 / self.scale, height as f32 / self.scale);
         self.clips.clear();
         self.clips.push(Clip { rect: Rect::new(0.0, 0.0, width as f32, height as f32), radius: 0.0 });
@@ -255,6 +262,18 @@ impl Painter {
     /// quick settings sheet. No content from a foreground app belongs here.
     pub(crate) fn mark_home(&mut self) {
         self.frame.home_end = Some(self.frame.instances.len());
+    }
+
+    pub(crate) fn cursor_from(&mut self, start: usize) {
+        let end = self.frame.instances.len();
+        self.cursor = (start < end).then_some(start..end);
+    }
+
+    /// First command in the final pointer overlay, when present. A later
+    /// overlay automatically disables extraction to preserve draw order.
+    pub fn cursor_start(&self) -> Option<usize> {
+        let range = self.cursor.as_ref()?;
+        (range.end == self.frame.instances.len()).then_some(range.start)
     }
 
     fn close_batch(&mut self) {
@@ -456,11 +475,34 @@ impl Painter {
         &mut self, r: Rect, radius: f32, fallback: Color, wallpaper: crate::shell::Wallpaper,
         cache: &mut crate::shell::wallpaper::PreviewCache,
     ) {
-        self.bitmap_card(r,radius,fallback, || Some((wallpaper.index(),cache.get(wallpaper)?.clone())));
+        self.preview_tile(r,radius,fallback, || Some((wallpaper.index(),cache.get(wallpaper)?.clone())));
+    }
+
+    // A wallpaper thumbnail has a smaller destination budget than a
+    // photo, a browser image or a video. Check before acquiring the bitmap.
+    fn preview_tile(&mut self, r: Rect, radius: f32, fallback: Color,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
+        // Apply the gallery limit in layout coordinates. HiDPI screens
+        // may use more than one device pixel for one logical point.
+        self.bitmap_card(r, radius, fallback, || {
+            if r.w > 383. || r.h > 239. { None } else { source() }
+        });
     }
 
     /// Draw a cached bitmap without adding a texture decode to the frame loop.
     pub(crate) fn bitmap_card(&mut self, r: Rect, radius: f32, fallback: Color,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
+        self.bitmap_surface(r, radius, fallback, false, source);
+    }
+
+    /// A full-size streaming surface has its own rounded corners, matched
+    /// to the active clip at the outer edges of the window.
+    pub(crate) fn media_card(&mut self, r: Rect, radius: f32, fallback: Color,
+        source: (usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)) {
+        self.bitmap_surface(r, radius, fallback, true, || Some(source));
+    }
+
+    fn bitmap_surface(&mut self, r: Rect, radius: f32, fallback: Color, media: bool,
         source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
         let position = self.frame.instances.len();
         self.rect(r, radius, Paint::Solid(fallback));
@@ -470,6 +512,8 @@ impl Painter {
         let dev = self.map_rect(r);
         if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
             || dev.w < 1.0 || dev.h < 1.0 || dev.w > 8192.0 || dev.h > 8192.0
+            || dev.x.abs() > 16_777_216.0 || dev.y.abs() > 16_777_216.0
+            || (media && !super::bitmap::media_destination(math::round(dev.w) as i32, math::round(dev.h) as i32))
         {
             return;
         }
@@ -942,6 +986,24 @@ impl Painter {
         count != 0
     }
 
+    /// Mark the commands emitted for one window. Grain on an opaque glass
+    /// surface travels with the material, while wallpaper and overlays
+    /// continue to use the screen origin.
+    pub fn window_surface(&mut self, start: usize) {
+        let end = self.frame.instances.len();
+        self.frame.foreground = (start < end).then_some(start..end);
+        let Some(window) = self.frame.instances.get_mut(start..end) else { return; };
+        for i in 1..window.len() {
+            let fill = &window[i - 1];
+            if window[i].params[0] == Kind::Noise as u32 as f32
+                && fill.params[0] == Kind::Rect as u32 as f32 && fill.color0[3] == 1.
+                && fill.rect == window[i].rect {
+                let [x, y, ..] = fill.rect;
+                window[i].uv = [math::floor(x), math::floor(y), 0., 0.];
+            }
+        }
+    }
+
     /// Количество инстансов, накопленных в кадре (для диагностики).
     pub fn instance_count(&self) -> usize {
         self.frame.instances.len()
@@ -973,9 +1035,14 @@ fn card_inside_rounded_clip(card: Rect, clip: Rect, radius: f32) -> bool {
     {
         return false;
     }
-    let side_corner = card.x < clip.x + radius || card.right() > clip.right() - radius;
-    let end_corner = card.y < clip.y + radius || card.bottom() > clip.bottom() - radius;
-    !(side_corner && end_corner)
+    // The corner square includes perfectly visible pixels. Test the most
+    // exposed point against the arc, otherwise four outer gallery tiles
+    // disappear even though their entire bounds fit the rounded viewport.
+    let inset_x = (card.x - clip.x).min(clip.right() - card.right());
+    let inset_y = (card.y - clip.y).min(clip.bottom() - card.bottom());
+    let dx = (radius - inset_x).max(0.);
+    let dy = (radius - inset_y).max(0.);
+    dx * dx + dy * dy <= radius * radius
 }
 
 #[cfg(test)]
@@ -1000,6 +1067,39 @@ mod tests {
         assert_eq!(f.batches[1].capture, 1);
         assert_eq!(f.batches[1].start, 2);
         assert_eq!(f.batches[1].end, 4);
+    }
+
+    #[test]
+    fn full_screen_media_can_scale_past_2048_physical_pixels() {
+        let mut painter = Painter::new();
+        painter.begin_frame(3440, 1440, 1.5, Color::BLACK);
+        let image = alloc::sync::Arc::new(
+            super::super::bitmap::BitmapWallpaper::from_rgb24(1, 1, &[1, 2, 3]).unwrap()
+        );
+        let rect = Rect::new(0., 84., 3440. / 1.5, 876.);
+        painter.media_card(rect, 0., Color::BLACK, (1, image.clone()));
+        assert_eq!(painter.frame.previews.len(), 1);
+        painter.preview_tile(rect, 0., Color::BLACK, || Some((2, image.clone())));
+        painter.media_card(Rect::new(0.,0.,4097./1.5,40.), 0., Color::BLACK, (3,image.clone()));
+        painter.media_card(Rect::new(0.,0.,3000.,40.), 0., Color::BLACK, (3,image.clone()));
+        painter.media_card(Rect::new(0.,0.,2600.,1900.), 0., Color::BLACK, (4,image));
+        assert_eq!(painter.frame.previews.len(), 1);
+        let large = painter.frame.previews[0].image.clone();
+        painter.bitmap_card(rect, 0., Color::BLACK, || Some((5, large)));
+        assert_eq!(painter.frame.previews.len(), 2);
+    }
+
+    #[test]
+    fn gallery_corners_inside_clip_arc_keep_their_bitmaps() {
+        let area = Rect::new(702., 306., 607., 378.);
+        for x in [712., 1167.] {
+            for y in [312., 595.5] {
+                let tile = Rect::new(x, y, 132., 82.5);
+                assert!(card_inside_rounded_clip(tile, area, 24.));
+            }
+        }
+        assert!(!card_inside_rounded_clip(Rect::new(704., 308., 132., 82.), area, 24.));
+        assert!(!card_inside_rounded_clip(Rect::new(701., 440., 132., 82.), area, 24.));
     }
 
     #[test]

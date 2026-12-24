@@ -18,6 +18,7 @@ pub fn verify() -> io::Result<()> {
     drop(writer);
     alias.write_all(b"!")?;
     drop(alias);
+    assert_eq!(OpenOptions::new().write(true).create_new(true).open(PATH).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(PATH)?, b"a\0\xffb!");
 
     fs::write(PATH, OLD)?;

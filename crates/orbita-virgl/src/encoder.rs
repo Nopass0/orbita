@@ -150,9 +150,14 @@ impl Encoder {
 
     /// Растеризатор: без отсечения граней, заливка, центр пикселя 0.5.
     pub fn rasterizer(&mut self, handle: u32) {
+        self.rasterizer_with_scissor(handle, false);
+    }
+
+    pub(crate) fn rasterizer_with_scissor(&mut self, handle: u32, scissor: bool) {
         self.head(ccmd::CREATE_OBJECT, obj::RASTERIZER, 9);
         self.buf.push(handle);
-        let s0 = (1 << 1) /* depth_clip */ | (1 << 29) /* half_pixel_center */;
+        let s0 = (1 << 1) /* depth_clip */ | ((scissor as u32) << 14)
+            | (1 << 29) /* half_pixel_center */;
         self.buf.push(s0);
         self.f(1.0); // point size
         self.buf.push(0); // sprite coord enable
@@ -316,6 +321,13 @@ impl Encoder {
         self.f(0.5);
     }
 
+    // VIRGL_SET_SCISSOR_STATE: slot 0 followed by two packed u16 pairs.
+    pub(crate) fn scissor(&mut self, [left, top, right, bottom]: [u32; 4]) {
+        debug_assert!(left < right && top < bottom && right <= 65535 && bottom <= 65535);
+        self.head(ccmd::SET_SCISSOR_STATE, 0, 3);
+        self.buf.extend_from_slice(&[0, left | (top << 16), right | (bottom << 16)]);
+    }
+
     /// Вершинный буфер 0: шаг `stride` байт, смещение, ресурс.
     pub fn vertex_buffer(&mut self, stride: u32, offset: u32, res: u32) {
         self.head(ccmd::SET_VERTEX_BUFFERS, 0, 3);
@@ -406,6 +418,20 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scissor_state_is_opt_in_and_uses_exclusive_packed_edges() {
+        let mut e = Encoder::new();
+        e.rasterizer(3);
+        let state = e.buf[2];
+        assert_eq!(state & (1 << 14), 0);
+        e.clear();
+        e.rasterizer_with_scissor(7, true);
+        assert_eq!(e.buf[2], state | (1 << 14));
+        e.clear();
+        e.scissor([33, 65, 1920, 1080]);
+        assert_eq!(e.buf, [15 | (3 << 16), 0, 33 | (65 << 16), 1920 | (1080 << 16)]);
+    }
 
     #[test]
     fn header_layout() {
