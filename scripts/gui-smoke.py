@@ -407,7 +407,11 @@ def terminal_clipboard_and_tab_flow(args, capture, send):
     before = disk_sync_count(args.serial)
     key("kp_enter")
     wait_for_disk_sync(args.serial, before)
+    # "ca" is ambiguous (call, cat). Leave the hint open and disambiguate
+    # before asking Tab to append the separator and complete the filename.
     typed("ca")
+    key("tab")
+    typed("t")
     key("tab")
     typed("a.t")
     key("tab")

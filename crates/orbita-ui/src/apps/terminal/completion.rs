@@ -336,6 +336,19 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_prefix_keeps_draft_until_a_command_is_unique() {
+        let mut system = ShellPort::demo("test", "test");
+        let mut edit = TextEdit::new("ca");
+        let hint = complete(&mut edit, "/", &mut system).unwrap();
+        assert!(hint.split_whitespace().any(|name| name == "call"));
+        assert!(hint.split_whitespace().any(|name| name == "cat"));
+        assert_eq!((edit.text.as_str(), edit.cursor, edit.anchor), ("ca", 2, 2));
+        edit.set("cat");
+        assert!(complete(&mut edit, "/", &mut system).is_none());
+        assert_eq!((edit.text.as_str(), edit.cursor, edit.anchor), ("cat ", 4, 4));
+    }
+
+    #[test]
     fn completes_builtin_app_and_command_after_a_pipe() {
         let mut system = ShellPort::demo("test", "test");
         for (draft, expected) in [("memi", "meminfo "), ("open cal", "open calculator "), ("cat /etc/os-release | gre", "cat /etc/os-release | grep ")] {
