@@ -371,7 +371,8 @@ impl SystemPort for Broker {
             "/chart.mp4"=>("video/mp4",include_bytes!("../video/fixtures/chart.mp4") as &[u8]),
             "/player.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/player.css") as &[u8]),
             "/segments.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/segments.js") as &[u8]),
-            "/studio-buffering"=>("text/plain",b"ok" as &[u8]),
+            "/studio-buffering"|"/studio-floating"|"/studio-inline"=>("text/plain",b"ok" as &[u8]),
+            "/picture.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/picture.js") as &[u8]),
             "/player.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/player.js") as &[u8]),
             "/emotion.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/emotion-css-11.13.5/emotion-css.umd.min.js") as &[u8]),
             "/plyr.min.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/plyr-3.8.3/plyr.min.js") as &[u8]),
@@ -1641,19 +1642,25 @@ fn media_and_images_surface_policy_errors_and_reject_synthetic_playback() {
 #[test]
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 fn plyr_controls_drive_native_video_in_both_viewports() {
-    plyr_video(None);
+    plyr_video(None, false);
+}
+
+#[test]
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+fn plyr_deferred_overlay_restores_the_same_inline_movie_and_controls() {
+    plyr_video(None, true);
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
 fn media_source_plyr_controls_follow_separate_audio_video_appends() {
-    plyr_video(Some("paired"));
+    plyr_video(Some("paired"), false);
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
 fn media_source_plyr_controls_follow_interleaved_fragments_and_split_headers() {
-    plyr_video(Some("muxed"));
+    plyr_video(Some("muxed"), false);
 }
 
 fn ranged_movie() -> (Vec<u8>, usize) {
@@ -1672,23 +1679,23 @@ fn ranged_movie() -> (Vec<u8>, usize) {
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
 fn media_source_plyr_controls_follow_two_ranges_from_one_movie() {
-    plyr_video(Some("ranged"));
+    plyr_video(Some("ranged"), false);
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
 fn media_source_plyr_controls_follow_split_webm_clusters() {
-    plyr_video(Some("webm"));
+    plyr_video(Some("webm"), false);
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
 fn media_source_plyr_keeps_separate_vp9_and_opus_tracks_synchronized() {
-    plyr_video(Some("webm-paired"));
+    plyr_video(Some("webm-paired"), false);
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-fn plyr_video(tracks: Option<&str>) {
+fn plyr_video(tracks: Option<&str>, pip: bool) {
     let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut t = if let Some(mode) = tracks {
         let mut html = include_str!("../../../../../scripts/fixtures/web/segments.html")
@@ -1705,9 +1712,15 @@ fn plyr_video(tracks: Option<&str>) {
         }
         start(&html)
     } else {
-        start(include_str!(
-            "../../../../../scripts/fixtures/web/player.html"
-        ))
+        let html = include_str!("../../../../../scripts/fixtures/web/player.html");
+        if pip {
+            start(&html.replace(
+                "</head>",
+                r#"<script src="/picture.js" defer></script></head>"#,
+            ))
+        } else {
+            start(html)
+        }
     };
     let mut sys = Broker::default();
     let mut ui = Ui::new();
@@ -1780,11 +1793,13 @@ fn plyr_video(tracks: Option<&str>) {
     let (_, _, movie) = t.resources.loaded_movie().unwrap();
     assert!(movie.muted() && !movie.playing());
     assert_eq!(movie.volume(), 75);
-    for (id, width, signal) in [
+    let controls = [
+        ("mid", 390, "/studio-floating"),
         ("sound", 390, "/studio-sound"),
         ("mid", 800, "/studio-seek"),
         ("toggle", 390, "/studio-playing"),
-    ] {
+    ];
+    for (id, width, signal) in controls.into_iter().skip(usize::from(!pip)) {
         frame(&mut t, &mut sys, &mut ui, width, None, false);
         drain(&mut t, &mut sys);
         frame(&mut t, &mut sys, &mut ui, width, None, false);
@@ -1805,6 +1820,18 @@ fn plyr_video(tracks: Option<&str>) {
             "{id} {:?}",
             sys.requests
         );
+        if signal == "/studio-floating" {
+            assert!(t.pip_node().is_some());
+            assert!(t.request_pip(None));
+            frame(&mut t, &mut sys, &mut ui, width, None, false);
+            drain(&mut t, &mut sys);
+            assert!(t.pip_node().is_none());
+            assert!(
+                sys.requests.last().unwrap().ends_with("/studio-inline"),
+                "{:?}",
+                sys.requests
+            );
+        }
     }
     let (_, _, movie) = t.resources.loaded_movie().unwrap();
     assert!(!movie.muted() && movie.playing());
@@ -1822,6 +1849,7 @@ fn plyr_video(tracks: Option<&str>) {
     assert_eq!(t.session.errors, 0);
     assert_eq!(t.url(), "https://example.test/studio/3");
     let expected = match tracks {
+        None if pip => 12,
         None => 9,
         Some("paired") => 17,
         Some("ranged") => 12,

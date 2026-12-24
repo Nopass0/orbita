@@ -129,8 +129,13 @@ def sources(mse=None, pip=False):
         data["/"] = (mime, html.replace(b"muxed", mse.encode()))
         data["/studio-buffering"] = ("text/plain", b"." * 256)
     if pip:
-        mime, script = data["/player.js"]
-        data["/player.js"] = (mime, script + b"\n" + (fixtures / "picture.js").read_bytes())
+        # Keep the optional integration as its own deferred script. User
+        # activation and the player must be shared across classic scripts.
+        mime, html = data["/"]
+        data["/"] = (mime, html.replace(
+            b"</head>", b'  <script src="/picture.js" defer></script>\n</head>', 1
+        ))
+        data["/picture.js"] = ("text/javascript", (fixtures / "picture.js").read_bytes())
         for state in ("floating", "inline"):
             data["/studio-" + state] = ("text/plain", b"ack")
     for step in ("ready", "sound", "seek", "playing", "ended"):
@@ -256,7 +261,8 @@ def exercise(qmp, out, root, reader, server, mobile):
     if server.pip:
         press(first, (52, 89, 140))
         wait("floating")
-        gui["wait_for_gui_cycles"](serial, 7)
+        # shot() already waits for two completed GUI samples after the
+        # enterpictureinpicture event. Verify the pixels at that point.
         overlay = shot("floating")
         check_overlay(first, overlay)
         key("esc")
