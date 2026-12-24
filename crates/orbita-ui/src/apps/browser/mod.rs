@@ -14,6 +14,7 @@ mod forms;
 mod grid;
 mod history;
 mod home;
+mod inspect;
 mod layout;
 mod library;
 mod location;
@@ -84,6 +85,8 @@ enum TabAction {
 }
 
 struct Transfer {
+    started: u64,
+    method: &'static str,
     ticket: u64,
     confined: bool,
     received: usize,
@@ -151,6 +154,7 @@ struct Tab {
     prefs: profile::Preferences,
     extensions: extensions::Profile,
     manager: Option<alloc::boxed::Box<extensions::Manager>>,
+    inspector: Option<alloc::boxed::Box<inspect::Inspector>>,
     visited: Vec<String>,
     outgoing: Option<TabAction>,
 }
@@ -212,6 +216,7 @@ impl Tab {
             prefs: profile::Preferences::default(),
             extensions: Default::default(),
             manager: None,
+            inspector: None,
             visited: Vec::new(),
             outgoing: None,
         }
@@ -274,7 +279,12 @@ impl Tab {
 
     fn prepare_target(&mut self, sys: &mut dyn SystemPort) {
         self.manager = None;
+        if let Some(tools) = self.inspector.as_mut() {
+            tools.navigation();
+        }
+        let now = self.session.now;
         self.cancel(sys);
+        self.session.now = now;
         self.epoch = self.epoch.wrapping_add(1);
         self.routes.reset(
             self.current,
@@ -316,6 +326,7 @@ impl Tab {
         };
         self.target(url);
         self.prepare_target(sys);
+        let method = if body.is_some() { "POST" } else { "GET" };
         let request = match body {
             Some(post) => orbita_web::BrowserRequest::Post(&page, post),
             None => orbita_web::BrowserRequest::Resource(&page),
@@ -326,6 +337,8 @@ impl Tab {
             Ok(ticket) => {
                 self.pending = Some(Transfer {
                     ticket,
+                    method,
+                    started: self.session.now,
                     confined: true,
                     received: 0,
                     total: None,
@@ -372,6 +385,8 @@ impl Tab {
                 .map(|ticket| {
                     self.pending = Some(Transfer {
                         ticket,
+                        method: "GET",
+                        started: self.session.now,
                         confined: false,
                         received: 0,
                         total: None,
@@ -669,6 +684,14 @@ impl Tab {
                 {
                     Err(Problem::Invalid)
                 } else {
+                    self.resources.network.record(
+                        &url,
+                        "Doc",
+                        transfer.method,
+                        status,
+                        body.len(),
+                        (transfer.started, self.session.now),
+                    );
                     let url = if self.url().split('#').next() == Some(url.as_str()) {
                         location::with_anchor(url.clone(), self.url()).unwrap_or(url)
                     } else {
@@ -686,7 +709,17 @@ impl Tab {
                     }
                 }
             }
-            Err(error) => Err(Problem::Transport(error)),
+            Err(error) => {
+                self.resources.network.record(
+                    &self.history[self.current],
+                    "Doc",
+                    transfer.method,
+                    0,
+                    0,
+                    (transfer.started, self.session.now),
+                );
+                Err(Problem::Transport(error))
+            }
         };
         self.pending = None;
         self.problem = result.err();

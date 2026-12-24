@@ -7,7 +7,13 @@ use orbita_abi::shell_actions as sdk;
 pub(crate) struct Design {
     pub(super) tools: Order<14>,
     pub(super) phone: Order<8>,
-    pub(super) menu: Order<17>,
+    pub(super) menu: Order<18>,
+    pub(super) inspector: Order<5>,
+    pub(super) inspect_position: usize,
+    pub(super) inspect_width: f32,
+    pub(super) inspect_height: f32,
+    pub(super) inspect_motion: f32,
+    pub(super) inspect_fill: Surface,
     pub(super) home: Order<6>,
     pub(super) library: Order<5>,
     preferences: Order<10>,
@@ -85,6 +91,7 @@ impl Design {
                 *target = Some(s.accent_pair(dark, light)?);
             }
         }
+        let surface = s.surface()?;
         let view = Self {
             dyes,
             palette_motion: if s.has("--palette-motion") {
@@ -116,6 +123,36 @@ impl Design {
                 sdk::BROWSER_DOWNLOAD,
                 &sdk::BROWSER_DOWNLOAD,
             )?,
+            inspector: doc.nav_or_default(
+                "browser-inspect",
+                sdk::BROWSER_INSPECT,
+                &["elements"],
+            )?,
+            inspect_position: if s.has("--inspect-position") {
+                s.choice("--inspect-position", &["auto", "bottom", "right"])?
+            } else {
+                0
+            },
+            inspect_width: if s.has("--inspect-width") {
+                s.px("--inspect-width", 300, 640)?
+            } else {
+                392.
+            },
+            inspect_height: if s.has("--inspect-height") {
+                s.percent("--inspect-height", 25, 72)?
+            } else {
+                0.48
+            },
+            inspect_motion: if s.has("--inspect-motion") {
+                s.count("--inspect-motion", 0, 480)? as f32 / 1000.
+            } else {
+                0.17
+            },
+            inspect_fill: if s.has("--inspect-dark") || s.has("--inspect-light") {
+                s.pair("--inspect-dark", "--inspect-light")?
+            } else {
+                surface
+            },
             download_width: if s.has("--download-width") {
                 s.px("--download-width", 300, 548)?
             } else {
@@ -194,7 +231,7 @@ impl Design {
             } else {
                 1
             },
-            surface: s.surface()?,
+            surface,
             bar: s.pair("--toolbar-dark", "--toolbar-light")?,
             address: s.pair("--address-dark", "--address-light")?,
             paper: s.pair("--page-dark", "--page-light")?,
@@ -268,6 +305,8 @@ mod tests {
         assert_eq!(old.home_icon_size, 47.);
         assert!(!old.home_engine);
         assert!(!old.home_palette);
+        assert!(old.inspector.iter().eq(0..5));
+        assert_eq!(old.inspect_position, 0);
         assert_eq!(old.overview_preview, 1);
         assert_eq!(old.overview_columns, 4);
         assert_eq!(Design::parse(HTML, CSS).unwrap().overview_preview, 0);
@@ -290,6 +329,9 @@ mod tests {
         assert!(current.home_engine);
         assert!(current.home_palette);
         for (valid, bad) in [
+            ("inspect-motion: 170", "inspect-motion: 600"),
+            ("inspect-position: auto", "inspect-position: hidden"),
+            ("inspect-height: 48%", "inspect-height: 100%"),
             ("overview-radius: 22px", "overview-radius: 34px"),
             ("overview-columns: 4", "overview-columns: 0"),
             ("overview-preview: page", "overview-preview: stream"),

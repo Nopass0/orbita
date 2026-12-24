@@ -50,7 +50,7 @@ def route_event(step):
     return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
 
 
-def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False, cache=False, component=False):
+def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False, cache=False, component=False, inspect=False):
     server.seen = []
     server.sources = dict(SOURCES)
     server.posts = {}
@@ -65,6 +65,15 @@ def prepare(server, post, app=None, pictures=False, motion=False, suggestions=Fa
     server.lit = lit
     server.trails = trails
     server.cache = cache
+    server.inspect = inspect
+    if inspect:
+        server.sources = {
+            "/inspector": ("text/html", (TEST_SITE / "inspect.html").read_bytes()),
+            "/mounted": ("text/plain", b"ok"),
+            "/inspected": ("text/plain", b"ok"),
+            "/clicked": ("text/plain", b"ok"),
+        }
+        return
     server.component = component
     if component:
         server.client_errors = []
@@ -401,6 +410,58 @@ def check_connections(qmp, server, key, command, capture, serial, base):
         raise RuntimeError("guest rebooted")
 
 
+def check_inspector(tap, key, server, command, capture, serial, base):
+    """Exercise the picker, the sandbox console, native resizing and return."""
+    command(base + "/inspector")
+    wait_for(server, "/mounted", serial, timeout=150)
+    gui["wait_for_gui_cycles"](serial, 3)
+    ready = capture("article")
+    require_area(ready, (48, 90, 145), 4200)
+    key("ctrl", "shift", "c")
+    gui["wait_for_gui_cycles"](serial, 6)
+    frame = capture("inspect")
+    tap(*button_center(frame, (48, 90, 145), covered=True))
+    gui["wait_for_gui_cycles"](serial, 5)
+    capture("elements")
+    if "/clicked" in server.seen:
+        raise RuntimeError("inspection clicked through to the site")
+    key("ctrl", "shift", "j")
+    gui["wait_for_gui_cycles"](serial, 5)
+    command("probe")
+    wait_for(server, "/inspected", serial, timeout=130)
+    gui["wait_for_gui_cycles"](serial, 5)
+    capture("console")
+    key("f12")
+    gui["wait_for_gui_cycles"](serial, 4)
+    page = capture("saved")
+    require_area(page, (18, 116, 92), 4200)
+    tap(*button_center(page, (18, 116, 92), covered=True))
+    wait_for(server, "/clicked", serial)
+    if server.seen != ["/inspector", "/mounted", "/inspected", "/clicked"]:
+        raise RuntimeError(f"wrong inspector flow {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print("verified page selection, console, DOM style update and click after F12")
+
+
+def check_input_ink(frame):
+    """Find the rendered 'sea' value without counting the caret or border."""
+    width, height, pixels = frame
+    x, y = button_center(frame, (214, 212, 245))
+    # Label width 114 px, gap 10 px, field inset and three glyphs. Locate
+    # it again after the software keyboard has resized the usable area.
+    count = 0
+    for row in range(max(y - 12, 0), min(y + 13, height)):
+        for col in range(max(x + 79, 0), min(x + 138, width)):
+            at = (row * width + col) * 3
+            red, green, blue = pixels[at:at + 3]
+            if red < 94 and green < 129 and blue < 161:
+                count += 1
+    if count < 10:
+        raise RuntimeError(f"typed value lacks foreground contrast ({count} ink pixels)")
+    print(f"verified legible input on a light site ({count} ink pixels)")
+
+
 def check_component(tap, key, server, command, capture, serial, base):
     """LitElement renders an isolated shadow tree with an assigned location."""
     command(base + "/air")
@@ -436,7 +497,7 @@ def check_component(tap, key, server, command, capture, serial, base):
                 key(letter)
             wait_for(server, "/observed/sea", serial)
             print(f"three keys through guest HTTP acknowledgement: {time.monotonic() - sent:.2f}s", flush=True)
-            capture("typing")
+            check_input_ink(capture("typing"))
     if server.client_errors:
         raise RuntimeError(f"bad browser request metadata on {server.client_errors!r}")
     print("verified desktop/phone User-Agent, language and private HTTP headers")
@@ -567,6 +628,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if server.inspect:
+        check_inspector(tap, key, server, command, capture, serial, base)
+        return
     if server.component:
         check_component(tap, key, server, command, capture, serial, base)
         return
@@ -760,6 +824,7 @@ def main():
     scenario.add_argument("--lit", action="store_true", help="check autonomous elements and binary responses with Lit")
     scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
+    scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
     scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
@@ -777,7 +842,7 @@ def main():
         args.bootstrap = args.lit = True
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component)
+        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect)
         server.current_date = args.current_date
         server.phone = args.phone
         server.brotli = args.brotli

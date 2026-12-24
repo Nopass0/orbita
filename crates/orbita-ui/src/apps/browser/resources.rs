@@ -242,6 +242,19 @@ enum Role {
     Fetch,
 }
 
+impl Role {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sheet | Self::StyleImport => "CSS",
+            Self::Script | Self::Import => "JS",
+            Self::Image | Self::Poster | Self::Background => "Img",
+            Self::Movie => "Media",
+            Self::Caption => "VTT",
+            Self::Part => "Part",
+            Self::Fetch => "Fetch",
+        }
+    }
+}
 use integrity::{Integrity, Verify};
 use origin::Destination;
 use stream::Playlist;
@@ -273,6 +286,7 @@ impl Request {
 }
 
 struct Loading {
+    method: &'static str,
     started: u64,
     request: Request,
     ticket: u64,
@@ -285,6 +299,7 @@ struct Decode {
 
 #[derive(Default)]
 pub(super) struct Resources {
+    pub network: super::inspect::Network,
     group: u64,
     pub(super) client: orbita_web::BrowserClient,
     pub(super) now: u64,
@@ -1286,6 +1301,22 @@ impl Resources {
                 continue;
             }
             let pending = self.loading.swap_remove(index);
+            let (code, bytes) = match &outcome {
+                Ok(HttpProgress::Complete {
+                    status, body, url, ..
+                }) if pending.request.valid_reply(page, url, self.external) => {
+                    (*status, body.len())
+                }
+                _ => (0, 0),
+            };
+            self.network.record(
+                &pending.request.url,
+                pending.request.role.label(),
+                pending.method,
+                code,
+                bytes,
+                (pending.started, self.now),
+            );
             match outcome {
                 Ok(HttpProgress::Complete {
                     status,
@@ -1294,7 +1325,7 @@ impl Resources {
                     body,
                     content_range,
                     wire_length,
-                }) if pending.request.valid_reply(page, &url, self.external) => {
+                }) if code != 0 => {
                     if pending.request.role == Role::Fetch {
                         self.finish_fetch(
                             pending.request,
@@ -1351,6 +1382,11 @@ impl Resources {
                 continue;
             }
             let client = self.identity();
+            let method = if request.body.is_some() {
+                "POST"
+            } else {
+                "GET"
+            };
             let result = match (request.body.take(), request.range) {
                 (Some(post), None) if request.role == Role::Fetch && !request.anonymous => sys
                     .http_browser(
@@ -1390,11 +1426,22 @@ impl Resources {
             };
             match result {
                 Ok(ticket) => self.loading.push(Loading {
+                    method,
                     started: self.now,
                     ticket,
                     request,
                 }),
-                Err(_) => self.failed(request),
+                Err(_) => {
+                    self.network.record(
+                        &request.url,
+                        request.role.label(),
+                        method,
+                        0,
+                        0,
+                        (self.now, self.now),
+                    );
+                    self.failed(request)
+                }
             }
         }
         true

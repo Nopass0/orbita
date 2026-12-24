@@ -53,6 +53,8 @@ const HTML: &str = r#"<head><link rel=stylesheet href=/style.css><script defer s
 
 #[derive(Default)]
 struct Broker {
+    engine: Option<&'static str>,
+    installed: bool,
     routes: BTreeMap<u64, String>,
     requests: Vec<String>,
     assets: Vec<(u64, String)>,
@@ -441,8 +443,22 @@ impl SystemPort for Broker {
     fn list_dir(&mut self, _: &str) -> Result<Vec<DirEntry>, String> {
         panic!("page attempted directory access")
     }
-    fn read_file(&mut self, _: &str) -> Result<Vec<u8>, String> {
+    fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        if path == "/home/user/.browser-engine"
+            && let Some(engine) = self.engine
+        {
+            return Ok(engine.as_bytes().to_vec());
+        }
         Err(String::new())
+    }
+    fn start_window(
+        &mut self,
+        name: &str,
+        _arg: Option<&str>,
+        _reserved: u64,
+    ) -> Option<Result<u32, String>> {
+        assert_eq!(name, "browser");
+        self.installed.then_some(Ok(88))
     }
     fn write_file(&mut self, _: &str, _: &[u8]) -> Result<(), String> {
         panic!("page attempted to write a file")
@@ -3793,7 +3809,9 @@ fn catalog_image_decodes_preserve_each_request_and_isolate_tabs() {
 }
 
 mod cssom;
+mod inspector;
 mod keyboard;
+mod launch;
 mod palette;
 mod shadow;
 

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta name="theme-color" content="#eff5fa">
+<title>Photo walk</title>
+<style>
+  body { margin: 0; padding: 24px 22px; background: #eff5fa; color: #17324d; }
+  main { max-width: 552px; margin: auto; }
+  h1 { margin: 4px 0 16px; font-size: 30px; }
+  section { background:white; padding:17px; border-radius:20px; }
+  small { font-size:13px; font-weight:600; color:#466786; }
+  button { display:block; width:100%; height:48px; border:0; border-radius:16px;
+           font-weight:600; background:#305a91; color:white; font-size:16px; }
+  button.selected { background:#12745c; }
+  p { margin:16px 0 2px; color:#40647d; }
+  @media(max-height:320px) {
+    body {padding:8px 18px;}
+    h1 {font-size:21px;margin:4px 0 7px;}
+    section {padding:10px;}
+  }
+</style>
+</head>
+<body>
+<main>
+  <small>FIELD NOTES · 04</small>
+  <h1>Morning by the lake</h1>
+  <section>
+    <button id="route">Save walk</button>
+    <p>Willow trail · 3.2 km</p>
+  </section>
+</main>
+<script>
+  const route = document.getElementById("route");
+  route.onclick = () => fetch("/clicked");
+  console.info("Route ready", {name:"Willow", km:3.2});
+  Object.defineProperty(globalThis, "probe", {
+    get() {
+      if (globalThis.$0 !== route) return "wrong selection";
+      route.classList.add("selected");
+      route.textContent = "Walk saved";
+      console.log("Saved", route);
+      fetch("/inspected");
+      return "Willow";
+    }
+  });
+  fetch("/mounted");
+</script>
+</body>
+</html>

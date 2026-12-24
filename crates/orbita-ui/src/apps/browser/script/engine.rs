@@ -42,6 +42,7 @@ pub(super) struct Batch {
     queue: VecDeque<Step>,
     slices: u16,
     exceptions: u32,
+    messages: alloc::vec::Vec<String>,
 }
 impl Batch {
     pub fn setup(&mut self, code: impl Into<Cow<'static, str>>) {
@@ -188,11 +189,18 @@ impl Engine {
                         Err(e) => return State::Failed(e),
                     };
                     change.errors = change.errors.saturating_add(self.batch.exceptions);
+                    for message in self.batch.messages.drain(..) {
+                        change.notes.push((4, message));
+                    }
                     self.batch = Batch::default();
                     return State::Complete(self, change);
                 }
                 Ok(_) => {}
-                Err(Error::Exception(_)) if step.is_some_and(|s| s.page) => {
+                Err(Error::Exception(mut message)) if step.is_some_and(|s| s.page) => {
+                    if self.batch.messages.len() < 8 {
+                        message.truncate(message.floor_char_boundary(message.len().min(1024)));
+                        self.batch.messages.push(message);
+                    }
                     self.batch.exceptions += 1;
                 }
                 Err(Error::Timeout) => return State::Failed(Fault::Timeout),

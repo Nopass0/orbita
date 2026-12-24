@@ -208,9 +208,29 @@ impl Change {
             focus,
             errors,
             extra @ ..,
-        ] = list(&json, 9)?
+        ] = list(&json, 10)?
         else {
             return Err(Fault::Message);
+        };
+        let mut notes = Vec::new();
+        let extra = if let [state, lines] = extra {
+            for line in list(lines, 16)? {
+                let [level, message] = list(line, 2)? else {
+                    return Err(Fault::Message);
+                };
+                let level = key(level)?;
+                if level > 6 {
+                    return Err(Fault::Message);
+                }
+                notes.push((level as u8, text(message, 1024)?));
+            }
+            if state.is_null() {
+                &[][..]
+            } else {
+                &extra[..1]
+            }
+        } else {
+            extra
         };
         let mut media = Vec::new();
         let mut source = None;
@@ -359,6 +379,7 @@ impl Change {
             go
         };
         Ok(Self {
+            notes,
             source,
             writes,
             watch_geometry,

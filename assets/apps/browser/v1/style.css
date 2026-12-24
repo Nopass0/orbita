@@ -52,4 +52,10 @@
   --overview-radius: 22px;
   --overview-motion: 255;
   --toolbar-motion: 180;
+  --inspect-position: auto;
+  --inspect-width: 392px;
+  --inspect-height: 48%;
+  --inspect-dark: #1B1D22;
+  --inspect-light: #FCFDFF;
+  --inspect-motion: 170;
 }

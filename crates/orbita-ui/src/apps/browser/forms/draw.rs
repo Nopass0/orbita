@@ -81,6 +81,15 @@ fn hit(layout: &Layout, doc: &Document, motion: &Motion, point: Vec2, scroll: f3
 }
 
 impl Forms {
+    pub(in super::super) fn inspect_target(
+        layout: &Layout,
+        doc: &Document,
+        motion: &Motion,
+        point: Vec2,
+        offset: f32,
+    ) -> Option<(usize, Rect)> {
+        hit(layout, doc, motion, point, offset).map(|h| (h.target, h.bounds))
+    }
     pub(in super::super) fn interact(
         &mut self,
         ui: &mut Ui,

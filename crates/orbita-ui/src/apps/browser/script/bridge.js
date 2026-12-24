@@ -185,7 +185,18 @@ function flush() {
     else if (storeChanges.length) packet.push([watch,nextScroll,media,scroll,storeChanges]);
     else if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
     else if (watch || nextScroll!==null) packet.push([watch,nextScroll]);
-    const message=stringify(packet);
+    let message=stringify(packet);
+    if(consoleLines.length) {
+        // Defer diagnostics behind large DOM or media replies. Never let
+        // them crowd the 512 KiB transport envelope.
+        if(message.length<96*1024) {
+            message=message.slice(0,-1)+(packet.length===8?",null,":",")+stringify(consoleLines)+"]";
+            consoleLines.length=0;
+        }else if(packet[3]===null || packet[3]>16) {
+            packet[3]=16;
+            message=stringify(packet);
+        }
+    }
     storeChanges.length=storeBytes=0;
     nextScroll=null;
     routes.length=0;
@@ -203,6 +214,7 @@ function dispatch([action,...args]) {
         case 2: return ready();
         case 3: return cycle(...args);
         case 4: return receiveCaption(...args);
+        case 5: return inspectExpression(...args);
         default: throw TypeError("Unknown document message");
     }
 }

@@ -51,6 +51,11 @@ pub(super) fn label(l: Language, action: &str) -> (&'static str, Icon, &'static 
         "bookmarks" => (l.text("Закладки", "Bookmarks"), Icon::IBook, "Ctrl Shift O"),
         "history" => (l.text("История", "History"), Icon::IHistory, "Ctrl H"),
         "downloads" => (l.text("Загрузки", "Downloads"), Icon::IDownload, "Ctrl J"),
+        "inspect" => (
+            l.text("Инструменты разработчика", "Developer tools"),
+            Icon::ICode,
+            "F12",
+        ),
         "extensions" => (l.text("Расширения", "Extensions"), Icon::IArchive, ""),
         "settings" => (l.text("Настройки", "Settings"), Icon::ITune, "Ctrl ,"),
         "style" => (l.text("Изменить дизайн", "Edit design"), Icon::IPalette, ""),
@@ -106,6 +111,7 @@ impl Tab {
                 self.url() != location::HOME
                     && !matches!(self.problem, Some(super::Problem::Invalid))
             }
+            "inspect" => self.inspectable(),
             "find" => !self.document.spans.is_empty() && self.url() != location::HOME,
             _ => true,
         };

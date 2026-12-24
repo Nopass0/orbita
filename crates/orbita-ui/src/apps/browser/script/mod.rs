@@ -1,6 +1,8 @@
 //! Script batches and event dispatch for one page. The realm can only
 //! exchange value messages. It has no SystemPort, native DOM pointers or UI.
 mod captions;
+mod console;
+pub(super) use console::COMMAND;
 mod engine;
 mod imports;
 mod media;
@@ -49,6 +51,7 @@ pub(super) enum Fetch {
 }
 
 pub(super) struct Change {
+    notes: Vec<(u8, String)>,
     writes: Vec<storage::Edit>,
     pub tree: Option<Tree>,
     pub edits: Edits,
@@ -256,6 +259,8 @@ impl Page<'_> {
 
 #[derive(Default)]
 pub(super) struct Session {
+    pub console: console::Console,
+    interactive: bool,
     pub now: u64,
     pub fault: Option<Fault>,
     pub errors: u32,
@@ -303,6 +308,22 @@ impl Session {
                         .any(|(name, v)| name.starts_with("on") && name.len() > 2 && !v.is_empty())
             });
         self.initial = self.enabled;
+        self.interactive = allow;
+    }
+    pub fn console_enabled(&self) -> bool {
+        self.interactive && self.fault.is_none()
+    }
+    pub fn evaluate(&mut self, code: &str, selected: Option<u32>) -> bool {
+        if !self.console_enabled() || !self.console.evaluate(code, selected) {
+            return false;
+        }
+        if !self.enabled {
+            // A script-free page may opt into a realm through the inspector.
+            // A cancelled or failed context is never started for a second time.
+            self.enabled = true;
+            self.initial = true;
+        }
+        true
     }
     pub fn starting(&self) -> bool {
         self.initial
@@ -419,6 +440,13 @@ impl Session {
         }
         if self.hidden {
             return Ok(false);
+        }
+        if let Some(message) = self.console.take(self.now)? {
+            let mut batch = Batch::default();
+            batch.setup(message);
+            let realm = self.ready.take().ok_or(Fault::Engine)?;
+            self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
+            return Ok(true);
         }
         // Caption batches carry plain strings in a separate envelope.
         // Do not delay a click, an awaited request or a SourceBuffer ACK.
@@ -539,7 +567,11 @@ impl Session {
             Err(fault) => {
                 r.drop_source(false);
                 r.scripts.clear();
+                let mut console = core::mem::take(&mut self.console);
+                console.cancel();
+                console.push(self.now, 4, &format!("QuickJS · {fault:?}"));
                 *self = Self {
+                    console,
                     fault: Some(fault),
                     now: self.now,
                     ..Self::default()
@@ -662,6 +694,9 @@ impl Session {
                 self.initial = false;
                 self.ready = Some(realm);
                 self.errors = self.errors.saturating_add(change.errors);
+                for (level, note) in change.notes.drain(..) {
+                    self.console.push(self.now, level, &note);
+                }
                 self.watch_geometry = change.watch_geometry;
                 self.watch_scroll = change.watch_scroll;
                 self.deadline = change.delay.map(|ms| self.now.saturating_add(ms.into()));

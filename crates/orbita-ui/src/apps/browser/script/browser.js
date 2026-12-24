@@ -5,6 +5,70 @@ let geometry=new Map(), geometryOrigin=0, handles=new Map(), env=[];
 let anchors=new Map(), levels=new Map(), paintOrder=[];
 const timers=new Map(), pending=new Map(), requests=[];
 const enqueueMicrotask=fn => Promise.resolve().then(fn);
+// Console messages and expressions stay in this one sandbox. Never invoke
+// toJSON or user getters just to display a value. No host handles, file
+// access or UI commands can be represented by a console entry.
+const globalEval = eval, consoleLines = [], consoleTimes = new Map();
+function inspectValue(value,depth=0) {
+    try {
+        if(value === null) return "null";
+        switch(typeof value) {
+            case "string": return value.slice(0,252);
+            case "bigint": return string(value).slice(0,240)+"n";
+            case "symbol": return string(value).slice(0,246);
+            case "function": return "ƒ()";
+            case "undefined": return "undefined";
+            case "object": {
+                if(value instanceof Element) {
+                    const name = Object.getOwnPropertyDescriptor(value,"localName")?.value;
+                    return typeof name==="string" ? "<"+name.slice(0,40)+">" : "<element>";
+                }
+                if(value instanceof Error) {
+                    const message=Object.getOwnPropertyDescriptor(value,"message")?.value;
+                    return typeof message==="string"?"Error: "+message.slice(0,240):"Error";
+                }
+                if(value instanceof Promise) return "Promise";
+                const array=Array.isArray(value);
+                if(depth>0) return array?"[…]":"{…}";
+                const parts=[];
+                for(const key in value) {
+                    if(parts.length===6){parts.push("…");break;}
+                    const prop=Object.getOwnPropertyDescriptor(value,key);
+                    if(prop) parts.push((array?"":key.slice(0,36)+": ")+
+                        (("value" in prop)?inspectValue(prop.value,1).slice(0,60):"Getter"));
+                }
+                return (array?"[":"{")+parts.join(", ")+(array?"]":"}");
+            }
+            default:return string(value);
+        }
+    } catch { return "…"; }
+}
+function recordConsole(level,args) {
+    if(consoleLines.length>=16) return;
+    try {
+        let line="";
+        for(let i=0;i<args.length && i<12 && line.length<248;i++){
+            if(i) line+=" ";
+            line+=inspectValue(args[i]);
+        }
+        // Avoid a lone surrogate at the truncation boundary.
+        if(line.length>250) line=line.slice(0,250)+"…";
+        line=line.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,"�");
+        consoleLines.push([level,line]);
+    } catch {}
+}
+function inspectExpression(code,selected) {
+    // Indirect eval in the inspected document's global scope only.
+    // Author code already has ordinary eval, without any host privileges.
+    if(typeof code!=="string" || code.length>2048) return;
+    if(selected && handles.has(selected)) {
+        try { Object.defineProperty(win,"$0",{value:handles.get(selected),configurable:true}); } catch {}
+    }
+    try {
+        const result=globalEval(code);
+        recordConsole(5,[result]);
+    } catch(e) { recordConsole(4,[e]); }
+}
 function schedule(fn, delay, repeat, frame, args) {
     if (timers.size >= 96) throw RangeError("Timer limit");
     if (typeof fn !== "function") fn=Function(string(fn));
@@ -444,5 +508,19 @@ Object.assign(win, {
     queueMicrotask:enqueueMicrotask, performance:{now:()=>now}, devicePixelRatio:1,
     URL, AbortController, AbortSignal, DOMException,
     fetch, Headers, Request, Response, XMLHttpRequest, URLSearchParams, FormData, matchMedia,
-    console:{log(){},info(){},debug(){},warn(){},error(){errors++;}}
+    console:{
+        log(...a){recordConsole(0,a);},info(...a){recordConsole(1,a);},
+        debug(...a){recordConsole(2,a);},warn(...a){recordConsole(3,a);},
+        error(...a){errors++;recordConsole(4,a);},dir(value){recordConsole(0,[value]);},
+        clear(){consoleLines.length=0;recordConsole(6,[]);},
+        assert(ok,...a){if(!ok){errors++;recordConsole(4,["Assertion failed",...a]);}},
+        time(id="default"){if(consoleTimes.size<16) consoleTimes.set(string(id).slice(0,48),now);},
+        timeEnd(id="default"){
+            id=string(id).slice(0,48);
+            if(consoleTimes.has(id)){
+                recordConsole(1,[id,(now-consoleTimes.get(id))+" ms"]);
+                consoleTimes.delete(id);
+            }
+        }
+    }
 });

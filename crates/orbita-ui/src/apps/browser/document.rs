@@ -56,7 +56,7 @@ pub(super) struct Document {
     pub theme_color: Option<crate::Color>,
     pub geometry_revision: u32,
     pub animations: BTreeMap<(u32, u8), Vec<super::css::animation::Track>>,
-    sheet: Sheet,
+    pub sheet: Sheet,
     stale: bool,
     pub styles: BTreeMap<u32, String>,
     pub user_style: Option<alloc::sync::Arc<str>>,

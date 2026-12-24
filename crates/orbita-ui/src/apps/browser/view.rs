@@ -67,7 +67,8 @@ impl Tab {
         let mut reload = false;
         let mut panel = self.panel;
         let ui = &mut cx.ui;
-        let keyboard = cx.focused && ui.popup.is_none() && !ui.keys_taken;
+        let can_type = cx.focused && ui.popup.is_none() && !ui.keys_taken;
+        let keyboard = can_type && !self.inspect_keys(ui, scope) && !ui.keys_taken;
         if !cx.focused
             && (ui.focus == Some(address) || ui.focus == Some(search) || ui.focus == Some(home))
         {
@@ -195,6 +196,7 @@ impl Tab {
                 "save" => save = true,
                 "bookmark" => bookmark = true,
                 "find" => search_toggle = true,
+                "inspect" => self.inspect_toggle(cx.ui, scope, None),
                 "copy" => {
                     let _ = cx.ui.clipboard.set_text(self.url());
                 }
@@ -346,6 +348,7 @@ impl Tab {
         cx.ui.p.push_opacity(opacity);
         match self.panel {
             Panel::Page if self.url() == location::HOME => self.home(cx, area),
+            Panel::Page if self.inspector.is_some() => self.inspect_page(cx, scope, area, advance),
             Panel::Page => {
                 let pane = self.page_viewport(area, d);
                 cx.ui.push_clip(area, 0.);
@@ -385,7 +388,7 @@ impl Tab {
         }
     }
 
-    fn page(&mut self, cx: &mut AppCx, pane: Rect, advance: Option<bool>) {
+    pub(super) fn page(&mut self, cx: &mut AppCx, pane: Rect, advance: Option<bool>) {
         let scope = id2(id2(cx.id("document"), self.slot), self.epoch);
         let lang = self.language;
         let ui = &mut cx.ui;

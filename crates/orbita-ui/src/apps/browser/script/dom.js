@@ -42,7 +42,7 @@ const decode = s => s.replace(/&(#\d+|#x[\da-f]+|amp|lt|gt|quot|apos|nbsp);/gi, 
 });
 function safe(fn) {
     try { return fn(); }
-    catch { errors++; }
+    catch (error) { errors++; recordConsole(4,[error]); }
 }
 
 class Event {
