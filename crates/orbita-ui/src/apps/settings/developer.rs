@@ -111,6 +111,14 @@ pub(super) fn page(cx: &mut AppCx, area: Rect) {
                 false,
                 enabled,
             ),
+            "animations" => (
+                Icon::IMotion,
+                Color::rgb_hex(0x0a9c90),
+                lang.text("Анимации", "Animations"),
+                lang.text("Окна, переходы и меню", "Windows, transitions and menus"),
+                cx.settings.look.animations,
+                true,
+            ),
             "performance" => (
                 Icon::ISpeed,
                 Color::rgb_hex(0x855dde),
@@ -125,7 +133,7 @@ pub(super) fn page(cx: &mut AppCx, area: Rect) {
             _ => continue,
         };
         group(cx.ui, rect);
-        let toggled = matches!(name, "mode" | "usb");
+        let toggled = matches!(name, "mode" | "usb" | "animations");
         let inset = rect.inset_xy(if narrow { 10. } else { 16. }, 0.);
         let (mut label, right) = inset.split_right(if toggled { 54. } else { 30. });
         if !narrow {
@@ -209,6 +217,7 @@ pub(super) fn page(cx: &mut AppCx, area: Rect) {
                     "mode" => chosen = Some(if enabled { "off" } else { "on" }),
                     "terminal" => chosen = Some("terminal"),
                     "usb" => chosen = Some(if active { "usb off" } else { "usb on" }),
+                    "animations" => cx.settings.look.animations = !on,
                     "performance" => cx.requests.push(Request::Open(AppKind::Monitor, None)),
                     "modules" => cx.requests.push(Request::Module(None, "sample".into())),
                     _ => {}

@@ -72,8 +72,9 @@ pub const PHONE_WIDGETS: [&str; 3] = ["clock", "calendar", "digital"];
 
 /// Buttons in the phone Control Center. Reordering or hiding one cannot
 /// grant actions outside this list.
-pub const PHONE_CONTROLS: [&str; 9] = [
+pub const PHONE_CONTROLS: [&str; 11] = [
     "network", "sound", "theme", "quiet", "night-light", "animations", "display", "mute", "airplane",
+    "rotation-lock", "camera",
 ];
 
 /// Round buttons under the phone level controls.
@@ -117,7 +118,7 @@ pub const SETTINGS: [&str; 11] = [
 ];
 
 /// Controls offered in the developer section of Settings.
-pub const DEVELOPER_OPTIONS: [&str; 5] = ["mode", "terminal", "usb", "performance", "modules"];
+pub const DEVELOPER_OPTIONS: [&str; 6] = ["mode", "terminal", "usb", "performance", "modules", "animations"];
 
 /// Independently moveable parts of the personalization panel.
 pub const APPEARANCE: [&str; 5] = ["theme", "accent", "wallpaper", "effects", "interface"];

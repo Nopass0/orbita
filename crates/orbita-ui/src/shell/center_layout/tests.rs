@@ -85,7 +85,7 @@ fn no_storage_keeps_the_last_working_geometry() {
     let before = d.center_layout.current.clone();
     assert!(d.configure_center("set controls mute").is_err());
     assert_eq!(before, d.center_layout.current);
-    assert_eq!(d.skin.controls, [0, 1, 2, 3, 4, 5, 8]);
+    assert_eq!(d.skin.controls, [0, 1, 2, 4, 3, 9, 7, 10, 6]);
 }
 
 #[cfg(feature = "system")]
@@ -174,15 +174,15 @@ fn drag_from_the_grip_commits_only_on_confirmation() {
         step(&mut d, 381., 89., held, None);
     }
     assert!(d.center_layout.editor.is_some());
-    // 480x1040, sheet height 786, list begins at 258.
-    for (held, y) in [
-        (false, 288.),
-        (true, 288.),
-        (true, 386.),
-        (true, 417.),
-        (false, 417.),
+    // The first grip moves across the three columns of the top row.
+    for (held, x) in [
+        (false, 143.),
+        (true, 143.),
+        (true, 279.),
+        (true, 422.),
+        (false, 422.),
     ] {
-        step(&mut d, 414., y, held, None);
+        step(&mut d, x, 316., held, None);
     }
     assert_eq!(d.skin.controls[0], 0);
     step(&mut d, 0., 0., false, Some((Key::Enter, false)));

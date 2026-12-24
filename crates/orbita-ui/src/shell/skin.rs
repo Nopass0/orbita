@@ -1001,7 +1001,7 @@ mod tests {
         let legacy=Skin::parse(&format!("{old}</main>"),CSS).unwrap();
         assert!(legacy.extra_buttons.is_empty() && legacy.center_editor.is_empty());
         let s=Skin::stock();
-        assert_eq!(s.extra_buttons,[6,3,4]);
+        assert_eq!(s.extra_buttons,[1,2,4]);
         assert_eq!(s.center_editor,[0,1,2,3,4]);
         assert!(Skin::parse(&HTML.replace("recent","terminal"),CSS).is_err());
         assert!(Skin::parse(&HTML.replace("\"badges\"","\"preview\""),CSS).is_err());
@@ -1047,7 +1047,7 @@ mod tests {
         assert!(Skin::parse(&HTML.replacen("quiet", "sound", 1), CSS).is_ok());
         // The phone already contains sound, a second binding is ambiguous.
         assert!(Skin::parse(&HTML.replace("quiet", "sound"), CSS).is_err());
-        assert_eq!(s.controls, [0,1,2,3,4,5,8]);
+        assert_eq!(s.controls, [0,1,2,4,3,9,7,10,6]);
         assert_eq!(s.levels,[0,1]);
         assert!(s.shortcuts.is_empty());
         let pinned = HTML.replace("<nav id=\"phone-status\">",

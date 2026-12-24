@@ -80,7 +80,7 @@ impl Gallery {
 }
 
 impl Part {
-    fn height(self, d: Design, w: f32) -> f32 {
+    fn height(self, d: Design, w: f32, touch: bool) -> f32 {
         match self {
             Part::Theme => d.preview + 34.,
             Part::Accent => {
@@ -89,11 +89,8 @@ impl Part {
             }
             Part::Wallpaper => Gallery::new(d, w).row_height(),
             Part::Effects => {
-                if w < 428. {
-                    344.
-                } else {
-                    276.
-                }
+                let full = if w < 428. { 344. } else { 276. };
+                if touch { full - 66. } else { full }
             }
             Part::Interface => {
                 if w < 428. {
@@ -106,10 +103,10 @@ impl Part {
     }
 }
 
-pub(super) fn height(d: Design, w: f32) -> f32 {
+pub(super) fn height(d: Design, w: f32, touch: bool) -> f32 {
     48. + d.parts[..d.visible]
         .iter()
-        .map(|part| part.height(d, w) + 18.)
+        .map(|part| part.height(d, w, touch) + 18.)
         .sum::<f32>()
 }
 
@@ -140,7 +137,7 @@ impl SettingsApp {
         );
         let mut y = a.y + 48.;
         for &part in &d.parts[..d.visible] {
-            let row = Rect::new(a.x, y, a.w, part.height(d, a.w));
+            let row = Rect::new(a.x, y, a.w, part.height(d, a.w, cx.ui.touch));
             y = row.bottom() + 18.;
             if row.intersect(&cx.ui.screen()).is_empty() {
                 continue;
@@ -545,6 +542,9 @@ impl SettingsApp {
         .into_iter()
         .enumerate()
         {
+            if i == 1 && cx.ui.touch {
+                break;
+            }
             divider(cx.ui, a, y);
             let (key, toggle) = if i == 0 {
                 (cx.id("noise"), &mut cx.settings.look.noise)

@@ -94,7 +94,7 @@ impl Desktop {
         let adjustable = self.center_can_edit(page == Page::Notices);
         let room = if adjustable {
             let edit = close.translate(Vec2::new(-52., 0.));
-            if round(&mut self.ui, id("pane-customize"), edit, Icon::IPencil) {
+            if round(&mut self.ui, id("pane-customize"), edit, if page == Page::Controls { Icon::IPlus } else { Icon::IPencil }) {
                 self.edit_center(page == Page::Notices);
             }
             header.w - 106.

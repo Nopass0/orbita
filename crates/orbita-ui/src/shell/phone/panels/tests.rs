@@ -144,9 +144,9 @@ fn panel_routes_only_to_its_own_controls_and_preserves_the_app_and_keyboard() {
     assert!(term.input.text.is_empty());
     assert_eq!(d.focused, Some(wid));
     assert!(d.phone.as_ref().unwrap().keyboard);
-    tap(&mut d, 110., 390.);
+    tap(&mut d, 75., 417.);
     assert_eq!(d.settings.mode, ThemeMode::Light);
-    tap(&mut d, 112., 505.);
+    tap(&mut d, 112., 538.);
     assert!(d.settings.dnd);
     step(&mut d, 240., 1025., true, 0.1);
     step(&mut d, 240., 800., false, 0.1);
@@ -176,10 +176,10 @@ fn brightness_commands_validate_a_single_percentage_before_applying_it() {
 fn level_controls_follow_the_finger_and_respect_the_audio_device() {
     let mut d = phone(false);
     d.show_center(true);
-    step(&mut d, 295., 361., false, 0.1);
-    step(&mut d, 295., 361., true, 0.1);
+    step(&mut d, 295., 376., false, 0.1);
+    step(&mut d, 295., 376., true, 0.1);
     assert!(d.settings.brightness > 85);
-    step(&mut d, 295., 630., true, 0.05);
+    step(&mut d, 295., 510., true, 0.05);
     assert!((20..46).contains(&d.settings.brightness));
     step(&mut d, 295., 823., true, 0.05);
     step(&mut d, 295., 823., false, 0.05);
@@ -189,13 +189,31 @@ fn level_controls_follow_the_finger_and_respect_the_audio_device() {
     tap(&mut d, 419., 388.);
     assert_eq!(d.settings.output_enabled(), !old);
     d.settings.mixer.pcm = true;
-    tap(&mut d, 411., 564.);
+    tap(&mut d, 411., 478.);
     assert!((0.32..0.64).contains(&d.settings.volume));
     assert!(!d.settings.mixer.muted);
     let volume = d.settings.volume;
     d.skin.levels.swap(0, 1);
-    tap(&mut d, 415., 368.);
+    tap(&mut d, 415., 395.);
     assert!(d.settings.brightness > 75 && d.settings.volume == volume);
+}
+
+#[cfg(feature="system")]
+#[test]
+fn portrait_controls_rotate_and_open_camera_without_an_app_shortcut_row() {
+    let mut d = phone(false);
+    assert!(d.skin.shortcuts.is_empty());
+    assert!(!d.skin.controls.contains(&5));
+    let before = d.ui.sensors.preferences.rotate;
+    d.show_center(true);
+    step(&mut d, 70., 655., false, 0.2);
+    tap(&mut d, 70., 655.);
+    assert_ne!(d.ui.sensors.preferences.rotate, before);
+    tap(&mut d, 70., 655.);
+    assert_eq!(d.ui.sensors.preferences.rotate, before);
+    tap(&mut d, 294., 655.);
+    assert!(!d.center_open);
+    assert!(d.windows.iter().any(|w| matches!(&w.app,App::Photos(_))));
 }
 
 #[test]

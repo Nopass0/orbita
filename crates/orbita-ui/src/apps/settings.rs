@@ -175,7 +175,7 @@ impl SettingsApp {
         } else {1.};
         if k<1. {cx.ui.anims.mark_active();}
         let content_h = match self.section {
-            Section::Appearance => appearance::height(cx.ui.settings_design,content.w-10.),
+            Section::Appearance => appearance::height(cx.ui.settings_design,content.w-10.,cx.ui.touch),
             Section::Desktop | Section::Display => preferences::height(
                 cx.ui.settings_design,content.w-10.,cx.ui.touch,self.section,cx.settings.night_hours.is_some(),
                 monitors::Shape::new(cx.ui,&self.monitors),&cx.stats.devices),

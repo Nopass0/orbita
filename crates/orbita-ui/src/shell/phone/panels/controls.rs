@@ -1,6 +1,7 @@
-//! Two large controls above a column of switches and finger-sized faders.
+//! Adaptive glass controls with continuous level feedback and a separate compact layout.
 use super::*;
 
+mod deck;
 mod geometry;
 use geometry::Grid;
 mod material;
@@ -27,6 +28,10 @@ fn artwork(rect: Rect, badge: Rect, margin: f32, limit: f32) -> Option<Rect> {
 }
 
 fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
+    if action == 0 && large && rect.w >= 130. && rect.h >= 122. {
+        deck::radios(d, rect);
+        return;
+    }
     let t = d.ui.theme;
     let lang = d.settings.language;
     let muted = !d.settings.output_enabled();
@@ -188,6 +193,27 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
                 0xec861f,
             )
         }
+        9 => {
+            let locked = !d.ui.sensors.preferences.rotate;
+            (
+                Icon::IRotate,
+                lang.text("Ориентация", "Rotation"),
+                if locked {
+                    lang.text("Заблокирована", "Locked")
+                } else {
+                    lang.text("Авто", "Auto")
+                },
+                locked,
+                0xe55367,
+            )
+        }
+        10 => (
+            Icon::ICamera,
+            lang.text("Камера", "Camera"),
+            lang.text("Открыть", "Open"),
+            false,
+            0x478be7,
+        ),
         _ => return,
     };
     let key = id2(id("controls-toggle"), action as u64);
@@ -248,12 +274,20 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         motion::BASE,
         Ease::Soft,
     );
+    let tint = Color::rgb_hex(color);
+    if !large && rect.w < 142. && (rect.w < 110. || rect.h > 53.) {
+        deck::compact(ui, rect, press, k, opacity, tint, icon, title, sub, action);
+        animated.end(ui);
+        if response.clicked {
+            activate(d, action, enabled, dark, muted);
+        }
+        return;
+    }
     let radius = d
         .skin
         .style
         .phone_control_radius
         .min(rect.h.min(rect.w) * 0.5);
-    let tint = Color::rgb_hex(color);
     ui.p.push_transform(rect.center(), 1. - 0.045 * press, Vec2::ZERO);
     material::surface(
         ui,
@@ -420,32 +454,48 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
             phone.motion.launched(wid, origin);
         }
     } else if response.clicked {
-        match action {
-            0 | 1 | 6 => {
-                let page = match action {
-                    0 => "network",
-                    1 => "sound",
-                    _ => "display",
-                };
-                d.center_open = false;
-                d.open(AppKind::Settings, Some(page));
-            }
-            2 => {
-                d.settings.mode = if dark {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                }
-            }
-            3 => d.settings.dnd = !d.settings.dnd,
-            4 => d.toggle_night_light(),
-            5 => d.settings.look.animations = !d.settings.look.animations,
-            7 => d.settings.set_output_enabled(muted),
-            8 => {
-                d.mobile_action(orbita_mobile::Action::Airplane(!enabled));
-            }
-            _ => {}
+        activate(d, action, enabled, dark, muted);
+    }
+}
+
+fn activate(d: &mut Desktop, action: usize, enabled: bool, dark: bool, muted: bool) {
+    match action {
+        0 | 1 | 6 => {
+            let page = match action {
+                0 => "network",
+                1 => "sound",
+                _ => "display",
+            };
+            d.center_open = false;
+            d.open(AppKind::Settings, Some(page));
         }
+        2 => {
+            d.settings.mode = if dark {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            }
+        }
+        3 => d.settings.dnd = !d.settings.dnd,
+        4 => d.toggle_night_light(),
+        5 => d.settings.look.animations = !d.settings.look.animations,
+        7 => d.settings.set_output_enabled(muted),
+        8 => {
+            d.mobile_action(orbita_mobile::Action::Airplane(!enabled));
+        }
+        9 => d.sensor_command(
+            None,
+            if enabled {
+                "rotation auto"
+            } else {
+                "rotation lock"
+            },
+        ),
+        10 => {
+            d.center_open = false;
+            d.open(AppKind::Photos, Some("camera"));
+        }
+        _ => {}
     }
 }
 
@@ -679,6 +729,10 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
             count += 1;
         }
     }
+    if d.skin.shortcuts.is_empty() && area.w >= 282. && area.h >= area.w * 1.25 && area.h >= 426. {
+        deck::show(d, area, gap, &controls[..count]);
+        return;
+    }
     let g = Grid::new(
         area,
         gap,
@@ -736,7 +790,8 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
         );
         let hit = d.ui.interact(key, cell);
         let side = (cell.w.min(cell.h) * 0.75).clamp(36., 68.);
-        let icon = crate::apps::icon_pack::pressed(&mut d.ui, key, cell.center_box(side, side), hit.down);
+        let icon =
+            crate::apps::icon_pack::pressed(&mut d.ui, key, cell.center_box(side, side), hit.down);
         chrome::launch_icon(d, entry, icon);
         animated.end(&mut d.ui);
         if hit.clicked {

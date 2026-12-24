@@ -19,7 +19,12 @@ pub(in crate::shell) struct Editor {
 #[derive(Clone, Copy)]
 struct Grab {
     id: usize,
+    dx: f32,
     dy: f32,
+}
+
+fn columns(width: f32) -> usize {
+    if width >= 378. { 3 } else { 2 }
 }
 
 fn name(key: &str, l: Language) -> (Icon, &'static str, u32) {
@@ -36,6 +41,12 @@ fn name(key: &str, l: Language) -> (Icon, &'static str, u32) {
         "animations" => (Icon::IMotion, l.text("Анимации", "Motion"), 0x04968a),
         "display" => (Icon::IDisplay, l.text("Экран", "Display"), 0x0b93da),
         "mute" => (Icon::IMute, l.text("Без звука", "Mute"), 0xf05c4f),
+        "rotation-lock" => (
+            Icon::IRotate,
+            l.text("Ориентация", "Rotation lock"),
+            0xe55367,
+        ),
+        "camera" => (Icon::ICamera, l.text("Камера", "Camera"), 0x547ac5),
         "airplane" => (Icon::IPlane, l.text("Авиарежим", "Airplane Mode"), 0xee8827),
         "brightness" => (Icon::ISun, l.text("Яркость", "Brightness"), 0xed9d1c),
         "volume" => (Icon::IVolume, l.text("Громкость", "Volume"), 0x5581e2),
@@ -140,7 +151,7 @@ impl Editor {
         };
     }
 
-    fn keys(&mut self, ui: &mut Ui, viewport: Rect, step: f32, l: Language) {
+    fn keys(&mut self, ui: &mut Ui, viewport: Rect, step: f32, cols: usize, l: Language) {
         let input = &ui.input;
         if self.grab.is_some() {
             return;
@@ -168,7 +179,7 @@ impl Editor {
             }
             self.selected = next;
             self.keyboard = true;
-            let y = next as f32 * step;
+            let y = (next / cols) as f32 * step;
             self.scroll = self.scroll.min(y).max(y + step - viewport.h);
         }
         if input.pressed(Key::Space) {
@@ -185,14 +196,21 @@ impl Editor {
         let style = d.skin.style;
         let ui = &mut d.ui;
         let t = ui.theme;
-        let step = style.center_edit_height;
-        self.keys(ui, viewport, step, l);
+        let grid = d.phone.is_some() && viewport.w >= 222.;
+        let cols = if grid { columns(viewport.w) } else { 1 };
+        let pitch = viewport.w / cols as f32;
+        let step = if grid {
+            style.center_edit_height * 2.
+        } else {
+            style.center_edit_height
+        };
+        self.keys(ui, viewport, step, cols, l);
         let group = self.groups[self.tab];
         let list_key = id2(id("center-draft-list"), group as u64);
         let length = self.draft.0[group].len();
-        let total = step * length as f32;
+        let total = step * length.div_ceil(cols) as f32;
         let grips = group != NOTICES;
-        let scroll_area = if grips && ui.touch {
+        let scroll_area = if grips && ui.touch && !grid {
             viewport.split_right(54.).0
         } else {
             viewport
@@ -207,7 +225,10 @@ impl Editor {
             };
             self.scroll = (self.scroll + drift * dy * 9.).clamp(0., (total - viewport.h).max(0.));
             let y = ui.mouse.y - grab.dy - viewport.y + self.scroll;
-            let dest = (math::floor(y / step).max(0.) as usize).min(length - 1);
+            let x = ui.mouse.x - grab.dx - viewport.x;
+            let col = (math::floor(x / pitch).max(0.) as usize).min(cols - 1);
+            let row = (math::floor(y / step).max(0.) as usize).min(length.div_ceil(cols) - 1);
+            let dest = (row * cols + col).min(length - 1);
             let rows = &mut self.draft.0[group];
             if let Some(i) = rows.iter().position(|r| r.id == grab.id)
                 && dest != i
@@ -246,8 +267,138 @@ impl Editor {
                     Ease::Out,
                 )
             } else {
-                ui.anim(id2(key, 2), step * i as f32, motion::FAST, Ease::Out)
+                ui.anim(
+                    id2(key, 2),
+                    step * (i / cols) as f32,
+                    motion::FAST,
+                    Ease::Out,
+                )
             };
+            if grid {
+                let x = if let Some(grab) = held {
+                    let pos = (ui.mouse.x - grab.dx - viewport.x - pitch / 2.)
+                        .clamp(0., viewport.w - pitch);
+                    ui.anim(id2(key, 8), pos, 0., Ease::Out)
+                } else {
+                    ui.anim(
+                        id2(key, 8),
+                        pitch * (i % cols) as f32,
+                        motion::FAST,
+                        Ease::Out,
+                    )
+                };
+                let slot =
+                    Rect::new(viewport.x + x, viewport.y + y - scroll, pitch, step).inset(4.);
+                if slot.intersect(&viewport).is_empty() {
+                    continue;
+                }
+                let (icon, title, color) = name(registry(group)[item.id], l);
+                let (handle, _) = slot.split_top(46.);
+                let (_, grip) = handle.split_right(47.);
+                if grips {
+                    let drag = ui.interact(id2(key, 3), grip);
+                    if drag.pressed {
+                        self.grab = Some(Grab {
+                            id: item.id,
+                            dx: ui.mouse.x - slot.center().x,
+                            dy: ui.mouse.y - slot.center().y,
+                        });
+                        self.selected = i;
+                    }
+                }
+                let touch = ui.interact(key, slot);
+                if touch.clicked && !ui.panning() && track.is_none() {
+                    toggle = Some(i);
+                }
+                let k = ui.anim(
+                    id2(key, 5),
+                    if item.enabled { 1. } else { 0. },
+                    motion::FAST,
+                    Ease::Soft,
+                );
+                let lift = ui.hover_t(key, held.is_some());
+                let press = ui.hover_t(id2(key, 4), touch.down);
+                let radius = style.center_edit_radius.min(slot.h * 0.35);
+                let tint = Color::rgb_hex(color);
+                ui.p.push_transform(slot.center(), 1. - 0.051 * press + 0.052 * lift, Vec2::ZERO);
+                if lift > 0.001 {
+                    ui.p.shadow(
+                        slot,
+                        radius,
+                        Shadow::new(0., 6., 18., 0., t.shadow.fade(0.3 * lift)),
+                    );
+                }
+                ui.lens(
+                    slot,
+                    radius,
+                    t.surface_overlay
+                        .mix(tint, k * 0.105)
+                        .mix(t.accent_soft, lift * 0.62)
+                        .with_alpha(style.center_edit_opacity),
+                );
+                let diameter = (slot.h * 0.41).clamp(31., 48.).min(slot.w * 0.4);
+                let badge = slot
+                    .center_box(diameter, diameter)
+                    .translate(Vec2::new(0., -slot.h * 0.065));
+                ui.p.rect(
+                    badge,
+                    diameter / 2.,
+                    Paint::Solid(t.surface_base.mix(tint, k)),
+                );
+                ui.icon_w(
+                    icon,
+                    badge.inset(diameter * 0.22),
+                    t.ink_muted.mix(Color::WHITE, k),
+                    1.2,
+                );
+                let sign = Rect::new(slot.x + 8., slot.y + 8., 22., 22.);
+                let color = if grips {
+                    Color::rgb_hex(0x25a773).mix(t.danger, k)
+                } else {
+                    t.ink_faint.mix(t.accent, k)
+                };
+                ui.p.rect(sign, 11., Paint::Solid(color));
+                let mark = if !item.enabled {
+                    Icon::IPlus
+                } else if grips {
+                    Icon::IMinus
+                } else {
+                    Icon::ICheck
+                };
+                ui.icon_w(mark, sign.inset(3.), Color::WHITE, 1.35);
+                if grips {
+                    for oy in [0., 4., 8.] {
+                        ui.p.rect(
+                            Rect::new(slot.right() - 28., slot.y + 14. + oy, 17., 1.7),
+                            0.85,
+                            Paint::Solid(t.ink_muted.fade(0.75)),
+                        );
+                    }
+                }
+                let text_box = Rect::new(slot.x + 5., slot.bottom() - 30., slot.w - 10., 23.);
+                let title = if group == CONTROLS && item.id == 3 {
+                    l.text("Фокус", "Focus")
+                } else {
+                    title
+                };
+                let font = if ui.p.measure(&text::BODY_MD, title) > text_box.w {
+                    text::LABEL_SM
+                } else {
+                    text::BODY_MD
+                };
+                label(ui, text_box, &font, title, t.ink_muted.mix(t.ink, k), 0.5);
+                if self.keyboard && self.selected == i {
+                    ui.p.rect_ex(
+                        slot,
+                        crate::geom::Radii::all(radius),
+                        Paint::Solid(Color::TRANSPARENT),
+                        2.,
+                        t.accent,
+                    );
+                }
+                ui.p.pop_transform();
+                continue;
+            }
             let slot = Rect::new(
                 viewport.x + 1.,
                 viewport.y + y - scroll + 2.,
@@ -328,6 +479,7 @@ impl Editor {
                 if resp.pressed {
                     self.grab = Some(Grab {
                         id: item.id,
+                        dx: 0.,
                         dy: ui.mouse.y - mid,
                     });
                     self.selected = i;
@@ -435,7 +587,13 @@ impl Desktop {
             .max()
             .unwrap_or(1);
         let max_h = (screen.h - if phone { phone::TOP + 42. } else { 84. }).max(170.);
-        let h = (style.center_edit_height * max_rows as f32 + 228.).min(max_h);
+        let inner_w = w - if w >= 360. { 34. } else { 24. };
+        let lines = if phone && inner_w >= 222. {
+            max_rows.div_ceil(columns(inner_w)) * 2
+        } else {
+            max_rows
+        };
+        let h = (style.center_edit_height * lines as f32 + 228.).min(max_h);
         let x = if phone {
             screen.center().x - w / 2.
         } else {
