@@ -1,9 +1,28 @@
 """Publish only packages from the latest successful stock pack-all run."""
 from pathlib import Path
 import re
+import os
+import sys
 import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def qemu_mode(root, mode):
+    """Pass the requested mode to the kernel as well as to QEMU's video device."""
+    if not re.fullmatch(r"[1-9][0-9]{3}x[1-9][0-9]{2,3}", mode):
+        raise ValueError("ORBITA_RES must be WIDTHxHEIGHT")
+    width, height = map(int, mode.split("x"))
+    if not (1024 <= width <= 1920 and 720 <= height <= 1080):
+        raise ValueError("ORBITA_RES must be within 1024x720..1920x1080")
+    esp = root / "target/orbita-esp"
+    path = esp / "orbita-mode.txt"
+    if esp.is_symlink() or path.is_symlink() or not esp.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"unexpected boot volume {esp}")
+    if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError(f"unexpected video mode file {path}")
+    path.write_bytes(mode.encode("ascii"))
+    print(f"Desktop GOP request {mode}")
 
 
 def stage(root):
@@ -41,4 +60,9 @@ def stage(root):
 
 
 if __name__ == "__main__":
-    stage(ROOT)
+    if sys.argv[1:] == ["--qemu-mode"]:
+        qemu_mode(ROOT, os.environ.get("ORBITA_RES") or "1280x720")
+    elif len(sys.argv) == 1:
+        stage(ROOT)
+    else:
+        raise SystemExit("usage: stage-esp.py [--qemu-mode]")
