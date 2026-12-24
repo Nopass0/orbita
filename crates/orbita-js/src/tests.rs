@@ -223,3 +223,24 @@ fn url_parsing_has_no_network_authority_and_module_graph_has_one_compile_cap() {
     assert_eq!(ctx.remaining, COMPILED_FUEL);
     assert_eq!(ctx.parse_left, 0);
 }
+
+#[test]
+fn library_work_is_shared_only_before_the_first_document_flush() {
+    let mut realm = Realm::new([0x3d; SEED_BYTES]).unwrap();
+    let library = alloc::format!("function library(){{return 17}}/*{}*/", ".".repeat(12_288));
+    eval(&mut realm, &library, Mode::Script).unwrap();
+    assert!(realm.startup_credit.is_none());
+    eval(&mut realm, "", Mode::Browser).unwrap();
+    eval(&mut realm, &library, Mode::Script).unwrap();
+    let unused = realm.startup_credit.unwrap();
+    assert!(unused > 0 && unused <= (library.len() - 4096) as u64 * PARSE_FUEL_PER_BYTE);
+    eval(&mut realm, "https://example.test/app.js", Mode::Base).unwrap();
+    assert_eq!(realm.startup_credit, Some(unused));
+    eval(&mut realm, "library()", Mode::Script).unwrap();
+    assert!(realm.remaining > SCRIPT_FUEL);
+    assert_eq!(realm.startup_credit, Some(unused));
+    eval(&mut realm, "library()", Mode::Value).unwrap();
+    assert!(realm.startup_credit.is_none());
+    eval(&mut realm, "library()", Mode::Script).unwrap();
+    assert!(realm.remaining < SCRIPT_FUEL);
+}

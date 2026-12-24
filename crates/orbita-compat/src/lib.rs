@@ -24,6 +24,24 @@ pub const MAX_INPUT: usize = 16 * 1024;
 /// Maximum size of one text transcript, including both output streams.
 pub const MAX_OUTPUT: usize = 16 * 1024;
 
+/// The GUI keeps this receipt on the originating tab. It is never
+/// passed to the interpreter, and can be consumed only once.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Destination {
+    path: String,
+    session: (usize, u64),
+    ancestors: Vec<(u64, u32)>,
+    file: Option<(u64, u64, u32)>,
+}
+
+/// One interactive command. Only the immutable task leaves the GUI.
+pub struct Invocation {
+    /// Bounded interpreter input without storage handles or output paths.
+    pub task: Task,
+    /// An explicit literal > redirection in the user's own home.
+    pub destination: Option<Destination>,
+}
+
 /// Supported console executable formats and application interfaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Platform {
@@ -185,6 +203,22 @@ pub struct Output {
     pub code: u32,
     /// Executed guest instruction count.
     pub instructions: u32,
+}
+
+impl Output {
+    /// Move both streams into Orbita shell's single output pipe. The
+    /// synchronous script engine and the terminal use identical semantics.
+    pub fn take_transcript(&mut self) -> String {
+        let mut text = core::mem::take(&mut self.stdout);
+        if !self.stderr.is_empty() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&self.stderr);
+            self.stderr.clear();
+        }
+        text
+    }
 }
 
 /// Signal shared by the foreground terminal and its isolated worker.

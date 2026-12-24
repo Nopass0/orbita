@@ -64,6 +64,32 @@ fn timeline_time(seconds: f64, total: f64) -> String {
 }
 
 impl Bar {
+    fn buttons_y(&self, body: Rect, audio: bool) -> f32 {
+        let center = body.center().y;
+        if audio && self.phone {
+            (center + (self.rect.y - center) * 0.48).min(self.rect.y - 51.)
+        } else {
+            center
+        }
+    }
+
+    pub(super) fn recording_area(&self, body: Rect) -> Rect {
+        let bottom = if self.phone {
+            self.buttons_y(body, true) - 49.
+        } else {
+            self.rect.y - 10.
+        };
+        let landscape = self.header && body.w >= 540. && body.w > body.h;
+        let top = body.y + if self.header && !landscape { 78. } else { 8. };
+        let side = if landscape { 90. } else { 20. };
+        Rect::new(
+            body.x + side,
+            top,
+            body.w - side * 2.,
+            (bottom - top).max(0.),
+        )
+    }
+
     pub(super) fn layout(d: Design, body: Rect, touch: bool) -> Self {
         let phone = touch && body.h >= 292. && body.w >= 244.;
         let inset = if phone {
@@ -182,6 +208,7 @@ struct State {
     available: bool,
     muted: bool,
     subtitles: bool,
+    audio_only: bool,
     full: bool,
 }
 
@@ -193,6 +220,7 @@ impl State {
             available: cx.settings.mixer.pcm && p.movie.has_audio(),
             muted: level & 128 != 0 || level == 0,
             subtitles,
+            audio_only: p.movie.audio_only.is_some(),
             full: cx.ui.fullscreen == Some(cx.wid),
         }
     }
@@ -204,6 +232,12 @@ impl Controls {
         let l = state.lang;
         match action {
             "play" if p.playing => (l.text("Пауза", "Pause"), IPause, "Space"),
+            "play" if state.audio_only => (l.text("Слушать", "Play"), IPlay, "Space"),
+            "previous" if state.audio_only => {
+                (l.text("Назад на 5 с", "Back 5 s"), IPrevious, "Ctrl+←")
+            }
+            "next" if state.audio_only => (l.text("Вперёд на 5 с", "Forward 5 s"), INext, "Ctrl+→"),
+            "info" if state.audio_only => (l.text("О записи", "Audio info"), IInfo, "I"),
             "play" => (l.text("Смотреть", "Play"), IPlay, "Space"),
             "previous" => (l.text("Кадр назад", "Previous frame"), IPrevious, "Ctrl+←"),
             "next" => (l.text("Кадр вперёд", "Next frame"), INext, "Ctrl+→"),
@@ -252,6 +286,7 @@ impl Controls {
         match action {
             "mute" | "volume" => state.available,
             "captions" => state.subtitles,
+            "save" | "fit" => !state.audio_only,
             _ => true,
         }
     }
@@ -286,11 +321,14 @@ impl Controls {
             }
             "fullscreen" if !cx.ui.touch => cx.ui.fullscreen = (!state.full).then_some(cx.wid),
             "library" => {
-                p.playing = false;
+                if !state.audio_only {
+                    p.playing = false;
+                }
                 if state.full {
                     cx.ui.fullscreen = None;
                 }
-                cx.requests.push(Request::Open(AppKind::Photos, None));
+                let source = state.audio_only.then(|| "orbita:photos/audio".into());
+                cx.requests.push(Request::Open(AppKind::Photos, source));
             }
             "folder" => cx
                 .requests
@@ -446,7 +484,10 @@ impl Controls {
         if self.until == 0. || (!ui.touch && ((moved && ui.hovering(body)) || hover)) || busy {
             self.wake(ui.now);
         }
-        let shown = !d.hide || busy || (!self.touch_hidden && (!p.playing || ui.now < self.until));
+        let shown = state.audio_only
+            || !d.hide
+            || busy
+            || (!self.touch_hidden && (!p.playing || ui.now < self.until));
         bar.opacity = ui.anim(
             id2(scope, 5),
             if shown { 1. } else { 0. },
@@ -494,7 +535,7 @@ impl Controls {
         let mut command: Option<(&'static str, Rect)> = None;
         let mut over = false;
         if bar.opacity > 0.001 {
-            let t = if d.cinema || bar.phone {
+            let t = if (d.cinema || bar.phone) && !state.audio_only {
                 DARK
             } else {
                 ui.theme
@@ -503,7 +544,9 @@ impl Controls {
             let row = bar.row;
             over = bar.rect.contains(ui.mouse);
             if bar.phone {
-                ui.p.rect(body, 0., Paint::Solid(Color::BLACK.fade(d.dim)));
+                if !state.audio_only {
+                    ui.p.rect(body, 0., Paint::Solid(Color::BLACK.fade(d.dim)));
+                }
                 let shade = Rect::new(
                     body.x,
                     bar.rect.y - 52.,
@@ -513,7 +556,11 @@ impl Controls {
                 ui.p.rect(
                     shade,
                     0.,
-                    Paint::linear(180., Color::BLACK.fade(0.), Color::BLACK.fade(0.62)),
+                    Paint::linear(
+                        180.,
+                        Color::BLACK.fade(0.),
+                        Color::BLACK.fade(if state.audio_only { 0.09 } else { 0.62 }),
+                    ),
                 );
                 if d.glass {
                     ui.lens(
@@ -648,7 +695,12 @@ impl Controls {
                         } else {
                             d.skip_size
                         };
-                    let r = Rect::new(x, body.center().y - size / 2., size, size);
+                    let r = Rect::new(
+                        x,
+                        bar.buttons_y(body, state.audio_only) - size / 2.,
+                        size,
+                        size,
+                    );
                     button(ui, 30 + i as u64, action, r, true);
                     x += size + gap * scale;
                 }
@@ -807,7 +859,7 @@ impl Controls {
                 }
             }
             if r.clicked && !self.double && !self.scrub.ignore_tap {
-                if bar.phone && d.hide {
+                if bar.phone && d.hide && !state.audio_only {
                     if bar.opacity >= 0.50 {
                         self.touch_hidden = true;
                     } else {

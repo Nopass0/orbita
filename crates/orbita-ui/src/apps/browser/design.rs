@@ -13,7 +13,7 @@ pub(crate) struct Design {
     preferences: Order<8>,
     media: Order<5>,
     pub(super) settings_height: f32,
-    pub(super) media_height: f32,
+    pub(in crate::apps) media_height: f32,
     pub(super) media_radius: f32,
     pub(super) media_glass: bool,
     pub(super) progress_height: f32,

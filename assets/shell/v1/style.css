@@ -2,6 +2,7 @@
   --dock-radius: 30px;
   --dock-gap: 14px;
   --dock-zoom: 26%;
+  --dock-lift: 10px;
   --dock-opacity: 44%;
 
   --panel-opacity: 52%;
@@ -10,11 +11,13 @@
   --window-controls: symbols;
   --window-side: right;
 
+  --desktop-panel-motion: flow;
+  --desktop-panel-duration: 360ms;
   --launcher-width: 836px;
   --launcher-columns: 6;
   --launcher-icon: 54px;
-  --launcher-radius: 32px;
-  --launcher-opacity: 78%;
+  --launcher-radius: 38px;
+  --launcher-opacity: 69%;
 
   --glass-depth: 86%;
   --glass-tilt: 78%;
@@ -50,7 +53,10 @@
   --phone-panel-duration: 320ms;
   --phone-panel-radius: 32px;
   --phone-panel-gap: 14px;
-  --phone-panel-opacity: 51%;
+  --phone-panel-opacity: 46%;
+  --phone-panel-motion: flow;
+  --phone-control-opacity: 52%;
+  --phone-control-radius: 46px;
   --phone-columns: 4;
   --phone-icon: 76px;
   --phone-dock-radius: 46px;
@@ -62,8 +68,9 @@
   --center-edit-radius: 24px;
   --center-edit-opacity: 86%;
   --center-width: 416px;
-  --center-radius: 28px;
-  --center-opacity: 92%;
+  --center-radius: 36px;
+  --center-opacity: 77%;
+  --center-tile-opacity: 52%;
   --toast-width: 364px;
   --phone-alerts: compact;
 

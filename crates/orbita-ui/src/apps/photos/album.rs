@@ -10,9 +10,10 @@ use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
 
 const VIDEOS: &str = "/home/user/Видео";
 pub(super) const PICTURES: &str = "/home/user/Изображения";
-const PLACES: [&str; 5] = [
+const PLACES: [&str; 6] = [
     PICTURES,
     VIDEOS,
+    "/home/user/Музыка",
     "/home/user/Рабочий стол",
     "/home/user/Загрузки",
     "/home/user",
@@ -27,6 +28,7 @@ pub(super) enum Scope {
     All,
     Photos,
     Videos,
+    Audio,
     Stars,
     Album(String),
 }
@@ -54,6 +56,15 @@ impl Entry {
         self.path.rsplit('/').next().unwrap_or("")
     }
 
+    pub fn audio(&self) -> bool {
+        self.stock.is_none()
+            && self
+                .path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| video::audio_extension(ext))
+    }
+
+    /// The native transport opens all moving pictures and recordings.
     pub fn movie(&self) -> bool {
         self.stock.is_none() && video_file(&self.path)
     }
@@ -88,6 +99,7 @@ pub(super) struct Album {
     pub visible: Vec<usize>,
     pub grid: Vec<usize>,
     pub counts: [usize; 3],
+    pub audio_count: usize,
     pub catalog: Collections,
     pub scope: Scope,
     pub sort: Sort,
@@ -217,6 +229,7 @@ impl Album {
         };
         let scope = match path.as_deref() {
             Some("orbita:photos/videos") => Scope::Videos,
+            Some("orbita:photos/audio") => Scope::Audio,
             Some("orbita:photos/starred") => Scope::Stars,
             Some("orbita:photos/pictures") => Scope::Photos,
             _ => Scope::All,
@@ -226,6 +239,7 @@ impl Album {
             visible: Vec::new(),
             grid: Vec::new(),
             counts: [0; 3],
+            audio_count: 0,
             index,
             folder,
             filtered: false,
@@ -248,14 +262,20 @@ impl Album {
         };
         self.grid.clear();
         self.counts = [0; 3];
+        self.audio_count = 0;
         let query = self.query.trim().to_lowercase();
         for (id, e) in self.entries.iter().enumerate() {
-            self.counts[usize::from(e.movie())] += 1;
+            if e.audio() {
+                self.audio_count += 1;
+            } else {
+                self.counts[usize::from(e.movie())] += 1;
+            }
             self.counts[2] += usize::from(self.starred(id));
             let matched = match self.scope {
                 Scope::All => true,
                 Scope::Photos => !e.movie(),
-                Scope::Videos => e.movie(),
+                Scope::Videos => e.movie() && !e.audio(),
+                Scope::Audio => e.audio(),
                 Scope::Stars => self.starred(id),
                 Scope::Album(_) => album.is_some_and(|set| set.contains(&e.path)),
             };
@@ -268,7 +288,10 @@ impl Album {
             Sort::Name => self
                 .grid
                 .sort_by_cached_key(|&i| self.entries[i].name().to_lowercase()),
-            Sort::VideosFirst => self.grid.sort_by_key(|&i| !self.entries[i].movie()),
+            Sort::VideosFirst => self.grid.sort_by_key(|&i| {
+                let e = &self.entries[i];
+                !e.movie() || e.audio()
+            }),
         }
         self.visible.clear();
         self.visible.extend(

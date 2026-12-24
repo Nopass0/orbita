@@ -70,6 +70,17 @@ impl Compiler<'_> {
                     }
                     Op::Label(a()?, name)
                 }
+                0x1f => {
+                    let target = *self.types.get(usize::from(take()?)).ok_or(Bad)?;
+                    Op::Cast(
+                        a()?,
+                        if target == VIEW {
+                            None
+                        } else {
+                            Some(Node::from_class(target)?)
+                        },
+                    )
+                }
                 0x22 => Op::New(
                     a()?,
                     Node::from_class(self.types.get(usize::from(take()?)).ok_or(Bad)?)?,
@@ -135,6 +146,7 @@ impl Compiler<'_> {
                         args,
                     }
                 }
+                0x7b => Op::Neg(x()?, y()?),
                 0x90..=0x9a => {
                     let pair = take()?;
                     Op::Math {

@@ -35,6 +35,10 @@ pub(crate) struct Design {
     pub(super) range: f64,
     pub(super) travel: f32,
     pub(super) dim: f32,
+    pub(super) waveform: bool,
+    pub(super) audio_width: f32,
+    pub(super) bars: usize,
+    pub(super) tint: f32,
 }
 
 impl Design {
@@ -86,6 +90,23 @@ impl Design {
             } else {
                 16.
             },
+            waveform: !style.has("--audio-waveform")
+                || style.choice("--audio-waveform", &["on", "off"])? == 0,
+            audio_width: if style.has("--audio-width") {
+                style.px("--audio-width", 180, 760)?
+            } else {
+                472.
+            },
+            bars: if style.has("--audio-bars") {
+                style.count("--audio-bars", 8, 80)?
+            } else {
+                48
+            },
+            tint: if style.has("--audio-tint") {
+                style.percent("--audio-tint", 0, 45)?
+            } else {
+                0.34
+            },
             dim: if style.has("--phone-dim") {
                 style.percent("--phone-dim", 0, 60)?
             } else {
@@ -111,6 +132,7 @@ mod tests {
             .filter(|l| {
                 ![
                     "--gesture-",
+                    "--audio-",
                     "--bar-slide:",
                     "--phone-header:",
                     "--controls-glass:",
@@ -123,6 +145,11 @@ mod tests {
             .join("\n");
         let markup = HTML.replace("<button data-action=\"library\"></button>", "");
         let old = Design::parse(&markup, &legacy).unwrap();
+        assert_eq!(old.bars, 48);
+        assert!(old.waveform);
+        assert!(
+            Design::parse(HTML, &CSS.replace("--audio-bars: 48;", "--audio-bars: 81;")).is_err()
+        );
         assert!(!old.header && old.gesture && !old.tools.contains(7));
         let style = CSS
             .replace("--controls-glass: on", "--controls-glass: off")

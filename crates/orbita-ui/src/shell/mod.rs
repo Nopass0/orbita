@@ -684,6 +684,7 @@ impl Desktop {
                     browser.cancel(self.sys.as_mut());
                 }
                 if let App::Video(video) = &mut w.app { video.suspend(true); }
+                if let App::Terminal(terminal) = &mut w.app { terminal.cancel_programs(); }
                 self.audio.video(win_key(id, 0), None);
                 w.closing = true;
                 let cur = self.ui.anims.get(win_key(id, 1), now).unwrap_or(1.0);
@@ -700,10 +701,11 @@ impl Desktop {
         let now = self.ui.now;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             w.minimized = min;
+            let audible = matches!(&w.app, App::Video(video) if video.standalone() && !w.closing);
             if let App::Video(video) = &mut w.app {
-                video.suspend(min || w.closing);
+                video.suspend((min && !audible) || w.closing);
             }
-            if min {
+            if min && !audible {
                 if let App::Browser(browser) = &mut w.app { browser.freeze_media(); }
                 self.audio.video(win_key(id, 0), None);
             }
@@ -868,7 +870,7 @@ impl Desktop {
 
     /// Применяет тему/акцент из настроек к UI.
     fn apply_settings(&mut self, now: f64) {
-        let target = tokens::Theme::for_mode(self.settings.mode).with_accent(self.settings.accent);
+        let target = self.palette.target(self.settings.mode, self.settings.accent);
         self.ui.theme = self.palette.sample(target, now, self.settings.look.animations);
         if self.ui.theme != target { self.ui.anims.mark_active(); }
         self.ui.look = self.settings.look;
@@ -1120,7 +1122,11 @@ impl Desktop {
                     if self.settings.mixer.pcm && self.windows.iter().any(|w| {
                         !w.closing && !w.minimized && win_key(w.id, 0) == owner
                             && ((self.phone.is_none() && self.ui.fullscreen.is_none()) || self.focused == Some(w.id))
-                            && matches!((&w.app, web), (App::Browser(_), true) | (App::Video(_), false))
+                            && match (&w.app, web) {
+                                (App::Browser(_), true) => true,
+                                (App::Video(video), false) => !video.standalone(),
+                                _ => false,
+                            }
                     }) {
                         self.audio.video(owner, track);
                     } else if let Some(track) = track {

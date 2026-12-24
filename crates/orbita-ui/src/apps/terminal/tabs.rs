@@ -54,6 +54,7 @@ impl TerminalApp {
 
     pub(super) fn close_session(&mut self, cx: &mut AppCx, i: usize) {
         if self.sessions.len() == 1 {
+            self.cancel_programs();
             cx.requests.push(Request::CloseSelf);
             return;
         }

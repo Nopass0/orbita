@@ -1,5 +1,99 @@
 # Галерея Orbita OS
 
+<a id="dec24-prism"></a>
+
+## 24 декабря 2026 года · Интерактивное стекло, музыка и видео
+
+| Рабочий стол | Меню и поиск | Список после жеста |
+| --- | --- | --- |
+| ![Рабочий стол](media/orbita-dec24-prism-venus-desktop.webp) | ![Меню и поиск](media/orbita-dec24-prism-venus-launcher.webp) | ![Список после жеста](media/orbita-dec24-prism-venus-list.webp) |
+
+QEMU x86-64, 1280×800, масштаб 1. Снимки окна SDL на отдельном X-сервере. В `scripts/qemu-venus.py --cold --launcher` отключён дисковый кэш Mesa. Пока очередь Vulkan занята, VirGL выводит рабочий стол. В этом прогоне Mesa llvmpipe вернул 65 536 из 65 536 контрольных пикселей без расхождений. После прогрева работает Vulkan/Venus с выводом через VirtIO. В центральной выборке после жеста изменилось 56,1 % точек, при возврате в сетку расхождений не было. Проверка заканчивается сохранением `venus.txt` в OrbitaFS из терминала. Скорость аппаратных GPU здесь не измерялась.
+
+| Индикатор скрыт | Захват жеста | Возврат из приложения | Отмена жеста |
+| --- | --- | --- | --- |
+| ![Индикатор скрыт](media/orbita-dec24-prism-home.webp) | ![Захват жеста](media/orbita-dec24-prism-handle.webp) | ![Возврат из приложения](media/orbita-dec24-prism-lift.webp) | ![Отмена жеста](media/orbita-dec24-prism-lift-reversed.webp) |
+
+| Начало жеста | Продолжение жеста | Центр управления | Смена темы |
+| --- | --- | --- | --- |
+| ![Начало жеста](media/orbita-dec24-prism-pull-30.webp) | ![Продолжение жеста](media/orbita-dec24-prism-pull-65.webp) | ![Центр управления](media/orbita-dec24-prism-controls.webp) | ![Смена темы](media/orbita-dec24-prism-controls-light.webp) |
+
+| Настройка кнопок | После перезагрузки | Терминал в режиме разработчика |
+| --- | --- | --- |
+| ![Настройка кнопок](media/orbita-dec24-prism-editor.webp) | ![После перезагрузки](media/orbita-dec24-prism-reboot-panel.webp) | ![Терминал в режиме разработчика](media/orbita-dec24-prism-terminal.webp) |
+
+Телефон UEFI x86-64, 480×1040, VirtIO 2D, программный рендерер, масштаб 1. В `scripts/qemu-mobile.py` отсутствуют батарея и модем. Строка состояния в этом случае содержит часы и кнопку настроек. Сценарий удерживает шторку в двух положениях, меняет яркость и тему, тянет окно вверх и отменяет возврат домой. В `scripts/qemu-center.py` изменения применяются, сохраняются и сбрасываются.
+
+| Поворот по датчику | Нагрузка |
+| --- | --- |
+| ![Поворот по датчику](media/orbita-dec24-prism-right.webp) | ![Нагрузка](media/orbita-dec24-prism-side-activity.webp) |
+
+| Сотовая сеть | Авиарежим |
+| --- | --- |
+| ![Сотовая сеть](media/orbita-dec24-prism-side-controls.webp) | ![Авиарежим](media/orbita-dec24-prism-side-flight.webp) |
+
+Для `scripts/qemu-sensors.py` включены виртуальные датчики, модем и батарея. Здесь кадры повёрнуты в логическую ориентацию 1040×480 без масштабирования. Уровень сигнала и оператор поступают с виртуального модема. Действия и доступность сети проверяются после поворота.
+
+| Медиатека | Плеер на ПК |
+| --- | --- |
+| ![Медиатека](media/orbita-dec24-prism-pc-audio-library.webp) | ![Плеер на ПК](media/orbita-dec24-prism-pc-audio-playing.webp) |
+
+| Музыкальные записи | Открытая запись | Управление воспроизведением | Другой трек |
+| --- | --- | --- | --- |
+| ![Музыкальные записи](media/orbita-dec24-prism-audio-library.webp) | ![Открытая запись](media/orbita-dec24-prism-audio-playing.webp) | ![Управление воспроизведением](media/orbita-dec24-prism-audio-controls.webp) | ![Другой трек](media/orbita-dec24-prism-audio-second.webp) |
+
+В `scripts/qemu-audio.py` выход AC97 записывается в тестовый WAV. Сценарий измеряет активные интервалы, проверяет тишину при паузе и закрытии плеера и возобновление воспроизведения после возвращения на домашний экран. На ПК используется GOP 1920×1080, на телефоне VirtIO 2D 480×1040, масштаб 1.
+
+| Plyr в настольном браузере | После перемотки |
+| --- | --- |
+| ![Plyr в настольном браузере](media/orbita-dec24-prism-pc-player-ready.webp) | ![После перемотки](media/orbita-dec24-prism-pc-player-seek.webp) |
+
+| Plyr на телефоне | Возврат в портретный режим |
+| --- | --- |
+| ![Plyr на телефоне](media/orbita-dec24-prism-phone-player-ready.webp) | ![Возврат в портретный режим](media/orbita-dec24-prism-phone-player-restored.webp) |
+
+| Переход к выбранному кадру | Завершение воспроизведения |
+| --- | --- |
+| ![Переход к выбранному кадру](media/orbita-dec24-prism-phone-player-seek-logical.webp) | ![Завершение воспроизведения](media/orbita-dec24-prism-phone-player-ended-logical.webp) |
+
+В `scripts/qemu-web-player.py` версия Plyr 3.8.3 управляет воспроизведением из JavaScript. Локальный HTTP-стенд отдаёт страницу и файл. Кадры сверяются с декодированием FFmpeg. Растровые размеры и масштаб те же, горизонтальные мобильные кадры показаны в ориентации пользователя. Это проверка открытого веб-плеера на конкретном видео. Работу YouTube она не подтверждает.
+
+| Состав APK | Вычисление 6 × 7 | Обработка деления на ноль |
+| --- | --- | --- |
+| ![Состав APK](media/orbita-dec24-prism-review.webp) | ![Вычисление 6 × 7](media/orbita-dec24-prism-integer-result.webp) | ![Обработка деления на ноль](media/orbita-dec24-prism-integer-division.webp) |
+
+| W64DevKit | JSON из make2compdb.exe |
+| --- | --- |
+| ![W64DevKit](media/orbita-dec24-prism-windows-version.webp) | ![JSON из make2compdb.exe](media/orbita-dec24-prism-windows-output.webp) |
+
+| Версия gunzip | Распакованный текст |
+| --- | --- |
+| ![Версия gunzip](media/orbita-dec24-prism-debian-version.webp) | ![Распакованный текст](media/orbita-dec24-prism-debian-output.webp) |
+
+Сценарии `scripts/qemu-android.py` и `scripts/qemu-compat-upstream.py`. APK Integer использует небольшой набор Android API и DEX в режиме интерпретации. Подпись тестового APK проверяется на хосте. В гостевой ОС проверка подписи ещё не реализована. На ПК проверены две консольные утилиты в заданных режимах. Подробности и ограничения собраны в [описании APK](apk.md) и [отчёте совместимости](compatibility-progress.md).
+
+<a id="dec24-prism-tools"></a>
+
+## 24 декабря 2026 года · Настройка стекла и действия приложений
+
+| Стеклянные значки | Жест переключения | Выбор оттенка | После перезагрузки |
+| --- | --- | --- | --- |
+| ![Стеклянные значки](media/orbita-dec24-prism-glass.webp) | ![Жест переключения](media/orbita-dec24-prism-tone-contact.webp) | ![Выбор оттенка](media/orbita-dec24-prism-violet.webp) | ![После перезагрузки](media/orbita-dec24-prism-reboot.webp) |
+
+`scripts/qemu-personalize.py` проверяет управление прозрачностью, цветом и размером значков. После перезагрузки с тем же виртуальным диском считаны тёмный тон, оттенок 311°, насыщенность 71%, сила стекла 68% и размер 86%.
+
+| USB-метрики включены | Отключён виртуальный кабель |
+| --- | --- |
+| ![USB-метрики включены](media/orbita-dec24-prism-usb-connected.webp) | ![Отключён виртуальный кабель](media/orbita-dec24-prism-usb-unplugged.webp) |
+
+`scripts/qemu-usb-debug.py` проверяет включение режима разработчика, подключение и отключение виртуального порта, прекращение передачи после выключения отладки и новый сеанс после перезапуска. На телефоне x86-64 UEFI разрешение 480×1040, программный вывод через VirtIO 2D, масштаб 1.
+
+| Открытие папки с рабочего стола | Калькулятор из APK на ПК |
+| --- | --- |
+| ![Открытие папки с рабочего стола](media/orbita-dec24-prism-pc-opened.webp) | ![Калькулятор из APK на ПК](media/orbita-dec24-prism-pc-integer-result.webp) |
+
+На ПК x86-64 UEFI используется GOP 1920×1080, программная отрисовка, масштаб 1. В первой проверке выполнен двойной щелчок по «Документам». Пример APK на ПК развёрнут по F11, после нажатий 6, ×, 7, = получено 42.
+
 <a id="dec24-sensors"></a>
 
 ## 24 декабря 2026 года · Свет, наклон и поворот телефона

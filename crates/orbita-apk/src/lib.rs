@@ -11,8 +11,10 @@ extern crate alloc;
 mod activity;
 mod dex;
 mod manifest;
+mod resources;
 #[cfg(feature = "storage")]
 pub mod storage;
+mod xml;
 
 pub use activity::{Activity, View, Widget};
 
@@ -53,6 +55,8 @@ pub enum Error {
     Integrity,
     /// Missing or malformed binary Android manifest.
     Manifest,
+    /// Invalid or unsupported Android string or layout resource.
+    Resources,
     /// No supported MAIN and LAUNCHER activity.
     Launcher,
     /// More than one DEX or no main executable DEX.
@@ -104,6 +108,10 @@ impl Error {
             Self::Manifest => (
                 "Проверьте AndroidManifest.xml",
                 "Invalid AndroidManifest.xml",
+            ),
+            Self::Resources => (
+                "Неподдерживаемый ресурс или макет Android",
+                "Invalid or unsupported Android resource or layout",
             ),
             Self::Launcher => (
                 "Нет доступной Activity для запуска",
@@ -175,7 +183,7 @@ fn segment(s: &str) -> bool {
 pub struct Info {
     /// Manifest package identifier.
     pub id: String,
-    /// Literal application label or the package name for resource labels.
+    /// Literal or local default string label. The package ID is the fallback.
     pub label: String,
     /// Version name when present as a literal.
     pub version: String,
@@ -198,16 +206,31 @@ pub struct Info {
 }
 
 impl Info {
-    /// Read only the bounded ZIP directory and binary manifest.
+    /// Read bounded metadata and, when referenced, a default label resource.
     pub fn inspect(bytes: &[u8]) -> Result<Self> {
-        Self::read(&Archive::open(bytes)?)
+        let zip = Archive::open(bytes)?;
+        let (mut info, label) = Self::read(&zip)?;
+        if let Some(id) = label
+            && let Ok(res) = resources::Resources::read(&zip, &info.id)
+        {
+            info.resolve_label(id, &res);
+        }
+        Ok(info)
     }
 
-    fn read(zip: &Archive<'_>) -> Result<Self> {
+    fn resolve_label(&mut self, id: u32, res: &resources::Resources) {
+        if let Ok(label) = res.reference(id).and_then(|index| res.text(index))
+            && xml::visible(label, 96)
+        {
+            self.label = String::from(label);
+        }
+    }
+
+    fn read(zip: &Archive<'_>) -> Result<(Self, Option<u32>)> {
         let raw = zip
             .extract("AndroidManifest.xml", 256 * 1024)?
             .ok_or(Error::Manifest)?;
-        let mut info = manifest::read(&raw)?;
+        let (mut info, label) = manifest::read(&raw)?;
         for name in zip.names() {
             if let Some(index) = name
                 .strip_prefix("classes")
@@ -231,7 +254,7 @@ impl Info {
                 info.abis.push(String::from(abi));
             }
         }
-        Ok(info)
+        Ok((info, label))
     }
 
     fn load(&self, zip: &Archive<'_>) -> Result<dex::Program> {
@@ -270,8 +293,15 @@ impl Package {
     /// Inspect the same immutable bytes across attempts to queue a worker.
     pub fn inspect_snapshot(bytes: Arc<Vec<u8>>) -> Result<Self> {
         let zip = Archive::open(&bytes)?;
-        let info = Info::read(&zip)?;
-        let program = info.load(&zip);
+        let (mut info, label) = Info::read(&zip)?;
+        let resources = resources::Resources::read(&zip, &info.id);
+        if let (Some(id), Ok(res)) = (label, &resources) {
+            info.resolve_label(id, res);
+        }
+        let program = info.load(&zip).and_then(|mut p| {
+            p.resources = resources?;
+            Ok(p)
+        });
         Ok(Self {
             bytes,
             info,

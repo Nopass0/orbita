@@ -2,6 +2,7 @@
 //! without any assembler or encoder. Unsupported operations stop the task.
 mod arithmetic;
 mod registers;
+mod vector;
 
 use super::{
     Cancellation, Error, Output, Platform, Result,
@@ -18,6 +19,7 @@ use registers::{AX, BP, CX, DI, DX, Flags, Part, SI, SP, signed};
 
 struct Cpu {
     regs: [u64; 16],
+    xmm: [[u8; 16]; 16],
     ip: u64,
     flags: Flags,
     platform: Platform,
@@ -35,6 +37,9 @@ impl Cpu {
             Platform::Linux => regs[SP] = mem.linux(plan.entry, argv)?,
             Platform::Windows => {
                 (regs[SP], console.narrow, console.unicode) = mem.windows(argv)?;
+                if plan.imports.iter().any(|(_, a)| matches!(a, Api::ArgvW)) {
+                    console.prepare_argv(argv);
+                }
                 if plan
                     .imports
                     .iter()
@@ -46,6 +51,7 @@ impl Cpu {
         }
         Ok(Self {
             regs,
+            xmm: [[0; 16]; 16],
             ip: plan.entry,
             platform: plan.platform,
             imports: plan.imports,
@@ -129,11 +135,13 @@ impl Cpu {
         if Self::width(i, 0)? != 8 {
             return Err(Unsupported);
         }
-        // A direct call via the import slot or a jump from a linker thunk
-        // selects an internal operation. No target address is rewritten.
-        if self.platform == Platform::Windows && i.op0_kind() == OpKind::Memory {
-            let slot = self.addr(i)?;
-            if let Some(&(_, api)) = self.imports.iter().find(|&&(addr, _)| addr == slot) {
+        let to = self.read(i, 0)?;
+        // A register or IAT slot contains an opaque per-image index.
+        // An unknown token is never dispatched to a native function.
+        if self.platform == Platform::Windows {
+            if let Some(&(_, api)) =
+                super::memory::import_index(to).and_then(|index| self.imports.get(index))
+            {
                 if is_call {
                     self.push(self.ip)?
                 }
@@ -151,7 +159,6 @@ impl Cpu {
                 };
             }
         }
-        let to = self.read(i, 0)?;
         if is_call {
             self.push(self.ip)?
         }
@@ -251,6 +258,7 @@ impl Cpu {
         }
         match op {
             Cld => {}
+            Movaps | Movups | Xorps => self.vector(&i)?,
             Cdqe => self.regs[AX] = signed(self.regs[AX], 4),
             Cdq => self.regs[DX] = u64::from(((self.regs[AX] as i32) >> 31) as u32),
             Cqo => self.regs[DX] = ((self.regs[AX] as i64) >> 63) as u64,

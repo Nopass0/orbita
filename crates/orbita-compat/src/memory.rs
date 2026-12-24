@@ -1,13 +1,23 @@
 //! Private virtual ranges stored as Rust vectors. Virtual addresses never
 //! refer to host memory. Writes cannot target code or read-only data.
+mod sparse;
 use super::{Error, Result, image::Plan};
 use Error::Address as Invalid;
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 
 pub(super) const STACK_BASE: u64 = 0x7fff_ff00_0000;
 pub(super) const STACK_TOP: u64 = STACK_BASE + 128 * 1024;
 pub(super) const HEAP_BASE: u64 = STACK_BASE - 256 * 1024;
 const PAGE: u64 = 4096;
+pub(super) const IMAGE_END: u64 = sparse::BASE;
+const IMPORT_BASE: u64 = STACK_TOP + 65536;
+
+// Tokens index the reviewed import list inside this one interpreter.
+// They are outside every readable, writable and executable range.
+pub(super) fn import_index(token: u64) -> Option<usize> {
+    let offset = token.checked_sub(IMPORT_BASE)?;
+    (offset % 8 == 0).then_some((offset / 8) as usize)
+}
 
 struct Region {
     base: u64,
@@ -48,6 +58,7 @@ impl Region {
 pub(super) struct Memory {
     regions: Vec<Region>,
     heap_next: u64,
+    sparse: sparse::Sparse,
 }
 impl Memory {
     pub fn new(plan: &Plan<'_>) -> Result<Self> {
@@ -63,10 +74,28 @@ impl Memory {
             false,
         )?);
         regions.sort_unstable_by_key(|r| r.base);
-        Ok(Self {
+        let mut mem = Self {
             regions,
             heap_next: HEAP_BASE,
-        })
+            sparse: sparse::Sparse::default(),
+        };
+        // Like an IAT, a slot can be loaded into a register before a call.
+        // Only the guest's copied non-code data are initialized here.
+        for (id, (slot, _)) in plan.imports.iter().enumerate() {
+            let index = mem.index(*slot)?;
+            let region = &mut mem.regions[index];
+            if region.executable {
+                return Err(Error::Layout);
+            }
+            let range = region.offset(*slot, 8)?;
+            let token = IMPORT_BASE + id as u64 * 8;
+            region.data[range].copy_from_slice(&token.to_le_bytes());
+        }
+        Ok(mem)
+    }
+
+    pub fn virtual_alloc(&mut self, length: u64) -> Result<u64> {
+        self.sparse.reserve(length)
     }
 
     // Only zero-filled, private, non-executable storage. The cumulative
@@ -74,7 +103,7 @@ impl Memory {
     pub fn allocate(&mut self, length: u64) -> Result<u64> {
         let base = self.heap_next;
         let size = length.checked_add(PAGE - 1).ok_or(Error::Limit)? & !(PAGE - 1);
-        if size == 0 || size > STACK_BASE - base {
+        if size == 0 || size > STACK_BASE - base - self.sparse.committed() {
             return Err(Error::Limit);
         }
         let r = Region::new(base, size as usize, &[], true, false)?;
@@ -123,6 +152,30 @@ impl Memory {
         let r = &self.regions[self.index(address)?];
         Ok(&r.data[r.offset(address, n)?])
     }
+    // Integer and vector instructions never allocate on a read, even if a
+    // value spans two sparse pages.
+    pub fn load(&self, address: u64, dst: &mut [u8]) -> Result<()> {
+        if (sparse::BASE..HEAP_BASE).contains(&address) {
+            self.sparse.load(address, dst)
+        } else {
+            dst.copy_from_slice(self.read(address, dst.len())?);
+            Ok(())
+        }
+    }
+    pub fn console_bytes(&self, address: u64, n: usize) -> Result<Cow<'_, [u8]>> {
+        if n > 2 * super::MAX_OUTPUT {
+            return Err(Error::Limit);
+        }
+        if !(sparse::BASE..HEAP_BASE).contains(&address) {
+            return self.read(address, n).map(Cow::Borrowed);
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(n).map_err(|_| Error::Limit)?;
+        bytes.resize(n, 0);
+        self.sparse.load(address, &mut bytes)?;
+        Ok(Cow::Owned(bytes))
+    }
+
     // Read a C byte string without crossing a region. Bounded strncmp
     // may stop before a terminator, all other reads must find one.
     pub fn text(&self, address: u64, max: usize, bounded: bool) -> Result<&[u8]> {
@@ -142,6 +195,11 @@ impl Memory {
     }
 
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        if (sparse::BASE..HEAP_BASE).contains(&address) {
+            return self
+                .sparse
+                .store(address, bytes, STACK_BASE - self.heap_next);
+        }
         let i = self.index(address)?;
         let r = &mut self.regions[i];
         if !r.writable {
@@ -153,9 +211,7 @@ impl Memory {
     }
     pub fn number(&self, address: u64, width: usize) -> Result<u64> {
         let mut raw = [0u8; 8];
-        raw.get_mut(..width)
-            .ok_or(Invalid)?
-            .copy_from_slice(self.read(address, width)?);
+        self.load(address, raw.get_mut(..width).ok_or(Invalid)?)?;
         Ok(u64::from_le_bytes(raw))
     }
     pub fn store(&mut self, address: u64, width: usize, value: u64) -> Result<()> {
@@ -234,7 +290,7 @@ impl Memory {
     }
 }
 
-fn windows_line(argv: &[String]) -> String {
+pub(super) fn windows_line(argv: &[String]) -> String {
     let mut out = String::new();
     for s in argv {
         if !out.is_empty() {

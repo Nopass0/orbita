@@ -5,6 +5,7 @@
 mod integrity;
 mod origin;
 mod pictures;
+mod sources;
 mod stream;
 mod vector;
 use super::css::Viewport;
@@ -77,6 +78,33 @@ impl Preview {
             && (mime == "video/webm" || suggested == "webm")
         {
             ("webm", true)
+        } else if data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+            && (mime == "audio/webm" || suggested == "weba")
+        {
+            ("weba", true)
+        } else if data.starts_with(b"RIFF")
+            && data.get(8..12) == Some(b"WAVE")
+            && (matches!(mime, "audio/wav" | "audio/x-wav" | "audio/wave") || suggested == "wav")
+        {
+            ("wav", true)
+        } else if data.starts_with(b"OggS")
+            && (matches!(mime, "audio/ogg" | "audio/opus") || matches!(suggested, "ogg" | "opus"))
+        {
+            ("opus", true)
+        } else if data.get(4..8) == Some(b"ftyp")
+            && (matches!(mime, "audio/mp4" | "audio/x-m4a") || suggested == "m4a")
+        {
+            ("m4a", true)
+        } else if data.first() == Some(&0xff)
+            && data.get(1).is_some_and(|n| n & 0xf7 == 0xf1)
+            && (matches!(mime, "audio/aac" | "audio/aacp") || suggested == "aac")
+        {
+            ("aac", true)
+        } else if (data.starts_with(b"ID3")
+            || data.first() == Some(&0xff) && data.get(1).is_some_and(|n| n & 0xe6 == 0xe2))
+            && (matches!(mime, "audio/mpeg" | "audio/mp3") || suggested == "mp3")
+        {
+            ("mp3", true)
         } else if data.starts_with(b"#EXTM3U")
             && (matches!(
                 mime,
@@ -261,6 +289,9 @@ pub(super) struct Resources {
     decode: Option<Decode>,
     playlist: Option<Playlist>,
     seen: BTreeMap<(Role, u32), String>,
+    // Policy refusals have no network request or canonical URL. Remember
+    // them by source so an error listener cannot form a redraw/error loop.
+    denied: BTreeMap<(Role, u32), String>,
     pub surfaces: BTreeMap<u32, Surface>,
     pub scripts: BTreeMap<u32, (String, String)>,
     // At most one suspended import per realm. The outer option denotes a
@@ -338,19 +369,10 @@ fn candidate<'a>(
         "script" if p.scripts && initial && n.script() => Role::Script,
         "img" if p.images => return Some((Role::Image, pictures::url(t, i, view)?)),
         "svg" if p.images => return Some((Role::Image, inline.get(&n.key)?)),
-        "video" if p.images => Role::Movie,
+        "video" | "audio" if p.images => return Some((Role::Movie, sources::url(t, i, view)?)),
         _ => return None,
     };
-    let url = n.attr("src").or_else(|| {
-        if role == Role::Movie {
-            t.children(i)
-                .map(|i| &t.nodes[i])
-                .find(|v| v.tag == "source")
-                .and_then(|s| s.attr("src"))
-        } else {
-            None
-        }
-    })?;
+    let url = n.attr("src")?;
     (!url.is_empty()).then_some((role, url))
 }
 
@@ -365,12 +387,21 @@ impl Resources {
         if media.video && bytes.len() > MAX_VIDEO {
             return Err(super::Problem::Binary);
         }
-        let element = if media.video {
+        let audio = crate::apps::video::audio_extension(media.extension);
+        let element = if audio {
+            "<audio controls></audio>"
+        } else if media.video {
             "<video controls></video>"
         } else {
             "<img>"
         };
-        let class = if media.video { "movie" } else { "picture" };
+        let class = if audio {
+            "recording"
+        } else if media.video {
+            "movie"
+        } else {
+            "picture"
+        };
         let mut doc = Document::html(
             &alloc::format!("<style>{CSS}</style><body class={class}>{element}</body>"),
             true,
@@ -379,7 +410,7 @@ impl Resources {
             .tree
             .nodes
             .iter()
-            .find(|n| matches!(n.tag.as_str(), "img" | "video"))
+            .find(|n| matches!(n.tag.as_str(), "img" | "video" | "audio"))
             .ok_or(super::Problem::Invalid)?
             .key;
         self.scanned = true;
@@ -429,8 +460,8 @@ impl Resources {
             doc.invalidate_media();
         }
         let current = |request: &Request| {
-            request.role != Role::Image
-                || self.seen.get(&(Role::Image, request.key)) == Some(&request.url)
+            !matches!(request.role, Role::Image | Role::Movie | Role::Part)
+                || self.seen.get(&(request.role, request.key)) == Some(&request.url)
         };
         self.loading.retain(|pending| {
             if current(&pending.request) {
@@ -499,10 +530,23 @@ impl Resources {
             }
             self.scripts
                 .retain(|&key, _| self.seen.contains_key(&(Role::Script, key)));
+            self.denied.retain(|&(role, key), value| {
+                doc.tree
+                    .index(key)
+                    .and_then(|i| candidate(&doc.tree, i, prefs, false, view, &inline))
+                    .is_some_and(|(next_role, next)| role == next_role && value == next)
+            });
             self.images.retain(|event| {
-                self.seen
-                    .get(&(Role::Image, event.target))
-                    .is_some_and(|url| event.value.as_ref().is_none_or(|s| s == url))
+                let role = if event.kind == "mediaerror" {
+                    Role::Movie
+                } else {
+                    Role::Image
+                };
+                self.denied.contains_key(&(role, event.target))
+                    || self
+                        .seen
+                        .get(&(role, event.target))
+                        .is_some_and(|url| event.value.as_ref().is_none_or(|s| s == url))
             });
             self.surfaces.retain(|&key, surface| {
                 let role = match surface {
@@ -517,7 +561,9 @@ impl Resources {
         }
         for i in 0..doc.tree.nodes.len() {
             let node = &doc.tree.nodes[i];
-            self.responsive |= node.tag == "svg" || pictures::responsive(&doc.tree, i);
+            self.responsive |= node.tag == "svg"
+                || pictures::responsive(&doc.tree, i)
+                || sources::responsive(&doc.tree, i);
             let Some((role, value)) = candidate(&doc.tree, i, prefs, initial, view, &inline) else {
                 continue;
             };
@@ -545,9 +591,32 @@ impl Resources {
                 Destination::resolve(page, value, role, external)
             };
             let Some(Destination { url, anonymous }) = destination else {
+                if matches!(role, Role::Image | Role::Movie)
+                    && value.len() <= location::LIMIT
+                    && self.denied.len() < REQUESTS
+                {
+                    if self.denied.contains_key(&(role, key)) {
+                        continue;
+                    }
+                    self.denied.insert((role, key), String::from(value));
+                    if self.images.len() < REQUESTS {
+                        self.images.push_back(super::script::Event {
+                            kind: if role == Role::Image {
+                                "image"
+                            } else {
+                                "mediaerror"
+                            },
+                            target: key,
+                            ..Default::default()
+                        });
+                    }
+                }
                 self.failures += 1;
                 continue;
             };
+            if self.denied.remove(&(role, key)).is_some() {
+                self.images.retain(|event| event.target != key);
+            }
             let integrity = if matches!(role, Role::Sheet | Role::Script) {
                 let Ok(integrity) = Integrity::parse(node.get("integrity")) else {
                     self.failures += 1;
@@ -686,6 +755,7 @@ impl Resources {
         if !prefs.images {
             self.freeze();
             self.surfaces.clear();
+            self.denied.clear();
             self.decode = None;
             self.playlist = None;
         }
@@ -703,6 +773,7 @@ impl Resources {
         self.queue.clear();
         self.verifying.clear();
         self.images.clear();
+        self.denied.clear();
         self.decode = None;
         if let Some(stream) = self.playlist.take() {
             self.surfaces.remove(&stream.key);
@@ -712,6 +783,16 @@ impl Resources {
         self.imported = None;
         self.replies.clear();
         self.cancelled = true;
+    }
+
+    pub fn loaded_movie(&self) -> Option<(u32, &str, &Embedded)> {
+        self.surfaces.iter().find_map(|(&key, surface)| {
+            let Surface::Movie(player) = surface else {
+                return None;
+            };
+            let url = self.seen.get(&(Role::Movie, key))?;
+            Some((key, url.as_str(), player.as_ref()))
+        })
     }
 
     fn image_event(&mut self, request: &Request, dimensions: (usize, usize)) {
@@ -732,6 +813,18 @@ impl Resources {
     fn failed(&mut self, req: Request) {
         if req.role == Role::Image {
             self.image_event(&req, (0, 0));
+        }
+        if matches!(req.role, Role::Movie | Role::Part)
+            && self.images.len() < REQUESTS
+            && self.seen.get(&(req.role, req.key)) == Some(&req.url)
+            && let Some(url) = self.seen.get(&(Role::Movie, req.key))
+        {
+            self.images.push_back(super::script::Event {
+                kind: "mediaerror",
+                target: req.key,
+                value: Some(url.clone()),
+                ..Default::default()
+            });
         }
         if req.role == Role::Part
             && self.playlist.as_ref().is_some_and(|s| s.key == req.key)

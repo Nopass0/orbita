@@ -15,7 +15,9 @@ use core::sync::atomic::{Ordering, fence};
 mod display;
 pub(crate) use display::Resident;
 use display::Storage;
-pub use display::{Dispatch, DisplayProgram, MAX_SHARED_BYTES, Render, Write, shared_window};
+pub use display::{
+    Dispatch, DisplayProgram, MAX_SHARED_BYTES, Render, RenderStatus, Write, shared_window,
+};
 
 const GET_CAPSET: u32 = 0x109;
 const CREATE_BLOB: u32 = 0x10c;
@@ -636,6 +638,17 @@ fn submission(fence: u32) -> Cmd {
     cmd
 }
 
+fn wait_for_submission(timeout_ns: u32) -> Cmd {
+    let mut wait = Cmd::new(Op::WaitForFences);
+    wait.wide(DEVICE)
+        .words(&[1])
+        .wide(1)
+        .wide(FENCE)
+        .words(&[1])
+        .wide(timeout_ns);
+    wait
+}
+
 fn coherent_type(reply: &[u32], allowed: u32) -> Result<u32, Error> {
     let &[8, 1, 0, n, 32, 0, ref types @ ..] = reply else {
         return Err(Error::Protocol);
@@ -739,29 +752,23 @@ impl Session<'_> {
 
     fn submit(&mut self) -> Result<(), Error> {
         self.success(Cmd::new(Op::EndCommandBuffer).wide(CB), &[])?;
-        self.execute(false)
-    }
-
-    fn execute(&mut self, cold: bool) -> Result<(), Error> {
         self.success(&submission(FENCE), &[])?;
-        // Venus forbids vkQueueWaitIdle. Bound the Vulkan wait separately
-        // from the transport timeout and the command-consumption fence.
-        // Some renderers JIT the desktop shader on first submission. Wait in
-        // bounded intervals for that one fence, never resubmit the same work.
-        let mut wait = Cmd::new(Op::WaitForFences);
-        wait.wide(DEVICE)
-            .words(&[1])
-            .wide(1)
-            .wide(FENCE)
-            .words(&[1])
-            .wide(500_000_000);
-        for _ in 0..if cold { 12 } else { 2 } {
-            match self.success(&wait, &[]) {
-                Err(Error::Vulkan(2)) => continue,
-                result => return result,
+        // Only the initial, tiny conformance probe must complete before
+        // device selection. A desktop frame has a non-blocking path below.
+        for _ in 0..2 {
+            if self.completed(500_000_000)? {
+                return Ok(());
             }
         }
         Err(Error::Vulkan(2))
+    }
+
+    fn completed(&mut self, timeout_ns: u32) -> Result<bool, Error> {
+        match self.success(&wait_for_submission(timeout_ns), &[]) {
+            Ok(()) => Ok(true),
+            Err(Error::Vulkan(2)) => Ok(false), // VK_TIMEOUT on this wait only.
+            Err(error) => Err(error),
+        }
     }
 
     fn destroy(&mut self, op: Op, id: u32) -> Result<(), Error> {
@@ -818,6 +825,7 @@ impl Session<'_> {
                     memory_blob: res,
                     storage: self.storage,
                     recorded: Vec::new(),
+                    pending: false,
                 });
                 return Ok(());
             }

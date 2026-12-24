@@ -2,12 +2,24 @@ class DOMTokenList {
     constructor(el) { this.el=el; }
     get value() { return this.el.className; }
     set value(s) { this.el.className=s; }
-    get length() { return words(this.value).length; }
-    item(i) { return words(this.value)[i] || null; }
-    [Symbol.iterator]() { return words(this.value)[Symbol.iterator](); }
-    contains(s) { return words(this.value).includes(string(s)); }
-    add(...a) { this.value=Array.from(new Set([...this,...a.map(string)])).join(" "); }
-    remove(...a) { this.value=words(this.value).filter(s=>!a.includes(s)).join(" "); }
+    _tokens() {
+        const value=this.el._attrs.get("class")||"";
+        if(this._last!==value) {
+            this._last=value;
+            this._items=words(value);
+        }
+        return this._items;
+    }
+    get length() { return this._tokens().length; }
+    item(i) { return this._tokens()[i] || null; }
+    [Symbol.iterator]() { return this._tokens()[Symbol.iterator](); }
+    contains(s) { return this._tokens().includes(string(s)); }
+    add(...a) {
+        const names=this._tokens().slice();
+        for(const v of a) { const n=string(v);if(!names.includes(n))names.push(n); }
+        this.value=names.join(" ");
+    }
+    remove(...a) { this.value=this._tokens().filter(s=>!a.includes(s)).join(" "); }
     toggle(name,force) {
         const state = force === undefined ? !this.contains(name) : !!force;
         if (state) this.add(name); else this.remove(name);
@@ -74,7 +86,7 @@ function parseFragment(markup) {
                 if (stack[n].localName === tag) { stack.length=n; break; }
         } else if (token.length>1 && token[0]==="<") {
             const tag=token.match(/^<([\w:-]+)/)[1].toLowerCase();
-            const node=tag==="img"?new HTMLImageElement():new Element(tag);
+            const node=doc.createElement(tag);
             const attributes=token.slice(tag.length+1,-1);
             for (const m of attributes.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g))
                 node.setAttribute(m[1],decode(m[2] ?? m[3] ?? m[4] ?? ""));
@@ -197,8 +209,10 @@ class Element extends Node {
     get form() { return this.closest("form"); }
     get elements() { return this.querySelectorAll("input,textarea,select,button"); }
     getBoundingClientRect() {
-        const [x,y,width,height]=geometry.get(this._key) || [0,0,0,0];
-        return new DOMRect(x,y,width,height);
+        const rect=geometry.get(this._key);
+        if(!rect) return new DOMRect();
+        const [x,y,width,height]=rect;
+        return new DOMRect(x,y+geometryOrigin-(env[7]||0),width,height);
     }
     getClientRects() { return list(geometry.has(this._key)?[this.getBoundingClientRect()]:[]); }
     get scrollTop() { return this===doc.documentElement || this===doc.body?win.scrollY:0; }
@@ -315,7 +329,14 @@ class Document extends Node {
     }
     get URL() { return this.location.href; }
     get baseURI() { return this.URL; }
-    createElement(tag) { return string(tag).toLowerCase()==="img"?new HTMLImageElement():new Element(tag); }
+    createElement(tag) {
+        switch(string(tag).toLowerCase()) {
+            case "img": return new HTMLImageElement();
+            case "video": return new HTMLVideoElement();
+            case "audio": return new HTMLAudioElement();
+            default: return new Element(tag);
+        }
+    }
     createElementNS(ns,tag) {
         if(ns===svgNS) return new SVGElement(tag);
         if(ns===mathNS) return new MathMLElement(tag);
@@ -333,6 +354,6 @@ Object.assign(win, {
     window:win, self:win, top:win, parent:win,
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
     Text, Comment, Document, DocumentFragment,
-    Event, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
+    Event, NodeList, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => el.style
 });

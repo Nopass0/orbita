@@ -16,6 +16,12 @@ impl Photos {
         if self.cards.contains_key(&index) {
             self.touch_card(index);
         }
+        if self.album.entries[index].audio() {
+            self.request_card(index);
+            let broken = self.cards.contains_key(&index) && !self.durations.contains_key(&index);
+            recording_card(ui, self.album.entries[index].name(), r, radius, t, broken);
+            return;
+        }
         match self.cards.get(&index) {
             Some(Some(card)) => {
                 ui.p.bitmap_card(r, radius, t.surface_sunken, || Some(card.clone()))
@@ -162,5 +168,68 @@ impl Photos {
             cx.ui.anims.mark_active();
         }
         group.contains(cx.ui.mouse)
+    }
+}
+
+// A recording has no synthetic cover frame. A legible file label and
+// container badge keep adjacent tracks distinguishable on a dense grid.
+fn recording_card(ui: &mut Ui, name: &str, r: Rect, radius: f32, t: Theme, broken: bool) {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    // A consistent container tint makes a mixed-format album scannable.
+    let family = match ext.to_ascii_lowercase().as_str() {
+        "m4a" | "aac" => t.amb_rose,
+        "webm" | "weba" => t.amb_cyan,
+        "ogg" | "opus" => t.amb_indigo,
+        "wav" => t.amb_teal,
+        _ => t.amb_amber,
+    };
+    let tint = if broken {
+        t.danger
+    } else {
+        t.accent.mix(family.with_alpha(1.), 0.78)
+    };
+    let base = t.surface_raised;
+    let angle = 120. + (crate::ui::id(name) % 100) as f32;
+    ui.p.rect(
+        r,
+        radius,
+        Paint::Linear {
+            angle,
+            c0: base.mix(tint, 0.15),
+            c1: base.mix(tint, 0.32),
+            c2: base.mix(tint, 0.62),
+            mid: 0.70,
+        },
+    );
+    if r.w < 46. || r.h < 48. {
+        return;
+    }
+    let ink = t.ink;
+    let pad = (r.w * 0.08).clamp(5., 15.);
+    let inset = r.inset(pad);
+    let header = inset.split_top(25.).0;
+    if header.w > 76. && (ui.touch || !ui.views.photos.captions || r.h < 100.) {
+        let icon = header.split_left(23.).0;
+        ui.icon_w(Icon::IVolume, icon.center_box(21., 21.), ink, 1.35);
+    }
+    let format = ext.to_ascii_uppercase();
+    if header.w >= 43. {
+        let width = (ui.p.measure(&text::LABEL_SM, &format) + 15.).min(header.w);
+        let chip = header.split_right(width).1.center_box(width, 21.);
+        ui.p.rect(chip, 10.5, Paint::Solid(base.fade(0.52)));
+        ui.p.text_in(chip, &text::LABEL_SM, &format, ink, 0.5);
+    }
+    if !ui.touch && ui.views.photos.captions && r.h >= 100. {
+        let side = (r.h * 0.28).min(46.);
+        ui.icon_w(Icon::IVolume, r.center_box(side, side), ink.fade(0.80), 1.3);
+    } else if r.h > 78. {
+        let label = inset.center_box(inset.w, 23.);
+        let font = if inset.w > 109. {
+            &text::LABEL_MD
+        } else {
+            &text::LABEL_SM
+        };
+        let title = ui.p.ellipsize(font, stem, label.w);
+        ui.p.text_in(label, font, &title, ink, 0.);
     }
 }

@@ -13,7 +13,7 @@ use alloc::{
 
 const STEPS: usize = 4096;
 const FRAMES: usize = 12;
-const NODES: usize = 24;
+const NODES: usize = crate::resources::MAX_NODES;
 
 /// A concrete Android widget represented by a native Orbita control.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +41,7 @@ pub struct View {
     /// Android left, top, right and bottom padding, in logical pixels.
     pub padding: [u16; 4],
     object: usize,
+    columns: u8,
 }
 
 /// A running, foreground-only Android activity with private heap and fields.
@@ -77,13 +78,25 @@ impl Activity {
         &self.views
     }
 
+    /// Views in visual rows. Horizontal LinearLayout children have
+    /// equal weight and carry the same stable indices as in views().
+    pub fn rows(&self) -> impl Iterator<Item = &[View]> {
+        let mut rest = self.views.as_slice();
+        core::iter::from_fn(move || {
+            let count = usize::from(rest.first()?.columns);
+            let (row, next) = rest.split_at(count);
+            rest = next;
+            Some(row)
+        })
+    }
+
     /// Insets declared by a root LinearLayout. Standalone views provide
     /// their own insets directly through View::padding.
     pub fn insets(&self) -> [u16; 4] {
         self.state
             .content
             .and_then(|i| self.state.objects.get(i))
-            .filter(|o| o.kind == Node::Column)
+            .filter(|o| o.kind.container())
             .map_or([0; 4], |o| o.padding)
     }
 
@@ -118,6 +131,7 @@ enum Value {
     Object(usize),
     String(u16),
     Number(i32),
+    Resource(u16),
 }
 impl Value {
     fn int(self) -> Result<i32> {
@@ -137,6 +151,7 @@ impl Value {
     fn text(self, p: &Program) -> Result<String> {
         match self {
             Self::String(i) => Ok(p.strings.get(usize::from(i)).ok_or(Bad)?.clone()),
+            Self::Resource(i) => Ok(String::from(p.resources.text(i)?)),
             Self::Number(i) => Ok(i.to_string()),
             Self::Int(0) => Ok(String::new()),
             _ => Err(Bad),
@@ -148,7 +163,10 @@ impl Value {
             (Self::Int(0), _)
                 | (Self::Int(_), Field::Int)
                 | (Self::Object(_), Field::View)
-                | (Self::Number(_) | Self::String(_), Field::String)
+                | (
+                    Self::Number(_) | Self::String(_) | Self::Resource(_),
+                    Field::String
+                )
         )
     }
 }
@@ -156,6 +174,7 @@ impl Value {
 #[derive(Clone)]
 struct Object {
     kind: Node,
+    id: i32,
     ready: bool,
     text: Value,
     children: Vec<usize>,
@@ -169,6 +188,7 @@ impl Object {
     fn new(kind: Node) -> Self {
         Self {
             kind,
+            id: -1,
             ready: false,
             text: Value::Int(0),
             children: Vec::new(),
@@ -243,25 +263,87 @@ impl State {
             return Err(Bad);
         }
         let mut views = Vec::with_capacity(order.len());
-        for &object in order {
-            let o = self.object(object)?;
-            let kind = match o.kind {
-                Node::Text => Widget::Text,
-                Node::Button => Widget::Button,
-                _ => return Err(Bad),
+        for &index in order {
+            let row = self.object(index)?;
+            let children = if row.kind == Node::Row {
+                row.children.as_slice()
+            } else {
+                core::slice::from_ref(&index)
             };
-            views.push(View {
-                kind,
-                text: o.text.text(p)?,
-                interactive: o.enabled && o.listener && p.click.is_some(),
-                text_sp: o.size,
-                centered: o.centered,
-                padding: o.padding,
-                object,
-            });
+            if children.is_empty() {
+                return Err(Bad);
+            }
+            for &object in children {
+                let o = self.object(object)?;
+                let kind = match o.kind {
+                    Node::Text => Widget::Text,
+                    Node::Button => Widget::Button,
+                    _ => return Err(Bad),
+                };
+                views.push(View {
+                    kind,
+                    text: o.text.text(p)?,
+                    interactive: o.enabled && o.listener && p.click.is_some(),
+                    text_sp: o.size,
+                    centered: o.centered,
+                    padding: o.padding,
+                    object,
+                    columns: children.len() as u8,
+                });
+            }
         }
         let title = self.title.unwrap_or(Value::Int(0)).text(p)?;
         Ok((views, title))
+    }
+
+    fn inflate(&mut self, p: &Program, id: u32) -> Result<()> {
+        let layout = p.resources.layout(id)?;
+        let start = self.objects.len();
+        if layout.len() > NODES - start {
+            return Err(Error::Budget);
+        }
+        for item in layout {
+            let mut o = Object::new(item.kind);
+            o.id = item.id;
+            o.ready = true;
+            o.enabled = item.enabled;
+            o.text = item.text.map_or(Value::Int(0), Value::Resource);
+            o.size = item.size;
+            o.centered = item.centered;
+            o.padding = item.padding;
+            let next = self.objects.len();
+            if let Some(parent) = item.parent {
+                self.objects
+                    .get_mut(start + parent)
+                    .ok_or(Bad)?
+                    .children
+                    .push(next);
+            }
+            self.objects.push(o);
+        }
+        self.content = Some(start);
+        Ok(())
+    }
+
+    fn find(&self, id: i32) -> Result<Value> {
+        if id < 0 {
+            return Ok(Value::Int(0));
+        }
+        let Some(root) = self.content else {
+            return Ok(Value::Int(0));
+        };
+        let mut pending = vec![root];
+        for _ in 0..NODES {
+            let Some(index) = pending.pop() else {
+                break;
+            };
+            let o = self.object(index)?;
+            if o.id == id {
+                return Ok(Value::Object(index));
+            }
+            pending.extend(o.children.iter().rev().copied());
+        }
+        Ok(Value::Int(0))
     }
 
     fn framework(&mut self, p: &Program, call: Call, args: &[Value]) -> Result<Option<Value>> {
@@ -277,6 +359,15 @@ impl State {
                     && arg(1)? == Value::Int(0) =>
             {
                 self.created = true;
+            }
+            Inflate if this == Value::This => self.inflate(p, arg(1)?.int()? as u32)?,
+            FindView if this == Value::This => return Ok(Some(self.find(arg(1)?.int()?)?)),
+            TitleResource | GetString if this == Value::This => {
+                let text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
+                if call == GetString {
+                    return Ok(Some(text));
+                }
+                self.title = Some(text);
             }
             SetContent if this == Value::This => {
                 let object = arg(1)?.object()?;
@@ -300,7 +391,7 @@ impl State {
                 if call == AddView {
                     let child = arg(1)?.object()?;
                     if kind != Node::Column
-                        || self.object(child)?.kind == Node::Column
+                        || self.object(child)?.kind.container()
                         || self.objects.iter().any(|o| o.children.contains(&child))
                     {
                         return Err(Bad);
@@ -310,23 +401,27 @@ impl State {
                 }
                 let o = &mut self.objects[receiver];
                 match call {
+                    GetId => return Ok(Some(Value::Int(o.id))),
+                    TextResource if !kind.container() => {
+                        o.text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
+                    }
                     SetOrientation if kind == Node::Column && arg(1)?.int()? == 1 => {}
                     SetListener
-                        if kind != Node::Column && arg(1)? == Value::This && p.click.is_some() =>
+                        if !kind.container() && arg(1)? == Value::This && p.click.is_some() =>
                     {
                         o.listener = true
                     }
-                    SetText if kind != Node::Column && arg(1)?.matches(Field::String) => {
+                    SetText if !kind.container() && arg(1)?.matches(Field::String) => {
                         o.text = arg(1)?
                     }
-                    SetEnabled if kind != Node::Column => o.enabled = arg(1)?.int()? != 0,
+                    SetEnabled if !kind.container() => o.enabled = arg(1)?.int()? != 0,
                     SetPadding => {
                         for i in 0..4 {
                             o.padding[i] = arg(i + 1)?.int()?.clamp(0, 40) as u16
                         }
                     }
-                    SetGravity if kind != Node::Column => o.centered = arg(1)?.int()? & 7 == 1,
-                    SetSize if kind != Node::Column => {
+                    SetGravity if !kind.container() => o.centered = arg(1)?.int()? & 7 == 1,
+                    SetSize if !kind.container() => {
                         let size = f32::from_bits(arg(1)?.int()? as u32);
                         if !size.is_finite() {
                             return Err(Bad);
@@ -354,6 +449,21 @@ impl State {
                 Op::Result(a) => frame.put(a, previous.ok_or(Bad)?),
                 Op::Const(a, n) => frame.put(a, Value::Int(n)),
                 Op::Label(a, s) => frame.put(a, Value::String(s)),
+                Op::Neg(a, b) => frame.put(a, Value::Int(frame.get(b)?.int()?.wrapping_neg())),
+                Op::Cast(r, ty) => {
+                    let value = frame.get(r)?;
+                    if value != Value::Int(0) {
+                        let kind = self.object(value.object()?)?.kind;
+                        if !match ty {
+                            None => true,
+                            Some(Node::Text) => matches!(kind, Node::Text | Node::Button),
+                            Some(Node::Column) => kind.container(),
+                            Some(other) => other == kind,
+                        } {
+                            return Err(Bad);
+                        }
+                    }
+                }
                 Op::New(a, kind) => {
                     if self.objects.len() >= NODES {
                         return Err(Error::Budget);

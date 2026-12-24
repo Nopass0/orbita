@@ -55,9 +55,9 @@ impl Kind {
             "orblayout",
         ]) {
             Self::Code
-        } else if has(&["wav", "flac", "m4a", "ogg", "mp3"]) {
+        } else if has(&["wav", "flac", "m4a", "ogg", "mp3", "aac", "opus", "weba"]) {
             Self::Audio
-        } else if has(&["avi", "mp4", "mov", "mkv", "webm"]) {
+        } else if has(&["avi", "mp4", "mov", "mkv", "webm", "m4v"]) {
             Self::Video
         } else if has(&["zip", "gz", "7z", "xz", "tar", "img"]) {
             Self::Archive

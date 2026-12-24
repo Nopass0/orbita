@@ -1,6 +1,7 @@
 //! Script batches and event dispatch for one page. The realm can only
 //! exchange value messages. It has no SystemPort, native DOM pointers or UI.
 mod engine;
+mod media;
 mod message;
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,7 @@ pub(super) enum Fetch {
 
 pub(super) struct Change {
     pub tree: Option<Tree>,
+    pub media: Vec<media::Control>,
     pub values: Vec<(u32, String, bool)>,
     pub fetch: Vec<Fetch>,
     pub delay: Option<u32>,
@@ -47,6 +49,7 @@ pub(super) struct Change {
     pub focus: Option<u32>,
     pub scroll: Option<u32>,
     watch_geometry: bool,
+    watch_scroll: bool,
     pub errors: u32,
 }
 
@@ -84,7 +87,19 @@ pub(super) struct Page<'a> {
 
 // Keep scroll and layout at the tail. A page without observers does not
 // receive a new script task for every pixel of a touch scroll.
-type View = (u16, u16, bool, bool, bool, &'static str, u16, u32, u32, u32);
+type View = (
+    u16,
+    u16,
+    bool,
+    bool,
+    bool,
+    &'static str,
+    u16,
+    u32,
+    u32,
+    u32,
+    bool,
+);
 impl Page<'_> {
     fn view(&self) -> View {
         let v = self.doc.view;
@@ -99,6 +114,7 @@ impl Page<'_> {
             (self.scroll * 100. / f32::from(self.zoom)) as u32,
             self.doc.geometry_revision,
             (self.layout.height * 100. / f32::from(self.zoom)) as u32,
+            cfg!(any(not(target_os = "uefi"), target_feature = "sse2")),
         )
     }
     fn rects(&self) -> Vec<(u32, [i32; 8])> {
@@ -183,8 +199,10 @@ pub(super) struct Session {
     deadline: Option<u64>,
     view: Option<View>,
     watch_geometry: bool,
+    watch_scroll: bool,
     ready: Option<Box<Engine>>,
     work: Option<Work<State>>,
+    media: media::Monitor,
     events: VecDeque<Event>,
     action: DefaultAction,
 }
@@ -281,13 +299,25 @@ impl Session {
     fn next(&mut self, r: &mut Resources, p: &Page) -> Result<bool, Fault> {
         let view = p.view();
         let resize = self.view != Some(view);
+        // Moving the viewport does not change a single document-space
+        // rectangle. Send only the new offset. Resize-only observers do
+        // not need a JS task until the actual layout changes.
+        let scrolling = self.view.is_some_and(|mut last| {
+            last.7 = view.7;
+            last == view
+        });
         let interested = resize
-            && (self.watch_geometry
-                || self.view.is_none_or(|mut last| {
-                    (last.7, last.8, last.9) = (view.7, view.8, view.9);
-                    last != view
-                }));
+            && ((if scrolling {
+                self.watch_scroll
+            } else {
+                self.watch_geometry
+            }) || self.view.is_none_or(|mut last| {
+                (last.7, last.8, last.9) = (view.7, view.8, view.9);
+                last != view
+            }));
+        let media = self.media.report(r, self.now);
         if !interested
+            && media.is_none()
             && self.events.is_empty()
             && r.images.is_empty()
             && r.replies.is_empty()
@@ -324,9 +354,10 @@ impl Session {
             3,
             self.now,
             resize.then_some(view),
-            resize.then(|| p.rects()),
+            (resize && !scrolling).then(|| p.rects()),
             event,
             reply,
+            media,
         );
         let encoded = serde_json::to_string(&data).map_err(|_| Fault::Capacity)?;
         if encoded.len() > orbita_js::MESSAGE_BYTES {
@@ -421,9 +452,13 @@ impl Session {
                 self.ready = Some(realm);
                 self.errors = self.errors.saturating_add(change.errors);
                 self.watch_geometry = change.watch_geometry;
+                self.watch_scroll = change.watch_scroll;
                 self.deadline = change.delay.map(|ms| self.now.saturating_add(ms.into()));
                 if change.tree.is_some() {
                     self.view = None;
+                }
+                if !change.media.is_empty() {
+                    self.media.refresh();
                 }
                 let action = core::mem::take(&mut self.action);
                 Ok(Poll::Ready(Some((change, action))))

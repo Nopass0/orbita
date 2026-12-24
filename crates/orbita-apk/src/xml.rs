@@ -1,0 +1,234 @@
+//! Shared binary XML parser for Android manifest and layout resources.
+use super::{Error, Error::Manifest as Bad, Result};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+
+const NONE: u32 = u32::MAX;
+const ANDROID: &str = "http://schemas.android.com/apk/res/android";
+
+pub(super) fn short(b: &[u8], p: usize) -> Result<usize> {
+    let v = b.get(p..p.checked_add(2).ok_or(Bad)?).ok_or(Bad)?;
+    Ok(u16::from_le_bytes([v[0], v[1]]) as usize)
+}
+pub(super) fn word(b: &[u8], p: usize) -> Result<u32> {
+    let v = b.get(p..p.checked_add(4).ok_or(Bad)?).ok_or(Bad)?;
+    Ok(u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+}
+fn len8(b: &[u8], p: &mut usize) -> Result<usize> {
+    let first = *b.get(*p).ok_or(Bad)? as usize;
+    *p += 1;
+    if first & 128 == 0 {
+        return Ok(first);
+    }
+    let last = *b.get(*p).ok_or(Bad)? as usize;
+    *p += 1;
+    Ok(((first & 127) << 8) | last)
+}
+
+fn decode(b: &[u8], utf8: bool) -> Result<String> {
+    if utf8 {
+        let mut p = 0;
+        let units = len8(b, &mut p)?;
+        let n = len8(b, &mut p)?;
+        if n > 4096 {
+            return Err(Error::Limit);
+        }
+        let s = core::str::from_utf8(b.get(p..p + n).ok_or(Bad)?).map_err(|_| Bad)?;
+        if b.get(p + n) != Some(&0) || s.encode_utf16().count() != units {
+            return Err(Bad);
+        }
+        Ok(String::from(s))
+    } else {
+        let n = short(b, 0)?;
+        if n > 4096 {
+            return Err(Error::Limit);
+        }
+        if short(b, 2 + n * 2)? != 0 {
+            return Err(Bad);
+        }
+        char::decode_utf16(
+            b[2..2 + n * 2]
+                .chunks_exact(2)
+                .map(|v| u16::from_le_bytes([v[0], v[1]])),
+        )
+        .collect::<core::result::Result<String, _>>()
+        .map_err(|_| Bad)
+    }
+}
+
+pub(super) fn pool(chunk: &[u8], header: usize) -> Result<Vec<String>> {
+    if header != 28 || word(chunk, 12)? != 0 {
+        return Err(Bad);
+    }
+    let count = word(chunk, 8)? as usize;
+    if count > 4096 {
+        return Err(Error::Limit);
+    }
+    let utf8 = word(chunk, 16)? & 0x100 != 0;
+    let start = word(chunk, 20)? as usize;
+    if start < header + count * 4 || start > chunk.len() {
+        return Err(Bad);
+    }
+    let mut strings = Vec::with_capacity(count);
+    let mut bytes = 0;
+    for i in 0..count {
+        let offset = word(chunk, header + i * 4)? as usize;
+        let s = decode(chunk[start..].get(offset..).ok_or(Bad)?, utf8)?;
+        bytes += s.len();
+        if bytes > 512 * 1024 {
+            return Err(Error::Limit);
+        }
+        strings.push(s);
+    }
+    Ok(strings)
+}
+
+pub(super) fn visible(s: &str, n: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= n
+        && !s.chars().any(|ch| {
+            ch.is_control() || matches!(ch,'\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Value<'a> {
+    String(&'a str),
+    Integer(u32),
+    Reference(u32),
+    Dimension(u32),
+    Float(u32),
+    Unknown,
+}
+pub(super) struct Attrs<'a>(pub BTreeMap<&'a str, Value<'a>>);
+
+impl<'a> Attrs<'a> {
+    pub(super) fn text(&self, name: &str) -> Option<&'a str> {
+        match self.0.get(name)? {
+            Value::String(s) => Some(*s),
+            _ => None,
+        }
+    }
+    pub(super) fn number(&self, name: &str) -> Option<u32> {
+        match self.0.get(name)? {
+            Value::Integer(v) => Some(*v),
+            Value::String(s) => s.parse().ok(),
+            _ => None,
+        }
+    }
+    pub(super) fn yes(&self, name: &str) -> bool {
+        match self.0.get(name) {
+            None => true,
+            Some(Value::Integer(n)) => *n != 0,
+            Some(Value::String("true" | "1")) => true,
+            // An unresolved resource cannot grant a launch capability.
+            _ => false,
+        }
+    }
+    fn read(data: &[u8], strings: &'a [String]) -> Result<Self> {
+        let get = |n: u32| strings.get(n as usize).map(String::as_str).ok_or(Bad);
+        let p = short(data, 8)?;
+        let n = short(data, 12)?;
+        if p < 20 || short(data, 10)? != 20 || n > 64 || p + n * 20 != data.len() {
+            return Err(Bad);
+        }
+        let mut map = BTreeMap::new();
+        for a in data[p..].chunks_exact(20) {
+            let ns = word(a, 0)?;
+            let name = get(word(a, 4)?)?;
+            if !visible(name, 128) || short(a, 12)? != 8 || a[14] != 0 {
+                return Err(Bad);
+            }
+            if !matches!(word(a, 8)?, NONE) {
+                get(word(a, 8)?)?;
+            }
+            let raw = word(a, 16)?;
+            let value = match a[15] {
+                1 => Value::Reference(raw),
+                3 => Value::String(get(raw)?),
+                4 => Value::Float(raw),
+                5 => Value::Dimension(raw),
+                0x10..=0x12 => Value::Integer(raw),
+                _ => Value::Unknown,
+            };
+            let android = ns != NONE && get(ns)? == ANDROID;
+            if (android && name != "package" || ns == NONE && name == "package")
+                && map.insert(name, value).is_some()
+            {
+                return Err(Bad);
+            }
+        }
+        Ok(Self(map))
+    }
+}
+
+/// Receives only decoded and validated Android XML nodes. Layouts cannot
+/// authorize Android permissions, and manifests cannot construct widgets.
+pub(super) trait Visitor {
+    fn enter(&mut self, parent: &str, tag: &str, attrs: Attrs<'_>, depth: usize) -> Result<()>;
+    fn leave(&mut self, _tag: &str, _depth: usize) {}
+}
+
+pub(super) fn walk(data: &[u8], context: &mut impl Visitor) -> Result<()> {
+    if short(data, 0)? != 3 || short(data, 2)? != 8 || word(data, 4)? as usize != data.len() {
+        return Err(Bad);
+    }
+    let mut remaining = &data[8..];
+    let mut strings = Vec::new();
+    let mut stack: Vec<u32> = Vec::new();
+    let mut ns = Vec::new();
+    let mut started = false;
+    let mut chunks = 0;
+    while !remaining.is_empty() {
+        chunks += 1;
+        if chunks > 4096 || stack.len() > 24 || ns.len() > 24 {
+            return Err(Error::Limit);
+        }
+        let tag = short(remaining, 0)?;
+        let header = short(remaining, 2)?;
+        let size = word(remaining, 4)? as usize;
+        if size % 4 != 0 || header < 8 || header > size || size > remaining.len() {
+            return Err(Bad);
+        }
+        let (chunk, rest) = remaining.split_at(size);
+        remaining = rest;
+        let d = &chunk[header..];
+        let get = |n: u32| strings.get(n as usize).map(String::as_str).ok_or(Bad);
+        match tag {
+            1 if chunks == 1 => strings = pool(chunk, header)?,
+            0x0180 if header == 8 && !started => {}
+            0x100 | 0x101 if header == 16 && d.len() == 8 => {
+                let pair = (word(d, 0)?, word(d, 4)?);
+                if pair.0 != NONE {
+                    get(pair.0)?;
+                }
+                get(pair.1)?;
+                if tag == 0x100 {
+                    ns.push(pair)
+                } else if ns.pop() != Some(pair) {
+                    return Err(Bad);
+                }
+            }
+            0x102 if header == 16 && word(d, 0)? == NONE => {
+                let key = word(d, 4)?;
+                if stack.is_empty() && core::mem::replace(&mut started, true) {
+                    return Err(Bad);
+                }
+                let parent = stack.last().map(|&n| get(n)).transpose()?.unwrap_or("");
+                context.enter(parent, get(key)?, Attrs::read(d, &strings)?, stack.len())?;
+                stack.push(key);
+            }
+            0x103 if header == 16 && d.len() == 8 && word(d, 0)? == NONE => {
+                let key = word(d, 4)?;
+                if stack.pop() != Some(key) {
+                    return Err(Bad);
+                }
+                context.leave(get(key)?, stack.len());
+            }
+            _ => return Err(Bad),
+        }
+    }
+    if !stack.is_empty() || !ns.is_empty() || !started {
+        return Err(Bad);
+    }
+    Ok(())
+}

@@ -301,9 +301,15 @@ impl SystemPort for KernelPort {
         orbita_compat::storage::snapshot(unsafe { &*self.k.fs }, path, &[])
     }
 
-    fn compat_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_compat::Task, orbita_compat::Error>> {
+    fn compat_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_compat::Invocation, orbita_compat::Error>> {
         // SAFETY: only the GUI thread can access the volume while presenting.
-        orbita_shell::interactive_compat(unsafe { &*self.k.fs }, cwd, line)
+        orbita_shell::interactive_compat_job(unsafe { &*self.k.fs }, cwd, line)
+    }
+
+    fn compat_save(&mut self, destination: orbita_compat::Destination, text: &str) -> Result<(), orbita_compat::Error> {
+        // SAFETY: the GUI thread exclusively owns the volume. Only an
+        // immutable snapshot and text cross the worker boundary.
+        destination.commit(unsafe { &mut *self.k.fs }, text)
     }
 
     fn compat_run(&mut self, task: orbita_compat::Task)
@@ -1707,11 +1713,13 @@ pub(crate) fn run(
                     }
                 };
                 if updated {
-                    active_renderer.set(if r.stats.computed { Renderer::Vulkan } else { Renderer::Virgl });
+                    let next = if r.stats.computed { Renderer::Vulkan } else { Renderer::Virgl };
+                    if active_renderer.replace(next) != next {
+                        println!("Orbita OS: display compositor={} scanout=virtio-gpu",
+                            if r.stats.computed { "Vulkan/Venus" } else { "VirGL" });
+                    }
                 }
                 if !logged_first && updated {
-                    println!("Orbita OS: display compositor={} scanout=virtio-gpu",
-                        if r.stats.computed { "Vulkan/Venus" } else { "VirGL" });
                     logged_first = true;
                     println!("Orbita OS: gui first frame on GPU, instances={} captures={} baked={} wall={:.0}ms bake={:.0}ms submit={:.0}ms", r.stats.instances, r.stats.captures, r.stats.baked, r.stats.wall_ms, r.stats.bake_ms, r.stats.submit_ms);
                 }
@@ -1791,7 +1799,7 @@ pub(crate) fn run(
             }
             if let Some((dev, r)) = gpu.as_mut() {
                 #[cfg(feature = "gpu-reset-smoke")]
-                if logged_first {
+                if logged_first && (!dev.gpu.has_venus_display() || active_renderer.get() == Renderer::Vulkan) {
                     println!("Orbita OS: requesting test GPU retirement");
                     retire_gpu = true;
                 }

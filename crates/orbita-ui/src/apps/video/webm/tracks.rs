@@ -17,7 +17,7 @@ pub(super) struct Audio<'a> {
 }
 
 pub(super) struct Tracks<'a> {
-    pub(super) video: Video,
+    pub(super) video: Option<Video>,
     pub(super) audio: Option<Audio<'a>>,
 }
 
@@ -191,12 +191,18 @@ pub(super) fn read(field: Element) -> Result<Tracks> {
         }
         Ok(())
     })?;
-    let video = movie.ok_or(Error::Format)?;
-    if sound.as_ref().is_some_and(|s| s.number == video.number) {
+    if movie.is_none() && sound.is_none() {
+        return Err(Error::Format);
+    }
+    if movie
+        .as_ref()
+        .zip(sound.as_ref())
+        .is_some_and(|(v, s)| s.number == v.number)
+    {
         return Err(Error::Format);
     }
     Ok(Tracks {
-        video,
+        video: movie,
         audio: sound,
     })
 }

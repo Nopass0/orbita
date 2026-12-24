@@ -21,6 +21,8 @@ def exercise(qmp, out, root, verifier, *, portrait):
 
     def command(line):
         def send(*codes, hold):
+            if codes == (";",):
+                codes = ("semicolon",)
             qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
                      **{"hold-time": hold})
         gui["type_console_text"](line, send)
@@ -54,10 +56,11 @@ def exercise(qmp, out, root, verifier, *, portrait):
     require(b"PE32+" in report and b"signature unverified" in report
             and b"GetStdHandle" in report and b"Hello from" not in report,
             "unexpected PE inspection")
-    # A shell redirection uses the short, inline interpreter budget.
-    command("compat run hello.elf > linux")
+    # Run a compound script inline. A standalone ">" can use a worker,
+    # whose first dispatch must happen only after the review below.
+    command("compat run hello.elf > linux; pwd")
     persisted("linux", b"Hello from Linux\n")
-    command("compat run hello.exe > windows")
+    command("compat run hello.exe > windows; pwd")
     persisted("windows", b"Hello from Windows\r\n")
     command("cat linux windows")
     terminal = capture("transcripts")

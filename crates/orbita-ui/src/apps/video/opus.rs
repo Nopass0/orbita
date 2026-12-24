@@ -29,7 +29,7 @@ struct Packet {
 }
 
 pub(super) struct Track {
-    channels: usize,
+    pub(super) channels: usize,
     gain: f32,
     packets: Vec<Packet>,
     ring: Ring,
@@ -55,7 +55,7 @@ fn frame_length(input: &mut &[u8]) -> Option<usize> {
     Some(usize::from(n) + extra)
 }
 
-fn samples(bytes: &[u8]) -> Option<usize> {
+pub(super) fn samples(bytes: &[u8]) -> Option<usize> {
     let (&toc, mut data) = bytes.split_first()?;
     let config = toc >> 3;
     let (n, variable) = match toc & 3 {

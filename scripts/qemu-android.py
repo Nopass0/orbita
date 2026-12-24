@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a real D8-built APK in the 480x1040 phone or a 1920x1080 desktop.
 
-The only input application is this repository's small open-source Counter.
+Both input applications come from this repository's Android examples.
 No external network, Android host or personal phone is involved.
 """
 from pathlib import Path
@@ -16,6 +16,7 @@ Phone = mobile["Phone"]
 fraction = mobile["fraction"]
 contrast = mobile["contrast"]
 EXAMPLE = Path(__file__).resolve().parents[1] / "crates/orbita-apk/tests/counter/Counter.apk"
+INTEGER = EXAMPLE.parent.parent / "calculator/Integer.apk"
 SOURCE = "/home/user/Загрузки/Counter.apk"
 SAVED = "/home/user/Android/dev.orbita.counter.apk"
 COUNTER = (190, 460, 290, 516)
@@ -29,9 +30,11 @@ def require(value, detail):
 
 
 class Disk:
-    def __init__(self, root, verifier, source=SOURCE):
+    def __init__(self, root, verifier, source=SOURCE, *, example=EXAMPLE, saved=SAVED):
         self.root = root
         self.source = source
+        self.example = example
+        self.saved = saved
         self.verifier = verifier
 
     def read(self, path):
@@ -42,11 +45,11 @@ class Disk:
 
     def expect(self, installed):
         deadline = time.monotonic() + 45
-        wanted = EXAMPLE.read_bytes()
+        wanted = self.example.read_bytes()
         while time.monotonic() < deadline:
             gui["disk_sync_count"](self.root / "serial.log")
             require(self.read(self.source) == wanted, "source APK changed")
-            if self.read(SAVED) == (wanted if installed else None):
+            if self.read(self.saved) == (wanted if installed else None):
                 print("verified stored APK" if installed else "verified no installation", flush=True)
                 return
             time.sleep(0.35)
@@ -163,11 +166,95 @@ def desktop(qmp, out, root, verifier):
     print("ANDROID_COUNTER_DESKTOP_PASS", flush=True)
 
 
+def calculator(qmp, out, root, verifier, *, desktop):
+    """Install through the normal review and verify transitions of the real DEX display."""
+    source = "/home/user/integer.apk" if desktop else "/home/user/Загрузки/Integer.apk"
+    disk = Disk(root, verifier, source, example=INTEGER, saved="/home/user/Android/dev.orbita.calculator.apk")
+    serial = root / "serial.log"
+    if desktop:
+        key, command, snap, persisted = actions(qmp, out, root, verifier, "integer")
+        gui["wait_ready"](serial, "software", 120)
+        key("ctrl", "alt", "t")
+        gui["wait_for_gui_cycles"](serial, 2)
+        command("android inspect integer.apk > info")
+        info = persisted("info")
+        require(b"dev.orbita.calculator" in info and b"signature unverified" in info,
+                "missing package name or unverified signature")
+        command("android install integer.apk")
+        gui["wait_for_gui_cycles"](serial, 2)
+        snap("review")
+        approve = lambda: touch(qmp, 1024, 755)
+        delta = changed
+        def click(x, y):
+            touch(qmp, x, y)
+            gui["wait_for_gui_cycles"](serial, 1)
+    else:
+        phone = Phone(qmp, out, root)
+        review(phone, False)
+        approve = lambda: tap(phone, 340, 944, 2)
+        snap = lambda name: phone.frame("integer-" + name)
+        center_x, center_y = 240, 522
+        delta = fraction
+        click = lambda x, y: tap(phone, x, y)
+    disk.expect(False)
+    approve()
+    disk.expect(True)
+    snap("installed")
+    approve()
+    if desktop:
+        # The ordinary package window scrolls long Android layouts. Maximize
+        # after opening so the first and last key rows are visible together.
+        gui["wait_for_gui_cycles"](serial, 2)
+        key("f11")
+        gui["wait_for_gui_cycles"](serial, 2)
+        center_x, center_y = 960, 589
+    zero = snap("zero")
+    display = (center_x - 48, center_y - 169, center_x + 48, center_y - 111)
+    hint = (center_x - 54, center_y - 209, center_x + 54, center_y - 178)
+
+    def press(column, row):
+        # Four equal-weight Android buttons, three in the last row.
+        dx = (column - 1) * 132 if row == 4 else round((column - 1.5) * 99)
+        click(center_x + dx, center_y - 74 + row * 64)
+
+    press(2, 2)  # 6
+    six = snap("six")
+    require(delta(six, zero, display) > 0.012, "display did not accept a digit")
+    press(3, 1)  # multiply
+    press(0, 1)  # 7
+    seven = snap("seven")
+    require(delta(seven, six, display) > 0.02, "second operand not accepted")
+    press(2, 4)  # equals
+    result = snap("result")
+    require(delta(result, seven, display) > 0.04 and delta(result, zero, display) > 0.04,
+            "product was not displayed")
+    press(3, 0)  # divide
+    press(0, 4)  # 0
+    press(2, 4)  # equals
+    error = snap("division")
+    require(delta(error, zero, display) < 0.008 and delta(error, result, hint) > 0.005,
+            "division by zero did not reset the display and change the hint")
+    press(0, 0)  # AC
+    reset = snap("clear")
+    require(delta(reset, zero, hint) < 0.008, "AC did not restore the initial resource")
+    disk.expect(True)
+    log = serial.read_text(errors="replace")
+    require(log.count("UEFI entry reached") == 1 and "android offloaded to AP worker" in log
+            and "PANIC:" not in log and "Exception Type" not in log,
+            "missing AP worker or abnormal boot")
+    print("ANDROID_INTEGER_RESOURCES_PASS", flush=True)
+
+
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--desktop", action="store_true", help="exercise shell commands on GOP")
+    parser.add_argument("--calculator", action="store_true", help="exercise AAPT2 XML and Integer")
     args = parser.parse_args()
-    if args.desktop:
+    if args.calculator:
+        seed = "seed-calculator-desktop" if args.desktop else "seed-calculator"
+        run(args, lambda *ctx: calculator(*ctx, desktop=args.desktop), cpus=2,
+            portrait=not args.desktop, seed=seed)
+    elif args.desktop:
         run(args, desktop, cpus=2, seed="seed-android-desktop")
     else:
         run(args, install, cpus=2, portrait=True, seed="seed-android", reboot=restart)

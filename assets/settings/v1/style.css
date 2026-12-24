@@ -13,4 +13,7 @@
   --display-map-height: 164px;
   --display-row-height: 54px;
   --display-bezel: 3px;
+  --mixer-icons: on;
+  --mixer-glass: on;
+  --meter-height: 4px;
 }

@@ -42,9 +42,18 @@ impl Embedded {
         }
     }
 
-    /// Encoded width and height in pixels.
+    /// A standalone recording has no frames to export or scale.
+    pub fn audio_only(&self) -> bool {
+        self.player.movie.audio_only.is_some()
+    }
+
+    /// Natural size of the viewport, including a compact audio transport.
     pub fn size(&self) -> (usize, usize) {
-        (self.player.movie.width, self.player.movie.height)
+        if self.audio_only() {
+            (336, 76)
+        } else {
+            (self.player.movie.width, self.player.movie.height)
+        }
     }
 
     /// Playback state. No sound or file operations are initiated here.
@@ -78,6 +87,28 @@ impl Embedded {
     pub fn freeze(&mut self) {
         self.player.last = None;
         self.binding = None;
+    }
+
+    /// Current source clock multiplier. Audio and video use the same rate.
+    pub fn rate(&self) -> f64 {
+        super::SPEEDS[self.player.speed]
+    }
+
+    /// A rate change invalidates the old resampler even if a seek is pending.
+    pub fn set_rate(&mut self, rate: f64) -> bool {
+        let Some(speed) = super::SPEEDS.iter().position(|&s| s == rate) else {
+            return false;
+        };
+        if speed != self.player.speed {
+            self.freeze();
+            self.player.speed = speed;
+        }
+        true
+    }
+
+    /// Loop only at the real end, never at the edge of a partial HLS index.
+    pub fn set_loop(&mut self, yes: bool) {
+        self.buffer.repeat = yes;
     }
 
     /// Jump within the clip, in seconds. Ignore non-finite arguments.
@@ -158,7 +189,7 @@ impl Embedded {
         if !self.player.pipeline.sound || self.player.pipeline.waiting || !self.has_audio() {
             self.binding = None;
         } else if self.binding.as_ref().is_none_or(|b| !b.live()) {
-            if let Some(mut track) = self.player.movie.track(self.position(), 1.) {
+            if let Some(mut track) = self.player.movie.track(self.position(), self.rate()) {
                 self.binding = Some(track.attach(self.volume));
                 cx.requests.push(Request::VideoAudio {
                     owner: cx.wid,

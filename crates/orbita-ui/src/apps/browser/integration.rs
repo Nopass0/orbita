@@ -89,6 +89,8 @@ impl SystemPort for Broker {
     fn http_resource(&mut self, url: &str, page: &str) -> Result<u64, String> {
         assert!(
             page == BASE
+                || (page == "https://example.test/studio/3"
+                    && url == "https://example.test/studio-ended")
                 || (page == "https://example.test/trail" && url == "https://example.test/saved")
                 || (page == "https://example.test/pier"
                     && url == "https://example.test/harbor-arrived")
@@ -143,6 +145,12 @@ impl SystemPort for Broker {
             });
         }
         let (mime,body)=match url.strip_prefix("https://example.test").unwrap(){
+            "/sound.wav"=>("audio/wav",include_bytes!("../video/fixtures/spiral.wav") as &[u8]),
+            "/chart.mp4"=>("video/mp4",include_bytes!("../video/fixtures/chart.mp4") as &[u8]),
+            "/player.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/player.css") as &[u8]),
+            "/player.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/player.js") as &[u8]),
+            "/plyr.min.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/plyr-3.8.3/plyr.min.js") as &[u8]),
+            "/studio-ready"|"/studio-sound"|"/studio-seek"|"/studio-playing"|"/studio-ended"=>("text/plain",b"ok" as &[u8]),
             "/motion.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/motion.css") as &[u8]),
             "/motion.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/motion.js") as &[u8]),
             "/harbor-ready"|"/harbor-changed"|"/harbor-arrived"=>("text/plain",b"ack" as &[u8]),
@@ -1156,14 +1164,17 @@ fn hls_master_avoids_unsupported_and_oversized_variants_before_media_requests() 
     let mut sys = Broker::default();
     drain(&mut tab, &mut sys);
     assert_eq!(tab.resources.failures, 0);
-    assert_eq!(sys.requests, [
-        "https://example.test/hls/master.m3u8",
-        "https://example.test/hls/large.m3u8",
-        "https://example.test/hls/chart.m3u8",
-        "https://example.test/hls/init.mp4",
-        "https://example.test/hls/part0.m4s",
-        "https://example.test/hls/part1.m4s",
-    ]);
+    assert_eq!(
+        sys.requests,
+        [
+            "https://example.test/hls/master.m3u8",
+            "https://example.test/hls/large.m3u8",
+            "https://example.test/hls/chart.m3u8",
+            "https://example.test/hls/init.mp4",
+            "https://example.test/hls/part0.m4s",
+            "https://example.test/hls/part1.m4s",
+        ]
+    );
     let Some(resources::Surface::Movie(clip)) = tab.resources.surfaces.values().next() else {
         panic!("missing chosen rendition")
     };
@@ -1180,4 +1191,194 @@ fn hls_master_avoids_unsupported_and_oversized_variants_before_media_requests() 
         Err(Problem::Binary)
     );
     assert!(!tab.resources.busy());
+}
+
+#[test]
+fn media_and_images_surface_policy_errors_and_reject_synthetic_playback() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut sys = Broker::default();
+    let mut t = start(
+        r#"<video src="/test.mov" id="film" muted></video>
+        <audio id="hiddenTrack" src="https://invalid.test/track.mp3"></audio>
+        <img id="outside" src="http://invalid.test/blocked.png">
+        <button id="run">Play</button>
+        <script>
+        const log=[];
+        function push(v){ log.push(v);document.title=log.slice().sort().join(","); }
+        const movie=document.getElementById("film");
+        const audio=document.getElementById("hiddenTrack");
+        const image=document.getElementById("outside");
+        audio.onerror=()=>push("audio"+audio.error.code);
+        image.decode().catch(e=>push(e.name));
+        document.getElementById("run").onclick=()=>{
+            movie.muted=false;
+            movie.play().then(()=>push("started"),e=>push(e.name));
+        };
+        movie.onloadedmetadata=()=>{
+            if(movie instanceof HTMLVideoElement && audio instanceof HTMLAudioElement &&
+                movie.duration>0 && movie instanceof HTMLMediaElement &&
+                movie.buffered.end(0)===movie.duration) push("metadata");
+            document.getElementById("run").click();
+        };
+        </script>"#,
+    );
+    drain(&mut t, &mut sys);
+    assert_eq!(t.session.fault, None);
+    assert_eq!(t.session.errors, 0);
+    assert_eq!(sys.requests, ["https://example.test/test.mov"]);
+    let (_, _, movie) = t.resources.loaded_movie().unwrap();
+    assert!(movie.muted() && !movie.playing());
+    assert_eq!(
+        t.document.title,
+        "EncodingError,NotAllowedError,audio4,metadata"
+    );
+    assert_eq!(t.resources.failures, 2);
+    let mut ui = Ui::new();
+    frame(&mut t, &mut sys, &mut ui, 390, None, false);
+    let point = button(&t, &ui, "run").center();
+    click(&mut t, &mut sys, &mut ui, 390, point);
+    drain(&mut t, &mut sys);
+    assert_eq!(
+        t.document.title,
+        "EncodingError,NotAllowedError,audio4,metadata,started"
+    );
+    assert_eq!(t.resources.failures, 2);
+    let (_, _, movie) = t.resources.loaded_movie().unwrap();
+    assert!(!movie.muted() && movie.playing());
+}
+
+#[test]
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+fn plyr_controls_drive_native_video_in_both_viewports() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut t = start(include_str!(
+        "../../../../../scripts/fixtures/web/player.html"
+    ));
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    drain(&mut t, &mut sys);
+    assert_eq!(t.session.fault, None);
+    assert_eq!(t.session.errors, 0, "{:?}", sys.requests);
+    assert!(
+        sys.requests.last().unwrap().ends_with("/studio-ready"),
+        "{:?}",
+        sys.requests
+    );
+    let (_, _, movie) = t.resources.loaded_movie().unwrap();
+    assert!(movie.muted() && !movie.playing());
+    assert_eq!(movie.volume(), 75);
+    for (id, width, signal) in [
+        ("sound", 390, "/studio-sound"),
+        ("mid", 800, "/studio-seek"),
+        ("toggle", 390, "/studio-playing"),
+    ] {
+        frame(&mut t, &mut sys, &mut ui, width, None, false);
+        drain(&mut t, &mut sys);
+        frame(&mut t, &mut sys, &mut ui, width, None, false);
+        let control = button(&t, &ui, id);
+        assert!(
+            control.w > 60.
+                && control.h > 24.
+                && control.bottom() < 750.
+                && control.right() <= width as f32,
+            "{id} {control:?}"
+        );
+        click(&mut t, &mut sys, &mut ui, width, control.center());
+        drain(&mut t, &mut sys);
+        assert_eq!(t.session.fault, None, "{id}");
+        assert_eq!(t.session.errors, 0, "{id}");
+        assert!(
+            sys.requests.last().unwrap().ends_with(signal),
+            "{id} {:?}",
+            sys.requests
+        );
+    }
+    let (_, _, movie) = t.resources.loaded_movie().unwrap();
+    assert!(!movie.muted() && movie.playing());
+    assert_eq!(movie.position(), 1.);
+    for _ in 0..24 {
+        frame(&mut t, &mut sys, &mut ui, 390, None, false);
+        drain(&mut t, &mut sys);
+        if t.document.title == "Film complete" {
+            break;
+        }
+    }
+    let (_, _, movie) = t.resources.loaded_movie().unwrap();
+    assert!(!movie.playing() && !movie.muted());
+    assert_eq!(t.document.title, "Film complete");
+    assert_eq!(t.session.errors, 0);
+    assert_eq!(t.url(), "https://example.test/studio/3");
+    assert_eq!(sys.requests.len(), 9, "{:?}", sys.requests);
+    assert!(sys.requests.last().unwrap().ends_with("/studio-ended"));
+}
+
+#[test]
+fn audio_element_selects_pcm_and_tracks_seek_buffer_and_playback_speed() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut tab = start(
+        r#"
+    <audio id="take" controls loop>
+      <source src="/wrong.flac" type="audio/flac">
+      <source src="/sound.wav" type='audio/wav; codecs="1"'>
+    </audio>
+    <script>
+      const sound=document.getElementById("take");
+      const track=sound.addTextTrack("captions","Timing","en");
+      track.mode="hidden";
+      track.addCue(new VTTCue(.025,.125,"First line"));
+      sound.onloadedmetadata=()=>{
+          if(!sound.canPlayType("audio/wav") || sound.canPlayType("audio/flac")) throw Error("WAV");
+          if(sound.buffered.start(0)!==0 || !sound.currentSrc.endsWith("/sound.wav")) throw Error("metadata");
+          sound.playbackRate=1.5;
+          sound.currentTime=.05;
+      };
+      track.oncuechange=()=>{
+          document.title=track.activeCues[0].text+" "+sound.playbackRate+" "+sound.currentTime;
+      };
+    </script>"#,
+    );
+    let mut sys = Broker::default();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(sys.requests, ["https://example.test/sound.wav"]);
+    let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+    assert!(clip.audio_only() && clip.muted() && !clip.playing());
+    assert_eq!(clip.rate(), 1.5);
+    assert_eq!(tab.document.title, "First line 1.5 0.05");
+    let workers = sys.workers;
+    for n in 1..=120 {
+        tab.session.now += n;
+        assert!(!tab.poll(&mut sys));
+    }
+    assert_eq!(sys.workers, workers);
+}
+
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn direct_audio_previews_are_muted_native_recordings_with_one_worker_and_no_refetch() {
+    for (ext, mime, data) in [
+        ("wav", "audio/wav", include_bytes!("../video/fixtures/spiral.wav") as &[u8]),
+        ("mp3", "audio/mpeg", include_bytes!("../video/fixtures/chart.mp3")),
+        ("m4a", "audio/mp4", include_bytes!("../video/fixtures/chart.m4a")),
+        ("opus", "audio/ogg", include_bytes!("../video/fixtures/chart.opus")),
+        ("weba", "audio/webm", include_bytes!("../video/fixtures/chart.weba")),
+        ("aac", "audio/aac", include_bytes!("../video/fixtures/chart.aac")),
+    ] {
+        let mut sys = Broker::default();
+        let mut tab = Tab::blank(15);
+        tab.history[0] = alloc::format!("https://example.test/article.{ext}");
+        tab.accept(data.to_vec(), mime).unwrap();
+        drain(&mut tab, &mut sys);
+        assert!(sys.requests.is_empty());
+        assert_eq!(sys.workers, 1);
+        let Some((_, resources::Surface::Movie(clip))) = tab.resources.surfaces.first_key_value()
+        else {
+            panic!("missing {mime} preview");
+        };
+        assert!(clip.audio_only() && clip.has_audio());
+        assert!(clip.muted() && !clip.playing());
+        assert_eq!(clip.size(), (336, 76));
+    }
 }

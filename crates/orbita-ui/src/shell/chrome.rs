@@ -767,9 +767,44 @@ pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
     }
 }
 
+/// Unit displacement remaining in the staggered cascade. Progress comes
+/// from the sheet, so reversing the gesture needs no extra animation IDs.
+fn entry_motion(progress: f32, row: usize, column: usize) -> f32 {
+    let lag = row.min(4) as f32 * 0.071 + column.min(6) as f32 * 0.015;
+    let u = ((progress - lag) / (1. - lag)).clamp(0., 1.);
+    (1. - u) * (1. - u) * (1. - 2.28 * u)
+}
+
+/// The two layouts share their sheet, search, switch and clip. Collapse
+/// the old cells before expanding the new ones so labels cannot cross.
+fn layout_mix(progress: f32) -> (bool, f32) {
+    let t = ((progress - 0.5).abs() * 2.).min(1.);
+    (progress >= 0.5, t * (2. - t))
+}
+
+#[test]
+fn launcher_cascade_reverses_and_changes_layout_between_frames() {
+    assert_eq!(layout_mix(0.), (false, 1.));
+    assert_eq!(layout_mix(0.5), (true, 0.));
+    assert_eq!(layout_mix(1.), (true, 1.));
+    assert!(entry_motion(0.24, 3, 2) > entry_motion(0.24, 0, 0));
+    for (row, col) in [(0, 0), (1, 2), (5, 8), (usize::MAX, usize::MAX)] {
+        assert_eq!(entry_motion(0., row, col), 1.);
+        assert!(entry_motion(1., row, col).abs() < 0.0001);
+        for ti in 0..=240 {
+            let t = ti as f32 / 240.;
+            assert!((-0.07..=1.).contains(&entry_motion(t, row, col)));
+            assert!((layout_mix(t).1 - layout_mix(1. - t).1).abs() < 0.00001);
+        }
+    }
+}
+
 /// Floating app picker, sized for the current shell design and viewport.
 pub fn launcher(d: &mut Desktop) {
-    let k = d.ui.anim(id("launcher"), if d.launcher.open { 1.0 } else { 0.0 }, motion::BASE + 0.06, Ease::Out);
+    let style = d.skin.style;
+    let flow = style.desktop_flow && d.ui.look.animations;
+    let duration = if flow { style.desktop_duration } else { motion::BASE + 0.06 };
+    let k = d.ui.anim(id("launcher"), if d.launcher.open { 1.0 } else { 0.0 }, duration, Ease::Out);
     if k < 0.003 {
         return;
     }
@@ -780,32 +815,39 @@ pub fn launcher(d: &mut Desktop) {
 
     let dim = if t.mode == ThemeMode::Dark { Color::hex(0x03091765) } else { Color::hex(0x14274b33) };
     d.ui.p.rect(screen, 0., Paint::Solid(dim));
-    let list = d.settings.list_launcher;
+    let requested = d.settings.list_launcher;
+    let mode = d.ui.anim(id("launcher-layout"), requested as u8 as f32,
+        if flow { style.desktop_duration } else { 0. }, Ease::Soft);
+    let (list, visibility) = layout_mix(mode);
     let locale = d.ui.locale.clone();
     let language = d.settings.language;
-    let style = d.skin.style;
-    let panel_w = (screen.w-28.).min(if list { style.launcher_width.min(728.) } else { style.launcher_width }).max(130.);
+    let width = (screen.w - 28.).min(style.launcher_width).max(130.);
+    let panel_w = math::lerp(width, width.min(728.), mode);
     let inset = if panel_w < 480. {14.} else {26.};
     let inner = panel_w - inset * 2.;
-    let cols = if list { if inner < 480. { 1 } else { 2 } }
-        else { ((inner / 108.) as usize).clamp(1,style.launcher_columns) };
+    let wide = width - inset * 2.;
+    let grid_cols = ((wide / 108.) as usize).clamp(1,style.launcher_columns);
+    let list_cols = if width.min(728.) - inset * 2. < 480. { 1 } else { 2 };
+    let cols = if list { list_cols } else { grid_cols };
     let cell_w = inner / cols as f32;
     let top = if d.settings.bottom { 18. } else { TOPBAR_H + 12. };
     let foot = if d.settings.bottom { TOPBAR_H + 14. } else { f32::from(d.settings.dock_size)+46. };
     let max_h = (screen.h-top-foot).max(176.);
-    let rows = d.skin.launcher.len().div_ceil(cols) as f32;
-    let icon = if list { 38. } else {
-        (style.launcher_icon * d.ui.app_icons.scale.unwrap_or(1.)).min(cell_w - 24.).min(((max_h-150.)/rows-58.).max(42.))
-    };
-    let cell_h = if list { 62. } else { icon + 58. };
-    let panel_h = max_h.min(150. + rows*cell_h);
+    let rows = d.skin.launcher.len().div_ceil(grid_cols).max(1) as f32;
+    let list_rows = d.skin.launcher.len().div_ceil(list_cols) as f32;
+    let tile = (style.launcher_icon * d.ui.app_icons.scale.unwrap_or(1.))
+        .min(wide / grid_cols as f32 - 24.).min(((max_h-150.)/rows-58.).max(42.));
+    let icon = if list { 38. } else { tile.min(cell_w - 24.) };
+    let cell_h = if list { 62. } else { tile + 58. };
+    let panel_h = math::lerp(max_h.min(150. + rows*(tile+58.)), max_h.min(150. + list_rows*62.), mode);
     let y = ((screen.h-panel_h)*0.5).min(screen.h-foot-panel_h).max(top);
     let panel = Rect::new(screen.x+(screen.w-panel_w)*0.5,screen.y+y,panel_w,panel_h);
-    d.ui.p.push_transform(panel.center(), 0.957+0.043*k, Vec2::new(0., 26.*(1.-k)));
+    let travel = if flow { entry_motion(k, 0, 0) } else { 1. - k };
+    d.ui.p.push_transform(panel.center(), 1. - 0.054 * travel, Vec2::new(0., 28. * travel));
     let mut surface = d.ui.menu_style();
     surface.fill = t.surface_base.with_alpha(style.launcher_opacity);
     let shadows = d.ui.menu_shadow();
-    d.ui.p.glass(panel,style.launcher_radius,&surface,&shadows);
+    d.ui.sheet(panel,style.launcher_radius,&surface,&shadows);
     let sr = Rect::new(panel.x+inset, panel.y+inset, inner, 46.);
     let sid = id("launcher-search");
     let mut search = core::mem::take(&mut d.launcher.search);
@@ -825,20 +867,29 @@ pub fn launcher(d: &mut Desktop) {
     let title = d.ui.p.ellipsize(&text::TITLE_MD,title,head.w);
     d.ui.p.text_in(head,&text::TITLE_MD,&title,t.ink,0.);
     let switch = Rect::new(sr.right()-87.,head.y+2.,86.,36.);
-    d.ui.p.rect(switch,radius::PILL,Paint::Solid(t.surface_sunken.percent(0.72)));
-    let slide = d.ui.anim(id("launcher-variant"),if list {1.} else {0.},motion::FAST,Ease::Soft);
-    let thumb = Rect::new(switch.x+3.+40.*slide,switch.y+3.,40.,30.);
-    d.ui.p.rect_ex(thumb,Radii::all(15.),Paint::Solid(t.surface_raised),1.,t.stroke_subtle);
-    for (i,glyph) in [Icon::IGrid,Icon::IList].into_iter().enumerate() {
-        let r = Rect::new(switch.x+3.+40.*i as f32,switch.y+3.,40.,30.);
-        let response = d.ui.interact(id2(id("launcher-view"),i as u64),r);
-        if response.clicked {
-            d.settings.list_launcher = i == 1;
+    if d.ui.controls.liquid {
+        let mut selected = requested as usize;
+        if d.ui.icon_segments(id("launcher-view"), switch, &[Icon::IGrid, Icon::IList], &mut selected) && d.launcher.open {
+            d.settings.list_launcher = selected == 1;
             d.launcher.scroll = 0.;
             d.launcher.selected = 0;
         }
-        d.ui.icon(glyph,r.center_box(17.,17.),if (i==1)==list { t.accent_text } else { t.ink_muted });
-        if response.hovered { d.ui.cursor = CursorKind::Hand; }
+    } else {
+        d.ui.p.rect(switch,radius::PILL,Paint::Solid(t.surface_sunken.percent(0.72)));
+        let slide = d.ui.anim(id("launcher-variant"),if requested {1.} else {0.},motion::FAST,Ease::Soft);
+        let thumb = Rect::new(switch.x+3.+40.*slide,switch.y+3.,40.,30.);
+        d.ui.p.rect_ex(thumb,Radii::all(15.),Paint::Solid(t.surface_raised),1.,t.stroke_subtle);
+        for (i,glyph) in [Icon::IGrid,Icon::IList].into_iter().enumerate() {
+            let r = Rect::new(switch.x+3.+40.*i as f32,switch.y+3.,40.,30.);
+            let response = d.ui.interact(id2(id("launcher-view"),i as u64),r);
+            if response.clicked {
+                d.settings.list_launcher = i == 1;
+                d.launcher.scroll = 0.;
+                d.launcher.selected = 0;
+            }
+            d.ui.icon(glyph,r.center_box(17.,17.),if (i==1)==requested { t.accent_text } else { t.ink_muted });
+            if response.hovered { d.ui.cursor = CursorKind::Hand; }
+        }
     }
     let gx = panel.x+inset+4.;
     let gy = head.bottom()+8.;
@@ -886,6 +937,7 @@ pub fn launcher(d: &mut Desktop) {
     }
     let offset = d.ui.scroll(id("launcher-scroll"), viewport, shown.div_ceil(cols) as f32 * cell_h, &mut l.scroll);
     d.ui.push_clip(viewport, 0.);
+    d.ui.p.push_opacity(visibility);
     for (position,&i) in entries[..shown].iter().enumerate() {
         let e = &LAUNCH[i];
         let title = e.localized(language, &locale);
@@ -894,14 +946,21 @@ pub fn launcher(d: &mut Desktop) {
         let cell = Rect::new(gx + col as f32 * cell_w, gy + row as f32 * cell_h - offset, cell_w - 8.0, cell_h - 8.0);
         if cell.intersect(&viewport).is_empty() { continue; }
         let key = id2(id("launch"), i as u64);
-        let r = d.ui.interact(key, cell);
+        let r = if d.launcher.open && list == requested && visibility > 0.50 {
+            d.ui.interact(key, cell)
+        } else { Default::default() };
         let selected = d.launcher.navigated && d.launcher.selected == position;
         let h = d.ui.hover_t(key, r.hovered || selected);
         // Offset each row without spawning animation tracks for invisible cells.
         let lead = (row.min(4) as f32) * 0.075;
         let stagger = ((k-lead)/(1.-lead)).clamp(0.,1.);
         let press = d.ui.hover_t(id2(key,2),r.down);
-        d.ui.p.push_transform(cell.center(),0.94 + 0.06*stagger - 0.044*press,Vec2::new(0.,14.*(1.-stagger)));
+        let phase = if flow { entry_motion(k, row, col) } else { 1. - stagger };
+        let morph = 1. - visibility;
+        let dy = if list { -9. } else { 9. };
+        let slide = (panel.center().x - cell.center().x) * 0.055;
+        d.ui.p.push_transform(cell.center(), 1. - 0.12*phase - 0.044*press - 0.18*morph,
+            Vec2::new(slide * (phase + morph), 18.*phase + dy*morph));
         if h > 0.01 {
             d.ui.p.rect_ex(cell, Radii::all(17.), Paint::Solid(t.accent_soft.fade(h*0.7)), 1.,
                 if selected { t.accent_line.fade(h) } else { t.stroke_subtle.fade(h) });
@@ -921,6 +980,7 @@ pub fn launcher(d: &mut Desktop) {
             d.ui.cursor = CursorKind::Hand;
         }
     }
+    d.ui.p.pop_opacity();
     d.ui.pop_clip();
     if shown == 0 {
         let r = Rect::new(screen.x, gy + 40.0, screen.w, 24.0);

@@ -1,76 +1,10 @@
 //! Two large controls above a column of switches and finger-sized faders.
 use super::*;
 
-struct Grid {
-    upper: Rect,
-    switches: Rect,
-    levels: Rect,
-    buttons: Rect,
-    shortcuts: Rect,
-    gap: f32,
-}
-
-impl Grid {
-    fn new(r: Rect, gap: f32, count: usize, buttons: usize, pinned: bool) -> Self {
-        let gap = gap.min((r.h * 0.021).max(5.));
-        let bottom = if pinned {
-            (r.h * 0.16).clamp(56., 112.).min(r.h * 0.15)
-        } else {
-            0.
-        };
-        let head = if r.h < 440. {
-            r.h * 0.18
-        } else {
-            (r.h * 0.235).clamp(76., 190.)
-        };
-        let pad = ((r.h - 420.) * 0.08).clamp(0., 34.);
-        let middle = (r.h - head - bottom - 3. * gap - pad).max(44.);
-        let upper = Rect::new(r.x, r.y + gap * 0.5, r.w, head);
-        let w = (r.w - gap) * if count > 2 { 0.515 } else { 0.0 };
-        let switches = Rect::new(r.x, upper.bottom() + gap, w, middle);
-        let x = if count > 2 {
-            switches.right() + gap
-        } else {
-            r.x
-        };
-        // Without a pinned application row, the two sliders line up
-        // exactly with the switch stack. Keep the last row within thumb
-        // reach and make the entire row a hit target, even on small phones.
-        if !pinned && buttons > 0 && r.w >= buttons as f32 * 58. && middle >= 162. {
-            let h = (r.w / buttons as f32).clamp(58., 114.).min(middle * 0.28);
-            let stack_h = middle - h - gap;
-            let switches = Rect::new(switches.x, switches.y, w, stack_h);
-            let levels = Rect::new(x, switches.y, r.right() - x, stack_h);
-            let buttons = Rect::new(r.x, switches.bottom() + gap, r.w, h);
-            return Self { upper, switches, levels, buttons, shortcuts: Rect::default(), gap };
-        }
-        let slots = buttons.div_ceil(2) as f32;
-        let button_spacing = gap * 0.70;
-        let buttons_h = if middle < 162. || slots < 1. {
-            0.
-        } else {
-            let cell = ((r.right() - x + button_spacing) / 2.)
-                .min(middle * 0.235)
-                .min(110.);
-            (cell.max(44.) * slots).min(middle - 78.)
-        };
-        let levels = Rect::new(x, switches.y, r.right() - x, middle - buttons_h);
-        let buttons = Rect::new(x, levels.bottom(), levels.w, buttons_h);
-        let shortcuts = Rect::new(r.x, switches.bottom() + gap * 1.5, r.w, bottom);
-        Self {
-            upper,
-            switches,
-            levels,
-            buttons,
-            shortcuts,
-            gap,
-        }
-    }
-    fn cell(r: Rect, gap: f32, count: usize, i: usize) -> Rect {
-        let span = (r.w + gap) / count as f32;
-        Rect::new(r.x + span * i as f32, r.y, span - gap, r.h)
-    }
-}
+mod geometry;
+use geometry::Grid;
+mod material;
+use material::Reveal;
 
 fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
     let t = d.ui.theme;
@@ -78,35 +12,92 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
     let muted = !d.settings.output_enabled();
     let night = d.effective_warmth() > 0;
     let radio = d.stats.devices.radio;
-    let cellular = radio.is_some_and(|r| r.online());
-    let network = radio
-        .filter(|r| r.online())
-        .map(|r| format!("{} {}", r.operator.as_str(), r.access.label()));
-    let linked = cellular || d.sys.wired_link();
+    let cellular = radio.filter(|r| r.online());
+    let linked = action == 0 && (cellular.is_some() || d.sys.wired_link());
+    let transport = if action == 1 && large {
+        d.windows.iter().rev().filter(|w| !w.closing).find_map(|w| {
+            let App::Video(v) = &w.app else { return None };
+            let (label, playing) = v.playing_item()?;
+            Some((w.id, label, playing))
+        })
+    } else {
+        None
+    };
+    let wide = large && rect.h >= 146. && rect.w >= 130.;
+    let network_label;
+    let audio_label;
     let dark = d.settings.mode == ThemeMode::Dark;
     let on = lang.text("Вкл.", "On");
     let off = lang.text("Выкл.", "Off");
     let (icon, title, sub, enabled, color) = match action {
-        0 => (
-            Icon::IGlobe,
-            lang.text("Сеть", "Network"),
-            if let Some(label) = network.as_deref() {
-                label
+        0 => {
+            let title = if wide {
+                cellular.map(|r| r.access.label()).unwrap_or_else(|| {
+                    if linked {
+                        "Ethernet"
+                    } else {
+                        lang.text("Сеть", "Network")
+                    }
+                })
+            } else {
+                lang.text("Сеть", "Network")
+            };
+            let sub = if let Some(r) = &cellular {
+                let name = r.operator.as_str();
+                if let Some(dbm) = r.dbm.filter(|_| wide) {
+                    network_label = format!(
+                        "{}{}{} {}",
+                        name,
+                        if name.is_empty() { "" } else { "  ·  " },
+                        dbm,
+                        lang.text("дБм", "dBm")
+                    );
+                    &network_label
+                } else if name.is_empty() {
+                    if wide {
+                        lang.text("Сотовая сеть", "Cellular")
+                    } else {
+                        r.access.label()
+                    }
+                } else {
+                    name
+                }
             } else if linked {
-                "Ethernet"
+                if wide {
+                    lang.text("Подключено", "Connected")
+                } else {
+                    "Ethernet"
+                }
             } else {
                 lang.text("Нет сети", "Offline")
-            },
-            linked,
-            0x167af9,
-        ),
-        1 => (
-            if muted { Icon::IMute } else { Icon::IVolume },
-            lang.text("Звук", "Sound"),
-            d.settings.mixer.device(lang),
-            !muted,
-            0xe94878,
-        ),
+            };
+            (Icon::IGlobe, title, sub, linked, 0x117aff)
+        }
+        1 => {
+            let title = match transport {
+                Some((_, label, _)) => label,
+                None if !wide => lang.text("Звук", "Sound"),
+                None if muted => lang.text("Без звука", "Muted"),
+                None if d.settings.mixer.pcm => {
+                    audio_label = format!("{:.0}%", d.settings.volume * 100.);
+                    &audio_label
+                }
+                None => lang.text("Звук", "Sound"),
+            };
+            let glyph = match transport {
+                Some((_, _, true)) => Icon::IPause,
+                Some(_) => Icon::IPlay,
+                None if muted => Icon::IMute,
+                None => Icon::IVolume,
+            };
+            (
+                glyph,
+                title,
+                d.settings.mixer.device(lang),
+                !muted || transport.is_some(),
+                0xe94878,
+            )
+        }
         2 => (
             Icon::IContrast,
             lang.text("Тема", "Theme"),
@@ -172,6 +163,45 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         _ => return,
     };
     let key = id2(id("controls-toggle"), action as u64);
+    let side = if wide {
+        (rect.h * 0.30).clamp(42., 56.)
+    } else {
+        (rect.h - 18.).clamp(26., if rect.w >= 184. { 46. } else { 35. })
+    };
+    let margin = if wide {
+        (rect.w * 0.11).clamp(15., 24.)
+    } else if large && rect.w >= 170. && rect.h >= 90. {
+        19.
+    } else if rect.h >= 68. {
+        13.
+    } else {
+        7.
+    };
+    let badge = Rect::new(
+        rect.x + margin,
+        if wide {
+            rect.y + margin.min(rect.h * 0.115)
+        } else {
+            rect.center().y - side / 2.
+        },
+        side,
+        side,
+    );
+    let pressed = transport.map(|(wid, _, _)| {
+        // A release on another window's newly appeared track must never
+        // consume the old pointer grab.
+        let key = id2(id("shade-playback"), wid);
+        let side = (badge.w + 8.).max(44.).min(rect.h);
+        let touch = d.ui.interact(key, badge.center_box(side, side));
+        (wid, touch.clicked, d.ui.hover_t(key, touch.down))
+    });
+    let opacity = d.skin.style.phone_control_opacity;
+    let animated = Reveal::begin(
+        &mut d.ui,
+        d.phone.as_ref(),
+        d.skin.style.phone_panel_flow,
+        rect,
+    );
     let ui = &mut d.ui;
     let response = ui.interact(key, rect);
     let press = ui.hover_t(key, response.down);
@@ -181,32 +211,28 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         motion::BASE,
         Ease::Soft,
     );
-    let radius = d.skin.style.phone_panel_radius;
+    let radius = d
+        .skin
+        .style
+        .phone_control_radius
+        .min(rect.h.min(rect.w) * 0.5);
     let tint = Color::rgb_hex(color);
     ui.p.push_transform(rect.center(), 1. - 0.045 * press, Vec2::ZERO);
-    card(ui, rect, radius, press, 0.);
-    let vertical = large && rect.h >= 116.;
-    let margin = if large && rect.w >= 170. {
-        19.
-    } else if rect.h >= 68. {
-        12.
-    } else {
-        7.
-    };
-    let side = if vertical {
-        (rect.h * 0.32).clamp(36., 56.)
-    } else {
-        (rect.h - 14.).clamp(28., if rect.w >= 184. { 45. } else { 35. })
-    };
-    let badge = Rect::new(
-        rect.x + margin,
-        if vertical {
-            rect.y + margin
-        } else {
-            rect.center().y - side / 2.
-        },
-        side,
-        side,
+    material::surface(
+        ui,
+        rect,
+        radius,
+        opacity,
+        tint,
+        if large { 0. } else { k },
+        press,
+    );
+    let vertical = wide;
+    let badge_press = pressed.map_or(0., |p| p.2);
+    ui.p.push_transform(
+        badge.center(),
+        1. - 0.115 * badge_press + 0.04 * press,
+        Vec2::ZERO,
     );
     ui.p.rect(
         badge,
@@ -220,13 +246,37 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         t.ink_muted.mix(Color::WHITE, k),
         1.16,
     );
+    ui.p.pop_transform();
+    if vertical && action == 0 {
+        if let Some(signal) = cellular.and_then(|r| r.bars()).filter(|_| rect.w >= 165.) {
+            let left = badge.right() + 13.;
+            for i in 0..4 {
+                let h = 7. + 6. * i as f32;
+                let level = ui.anim(
+                    id2(key, 10 + i as u64),
+                    if i < signal { 1. } else { 0. },
+                    motion::BASE,
+                    Ease::Soft,
+                );
+                let color = t.ink.fade(0.13).mix(t.ink, level);
+                ui.p.rect(
+                    Rect::new(left + 8. * i as f32, badge.center().y + 13. - h, 5.6, h),
+                    2.8,
+                    Paint::Solid(color),
+                );
+            }
+        }
+    }
     let x = if vertical {
         badge.x
     } else {
         badge.right() + if rect.w < 160. { 7. } else { 12. }
     };
     let room = (rect.right() - x - 8.).max(8.);
-    let primary = if vertical {
+    let prominent = wide && rect.w >= 160. && rect.h >= 166. && transport.is_none();
+    let primary = if prominent {
+        text::TITLE_LG
+    } else if vertical {
         text::TITLE_MD
     } else if room < 100. {
         text::LABEL_13
@@ -240,7 +290,7 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
     };
     let stacked = vertical || rect.h >= 53.;
     let y = if vertical {
-        rect.bottom() - 56.
+        rect.bottom() - if prominent { 74. } else { 61. }
     } else if stacked {
         rect.center().y - 19.
     } else {
@@ -252,11 +302,12 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         5 if room < 73. => lang.text("Эффекты", "Motion"),
         _ => title,
     };
-    caption(ui, Rect::new(x, y, room, 21.), short, &primary, t.ink, 0.);
+    let line = if prominent { 32. } else { 21. };
+    caption(ui, Rect::new(x, y, room, line), short, &primary, t.ink, 0.);
     if stacked {
         caption(
             ui,
-            Rect::new(x, y + 21., room, 18.),
+            Rect::new(x, y + line, room, 18.),
             sub,
             &secondary,
             t.ink_muted,
@@ -271,7 +322,13 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         );
     }
     ui.p.pop_transform();
-    if response.clicked {
+    animated.end(ui);
+    if let Some((wid, true, _)) = pressed
+        && let Some(w) = d.windows.iter_mut().find(|w| w.id == wid && !w.closing)
+        && let App::Video(video) = &mut w.app
+    {
+        video.toggle_playback();
+    } else if response.clicked {
         match action {
             0 | 1 | 6 => {
                 let page = match action {
@@ -306,8 +363,12 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
         return;
     }
     let n = d.skin.phone_buttons.len();
-    if n==0 {return}
-    let cols = if r.w >= n as f32 * 58. && r.h < 135. {
+    if n == 0 {
+        return;
+    }
+    let cols = if r.h > r.w * 1.6 && n <= 2 {
+        1
+    } else if r.w >= n as f32 * 58. && r.h < 135. {
         n
     } else {
         n.min(2)
@@ -321,6 +382,12 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
         let line = Rect::new(r.x, r.y + (i / cols) as f32 * h, r.w, h);
         let cell = Grid::cell(line, gap * 0.55, cols, i % cols);
         let key = id2(id("phone-aux"), badge as u64);
+        let animated = Reveal::begin(
+            &mut d.ui,
+            d.phone.as_ref(),
+            d.skin.style.phone_panel_flow,
+            cell,
+        );
         let hit = d.ui.interact(key, cell);
         let press = d.ui.hover_t(key, hit.down);
         let t = d.ui.theme;
@@ -341,21 +408,21 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
             6 => (Icon::ILock, d.ui.accounts.current().is_some()),
             _ => (Icon::ISearch, true),
         };
-        let diameter = (side - gap * 0.78).clamp(35., 88.) * (1. - 0.08 * press);
+        let diameter =
+            (side - gap * 0.78).clamp(35., 88.).min(cell.w).min(cell.h) * (1. - 0.08 * press);
         let circle = cell
             .center_box(diameter, diameter)
             .translate(Vec2::new(0., gap * 0.27));
-        let bg = t
-            .surface_overlay
-            .with_alpha(0.86 - 0.18 * d.ui.app_icons.depth)
-            .mix(t.danger, k)
-            .mix(t.ink, press * 0.1);
-        d.ui.lens(circle, diameter / 2., bg);
-        let ink = if enabled {
-            t.ink.mix(Color::WHITE, k)
-        } else {
-            t.ink_faint
-        };
+        material::surface(
+            &mut d.ui,
+            circle,
+            diameter / 2.,
+            d.skin.style.phone_control_opacity,
+            t.danger,
+            k,
+            press,
+        );
+        let ink = if enabled { t.ink } else { t.ink_faint };
         d.ui.icon_w(glyph, circle.center_box(glyph_size, glyph_size), ink, 1.21);
         if badge == 0 && !d.notices.is_empty() {
             let point = circle
@@ -367,6 +434,7 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
                 Paint::Solid(t.danger),
             );
         }
+        animated.end(&mut d.ui);
         if enabled && hit.clicked {
             match badge {
                 0 => d.show_center(false),
@@ -388,7 +456,9 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
                     phone.search = false;
                 }
                 6 => {
-                    if d.lock_session() { d.center_open = false; }
+                    if d.lock_session() {
+                        d.center_open = false;
+                    }
                 }
                 _ => d.toggle_launcher(),
             }
@@ -399,6 +469,12 @@ fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
 fn level(d: &mut Desktop, r: Rect, volume: bool) {
     let lang = d.settings.language;
     let t = d.ui.theme;
+    let animated = Reveal::begin(
+        &mut d.ui,
+        d.phone.as_ref(),
+        d.skin.style.phone_panel_flow,
+        r,
+    );
     let key = id2(id("phone-level"), volume as u64);
     let slider = !volume || d.settings.mixer.pcm;
     let hit = d.ui.interact(key, r);
@@ -490,12 +566,17 @@ fn level(d: &mut Desktop, r: Rect, volume: bool) {
             Rect::new(rail.x, rail.bottom() - rail.h * v, rail.w, rail.h * v),
             0.,
         );
-        ui.lens(rail, radius, bright.with_alpha(1. - ui.app_icons.depth * 0.12));
+        ui.lens(
+            rail,
+            radius,
+            bright.with_alpha(1. - ui.app_icons.depth * 0.12),
+        );
         ui.icon_w(icon, mark, glyph, 1.13);
         ui.p.text_in(text_rect, &font, &label, dark, 0.5);
         ui.p.pop_clip();
     }
     ui.p.pop_transform();
+    animated.end(ui);
 }
 
 pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
@@ -515,12 +596,7 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
         !d.skin.shortcuts.is_empty(),
     );
     for i in 0..count.min(2) {
-        toggle(
-            d,
-            controls[i],
-            Grid::cell(g.upper, g.gap, count.min(2), i),
-            true,
-        );
+        toggle(d, controls[i], g.hero(count.min(2), i), true);
     }
     if count > 2 {
         let count = count - 2;
@@ -561,11 +637,18 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
         let entry = &chrome::LAUNCH[item];
         let key = id2(id("phone-shortcut"), item as u64);
         let cell = Grid::cell(g.shortcuts, g.gap * 0.55, d.skin.shortcuts.len(), i);
+        let animated = Reveal::begin(
+            &mut d.ui,
+            d.phone.as_ref(),
+            d.skin.style.phone_panel_flow,
+            cell,
+        );
         let hit = d.ui.interact(key, cell);
         let pressed = d.ui.hover_t(key, hit.down);
         let side = (cell.w.min(cell.h) * 0.75).clamp(36., 68.) * (1. - 0.09 * pressed);
         let icon = cell.center_box(side, side);
         chrome::launch_icon(d, entry, icon);
+        animated.end(&mut d.ui);
         if hit.clicked {
             d.center_open = false;
             let mut phone = d.phone.take().unwrap();

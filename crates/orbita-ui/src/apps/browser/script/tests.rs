@@ -397,3 +397,71 @@ fn mutation_batches_layout_observers_and_scroll_snapshots() {
     assert!(!packet.watch_geometry);
     assert_eq!(run(Mode::Value, "String(log.length)"), "6");
 }
+
+#[test]
+fn scroll_uses_offsets_and_compiled_selectors_see_live_classes() {
+    extern crate std;
+    use alloc::format;
+    let mut realm = Realm::new([0x71; 64]).unwrap();
+    let mut run = |mode, code: &str| {
+        let mut step = realm.start(code, mode, 1_800_000_000_000);
+        let mut slices = 1;
+        while step.is_pending() {
+            step = realm.resume(1_800_000_000_000);
+            slices += 1;
+        }
+        let Poll::Ready(reply) = step else {
+            unreachable!()
+        };
+        (reply.unwrap(), slices)
+    };
+    run(Mode::Browser, "");
+    run(
+        Mode::Message,
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],[4,3,"section",[["class","item visible"],["title","Blue bay"]],""],[5,3,"section",[["id","next"]],""]],"https://example.test/",[390,710,true,true,false,"en",100,0,1,8000],[],0]"#,
+    );
+    run(
+        Mode::Script,
+        r#"
+        const first=document.querySelector('body > .item[title="blue bay" i]');
+        const selector='section.visible + section:nth-child(2n)';
+        if(!first || document.querySelector(selector)?.id!=="next") throw Error("selector");
+        first.classList.remove("visible");
+        if(document.querySelector(selector)!==null) throw Error("stale selector");
+        first.classList.add("visible");
+        if(document.querySelectorAll("section:not(.visible), .item:nth-child(odd)").length!==2) throw Error("group");
+        const sizes=[];
+        new ResizeObserver(items=>sizes.push(items[0].contentRect.width)).observe(first);
+    "#,
+    );
+    let packet = super::Change::decode(&run(Mode::Value, "__orbita.flush()").0).unwrap();
+    assert!(packet.watch_geometry && !packet.watch_scroll);
+    let geometry = serde_json::to_string(
+        &(4..772)
+            .map(|key| (key, [10, key * 20, 240, 30, 1, 1, 238, 28]))
+            .collect::<alloc::vec::Vec<_>>(),
+    )
+    .unwrap();
+    let full =
+        format!(r#"[3,100,[390,710,true,true,false,"en",100,0,2,8000],{geometry},null,null]"#);
+    let full_cost = run(Mode::Message, &full).1;
+    run(
+        Mode::Script,
+        "const scrolls=[];window.onscroll=()=>scrolls.push(first.getBoundingClientRect().top);",
+    );
+    let packet = super::Change::decode(&run(Mode::Value, "__orbita.flush()").0).unwrap();
+    assert!(packet.watch_scroll);
+    let delta = r#"[3,120,[390,710,true,true,false,"en",100,44,2,8000],null,null,null]"#;
+    let cost = run(Mode::Message, delta).1;
+    run(
+        Mode::Message,
+        r#"[3,140,[390,710,true,true,false,"en",100,80,2,8000],null,null,null]"#,
+    );
+    assert_eq!(run(Mode::Value, "[sizes,scrolls].join('|')").0, "238|36,0");
+    std::println!(
+        "768 rectangles {} bytes {full_cost} slices, scroll {} bytes {cost} slices",
+        full.len(),
+        delta.len()
+    );
+    assert!(delta.len() < 100 && cost * 2 < full_cost && cost < 32);
+}

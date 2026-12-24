@@ -13,6 +13,12 @@ pub(super) struct View {
 }
 
 impl MemoryVolume {
+    /// Opaque identity for pending GUI writes. A fresh volume or a successful
+    /// sign-in invalidates old work, even when returning to the same user.
+    pub fn desktop_epoch(&self) -> (usize, u64) {
+        (self.instance, self.session_epoch)
+    }
+
     /// Activate a verified desktop identity. UID 1000 adopts the existing
     /// `/home/user`. Every secondary account owns a distinct, nonzero key.
     /// The kernel calls this after checking credentials, never on a path or
@@ -32,6 +38,7 @@ impl MemoryVolume {
         match result {
             Ok(view) => {
                 self.session = Some(view);
+                self.session_epoch = self.session_epoch.wrapping_add(1);
                 if previous.is_none_or(|v| v.active != view.active) {
                     // Drop old handle mappings on an identity switch. Keep
                     // the absolute root handle reserved even if no handles
@@ -53,6 +60,7 @@ impl MemoryVolume {
     /// disables login with no secondary users. No files are deleted.
     pub fn leave_desktop_home(&mut self) {
         if self.session.take().is_some() {
+            self.session_epoch = self.session_epoch.wrapping_add(1);
             self.handles.clear();
             self.revision = self.revision.wrapping_add(1);
         }

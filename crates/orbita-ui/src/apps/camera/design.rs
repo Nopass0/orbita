@@ -11,6 +11,7 @@ pub(in crate::apps) struct Design {
     pub(super) modes: Order<2>,
     pub(super) ambient: f32,
     pub(super) landscape: usize,
+    pub(super) overlay: bool,
     pub(super) shutter: f32,
     pub(super) corner: f32,
     pub(super) reticle: f32,
@@ -37,6 +38,8 @@ impl Design {
             } else {
                 0
             },
+            overlay: s.has("--camera-landscape-strip")
+                && s.choice("--camera-landscape-strip", &["glass", "below"])? == 0,
             ambient: if s.has("--camera-ambient") {
                 s.percent("--camera-ambient", 0, 40)?
             } else {

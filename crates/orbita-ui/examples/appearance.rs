@@ -4,6 +4,9 @@
 //! writes PNGs. A phone uses a 480 × 1040 logical viewport by default. Append
 //! `@125` to a desktop resolution to inspect the scale override. Passing a
 //! portrait resolution uses that size for the phone as well, e.g. `360x800`.
+//! `ORBITA_PREVIEW_LANDSCAPE=1` also accepts a wide logical phone viewport,
+//! e.g. `1040x480 phone-center`. The QEMU rotation test additionally checks
+//! the actual transformation to and from physical tablet coordinates.
 use orbita_ui::{
     Desktop, FrameInput, Key, KeyEvent, Modifiers, apps::AppKind, gfx::soft::SoftRenderer,
     system::ShellPort, tokens::ThemeMode,
@@ -57,7 +60,7 @@ fn main() {
         let phone = state == "phone" || state.starts_with("phone-");
         let (width, height) = if phone {
             desktop.enable_phone();
-            if dimensions.0 < dimensions.1 {
+            if dimensions.0 < dimensions.1 || std::env::var_os("ORBITA_PREVIEW_LANDSCAPE").is_some() {
                 dimensions
             } else {
                 (480, 1040)
@@ -132,6 +135,31 @@ fn main() {
                     "photo-starred" => { desktop.open(AppKind::Photos, Some("orbita:photos/starred")); }
                     "video-avc" => { desktop.open(AppKind::Video, Some(clip)); }
                     _ => { desktop.open(AppKind::Photos, None); }
+                }
+            }
+            "audio" | "photo-audio" | "audio-center" | "settings-mixer" => {
+                let recording = "/home/user/Проверка стерео.mp3";
+                desktop.settings.mixer.pcm = true;
+                for (path, bytes) in [
+                    (recording, &include_bytes!("../src/apps/video/fixtures/chart.mp3")[..]),
+                    ("/home/user/Импульс.opus", &include_bytes!("../src/apps/video/fixtures/chart.opus")[..]),
+                    ("/home/user/Сигнал.m4a", &include_bytes!("../src/apps/video/fixtures/chart.m4a")[..]),
+                    ("/home/user/Проба.wav", &include_bytes!("../src/apps/video/fixtures/spiral.wav")[..]),
+                    ("/home/user/Каналы.aac", &include_bytes!("../src/apps/video/fixtures/chart.aac")[..]),
+                    ("/home/user/Образец.weba", &include_bytes!("../src/apps/video/fixtures/chart.weba")[..]),
+                ] {
+                    desktop.sys.write_file(path, bytes).unwrap();
+                }
+                if page == "photo-audio" {
+                    desktop.open(AppKind::Photos, Some("orbita:photos/audio"));
+                } else {
+                    desktop.open(AppKind::Video, Some(recording));
+                    if page == "audio-center" {
+                        desktop.show_center(true);
+                    } else if page == "settings-mixer" {
+                        desktop.settings.sounds = false;
+                        desktop.open(AppKind::Settings, Some("sound"));
+                    }
                 }
             }
             "video" | "video-paused" | "video-info" | "video-fit" | "video-full"
@@ -209,6 +237,9 @@ fn main() {
         for i in 0..12 {
             input.time = settled + i as f64 / 12.;
             desktop.frame_without_cursor(&input);
+            if page == "settings-mixer" && desktop.audio.prepare(&mut desktop.settings) {
+                desktop.audio.render(&mut desktop.settings, &mut [0; 8000]);
+            }
         }
         if matches!(
             page,

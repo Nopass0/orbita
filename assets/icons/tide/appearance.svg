@@ -1,25 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FF9874" data-night="#3C2C35"/><stop offset="1" stop-color="#E23878" data-night="#21141B"/></linearGradient>
-    <linearGradient id="blue" x2=".67" y2="1">
-      <stop offset="0.000" stop-color="#B7F2FE" data-night="#8BFDFF"/>
-      <stop offset="1.000" stop-color="#3172FF" data-night="#2378E3"/>
+    <linearGradient id="field" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#433652"/>
+      <stop offset="1.000" stop-color="#E9ECFB" data-night="#181022"/>
     </linearGradient>
-    <linearGradient id="yellow" x2="0" y2="1">
-      <stop offset="0.000" stop-color="#FFFFB0" data-night="#F2FFB8"/>
-      <stop offset="1.000" stop-color="#FEC048" data-night="#E9B538"/>
+    <linearGradient id="blue" x2=".84" y2="1">
+      <stop offset="0.000" stop-color="#49E4FF" data-night="#87FFFF"/>
+      <stop offset="0.500" stop-color="#2D98FC" data-night="#40B2FF"/>
+      <stop offset="1.000" stop-color="#483CF6" data-night="#4C60FF"/>
     </linearGradient>
-    <radialGradient id="pink" cx=".32" cy=".2" r=".86">
-      <stop offset="0.000" stop-color="#FFFFFF" data-night="#FF9EA5"/>
-      <stop offset="0.500" stop-color="#F7BCDB" data-night="#FF7094"/>
-      <stop offset="1.000" stop-color="#FE6DF9" data-night="#FE3BC3"/>
-    </radialGradient>
+    <linearGradient id="mango" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FDE93F" data-night="#FFFF67"/>
+      <stop offset="0.500" stop-color="#FF9444" data-night="#FFAC35"/>
+      <stop offset="1.000" stop-color="#F84E38" data-night="#FF5434"/>
+    </linearGradient>
+    <linearGradient id="rose" x2=".2" y2="1">
+      <stop offset="0.000" stop-color="#FC84DD" data-night="#FFA4F1"/>
+      <stop offset="0.500" stop-color="#FB398C" data-night="#FF4F98"/>
+      <stop offset="1.000" stop-color="#B12FE6" data-night="#D85AF5"/>
+    </linearGradient>
+    <linearGradient id="inner" x2="1" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#EFFAFF"/>
+      <stop offset="1.000" stop-color="#FEC6DA" data-night="#FFD4EC"/>
+    </linearGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <g fill-rule="evenodd">
-    <circle cx="45" cy="76" r="30" fill="url(#blue)"/>
-    <circle cx="83" cy="76" r="30" fill="url(#yellow)" opacity=".9"/>
-    <circle cx="64" cy="45" r="30" fill="url(#pink)" opacity=".94"/>
-    <path d="M55 68q8-3 18 0l-9 11Z" fill="#FFFFFF" data-night="#FFF5FD"/>
+  <g transform="translate(64 91)">
+    <rect x="-16" y="-79" width="32" height="95" rx="16" transform="rotate(-38)" fill="url(#blue)"/>
+    <rect x="-16" y="-79" width="32" height="95" rx="16" transform="rotate(38)" fill="url(#mango)" opacity=".94"/>
+    <rect x="-16" y="-79" width="32" height="95" rx="16" fill="url(#rose)" opacity=".92"/>
+    <path d="M-15 0v-62a15 15 0 0 1 30 0v62" fill="none" stroke="#FFFFFF" stroke-width="1.5" opacity=".54"/>
+    <circle r="7.25" fill="url(#inner)"/>
+    <circle r="3.25" fill="#5F2989" data-night="#9942B9"/>
   </g>
 </svg>

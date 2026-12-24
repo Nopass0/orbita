@@ -1,14 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FF6687" data-night="#392432"/><stop offset="1" stop-color="#EF2446" data-night="#1D111F"/></linearGradient>
-    <linearGradient id="sound" x2=".67" y2="1">
-      <stop offset="0.000" stop-color="#FFFFFF" data-night="#FFA18D"/>
-      <stop offset="0.500" stop-color="#FFF4F8" data-night="#FF6488"/>
-      <stop offset="1.000" stop-color="#F0BEFF" data-night="#FF3B71"/>
+    <linearGradient id="field" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FF567E" data-night="#482637"/>
+      <stop offset="1.000" stop-color="#D51B4A" data-night="#1B0D1C"/>
+    </linearGradient>
+    <linearGradient id="caps" x2=".2" y2="1">
+      <stop offset="0.000" stop-color="#FFEDFC" data-night="#FF9287"/>
+      <stop offset="0.500" stop-color="#FFBCDE" data-night="#FF6D87"/>
+      <stop offset="1.000" stop-color="#FFFFFF" data-night="#F84A7C"/>
+    </linearGradient>
+    <linearGradient id="center" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#FFCCC4"/>
+      <stop offset="0.500" stop-color="#FFFFFF" data-night="#FF8EA8"/>
+      <stop offset="1.000" stop-color="#FFE4FB" data-night="#FF3567"/>
     </linearGradient>
   </defs>
   <path fill="url(#field)" d="M0 0h128v128H0z"/>
-  <g fill="none" stroke-linecap="round" stroke-width="9" stroke="url(#sound)">
-    <path d="M19 58v12M34 43v41M49 25v78M64 51v26M79 35v58M94 47v34M109 58v12"/>
+  <g stroke="url(#caps)" stroke-width="6.75" stroke-linecap="round" fill="none">
+    <path d="M18 59v10M29.5 46v36M41 52v24M87 41v46M98.5 49v30M110 59v10"/>
   </g>
+  <path d="M52.5 25v78M64 40v48M75.5 55v18" stroke="url(#center)" stroke-width="7.5" stroke-linecap="round"/>
 </svg>

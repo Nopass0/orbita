@@ -1,4 +1,4 @@
-//! Shared AAC and Opus PCM packet cache. Producers publish a whole
+//! Shared AAC, MPEG Layer III and Opus PCM packet cache. Producers publish a whole
 //! immutable packet and tag it atomically. The audio thread only tries a
 //! lock when crossing a packet boundary. It never waits for the producer.
 use alloc::{sync::Arc, vec::Vec};
@@ -26,6 +26,34 @@ impl Ring {
                 .collect(),
         )
     }
+    /// At least an eighth of a second before starting. Keep up to
+    /// three quarters of a second ahead in fixed-size packet formats.
+    pub(super) fn request(
+        &self,
+        seconds: f64,
+        rate: u64,
+        unit: usize,
+        skip: usize,
+        silence: usize,
+        frames: usize,
+    ) -> (Option<usize>, bool) {
+        let frame = (seconds * rate as f64) as usize;
+        let begin = frame.saturating_sub(silence).saturating_add(skip);
+        if begin >= frames {
+            return (None, false);
+        }
+        let first = begin / unit;
+        let target = (rate as usize * 3 / 4).div_ceil(unit);
+        let last = (first + target).min(frames.div_ceil(unit));
+        for id in first..last {
+            if !self.ready(id) {
+                let ahead = (id * unit).saturating_sub(begin);
+                return (Some(id), ahead < rate as usize / 8);
+            }
+        }
+        (None, false)
+    }
+
     pub(super) fn ready(&self, id: usize) -> bool {
         self.0[id % SLOTS].id.load(Ordering::Acquire) == id
     }
@@ -44,6 +72,68 @@ impl Ring {
             return None;
         }
         data.clone()
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Reader {
+    slots: Arc<Ring>,
+    unit: usize,
+    skip: usize,
+    silence: usize,
+    frames: usize,
+    current: Option<(usize, Block)>,
+}
+
+impl PartialEq for Reader {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.slots, &other.slots)
+    }
+}
+
+impl Reader {
+    pub(super) fn new(
+        slots: Arc<Ring>,
+        unit: usize,
+        skip: usize,
+        silence: usize,
+        frames: usize,
+    ) -> Self {
+        Self {
+            slots,
+            unit,
+            skip,
+            silence,
+            frames,
+            current: None,
+        }
+    }
+
+    /// A packet is pinned until playback crosses its last sample. No
+    /// allocation, codec call, filesystem access or blocking lock occurs
+    /// in this method. Interpolate across packet boundaries at other rates.
+    pub(super) fn pair(&mut self, frame: usize) -> [Frame; 2] {
+        if frame < self.silence {
+            return [[0; 2]; 2];
+        }
+        let offset = frame - self.silence + self.skip;
+        let id = offset / self.unit;
+        let i = offset % self.unit;
+        if self.current.as_ref().is_none_or(|(n, _)| *n != id) {
+            self.current = self.slots.read(id).map(|block| (id, block));
+        }
+        let Some((_, data)) = &self.current else {
+            return [[0; 2]; 2];
+        };
+        let a = data[i];
+        let b = if offset + 1 >= self.frames {
+            a
+        } else if i + 1 < self.unit {
+            data[i + 1]
+        } else {
+            self.slots.read(id + 1).map_or(a, |next| next[0])
+        };
+        [a, b]
     }
 }
 

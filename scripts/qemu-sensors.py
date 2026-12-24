@@ -56,6 +56,31 @@ def tilt(phone, pose, angle):
     print(f"rotation={angle} canvas={geometry}", flush=True)
 
 
+def side_controls(p, readings):
+    # A right turn rotates logical (x,y) into tablet (479-y,x). Drag from
+    # the top right, then operate the actual modem from the fifth switch.
+    p.swipe(466, 930, 131, 917)
+    p.settle(2)
+    rect = (44, 26, 340, 963)
+    controls = p.frame("side-controls", lambda f: fraction(f, readings, rect, 30) > 0.45)
+    for enabled in (True, False):
+        start = len(p.log.read_text(errors="replace"))
+        p.tap(83, 409)
+        marker(p, "airplane=true" if enabled else "mode=4G", start)
+        p.settle()
+        with station.lock:
+            assert station.airplane == enabled, "incorrect switch after rotating"
+        region = (62, 306, 106, 370)
+        if enabled:
+            p.frame("side-flight", lambda f: fraction(f, controls, region, 24) > 0.24)
+        else:
+            p.frame("side-online", lambda f: fraction(f, controls, region, 24) < 0.05)
+    p.tap(402, 986)
+    p.settle(2)
+    p.frame("side-dismissed", lambda f: fraction(f, readings, (348, 90, 430, 450), 24) < 0.06)
+    print("rotated shade, modem, and dismissal verified", flush=True)
+
+
 def near_call(p):
     # Proximity must not hide a ringing call.
     feed("proximity 12")
@@ -123,6 +148,7 @@ def exercise(qmp, out, root, verifier):
     p.frame("day", lambda f: mean(f) > mean(dark) * 1.65)
     tilt(p, "right", 90)
     wide = p.frame("right")
+    side_controls(p, wide)
     # The touch at (79, 79) in logical coordinates lands on Activity
     # after mapping it to the rotated physical tablet.
     p.tap(400, 79)

@@ -698,3 +698,34 @@ fn terminal_keeps_unicode_login_and_historical_root_prompt_separate() {
             .any(|line| line.text == "Ирина@node:~ $ su")
     );
 }
+
+
+#[test]
+fn protected_screen_discards_background_audio_and_its_resume_cursor() {
+    let mut r = Rig::new(true);
+    r.create("mira", "123456");
+    let path = "/home/user/source.wav";
+    let wav = include_bytes!("../../apps/video/fixtures/spiral.wav");
+    r.desktop.sys.write_file(path, wav).unwrap();
+    r.desktop.settings.sounds = false;
+    r.desktop.settings.mixer.pcm = true;
+    r.desktop.audio = Default::default();
+    let id = r.desktop.open(AppKind::Video, Some(path));
+    r.tick();
+    r.desktop.set_minimized(id, true);
+    r.tick();
+    let playing = |r: &mut Rig| r.desktop.audio.prepare(&mut r.desktop.settings);
+    assert!(playing(&mut r));
+    assert!(r.desktop.lock_session());
+    r.tick();
+    assert!(r.desktop.sign_in_active());
+    assert!(!playing(&mut r));
+    r.wait(2.);
+    assert!(!playing(&mut r));
+    r.enter("123456");
+    r.done();
+    assert!(!playing(&mut r));
+    r.desktop.close(id);
+    r.wait(0.6);
+    assert!(!playing(&mut r));
+}

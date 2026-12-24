@@ -236,8 +236,8 @@ fn spectrum(hue: u16, saturation: u8) -> Color {
     Color::WHITE.mix(Color::rgba(r,g,b,1.), f32::from(saturation.min(100)) / 100.)
 }
 
-/// Relative luminance for selecting accessible controls. Only used on
-/// changes to a custom color; built-in palettes have tuned variants.
+/// Relative luminance in linear light. Only used when deriving a new
+/// palette or transitioning between palettes, never per pixel.
 fn luminance(c: Color) -> f32 {
     let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { libm::powf((v+0.055)/1.055, 2.4) };
     0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
@@ -293,12 +293,39 @@ impl AccentChoice {
     }
 }
 
+/// Crossing dark and light palettes by linear interpolation alone erases
+/// the labels briefly. Find the smallest move toward an endpoint that
+/// keeps the desired contrast on the current fill. For a mid-grey fill
+/// take whichever extreme gives better contrast.
+fn legible(ink: Color, background: f32, minimum: f32) -> Color {
+    let ratio = |level: f32| {
+        (level.max(background) + 0.05) / (level.min(background) + 0.05)
+    };
+    if ratio(luminance(ink)) >= minimum {
+        return ink;
+    }
+    let edge = if ratio(0.) > ratio(1.) { Color::BLACK } else { Color::WHITE };
+    if ratio(edge.r) <= minimum {
+        return edge;
+    }
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..6 {
+        let t = (lo + hi) * 0.5;
+        if ratio(luminance(ink.mix(edge, t))) >= minimum {
+            hi = t;
+        } else {
+            lo = t;
+        }
+    }
+    ink.mix(edge, hi)
+}
+
 impl Theme {
     /// Interpolate the complete palette, preserving exact endpoints.
     pub(crate) fn blend(self, next: Self, k: f32) -> Self {
         if k <= 0. { return self; }
         if k >= 1. { return next; }
-        Self {
+        let mut palette = Self {
             mode: if k < 0.5 { self.mode } else { next.mode },
             amb_strength: crate::math::lerp(self.amb_strength, next.amb_strength, k),
             surface_base: self.surface_base.mix(next.surface_base, k),
@@ -350,7 +377,21 @@ impl Theme {
             cursor_outline: self.cursor_outline.mix(next.cursor_outline, k),
             cursor_accent_fill: self.cursor_accent_fill.mix(next.cursor_accent_fill, k),
             shadow: self.shadow.mix(next.shadow, k),
+        };
+        if self.surface_base != next.surface_base {
+            let bg = luminance(palette.surface_base);
+            let terminal = luminance(palette.term_bg);
+            palette.ink = legible(palette.ink, bg, 7.);
+            palette.ink_muted = legible(palette.ink_muted, bg, 4.5);
+            palette.ink_faint = legible(palette.ink_faint, bg, 3.);
+            palette.accent_text = legible(palette.accent_text, bg, 4.5);
+            palette.term_fg = legible(palette.term_fg, terminal, 7.);
+            palette.term_dim = legible(palette.term_dim, terminal, 4.5);
         }
+        if self.on_accent != next.on_accent || self.accent != next.accent {
+            palette.on_accent = legible(palette.on_accent, luminance(palette.accent), 4.5);
+        }
+        palette
     }
 
     /// Тема по режиму.
@@ -617,6 +658,31 @@ mod tests {
                         let bg = luminance(fill);
                         assert!((label.max(bg)+0.05)/(label.min(bg)+0.05) >= 4.5, "{hue} {saturation}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn theme_morph_keeps_foregrounds_readable_including_reversals() {
+        let pink = DARK.with_accent(AccentChoice::Spectrum { hue: 317, saturation: 89 });
+        let half = LIGHT.blend(pink, 0.51);
+        for (from, to) in [(DARK, LIGHT), (LIGHT, DARK), (LIGHT, pink), (half, LIGHT), (half, DARK)] {
+            assert_eq!(from.blend(to, 0.), from);
+            assert_eq!(from.blend(to, 1.), to);
+            for i in 1..=240 {
+                let t = from.blend(to, i as f32 / 241.);
+                for (text, surface) in [
+                    (t.ink, t.surface_base),
+                    (t.ink_muted, t.surface_base),
+                    (t.accent_text, t.surface_base),
+                    (t.term_fg, t.term_bg),
+                    (t.term_dim, t.term_bg),
+                    (t.on_accent, t.accent),
+                ] {
+                    let a = luminance(text);
+                    let b = luminance(surface);
+                    assert!((a.max(b)+0.05)/(a.min(b)+0.05) >= 4.5, "{i}: {text:?} on {surface:?}");
                 }
             }
         }

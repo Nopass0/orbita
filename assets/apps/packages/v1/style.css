@@ -8,6 +8,9 @@
   --entry-height: 66px;
   --fact-height: 36px;
   --button-height: 52px;
+  --android-key-height: 54px;
+  --android-key-radius: 17px;
+  --android-column-gap: 8px;
   --icon-size: 48px;
   --content-inset: 18px;
   --console-inset: 16px;

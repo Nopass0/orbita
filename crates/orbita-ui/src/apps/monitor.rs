@@ -77,26 +77,7 @@ impl MonitorApp {
             return;
         }
         let sensor = cx.stats.devices.sensors;
-        let options = d.options.iter().len();
-        let (records, cols) = if self.sensors {
-            (d.readings.iter().len(), if view.w >= 760. { 2 } else { 1 })
-        } else {
-            (d.activity.iter().len(), if view.w >= 560. { 2 } else { 1 })
-        };
-        let group_h = |rows: usize| {
-            if rows > 0 {
-                rows as f32 * d.row + 8. + d.gap
-            } else {
-                0.
-            }
-        };
-        let switches = if self.sensors { group_h(options) } else { 0. };
-        let readings = if !self.sensors || sensor.is_some() {
-            group_h(records.div_ceil(cols))
-        } else {
-            0.
-        };
-        let content = d.chart + switches + readings + d.gap;
+        let layout = Bands::new(view, d, self.sensors, sensor.is_some());
         let offset = cx.ui.scroll(
             cx.id(if self.sensors {
                 "monitor-devices"
@@ -104,7 +85,7 @@ impl MonitorApp {
                 "monitor-chart"
             }),
             view,
-            content,
+            layout.content,
             &mut self.scroll[page],
         );
         cx.ui.push_clip(view, 0.);
@@ -117,7 +98,8 @@ impl MonitorApp {
         } else {
             self.changed = None;
         }
-        let mut band = Rect::new(view.x, view.y - offset, view.w, d.chart);
+        let shift = Vec2::new(0., -offset);
+        let band = layout.plot.translate(shift);
         if !band.intersect(&view).is_empty() {
             card(cx.ui, d, band);
             if self.sensors {
@@ -126,34 +108,113 @@ impl MonitorApp {
                 chart(cx, d, band);
             }
         }
-        band.y = band.bottom() + d.gap;
-        if switches > 0. {
-            band.h = switches - d.gap;
-            if !band.intersect(&view).is_empty() {
-                card(cx.ui, d, band);
-                measurements::options(cx, d, band);
-            }
-            band.y += switches;
+        let switches = layout.switches.translate(shift);
+        if !switches.intersect(&view).is_empty() {
+            card(cx.ui, d, switches);
+            measurements::options(cx, d, switches);
         }
-        if readings > 0. {
-            band.h = readings - d.gap;
-            if !band.intersect(&view).is_empty() {
-                card(cx.ui, d, band);
-                if self.sensors {
-                    if let Some(s) = sensor {
-                        table(cx, d, band, view, cols, d.readings.iter(), |cx, i| {
-                            measurements::reading(cx, i, s)
-                        });
-                    }
-                } else {
-                    table(cx, d, band, view, cols, d.activity.iter(), activity);
+        let table_area = layout.readings.translate(shift);
+        if !table_area.intersect(&view).is_empty() {
+            card(cx.ui, d, table_area);
+            if self.sensors {
+                if let Some(s) = sensor {
+                    table(
+                        cx,
+                        d,
+                        table_area,
+                        view,
+                        layout.columns,
+                        d.readings.iter(),
+                        |cx, i| measurements::reading(cx, i, s),
+                    );
                 }
+            } else {
+                table(
+                    cx,
+                    d,
+                    table_area,
+                    view,
+                    layout.columns,
+                    d.activity.iter(),
+                    activity,
+                );
             }
         }
         if self.changed.is_some() {
             cx.ui.p.pop_opacity();
         }
         cx.ui.pop_clip();
+    }
+}
+
+struct Bands {
+    plot: Rect,
+    switches: Rect,
+    readings: Rect,
+    columns: usize,
+    content: f32,
+}
+
+impl Bands {
+    fn new(area: Rect, d: Design, sensors: bool, connected: bool) -> Self {
+        let count = if !sensors {
+            d.activity.iter().len()
+        } else if connected {
+            d.readings.iter().len()
+        } else {
+            0
+        };
+        let options = if sensors { d.options.iter().len() } else { 0 };
+        let wide = d.split && count > 0 && area.w >= d.wide_min && area.w > area.h * 1.32;
+        let width = if wide {
+            ((area.w - d.gap) * d.wide_column).clamp(300., area.w - d.gap - 300.)
+        } else {
+            area.w
+        };
+        let right = if wide { area.w - width - d.gap } else { area.w };
+        let threshold = if !sensors {
+            560.
+        } else if wide {
+            600.
+        } else {
+            760.
+        };
+        let columns = if right >= threshold { 2 } else { 1 };
+        let group = |rows: usize| {
+            if rows == 0 {
+                0.
+            } else {
+                rows as f32 * d.row + 8.
+            }
+        };
+        let options_height = group(options);
+        let options_span = if options > 0 {
+            options_height + d.gap
+        } else {
+            0.
+        };
+        let plot_h = if wide {
+            (area.h - options_span).clamp(128., if sensors { d.chart } else { d.chart * 1.8 })
+        } else {
+            d.chart
+        };
+        let plot = Rect::new(area.x, area.y, width, plot_h);
+        let switches = Rect::new(area.x, plot.bottom() + d.gap, width, options_height);
+        let (x, y) = if wide {
+            (plot.right() + d.gap, area.y)
+        } else {
+            (area.x, plot.bottom() + options_span + d.gap)
+        };
+        let readings = Rect::new(x, y, right, group(count.div_ceil(columns)));
+        let bottom = if count > 0 { readings.bottom() } else { area.y };
+        let content = (plot.bottom() + options_span).max(bottom) - area.y;
+        Self {
+            plot,
+            switches,
+            readings,
+            columns,
+            content,
+        }
     }
 }
 
@@ -323,4 +384,35 @@ fn chart(cx: &mut AppCx, d: Design, r: Rect) {
         );
     }
     cx.ui.anims.mark_active();
+}
+
+#[cfg(test)]
+mod bands_tests {
+    use super::*;
+    const HTML: &str = include_str!("../../../../assets/apps/monitor/v1/layout.html");
+    const CSS: &str = include_str!("../../../../assets/apps/monitor/v1/style.css");
+
+    #[test]
+    fn landscape_has_room_for_every_sensor_and_switch_before_scrolling() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        let screen = Rect::new(16., 114., 1008., 302.);
+        for sensors in [false, true] {
+            let b = Bands::new(screen, design, sensors, true);
+            assert_eq!(b.columns, 2);
+            assert!(b.plot.right() < b.readings.x);
+            assert!(b.content <= screen.h);
+            if sensors {
+                assert_eq!(b.switches.h, 3. * design.row + 8.);
+                assert!(b.switches.bottom() <= screen.bottom());
+                assert_eq!(b.readings.h, 5. * design.row + 8.);
+            }
+        }
+        let none = Bands::new(screen, design, true, false);
+        assert!(none.readings.is_empty());
+        assert_eq!(none.plot.w, screen.w);
+        assert!(none.content >= none.switches.bottom() - screen.y);
+        let stacked = Bands::new(Rect::new(16., 114., 448., 910.), design, true, true);
+        assert_eq!(stacked.columns, 1);
+        assert!(stacked.readings.y > stacked.switches.bottom());
+    }
 }

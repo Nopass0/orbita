@@ -482,6 +482,9 @@ impl Tab {
                     self.document.restyle(self.prefs.css);
                     self.layout = Layout::default();
                 }
+                for control in change.media {
+                    control.apply(&mut self.resources, action);
+                }
                 for (key, value, checked) in change.values {
                     self.forms.write(&self.document.tree, key, &value, checked);
                 }

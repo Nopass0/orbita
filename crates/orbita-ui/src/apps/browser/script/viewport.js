@@ -3,8 +3,9 @@
 // viewport observer or a scroll listener exists.
 const layoutJobs=new Set();
 let scheduledLayout=false, nextScroll=null;
-function wantsGeometry() {
-    return layoutJobs.size>0 || typeof win.onscroll==="function" ||
+function wantsScroll() {
+    for(const job of layoutJobs) if(job instanceof IntersectionObserver) return true;
+    return typeof win.onscroll==="function" ||
         typeof doc.onscroll==="function" || !!windowEvents._listeners.get("scroll")?.length ||
         !!doc._listeners?.get("scroll")?.length;
 }
@@ -20,12 +21,14 @@ function scrollTo(left,top) {
 function scrollBy(left,top) {
     scrollRequest(typeof left==="object"?left?.top:top,true);
 }
-function scheduleLayout() {
+function scheduleLayout(scrollOnly=false) {
     if (scheduledLayout || !layoutJobs.size) return;
     scheduledLayout=true;
     enqueueMicrotask(()=>{
         scheduledLayout=false;
-        for (const job of Array.from(layoutJobs)) safe(()=>job._deliver());
+        for (const job of Array.from(layoutJobs)) {
+            if (!scrollOnly || job instanceof IntersectionObserver) safe(()=>job._deliver());
+        }
     });
 }
 function track(observer,target) {

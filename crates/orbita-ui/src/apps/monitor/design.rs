@@ -23,6 +23,9 @@ pub(crate) struct Design {
     pub(super) level: f32,
     pub(super) tilt: bool,
     pub(super) curve: bool,
+    pub(super) split: bool,
+    pub(super) wide_min: f32,
+    pub(super) wide_column: f32,
 }
 
 impl Design {
@@ -49,6 +52,17 @@ impl Design {
             level: c.px("--level-size", 72, 172)?,
             tilt: c.choice("--level-motion", &["on", "off"])? == 0,
             curve: c.choice("--plot", &["curve", "bars"])? == 0,
+            split: c.has("--wide-layout") && c.choice("--wide-layout", &["split", "stack"])? == 0,
+            wide_min: if c.has("--wide-min") {
+                c.px("--wide-min", 700, 1440)?
+            } else {
+                840.
+            },
+            wide_column: if c.has("--wide-column") {
+                c.percent("--wide-column", 30, 52)?
+            } else {
+                0.36
+            },
         };
         h.end()?;
         c.end()?;
@@ -61,6 +75,27 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../assets/apps/monitor/v1/layout.html");
     const CSS: &str = include_str!("../../../../../assets/apps/monitor/v1/style.css");
+
+    #[test]
+    fn wide_preferences_are_optional_and_bounded() {
+        let stock = Design::parse(HTML, CSS).unwrap();
+        assert!(stock.split);
+        assert_eq!(stock.wide_min, 840.);
+        assert_eq!(stock.wide_column, 0.36);
+        let old = CSS
+            .lines()
+            .filter(|line| !line.contains("--wide-"))
+            .collect::<alloc::vec::Vec<_>>()
+            .join("\n");
+        assert!(!Design::parse(HTML, &old).unwrap().split);
+        for css in [
+            CSS.replace("840px", "699px"),
+            CSS.replace("36%", "53%"),
+            CSS.replace("split", "wide"),
+        ] {
+            assert!(Design::parse(HTML, &css).is_err());
+        }
+    }
 
     #[test]
     fn layout_can_hide_position_but_cannot_supply_commands_or_invalid_units() {

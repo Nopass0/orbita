@@ -6,7 +6,7 @@ use super::{
 use crate::{
     anim::Ease,
     gfx::bitmap::crc32,
-    tokens::{AccentChoice, Theme, motion},
+    tokens::{AccentChoice, Theme, ThemeMode, motion},
 };
 
 /// Desktop profile v6 adds a custom hue and saturation, v5 adds lens strength, icon tone and size. Version 4
@@ -188,10 +188,22 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
 #[derive(Default)]
 pub(super) struct Palette {
     endpoints: Option<(Theme, Theme)>,
+    cached: Option<(ThemeMode, AccentChoice, Theme)>,
     start: f64,
 }
 
 impl Palette {
+    /// Reuse the derived colors, especially for custom hues where finding
+    /// a readable foreground requires several linear-light conversions.
+    pub(super) fn target(&mut self, mode: ThemeMode, choice: AccentChoice) -> Theme {
+        if let Some((m, a, theme)) = self.cached && mode == m && choice == a {
+            return theme;
+        }
+        let theme = Theme::for_mode(mode).with_accent(choice);
+        self.cached = Some((mode, choice, theme));
+        theme
+    }
+
     pub(super) fn sample(&mut self, target: Theme, now: f64, animate: bool) -> Theme {
         let (from, to) = *self.endpoints.get_or_insert((target, target));
         if !animate {
@@ -360,6 +372,18 @@ mod tests {
         }
         old.animation_hz = 0;
         assert!(!restore(&mut restored, &encode(&old)));
+    }
+
+    #[test]
+    fn cached_accent_follows_both_inputs() {
+        let mut palette = Palette::default();
+        for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::Dark] {
+            for color in [AccentChoice::Blue, AccentChoice::Spectrum { hue: 112, saturation: 76 }] {
+                let expected = Theme::for_mode(mode).with_accent(color);
+                assert_eq!(palette.target(mode, color), expected);
+                assert_eq!(palette.target(mode, color), expected);
+            }
+        }
     }
 
     #[test]

@@ -230,7 +230,7 @@ impl Computed {
         if is_control(tag)
             || matches!(
                 tag,
-                "img" | "video" | "table" | "td" | "th" | "canvas" | "svg" | "hr"
+                "img" | "video" | "audio" | "table" | "td" | "th" | "canvas" | "svg" | "hr"
             )
         {
             if let Some(v) = n.attr("width").and_then(|x| u.dimension(x)) {

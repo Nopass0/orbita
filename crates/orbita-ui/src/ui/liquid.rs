@@ -200,8 +200,70 @@ impl Ui {
         options: &[&str],
         selected: &mut usize,
     ) -> bool {
-        if options.is_empty() || r.w < 9. || r.h < 7. {
+        let Some((inner, pos, changed)) = self.segment_track(key, r, options.len(), selected)
+        else {
             return false;
+        };
+        let width = inner.w / options.len() as f32;
+        let t = self.theme;
+        let style = tokens::TextStyle {
+            face: crate::gfx::text::Face::Sans500,
+            size: if self.touch { 14. } else { 13. },
+            line: 18.,
+            tracking: 0.,
+        };
+        for (i, label) in options.iter().enumerate() {
+            let amount = (1. - (pos - i as f32).abs()).clamp(0., 1.);
+            let cell = Rect::new(inner.x + i as f32 * width, inner.y, width, inner.h);
+            let text = self.p.ellipsize(&style, label, (width - 7.).max(1.));
+            self.p.text_in(
+                cell,
+                &style,
+                &text,
+                t.ink_muted.mix(t.ink, 0.42 + 0.58 * amount),
+                0.5,
+            );
+        }
+        changed
+    }
+
+    /// Icon-only variant, with the same tracking, cancellation and reduced
+    /// motion semantics as the labelled control.
+    pub(crate) fn icon_segments(
+        &mut self,
+        key: Id,
+        r: Rect,
+        options: &[Icon],
+        selected: &mut usize,
+    ) -> bool {
+        let Some((inner, pos, changed)) = self.segment_track(key, r, options.len(), selected)
+        else {
+            return false;
+        };
+        let width = inner.w / options.len() as f32;
+        let t = self.theme;
+        for (i, &glyph) in options.iter().enumerate() {
+            let amount = (1. - (pos - i as f32).abs()).clamp(0., 1.);
+            let cell = Rect::new(inner.x + i as f32 * width, inner.y, width, inner.h);
+            let size = (16. + 1.5 * amount).min(cell.h).min(cell.w);
+            self.icon(
+                glyph,
+                cell.center_box(size, size),
+                t.ink_muted.mix(t.accent_text, amount),
+            );
+        }
+        changed
+    }
+
+    fn segment_track(
+        &mut self,
+        key: Id,
+        r: Rect,
+        count: usize,
+        selected: &mut usize,
+    ) -> Option<(Rect, f32, bool)> {
+        if count == 0 || r.w < 9. || r.h < 7. {
+            return None;
         }
         let t = self.theme;
         let dark = t.mode == ThemeMode::Dark;
@@ -209,8 +271,8 @@ impl Ui {
         let (resp, delta) = self.contact(key, r);
         let press = self.pressure(key, resp);
         let inner = r.inset(3.);
-        let width = inner.w / options.len() as f32;
-        let last = options.len() - 1;
+        let width = inner.w / count as f32;
+        let last = count - 1;
         let index = ((self.mouse.x - inner.x) / width - 0.5).clamp(0., last as f32);
         let old = *selected;
         if resp.clicked {
@@ -264,25 +326,7 @@ impl Ui {
             0.9,
             white.fade(0.05 + 0.31 * glass),
         );
-        let style = tokens::TextStyle {
-            face: crate::gfx::text::Face::Sans500,
-            size: if self.touch { 14. } else { 13. },
-            line: 18.,
-            tracking: 0.,
-        };
-        for (i, label) in options.iter().enumerate() {
-            let amount = (1. - (pos - i as f32).abs()).clamp(0., 1.);
-            let cell = Rect::new(inner.x + i as f32 * width, inner.y, width, inner.h);
-            let text = self.p.ellipsize(&style, label, (width - 7.).max(1.));
-            self.p.text_in(
-                cell,
-                &style,
-                &text,
-                t.ink_muted.mix(t.ink, 0.42 + 0.58 * amount),
-                0.5,
-            );
-        }
-        *selected != old
+        Some((inner, pos, *selected != old))
     }
 }
 
@@ -405,6 +449,70 @@ mod tests {
         on = true;
         ui.toggle(key, r, &mut on);
         assert_eq!(ui.anims.get(id2(key, 0xCF01), ui.now), Some(1.));
+    }
+
+    #[test]
+    fn sheets_separate_icon_captures_and_opaque_surfaces_need_none() {
+        let mut ui = Ui::new();
+        let panel = Rect::new(8., 4., 330., 221.);
+        for (i, (alpha, blur, icons, expected)) in [
+            (1., 32., false, 0),
+            (0.73, 0., false, 0),
+            (0.73, 32., false, 1),
+            (1., 32., true, 1),
+            (0.73, 32., true, 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            frame(&mut ui, 22., 43., false, i);
+            let mut surface = ui.menu_style();
+            surface.fill = surface.fill.with_alpha(alpha);
+            surface.blur = blur;
+            ui.sheet(panel, 36., &surface, &[]);
+            if icons {
+                for n in 0..4 {
+                    ui.lens(
+                        Rect::new(25. + 70. * n as f32, 42., 58., 58.),
+                        14.,
+                        surface.fill,
+                    );
+                }
+            }
+            let frame = ui.p.end_frame();
+            assert_eq!(
+                frame.batches.iter().map(|b| b.capture).sum::<u32>(),
+                expected
+            );
+            ui.end();
+        }
+    }
+
+    #[test]
+    fn glyph_selector_tracks_in_both_directions_and_releases_outside() {
+        let mut ui = Ui::new();
+        let r = Rect::new(30., 43., 86., 36.);
+        let mut choice = 0;
+        let glyphs = [Icon::IGrid, Icon::IList];
+        for (n, (x, down, expected)) in [
+            (45., false, 0),
+            (45., true, 0),
+            (89., true, 0),
+            (89., false, 1),
+            (85., true, 1),
+            (24., false, 1),
+            (83., true, 1),
+            (43., false, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            frame(&mut ui, x, 56., down, n);
+            let changed = ui.icon_segments(id("view"), r, &glyphs, &mut choice);
+            assert_eq!(choice, expected, "frame {n}");
+            assert_eq!(changed, matches!(n, 3 | 7));
+            ui.end();
+        }
     }
 
     #[test]

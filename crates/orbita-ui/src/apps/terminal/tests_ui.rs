@@ -222,3 +222,30 @@ fn compat_ctrl_c_cancels_before_worker_dispatch() {
     assert!(!terminal(&d).lines.iter().any(|line| line.text == "Hello from Windows"));
     assert_eq!(d.sys.exec("echo $?").lines, ["130"]);
 }
+
+#[test]
+fn compat_redirect_belongs_to_the_open_tab_and_is_cancelled_before_close_animation() {
+    let mut d = desktop();
+    let exe = include_bytes!("../../../../orbita-compat/tests/examples/hello.exe");
+    d.sys.write_file("/home/user/hello.exe", exe).unwrap();
+    command(&mut d,"compat run hello.exe > result");
+    press(&mut d,None,"",false,false);
+    assert_eq!(d.sys.read_file("/home/user/result").unwrap(),b"Hello from Windows\r\n");
+    assert_eq!(d.sys.exec("echo $?").lines,["27"]);
+    let line="compat run hello.exe > cancelled";
+    for cancel in [true,false] {
+        let App::Terminal(t) = &mut d.windows[0].app else {panic!()};
+        assert!(t.begin_program(d.sys.as_mut(),d.settings.language,line));
+        assert!(t.program.is_some());
+        if cancel {
+            shortcut(&mut d,Key::Char('c'));
+        } else {
+            d.settings.look.animations=true;
+            d.close(d.windows[0].id);
+            assert!(d.windows[0].closing);
+            assert!(terminal(&d).program.is_none());
+        }
+        press(&mut d,None,"",false,false);
+        assert!(d.sys.read_file("/home/user/cancelled").is_err());
+    }
+}

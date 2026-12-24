@@ -48,3 +48,47 @@ fn read(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Vec<u8>> {
     data.extend_from_slice(bytes);
     Ok(data)
 }
+
+impl super::Destination {
+    /// Resolve the intended file and all its ancestors without following
+    /// links. Changing user, volume, parent directory or file invalidates it.
+    pub fn capture(fs: &MemoryVolume, path: String) -> Result<Self> {
+        if !super::user_path(&path) {
+            return Err(Error::Storage);
+        }
+        let mut ancestors = Vec::new();
+        for (i, _) in path.match_indices('/').skip(1) {
+            let dir = fs
+                .stat_path_nofollow(&path[..i])
+                .map_err(|_| Error::Storage)?;
+            if !dir.is_directory() {
+                return Err(Error::Storage);
+            }
+            ancestors.push((dir.inode.0, dir.uid));
+        }
+        let file = match fs.stat_path_nofollow(&path) {
+            Ok(meta) if meta.is_file() => Some((meta.inode.0, meta.generation, meta.uid)),
+            Err(orbita_fs::FsError::NotFound) => None,
+            _ => return Err(Error::Storage),
+        };
+        Ok(Self {
+            path,
+            session: fs.desktop_epoch(),
+            ancestors,
+            file,
+        })
+    }
+
+    /// Called by the foreground owner only, after a complete run. Path
+    /// revalidation and write hold one exclusive borrow with no yield.
+    pub fn commit(self, fs: &mut MemoryVolume, data: &str) -> Result<()> {
+        if data.len() > super::MAX_OUTPUT {
+            return Err(Error::Limit);
+        }
+        if self.session != fs.desktop_epoch() || Self::capture(fs, self.path.clone())? != self {
+            return Err(Error::Storage);
+        }
+        fs.replace_file_path(&self.path, data.as_bytes())
+            .map_err(|_| Error::Storage)
+    }
+}

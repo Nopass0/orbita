@@ -1043,6 +1043,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanomp3-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63fa2238e662d3d3c1a71168b3278f23422cf9bf76f6943ee6b1c2581d74eb5c"
+
+[[package]]
 name = "no_std_io"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1416,6 +1422,7 @@ dependencies = [
  "html-escape",
  "libm",
  "miniz_oxide 0.8.9",
+ "nanomp3-core",
  "no_std_io",
  "opus-rs",
  "orbita-abi",

@@ -1,7 +1,12 @@
 //! One shared master for the Control Center and Settings. Unsupported PCM
 //! controls are omitted when the only device is the PIT speaker.
 use super::*;
-use crate::shell::sound::Source;
+use crate::{
+    anim::Ease,
+    apps::{AppKind, draw_app_icon},
+    shell::sound::Source,
+    tokens::TextStyle,
+};
 
 pub(super) fn height(width: f32, pcm: bool) -> f32 {
     if !pcm {
@@ -79,7 +84,20 @@ pub(super) fn page(cx: &mut AppCx, area: Rect) {
     let narrow = area.w < 455.;
     let pitch = if narrow { 96. } else { 52. };
     let master = Rect::new(area.x, area.y + 44., area.w, pitch);
-    group(cx.ui, master);
+    let design = cx.ui.settings_design;
+    if design.meter_height > 0. {
+        cx.settings.mixer.monitor();
+        if cx.settings.mixer.streams(None) > 0 {
+            cx.ui.anims.mark_active();
+        }
+    }
+    if design.mixer_glass {
+        let fill = t.surface_raised.mix(t.accent_soft, 0.22).fade(0.70);
+        cx.ui.p.fresh_lenses();
+        cx.ui.lens(master, design.radius, fill);
+    } else {
+        group(cx.ui, master);
+    }
     channel(cx, master, None, narrow);
     let card = Rect::new(
         area.x,
@@ -137,10 +155,10 @@ fn channel(cx: &mut AppCx, row: Rect, source: Option<Source>, narrow: bool) {
     };
     let y = row.y + if narrow { 23. } else { 26. };
     let label = Rect::new(
-        row.x + 16.,
-        y - 14.,
-        if narrow { (row.w - 174.).max(0.) } else { 110. },
-        28.,
+        row.x + 13.,
+        y - 21.,
+        if narrow { (row.w - 170.).max(0.) } else { 111. },
+        42.,
     );
     let control = Rect::new(row.right() - 62., y - 13., 44., 26.);
     let button = Rect::new(row.right() - 155., y - 14., 78., 28.);
@@ -150,15 +168,101 @@ fn channel(cx: &mut AppCx, row: Rect, source: Option<Source>, narrow: bool) {
         Rect::new(row.x + 132., y - 10., row.w - 360., 20.)
     };
     let meter = Rect::new(bar.right() + 8., bar.y - 4., 54., 28.);
-    cx.ui.p.text_in(
-        label,
-        &text::LABEL_MD,
-        name,
-        if on { t.ink } else { t.ink_muted },
-        0.,
-    );
+    let live = mixer.streams(source);
+    let show_icon = cx.ui.settings_design.mixer_icons && label.w >= 97.;
+    let label = if show_icon {
+        let (slot, text) = label.split_left(32.);
+        let icon = slot.split_left(25.).0.center_box(25., 25.);
+        let app = match source {
+            Some(Source::Editor) => Some(AppKind::Editor),
+            Some(Source::Terminal) => Some(AppKind::Terminal),
+            Some(Source::Browser) => Some(AppKind::Browser),
+            Some(Source::Video) => Some(AppKind::Video),
+            Some(Source::Files) => Some(AppKind::Files),
+            _ => None,
+        };
+        if let Some(kind) = app {
+            draw_app_icon(cx.ui, kind, icon, false);
+        } else {
+            let icon_id = if master {
+                if on { Icon::IVolume } else { Icon::IMute }
+            } else {
+                Icon::IBell
+            };
+            cx.ui.icon_w(icon_id, icon.inset(1.), t.accent_text, 1.3);
+        }
+        text
+    } else {
+        label
+    };
+    let title = if live == 0 {
+        label
+    } else {
+        label.split_top(23.).0
+    };
+    let font = if label.w >= 88. {
+        &text::LABEL_MD
+    } else {
+        &text::LABEL_13
+    };
+    let name = cx.ui.p.ellipsize(font, name, label.w);
+    cx.ui
+        .p
+        .text_in(title, font, &name, if on { t.ink } else { t.ink_muted }, 0.);
+    if live > 0 {
+        let audible = on && fraction > 0. && cx.settings.output_enabled();
+        let info = if !audible {
+            lang.text("Без звука", "Muted").into()
+        } else if master || live > 1 {
+            let unit = match (live % 100, live % 10) {
+                (11..=14, _) => "потоков",
+                (_, 1) => "поток",
+                (_, 2..=4) => "потока",
+                _ => "потоков",
+            };
+            format!(
+                "{live} {}",
+                lang.text(unit, if live == 1 { "stream" } else { "streams" })
+            )
+        } else {
+            lang.text("Играет", "Playing").into()
+        };
+        let sub = TextStyle {
+            size: 11.,
+            line: 14.,
+            ..text::LABEL_SM
+        };
+        let row = label.split_bottom(19.).1;
+        let (dot, left) = row.split_left(11.);
+        let color = if audible { t.accent_text } else { t.ink_muted };
+        cx.ui
+            .p
+            .rect(dot.center_box(6., 6.), 3., Paint::Solid(color));
+        let info = cx.ui.p.ellipsize(&sub, &info, left.w);
+        cx.ui.p.text_in(left, &sub, &info, color, 0.);
+    }
     if cx.ui.slider(id2(key, 1), bar, &mut fraction) {
         on = true;
+    }
+    let h = cx.ui.settings_design.meter_height;
+    if h > 0. {
+        let peak = f32::from(mixer.peak(source)) / 32_768.;
+        // A square-root scale keeps quiet speech legible. The source
+        // measurement is linear, after individual and master attenuation.
+        let level = cx.ui.anim(id2(key, 4), libm::sqrtf(peak), 0.12, Ease::Out);
+        if level > 0.001 || live > 0 {
+            let rail = Rect::new(bar.x, bar.bottom() + 3., bar.w, h);
+            cx.ui.p.rect(rail, h / 2., Paint::Solid(t.ink.fade(0.09)));
+            if level > 0.001 {
+                let width = (bar.w * level).min(bar.w);
+                let fill = if peak >= 0.999 { t.danger } else { t.accent };
+                cx.ui.p.rect(
+                    rail.split_left(width).0,
+                    h / 2.,
+                    Paint::linear(90., t.success, fill),
+                );
+            }
+        }
     }
     let percent = libm::roundf(fraction * 100.) as u8;
     cx.ui.p.text_in(

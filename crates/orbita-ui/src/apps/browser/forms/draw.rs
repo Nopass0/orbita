@@ -38,7 +38,12 @@ struct Hit {
 }
 
 fn hit(layout: &Layout, doc: &Document, motion: &Motion, point: Vec2) -> Option<Hit> {
-    for (i, (item, g)) in doc.boxes.iter().zip(&layout.boxes).enumerate().rev() {
+    for i in layout
+        .candidates(point.y, point.y, motion.displaced())
+        .rev()
+    {
+        let item = &doc.boxes[i];
+        let g = &layout.boxes[i];
         let transform = motion.project(i);
         if item.disabled
             || g.clip
@@ -63,7 +68,8 @@ fn hit(layout: &Layout, doc: &Document, motion: &Motion, point: Vec2) -> Option<
                 target: item.node,
                 bounds: transform.apply(g.bounds),
                 pointer: item.ink.pointer,
-                field: matches!(item.kind, Kind::Field | Kind::Video),
+                field: item.kind == Kind::Field
+                    || item.kind == Kind::Video && doc.tree.nodes[item.node].has("controls"),
             });
         }
     }

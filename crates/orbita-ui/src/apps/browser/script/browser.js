@@ -1,7 +1,7 @@
 // Network responses, input, layout and time only advance when the host
 // grants a new slice. There is no loop that waits on a device here.
 let now=0, serial=0, focus=null, nextLocation=null, prevented=false;
-let geometry=new Map(), handles=new Map(), env=[];
+let geometry=new Map(), geometryOrigin=0, handles=new Map(), env=[];
 const timers=new Map(), pending=new Map(), requests=[];
 const enqueueMicrotask=fn => Promise.resolve().then(fn);
 function schedule(fn, delay, repeat, frame, args) {
@@ -228,7 +228,10 @@ function resize(view, rects) {
     win.scrollY=win.pageYOffset=view[7]||0;
     env=view;
     win.devicePixelRatio=(view[6] || 100)/100;
-    geometry=new Map(rects);
+    if(rects) {
+        geometry=new Map(rects);
+        geometryOrigin=win.scrollY;
+    }
     win.innerWidth=view[0]; win.innerHeight=view[1];
     win.outerWidth=view[0]; win.outerHeight=view[1];
     if (!win.screen || change) {
@@ -236,7 +239,7 @@ function resize(view, rects) {
         win.navigator={userAgent:"Mozilla/5.0 (Orbita) Orbita/1.0",language:view[5],languages:[view[5]],
             platform:"Orbita",maxTouchPoints:view[3]?5:0};
     }
-    scheduleLayout();
+    scheduleLayout(!rects && scrolled);
     if (scrolled) doc.dispatchEvent(new Event("scroll",{bubbles:true}));
     if (change) {
         win.dispatchEvent(new Event("resize"));

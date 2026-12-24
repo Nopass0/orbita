@@ -1,0 +1,167 @@
+//! Android ResTable (resources.arsc), one 0x7f package with dense
+//! unqualified type tables. Sizes and offsets are relative to their chunk.
+use super::*;
+use xml::{pool, short, word};
+
+#[derive(Default)]
+pub(super) struct Table {
+    pub res: Resources,
+    pub ids: BTreeSet<u32>,
+    pub paths: BTreeMap<u32, String>,
+}
+
+struct Chunk<'a> {
+    bytes: &'a [u8],
+    header: usize,
+}
+fn take<'a>(rest: &mut &'a [u8], expected: usize) -> Result<Chunk<'a>> {
+    let header = short(rest, 2)?;
+    let size = word(rest, 4)? as usize;
+    if short(rest, 0)? != expected
+        || size % 4 != 0
+        || header < 8
+        || header > size
+        || size > rest.len()
+    {
+        return Err(Bad);
+    }
+    let (bytes, tail) = rest.split_at(size);
+    *rest = tail;
+    Ok(Chunk { bytes, header })
+}
+
+fn strings(rest: &mut &[u8]) -> Result<Vec<String>> {
+    let chunk = take(rest, 1)?;
+    pool(chunk.bytes, chunk.header)
+}
+
+pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
+    let root = take(&mut bytes, 2)?;
+    if !bytes.is_empty() || root.header != 12 {
+        return Err(Bad);
+    }
+    let count = word(root.bytes, 8)?;
+    let mut data = &root.bytes[12..];
+    let values = strings(&mut data)?;
+    if count == 0 && data.is_empty() {
+        return Ok(Table::default());
+    }
+    let pkg = take(&mut data, 0x200)?;
+    let raw = pkg.bytes;
+    if count != 1
+        || !data.is_empty()
+        || pkg.header != 288
+        || word(raw, 8)? != 0x7f
+        || word(raw, 284)? != 0
+    {
+        return Err(Bad);
+    }
+    let name = raw[12..268]
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .take_while(|&c| c != 0);
+    if !name.eq(package.encode_utf16()) || word(raw, 268)? as usize != pkg.header {
+        return Err(Bad);
+    }
+    let mut rest = &raw[pkg.header..];
+    let types = strings(&mut rest)?;
+    if types.len() > MAX_ENTRIES || word(raw, 276)? as usize != raw.len() - rest.len() {
+        return Err(Bad);
+    }
+    let keys = strings(&mut rest)?;
+    if keys.len() > MAX_ENTRIES {
+        return Err(Error::Limit);
+    }
+    let mut table = Table::default();
+    let mut seen = BTreeSet::new();
+    let mut total = 0;
+    while !rest.is_empty() {
+        let spec = take(&mut rest, 0x202)?;
+        if spec.header != 16 {
+            return Err(Bad);
+        }
+        let id = spec.bytes[8];
+        if id == 0 || !seen.insert(id) {
+            return Err(Bad);
+        }
+        let kind = types.get(usize::from(id - 1)).ok_or(Bad)?;
+        let count = word(spec.bytes, 12)? as usize;
+        if count > MAX_ENTRIES - total {
+            return Err(Error::Limit);
+        }
+        total += count;
+        if spec.bytes.len() != 16 + 4 * count {
+            return Err(Bad);
+        }
+        let typ = take(&mut rest, 0x201)?;
+        let raw = typ.bytes;
+        let h = typ.header;
+        if h < 24
+            || word(raw, 8)? != u32::from(id)
+            || word(raw, 12)? as usize != count
+            || word(raw, 20)? as usize != h - 20
+            || raw[24..h].iter().any(|&b| b != 0)
+        {
+            return Err(Bad);
+        }
+        let start = word(raw, 16)? as usize;
+        if start != h + count * 4 || start > raw.len() {
+            return Err(Bad);
+        }
+        let body = &raw[start..];
+        let mut offsets = BTreeSet::new();
+        for i in 0..count {
+            let off = word(raw, h + 4 * i)?;
+            if off == u32::MAX {
+                continue;
+            }
+            let off = off as usize;
+            if off % 16 != 0 || off >= body.len() || !offsets.insert(off) {
+                return Err(Bad);
+            }
+            let entry = body.get(off..off + 16).ok_or(Bad)?;
+            // Only simple ResTable_entry and Res_value, never bags/aliases.
+            if short(entry, 0)? != 8
+                || short(entry, 2)? & !6 != 0
+                || short(entry, 8)? != 8
+                || entry[10] != 0
+            {
+                return Err(Bad);
+            }
+            let key = keys.get(word(entry, 4)? as usize).ok_or(Bad)?;
+            let rid = 0x7f00_0000 | (u32::from(id) << 16) | i as u32;
+            let value = word(entry, 12)?;
+            let text = || values.get(value as usize).ok_or(Bad);
+            match (kind.as_str(), entry[11]) {
+                ("id", 0x12) if value == 0 => {
+                    table.ids.insert(rid);
+                }
+                ("string", 3) => {
+                    let index = table.res.literal(text()?)?;
+                    table.res.strings.insert(rid, index);
+                }
+                ("layout", 3) => {
+                    let path = text()?;
+                    if table.paths.len() >= MAX_LAYOUTS {
+                        return Err(Error::Limit);
+                    }
+                    if !crate::segment(key)
+                        || key.len() > 96
+                        || path
+                            .strip_prefix("res/layout/")
+                            .and_then(|f| f.strip_suffix(".xml"))
+                            != Some(key.as_str())
+                    {
+                        return Err(Bad);
+                    }
+                    table.paths.insert(rid, path.clone());
+                }
+                _ => return Err(Bad),
+            }
+        }
+        if offsets.len() * 16 != body.len() {
+            return Err(Bad);
+        }
+    }
+    Ok(table)
+}

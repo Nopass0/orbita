@@ -602,3 +602,40 @@ fn rotation_keeps_the_phone_grid_accessible_and_restores_portrait_columns() {
     v.tap(60., 156.);
     assert!(!v.app.gallery);
 }
+
+#[test]
+fn recording_cards_have_duration_and_open_with_the_native_mixer_without_entering_a_slideshow() {
+    for phone in [false, true] {
+        let mut v = Viewer::mixed(phone);
+        let path = "/home/user/roll/04 Поле.mp3";
+        v.sys
+            .write_file(path, include_bytes!("../video/fixtures/chart.mp3"))
+            .unwrap();
+        v.app = Photos::new(Some(ALBUM), v.sys.as_mut());
+        for _ in 0..9 {
+            v.advance();
+        }
+        assert_eq!(v.app.album.grid, [0, 1, 2, 3]);
+        assert_eq!(v.app.album.visible, [0, 1]);
+        assert_eq!(v.app.album.counts, [2, 1, 0]);
+        assert_eq!(v.app.album.audio_count, 1);
+        assert_eq!(v.app.durations.get(&3), Some(&2.));
+        assert!(v.app.cards.get(&3).unwrap().is_none(), "no dummy picture");
+        if phone {
+            v.tap(207., 756.);
+        } else {
+            v.app.album.scope = album::Scope::Audio;
+            v.app.album.rebuild();
+        }
+        assert_eq!(v.app.album.scope, album::Scope::Audio);
+        assert_eq!(v.app.album.grid, [3]);
+        assert!(v.app.album.visible.is_empty());
+        v.press(Key::Home, false);
+        v.press(Key::Enter, false);
+        assert!(matches!(v.requests.last(),
+            Some(Request::Open(AppKind::Video, Some(p))) if p == path));
+        v.app.album.scope = album::Scope::Videos;
+        v.app.album.rebuild();
+        assert_eq!(v.app.album.grid, [2]);
+    }
+}

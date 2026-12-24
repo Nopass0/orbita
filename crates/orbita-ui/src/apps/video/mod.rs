@@ -3,6 +3,7 @@
 //! reuses its bitmap, and slow frames skip directly to the current time.
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod aac;
+mod audio;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod avc;
 mod avi;
@@ -12,6 +13,8 @@ mod decoded;
 pub(crate) mod design;
 mod embedded;
 pub(crate) mod hls;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod mp3;
 mod mp4;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod opus;
@@ -43,10 +46,23 @@ enum Error {
     Frame,
 }
 
-pub(super) fn extension(ext: &str) -> bool {
-    ["avi", "mp4", "mov", "m4v", "webm"]
+pub(crate) fn audio_extension(ext: &str) -> bool {
+    ["ogg", "opus", "weba", "aac", "wav", "m4a", "mp3"]
         .iter()
         .any(|s| ext.eq_ignore_ascii_case(s))
+}
+
+pub(super) fn extension(ext: &str) -> bool {
+    audio_extension(ext)
+        || ["avi", "mp4", "mov", "m4v", "webm"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+}
+
+/// Index only the container. A gallery card never starts a decoder.
+pub(crate) fn audio_duration(bytes: alloc::vec::Vec<u8>) -> Option<f64> {
+    let movie = Movie::parse(alloc::borrow::Cow::Owned(bytes)).ok()?;
+    Some(movie.audio_only?.duration)
 }
 
 pub(crate) fn poster(bytes: alloc::vec::Vec<u8>) -> Option<(crate::system::Thumbnail, f64)> {
@@ -126,6 +142,10 @@ impl Player {
 
     fn step(&mut self, direction: isize) {
         self.playing = false;
+        if self.movie.audio_only.is_some() {
+            self.seek(self.position + direction as f64 * 5.);
+            return;
+        }
         let index = self
             .movie
             .at(self.position)
@@ -147,6 +167,79 @@ pub struct VideoApp {
 }
 
 impl VideoApp {
+    /// Active user-opened local playback. The built-in demo and tracks
+    /// without supported audio do not own a notification-center widget.
+    pub(crate) fn playing_item(&self) -> Option<(&str, bool)> {
+        let p = self.player.as_ref().ok()?;
+        (!self.demo && p.movie.has_audio()).then_some((&self.name, p.playing))
+    }
+
+    /// Toggle from a system transport. Reset the clock so the next update
+    /// cannot charge time spent on pause, including a replay at the end.
+    pub(crate) fn toggle_playback(&mut self) {
+        if self.playing_item().is_some()
+            && let Ok(p) = &mut self.player
+        {
+            p.toggle();
+            p.last = None;
+        }
+    }
+
+    /// Only explicit standalone recordings can continue after leaving the app.
+    pub(crate) fn standalone(&self) -> bool {
+        !self.demo
+            && self
+                .player
+                .as_ref()
+                .is_ok_and(|p| p.movie.audio_only.is_some())
+    }
+
+    /// Called after window and transport actions settle. A window may still
+    /// paint its closing pose on Home, so service each timestamp at most once.
+    pub(crate) fn service_audio(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        now: f64,
+        pcm: bool,
+        hidden: bool,
+    ) -> (bool, Option<Option<AudioTrack>>) {
+        let mut active = false;
+        if hidden {
+            self.controls.scrub = Default::default();
+        }
+        if let Ok(p) = &mut self.player {
+            if p.last != Some(now) {
+                p.tick(now, false);
+                p.pipeline.sound = pcm && p.playing && !p.suspended;
+                match p.service(sys) {
+                    Ok(pending) => active = pending || p.playing,
+                    Err(error) => self.player = Err(error),
+                }
+            } else {
+                active = p.playing;
+            }
+        }
+        (active, self.sound_update(pcm, self.controls.scrub.active))
+    }
+
+    /// The mixer owns a separate sample cursor. Advance it independently
+    /// and replace it only on play, seek, speed change or repeat.
+    fn sound_update(&mut self, pcm: bool, dragging: bool) -> Option<Option<AudioTrack>> {
+        let active = self.player.as_ref().ok().filter(|p| {
+            pcm && !dragging
+                && p.movie.has_audio()
+                && !p.suspended
+                && !p.pipeline.waiting
+                && p.playing
+        });
+        let stamp = active.map(|p| (p.revision, p.speed));
+        if self.audio == stamp {
+            return None;
+        }
+        self.audio = stamp;
+        Some(active.and_then(|p| p.movie.track(p.position, SPEEDS[p.speed])))
+    }
+
     /// Freeze the media clock while the shell is hiding this window. Keep
     /// user pause/play state, and rebuild the soundtrack on the next draw.
     pub(crate) fn suspend(&mut self, hidden: bool) -> bool {
@@ -155,6 +248,12 @@ impl VideoApp {
         };
         if p.suspended == hidden {
             return false;
+        }
+        // Unlike a minimization, an explicit suspension of a standalone
+        // track means closing the window or crossing a session boundary.
+        // Authentication must not restart it without a new user action.
+        if hidden && p.movie.audio_only.is_some() {
+            p.playing = false;
         }
         p.suspended = hidden;
         p.last = None;

@@ -1,7 +1,10 @@
 //! Decode the entire untrusted reply before publishing any part. Reject
 //! oversized lists and deep JSON before recursive deserialization on an AP.
 use super::super::{dom::Tree, history::Route, location::LIMIT};
-use super::{Change, Fault, Fetch};
+use super::{
+    Change, Fault, Fetch,
+    media::{Control, Playback},
+};
 use alloc::{string::String, vec::Vec};
 use serde_json::Value;
 
@@ -61,6 +64,56 @@ fn shallow(source: &str) -> bool {
     depth == 0 && !inside
 }
 
+fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
+    let mut controls = Vec::<Control>::new();
+    for row in list(rows, 8)? {
+        let [id, action, time, volume, muted, speed @ ..] = list(row, 6)? else {
+            return Err(Fault::Message);
+        };
+        let target = key(id)?;
+        if target == 0 || controls.iter().any(|c| c.key == target) {
+            return Err(Fault::Message);
+        }
+        let state = match key(action)? {
+            0 => Playback::Unchanged,
+            1 => Playback::Play,
+            2 => Playback::Pause,
+            _ => return Err(Fault::Message),
+        };
+        let seek = (!time.is_null()).then(|| key(time)).transpose()?;
+        let volume = if volume.is_null() {
+            None
+        } else {
+            let v = key(volume)?;
+            if v > 100 {
+                return Err(Fault::Message);
+            }
+            Some(v as u8)
+        };
+        let muted = if muted.is_null() {
+            None
+        } else {
+            Some(muted.as_bool().ok_or(Fault::Message)?)
+        };
+        let rate = match speed {
+            [value] if !value.is_null() => match key(value)? {
+                n @ (25 | 50 | 100 | 150 | 200) => Some(n as u8),
+                _ => return Err(Fault::Message),
+            },
+            _ => None,
+        };
+        controls.push(Control {
+            rate,
+            key: target,
+            state,
+            seek,
+            volume,
+            muted,
+        });
+    }
+    Ok(controls)
+}
+
 impl Change {
     pub fn decode(source: &str) -> Result<Self, Fault> {
         if source.len() > orbita_js::MESSAGE_BYTES || !shallow(source) {
@@ -81,10 +134,22 @@ impl Change {
         else {
             return Err(Fault::Message);
         };
-        let (watch_geometry, scroll) = if let [state] = extra {
-            let [watch, y] = list(state, 2)? else {
+        let mut media = Vec::new();
+        let (watch_geometry, watch_scroll, scroll) = if let [state] = extra {
+            let [watch, y, commands @ ..] = list(state, 4)? else {
                 return Err(Fault::Message);
             };
+            let watch = watch.as_bool().ok_or(Fault::Message)?;
+            let mut watch_scroll = watch;
+            if let [rows, tail @ ..] = commands {
+                media = controls(rows)?;
+                if let [scrolling] = tail {
+                    watch_scroll = scrolling.as_bool().ok_or(Fault::Message)?;
+                    if watch_scroll && !watch {
+                        return Err(Fault::Message);
+                    }
+                }
+            }
             let scroll = if y.is_null() {
                 None
             } else {
@@ -94,9 +159,9 @@ impl Change {
                 }
                 Some(y)
             };
-            (watch.as_bool().ok_or(Fault::Message)?, scroll)
+            (watch, watch_scroll, scroll)
         } else {
-            (false, None)
+            (false, false, None)
         };
         let tree = if nodes.is_null() {
             None
@@ -182,6 +247,8 @@ impl Change {
         };
         Ok(Self {
             watch_geometry,
+            watch_scroll,
+            media,
             scroll,
             routes,
             tree,

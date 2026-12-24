@@ -22,6 +22,7 @@ pub(super) struct Motion {
     entered: f64,
     values: BTreeMap<u32, Tween>,
     layers: Vec<Layer>,
+    displaced: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Transform {
@@ -167,6 +168,9 @@ impl Motion {
         // Start legibly even when the first frame remains on a slow display.
         0.68 + 0.32 * Ease::Out.apply(p)
     }
+    pub fn displaced(&self) -> bool {
+        self.displaced
+    }
     pub fn project(&self, index: usize) -> Transform {
         self.layers
             .get(index)
@@ -182,6 +186,7 @@ impl Motion {
         visible: Rect,
     ) {
         self.layers.clear();
+        self.displaced = false;
         if !enabled {
             self.values.clear();
             return;
@@ -229,6 +234,7 @@ impl Motion {
             let transform = parent
                 .transform
                 .compose(geo.bounds.center(), d.scale, offset);
+            self.displaced |= transform != Transform::IDENTITY;
             if active
                 && (!transform.apply(geo.bounds).intersect(&visible).is_empty()
                     || !parent

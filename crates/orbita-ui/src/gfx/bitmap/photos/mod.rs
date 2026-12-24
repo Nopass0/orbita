@@ -208,6 +208,8 @@ pub enum Output {
     Card(crate::system::Thumbnail),
     /// A small image and the movie's presentation duration in seconds.
     Poster(crate::system::Thumbnail, f64),
+    /// Total duration of an audio-only recording without a poster image.
+    Recording(f64),
     /// A viewfinder picture without the library histogram or metadata.
     Exposure(crate::system::Thumbnail),
     /// Encoded PNG snapshot.
@@ -271,7 +273,10 @@ impl Work {
                 picture.stamp=self.stamp;
                 return Some(Output::Picture(Arc::new(picture)));
             }
-            Task::Poster(_) => {
+            Task::Poster(path) => {
+                if path.rsplit_once('.').is_some_and(|(_, ext)| crate::apps::video::audio_extension(ext)) {
+                    return crate::apps::video::audio_duration(self.file?).map(Output::Recording);
+                }
                 let (thumb, duration) = crate::apps::video::poster(self.file?)?;
                 return Some(Output::Poster(thumb, duration));
             }

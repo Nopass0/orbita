@@ -56,8 +56,11 @@ impl Surface {
                 ];
             }
         }
+        // Three radius-3 passes at quarter resolution give sigma ≈ 14
+        // physical pixels. Labels disappear but colour stays inside the
+        // footprint of an icon rather than bleeding across two columns.
         for _ in 0..3 {
-            box_blur(&mut reduced, &mut horizontal, &mut columns, w, h, 5);
+            box_blur(&mut reduced, &mut horizontal, &mut columns, w, h, 3);
         }
         for (dst, [r, g, b]) in self.blur.iter_mut().zip(reduced) {
             *dst = pack(Px { r, g, b, a: 1. });

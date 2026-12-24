@@ -324,7 +324,7 @@ impl Output<'_> {
             let disabled = style.disabled || stack.last().is_some_and(|f| f.disabled);
             let mut kind = match n.tag.as_str() {
                 "img" | "svg" => Kind::Image,
-                "video" => Kind::Video,
+                "video" | "audio" => Kind::Video,
                 "input" | "select" | "textarea" => Kind::Field,
                 "button" => Kind::Label,
                 _ => Kind::Box,
@@ -419,7 +419,9 @@ impl Output<'_> {
 }
 
 fn intrinsic(n: &Node, s: &mut Style, natural: Option<(usize, usize)>) {
-    let fallback = if n.tag == "video" {
+    let fallback = if n.tag == "audio" {
+        (336, 76)
+    } else if n.tag == "video" {
         (320, 180)
     } else {
         (32, 32)

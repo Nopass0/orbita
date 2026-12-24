@@ -22,6 +22,9 @@ function initialize(rows,url,view,rects,stamp) {
             }else if(tag==="math" || parent.namespaceURI===mathNS){
                 Object.setPrototypeOf(el,MathMLElement.prototype);
                 el.namespaceURI=mathNS;
+            }else if(tag==="video" || tag==="audio"){
+                Object.setPrototypeOf(el,tag==="audio"?HTMLAudioElement.prototype:HTMLVideoElement.prototype);
+                el.namespaceURI="http://www.w3.org/1999/xhtml";
             }else if(tag==="img"){
                 Object.setPrototypeOf(el,HTMLImageElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
@@ -60,6 +63,10 @@ function input([type,key,value,checked,x,y,submitter]) {
     }
     const el=handles.get(key);
     if (!el) { prevented=true; return; }
+    if (type==="mediaerror") {
+        receiveMedia([key,value,0,0,0,0,0,32,0]);
+        return;
+    }
     if (type==="image") {
         if (el instanceof HTMLImageElement) {
             el._chosen=value;
@@ -80,11 +87,15 @@ function input([type,key,value,checked,x,y,submitter]) {
     const options={bubbles:true,cancelable:pointer || type==="submit",clientX:x,clientY:y,detail:type==="dblclick"?2:1};
     const event=pointer?new MouseEvent(type,options):new Event(type,options);
     if (submitter) event.submitter=handles.get(submitter);
-    prevented=!el.dispatchEvent(event);
+    event.isTrusted=true;
+    mediaGesture=type==="click";
+    try { prevented=!el.dispatchEvent(event); }
+    finally { mediaGesture=false; }
 }
-function cycle(stamp,view,rects,event,reply) {
+function cycle(stamp,view,rects,event,reply,media) {
     now=stamp;
     if (view) resize(view,rects);
+    if (media) for(const state of media) receiveMedia(state);
     if (event) input(event);
     if (reply) receive(reply);
     runTimers();
@@ -113,8 +124,10 @@ function flush() {
     const delay=deadlines.length ? Math.max(0,Math.ceil(Math.min(...deadlines)-now)) : null;
     const destination=routes.length?[routes,nextLocation]:nextLocation;
     const packet=[rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors];
-    const watch=wantsGeometry();
-    if (watch || nextScroll!==null) packet.push([watch,nextScroll]);
+    const scroll=wantsScroll(), watch=scroll || layoutJobs.size>0;
+    const media=mediaPacket();
+    if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
+    else if (watch || nextScroll!==null) packet.push([watch,nextScroll]);
     const message=stringify(packet);
     nextScroll=null;
     routes.length=0;

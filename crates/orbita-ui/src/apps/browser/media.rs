@@ -29,6 +29,8 @@ impl Resources {
         area: Rect,
         radius: f32,
         cover: bool,
+        controls: bool,
+        looping: bool,
     ) {
         if area.is_empty() {
             self.freeze();
@@ -61,10 +63,15 @@ impl Resources {
                 ui.p.bitmap_card(r, radius, t.surface_raised, || Some(picture));
             }
             Surface::Movie(clip) => {
+                clip.set_loop(looping);
                 ui.p.rect(area, radius, Paint::Solid(Color::BLACK));
                 ui.push_clip(area, radius);
                 if clip.draw_attached(cx, id, area) {
-                    transport(cx.ui, id, area, clip);
+                    if controls {
+                        transport(cx.ui, id, area, clip);
+                    } else if clip.playing() {
+                        cx.ui.anims.mark_active();
+                    }
                 } else {
                     cx.ui
                         .icon(Icon::IFilmstrip, area.center_box(24., 24.), Color::WHITE);
@@ -87,7 +94,8 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
     let height = d.media_height;
     let radius = d.media_radius.min(height * 0.5);
     let large = area.w >= 118. && area.h >= height + 20. && duration > 0.;
-    let visible = !playing || movie.buffering() || ui.touch || ui.hovering(area);
+    let visible =
+        movie.audio_only() || !playing || movie.buffering() || ui.touch || ui.hovering(area);
     let alpha = ui.hover_t(id, visible);
     let mut toggle = false;
     if large && alpha > 0.01 {
@@ -159,7 +167,11 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
                         let width = (buffered * track.w).max(2.);
                         let line = Rect::new(track.x, slot.bottom() - 6., track.w, 2.);
                         ui.p.rect(line, 1., Paint::Solid(Color::WHITE.fade(0.21)));
-                        ui.p.rect(line.split_left(width).0, 1., Paint::Solid(Color::WHITE.fade(0.90)));
+                        ui.p.rect(
+                            line.split_left(width).0,
+                            1.,
+                            Paint::Solid(Color::WHITE.fade(0.90)),
+                        );
                     }
                 }
                 2 => {

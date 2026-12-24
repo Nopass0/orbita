@@ -40,7 +40,12 @@ impl Desktop {
         let inset = (screen.w * 0.048).clamp(14., 32.);
         let tint = if t.mode == ThemeMode::Dark { 0.12 } else { 0.085 };
         let bg = t.surface_base.mix(t.accent, tint);
-        let shift = -screen.h * (1. - k);
+        // In flow mode the top row is the first thing to appear under the
+        // finger. The reveal edge follows the gesture without a trailing
+        // spring. Inertia belongs to the content alone.
+        let flow = style.phone_panel_flow && self.ui.look.animations;
+        let travel = if flow { (screen.h * 0.085).min(74.) } else { screen.h };
+        let shift = -travel * (1. - k) * if flow { 1. - k } else { 1. };
         let reveal = Rect::new(0., 0., screen.w, screen.h * k);
         // One backdrop shared across the entire grid. Cap material clipping
         // to the part already uncovered, including the bottom corners.
@@ -59,7 +64,7 @@ impl Desktop {
         self.ui
             .push_clip(Rect::new(0., TOP, screen.w, (reveal.h - TOP).max(0.)), 0.);
         self.ui.p.push_transform(Vec2::ZERO, 1., Vec2::new(0., shift));
-        self.ui.p.push_opacity((k * 2.).min(1.));
+        self.ui.p.push_opacity((k * if flow { 5. } else { 2. }).min(1.));
         let body = Rect::new(
             inset,
             TOP,

@@ -480,8 +480,13 @@ fn browser_media_uses_its_own_gain_and_revokes_stale_window_requests() {
     desktop.frame(&input(2.1));
     assert_eq!(desktop.audio.video.len(),2);
     assert!(desktop.audio.video.iter().all(|(_,t)|t.from_browser()));
+    desktop.audio.prepare(&mut desktop.settings);
+    desktop.settings.mixer.monitor();
+    assert_eq!(desktop.settings.mixer.streams(Some(Source::Browser)), 2);
+    assert_eq!(desktop.settings.mixer.streams(Some(Source::Video)), 0);
     first.freeze();
     desktop.audio.prepare(&mut desktop.settings);
+    assert_eq!(desktop.settings.mixer.streams(Some(Source::Browser)), 1);
     assert_eq!(desktop.audio.video.len(),1);
     desktop.settings.mixer.levels[Source::Browser as usize]=128;
     let mut buffer=[255;512];
@@ -491,6 +496,8 @@ fn browser_media_uses_its_own_gain_and_revokes_stale_window_requests() {
     desktop.settings.mixer.levels[Source::Video as usize]=128;
     assert!(desktop.audio.render(&mut desktop.settings,&mut buffer));
     assert!(buffer.iter().any(|&s|s!=0));
+    assert!(desktop.settings.mixer.peak(Some(Source::Browser)) > 0);
+    assert_eq!(desktop.settings.mixer.peak(Some(Source::Video)), 0);
     second.set_volume(0);
     assert!(desktop.audio.render(&mut desktop.settings,&mut buffer));
     assert!(buffer.iter().all(|&s|s==0));
@@ -509,4 +516,95 @@ fn browser_media_uses_its_own_gain_and_revokes_stale_window_requests() {
     desktop.requests.push(current);
     desktop.frame(&input(3.2));
     assert!(desktop.audio.video.is_empty());
+}
+
+
+#[cfg(feature = "system")]
+#[test]
+fn standalone_audio_retains_one_cursor_across_home_pause_switch_and_close() {
+    use crate::{FrameInput, apps::App, shell::win_key};
+    for phone in [false, true] {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        if phone { d.enable_phone(); }
+        d.settings = pcm();
+        let path = "/home/user/one.wav";
+        let next = "/home/user/two.wav";
+        let wav = include_bytes!("../../apps/video/fixtures/spiral.wav");
+        d.sys.write_file(path, wav).unwrap();
+        d.sys.write_file(next, wav).unwrap();
+        let frame = |d: &mut Desktop, time| {
+            d.frame(&FrameInput {width: 480, height: 1040, scale: 1., time, ..Default::default()});
+        };
+        let first = d.open(AppKind::Video, Some(path));
+        frame(&mut d, 1.);
+        let initial = d.audio.video.first().cloned().expect("standalone recording");
+        assert_eq!(initial.0, win_key(first, 0));
+        d.set_minimized(first, true);
+        frame(&mut d, 1.01);
+        assert_eq!(d.audio.video, [initial]);
+        let toggle = |d: &mut Desktop| {
+            let App::Video(v) = &mut d.windows.iter_mut().find(|w| w.id == first).unwrap().app else {panic!()};
+            assert_eq!(v.playing_item().unwrap().0, "one.wav");
+            v.toggle_playback();
+        };
+        toggle(&mut d);
+        frame(&mut d, 1.02);
+        assert!(d.audio.video.is_empty());
+        toggle(&mut d);
+        frame(&mut d, 3.02);
+        let mut block = [0; 200];
+        assert!(d.audio.render(&mut d.settings, &mut block));
+        assert!(block.iter().any(|n| *n != 0));
+        let second = d.open(AppKind::Video, Some(next));
+        frame(&mut d, 3.03);
+        assert_eq!(d.audio.video.len(), 1);
+        assert_eq!(d.audio.video[0].0, win_key(second, 0));
+        d.close(second);
+        assert!(d.audio.video.is_empty());
+        frame(&mut d, 3.04);
+        assert!(d.audio.video.is_empty());
+        toggle(&mut d);
+        frame(&mut d, 4.);
+        assert_eq!(d.audio.video.len(), 1);
+        frame(&mut d, 5.);
+        assert!(d.audio.video.is_empty(), "natural end on Home");
+    }
+}
+
+
+#[test]
+fn meter_is_post_gain_and_transient_and_does_not_change_the_mix() {
+    let mut measured = Audio::default();
+    let mut regular = Audio::default();
+    let mut settings = pcm();
+    settings.volume = 0.5;
+    Desktop::shell_command(&mut settings, "mixer video 25");
+    let saved = profile::encode(&settings);
+    let mut other = settings;
+    for sound in [&mut regular, &mut measured] {
+        sound.video(1, Some(AudioTrack::test_track()));
+        sound.video(2, Some(AudioTrack::test_track()));
+    }
+    settings.mixer.monitor();
+    assert!(measured.prepare(&mut settings));
+    assert!(regular.prepare(&mut other));
+    let mut output = [0; 128];
+    let mut reference = [0; 128];
+    assert!(measured.render(&mut settings, &mut output));
+    assert!(regular.render(&mut other, &mut reference));
+    assert_eq!(output, reference);
+    assert_eq!(settings.mixer.streams(None), 2);
+    assert_eq!(settings.mixer.streams(Some(Source::Video)), 2);
+    assert_eq!(settings.mixer.peak(None), 256);
+    assert_eq!(settings.mixer.peak(Some(Source::Video)), 256);
+    assert_eq!(settings.mixer.peak(Some(Source::Browser)), 0);
+    assert_eq!(profile::encode(&settings), saved);
+    settings.mixer.muted = true;
+    assert!(measured.render(&mut settings, &mut output));
+    assert_eq!(settings.mixer.peak(None), 0);
+    assert_eq!(settings.mixer.streams(None), 2);
+    measured.video(2, None);
+    measured.video(1, None);
+    assert!(!measured.prepare(&mut settings));
+    assert_eq!(settings.mixer.streams(None), 0);
 }

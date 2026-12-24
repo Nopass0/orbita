@@ -289,3 +289,60 @@ fn compat_other_package_formats_never_enter_the_native_or_console_loader() {
         assert!(matches!(app.page, Page::Console(compat::Panel::Failed(_))));
     }
 }
+
+#[test]
+fn android_xml_install_finds_buttons_by_id_and_keeps_dex_off_the_review_page() {
+    let mut desktop = setup();
+    desktop.enable_phone();
+    let apk = include_bytes!("../../../../../orbita-apk/tests/calculator/Integer.apk");
+    let file = "/home/user/Integer.apk";
+    desktop.sys.write_file(file, apk).unwrap();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut desktop, &mut requests);
+    let mut app = Android::default();
+    assert!(app.route(file, cx.sys));
+    app.poll(&mut cx);
+    assert!(matches!(
+        app.page,
+        Page::Review {
+            installed: false,
+            ..
+        }
+    ));
+    cx.ui.now += 1.;
+    app.event(&mut cx, Event::Confirm);
+    assert!(matches!(
+        app.page,
+        Page::Review {
+            installed: true,
+            ..
+        }
+    ));
+    assert_eq!(cx.sys.android_catalog().unwrap(), ["dev.orbita.calculator"]);
+    cx.ui.now += 1.;
+    app.event(&mut cx, Event::Confirm);
+    // A held tap from Open must not leak into the new activity.
+    app.event(&mut cx, Event::Click(6));
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    assert_eq!(activity.views()[1].text, "0");
+    cx.ui.now = app.armed_at + 0.01;
+    for key in ["6", "×", "7", "="] {
+        let Page::Running { activity, .. } = &app.page else {
+            panic!()
+        };
+        assert_eq!(activity.title(), "Integer");
+        let index = activity
+            .views()
+            .iter()
+            .position(|view| view.text == key && view.interactive)
+            .unwrap();
+        cx.ui.now += 0.1;
+        app.event(&mut cx, Event::Click(index));
+    }
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    assert_eq!(activity.views()[1].text, "42");
+}

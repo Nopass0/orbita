@@ -21,6 +21,10 @@
   --timeline: bottom;
   --timeline-color: foreground;
   --caption-size: 19px;
+  --audio-waveform: on;
+  --audio-width: 472px;
+  --audio-bars: 48;
+  --audio-tint: 34%;
   --phone-play-size: 66px;
   --phone-skip-size: 49px;
   --phone-margin: 18px;

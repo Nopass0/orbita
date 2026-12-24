@@ -354,6 +354,7 @@ impl<'a> Tables<'a> {
                 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
                 avc,
                 audio: None,
+                audio_only: None,
                 webm: None,
                 fps,
                 width,
@@ -442,7 +443,12 @@ pub(super) fn parse(data: Cow<'static, [u8]>) -> R<Movie> {
             _ => {}
         }
     }
-    let mut movie = video.ok_or(Error::Codec)?;
+    let Some(mut movie) = video else {
+        if tracks != 1 {
+            return Err(Error::Codec);
+        }
+        return Movie::audio(data, audio.ok_or(Error::Codec)?, "M4A");
+    };
     movie.audio = audio;
     Ok(movie)
 }

@@ -162,6 +162,7 @@ pub struct MemoryVolume {
     next_inode: u64,
     next_handle: u64,
     session: Option<session::View>,
+    session_epoch: u64,
     nodes: BTreeMap<InodeId, MemoryNode>,
     // One parent for each additional hard link. A directory cannot have
     // hard links. Keep repeated values when names share a directory.
@@ -232,6 +233,7 @@ impl MemoryVolume {
             next_inode: 2,
             next_handle: 1,
             session: None,
+            session_epoch: 0,
             nodes,
             aliases: BTreeMap::new(),
             handles: BTreeMap::new(),

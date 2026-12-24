@@ -7,7 +7,10 @@ use orbita_abi::appearance::Language;
 
 pub(super) enum Job {
     Java(Execution<orbita_jvm::Task>),
-    Compat(Execution<orbita_compat::Task>),
+    Compat(
+        Execution<orbita_compat::Task>,
+        Option<orbita_compat::Destination>,
+    ),
 }
 
 enum Reply {
@@ -19,13 +22,20 @@ impl Job {
     pub(super) fn title(&self) -> &'static str {
         match self {
             Self::Java(_) => "Java",
-            Self::Compat(_) => "x86-64",
+            Self::Compat(..) => "x86-64",
         }
     }
     fn poll(&mut self, sys: &mut dyn SystemPort, now: f64) -> Poll<Reply> {
         match self {
             Self::Java(job) => job.poll(sys, now).map(Reply::Java),
-            Self::Compat(job) => job.poll(sys, now).map(Reply::Compat),
+            Self::Compat(job, destination) => job.poll(sys, now).map(|reply| {
+                Reply::Compat(reply.and_then(|mut output| {
+                    if let Some(target) = destination.take() {
+                        sys.compat_save(target, &output.take_transcript())?;
+                    }
+                    Ok(output)
+                }))
+            }),
         }
     }
 }
@@ -54,7 +64,12 @@ impl Session {
                 return false;
             };
             match request {
-                Ok(task) => self.program = Some(Job::Compat(Execution::new(task))),
+                Ok(invocation) => {
+                    self.program = Some(Job::Compat(
+                        Execution::new(invocation.task),
+                        invocation.destination,
+                    ))
+                }
                 Err(e) => self.finish_program(sys, lang, Reply::Compat(Err(e))),
             }
             true
@@ -152,8 +167,20 @@ impl Session {
 }
 
 impl TerminalApp {
+    /// Drop pending workers and any one-shot file receipts before the
+    /// closing animation or sign-in screen can render another frame.
+    pub(crate) fn cancel_programs(&mut self) {
+        for tab in &mut self.sessions {
+            tab.program = None;
+        }
+    }
+
     pub(super) fn poll_programs(&mut self, cx: &mut AppCx) {
         for tab in &mut self.sessions {
+            if tab.owner != Some(cx.wid) {
+                tab.program = None;
+                continue;
+            }
             let Some(job) = &mut tab.program else {
                 continue;
             };

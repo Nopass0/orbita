@@ -23,9 +23,9 @@ pub enum Source {
     Terminal,
     /// Document saves and errors.
     Editor,
-    /// Browser downloads and alerts.
+    /// Audio and video elements, browser downloads and alerts.
     Browser,
-    /// PCM soundtrack of the active video.
+    /// Local recordings and the soundtracks of native movies.
     Video,
 }
 
@@ -76,6 +76,10 @@ pub struct Mixer {
     pub(crate) levels: [u8; CHANNELS],
     pub(crate) playing: u8,
     pending_test: u8,
+    // Transient monitor data stays outside the on-disk profile.
+    streams: [u8; CHANNELS],
+    peaks: [u16; CHANNELS + 1],
+    watch: u8,
 }
 
 impl Default for Mixer {
@@ -86,6 +90,9 @@ impl Default for Mixer {
             levels: [100; CHANNELS],
             playing: 0,
             pending_test: 0,
+            streams: [0; CHANNELS],
+            peaks: [0; CHANNELS + 1],
+            watch: 0,
         }
     }
 }
@@ -133,6 +140,24 @@ impl Mixer {
             value
         }
     }
+    /// Request metering only for a short time after drawing Mixer.
+    pub(crate) fn monitor(&mut self) {
+        self.watch = 32;
+    }
+
+    /// Exclude one-shot notification sounds from the stream count.
+    pub(crate) fn streams(self, source: Option<Source>) -> u8 {
+        match source {
+            Some(source) => self.streams[source as usize],
+            None => self.streams.into_iter().fold(0, u8::saturating_add),
+        }
+    }
+
+    /// Peak of either channel after per-source and master attenuation.
+    pub(crate) fn peak(self, source: Option<Source>) -> u16 {
+        self.peaks[source.map_or(CHANNELS, |s| s as usize)]
+    }
+
     pub(crate) fn test(&mut self, source: Source) {
         self.pending_test |= 1 << source as usize;
     }
@@ -243,7 +268,7 @@ struct Voice {
 pub struct Audio {
     voices: [Voice; CHANNELS],
     audible: Option<bool>,
-    // One stream per visible native player or unmuted browser element.
+    // One stream per native player or visible, unmuted browser element.
     // Only UI requests can grow this list, never a mixer refill.
     video: Vec<(u64, AudioTrack)>,
 }
@@ -293,6 +318,9 @@ impl Audio {
     /// sounds switch, and plays explicit tests even when notifications are off.
     pub fn prepare(&mut self, settings: &mut Settings) -> bool {
         if !settings.mixer.pcm {
+            settings.mixer.peaks.fill(0);
+            settings.mixer.streams.fill(0);
+            settings.mixer.watch = 0;
             return false;
         }
         self.video.retain(|(_, stream)| stream.live());
@@ -319,11 +347,20 @@ impl Audio {
                 self.cue(source, STARTUP);
             }
         }
-        !self.video.is_empty()
-            || self
-                .voices
-                .iter()
-                .any(|v| v.clip.is_some() || v.cue.is_some())
+        for (count, voice) in settings.mixer.streams.iter_mut().zip(&self.voices) {
+            *count = u8::from(voice.clip.is_some());
+        }
+        for (_, track) in &self.video {
+            let source = if track.from_browser() { Source::Browser } else { Source::Video };
+            let count = &mut settings.mixer.streams[source as usize];
+            *count = count.saturating_add(1);
+        }
+        let active = !self.video.is_empty()
+            || self.voices.iter().any(|v| v.clip.is_some() || v.cue.is_some());
+        if !active {
+            settings.mixer.peaks.fill(0);
+        }
+        active
     }
 
     /// Fill signed 16-bit interleaved stereo at 48 kHz. Saturate once after
@@ -332,18 +369,38 @@ impl Audio {
         if out.is_empty() || out.len() % 2 != 0 || !settings.mixer.pcm {
             return false;
         }
+        if settings.mixer.watch > 0 {
+            settings.mixer.watch -= 1;
+            self.render_block::<true>(settings, out)
+        } else {
+            self.render_block::<false>(settings, out)
+        }
+    }
+
+    // With the mixer hidden the compiler removes all per-sample metering.
+    fn render_block<const WATCH: bool>(&mut self, settings: &mut Settings, out: &mut [i16]) -> bool {
+        let mut peaks = [0u64; CHANNELS + 1];
         let master = libm::roundf(settings.volume.clamp(0., 1.) * 100.) as i64;
         let gain = Source::ALL.map(|s| i64::from(settings.mixer.gain(s)) * master);
         let mut started = false;
         for pair in out.chunks_exact_mut(2) {
             let mut mix = [0i64; 2];
+            let mut buses = [[0i64; 2]; CHANNELS];
+            let mut add = |i: usize, l: i64, r: i64| {
+                let left = l * gain[i];
+                let right = r * gain[i];
+                mix[0] += left;
+                mix[1] += right;
+                if WATCH {
+                    buses[i][0] += left;
+                    buses[i][1] += right;
+                }
+            };
             if !self.video.is_empty() {
                 self.video.retain_mut(|(_, track)| {
                     let source = if track.from_browser() { Source::Browser } else { Source::Video };
-                    let level = gain[source as usize];
                     let Some([l, r]) = track.next_sample() else { return false };
-                    mix[0] += i64::from(l) * level;
-                    mix[1] += i64::from(r) * level;
+                    add(source as usize, i64::from(l), i64::from(r));
                     started = true;
                     true
                 });
@@ -351,8 +408,7 @@ impl Audio {
             for (i, voice) in self.voices.iter_mut().enumerate() {
                 if let Some(clip) = &mut voice.clip {
                     if let Some([l, r]) = clip.next() {
-                        mix[0] += l as i64 * gain[i];
-                        mix[1] += r as i64 * gain[i];
+                        add(i, i64::from(l), i64::from(r));
                         started = true;
                     } else {
                         voice.clip = None;
@@ -361,8 +417,7 @@ impl Audio {
                 }
                 if let Some(cue) = &mut voice.cue {
                     if let Some(value) = cue.next() {
-                        mix[0] += value as i64 * gain[i];
-                        mix[1] += value as i64 * gain[i];
+                        add(i, i64::from(value), i64::from(value));
                         started = true;
                     } else {
                         voice.cue = None;
@@ -372,9 +427,17 @@ impl Audio {
             if !started {
                 return false;
             }
+            if WATCH {
+                for (slot, [l, r]) in peaks.iter_mut().zip(buses.into_iter().chain([mix])) {
+                    *slot = (*slot).max(l.unsigned_abs()).max(r.unsigned_abs());
+                }
+            }
             for (sample, value) in pair.iter_mut().zip(mix) {
                 *sample = (value / 10000).clamp(i16::MIN as i64, i16::MAX as i64) as i16;
             }
+        }
+        if WATCH {
+            settings.mixer.peaks = peaks.map(|p| (p / 10_000).min(32_768) as u16);
         }
         true
     }
@@ -382,11 +445,21 @@ impl Audio {
 
 impl Desktop {
     /// Reconcile after gestures, app requests and dock transitions. A phone
-    /// keeps its windows alive on Home, but only the visible app can play.
+    /// keeps windows alive on Home. Only explicit audio files keep playing.
     pub(super) fn sync_video_visibility(&mut self) {
+        if self.sign_in_active() {
+            return;
+        }
         if !self.settings.mixer.pcm {
             for (_, track) in self.audio.video.drain(..) { track.disconnect(); }
         }
+        // A newly opened recording takes over the background transport.
+        // Older recordings keep their playhead but never resume on close.
+        let recording = self.windows.iter().rev().find_map(|w| match &w.app {
+            super::App::Video(v) if !w.closing && v.standalone()
+                && v.playing_item().is_some_and(|(_, playing)| playing) => Some(w.id),
+            _ => None,
+        });
         for window in &mut self.windows {
             let hidden = window.minimized
                 || window.closing
@@ -403,6 +476,20 @@ impl Desktop {
                 continue;
             }
             let super::App::Video(video) = &mut window.app else { continue; };
+            if !window.closing && video.standalone() {
+                video.suspend(false);
+                if recording != Some(window.id) && video.playing_item().is_some_and(|(_, on)| on) {
+                    video.toggle_playback();
+                }
+                let (active, update) = video.service_audio(
+                    self.sys.as_mut(), self.ui.now, self.settings.mixer.pcm, hidden,
+                );
+                if active { self.ui.anims.mark_active(); }
+                if let Some(track) = update {
+                    self.audio.video(super::win_key(window.id, 0), track);
+                }
+                continue;
+            }
             let changed = video.suspend(hidden);
             if hidden {
                 self.audio.video(super::win_key(window.id, 0), None);

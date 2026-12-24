@@ -70,7 +70,7 @@ impl Index {
         duration: Option<u64>,
         padding: Option<u64>,
     ) -> Result<()> {
-        if block.track == tracks.video.number {
+        if let Some(video) = tracks.video.as_ref().filter(|v| block.track == v.number) {
             if padding.is_some() || self.packets.len() >= MAX_PACKETS {
                 return Err(Error::Limit);
             }
@@ -78,7 +78,7 @@ impl Index {
             if span.len() > MAX_FRAME {
                 return Err(Error::Limit);
             }
-            let (key, display) = vpx::inspect(&source[span.clone()], &tracks.video)?;
+            let (key, display) = vpx::inspect(&source[span.clone()], video)?;
             if key {
                 self.keys.push(self.packets.len());
             }
@@ -196,13 +196,14 @@ impl Index {
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         {
+            let first = self.first.or_else(|| self.audio.first().map(|p| p.0))?;
             let track = super::opus::Track::new(
                 source,
                 core::mem::take(&mut self.audio),
                 super::opus::Config {
                     channels: setup.channels,
                     preskip,
-                    first: self.first?,
+                    first,
                     padding: self.padding.unwrap_or(0),
                     gain,
                 },
@@ -247,11 +248,15 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
     for c in clusters {
         index.cluster(&source, &tracks, scale, c)?;
     }
+    let Some(video) = tracks.video.as_ref() else {
+        let audio = index.sound(&source, &tracks).ok_or(Error::Codec)?;
+        return Movie::audio(source, audio, "WebM");
+    };
     let n = index.visible.len();
     let last = *index.timeline.last().ok_or(Error::Format)?;
     let end = if let Some(end) = index.end {
         end as f64 * 1e-9
-    } else if let Some(period) = tracks.video.period {
+    } else if let Some(period) = video.period {
         last + period as f64 * 1e-9
     } else if let Some(total) = duration {
         total - index.first.unwrap_or(0) as f64 * 1e-9
@@ -281,7 +286,7 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
         return Err(Error::Limit);
     }
     index.timeline.push(end);
-    let (width, height) = tracks.video.size;
+    let (width, height) = video.size;
     let frames = index
         .visible
         .iter()
@@ -291,13 +296,14 @@ pub(super) fn parse(source: Cow<'static, [u8]>) -> Result<Movie> {
         packets: index.packets,
         visible: index.visible,
         keys: index.keys,
-        codec: tracks.video.codec,
-        colors: tracks.video.colors,
+        codec: video.codec,
+        colors: video.colors,
         id: super::decoded::identity(),
     };
     Ok(Movie {
         data: Arc::new(source),
         audio,
+        audio_only: None,
         frames: frames.into(),
         timeline: Some(index.timeline.into()),
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]

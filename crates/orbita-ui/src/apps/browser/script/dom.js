@@ -9,11 +9,14 @@ const empty = new Set("area base br col embed hr img input link meta param sourc
 const raw = new Set("script style title textarea iframe template xmp noembed".split(" "));
 const stringify = JSON.stringify;
 const string = v => String(v);
-const words = s => s.trim().split(/\s+/).filter(Boolean);
+const words = s => s.match(/\S+/g) || [];
 const dashed = s => s.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
 const camel = s => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-const item = function(i) { return this[i] || null; };
-const list = a => Object.defineProperty(a, "item", { value: item, configurable: true });
+class NodeList extends Array {
+    static get [Symbol.species]() { return Array; }
+    item(i) { return this[i] || null; }
+}
+const list = a => Object.setPrototypeOf(a,NodeList.prototype);
 const escape = v => string(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 const decode = s => s.replace(/&(#\d+|#x[\da-f]+|amp|lt|gt|quot|apos|nbsp);/gi, (m, x) => {
     const v = {amp:"&",lt:"<",gt:">",quot:'"',apos:"'",nbsp:"\u00a0"}[x];
@@ -48,7 +51,21 @@ class Event {
     get returnValue() { return !this.defaultPrevented; }
     set returnValue(v) { if (!v) this.preventDefault(); }
 }
-class CustomEvent extends Event {}
+class CustomEvent extends Event {
+    initCustomEvent(name,bubbles,cancelable,detail) {
+        this.initEvent(name,bubbles,cancelable);
+        this.detail=detail;
+    }
+}
+class KeyboardEvent extends Event {
+    constructor(type,options={}) {
+        super(type,options);
+        this.key=string(options.key||"");
+        this.code=string(options.code||"");
+        this.keyCode=this.which=Number(options.keyCode)||0;
+        for(const k of ["shiftKey","altKey","ctrlKey","metaKey","repeat"]) this[k]=!!options[k];
+    }
+}
 class MouseEvent extends Event {
     constructor(type, init = {}) {
         super(type, init);
@@ -65,10 +82,11 @@ class EventTarget {
         if (options?.signal) options.signal.addEventListener("abort",
             ()=>this.removeEventListener(name,listener,options),{once:true});
         const capture = options === true || !!options?.capture;
-        const listeners = (this._listeners ||= new Map()).get(name) || [];
-        if (!listeners.some(e => e.fn === listener && e.capture === capture))
-            listeners.push({fn:listener,capture,once:!!options?.once});
-        this._listeners.set(name, listeners);
+        const target=this._listeners??=new Map();
+        const group=target.get(name);
+        if(group && group.some(e=>e.fn===listener && e.capture===capture)) return;
+        const entry={fn:listener,capture,once:!!options?.once};
+        if(group) group.push(entry); else target.set(name,[entry]);
     }
     removeEventListener(name, listener, options) {
         const capture = options === true || !!options?.capture;
@@ -127,56 +145,123 @@ function* descendants(root) {
         for (let i=n.childNodes.length-1;i>=0;--i) stack.push(n.childNodes[i]);
     }
 }
-function simple(el, token) {
-    if (!el || el.nodeType !== 1) return false;
-    const parts = token.match(/(?:\[[^\]]+\]|:[\w-]+(?:\([^()]*\))?|[.#]?[\w\u0080-\uffff-]+|\*)/g);
-    if (!parts || parts.join("") !== token) return false;
-    for (const p of parts) {
-        if (p === "*") continue;
-        if (p[0] === "#") { if (el.id !== p.slice(1)) return false; }
-        else if (p[0] === ".") { if (!el.classList.contains(p.slice(1))) return false; }
-        else if (p[0] === "[") {
-            const m = /^\[\s*([\w:-]+)\s*(?:([*$^~]?=)\s*["']?([^"'\]]*)["']?)?\s*\]$/.exec(p);
-            if (!m) return false;
-            const val = el.getAttribute(m[1]), v = m[3];
-            if (val === null) return false;
-            if (m[2] === "=" && val !== v || m[2] === "^=" && !val.startsWith(v) ||
-                m[2] === "$=" && !val.endsWith(v) || m[2] === "*=" && !val.includes(v) ||
-                m[2] === "~=" && !words(val).includes(v)) return false;
-        } else if (p.startsWith(":not(")) {
-            if (simple(el,p.slice(5,-1))) return false;
-        } else if (p[0] === ":") {
-            if (!(p === ":checked" && el.checked || p === ":disabled" && el.disabled ||
-                p === ":enabled" && !el.disabled || p === ":root" && el === doc.documentElement ||
-                p === ":focus" && el === doc.activeElement ||
-                p === ":first-child" && !el.previousElementSibling ||
-                p === ":last-child" && !el.nextElementSibling ||
-                p.startsWith(":nth-child(") && el.parentNode?.children[Number(p.slice(11,-1))-1] === el))
-                return false;
-        } else if (el.localName !== p.toLowerCase()) return false;
-    }
-    return true;
-}
-function matches(el, selector) {
-    return string(selector).split(",").some(group => {
-        const tokens = words(group.replace(/>/g," > "));
-        if (!tokens.length || !simple(el,tokens.pop())) return false;
-        let parent = el.parentElement;
-        while (tokens.length) {
-            const direct = tokens.at(-1) === ">";
-            if (direct) tokens.pop();
-            const token = tokens.pop();
-            if (!token) return false;
-            while (parent && !simple(parent, token)) {
-                if (direct) return false;
-                parent = parent.parentElement;
-            }
-            if (!parent) return false;
-            parent = parent.parentElement;
+// Reuse parsed selectors across DOM scans. Predicates consult live attributes,
+// the current tree and form state, so mutations never invalidate a result cache.
+const selectorCache=new Map();
+const noMatch=()=>false;
+function compound(token) {
+    const parts=token.match(/(?:\[[^\]]+\]|:[\w-]+(?:\([^()]*\))?|[.#]?[\w\u0080-\uffff-]+|\*)/g);
+    if(!parts || parts.join("")!==token) return noMatch;
+    const tests=[];
+    for(const part of parts) {
+        if(part==="*") continue;
+        const term=part.slice(1);
+        if(part[0]==="#") tests.push(el=>el._attrs.get("id")===term);
+        else if(part[0]===".") tests.push(el=>el.classList.contains(term));
+        else if(part[0]==="[") {
+            const m=/^\[\s*([\w:-]+)\s*(?:([|*$^~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*([iIsS])?)?\s*\]$/.exec(part);
+            if(!m) return noMatch;
+            const key=m[1].toLowerCase(), op=m[2], insensitive=m[6]?.toLowerCase()==="i";
+            let pattern=m[3]??m[4]??m[5];
+            if(insensitive) pattern=pattern.toLowerCase();
+            tests.push(el=>{
+                let value=el._attrs.get(key);
+                if(value===undefined) return false;
+                if(!op) return true;
+                if(insensitive) value=value.toLowerCase();
+                if(op==="=") return value===pattern;
+                if(op==="|=") return value===pattern || value.startsWith(pattern+"-");
+                if(pattern==="") return false;
+                if(op==="^=") return value.startsWith(pattern);
+                if(op==="$=") return value.endsWith(pattern);
+                if(op==="*=") return value.includes(pattern);
+                return words(value).includes(pattern);
+            });
+        } else if(part[0]!==":") {
+            const tag=part.toLowerCase();
+            tests.push(el=>el.localName===tag);
+        } else if(/^(?:not|is|where)\(/.test(term)) {
+            const alternatives=term.slice(term.indexOf("(")+1,-1).split(",").map(v=>compound(v.trim()));
+            const positive=!term.startsWith("not(");
+            tests.push(el=>alternatives.some(fn=>fn(el))===positive);
+        } else if(term.startsWith("nth-child(")) {
+            const nth=term.slice(10,-1).trim();
+            const formula=/^([+-]?\d*)n\s*([+-]?\s*\d+)?$/.exec(nth);
+            const odd=nth==="odd" || nth==="even";
+            const step=odd?2:!formula?0:(formula[1]==="-"?-1:formula[1]==="+"?1:Number(formula[1]||1));
+            const offset=odd?(nth==="odd"?1:0):formula?Number((formula[2]||"0").replace(/\s/g,"")):Number(nth);
+            tests.push(el=>{
+                let index=1;
+                for(let n=el.previousElementSibling;n;n=n.previousElementSibling) index++;
+                return !step?index===offset:(index-offset)/step>=0 && (index-offset)%step===0;
+            });
+        } else {
+            const condition={
+                checked:el=>el.checked || el.selected, disabled:el=>el.disabled,
+                enabled:el=>!el.disabled, root:el=>el===doc.documentElement, focus:el=>el===doc.activeElement,
+                "first-child":el=>!el.previousElementSibling, "last-child":el=>!el.nextElementSibling,
+                "only-child":el=>!el.nextElementSibling && !el.previousElementSibling,
+                empty:el=>!el._raw && !el.childNodes.some(n=>n.nodeType===1 || n.nodeType===3 && n._raw)
+            };
+            if(!Object.hasOwn(condition,term)) return noMatch;
+            tests.push(condition[term]);
         }
-        return true;
-    });
+    }
+    if(tests.length===1) return tests[0];
+    return el=>tests.every(test=>test(el));
 }
+function selectorPlan(source) {
+    source=string(source);
+    const cached=selectorCache.get(source);
+    if(cached) return cached;
+    if(!source.length || source.length>2048) return noMatch;
+    // Recognise the common single-compound path without splitting a selector
+    // at spaces or punctuation inside quoted attribute values.
+    let result;
+    if(!/[\s,>+~]/.test(source)) result=compound(source);
+    else {
+        const tokens=source.match(/(?:\[[^\]]+\]|\([^()]*\)|[^\s[\](),>+~])+|[>,+~]|\s+/g);
+        if(!tokens || tokens.join("")!==source || tokens.length>96) return noMatch;
+        const groups=[];
+        let chain=[],relation=" ";
+        for(const token of tokens) {
+            if(!token.trim()) continue;
+            if(token===","){
+                if(!chain.length) return noMatch;
+                groups.push(chain);chain=[];relation=" ";
+            }else if(token===">" || token==="+" || token==="~") {
+                if(!chain.length || relation!==" ") return noMatch;
+                relation=token;
+            }else{
+                if(chain.length>=24) return noMatch;
+                chain.push([compound(token),relation]);
+                relation=" ";
+            }
+        }
+        if(!chain.length || relation!==" ") return noMatch;
+        groups.push(chain);
+        result=el=>{
+            let remaining=2048;
+            function branch(node,group,i) {
+                if(--remaining<0 || !group[i][0](node)) return false;
+                if(!i) return true;
+                const op=group[i][1], sibling=op==="+" || op==="~";
+                while(remaining>0) {
+                    node=sibling?node.previousElementSibling:node.parentElement;
+                    if(!node) return false;
+                    if(branch(node,group,i-1)) return true;
+                    if(op===">" || op==="+") return false;
+                }
+                return false;
+            }
+            return groups.some(group=>branch(el,group,group.length-1));
+        };
+    }
+    if(selectorCache.size>=96) selectorCache.delete(selectorCache.keys().next().value);
+    selectorCache.set(source,result);
+    return result;
+}
+function matches(el,selector) { return !!selectorPlan(selector)(el); }
 function asNode(v) { return v instanceof Node ? v : new Text(v); }
 function converted(values) {
     if (values.length===1) return asNode(values[0]);
@@ -294,7 +379,7 @@ class Node extends EventTarget {
     cloneNode(deep = false) {
         if (this.nodeType === 3) return new Text(this._raw);
         if (this.nodeType === 8) return new Comment(this._raw);
-        const out = this.nodeType === 11 ? new DocumentFragment() : new Element(this.localName);
+        const out = this.nodeType === 11 ? new DocumentFragment() : doc.createElement(this.localName);
         if (this._attrs) out._attrs = new Map(this._attrs);
         if (deep) {
             out._raw = this._raw;
@@ -325,12 +410,14 @@ class Node extends EventTarget {
             for (const n of descendants(this)) if (n.localName===selector) return n;
             return null;
         }
-        for (const n of descendants(this)) if (n.nodeType === 1 && n.matches(selector)) return n;
+        const test=selectorPlan(selector);
+        for (const n of descendants(this)) if (n.nodeType===1 && test(n)) return n;
         return null;
     }
     querySelectorAll(selector) {
         const out=[];
-        for (const n of descendants(this)) if (n.nodeType === 1 && n.matches(selector)) out.push(n);
+        const test=selectorPlan(selector);
+        for (const n of descendants(this)) if (n.nodeType===1 && test(n)) out.push(n);
         return list(out);
     }
     getElementsByTagName(name) { return this.querySelectorAll(name); }

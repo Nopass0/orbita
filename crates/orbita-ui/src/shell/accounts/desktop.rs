@@ -69,6 +69,9 @@ impl Desktop {
         self.clear_toasts();
         self.audio = Default::default();
         for w in &mut self.windows {
+            if let App::Terminal(terminal) = &mut w.app {
+                terminal.cancel_programs();
+            }
             if let App::Video(video) = &mut w.app {
                 video.suspend(true);
             }

@@ -141,12 +141,24 @@ impl Render<'_> {
     }
 }
 
+/// What may be read after returning from a display submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum RenderStatus {
+    /// The requested pixels are in the supplied output buffer.
+    Complete,
+    /// Initial work still owns the shared memory. Use another compositor
+    /// for this frame, then submit the latest scene with a full refresh.
+    Pending,
+}
+
 pub(crate) struct Resident {
     pub(super) start: u64,
     pub(super) blob: u32,
     pub(super) memory_blob: u32,
     pub(super) storage: Storage,
     pub(super) recorded: Vec<Dispatch>,
+    pub(super) pending: bool,
 }
 
 // Like memcpy, with explicit device-memory side effects. The control queue
@@ -241,7 +253,7 @@ impl Session<'_> {
         output: &mut [u32],
         rerecord: bool,
         cold: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<RenderStatus, Error> {
         let data = (self.start + u64::from(REPLY_BYTES)) as *mut u8;
         let indirect = self.storage.offset(3) + 32;
         // SAFETY: validate checked every length and offset against this layout.
@@ -295,7 +307,13 @@ impl Session<'_> {
                     .wide(FENCE),
                 &[],
             )?;
-            self.execute(true)?;
+            self.success(&submission(FENCE), &[])?;
+            // A driver may JIT the desktop shader on first dispatch. Do not
+            // pin the event loop to its compilation time. The shared buffer
+            // remains device-owned until the matching fence signals.
+            if !self.completed(2_000_000)? {
+                return Ok(RenderStatus::Pending);
+            }
         } else {
             // Timeline 1 is bound to this exact Vulkan queue by
             // VkDeviceQueueTimelineInfoMESA. Its transport fence retires
@@ -326,15 +344,28 @@ impl Session<'_> {
                 );
             }
         }
-        Ok(())
+        Ok(RenderStatus::Complete)
     }
 }
 
+// An outstanding JIT submission owns every byte in the storage bindings.
+// Neither a second submission nor releasing the layout may race that fence.
+fn acquire(pending: &mut bool, poll: impl FnOnce() -> Result<bool, Error>) -> Result<bool, Error> {
+    if *pending {
+        if !poll()? {
+            return Ok(false);
+        }
+        fence(Ordering::SeqCst);
+        *pending = false;
+    }
+    Ok(true)
+}
+
 impl VirtioGpu {
-    // Called only between completed frames, with a responsive control ring.
+    // Called between frames with a responsive control ring.
     // A failure takes the direct reset path without issuing further commands.
     pub(in crate::virtio_gpu) fn release_display(&mut self) -> Result<(), Error> {
-        let Some(state) = self.compositor.take() else {
+        let Some(mut state) = self.compositor.take() else {
             return Ok(());
         };
         let mut session = Session {
@@ -345,6 +376,11 @@ impl VirtioGpu {
             display: None,
             shader: &[],
         };
+        if !acquire(&mut state.pending, || session.completed(0))? {
+            // Shutdown goes directly to the PCI reset, without touching
+            // live objects or unmapping a buffer still in use.
+            return Err(Error::Vulkan(2));
+        }
         session.destroy(Op::DestroyPipeline, PIPELINE)?;
         session.release_layout()?;
         session
@@ -366,7 +402,31 @@ impl VirtioGpu {
         self.compositor.is_some()
     }
 
+    /// Poll the first submission without waiting for its shader to finish.
+    /// On success the old pixels are discarded. Rebuild the latest frame
+    /// before presenting because the scene may have changed in the meantime.
+    pub fn poll_venus_display(&mut self) -> Result<bool, Error> {
+        let state = self.compositor.as_ref().ok_or(Error::Unsupported)?;
+        if !state.pending {
+            return Ok(true);
+        }
+        let mut state = self.compositor.take().unwrap();
+        let mut session = Session {
+            gpu: self,
+            blob: state.blob,
+            start: state.start,
+            storage: state.storage,
+            display: None,
+            shader: &[],
+        };
+        let ready = acquire(&mut state.pending, || session.completed(0))?;
+        self.compositor = Some(state);
+        Ok(ready)
+    }
+
     /// Render a kernel-generated display list into an ordinary scanout buffer.
+    /// When pending, the output is unchanged. The caller must refresh all
+    /// textures and tiles before switching back from a fallback renderer.
     /// On device failure, retain all DMA resources and retire this pipeline.
     ///
     /// # Safety
@@ -376,7 +436,10 @@ impl VirtioGpu {
         &mut self,
         frame: Render<'_>,
         output: &mut [u32],
-    ) -> Result<(), Error> {
+    ) -> Result<RenderStatus, Error> {
+        if !self.poll_venus_display()? {
+            return Ok(RenderStatus::Pending);
+        }
         let state = self.compositor.as_ref().ok_or(Error::Unsupported)?;
         frame.validate(state.storage, core::mem::size_of_val(output))?;
         let mut state = self.compositor.take().unwrap();
@@ -385,7 +448,7 @@ impl VirtioGpu {
             .iter()
             .map(|p| p.selector)
             .ne(frame.passes.iter().map(|p| p.selector));
-        Session {
+        let status = Session {
             gpu: self,
             blob: state.blob,
             start: state.start,
@@ -398,14 +461,47 @@ impl VirtioGpu {
             state.recorded.clear();
             state.recorded.extend_from_slice(frame.passes);
         }
+        state.pending = status == RenderStatus::Pending;
         self.compositor = Some(state);
-        Ok(())
+        Ok(status)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cold_shader_cannot_reuse_memory_or_its_command_buffer_until_completion() {
+        let mut pending = true;
+        for _ in 0..120 {
+            assert_eq!(acquire(&mut pending, || Ok(false)), Ok(false));
+            assert!(pending);
+        }
+        assert_eq!(
+            acquire(&mut pending, || Err(Error::Vulkan(-4))),
+            Err(Error::Vulkan(-4))
+        );
+        assert!(pending);
+        assert_eq!(acquire(&mut pending, || Ok(true)), Ok(true));
+        assert!(!pending);
+        assert_eq!(
+            acquire(&mut pending, || panic!("no wait on warm frames")),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn first_dispatch_and_nonblocking_polls_use_the_same_vulkan_fence() {
+        let wait = wait_for_submission(0).0;
+        assert_eq!(wait[0], Op::WaitForFences as u32);
+        assert_eq!(&wait[wait.len() - 5..], &[FENCE, 0, 1, 0, 0]);
+        let mut initial = wait_for_submission(2_000_000).0;
+        let last = initial.len() - 2;
+        assert_eq!(initial[last], 2_000_000);
+        initial[last] = 0;
+        assert_eq!(initial, wait);
+    }
+
     #[test]
     fn does_not_cross_plane_boundaries() {
         let s = Storage::display([PLANE, 2 * PLANE, 3 * PLANE]).unwrap();

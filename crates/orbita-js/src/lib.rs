@@ -38,7 +38,7 @@ const DOM_FUEL: u64 = 2_048_000_000;
 // opcode runs. Allow a size-dependent extension, shared by all imports
 // inside the 1,024-slice page batch. In particular a large module graph
 // does not receive a fresh allowance on any suspension or nested import.
-const PARSE_FUEL_PER_BYTE: u64 = 16_000;
+const PARSE_FUEL_PER_BYTE: u64 = 18_000;
 const COMPILED_FUEL: u64 = 4_096_000_000;
 
 /// A pending call cannot be replaced. Fatal errors permanently retire the
@@ -187,6 +187,10 @@ pub struct Realm {
     pending: Option<Pending>,
     remaining: u64,
     parse_left: u64,
+    // Exists only from the browser bootstrap to its first DOM flush.
+    // Subresources, timers and subsequent events cannot inherit it.
+    startup_credit: Option<u64>,
+    script: bool,
     stopped: bool,
 }
 
@@ -240,6 +244,8 @@ impl Realm {
             pending: None,
             remaining: 0,
             parse_left: 0,
+            startup_credit: None,
+            script: false,
             stopped: false,
         })
     }
@@ -277,14 +283,27 @@ impl Realm {
         self.memory
             .write(&mut self.store, self.input, text.as_bytes())
             .map_err(|_| Error::Input)?;
-        self.remaining = match mode {
-            Mode::Script | Mode::Module => SCRIPT_FUEL,
-            _ => DOM_FUEL,
-        };
-        self.parse_left = match mode {
-            Mode::Script | Mode::Module => COMPILED_FUEL - SCRIPT_FUEL,
-            _ => 0,
-        };
+        match mode {
+            Mode::Browser => self.startup_credit = Some(0),
+            Mode::Value => self.startup_credit = None,
+            _ => {}
+        }
+        self.script = matches!(mode, Mode::Script | Mode::Module);
+        // A large external library and its small initializer can be separate
+        // scripts. Carry forward only the unspent source allowance within
+        // this startup batch. Never replenish it on resume or import.
+        if self.script {
+            let carry = self
+                .startup_credit
+                .as_mut()
+                .map(core::mem::take)
+                .unwrap_or(0);
+            self.remaining = SCRIPT_FUEL + carry;
+            self.parse_left = COMPILED_FUEL - self.remaining;
+        } else {
+            self.remaining = DOM_FUEL;
+            self.parse_left = 0;
+        }
         self.allow_source(text.len());
         self.step(Some((text.len() as i32, mode as i32)), unix_ms)
     }
@@ -366,6 +385,13 @@ impl Realm {
             .and_then(|b| b.get(..n))
             .ok_or(Error::Stopped)?;
         let text = String::from_utf8_lossy(bytes).into_owned();
+        if self.script
+            && status == 0
+            && let Some(credit) = &mut self.startup_credit
+        {
+            let source_allowance = COMPILED_FUEL - SCRIPT_FUEL - self.parse_left;
+            *credit = source_allowance.min(self.remaining);
+        }
         self.stopped = false;
         Poll::Ready(if status == 1 {
             Err(Error::Exception(text))

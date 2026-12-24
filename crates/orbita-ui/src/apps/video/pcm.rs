@@ -88,6 +88,22 @@ pub(super) enum Sound {
     Aac(Arc<super::aac::Track>),
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     Opus(Arc<super::opus::Track>),
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    Mp3(Arc<super::mp3::Track>),
+}
+
+impl Sound {
+    pub(super) fn format(&self) -> (u64, usize, usize) {
+        match self {
+            Self::Pcm(p) => (p.rate, p.stride / 2, p.frames),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Self::Aac(t) => (t.rate, t.channels(), t.frames - t.skip + t.silence),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Self::Mp3(t) => t.format(),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Self::Opus(t) => (RATE, t.channels, t.frames()),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -98,7 +114,7 @@ enum Samples {
         block: usize,
     },
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-    Aac(super::aac::Reader),
+    Fixed(super::ring::Reader),
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     Opus(super::opus::Reader),
 }
@@ -173,13 +189,7 @@ impl AudioTrack {
         end: f64,
         speed: f64,
     ) -> Self {
-        let (rate, frames) = match &sound {
-            Sound::Pcm(pcm) => (pcm.rate, pcm.frames),
-            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-            Sound::Aac(t) => (t.rate, t.frames - t.skip + t.silence),
-            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-            Sound::Opus(t) => (RATE, t.frames()),
-        };
+        let (rate, _, frames) = sound.format();
         // Playback speeds are exact multiples of 1/4. The phase accumulator
         // avoids cumulative rounding drift, including at 44.1 kHz.
         let scale = PRECISION * rate;
@@ -194,7 +204,9 @@ impl AudioTrack {
                 Samples::Linear { pcm, bytes, block }
             }
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-            Sound::Aac(track) => Samples::Aac(super::aac::Reader::new(track)),
+            Sound::Aac(track) => Samples::Fixed(track.reader()),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Sound::Mp3(track) => Samples::Fixed(track.reader()),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Sound::Opus(track) => Samples::Opus(super::opus::Reader::new(track)),
         };
@@ -227,6 +239,12 @@ impl AudioTrack {
         }
     }
 
+    /// On a disposable visualization cursor sample every fourth output
+    /// frame. The actual mixer cursor is never passed to this operation.
+    pub(super) fn coarsen(&mut self) {
+        self.step *= 4;
+    }
+
     /// Produce one signed stereo sample at 48 kHz without allocating,
     /// opening a file or decoding any JPEG data. None ends playback.
     pub fn next_sample(&mut self) -> Option<[i16; 2]> {
@@ -257,7 +275,7 @@ impl AudioTrack {
                 [pair(a), pair(b)]
             }
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-            Samples::Aac(reader) => reader.pair(frame),
+            Samples::Fixed(reader) => reader.pair(frame),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Samples::Opus(reader) => reader.pair(frame),
         };

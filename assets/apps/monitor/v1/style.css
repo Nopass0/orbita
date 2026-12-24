@@ -15,4 +15,7 @@
   --level-size: 124px;
   --level-motion: on;
   --plot: curve;
+  --wide-layout: split;
+  --wide-min: 840px;
+  --wide-column: 36%;
 }

@@ -1,6 +1,7 @@
 //! Console-only API projections. These operations do not perform a host
 //! syscall, open a DLL, use inherited file handles or write to the host.
 mod crt;
+mod win32;
 use super::{Error, MAX_OUTPUT, Output, Result, memory::Memory};
 use alloc::{string::String, sync::Arc, vec::Vec};
 
@@ -11,6 +12,10 @@ pub(super) enum Api {
     GetStdHandle,
     WriteFile,
     ReadFile,
+    ArgvW,
+    DirectoryW,
+    ConsoleMode,
+    VirtualAlloc,
     WriteConsoleA,
     WriteConsoleW,
     GetCommandLineA,
@@ -21,6 +26,13 @@ pub(super) enum Api {
 
 impl Api {
     pub fn parse(module: &[u8], name: &[u8]) -> Result<Self> {
+        if module.eq_ignore_ascii_case(b"shell32.dll") {
+            return if name == b"CommandLineToArgvW" {
+                Ok(Self::ArgvW)
+            } else {
+                Err(Error::Import)
+            };
+        }
         if module.eq_ignore_ascii_case(b"msvcrt.dll") {
             return Ok(Self::Runtime(crt::Call::parse(name)?));
         }
@@ -31,6 +43,9 @@ impl Api {
             b"GetStdHandle" => Self::GetStdHandle,
             b"WriteFile" => Self::WriteFile,
             b"ReadFile" => Self::ReadFile,
+            b"GetCurrentDirectoryW" => Self::DirectoryW,
+            b"GetConsoleMode" => Self::ConsoleMode,
+            b"VirtualAlloc" => Self::VirtualAlloc,
             b"WriteConsoleA" => Self::WriteConsoleA,
             b"WriteConsoleW" => Self::WriteConsoleW,
             b"GetCommandLineA" => Self::GetCommandLineA,
@@ -44,6 +59,10 @@ impl Api {
             Self::GetStdHandle => "GetStdHandle",
             Self::WriteFile => "WriteFile",
             Self::ReadFile => "ReadFile",
+            Self::ArgvW => "CommandLineToArgvW",
+            Self::DirectoryW => "GetCurrentDirectoryW",
+            Self::ConsoleMode => "GetConsoleMode",
+            Self::VirtualAlloc => "VirtualAlloc",
             Self::WriteConsoleA => "WriteConsoleA",
             Self::WriteConsoleW => "WriteConsoleW",
             Self::GetCommandLineA => "GetCommandLineA",
@@ -68,6 +87,7 @@ pub(super) struct Console {
     stderr: Vec<u8>,
     closed: [bool; 3],
     crt: crt::State,
+    arguments: win32::Arguments,
     pub narrow: u64,
     pub unicode: u64,
 }
@@ -182,6 +202,13 @@ impl Console {
             Api::ExitProcess => Ok(Reply::Exit(a as u32)),
             Api::GetCommandLineA => Ok(Reply::Value(self.narrow)),
             Api::GetCommandLineW => Ok(Reply::Value(self.unicode)),
+            Api::ArgvW => self.argv(mem, a, b),
+            Api::DirectoryW => Self::current_dir(mem, a, b),
+            Api::ConsoleMode => Self::mode(a),
+            Api::VirtualAlloc if a == 0 && c == 0x3000 && d == 4 => {
+                mem.virtual_alloc(b).map(Reply::Value)
+            }
+            Api::VirtualAlloc => Err(Error::Service),
             Api::ReadFile => {
                 if a != INPUT_HANDLE
                     || d == 0
@@ -205,7 +232,7 @@ impl Console {
                 }
                 if count != 0 {
                     if api == Api::WriteConsoleW {
-                        let data = mem.read(b, count * 2)?;
+                        let data = mem.console_bytes(b, count * 2)?;
                         let decoded = char::decode_utf16(
                             data.chunks_exact(2)
                                 .map(|x| u16::from_le_bytes([x[0], x[1]])),
@@ -214,7 +241,7 @@ impl Console {
                         .map_err(|_| Error::Output)?;
                         self.write(a, decoded.as_bytes())?;
                     } else {
-                        self.write(a, mem.read(b, count)?)?;
+                        self.write(a, &mem.console_bytes(b, count)?)?;
                     }
                 } else {
                     self.write(a, &[])?;

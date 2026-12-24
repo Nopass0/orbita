@@ -373,6 +373,7 @@ impl Program {
             strings,
             fields,
             methods: compiled,
+            resources: Default::default(),
             init: init.ok_or(Bad)?,
             create: create.ok_or(Error::Launcher)?,
             click,

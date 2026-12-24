@@ -10,6 +10,7 @@ use alloc::boxed::Box;
 pub(super) struct Buffer {
     pub(super) advertised: Option<f64>,
     successor: Option<Box<Movie>>,
+    pub(super) repeat: bool,
     pub(super) waiting: Option<(f64, bool)>,
 }
 
@@ -83,6 +84,7 @@ impl Embedded {
         let mut updated = Player::new(*movie);
         updated.picture = self.player.picture.take();
         updated.playing = self.player.playing;
+        updated.speed = self.player.speed;
         updated.seek(self.player.position);
         self.player = updated;
     }
@@ -108,7 +110,13 @@ impl Embedded {
             return;
         }
         let before = self.player.playing;
+        self.player.repeat =
+            self.buffer.repeat && !self.loading() && self.buffer.successor.is_none();
+        let revision = self.player.revision;
         self.player.tick(now, false);
+        if self.player.revision != revision {
+            self.binding = None;
+        }
         if before && !self.player.playing && (self.loading() || self.buffer.successor.is_some()) {
             self.jump(self.player.position, true);
         }
@@ -234,5 +242,31 @@ mod tests {
         assert!(Prefix::read(&[Arc::new(T[..T.len() - 1].to_vec())], false).is_none());
         assert!(Prefix::read(&[Arc::new(I.to_vec())], true).is_none());
         assert!(Prefix::read(&[Arc::new(I.to_vec()), Arc::new(B.to_vec())], false).is_none());
+    }
+
+    #[test]
+    fn rate_and_repeat_survive_a_prefix_change_without_repeating_an_incomplete_playlist() {
+        let (mut clip, full) = clips(true);
+        let edge = clip.buffered();
+        assert!(!clip.set_rate(f64::NAN));
+        assert!(!clip.set_rate(-1.));
+        assert_eq!(clip.rate(), 1.);
+        assert!(clip.set_rate(1.5));
+        clip.set_loop(true);
+        clip.play();
+        clip.advance(0.);
+        clip.advance(edge / 1.5 + 0.01);
+        assert!(clip.buffering());
+        assert!(clip.position() >= edge);
+        assert!(clip.extend(full, true));
+        assert!(!clip.buffering());
+        assert_eq!(clip.rate(), 1.5);
+        clip.advance(10.);
+        clip.advance(10. + (clip.duration() - edge + 0.03) / 1.5);
+        assert!((clip.position() - 0.03).abs() < 0.001);
+        assert!(clip.playing());
+        clip.set_loop(false);
+        clip.advance(15.);
+        assert!(!clip.playing());
     }
 }

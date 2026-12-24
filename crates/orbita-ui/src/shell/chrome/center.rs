@@ -108,7 +108,7 @@ fn action(d: &mut Desktop, item: usize) {
     }
 }
 
-fn quick_actions(d: &mut Desktop, p: &Panel) {
+fn quick_actions(d: &mut Desktop, p: &Panel, progress: f32) {
     let t = d.ui.theme;
     let l = d.settings.language;
     let heading = p.heading;
@@ -215,6 +215,16 @@ fn quick_actions(d: &mut Desktop, p: &Panel) {
             d.ui.hover_t(key, if p.phone { resp.down } else { resp.hovered });
         let s =
             d.ui.anim(id2(key, 1), enabled as u8 as f32, motion::BASE, Ease::Soft);
+        let skin = d.skin.style;
+        let flow = skin.desktop_flow && d.ui.look.animations;
+        if flow {
+            let phase = super::entry_motion(progress, i / 2, i % 2);
+            let press = d.ui.hover_t(id2(key, 2), resp.down);
+            d.ui.p.push_transform(
+                rect.center(), 1. - 0.13 * phase - 0.033 * press,
+                Vec2::new((p.bounds.center().x - rect.center().x) * 0.10 * phase, -16. * phase),
+            );
+        }
         let bg = t
             .surface_raised
             .mix(
@@ -229,7 +239,13 @@ fn quick_actions(d: &mut Desktop, p: &Panel) {
             .mix(t.accent, s);
         let rim = t.stroke_subtle.mix(t.accent_line, s);
         let rad = d.skin.style.center_radius.min((rect.h * 0.32).max(10.));
-        d.ui.p.rect_ex(rect, rad.into(), Paint::Solid(bg), 1., rim);
+        let glass = (1. - skin.center_tile_opacity) * d.ui.app_icons.depth;
+        if glass > 0.002 {
+            let alpha = 1. - glass * (1. - 0.88 * s);
+            d.ui.lens(rect, skin.center_radius.min(rect.h * 0.5), bg.with_alpha(alpha));
+        } else {
+            d.ui.p.rect_ex(rect, rad.into(), Paint::Solid(bg), 1., rim);
+        }
         let dot = if rect.w < 150. {
             26.
         } else if p.phone {
@@ -278,6 +294,7 @@ fn quick_actions(d: &mut Desktop, p: &Panel) {
                 0.,
             );
         }
+        if flow { d.ui.p.pop_transform(); }
         if name != title && resp.hovered {
             d.ui.show_tooltip(title, rect);
         }
@@ -431,7 +448,7 @@ pub(super) fn show(d: &mut Desktop) {
     let k = d.ui.anim(
         id("center"),
         if d.center_open { 1. } else { 0. },
-        motion::BASE,
+        if d.skin.style.desktop_flow { d.skin.style.desktop_duration } else { motion::BASE },
         Ease::Out,
     );
     if k < 0.003 {
@@ -475,9 +492,9 @@ pub(super) fn show(d: &mut Desktop) {
     let mut style = d.ui.menu_style();
     style.fill = t.surface_base.with_alpha(skin.center_opacity);
     let shadows = d.ui.menu_shadow();
-    d.ui.p.glass(r, skin.center_radius, &style, &shadows);
+    d.ui.sheet(r, skin.center_radius, &style, &shadows);
     d.ui.push_clip(r, skin.center_radius);
-    quick_actions(d, &panel);
+    quick_actions(d, &panel, k);
     sound(d, &panel);
     history_heading(d, panel.notifications);
     let viewport = panel.history;

@@ -1,6 +1,6 @@
 //! Read-only object metadata. No page mappings, relocations into host
 //! memory, self-modifying code or native entry points are provided.
-use super::{Error, Info, MAX_FILE, MAX_IMAGE, Platform, Result, memory::HEAP_BASE, platform::Api};
+use super::{Error, Info, MAX_FILE, MAX_IMAGE, Platform, Result, memory::IMAGE_END, platform::Api};
 use Error::{Format as Bad, Layout as Invalid};
 use alloc::vec::Vec;
 use object::{
@@ -68,16 +68,21 @@ impl<'a> Plan<'a> {
             .imports
             .iter()
             .any(|(_, a)| matches!(a, Api::Runtime(_)));
+        let shell = self.imports.iter().any(|(_, a)| matches!(a, Api::ArgvW));
         let kernel = self
             .imports
             .iter()
-            .any(|(_, a)| !matches!(a, Api::Runtime(_)));
+            .any(|(_, a)| !matches!(a, Api::Runtime(_) | Api::ArgvW));
         Info {
-            interface: match (crt, kernel) {
-                (false, false) => "Linux",
-                (true, false) => "MSVCRT",
-                (false, true) => "KERNEL32",
-                (true, true) => "KERNEL32 · MSVCRT",
+            interface: match (crt, kernel, shell) {
+                (false, false, false) => "Linux",
+                (true, false, false) => "MSVCRT",
+                (false, true, false) => "KERNEL32",
+                (true, true, false) => "KERNEL32 · MSVCRT",
+                (false, false, true) => "SHELL32",
+                (false, true, true) => "KERNEL32 · SHELL32",
+                (true, false, true) => "MSVCRT · SHELL32",
+                (true, true, true) => "KERNEL32 · MSVCRT · SHELL32",
             },
             platform: self.platform,
             size,
@@ -99,7 +104,7 @@ impl<'a> Plan<'a> {
         }
         let end = base.checked_add(count).ok_or(Invalid)?;
         if base < 4096
-            || end > HEAP_BASE
+            || end > IMAGE_END
             || count == 0
             || data.len() as u64 > count
             || write && execute
@@ -209,7 +214,7 @@ impl<'a> Plan<'a> {
         if !(1..=47).contains(&header.number_of_sections.get(LE)) || size > MAX_IMAGE as u64 {
             return Err(Error::Limit);
         }
-        if base < 65536 || base % 65536 != 0 || base.checked_add(size).is_none_or(|v| v > HEAP_BASE)
+        if base < 65536 || base % 65536 != 0 || base.checked_add(size).is_none_or(|v| v > IMAGE_END)
         {
             return Err(Invalid);
         }
@@ -272,6 +277,7 @@ impl<'a> Plan<'a> {
             }
             let dll = table.name(desc.name.get(LE)).map_err(|_| Bad)?;
             if !dll.eq_ignore_ascii_case(b"kernel32.dll")
+                && !dll.eq_ignore_ascii_case(b"shell32.dll")
                 && !dll.eq_ignore_ascii_case(b"msvcrt.dll")
             {
                 return Err(Error::Import);

@@ -180,7 +180,11 @@ impl Photos {
     }
 
     pub(crate) fn saving(&self) -> bool {
-        if self.camera.as_ref().is_some_and(|camera| camera.saving() || camera.recording()) {
+        if self
+            .camera
+            .as_ref()
+            .is_some_and(|camera| camera.saving() || camera.recording())
+        {
             return true;
         }
         self.pending
@@ -327,6 +331,10 @@ impl Photos {
             (Operation::Card(i), Some(Output::Poster(card, duration))) => {
                 self.durations.insert(i, duration);
                 self.cache(i, Some(card));
+            }
+            (Operation::Card(i), Some(Output::Recording(duration))) => {
+                self.durations.insert(i, duration);
+                self.cache(i, None);
             }
             (Operation::Card(i), _) => self.cache(i, None),
             (Operation::Decode | Operation::Rotate(_), Some(Output::Picture(picture))) => {

@@ -1,7 +1,7 @@
 //! AAC-LC elementary stream playback. The GUI and mixer only inspect a
 //! bounded ring of ready PCM packets. Decode and preroll run in the same
 //! offloaded jobs as video. A seek changes indices, never the input bytes.
-use super::ring::{Block, Frame, Ring};
+use super::ring::{Reader, Ring};
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::{
     ops::Range,
@@ -16,7 +16,7 @@ const BATCH: usize = 8;
 pub(super) struct Track {
     config: AudioSpecificConfig,
     units: Vec<Range<usize>>,
-    slots: Ring,
+    slots: Arc<Ring>,
     failed: AtomicBool,
     pub(super) rate: u64,
     pub(super) skip: usize,
@@ -48,12 +48,16 @@ impl Track {
             rate: u64::from(config.sample_rate()),
             config,
             units,
-            slots: Ring::new(),
+            slots: Arc::new(Ring::new()),
             skip,
             silence,
             frames,
             failed: AtomicBool::new(false),
         })
+    }
+
+    pub(super) fn channels(&self) -> usize {
+        self.config.channels()
     }
 
     pub(super) fn playable(&self) -> bool {
@@ -66,21 +70,24 @@ impl Track {
         if !self.playable() {
             return (None, false);
         }
-        let frame = (seconds * self.rate as f64) as usize;
-        let begin = frame.saturating_sub(self.silence) + self.skip;
-        if begin >= self.frames {
-            return (None, false);
-        }
-        let first = begin / UNIT;
-        let target = (self.rate as usize * 3 / 4).div_ceil(UNIT);
-        let last = (first + target).min(self.units.len());
-        for id in first..last {
-            if !self.slots.ready(id) {
-                let ahead = (id * UNIT).saturating_sub(begin);
-                return (Some(id), ahead < self.rate as usize / 8);
-            }
-        }
-        (None, false)
+        self.slots.request(
+            seconds,
+            self.rate,
+            UNIT,
+            self.skip,
+            self.silence,
+            self.frames,
+        )
+    }
+
+    pub(super) fn reader(&self) -> Reader {
+        Reader::new(
+            self.slots.clone(),
+            UNIT,
+            self.skip,
+            self.silence,
+            self.frames,
+        )
     }
 }
 
@@ -149,53 +156,5 @@ impl Producer {
             track.slots.publish(index, Arc::new(stereo));
         }
         Some(())
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Reader {
-    track: Arc<Track>,
-    current: Option<(usize, Block)>,
-}
-
-impl PartialEq for Reader {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.track, &other.track)
-    }
-}
-
-impl Reader {
-    pub(super) fn new(track: Arc<Track>) -> Self {
-        Self {
-            track,
-            current: None,
-        }
-    }
-
-    /// A packet is pinned until playback crosses its last sample. No
-    /// allocation, codec call, filesystem access or blocking lock occurs
-    /// in this method. Interpolate across packet boundaries at other rates.
-    pub(super) fn pair(&mut self, frame: usize) -> [Frame; 2] {
-        if frame < self.track.silence {
-            return [[0; 2]; 2];
-        }
-        let offset = frame - self.track.silence + self.track.skip;
-        let id = offset / UNIT;
-        let i = offset % UNIT;
-        if self.current.as_ref().is_none_or(|(n, _)| *n != id) {
-            self.current = self.track.slots.read(id).map(|block| (id, block));
-        }
-        let Some((_, data)) = &self.current else {
-            return [[0; 2]; 2];
-        };
-        let a = data[i];
-        let b = if offset + 1 >= self.track.frames {
-            a
-        } else if i + 1 < UNIT {
-            data[i + 1]
-        } else {
-            self.track.slots.read(id + 1).map_or(a, |next| next[0])
-        };
-        [a, b]
     }
 }

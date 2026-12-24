@@ -254,3 +254,169 @@ mod stored {
         assert_eq!(fs.read_file_path("/elsewhere/item").unwrap(), b"other");
     }
 }
+
+const INTEGER: &[u8] = include_bytes!("../tests/calculator/Integer.apk");
+
+#[test]
+fn binary_resources_inflate_and_dispatch_real_android_clicks() {
+    let info = Info::inspect(INTEGER).unwrap();
+    assert_eq!(info.label, "Integer");
+    let package = Package::inspect(INTEGER.to_vec()).unwrap();
+    assert_eq!(&info, package.info());
+    let mut activity = package.launch().unwrap();
+    assert_eq!(activity.title(), "Integer");
+    assert_eq!(activity.insets(), [8; 4]);
+    assert_eq!(activity.views().len(), 21);
+    assert_eq!(
+        activity.rows().map(<[View]>::len).collect::<Vec<_>>(),
+        [1, 1, 4, 4, 4, 4, 3]
+    );
+    assert_eq!(activity.views()[1].text_sp, Some(38.));
+    assert_eq!(activity.views()[0].text, "−30 000 … 30 000");
+    assert!(
+        activity.views()[2..]
+            .iter()
+            .all(|view| view.interactive && view.kind == Widget::Button)
+    );
+    let mut other = Package::inspect(INTEGER.to_vec())
+        .unwrap()
+        .launch()
+        .unwrap();
+    for (keys, value, hint) in [
+        ("1 2 + 3 0 =", "42", "="),
+        ("× 2 =", "84", "="),
+        ("− 9 =", "75", "="),
+        ("÷ 4 =", "18", "="),
+        ("÷ 0 =", "0", "÷ 0"),
+        ("2 3 ± + 1 0 =", "-13", "="),
+        ("AC 9 ← 8 7 ← + 2 C 4 =", "12", "="),
+        ("AC 3 0 0 0 0 × 3 0 0 0 0 =", "900000000", "="),
+        ("7 8 − 1 5 × 2 =", "126", "="),
+        ("AC 3 0 0 0 1", "3000", "±30 000 max"),
+    ] {
+        for key in keys.split(' ') {
+            let index = activity
+                .views()
+                .iter()
+                .position(|v| v.interactive && v.text == key)
+                .unwrap();
+            activity.click(index).unwrap();
+        }
+        assert_eq!(activity.views()[1].text, value, "{keys}");
+        assert_eq!(activity.views()[0].text, hint, "{keys}");
+    }
+    assert_eq!(other.views()[1].text, "0");
+    other.click(6).unwrap();
+    assert_eq!(other.views()[1].text, "7");
+}
+
+fn resource_part(path: &str) -> Vec<u8> {
+    Archive::open(INTEGER)
+        .unwrap()
+        .extract(path, 65_536)
+        .unwrap()
+        .unwrap()
+}
+
+fn replace_bytes(bytes: &mut [u8], from: &[u8], to: &[u8]) {
+    assert_eq!(from.len(), to.len());
+    let at = bytes.windows(from.len()).position(|s| s == from).unwrap();
+    bytes[at..at + to.len()].copy_from_slice(to);
+}
+
+#[test]
+fn unsupported_resources_keep_metadata_and_cannot_inflate() {
+    let manifest = resource_part("AndroidManifest.xml");
+    let layout = resource_part("res/layout/main.xml");
+    let table = resource_part("resources.arsc");
+    let dex = resource_part("classes.dex");
+    let inspect = |table: &[u8], layout: &[u8]| {
+        let bytes = zip(&[
+            ("AndroidManifest.xml", &manifest),
+            ("classes.dex", &dex),
+            ("resources.arsc", table),
+            ("res/layout/main.xml", layout),
+        ]);
+        Package::inspect(bytes).unwrap()
+    };
+    let reject = |table: &[u8], layout: &[u8]| {
+        let pkg = inspect(table, layout);
+        assert_eq!(pkg.info().id, "dev.orbita.calculator");
+        assert_eq!(pkg.compatible(), Err(Error::Resources));
+        assert!(matches!(pkg.launch(), Err(Error::Resources)));
+    };
+    assert_eq!(inspect(&table, &layout).launch().unwrap().views().len(), 21);
+    let mut other = table.clone();
+    replace_bytes(&mut other, b"res/layout/main.xml", b"res/layout/../x.xml");
+    reject(&other, &layout);
+    let mut other = table.clone();
+    replace_bytes(
+        &mut other,
+        &[0x7f, 0, 0, 0, b'd', 0, b'e', 0],
+        &[0x7e, 0, 0, 0, b'd', 0, b'e', 0],
+    );
+    reject(&other, &layout);
+    let mut foreign = layout.clone();
+    replace_bytes(
+        &mut foreign,
+        &0x7f03_0006u32.to_le_bytes(),
+        &0x0103_0006u32.to_le_bytes(),
+    );
+    reject(&table, &foreign);
+    let mut duplicate = layout.clone();
+    replace_bytes(
+        &mut duplicate,
+        &0x7f01_0009u32.to_le_bytes(),
+        &0x7f01_0002u32.to_le_bytes(),
+    );
+    reject(&table, &duplicate);
+    let mut unsupported = layout.clone();
+    replace_bytes(&mut unsupported, b"Button", b"Editor");
+    reject(&table, &unsupported);
+    let mut attribute = layout.clone();
+    replace_bytes(&mut attribute, b"gravity", b"onClick");
+    reject(&table, &attribute);
+    for n in [0, 8, 16, 40, 192, table.len() - 8, table.len() - 1] {
+        reject(&table[..n], &layout);
+    }
+    for n in [0, 8, 16, 40, 192, layout.len() - 8, layout.len() - 1] {
+        reject(&table, &layout[..n]);
+    }
+}
+
+#[test]
+fn checked_cast_and_unknown_resource_do_not_publish_partial_changes() {
+    use crate::dex::{Call, Node, Op};
+    let mut pkg = Package::inspect(INTEGER.to_vec()).unwrap();
+    let p = pkg.program.as_mut().unwrap();
+    let method = p.methods[p.click.unwrap()].as_mut().unwrap();
+    let actor = method.registers - 2;
+    let button = method.registers - 1;
+    method.ops = alloc::vec![Op::Cast(button, Some(Node::Column)), Op::Return(None)];
+    let mut activity = pkg.launch().unwrap();
+    let before = activity.views().to_vec();
+    assert_eq!(activity.click(2), Err(Error::State));
+    assert_eq!(activity.views(), before);
+    let mut pkg = Package::inspect(INTEGER.to_vec()).unwrap();
+    let p = pkg.program.as_mut().unwrap();
+    let method = p.methods[p.click.unwrap()].as_mut().unwrap();
+    method.ops = alloc::vec![
+        Op::Const(0, 0x7f03_0006),
+        Op::Invoke {
+            target: Call::TextResource,
+            argc: 2,
+            args: [button, 0, 0, 0, 0]
+        },
+        Op::Const(0, 0x0103_0006),
+        Op::Invoke {
+            target: Call::TitleResource,
+            argc: 2,
+            args: [actor, 0, 0, 0, 0]
+        },
+        Op::Return(None)
+    ];
+    let mut activity = pkg.launch().unwrap();
+    assert_eq!(activity.click(2), Err(Error::Resources));
+    assert_eq!(activity.views(), before);
+    assert_eq!(activity.title(), "Integer");
+}

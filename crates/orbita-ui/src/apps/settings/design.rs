@@ -83,6 +83,9 @@ pub(crate) struct Design {
     pub(super) control: f32,
     pub(super) spacing: f32,
     pub(super) touch: f32,
+    pub(super) mixer_icons: bool,
+    pub(super) mixer_glass: bool,
+    pub(super) meter_height: f32,
 }
 
 impl Default for Design {
@@ -160,6 +163,9 @@ impl Design {
             control: 222.,
             spacing: 14.,
             touch: 44.,
+            mixer_icons: true,
+            mixer_glass: true,
+            meter_height: 4.,
         };
         let body = css
             .trim()
@@ -193,6 +199,15 @@ impl Design {
                 "--display-map-height" => out.map_height = px(128, 300)?,
                 "--display-row-height" => out.display_row = px(48, 80)?,
                 "--display-bezel" => out.bezel = px(1, 6)?,
+                "--mixer-icons" | "--mixer-glass" => {
+                    let on = match v {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(bad()),
+                    };
+                    if key == "--mixer-icons" { out.mixer_icons = on; } else { out.mixer_glass = on; }
+                }
+                "--meter-height" => out.meter_height = px(0, 6)?,
                 "--accent-picker" => {
                     out.spectrum = match v {
                         "spectrum" => true,
@@ -222,6 +237,9 @@ impl Design {
                         | "--display-map-height"
                         | "--display-row-height"
                         | "--display-bezel"
+                        | "--mixer-icons"
+                        | "--mixer-glass"
+                        | "--meter-height"
                 )
             })
             .count()

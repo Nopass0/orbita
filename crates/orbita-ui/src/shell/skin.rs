@@ -53,6 +53,10 @@ pub(super) struct Style {
     pub dock_radius: f32,
     pub dock_gap: f32,
     pub dock_zoom: f32,
+    pub dock_lift: f32,
+    pub desktop_flow: bool,
+    pub desktop_duration: f32,
+    pub center_tile_opacity: f32,
     pub dock_opacity: f32,
     pub panel_opacity: f32,
     pub window_radius: f32,
@@ -90,6 +94,9 @@ pub(super) struct Style {
     pub phone_panel_radius: f32,
     pub phone_panel_gap: f32,
     pub phone_panel_opacity: f32,
+    pub phone_panel_flow: bool,
+    pub phone_control_opacity: f32,
+    pub phone_control_radius: f32,
     pub indicator_linger: f32,
     pub indicator_fade: f32,
     pub indicator_height: f32,
@@ -186,6 +193,9 @@ impl Style {
             controls: Default::default(),
             icon_fit: 1.,
             dock_fit: 1.,
+            dock_lift: 8.,
+            desktop_duration: 0.32,
+            center_tile_opacity: 1.,
             phone_headroom: 0.,
             phone_dock_inset: 60.,
             phone_dock_opacity: None,
@@ -200,6 +210,9 @@ impl Style {
             phone_panel_radius: 32.,
             phone_panel_gap: 14.,
             phone_panel_opacity: 0.88,
+            phone_panel_flow: false,
+            phone_control_opacity: 0.66,
+            phone_control_radius: 32.,
             indicator_linger: 0.55,
             indicator_fade: 0.30,
             indicator_height: 3.,
@@ -274,6 +287,18 @@ impl Style {
                         _ => return Err(error()),
                     }
                 }
+                "--desktop-panel-motion" => {
+                    out.desktop_flow = match raw {
+                        "flow" => true, "slide" => false, _ => return Err(error()),
+                    };
+                    optional += 1;
+                }
+                "--desktop-panel-duration" => {
+                    out.desktop_duration = f32::from(number(raw, "ms", 0, 800).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--dock-lift" => { out.dock_lift = px(0, 20)?; optional += 1; }
+                "--center-tile-opacity" => { out.center_tile_opacity = pc(30, 100)?; optional += 1; }
                 "--launcher-width" => out.launcher_width = px(400, 1440)?,
                 "--launcher-columns" => out.launcher_columns = count(2, 10)?,
                 "--launcher-icon" => out.launcher_icon = px(32, 100)?,
@@ -344,7 +369,17 @@ impl Style {
                 }
                 "--phone-panel-gap" => { out.phone_panel_gap = px(6, 22)?; optional += 1; }
                 "--phone-panel-radius" => { out.phone_panel_radius = px(0, 54)?; optional += 1; }
-                "--phone-panel-opacity" => { out.phone_panel_opacity = pc(45, 100)?; optional += 1; }
+                "--phone-panel-opacity" => { out.phone_panel_opacity = pc(40, 100)?; optional += 1; }
+                "--phone-panel-motion" => {
+                    out.phone_panel_flow = match raw {
+                        "flow" => true,
+                        "slide" => false,
+                        _ => return Err(error()),
+                    };
+                    optional += 1;
+                }
+                "--phone-control-opacity" => { out.phone_control_opacity = pc(32, 100)?; optional += 1; }
+                "--phone-control-radius" => { out.phone_control_radius = px(0, 64)?; optional += 1; }
                 "--phone-widget-height" => { out.widget_height = pc(0, 36)?; optional += 1; }
                 "--phone-widget-radius" => { out.widget_radius = px(0, 72)?; optional += 1; }
                 "--phone-widget-opacity" => { out.widget_opacity = pc(30, 100)?; optional += 1; }
@@ -731,6 +766,50 @@ mod tests {
     }
 
     #[test]
+    fn desktop_material_and_motion_have_a_legacy_path_and_limits() {
+        let theme = Style::parse(CSS).unwrap();
+        assert!(theme.desktop_flow);
+        assert_eq!(theme.desktop_duration, 0.36);
+        assert_eq!(theme.dock_lift, 10.);
+        assert_eq!(theme.center_tile_opacity, 0.52);
+        for bad in ["motion: instant", "duration: 805ms", "duration: 200px"] {
+            let start = if bad.starts_with("motion") { "motion: flow" } else { "duration: 360ms" };
+            assert!(Style::parse(&CSS.replace(&format!("desktop-panel-{start}"), &format!("desktop-panel-{bad}"))).is_err());
+        }
+        for (key, bad) in [("lift: 10px", "lift: 21px"), ("tile-opacity: 52%", "tile-opacity: 29%")] {
+            assert!(Style::parse(&CSS.replace(key, bad)).is_err());
+        }
+        let legacy = CSS.lines().filter(|s| {
+            !s.contains("--desktop-panel-") && !s.contains("--center-tile-opacity") && !s.contains("--dock-lift")
+        }).collect::<alloc::vec::Vec<_>>().join("\n");
+        let old = Style::parse(&legacy).unwrap();
+        assert!(!old.desktop_flow);
+        assert_eq!(old.center_tile_opacity, 1.);
+        assert_eq!(old.dock_lift, 8.);
+    }
+
+    #[test]
+    fn shade_motion_and_control_material_are_validated_before_install() {
+        let theme = Style::parse(CSS).unwrap();
+        assert!(theme.phone_panel_flow);
+        assert_eq!(theme.phone_control_radius, 46.);
+        assert_eq!(theme.phone_control_opacity, 0.52);
+        let slide = CSS.replace("phone-panel-motion: flow", "phone-panel-motion: slide");
+        assert!(!Style::parse(&slide).unwrap().phone_panel_flow);
+        for invalid in [
+            CSS.replace("phone-panel-motion: flow", "phone-panel-motion: fast"),
+            CSS.replace("control-opacity: 52%", "control-opacity: 31%"),
+            CSS.replace("control-radius: 46px", "control-radius: 65px"),
+        ] {
+            assert!(Style::parse(&invalid).is_err());
+        }
+        let legacy = CSS.lines().filter(|s| {
+            !s.contains("--phone-control-") && !s.contains("phone-panel-motion")
+        }).collect::<alloc::vec::Vec<_>>().join("\n");
+        assert!(!Style::parse(&legacy).unwrap().phone_panel_flow);
+    }
+
+    #[test]
     fn icon_corners_and_gesture_indicator_are_optional_and_bounded() {
         let legacy = CSS
             .lines()
@@ -767,7 +846,9 @@ mod tests {
     fn desktop_styles_are_additive_and_cannot_replace_required_properties(){
         let legacy=CSS.lines().filter(|s|!s.contains("--desktop-")).collect::<alloc::vec::Vec<_>>().join("\n");
         let stock=Style::parse(CSS).unwrap();
-        assert_eq!(Style::parse(&legacy).unwrap(),stock);
+        assert_eq!(Style::parse(&legacy).unwrap(), Style {
+            desktop_flow: false, desktop_duration: 0.32, ..stock
+        });
         let custom=CSS.replace("desktop-icon: 48px","desktop-icon: 64px")
             .replace("desktop-side: left","desktop-side: right")
             .replace("desktop-files: all","desktop-files: folder");

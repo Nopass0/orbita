@@ -48,7 +48,10 @@ enum Choice {
 }
 
 pub(super) fn kind(op: &str) -> bool {
-    matches!(op, "all" | "pictures" | "videos" | "starred" | "albums")
+    matches!(
+        op,
+        "all" | "pictures" | "videos" | "audio" | "starred" | "albums"
+    )
 }
 
 impl Photos {
@@ -58,6 +61,7 @@ impl Photos {
             "all" => (l.text("Все", "All"), IGrid),
             "pictures" => (l.text("Фото", "Photos"), IImage),
             "videos" => (l.text("Видео", "Videos"), IFilmstrip),
+            "audio" => (l.text("Аудио", "Audio"), IVolume),
             "albums" => (l.text("Альбомы", "Albums"), IBook),
             "search" => (l.text("Поиск", "Search"), ISearch),
             "options" => (l.text("Параметры", "Options"), ITune),
@@ -95,6 +99,7 @@ impl Photos {
             Scope::Stars => op == "starred",
             Scope::Photos => op == "pictures",
             Scope::Videos => op == "videos",
+            Scope::Audio => op == "audio",
             Scope::Album(_) => op == "albums",
         }
     }
@@ -117,6 +122,7 @@ impl Photos {
             Scope::Stars => l.text("Избранное", "Favorites"),
             Scope::Photos => l.text("Фото", "Photos"),
             Scope::Videos => l.text("Видео", "Videos"),
+            Scope::Audio => l.text("Аудио", "Audio"),
             Scope::Album(name) => name,
         }
     }
@@ -367,6 +373,7 @@ impl Photos {
             "all" => self.switch_source(cx, Scope::All),
             "pictures" => self.switch_source(cx, Scope::Photos),
             "videos" => self.switch_source(cx, Scope::Videos),
+            "audio" => self.switch_source(cx, Scope::Audio),
             "starred" => self.switch_source(cx, Scope::Stars),
             "albums" => {
                 self.clear_query(cx);

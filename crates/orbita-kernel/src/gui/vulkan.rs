@@ -1,7 +1,7 @@
 //! Vulkan computes the display list. The existing scanout and the VirGL
 //! fallback share the same render target, even after a resize.
 use super::*;
-use orbita_hw::virtio_gpu::venus::{Dispatch, Render, Write};
+use orbita_hw::virtio_gpu::venus::{Dispatch, Error, Render, RenderStatus, Write};
 use orbita_virgl::renderer::compute::{Outcome, Scene, Tiles};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,16 @@ pub(super) struct Compositor {
 }
 
 impl Compositor {
+    fn fail(&mut self, error: Error) -> Result<Outcome, String> {
+        self.retired = true;
+        println!("Orbita OS: Venus frame failed: {error:?}");
+        if error.lost_queue() {
+            Err(err(error))
+        } else {
+            Ok(Outcome::Fallback)
+        }
+    }
+
     pub(super) fn take_counters(&mut self) -> [u64; 4] {
         core::mem::take(&mut self.counters)
     }
@@ -47,6 +57,13 @@ impl VirglDevice {
         let state = &mut self.compositor;
         if state.retired || !self.gpu.has_venus_display() {
             return Ok(Outcome::Fallback);
+        }
+        // Do not build or re-upload a stale frame while the first dispatch
+        // still owns the mapped buffer. VirGL remains fully interactive.
+        match self.gpu.poll_venus_display() {
+            Ok(false) => return Ok(Outcome::Fallback),
+            Ok(true) => {}
+            Err(error) => return state.fail(error),
         }
         if state.attached.is_none() || state.refresh {
             state.tiles.invalidate();
@@ -89,13 +106,14 @@ impl VirglDevice {
         // SAFETY: only the checked tile builder and firmware-compiled shader
         // produce these layouts. The backing never changes during a transfer.
         let rendered = unsafe { self.gpu.render_venus(frame, &mut state.output) };
-        if let Err(error) = rendered {
-            state.retired = true;
-            println!("Orbita OS: Venus frame failed: {error:?}");
-            if error.lost_queue() {
-                return Err(err(error));
+        match rendered {
+            Ok(RenderStatus::Complete) => {}
+            Ok(RenderStatus::Pending) => {
+                state.refresh = true;
+                println!("Orbita OS: Venus warming up, keeping VirGL active");
+                return Ok(Outcome::Fallback);
             }
-            return Ok(Outcome::Fallback);
+            Err(error) => return state.fail(error),
         }
         if state.attached.is_none() {
             self.gpu

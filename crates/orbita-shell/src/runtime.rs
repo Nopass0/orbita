@@ -1,7 +1,7 @@
 mod accounts;
 mod android;
 mod compat;
-pub use compat::interactive_compat;
+pub use compat::{interactive_compat, interactive_compat_job};
 mod java;
 pub use java::interactive_java;
 mod actions;
@@ -1844,8 +1844,13 @@ fn expand_arg_with_substitution(
 }
 
 // Only standalone literal invocations may enter a background worker.
-// Expansions, chaining and redirections retain the shell's ordering.
+// Expansions, chaining and complex redirects retain the shell's ordering.
 fn literal_arguments(line: &str, name: &str) -> Option<Vec<String>> {
+    let (args, output) = literal_output(line, name)?;
+    output.is_none().then_some(args)
+}
+
+fn literal_output(line: &str, name: &str) -> Option<(Vec<String>, Option<String>)> {
     if !line.strip_prefix(name).is_some_and(|s| s.starts_with(' ')) || line.contains(['$', '`']) {
         return None;
     }
@@ -1856,17 +1861,15 @@ fn literal_arguments(line: &str, name: &str) -> Option<Vec<String>> {
     let [command] = pipeline.commands.as_slice() else {
         return None;
     };
-    if command.name.as_ref()?.word != name
-        || !command.assignments.is_empty()
-        || !command.redirects.is_empty()
-    {
+    if command.name.as_ref()?.word != name || !command.assignments.is_empty() {
         return None;
     }
-    Some(command
-        .args
-        .iter()
-        .map(|s| s.word.clone())
-        .collect::<Vec<_>>())
+    let output = match command.redirects.as_slice() {
+        [] => None,
+        [item] if item.kind == RedirectKind::Output => Some(item.target.word.clone()),
+        _ => return None,
+    };
+    Some((command.args.iter().map(|s| s.word.clone()).collect(), output))
 }
 
 fn resolve_path(cwd: &str, input: &str) -> String {

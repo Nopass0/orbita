@@ -57,6 +57,10 @@ impl Photos {
                     Icon::IHeart,
                     l.text("Пока нет избранного", "No favorites yet"),
                 ),
+                Scope::Audio => (
+                    Icon::IVolume,
+                    l.text("Пока нет аудиозаписей", "No recordings yet"),
+                ),
                 Scope::Videos => (Icon::IFilmstrip, l.text("Пока нет видео", "No videos yet")),
                 Scope::Photos => (Icon::IImage, l.text("Пока нет снимков", "No photos yet")),
                 Scope::Album(_) => (Icon::IBook, l.text("Альбом пуст", "Empty album")),
@@ -269,7 +273,11 @@ impl Photos {
             }
             if self.album.entries[i].movie() {
                 let duration = self.durations.get(&i).map(|total| {
-                    let n = libm::ceil(*total) as usize;
+                    let n = if self.album.entries[i].audio() {
+                        (*total as usize).max(1)
+                    } else {
+                        libm::ceil(*total) as usize
+                    };
                     format!("{}:{:02}", n / 60, n % 60)
                 });
                 let label = duration.as_deref().filter(|_| w > 94.);

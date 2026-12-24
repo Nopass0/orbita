@@ -54,6 +54,9 @@ impl Layout {
             let show_ratios = d.ratios.iter().len() > 1;
             let (content, footer) =
                 middle.split_bottom(if show_modes || show_ratios { 52. } else { 0. });
+            // The full sensor rectangle remains available beneath the
+            // translucent controls. Older skins keep the separate strip.
+            let content = if d.overlay { middle } else { content };
             let group = footer.center_box(footer.w.min(432.), footer.h);
             let (ratios, modes) = if show_modes && show_ratios {
                 group.split_right(group.w * 0.47)
@@ -281,7 +284,12 @@ impl Camera {
             return None;
         }
         let id = id2(cx.wid, 0x67ca);
-        let hit = ui.interact(id, g.content);
+        let gesture_area = if g.side && d.overlay && !(g.modes.is_empty() && g.framing.is_empty()) {
+            g.content.split_bottom(52.).0
+        } else {
+            g.content
+        };
+        let hit = ui.interact(id, gesture_area);
         if hit.double_clicked && !self.video && d.tools.contains(3) {
             self.pan = None;
             return Some("zoom");

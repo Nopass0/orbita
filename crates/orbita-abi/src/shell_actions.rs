@@ -264,8 +264,8 @@ pub const DIALER_KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"
 pub const DIALER_HEADER: [&str; 2] = ["network", "style"];
 
 /// Registered controls for the photos-library section of Photos.
-pub const PHOTOS_LIBRARY: [&str; 10] = [
-    "all", "starred", "folder", "refresh", "style", "pictures", "videos", "albums", "search", "options",
+pub const PHOTOS_LIBRARY: [&str; 11] = [
+    "all", "starred", "folder", "refresh", "style", "pictures", "videos", "albums", "search", "options", "audio",
 ];
 
 /// Global library actions and ordering choices.

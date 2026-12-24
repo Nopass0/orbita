@@ -24,6 +24,22 @@ fn unchanged<T: Eq + Copy>(state: &mut Option<T>, new: T) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn adts(source: &[u8]) -> Result<Movie> {
+    let mut audio = Audio::default();
+    let mut data = Vec::new();
+    data.try_reserve_exact(source.len())
+        .map_err(|_| Error::Limit)?;
+    audio.sample(
+        pes::Sample {
+            pts: 0,
+            dts: 0,
+            body: source,
+        },
+        &mut data,
+    )?;
+    Movie::audio(alloc::borrow::Cow::Owned(data), audio.finish(0)?, "ADTS")
+}
+
 pub(super) fn parse(source: &[u8]) -> Result<Movie> {
     if source.is_empty() || !source.len().is_multiple_of(SIZE) {
         return Err(Error::Format);

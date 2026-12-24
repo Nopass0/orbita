@@ -981,6 +981,24 @@ impl Ui {
         self.p.lens(r, radius, [top, fill], depth);
     }
 
+    /// Capture the surface underneath the sheet once, keeping the icons on
+    /// top in their own optical plane. A solid sheet skips both captures.
+    pub(crate) fn sheet(&mut self, r: Rect, radius: f32, style: &GlassStyle, shadows: &[Shadow]) {
+        let depth = self.app_icons.depth;
+        let flat = depth <= 0.002 || style.blur <= 0. || style.fill.a >= 1.;
+        if flat {
+            self.p.glass(r, radius, style, shadows);
+        } else {
+            for &shadow in shadows {
+                self.p.shadow(r, radius, shadow);
+            }
+            self.p.fresh_lenses();
+            self.lens(r, radius, style.fill);
+            self.p.noise(r, radius, style.noise);
+        }
+        self.p.fresh_lenses();
+    }
+
     /// Стиль обычного стекла (`ob-glass`).
     pub fn glass_style(&self) -> GlassStyle {
         let t = &self.theme;

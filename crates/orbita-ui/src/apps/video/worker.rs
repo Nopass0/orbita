@@ -10,6 +10,8 @@ use core::task::Poll;
 pub(super) struct Stream {
     webm: Option<Box<super::webm::Cursor>>,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    mp3: Option<Box<super::mp3::Producer>>,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     opus: Option<Box<super::opus::Producer>>,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     cursor: Option<Box<super::avc::Cursor>>,
@@ -24,6 +26,9 @@ impl Stream {
             // Bound work between consecutive GUI polls even on one CPU.
             // Two access units also cover the decoder's one-frame pipeline.
             return super::avc::Cursor::step(&mut self.cursor, movie, config, index, 2);
+        }
+        if movie.audio_only.is_some() {
+            return Ok(None);
         }
         if let Some(config) = &movie.webm {
             return super::webm::Cursor::step(&mut self.webm, movie, config, index);
@@ -53,12 +58,17 @@ pub struct DecodeReply {
 
 impl DecodeJob {
     /// Decode one JPEG, one VP8 or VP9 packet, or up to two AVC
-    /// access units plus up to eight AAC or Opus packets.
+    /// access units plus up to eight AAC, MPEG Layer III or Opus packets.
     pub fn run(mut self) -> DecodeReply {
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if let (Some(super::pcm::Sound::Aac(track)), Some(first)) = (&self.movie.audio, self.audio)
         {
             super::aac::Producer::advance(&mut self.stream.aac, track, &self.movie.data, first);
+        }
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if let (Some(super::pcm::Sound::Mp3(track)), Some(first)) = (&self.movie.audio, self.audio)
+        {
+            super::mp3::Producer::advance(&mut self.stream.mp3, track, &self.movie.data, first);
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if let (Some(super::pcm::Sound::Opus(track)), Some(first)) = (&self.movie.audio, self.audio)
@@ -91,7 +101,8 @@ impl Player {
     /// Synchronous slice for the browser and ports without a worker.
     pub(super) fn decode(&mut self) -> Result<(), Error> {
         let index = self.movie.at(self.position);
-        if self.picture.as_ref().is_none_or(|p| p.index != index) {
+        if self.movie.audio_only.is_none() && self.picture.as_ref().is_none_or(|p| p.index != index)
+        {
             if let Some(picture) = self.pipeline.stream.step(&self.movie, index)? {
                 self.picture = Some(picture);
                 self.pipeline.revision = self.revision;
@@ -112,6 +123,10 @@ impl Player {
                 return track.request(self.position);
             }
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            if let Some(super::pcm::Sound::Mp3(track)) = &self.movie.audio {
+                return track.request(self.position);
+            }
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             if let Some(super::pcm::Sound::Opus(track)) = &self.movie.audio {
                 return track.request(self.position);
             }
@@ -121,8 +136,13 @@ impl Player {
 
     pub(super) fn service(&mut self, sys: &mut dyn SystemPort) -> Result<bool, Error> {
         let index = self.movie.at(self.position);
-        self.pipeline.waiting =
-            self.picture.is_none() || self.pipeline.revision != self.revision || self.refill().1;
+        let visual = self.movie.audio_only.is_none();
+        if !visual && !self.movie.has_audio() {
+            return Err(Error::Codec);
+        }
+        self.pipeline.waiting = visual
+            && (self.picture.is_none() || self.pipeline.revision != self.revision)
+            || self.refill().1;
         if let Some(mut ticket) = self.pipeline.ticket.take() {
             match ticket.poll() {
                 Poll::Pending => {
@@ -133,7 +153,7 @@ impl Player {
             }
         }
         let (audio, priming) = self.refill();
-        let missing = self.picture.as_ref().is_none_or(|p| p.index != index);
+        let missing = visual && self.picture.as_ref().is_none_or(|p| p.index != index);
         if !missing {
             self.pipeline.waiting = priming;
             self.pipeline.revision = self.revision;
@@ -154,10 +174,11 @@ impl Player {
         match sys.video(&mut request) {
             ThumbnailRequest::Ready(reply) => {
                 self.accept(reply)?;
-                Ok(self
-                    .picture
-                    .as_ref()
-                    .is_none_or(|frame| frame.index != index)
+                Ok(visual
+                    && self
+                        .picture
+                        .as_ref()
+                        .is_none_or(|frame| frame.index != index)
                     || self.refill().0.is_some())
             }
             ThumbnailRequest::Pending(ticket) => {
@@ -184,10 +205,11 @@ impl Player {
                 self.pipeline.waiting = false;
             }
             self.pipeline.waiting |= self.refill().1;
-            if self
-                .picture
-                .as_ref()
-                .is_some_and(|p| p.index == self.movie.at(self.position))
+            if self.movie.audio_only.is_some()
+                || self
+                    .picture
+                    .as_ref()
+                    .is_some_and(|p| p.index == self.movie.at(self.position))
             {
                 self.pipeline.waiting = self.refill().1;
             }

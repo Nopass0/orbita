@@ -37,7 +37,7 @@ impl VideoApp {
             if let Ok(player) = &mut self.player {
                 player.last = None;
             }
-            if self.audio.take().is_some() {
+            if !self.standalone() && self.audio.take().is_some() {
                 cx.requests.push(Request::VideoAudio {
                     owner: cx.wid,
                     track: None,
@@ -67,7 +67,11 @@ impl VideoApp {
             if let Err(error) = reply {
                 self.player = Err(error);
             } else {
-                player.draw(cx.ui, scope, body, self.controls.cover);
+                if player.movie.audio_only.is_some() {
+                    player.recording(cx.ui, scope, body, Some((&self.name, &bar)));
+                } else {
+                    player.draw(cx.ui, scope, body, self.controls.cover);
+                }
                 cx.ui.p.fresh_lenses();
                 if player.pipeline.waiting {
                     cx.ui.activity(body.center_box(30., 30.), Color::WHITE);
@@ -79,14 +83,28 @@ impl VideoApp {
                 }
                 if self.controls.info {
                     let m = &player.movie;
-                    let info = format!(
-                        "{} × {}   ·   {:.1} fps   ·   {}{}",
-                        m.width,
-                        m.height,
-                        m.fps,
-                        m.codec(),
-                        m.audio_description()
-                    );
+                    let info = if let Some(audio) = m.audio_only {
+                        format!(
+                            "{}{}   ·   {} Hz   ·   {}",
+                            m.codec(),
+                            m.audio_description(),
+                            audio.rate,
+                            if audio.channels == 1 {
+                                "Mono"
+                            } else {
+                                "Stereo"
+                            }
+                        )
+                    } else {
+                        format!(
+                            "{} × {}   ·   {:.1} fps   ·   {}{}",
+                            m.width,
+                            m.height,
+                            m.fps,
+                            m.codec(),
+                            m.audio_description()
+                        )
+                    };
                     let label = &self.name;
                     let w = cx
                         .ui
@@ -119,21 +137,12 @@ impl VideoApp {
             }
         }
         let ui = &mut *cx.ui;
-        // The AC'97 refill loop advances the cursor independently. Replace it
-        // only after discontinuities, never on an ordinary display tick.
-        let active = self.player.as_ref().ok().filter(|p| {
-            cx.settings.mixer.pcm
-                && p.movie.has_audio()
-                && !p.suspended
-                && !p.pipeline.waiting
-                && p.playing
-                && !self.controls.scrub.active
-                && ui.active != Some(id2(scope, 2))
-        });
-        let stamp = active.map(|p| (p.revision, p.speed));
-        if self.audio != stamp {
-            self.audio = stamp;
-            let track = active.and_then(|p| p.movie.track(p.position, SPEEDS[p.speed]));
+        // Standalone audio is synchronized after the shade and window
+        // transitions, including frames on which this view is not drawn.
+        let dragging = self.controls.scrub.active || ui.active == Some(id2(scope, 2));
+        if !self.standalone()
+            && let Some(track) = self.sound_update(cx.settings.mixer.pcm, dragging)
+        {
             cx.requests.push(Request::VideoAudio {
                 owner: cx.wid,
                 track,
@@ -204,6 +213,10 @@ impl Player {
     }
 
     pub(super) fn draw(&self, ui: &mut Ui, scope: u64, body: Rect, cover: bool) {
+        if self.movie.audio_only.is_some() {
+            self.recording(ui, scope, body, None);
+            return;
+        }
         ui.p.rect(body, 0., Paint::Solid(Color::BLACK));
         if let Some(photo) = &self.picture {
             let (w, h) = (self.movie.width as f32, self.movie.height as f32);

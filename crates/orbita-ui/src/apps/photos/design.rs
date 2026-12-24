@@ -11,7 +11,7 @@ pub(crate) struct Design {
     pub(super) top: Order<6>,
     pub(super) phone: Order<10>,
     pub(super) menu: Order<15>,
-    pub(super) library: Order<10>,
+    pub(super) library: Order<11>,
     pub(super) options: Order<11>,
     pub(super) item: Order<6>,
     pub(in crate::apps) camera: crate::apps::camera::Design,

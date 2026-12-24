@@ -45,7 +45,7 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
-        _ if action.starts_with("seed-sbase=") || action.starts_with("seed-gunzip=") => {
+        _ if action.starts_with("seed-sbase=") || action.starts_with("seed-gunzip=") || action.starts_with("seed-w64=") => {
             // Only the named fixtures on a fresh test disk. External programs
             // are copied as bytes. No host command runs on the input files.
             let (kind, dir) = action.split_once('=').unwrap();
@@ -53,6 +53,8 @@ fn main() {
             assert!(dir.is_absolute() && dir.is_dir(), "expected the test input directory");
             let files: &[(&str, &[u8])] = if kind == "seed-sbase" {
                 &[("echo.elf", b"\x7fELF"), ("echo.exe", b"MZ")]
+            } else if kind == "seed-w64" {
+                &[("make2compdb.exe", b"MZ"), ("build.txt", b"gcc ")]
             } else {
                 &[("gunzip", b"\x7fELF"), ("sample.gz", b"\x1f\x8b")]
             };
@@ -95,35 +97,46 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
-        "seed-android" | "seed-android-desktop" => {
+        "seed-android" | "seed-android-desktop" | "seed-calculator" | "seed-calculator-desktop" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            let counter = include_bytes!("../../orbita-apk/tests/counter/Counter.apk");
-            let source = if action == "seed-android-desktop" {
-                "/home/user/counter.apk"
+            let (source, apk): (&str, &[u8]) = if action.starts_with("seed-calculator") {
+                let path = if action.ends_with("-desktop") {"/home/user/integer.apk"} else {"/home/user/Загрузки/Integer.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/calculator/Integer.apk"))
             } else {
-                "/home/user/Загрузки/Counter.apk"
+                let path = if action.ends_with("-desktop") {"/home/user/counter.apk"} else {"/home/user/Загрузки/Counter.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/counter/Counter.apk"))
             };
-            assert!(fs.write_file(&mut image, source, counter));
-            assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(&counter[..]));
+            assert!(fs.write_file(&mut image, source, apk));
+            assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(apk));
             image.0.sync_all().unwrap();
         }
-        "seed-media" => {
+        "seed-media" | "seed-audio" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let caption = "1\n00:00:00,000 --> 00:00:01,000\nСвет над водой\n\n2\n00:00:01,000 --> 00:00:03,900\nЦвет и движение\n";
-            for (name, data) in [
+            let files: &[(&str, &[u8])] = if action == "seed-audio" {
+                &[
+                    ("chart.mp3", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.mp3")),
+                    ("chart.opus", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.opus")),
+                    ("chart.weba", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.weba")),
+                    ("chart.aac", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.aac")),
+                    ("chart.m4a", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.m4a")),
+                    ("spiral.wav", include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.wav")),
+                ]
+            } else { &[
                 ("light.avi", &include_bytes!("../../orbita-ui/src/apps/video/spiral.avi")[..]),
                 ("light.srt", caption.as_bytes()),
                 ("chart.mp4", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.mp4")[..]),
                 ("album/zz.mov", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.mov")[..]),
                 ("album/alpine.png", &include_bytes!("../../../assets/wallpapers/alpine.png")[..]),
                 ("album/tide.jpg", &include_bytes!("../../../assets/wallpapers/tide-day.jpg")[..]),
-            ] {
+            ] };
+            for &(name, data) in files {
                 let file = format!("/home/user/{name}");
                 assert!(fs.write_file(&mut image, &file, data));
                 assert_eq!(fs.read_file(&mut image, &file).as_deref(), Some(data));

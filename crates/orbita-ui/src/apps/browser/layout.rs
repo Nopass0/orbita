@@ -30,8 +30,17 @@ pub(super) struct Geometry {
     pub fragments: Range<usize>,
 }
 
+// Contiguous groups keep paint order and support reverse hit testing, even
+// for grid and flex layouts whose DOM order is not vertically sorted.
+struct Band {
+    items: Range<usize>,
+    top: f32,
+    bottom: f32,
+}
+
 #[derive(Default)]
 pub(super) struct Layout {
+    bands: Vec<Band>,
     pub boxes: Vec<Geometry>,
     pub fragments: Vec<Fragment>,
     width: f32,
@@ -41,6 +50,39 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    fn index_bands(&mut self) {
+        const GROUP: usize = 24;
+        self.bands.clear();
+        for (group, items) in self.boxes.chunks(GROUP).enumerate() {
+            let mut top = f32::INFINITY;
+            let mut bottom = f32::NEG_INFINITY;
+            for item in items {
+                top = top.min(item.bounds.y);
+                bottom = bottom.max(item.bounds.bottom());
+                for f in &self.fragments[item.fragments.clone()] {
+                    top = top.min(f.bounds.y);
+                    bottom = bottom.max(f.bounds.bottom());
+                }
+            }
+            let first = group * GROUP;
+            self.bands.push(Band {
+                items: first..first + items.len(),
+                top,
+                bottom,
+            });
+        }
+    }
+    pub fn candidates(
+        &self,
+        top: f32,
+        bottom: f32,
+        transformed: bool,
+    ) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        self.bands
+            .iter()
+            .filter(move |band| transformed || band.bottom >= top && band.top <= bottom)
+            .flat_map(|band| band.items.clone())
+    }
     pub fn zoom(&self) -> u16 {
         self.zoom
     }
@@ -74,6 +116,7 @@ impl Layout {
         let scale = zoom as f32 / 100.;
         self.fragments.clear();
         self.boxes.clear();
+        self.bands.clear();
         self.effects = !doc.animations.is_empty()
             || doc.boxes.iter().any(|b| {
                 !matches!(b.kind, Kind::Lines { .. })
@@ -90,6 +133,7 @@ impl Layout {
                 &mut self.boxes,
                 &mut self.fragments,
             )?;
+            self.index_bands();
             self.width = width;
             self.zoom = zoom;
             return Ok(());
@@ -226,15 +270,15 @@ impl Layout {
                 ui.p.rect(area, 0., fill);
             }
         }
-        for (index, (item, geo)) in doc.boxes.iter().zip(&self.boxes).enumerate() {
+        let mut undrawn = resources.loaded_movie().map(|(key, _, _)| key);
+        for index in self.candidates(offset - 12., offset + area.h + 12., motion.displaced()) {
+            let item = &doc.boxes[index];
+            let geo = &self.boxes[index];
             let ui = &mut *cx.ui;
             let transform = motion.project(index);
             let scale = zoom * transform.scale;
             let r = transform.apply(geo.bounds).translate(delta);
             if r.inset(-12.).intersect(&area).is_empty() {
-                if item.kind == Kind::Video {
-                    resources.freeze();
-                }
                 continue;
             }
             if let Some(clip) = geo.clip {
@@ -298,6 +342,20 @@ impl Layout {
                     );
                 }
                 if matches!(item.kind, Kind::Image | Kind::Video) {
+                    if undrawn == Some(doc.tree.nodes[item.node].key)
+                        && !r.intersect(&area).is_empty()
+                        && geo.clip.is_none_or(|clip| {
+                            !motion
+                                .project(item.parent)
+                                .apply(clip)
+                                .translate(delta)
+                                .intersect(&area)
+                                .intersect(&r)
+                                .is_empty()
+                        })
+                    {
+                        undrawn = None;
+                    }
                     resources.draw_media(
                         cx,
                         scope,
@@ -305,6 +363,8 @@ impl Layout {
                         transform.apply(geo.content).translate(delta),
                         radius,
                         d.cover,
+                        !interactive || doc.tree.nodes[item.node].has("controls"),
+                        doc.tree.nodes[item.node].has("loop"),
                     );
                 }
                 cx.ui.p.pop_opacity();
@@ -320,6 +380,11 @@ impl Layout {
             if geo.clip.is_some() {
                 ui.pop_clip();
             }
+        }
+        // Hidden, removed from layout or outside the viewport. In all three
+        // cases release its native audio cursor, even in a skipped band.
+        if undrawn.is_some() {
+            resources.freeze();
         }
     }
 
@@ -397,6 +462,48 @@ mod tests {
             .position(|e| d.tree.nodes[e.node].get("id") == id)
             .unwrap();
         l.boxes[i].bounds
+    }
+
+    #[test]
+    fn scroll_bands_preserve_draw_order_and_reverse_hit_testing_in_long_articles() {
+        extern crate std;
+        let html = alloc::format!(
+            "<style>p{{margin:0;height:42px}}</style>{}",
+            "<p>Harbor transit</p>".repeat(384)
+        );
+        let mut d = Document::html(&html, true).unwrap();
+        d.prepare(super::super::css::Viewport {
+            width: 390.,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut l = Layout::default();
+        l.reflow(&d, &mut Fonts::new(), 390., 100).unwrap();
+        let count = l.boxes.len();
+        assert!(count > 700 && l.height > 14_000.);
+        let mut peak = 0;
+        for i in 0..240 {
+            let y = i as f32 * (l.height - 724.) / 239.;
+            let visible = |&i: &usize| {
+                let r = l.boxes[i].bounds;
+                r.y <= y + 724. && r.bottom() >= y
+            };
+            let mut all: Vec<_> = (0..count).filter(visible).collect();
+            let forward = l.candidates(y, y + 724., false);
+            peak = peak.max(l.candidates(y, y + 724., false).count());
+            assert_eq!(forward.filter(visible).collect::<Vec<_>>(), all);
+            all.reverse();
+            assert_eq!(
+                l.candidates(y, y + 724., false)
+                    .rev()
+                    .filter(visible)
+                    .collect::<Vec<_>>(),
+                all
+            );
+        }
+        assert!(peak < count / 5);
+        assert_eq!(l.candidates(0., 724., true).count(), count);
+        std::println!("240 scroll positions, {peak}/{count} candidate boxes at peak");
     }
 
     #[test]

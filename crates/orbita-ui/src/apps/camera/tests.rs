@@ -520,6 +520,12 @@ fn landscape_capture_modes_and_mirrored_handedness_share_the_same_result() {
         v.tap(562., 334.);
         assert!(!v.camera.video);
         let preview = &v.ui.p.frame().previews[0];
+        assert!(preview.card[2] > 600 && preview.card[3] > 336);
+        let expanded = preview.card;
+        v.ui.views.photos.camera.overlay = false;
+        v.draw(0.1, true);
+        let preview = &v.ui.p.frame().previews[0];
         assert!(preview.card[2] > 500 && preview.card[3] > 270);
+        assert!(preview.card[2] < expanded[2] && preview.card[3] < expanded[3]);
     }
 }

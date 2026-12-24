@@ -22,8 +22,12 @@ pub(super) enum Node {
     Text,
     Button,
     Column,
+    Row,
 }
 impl Node {
+    pub(super) fn container(self) -> bool {
+        matches!(self, Self::Column | Self::Row)
+    }
     fn from_class(s: &str) -> Result<Self> {
         match s {
             TEXT => Ok(Self::Text),
@@ -48,6 +52,12 @@ pub(super) enum Call {
     BaseInit,
     BaseCreate,
     SetContent,
+    Inflate,
+    FindView,
+    GetId,
+    TextResource,
+    TitleResource,
+    GetString,
     SetOrientation,
     AddView,
     SetText,
@@ -69,6 +79,8 @@ pub(super) enum Op {
     Const(u8, i32),
     Label(u8, u16),
     New(u8, Node),
+    Cast(u8, Option<Node>),
+    Neg(u8, u8),
     Field {
         store: bool,
         register: u8,
@@ -109,6 +121,7 @@ pub(super) struct Method {
 
 pub(super) struct Program {
     pub strings: Vec<String>,
+    pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
     pub init: usize,
@@ -149,6 +162,18 @@ impl Target {
             (_, "setTitle", "(Ljava/lang/CharSequence;)V") if own || owner == ACTIVITY => {
                 (SetTitle, false)
             }
+            (_, "setContentView", "(I)V") if own || owner == ACTIVITY => (Inflate, false),
+            (_, "findViewById", "(I)Landroid/view/View;") if own || owner == ACTIVITY => {
+                (FindView, false)
+            }
+            (_, "setTitle", "(I)V") if own || owner == ACTIVITY => (TitleResource, false),
+            (_, "getString", "(I)Ljava/lang/String;")
+                if own || owner == ACTIVITY || owner == "Landroid/content/Context;" =>
+            {
+                (GetString, false)
+            }
+            (TEXT | BUTTON | VIEW | LAYOUT, "getId", "()I") => (GetId, false),
+            (TEXT | BUTTON, "setText", "(I)V") => (TextResource, false),
             (LAYOUT, "setOrientation", "(I)V") => (SetOrientation, false),
             (LAYOUT | "Landroid/view/ViewGroup;", "addView", ONE_VIEW) => (AddView, false),
             (TEXT | BUTTON, "setText", "(Ljava/lang/CharSequence;)V") => (SetText, false),
@@ -169,7 +194,7 @@ impl Target {
             call,
             is_static,
             argc: p.count + u8::from(!is_static),
-            returns: call == ToString,
+            returns: matches!(call, ToString | FindView | GetId | GetString),
         })
     }
 }

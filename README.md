@@ -15,9 +15,13 @@
 ## Три профиля для QEMU
 
 [Оформление и скорость](docs/desktop-design.md) ·
-[Галерея проверок](docs/screenshots.md#dec24-sensors) ·
+[Галерея проверок](docs/screenshots.md#dec24-prism) ·
 [Редактирование HTML и CSS из Orbita](docs/ui-customization.md) ·
 [Сервер без графики](docs/server.md) · [Телефонная оболочка](docs/vm.md)
+
+| Значки и стекло | Свой оттенок | Медиатека | Управление звуком |
+| --- | --- | --- | --- |
+| ![Стекло](docs/media/orbita-dec24-prism-glass.webp) | ![Цвет](docs/media/orbita-dec24-prism-violet.webp) | ![Аудио](docs/media/orbita-dec24-prism-audio-library.webp) | ![Пауза в шторке](docs/media/orbita-dec24-prism-audio-controls.webp) |
 
 На телефоне удерживайте свободное место под значками, чтобы выбрать
 тон и размер, силу стекла и обои. Варианты «Стекло» и «Цвет» подстраиваются
@@ -33,6 +37,13 @@
 | Домашний экран | Уровень и датчики | Центр управления | Браузер с CSS-анимацией |
 | --- | --- | --- | --- |
 | ![Телефон](docs/media/orbita-dec24-sensors-home.webp) | ![Показания](docs/media/orbita-dec24-sensors-readings.webp) | ![Тема и звук](docs/media/orbita-dec24-sensors-controls.webp) | ![Маршрут в браузере](docs/media/orbita-dec24-sensors-motion-web-changed.webp) |
+
+Потяните за правую часть строки состояния, чтобы открыть быстрые настройки.
+Потяните слева для просмотра уведомлений. Выбор кнопок и их порядок
+сохраняются после перезагрузки гостя с тем же диском. Во время
+прослушивания [аудиозаписи](docs/audio.md) коснитесь кнопки паузы прямо
+в шторке. Короткое движение вверх от нижнего края вызывает белую полоску
+жестов. Для возврата домой продолжите движение.
 
 Можно перетащить переключатель или коснуться подписи. При нажатии
 сквозь прозрачный бегунок видна шкала. [Настройка отклика](docs/desktop-design.md#отклик-регуляторов).
@@ -53,7 +64,11 @@
 
 | Меню в тёмной теме | Стеклянные значки в светлой теме |
 | --- | --- |
-| ![Обычные значки](docs/media/orbita-dec24-motion-launcher.webp) | ![Со стеклом](docs/media/orbita-dec24-glass-clear-day.webp) |
+| ![Обычные значки](docs/media/orbita-dec24-prism-venus-launcher.webp) | ![Со стеклом](docs/media/orbita-dec24-glass-clear-day.webp) |
+
+В меню приложений можно перетащить переключатель между сеткой и
+[списком](docs/media/orbita-dec24-prism-venus-list.webp).
+Двойной щелчок по папке на рабочем столе [открывает Проводник](docs/media/orbita-dec24-prism-pc-opened.webp).
 
 В **Настройках → Аккаунт** можно задать пароль или PIN, завести второго
 пользователя и включить автоблокировку. На ПК нажмите Super+L, чтобы
@@ -88,15 +103,23 @@
 | --- | --- |
 | ![React 19 на ПК](docs/media/orbita-dec24-motion-react-web-changed.webp) | ![Сохранённое значение](docs/media/orbita-dec24-motion-post-web-result.webp) |
 
+| Веб-плеер Plyr на ПК | Перемотка на телефоне |
+| --- | --- |
+| ![Плеер в браузере](docs/media/orbita-dec24-prism-pc-player-ready.webp) | ![Переход к кадру](docs/media/orbita-dec24-prism-phone-player-seek-logical.webp) |
+
 Для небольших [консольных программ Linux и Windows](docs/compat.md)
 доступна команда `compat run`. В QEMU проверены статический ELF64 и PE32+,
-включая две сборки `sbase echo`. Графические приложения и установщики
+включая две сборки `sbase echo`, [`gunzip` из Debian](docs/media/orbita-dec24-prism-debian-output.webp)
+и [`make2compdb.exe` из W64DevKit](docs/media/orbita-dec24-prism-windows-output.webp).
+Графические приложения и установщики
 Windows в этом окружении пока не работают.
 
 Два встроенных интерпретатора выполняют [небольшие приложения Android](docs/apk.md)
 и [программы Java](docs/java.md). В «Приложениях» можно посмотреть
 запрошенные разрешения и установить тестовый APK. В госте пока нет
 проверки подписи APK. Используйте только знакомые тестовые примеры.
+В примере [Integer](docs/media/orbita-dec24-prism-integer-result.webp)
+нажатия экранных клавиш вызывают обработчик DEX.
 Telegram для Android требует функций, которых пока нет.
 
 | Проверка APK | После нажатия +7 | После нажатия −3 | Запуск Java |

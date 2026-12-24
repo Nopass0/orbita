@@ -33,6 +33,28 @@ pub fn interactive_compat(fs: &MemoryVolume, cwd: &str, line: &str) -> Option<Re
     Some(prepare_run(fs, cwd, file, tail))
 }
 
+/// A single literal output path may be captured for a foreground tab.
+/// The receipt stays in the GUI and authorizes no callbacks from the worker.
+pub fn interactive_compat_job(
+    fs: &MemoryVolume,
+    cwd: &str,
+    line: &str,
+) -> Option<Result<orbita_compat::Invocation, Error>> {
+    let (args, output) = literal_output(line, "compat")?;
+    let [verb, file, tail @ ..] = &args[..] else {
+        return None;
+    };
+    if verb != "run" {
+        return None;
+    }
+    Some(prepare_run(fs, cwd, file, tail).and_then(|task| {
+        let destination = output
+            .map(|name| orbita_compat::Destination::capture(fs, resolve_path(cwd, &name)))
+            .transpose()?;
+        Ok(orbita_compat::Invocation { task, destination })
+    }))
+}
+
 pub(super) fn command(
     env: &mut ShellEnvironment,
     fs: &MemoryVolume,
@@ -78,14 +100,8 @@ pub(super) fn command(
             CommandResult::ok(lines.join("\n"), None)
         }
         "run" => match prepare_run(fs, env.cwd(), file, tail).and_then(Task::run_inline) {
-            Ok(output) => {
-                let mut text = output.stdout;
-                if !output.stderr.is_empty() {
-                    if !text.is_empty() && !text.ends_with('\n') {
-                        text.push('\n')
-                    }
-                    text.push_str(&output.stderr)
-                }
+            Ok(mut output) => {
+                let text = output.take_transcript();
                 // The script engine currently exposes a single output pipe.
                 let mut result =
                     CommandResult::ok(text, Some(format!("compat exit {}", output.code)));
@@ -133,6 +149,75 @@ mod tests {
         let mut out = CapturedOutput::default();
         ShellRuntime::new().execute_line(env, fs, &mut out, &mut NoopShellHost, line);
         (env.last_status(), out.text)
+    }
+
+    #[test]
+    fn compat_output_rechecks_epoch_target_inode_and_name_before_writing() {
+        let (env, mut fs) = setup();
+        let target = "/home/user/saved output";
+        let line = "compat run hello > 'saved output'";
+        let prepare = |fs: &MemoryVolume| {
+            interactive_compat_job(fs, env.cwd(), line)
+                .unwrap()
+                .unwrap()
+                .destination
+                .unwrap()
+        };
+        for raw in [
+            "compat run hello >> out",
+            "compat run hello > out | cat",
+            "compat run hello > a > b",
+            "compat run hello > $X",
+            "compat run hello > out; pwd",
+        ] {
+            assert!(
+                interactive_compat_job(&fs, env.cwd(), raw).is_none(),
+                "{raw}"
+            )
+        }
+        assert!(
+            interactive_compat_job(&fs, env.cwd(), "compat run hello > /system/out")
+                .unwrap()
+                .is_err()
+        );
+        let legacy = prepare(&fs);
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        assert_eq!(legacy.commit(&mut fs, "legacy"), Err(Error::Storage));
+        let previous = prepare(&fs);
+        fs.select_desktop_home(1001, [9; 16], false).unwrap();
+        fs.select_desktop_home(1000, [0; 16], false).unwrap();
+        assert_eq!(previous.commit(&mut fs, "previous"), Err(Error::Storage));
+        let login = prepare(&fs);
+        fs.leave_desktop_home();
+        assert_eq!(login.commit(&mut fs, "stale"), Err(Error::Storage));
+        assert!(fs.stat_path_nofollow(target).is_err());
+        let fresh = prepare(&fs);
+        fs.create_symlink_path(target, "/home/user/hello").unwrap();
+        assert_eq!(fresh.commit(&mut fs, "link"), Err(Error::Storage));
+        assert!(
+            interactive_compat_job(&fs, env.cwd(), line)
+                .unwrap()
+                .is_err()
+        );
+        fs.remove_path(target).unwrap();
+        let mut run = interactive_compat_job(&fs, env.cwd(), line)
+            .unwrap()
+            .unwrap();
+        let mut out = run.task.run().unwrap();
+        assert_eq!(out.code, 23);
+        run.destination
+            .take()
+            .unwrap()
+            .commit(&mut fs, &out.take_transcript())
+            .unwrap();
+        assert_eq!(fs.read_file_path(target).unwrap(), b"Hello from Linux\n");
+        let overwrite = prepare(&fs);
+        fs.replace_file_path(target, b"edited").unwrap();
+        assert_eq!(overwrite.commit(&mut fs, "stale"), Err(Error::Storage));
+        assert_eq!(fs.read_file_path(target).unwrap(), b"edited");
+        let stale = prepare(&fs);
+        let (_, mut fresh) = setup();
+        assert_eq!(stale.commit(&mut fresh, "wrong disk"), Err(Error::Storage));
     }
 
     #[test]

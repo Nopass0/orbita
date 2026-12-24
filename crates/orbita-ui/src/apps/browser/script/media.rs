@@ -1,0 +1,202 @@
+//! Observation and control of the document's single active native player.
+//! No handles to mixer streams, no URL or decoder commands from the realm.
+use super::{DefaultAction, Resources};
+use crate::apps::video::Embedded;
+use alloc::string::String;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Snapshot {
+    key: u32,
+    width: usize,
+    height: usize,
+    duration: u32,
+    buffered: u32,
+    flags: u8,
+    rate: u8,
+    volume: u8,
+}
+impl Snapshot {
+    fn read(key: u32, clip: &Embedded) -> Self {
+        let (width, height) = clip.size();
+        Self {
+            key,
+            width,
+            height,
+            duration: milliseconds(clip.duration()),
+            buffered: milliseconds(clip.buffered()),
+            flags: u8::from(clip.playing())
+                | (u8::from(clip.buffering()) << 1)
+                | (u8::from(clip.loading()) << 2)
+                | (u8::from(clip.muted()) << 3)
+                | (u8::from(clip.has_audio()) << 4),
+            rate: (clip.rate() * 100.) as u8,
+            volume: clip.volume(),
+        }
+    }
+}
+
+fn milliseconds(seconds: f64) -> u32 {
+    (seconds * 1000. + 0.5) as u32
+}
+
+type Report = (u32, String, usize, usize, u32, u32, u32, u8, u8, u8);
+
+/// A ready, paused video does not wake the interpreter. Playback submits
+/// time updates at most four times per second, with immediate updates for
+/// scrubbing, control changes, stalls and the end of a clip.
+#[derive(Default)]
+pub(super) struct Monitor {
+    previous: Option<Snapshot>,
+    url: String,
+    position: u32,
+    at: u64,
+}
+impl Monitor {
+    pub fn refresh(&mut self) {
+        self.previous = None;
+    }
+    pub fn report(&mut self, r: &Resources, now: u64) -> Option<[Report; 1]> {
+        let Some((key, url, clip)) = r.loaded_movie() else {
+            self.previous = None;
+            return None;
+        };
+        let state = Snapshot::read(key, clip);
+        let position = milliseconds(clip.position());
+        if self.previous == Some(state) && self.url == url {
+            if self.position == position {
+                return None;
+            }
+            let elapsed = now.saturating_sub(self.at);
+            if clip.playing()
+                && elapsed < 250
+                && position >= self.position
+                && position - self.position < 300
+            {
+                return None;
+            }
+        }
+        self.previous = Some(state);
+        if self.url != url {
+            self.url.clear();
+            self.url.push_str(url);
+        }
+        self.position = position;
+        self.at = now;
+        Some([(
+            key,
+            self.url.clone(),
+            state.width,
+            state.height,
+            position,
+            state.duration,
+            state.buffered,
+            state.flags,
+            state.volume,
+            state.rate,
+        )])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum Playback {
+    Unchanged,
+    Play,
+    Pause,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(in super::super) struct Control {
+    pub key: u32,
+    pub state: Playback,
+    pub seek: Option<u32>,
+    pub volume: Option<u8>,
+    pub muted: Option<bool>,
+    pub rate: Option<u8>,
+}
+
+impl Control {
+    pub fn apply(self, r: &mut Resources, action: DefaultAction) {
+        use super::super::resources::Surface;
+        let Some(Surface::Movie(clip)) = r.surfaces.get_mut(&self.key) else {
+            return;
+        };
+        // JavaScript can forge any field of a message, including a synthetic
+        // click. Only native hit testing can set this independent action.
+        let gesture = matches!(action, DefaultAction::Click(_));
+        if let Some(muted) = self.muted
+            && (muted || gesture)
+        {
+            clip.set_muted(muted);
+        }
+        if let Some(volume) = self.volume
+            && (gesture || clip.muted() || volume <= clip.volume())
+        {
+            clip.set_volume(volume);
+        }
+        if self.state == Playback::Pause {
+            clip.pause();
+        }
+        if let Some(rate) = self.rate {
+            clip.set_rate(f64::from(rate) / 100.);
+        }
+        if let Some(t) = self.seek {
+            clip.seek((f64::from(t) / 1000.).min(clip.duration()));
+        }
+        if self.state == Playback::Play && gesture {
+            clip.play();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::resources::Surface;
+    use super::super::{Change, DefaultAction, Resources};
+    use crate::apps::video::Embedded;
+    use alloc::{boxed::Box, format};
+
+    #[test]
+    fn media_packets_cannot_start_or_amplify_a_stream_without_native_activation() {
+        let mut r = Resources::default();
+        let clip =
+            Embedded::parse(include_bytes!("../../video/fixtures/spiral.mov").to_vec()).unwrap();
+        r.surfaces.insert(4, Surface::Movie(Box::new(clip)));
+        let decode = |rows: &str| {
+            Change::decode(&format!(
+                "[null,[],[],null,false,null,null,0,[false,null,{rows}]]"
+            ))
+        };
+        for invalid in [
+            r#"[[0,1,null,null,false]]"#,
+            r#"[[4,2,-1,null,false]]"#,
+            r#"[[4,3,null,null,false]]"#,
+            r#"[[4,1,"/file",null,false]]"#,
+            r#"[[4,1,0,101,false]]"#,
+            r#"[[4,0,500,68,0]]"#,
+            r#"[[4,1,0,68,false,151]]"#,
+            r#"[[4,1,500,68,false],[4,2,0,50,true]]"#,
+        ] {
+            assert!(decode(invalid).is_err(), "{invalid}");
+        }
+        let controls = decode("[[4,1,120,70,false,150]]").unwrap();
+        controls.media[0].apply(&mut r, DefaultAction::None);
+        let Some(Surface::Movie(clip)) = r.surfaces.get(&4) else {
+            panic!()
+        };
+        assert!(!clip.playing() && clip.muted());
+        assert!((clip.position() - 0.12).abs() < 0.01);
+        controls.media[0].apply(&mut r, DefaultAction::Click(8));
+        let Some(Surface::Movie(clip)) = r.surfaces.get(&4) else {
+            panic!()
+        };
+        assert!(clip.playing() && !clip.muted());
+        let louder = decode("[[4,2,null,95,null]]").unwrap();
+        louder.media[0].apply(&mut r, DefaultAction::None);
+        let Some(Surface::Movie(clip)) = r.surfaces.get(&4) else {
+            panic!()
+        };
+        assert!(!clip.playing());
+        assert_eq!(clip.volume(), 70);
+        assert_eq!(clip.rate(), 1.5);
+    }
+}

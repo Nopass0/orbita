@@ -344,7 +344,11 @@ pub trait SystemPort {
         Err(orbita_compat::Error::Storage)
     }
     /// Recognize a standalone, explicitly requested console invocation.
-    fn compat_task(&mut self, _cwd: &str, _line: &str) -> Option<Result<orbita_compat::Task, orbita_compat::Error>> { None }
+    fn compat_task(&mut self, _cwd: &str, _line: &str) -> Option<Result<orbita_compat::Invocation, orbita_compat::Error>> { None }
+    /// Persist a transcript to an explicitly selected, revalidated target.
+    fn compat_save(&mut self, _target: orbita_compat::Destination, _text: &str) -> Result<(), orbita_compat::Error> {
+        Err(orbita_compat::Error::Storage)
+    }
     /// Schedule one confirmed text-only program in private virtual memory.
     fn compat_run(&mut self, task: orbita_compat::Task)
         -> ThumbnailRequest<Result<orbita_compat::Output, orbita_compat::Error>>
@@ -637,8 +641,11 @@ mod shell_port {
         fn compat_snapshot(&mut self, path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
             orbita_compat::storage::snapshot(&self.fs, path, &[])
         }
-        fn compat_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_compat::Task, orbita_compat::Error>> {
-            orbita_shell::interactive_compat(&self.fs, cwd, line)
+        fn compat_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_compat::Invocation, orbita_compat::Error>> {
+            orbita_shell::interactive_compat_job(&self.fs, cwd, line)
+        }
+        fn compat_save(&mut self, target: orbita_compat::Destination, text: &str) -> Result<(), orbita_compat::Error> {
+            target.commit(&mut self.fs, text)
         }
         fn program_status(&mut self, status: u32) { self.env.set_last_status(status); }
 

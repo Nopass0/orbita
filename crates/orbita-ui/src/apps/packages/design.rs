@@ -25,6 +25,9 @@ pub(crate) struct Design {
     pub(super) row: f32,
     pub(super) fact: f32,
     pub(super) button: f32,
+    pub(super) key_height: f32,
+    pub(super) key_radius: f32,
+    pub(super) column_gap: f32,
     pub(super) icon: f32,
     pub(super) inset: f32,
     pub(super) gap: f32,
@@ -60,6 +63,21 @@ impl Design {
             row: c.px("--entry-height", 52, 86)?,
             fact: c.px("--fact-height", 31, 50)?,
             button: c.px("--button-height", 44, 72)?,
+            key_height: if c.has("--android-key-height") {
+                c.px("--android-key-height", 44, 72)?
+            } else {
+                54.
+            },
+            key_radius: if c.has("--android-key-radius") {
+                c.px("--android-key-radius", 6, 36)?
+            } else {
+                17.
+            },
+            column_gap: if c.has("--android-column-gap") {
+                c.px("--android-column-gap", 3, 16)?
+            } else {
+                8.
+            },
             icon: c.px("--icon-size", 32, 60)?,
             inset: c.px("--content-inset", 8, 26)?,
             gap: c.px("--row-gap", 4, 18)?,

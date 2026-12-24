@@ -37,6 +37,7 @@ impl Photos {
         match op {
             "pictures" => self.album.counts[0],
             "videos" => self.album.counts[1],
+            "audio" => self.album.audio_count,
             "starred" => self.album.counts[2],
             "albums" => self.album.catalog.entries.len(),
             _ => self.album.entries.len(),
@@ -65,7 +66,13 @@ impl Photos {
         } else {
             let still = self.album.visible.len();
             let movies = self.album.grid.len().saturating_sub(still);
-            if movies == 0 && self.album.scope != Scope::Videos {
+            if self.album.scope == Scope::Audio {
+                format!("{movies} {}", l.text("аудио", "recordings"))
+            } else if self.album.audio_count > 0
+                && !matches!(self.album.scope, Scope::Videos | Scope::Photos)
+            {
+                format!("{} {}", self.album.grid.len(), l.text("файлов", "files"))
+            } else if movies == 0 && self.album.scope != Scope::Videos {
                 format!("{still} {}", l.text("фото", "photos"))
             } else if still == 0 {
                 format!("{movies} {}", l.text("видео", "videos"))
@@ -396,11 +403,12 @@ impl Photos {
         let t = cx.ui.theme;
         let d = cx.ui.views.photos;
         let l = cx.settings.language;
+        let audio = self.album.audio_count > 0 || self.album.scope == Scope::Audio;
         let cats = || {
             d.library
                 .iter()
                 .map(|i| sdk::PHOTOS_LIBRARY[i])
-                .filter(|op| kind(op))
+                .filter(|op| kind(op) && (*op != "audio" || audio))
         };
         let count = cats().count();
         if count == 0 {
