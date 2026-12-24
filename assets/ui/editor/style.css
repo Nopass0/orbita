@@ -1,0 +1,6 @@
+:root { padding: 8px; gap: 8px; background: var(--surface-base); }
+p { color: var(--ink-muted); font-family: mono; font-size: 12px; text-align: left; padding: 8px; }
+#path { height: 28px; flex-grow: 2; icon: i-file; icon-color: var(--accent-text); text-overflow: tail; color: var(--ink); transition-duration: 145ms; }
+#save { height: 28px; font-size: 13px; font-weight: 600; icon: i-download; background: linear-gradient(115deg, var(--accent), var(--accent-hover)); color: var(--on-accent); border-radius: 10px; transition-duration: 130ms; }
+#workspace { padding: 4px; color: var(--ink); font-size: 14px; background: var(--surface-sunken); border-radius: 12px; }
+#status { height: 20px; icon: i-code; icon-color: var(--accent-text); text-overflow: shrink; }

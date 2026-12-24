@@ -1,6 +1,8 @@
 mod session;
 
 use alloc::collections::BTreeMap;
+pub(crate) mod profile;
+use alloc::sync::Arc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -16,7 +18,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 enum MemoryNodeData {
-    File(Vec<u8>),
+    File(Arc<Vec<u8>>),
     Directory(BTreeMap<String, InodeId>),
     Symlink(String),
 }
@@ -49,7 +51,7 @@ impl MemoryNode {
                 generation: 0,
             },
             parent: Some(parent),
-            data: MemoryNodeData::File(Vec::new()),
+            data: MemoryNodeData::File(Arc::new(Vec::new())),
             acl: None,
             default_acl: None,
             capabilities: 0,
@@ -240,6 +242,12 @@ impl MemoryVolume {
         }
     }
 
+    /// Monotonic change hint for RAM-backed caches. Read-only access does
+    /// not advance it. A failed mutation may conservatively invalidate it.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn create_dir_all(&mut self, path: &str) -> Result<(), FsError> {
         let components = normalize_components(path)?;
         let mut current = InodeId(self.superblock.root_inode);
@@ -306,6 +314,29 @@ impl MemoryVolume {
     pub(crate) fn replace_regular_file(
         &mut self, path: &str, contents: &[u8],
     ) -> Result<InodeId, FsError> {
+        self.replace_version(path, contents.len(), || {
+            let mut data = Vec::new();
+            data.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
+            data.extend_from_slice(contents);
+            Ok(Arc::new(data))
+        })
+    }
+
+    /// Share a complete immutable version between regular files. Paths have
+    /// independent metadata and quotas. A later write detaches only its file.
+    pub fn install_version(&mut self, path: &str, data: Arc<Vec<u8>>) -> Result<(), FsError> {
+        self.replace_version(path, data.len(), || Ok(data)).map(|_| ())
+    }
+
+    /// Pin a file version for package parsing without copying its contents.
+    /// Replacements or unlinking do not change or invalidate this snapshot.
+    pub fn file_version(&self, path: &str) -> Result<Arc<Vec<u8>>, FsError> {
+        self.version(self.resolve_regular_file(path)?).cloned()
+    }
+
+    fn replace_version(
+        &mut self, path: &str, length: usize, build: impl FnOnce() -> Result<Arc<Vec<u8>>, FsError>,
+    ) -> Result<InodeId, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
         let existing = self.lookup_child_following(parent, name, 0)?;
         let old_blocks = if let Some(inode) = existing {
@@ -318,14 +349,12 @@ impl MemoryVolume {
             0
         };
         let block_size = self.geometry.block_size;
-        let required = (contents.len() as u64).div_ceil(u64::from(block_size.0));
+        let required = (length as u64).div_ceil(u64::from(block_size.0));
         if required.saturating_sub(old_blocks) > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
 
-        let mut replacement = Vec::new();
-        replacement.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
-        replacement.extend_from_slice(contents);
+        let replacement = build()?;
         let inode = match existing {
             Some(inode) => inode,
             None => {
@@ -337,6 +366,14 @@ impl MemoryVolume {
         node.data = MemoryNodeData::File(replacement);
         Self::update_file_blocks(node, block_size);
         Ok(inode)
+    }
+
+    // create_file itself rejects an existing name without following the
+    // final symlink, including a dangling one.
+    pub(crate) fn create_regular_exclusive(&mut self, path: &str) -> Result<InodeId, FsError> {
+        let (parent, name) = self.resolve_parent_path(path)?;
+        let directory = DirectoryHandle(self.handle_for_inode(parent));
+        Ok(self.create_file(directory, name, FileCreateOptions::default())?.inode)
     }
 
     // A single mutable volume borrow covers the lookup and optional create.
@@ -394,8 +431,8 @@ impl MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
+        let data = Self::editable(data, grow)?;
         if grow != 0 {
-            data.try_reserve(grow).map_err(|_| FsError::NoSpace)?;
             data.resize(end, 0);
         }
         data[offset..end].copy_from_slice(bytes);
@@ -427,8 +464,43 @@ impl MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
-        data.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
+        let data = Self::editable(data, contents.len())?;
         data.extend_from_slice(contents);
+        Self::update_file_blocks(node, block_size);
+        Ok(())
+    }
+
+    // A worker may own an immutable version for one quantum. Copy only
+    // on conflict, using fallible allocation so the old version survives.
+    fn editable(data: &mut Arc<Vec<u8>>, grow: usize) -> Result<&mut Vec<u8>, FsError> {
+        if Arc::get_mut(data).is_none() {
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(data.len().checked_add(grow).ok_or(FsError::NoSpace)?)
+                .map_err(|_| FsError::NoSpace)?;
+            copy.extend_from_slice(data);
+            *data = Arc::new(copy);
+        }
+        let data = Arc::get_mut(data).unwrap();
+        data.try_reserve(grow).map_err(|_| FsError::NoSpace)?;
+        Ok(data)
+    }
+
+    pub(crate) fn version(&self, inode: InodeId) -> Result<&Arc<Vec<u8>>, FsError> {
+        match &self.node(inode)?.data {
+            MemoryNodeData::File(data) => Ok(data),
+            _ => Err(FsError::IsDirectory),
+        }
+    }
+
+    pub(crate) fn publish(&mut self, inode: InodeId, bytes: Arc<Vec<u8>>) -> Result<(), FsError> {
+        let block_size = self.geometry.block_size;
+        let blocks = (bytes.len() as u64).div_ceil(u64::from(block_size.0));
+        let old = self.node(inode)?.metadata.blocks;
+        if blocks > old && blocks - old > self.build_space_stats().free_blocks {
+            return Err(FsError::NoSpace);
+        }
+        let node = self.node_mut(inode)?;
+        node.data = MemoryNodeData::File(bytes);
         Self::update_file_blocks(node, block_size);
         Ok(())
     }
@@ -1178,12 +1250,10 @@ impl MemoryVolume {
         self.session_access(inode, true)?;
         let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
         self.revision = self.revision.wrapping_add(1);
+        node.metadata.generation = self.revision;
         Ok(node)
-    }
 
-    /// A cheap invalidation token for this RAM instance. It changes on any
-    /// potential namespace or inode mutation, including descriptor writes.
-    pub fn revision(&self) -> u64 { self.revision }
+    }
 
     pub(crate) fn mirror_stamp(&self) -> (usize, u64) {
         (self.instance, self.revision)
@@ -1460,7 +1530,7 @@ impl FilesystemVolume for MemoryVolume {
             let block_size = self.geometry.block_size;
             let node = self.node_mut(inode)?;
             if let MemoryNodeData::File(data) = &mut node.data {
-                data.clear();
+                *data = Arc::new(Vec::new());
                 Self::update_file_blocks(node, block_size);
             }
         }
@@ -1557,6 +1627,8 @@ impl FilesystemVolume for MemoryVolume {
         };
 
         let offset = offset as usize;
+        let grow = offset.saturating_add(src.len()).saturating_sub(data.len());
+        let data = Self::editable(data, grow)?;
         if data.len() < offset {
             data.resize(offset, 0);
         }
@@ -1580,7 +1652,8 @@ impl FilesystemVolume for MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
-        data.resize(size as usize, 0);
+        let grow = (size as usize).saturating_sub(data.len());
+        Self::editable(data, grow)?.resize(size as usize, 0);
         Self::update_file_blocks(node, block_size);
         Ok(())
     }
@@ -1633,9 +1706,6 @@ impl FilesystemVolume for MemoryVolume {
         let old_parent_inode = self.inode_for_handle(old_parent.0)?;
         let new_parent_inode = self.inode_for_handle(new_parent.0)?;
         let moved_inode = self.lookup_child(old_parent_inode, old_name)?.ok_or(FsError::NotFound)?;
-        if self.lookup_child(new_parent_inode, new_name)?.is_some() {
-            return Err(FsError::AlreadyExists);
-        }
         // Denied moves must fail before detaching the original.
         self.session_access(old_parent_inode, true)?;
         self.session_access(new_parent_inode, true)?;
@@ -1652,6 +1722,9 @@ impl FilesystemVolume for MemoryVolume {
             }
         }
 
+        if self.lookup_child(new_parent_inode, new_name)?.is_some() {
+            return Err(FsError::AlreadyExists);
+        }
         {
             let old_parent_node = self.node_mut(old_parent_inode)?;
             let MemoryNodeData::Directory(children) = &mut old_parent_node.data else {
@@ -1853,6 +1926,60 @@ fn checksum_name(name: &str) -> u32 {
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn package_staging_shares_bytes_but_preserves_independent_versions_and_quotas() {
+        // 16 reserved blocks, one root block and three free data blocks.
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        let data = Arc::new(vec![15; 512]);
+        fs.install_version("/delivery", data.clone()).unwrap();
+        fs.install_version("/installed", fs.file_version("/delivery").unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&data, &fs.file_version("/installed").unwrap()));
+        let dest = fs.resolve_regular_file("/installed").unwrap();
+        fs.write_regular_file(dest, 0, b"!").unwrap();
+        assert_eq!(fs.file_version("/installed").unwrap()[0], b'!');
+        assert_eq!(fs.file_version("/delivery").unwrap()[0], 15);
+        assert_eq!(fs.install_version("/installed", Arc::new(vec![0; 1536])), Err(FsError::NoSpace));
+        assert_eq!(fs.file_version("/installed").unwrap()[0], b'!');
+        fs.remove_path("/delivery").unwrap();
+        assert_eq!(data[0], 15);
+    }
+
+    #[test]
+    fn rename_rejects_self_and_descendants_through_aliases_before_detaching() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 128,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/tree/child").unwrap();
+        fs.create_symlink_path("/alias", "/tree/child").unwrap();
+        for destination in ["/tree/self", "/tree/child/tree", "/alias/tree"] {
+            assert_eq!(fs.rename_path("/tree", destination), Err(FsError::InvalidPath));
+            assert!(fs.stat_path("/tree/child").is_ok());
+        }
+        fs.rename_path("/tree", "/new").unwrap();
+        assert!(fs.stat_path("/new/child").is_ok());
+    }
+
+    #[test]
+    fn revision_tracks_in_place_saves_renames_and_deletes_but_not_reads() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 128,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/design", b"old").unwrap();
+        let before = fs.revision();
+        let first = fs.stat_path("/design").unwrap();
+        assert_eq!(fs.read_file_path("/design").unwrap(), b"old");
+        assert_eq!(before, fs.revision());
+        fs.replace_file_path("/design", b"new").unwrap();
+        let saved = fs.stat_path("/design").unwrap();
+        assert_eq!(first.inode, saved.inode);
+        assert_ne!(first.generation, saved.generation);
+        fs.rename_path("/design", "/other").unwrap();
+        assert_ne!(saved.generation, fs.revision());
+        let renamed = fs.revision();
+        fs.remove_path("/other").unwrap();
+        assert_ne!(renamed, fs.revision());
+    }
 
     #[test]
     fn list_path_uses_inode_namespace_not_handle_namespace() {

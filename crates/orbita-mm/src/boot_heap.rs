@@ -30,9 +30,92 @@ pub fn try_boot_heap<T>(mut allocate: impl FnMut(usize) -> Option<T>) -> Option<
         .find_map(|pages| allocate(pages).map(|allocation| (allocation, pages)))
 }
 
+/// Leave at least two GiB of reported RAM for desktop applications before
+/// trying a larger contiguous heap for files, the compositor and drivers.
+/// Low-memory or fragmented machines retain the original boot fallback.
+pub fn try_desktop_boot_heap<T>(
+    available_pages: u64,
+    mut allocate: impl FnMut(usize) -> Option<T>,
+) -> Option<(T, usize)> {
+    const PER_MIB: usize = MIB / PAGE_SIZE;
+    for size in [512, 448] {
+        let pages = size * PER_MIB;
+        if available_pages >= (pages + 2048 * PER_MIB) as u64
+            && let Some(allocation) = allocate(pages)
+        {
+            return Some((allocation, pages));
+        }
+    }
+    try_boot_heap(allocate)
+}
+
+/// Prefer a larger heap for Live profiles only when UEFI reports enough
+/// available pages. Keep spare frames for ring-3 programs and page tables.
+/// Fragmented memory still uses the normal 256 MiB / 128 MiB fallback.
+pub fn try_live_boot_heap<T>(
+    available_pages: u64,
+    mut allocate: impl FnMut(usize) -> Option<T>,
+) -> Option<(T, usize)> {
+    const PER_MIB: usize = MIB / PAGE_SIZE;
+    for (size, spare) in [(512, 1024), (384, 300), (320, 300)] {
+        let pages = size * PER_MIB;
+        if available_pages >= (pages + spare * PER_MIB) as u64
+            && let Some(allocation) = allocate(pages)
+        {
+            return Some((allocation, pages));
+        }
+    }
+    try_boot_heap(allocate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_only_uses_larger_regions_with_a_two_gib_reserve() {
+        let pages = MIB / PAGE_SIZE;
+        for (free, expected) in [(0, 256), (2495, 256), (2496, 448), (2559, 448), (2560, 512)] {
+            let allocation = try_desktop_boot_heap((free * pages) as u64, Some);
+            assert_eq!(allocation, Some((expected * pages, expected * pages)));
+        }
+        let mut attempts = [0; 4];
+        let mut cursor = 0;
+        let fallback = try_desktop_boot_heap(u64::MAX, |n| {
+            attempts[cursor] = n / pages;
+            cursor += 1;
+            (n == FALLBACK_PAGES).then_some(true)
+        });
+        assert_eq!(fallback, Some((true, FALLBACK_PAGES)));
+        assert_eq!(attempts, [512, 448, 256, 128]);
+        assert!(try_desktop_boot_heap(u64::MAX, |_| None::<()>).is_none());
+    }
+
+    #[test]
+    fn live_reserves_process_frames_and_accepts_fragmented_low_memory() {
+        let pages = MIB / PAGE_SIZE;
+        for (free, expected) in [
+            (0, 256),
+            (619, 256),
+            (620, 320),
+            (683, 320),
+            (684, 384),
+            (1535, 384),
+            (1536, 512),
+        ] {
+            assert_eq!(
+                try_live_boot_heap((free * pages) as u64, Some),
+                Some((expected * pages, expected * pages))
+            );
+        }
+        let mut calls = 0;
+        let r = try_live_boot_heap(u64::MAX, |n| {
+            calls += 1;
+            (n == FALLBACK_PAGES).then_some(1)
+        });
+        assert_eq!(r, Some((1, FALLBACK_PAGES)));
+        assert_eq!(calls, 5);
+    }
 
     #[test]
     fn uses_preferred_size_when_available() {

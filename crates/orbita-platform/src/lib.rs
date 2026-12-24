@@ -14,7 +14,10 @@ static SERIAL: Mutex<SerialPort> = Mutex::new(SerialPort::com1());
 
 /// Initialize the COM1 serial console (first thing the kernel does).
 pub fn init_early_console() {
-    SERIAL.lock().init();
+    let mut serial = SERIAL.lock();
+    serial.init();
+    let limit = serial.tx_limit();
+    serial.write_line_fmt(format_args!("Orbita OS: COM1 tx_batch={limit}"));
 }
 
 /// Poll the local serial console without waiting. A UART error indicates
@@ -45,10 +48,7 @@ pub fn log_fmt(args: core::fmt::Arguments<'_>) {
 
 /// Write formatted output followed by CRLF.
 pub fn log_line_fmt(args: core::fmt::Arguments<'_>) {
-    let mut serial = SERIAL.lock();
-    let _ = serial.write_fmt(args);
-    serial.write_byte(b'\r');
-    serial.write_byte(b'\n');
+    SERIAL.lock().write_line_fmt(args);
 }
 
 /// Halt the CPU forever (terminal failure path).

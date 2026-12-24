@@ -311,7 +311,7 @@ impl PciInventory {
     }
 }
 
-fn read_device(address: PciAddress) -> Option<PciDevice> {
+pub(crate) fn read_device(address: PciAddress) -> Option<PciDevice> {
     let vendor_device = read_config_u32(address, 0x00);
     let vendor_id = (vendor_device & 0xFFFF) as u16;
     if vendor_id == 0xFFFF {
@@ -511,12 +511,27 @@ fn detect_virtio_transport(
         return None;
     }
 
-    if (0x1000..=0x103F).contains(&device_id) {
-        Some(VirtioTransport::Modern)
-    } else if (0x100..=0x13F).contains(&device_id) || has_vendor_cap {
-        Some(VirtioTransport::Legacy)
-    } else {
-        Some(VirtioTransport::Legacy)
+    match device_id {
+        0x1040..=0x107f => Some(VirtioTransport::Modern),
+        0x1000..=0x103f if has_vendor_cap => Some(VirtioTransport::Modern),
+        0x1000..=0x103f => Some(VirtioTransport::Legacy),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn distinguish_modern_transitional_and_legacy_ethernet_ids() {
+        let transport = |id, cap| detect_virtio_transport(0x1af4, id, cap);
+        assert_eq!(transport(0x1041, true), Some(VirtioTransport::Modern));
+        assert_eq!(transport(0x1041, false), Some(VirtioTransport::Modern));
+        assert_eq!(transport(0x1000, true), Some(VirtioTransport::Modern));
+        assert_eq!(transport(0x1000, false), Some(VirtioTransport::Legacy));
+        assert_eq!(transport(0x1100, true), None);
+        assert_eq!(detect_virtio_transport(0x8086, 0x1041, true), None);
     }
 }
 

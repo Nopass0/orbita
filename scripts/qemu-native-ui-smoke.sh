@@ -23,7 +23,7 @@ done
 [[ -x "$qemu" ]] || { echo "QEMU is not executable: $qemu" >&2; exit 2; }
 
 case "$app" in
-  calculator|about|monitor|files|settings|images) ;;
+  calculator|about|monitor|files|settings|images|parallel|persistence|smp|measure|load|media-ui|workspaces|browser) ;;
   *) echo "Unsupported native app: $app" >&2; exit 2 ;;
 esac
 
@@ -58,7 +58,20 @@ common=(
   -display none -serial "file:$out/serial.log" -no-reboot
 )
 
-if [[ "$app" == calculator ]]; then
+if [[ "$app" == parallel || "$app" == persistence || "$app" == smp || "$app" == measure || "$app" == load ]]; then
+  flags=()
+  if [[ "$app" == persistence ]]; then flags+=(--persistence); fi
+  if [[ "$app" == smp ]]; then flags+=(--smp); fi
+  if [[ "$app" == measure ]]; then flags+=(--measure); fi
+  if [[ "$app" == load ]]; then flags+=(--load); fi
+  timeout 300 python3 "$repo/scripts/qemu-parallel-ui.py" \
+    "${flags[@]}" --serial "$out/serial.log" --output "$out" --qemu "$qemu" "${common[@]}"
+elif [[ "$app" == media-ui || "$app" == workspaces || "$app" == browser ]]; then
+  flags=()
+  if [[ "$app" == media-ui ]]; then flags+=(--audio); fi
+  timeout 300 python3 "$repo/scripts/qemu-$app.py" \
+    "${flags[@]}" --serial "$out/serial.log" --output "$out" --qemu "$qemu" "${common[@]}"
+elif [[ "$app" == calculator ]]; then
   timeout 300 python3 "$repo/scripts/qemu-native-calculator.py" \
     --serial "$out/serial.log" --output "$out" --timeout 180 --qemu "$qemu" "${common[@]}"
 else

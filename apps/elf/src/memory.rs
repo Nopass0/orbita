@@ -1,0 +1,728 @@
+//! Sparse guest mappings. Reservations have no physical cost. Commit at
+//! most 2 MiB at a time and roll back an incomplete multi-chunk allocation.
+//! Host tests use ordinary owned bytes, never a host virtual-memory syscall.
+#[cfg(target_os = "orbita")]
+use orbita_sdk::context;
+use orbita_sdk::context::{
+    COMMIT, FIXED_BASE, FIXED_END, HIGH, MAP_BASE, MAP_CHUNK, PROTECT, RELEASE,
+};
+
+pub const PAGE: u64 = 4096;
+pub const fn down(v: u64) -> u64 {
+    v & !(PAGE - 1)
+}
+pub fn up(v: u64) -> Option<u64> {
+    v.checked_add(PAGE - 1).map(down)
+}
+pub type Result<T> = std::result::Result<T, i32>;
+const EINVAL: i32 = 22;
+const EFAULT: i32 = 14;
+const ENOMEM: i32 = 12;
+
+mod shared;
+
+#[cfg(not(target_os = "orbita"))]
+type HostPage = std::rc::Rc<std::cell::RefCell<Box<[u8; 4096]>>>;
+
+#[derive(Clone, Copy, Debug)]
+struct Area {
+    lo: u64,
+    hi: u64,
+    prot: u32,
+    backed: bool,
+    anonymous: bool,
+    shared: Option<shared::Shared>,
+}
+
+impl Area {
+    fn adjacent(self, next: Area) -> bool {
+        self.hi == next.lo
+            && self.prot == next.prot
+            && self.backed == next.backed
+            && self.anonymous == next.anonymous
+            && self.shared == next.shared
+    }
+}
+
+#[derive(Default)]
+pub struct Memory {
+    // Zero denotes the active sparse window. Inactive spaces own a slot:
+    // their drop path must never issue unmap against the current addresses.
+    parked: u32,
+    areas: Vec<Area>,
+    // Every byte from MAP_BASE + PAGE up to this hint is occupied.
+    // Keep the first hole even when a large or aligned request skips it.
+    prefix_end: u64,
+    #[cfg(not(target_os = "orbita"))]
+    pages: std::collections::BTreeMap<u64, HostPage>,
+    #[cfg(test)]
+    budget: Option<usize>,
+}
+
+fn extent(at: u64, len: u64) -> Result<u64> {
+    if len == 0 || at % PAGE != 0 || at < FIXED_BASE {
+        return Err(EINVAL);
+    }
+    at.checked_add(up(len).ok_or(ENOMEM)?)
+        .filter(|e| (*e <= HIGH && at >= MAP_BASE) || *e <= FIXED_END)
+        .ok_or(ENOMEM)
+}
+
+impl Memory {
+    pub(super) fn slot(&self) -> u32 {
+        self.parked
+    }
+
+    pub(super) fn empty_slot(slot: u32) -> Result<Self> {
+        if !(1..=orbita_sdk::context::PARKED_SPACES as u32).contains(&slot) {
+            return Err(EINVAL);
+        }
+        let mut space = Self::default();
+        space.parked = slot;
+        Ok(space)
+    }
+
+    pub(super) fn fork(&self, slot: u32) -> Result<Self> {
+        if self.parked != 0 {
+            return Err(95);
+        }
+        let mut child = Self::empty_slot(slot)?;
+        child.areas = self.areas.clone();
+        child.prefix_end = self.prefix_end;
+        #[cfg(target_os = "orbita")]
+        for area in self.areas.iter().filter(|a| a.backed) {
+            let mut at = area.lo;
+            while at < area.hi {
+                let len = (area.hi - at).min(MAP_CHUNK);
+                if !context::copy_range(slot, at, len) {
+                    return Err(ENOMEM);
+                }
+                // SAFETY: this runtime holds the stopped active space and
+                // the fresh child slot, with no Rust borrows in either.
+                if area.shared.is_some() && !unsafe { context::alias_range(slot, at, at, len) } {
+                    return Err(ENOMEM);
+                }
+                at += len;
+            }
+        }
+        #[cfg(not(target_os = "orbita"))]
+        {
+            for (&at, bytes) in &self.pages {
+                let page = if self.areas[self.first(at)].shared.is_some() {
+                    bytes.clone()
+                } else {
+                    std::rc::Rc::new(std::cell::RefCell::new(bytes.borrow().clone()))
+                };
+                child.pages.insert(at, page);
+            }
+        }
+        Ok(child)
+    }
+
+    pub(super) fn exchange(&mut self, other: &mut Self) -> Result<()> {
+        let slot = other.parked;
+        if self.parked != 0 || slot == 0 {
+            return Err(95);
+        }
+        #[cfg(target_os = "orbita")]
+        // SAFETY: sparse addresses are integers outside copy_in/out. Both
+        // guests have stopped, and all Rust allocations are in the ABI heap.
+        if !unsafe { context::exchange(slot) } {
+            return Err(ENOMEM);
+        }
+        std::mem::swap(self, other);
+        self.parked = 0;
+        other.parked = slot;
+        Ok(())
+    }
+
+    fn first(&self, at: u64) -> usize {
+        self.areas.partition_point(|a| a.hi <= at)
+    }
+
+    fn checked(&self, at: u64, len: u64, needed: u32) -> Result<u64> {
+        let end = at.checked_add(len).ok_or(EFAULT)?;
+        if end > HIGH || at < FIXED_BASE || (at < MAP_BASE && end > FIXED_END) {
+            return Err(EFAULT);
+        }
+        let mut cursor = at;
+        for a in &self.areas[self.first(at)..] {
+            if cursor >= end {
+                break;
+            }
+            if a.lo > cursor || (needed != 0 && a.prot == 0) || (needed & 2 != 0 && a.prot & 2 == 0)
+            {
+                return Err(EFAULT);
+            }
+            cursor = a.hi;
+        }
+        (cursor >= end).then_some(end).ok_or(EFAULT)
+    }
+
+    fn split(&mut self, at: u64) -> usize {
+        let i = self.first(at);
+        if let Some(&area) = self.areas.get(i) {
+            if area.lo < at {
+                self.areas[i].hi = at;
+                self.areas.insert(i + 1, Area { lo: at, ..area });
+                return i + 1;
+            }
+        }
+        i
+    }
+    // Only the modified interval and its two boundaries can have become
+    // mergeable. A JIT changes one page at a time in a large address space.
+    fn merge(&mut self, first: usize, last: usize) {
+        let mut dest = first.saturating_sub(1);
+        let end = (last + 1).min(self.areas.len());
+        for i in dest + 1..end {
+            let next = self.areas[i];
+            if self.areas[dest].adjacent(next) {
+                self.areas[dest].hi = next.hi;
+            } else {
+                dest += 1;
+                if dest != i {
+                    self.areas[dest] = next;
+                }
+            }
+        }
+        if dest + 1 < end {
+            self.areas.drain(dest + 1..end);
+        }
+    }
+
+    // Write access to raw pages is confined to this module. A mapping is
+    // never accessed while its user code is running on a CPU.
+    fn change(&mut self, op: u64, lo: u64, hi: u64, prot: u32) -> Result<()> {
+        let mut cursor = lo;
+        while cursor < hi {
+            let n = (hi - cursor).min(MAP_CHUNK);
+            #[cfg(target_os = "orbita")]
+            // SAFETY: bounded, page-aligned, checked against our own VMAs.
+            let ok = unsafe { context::pages(op, cursor, n, prot) };
+            #[cfg(not(target_os = "orbita"))]
+            let ok = self.simulate(op, cursor, n, prot);
+            if !ok {
+                if op == COMMIT && cursor != lo {
+                    self.change(RELEASE, lo, cursor, 0)?
+                }
+                return Err(ENOMEM);
+            }
+            cursor += n;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "orbita"))]
+    fn simulate(&mut self, op: u64, start: u64, n: u64, _prot: u32) -> bool {
+        #[cfg(test)]
+        if op == COMMIT
+            && self
+                .budget
+                .is_some_and(|b| b < self.pages.len() + n as usize / 4096)
+        {
+            return false;
+        }
+        for at in (start..start + n).step_by(4096) {
+            match op {
+                COMMIT => {
+                    let page = std::rc::Rc::new(std::cell::RefCell::new(Box::new([0; 4096])));
+                    assert!(self.pages.insert(at, page).is_none());
+                }
+                RELEASE => {
+                    self.pages.remove(&at);
+                }
+                PROTECT => assert!(self.pages.contains_key(&at)),
+                _ => unreachable!(),
+            }
+        }
+        true
+    }
+
+    pub fn map(&mut self, at: u64, len: u64, prot: u32) -> Result<u64> {
+        let end = extent(at, len)?;
+        let index = self.first(at);
+        if prot > 7 {
+            return Err(EINVAL);
+        }
+        if self.areas.get(index).is_some_and(|a| a.lo < end) {
+            return Err(17);
+        }
+        if prot != 0 {
+            self.change(COMMIT, at, end, prot)?
+        }
+        self.areas.insert(
+            index,
+            Area {
+                lo: at,
+                hi: end,
+                prot,
+                backed: prot != 0,
+                anonymous: false,
+                shared: None,
+            },
+        );
+        self.merge(index, index + 1);
+        Ok(at)
+    }
+
+    pub fn allocate(&mut self, len: u64, align: u64, prot: u32) -> Result<u64> {
+        if !align.is_power_of_two() || align < PAGE || align > HIGH - MAP_BASE {
+            return Err(EINVAL);
+        }
+        let align_up = |at: u64| (at + align - 1) & !(align - 1);
+        let base = MAP_BASE + PAGE;
+        let span = extent(base, len)? - base;
+        let mut prefix = self.prefix_end.max(base);
+        let mut first = self.first(prefix);
+        while let Some(a) = self.areas.get(first)
+            && a.lo <= prefix
+        {
+            prefix = a.hi;
+            first += 1;
+        }
+        self.prefix_end = prefix;
+        let mut cursor = align_up(prefix);
+        for a in &self.areas[first..] {
+            if a.hi <= cursor {
+                continue;
+            }
+            if a.lo.saturating_sub(cursor) >= span {
+                break;
+            }
+            cursor = align_up(a.hi);
+        }
+        self.map(cursor, len, prot)
+    }
+    pub fn release(&mut self, at: u64, len: u64) -> Result<()> {
+        let end = extent(at, len)?;
+        let first = self.split(at);
+        let last = self.split(end);
+        for i in first..last {
+            let a = self.areas[i];
+            if a.backed {
+                self.change(RELEASE, a.lo, a.hi, 0)?;
+            }
+        }
+        self.areas.drain(first..last);
+        if at >= MAP_BASE {
+            self.prefix_end = self.prefix_end.min(at);
+        }
+        Ok(())
+    }
+
+    /// Only anonymous private mmap allocations have zero-filled backing.
+    /// Never erase a loaded executable or replace a file mapping with zeros.
+    pub(super) fn anonymous(&mut self, at: u64, len: u64) -> Result<()> {
+        let end = extent(at, len)?;
+        self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        let first = self.split(at);
+        let last = self.split(end);
+        for area in &mut self.areas[first..last] {
+            area.anonymous = true;
+        }
+        self.merge(first, last);
+        Ok(())
+    }
+
+    /// MADV_DONTNEED on private allocator pages. Visible writable pages
+    /// must stay mapped because this ABI has no demand-fault handler.
+    /// Inaccessible reservations may release their backing immediately.
+    pub(super) fn discard(&mut self, at: u64, len: u64) -> Result<()> {
+        if self.parked != 0 || at % PAGE != 0 {
+            return Err(EINVAL);
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let end = extent(at, len)?;
+        self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        if self.areas[self.first(at)..]
+            .iter()
+            .take_while(|a| a.lo < end)
+            .any(|a| !a.anonymous || a.prot != 0 && a.prot & 2 == 0)
+        {
+            return Err(EINVAL);
+        }
+        let first = self.split(at);
+        let last = self.split(end);
+        for i in first..last {
+            let a = self.areas[i];
+            if !a.backed {
+                continue;
+            }
+            if a.prot == 0 {
+                self.change(RELEASE, a.lo, a.hi, 0)?;
+                self.areas[i].backed = false;
+                continue;
+            }
+            #[cfg(target_os = "orbita")]
+            // SAFETY: the range is a committed, writable, private guest
+            // mapping. All of its guest threads are stopped during this call.
+            unsafe {
+                core::ptr::write_bytes(a.lo as *mut u8, 0, (a.hi - a.lo) as usize);
+            }
+            #[cfg(not(target_os = "orbita"))]
+            for (_, bytes) in self.pages.range_mut(a.lo..a.hi) {
+                bytes.borrow_mut().fill(0);
+            }
+        }
+        self.merge(first, last);
+        Ok(())
+    }
+    pub fn protect(&mut self, at: u64, len: u64, prot: u32) -> Result<()> {
+        if prot > 7 {
+            return Err(EINVAL);
+        }
+        let end = extent(at, len)?;
+        if let Some(a) = self.areas.get(self.first(at))
+            && a.lo <= at
+            && a.hi >= end
+        {
+            if a.prot == prot {
+                return Ok(());
+            }
+        } else {
+            self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        }
+        if prot & 2 != 0
+            && self.areas[self.first(at)..]
+                .iter()
+                .take_while(|area| area.lo < end)
+                .any(|area| area.shared.is_some_and(|s| !s.writable))
+        {
+            return Err(13);
+        }
+        let first = self.split(at);
+        let last = self.split(end);
+        for i in first..last {
+            let a = self.areas[i];
+            if a.prot == prot {
+                continue;
+            }
+            if let Err(e) = self.change(if a.backed { PROTECT } else { COMMIT }, a.lo, a.hi, prot) {
+                for j in first..i {
+                    let old = self.areas[j];
+                    if old.prot != prot {
+                        self.change(
+                            if old.backed { PROTECT } else { RELEASE },
+                            old.lo,
+                            old.hi,
+                            old.prot,
+                        )?;
+                    }
+                }
+                self.merge(first, last);
+                return Err(e);
+            }
+        }
+        for a in &mut self.areas[first..last] {
+            a.prot = prot;
+            a.backed |= prot != 0;
+        }
+        self.merge(first, last);
+        Ok(())
+    }
+
+    pub fn readable(&self, at: u64, len: usize) -> Result<()> {
+        if len != 0 {
+            self.checked(at, len as u64, 1)?;
+        }
+        Ok(())
+    }
+    pub fn writable(&self, at: u64, len: usize) -> Result<()> {
+        if len != 0 {
+            self.checked(at, len as u64, 2)?;
+        }
+        Ok(())
+    }
+    pub fn copy_out(&self, at: u64, out: &mut [u8]) -> Result<()> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        self.readable(at, out.len())?;
+        #[cfg(target_os = "orbita")]
+        // SAFETY: all pages are committed and readable and disjoint from
+        // Rust allocations. The guest is stopped while servicing this call.
+        unsafe {
+            core::ptr::copy_nonoverlapping(at as *const u8, out.as_mut_ptr(), out.len())
+        };
+        #[cfg(not(target_os = "orbita"))]
+        {
+            let mut n = 0;
+            while n < out.len() {
+                let base = at + n as u64;
+                let i = (base % PAGE) as usize;
+                let count = (out.len() - n).min(4096 - i);
+                out[n..n + count].copy_from_slice(&self.pages[&down(base)].borrow()[i..i + count]);
+                n += count;
+            }
+        }
+        Ok(())
+    }
+    pub fn read(&self, at: u64, len: usize) -> Result<Vec<u8>> {
+        self.readable(at, len)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+        bytes.resize(len, 0);
+        self.copy_out(at, &mut bytes)?;
+        Ok(bytes)
+    }
+    pub fn write(&mut self, at: u64, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.writable(at, bytes.len())?;
+        #[cfg(target_os = "orbita")]
+        // SAFETY: destination lies in committed writable guest pages only.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len())
+        };
+        #[cfg(not(target_os = "orbita"))]
+        {
+            let mut n = 0;
+            while n < bytes.len() {
+                let base = at + n as u64;
+                let i = (base % PAGE) as usize;
+                let count = (bytes.len() - n).min(4096 - i);
+                self.pages[&down(base)].borrow_mut()[i..i + count]
+                    .copy_from_slice(&bytes[n..n + count]);
+                n += count;
+            }
+        }
+        Ok(())
+    }
+    pub fn word(&self, at: u64) -> Result<u64> {
+        let mut b = [0; 8];
+        self.copy_out(at, &mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+    pub fn put(&mut self, at: u64, val: u64) -> Result<()> {
+        self.write(at, &val.to_le_bytes())
+    }
+    pub fn string(&self, at: u64) -> Result<String> {
+        self.read_c_string(at, 4096, 36)
+    }
+
+    /// Read one NUL-terminated argument without changing the path limit.
+    /// The terminator consumes one byte of both per-string and total budgets.
+    pub(crate) fn argument(&self, at: u64, remaining: usize) -> Result<String> {
+        self.read_c_string(at, remaining.min(crate::stack::MAX_ARG_STRING), 7)
+    }
+
+    fn read_c_string(&self, at: u64, limit: usize, too_long: i32) -> Result<String> {
+        let mut s = Vec::new();
+        while s.len() < limit {
+            let addr = at.checked_add(s.len() as u64).ok_or(EFAULT)?;
+            let mut bytes = [0; 128];
+            let n = bytes
+                .len()
+                .min((PAGE - addr % PAGE) as usize)
+                .min(limit - s.len());
+            self.copy_out(addr, &mut bytes[..n])?;
+            if let Some(i) = bytes[..n].iter().position(|&b| b == 0) {
+                s.extend_from_slice(&bytes[..i]);
+                return String::from_utf8(s).map_err(|_| EINVAL);
+            }
+            s.extend_from_slice(&bytes[..n]);
+        }
+        Err(too_long)
+    }
+}
+impl Drop for Memory {
+    fn drop(&mut self) {
+        if self.parked != 0 {
+            #[cfg(target_os = "orbita")]
+            let _ = context::discard(self.parked);
+            return;
+        }
+        while let Some(a) = self.areas.pop() {
+            if a.backed {
+                let _ = self.change(RELEASE, a.lo, a.hi, 0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canonical(m: &Memory) {
+        assert!(m.areas.iter().all(|a| a.lo < a.hi));
+        for pair in m.areas.windows(2) {
+            assert!(pair[0].hi <= pair[1].lo);
+            assert!(!pair[0].adjacent(pair[1]));
+        }
+    }
+
+    #[test]
+    fn first_fit_retains_small_holes_across_alignment_fork_and_release() {
+        let mut m = Memory::default();
+        let p = MAP_BASE + PAGE;
+        m.map(FIXED_BASE, PAGE, 0).unwrap();
+        m.map(p + PAGE, 8 * PAGE, 0).unwrap();
+        assert_eq!(m.allocate(2 * PAGE, PAGE, 0), Ok(p + 9 * PAGE));
+        assert_eq!(m.allocate(1, 16 * PAGE, 0), Ok(MAP_BASE + 16 * PAGE));
+        assert_eq!(m.allocate(PAGE, PAGE, 0), Ok(p));
+        assert_eq!(m.allocate(PAGE, PAGE, 0), Ok(p + 11 * PAGE));
+        let mut child = m.fork(1).unwrap();
+        m.release(p + 2 * PAGE, 2 * PAGE).unwrap();
+        m.exchange(&mut child).unwrap();
+        assert_eq!(m.allocate(PAGE, PAGE, 0), Ok(p + 12 * PAGE));
+        m.exchange(&mut child).unwrap();
+        assert_eq!(m.allocate(PAGE + 1, PAGE, 0), Ok(p + 2 * PAGE));
+        canonical(&m);
+    }
+
+    #[test]
+    fn local_merging_respects_backing_and_file_boundaries_after_jit_writes() {
+        let mut m = Memory::default();
+        let p = m.allocate(256 * PAGE, PAGE, 3).unwrap();
+        m.anonymous(p + 16 * PAGE, 224 * PAGE).unwrap();
+        for i in (0..256).step_by(2) {
+            m.protect(p + i * PAGE, PAGE, 5).unwrap();
+        }
+        assert_eq!(m.areas.len(), 256);
+        for i in (0..256).step_by(4) {
+            let at = p + i * PAGE;
+            m.protect(at, 4 * PAGE, 3).unwrap();
+            m.protect(at + PAGE, PAGE, 3).unwrap();
+            canonical(&m);
+        }
+        assert_eq!(m.areas.len(), 3);
+        m.protect(p + 17 * PAGE, 3 * PAGE, 0).unwrap();
+        m.discard(p + 18 * PAGE, PAGE).unwrap();
+        canonical(&m);
+        assert_eq!(m.areas.len(), 7);
+        m.protect(p, 256 * PAGE, 3).unwrap();
+        canonical(&m);
+        assert_eq!(m.areas.len(), 3);
+        assert_eq!(m.pages.len(), 256);
+        assert_eq!(m.discard(p, 17 * PAGE), Err(EINVAL));
+    }
+
+    #[test]
+    fn allocation_hint_matches_full_first_fit_during_mixed_maps() {
+        let mut m = Memory::default();
+        let mut seed = 0x9186_3b2du32;
+        let p = MAP_BASE + PAGE;
+        for _ in 0..2048 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let at = p + u64::from(seed >> 22) * PAGE;
+            let span = PAGE * (1 + u64::from(seed >> 12 & 7));
+            let align = PAGE << (seed >> 10 & 3);
+            match seed >> 7 & 3 {
+                0 => {
+                    let _ = m.map(at, span, 0);
+                }
+                1 => m.release(at, span).unwrap(),
+                2 => {
+                    let _ = m.protect(at, span, 0);
+                }
+                _ => {
+                    let mut candidate = p.next_multiple_of(align);
+                    for a in &m.areas {
+                        if candidate + span <= a.lo {
+                            break;
+                        }
+                        candidate = candidate.max(a.hi.next_multiple_of(align));
+                    }
+                    assert_eq!(m.allocate(span - 1, align, 0), Ok(candidate));
+                }
+            }
+            canonical(&m);
+        }
+    }
+
+    #[test]
+    fn reserve_4g_without_using_ram_and_commit_around_a_boundary() {
+        let mut m = Memory::default();
+        let a = m.allocate(1 << 32, 1 << 32, 0).unwrap();
+        assert_eq!(a % (1 << 32), 0);
+        assert!(m.pages.is_empty());
+        let p = a + (1 << 31);
+        m.protect(p - PAGE, 2 * PAGE, 3).unwrap();
+        assert_eq!(m.pages.len(), 2);
+        m.put(p - 2, 0x1234_5678).unwrap();
+        assert_eq!(m.word(p - 2), Ok(0x1234_5678));
+        m.protect(p, PAGE, 0).unwrap();
+        assert!(m.word(p - 2).is_err());
+        m.protect(p, PAGE, 1).unwrap();
+        assert_eq!(m.word(p - 2), Ok(0x1234_5678));
+        assert!(m.put(p - 2, 1).is_err());
+        m.release(a, 1 << 32).unwrap();
+        assert!(m.pages.is_empty());
+    }
+    #[test]
+    fn rollback_short_commit_and_split_without_destroying_other_data() {
+        let mut m = Memory::default();
+        let a = m.allocate(3 * MAP_CHUNK, PAGE, 0).unwrap();
+        m.protect(a, 4096, 3).unwrap();
+        m.write(a, b"x\0").unwrap();
+        m.budget = Some(514);
+        assert_eq!(m.protect(a, 3 * MAP_CHUNK, 1), Err(ENOMEM));
+        assert_eq!(m.pages.len(), 1);
+        m.write(a, b"y").unwrap();
+        assert_eq!(m.string(a).unwrap(), "y");
+        assert_eq!(m.read(a + 4096, 1), Err(EFAULT));
+        assert!(m.map(a, PAGE, 1).is_err());
+        m.release(a + PAGE, PAGE).unwrap();
+        assert!(m.protect(a, PAGE * 3, 5).is_err());
+        m.map(a + PAGE, PAGE, 3).unwrap();
+        m.write(a + PAGE * 2 - 2, b"z\0").unwrap();
+        assert_eq!(m.string(a + PAGE * 2 - 2).unwrap(), "z");
+        assert_eq!(m.areas.len(), 2);
+    }
+    #[test]
+    fn fork_exchanges_only_committed_pages_and_does_not_unmap_the_parent() {
+        let mut live = Memory::default();
+        let base = live.allocate(1 << 30, PAGE, 0).unwrap();
+        live.protect(base, PAGE, 3).unwrap();
+        live.put(base, 42).unwrap();
+        let mut child = live.fork(1).unwrap();
+        assert_eq!(child.pages.len(), 1);
+        assert_eq!(child.slot(), 1);
+        assert!(child.fork(2).is_err());
+        live.exchange(&mut child).unwrap();
+        assert_eq!(live.word(base), Ok(42));
+        live.put(base, 17).unwrap();
+        live.exchange(&mut child).unwrap();
+        drop(child);
+        assert_eq!(live.word(base), Ok(42));
+        assert!(live.fork(0).is_err() && live.fork(8).is_err());
+    }
+
+    #[test]
+    fn private_discard_resets_only_selected_pages_and_preserves_reservations() {
+        let mut m = Memory::default();
+        let p = m.allocate(PAGE * 4, PAGE, 3).unwrap();
+        assert_eq!(m.discard(p, 1), Err(EINVAL));
+        m.anonymous(p, PAGE * 3).unwrap();
+        for i in 0..4 {
+            m.put(p + PAGE * i, 42).unwrap();
+        }
+        assert_eq!(m.discard(p + 1, 1), Err(EINVAL));
+        assert_eq!(m.discard(p + PAGE * 2, PAGE * 2), Err(EINVAL));
+        assert_eq!(m.word(p + PAGE * 2), Ok(42));
+        m.protect(p + PAGE * 2, PAGE, 0).unwrap();
+        m.discard(p + PAGE, PAGE + 1).unwrap();
+        assert_eq!(m.pages.len(), 3);
+        assert_eq!(m.word(p + PAGE * 2), Err(EFAULT));
+        m.protect(p + PAGE * 2, PAGE, 3).unwrap();
+        for (index, expected) in [42u64, 0, 0, 42].into_iter().enumerate() {
+            assert_eq!(m.word(p + PAGE * index as u64), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn no_wraparound_or_empty_maps() {
+        let mut m = Memory::default();
+        assert!(m.map(0, PAGE, 3).is_err());
+        assert!(m.allocate(u64::MAX, PAGE, 0).is_err());
+        assert!(m.map(HIGH - PAGE, PAGE + 1, 3).is_err());
+        assert!(m.map(MAP_BASE, 0, 1).is_err());
+        assert!(m.map(MAP_BASE, 1, 8).is_err());
+        assert!(m.word(u64::MAX - 3).is_err());
+        assert!(m.write(0, b"").is_ok());
+    }
+}

@@ -127,14 +127,14 @@ mod tests {
         ] {
             let png = icon(depth, 3, 1, &[255, 0, 0, 0, 255, 170], &[0, 128], data);
             let tile = BitmapWallpaper::icon(&png).unwrap();
-            assert_eq!(tile.pixels, [0, 0x80008055, 0]);
+            assert_eq!(tile.pixels.as_slice(), [0, 0x80008055, 0]);
             assert!(BitmapWallpaper::decode_png(&png).is_err());
         }
         // Up depends on the previous packed row. Palette entries outside
         // the tRNS array remain opaque, as required for PNG.
         let png = icon(8, 2, 2, &[255, 0, 0, 1, 2, 3], &[0], &[0, 1, 0, 2, 255, 1]);
         assert_eq!(
-            BitmapWallpaper::icon(&png).unwrap().pixels,
+            BitmapWallpaper::icon(&png).unwrap().pixels.as_slice(),
             [0xff010203, 0, 0, 0xff010203]
         );
     }

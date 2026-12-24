@@ -4,7 +4,7 @@
 //!
 //! ```mermaid
 //! flowchart TD
-//!     N[сеть: DHCP, e1000, TCP-эхо] --> I
+//!     N[сеть: DHCP, Ethernet, TCP-эхо] --> I
 //!     I[ввод: PS/2 клавиатура + virtio-tablet] --> F[Desktop::frame]
 //!     F --> R{virtio-gpu с virgl?}
 //!     R -->|да| G[GpuRenderer: TGSI-шейдеры через OpenGL хоста]
@@ -53,7 +53,9 @@ mod thumbnails;
 mod accounts;
 mod playback;
 mod devices;
+pub(crate) use raster::log_desktop;
 use orbita_ui::gfx::soft::SoftRenderer;
+use orbita_ui::gfx::timing::{FrameStamp, FrameTimings};
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
 use orbita_ui::input::session_layouts::SessionLayouts;
 use orbita_ui::input::layout_shortcut::LayoutPreference;
@@ -79,7 +81,7 @@ pub(crate) struct KernelRefs {
     pub env: *mut ShellEnvironment,
     pub procs: *mut Option<ProcessEngine>,
     pub net: *mut NetworkStack,
-    pub nic: *mut Option<orbita_hw::E1000>,
+    pub nic: *mut Option<orbita_hw::network::NetworkDevice>,
     pub disk: *mut Option<(OrbitaDiskFs, AhciSectorDisk, String)>,
 }
 
@@ -89,7 +91,6 @@ struct KernelPort {
     debug_usb: Option<orbita_hw::xhci_debug::SerialPort>,
     next_report: u64,
     k: KernelRefs,
-    clock: orbita_ui::system::DisplayClock,
     runtime: ShellRuntime,
     info: SysInfo,
     // Only the render loop can publish a successfully initialized backend.
@@ -112,6 +113,26 @@ impl ShellOutput for Collect {
     fn clear(&mut self) {
         self.lines.clear();
         self.clear = true;
+    }
+}
+
+impl KernelPort {
+    fn execute_shell(&mut self, line: &str, preferences: Option<&mut orbita_ui::shell::Settings>) -> ExecOutput {
+        let mut out = Collect { lines: Vec::new(), clear: false };
+        // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
+        let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
+        let mut host = unsafe {
+            KernelShellHost {
+                preferences,
+                background: Some(false),
+                process_engine: &mut *self.k.procs,
+                net_stack: &mut *self.k.net,
+                live_nic: &mut *self.k.nic,
+                system_disk: (*self.k.disk).as_mut().map(|(fs, disk, _)| (fs, disk)),
+            }
+        };
+        self.runtime.execute_line(env, fs, &mut out, &mut host, line);
+        ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
     }
 }
 
@@ -220,6 +241,29 @@ impl SystemPort for KernelPort {
         self.devices.submit(ms, action)
     }
 
+    fn start_window(&mut self, name: &str, arg: Option<&str>, reserved: u64) -> Option<Result<u32, String>> {
+        // Take literal arguments to the loader. A path containing spaces or
+        // shell punctuation must never be evaluated as a command line.
+        Some((|| {
+            if !matches!(name, "terminal" | "editor" | "explorer" | "preferences" | "browser"
+                | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video") {
+                return Err(String::from("Unknown window package"));
+            }
+            let ext = if cfg!(feature = "live-usb") { "orbexec" } else { "orbpkg" };
+            let path = format!("/apps/{name}.{ext}");
+            // SAFETY: window launches occur in desktop.frame on the BSP, outside
+            // of the ABI and with no other live RAM volume borrow.
+            let raw = unsafe { (&mut *self.k.fs).read_file_path(&path) }.map_err(|_| format!("Missing {path}"))?;
+            let binary = orbita_process::OrbExec::parse(&raw).map_err(|_| format!("Invalid {path}"))?;
+            if binary.name() != name { return Err(format!("Wrong package in {path}")); }
+            let env = unsafe { &*self.k.env };
+            let launch = orbita_process::startup::Startup::new(name, arg.into_iter(),
+                env.vars().iter().map(|(k,v)| (k.as_str(),v.as_str())))?;
+            let net = unsafe { (&*self.k.net).summary() };
+            crate::abi::start_background(name, net, binary.payload(), launch, Some(reserved))
+        })())
+    }
+
     fn info(&self) -> SysInfo {
         let mut info = self.info.clone();
         if self.active_renderer.get() == Renderer::Vulkan {
@@ -239,20 +283,15 @@ impl SystemPort for KernelPort {
     }
 
     fn exec(&mut self, line: &str) -> ExecOutput {
-        let mut out = Collect { lines: Vec::new(), clear: false };
-        // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
-        let (fs, env) = unsafe { (&mut *self.k.fs, &mut *self.k.env) };
-        let mut host = unsafe {
-            KernelShellHost {
-                background: Some(false),
-                process_engine: &mut *self.k.procs,
-                net_stack: &mut *self.k.net,
-                live_nic: &mut *self.k.nic,
-                system_disk: (*self.k.disk).as_mut().map(|(fs, disk, _)| (fs, disk)),
-            }
-        };
-        self.runtime.execute_line(env, fs, &mut out, &mut host, line);
-        ExecOutput { lines: out.lines, clear: out.clear, status: env.last_status() }
+        self.execute_shell(line, None)
+    }
+
+    fn exec_session(&mut self, cwd: &mut String, line: &str, settings: &mut orbita_ui::shell::Settings) -> ExecOutput {
+        // SAFETY: the foreground shell owns this environment until the call returns.
+        unsafe { (*self.k.env).swap_cwd(cwd) };
+        let output = self.execute_shell(line, Some(settings));
+        unsafe { (*self.k.env).swap_cwd(cwd) };
+        output
     }
 
     /// Runs `line` in this window, returns command output, and preserves the
@@ -564,6 +603,10 @@ impl SystemPort for KernelPort {
         unsafe { (*self.k.fs).remove_path(path).map_err(|e| format!("{e:?}")) }
     }
 
+    fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
+        unsafe { (*self.k.fs).rename_path(old, new).map_err(|e| format!("{e:?}")) }
+    }
+
     fn mkdir(&mut self, path: &str) -> Result<(), String> {
         unsafe { (*self.k.fs).create_dir_all(path).map_err(|e| format!("{e:?}")) }
     }
@@ -574,7 +617,7 @@ impl SystemPort for KernelPort {
     }
 
     fn clock(&self) -> Option<WallClock> {
-        Some(self.clock.sample(now_s(), read_rtc))
+        read_rtc()
     }
 
     fn http_browser(
@@ -681,10 +724,17 @@ impl SystemPort for KernelPort {
             mac: iface.mac.text(),
             address: (iface.address.0 != [0;4]).then(|| format!("{}/{}", iface.address.text(),iface.prefix)),
             gateway: iface.gateway.map(|ip|ip.text()),
-            dns: iface.ipv4_dns.map(|ip|ip.text()),
+            dns: iface.ipv4_dns.first().map(|ip|ip.text()),
             dhcp: net.dhcp_bound,
             ipv6,
         })
+    }
+
+    fn ethernet_up(&self) -> Option<bool> {
+        // SAFETY: the BSP owns KernelRefs for this frame. Read the stack
+        // snapshot only, without touching the device or polling the NIC.
+        let net = unsafe { &*self.k.net };
+        net.interfaces.iter().find(|i| i.kind == orbita_net::InterfaceKind::Ethernet).map(|i| i.up)
     }
 
     fn network(&self) -> String {
@@ -695,7 +745,7 @@ impl SystemPort for KernelPort {
             .find(|i| i.kind == orbita_net::InterfaceKind::Ethernet)
             .map(|i| i.summary())
             .unwrap_or_default();
-        if iface.is_empty() { String::from("нет сети") } else { format!("e1000 · {iface}") }
+        if iface.is_empty() { String::from("нет сети") } else { iface }
     }
 }
 
@@ -723,8 +773,10 @@ fn seed_home(fs: &mut MemoryVolume) {
         let dir = format!("/home/user/{d}");
         ready &= fs.create_dir_all(&dir).is_ok();
     }
-    let files: [(&str, &[u8]); 4] = [
+    let files: [(&str, &[u8]); 6] = [
         ("/home/user/Alpine.png", orbita_ui::shell::Wallpaper::Alpine.source().expect("bundled Alpine image")),
+        ("/home/user/Изображения/Globe.svg", include_bytes!("../../../assets/icons/lucide/globe.svg")),
+        ("/home/user/Изображения/Orbita.ico", include_bytes!("../../../assets/icons/orbita.ico")),
         ("/home/user/readme.md", "# Orbita OS
 
 Добро пожаловать. Файлы в /home сохраняются на диск.
@@ -779,6 +831,10 @@ fn rtc_snapshot() -> RtcDateTime {
         }
         core::hint::spin_loop();
     }
+    rtc_registers()
+}
+
+fn rtc_registers() -> RtcDateTime {
     let register_b = cmos(0x0B);
     let bcd = register_b & 0x04 == 0;
     let conv = |v: u8| if bcd { (v & 0x0F) + (v >> 4) * 10 } else { v };
@@ -819,15 +875,20 @@ fn read_rtc_datetime() -> RtcDateTime {
 }
 
 /// Часы рабочего стола (день недели, день, месяц, часы и минуты).
-fn read_rtc() -> WallClock {
-    let t = read_rtc_datetime();
+fn read_rtc() -> Option<WallClock> {
+    // The panel can reuse its last consistent date during an RTC update.
+    // Do not make the display wait on UIP or loop over snapshots. System
+    // time calls retain their independent bounded retry policy below.
+    if cmos(0x0A) & 0x80 != 0 { return None; }
+    let t = rtc_registers();
+    if rtc_registers() != t || cmos(0x0A) & 0x80 != 0 { return None; }
     let month = t.month.max(1) as i32;
     let day = t.day.max(1) as i32;
     // День недели по алгоритму Сакамото (0 = воскресенье).
     let t_table = [0i32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let y = if month < 3 { t.year - 1 } else { t.year };
     let dow = (y + y / 4 - y / 100 + y / 400 + t_table[(month - 1) as usize % 12] + day) % 7;
-    WallClock { year: t.year, second: t.second, hour: t.hour, minute: t.minute, weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month }
+    Some(WallClock { year: t.year, second: t.second, hour: t.hour, minute: t.minute, weekday: ((dow + 6) % 7) as u8, day: t.day, month: t.month })
 }
 
 /// Секунды Unix от часов CMOS или `None`, если поля RTC не образуют
@@ -900,6 +961,48 @@ fn calibrate_tsc() -> f64 {
 
 // ------------------------------------------------------------------ GPU
 
+#[cfg(feature = "virgl-readback-smoke")]
+#[derive(Default)]
+struct ReadbackProbe {
+    scene: u32,
+    last: Option<(usize, [i32; 4])>,
+    last_pointer: Option<[i32; 2]>,
+    pointer_proofs: u8,
+    disabled: bool,
+}
+
+#[cfg(feature = "virgl-readback-smoke")]
+impl ReadbackProbe {
+    fn inspect(&mut self, gpu: &mut VirtioGpu, ctx: u32, frame: &orbita_ui::gfx::Frame) {
+        if self.disabled || self.scene == 0 {
+            return;
+        }
+        let Some(photo) = frame.previews.iter().rev().find(|p| {
+            p.card[2] >= 1000 && p.card[3] >= 500
+                && frame.instances.get(p.position).is_some_and(|i| i.color0[3] >= 0.999)
+        }) else { return };
+        let key = (photo.identity, photo.card);
+        if self.last == Some(key) {
+            return;
+        }
+        self.last = Some(key);
+        // These exact colors come from scripts/fixtures/servo/{servo.css,servo.js}.
+        let markers = [0x101c34, 0x1b3154, 0x50bd79];
+        match gpu.probe_scene(ctx, self.scene, frame.width, frame.height, markers) {
+            Ok(info) => {
+                let [bg, css, js] = info.counts;
+                let (w, h) = photo.image.dimensions();
+                println!("Orbita OS: virgl proof page={}x{} bg={bg} css={css} js={js} card={}x{} source={w}x{h}",
+                    info.width, info.height, photo.card[2], photo.card[3]);
+            }
+            Err(error) => {
+                self.disabled = true;
+                println!("Orbita OS: virgl proof error {error}");
+            }
+        }
+    }
+}
+
 /// Адаптер драйвера virtio-gpu к трейту рендерера.
 struct VirglDevice {
     compositor: vulkan::Compositor,
@@ -909,6 +1012,55 @@ struct VirglDevice {
     backing_upload_pending: bool,
     upload_drains: u64,
     throttle_drains: u64,
+    pointer_frames: u64,
+    #[cfg(feature = "virgl-readback-smoke")]
+    probe: ReadbackProbe,
+}
+
+#[cfg(feature = "virgl-readback-smoke")]
+impl VirglDevice {
+    fn check_pointer(
+        &mut self,
+        renderer: &mut GpuRenderer,
+        frame: &orbita_ui::gfx::Frame,
+        atlas: &mut orbita_ui::gfx::text::Atlas,
+        cursor: Option<usize>,
+    ) {
+        if self.probe.disabled || self.probe.scene == 0 || self.probe.pointer_proofs >= 3 {
+            return;
+        }
+        let Some(command) = cursor.and_then(|i| frame.instances.get(i)) else {
+            self.probe.last_pointer = None;
+            return;
+        };
+        let point = [command.rect[0] as i32, command.rect[1] as i32];
+        let previous = self.probe.last_pointer.replace(point);
+        if !renderer.stats.pointer_only || previous.is_none_or(|old| old == point) {
+            return;
+        }
+        // The extra render and both BGRA transfers exist in test builds
+        // only. Reuse exactly the same recorded frame, including its cursor.
+        let scene = self.probe.scene;
+        let result = (|| {
+            let restored = self.gpu.fixture_scene(self.ctx, scene, frame.width, frame.height)?;
+            renderer.render(self, frame, atlas).map_err(|_| "reference")?;
+            let full = self.gpu.fixture_scene(self.ctx, scene, frame.width, frame.height)?;
+            if restored != full {
+                return Err("pixel mismatch");
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.probe.pointer_proofs += 1;
+                println!("Orbita OS: virgl pointer proof x={} y={} equal=true", point[0], point[1]);
+            }
+            Err(error) => {
+                self.probe.disabled = true;
+                println!("Orbita OS: virgl pointer proof error {error}");
+            }
+        }
+    }
 }
 
 fn err<E: core::fmt::Debug>(e: E) -> String {
@@ -942,12 +1094,23 @@ impl GpuDevice for VirglDevice {
         Ok(())
     }
     fn submit(&mut self, cmds: &[u32]) -> Result<(), String> {
+        // Retire completed submissions before pushing this one. Otherwise
+        // every third frame waits for itself even on an already idle GPU.
+        if self.frames_since_sync != 0 && !self.backing_upload_pending
+            && self.gpu.poll_complete().map_err(err)?
+        {
+            self.frames_since_sync = 0;
+        }
         self.gpu.submit_3d(self.ctx, cmds).map_err(err)
     }
     fn set_scanout(&mut self, res: u32, w: u32, h: u32) -> Result<(), String> {
         self.gpu.set_scanout(0, res, w, h).map_err(err)
     }
     fn present(&mut self, res: u32, w: u32, h: u32) -> Result<(), String> {
+        #[cfg(feature = "virgl-readback-smoke")]
+        {
+            self.probe.scene = res;
+        }
         self.gpu.flush(res, w, h).map_err(err)
     }
     fn finish(&mut self) -> Result<(), String> {
@@ -1118,6 +1281,9 @@ fn init_virgl(pci: &PciInventory, software: &mut Option<VirtioGpu>) -> Option<(V
             backing_upload_pending: false,
             upload_drains: 0,
             throttle_drains: 0,
+            pointer_frames: 0,
+            #[cfg(feature = "virgl-readback-smoke")]
+            probe: ReadbackProbe::default(),
         },
         w,
         h,
@@ -1141,29 +1307,34 @@ fn service_network(
         crate::tcp_echo_service(net);
         return net.service_downloads();
     };
+    let now = (now_s() * 1000.0) as u64;
+    crate::net_irq::poll_link(nic, net, now);
+    net.tcp_tick(now);
+    *dhcp_logged &= net.dhcp_bound;
+    *dhcp6_logged &= net.dhcp6_bound;
     if !*dhcp_started {
-        *dhcp_started = net.dhcp_start();
+        *dhcp_started = net.dhcp.is_some() || net.dhcp_start();
     }
     if !*dhcp6_started {
-        *dhcp6_started = net.dhcp6_start();
+        *dhcp6_started = net.dhcp6.is_some() || net.dhcp6_start();
     }
     nic.drain_rx_with(|frame| {
         let _ = net.receive(frame);
     });
     if net.dhcp_bound && !*dhcp_logged {
         *dhcp_logged = true;
-        println!("Orbita OS: dhcp bound ok (gui)");
+        let iface = net.interfaces.iter()
+            .find(|i| i.kind == orbita_net::InterfaceKind::Ethernet)
+            .map(|i| i.summary()).unwrap_or_default();
+        println!("Orbita OS: dhcp bound ok (gui) {iface}");
     }
     if net.dhcp6_bound && !*dhcp6_logged {
         *dhcp6_logged = true;
         println!("Orbita OS: dhcp6 bound ok (gui)");
     }
-    net.tcp_tick((now_s() * 1000.0) as u64);
     crate::tcp_echo_service(net);
     let completed = net.service_downloads();
-    while let Some(frame) = net.take_tx_frame() {
-        nic.send(&frame);
-    }
+    net.dispatch_tx(|frames, recycle| nic.send_queued_recycling(frames, recycle));
     completed
 }
 
@@ -1222,15 +1393,19 @@ pub(crate) fn run(
         renderer: String::from("программный (CPU)"),
         hostname: String::from("orbita"),
     };
-    let port = KernelPort { k, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery), clock: Default::default(), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
+    let port = KernelPort { k, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
     unsafe {
         seed_home(&mut *k.fs);
+        if let Err(e) = orbita_ui::shell::resources::install(&mut *k.fs) {
+            println!("Orbita OS: UI resources unavailable {e:?}");
+        }
         let env = &mut *k.env;
         if env.cwd() == "/" {
             env.set_cwd("/home/user");
         }
     }
     let mut desktop = Desktop::new(Box::new(port));
+    let mut shell_design = orbita_shell::design::Design::new("shell").unwrap();
     desktop.session_keyboard_layout = session_layout;
     if cfg!(feature = "phone") { desktop.enable_phone(); }
     #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
@@ -1276,6 +1451,16 @@ pub(crate) fn run(
         })
     };
     let mut persisted_layout = restored_layout.unwrap_or_default();
+    #[cfg(feature = "live-usb")]
+    // SAFETY: desktop setup on the BSP precedes launching any user processes.
+    let mut usb_session = crate::live::session::Session::mount(unsafe { &mut *k.fs }, &mut desktop);
+    #[cfg(feature = "live-usb")]
+    if usb_session.is_some() {
+        persisted_layout = LayoutPreference {
+            layout: desktop.settings.keyboard_layout,
+            shortcut: desktop.settings.layout_shortcut,
+        };
+    }
     let mut reported_layout = persisted_layout.layout;
     let mut reported_session = None;
     desktop.settings.keyboard_layout = persisted_layout.layout;
@@ -1328,7 +1513,16 @@ pub(crate) fn run(
     // Resolve the initial image before the first frame. No intermediate
     // procedural background or duplicate boot-size surface is necessary.
     desktop.prepare_initial_background();
-    let mut back = if gpu.is_none() { vec![0u32; (width * height) as usize] } else { Vec::new() };
+    let mut pipeline = if gpu.is_none() {
+        raster::Pipeline::start(&mut soft, width as usize, height as usize, &desktop)
+    } else {
+        None
+    };
+    let mut back = if gpu.is_none() && pipeline.is_none() {
+        vec![0u32; (width * height) as usize]
+    } else {
+        Vec::new()
+    };
 
     let mut keys = KeyDecoder::new();
     let mut keyboard_pointer = KeyboardPointer::default();
@@ -1355,9 +1549,12 @@ pub(crate) fn run(
     let mut logged_first = false;
     let mut last_display_check = now();
     let mut pacer = orbita_ui::anim::FramePacer::default();
+    let mut standby = raster::IdleWallpaper::default();
+    let mut drag_batch = orbita_ui::gfx::timing::DragBatch::default();
+    let mut timings = FrameTimings::default();
     let mut pointer = None;
+    let mut frame_input = None;
     let mut animating = true;
-    let mut pipeline = raster::Pipeline::start(&mut soft, &mut back,width);
     let mut rendered = false;
     let mut playback = playback::Output::new(output, &mut desktop);
     let mut link_clock = devices::LinkClock::default();
@@ -1397,6 +1594,24 @@ pub(crate) fn run(
         println!("Orbita OS: native images smoke {:?}", result.lines);
     }
 
+    // A finished AP frame must not wait for another network poll, native
+    // quantum or UI recording. Each checkpoint consumes at most one ready
+    // frame and never waits for the workers to complete.
+    macro_rules! present_ready {
+        () => {
+            if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut())) {
+                if updated { timings.presented(stamp, now()); }
+                if !logged_first {
+                    println!("Orbita OS: gui first frame (software) async AP");
+                    if cfg!(feature = "phone") { println!("Orbita OS: phone shell ready"); }
+                    logged_first = true;
+                }
+                gpu_ms = elapsed;
+                rendered |= updated;
+            }
+        };
+    }
+
     let mut retire_gpu = false;
     loop {
         if gpu.as_ref().is_some_and(|(dev, _)| retire_gpu || dev.gpu.timed_out()) {
@@ -1417,8 +1632,9 @@ pub(crate) fn run(
             (width, height) = (framebuffer.width() as u32, framebuffer.height() as u32);
             desktop.fixed_display(width, height, false);
             soft = SoftRenderer::new(width, height);
-            back = vec![0; width as usize * height as usize];
-            pipeline = raster::Pipeline::start(&mut soft, &mut back, width);
+            pipeline = raster::Pipeline::start(&mut soft, width as usize, height as usize, &desktop);
+            back.clear();
+            if pipeline.is_none() { back.resize(width as usize * height as usize, 0); }
             logged_first = false;
             pointer = None;
             #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
@@ -1432,15 +1648,7 @@ pub(crate) fn run(
             playback.poll(&mut desktop, (stamp * 1000.) as u64);
             link_clock.service(&mut desktop, stamp);
         }
-        if let Some((updated, elapsed)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut())) {
-            if !logged_first {
-                println!("Orbita OS: gui first frame (software) async AP");
-                if cfg!(feature = "phone") { println!("Orbita OS: phone shell ready"); }
-                logged_first = true;
-            }
-            gpu_ms = elapsed;
-            rendered |= updated;
-        }
+        present_ready!();
         if let Some(host) = &mut outputs {
             host.flush(now());
             if pipeline.as_ref().is_none_or(raster::Pipeline::ready) {
@@ -1459,9 +1667,9 @@ pub(crate) fn run(
                     // a fresh frame when the outer dimensions are unchanged.
                     drop(pipeline.take());
                     soft = SoftRenderer::new(width, height);
+                    pipeline = raster::Pipeline::start(&mut soft, width as usize, height as usize, &desktop);
                     back.clear();
-                    back.resize(width as usize * height as usize, 0);
-                    pipeline = raster::Pipeline::start(&mut soft, &mut back, width);
+                    if pipeline.is_none() { back.resize(width as usize * height as usize, 0); }
                     pointer = None;
                     rendered = false;
                 }
@@ -1543,10 +1751,15 @@ pub(crate) fn run(
         let layout_shortcut = desktop.settings.layout_shortcut;
         #[cfg(feature = "screenshot-notice-open-pilot")]
         let layout_shortcut = if viewer.active() { LayoutShortcut::Disabled } else { layout_shortcut };
-        let mut budget = 64;
-        while budget > 0 {
-            let Some(sc) = poll_ps2_data() else { break };
-            budget -= 1;
+        let keyboard_input = pacer.poll_keyboard(input.time, || {
+            let Some(sc) = poll_ps2_data() else { return false };
+            keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
+            true
+        });
+        #[cfg(feature = "live-usb")]
+        let usb = crate::usb::poll(input.time);
+        #[cfg(feature = "live-usb")]
+        for &sc in &usb.keys {
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
         }
         input.mods = keys.mods.logical();
@@ -1579,7 +1792,25 @@ pub(crate) fn run(
                 input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
             }
         } else {
+            #[cfg(feature = "live-usb")]
+            if !usb.mouse { keyboard_pointer.apply(&mut input); }
+            #[cfg(not(feature = "live-usb"))]
             keyboard_pointer.apply(&mut input);
+        }
+        #[cfg(feature = "live-usb")]
+        if usb.mouse {
+            let w = width as f32 / scale;
+            let h = height as f32 / scale;
+            if tablet.is_none() || usb.dx != 0 || usb.dy != 0 || usb.buttons != 0 || usb.wheel != 0 {
+                let p = usb_cursor.get_or_insert_with(|| input.mouse.unwrap_or(Vec2::new(w * 0.5, h * 0.5)));
+                p.x = (p.x + usb.dx as f32 / scale).clamp(0., (w - 1.).max(0.));
+                p.y = (p.y + usb.dy as f32 / scale).clamp(0., (h - 1.).max(0.));
+            }
+            if let Some(p) = usb_cursor { input.mouse = Some(p); }
+            input.buttons.0 |= usb.buttons;
+            input.wheel.y -= usb.wheel as f32 * 48.;
+        } else {
+            usb_cursor = None;
         }
         #[cfg(feature = "screenshot-notice-open-pilot")]
         if !desktop.sign_in_active() && viewer.route(&input, framebuffer, &mut back) { continue; }
@@ -1627,35 +1858,102 @@ pub(crate) fn run(
             continue;
         }
         // No desktop borrow survives across the native quantum.
-        let completed = unsafe { crate::abi::poll_background(&mut *k.fs) };
-        let window_changed = crate::abi::sync_window(&mut desktop, completed.is_some());
+        // The first layout establishes the physical viewport. Mounting a
+        // fast native view before that would position it for 1280x800.
+        let completed = if pointer.is_some() {
+            let starting_frame = pipeline.as_ref().is_some_and(|p| p.starting_frame(now()));
+            unsafe { crate::abi::poll_background(&mut *k.fs, starting_frame) }
+        } else { None };
+        present_ready!();
+        // SAFETY: the ABI released the RAM volume before returning. Native
+        // window mounting does not call into the shell or SystemPort.
+        let mounted = crate::abi::mount_workspace(&mut desktop);
+        let (window_changed, response) = crate::abi::sync_windows(
+            &mut desktop, completed.as_ref().and_then(|(_, id, _)| *id), unsafe { &mut *k.fs },
+            frame_input.take(),
+        );
+        // SAFETY: no process or SystemPort call borrows the RAM volume here.
+        // Only revisions and per-file generations are compared for a stable design.
+        let design_changed = desktop.refresh_designs(&mut shell_design, unsafe { &*k.fs });
+        // Keep block transfers moving while the renderer skips idle frames.
+        // SAFETY: neither the ABI nor the design loader retains a volume borrow.
+        #[cfg(feature = "live-usb")]
+        crate::live::session::Session::poll(&mut usb_session, unsafe { &*k.fs }, &mut desktop, now());
         let state = (input.mouse, input.buttons.0, width, height);
         let installed = desktop.service_install();
-        let changed = download_ready || installed || window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
-            || !input.keys.is_empty() || !input.text.is_empty() || completed.is_some();
-        pointer = Some(state);
-        if !pacer.due_at(now(), changed, animating || link_clock.dirty, desktop.settings.animation_hz) {
+        let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
+            mouse != input.mouse || buttons != input.buttons.0
+        }) || keyboard_input || input.wheel.y != 0.0 || !input.keys.is_empty() || !input.text.is_empty();
+        let dirty = download_ready || installed || raster::take_redraw() || design_changed || window_changed || mounted || completed.is_some();
+        present_ready!();
+        // Preserve the last recorded pointer until the next layout. A
+        // release carries its own final delta and always bypasses this gate.
+        let backlogged = pipeline.as_ref().is_some_and(|p| p.backlogged());
+        let motion_only = backlogged && !dirty && response.is_none()
+            && !keyboard_input && input.keys.is_empty() && input.text.is_empty()
+            && input.wheel.x == 0. && input.wheel.y == 0.
+            && input.mouse.is_some() && input.buttons.0 == MouseButtons::LEFT
+            && pointer.is_some_and(|(mouse, buttons, w, h)| mouse != input.mouse
+                && buttons == input.buttons.0 && (w, h) == (width, height))
+            && desktop.ui.theme.mode == desktop.settings.mode && desktop.dragging_window();
+        if drag_batch.defer(input.time, motion_only, backlogged) {
             core::hint::spin_loop();
             continue;
         }
-        if let Some(line) = completed {
+        let deferred = drag_batch.take();
+        let changed = dirty || pointer != Some(state) || user_input || deferred.is_some();
+        pointer = Some(state);
+        if !pacer.due_at(now(), changed, animating || link_clock.dirty, desktop.settings.animation_hz) {
+            if let Some(pipeline) = &mut pipeline {
+                pipeline.flush_pending(&mut desktop.ui.p);
+            }
+            if !changed && input.buttons.0 == 0 && pacer.quiet(now()) {
+                if !animating && let Some(pipeline) = &mut pipeline {
+                    pipeline.warm_background(&desktop);
+                }
+                if !animating && let Some((dev, renderer)) = gpu.as_mut() {
+                    standby.poll(&desktop, dev, renderer, now());
+                }
+                crate::abi::warm_launch();
+            }
+            core::hint::spin_loop();
+            continue;
+        }
+        if let Some((line, _, _)) = completed.filter(|(_, id, status)| id.is_none() || *status != 0) {
             desktop.notify(orbita_ui::shell::Notice::new("jobs", &line, orbita_ui::shell::Status::Info));
         }
+        frame_input = deferred.or_else(|| user_input.then_some(input.time));
+        let poll_time = match (response, frame_input) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            _ => response.or(frame_input),
+        };
         input.time = now();
         input.fps = fps;
         input.cpu_ms = cpu_ms;
         input.gpu_ms = gpu_ms;
 
         let t0 = now();
+        let stamp = FrameStamp::new(t0, poll_time);
         if raster::prepare_wallpaper(&mut desktop).is_some() { desktop.defer_wallpaper(); }
-        if gpu.is_some() && !logged_first && desktop.settings.look.animations {
+        if !logged_first && desktop.settings.look.animations {
             desktop.intro_start = Some(input.time);
         }
         let protected = desktop.sign_in_active();
         desktop.frame(&input);
         link_clock.presented(&mut desktop, input.time);
         if protected || desktop.sign_in_active() { input.clear_sign_in_input(); }
+        // The full Settings workspace may accept a selection while the
+        // current frame is already using the previous palette. Record the
+        // new one on the next poll without waiting for an animation tick.
+        if desktop.ui.theme.mode != desktop.settings.mode {
+            pacer.invalidate();
+        }
         animating = desktop.animating();
+        if !animating && !changed && input.buttons.0 == 0 && pacer.quiet(now()) {
+            if let Some(pipeline) = &mut pipeline {
+                pipeline.warm_background(&desktop);
+            }
+        }
         #[cfg(feature = "screenshot-notice-pilot")]
         if let Some(key) = screenshot_notice_pending.take() {
             use orbita_ui::shell::{Notice, Status};
@@ -1679,7 +1977,14 @@ pub(crate) fn run(
                 Err(error) => println!("Orbita OS: screenshot notice save rejected: {error:?}"),
             }
         }
-        crate::appearance::publish(desktop.settings.appearance());
+        let appearance = desktop.settings.appearance();
+        if pipeline.is_some() {
+            if let Some(change) = crate::appearance::commit(appearance) {
+                raster::log_appearance(change);
+            }
+        } else {
+            crate::appearance::publish(appearance);
+        }
         let layout = desktop.settings.keyboard_layout;
         let session_active = desktop.session_keyboard_layout.active_position();
         if session_active != reported_session {
@@ -1695,9 +2000,11 @@ pub(crate) fn run(
         let t1 = now();
         let updated = match gpu.as_mut() {
             Some((dev, r)) => {
+                let cursor = desktop.ui.p.cursor_start();
                 let frame: *const orbita_ui::gfx::Frame = desktop.ui.p.frame();
                 // SAFETY: кадр не меняется до следующего Desktop::frame.
-                let updated = match r.render(dev, unsafe { &*frame }, &mut desktop.ui.p.fonts.atlas) {
+                let frame = unsafe { &*frame };
+                let updated = match r.render_with_pointer(dev, frame, &mut desktop.ui.p.fonts.atlas, cursor) {
                     Ok(()) => !r.stats.unchanged,
                     Err(e) => {
                         println!("Orbita OS: gpu frame error: {e}");
@@ -1711,6 +2018,12 @@ pub(crate) fn run(
                         println!("Orbita OS: display compositor={} scanout=virtio-gpu",
                             if r.stats.computed { "Vulkan/Venus" } else { "VirGL" });
                     }
+                    dev.pointer_frames += u64::from(r.stats.pointer_only);
+                    #[cfg(feature = "virgl-readback-smoke")]
+                    {
+                        dev.probe.inspect(&mut dev.gpu, dev.ctx, frame);
+                        dev.check_pointer(r, frame, &mut desktop.ui.p.fonts.atlas, cursor);
+                    }
                 }
                 if !logged_first && updated {
                     logged_first = true;
@@ -1719,7 +2032,8 @@ pub(crate) fn run(
                 updated
             }
             None if pipeline.is_some() => {
-                pipeline.as_mut().unwrap().submit(&mut desktop.ui.p);
+                present_ready!();
+                pipeline.as_mut().unwrap().submit(&mut desktop, stamp);
                 core::mem::take(&mut rendered)
             }
             None => {
@@ -1767,6 +2081,7 @@ pub(crate) fn run(
             }
         };
         let t2 = now();
+        if pipeline.is_none() && updated { timings.presented(stamp, t2); }
         let committed_wallpaper = desktop.committed_wallpaper();
         // The actual first composed preset is the baseline, not a reason to
         // rewrite a missing or malformed record on boot.
@@ -1782,11 +2097,9 @@ pub(crate) fn run(
         }
         // Сводка рендера и небольшие записи профиля раз в пять секунд.
         if t2 - last_sync > 5.0 {
+            let report = timings.close_interval(t2 - last_sync);
             last_sync = t2;
-            println!(
-                "Orbita OS: gui stats updates_per_s={:.0} ui_ms={:.2} guest_render_ms={:.2}",
-                fps, cpu_ms, gpu_ms
-            );
+            raster::report(pipeline.as_mut(), report, gpu.is_some(), fps, cpu_ms, gpu_ms);
             if let Some(host) = &mut outputs {
                 host.report();
             }
@@ -1797,6 +2110,7 @@ pub(crate) fn run(
                     retire_gpu = true;
                 }
                 let q = dev.gpu.take_queue_stats();
+                let (wall_uploads, wall_reuses) = r.take_wall_changes();
                 let uploads = core::mem::take(&mut dev.upload_drains);
                 let throttles = core::mem::take(&mut dev.throttle_drains);
                 let [drawn, skipped, pixels, uploaded] = dev.compositor.take_counters();
@@ -1804,12 +2118,19 @@ pub(crate) fn run(
                     println!("Orbita OS: Venus frames={drawn} unchanged={skipped} readback_pixels={pixels} texture_bytes={uploaded}");
                 }
                 let engine = if r.stats.computed { "venus" } else { "virgl" };
+                let pointer_frames = core::mem::take(&mut dev.pointer_frames);
                 println!(
-                    "Orbita OS: {engine} queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={}",
+                    "Orbita OS: {engine} queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={} vertex_bytes={} command_words={} capture_pixels={} blur_pixels={} wall_uploads={} wall_reuses={} ready_batches={} reused_buffers={} pointer_frames={pointer_frames}",
                     r.stats.encode_ms, r.stats.queue_ms, r.stats.finish_ms, r.stats.instances, r.stats.captures,
                     q.queued, q.kicks, q.frame_drains, uploads, throttles, q.pressure_drains, q.sync_drains,
+                    r.stats.vertex_bytes, r.stats.command_words, r.stats.capture_pixels, r.stats.blur_pixels,
+                    wall_uploads, wall_reuses,
+                    q.ready_batches, q.reused_buffers,
                 );
             }
+            // The interval report may already hold COM1 on an AP. Enqueue
+            // confirmations behind it only after the actual disk write.
+            // Waiting for the UART here would block the next input poll.
             unsafe {
                 if let Some((diskfs, disk, _)) = (*k.disk).as_mut() {
                     if !cfg!(feature = "live-usb")
@@ -1821,7 +2142,7 @@ pub(crate) fn run(
                         )
                     {
                         persisted_wallpaper = Some(committed_wallpaper);
-                        println!("Orbita OS: wallpaper saved={}", committed_wallpaper.key());
+                        raster::log_desktop(format_args!("Orbita OS: wallpaper saved={}", committed_wallpaper.key()));
                     }
                     let profile = profile::encode(&desktop.settings);
                     if !cfg!(feature = "live-usb") && profile != persisted_profile
@@ -1834,14 +2155,14 @@ pub(crate) fn run(
                         && diskfs.write_file(disk, crate::appearance::PATH, &crate::appearance::persist(value))
                     {
                         persisted_appearance = value;
-                        println!("Orbita OS: appearance saved");
+                        raster::log_desktop(format_args!("Orbita OS: appearance saved"));
                     }
                     let preference = LayoutPreference { layout, shortcut: desktop.settings.layout_shortcut };
                     if !cfg!(feature = "live-usb") && preference != persisted_layout
                         && diskfs.write_file(disk, KEYBOARD_LAYOUT_PATH, &preference.encode())
                     {
                         persisted_layout = preference;
-                        println!("Orbita OS: keyboard layout saved={}", layout.label());
+                        raster::log_desktop(format_args!("Orbita OS: keyboard layout saved={}", layout.label()));
                     }
                     #[cfg(all(feature = "keyboard-installed-persist", not(feature = "live-usb")))]
                     if let Some(saved) = desktop.take_installed_preference() {
@@ -1850,9 +2171,9 @@ pub(crate) fn run(
                         let same = diskfs.read_file_checked(disk, InstalledPreference::PATH, InstalledPreference::SIZE)
                             .is_ok_and(|previous| previous.as_slice() == bytes);
                         if same || diskfs.write_file(disk, InstalledPreference::PATH, &bytes) {
-                            println!("Orbita OS: keyboard choice saved={}", saved.custom_id().unwrap_or("built-in"));
+                            raster::log_desktop(format_args!("Orbita OS: keyboard choice saved={}", saved.custom_id().unwrap_or("built-in")));
                         } else {
-                            println!("Orbita OS: keyboard choice save failed");
+                            raster::log_desktop(format_args!("Orbita OS: keyboard choice save failed"));
                         }
                     }
                 }
@@ -1877,59 +2198,29 @@ fn ui_scale(w: u32, h: u32) -> f32 {
 
 /// Копирует повреждённые области заднего буфера в GOP framebuffer.
 fn present_gop(fb: &mut Framebuffer, back: &[u32], width: u32, damage: &[orbita_ui::Rect]) {
-    present_rows(fb,back,width,0,damage);
+    present_gop_rows(fb, back, width, 0, damage);
 }
 
-fn present_rows(fb:&mut Framebuffer,back:&[u32],width:u32,start:usize,damage:&[orbita_ui::Rect]) {
-    let info = fb.info;
-    if width==0 {return;}
-    let end=start+back.len()/width as usize;
-    let stride_px = info.stride; // UEFI GOP: шаг строки в пикселях
+fn present_gop_rows(fb: &mut Framebuffer, back: &[u32], width: u32, first: usize, damage: &[orbita_ui::Rect]) {
+    let width = width as usize;
+    if width == 0 { return; }
+    let end = first + back.len() / width;
     for r in damage {
         let x0 = r.x.max(0.0) as usize;
-        let y0 = (r.y as usize).max(start);
-        let x1 = (r.right() as usize).min(info.width).min(width as usize);
-        let y1 = (r.bottom() as usize).min(info.height).min(end);
-        if x1<=x0 { continue; }
-        for y in y0..y1 {
-            let row=(y-start)*width as usize;
-            let src=&back[row+x0..row+x1];
-            unsafe {
-                let dst = (info.base as *mut u32).add(y * stride_px + x0);
-                core::ptr::copy_nonoverlapping(src.as_ptr(), dst, x1 - x0);
-            }
-        }
+        let y0 = (r.y as usize).max(first);
+        let x1 = (r.right() as usize).min(width);
+        let y1 = (r.bottom() as usize).min(end);
+        if x0 >= x1 || y0 >= y1 { continue; }
+        let start = (y0 - first) * width + x0;
+        let stop = (y1 - first - 1) * width + x1;
+        // SAFETY: only the BSP presents. GOP is mapped independently of
+        // the RAM back buffers, with a 32-bit pixel format checked at boot.
+        unsafe { fb.write_bgra_rect(x0, y0, &back[start..stop], width, x1 - x0); }
     }
 }
 
 // ------------------------------------------------------------------ заставка
 
-/// Draw the build-time logo once, respecting GOP channel order and pitch.
-pub(crate) fn splash_begin(fb: &mut Framebuffer) {
-    use orbita_video::Color;
-    const SIDE: usize = 240;
-    let tile = include_bytes!(concat!(env!("OUT_DIR"), "/boot-logo"));
-    fb.fill(Color::rgb(tile[2], tile[1], tile[0]));
-    let (w, h) = (SIDE.min(fb.width()), SIDE.min(fb.height()));
-    let (left, top) = ((fb.width() - w) / 2, (fb.height() - h) / 2);
-    let mut row = [Color::BLACK; SIDE];
-    for y in 0..h {
-        let offset = ((y + (SIDE - h) / 2) * SIDE + (SIDE - w) / 2) * 4;
-        for (dst, px) in row[..w].iter_mut().zip(tile[offset..].chunks_exact(4)) {
-            *dst = Color::rgb(px[2], px[1], px[0]);
-        }
-        fb.write_row(left, top + y, &row[..w]);
-    }
-}
-
-/// Advance the splash at real boot milestones without delaying startup.
-pub(crate) fn splash_progress(fb: &mut Framebuffer, percent: usize) {
-    use orbita_video::Color;
-    let w = fb.width().min(168);
-    let x = (fb.width() - w)/2;
-    let y = fb.height()/2 + 123;
-    if y + 3 > fb.height() { return; }
-    let mut row = [Color::rgb(49,57,78);168];
-    row[..w*percent.min(100)/100].fill(Color::rgb(109,183,255));
-    for dy in 0..3 { fb.write_row(x,y+dy,&row[..w]); }
-}
+// Keep the boot path allocation-free. Only the BSP owns the framebuffer.
+mod launch;
+pub(crate) use launch::splash_begin;

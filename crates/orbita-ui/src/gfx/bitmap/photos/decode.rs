@@ -30,7 +30,7 @@ pub(super) fn raw(w: usize, h: usize, data: &[u8], channels: usize) -> Option<Bi
     Some(BitmapWallpaper {
         width: w,
         height: h,
-        pixels,
+        pixels: pixels.into(),
         opaque,
     })
 }

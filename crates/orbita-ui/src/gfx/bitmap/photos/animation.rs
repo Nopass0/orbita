@@ -217,7 +217,7 @@ fn gif(bytes: &[u8], limit: usize, maximum: usize) -> Option<Animation> {
         let image = BitmapWallpaper {
             width: w,
             height: h,
-            pixels: display,
+            pixels: display.into(),
             opaque,
         };
         seq.add(image, u32::from(frame.delay) * 10, maximum)?;
@@ -346,10 +346,10 @@ mod tests {
         let animation = web_motion(&data, 2, 8).unwrap();
         assert_eq!(animation.pixels(), 8);
         assert_eq!(animation.dimensions(), (2, 1));
-        assert_eq!(animation.at(0.).1.pixels, [0xffff0000, 0]);
-        assert_eq!(animation.at(0.12).1.pixels, [0xffff0000, 0xff00ff00]);
-        assert_eq!(animation.at(0.27).1.pixels, [0xffff0000, 0xff0000ff]);
-        assert_eq!(animation.at(0.35).1.pixels, [0xff00ff00, 0]);
+        assert_eq!(animation.at(0.).1.pixels.as_slice(), [0xffff0000, 0]);
+        assert_eq!(animation.at(0.12).1.pixels.as_slice(), [0xffff0000, 0xff00ff00]);
+        assert_eq!(animation.at(0.27).1.pixels.as_slice(), [0xffff0000, 0xff0000ff]);
+        assert_eq!(animation.at(0.35).1.pixels.as_slice(), [0xff00ff00, 0]);
         assert_eq!(animation.at(0.).0, animation.at(1.25).0);
         assert!(animation.playing(123.));
         let limited = web_motion(&test_gif(ai_gif::Repeat::Finite(1)), 2, 8).unwrap();
@@ -363,11 +363,11 @@ mod tests {
         let mut data = webp_pair();
         assert!(web_motion(&data, 2, 3).is_none());
         let animation = web_motion(&data, 2, 4).unwrap();
-        assert_eq!(animation.at(0.049).1.pixels, [0xffff0000; 2]);
-        assert_eq!(animation.at(0.050).1.pixels, [0xff00ff00; 2]);
+        assert_eq!(animation.at(0.049).1.pixels.as_slice(), [0xffff0000; 2]);
+        assert_eq!(animation.at(0.050).1.pixels.as_slice(), [0xff00ff00; 2]);
         assert!(animation.playing(0.129));
         assert!(!animation.playing(0.131));
-        assert_eq!(animation.at(5.).1.pixels, [0xff00ff00; 2]);
+        assert_eq!(animation.at(5.).1.pixels.as_slice(), [0xff00ff00; 2]);
         let second = data.windows(4).rposition(|tag| tag == b"ANMF").unwrap();
         data[second + 8 + 6] = 0;
         assert!(!webp_layout(&data, 2, 1));

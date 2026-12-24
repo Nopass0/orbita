@@ -1,0 +1,42 @@
+<row id="titlebar">
+<button id="back" data-action="explorer.back" icon="i-chev-l" data-en="Back">Назад</button>
+<button id="forward" data-action="explorer.forward" icon="i-chev-r" data-en="Forward">Вперёд</button>
+<slot id="address">
+<button id="details" data-action="explorer.details" icon="i-file" data-en="Details (Ctrl+I)">Сведения (Ctrl+I)</button>
+<button id="grid" data-action="explorer.grid" icon="i-grid" data-en="Grid">Плитки</button>
+<button id="list" data-action="explorer.list" icon="i-list" data-en="List">Список</button>
+</row>
+<column id="sidebar">
+<h1 id="places" data-en="QUICK ACCESS">БЫСТРЫЙ ДОСТУП</h1>
+<button id="home" data-action="explorer.home" icon="i-home" data-en="Home">Домашняя</button>
+<button id="projects" data-action="explorer.projects" icon="i-folder" data-en="Projects">Проекты</button>
+<button id="downloads" data-action="explorer.downloads" icon="i-download" data-en="Downloads">Загрузки</button>
+<button id="pictures" data-action="explorer.pictures" icon="i-image" data-en="Pictures">Изображения</button>
+<button id="documents" data-action="explorer.documents" icon="i-file" data-en="Documents">Документы</button>
+<button id="root" data-action="explorer.root" icon="i-drive" data-en="Root">Корень</button>
+<h1 id="tags" data-en="TAGS">ТЕГИ</h1>
+<button id="work" data-action="explorer.work" icon="i-star" data-en="Work">Рабочие</button>
+<button id="archive" data-action="explorer.archive" icon="i-archive" data-en="Archive">Архив</button>
+</column>
+<slot id="workspace">
+<widget id="detail-preview"></widget>
+<widget id="detail-name"></widget>
+<widget id="detail-type" data-en="Type">Тип</widget>
+<widget id="detail-size" data-en="Size">Размер</widget>
+<widget id="folder-count" data-en="Folders">Папок</widget>
+<widget id="file-count" data-en="Files">Файлов</widget>
+<widget id="detail-path" data-en="Path">Путь</widget>
+<widget id="copy-folder" data-en="Copy folder path">Скопировать путь</widget>
+<widget id="open-directory" data-en="Open folder">Открыть папку</widget>
+<widget id="open-document" data-en="Open in editor">Открыть в редакторе</widget>
+<widget id="open-image" data-en="Open image">Открыть изображение</widget>
+<widget id="open-video" data-en="Play video">Смотреть видео</widget>
+<row id="tools">
+<p id="status"></p>
+<button id="up" data-action="explorer.up" icon="i-chev-u" data-en="Parent directory">На уровень выше</button>
+<button id="new-dir" data-action="explorer.new-dir" icon="i-plus" data-en="New folder">Новая папка</button>
+<button id="new-file" data-action="explorer.new-file" icon="i-file" data-en="New file">Новый файл</button>
+<button id="refresh" data-action="explorer.refresh" icon="i-restore" data-en="Refresh">Обновить</button>
+<button id="terminal" data-action="explorer.terminal" icon="i-terminal" data-en="Open terminal here">Открыть терминал здесь</button>
+<p id="path"></p>
+</row>

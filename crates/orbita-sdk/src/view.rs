@@ -2,6 +2,30 @@
 use crate::abi::{call, nr};
 use alloc::vec::Vec;
 
+mod window;
+mod hosted;
+/// Context menus and menu buttons in OV01 HTML.
+pub mod menu;
+/// Streaming RGB frames for media windows.
+pub mod media;
+/// Process-side workspace requests and replies.
+pub mod workspace;
+pub use hosted::{HostedSurface, HostedWindow};
+pub use window::{Event, Ui, ViewError, Window};
+
+/// Create a [`Window`](crate::view::Window) with the package's `ui/layout.html`
+/// and `ui/style.css` embedded as fallback resources.
+#[macro_export]
+macro_rules! window {
+    ($title:expr $(,)?) => {
+        $crate::view::Window::new(
+            $title,
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/layout.html")),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/style.css")),
+        )
+    };
+}
+
 /// Registered names are the only actions selectable from markup.
 pub struct View<'a> {
     actions: &'a [&'a str],
@@ -26,7 +50,7 @@ pub enum WaitEvent<'a> {
 fn decode_wait<'a>(raw: u64, actions: &'a [&'a str]) -> WaitEvent<'a> {
     if raw == u64::MAX { return WaitEvent::Closed; }
     if raw == 0 { return WaitEvent::Idle; }
-    match actions.get((raw - 1) as usize).copied() {
+    match orbita_abi::view_action::decode(raw).and_then(|(slot, _)| actions.get(slot)).copied() {
         Some(action) => WaitEvent::Action(action),
         None => WaitEvent::Closed,
     }
@@ -37,7 +61,12 @@ impl<'a> View<'a> {
     /// Invalid updates leave the last accepted view intact.
     pub fn show(title: &str, layout: &str, css: &str, actions: &'a [&'a str],
                 images: &[(&str, &[u8])]) -> Option<Self> {
-        let mut packet = Vec::from(*b"OV01");
+        Self::show_with_options(title, layout, css, actions, images, false)
+    }
+
+    fn show_with_options(title: &str, layout: &str, css: &str, actions: &'a [&'a str],
+                         images: &[(&str, &[u8])], fixed_size: bool) -> Option<Self> {
+        let mut packet = if fixed_size { Vec::from(*b"OV02\x01") } else { Vec::from(*b"OV01") };
         for s in [title, layout, css] { field(&mut packet, s.as_bytes()); }
         packet.push(u8::try_from(actions.len()).ok()?);
         for name in actions { field(&mut packet, name.as_bytes()); }
@@ -53,7 +82,10 @@ impl<'a> View<'a> {
     pub fn next_action(&self) -> Option<&'a str> {
         loop {
             let event = call(nr::VIEW_EVENT, 0, 0, 0, 0);
-            if event != 0 { return self.actions.get((event - 1) as usize).copied(); }
+            if event != 0 {
+                let (slot, _) = orbita_abi::view_action::decode(event)?;
+                return self.actions.get(slot).copied();
+            }
         }
     }
 
@@ -66,9 +98,12 @@ impl<'a> View<'a> {
     /// Wait up to `timeout_ms` milliseconds (0 waits indefinitely, capped at
     /// 60_000) for a registered action, an idle timeout, or window close.
     pub fn wait(&self, timeout_ms: u32) -> WaitEvent<'a> {
-        let raw = call(nr::VIEW_WAIT, timeout_ms.min(60_000) as u64, 0, 0, 0);
-        decode_wait(raw, self.actions)
+        decode_wait(wait_raw(timeout_ms), self.actions)
     }
+}
+
+fn wait_raw(timeout_ms: u32) -> u64 {
+    call(nr::VIEW_WAIT, timeout_ms.min(60_000) as u64, 0, 0, 0)
 }
 
 #[cfg(test)]
@@ -116,22 +151,18 @@ impl<'a, S> Component<'a, S> {
     /// Mount the view and derive labels from state after each input event.
     pub fn run(mut self, title: &str, html: &str, css: &str, images: &[(&str, &[u8])],
         render: impl Fn(&S) -> Vec<(&'a str, alloc::string::String)>) -> bool {
-        let ids: Vec<_> = self.listeners.iter().map(|l| l.0).collect();
-        let Some(view) = View::show(title, html, css, &ids, images) else { return false };
-        let mut previous = Vec::new();
-        loop {
-            let next = render(&self.state);
-            for (id, value) in &next {
-                if !previous.iter().any(|(old, text)| old == id && text == value) && !view.text(id, value) {
-                    return false;
+        Window::new(title, html, css)
+            .images(images)
+            .bindings(&self.listeners)
+            .run(|event, ui| {
+                if let Event::Action(listener) = event {
+                    listener(&mut self.state);
                 }
-            }
-            previous = next;
-            let Some(action) = view.next_action() else { return true };
-            if let Some((_, handler)) = self.listeners.iter().find(|item| item.0 == action) {
-                handler(&mut self.state);
-            }
-        }
+                for (id, value) in render(&self.state) {
+                    ui.text(id, value);
+                }
+            })
+            .is_ok()
     }
 }
 
@@ -141,8 +172,42 @@ pub fn preference(setting: &str) -> bool {
     call(nr::VIEW_PREFERENCE, setting.as_ptr() as u64, setting.len() as u64, 0, 0) == 0
 }
 
+/// Queue a window in response to a user action. Returns whether the desktop
+/// accepted the request. One action permits a single open or preference change.
+///
+/// Pass an absolute directory for `explorer` or `terminal`, or an absolute file
+/// path for `editor`, `images` or `file` (choose a viewer by extension).
+/// For `settings` pass the section key: `display`, `appearance`, `network`,
+/// `notifications`, `security`, `account`, `about` or `language`.
+pub fn open(target: &str, argument: &str) -> bool {
+    call(nr::VIEW_OPEN, target.as_ptr() as u64, target.len() as u64,
+        argument.as_ptr() as u64, argument.len() as u64) == 0
+}
+
+/// Copy text to the system clipboard after a user action. Each event
+/// authorizes one operation, up to 4096 UTF-8 bytes. This grants no read access.
+pub fn copy_text(value: &str) -> bool {
+    copy_with(value, call)
+}
+
+fn copy_with(value: &str, send: impl FnOnce(u64, u64, u64, u64, u64) -> u64) -> bool {
+    value.len() <= nr::VIEW_COPY_LIMIT
+        && send(nr::VIEW_COPY, value.as_ptr() as u64, value.len() as u64, 0, 0) == 0
+}
+
 #[cfg(test)]
 mod component_tests {
+    #[test]
+    fn copy_checks_utf8_bytes_and_propagates_rejection() {
+        let text = "я".repeat(2048);
+        assert!(super::copy_with(&text, |op, ptr, len, a3, a4| {
+            assert_eq!((op, ptr, len, a3, a4), (super::nr::VIEW_COPY, text.as_ptr() as u64, 4096, 0, 0));
+            0
+        }));
+        assert!(!super::copy_with("42", |_, _, _, _, _| u64::MAX));
+        assert!(!super::copy_with(&(text + "1"), |_, _, _, _, _| panic!("oversized clipboard write")));
+    }
+
     #[test]
     fn rebinding_replaces_the_listener() {
         let mut c = super::Component::new(0).on_click("go", |s| *s += 1).on_click("go", |s| *s += 2);

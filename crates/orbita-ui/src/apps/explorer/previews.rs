@@ -88,6 +88,7 @@ impl ExplorerApp {
             self.scroll = self.scroll.min(top).max(top + pitch - area.h);
         }
         let content = self.entries.len().div_ceil(columns) as f32 * pitch;
+        cx.ui.drag_scroll(area,content,&mut self.scroll);
         let off = cx.ui.scroll(id, area, content, &mut self.scroll);
         let cells = visible(self.entries.len(), columns, pitch, area.h, off);
         if self.thumbnails.awaiting(cx.ui) {

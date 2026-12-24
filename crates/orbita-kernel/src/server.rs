@@ -49,7 +49,7 @@ pub(crate) fn run(
     env: &mut ShellEnvironment,
     procs: &mut Option<ProcessEngine>,
     net: &mut NetworkStack,
-    nic: &mut Option<orbita_hw::E1000>,
+    nic: &mut Option<orbita_hw::network::NetworkDevice>,
     disk: &mut Option<(OrbitaDiskFs, AhciSectorDisk, String)>,
 ) -> ! {
     let runtime = ShellRuntime::new();
@@ -64,6 +64,8 @@ pub(crate) fn run(
     platform::log("orbita> ");
     loop {
         if let Some(nic) = nic.as_mut() {
+            crate::net_irq::poll_link(nic,net,crate::abi::monotonic_ms());
+            dhcp_logged &= net.dhcp_bound;
             nic.drain_rx_with(|frame| {
                 net.receive(frame);
             });
@@ -75,9 +77,7 @@ pub(crate) fn run(
         net.tcp_tick(crate::abi::monotonic_ms());
         crate::tcp_echo_service(net);
         if let Some(nic) = nic.as_mut() {
-            while let Some(frame) = net.take_tx_frame() {
-                nic.send(&frame);
-            }
+            net.dispatch_tx(|frames, recycle| nic.send_queued_recycling(frames, recycle));
         }
         for _ in 0..32 {
             let byte = match platform::poll_console() {
@@ -101,6 +101,7 @@ pub(crate) fn run(
                     platform::log_line("");
                     if !line.trim().is_empty() {
                         let mut host = KernelShellHost {
+                            preferences: None,
                             background: None,
                             process_engine: procs,
                             net_stack: net,

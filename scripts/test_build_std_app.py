@@ -23,6 +23,25 @@ class LayoutTests(unittest.TestCase):
 
     def test_extended_layout(self):
         TOOLS["check_layout"](self.image())
+        large = self.image()
+        struct.pack_into("<Q", large, 120 + 40, 12 * 1024 * 1024)
+        TOOLS["check_layout"](large)
+
+    def test_heap_moves_after_code_and_bss_without_consuming_stack(self):
+        for megs in range(4, 15):
+            image = self.image()
+            code = megs * 0x100000
+            addr = 0x10000000 + code
+            struct.pack_into("<QQ", image, 120 + 16, addr, addr)
+            struct.pack_into("<Q", image, 120 + 40, 0x10F00000 - addr)
+            struct.pack_into("<Q", image, 64 + 40, code)
+            TOOLS["check_layout"](image)
+            for field, value in ((64 + 40, code + 1), (120 + 40, 0x11000000 - addr),
+                                 (120 + 24, addr + 1), (64 + 4, 4)):
+                invalid = image.copy()
+                struct.pack_into("<Q", invalid, field, value)
+                with self.assertRaises(ValueError):
+                    TOOLS["check_layout"](invalid)
 
     def test_wrong_heap_entry_and_truncated_images(self):
         for field, value in [(24, 0x10300000), (64 + 40, 0x300001), (120 + 40, 0x200000)]:

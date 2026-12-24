@@ -51,7 +51,7 @@ impl Scope {
         let local = stack.interfaces.iter().any(|nic| {
             nic.address == ip
                 || nic.gateway == Some(ip)
-                || nic.ipv4_dns == Some(ip)
+                || nic.ipv4_dns.contains(&ip)
                 || nic.prefix > 0 && nic.address.same_network(ip, nic.prefix)
         });
         if stack.isolated_link || local || !public(ip) {

@@ -51,7 +51,7 @@ fn opaque_axes_match_generic_on_clipped_rows_and_column_remainders() {
                         pixels: &mut pixels[3 * stride..48 * stride],
                         offset: 3 * stride,
                     };
-                    assert!(fill(&i, r, &mut out, stride));
+                    assert!(fill(&i, r, &mut out, stride.into()));
                     assert_eq!(pixels, expected);
                 }
             }
@@ -73,7 +73,7 @@ fn translucent_radial_and_oblique_paints_are_left_to_the_generic_compositor() {
             4 => i.color2[3] = 0.09,
             _ => i.grad1[0] = f32::INFINITY,
         }
-        assert!(!fill(&i, r, &mut pixels[..], 32));
+        assert!(!fill(&i, r, &mut pixels[..], 32.into()));
         assert!(pixels.iter().all(|x| *x == 0xa0306048));
     }
 }
@@ -97,7 +97,7 @@ fn compare_opaque_gradients() {
             for t in &mut samples {
                 let start = Instant::now();
                 if optimized {
-                    assert!(fill(black_box(&i), rect, black_box(&mut pixels[..]), w));
+                    assert!(fill(black_box(&i), rect, black_box(&mut pixels[..]), w.into()));
                 } else {
                     generic(black_box(&i), rect, black_box(&mut pixels[..]), w);
                 }

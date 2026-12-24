@@ -164,6 +164,26 @@ impl ExplorerApp {
         self.select_one(index);
     }
 
+    pub(crate) fn refresh_move(&mut self, plan: &orbita_sdk::view::workspace::transfer::Move,
+        moved: bool, sys: &mut dyn SystemPort) {
+        let relocated = moved.then(|| plan.relocated(&self.path)).flatten();
+        if moved {
+            for path in self.back.iter_mut().chain(&mut self.forward) {
+                if let Some(new) = plan.relocated(path) { *path = new; }
+            }
+        }
+        if let Some(new) = relocated {
+            self.path = new;
+            self.location = None;
+        } else if self.path != plan.target() && self.path != plan.source() {
+            return;
+        }
+        self.reload(sys);
+        if moved && self.path == plan.target() && let Some(name) = plan.names().first() {
+            self.reveal(&join_path(&self.path, name));
+        }
+    }
+
     pub(crate) fn refresh_tags(&mut self,sys:&mut dyn SystemPort) {
         if self.tag.is_some() {self.reload(sys);}
         else {self.tags=Tags::load(sys);}
@@ -296,6 +316,9 @@ impl ExplorerApp {
             }
         }
 
+        if self.tag.is_none() && self.location.is_none() {
+            cx.ui.drop_folder(main_area,&self.path,Some(cx.wid));
+        }
         self.content(cx, inner, compact);
         if info_w > 0. { self.inspector(cx, info); }
         if show_status { self.summary(cx, status,compact); }
@@ -402,6 +425,10 @@ pub(crate) type Thumb = crate::system::Thumbnail;
 
 pub(crate) fn wave_path(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("wav"))
+}
+
+pub(crate) fn video_path(path: &str) -> bool {
+    orbita_sdk::view::workspace::files::viewer(path) == "video"
 }
 
 pub(crate) fn image_path(path: &str) -> bool {

@@ -25,27 +25,8 @@ fn c_units() -> impl Iterator<Item = &'static str> {
 /// The C error slot needs writable BSS. Keep the shared Rust script unchanged;
 /// this describes ELF permissions only, not kernel mapping enforcement.
 fn linker_script() -> String {
-    let start = super::APP_BASE;
-    format!(r"ENTRY(orb_main)
-PHDRS {{
-    code PT_LOAD FLAGS(5);
-    data PT_LOAD FLAGS(6);
-}}
-SECTIONS {{
-    . = 0x{start:x};
-    .text : {{ *(.text .text.*) }} :code
-    .rodata : {{ *(.rodata .rodata.*) }} :code
-    . = ALIGN(0x1000);
-    .init_array : {{
-        __init_array_start = .;
-        *(.init_array .init_array.*)
-        __init_array_end = .;
-    }} :data
-    .data : {{ *(.data .data.*) }} :data
-    .bss (NOLOAD) : {{ *(.bss .bss.*) *(COMMON) }} :data
-    /DISCARD/ : {{ *(.eh_frame*) *(.note*) *(.comment*) }}
-}}
-")
+    // The in-guest driver links against this exact script as well.
+    include_str!("../../../sdk/c/app.ld").to_owned()
 }
 
 /// Remove Windows' verbatim prefix so C/C++ drivers and their `#include`

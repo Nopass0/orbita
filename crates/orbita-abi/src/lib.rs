@@ -27,9 +27,49 @@
 pub const ABI_VERSION: u32 = 1;
 
 pub mod appearance;
+pub mod context;
 pub mod keyboard_layout;
 pub mod localization;
 pub mod shell_actions;
+
+/// Action words returned by [`nr::VIEW_EVENT`] and [`nr::VIEW_WAIT`].
+/// The low 32 bits are a one-based index. Zero high bits preserve ordinary
+/// buttons. A progress click carries its value plus one in the high bits.
+pub mod view_action {
+    /// Encode a normalized progress click for a registered OV01 action.
+    pub fn progress(index: u64, value: u16) -> Option<u64> {
+        if !(1..=32).contains(&index) || value > 1000 { return None; }
+        Some(index | ((u64::from(value) + 1) << 32))
+    }
+
+    /// Return a zero-based binding slot and optional progress value.
+    /// Timeouts, close, errors and out-of-range words are not actions.
+    pub fn decode(raw: u64) -> Option<(usize, Option<u16>)> {
+        let index = raw as u32;
+        if !(1..=32).contains(&index) { return None; }
+        let value = match raw >> 32 {
+            0 => None,
+            n @ 1..=1001 => Some((n - 1) as u16),
+            _ => return None,
+        };
+        Some(((index - 1) as usize, value))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn progress_round_trip_and_reserved_words() {
+        for i in [1, 32] {
+            assert_eq!(decode(i), Some(((i - 1) as usize, None)));
+            for value in 0..=1000 {
+                assert_eq!(decode(progress(i, value).unwrap()), Some(((i - 1) as usize, Some(value))));
+            }
+        }
+        for word in [0, 33, 1 << 32, (1002 << 32) | 1, (1 << 56) | 1, u64::MAX] {
+            assert_eq!(decode(word), None);
+        }
+        assert!(progress(0, 0).is_none() && progress(33, 1).is_none() && progress(1, 1001).is_none());
+    }
+}
 
 /// Borrowed read-only byte string passed across the ABI.
 #[repr(C)]
@@ -80,6 +120,8 @@ pub enum AbiStatus {
     PermissionDenied = 12,
     /// A blocking operation was interrupted by a deliverable signal.
     Interrupted = 13,
+    /// An exclusive create found an existing entry, including a symlink.
+    AlreadyExists = 14,
 }
 
 /// The Orbita application ABI table.
@@ -203,7 +245,8 @@ pub mod nr {
     pub const FS_EXISTS: u64 = 31;
     /// Query the sequential write-descriptor contract, with no arguments.
     pub const FS_FD_WRITE_CAPS: u64 = 32;
-    /// Create or truncate the UTF-8 path at a1/a2, leaving a3/a4 zero.
+    /// Create the UTF-8 path at a1/a2. a3=0 creates or truncates, a3=1
+    /// creates exclusively without following the final component. a4=0.
     /// Returns a positive write-only token or a negated status.
     pub const FS_FD_CREATE: u64 = 33;
     /// Write a3 bytes from a2 to token a1, with a4 zero.
@@ -589,7 +632,7 @@ pub mod nr {
     pub const FS_FD_FLAGS: u64 = 154;
     /// Publish a versioned desktop view (packet pointer and byte length).
     pub const VIEW_SHOW: u64 = 155;
-    /// Poll a registered action index, zero for pending and MAX for closed.
+    /// Poll a registered [action](crate::view_action), zero for pending and MAX for closed.
     pub const VIEW_EVENT: u64 = 156;
     /// Update one label (id pointer, length, text pointer, length).
     pub const VIEW_TEXT: u64 = 157;
@@ -639,12 +682,118 @@ pub mod nr {
     /// Wait for a registered view action or window close. `a1` = timeout in
     /// milliseconds: 0 waits until an action or close, 1..=60000 is the
     /// maximum wait. `a2`/`a3`/`a4` must be zero. Returns as [`VIEW_EVENT`]:
-    /// 1..=N is the selected action index (from 1), 0 means the timeout
+    /// [action](crate::view_action) for a click, 0 means the timeout
     /// elapsed or no event has arrived yet, and `u64::MAX` means the window
     /// is closed, the view is invalid, or the arguments are wrong.
     pub const VIEW_WAIT: u64 = 170;
     /// Request a whitelisted appearance preference after a desktop click.
     pub const VIEW_PREFERENCE: u64 = 171;
+    /// Atomically update 1..=32 distinct text labels. `a1`/`a2` point to
+    /// an OP01 packet (magic followed by pairs of u32 LE length-prefixed
+    /// UTF-8 id and text fields), `a3`/`a4` are zero. Returns 0 or u64::MAX.
+    pub const VIEW_PATCH: u64 = 172;
+    /// Queue one desktop open request per delivered UI action. `a1`/`a2`
+    /// hold the target name and byte length (up to 16), `a3`/`a4` the
+    /// UTF-8 argument and length (up to 1024). Returns 0 or u64::MAX.
+    pub const VIEW_OPEN: u64 = 173;
+    /// Write UTF-8 to the desktop clipboard after one user action. `a1/a2`
+    /// carry pointer and length, `a3/a4` must be zero. Never returns text.
+    pub const VIEW_COPY: u64 = 174;
+    /// Maximal UTF-8 payload of one [`VIEW_COPY`] request.
+    pub const VIEW_COPY_LIMIT: usize = 4096;
+    /// Publish a packed RGB24 video frame. Arguments are address, length, width and height.
+    pub const VIEW_FRAME: u64 = 175;
+    /// Bind a process to its SDK workspace, with no arguments.
+    pub const WORKSPACE_SHOW: u64 = 176;
+    /// Read the next workspace packet into an address and capacity.
+    pub const WORKSPACE_RECV: u64 = 177;
+    /// Return a response to a pending workspace packet, by address and length.
+    pub const WORKSPACE_SEND: u64 = 178;
+    /// Submit 1..=4096 mono i16 PCM samples at 8..=48 kHz to a media stream.
+    pub const MEDIA_AUDIO: u64 = 179;
+    /// Discard queued samples for this media window on pause, seek or close.
+    pub const MEDIA_SILENCE: u64 = 180;
+    /// Grow the calling process's private heap by a1 bytes, rounded up to pages.
+    /// Returns the first new address or zero on failure. Remaining arguments are zero.
+    pub const HEAP_GROW: u64 = 181;
+    /// Enter another user context using a1 = pointer, a2 = byte length of
+    /// [`crate::context::Registers`]. Returns a context stop reason or zero.
+    pub const CONTEXT_RUN: u64 = 182;
+    /// Commit, protect or unmap private user pages. See [`crate::context`].
+    pub const USER_PAGES: u64 = 183;
+    /// Return the calling browser's queued mono samples, excluding mixed DMA
+    /// buffers. All arguments must be zero. Unavailable returns u64::MAX.
+    pub const BROWSER_AUDIO_PENDING: u64 = 184;
+
+    /// Only a live registered browser workspace may use the browser output.
+    /// This does not grant access to samples, recording or video surfaces.
+    pub fn browser_audio_allowed(active: bool, workspace: Option<&str>, closed: bool) -> bool {
+        active && !closed && workspace == Some("browser")
+    }
+
+    #[test]
+    fn browser_audio_is_separate_from_general_workspace_access() {
+        assert!(browser_audio_allowed(true, Some("browser"), false));
+        assert!(!browser_audio_allowed(false, Some("browser"), false));
+        assert!(!browser_audio_allowed(true, Some("browser"), true));
+        for name in [None, Some("editor"), Some("video"), Some("terminal"), Some("browserX")] {
+            assert!(!browser_audio_allowed(true, name, false));
+        }
+    }
+    /// Length of one bounded audio buffer, after checking count and sample rate.
+    pub const fn pcm_bytes(count: u64, rate: u64) -> Option<usize> {
+        if count == 0 || count > 4096 || rate < 8000 || rate > 48000 {
+            None
+        } else {
+            Some(count as usize * 2)
+        }
+    }
+    /// Maximum number of bytes in either direction of a workspace message.
+    pub const WORKSPACE_LIMIT: usize = 256 * 1024;
+
+    #[test]
+    fn bounded_rgb24_length_checks_dimensions_before_multiplying() {
+        assert_eq!(frame_len(960, 720), Some(2_073_600));
+        assert_eq!(frame_len(1, 1), Some(3));
+        assert_eq!(frame_len(1280, 720), Some(2_764_800));
+        for (w, h) in [(0, 1), (1, 0), (1281, 1), (1, 721), (u64::MAX, u64::MAX)] {
+            assert_eq!(frame_len(w, h), None);
+        }
+    }
+    /// Exact size of a supported RGB24 frame, in bytes.
+    pub const fn frame_len(width: u64, height: u64) -> Option<usize> {
+        rgb24_len(width, height, 1280, 720)
+    }
+
+    /// Maximum physical width of a browser workspace frame.
+    pub const BROWSER_FRAME_WIDTH: u32 = 1920;
+    /// Maximum physical height of a browser workspace frame.
+    pub const BROWSER_FRAME_HEIGHT: u32 = 1080;
+
+    /// Byte length of the single surface paired with a browser workspace reply.
+    /// Call only after identifying the receiving workspace. Other media uses
+    /// [`frame_len`] and retains its smaller bound.
+    pub const fn browser_frame_len(width: u64, height: u64) -> Option<usize> {
+        rgb24_len(width, height, BROWSER_FRAME_WIDTH, BROWSER_FRAME_HEIGHT)
+    }
+
+    const fn rgb24_len(width: u64, height: u64, max_w: u32, max_h: u32) -> Option<usize> {
+        if width == 0 || height == 0 || width > max_w as u64 || height > max_h as u64 {
+            None
+        } else {
+            Some((width * height * 3) as usize)
+        }
+    }
+
+    #[test]
+    fn browser_reply_surface_has_a_distinct_checked_budget() {
+        assert_eq!(browser_frame_len(1920, 1080), Some(6_220_800));
+        assert_eq!(browser_frame_len(1740, 1071), Some(5_590_620));
+        assert_eq!(frame_len(1920, 1080), None);
+        for (w, h) in [(0, 1), (1, 0), (1921, 1), (1, 1081), (u64::MAX, u64::MAX)] {
+            assert_eq!(browser_frame_len(w, h), None);
+        }
+    }
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
@@ -700,17 +849,30 @@ pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
 
 /// Fixed identity-mapped base for classic and extended applications.
 pub const APP_BASE: u64 = 0x1000_0000;
-/// Exclusive upper bound of the complete application reservation, including stack.
-pub const APP_END: u64 = APP_BASE + (8 << 20);
-/// Start of the dedicated zero-fill PT_LOAD in extended Rust std executables.
+/// End of the initial ELF and stack reservation. Private heap growth uses
+/// a separate user range and never moves the original image.
+pub const APP_END: u64 = APP_BASE + (16 << 20);
+/// Earliest address for the zero-fill PT_LOAD in Rust std executables.
 pub const STD_HEAP_BASE: u64 = APP_BASE + (3 << 20);
 /// Bytes reserved by the std linker for heap allocations and worker stacks.
 pub const STD_HEAP_SIZE: u64 = 4 << 20;
+/// Extended heap for the video decoder and browser. The last MiB is stack.
+pub const LARGE_HEAP_SIZE: u64 = 12 << 20;
+
+/// Highest possible image end. Preserve at least one MiB each for initial
+/// allocation and the main user stack, even with a large static image.
+pub const STD_IMAGE_LIMIT: u64 = APP_END - (2 << 20);
 
 /// Identify an extended std heap segment by its address, permissions and geometry.
 /// The kernel retains the original image limit for binaries without this segment.
 pub fn is_std_heap(address: u64, file_size: u64, memory_size: u64, flags: u32) -> bool {
-    address == STD_HEAP_BASE && file_size == 0 && memory_size == STD_HEAP_SIZE && flags == 6
+    const MIB: u64 = 1 << 20;
+    if file_size != 0 || flags != 6 || address % MIB != 0 {
+        return false;
+    }
+    (address == STD_HEAP_BASE && memory_size == STD_HEAP_SIZE)
+        || ((STD_HEAP_BASE..=STD_IMAGE_LIMIT).contains(&address)
+            && memory_size == APP_END - MIB - address)
 }
 
 
@@ -792,12 +954,33 @@ mod memory_tests {
         use super::*;
         let huge = 2 << 20;
         assert_eq!(APP_BASE % huge, 0);
-        assert_eq!(APP_END - APP_BASE, 4 * huge);
-        assert_eq!(APP_END - STD_HEAP_BASE - STD_HEAP_SIZE, 1 << 20);
+        assert_eq!(APP_END - APP_BASE, 8 * huge);
+        assert_eq!(APP_END - STD_HEAP_BASE - LARGE_HEAP_SIZE, 1 << 20);
+        assert!(is_std_heap(STD_HEAP_BASE, 0, LARGE_HEAP_SIZE, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 0, LARGE_HEAP_SIZE + 1, 6));
         let script = include_str!("../../../sdk/rust-std/app.ld");
-        assert!(script.contains(".orbita_heap 0x10300000 (NOLOAD)"));
-        assert!(script.contains(". += 0x400000;"));
+        assert!(script.contains("MAX(0x10300000, ALIGN(., 0x100000))"));
+        assert!(script.contains("__orb_heap_position <= 0x10e00000"));
+        assert!(script.contains("0x10f00000 - __orb_heap_position"));
         assert!(is_std_heap(0x1030_0000, 0, 0x400000, 6));
+    }
+
+    #[test]
+    fn variable_std_images_keep_a_stack_and_an_initial_heap() {
+        use super::*;
+        let mib = 1 << 20;
+        for megabytes in 3..=14 {
+            let start = APP_BASE + mib * megabytes;
+            let size = (15 - megabytes) * mib;
+            assert!(is_std_heap(start, 0, size, 6));
+            assert!(!is_std_heap(start + 1, 0, size - 1, 6));
+            assert!(!is_std_heap(start, 1, size, 6));
+            assert!(!is_std_heap(start, 0, size + 1, 6));
+            assert!(!is_std_heap(start, 0, size, 7));
+        }
+        assert!(!is_std_heap(APP_END - mib, 0, 0, 6));
+        assert!(!is_std_heap(APP_END, 0, u64::MAX, 6));
+        assert!(!is_std_heap(u64::MAX, 0, 1, 6));
     }
 
     #[test]

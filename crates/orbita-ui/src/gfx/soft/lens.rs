@@ -641,7 +641,7 @@ mod tests {
                         &p.fonts.atlas,
                         area,
                         &mut expected[..],
-                        stride,
+                        stride.into(),
                         &sample,
                     );
                     if let Some(pixel) = actual.iter().zip(&expected).position(|(a, b)| a != b) {
@@ -676,7 +676,7 @@ mod tests {
             &p.fonts.atlas,
             area,
             &mut expected[..],
-            128,
+            128.into(),
             &source,
         );
         assert_eq!(actual, expected);

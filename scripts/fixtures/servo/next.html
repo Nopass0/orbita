@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Waiting</title>
+<style>
+  body { background: #dbe8ff; color: #101c34; font: 64px sans-serif; text-align: center }
+  output { display: block; margin: 70px auto }
+</style>
+<output>…</output>
+<script>
+  setTimeout(async () => {
+    const response = await fetch("answer.txt");
+    if (!response.ok) return;
+    const [a, b] = (await response.text()).trim().split(" ").map(Number);
+    document.querySelector("output").textContent = String(a * b);
+    document.title = "Orbita two";
+  }, 64);
+</script>

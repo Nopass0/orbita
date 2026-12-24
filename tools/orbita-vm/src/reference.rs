@@ -281,7 +281,9 @@ fn command(
             "-accel",
             "tcg",
             "-cpu",
-            "qemu64",
+            // The packaged SDK browser uses getrandom's checked RDRAND
+            // backend. Keep the original CPU for offline boot tests.
+            if network { "qemu64,+rdrand" } else { "qemu64" },
             "-smp",
         ])
         .arg(plan.vcpus.to_string())
@@ -567,6 +569,7 @@ mod tests {
             .collect();
         for pair in [
             ["-accel", "tcg"],
+            ["-cpu", "qemu64"],
             ["-m", "640"],
             ["-smp", "3"],
             ["-display", "none"],
@@ -574,6 +577,7 @@ mod tests {
         ] {
             assert!(args.windows(2).any(|w| w == pair));
         }
+        assert_eq!(args.iter().filter(|s| *s == "-cpu").count(), 1);
         assert_eq!(c.get_current_dir(), Some(session.as_path()));
         for key in ["TMP", "TEMP", "TMPDIR"] {
             let value = c.get_envs().find_map(|(k,v)| (k == key).then_some(v).flatten());
@@ -594,16 +598,18 @@ mod tests {
     fn network_opt_in_attaches_one_nic_and_entropy_without_forwarding_ports() {
         let session = Path::new("session");
         let plan = VmPlan::new(CpuBackend::Software, 2, 512, 32).unwrap();
-        for guest in [Guest::Desktop, Guest::Phone] {
+        for guest in [Guest::Desktop, Guest::Phone, Guest::Virgl, Guest::Vulkan, Guest::Displays(2)] {
             let c = command(Profile::parse(&[],false).unwrap().0, Path::new("repo"), session, &session.join(QEMU_TEMP), plan, guest, true, true);
             let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
             for pair in [
                 ["-device", "virtio-rng-pci"],
                 ["-netdev", "user,id=net"],
+                ["-cpu", "qemu64,+rdrand"],
                 ["-device", "e1000,netdev=net"],
             ] {
                 assert_eq!(args.windows(2).filter(|w| *w == pair).count(), 1);
             }
+            assert_eq!(args.iter().filter(|s| *s == "-cpu").count(), 1);
             assert!(!args.iter().any(|s| s == "-net" || s.contains("fwd=")));
         }
     }

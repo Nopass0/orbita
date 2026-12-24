@@ -24,6 +24,16 @@ use crate::ui::Ui;
 mod literal;
 pub mod about;
 pub mod browser;
+pub mod sdk_browser;
+pub mod hosted;
+/// Windows bound to services running in separate application processes.
+pub mod workspace;
+/// Programmable versions of the file browser, preferences and performance report.
+pub mod sdk_explorer;
+/// Preferences using the application workspace protocol.
+pub mod sdk_settings;
+/// Performance report using the same design as the SDK application.
+pub mod sdk_monitor;
 mod camera;
 mod program;
 pub(crate) mod icon_pack;
@@ -76,6 +86,10 @@ pub enum AppKind {
 }
 
 impl AppKind {
+    /// Compatibility with the external Images window ID.
+    #[allow(non_upper_case_globals)]
+    pub const Images: AppKind = AppKind::Photos;
+
     /// Все приложения для поиска и восстановления сессии.
     pub const ALL: [AppKind; 12] =
         [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Browser, AppKind::Video, AppKind::Packages, AppKind::Photos, AppKind::Phone];
@@ -212,8 +226,12 @@ impl AppKind {
 
 /// Draw the same theme-aware application tile in the dock and other surfaces.
 pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, _dock: bool) {
-    if !icon_pack::paint(ui, kind, r, kind.glyph()) {
-        icon_pack::accent(ui, r, kind.glyph());
+    draw_app_glyph(ui, kind, kind.glyph(), r, _dock);
+}
+
+pub(crate) fn draw_app_glyph(ui: &mut Ui, kind: AppKind, glyph: Icon, r: Rect, _dock: bool) {
+    if !icon_pack::paint(ui, kind, r, glyph) {
+        icon_pack::accent(ui, r, glyph);
     }
 }
 
@@ -235,6 +253,10 @@ pub enum Request {
     Open(AppKind, Option<String>),
     /// Toggle the audio row selected in this visible library window.
     PlayRecording(u64, String),
+    /// Open a validated path from the file worker.
+    OpenImage(String),
+    /// Only complete the move corresponding to the original request.
+    Moved(orbita_sdk::view::workspace::transfer::Move, &'static str),
     /// Open a foreground terminal and execute an explicitly selected command.
     RunInTerminal {
         /// Absolute working directory of the new window.
@@ -352,6 +374,10 @@ pub enum App {
     About(about::AboutApp),
     /// Проводник.
     Files(explorer::ExplorerApp),
+    /// A file browser controlled by the Explorer worker.
+    FilePanel(sdk_explorer::ExplorerApp),
+    /// Preferences controlled by the system preferences worker.
+    Preferences(sdk_settings::SettingsApp),
     /// Терминал.
     Terminal(terminal::TerminalApp),
     /// Редактор.
@@ -402,7 +428,8 @@ impl App {
     pub fn kind(&self) -> AppKind {
         match self {
             App::About(_) => AppKind::About,
-            App::Files(_) => AppKind::Files,
+            App::Files(_) | App::FilePanel(_) => AppKind::Files,
+            App::Preferences(_) => AppKind::Settings,
             App::Terminal(_) => AppKind::Terminal,
             App::Editor(_) => AppKind::Editor,
             App::Monitor(_) => AppKind::Monitor,
@@ -441,6 +468,9 @@ impl App {
     pub fn session_arg(&self) -> Option<String> {
         match self {
             App::Files(e) => Some(e.path.clone()),
+            App::FilePanel(e) => Some(e.path.clone()),
+            App::Preferences(p) => Some(String::from(p.section_key())),
+            App::Browser(b) => b.session_arg(),
             App::Photos(p) => p.selected_path(),
             App::Video(v) => v.catalogue.as_ref().and_then(|c| c.library.selected_path()),
             App::Editor(e) => e.path.clone(),
@@ -457,14 +487,47 @@ impl App {
                 let d = ui.views.files;
                 Some((d.surface.color(ui.theme), d.side(width, ui.touch, false), d.opacity))
             }
+            App::Calculator(app) if app.is_hosted() => app.panel.background(&ui.theme).map(|c| (c, 0., 1.)),
             App::Calculator(_) => Some((ui.views.calculator.surface.color(ui.theme), 0., 1.)),
+            App::Editor(app) if app.is_hosted() => app.panel.background(&ui.theme).map(|c| (c, 0., 1.)),
             App::Editor(_) => Some((ui.views.editor.surface.color(ui.theme), 0., 1.)),
+            App::Browser(b) if b.is_workspace() => b.tinted_bg(ui).map(|c| (c, 0., 1.)),
+            App::FilePanel(e) => e.panel.background(&ui.theme).map(|c| (c, 0., 1.)),
+            App::Preferences(e) => e.panel.background(&ui.theme).map(|c| (c, 0., 1.)),
+            App::Native(e) => e.background(&ui.theme).map(|c| (c, 0., 1.)),
             App::Browser(_) => Some((ui.views.browser.surface.color(ui.theme), 0., 1.)),
             App::Video(_) if self.player_visible() => Some((ui.views.video.surface.color(ui.theme),0.,1.)),
             App::Video(_) | App::Photos(_) => Some((ui.views.photos.surface.color(ui.theme), 0., 1.)),
             App::Phone(_) => Some((ui.views.phone.surface.color(ui.theme), 0., 1.)),
             App::Monitor(_) => Some((ui.views.monitor.surface.color(ui.theme), 0., 1.)),
+            App::Terminal(app) if app.is_hosted() => app.panel.background(&ui.theme).map(|c| (c, 0., 1.)),
             App::Terminal(_) => Some((ui.views.terminal.surface.color(ui.theme),0.,1.)),
+            _ => None,
+        }
+    }
+
+    /// Build an SDK scene locally, for the design editor and offline previews.
+    pub fn hosted(kind: AppKind, sys: &mut dyn SystemPort) -> Self {
+        match kind {
+            AppKind::Browser => Self::Browser(browser::BrowserApp::connect(None)),
+            AppKind::Files => Self::FilePanel(sdk_explorer::ExplorerApp::new("/home/user", sys)),
+            AppKind::Settings => Self::Preferences(sdk_settings::SettingsApp::new(None)),
+            AppKind::Terminal => Self::Terminal(terminal::TerminalApp::hosted(None, sys)),
+            AppKind::Editor => Self::Editor(editor::EditorApp::hosted(None, sys)),
+            AppKind::Calculator => Self::Calculator(calculator::CalculatorApp::hosted()),
+            _ => Self::new(kind, None, sys),
+        }
+    }
+
+    /// Retained, editable SDK scene of a hosted window.
+    pub fn panel_mut(&mut self) -> Option<&mut native::NativeView> {
+        match self {
+            App::FilePanel(app) => Some(&mut app.panel),
+            App::Preferences(app) => Some(&mut app.panel),
+            App::Calculator(app) if app.is_hosted() => Some(&mut app.panel),
+            App::Terminal(app) if app.is_hosted() => Some(&mut app.panel),
+            App::Browser(app) => app.panel_mut(),
+            App::Editor(app) if app.is_hosted() => Some(&mut app.panel),
             _ => None,
         }
     }
@@ -472,7 +535,7 @@ impl App {
     /// Base surface of the application, also used by the phone shell.
     pub fn tinted_bg(&self, ui: &Ui) -> Option<Color> {
         match self {
-            App::Terminal(_) => Some(ui.views.terminal.surface.color(ui.theme)),
+            App::Terminal(t) if !t.is_hosted() => Some(ui.views.terminal.surface.color(ui.theme)),
             _ => self.material(ui, ui.screen().w).map(|s| s.0),
         }
     }
@@ -490,6 +553,7 @@ impl App {
     pub fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
         match self {
             App::Files(e) => e.title_bar(cx, area),
+            App::FilePanel(e) => e.title_bar(cx, area),
             App::Photos(_) | App::Video(_) => {
                 if let Some(p) = self.photos_mut() { p.title_bar(cx, area); }
             }
@@ -504,6 +568,8 @@ impl App {
     pub fn title_bar_width(&self) -> f32 {
         match self {
             App::Files(_) => 524.0,
+            App::FilePanel(_) => 460.0,
+            App::Browser(b) if b.is_workspace() => 920.0,
             _ => 0.0,
         }
     }
@@ -513,6 +579,8 @@ impl App {
         match self {
             App::About(a) => a.ui(cx, body),
             App::Files(a) => a.ui(cx, body),
+            App::FilePanel(a) => a.ui(cx, body),
+            App::Preferences(a) => a.ui(cx, body),
             App::Terminal(a) => a.ui(cx, body),
             App::Editor(a) => a.ui(cx, body),
             App::Monitor(a) => a.ui(cx, body),

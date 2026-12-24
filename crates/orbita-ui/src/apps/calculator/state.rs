@@ -99,7 +99,6 @@ impl State {
     }
 
     /// Returns the maximum number of calculations kept in history.
-    #[cfg(test)]
     pub(super) fn history_capacity(&self) -> usize {
         self.history.capacity()
     }

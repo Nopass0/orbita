@@ -92,7 +92,7 @@ done
 "$out/check-int-arithmetic"
 printf '%s\n' 'stdlib integer arithmetic: three widths, signed remainders and representable limits'
 "$cc" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror -I "$root/sdk/c/include" \
-  -DORBITA_HEAP_HOST_TEST -Dmalloc=orb_test_malloc -Dcalloc=orb_test_calloc \
+  -DORBITA_HEAP_HOST_TEST -DORBITA_HEAP_GROW_TEST -Dmalloc=orb_test_malloc -Dcalloc=orb_test_calloc \
   -Dfree=orb_test_free -Daligned_alloc=orb_test_aligned_alloc -Drealloc=orb_test_realloc \
   -Dreallocarray=orb_test_reallocarray -Dposix_memalign=orb_test_posix_memalign \
   -Dstrerror=orb_test_strerror "$root/sdk/c/heap.c" "$root/sdk/c/errno.c" \

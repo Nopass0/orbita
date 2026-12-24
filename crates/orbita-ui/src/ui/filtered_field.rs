@@ -52,7 +52,7 @@ impl Ui {
             accepts,
             rejected: false,
         };
-        let response = self.field_content(id, r, edit, placeholder, icon, true, Some(&mut filter));
+        let response = self.field_content(id, r, edit, placeholder, icon, true, Some(&mut filter), None);
         (response, filter.rejected)
     }
 }

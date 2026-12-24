@@ -165,6 +165,7 @@ impl ExplorerApp {
                 )
             };
             let id = id2(cx.id(if list { "row" } else { "tile" }), i as u64);
+            cx.ui.drop_entry(r.intersect(&view),&self.path,&self.entries[i],cx.wid);
             over_entry |= cx.ui.hovering(r);
             let resp = cx.ui.interact(id, r);
             let t_press = cx.ui.anim(
@@ -356,7 +357,17 @@ impl ExplorerApp {
             self.touch_start = None;
         }
         if let Some((i, ctrl, shift)) = pick {
-            self.pick(i, ctrl, shift);
+            let start=!cx.ui.touch && context.is_none() && open.is_none();
+            if !start || ctrl || shift || !self.picked.contains(&i) {
+                self.pick(i, ctrl, shift);
+            }
+            if start && self.picked.contains(&i) {
+                let names=self.picked.iter().filter_map(|&pos|self.entries.get(pos))
+                    .map(|entry|entry.name.clone()).collect();
+                let entry=&self.entries[i];
+                let source=(&*entry.name,file_icon(&entry.name,entry.is_dir),self.thumbnails.get(i));
+                cx.ui.files.arm(cx.ui.mouse,Some(cx.wid),&self.path,names,source);
+            }
         }
         if !over_entry {
             let bg = cx.ui.interact(cx.id("bg"), view);

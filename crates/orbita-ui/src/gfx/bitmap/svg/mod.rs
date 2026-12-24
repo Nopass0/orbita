@@ -236,7 +236,7 @@ pub fn render(bytes: &[u8], options: Options) -> Option<BitmapWallpaper> {
     Some(BitmapWallpaper {
         width: canvas.width as usize,
         height: canvas.height as usize,
-        pixels,
+        pixels: pixels.into(),
         opaque,
     })
 }

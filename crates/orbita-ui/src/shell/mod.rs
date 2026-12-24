@@ -72,11 +72,30 @@ mod zoom;
 pub mod profile;
 mod background;
 pub mod sound;
+#[cfg(feature = "system")]
+pub mod resources;
+mod design;
+mod icon_style;
+pub use icon_style::IconStyle;
+mod panel;
+pub(crate) mod transfer;
 mod window_controls;
+mod view_open;
+pub use view_open::ViewOpen;
 pub mod logo;
 pub mod wallpaper;
+mod preferences;
 
 pub use wallpaper::Wallpaper;
+
+// Painting and the optional off-screen alternate theme use the same shadow.
+pub(crate) fn window_shadow(mode: ThemeMode, focus: f32) -> Shadow {
+    let base = match mode {
+        ThemeMode::Dark => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x00000073)),
+        ThemeMode::Light => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x1e3a8a40)),
+    };
+    Shadow { color: base.color.fade(0.55 + 0.45 * focus), ..base }
+}
 
 /// Common network label using the ASCII hyphen present in the UI font.
 pub(crate) const WIFI_LABEL: &str = "Wi-Fi";
@@ -86,9 +105,9 @@ const MAX_NOTICE_HISTORY: usize = 30;
 /// Maximum popup cards, matching the desktop's four visible slots.
 const MAX_ACTIVE_TOASTS: usize = 4;
 
-/// Высота верхней панели.
+/// Высота панели по умолчанию. Текущий дизайн учитывает [`Desktop::work_area`].
 pub const TOPBAR_H: f32 = 40.0;
-/// Высота строки заголовка окна (v2: 46px).
+/// Высота заголовка окна по умолчанию.
 pub const WINDOW_BAR_H: f32 = 46.0;
 
 /// Настройки внешнего вида и поведения (сохраняются в сессии).
@@ -129,6 +148,8 @@ pub struct Settings {
     pub list_launcher: bool,
     /// Cursor size in logical pixels.
     pub cursor_size: f32,
+    /// Icon treatment for the launcher, dock and bottom taskbar.
+    pub icon_style: IconStyle,
     /// Play system feedback sounds.
     pub sounds: bool,
     /// Fixed UTC offset in minutes, also used when a location has no data.
@@ -151,6 +172,10 @@ pub struct Settings {
     pub auto_hide: bool,
     /// Use the user-selected image instead of the preset.
     pub custom_wallpaper: bool,
+    /// Hide notification titles and text in transient popups, preserving history.
+    pub redact: bool,
+    /// Compatibility field from old UI01 profiles, ignored by the network driver.
+    pub wifi: bool,
 }
 
 impl Default for Settings {
@@ -170,11 +195,16 @@ impl Default for Settings {
             mixer: sound::Mixer::default(),
             bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0, region: None, night_hours: None,
             animation_hz: 60, warmth: 0, brightness: 100, dock_size: 54, magnify: true, auto_hide: true, custom_wallpaper: false,
+            icon_style: IconStyle::Color, redact: false, wifi: false,
         }
     }
 }
 
 impl Settings {
+    fn next_theme(&self) -> ThemeMode {
+        if self.mode == ThemeMode::Dark { ThemeMode::Light } else { ThemeMode::Dark }
+    }
+
     /// Return a coherent copy of theme and language without other settings.
     pub fn appearance(&self) -> Appearance {
         let theme = if self.mode == ThemeMode::Light { Theme::Light } else { Theme::Dark };
@@ -310,6 +340,12 @@ pub struct Window {
     pub id: u64,
     /// Приложение.
     pub app: App,
+    /// Name of the package owning this SDK window, independent of its caption.
+    pub package: Option<String>,
+    /// Owner of a process-backed window. Remains stable across design swaps.
+    pub owner: Option<u32>,
+    #[cfg(feature = "system")]
+    design_watch: Option<orbita_shell::design::Design>,
     /// Прямоугольник в обычном состоянии.
     pub rect: Rect,
     /// Развёрнуто на весь экран.
@@ -321,6 +357,50 @@ pub struct Window {
     dock_source: Option<dock::Source>,
     drag_prev: Vec2,
     resize_prev: Vec2,
+    fit_media: bool,
+}
+
+impl Window {
+    // The SDK layout and the first actual frame determine the aspect
+    // ratio. Keep the title position, stay within the original cascade
+    // slot and yield permanently to manual resizing.
+    fn fit_media_once(&mut self, title_height: f32) {
+        if !self.fit_media { return; }
+        let App::Native(view) = &self.app else { return; };
+        if !view.has_presented_media() { return; }
+        self.fit_media = false;
+        let Some((width, height)) = view.intrinsic_media_size() else { return; };
+        let body = self.rect.h - title_height;
+        if self.maximized || width == 0 || height == 0 || body <= 0. { return; }
+        let ratio = width as f32 / height as f32;
+        self.rect.h = self.rect.h.min((title_height + math::round(self.rect.w / ratio)).max(240.));
+        self.rect.w = self.rect.w.min(math::round(body * ratio).max(360.));
+    }
+
+    /// The process declares this policy separately from replaceable HTML/CSS.
+    pub fn resizable(&self) -> bool {
+        match &self.app {
+            // Until the first VIEW_SHOW the loading placeholder has no
+            // policy yet, so do not allow a resize during process startup.
+            App::Native(v) => !v.fixed_size && !(v.title.is_empty() && self.package.as_deref() == Some("calculator")),
+            App::Calculator(_) => false,
+            _ => true,
+        }
+    }
+
+    /// Group installed apps with their launcher icon even after a caption change.
+    pub fn kind(&self) -> AppKind {
+        match self.package.as_deref() {
+            Some("about") => AppKind::About,
+            Some("files") => AppKind::Files,
+            Some("settings") => AppKind::Settings,
+            Some("monitor") => AppKind::Monitor,
+            Some("calculator") => AppKind::Calculator,
+            Some("images") => AppKind::Images,
+            Some("video") => AppKind::Video,
+            _ => self.app.kind(),
+        }
+    }
 }
 
 /// Состояние лаунчера.
@@ -368,6 +448,7 @@ pub struct Desktop {
     custom: Option<background::Background>,
     background: Option<background::Job>,
     palette: profile::Palette,
+    panel_clock: chrome::PanelClock,
     /// Verified custom choices for this boot only; separate from saved settings.
     pub session_keyboard_layout: crate::input::session_layouts::SessionLayouts,
     /// Whether the trusted host supplies explicit selection persistence.
@@ -377,6 +458,8 @@ pub struct Desktop {
     pub windows: Vec<Window>,
     next_id: u64,
     skin: skin::Skin,
+    design: design::ShellDesign,
+    launcher_scroll: f32,
     dock: dock::Dock,
     /// Окно в фокусе.
     pub focused: Option<u64>,
@@ -411,6 +494,8 @@ pub struct Desktop {
     pending_screenshot_open: Option<u64>,
     /// Иконки рабочего стола.
     pub icons: Vec<DesktopIcon>,
+    icon_positions: alloc::collections::BTreeMap<String, usize>,
+    pending_placement: Option<(orbita_sdk::view::workspace::transfer::Move, Vec2)>,
     marquee: Option<Vec2>,
     /// Статистика.
     pub stats: Stats,
@@ -421,6 +506,8 @@ pub struct Desktop {
     // The menu is painted after the app. Deliver one local command on the
     // next frame only while the very same window still owns the keyboard.
     menu_key: Option<(u64,char)>,
+    panel_choice: Option<panel::Pending>,
+    theme_key_held: bool,
     welcomed: bool,
     raise: Option<u64>,
     /// Время старта анимации загрузки (`None` — загрузчик завершён).
@@ -461,6 +548,14 @@ impl Desktop {
     /// Returns the committed background preset, not a pending settings request.
     pub fn committed_wallpaper(&self) -> Wallpaper {
         self.bitmap_wallpaper.committed()
+    }
+
+    /// Try the previous decoded surface before queueing a full PNG decode.
+    /// Reclaim the spare under memory pressure.
+    pub fn restore_cached_wallpaper(&mut self, low_memory: bool) -> bool {
+        let found = self.bitmap_wallpaper.restore(self.settings.wallpaper);
+        if low_memory { self.bitmap_wallpaper.release_spare(); }
+        found
     }
 
     /// Consume the exact selection captured by an explicit Save menu action.
@@ -505,6 +600,7 @@ impl Desktop {
         let mut desktop_files=desktop_files::Directory::default();
         let mut icons=Vec::new();
         desktop_files.refresh(sys.as_mut(),&mut icons,skin.style.desktop_files);
+        let design = design::ShellDesign::bundled();
         Desktop {
             accounts,
             ui,
@@ -517,12 +613,15 @@ impl Desktop {
             wallpaper_transition: None,
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
             custom: None, background: None, palette: profile::Palette::default(),
+            panel_clock: chrome::PanelClock::default(),
             session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
             installed_layout_persistence: false,
             wanted_installed_preference: None,
             windows: Vec::new(),
             next_id: 1,
             skin, dock,
+            launcher_scroll: 0.,
+            design,
             focused: None,
             phone: None, scale_trial: None,
             android_menu: android_menu::Catalog::default(),
@@ -542,15 +641,48 @@ impl Desktop {
             screenshot_notice_open: false,
             pending_screenshot_open: None,
             icons,
+            icon_positions: Default::default(),
+            pending_placement: None,
             marquee: None,
             stats: Stats::default(),
             start_time: None,
             requests: Vec::new(),
             topbar_menu: None, menu_key: None,
+            panel_choice: None,
+            theme_key_held: false,
             welcomed: false,
             raise: None,
             intro_start: None,
         }
+    }
+
+    /// Create the shell window once its background process has published a view.
+    pub fn open_native(&mut self, package: &str) -> u64 {
+        let kind = match package {
+            "images" => AppKind::Images,
+            "video" => AppKind::Video,
+            _ => AppKind::Native,
+        };
+        let id = self.attach(kind, App::Native(Default::default()), None);
+        self.windows.last_mut().unwrap().package = Some(package.into());
+        id
+    }
+
+    /// Attach a registered workspace to a process started from the terminal.
+    /// The launcher may already have allocated this window for the same PID.
+    pub fn mount_workspace(&mut self, owner: u32, name: &str, arg: Option<&str>) -> Option<u64> {
+        if let Some(window) = self.windows.iter().find(|w| w.owner == Some(owner)) {
+            return Some(window.id);
+        }
+        let app = App::remote(name, arg, self.sys.as_mut())?;
+        let id = self.attach(app.kind(), app, Some(owner));
+        self.windows.last_mut()?.package = Some(name.into());
+        Some(id)
+    }
+
+    // Launcher shortcuts default to the complete process-backed applications.
+    fn launch(&mut self, kind: AppKind, arg: Option<&str>) {
+        if kind != AppKind::Native { self.open(kind, arg); }
     }
 
     /// Открывает приложение. Файлы редактора используют новое или существующее окно.
@@ -613,25 +745,52 @@ impl Desktop {
     }
 
     fn open_window(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
+        if !self.ui.touch && kind == AppKind::Browser
+            && crate::apps::browser::BrowserApp::wants_workspace(arg, self.sys.as_mut())
+            && let Some(result) = self.sys.start_window("browser", arg, self.next_id)
+        {
+            let pid = match result {
+                Ok(pid) => pid,
+                Err(error) => {
+                    self.notify(Notice::new(kind.title(), &error, Status::Warning));
+                    return 0;
+                }
+            };
+            if let Some(id) = self.mount_workspace(pid, "browser", arg) { return id; }
+            self.next_id += 1;
+            return 0;
+        }
+        let app = if kind == AppKind::Browser {
+            App::Browser(crate::apps::browser::BrowserApp::launch(arg,self.sys.as_mut(),&self.settings,self.phone.is_some()))
+        } else {App::new(kind,arg,self.sys.as_mut())};
+        self.attach(kind, app, None)
+    }
+
+    fn attach(&mut self, kind: AppKind, app: App, owner: Option<u32>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let app = if kind == AppKind::Browser {
-            App::Browser(crate::apps::browser::BrowserApp::launch(arg, self.sys.as_mut(), &self.settings, self.phone.is_some()))
-        } else {
-            App::new(kind, arg, self.sys.as_mut())
-        };
-        let (w, h) = kind.default_size();
+        let (w, h) = if matches!(&app, App::Browser(browser) if browser.is_workspace()) {
+            (1160., 760.)
+        } else { kind.default_size() };
         let screen = if self.ui.screen().w > 0.0 { self.ui.primary_screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
-        let n = self.windows.len() as f32;
         let w = math::min(w, screen.w - 40.0);
-        let h = math::min(h, screen.h - TOPBAR_H - 110.0);
-        let x = math::max(20.0, (screen.w - w) * 0.5 - 60.0 + n * 32.0);
-        let y = math::max(TOPBAR_H + 16.0, (screen.h - h) * 0.5 - 40.0 + n * 28.0);
-        let x = screen.x + x.min((screen.w - w - 8.).max(0.));
-        let y = screen.y + y.min((screen.h - h - 8.).max(0.));
+        let h = math::min(h, screen.h - self.panel_height() - 110.0);
+        let top = if self.settings.bottom { 0. } else { self.panel_height() };
+        let initial_x = math::max(20.0, (screen.w - w) * 0.5 - 60.0);
+        let initial_y = math::max(top + 16.0, (screen.h - h) * 0.5 - 40.0);
+        let available = ((screen.w - initial_x - w - 16.) / 32.)
+            .min((screen.h - initial_y - h - 16.) / 28.).max(0.) as usize;
+        let n = (self.windows.len() % (available + 1)) as f32;
+        let x = screen.x + initial_x + n * 32.;
+        let y = screen.y + initial_y + n * 28.;
         self.windows.push(Window {
             id,
+            fit_media: matches!(&app, App::Native(_)),
             app,
+            package: None,
+            owner,
+            #[cfg(feature = "system")]
+            design_watch: resources::panel(kind),
             rect: Rect::new(x, y, w, h),
             maximized: false,
             minimized: false,
@@ -641,7 +800,7 @@ impl Desktop {
             resize_prev: Vec2::ZERO,
         });
         let now = self.ui.now;
-        self.ui.anims.start(win_key(id, 1), 0.0, 1.0, motion::WINDOW, Ease::Out, now);
+        self.ui.anims.start(win_key(id, 1), 0.0, 1.0, self.design.window_open, Ease::Out, now);
         self.focus(id);
         id
     }
@@ -649,8 +808,16 @@ impl Desktop {
     /// Открывает окно с заданным прямоугольником (восстановление сессии).
     pub fn open_at(&mut self, kind: AppKind, arg: Option<&str>, rect: Rect, maximized: bool) -> u64 {
         let id = self.open_window(kind, arg);
+        let mut maximized = maximized;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-            w.rect = rect;
+            w.fit_media = false;
+            if w.resizable() {
+                w.rect = rect;
+            } else {
+                w.rect.x = rect.x;
+                w.rect.y = rect.y;
+                maximized = false;
+            }
             w.maximized = maximized;
         }
         let now = self.ui.now;
@@ -705,7 +872,7 @@ impl Desktop {
                 self.audio.video(win_key(id, 0), None);
                 w.closing = true;
                 let cur = self.ui.anims.get(win_key(id, 1), now).unwrap_or(1.0);
-                self.ui.anims.start(win_key(id, 1), cur, 0.0, motion::BASE, Ease::Soft, now);
+                self.ui.anims.start(win_key(id, 1), cur, 0.0, self.design.window_transition, Ease::Soft, now);
             }
         }
         if self.focused == Some(id) {
@@ -740,7 +907,7 @@ impl Desktop {
     /// Разворачивает/восстанавливает окно.
     pub fn toggle_maximize(&mut self, id: u64) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
-            w.maximized = !w.maximized;
+            if w.resizable() { w.maximized = !w.maximized; }
         }
     }
 
@@ -891,6 +1058,7 @@ impl Desktop {
         self.ui.theme = self.palette.sample(target, now, self.settings.look.animations);
         if self.ui.theme != target { self.ui.anims.mark_active(); }
         self.ui.look = self.settings.look;
+        self.ui.popup_surface = self.design.popup_surface;
     }
 
     /// Окно, которому принадлежит клавиатура.
@@ -922,8 +1090,36 @@ impl Desktop {
         self.build_frame(input, false)
     }
 
+    // Resolve the system chord before Ui::begin selects the clear colour.
+    // A repeated make code must not keep alternating themes. Release belongs
+    // to us even if the user lets go of the modifiers before the letter.
+    fn theme_shortcut(&mut self, input: &FrameInput) -> Option<FrameInput> {
+        let chord = crate::input::Modifiers { ctrl: true, alt: true, ..Default::default() };
+        let key = Key::Char('m');
+        if !input.keys.iter().any(|k| k.key == key && (self.theme_key_held || (k.down && k.mods == chord))) {
+            return None;
+        }
+        let mut filtered = input.clone();
+        filtered.keys.retain(|k| {
+            if k.key != key { return true; }
+            if self.theme_key_held {
+                if !k.down { self.theme_key_held = false; }
+                return false;
+            }
+            if k.down && k.mods == chord {
+                self.theme_key_held = true;
+                self.settings.mode = self.settings.next_theme();
+                return false;
+            }
+            true
+        });
+        Some(filtered)
+    }
+
     fn build_frame(&mut self, input: &FrameInput, draw_cursor: bool) -> &Frame {
         self.finish_sign_in(input.time);
+        let filtered = self.theme_shortcut(input);
+        let input = filtered.as_ref().unwrap_or(input);
         self.apply_settings(input.time);
         if self.start_time.is_none() {
             self.start_time = Some(input.time);
@@ -996,6 +1192,7 @@ impl Desktop {
         if !shield {
             self.global_shortcuts();
             self.deliver_menu_key();
+            panel::dispatch(self);
         }
 
         self.paint_wallpaper(input);
@@ -1025,9 +1222,13 @@ impl Desktop {
         // 4. Верхняя панель и док.
         self.dock.load(self.sys.as_mut());
         dock::perform_menu(self);
-        chrome::topbar(self);
-        if !self.settings.bottom { chrome::dock(self); }
-        chrome::calendar(self);
+        if self.design.panel {
+            chrome::topbar(self);
+            chrome::calendar(self);
+        }
+        if self.design.dock && (!self.settings.bottom || !self.design.panel) {
+            chrome::dock(self);
+        }
 
         // 5. Оверлеи.
         chrome::launcher(self);
@@ -1064,6 +1265,7 @@ impl Desktop {
             self.draw_sharing();
         }
         self.follow_wallpaper_mode();
+        if self.phone.is_none() { self.finish_file_drag(); }
 
         // 6. Запросы приложений.
         let reqs = core::mem::take(&mut self.requests);
@@ -1081,6 +1283,9 @@ impl Desktop {
                 Request::Open(AppKind::Photos, arg) => self.player_library(arg.as_deref()),
                 Request::Open(kind, arg) => {
                     self.open(kind, arg.as_deref());
+                }
+                Request::OpenImage(path) => {
+                    self.open(AppKind::Images, Some(&path));
                 }
                 Request::RunInTerminal { cwd, line } => {
                     let id = self.open(AppKind::Terminal, Some(&cwd));
@@ -1174,6 +1379,7 @@ impl Desktop {
                     }
                 }
                 Request::Notify(n) => self.notify(n),
+                Request::Moved(plan, status) => self.finish_move(plan, status),
             }
         }
 
@@ -1265,7 +1471,9 @@ impl Desktop {
         // 8. Курсор — последним, поверх всего.
         let blanked = self.sensor_overlay(screen);
         if draw_cursor && !blanked {
+            let first = self.ui.p.instance_count();
             if self.phone.is_some() { self.phone_pointer(); } else { chrome::cursor(self); }
+            self.ui.p.cursor_from(first);
         }
         self.ui.end();
         let f = self.ui.p.end_frame();
@@ -1427,6 +1635,7 @@ impl Desktop {
         self.launcher.open = !self.launcher.open;
         self.center_open = false;
         if self.launcher.open {
+            self.launcher_scroll = 0.;
             self.launcher.search = crate::ui::TextEdit::default();
             self.launcher.selected = 0;
             self.launcher.navigated = false;
@@ -1436,10 +1645,15 @@ impl Desktop {
         }
     }
 
-    /// Прямоугольник рабочей области (под верхней панелью).
+    fn panel_height(&self) -> f32 {
+        if self.design.panel { self.design.panel_height } else { 0. }
+    }
+
+    /// Рабочая область без видимой верхней или нижней панели.
     pub fn work_area(&self) -> Rect {
         let s = self.ui.primary_screen();
-        Rect::new(s.x, s.y + if self.settings.bottom { 0. } else { TOPBAR_H }, s.w, s.h - TOPBAR_H)
+        let panel = self.panel_height().min(s.h);
+        Rect::new(s.x, s.y + if self.settings.bottom { 0. } else { panel }, s.w, s.h - panel)
     }
 
     fn draw_windows(&mut self, fullscreen: Option<usize>) {
@@ -1459,28 +1673,75 @@ impl Desktop {
 
     fn draw_window(&mut self, idx: usize, layer: u32, focused: bool, work: Rect) {
         let wid = self.windows[idx].id;
+        self.windows[idx].fit_media_once(self.design.title_height);
         self.windows[idx].dock_source = None;
         let now = self.ui.now;
+        let base = win_key(wid, 10);
+        let drag_id = id2(base, 4);
+        // Apply captured motion before recording any geometry. The mouse
+        // release may carry a final delta in the same input batch.
+        if self.ui.active == Some(drag_id) {
+            if let Some(mouse) = self.ui.input.mouse {
+                let w = &mut self.windows[idx];
+                let delta = mouse.sub(w.drag_prev);
+                w.drag_prev = mouse;
+                if delta != Vec2::ZERO {
+                    if w.maximized {
+                        w.maximized = false;
+                        w.rect.x = mouse.x - w.rect.w * 0.5;
+                        w.rect.y = (mouse.y - 20.).max(work.y);
+                        self.ui.anims.remove(win_key(wid, 2));
+                    } else {
+                        w.rect.x += delta.x;
+                        w.rect.y = (w.rect.y + delta.y).max(work.y);
+                    }
+                }
+                if !self.ui.left_released() { self.ui.cursor = CursorKind::Move; }
+            }
+        }
         let open_t = self.ui.anims.get(win_key(wid, 1), now).unwrap_or(1.0);
         if open_t <= 0.001 && self.windows[idx].closing { return; }
         if !self.ui.anims.finished(win_key(wid, 1), now) {
             self.ui.anims.mark_active();
         }
         let minimized = self.windows[idx].minimized;
-        let min_t = self.ui.anim(win_key(wid, 3), if minimized { 1.0 } else { 0.0 }, motion::WINDOW, Ease::Out);
+        let min_t = self.ui.anim(win_key(wid, 3), if minimized { 1.0 } else { 0.0 }, self.design.window_open, Ease::Out);
         if min_t > 0.999 && minimized {
             return;
         }
+        let resizable = self.windows[idx].resizable();
+        if !resizable && self.windows[idx].maximized {
+            self.windows[idx].maximized = false;
+            self.ui.anims.remove(win_key(wid, 2));
+        }
         let maximized = self.windows[idx].maximized;
-        let max_t = self.ui.anim(win_key(wid, 2), if maximized { 1.0 } else { 0.0 }, motion::BASE + 0.08, Ease::Out);
+        let max_t = self.ui.anim(win_key(wid, 2), if maximized { 1.0 } else { 0.0 }, self.design.window_transition, Ease::Out);
         let normal = self.windows[idx].rect;
-        let r = normal.lerp(&work, max_t);
+        let mut r = normal.lerp(&work, max_t);
+        // Absolute tablets quantize the pointer to their own range (e.g.
+        // 0..32767). Keep the fractional drag accumulator on Window, but
+        // paint and hit-test the settled surface on physical pixel boundaries.
+        // Otherwise tiny conversion errors prevent all translation reuse.
+        if max_t == 0. && min_t == 0. && open_t == 1. {
+            let scale = self.ui.p.scale;
+            r.x = math::round(r.x * scale) / scale;
+            r.y = math::round(r.y * scale) / scale;
+            // Resize deltas come from the same absolute device. Quantize
+            // extents independently so translating never changes layout.
+            r.w = math::round(r.w * scale) / scale;
+            r.h = math::round(r.h * scale) / scale;
+        }
         let skin = self.skin.style;
-        let rad = skin.window_radius * (1.0 - max_t);
+        let app=&self.windows[idx].app;
+        let toolbar=app.title_bar_width()>0. || app.header_tabs(&self.ui,r.w).is_some()
+            || matches!(app,App::Files(_) | App::Photos(_));
+        let (attached,bar_height)=self.design.header(maximized && (self.design.workspace || self.windows[idx].owner.is_some()),self.settings.bottom,toolbar);
+        let radius=if self.design.workspace {self.design.window_radius}else{skin.window_radius};
+        let rad = radius * (1.0 - max_t);
         let t = self.ui.theme;
 
         // Слой ввода: окно целиком + полоса для изменения размера.
-        self.ui.layer(layer, r.inset(-6.0));
+        self.ui.layer(layer, if resizable { r.inset(-6.0) } else { r });
 
         // Анимации появления/закрытия/сворачивания: прозрачность и масштаб.
         let primary = self.ui.primary_screen();
@@ -1494,18 +1755,15 @@ impl Desktop {
         let dock_start = self.ui.p.instance_count();
 
         // Корпус окна: мягкая тень, стекло, контур, кромка.
-        let shadow = match t.mode {
-            ThemeMode::Dark => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x00000073)),
-            ThemeMode::Light => Shadow::new(0.0, 24.0, 70.0, -14.0, Color::hex(0x1e3a8a40)),
-        };
         let fa = self.ui.anim(win_key(wid, 4), if focused { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
-        let mut style = self.ui.menu_style();
+        let mut style = self.ui.layer_style();
         style.border = t.stroke_subtle.mix(t.stroke_default, fa);
         let background = self.windows[idx].app.tinted_bg(&self.ui)
             .unwrap_or_else(|| t.surface_raised.mix(t.surface_base, 0.69 + fa * 0.31));
         style.fill = background.with_alpha(skin.window_opacity);
         style.saturate = 1.04 + 0.12 * fa;
-        let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
+        if self.design.workspace && self.ui.look.noise { style.noise=self.design.window_grain; }
+        let shadow = window_shadow(t.mode, fa);
         if let Some((paper, sidebar, tint)) = self.windows[idx].app.material(&self.ui, r.w) {
             if max_t < 0.999 {
                 self.ui.p.shadow(r, rad, shadow);
@@ -1514,7 +1772,7 @@ impl Desktop {
                 // Avoid capturing the file grid and title bar in the blurred
                 // pass. Keep subpixel edges clipped by the window itself.
                 self.ui.push_clip(r, rad);
-                let (header, body) = r.split_top(WINDOW_BAR_H);
+                let (header, body) = r.split_top(bar_height);
                 let (nav, content) = body.split_left(sidebar);
                 let mut rail = style;
                 rail.fill = t.surface_base.with_alpha(tint);
@@ -1540,15 +1798,15 @@ impl Desktop {
         }
 
         // Строка заголовка.
-        let (bar, body) = r.split_top(WINDOW_BAR_H);
+        let (bar, body) = r.split_top(bar_height);
         let kind = self.windows[idx].app.kind();
         let base = win_key(wid, 10);
         let gap = if skin.dots { 25. } else { 38. };
-        let ctrl_w = gap * self.skin.window.len() as f32 + 10.;
+        let ctrl_w = if attached {8.} else {gap * self.skin.window.len() as f32 + 10.};
         let start = if skin.left { bar.x + ctrl_w } else { bar.x };
         let cx = if skin.left { bar.right() - 8. } else { bar.right() - ctrl_w };
         let mut tx = start + 16.;
-        if cx - tx > 90. && !(matches!(kind,AppKind::Terminal|AppKind::Browser) && self.windows[idx].app.header_tabs(&self.ui,cx-tx).is_some()) {
+        if !attached && cx - tx > 90. && !(matches!(kind,AppKind::Terminal|AppKind::Browser) && self.windows[idx].app.header_tabs(&self.ui,cx-tx).is_some()) {
             let slot = Rect::new(tx, bar.center().y - 10., 20., 20.);
             if !crate::apps::icon_pack::paint(&mut self.ui,kind,slot,kind.glyph()) {
                 self.ui.icon(kind.glyph(),slot,t.ink_muted);
@@ -1556,7 +1814,7 @@ impl Desktop {
             tx += 29.;
         }
         let tabs = self.windows[idx].app.header_tabs(&self.ui,cx-tx);
-        let tw = if tabs.is_some() { 0. } else {
+        let tw = if attached || tabs.is_some() { 0. } else {
             let title = self.ui.locale.window(&self.windows[idx].app, self.settings.language);
             let title_color = t.ink_muted.mix(t.ink, fa);
             let limit = (cx - tx - 10.).max(0.).min(bar.w * 0.4);
@@ -1566,10 +1824,10 @@ impl Desktop {
             tw
         };
 
-        // Use the same action identities across layouts and window states.
-        {
+        // Maximized workspace controls live on the panel.
+        if !attached {
             let x = if skin.left { bar.x + 10. } else { cx };
-            if let Some(action) = window_controls::group(&mut self.ui, base, &self.skin.window,
+            if let Some(action) = window_controls::group(&mut self.ui, self.design.controls, base, &self.skin.window,
                 Rect::new(x, bar.center().y - 15., gap, 30.), skin.dots, maximized) {
                 match action {
                     0 => self.set_minimized(wid, true),
@@ -1585,7 +1843,7 @@ impl Desktop {
             AppKind::Photos if self.windows[idx].app.photos().is_some_and(|p| !p.in_library()) => self.ui.views.photos.bar,
             _ => self.windows[idx].app.title_bar_width(),
         };
-        let extra = if let Some(width) = tabs {
+        let extra = if bar_height==0. {None} else if let Some(width) = tabs {
             Some(Rect::new(tx,bar.y+7.,width,bar.h-7.))
         } else if extra_w > 0.0 {
             let x0 = tx + tw + 20.0;
@@ -1599,42 +1857,21 @@ impl Desktop {
         };
 
         // Перетаскивание за заголовок (двойной клик — развернуть).
-        let drag_id = id2(base, 4);
         let drag_right = extra.filter(|r| r.w > 0.0).map_or(cx - 4.0, |r| r.x);
         // The gap beyond a short tab strip remains a drag/double-click target.
         let drag_area = if let Some(r)=extra.filter(|r| r.w>0. && self.ui.mouse.x>=r.right()){
             Rect::new(r.right(),bar.y,(cx-r.right()-4.).max(0.),bar.h)
         } else {Rect::new(start, bar.y, (drag_right - start).max(0.0), bar.h)};
-        let mut prev = self.windows[idx].drag_prev;
-        let resp = self.ui.drag_area(drag_id, drag_area, &mut prev);
-        self.windows[idx].drag_prev = prev;
+        let resp = self.ui.interact(drag_id, drag_area);
         if resp.pressed {
+            self.windows[idx].drag_prev = self.ui.mouse;
             self.focus_pending(wid);
             if resp.double_clicked {
                 self.toggle_maximize(wid);
             }
         }
-        if (resp.drag.x != 0.0 || resp.drag.y != 0.0) && resp.down {
-            let w = &mut self.windows[idx];
-            if w.maximized {
-                // Перетаскивание развёрнутого окна «отрывает» его.
-                w.maximized = false;
-                let m = self.ui.mouse;
-                w.rect.x = m.x - w.rect.w * 0.5;
-                w.rect.y = m.y - 20.0;
-                self.ui.anims.start(win_key(wid, 2), 0.0, 0.0, 0.0, Ease::Out, now);
-            } else {
-                w.rect.x += resp.drag.x;
-                w.rect.y += resp.drag.y;
-                let panel = self.ui.monitor_at(self.ui.mouse);
-                let top = if panel == primary && !self.settings.bottom { TOPBAR_H } else { 0. };
-                w.rect.y = w.rect.y.clamp(panel.y + top, (panel.bottom() - 28.).max(panel.y+top));
-                w.rect.x = w.rect.x.clamp(panel.x - w.rect.w + 48., panel.right()-48.);
-            }
-            self.ui.cursor = CursorKind::Move;
-        }
         // Изменение размера за правый нижний угол и края.
-        if !maximized {
+        if resizable && !maximized {
             let grip = Rect::new(r.right() - 14.0, r.bottom() - 14.0, 20.0, 20.0);
             let left = Rect::new(r.x - 4., r.y + 20., 10., r.h - 40.);
             let top = Rect::new(r.x + 20., r.y - 4., r.w - 40., 9.);
@@ -1654,6 +1891,7 @@ impl Desktop {
                     };
                 }
                 if rr.pressed {
+                    self.windows[idx].fit_media = false;
                     self.focus_pending(wid);
                 }
                 if rr.down {
@@ -1714,6 +1952,7 @@ impl Desktop {
         self.requests = requests;
         if !self.windows[idx].minimized && !self.windows[idx].closing {
             self.windows[idx].dock_source(dock_box, dock_start..self.ui.p.instance_count());
+            self.ui.p.window_surface(dock_start);
         }
         self.ui.pop_clip();
         self.ui.p.pop_transform();
@@ -1750,7 +1989,30 @@ impl Desktop {
         let cmd = parts.next()?;
         let arg = parts.next().unwrap_or("");
         let out = match cmd {
+            "previews" => {
+                match (arg, parts.next()) {
+                    ("hide", None) => settings.redact = true,
+                    ("show", None) => settings.redact = false,
+                    ("", None) => {}
+                    _ => return Some(alloc::vec![String::from("previews [show|hide]")]),
+                }
+                format!("previews {}", if settings.redact { "hide" } else { "show" })
+            }
             "panel" if matches!(arg, "bottom" | "dock") => { settings.bottom = arg == "bottom"; format!("panel {arg}") }
+            "volume" => {
+                if let Some(percent @ 0..=100) = arg.parse::<u8>().ok().filter(|_| parts.next().is_none()) {
+                    settings.volume = f32::from(percent) / 100.;
+                } else if !arg.is_empty() {
+                    return Some(alloc::vec![String::from("volume [0..100]")]);
+                }
+                format!("volume {:.0}%", settings.volume * 100.)
+            }
+            "icons" if matches!(arg, "mono" | "color" | "tinted") => {
+                if let (Some(style), None) = (IconStyle::parse(arg), parts.next()) {
+                    settings.icon_style = style;
+                }
+                format!("icons {}",settings.icon_style.key())
+            }
             "icons" => {
                 let Some(value) = crate::apps::icon_pack::command(&mut settings.look, arg, parts) else {
                     return Some(alloc::vec![
@@ -1826,9 +2088,7 @@ impl Desktop {
                 settings.mode = match arg {
                     "light" | "светлая" => ThemeMode::Light,
                     "dark" | "тёмная" | "темная" => ThemeMode::Dark,
-                    _ => {
-                        if settings.mode == ThemeMode::Dark { ThemeMode::Light } else { ThemeMode::Dark }
-                    }
+                    _ => settings.next_theme(),
                 };
                 format!("тема: {}", if settings.mode == ThemeMode::Dark { "тёмная" } else { "светлая" })
             }
@@ -1926,6 +2186,75 @@ pub fn status_badge(ui: &mut Ui, r: Rect, s: Status, icon: Icon) {
 
 #[cfg(all(test, feature = "system"))]
 mod focus_tests {
+    #[test]
+    fn theme_chord_uses_the_new_palette_on_press_keeps_drag_and_filters_repeat() {
+        use super::*;
+        use crate::input::{KeyEvent, Modifiers, MouseButtons};
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.settings.look.animations = false;
+        d.welcomed = true;
+        d.open(AppKind::Files, None);
+        let area = d.windows[0].rect;
+        let chord = Modifiers { ctrl: true, alt: true, ..Default::default() };
+        let press = KeyEvent { key: Key::Char('m'), down: true, mods: chord };
+        let release = KeyEvent { down: false, mods: Modifiers::default(), ..press };
+        let mut input = FrameInput {
+            width: 1280, height: 800, scale: 1., time: 1.,
+            mouse: Some(Vec2::new(area.x + 96., area.y + 22.)), ..Default::default()
+        };
+        let initial = d.frame(&input).clear;
+        input.buttons = MouseButtons(MouseButtons::LEFT);
+        input.time += 0.1;
+        d.frame(&input);
+        assert!(d.dragging_window());
+        input.mouse = Some(Vec2::new(area.x + 110., area.y + 32.));
+        input.keys = alloc::vec![press, press];
+        input.time += 0.1;
+        assert!(d.frame(&input).clear != initial);
+        assert_eq!(d.settings.mode, ThemeMode::Light);
+        assert_eq!(d.ui.theme.mode, d.settings.mode);
+        assert_eq!(d.windows[0].rect.x, area.x + 14.);
+        assert_eq!(d.windows[0].rect.y, area.y + 10.);
+        assert!(d.dragging_window() && d.ui.input.keys.is_empty());
+        input.keys = alloc::vec![press, release];
+        input.time += 0.1;
+        d.frame(&input);
+        assert_eq!(d.settings.mode, ThemeMode::Light);
+        input.keys = alloc::vec![press, release];
+        input.time += 0.1;
+        assert_eq!(d.frame(&input).clear, initial);
+        assert_eq!(d.settings.mode, ThemeMode::Dark);
+        for mods in [Modifiers::default(), Modifiers { alt: false, ..chord },
+                     Modifiers { shift: true, ..chord }, Modifiers { logo: true, ..chord }] {
+            input.keys = alloc::vec![KeyEvent { mods, ..press }, release];
+            assert!(d.theme_shortcut(&input).is_none());
+        }
+    }
+
+    #[test]
+    fn workspace_registration_is_idempotent_and_process_scoped() {
+        let mut desktop = super::Desktop::new(crate::system::DemoSystem::boxed());
+        assert!(desktop.mount_workspace(100, "unknown", None).is_none());
+        for (pid, name) in [(7, "terminal"), (8, "editor"), (9, "explorer"), (10, "preferences")] {
+            let id = desktop.mount_workspace(pid, name, None).unwrap();
+            assert_eq!(desktop.mount_workspace(pid, name, None), Some(id));
+            let window = desktop.windows.last_mut().unwrap();
+            assert_eq!(window.owner, Some(pid));
+            assert_eq!(window.package.as_deref(), Some(name));
+            assert!(window.app.endpoint_mut().is_some());
+        }
+        assert_eq!(desktop.windows.len(), 4);
+    }
+
+    #[test]
+    fn media_windows_keep_their_specific_launcher_identity() {
+        let mut desktop = super::Desktop::new(crate::system::DemoSystem::boxed());
+        for (name, expected) in [("video", super::AppKind::Video), ("images", super::AppKind::Images)] {
+            desktop.open_native(name);
+            assert_eq!(desktop.windows.last().unwrap().kind(), expected);
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1952,6 +2281,64 @@ mod focus_tests {
     }
 
     #[test]
+    fn fractional_grip_resize_keeps_the_surface_pixel_aligned_on_the_next_drag() {
+        use crate::input::MouseButtons;
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.settings.look.animations = false;
+        d.settings.dnd = true;
+        d.open_native("settings");
+        d.windows.last_mut().unwrap().rect = Rect::new(360., 68., 360., 420.);
+        for (i, (x, y, down)) in [
+            (716., 484., false), (716., 484., true),
+            (729.25, 493.75, true), (729.25, 493.75, false),
+            (456., 90., true), (460.375, 91.75, true), (464.625, 93.25, false),
+        ].into_iter().enumerate() {
+            let frame = d.frame(&FrameInput {
+                width: 1920, height: 1080, scale: 1., time: 10. + i as f64 * 0.02,
+                mouse: Some(Vec2::new(x, y)),
+                buttons: MouseButtons(if down { MouseButtons::LEFT } else { 0 }),
+                ..FrameInput::default()
+            });
+            if i >= 3 {
+                let first = frame.foreground.as_ref().unwrap().start;
+                let rect = frame.instances[first].grad0;
+                assert_eq!(&rect[2..], &[373., 430.]);
+                assert_eq!(rect[0], math::round(rect[0]));
+                assert_eq!(rect[1], math::round(rect[1]));
+            }
+        }
+        assert_eq!(d.windows.last().unwrap().rect, Rect::new(368.625, 71.25, 373.25, 429.75));
+    }
+
+    #[test]
+    fn absolute_tablet_retains_subpixel_motion_and_paints_on_physical_pixels() {
+        use crate::input::MouseButtons;
+        for scale in [1., 1.5] {
+            let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+            d.settings.look.animations = false;
+            d.settings.dnd = true;
+            d.open_native("settings");
+            d.windows.last_mut().unwrap().rect = Rect::new(360., 68., 360., 420.);
+            for i in 0..20 {
+                let x = 456. + (i as f32 - 1.).max(0.) * 0.25;
+                let tablet = |v: f32, size: f32| math::round(v * scale * 32767. / size) / 32767. * size / scale;
+                let input = FrameInput {
+                    width: 1920, height: 1080, scale, time: 10. + i as f64 * 0.02,
+                    mouse: Some(Vec2::new(tablet(x, 1920.), tablet(90., 1080.))),
+                    buttons: MouseButtons(if i > 0 { MouseButtons::LEFT } else { 0 }),
+                    ..FrameInput::default()
+                };
+                let frame = d.frame(&input);
+                let first = frame.foreground.as_ref().unwrap().start;
+                let origin = frame.instances[first].grad0;
+                let position = d.windows.last().unwrap().rect.x;
+                assert!((position - (x - 96.)).abs() < 0.07);
+                assert_eq!(origin[0], math::round(position * scale));
+            }
+        }
+    }
+
+    #[test]
     fn real_desktop_double_press_opens_folder_and_document_once() {
         let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
         desktop.settings.look.animations = false;
@@ -1968,6 +2355,31 @@ mod focus_tests {
         assert_eq!(desktop.windows.len(), 2);
         assert_eq!(desktop.windows[0].app.kind(), AppKind::Files);
         assert_eq!(desktop.windows[1].app.session_arg().as_deref(), Some("/home/user/readme.md"));
+    }
+
+    #[test]
+    fn captured_title_tracks_the_pointer_in_the_same_frame_including_release() {
+        use crate::input::MouseButtons;
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.settings.look.animations = false;
+        d.settings.dnd = true;
+        let id = d.open_native("settings");
+        d.windows.last_mut().unwrap().rect = Rect::new(155., 110., 460., 388.);
+        for (i, (held, dx, dy)) in [
+            (false, 0., 0.), (true, 0., 0.), (true, 4., 3.), (true, 16., 5.), (false, 30., 5.),
+        ].into_iter().enumerate() {
+            let input = FrameInput {
+                width: 1200, height: 810, scale: 1., time: 10. + i as f64 * 0.02,
+                mouse: Some(Vec2::new(220. + dx, 127. + dy)),
+                buttons: MouseButtons(if held { MouseButtons::LEFT } else { 0 }),
+                ..FrameInput::default()
+            };
+            let frame = d.frame(&input);
+            let first = frame.foreground.as_ref().unwrap().start;
+            let origin = frame.instances[first].grad0;
+            assert_eq!(&origin[..2], &[155. + dx, 110. + dy], "frame {i}");
+            assert_eq!(d.ui.active, held.then_some(id2(win_key(id, 10), 4)));
+        }
     }
 
     #[test]

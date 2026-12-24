@@ -2,20 +2,21 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-/// Bake only the boot mark. The desktop streams its own selected image.
+/// Rasterize just the boot mark. The desktop prepares its selected wallpaper
+/// from the current skin at the actual display size, on a worker if available.
 fn bake_startup(out: &std::path::Path) {
     use orbita_ui::{gfx::{Painter, soft::rasterize_range}, shell::logo, tokens::DARK};
-    let (w, h) = (240, 240);
-    let mut painter = Painter::new();
-    painter.begin_frame(w, h, 1.0, DARK.surface_base);
-    let center = painter.screen.center();
-    logo::draw(&mut painter, center, 128.0, &DARK, -0.45, 1.0);
+    let tile=logo::TILE as u32;
+    let mut painter=Painter::new();
+    painter.begin_frame(tile,tile,1.,logo::GROUND);
+    let center=painter.screen.center();
+    logo::draw(&mut painter,center,logo::SIZE,&DARK,logo::START,0.);
     painter.end_frame();
-    let mut pixels = vec![0; (w * h) as usize];
-    let frame = painter.frame();
-    rasterize_range(frame, &painter.fonts.atlas, 0, frame.instances.len(), &mut pixels, w, h);
-    let bytes: Vec<u8> = pixels.into_iter().flat_map(u32::to_le_bytes).collect();
-    fs::write(out.join("boot-logo"), bytes).expect("write boot logo");
+    let mut pixels=vec![logo::GROUND.to_bgra_u32();(tile*tile) as usize];
+    let frame=painter.frame();
+    rasterize_range(frame,&painter.fonts.atlas,0,frame.instances.len(),&mut pixels,tile,tile);
+    let bytes:Vec<u8>=pixels.into_iter().flat_map(u32::to_le_bytes).collect();
+    fs::write(out.join("boot-logo"),bytes).expect("write boot mark");
 }
 
 /// Compile the SDK shader on the build host. The guest exposes neither a

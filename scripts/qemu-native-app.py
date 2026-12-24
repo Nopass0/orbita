@@ -58,7 +58,7 @@ def read_ppm(path):
 
 def read_serial(path):
     try:
-        return path.read_text(errors="replace")
+        return path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return ""
 
@@ -99,6 +99,19 @@ def column_center(col, cols, width=None):
 
 def row_center(y0, height):
     return y0 + height / 2
+
+
+def file_entry(log, name):
+    """Apply differential label updates, then locate a visible file or directory."""
+    slots = {}
+    for line in log.splitlines():
+        match = re.fullmatch(r"desktop: label updated entry([0-7]) (.*)", line.strip())
+        if match:
+            slots[int(match[1])] = match[2]
+    for index, value in slots.items():
+        if value == name:
+            return column_center(index % 2, 2), row_center(492.0 + 32.0 * (index // 2), 24.0)
+    return None
 
 
 def main():
@@ -297,61 +310,53 @@ def main():
                 lambda text: ("Orbita OS: native files smoke" in text and
                               "desktop: native window opened" in text and
                               "desktop: label updated path Путь · /" in text and
-                              "desktop: label updated entry4 home/" in text),
-                "native files window, root entries and smoke markers",
+                              "desktop: label updated page 1 / " in text and
+                              file_entry(text, "home/") is not None),
+                "native files window, paged root listing and smoke markers",
             )
             time.sleep(1.0)
             capture("files-before")
+            nav_y = row_center(620.0, 28.0)
+            pages_y = row_center(656.0, 24.0)
 
-            col0_x = column_center(0, 2)  # 818.5
-            col1_x = column_center(1, 2)  # 981.5
-            row1_y = row_center(492.0, 24.0)  # 504
-            row3_y = row_center(556.0, 24.0)  # 568
-            nav_y = row_center(620.0, 28.0)   # 634
-            key_up_x = column_center(1, 4)    # 859.25
-            key_refresh_x = column_center(3, 4)  # 1022.25
+            # A clean boot seeds fourteen root entries. The second page must
+            # expose the remaining files and the first must be restorable.
+            click_and_wait(
+                column_center(2, 3), pages_y,
+                lambda line: line.startswith(LABEL_MARKER + "page 2 / "),
+                "second page of root directory")
+            wait_for(serial, 20, lambda log: file_entry(log, "readme.txt") is not None,
+                     "readme.txt beyond the first eight slots")
+            capture("files-page-two")
+            click_and_wait(
+                column_center(0, 3), pages_y,
+                lambda line: line.startswith(LABEL_MARKER + "page 1 / "),
+                "return to first page")
+
+            def entry(name):
+                log = wait_for(serial, 20, lambda text: file_entry(text, name) is not None,
+                               f"visible entry {name}")
+                return file_entry(log, name)
 
             click_and_wait(
-                col0_x, row3_y,
-                is_line("desktop: label updated path Путь · /home"),
-                "path 'Путь · /home' after opening entry4 (home/)")
+                *entry("home/"), is_line(LABEL_MARKER + "path Путь · /home"),
+                "path /home after opening home/")
             time.sleep(0.4)
             capture("files-home")
 
-            offset = len(read_serial(serial))
-            click(col0_x, row1_y)
-            # preview may be emitted as part of several label updates; wait for a non-placeholder one
-            deadline = time.monotonic() + 30.0
-            preview_line = None
-            while time.monotonic() < deadline:
-                log = read_serial(serial)
-                check_panic(log)
-                for line in log[offset:].splitlines():
-                    line = line.strip()
-                    prefix = "desktop: label updated preview "
-                    if line.startswith(prefix):
-                        payload = line[len(prefix):].strip()
-                        if payload and not payload.startswith("Выберите файл"):
-                            preview_line = line
-                            break
-                if preview_line:
-                    break
-                time.sleep(0.15)
-            if not preview_line:
-                raise TimeoutError(
-                    "timed out waiting for non-placeholder preview label after "
-                    "clicking entry0 (hello-note.txt)")
-
+            # /home also holds user/. Never treat an arbitrary first row as a file.
             click_and_wait(
-                key_up_x, nav_y,
-                is_line("desktop: label updated path Путь · /"),
-                "path 'Путь · /' after pressing key-up")
-
+                *entry("hello-note.txt"),
+                is_line(LABEL_MARKER + "preview written by native app hello"),
+                "exact preview of /home/hello-note.txt")
             click_and_wait(
-                key_refresh_x, nav_y,
-                lambda line: (line.startswith("desktop: label updated status ") or
-                              line.startswith("desktop: label updated path ")),
-                "status/path update after key-refresh")
+                column_center(1, 4), nav_y,
+                is_line(LABEL_MARKER + "path Путь · /"),
+                "root path after pressing key-up")
+            click_and_wait(
+                column_center(3, 4), nav_y,
+                lambda line: line.startswith(LABEL_MARKER + "status Обновлено · "),
+                "explicit refresh confirmation with unchanged root path")
             time.sleep(0.4)
             capture("files")
 
@@ -395,20 +400,18 @@ def main():
             wait_for(
                 serial, args.timeout,
                 lambda text: ("Orbita OS: native images smoke" in text and
-                              "desktop: native window opened" in text and
-                              "desktop: label updated name Alpine.png" in text and
-                              "desktop: label updated size " in text),
-                "native images window (missing-file error layout) and smoke markers",
+                              "desktop: native window opened images pid=" in text and
+                              "desktop: media image 1280x720" in text),
+                "native images window with the original Alpine.png",
             )
             time.sleep(1.0)
             capture("images-before")
 
-            # Error layout: name 26, photo 208, size 20, close 34, gap 8.
-            close_y = 356.0 + 26.0 + 8.0 + 208.0 + 8.0 + 20.0 + 8.0 + 17.0  # 651
             offset = len(read_serial(serial))
-            click(CONTENT_X + CONTENT_W / 2, close_y)
+            qmp.call("send-key", keys=[{"type": "qcode", "data": key}
+                                       for key in ("ctrl", "w")], **{"hold-time": 50})
             wait_new_line(offset, lambda line: line.startswith("desktop job images exit=0"),
-                          "images process exit after close button")
+                          "images process exit after closing its window")
             time.sleep(0.3)
             capture("images")
 

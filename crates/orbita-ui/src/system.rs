@@ -310,6 +310,11 @@ pub trait SystemPort {
 
     /// Enqueue a typed modem action. A false result leaves the current state unchanged.
     fn mobile_action(&mut self, _ms: u64, _action: orbita_mobile::Action) -> bool { false }
+    /// Launch a registered package directly with at most one literal argument.
+    /// Kernel desktops return the new PID or a launch error. Hosts without
+    /// a process loader return None to support the in-memory UI emulator.
+    /// The reserved ID ties early exit and cancellation to the initiating window.
+    fn start_window(&mut self, _name: &str, _arg: Option<&str>, _reserved: u64) -> Option<Result<u32, String>> { None }
 
     /// Сведения о системе.
     fn info(&self) -> SysInfo;
@@ -473,6 +478,12 @@ pub trait SystemPort {
     fn poll_install(&mut self, _cancel: bool) -> Result<u8, String> {
         Err(String::from("install unavailable"))
     }
+
+    /// Run a command attached to the current graphical session. Backends
+    /// without preference services still execute ordinary shell commands.
+    fn exec_session(&mut self, cwd: &mut String, line: &str, _settings: &mut crate::shell::Settings) -> ExecOutput {
+        self.exec_at(cwd, line)
+    }
     /// Текущий каталог shell'а (для приглашения).
     fn cwd(&self) -> String;
     /// Monotonic RAM invalidation token. No file reads occur when unchanged.
@@ -535,6 +546,10 @@ pub trait SystemPort {
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
     /// Удалить файл или пустой каталог.
     fn remove(&mut self, path: &str) -> Result<(), String>;
+    /// Move an existing entry, rejecting an existing destination.
+    fn rename(&mut self, _old: &str, _new: &str) -> Result<(), String> {
+        Err(String::from("rename unavailable"))
+    }
     /// Создать каталог (с родителями).
     fn mkdir(&mut self, path: &str) -> Result<(), String>;
     /// Занято / всего байт на томе.
@@ -543,6 +558,9 @@ pub trait SystemPort {
     fn clock(&self) -> Option<WallClock>;
     /// Строка состояния сети («e1000 · 10.0.2.15», «нет сети»).
     fn network(&self) -> String;
+    /// Administrative state of the active Ethernet interface, if available.
+    /// Reading the snapshot does not send a packet or wait for link training.
+    fn ethernet_up(&self) -> Option<bool> { None }
 }
 
 /// Объединяет путь каталога и имя.
@@ -874,6 +892,10 @@ mod shell_port {
 
         fn remove(&mut self, path: &str) -> Result<(), String> {
             self.fs.remove_path(path).map_err(|e| alloc::format!("{e:?}"))
+        }
+
+        fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
+            self.fs.rename_path(old, new).map_err(|e| alloc::format!("{e:?}"))
         }
 
         fn mkdir(&mut self, path: &str) -> Result<(), String> {

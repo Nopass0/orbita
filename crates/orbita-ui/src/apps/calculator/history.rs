@@ -104,7 +104,6 @@ impl History {
     }
 
     /// Returns the maximum number of stored calculations (16).
-    #[cfg(test)]
     pub(super) const fn capacity(&self) -> usize {
         LIMIT
     }

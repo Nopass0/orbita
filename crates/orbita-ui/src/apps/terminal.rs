@@ -15,6 +15,8 @@ mod completion;
 pub(crate) mod design;
 mod find;
 mod history;
+mod hosted;
+mod worker_find;
 mod program;
 mod search;
 mod selection;
@@ -104,6 +106,8 @@ const MAX_SCROLL_LINES: usize = 2000;
 /// Graphical terminal window. Field and command access is forwarded to
 /// its active session, preserving the single terminal interface.
 pub struct TerminalApp {
+    pub(super) panel: super::hosted::Panel<hosted::Action>,
+    hosted: bool,
     sessions: Vec<Session>,
     active: usize,
     next_id: u64,
@@ -128,6 +132,10 @@ impl core::ops::DerefMut for TerminalApp {
 
 /// Tab-local working directory, output, history, viewport and unsent draft.
 pub struct Session {
+    pub(super) remote: Option<super::workspace::Endpoint>,
+    sdk_find: Option<worker_find::Find>,
+    rows: Vec<(usize,usize,usize)>,
+    killed: String,
     id: u64,
     columns: columns::Columns,
     find: find::Find,
@@ -164,6 +172,8 @@ impl TerminalApp {
     pub fn new_at(path: Option<&str>, sys: &mut dyn SystemPort) -> TerminalApp {
         let session = Session::new(1, path, sys);
         Self {
+            panel: hosted::mount(),
+            hosted: false,
             sessions: alloc::vec![session],
             active: 0,
             next_id: 2,
@@ -174,6 +184,12 @@ impl TerminalApp {
             actions: Vec::new(),
         }
     }
+
+    pub(super) fn hosted(path: Option<&str>, sys: &mut dyn SystemPort) -> Self {
+        Self { hosted: true, ..Self::new_at(path, sys) }
+    }
+
+    pub(super) fn is_hosted(&self) -> bool { self.hosted }
 
     pub(crate) fn installing_session(&mut self) -> Option<&mut Session> {
         self.sessions.iter_mut().find(|s| s.installing.is_some())
@@ -223,6 +239,10 @@ impl Session {
             None => sys.cwd(),
         };
         Session {
+            remote: None,
+            sdk_find: None,
+            rows: Vec::new(),
+            killed: String::new(),
             id,
             columns: Default::default(),
             find: Default::default(),
@@ -309,6 +329,23 @@ impl Session {
         // Credentials are only accepted by the desktop's protected prompt.
         // Do not echo or retain accidental extra arguments in scrollback.
         let secure = matches!(trimmed.split_whitespace().next(), Some("account" | "su" | "passwd"));
+        self.sdk_find = None;
+        // Keep sensitive shell builtins on the protected local path.
+        // The worker may only request execution of the submitted line.
+        if !secure && let Some(endpoint) = &mut self.remote {
+            self.search = None;
+            self.search_enter_held = false;
+            self.output_selection = None;
+            self.follow = true;
+            if endpoint.post(format!("execute\n{line}")) {
+                self.history.submit(trimmed);
+            } else {
+                self.input.set(line);
+                self.output("Команда слишком длинная или очередь занята", Tone::Error);
+            }
+            self.trim_scrollback();
+            return;
+        }
         self.record_prompt(line);
         if !secure {
             self.history.submit(trimmed);
@@ -390,6 +427,11 @@ impl Session {
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
         match cmd {
+            "history" => {
+                for text in self.history.listing(rest).lines() {
+                    self.output(text, Tone::Normal);
+                }
+            }
             "battery" | "sim" | "airplane" | "call" | "sensors" => {
                 requests.push(Request::Devices(self.owner, trimmed.into()));
                 return;
@@ -662,19 +704,13 @@ impl Session {
     /// Applies the frame's text editing to the current prompt. If Enter
     /// arrived in the same frame, submits the resulting command (once),
     /// rather than leaving the last characters for the next prompt.
-    fn edit_frame(
-        &mut self,
-        input: &crate::input::FrameInput,
-        clipboard: &mut crate::clipboard::Clipboard,
-    ) -> Option<String> {
+    fn edit_frame(&mut self, input: &crate::input::FrameInput, clipboard: &mut crate::clipboard::Clipboard) -> Option<String> {
         // Apply edits in key order so Ctrl+A followed by Ctrl+C in the
         // same frame copies rather than treating Ctrl+C as an interrupt.
         let mut part = crate::input::FrameInput::default();
         for key in &input.keys {
-            if !key.down
-                || matches!(key.key, Key::Up | Key::Down | Key::Enter)
-                || key.key == Key::Char('l') && key.mods.ctrl
-            {
+            if !key.down || matches!(key.key, Key::Up | Key::Down | Key::Enter)
+                || key.key == Key::Char('l') && key.mods.ctrl {
                 continue;
             }
             if key.key == Key::Char('c') && key.mods.ctrl {
@@ -695,6 +731,50 @@ impl Session {
                 }
             }
             self.output_selection = None;
+            if key.mods.ctrl && !key.mods.alt && !key.mods.logo {
+                match key.key {
+                    Key::Char('u' | 'k') => {
+                        if self.input.anchor == self.input.cursor {
+                            self.input.anchor = if key.key == Key::Char('u') { 0 }
+                                else { self.input.text.chars().count() };
+                        }
+                        if self.input.cursor != self.input.anchor {
+                            self.killed = String::from(self.input.selected());
+                            part.keys.push(crate::input::KeyEvent { key: Key::Backspace, ..*key });
+                            self.input.apply(&part, clipboard);
+                            part.keys.clear();
+                        }
+                        continue;
+                    }
+                    Key::Char('y') if !self.killed.is_empty() => {
+                        part.text.clone_from(&self.killed);
+                        self.input.apply(&part, clipboard);
+                        part.text.clear();
+                        continue;
+                    }
+                    Key::Left | Key::Right => {
+                        let cursor = self.input.cursor;
+                        let chars = self.input.text.chars();
+                        if key.key == Key::Left {
+                            let mut head = char_range(&self.input.text, 0, cursor).chars().rev().peekable();
+                            while head.next_if(|c| c.is_whitespace()).is_some() { self.input.cursor -= 1; }
+                            while head.next_if(|c| !c.is_whitespace()).is_some() { self.input.cursor -= 1; }
+                        } else {
+                            let mut tail = chars.skip(cursor).peekable();
+                            while tail.next_if(|c| !c.is_whitespace()).is_some() { self.input.cursor += 1; }
+                            while tail.next_if(|c| c.is_whitespace()).is_some() { self.input.cursor += 1; }
+                        }
+                        if !key.mods.shift { self.input.anchor = self.input.cursor; }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if key.key == Key::Right && !key.mods.ctrl && !key.mods.alt && !key.mods.shift && !key.mods.logo
+                && let Some(suffix) = self.history.suggestion(&self.input) {
+                self.input.insert(suffix);
+                continue;
+            }
             part.keys.push(*key);
             self.input.apply(&part, clipboard);
             part.keys.clear();
@@ -722,31 +802,25 @@ impl Session {
 
     /// Routes the frame to history search when active, returning true if
     /// consumed. Recall replaces the prompt but never executes a command.
-    fn search_frame(
-        &mut self,
-        input: &crate::input::FrameInput,
-        clipboard: &mut crate::clipboard::Clipboard,
-    ) -> bool {
+    fn search_frame(&mut self, input: &crate::input::FrameInput, clipboard: &mut crate::clipboard::Clipboard) -> bool {
         let started = self.search.is_none() && search::shortcut(input);
         if started {
             self.search = Some(HistorySearch::default());
             self.follow = true;
         }
-        let Some(search) = &mut self.search else {
-            return false;
-        };
-        match search.update(input, clipboard, &self.history, started) {
+        let Some(search) = &mut self.search else { return false };
+        if input.keys.iter().any(|k| k.key == Key::Enter && !k.down) {
+            self.search_enter_held = false;
+        }
+        match search.update(input, clipboard, &self.history, started, self.remote.as_mut()) {
+            SearchAction::Wait => self.search_enter_held = true,
             SearchAction::Stay => {}
             SearchAction::Cancel => self.search = None,
             SearchAction::Recall(command) => {
                 self.input.set(command);
                 // A held search Enter must not run the recalled command via
                 // auto-repeat. PS/2 and host input both provide break events.
-                self.search_enter_held = input
-                    .keys
-                    .iter()
-                    .rev()
-                    .find(|k| k.key == Key::Enter)
+                self.search_enter_held = input.keys.iter().rev().find(|k| k.key == Key::Enter)
                     .is_some_and(|k| k.down);
                 self.history.cancel();
                 self.search = None;
@@ -759,12 +833,11 @@ impl Session {
     /// as dim output when multiple candidates remain.
     fn complete_prompt(&mut self, system: &mut dyn SystemPort) {
         self.output_selection = None;
-        if let Some(text) = completion::complete(&mut self.input, &self.cwd, system) {
-            self.lines.push(Line {
-                text,
-                tone: Tone::Dim,
-                cwd: String::new(),
-            });
+        let result = if let Some(remote) = &mut self.remote {
+            completion::begin(&mut self.input, &self.cwd, remote)
+        } else { completion::complete(&mut self.input, &self.cwd, system) };
+        if let Some(text) = result {
+            self.lines.push(Line { text, tone: Tone::Dim, cwd: String::new() });
             self.trim_scrollback();
             self.follow = true;
         }
@@ -794,6 +867,33 @@ fn prompt(cwd: &str) -> String {
 fn user_prompt(cwd: &str, login: &str) -> String {
     let mark = if login == "root" { '#' } else { '$' };
     format!("{login}@node:{} {mark} ", short_path(cwd))
+}
+
+/// Count the displayed prefix without allocating a string for every offscreen line.
+fn prompt_len(cwd: &str) -> usize {
+    let path_len = cwd.strip_prefix("/home/user")
+        .filter(|rest| rest.is_empty() || rest.starts_with('/')).map_or_else(
+        || cwd.chars().count(), |rest| 1 + rest.chars().count(),
+    );
+    "orbita@node:".len() + path_len + " $ ".len()
+}
+
+/// A pasted command can fill thousands of rows. Shape only the rows in view.
+fn visible_input_rows(base: usize, count: usize, first: usize, visible: usize) -> core::ops::Range<usize> {
+    let start = first.saturating_sub(base).min(count);
+    let end = first.saturating_add(visible).saturating_sub(base).min(count);
+    start..end
+}
+
+/// Borrow a range of Unicode scalars without allocating a display string.
+fn char_range(s: &str, start: usize, end: usize) -> &str {
+    if start >= end { return ""; }
+    if s.is_ascii() { return &s[start.min(s.len())..end.min(s.len())]; }
+    let mut chars = s.chars();
+    if start > 0 { chars.nth(start - 1); }
+    let tail = chars.as_str();
+    chars.nth(end - start - 1);
+    &tail[..tail.len() - chars.as_str().len()]
 }
 
 /// Сокращает домашний каталог до `~`.
@@ -1177,5 +1277,168 @@ mod tests {
             reqs.last(),
             Some(Request::Open(AppKind::Files, _))
         ));
+    }
+
+    #[test]
+    fn wrapped_input_borrows_unicode_ranges_and_limits_work_to_the_viewport() {
+        for path in ["/", "/home/user", "/home/user/Привет", "/Документы/💫"] {
+            assert_eq!(prompt_len(path), prompt(path).chars().count());
+        }
+        for text in ["", "abcdef", "два✨abcЯ"] {
+            for start in 0..12 {
+                for end in start..12 {
+                    let expected: String = text.chars().skip(start).take(end - start).collect();
+                    assert_eq!(char_range(text, start, end), expected);
+                }
+            }
+        }
+        assert_eq!(visible_input_rows(16, 4000, 0, 14), 0..0);
+        assert_eq!(visible_input_rows(16, 4000, 10, 14), 0..8);
+        assert_eq!(visible_input_rows(16, 4000, 4003, 14), 3987..4000);
+        assert_eq!(visible_input_rows(16, 4000, 6000, 14), 4000..4000);
+    }
+
+    #[test]
+    fn terminal_draws_only_a_screenful_of_a_long_paste_and_keeps_the_cursor() {
+        let mut sys = crate::system::NullSystem;
+        let mut term = TerminalApp::hosted(None, &mut sys);
+        let prompt = "я".repeat(32 * 1024);
+        term.input.set(&prompt);
+        let mut ui = crate::ui::Ui::new();
+        ui.begin(&crate::FrameInput { width: 620, height: 240, scale: 1., ..Default::default() });
+        term.ui(&mut AppCx {
+            ui: &mut ui, sys: &mut sys, settings: &mut Default::default(), stats: &Default::default(),
+            requests: &mut Vec::new(), focused: true, wid: 1,
+        }, Rect::new(0., 0., 620., 240.));
+        ui.end();
+        assert!(term.scroll > 1000.);
+        assert_eq!(term.input.text, prompt);
+        assert_eq!(term.input.cursor, 32 * 1024);
+        assert!((100..2000).contains(&ui.p.instance_count()));
+    }
+
+    #[test]
+    fn find_handles_held_enter_without_submitting_and_restores_the_draft_and_scroll() {
+        let mut term = TerminalApp::hosted(None, &mut crate::system::NullSystem);
+        let mut clip = crate::clipboard::Clipboard::default();
+        term.input.set("echo draft");
+        term.input.anchor = 3;
+        term.output("Первая строка", Tone::Ok);
+        term.scroll = 87.;
+        term.follow = false;
+        let lines = term.lines.len();
+        assert!(term.find_frame(&frame("строка", Some((Key::Char('f'), true))), &mut clip));
+        assert!(term.find_frame(&frame("", Some((Key::Enter, false))), &mut clip));
+        assert!(term.find_frame(&frame("", Some((Key::Char('c'), true))), &mut clip));
+        assert_eq!(clip.text(), "строка");
+        term.scroll = 0.;
+        assert!(term.find_frame(&frame("", Some((Key::Escape, false))), &mut clip));
+        assert!(term.edit_frame(&frame("", Some((Key::Enter, false))), &mut clip).is_none());
+        assert_eq!(term.scroll, 87.);
+        assert_eq!(term.input.text, "echo draft");
+        assert_eq!(term.input.anchor, 3);
+        assert_eq!(term.lines.len(), lines);
+    }
+
+    #[test]
+    fn prompt_word_motion_kill_yank_and_completion_preserve_unicode_boundaries() {
+        let mut term = TerminalApp::hosted(None, &mut crate::system::NullSystem);
+        let mut clip = crate::clipboard::Clipboard::default();
+        term.history.submit("echo пчёлы");
+        term.input.set("echo п");
+        assert_eq!(term.history.suggestion(&term.input), Some("чёлы"));
+        for (key, ctrl, text, cursor) in [
+            (Key::Right, false, "echo пчёлы", 10),
+            (Key::Left, true, "echo пчёлы", 5),
+            (Key::Char('k'), true, "echo ", 5),
+            (Key::Char('y'), true, "echo пчёлы", 10),
+            (Key::Left, true, "echo пчёлы", 5),
+            (Key::Char('u'), true, "пчёлы", 0),
+            (Key::Char('y'), true, "echo пчёлы", 5),
+            (Key::Right, true, "echo пчёлы", 10),
+        ] {
+            assert!(term.edit_frame(&frame("", Some((key, ctrl))), &mut clip).is_none());
+            assert_eq!(term.input.text, text);
+            assert_eq!(term.input.cursor, cursor);
+            assert_eq!(term.input.anchor, cursor);
+        }
+        term.history.submit("history -c");
+        term.input.set("echo п");
+        assert_eq!(term.history.suggestion(&term.input), None);
+    }
+
+    #[test]
+    fn worker_search_drops_stale_results_and_recalls_only_a_matching_local_entry() {
+        let mut sys = ShellPort::demo("test", "test");
+        let mut t = TerminalApp::hosted(None, &mut sys);
+        t.remote = Some(Default::default());
+        let mut clip = crate::clipboard::Clipboard::default();
+        for command in ["echo abc", "echo def", "echo abc newer"] { t.history.submit(command); }
+        let repeat = frame("", Some((Key::Char('r'), true)));
+        t.search_frame(&repeat, &mut clip);
+        t.search_frame(&frame("a", None), &mut clip);
+        assert_eq!(t.remote.as_mut().unwrap().take().unwrap(), b"reverse\na");
+        t.search_frame(&frame("b", None), &mut clip);
+        t.search_frame(&frame("c", None), &mut clip);
+        t.search_frame(&repeat, &mut clip);
+        t.search_frame(&frame("", Some((Key::Enter, false))), &mut clip);
+        let mut ui = crate::ui::Ui::new();
+        let mut requests = Vec::new();
+        let mut cx = crate::apps::AppCx {
+            ui: &mut ui, sys: &mut sys, settings: &mut Settings::default(),
+            stats: &Default::default(), requests: &mut requests, focused: true, wid: 1,
+        };
+        let mut reply = |t: &mut TerminalApp| {
+            let r = t.remote.as_mut().unwrap();
+            r.reply(b"matches\nffff".to_vec());
+            let (request, response) = r.received().unwrap();
+            t.apply_reply(&request, &response, &mut cx);
+        };
+        reply(&mut t);
+        assert!(t.search.is_some());
+        assert_eq!(t.remote.as_mut().unwrap().take().unwrap(), b"reverse\nabc");
+        reply(&mut t);
+        assert!(t.search.is_none());
+        assert_eq!(t.input.text, "echo abc");
+        assert!(t.remote.as_ref().unwrap().idle());
+        assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn remote_terminal_only_runs_its_original_command_once_after_a_reply() {
+        let mut sys = ShellPort::demo("test", "gpu");
+        let mut settings = Settings::default();
+        let mut requests = Vec::new();
+        let Some(crate::apps::App::Terminal(mut t)) =
+            crate::apps::App::remote("terminal", Some("/home/user"), &mut sys) else { panic!() };
+        let mut ui = crate::ui::Ui::new();
+        let mut exchange = |t: &mut TerminalApp, input: &str, reply: &str| {
+            let e = t.remote.as_mut().unwrap();
+            assert_eq!(e.take().unwrap(), input.as_bytes());
+            e.reply(reply.as_bytes().to_vec());
+            e.reply(reply.as_bytes().to_vec());
+            ui.begin(&crate::FrameInput { width: 640, height: 450, scale: 1., ..Default::default() });
+            t.ui(&mut AppCx {
+                ui: &mut ui, sys: &mut sys, settings: &mut settings, stats: &Default::default(),
+                requests: &mut requests, focused: true, wid: 1,
+            }, Rect::new(0., 0., 620., 420.));
+            ui.end();
+        };
+        let mut other_sys = crate::system::NullSystem;
+        let mut local_requests = Vec::new();
+        for line in ["echo single", "open editor /a", "open files"] {
+            t.run(line, &mut other_sys, &mut Settings::default(), &mut local_requests);
+        }
+        assert!(local_requests.is_empty());
+        assert!(t.lines.iter().all(|l| l.tone != Tone::Prompt));
+        exchange(&mut t, "start\n/home/user", "ready");
+        assert_eq!(t.cwd, "/home/user");
+        exchange(&mut t, "execute\necho single", "interpreter\necho forged");
+        assert_eq!(t.lines.iter().filter(|l| l.text == "single").count(), 1);
+        assert!(!t.lines.iter().any(|l| l.text == "forged"));
+        exchange(&mut t, "execute\nopen editor /a", "launch\neditor /forged");
+        exchange(&mut t, "execute\nopen files", "launch\nfiles");
+        assert!(matches!(&requests[..], [Request::Open(AppKind::Files, None)]));
+        assert!(!t.remote.as_ref().unwrap().has_work());
     }
 }

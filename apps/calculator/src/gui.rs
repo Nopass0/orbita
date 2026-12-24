@@ -2,8 +2,8 @@
 //!
 //! This module only translates registered markup actions into calculator
 //! controls and mirrors the session snapshot into named view labels. It never
-//! parses or evaluates markup, and copy requests are written as exact bytes
-//! through the standard filesystem.
+//! parses or evaluates markup. Copy updates the desktop clipboard and
+//! the original file used by command-line workflows.
 
 use calculator::{
     CalcError, Mode,
@@ -11,14 +11,11 @@ use calculator::{
     editor::EditError,
     session::{Display, Session},
 };
-use orbita_sdk::{
-    sys::appearance::{Appearance, Theme, Watch},
-    view::{View, WaitEvent},
-};
-
+#[cfg(test)]
 const LAYOUT: &str = include_str!("../ui/layout.html");
+#[cfg(test)]
 const STYLE: &str = include_str!("../ui/style.css");
-const LIGHT_STYLE: &str = concat!(include_str!("../ui/style.css"), include_str!("../ui/light.css"));
+use orbita_sdk::view::{Event, ViewError};
 
 /// File written when the user presses the copy button.
 const COPY_PATH: &str = "/home/calculator-copy.txt";
@@ -174,68 +171,44 @@ fn initial_labels() -> Labels {
     labels_for(&Session::default(), Feedback::None)
 }
 
-/// Pushes all dynamic labels to the view, ignoring rejected label ids.
-fn publish(view: &View<'_>, labels: &Labels) {
-    view.text("expression", &labels.expression);
-    view.text("result", &labels.result);
-    view.text("status", &labels.status);
-    view.text("mode", labels.mode);
-    view.text("functions", &labels.page);
-    for (key, label) in ["fn1", "fn2", "fn3"].into_iter().zip(labels.functions) {
-        view.text(key, label);
-    }
-}
-
-/// Recomputes labels and updates the view after one action.
-fn refresh(view: &View<'_>, session: &Session, feedback: Feedback<'_>) {
-    publish(view, &labels_for(session, feedback));
-}
-
-fn show(theme: Theme) -> Option<View<'static>> {
-    let style = if theme == Theme::Light { LIGHT_STYLE } else { STYLE };
-    View::show("Калькулятор", LAYOUT, style, &ACTIONS, &[])
-}
-
-/// Opens the calculator window and serves actions until it is closed.
-///
-/// Returns `None` when no window could be shown so `main` can keep its CLI
-/// fallback, or `Some(0)` after the window closes.
+/// Open the window or allow main to use its CLI fallback.
 pub(super) fn run() -> Option<i32> {
-    let mut appearance = Watch::new(Appearance::default());
-    appearance.poll();
-    let mut theme = appearance.effective().theme;
-    let mut view = show(theme)?;
     let mut session = Session::default();
-    publish(&view, &initial_labels());
-
-    loop {
-        let event = view.wait(250);
-        if matches!(event, WaitEvent::Closed) {
-            return Some(0);
-        }
-        // The process parks between events. Only an actual theme change
-        // replaces the retained view, keeping history and the current draft.
-        if let Some(update) = appearance.poll()
-            && update.theme != theme
-            && let Some(replacement) = show(update.theme)
-        {
-            theme = update.theme;
-            view = replacement;
-            refresh(&view, &session, Feedback::None);
-        }
-        let WaitEvent::Action(action) = event else { continue };
-        match route(&mut session, Input::Control(action)) {
-            Ok(Effect::None) => refresh(&view, &session, Feedback::None),
-            Ok(Effect::Copy(payload)) => {
-                let text = String::from_utf8_lossy(payload.as_bytes()).into_owned();
-                let feedback = match std::fs::write(COPY_PATH, payload.as_bytes()) {
-                    Ok(()) => Feedback::Copied(&text),
-                    Err(_) => Feedback::CopyFailed,
-                };
-                refresh(&view, &session, feedback);
+    let result = orbita_sdk::window!("Калькулятор")
+        .fixed_size()
+        .actions(&ACTIONS)
+        .run(|event, ui| {
+            let labels = match event {
+                Event::Mount => initial_labels(),
+                Event::Action(action) => match route(&mut session, Input::Control(action)) {
+                    Ok(Effect::None) => labels_for(&session, Feedback::None),
+                    Ok(Effect::Copy(payload)) => {
+                        let text = String::from_utf8_lossy(payload.as_bytes());
+                        let copied = orbita_sdk::view::copy_text(&text);
+                        let feedback = match std::fs::write(COPY_PATH, payload.as_bytes()) {
+                            _ if copied => Feedback::Copied(&text),
+                            Ok(()) => return ui.text("status", "Сохранено в /home/calculator-copy.txt"),
+                            Err(_) => Feedback::CopyFailed,
+                        };
+                        labels_for(&session, feedback)
+                    }
+                    Err(_) => labels_for(&session, Feedback::Rejected),
+                },
+                Event::Timer => return,
+            };
+            ui.text("expression", labels.expression);
+            ui.text("result", labels.result);
+            ui.text("status", labels.status);
+            ui.text("mode", labels.mode);
+            ui.text("functions", labels.page);
+            for (key, label) in ["fn1", "fn2", "fn3"].into_iter().zip(labels.functions) {
+                ui.text(key, label);
             }
-            Err(_) => refresh(&view, &session, Feedback::Rejected),
-        }
+        });
+    match result {
+        Ok(()) => Some(0),
+        Err(ViewError::Unavailable) => None,
+        Err(_) => Some(1),
     }
 }
 
@@ -246,7 +219,7 @@ mod tests {
 
     #[test]
     fn markup_and_registered_actions_agree_with_native_view_limits() {
-        assert!(LAYOUT.len() <= 8192 && LIGHT_STYLE.len() <= 8192);
+        assert!(LAYOUT.len() <= 8192 && STYLE.len() <= 8192);
         assert_eq!(ACTIONS.len() + 3, 32);
         assert_eq!(LAYOUT.matches("<button ").count(), ACTIONS.len());
         let mut names = std::collections::BTreeSet::new();

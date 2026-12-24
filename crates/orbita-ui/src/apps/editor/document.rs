@@ -186,6 +186,7 @@ impl Document {
             self.lines[line].insert_str(byte, text);
             self.cur.1 += text.chars().count();
         }
+        self.sync_rows(start.0, end.0 - start.0 + 1, self.cur.0 - start.0 + 1);
         self.flow.changed(
             &self.lines,
             start,

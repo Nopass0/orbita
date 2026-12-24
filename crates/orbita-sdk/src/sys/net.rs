@@ -13,13 +13,100 @@ use crate::abi::{self, nr};
 /// One network interface as reported by the kernel.
 #[derive(Debug, Clone)]
 pub struct InterfaceInfo {
+    /// One interface in kernel text format, decoded by [InterfaceAddress::parse].
     pub summary: String,
+}
+
+/// Numeric configuration of one interface from the kernel snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterfaceAddress<'a> {
+    /// Kernel name, e.g. `eth-e1000`.
+    pub name: &'a str,
+    /// IPv4 address without a port.
+    pub address: Ipv4Addr,
+    /// Number of network bits in the IPv4 address.
+    pub prefix: u8,
+    /// Default IPv4 router, absent for local interfaces.
+    pub gateway: Option<Ipv4Addr>,
+    /// Interface state at the time of the snapshot.
+    pub up: bool,
+}
+
+impl<'a> InterfaceAddress<'a> {
+    /// Decode a single interface summary without probing the network.
+    pub fn parse(summary: &'a str) -> Option<Self> {
+        if summary.chars().any(char::is_control) {
+            return None;
+        }
+        let mut words = summary.split_ascii_whitespace();
+        let name = words.next()?;
+        let (address, prefix) = words.next()?.split_once('/')?;
+        let prefix: u8 = prefix.parse().ok()?;
+        if prefix > 32 {
+            return None;
+        }
+        let mut state = words.next()?;
+        let gateway = if let Some(value) = state.strip_prefix("gw=") {
+            state = words.next()?;
+            Some(value.parse().ok()?)
+        } else {
+            None
+        };
+        let up = match state {
+            "up" => true,
+            "down" => false,
+            _ => return None,
+        };
+        if words.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            name,
+            address: address.parse().ok()?,
+            prefix,
+            gateway,
+            up,
+        })
+    }
+}
+
+fn parse_interfaces(report: &str) -> Option<Vec<InterfaceInfo>> {
+    let report = report.trim_end_matches(['\n', '\r']);
+    let mut interfaces = Vec::new();
+    let mut push = |line: &str| {
+        if line.is_empty() || line.chars().any(char::is_control) || line.contains(['[', ']']) {
+            return None;
+        }
+        interfaces.push(InterfaceInfo {
+            summary: String::from(line),
+        });
+        Some(())
+    };
+    if let Some(body) = report.strip_prefix("net: interfaces=") {
+        // NetworkStack::summary writes all entries on one line. A second
+        // syscall can race a size change. Never return a truncated snapshot.
+        let (count, mut rest) = body.split_once(' ').unwrap_or((body, ""));
+        let count = count.parse::<usize>().ok()?;
+        while !rest.is_empty() {
+            let (item, tail) = rest.strip_prefix('[')?.split_once(']')?;
+            push(item)?;
+            rest = tail.strip_prefix(' ').unwrap_or(tail);
+        }
+        if interfaces.len() != count {
+            return None;
+        }
+    } else {
+        for line in report.lines().filter(|line| !line.is_empty()) {
+            push(line)?;
+        }
+    }
+    Some(interfaces)
 }
 
 /// List the live network interfaces.
 pub fn interfaces() -> Vec<InterfaceInfo> {
     let probe = abi::call(nr::NET_INTERFACES, 0, 0, 0, 0) as i64;
-    if probe < 0 {
+    if !(1..=65536).contains(&probe) {
         return Vec::new();
     }
     let mut buffer: Vec<u8> = vec![0u8; probe as usize];
@@ -30,17 +117,13 @@ pub fn interfaces() -> Vec<InterfaceInfo> {
         0,
         0,
     ) as i64;
-    if filled < 0 {
+    if filled < 0 || filled > probe {
         return Vec::new();
     }
-    buffer.truncate(filled as usize);
-    let text = String::from_utf8_lossy(&buffer).into_owned();
-    text.lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| InterfaceInfo {
-            summary: String::from(line),
-        })
-        .collect()
+    core::str::from_utf8(&buffer[..filled as usize])
+        .ok()
+        .and_then(parse_interfaces)
+        .unwrap_or_default()
 }
 
 /// Why a socket operation failed.
@@ -304,6 +387,56 @@ impl Drop for UdpSocket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interfaces_follow_the_kernel_summary_and_legacy_line_format() {
+        let local = "lo 127.0.0.1/8 up";
+        let ether = "eth-e1000 10.0.2.15/24 gw=10.0.2.2 down";
+        for report in [
+            alloc::format!("net: interfaces=2 [{local}] [{ether}]"),
+            alloc::format!("{local}\r\n{ether}\n"),
+        ] {
+            let items = parse_interfaces(&report).unwrap();
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].summary, local);
+            assert!(InterfaceAddress::parse(&items[0].summary).unwrap().up);
+            assert_eq!(
+                InterfaceAddress::parse(&items[1].summary),
+                Some(InterfaceAddress {
+                    name: "eth-e1000",
+                    address: Ipv4Addr::new(10, 0, 2, 15),
+                    prefix: 24,
+                    gateway: Some(Ipv4Addr::new(10, 0, 2, 2)),
+                    up: false,
+                })
+            );
+        }
+        assert!(parse_interfaces("net: interfaces=0").unwrap().is_empty());
+    }
+
+    #[test]
+    fn snapshots_reject_truncated_or_ambiguous_information() {
+        for report in [
+            "net: interfaces=1 [eth0",
+            "net: interfaces=1 [eth0]junk",
+            "net: interfaces=2 [eth0]",
+            "net: interfaces=1 [bad\nname]",
+            "net: interfaces=1 [[eth0]",
+            "net: interfaces=1 []",
+            "net: interfaces=99999999999999999999",
+        ] {
+            assert!(parse_interfaces(report).is_none());
+        }
+        for summary in [
+            "lo 127.0.0.1/33 up",
+            "eth 0.0.0.0/0 gw=x down",
+            "eth 0.0.0.0/24 up down",
+            "eth 10.0.2.15/24 unknown",
+            "eth 10.0.2.15/24\nup",
+        ] {
+            assert!(InterfaceAddress::parse(summary).is_none());
+        }
+    }
 
     #[test]
     fn socket_address_network_order() {

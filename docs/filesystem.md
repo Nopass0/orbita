@@ -1,7 +1,6 @@
 # Orbita filesystem API
 
-The storage stack has three layers, each a separate module (KISS/DRY by
-construction — one concern per file):
+The ordinary development kernel uses three storage modules.
 
 ```text
 crates/orbita-hw/src/ahci.rs        transport: real SATA DMA driver
@@ -16,8 +15,23 @@ a RAM array in host tests.
 **Use disposable virtual disks for ordinary development boots.** On
 mount failure the kernel tries to format the AHCI disk assigned to
 OrbitaFS. This is not limited to an empty disk. The separate
-[Live USB image](live-usb.md) disables internal storage and keeps session
-writes in RAM; it is not an installer.
+[Live USB image](live-usb.md) disables internal storage. It runs without
+installing Orbita on the computer.
+
+## Live USB profiles
+
+Live uses a `MemoryVolume` as its working tree. On a verified boot
+stick, [Profile](../crates/orbita-fs/src/memory/profile.rs) serializes
+the user tree, changes under `/apps` and desktop preferences.
+[Store](../crates/orbita-fs/src/portable.rs) alternates between two
+snapshots in the preallocated FAT32 file `ORBITA.DAT`. The kernel checks
+the boot device, both FAT copies and the file's contiguous extent before
+enabling writes. Live leaves internal disks unmounted.
+
+Run `usb status` to check the mode. In `RAM only` mode, changes disappear
+at shutdown. To confirm a save, run `usb sync` and wait for
+`saved generation=N clean`. Before removing the stick, run `usb eject`
+and wait for `ejected`. Further changes stay in RAM.
 
 ## On-disk layout (512-byte sectors)
 
@@ -72,8 +86,11 @@ NVMe, USB flash, RAM disks — from ATA IDENTIFY word 217 and the bus.
 Host-side unit tests cover: format/mount roundtrip, unformatted
 rejection, persistence across remount, multi-block files, delete frees
 blocks, replace reuses slots, nested directories lifecycle, delete
-rules, capacity/usage arithmetic. Live verification: the QEMU boot
-counter increments across reboots (1 → 2 → 3 …).
+rules, capacity/usage arithmetic. With an ordinary OrbitaFS disk in QEMU,
+the boot counter increments across reboots (1 → 2 → 3 …).
+The [Live USB test](live-usb.md#проверка-в-эмуляторе) separately checks
+restored files and preferences after a cold restart and compares hashes
+of the virtual SATA and NVMe disks.
 
 
 ## Выделение свободных блоков

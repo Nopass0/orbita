@@ -1,7 +1,7 @@
 //! Exact opaque linear gradients on a horizontal or vertical axis. Angles
 //! expressed in degrees sometimes yield a tiny nonzero sine or cosine after
 //! conversion to f32. Never round an angle or move a stop to gain speed.
-use super::{Destination, Instance, Rect, math, pack, paint_at};
+use super::{Destination, Rows, Instance, Rect, math, pack, paint_at};
 
 /// Compare the exact interpolation branch of two samples. Over one branch
 /// each channel is monotone. If its packed endpoints agree, all the bytes
@@ -28,7 +28,7 @@ pub(super) fn fill(
     inst: &Instance,
     core: Rect,
     target: &mut (impl Destination + ?Sized),
-    stride: usize,
+    rows: Rows,
 ) -> bool {
     if inst.grad0[0] != 1.
         || inst.color0[3] != 1.
@@ -52,7 +52,7 @@ pub(super) fn fill(
     if dx <= dy {
         for y in top..bottom {
             let color = sample(inst, left, y);
-            let row = &mut target[y * stride + left..y * stride + right];
+            let row = &mut target[rows.at(y) + left..rows.at(y) + right];
             if dx == 0. || constant(inst, (left, y), (right - 1, y), color) {
                 row.fill(color);
             } else {
@@ -75,7 +75,7 @@ pub(super) fn fill(
                 }
             }
             for y in top..bottom {
-                let row = &mut target[y * stride + x..y * stride + x + n];
+                let row = &mut target[rows.at(y) + x..rows.at(y) + x + n];
                 row.copy_from_slice(&ramp[..n]);
                 let mut remaining = exceptions;
                 while remaining != 0 {
