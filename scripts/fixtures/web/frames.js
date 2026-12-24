@@ -1,0 +1,19 @@
+// Use the page's actual halfway seek. Metadata must describe the picture
+// submitted by the native video surface, including when playback is paused.
+clip.addEventListener("seeking", () => {
+    if (clip.currentTime !== 1) return;
+    clip.playbackRate = 1.25;
+    let cancelledRan = false;
+    const cancelled = clip.requestVideoFrameCallback(() => { cancelledRan = true; });
+    clip.cancelVideoFrameCallback(cancelled);
+    clip.requestVideoFrameCallback((now, frame) => {
+        if (!cancelledRan && frame.mediaTime === 1 && frame.presentedFrames > 1 &&
+            frame.width === 96 && frame.height === 64 &&
+            frame.presentationTime <= now && frame.expectedDisplayTime >= frame.presentationTime) {
+            fetch("/studio-frame");
+        }
+    });
+});
+clip.addEventListener("ratechange", () => {
+    if (clip.playbackRate === 1.25) fetch("/studio-rate");
+});

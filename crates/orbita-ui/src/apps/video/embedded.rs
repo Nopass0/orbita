@@ -22,6 +22,17 @@ pub struct Embedded {
     poster: bool,
     volume: u8,
     binding: Option<super::pcm::Binding>,
+    submitted: Option<Submission>,
+}
+
+// Keep track of pictures submitted to the software compositor, not clock
+// advances. A paused redraw, a stale decoder reply and a move into PiP
+// must not increase the browser's presentedFrames counter.
+struct Submission {
+    image: usize,
+    count: u32,
+    at_ms: u64,
+    pts_us: u64,
 }
 
 impl Embedded {
@@ -41,6 +52,7 @@ impl Embedded {
             poster: true,
             volume: 100,
             binding: None,
+            submitted: None,
         }
     }
 
@@ -189,6 +201,32 @@ impl Embedded {
         self.binding.as_ref().is_some_and(|b| b.owns(track))
     }
 
+    /// Number, submission time and media timestamp of the last visible frame.
+    pub(in crate::apps) fn presented_frame(&self) -> Option<(u32, u64, u64)> {
+        self.submitted
+            .as_ref()
+            .map(|s| (s.count, s.at_ms, s.pts_us))
+    }
+
+    fn present(&mut self, ui: &mut Ui, scope: u64, r: Rect) {
+        self.player.draw(ui, scope, r, false);
+        let Some(picture) = &self.player.picture else {
+            return;
+        };
+        let previous = self.submitted.as_ref();
+        let pts = self.buffer.origin() + self.player.movie.time(picture.index);
+        let pts_us = (pts * 1_000_000. + 0.5) as u64;
+        if previous.is_some_and(|frame| frame.image == picture.identity && frame.pts_us == pts_us) {
+            return;
+        }
+        self.submitted = Some(Submission {
+            image: picture.identity,
+            count: previous.map_or(1, |frame| frame.count.saturating_add(1)),
+            at_ms: (ui.now * 1000.) as u64,
+            pts_us,
+        });
+    }
+
     /// Draw in the browser, advancing the codec on a worker when available.
     /// False signals a damaged frame. The mixer receives a revocable audio
     /// cursor only when an explicit action has enabled sound. Call
@@ -209,7 +247,7 @@ impl Embedded {
                 return false;
             }
         }
-        self.player.draw(cx.ui, scope, r, false);
+        self.present(cx.ui, scope, r);
         if self.buffering() || self.player.pipeline.waiting {
             cx.ui.activity(r.center_box(24., 24.), Color::WHITE);
         }
@@ -243,7 +281,7 @@ impl Embedded {
         if self.buffering() || self.player.pipeline.waiting {
             ui.anims.mark_active();
         }
-        self.player.draw(ui, scope, r, false);
+        self.present(ui, scope, r);
         true
     }
 }
@@ -278,8 +316,10 @@ mod tests {
         };
         assert_eq!(clip.size(), (192, 108));
         assert!(!clip.playing());
+        assert_eq!(clip.presented_frame(), None);
         draw(&mut clip, 1.);
         draw(&mut clip, 3.);
+        assert_eq!(clip.presented_frame(), Some((1, 1000, 0)));
         assert_eq!(clip.position(), 0.);
         clip.play();
         draw(&mut clip, 4.);
@@ -287,6 +327,7 @@ mod tests {
         assert_eq!(clip.position(), 1.);
         clip.freeze();
         draw(&mut clip, 45.);
+        assert_eq!(clip.presented_frame(), Some((2, 5000, 1_000_000)));
         assert_eq!(clip.position(), 1.);
         clip.seek(f64::NAN);
         assert_eq!(clip.position(), 1.);
@@ -298,6 +339,7 @@ mod tests {
         assert_eq!(clip.position(), 0.);
         clip.pause();
         draw(&mut clip, 48.);
+        assert_eq!(clip.presented_frame(), Some((3, 46000, 0)));
         assert_eq!(clip.position(), 0.);
     }
 

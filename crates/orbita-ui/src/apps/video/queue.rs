@@ -335,7 +335,8 @@ mod tests {
         }
         let mut app = VideoApp::new(Some(FIRST), sys.as_mut());
         app.set_queue(FIRST, vec![FIRST.into(), NEXT.into()]);
-        app.player.as_mut().unwrap().speed = 3;
+        let faster = super::super::NORMAL_SPEED + 1;
+        app.player.as_mut().unwrap().speed = faster;
         let (_, first) = app.service_audio(sys.as_mut(), 0., true, true);
         // The recordings use the exact same PCM fixture. Advancing the
         // old cursor distinguishes it from a fresh one at the same rate.
@@ -347,7 +348,7 @@ mod tests {
         let next = second.unwrap().unwrap();
         assert_ne!(cursor, next);
         assert_eq!(start, next);
-        assert_eq!(app.player.as_ref().unwrap().speed, 3);
+        assert_eq!(app.player.as_ref().unwrap().speed, faster);
         let (_, unchanged) = app.service_audio(sys.as_mut(), 2.1, true, true);
         assert!(unchanged.is_none());
         let (active, stopped) = app.service_audio(sys.as_mut(), 5., true, true);

@@ -109,7 +109,9 @@ pub(crate) fn poster(bytes: alloc::vec::Vec<u8>) -> Option<(crate::system::Thumb
     Some((thumb, movie.duration()))
 }
 
-const SPEEDS: [f64; 5] = [0.25, 0.5, 1., 1.5, 2.];
+// The PCM clock uses exact quarter-step increments (see pcm::AudioTrack).
+const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 1.75, 2.];
+const NORMAL_SPEED: usize = 3;
 
 struct Player {
     movie: Movie,
@@ -133,7 +135,7 @@ impl Player {
             picture: None,
             position: 0.,
             last: None,
-            speed: 2,
+            speed: NORMAL_SPEED,
             playing: true,
             suspended: false,
             repeat: false,

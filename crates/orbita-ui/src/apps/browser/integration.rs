@@ -1861,6 +1861,75 @@ fn plyr_video(tracks: Option<&str>, pip: bool) {
 }
 
 #[test]
+fn video_callbacks_observe_only_new_submitted_pictures_and_quarter_speeds() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tab = start(
+        r#"<video id="preview" src="/test.mov" muted controls></video>
+        <script>
+        const v=document.getElementById("preview");
+        const fail=()=>{throw Error("cancelled callback")};
+        v.onloadedmetadata=()=>{
+            for (const rate of [0.25,0.5,0.75,1,1.25,1.5,1.75,2]) {
+                v.playbackRate=rate;
+                if (v.playbackRate!==rate) throw Error("rate");
+            }
+            for (const bad of [NaN,0,-1,1.1,2.25]) {
+                try {v.playbackRate=bad;throw Error("accepted bad rate")}
+                catch(e) {if(e.name!=="NotSupportedError") throw e}
+            }
+            v.playbackRate=1.25;
+            v.cancelVideoFrameCallback(v.requestVideoFrameCallback(fail));
+            v.requestVideoFrameCallback((now,a)=>{
+                if (a.presentedFrames!==1 || a.mediaTime!==0 ||
+                    a.width!==v.videoWidth || a.height!==v.videoHeight ||
+                    a.presentationTime>now || a.expectedDisplayTime<a.presentationTime)
+                    throw Error("first metadata");
+                v.cancelVideoFrameCallback(later);
+                document.title="first";
+                v.requestVideoFrameCallback((then,b)=>{
+                    if (then<now || b.presentedFrames!==2 ||
+                        Math.abs(b.mediaTime-2/12)>0.000001)
+                        throw Error("seek should report the frame PTS");
+                    document.title="second";
+                });
+            });
+            const later=v.requestVideoFrameCallback(fail);
+        };
+        </script>"#,
+    );
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.resources.loaded_movie().unwrap().2.rate(), 1.25);
+    for _ in 0..4 {
+        frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+        drain(&mut tab, &mut sys);
+    }
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "first");
+    let before = sys.workers;
+    for _ in 0..120 {
+        tab.session.now += 16;
+        assert!(!tab.poll(&mut sys));
+    }
+    assert_eq!(sys.workers, before);
+    let Some(resources::Surface::Movie(clip)) = tab.resources.surfaces.values_mut().next() else {
+        panic!("no video");
+    };
+    clip.seek(0.2);
+    for _ in 0..4 {
+        frame(&mut tab, &mut sys, &mut ui, 800, None, false);
+        drain(&mut tab, &mut sys);
+    }
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "second");
+    assert_eq!(sys.requests, ["https://example.test/test.mov"]);
+}
+
+#[test]
 fn audio_element_selects_pcm_and_tracks_seek_buffer_and_playback_speed() {
     let _slot = JS_SLOT.lock().unwrap();
     let mut tab = start(

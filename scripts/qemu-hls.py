@@ -270,7 +270,7 @@ def verify_frame(frame, anchor, expected):
     print(f"verified frame {expected}, RGB mean error {distances[expected]}", flush=True)
 
 
-def audio_windows(path, start):
+def audio_windows(path, start, *, crossings=(7, 10)):
     # The WAV header's final lengths are unknown until QEMU closes the
     # output. Inspect complete stereo samples only, bounded to 8 MiB.
     with path.open("rb") as stream:
@@ -287,14 +287,19 @@ def audio_windows(path, start):
         samples.byteswap()
     left = samples[::2]
     # The existing Spiral soundtrack's second half has 8–9 positive
-    # zero crossings in a 20 ms window. Allow one for device pacing.
+    # zero crossings in a 20 ms window at normal speed. The web player
+    # can request a different reference range for the resampled source.
     found = 0
+    observed = {}
     for i in range(0, len(left) - 959, 960):
         block = left[i:i + 960]
         if max(block) > 50 and min(block) < -50:
             up = sum(a < 0 <= b for a, b in zip(block, block[1:]))
-            if 7 <= up <= 10:
+            observed[up] = observed.get(up, 0) + 1
+            if crossings[0] <= up <= crossings[1]:
                 found += 1
+    if observed and found < 3:
+        print(f"AC97 crossings per 20 ms, expected {crossings}: {observed}", flush=True)
     return found
 
 

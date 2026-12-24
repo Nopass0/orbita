@@ -58,6 +58,7 @@ pub(super) struct Change {
     pub tree: Option<Tree>,
     pub edits: Edits,
     pub media: Vec<media::Control>,
+    video_watch: Vec<u32>,
     pub source: Option<super::resources::source::Command>,
     pub values: Vec<(u32, String, bool)>,
     pub fetch: Vec<Fetch>,
@@ -507,8 +508,10 @@ impl Session {
                 last != view
             }));
         let media = self.media.report(r, self.now);
+        let video_frame = self.media.video_frame(r);
         if !interested
             && media.is_none()
+            && video_frame.is_none()
             && self.events.is_empty()
             && r.images.is_empty()
             && r.replies.is_empty()
@@ -568,6 +571,7 @@ impl Session {
             Option::<bool>::None,
             Option::<bool>::None,
             r.source_reply.take(),
+            video_frame,
         );
         let encoded = serde_json::to_string(&data).map_err(|_| Fault::Capacity)?;
         if encoded.len() > orbita_js::MESSAGE_BYTES {
@@ -729,6 +733,8 @@ impl Session {
                 }
                 self.watch_geometry = change.watch_geometry;
                 self.watch_scroll = change.watch_scroll;
+                self.media
+                    .subscribe(r, core::mem::take(&mut change.video_watch));
                 self.deadline = change.delay.map(|ms| self.now.saturating_add(ms.into()));
                 if change.tree.is_some() || !change.edits.is_empty() {
                     self.view = None;

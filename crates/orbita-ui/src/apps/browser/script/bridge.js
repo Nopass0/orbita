@@ -126,7 +126,7 @@ function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
     try { prevented=!el.dispatchEvent(event); }
     finally { mediaGesture=false; }
 }
-function cycle(stamp,view,rects,event,reply,media,hidden,storage,source) {
+function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFrame) {
     now=stamp;
     if (storage) hydrateStorage(storage,true);
     if (typeof hidden==="boolean" && hidden!==doc.hidden) {
@@ -135,6 +135,7 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage,source) {
         doc.dispatchEvent(new Event("visibilitychange",{bubbles:true}));
     }
     if (view) resize(view,rects);
+    if (videoFrame) receiveVideoFrame(videoFrame);
     if (media) for(const state of media) receiveMedia(state);
     if (source) sourceReply(source);
     if (event) input(event);
@@ -192,7 +193,9 @@ function flush() {
     const scroll=wantsScroll(), watch=scroll || layoutJobs.size>0;
     const media=mediaPacket();
     const source=sourcePacket(packet,media);
-    if (source) packet.push([watch,nextScroll,media,scroll,storeChanges,source]);
+    const targets=videoTargets();
+    if (targets) packet.push([watch,nextScroll,media,scroll,storeChanges,source,targets]);
+    else if (source) packet.push([watch,nextScroll,media,scroll,storeChanges,source]);
     else if (storeChanges.length) packet.push([watch,nextScroll,media,scroll,storeChanges]);
     else if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
     else if (watch || nextScroll!==null) packet.push([watch,nextScroll]);

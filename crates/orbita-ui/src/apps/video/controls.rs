@@ -18,7 +18,9 @@ use crate::{
 use alloc::{borrow::Cow, format, string::String};
 use orbita_abi::{appearance::Language, shell_actions as sdk};
 
-const SPEED_LABELS: [&str; 5] = ["0.25×", "0.5×", "1×", "1.5×", "2×"];
+const SPEED_LABELS: [&str; super::SPEEDS.len()] = [
+    "0.25×", "0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×",
+];
 const VIDEO: usize = Source::Video as usize;
 const MENU: u64 = 11;
 const RATE: u64 = 12;
@@ -329,7 +331,7 @@ impl Controls {
             "loop" => p.repeat,
             "info" => self.info,
             "captions" => state.subtitles && self.captions_ready && !self.captions_hidden,
-            "speed" => p.speed != 2,
+            "speed" => p.speed != super::NORMAL_SPEED,
             "fit" => self.cover,
             "ambient" => !state.audio_only && state.ambient,
             _ => false,

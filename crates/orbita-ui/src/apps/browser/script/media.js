@@ -110,7 +110,7 @@ class HTMLMediaElement extends Element {
     get playbackRate() { return this._rate??1; }
     set playbackRate(v) {
         const n=Number(v);
-        if(![0.25,0.5,1,1.5,2].includes(n))
+        if(n<0.25 || n>2 || !Number.isInteger(n*4))
             throw new DOMException("Unsupported playback rate","NotSupportedError");
         if(this.playbackRate===n) return;
         this._rate=n;
@@ -193,10 +193,49 @@ class HTMLMediaElement extends Element {
         super.removeAttribute(k);
     }
 }
+// Frame callbacks are one-shot subscriptions. No timer runs while paused,
+// and a callback registered by another callback waits for a new picture.
+const frameObservers=new Map();
+let frameToken=0;
+function videoTargets() {
+    if(!frameObservers.size) return null;
+    const ids=[];
+    for(const el of frameObservers.keys()) {
+        if(handles.get(el._key)===el) ids.push(el._key);
+        else frameObservers.delete(el);
+    }
+    return ids.length?ids:null;
+}
+function receiveVideoFrame([key,presentedFrames,presentationTime,pts,width,height]) {
+    const el=handles.get(key), callbacks=frameObservers.get(el);
+    if(!callbacks || doc.hidden) return;
+    for(const id of Array.from(callbacks.keys())) {
+        const fn=callbacks.get(id);
+        if(!fn) continue;
+        callbacks.delete(id);
+        safe(()=>fn(now,{presentationTime,expectedDisplayTime:presentationTime,
+            width,height,mediaTime:pts/1000000,presentedFrames}));
+    }
+    if(!callbacks.size && frameObservers.get(el)===callbacks) frameObservers.delete(el);
+}
 class HTMLVideoElement extends HTMLMediaElement {
     constructor() { super("video"); }
     get videoWidth() { return this._width||0; }
     get videoHeight() { return this._height||0; }
+    requestVideoFrameCallback(fn) {
+        if(typeof fn!=="function") throw TypeError("A callback is required");
+        let callbacks=frameObservers.get(this);
+        if(callbacks?callbacks.size>=32:frameObservers.size>=8)
+            throw new DOMException("Too many video callbacks","QuotaExceededError");
+        if(!callbacks) frameObservers.set(this,callbacks=new Map());
+        do { frameToken=frameToken%4294967295+1; } while(callbacks.has(frameToken));
+        callbacks.set(frameToken,fn);
+        return frameToken;
+    }
+    cancelVideoFrameCallback(id) {
+        const callbacks=frameObservers.get(this);
+        if(callbacks?.delete(Number(id)>>>0) && !callbacks.size) frameObservers.delete(this);
+    }
 }
 class HTMLAudioElement extends HTMLMediaElement {
     constructor(src) { super("audio");if(src!=null) this.src=src; }

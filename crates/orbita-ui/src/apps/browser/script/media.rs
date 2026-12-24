@@ -2,7 +2,7 @@
 //! No handles to mixer streams, no URL or decoder commands from the realm.
 use super::{DefaultAction, Resources};
 use crate::apps::video::Embedded;
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Snapshot {
@@ -50,8 +50,45 @@ pub(super) struct Monitor {
     url: String,
     position: u32,
     at: u64,
+    watching: Vec<u32>,
+    last_frame: Option<(u32, u32, u64, u64)>,
 }
 impl Monitor {
+    // Only an explicit subscription wakes JS for an uploaded frame. Observe
+    // the current counter when first subscribing so a late request cannot
+    // replay a paused frame. Coalesce slow pages to the latest submission.
+    pub fn subscribe(&mut self, r: &Resources, targets: Vec<u32>) {
+        if targets.is_empty() {
+            self.last_frame = None;
+        } else if let Some((key, _, clip)) = r.loaded_movie()
+            && targets.contains(&key)
+            && !self.watching.contains(&key)
+        {
+            self.last_frame = clip
+                .presented_frame()
+                .map(|(count, stamp, pts)| (key, count, stamp, pts));
+        }
+        self.watching = targets;
+    }
+
+    pub fn video_frame(&mut self, r: &Resources) -> Option<(u32, u32, u64, u64, usize, usize)> {
+        if self.watching.is_empty() {
+            return None;
+        }
+        let (key, _, clip) = r.loaded_movie()?;
+        if !self.watching.contains(&key) {
+            return None;
+        }
+        let (count, stamp, pts) = clip.presented_frame()?;
+        let frame = (key, count, stamp, pts);
+        if self.last_frame == Some(frame) {
+            return None;
+        }
+        self.last_frame = Some(frame);
+        let (width, height) = clip.size();
+        Some((key, count, stamp, pts, width, height))
+    }
+
     pub fn refresh(&mut self) {
         self.previous = None;
     }
@@ -186,6 +223,28 @@ mod tests {
     use super::super::{Change, DefaultAction, Resources};
     use crate::apps::video::Embedded;
     use alloc::{boxed::Box, format};
+
+    #[test]
+    fn frame_watches_are_bounded_and_rate_packets_use_quarter_steps() {
+        let decode = |targets: &str| {
+            Change::decode(&format!(
+                "[null,[],[],null,false,null,null,0,[false,null,[],false,[],null,{targets}]]"
+            ))
+        };
+        assert_eq!(decode("[1,4]").unwrap().video_watch, [1, 4]);
+        for invalid in ["[-1]", "[0]", "[1,1]", "[2.5]", "[1,2,3,4,5,6,7,8,9]"] {
+            assert!(decode(invalid).is_err());
+        }
+        for speed in 0..=250 {
+            let message = format!(
+                "[null,[],[],null,false,null,null,0,[false,null,[[4,0,null,null,null,{speed}]]]]"
+            );
+            assert_eq!(
+                Change::decode(&message).is_ok(),
+                (1..=8).any(|n| speed == n * 25)
+            );
+        }
+    }
 
     #[test]
     fn media_packets_cannot_start_or_amplify_a_stream_without_native_activation() {
