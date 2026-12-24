@@ -5,7 +5,7 @@ mod reference;
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone] [--smoke]";
+const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone] [--smoke]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -16,13 +16,18 @@ const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> 
 /// Example: `run(vec!["probe".into()])` reports hints without starting a guest.
 fn run(args: Vec<OsString>) -> Result<(), String> {
     if let [cmd, path, disk] = args.as_slice()
-        && cmd == "new-disk"
+        && (cmd == "new-disk" || cmd == "new-orbitafs")
     {
         let mib: u32 = disk
             .to_str()
             .and_then(|s| s.parse().ok())
             .ok_or("invalid disk MiB")?;
-        let image = DiskImage::create_new(Path::new(path), u64::from(mib) * 1024 * 1024)
+        let bytes = u64::from(mib) * 1024 * 1024;
+        let image = if cmd == "new-orbitafs" {
+            DiskImage::create_orbitafs(Path::new(path), bytes)
+        } else {
+            DiskImage::create_new(Path::new(path), bytes)
+        }
             .map_err(|error| format!("could not create disk: {error}"))?;
         println!(
             "created file-backed volume, logical limit {} bytes",

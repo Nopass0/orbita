@@ -362,6 +362,9 @@ dependencies = [
 [[package]]
 name = "orbita-vm"
 version = "0.1.0"
+dependencies = [
+ "orbita-fs",
+]
 
 [[package]]
 name = "owned_ttf_parser"

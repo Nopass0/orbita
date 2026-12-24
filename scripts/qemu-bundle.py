@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Run a packaged x86-64 Orbita build with QEMU and OVMF, without Rust.
 
-Copy this script as run.py next to desktop/, phone/, server/ and orbita-pkg.img.
+Copy this script as run.py alongside orbita_disk.py, desktop/, phone/, server/ and orbita-pkg.img.
 By default all writable drives live in a temporary directory. --save retains a
 separate 64 MiB OrbitaFS disk for each profile in the extracted bundle.
 """
 import argparse
 import os
 from pathlib import Path
+from orbita_disk import create as create_orbitafs
 import shutil
 import subprocess
 import tempfile
@@ -31,8 +32,7 @@ def disk_image(directory, name):
         if not path.is_file() or path.stat().st_size != DISK_BYTES or path.stat().st_nlink != 1:
             raise ValueError(f"Unexpected disk file {path}")
     else:
-        with path.open("xb") as disk:
-            disk.truncate(DISK_BYTES)
+        create_orbitafs(path, DISK_BYTES >> 20)
     return path
 
 

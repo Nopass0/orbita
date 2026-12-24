@@ -374,7 +374,7 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool)
     stage_file(&guest.efi(&root), &boot_dir.join("BOOTX64.EFI"), 64 * MIB)?;
     stage_file(&root.join(PKG), &temp.0.join("packages.img"), 512 * MIB)?;
     let disk = temp.0.join("disk.img");
-    let image = DiskImage::create_new(&disk, plan.disk_bytes)
+    let image = DiskImage::create_orbitafs(&disk, plan.disk_bytes)
         .map_err(|error| format!("could not create temporary guest disk: {error}"))?;
     println!(
         "backend=reference-qemu-tcg vcpus={} ram_mib={} disk_bytes={}",

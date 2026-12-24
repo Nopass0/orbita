@@ -1368,10 +1368,6 @@ impl orbita_fs::diskfs::SectorDevice for AhciSectorDisk {
     }
 }
 
-/// Brings up the persistent disk: AHCI port 1 (the orbita-disk image),
-/// mounts OrbitaFS, formats on first boot, and maintains a boot counter
-/// that proves state survives reboots.
-
 // ---------------------------------------------------------------------------
 // Persistent system layout + live configuration.
 //

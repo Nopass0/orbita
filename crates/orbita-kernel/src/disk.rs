@@ -110,8 +110,8 @@ pub(crate) fn sync_ram_to_disk(
     result.saved + result.removed
 }
 
-/// Mounts (or formats on first boot) OrbitaFS on the persistent disk that
-/// the `ahci-storage` driver bound during boot.
+/// Mounts a previously provisioned OrbitaFS disk. The AHCI port alone is
+/// never permission to initialize a disk, including on the first boot.
 pub(crate) fn init_persistent_disk(
     mut device: AhciSectorDisk,
 ) -> Option<(OrbitaDiskFs, AhciSectorDisk, u32)> {
@@ -122,15 +122,11 @@ pub(crate) fn init_persistent_disk(
     }
     let sectors = device.inner.sector_count();
 
-    let mut fs = match OrbitaDiskFs::mount(&mut device) {
+    let mut fs = match OrbitaDiskFs::mount_for_device(&mut device, sectors) {
         Ok(fs) => fs,
-        Err(_) => {
-            // First boot: format using the whole image capacity.
-            let blocks = sectors.min(u32::MAX as u64) as u32;
-            if OrbitaDiskFs::format(&mut device, blocks).is_err() {
-                return None;
-            }
-            OrbitaDiskFs::mount(&mut device).ok()?
+        Err(error) => {
+            orbita_std::println!("Orbita OS: persistent disk unchanged ({:?}), using RAM", error);
+            return None;
         }
     };
 
@@ -140,7 +136,7 @@ pub(crate) fn init_persistent_disk(
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .and_then(|text| text.trim().parse::<u32>().ok())
         .unwrap_or(0)
-        + 1;
+        .saturating_add(1);
     let counter_text = format!("{boots}");
     if !fs.write_file(&mut device, "/boot/counter", counter_text.as_bytes()) {
         return None;

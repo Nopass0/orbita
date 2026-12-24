@@ -304,7 +304,7 @@ jobs:
           mkdir -p target/orbita-esp/EFI/BOOT target/qemu-firmware
           cp kernel/orbita-kernel.efi target/orbita-esp/EFI/BOOT/BOOTX64.EFI
           printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > target/orbita-esp/startup.nsh
-          truncate -s 16M target/orbita-disk.img
+          python3 -B scripts/orbita_disk.py target/orbita-disk.img 16
           # The pkg delivery image downloads into the repo root — move it to
           # the path the QEMU command expects.
           mv -v orbita-pkg.img target/orbita-pkg.img
@@ -435,6 +435,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-03
+      - name: Verify cold boots and refuse unrecognized or damaged volumes
+        run: |
+          cargo build --release --locked -p orbita-vm
+          ORBITA_VM_BIN=target/release/orbita-vm python3 -B scripts/test_orbita_disk.py
+          python3 -B scripts/qemu-volume-guard.py --efi kernel/orbita-kernel.efi \
+            --code target/qemu-firmware/edk2-x86_64-code.fd \
+            --vars target/qemu-firmware/gui-vars.fd --out target/volume-guard
       - name: Check nested files, scripts, terminal history and calculator clipboard
         env:
           ORBITA_GUI_CALCULATOR: "1"

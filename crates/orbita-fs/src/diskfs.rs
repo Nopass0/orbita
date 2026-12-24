@@ -261,8 +261,17 @@ impl OrbitaDiskFs {
         Ok(())
     }
 
-    /// Mounts a formatted volume.
+    /// Mounts a formatted volume on a device of unknown capacity.
+    /// Use [Self::mount_for_device] when sector count is available.
     pub fn mount<D: SectorDevice>(device: &mut D) -> Result<Self, MountError> {
+        Self::mount_for_device(device, u64::MAX)
+    }
+
+    /// Checks an existing volume against its backing device, then reads it.
+    /// The sector count is measured in 512-byte blocks. A larger backing
+    /// image is allowed. A truncated or inconsistent volume fails closed.
+    /// This operation never issues writes, including for a blank device.
+    pub fn mount_for_device<D: SectorDevice>(device: &mut D, sectors: u64) -> Result<Self, MountError> {
         let mut sector = [0u8; SECTOR];
         if !device.read_sector(0, &mut sector) {
             return Err(MountError::IoFailure);
@@ -274,16 +283,33 @@ impl OrbitaDiskFs {
             return Err(MountError::NotFormatted);
         }
 
-        // Bitmap.
+        // Reject impossible offsets before any allocation or bulk transfer.
+        // Older images can have smaller, sector-aligned inode tables.
         let bitmap_sectors = bitmap_sectors_for(sb.total_blocks);
-        let mut bitmap = vec![0u8; bitmap_sectors as usize * SECTOR];
+        let inode_count = sb.inode_count as usize;
+        if u64::from(sb.total_blocks) > sectors
+            || sb.bitmap_sector != 1
+            || sb.inode_table_sector != 1 + bitmap_sectors
+            || !(INODES_PER_SECTOR..=MAX_INODES).contains(&inode_count)
+            || !inode_count.is_multiple_of(INODES_PER_SECTOR)
+            || sb.data_start_block != sb.inode_table_sector + (inode_count / INODES_PER_SECTOR) as u32
+            || sb.data_start_block >= sb.total_blocks
+            || sector[36..].iter().any(|&v|v != 0)
+        {
+            return Err(MountError::GeometryInvalid);
+        }
+        let bytes = bitmap_sectors as usize * SECTOR;
+        let mut bitmap = Vec::new();
+        let mut bitmap_disk = Vec::new();
+        bitmap.try_reserve_exact(bytes).map_err(|_|MountError::GeometryInvalid)?;
+        bitmap_disk.try_reserve_exact(bytes).map_err(|_|MountError::GeometryInvalid)?;
+        bitmap.resize(bytes,0);
         if !device.read_sectors(sb.bitmap_sector, &mut bitmap) {
             return Err(MountError::IoFailure);
         }
 
         // Inode table.
         let mut inodes = Vec::new();
-        let inode_count = (sb.inode_count as usize).clamp(INODES_PER_SECTOR, MAX_INODES);
         for index in 0..(inode_count / INODES_PER_SECTOR) {
             let mut chunk = [0u8; SECTOR];
             if !device.read_sector(sb.inode_table_sector + index as u32, &mut chunk) {
@@ -296,9 +322,13 @@ impl OrbitaDiskFs {
             }
         }
 
-        if sb.data_start_block >= sb.total_blocks {
+        let root = &inodes[0];
+        if root.valid != 1 || !root.is_dir() || root.parent != 0 || !root.matches_name("/")
+            || (0..sb.data_start_block as usize).any(|i|bit_set(&bitmap,i))
+        {
             return Err(MountError::GeometryInvalid);
         }
+        bitmap_disk.extend_from_slice(&bitmap);
         let data = sb.data_start_block as usize..sb.total_blocks as usize;
         let free_count = bitmap_words(&bitmap, data)
             .map(|(_, word)| word.count_ones())
@@ -314,7 +344,7 @@ impl OrbitaDiskFs {
             alloc_cursor: sb.data_start_block as usize,
             pending_install: None,
             mirror: None,
-            bitmap_disk: bitmap.clone(),
+            bitmap_disk,
             bitmap,
         })
     }
@@ -1122,6 +1152,44 @@ mod tests {
         assert_eq!(bin, vec![String::from("tool")]);
         assert!(fs.is_dir("/bin"));
         assert!(!fs.is_dir("/bin/tool"));
+    }
+
+    #[test]
+    fn boot_rejects_unknown_truncated_or_invalid_media_before_writing() {
+        let mut disk = RamDisk::new(1024);
+        disk.sectors[0][510..].copy_from_slice(&[0x55,0xaa]);
+        disk.sectors[1][0..8].copy_from_slice(b"EFI PART");
+        let old = disk.sectors.clone();
+        assert_eq!(OrbitaDiskFs::mount_for_device(&mut disk,1024).err(),Some(MountError::NotFormatted));
+        disk.fails = true;
+        assert_eq!(OrbitaDiskFs::mount_for_device(&mut disk,1024).err(),Some(MountError::IoFailure));
+        assert_eq!(disk.sectors,old);
+        disk.fails = false;
+        OrbitaDiskFs::format(&mut disk,1024).unwrap();
+        let original = disk.sectors.clone();
+        let good = decode_superblock(&original[0]).unwrap();
+        for (mutated,capacity) in [
+            (good,1023),
+            (Superblock{total_blocks:u32::MAX,..good},1024),
+            (Superblock{bitmap_sector:0,..good},1024),
+            (Superblock{inode_table_sector:u32::MAX,..good},1024),
+            (Superblock{inode_count:3,..good},1024),
+            (Superblock{data_start_block:1,..good},1024),
+        ] {
+            disk.read_attempts = 0;
+            encode_superblock(&mutated,&mut disk.sectors[0]);
+            let old = disk.sectors.clone();
+            assert_eq!(OrbitaDiskFs::mount_for_device(&mut disk,capacity).err(),Some(MountError::GeometryInvalid));
+            assert_eq!(disk.read_attempts,1);
+            assert_eq!(disk.sectors,old);
+        }
+        for (sector,byte) in [(0,510),(1,0),(good.inode_table_sector as usize,0)] {
+            disk.sectors.clone_from(&original);
+            disk.sectors[sector][byte] ^= 1;
+            let old = disk.sectors.clone();
+            assert_eq!(OrbitaDiskFs::mount_for_device(&mut disk,1024).err(),Some(MountError::GeometryInvalid));
+            assert_eq!(disk.sectors,old);
+        }
     }
 
     #[test]

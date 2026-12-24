@@ -27,16 +27,13 @@ case "$app" in
   *) echo "Unsupported native app: $app" >&2; exit 2 ;;
 esac
 
-rm -rf "$out"
+mkdir -p -- "$(dirname "$out")"
+mkdir -- "$out"
 mkdir -p "$out/esp/EFI/BOOT"
 cp "$efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$out/esp/startup.nsh"
 cp "$vars" "$out/vars.fd"
-python3 - "$out/disk.img" <<'PY'
-import sys
-with open(sys.argv[1], "wb") as image:
-    image.truncate(32 * 1024 * 1024)
-PY
+python3 -B "$(dirname "$0")/orbita_disk.py" "$out/disk.img" 32
 
 accel=()
 if [[ -n "${ORBITA_QEMU_ACCEL:-}" ]]; then

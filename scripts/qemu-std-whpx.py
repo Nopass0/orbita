@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
+from orbita_disk import create as create_orbitafs
 import os
 import runpy
 import shutil
@@ -64,8 +65,7 @@ def run(mixed=False):
     shutil.copyfile(firmware / "edk2-vars.fd", work / "vars.fd")
     shutil.copyfile(firmware / "edk2-x86_64-code.fd", work / "code.fd")
     shutil.copyfile(TARGET / f"orbita-{profile}-smoke-pkg.img", work / "packages.img")
-    with (work / "disk.img").open("wb") as disk:
-        disk.truncate(32 << 20)
+    create_orbitafs(work / "disk.img", 32)
     command = [
         qemu, "-machine", "q35", "-accel", "whpx,kernel-irqchip=off",
         "-m", "512", "-smp", "2", "-display", "none", "-no-reboot",

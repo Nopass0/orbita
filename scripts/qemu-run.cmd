@@ -24,13 +24,9 @@ if not "%ORBITA_SKIP_BUILD%"=="1" (
   call dm build || exit /b 1
 )
 
-rem Диск 10 ГБ (разреженный файл). Метка .10g — образ уже нужного размера;
-rem старый маленький образ сохраняется рядом как orbita-disk.img.old.
-if not exist target\orbita-disk.10g (
-  if exist target\orbita-disk.img move /y target\orbita-disk.img target\orbita-disk.img.old >nul
-  fsutil file createnew target\orbita-disk.img 10737418240 >nul || exit /b 1
-  fsutil sparse setflag target\orbita-disk.img >nul 2>nul
-  echo 10 GiB> target\orbita-disk.10g
+rem Создать только новый образ OrbitaFS. Существующий диск не переименовывать.
+if not exist target\orbita-disk.img (
+  cargo run --locked --release -p orbita-vm -- new-orbitafs target\orbita-disk.img 10240 || exit /b 1
 )
 
 set "QEMU=qemu-system-x86_64"

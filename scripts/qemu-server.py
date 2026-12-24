@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import os
 from pathlib import Path
+from orbita_disk import create as create_orbitafs
 import select
 import shutil
 import socket
@@ -123,8 +124,7 @@ def main():
     vars_path = state / "vars.fd"
     shutil.copyfile(args.ovmf_vars, vars_path)
     disk = state / "disk.img"
-    with disk.open("xb") as f:
-        f.truncate(64 * 1024 * 1024)
+    create_orbitafs(disk, 64)
     originals = [args.efi, args.ovmf_code, args.ovmf_vars, disk]
     before = [digest(p) for p in originals]
     remote = socket.socket()

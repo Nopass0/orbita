@@ -18,7 +18,7 @@ cp "$efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$packages" "$out/pkgs.img"
 cp "$vars" "$out/vars.fd"
 printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$out/esp/startup.nsh"
-truncate -s 16M "$out/disk.img"
+python3 -B "$(dirname "$0")/orbita_disk.py" "$out/disk.img" 16
 sha256sum "$efi" "$packages" "$code" "$vars" > "$out/input.sha"
 # Start the fixed DNS responder on the QEMU host's private alias port.
 python3 "$here/orbita-test-dns.py" 5399 "$out/dns.ready" >"$out/dns.log" 2>&1 &

@@ -13,7 +13,7 @@ cp "$efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$packages" "$out/pkgs.img"
 cp "$vars" "$out/vars.fd"
 printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$out/esp/startup.nsh"
-truncate -s 16M "$out/disk.img"
+python3 -B "$(dirname "$0")/orbita_disk.py" "$out/disk.img" 16
 sha256sum "$efi" "$packages" "$code" "$vars" > "$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi

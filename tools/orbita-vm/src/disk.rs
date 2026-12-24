@@ -28,7 +28,9 @@ pub const MAX_DISK_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 ///
 /// `validate_capacity(MIN_DISK_BYTES)` succeeds; adding a single byte fails.
 pub fn validate_capacity(capacity: u64) -> io::Result<()> {
-    if !(MIN_DISK_BYTES..=MAX_DISK_BYTES).contains(&capacity) || !capacity.is_multiple_of(SECTOR_BYTES) {
+    if !(MIN_DISK_BYTES..=MAX_DISK_BYTES).contains(&capacity)
+        || !capacity.is_multiple_of(SECTOR_BYTES)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "disk capacity must be sector-aligned and between 1 MiB and 64 GiB",
@@ -69,6 +71,23 @@ impl DiskImage {
             .open(path)?;
         file.set_len(capacity)?;
         Ok(Self { file, capacity })
+    }
+
+    /// Exclusively creates a new OrbitaFS data volume. No existing file or
+    /// device can be passed to the formatter. The returned image is mounted
+    /// once for validation and flushed before the caller can start a VM.
+    ///
+    /// Returns an I/O error if creation, format, validation or sync fails.
+    /// The original zero-filled constructor remains available as [Self::create_new].
+    pub fn create_orbitafs(path: impl AsRef<Path>, capacity: u64) -> io::Result<Self> {
+        use orbita_fs::diskfs::OrbitaDiskFs;
+        let mut image = Self::create_new(path, capacity)?;
+        let sectors = capacity / SECTOR_BYTES;
+        OrbitaDiskFs::format(&mut image, sectors as u32)
+            .and_then(|()| OrbitaDiskFs::mount_for_device(&mut image, sectors))
+            .map_err(|error| io::Error::other(format!("creating OrbitaFS: {error:?}")))?;
+        image.sync_all()?;
+        Ok(image)
     }
 
     /// Returns the immutable logical capacity in bytes.
@@ -162,6 +181,15 @@ impl DiskImage {
     }
 }
 
+impl orbita_fs::diskfs::SectorDevice for DiskImage {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
+        self.read_at(u64::from(lba) * SECTOR_BYTES, out).is_ok()
+    }
+    fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
+        self.write_at(u64::from(lba) * SECTOR_BYTES, data).is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +222,28 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn provisions_only_a_new_file_and_preserves_existing_contents() {
+        use orbita_fs::diskfs::OrbitaDiskFs;
+        let tmp = TempDir::new();
+        let path = tmp.0.join("persist.img");
+        let mut disk = DiskImage::create_orbitafs(&path, 2 * MIN_DISK_BYTES).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert!(fs.write_file(&mut disk, "/home/note", b"keep me"));
+        disk.sync_all().unwrap();
+        assert_eq!(
+            DiskImage::create_orbitafs(&path, MIN_DISK_BYTES)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(
+            fs.read_file(&mut disk, "/home/note").as_deref(),
+            Some(&b"keep me"[..])
+        );
     }
 
     #[test]

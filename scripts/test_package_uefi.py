@@ -42,7 +42,8 @@ class BundleTests(unittest.TestCase):
         checksum = bundle.assemble(self.output, self.profiles, self.packages)
         self.assertEqual(checksum, hashlib.sha256(self.output.read_bytes()).hexdigest())
         with ZipFile(self.output) as archive:
-            self.assertEqual(len(archive.namelist()), 6)
+            self.assertEqual(len(archive.namelist()), 7)
+            self.assertEqual(archive.read("orbita_disk.py"), (bundle.HERE / "orbita_disk.py").read_bytes())
             for name, path in self.profiles.items():
                 self.assertEqual(archive.read(f"{name}/EFI/BOOT/BOOTX64.EFI"), path.read_bytes())
             self.assertEqual(archive.read("orbita-pkg.img"), self.packages.read_bytes())
