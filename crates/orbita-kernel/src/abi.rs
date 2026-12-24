@@ -1668,7 +1668,7 @@ fn clone_translate(frames: &CloneFrames, pml4: u64, virt: u64) -> Option<u64> {
 }
 
 /// The kernel syscall dispatcher (registered into the arch gate).
-pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
+pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     use orbita_abi::nr as op;
     use orbita_abi::SyscallReq;
 
@@ -1685,8 +1685,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         }
         orbita_arch_x86_64::syscall::SYSCALL_DONE => {
             orbita_platform::log_line("ring3: done syscall — resuming kernel context");
-            orbita_arch_x86_64::syscall::finish_ring3(0);
-            return 0;
+            let status = orbita_arch_x86_64::syscall::roundtrip_status(a1, a2, a3);
+            orbita_arch_x86_64::syscall::finish_ring3(status);
+            return status;
         }
         _ => {}
     }

@@ -8,7 +8,7 @@
 //! * kernel → user: result in `rax`. The syscall instruction is not a
 //!   Win64 function call: preserve the application's SSE registers across
 //!   the dispatcher. The current x86-64 target uses SSE2, not AVX.
-//! * STAR: kernel CS `0x08`, user base `0x18` → SYSRET loads
+//! * STAR: kernel CS `0x08`, user base `0x1B` → SYSRET loads
 //!   `CS=0x2B`, `SS=0x23` (matches [`crate::gdt`]).
 //! * FMASK clears IF for the whole kernel side of the gate.
 //!
@@ -37,6 +37,14 @@ const SYSCALL_FLAG_MASK: u64 = 0x202;
 /// Socket syscalls can drive the NIC, protocol stack and local services
 /// synchronously. Reserve the same aligned budget at every nesting level.
 pub const KERNEL_STACK_BYTES: usize = 64 * 1024;
+
+/// Validate registers read by the boot stub *after* SYSRET. A bad SS can
+/// remain unnoticed until an IRQ tries to IRET back to the application.
+pub fn roundtrip_status(ss: u64, cs: u64, echo: u64) -> u64 {
+    u64::from(ss as u16 != crate::gdt::USER_DATA_SELECTOR)
+        | (u64::from(cs as u16 != crate::gdt::USER_CODE64_SELECTOR) << 1)
+        | (u64::from(echo != 0x5a3c_c35b) << 2)
+}
 
 /// Complete ring-3 state used by the cooperative process scheduler.
 ///
@@ -619,8 +627,9 @@ unsafe extern "C" fn orbita_x86_64_syscall_dispatch(nr: u64, a1: u64, a2: u64, a
         SYSCALL_DONE => {
             let mut serial = crate::serial::SerialPort::com1();
             serial.write_line("ring3: done syscall — resuming kernel context");
-            finish_ring3(0);
-            0
+            let status = roundtrip_status(a1, a2, a3);
+            finish_ring3(status);
+            status
         }
         _ => {
             let mut serial = crate::serial::SerialPort::com1();
@@ -676,6 +685,18 @@ pub fn syscall_count() -> u64 {
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn sysret_selectors_are_valid_for_a_later_iret() {
+        let base = crate::gdt::USER_CODE32_SELECTOR;
+        assert_eq!(base & 3, 3);
+        assert_eq!(base + 8, 0x23);
+        assert_eq!(base + 16, 0x2b);
+        assert_eq!(roundtrip_status(0x23, 0x2b, 0x5a3c_c35b), 0);
+        assert_eq!(roundtrip_status(0x20, 0x2b, 0x5a3c_c35b), 1);
+        assert_eq!(roundtrip_status(0x23, 0x28, 0x5a3c_c35b), 2);
+        assert_eq!(roundtrip_status(0x23, 0x2b, 0), 4);
+    }
 
     #[test]
     fn desktop_switch_is_taken_only_once() {

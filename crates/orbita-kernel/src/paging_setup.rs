@@ -359,18 +359,24 @@ pub(crate) fn maybe_switch_cr3(
 // which resumes the kernel context that entered the test.
 // ---------------------------------------------------------------------------
 
-/// Ring-3 stub machine code written to the app load base (25 bytes):
+/// Ring-3 stub machine code written to the app load base (32 bytes):
 /// ```text
 /// mov rax, SYSCALL_ECHO   ; 48 C7 C0 00 10 00 00
 /// mov rdi, 0x5A3CC35A     ; 48 C7 C7 5A C3 3C 5A   (SysV arg1 = magic)
 /// syscall                 ; 0F 05
+/// mov rdx, rax            ; 48 89 C2   (echo result)
+/// mov edi, ss             ; 8C D7      (saved user stack selector)
+/// mov esi, cs             ; 8C CE      (saved user code selector)
 /// mov rax, SYSCALL_DONE   ; 48 C7 C0 01 10 00 00
 /// syscall                 ; 0F 05   (kernel resumes; never returns here)
 /// ```
-const RING3_STUB: [u8; 25] = [
+const RING3_STUB: [u8; 32] = [
     0x48, 0xC7, 0xC0, 0x00, 0x10, 0x00, 0x00, // mov rax, 0x1000 (ECHO)
     0x48, 0xC7, 0xC7, 0x5A, 0xC3, 0x3C, 0x5A, // mov rdi, magic
     0x0F, 0x05, // syscall
+    0x48, 0x89, 0xC2, // mov rdx, rax
+    0x8C, 0xD7, // mov edi, ss
+    0x8C, 0xCE, // mov esi, cs
     0x48, 0xC7, 0xC0, 0x01, 0x10, 0x00, 0x00, // mov rax, 0x1001 (DONE)
     0x0F, 0x05, // syscall
 ];
@@ -553,7 +559,7 @@ pub(crate) fn maybe_ring3_selftest(
         orbita_arch_x86_64::cpu::enable_interrupts();
         let count = orbita_arch_x86_64::syscall::syscall_count();
         orbita_platform::log_line_fmt(format_args!(
-            "ring3: roundtrip ok={} syscalls={}",
+            "ring3: roundtrip ok={} syscalls={} status={ok}",
             ok == 0,
             count
         ));
