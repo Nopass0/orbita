@@ -132,7 +132,7 @@ impl Link {
             mac: i.mac.text(),
             address: (i.address.0 != [0; 4]).then(|| format!("{}/{}", i.address.text(), i.prefix)),
             gateway: i.gateway.map(|ip| ip.text()),
-            dns: i.ipv4_dns.map(|ip| ip.text()),
+            dns: i.ipv4_dns.first().map(|ip| ip.text()),
             dhcp: self.stack.dhcp_bound,
             ipv6: i.link_local.map(|ip| format!("{ip}/64")),
         })
