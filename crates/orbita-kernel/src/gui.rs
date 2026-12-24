@@ -1474,6 +1474,8 @@ pub(crate) fn run(
         .take(orbita_video::outputs::MAX_HEADS)
         .collect();
     let mut active_tablet=0;
+    #[cfg(feature = "live-usb")]
+    let mut usb_cursor: Option<Vec2> = None;
     let panels=tablets.iter().filter_map(VirtioTablet::panel).fold(0u8,|bits,head|bits | (1<<head));
     println!("Orbita OS: pointer = {} count={} panel_mask={panels:#x}", if !tablets.is_empty() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" },tablets.len());
 
@@ -1771,6 +1773,10 @@ pub(crate) fn run(
                 let report=tablet.poll();
                 if report.moved {
                     active_tablet=i;
+                    // A fresh absolute report takes ownership back from
+                    // a relative USB mouse, including on a second head.
+                    #[cfg(feature = "live-usb")]
+                    { usb_cursor = None; }
                     state=Some(report);
                     break;
                 }
@@ -1801,7 +1807,7 @@ pub(crate) fn run(
         if usb.mouse {
             let w = width as f32 / scale;
             let h = height as f32 / scale;
-            if tablet.is_none() || usb.dx != 0 || usb.dy != 0 || usb.buttons != 0 || usb.wheel != 0 {
+            if tablets.is_empty() || usb.dx != 0 || usb.dy != 0 || usb.buttons != 0 || usb.wheel != 0 {
                 let p = usb_cursor.get_or_insert_with(|| input.mouse.unwrap_or(Vec2::new(w * 0.5, h * 0.5)));
                 p.x = (p.x + usb.dx as f32 / scale).clamp(0., (w - 1.).max(0.));
                 p.y = (p.y + usb.dy as f32 / scale).clamp(0., (h - 1.).max(0.));
