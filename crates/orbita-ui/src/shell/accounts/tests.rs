@@ -780,3 +780,141 @@ fn protected_screen_discards_photo_prefix_before_unlock_and_close() {
     }
     assert_eq!(r.disk.borrow().photo_offsets.len(), count);
 }
+// Only this in-memory test identity may produce a visual reference.
+// The release renderer never exports a protected surface.
+#[path = "../../../../../scripts/fixtures/recording.rs"]
+mod lock_fixture;
+
+fn lock_reference(r: &Rig, state: &str) {
+    extern crate std;
+    let Some(dir) = std::env::var_os("ORBITA_TEST_LOCK_PLAYER") else {
+        return;
+    };
+    let (w, h) = (r.input.width, r.input.height);
+    let painter = &r.desktop.ui.p;
+    let mut image = vec![0; (w * h) as usize];
+    crate::gfx::soft::SoftRenderer::new(w, h).render(
+        painter.frame(),
+        &painter.fonts.atlas,
+        &mut image,
+        w as usize,
+    );
+    let bytes: Vec<u8> = image
+        .iter()
+        .flat_map(|&pixel| [(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8])
+        .collect();
+    let path = std::path::Path::new(&dir).join(alloc::format!("lock-{w}-{state}.png"));
+    let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), w, h);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&bytes)
+        .unwrap();
+}
+
+#[test]
+fn approved_cover_controls_one_local_track_and_stops_when_entering_credentials() {
+    for phone in [true, false] {
+        let mut r = Rig::new(phone);
+        let secret = if phone {
+            "123456"
+        } else {
+            "Trusted local fixture"
+        };
+        r.create("Lina", secret);
+        assert!(!r.desktop.ui.accounts.lock_media);
+        r.action(Action::LockMedia(true));
+        assert!(r.desktop.ui.accounts.lock_media);
+        let path = "/home/user/recording.mp3";
+        r.desktop
+            .sys
+            .write_file(path, &lock_fixture::chart())
+            .unwrap();
+        r.desktop.settings.sounds = false;
+        r.desktop.settings.mixer.pcm = true;
+        r.desktop.audio = Default::default();
+        let player = r.desktop.open(AppKind::Video, Some(path));
+        for _ in 0..4 {
+            r.tick();
+        }
+        r.desktop.set_minimized(player, true);
+        r.tick();
+        r.action(Action::Lock);
+        r.wait(0.38);
+        assert!(r.desktop.accounts.can_present_media(&r.desktop));
+        assert!(r.desktop.audio.prepare(&mut r.desktop.settings));
+        let view = |r: &Rig| {
+            r.desktop.windows.iter().find_map(|w| match &w.app {
+                App::Video(v) => v
+                    .playback()
+                    .map(|p| (p.playing, p.elapsed, p.duration, p.cover.is_some())),
+                _ => None,
+            })
+        };
+        assert!(view(&r).unwrap().3);
+        lock_reference(&r, "playing");
+        let x = r.input.width as f32 * 0.5;
+        let y = r.input.height as f32 - if phone { 120. } else { 104. };
+        r.click(x, y - 36.);
+        assert!(!view(&r).unwrap().0);
+        assert!(r.gate().page == Page::Cover);
+        assert!(!r.desktop.audio.prepare(&mut r.desktop.settings));
+        r.tick();
+        r.wait(0.4);
+        lock_reference(&r, "paused");
+        r.click(x, y - 104.);
+        let (_, elapsed, duration, _) = view(&r).unwrap();
+        assert!((elapsed / duration - 0.5).abs() < 0.02);
+        r.click(x, y - 36.);
+        assert!(view(&r).unwrap().0);
+        assert!(r.gate().page == Page::Cover);
+        r.key(Key::Enter);
+        assert!(r.gate().page == Page::Challenge);
+        assert!(r.desktop.accounts.locked.is_none());
+        assert!(view(&r).is_none());
+        assert!(!r.desktop.audio.prepare(&mut r.desktop.settings));
+        r.enter(secret);
+        r.done();
+        assert!(!view(&r).unwrap().0);
+        r.action(Action::LockMedia(false));
+        assert!(!r.desktop.ui.accounts.lock_media);
+    }
+}
+
+#[test]
+fn lock_cover_rejects_changed_identity_and_suppresses_inactive_or_private_items() {
+    let mut r = Rig::new(true);
+    r.create("Oleg", "123456");
+    r.action(Action::LockMedia(true));
+    let path = "/home/user/recording.wav";
+    r.desktop
+        .sys
+        .write_file(path, include_bytes!("../../apps/video/fixtures/spiral.wav"))
+        .unwrap();
+    let id = r.desktop.open(AppKind::Video, Some(path));
+    r.tick();
+    r.action(Action::Lock);
+    assert!(r.desktop.accounts.can_present_media(&r.desktop));
+    r.desktop.accounts.gate.as_mut().unwrap().choose = true;
+    assert!(!r.desktop.accounts.can_present_media(&r.desktop));
+    r.desktop.accounts.gate.as_mut().unwrap().choose = false;
+    let original = r.desktop.accounts.current;
+    r.desktop.accounts.current = Some(1001);
+    assert!(!r.desktop.accounts.can_present_media(&r.desktop));
+    r.desktop.accounts.current = original;
+    r.desktop.ui.accounts.lock_media = false;
+    r.tick();
+    assert!(r.desktop.accounts.locked.is_none());
+    assert!(!r.desktop.audio.prepare(&mut r.desktop.settings));
+    r.enter("123456");
+    r.done();
+    r.action(Action::LockMedia(true));
+    r.action(Action::Lock);
+    assert!(
+        r.desktop.accounts.locked.is_none(),
+        "paused audio cannot start on lock"
+    );
+    r.desktop.close(id);
+}

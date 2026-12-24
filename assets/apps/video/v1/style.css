@@ -47,6 +47,8 @@
   --audio-cover-size: 374px;
   --audio-bars: 48;
   --audio-tint: 34%;
+  --phone-skip: seconds;
+  --transport-motion: on;
   --phone-play-size: 66px;
   --phone-skip-size: 49px;
   --phone-margin: 18px;

@@ -83,6 +83,9 @@ impl Desktop {
         let mut adjusted = input.clone();
         adjusted.scale = scale;
         adjusted.mouse = input.mouse.map(|mouse| mouse.scale(factor));
+        for contact in &mut adjusted.touches {
+            contact.position = contact.position.scale(factor);
+        }
         self.ui.begin(&adjusted);
         if self.sign_in_active() { adjusted.clear_sign_in_input(); }
     }
@@ -167,6 +170,27 @@ mod tests {
             ..Default::default()
         });
     }
+    #[test]
+    fn scaling_preserves_both_contact_ids_in_logical_pixels() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        frame(&mut d, 1., false);
+        d.preview_scale(150);
+        let finger = |id, x| crate::Touch {
+            id,
+            position: Vec2::new(x, 132.),
+            phase: crate::TouchPhase::Start,
+        };
+        d.begin_scaled(&FrameInput {
+            width: 1920, height: 1080, scale: 1., time: 2.,
+            mouse: Some(Vec2::new(1230., 132.)),
+            touches: alloc::vec![finger(5,1230.), finger(14,960.)],
+            ..Default::default()
+        });
+        assert_eq!(d.ui.input.touches[0].position, d.ui.mouse);
+        assert_eq!(d.ui.input.touches[1].id, 14);
+        assert_eq!(d.ui.input.touches[1].position, Vec2::new(640., 88.));
+    }
+
     #[test]
     fn scaling_tracks_pointer_commits_only_on_click_and_times_out() {
         let mut d = Desktop::new(crate::system::DemoSystem::boxed());

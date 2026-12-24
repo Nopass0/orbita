@@ -25,6 +25,8 @@
   --phone-strip: 34px;
   --gallery-thumb: 180px;
   --library-sidebar: 184px;
+  --library-navigation: floating;
+  --tab-height: 66px;
   --phone-columns: 3;
   --landscape-columns: 7;
   --landscape-tabs: header;

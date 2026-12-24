@@ -86,6 +86,75 @@ impl Page {
 }
 
 impl Photos {
+    /// Reuse the library's decoded card for a matched transition. The
+    /// player supplies the real destination, accounting for a side queue,
+    /// aspect fit and the user's artwork setting. Only geometry survives.
+    pub(in crate::apps) fn player_arrival(
+        &mut self,
+        ui: &mut Ui,
+        body: Rect,
+        target: Option<Rect>,
+        name: &str,
+        folder: &str,
+    ) {
+        let index = self.album.index;
+        let Some(item) = self.album.entries.get(index) else {
+            return;
+        };
+        let same = item.path.rsplit_once('/').is_some_and(|(dir, leaf)| {
+            leaf == name && (dir == folder || dir.is_empty() && folder == "/")
+        });
+        let Some(target) = target.filter(|r| {
+            same && !r.is_empty() && ui.look.animations && (!item.audio() || ui.views.video.artwork)
+        }) else {
+            self.page.last = None;
+            if !same || !ui.look.animations {
+                self.page.origin = None;
+            }
+            return;
+        };
+        self.page.last = Some((index, target));
+        let Some((tile, at)) = self.page.origin else {
+            return;
+        };
+        let k = Page::progress(ui, at);
+        if k >= 1. || tile.is_empty() || tile.intersect(&body).is_empty() {
+            self.page.origin = None;
+            return;
+        }
+        // The player is already decoding and feeding its mixer at this
+        // point. The thumbnail overlays only the short handoff interval.
+        ui.p.push_clip(body, 0.);
+        let fade = (k * k * k * k).clamp(0., 1.);
+        ui.p.push_opacity(1. - fade);
+        let surface = ui.views.photos.surface.color(ui.theme);
+        ui.p.rect(
+            body,
+            0.,
+            crate::gfx::Paint::Solid(surface.fade(1. - k * 0.78)),
+        );
+        self.media_transition_card(
+            ui,
+            index,
+            tile.lerp(&target, k),
+            ui.views.photos.media_radius * (1. - k),
+        );
+        ui.p.pop_opacity();
+        ui.p.pop_clip();
+    }
+
+    pub(super) fn media_transition_card(&self, ui: &mut Ui, index: usize, to: Rect, radius: f32) {
+        if !to.is_empty()
+            && let Some(Some(image)) = self.cards.get(&index)
+        {
+            ui.p.bitmap_card(to, radius, ui.theme.surface_sunken, || Some(image.clone()));
+        }
+    }
+
+    pub(in crate::apps) fn player_return(&mut self, now: f64) {
+        self.page.leave(now);
+    }
+
     pub(super) fn displacement(&mut self, cx: &mut AppCx, p: Projection) -> Vec2 {
         if let Some((start, pose)) = self.gesture.start
             && cx.ui.active == Some(cx.id("photo-canvas"))

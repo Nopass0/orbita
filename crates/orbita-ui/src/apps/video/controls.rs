@@ -1,5 +1,6 @@
 //! Transport controls. Layout files choose action order and size, the
 //! player owns playback, the desktop owns the real video mixer channel.
+pub(crate) mod glyphs;
 use super::{Player, design::Design};
 use crate::{
     anim::Ease,
@@ -730,7 +731,18 @@ impl Controls {
                         motion::FAST,
                         Ease::Out,
                     );
-                    let diameter = r.w.min(r.h) * (1. + 0.036 * hover - 0.075 * press);
+                    let advance = if d.animated_transport && enabled && circle && ui.look.animations
+                    {
+                        ui.anim(
+                            id2(id, 902),
+                            if hit.down { 1. } else { 0. },
+                            if hit.down { 0.085 } else { 0.25 },
+                            Ease::Settle,
+                        )
+                    } else {
+                        press
+                    };
+                    let diameter = r.w.min(r.h) * (1. + 0.036 * hover - 0.075 * advance);
                     let shape = r.center_box(diameter, diameter);
                     let base = if circle {
                         d.controls.color(t).fade(if play { 0.72 } else { 0.59 })
@@ -759,8 +771,18 @@ impl Controls {
                     let size = size.min(diameter - 4.) * (1. - press * 0.08 + hover * 0.04);
                     if action == "speed" && r.w >= 43. {
                         ui.p.text_in(r, &text::LABEL_MD, SPEED_LABELS[p.speed], ink, 0.5);
+                    } else if play && d.animated_transport {
+                        glyphs::transport(ui, id, r.center_box(size, size), p.playing, ink);
+                    } else if d.visual_seek && circle && matches!(action, "forward" | "rewind") {
+                        let side = (size * 1.12).min(diameter);
+                        glyphs::skip(ui, r.center_box(side, side), action == "forward", ink);
                     } else {
-                        ui.icon(icon, r.center_box(size, size), ink);
+                        let mark = if bar.phone && d.animated_transport && action == "library" {
+                            Icon::IBack
+                        } else {
+                            icon
+                        };
+                        ui.icon(mark, r.center_box(size, size), ink);
                     }
                 };
             let left = row.x;

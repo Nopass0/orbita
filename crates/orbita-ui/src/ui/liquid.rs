@@ -199,7 +199,7 @@ impl Ui {
         self.thumb(thumb, press);
     }
 
-    pub(super) fn liquid_segments(
+    pub(super) fn liquid_text_segments(
         &mut self,
         key: Id,
         r: Rect,

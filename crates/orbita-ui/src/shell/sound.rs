@@ -2,6 +2,7 @@
 //! Volume changes affect the next PCM block. Pausing a producer is distinct
 //! from muting its output: muted voices continue to advance their clocks.
 mod wave;
+mod media;
 
 use super::{AppKind, Desktop, Notice, Settings, Status};
 use crate::{apps::video::AudioTrack, system::parent_path};
@@ -493,8 +494,8 @@ impl Desktop {
     pub(super) fn recording_order(&self, viewer: u64, path: &str) -> Vec<String> {
         self.windows
             .iter()
-            .find_map(|w| match &w.app {
-                super::App::Photos(p) if w.id == viewer && !w.closing && !w.minimized => {
+            .find_map(|w| match w.app.photos() {
+                Some(p) if w.id == viewer && !w.closing && !w.minimized => {
                     Some(p.recording_order(path))
                 }
                 _ => None,
@@ -504,8 +505,8 @@ impl Desktop {
 
     pub(super) fn library_queue(&self, viewer: u64, path: &str) -> crate::apps::video::LibraryQueue {
         let paths = self.recording_order(viewer, path);
-        let labels = self.windows.iter().find_map(|w| match &w.app {
-            super::App::Photos(p) if w.id == viewer && !w.closing && self.ui.touch && paths.len() > 1 =>
+        let labels = self.windows.iter().find_map(|w| match w.app.photos() {
+            Some(p) if w.id == viewer && !w.closing && paths.len() > 1 =>
                 Some(p.recording_details(&paths)),
             _ => None,
         }).unwrap_or_default();
@@ -532,7 +533,7 @@ impl Desktop {
         if !self.settings.mixer.pcm || self.sign_in_active()
             || ((self.phone.is_some() || self.ui.fullscreen.is_some()) && self.focused != Some(viewer))
             || !self.windows.iter().any(|w| w.id == viewer && !w.closing && !w.minimized
-                && matches!(&w.app, super::App::Photos(p) if p.contains_recording(path)))
+                && w.app.photos().is_some_and(|p| p.contains_recording(path)))
         {
             return;
         }
@@ -547,6 +548,16 @@ impl Desktop {
                 v.toggle_playback();
             }
             window.id
+        } else if let Some(window) = self.windows.iter_mut().find(|w| w.id == viewer
+            && matches!(w.app, super::App::Video(_)) && w.app.photos().is_some())
+        {
+            let player = crate::apps::video::VideoApp::new(Some(path), self.sys.as_mut());
+            if !player.standalone() {
+                return;
+            }
+            self.audio.video(super::win_key(viewer, 0), None);
+            window.app.present_media(player, true);
+            viewer
         } else {
             let free = self.windows.iter().rposition(|w| !w.closing && w.minimized
                 && matches!(&w.app, super::App::Video(v) if v.library_preview));
@@ -631,10 +642,10 @@ impl Desktop {
             let hidden = window.minimized
                 || window.closing
                 || ((self.phone.is_some() || self.ui.fullscreen.is_some()) && self.focused != Some(window.id));
-            if let super::App::Photos(photos) = &mut window.app {
+            let browsing = window.app.photos().is_some();
+            if let Some(photos) = window.app.photos_mut() {
                 photos.set_recording(state, pending);
-                if hidden { photos.suspend_camera(); }
-                continue;
+                if hidden { photos.cancel_contacts(); photos.suspend_camera(); }
             }
             if let super::App::Browser(browser) = &mut window.app {
                 if hidden {
@@ -653,7 +664,7 @@ impl Desktop {
                     video.toggle_playback();
                 }
                 let (active, update) = video.service_audio(
-                    self.sys.as_mut(), self.ui.now, self.settings.mixer.pcm, hidden,
+                    self.sys.as_mut(), self.ui.now, self.settings.mixer.pcm, hidden || browsing,
                 );
                 if let Some(name) = video.take_queue_failure() {
                     failed = Some(name);

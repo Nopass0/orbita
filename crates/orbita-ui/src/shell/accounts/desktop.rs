@@ -10,6 +10,7 @@ impl crate::input::FrameInput {
     /// a protected frame. The host owns the original input, the shell owns
     /// its copy and temporary scale-adjusted copies.
     pub fn clear_sign_in_input(&mut self) {
+        self.touches.clear();
         self.text.zeroize();
         for event in &mut self.keys {
             if let Key::Char(c) = &mut event.key {
@@ -49,7 +50,9 @@ impl Desktop {
                 .all(|w| matches!(w.app, App::Settings(_) | App::Terminal(_)))
     }
 
-    pub(super) fn enter_protected_screen(&mut self) {
+    pub(super) fn enter_protected_screen(&mut self, recording: Option<u64>) {
+        self.revoke_sharing();
+        self.ui.interrupt_contact();
         self.ui.popup = None;
         self.ui.fullscreen = None;
         self.ui.active = None;
@@ -74,9 +77,14 @@ impl Desktop {
             }
             if let App::Video(video) = &mut w.app {
                 video.cancel_open();
-                video.suspend(true);
+                if Some(w.id) == recording {
+                    video.start_locked_audio();
+                } else {
+                    video.suspend(true);
+                }
             }
-            if let App::Photos(photos) = &mut w.app {
+            if let Some(photos) = w.app.photos_mut() {
+                photos.cancel_contacts();
                 photos.cancel_read(false);
                 photos.suspend_camera();
             }
@@ -152,6 +160,7 @@ impl Desktop {
         let mut session = core::mem::take(&mut self.accounts);
         let hit = session.render(self);
         session.handle(self, hit);
+        session.service_media(self);
         self.accounts = session;
         self.ui.input.clear_sign_in_input();
         self.ui.keys_taken = true;

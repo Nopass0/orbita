@@ -119,6 +119,12 @@ fn regions(d: Design, r: Rect) -> [Rect; 4] {
     cells
 }
 
+pub(super) fn artwork(d: Design, r: Rect) -> Rect {
+    let slot = regions(d, r)[0];
+    let side = (r.h - 16.).min(76.).min(slot.w).max(0.);
+    slot.center_box(side, side)
+}
+
 pub(super) fn on_play(d: Design, r: Rect, at: crate::geom::Vec2) -> bool {
     let button = regions(d, r)[3];
     !button.is_empty() && button.contains(at)
@@ -268,9 +274,8 @@ impl Photos {
         }
         let [slot, title_cell, elapsed, control] = regions(d, r);
         if !slot.is_empty() {
-            let side = (r.h - 16.).min(76.);
-            let art = slot.center_box(side, side);
-            let round = d.media_radius.min(side * 0.32);
+            let art = artwork(d, r);
+            let round = d.media_radius.min(art.h * 0.32);
             if let Some(image) = cover {
                 ui.p.bitmap_card(art, round, t.surface_sunken, || Some(image.clone()));
                 ui.p.stroke_rect(art.inset(0.5), round, 1., t.ink.fade(0.09));

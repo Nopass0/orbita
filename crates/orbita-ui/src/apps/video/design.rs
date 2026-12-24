@@ -45,6 +45,8 @@ pub(crate) struct Design {
     pub(super) caption_tone: usize,
     pub(super) caption_opacity: f32,
     pub(super) caption_motion: bool,
+    pub(super) visual_seek: bool,
+    pub(super) animated_transport: bool,
     pub(super) play_size: f32,
     pub(super) skip_size: f32,
     pub(super) margin: f32,
@@ -58,8 +60,8 @@ pub(crate) struct Design {
     pub(super) dim: f32,
     pub(in crate::apps) waveform: bool,
     pub(super) audio_width: f32,
-    pub(in crate::apps) artwork: bool,
-    pub(in crate::apps) metadata: bool,
+    pub(crate) artwork: bool,
+    pub(crate) metadata: bool,
     pub(super) palette: bool,
     pub(super) black: bool,
     pub(super) glow: f32,
@@ -181,6 +183,10 @@ impl Design {
             },
             caption_motion: !style.has("--caption-motion")
                 || style.choice("--caption-motion", &["on", "off"])? == 0,
+            visual_seek: style.has("--phone-skip")
+                && style.choice("--phone-skip", &["arrows", "seconds"])? == 1,
+            animated_transport: style.has("--transport-motion")
+                && style.choice("--transport-motion", &["off", "on"])? == 1,
             play_size: style.px("--phone-play-size", 50, 82)?,
             skip_size: style.px("--phone-skip-size", 38, 62)?,
             wide: if style.has("--phone-landscape-width") {

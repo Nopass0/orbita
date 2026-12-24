@@ -4,12 +4,11 @@ use super::{Photos, album::Scope, library::kind};
 use crate::{
     anim::Ease,
     apps::AppCx,
-    color::Color,
     geom::Rect,
-    gfx::{Paint, Shadow},
+    gfx::Paint,
     icons::Icon,
     tokens::{TextStyle, motion, text},
-    ui::{CursorKind, id, id2},
+    ui::{CursorKind, Segment, id, id2},
 };
 use alloc::{format, vec::Vec};
 use orbita_abi::{appearance::Language, shell_actions as sdk};
@@ -441,71 +440,39 @@ impl Photos {
         if count == 0 {
             return;
         }
-        let base = cx.id("media-tabs");
-        let height = (area.h - 10.).clamp(36., 68.);
-        let w = (area.w - d.inset * 2.)
+        let key = cx.id("media-tabs");
+        let height = (area.h - 10.).clamp(36., d.tab_height);
+        let width = (area.w - d.inset * 2.)
             .max(area.w * 0.87)
             .min(count as f32 * 94. + 10.);
-        let cap = area.center_box(w, height);
-        cx.ui.p.shadow(
-            cap,
-            height * 0.5,
-            Shadow::new(0., 4., 12., 0., Color::BLACK.fade(0.12)),
-        );
-        cx.ui
-            .lens(cap, height * 0.5, d.floating.color(t).fade(d.glass));
-        let row = cap.inset(5.);
-        let step = row.w / count as f32;
-        let pick = cats().position(|op| self.category_active(op)).unwrap_or(0);
-        let focus = cx
-            .ui
-            .anim(id2(base, 1), pick as f32, motion::BASE, Ease::Soft);
-        let stretch = (pick as f32 - focus).abs().min(0.5) * 0.14;
-        let center = row.x + step * (0.5 + focus);
-        let width = step * (1. + stretch);
-        let h = row.h * (1. - stretch);
-        let select = Rect::new(center - width / 2., row.center().y - h / 2., width, h);
-        let color = t.accent.mix(t.accent_soft, 0.62);
-        cx.ui
-            .p
-            .rect(select, h / 2., Paint::Solid(color.with_alpha(0.32)));
-        for (j, op) in cats().enumerate() {
-            let uid = id2(base, id(op));
-            let slot = Rect::new(row.x + j as f32 * step, row.y, step, row.h);
-            let hit = cx.ui.interact(uid, slot.inset_xy(0., -3.));
-            let pressed = cx.ui.hover_t(uid, hit.down);
-            let active = (1. - (j as f32 - focus).abs()).clamp(0., 1.);
-            let ink = t.ink.fade(0.85).mix(t.accent_text, active);
+        let cap = area.center_box(width, height);
+        let mut destinations = [Segment::new("", None); sdk::PHOTOS_LIBRARY.len()];
+        let mut selected = 0;
+        for (i, op) in cats().enumerate() {
             let (label, icon) = self.lib_label(l, op);
-            let side = (d.icon + 3. + active * 1.7 - pressed * 2.).min(step - 4.);
-            if step > 56. && h > 44. {
-                let (picture, text_row) = slot.center_box(step, 40.).split_top(23.);
-                let font = TextStyle {
-                    size: 10.5,
-                    line: 15.,
-                    tracking: -0.1,
-                    ..text::LABEL_SM
-                };
-                let font = TextStyle {
-                    size: font.size * ((step - 2.) / cx.ui.p.measure(&font, label)).clamp(0.84, 1.),
-                    ..font
-                };
-                let label = cx.ui.p.ellipsize(&font, label, step - 2.);
-                cx.ui.p.text_in(text_row, &font, &label, ink, 0.5);
-                cx.ui
-                    .icon_w(icon, picture.center_box(side, side), ink, 1.13);
-            } else {
-                cx.ui.icon_w(icon, slot.center_box(side, side), ink, 1.13);
+            destinations[i] = Segment::new(label, Some(icon)).with_icon_size(d.icon + 5.);
+            if self.category_active(op) {
+                selected = i;
             }
-            if hit.hovered {
-                cx.ui.cursor = CursorKind::Hand;
-                if !cx.ui.touch {
-                    cx.ui.show_tooltip(label, slot);
-                }
-            }
-            if hit.clicked {
-                self.library_action(cx, op, slot);
-            }
+        }
+        let target = cx.ui.liquid_segments_over(
+            key,
+            cap,
+            &destinations[..count],
+            selected,
+            d.floating.color(t).fade(d.glass),
+        );
+        if let Some(op) = target.and_then(|k| cats().nth(k)) {
+            self.library_action(cx, op, cap);
+        } else if !self.browse.albums
+            && matches!(self.album.scope, Scope::Album(_))
+            && cx.ui.active == Some(key)
+            && cx.ui.left_released()
+            && cx.ui.hovering(cap)
+            && cats().nth(selected) == Some("albums")
+        {
+            // A second tap on Albums returns from a named collection.
+            self.library_action(cx, "albums", cap);
         }
     }
 

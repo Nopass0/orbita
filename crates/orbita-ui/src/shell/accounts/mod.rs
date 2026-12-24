@@ -5,6 +5,7 @@ pub use store::{Answer, Authority, Identity, MAX_STORE, Storage, Task};
 
 // Deferred input, rendering and command handling all share one controller.
 mod desktop;
+mod lock_media;
 mod gate;
 mod screen;
 pub(crate) use screen::avatar;
@@ -37,6 +38,7 @@ pub(crate) enum Action {
     Settings,
     Setup,
     Lock,
+    LockMedia(bool),
     Switch,
     Change,
     Add,
@@ -66,6 +68,7 @@ pub(crate) struct Panel {
     pub people: Vec<Person>,
     pub elevated_until: Option<f64>,
     pub minutes: u8,
+    pub lock_media: bool,
     pub pending: Option<Action>,
 }
 
@@ -117,6 +120,7 @@ struct Job {
 pub(super) struct Session {
     db: Database,
     current: Option<u32>,
+    locked: Option<lock_media::Locked>,
     available: bool,
     gate: Option<Gate>,
     job: Option<Job>,
@@ -161,6 +165,7 @@ impl Session {
 
     pub(super) fn init_panel(&self, ui: &mut Ui, sys: &mut dyn SystemPort) {
         ui.accounts.design = PAIR.load(sys).unwrap_or_default();
+        self.read_media_preference(ui, sys);
         self.sync(ui);
     }
 
@@ -261,6 +266,10 @@ impl Session {
             return;
         }
         let Some(actor) = self.selected() else { return };
+        if let Action::LockMedia(enabled) = action {
+            self.write_media_preference(d, enabled);
+            return;
+        }
         if matches!(action, Action::Lock | Action::Switch) {
             let choose = action == Action::Switch;
             if choose && !d.account_switch_ready() {
@@ -403,7 +412,8 @@ impl Session {
             if g.mode == Mode::Setup {
                 g.pin = d.ui.touch;
             }
-            d.enter_protected_screen();
+            self.locked = lock_media::Locked::select(d, self.current, g);
+            d.enter_protected_screen(self.locked.as_ref().map(lock_media::Locked::window));
             if self.current.is_some() || g.mode != Mode::Unlock {
                 d.ui.input.clear_sign_in_input();
             }
@@ -579,6 +589,9 @@ impl Session {
             return;
         }
         self.current = active.map(|_| uid);
+        if matches!(mode, Mode::Setup | Mode::Disable) {
+            d.ui.accounts.lock_media = false;
+        }
         self.finish(d);
     }
 

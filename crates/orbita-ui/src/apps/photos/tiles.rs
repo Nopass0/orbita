@@ -20,7 +20,7 @@ impl Photos {
         let top_tabs = cx.ui.touch && d.landscape_header && body.w >= 760. && body.w > body.h;
         let (content, tabs) = if top_tabs {
             (body, Rect::default())
-        } else if compact {
+        } else if compact || d.floating_tabs {
             let tabs = (d.tap + 29.).min((body.h - 102.).max(0.));
             body.split_bottom(if tabs >= 46. { tabs } else { 0. })
         } else {
@@ -192,7 +192,12 @@ impl Photos {
                 key
             };
             let a = cx.ui.interact(hit, Rect::new(x, y, w, step - gap));
-            if let Some((from, k)) = self.page.back(cx.ui, i, r) {
+            let target = if recording_rows {
+                super::recordings::artwork(d, r)
+            } else {
+                r
+            };
+            if let Some((from, k)) = self.page.back(cx.ui, i, target) {
                 returning = Some((i, from, k));
             }
             if touch && a.pressed {
@@ -353,7 +358,11 @@ impl Photos {
         cx.ui.pop_clip();
         if let Some((i, r, k)) = returning {
             cx.ui.p.push_opacity(1. - k * k);
-            self.card(cx.ui, i, r, d.media_radius * k, t);
+            if self.album.entries[i].movie() {
+                self.media_transition_card(cx.ui, i, r, d.media_radius * k);
+            } else {
+                self.card(cx.ui, i, r, d.media_radius * k, t);
+            }
             cx.ui.p.pop_opacity();
         }
         if let Some((i, at)) = menu {
@@ -363,8 +372,15 @@ impl Photos {
                 return;
             }
             self.open_item(cx, i);
-            if !self.gallery {
-                self.page.open(r, cx.ui);
+            let tile = if recording_rows {
+                super::recordings::artwork(d, r)
+            } else {
+                r
+            };
+            if !self.gallery
+                || self.album.entries[i].movie() && self.cards.get(&i).is_some_and(Option::is_some)
+            {
+                self.page.open(tile, cx.ui);
             }
         }
     }

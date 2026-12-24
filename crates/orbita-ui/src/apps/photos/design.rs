@@ -16,6 +16,8 @@ pub(crate) struct Design {
     pub(super) item: Order<6>,
     pub(in crate::apps) camera: crate::apps::camera::Design,
     pub(super) sidebar: f32,
+    pub(super) floating_tabs: bool,
+    pub(super) tab_height: f32,
     pub(super) columns: usize,
     pub(super) landscape_columns: usize,
     pub(super) landscape_header: bool,
@@ -89,6 +91,13 @@ impl Design {
                 0
             },
             camera: crate::apps::camera::Design::parse(&mut doc, &mut style)?,
+            floating_tabs: style.has("--library-navigation")
+                && style.choice("--library-navigation", &["rail", "floating"])? == 1,
+            tab_height: if style.has("--tab-height") {
+                style.px("--tab-height", 44, 72)?
+            } else {
+                68.
+            },
             sidebar: if style.has("--library-sidebar") {
                 style.px("--library-sidebar", 144, 248)?
             } else {

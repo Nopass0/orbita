@@ -14,6 +14,7 @@ pub(in crate::apps) use captions::{
     CaptionChoice, SubtitleStyle, Track as CaptionTrack, caption_menu, language_label,
 };
 mod controls;
+pub(crate) use controls::glyphs::{skip as seek_glyph, transport as transport_glyph};
 pub(crate) mod dash;
 mod decoded;
 pub(crate) mod design;
@@ -198,6 +199,7 @@ impl Player {
 
 /// An independent video player and its current file or playback error.
 pub struct VideoApp {
+    pub(super) catalogue: Option<super::media::Catalogue>,
     pub(super) name: String,
     controls: controls::Controls,
     subtitles: captions::Local,
@@ -301,6 +303,10 @@ impl VideoApp {
         Some((self.file_id?, p.playing, part))
     }
 
+    pub(super) fn ready_recording(&self) -> bool {
+        self.opening.is_none() && self.standalone()
+    }
+
     /// Only explicit standalone recordings can continue after leaving the app.
     pub(crate) fn standalone(&self) -> bool {
         if let Some(source) = &self.opening {
@@ -311,6 +317,35 @@ impl VideoApp {
                 .player
                 .as_ref()
                 .is_ok_and(|p| p.movie.audio_only.is_some())
+    }
+
+    /// The cover can adopt one already audible, local recording.
+    /// Pending imports, queued opens and browser streams are excluded.
+    pub(crate) fn lockable(&self) -> bool {
+        self.ready_recording()
+            && self.playback().is_some_and(|p| p.playing && !p.loading)
+    }
+
+    pub(crate) fn start_locked_audio(&mut self) {
+        self.audio = None;
+        self.controls.scrub = Default::default();
+    }
+
+    /// Stay on the already decoded source. A refill can submit a native
+    /// decoder job, but this path cannot open a file or progress a queue.
+    pub(crate) fn service_locked_audio(
+        &mut self, sys: &mut dyn SystemPort, now: f64, pcm: bool,
+    ) -> Option<(bool, Option<Option<AudioTrack>>)> {
+        if !self.ready_recording() || self.controls.queue.loading() {
+            return None;
+        }
+        let p = self.player.as_mut().ok()?;
+        if p.suspended { return None; }
+        if p.last != Some(now) { p.tick(now, false); }
+        p.finished = false;
+        p.pipeline.sound = pcm && p.playing;
+        let active = p.service(sys).ok()? || p.playing;
+        Some((active, self.sound_update(pcm,false)))
     }
 
     /// Called after window and transport actions settle. A window may still
@@ -431,6 +466,7 @@ impl VideoApp {
             demo: arg.is_none(),
             file_id: arg.map(crate::ui::id),
             library_preview: false,
+            catalogue: None,
             edges: None,
             audio: None,
         }

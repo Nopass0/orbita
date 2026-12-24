@@ -226,7 +226,11 @@ impl VideoApp {
                 source.paused = !source.paused;
             } else {
                 source.reset();
-                cx.requests.push(Request::CloseSelf);
+                cx.requests.push(if self.catalogue.is_some() {
+                    Request::Open(crate::apps::AppKind::Photos, None)
+                } else {
+                    Request::CloseSelf
+                });
                 return;
             }
         }
@@ -312,7 +316,11 @@ impl VideoApp {
                 } else {
                     source.reset();
                     if cx.focused {
-                        cx.requests.push(Request::CloseSelf);
+                        cx.requests.push(if self.catalogue.is_some() {
+                            Request::Open(crate::apps::AppKind::Photos, None)
+                        } else {
+                            Request::CloseSelf
+                        });
                     }
                 }
                 ui.anims.mark_active();

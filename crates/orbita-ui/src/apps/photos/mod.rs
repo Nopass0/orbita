@@ -8,6 +8,7 @@ mod inspect;
 mod library;
 mod loading;
 mod paging;
+mod pinch;
 mod playback;
 mod rails;
 pub(in crate::apps) mod recordings;
@@ -50,6 +51,7 @@ struct Pending {
 
 #[derive(Default)]
 struct Interaction {
+    pinch: pinch::Pinch,
     start: Option<(Vec2, Pose)>,
     double: bool,
     hide_at: Option<f64>,
@@ -165,6 +167,22 @@ impl Photos {
             self.gallery = true;
             self.reload_after_capture = true;
         }
+    }
+
+    pub(super) fn prepare_player(&mut self) {
+        self.cancel_contacts();
+        self.slide = None;
+        self.suspend_camera();
+        if !self.saving() {
+            self.pending = None;
+        }
+    }
+
+    pub(crate) fn contains_media(&self, path: &str) -> bool {
+        self.in_library() && !self.saving() && !self.is_camera()
+            && self.album.grid.iter().any(|&index| {
+                self.album.entries.get(index).is_some_and(|entry| entry.movie() && entry.path == path)
+            })
     }
 
     pub(crate) fn in_library(&self) -> bool {

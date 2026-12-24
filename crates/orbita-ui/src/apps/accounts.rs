@@ -25,6 +25,10 @@ pub(crate) struct Design {
     pub avatar_size: f32,
     pub card_width: f32,
     pub card_radius: f32,
+    pub media_top: f32,
+    pub media_cover: f32,
+    pub media_width: f32,
+    pub media_opacity: f32,
     pub card_opacity: f32,
     pub field_radius: f32,
     pub shade: f32,
@@ -63,6 +67,26 @@ impl Design {
             avatar_size: c.px("--avatar-size", 48, 108)?,
             card_width: c.px("--card-width", 320, 520)?,
             card_radius: c.px("--card-radius", 14, 54)?,
+            media_top: if c.has("--media-top") {
+                c.percent("--media-top", 7, 25)?
+            } else {
+                0.08
+            },
+            media_cover: if c.has("--media-cover") {
+                c.px("--media-cover", 160, 500)?
+            } else {
+                382.
+            },
+            media_width: if c.has("--media-width") {
+                c.px("--media-width", 300, 560)?
+            } else {
+                422.
+            },
+            media_opacity: if c.has("--media-opacity") {
+                c.percent("--media-opacity", 16, 86)?
+            } else {
+                0.67
+            },
             card_opacity: c.percent("--card-opacity", 62, 96)?,
             field_radius: c.px("--field-radius", 8, 30)?,
             shade: c.percent("--cover-shade", 15, 66)?,

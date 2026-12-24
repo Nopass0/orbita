@@ -36,6 +36,25 @@ pub struct Playback<'a> {
     pub loading: bool,
 }
 
+/// Resolve the two colours that drive the recording and lock surfaces.
+/// Keep the same six animation keys across track changes so an incoming
+/// cover can redirect an unfinished transition from the displayed colour.
+pub(super) fn palette(ui: &mut Ui, scope: u64, target: [Color; 2], animated: bool) -> [Color; 2] {
+    let key = id2(scope, 0x1795);
+    core::array::from_fn(|slot| {
+        let c = target[slot];
+        let mut channel = |i: u64, value| {
+            ui.anim(
+                id2(key, slot as u64 * 3 + i),
+                value,
+                if animated { 0.42 } else { 0. },
+                Ease::Out,
+            )
+        };
+        Color::rgba(channel(1, c.r), channel(2, c.g), channel(3, c.b), 1.)
+    })
+}
+
 impl Playback<'_> {
     /// Dark, opaque backdrop suitable for white labels. The palette follows
     /// the active recording and only available PCM affects its brightness.
@@ -62,20 +81,7 @@ impl Playback<'_> {
             0.
         };
         let energy = d.glow * level;
-        let mut blend = |slot: u64, c: Color| {
-            if !run {
-                return c;
-            }
-            let channel = |i: u64| id2(key, slot * 3 + i);
-            Color::rgba(
-                ui.anim(channel(1), c.r, 0.42, Ease::Out),
-                ui.anim(channel(2), c.g, 0.42, Ease::Out),
-                ui.anim(channel(3), c.b, 0.42, Ease::Out),
-                1.,
-            )
-        };
-        let top = blend(1, top.saturate(1.32));
-        let bottom = blend(2, bottom.saturate(1.24));
+        let [top, bottom] = palette(ui, key, [top.saturate(1.32), bottom.saturate(1.24)], run);
         let base = Color::rgb_hex(0x0b0c12);
         ui.p.rect(
             area,

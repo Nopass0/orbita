@@ -468,6 +468,21 @@ impl Photos {
             }
             return true;
         }
+        if cx.ui.focus == Some(cx.id("media-tabs")) {
+            if [Key::Home, Key::End, Key::Left, Key::Right, Key::Escape]
+                .iter()
+                .any(|&key| cx.ui.input.pressed(key))
+            {
+                return true;
+            }
+            if cx.ui.input.pressed(Key::Down) || cx.ui.input.pressed(Key::Enter) {
+                cx.ui.focus = None;
+                self.browse.focus = true;
+                self.reveal = true;
+                cx.ui.keys_taken = true;
+                return true;
+            }
+        }
         let Some(ev) = cx.ui.input.keys.iter().find(|k| k.down && !k.mods.alt) else {
             return false;
         };

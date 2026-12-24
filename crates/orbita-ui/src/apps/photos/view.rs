@@ -353,6 +353,11 @@ impl Photos {
             })
             .unwrap_or((1, 1));
         let p = Projection::new(canvas.inset(margin), size, cx.ui.p.scale);
+        let pinching = self.pinch(cx, p, |point| {
+            slide > 0.001 && pane.contains(point) || alpha > 0.01 && (
+                phone && (top.contains(point) || bar.contains(point))
+                || film && strip.contains(point))
+        });
         self.draw_picture(cx, p, t);
         cx.ui.p.fresh_lenses();
         let mouse = cx.ui.mouse;
@@ -380,7 +385,7 @@ impl Photos {
             cx.ui.pop_clip();
             over |= pane.contains(mouse);
         }
-        if !self.gallery {
+        if !self.gallery && !pinching {
             self.pointer(cx, p, over);
         }
     }

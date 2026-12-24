@@ -67,6 +67,7 @@ pub(crate) fn avatar(ui: &mut Ui, r: Rect, name: &str) {
 
 impl Session {
     pub(super) fn render(&mut self, d: &mut Desktop) -> Hit {
+        let allowed = self.can_present_media(d);
         let Some(g) = self.gate.as_mut() else {
             return Hit::None;
         };
@@ -102,6 +103,8 @@ impl Session {
             |c| format!("{:02}:{:02}", c.hour, c.minute),
         );
         d.ui.layer(610, primary);
+        let player = allowed && self.locked.as_mut()
+            .is_some_and(|m|m.draw(d,primary,first,g.drag));
         // Only actual hardware indicators are visible on a locked device.
         // The fallback control-center button has no action on this surface.
         let row = Rect::new(
@@ -174,7 +177,7 @@ impl Session {
         if cover {
             let date = rtc.map_or_else(String::new, |c| chrome::localized_date(c, lang));
             let name = self.db.users.get(g.actor).map_or("", |u| u.name.as_str());
-            return g.cover(ui, primary, lang, &time, &date, name, first);
+            return g.cover(ui, primary, lang, &time, &date, name, first, player);
         }
         let remaining = ((self.retry - now).max(0.) + 0.999) as u32;
         let busy = self.job.is_some();
@@ -234,6 +237,7 @@ impl Gate {
         date: &str,
         name: &str,
         k: f32,
+        player: bool,
     ) -> Hit {
         let style = ui.accounts.design;
         let touch = ui.touch;
@@ -267,7 +271,8 @@ impl Gate {
             tracking: -0.057 * size,
             ..text::DISPLAY_LG
         };
-        let mut y = r.y + (r.h * style.top).max(if touch { 56. } else { 16. });
+        let top = if player {style.media_top} else {style.top};
+        let mut y = r.y + (r.h * top).max(if touch { 56. } else { 16. });
         for slot in style.cover() {
             let h = match slot {
                 0 => 36.,
@@ -298,7 +303,7 @@ impl Gate {
         } else {
             lang.text("Нажмите Enter для входа", "Press Enter to sign in")
         };
-        if bottom - y > 168. {
+        if !player && bottom - y > 168. {
             let x = r.center().x;
             let size = (style.avatar_size * 0.8).min((bottom - y) * 0.34);
             avatar(

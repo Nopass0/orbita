@@ -77,9 +77,9 @@ impl Player {
         scope: u64,
         body: Rect,
         native: Option<(&str, &Bar, &mut Option<(Color, Color)>, super::Language)>,
-    ) {
+    ) -> Option<Rect> {
         let Some(info) = self.movie.audio_only else {
-            return;
+            return None;
         };
         let d = ui.views.video;
         let black = native.is_some() && d.black;
@@ -90,21 +90,28 @@ impl Player {
             d.surface.color(t)
         };
         let tint = if black { 0. } else { d.tint };
-        let mut accent = t.accent.mix(t.amb_indigo, 0.24).with_alpha(1.);
-        let mut shade = t.amb_cyan.mix(t.accent, 0.28).with_alpha(1.);
-        if !black
-            && d.artwork
-            && d.palette
-            && let Some([sky, base]) = self.pipeline.tags.as_ref().and_then(|tags| tags.palette)
-        {
-            let k = if ui.look.animations {
-                ui.anim(id2(scope, 0x1391), 1., 0.30, Ease::Out)
-            } else {
-                1.
-            };
-            shade = shade.mix(sky, 0.88 * k);
-            accent = accent.mix(base, 0.86 * k);
-        }
+        let heading = t.amb_cyan.mix(t.accent, 0.28).with_alpha(1.);
+        let footing = t.accent.mix(t.amb_indigo, 0.24).with_alpha(1.);
+        let tags = self
+            .pipeline
+            .tags
+            .as_ref()
+            .and_then(|tags| tags.palette)
+            .filter(|_| !black && d.artwork && d.palette);
+        let target = if let Some([sky, base]) = tags {
+            [
+                heading.mix(sky.saturate(1.18), 0.92),
+                footing.mix(base.saturate(1.24), 0.91),
+            ]
+        } else {
+            [heading, footing]
+        };
+        let [shade, accent] = if native.is_some() {
+            let enabled = !black && ui.look.animations;
+            super::super::playback::palette(ui, scope, target, enabled)
+        } else {
+            target
+        };
         let energy = if !black && native.is_some() && ui.look.animations && d.glow > 0. {
             ui.anim(id2(scope, 0x1397), self.envelope(), 0.18, Ease::Out)
         } else {
@@ -112,7 +119,21 @@ impl Player {
         };
         let light = d.glow * energy;
         let top = surface.mix(shade, tint * (0.65 + light * 0.41));
-        let bottom = surface.mix(t.amb_rose.with_alpha(1.), tint * (0.48 + light * 0.32));
+        // Let the bottom edge follow the lower half of the cover. Without
+        // artwork the secondary system colour prevents a monochrome panel.
+        let artwork = native.is_some() && tags.is_some();
+        let influence = if native.is_some() {
+            ui.anim(
+                id2(scope, 0x1391),
+                if artwork { 1. } else { 0. },
+                0.42,
+                Ease::Out,
+            )
+        } else {
+            0.
+        };
+        let foot = t.amb_rose.with_alpha(1.).mix(accent, influence * 0.90);
+        let bottom = surface.mix(foot, tint * (0.48 + influence * 0.24 + light * 0.32));
         ui.p.rect(
             body,
             0.,
@@ -120,7 +141,7 @@ impl Player {
                 Paint::Solid(Color::BLACK)
             } else {
                 Paint::Linear {
-                    angle: if ui.touch { 180. } else { 146. },
+                    angle: 180.,
                     c0: top,
                     c1: surface.mix(accent, tint * (1. + light * 0.62)),
                     c2: bottom,
@@ -136,13 +157,13 @@ impl Player {
             // The browser owns its own timeline and controls below this row.
             let h = body.h - ui.views.browser.media_height - 9.;
             if h < 12. || body.w < 76. {
-                return;
+                return None;
             }
             let row = body.split_top(h).0.inset_xy(12., 1.);
             let (label, wave) = row.split_left(52f32.min(row.w));
             ui.p.text_in(label, &text::LABEL_SM, info.container, t.ink, 0.);
             self.waveform(ui, scope, wave.center_box(wave.w, wave.h.min(48.)), t.ink);
-            return;
+            return None;
         };
 
         // The shell chooses a contrasting foreground. Share the same
@@ -150,7 +171,7 @@ impl Player {
         *edges = Some((top, bottom));
         let band = bar.recording_area(body);
         if band.h < 27. || band.w < 40. {
-            return;
+            return None;
         }
         let details = self.pipeline.tags.as_deref();
         let cover = details.and_then(|m| m.cover.as_ref()).filter(|_| d.artwork);
@@ -213,6 +234,7 @@ impl Player {
         } else {
             1.
         };
+        let mut artwork = None;
         if panel.h > 0. {
             let amount = if with_art { 0.935 + 0.065 * active } else { 1. };
             let card = panel.center_box(panel.w * amount, panel.h * amount);
@@ -222,6 +244,7 @@ impl Player {
                 (card.h * 0.34).min(d.radius + 8.)
             };
             if let Some(art) = cover.filter(|_| with_art) {
+                artwork = Some(card);
                 let opacity = if ui.look.animations {
                     ui.anim(id2(scope, 0x1392), 1., 0.21, Ease::Out)
                 } else {
@@ -363,6 +386,7 @@ impl Player {
             }
             self.waveform(ui, scope, slot.inset_xy(11., 5.), t.ink);
         }
+        artwork
     }
 }
 

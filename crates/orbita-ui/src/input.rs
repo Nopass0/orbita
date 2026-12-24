@@ -11,6 +11,9 @@ use alloc::vec::Vec;
 
 use crate::geom::Vec2;
 
+mod touch;
+pub use touch::{MAX_TOUCHES, Touch, TouchPhase};
+
 pub mod keyboard_pointer;
 pub mod layout_shortcut;
 pub mod session_layout;
@@ -124,6 +127,9 @@ pub struct FrameInput {
     pub time: f64,
     /// Положение указателя в логических px (`None` — курсор вне окна).
     pub mouse: Option<Vec2>,
+    /// Active and ending contacts in logical pixels. See [Touch] for
+    /// the primary pointer and [TouchPhase] for lifetime semantics.
+    pub touches: Vec<Touch>,
     /// Зажатые кнопки мыши.
     pub buttons: MouseButtons,
     /// Прокрутка колесом за кадр (логические px, вниз — положительно).

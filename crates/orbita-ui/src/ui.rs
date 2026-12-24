@@ -19,6 +19,8 @@ extern crate alloc;
 mod accessory;
 mod filtered_field;
 mod liquid;
+mod liquid_segments;
+pub use liquid_segments::Segment;
 mod spectrum;
 pub(crate) use liquid::ControlStyle;
 
@@ -605,7 +607,18 @@ impl Ui {
     /// Начинает кадр: принимает ввод, выбирает слой под курсором.
     pub fn begin(&mut self, input: &FrameInput) {
         let prev_time = self.now;
+        let interrupted = input.touches_interrupted(&self.input);
         self.input = input.clone();
+        if interrupted {
+            self.input.cancel_touches();
+            self.interrupt_contact();
+        }
+        for i in 0..self.input.touches.len() {
+            let point = self.input.touches[i].position;
+            self.input.touches[i].position = if point.x.is_finite() && point.y.is_finite() {
+                self.constrain_pointer(point, input.scale.max(0.01))
+            } else { Vec2::ZERO };
+        }
         self.now = input.time;
         self.dt = math::clamp((self.now - prev_time) as f32, 0.0, 0.1);
         self.anims.speed = if self.look.animations { 1.0 } else { 0.0 };
@@ -710,9 +723,32 @@ impl Ui {
     /// surface under a finger. A button sampled in this same frame also
     /// belongs to the old surface. Wait for a new physical press.
     pub(crate) fn interrupt_contact(&mut self) {
+        for contact in &mut self.input.touches {
+            contact.phase = crate::TouchPhase::Cancel;
+        }
+        self.control_origin = None;
+        self.touch_scroll = None;
+        self.scroll_grab = None;
         self.active = None;
         self.hot = None;
         self.prev_buttons = self.input.buttons;
+        self.last_click = None;
+        self.previous_click = None;
+    }
+
+    /// Test a secondary finger against the same occlusion and clipping
+    /// rules as the pointer. Secondary contacts never receive focus.
+    pub(crate) fn point_uncovered(&self, point: Vec2) -> bool {
+        self.hit_clip.last().is_none_or(|r| r.contains(point))
+            && self.layers_prev.iter().all(|(layer, bounds)| *layer <= self.layer || !bounds.contains(point))
+    }
+
+    /// Transfer an existing pointer transaction to a continuous gesture
+    /// without manufacturing button releases, pan inertia or double taps.
+    pub(crate) fn capture_gesture(&mut self, owner: Id) {
+        self.active = Some(owner);
+        self.touch_scroll = None;
+        self.scroll_grab = None;
         self.last_click = None;
         self.previous_click = None;
     }
@@ -1292,7 +1328,7 @@ impl Ui {
     /// Возвращает `true`, если выбор изменился.
     pub fn segmented(&mut self, id: Id, r: Rect, options: &[&str], selected: &mut usize) -> bool {
         if self.controls.liquid {
-            return self.liquid_segments(id, r, options, selected);
+            return self.liquid_text_segments(id, r, options, selected);
         }
         let t = self.theme;
         self.p.rect_ex(r, Radii::all(radius::MD), Paint::Solid(t.surface_sunken), 1.0, t.stroke_default);

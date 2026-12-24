@@ -22,7 +22,8 @@ fn option_height(p: &Panel, slot: usize, width: f32) -> f32 {
     let row = p.design.row;
     let narrow = width < 408.;
     match slot {
-        0 | 2 if p.selected.is_some() => row,
+        0 if p.selected.is_some() => row * 2.,
+        2 if p.selected.is_some() => row,
         1 if p.people.len() > 1 => row,
         3 if admin => row + if narrow { 48. } else { 0. },
         4 if p.selected.is_some() => {
@@ -477,6 +478,21 @@ pub(super) fn page(cx: &mut AppCx, a: Rect) {
         let r = Rect::new(a.x, y + style.gap, a.w, h);
         y = r.bottom();
         group(cx.ui, r);
+        let r = if slot == 0 {
+            let (top, lower) = r.split_top(style.row);
+            let ink = cx.ui.theme.accent_text;
+            let x = symbol(cx.ui, lower, Icon::IVolume, ink);
+            let (caption, toggle) = lower.inset_xy(12.,0.).split_right(48.);
+            let caption = Rect::new(x, caption.y, caption.right()-x-6., caption.h);
+            let mut on = cx.ui.accounts.lock_media;
+            lines(cx.ui,caption,l.text("Плеер на блокировке", "Lock screen player"),
+                l.text("Звук, обложка и название","Audio, cover and title"),false);
+            let key = cx.id("account-lock-media");
+            if cx.ui.toggle(key,toggle.center_box(46.,32.),&mut on).clicked {
+                request(cx.ui,Action::LockMedia(on));
+            }
+            top
+        } else { r };
         let elevated = cx.ui.root_active();
         let pin = cx.ui.accounts.current().is_some_and(|c| c.pin);
         let (icon, title, hint, action) = match slot {

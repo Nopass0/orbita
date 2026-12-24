@@ -114,14 +114,14 @@ impl VideoApp {
             if let Err(error) = reply {
                 self.player = Err(error);
             } else {
-                let tint = if player.movie.audio_only.is_some() {
-                    player.recording(
+                let (tint, target) = if player.movie.audio_only.is_some() {
+                    let artwork = player.recording(
                         cx.ui,
                         scope,
                         body,
                         Some((&self.name, &bar, &mut self.edges, lang)),
                     );
-                    None
+                    (None, artwork)
                 } else {
                     player.draw_with_halo(
                         cx.ui,
@@ -131,6 +131,10 @@ impl VideoApp {
                         Some(&mut self.controls.halo),
                     )
                 };
+                if let Some(page) = &mut self.catalogue {
+                    page.library
+                        .player_arrival(cx.ui, body, target, &self.name, &self.folder);
+                }
                 cx.ui.p.fresh_lenses();
                 if player.pipeline.waiting || self.controls.queue.loading() {
                     cx.ui.activity(body.center_box(30., 30.), Color::WHITE);
@@ -240,6 +244,16 @@ impl VideoApp {
             let theme = ui.theme;
             let area = body.inset_xy(12., 6.);
             let open = Rect::new(area.right() - 36., area.y, 36., 32.);
+            if self.catalogue.is_some() {
+                let back = Rect::new(area.x, area.y, 40., 36.);
+                let hit = ui.icon_button(id2(scope, 53), back, Icon::IGrid, false);
+                if hit.hovered {
+                    ui.show_tooltip(lang.text("Медиатека", "Library"), back);
+                }
+                if hit.clicked || (cx.focused && !ui.keys_taken && ui.input.pressed(Key::Escape)) {
+                    cx.requests.push(Request::Open(AppKind::Photos, None));
+                }
+            }
             let folder = ui.icon_button(id2(scope, 1), open, Icon::IFolder, false);
             if folder.hovered {
                 ui.show_tooltip(lang.text("Открыть папку", "Open folder"), open);
@@ -302,10 +316,10 @@ impl Player {
 
     pub(super) fn draw(&self, ui: &mut Ui, scope: u64, body: Rect, cover: bool) {
         if self.movie.audio_only.is_some() {
-            self.recording(ui, scope, body, None);
+            let _ = self.recording(ui, scope, body, None);
             return;
         }
-        self.draw_with_halo(ui, scope, body, cover, None);
+        let _ = self.draw_with_halo(ui, scope, body, cover, None);
     }
 
     fn draw_with_halo(
@@ -315,7 +329,8 @@ impl Player {
         body: Rect,
         cover: bool,
         halo: Option<&mut super::cinema::Halo>,
-    ) -> Option<Color> {
+    ) -> (Option<Color>, Option<Rect>) {
+        let mut target = None;
         ui.p.rect(body, 0., Paint::Solid(Color::BLACK));
         let mut tint = None;
         if let Some(photo) = &self.picture {
@@ -330,6 +345,7 @@ impl Player {
                 ui.p.push_clip(body, 0.);
             }
             let frame = body.center_box(w * scale, h * scale);
+            target = Some(frame.intersect(&body));
             if let Some(halo) = halo {
                 tint = halo.paint(ui, scope, body, frame, photo);
             }
@@ -341,6 +357,6 @@ impl Player {
         if self.playing && !self.suspended {
             ui.anims.mark_active();
         }
-        tint
+        (tint, target)
     }
 }
