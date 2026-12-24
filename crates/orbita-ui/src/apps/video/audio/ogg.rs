@@ -149,7 +149,8 @@ pub(super) fn parse(mut input: &[u8]) -> Result<Movie, Error> {
                     return Err(Error::Format);
                 }
                 tags(bytes).ok_or(Error::Format)?;
-                data.clear();
+                // Keep the verified OpusTags prefix for the local library.
+                // Audio packet offsets start immediately after this block.
                 have_tags = true;
             } else {
                 if units.len() >= MAX_PACKETS {

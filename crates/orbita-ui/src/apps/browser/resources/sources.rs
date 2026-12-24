@@ -24,6 +24,7 @@ fn supported(raw: &str) -> bool {
         "video/webm" if ACCELERATED => &["vp8", "vp9", "vp09", "opus"],
         "audio/wav" | "audio/wave" | "audio/x-wav" => &["1", "pcm"],
         "audio/mpeg" | "audio/mp3" if ACCELERATED => &["mp3"],
+        "audio/flac" | "audio/x-flac" if ACCELERATED => &["flac"],
         "audio/ogg" | "audio/opus" | "audio/webm" if ACCELERATED => &["opus"],
         "audio/mp4" | "audio/x-m4a" | "audio/aac" | "audio/aacp" if ACCELERATED => &["mp4a", "aac"],
         "application/vnd.apple.mpegurl" | "application/x-mpegurl" if ACCELERATED => {
@@ -101,6 +102,9 @@ mod tests {
         assert_eq!(pick(900.), Some("wide.mov"));
         assert!(!supported("video/webm; codecs=avc1"));
         assert!(supported("audio/wav; codecs=1"));
+        assert_eq!(supported("audio/flac"), ACCELERATED);
+        assert_eq!(supported("audio/x-flac; codecs=fLaC"), ACCELERATED);
+        assert!(!supported("audio/flac; codecs=opus"));
         assert_eq!(
             supported("video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\""),
             ACCELERATED

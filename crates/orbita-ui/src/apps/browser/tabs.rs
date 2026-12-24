@@ -1,6 +1,6 @@
 //! Each tab owns a navigation stack and may load independently. Shared
 //! library lists move to the active reader when switching tabs.
-use super::{Tab, TabAction, location, profile};
+use super::{Tab, TabAction, history::Closed, profile};
 use crate::{
     anim::Ease,
     apps::{AppCx, Request},
@@ -13,7 +13,9 @@ use crate::{
     tokens::{motion, text},
     ui::{CursorKind, Ui, id2},
 };
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
+
+mod gesture;
 
 const MAX_TABS: usize = 8;
 
@@ -24,9 +26,12 @@ pub struct BrowserApp {
     pub(super) active: usize,
     in_header: bool,
     overview: bool,
+    hidden: bool,
+    pub(super) drag: gesture::Gesture,
+    next_slot: u64,
     first: usize,
     pub(super) scroll: f32,
-    closed: Vec<String>,
+    pub(super) closed: Vec<Closed>,
 }
 
 impl BrowserApp {
@@ -37,6 +42,9 @@ impl BrowserApp {
             active: 0,
             in_header: false,
             overview: false,
+            hidden: false,
+            drag: Default::default(),
+            next_slot: 1,
             first: 0,
             scroll: 0.,
             closed: Vec::new(),
@@ -50,6 +58,7 @@ impl BrowserApp {
     /// Pause presentation clocks and revoke mixer ownership when this
     /// window is hidden. No rendering context is needed for this.
     pub(crate) fn freeze_media(&mut self) {
+        self.hidden = true;
         for tab in &mut self.tabs {
             tab.resources.freeze();
         }
@@ -70,7 +79,12 @@ impl BrowserApp {
     pub fn poll(&mut self, sys: &mut dyn SystemPort) -> bool {
         let mut updated = false;
         let mut refresh = false;
-        for (index, tab) in self.tabs.iter_mut().enumerate() {
+        // Give an incoming gesture or render-blocking script the first
+        // available worker, before background downloads can occupy it.
+        for step in 0..self.tabs.len() {
+            let index = (self.active + step) % self.tabs.len();
+            let tab = &mut self.tabs[index];
+            tab.session.hidden = self.hidden || self.overview || index != self.active;
             let had = tab.pending.is_some();
             updated |= tab.poll(sys);
             if had && tab.pending.is_none() && index != self.active && !tab.visited.is_empty() {
@@ -111,6 +125,7 @@ impl BrowserApp {
         // Lists belong to the window and live on the active tab only.
         let old = &mut self.tabs[self.active];
         old.resources.freeze();
+        old.suggestions = Default::default();
         let (visits, downloads, bookmarks) = (
             core::mem::take(&mut old.visited),
             core::mem::take(&mut old.downloads),
@@ -129,12 +144,6 @@ impl BrowserApp {
         if self.tabs.len() == 1 {
             return;
         }
-        if self.tabs[index].prefs.record && self.tabs[index].url() != location::HOME {
-            if self.closed.len() >= MAX_TABS {
-                self.closed.remove(0);
-            }
-            self.closed.push(self.tabs[index].url().into());
-        }
         self.tabs[index].cancel(sys);
         if self.active == index {
             self.select(if index + 1 < self.tabs.len() {
@@ -143,18 +152,33 @@ impl BrowserApp {
                 index - 1
             });
         }
-        self.tabs.remove(index);
+        let mut old = self.tabs.remove(index);
+        if let Some(entry) = old.close_history() {
+            if self.closed.len() >= MAX_TABS {
+                self.closed.remove(0);
+            }
+            self.closed.push(entry);
+        }
         if self.active > index {
             self.active -= 1;
         }
     }
 
     fn add(&mut self) -> bool {
-        let Some(slot) = (0..MAX_TABS as u64).find(|s| self.tabs.iter().all(|t| t.slot != *s))
-        else {
+        if self.tabs.len() >= MAX_TABS {
             return false;
+        }
+        // Distinct IDs prevent an old field, double click, animation or
+        // scroll target from attaching to a newly opened page.
+        let slot = loop {
+            let next = self.next_slot;
+            self.next_slot = (self.next_slot + 1) & ((1 << 55) - 1);
+            if self.tabs.iter().all(|tab| tab.slot != next) {
+                break next;
+            }
         };
         let mut tab = Tab::blank(slot);
+        tab.stores.share_window(&self.tabs[self.active].stores);
         tab.language = self.tabs[self.active].language;
         self.tabs.push(tab);
         self.select(self.tabs.len() - 1);
@@ -174,6 +198,7 @@ impl BrowserApp {
 
     pub(super) fn action(&mut self, cx: &mut AppCx, action: TabAction) {
         let l = cx.settings.language;
+        self.drag = Default::default();
         cx.ui.focus = None;
         cx.ui.hide_keyboard = !matches!(action, TabAction::New);
         cx.ui.keys_taken = true;
@@ -196,9 +221,9 @@ impl BrowserApp {
                 }
                 self.overview = false;
                 if matches!(action, TabAction::Restore)
-                    && let Some(path) = self.closed.pop()
+                    && let Some(entry) = self.closed.pop()
                 {
-                    self.tabs[self.active].navigate(&path, cx.sys);
+                    self.tabs[self.active].reopen(entry, cx.sys);
                 } else {
                     cx.ui.focus = Some(id2(cx.id("browser"), 1));
                     cx.ui.show_keyboard |= cx.ui.touch;
@@ -233,6 +258,8 @@ impl BrowserApp {
             tab.visited.clear();
             tab.history = vec![tab.url().into()];
             tab.current = 0;
+            tab.stores.clear();
+            tab.routes = Default::default();
             tab.routes.reset(0, false);
             tab.confirm_clear = false;
         }
@@ -249,6 +276,16 @@ impl BrowserApp {
         for tab in &mut self.tabs {
             tab.apply_preferences(prefs);
         }
+    }
+
+    fn reorder(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let slot = self.tabs[self.active].slot;
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|t| t.slot == slot).unwrap_or(to);
     }
 
     fn strip(&mut self, cx: &mut AppCx, strip: Rect) {
@@ -269,15 +306,17 @@ impl BrowserApp {
             .max((self.active + 1).saturating_sub(visible));
         let step = (width / visible as f32).min(d.width);
         let mut action = None;
+        let mut relocate = None;
         for (index, tab) in self.tabs.iter().enumerate().skip(self.first).take(visible) {
-            let r = Rect::new(
-                strip.x + (index - self.first) as f32 * step,
-                strip.y,
-                step - 2.,
-                strip.h,
-            );
-            let (label, close) = r.split_right(32.);
             let id = id2(scope, tab.slot + 100);
+            let left = ui.anim(
+                id2(id, 7),
+                (index - self.first) as f32 * step,
+                motion::FAST,
+                Ease::Out,
+            );
+            let r = Rect::new(strip.x + left, strip.y, step - 2., strip.h);
+            let (label, close) = r.split_right(32.);
             let selected = self.active == index && !self.overview;
             let hit = ui.interact(id, label);
             let hover = ui.hover_t(id, ui.hovering(r));
@@ -316,7 +355,26 @@ impl BrowserApp {
                 t.ink_muted.mix(t.ink, active.max(hover)),
                 0.,
             );
-            if hit.clicked {
+            let dragging = self.drag.track(ui, id, hit.pressed, step);
+            if dragging.commit && count > 1 {
+                let to = self.first + (((ui.mouse.x - strip.x) / step) as usize).min(visible - 1);
+                relocate = Some((index, to));
+            } else if dragging.block_click {
+                if hit.down {
+                    let to = (((ui.mouse.x - strip.x) / step) as usize).min(visible - 1);
+                    let insert = to + usize::from(self.first + to > index);
+                    ui.p.rect(
+                        Rect::new(
+                            strip.x + insert as f32 * step - 1.,
+                            strip.y + 4.,
+                            2.,
+                            strip.h - 8.,
+                        ),
+                        1.,
+                        Paint::Solid(t.accent),
+                    );
+                }
+            } else if hit.clicked {
                 action = Some(TabAction::Show(index));
             }
             let h = ui.icon_button(id2(id, 2), close.center_box(24., 24.), Icon::IClose, false);
@@ -357,13 +415,17 @@ impl BrowserApp {
                 action = Some(cmd);
             }
         }
-        if let Some(cmd) = action {
+        if let Some((from, to)) = relocate {
+            self.reorder(from, to);
+            ui.anims.mark_active();
+        } else if let Some(cmd) = action {
             self.action(cx, cmd);
         }
     }
 
     /// Paint only the selected page. All hardware shortcuts work on phone too.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        self.hidden = false;
         let header = core::mem::take(&mut self.in_header);
         let count = self.tabs.len();
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
@@ -406,6 +468,7 @@ impl BrowserApp {
         }
         if self.overview {
             self.tabs[self.active].resources.freeze();
+            self.tabs[self.active].suggestions = Default::default();
             self.grid(cx, area);
             return;
         }
@@ -489,6 +552,142 @@ mod tests {
         browser.cancel(&mut sys);
         assert_eq!(sys.cancelled, [2, 3]);
         assert_eq!(browser.tabs[2].problem, Some(Problem::Cancelled));
+    }
+
+    #[test]
+    fn reopening_restores_only_public_addresses_and_zoom_adjusted_positions() {
+        let mut sys = system();
+        let mut app = BrowserApp::new(None, &mut sys);
+        assert!(app.add());
+        let tab = &mut app.tabs[1];
+        tab.prefs.record = false;
+        tab.target("https://example.test/private".into());
+        tab.prefs.record = true;
+        tab.target("https://example.test/first".into());
+        tab.accept(b"<p>Hello</p>".to_vec(), "text/html").unwrap();
+        tab.scroll = 320.;
+        tab.prefs.zoom = 100;
+        tab.target("https://docs.example/guide/index.html".into());
+        tab.accept(b"<p>Second</p>".to_vec(), "text/html").unwrap();
+        tab.scroll = 740.;
+        tab.target("https://example.test/third".into());
+        tab.scroll = 1.;
+        tab.move_history(tab.current - 1, &mut sys);
+        assert!(tab.poll(&mut sys));
+        assert!(tab.poll(&mut sys));
+        tab.anchor_scroll();
+        assert_eq!(tab.scroll, 740.);
+        app.close(1, &mut sys);
+        assert_eq!(app.closed.len(), 1);
+        assert!(app.add());
+        let tab = &mut app.tabs[1];
+        tab.prefs.zoom = 125;
+        tab.reopen(app.closed.pop().unwrap(), &mut sys);
+        assert_eq!(
+            tab.history,
+            [
+                "https://example.test/first",
+                "https://docs.example/guide/index.html",
+                "https://example.test/third",
+            ]
+        );
+        assert_eq!(tab.current, 1);
+        assert_eq!(sys.ticket, 2);
+        assert!(tab.poll(&mut sys));
+        assert!(tab.poll(&mut sys));
+        tab.anchor_scroll();
+        assert_eq!(tab.scroll, 925.);
+        tab.move_history(0, &mut sys);
+        assert_eq!(tab.url(), "https://example.test/first");
+        assert_eq!(sys.ticket, 3);
+        tab.anchor_scroll();
+        assert_eq!(tab.scroll, 400.);
+        app.forget_history();
+        assert!(app.closed.is_empty());
+        assert_eq!(app.tabs[1].current, 0);
+        assert_eq!(app.tabs[1].history.len(), 1);
+        app.cancel(&mut sys);
+    }
+
+    #[test]
+    fn overview_swipe_can_be_canceled_and_restored_while_vertical_pans_only_scroll() {
+        use crate::{geom::Vec2, input::MouseButtons};
+        let mut sys = system();
+        let mut app = BrowserApp::new(None, &mut sys);
+        app.tabs[0].target("https://example.test/first".into());
+        for _ in 0..7 {
+            assert!(app.add());
+        }
+        app.overview = true;
+        let mut ui = Ui::new();
+        ui.touch = true;
+        let mut touch = |app: &mut BrowserApp, x: f32, y: f32, down: bool| {
+            ui.begin(&FrameInput {
+                width: 390,
+                height: 750,
+                time: ui.now + 0.25,
+                scale: 1.,
+                mouse: Some(Vec2::new(x, y)),
+                buttons: MouseButtons(if down { MouseButtons::LEFT } else { 0 }),
+                ..Default::default()
+            });
+            app.ui(
+                &mut AppCx {
+                    ui: &mut ui,
+                    sys: &mut sys,
+                    settings: &mut Settings::default(),
+                    stats: &Stats::default(),
+                    requests: &mut Vec::new(),
+                    focused: true,
+                    wid: 1,
+                },
+                Rect::new(0., 0., 390., 750.),
+            );
+            ui.end();
+        };
+        touch(&mut app, 100., 145., true);
+        touch(&mut app, 70., 146., true);
+        touch(&mut app, 70., 146., false);
+        assert!(app.overview);
+        assert_eq!(app.tabs.len(), 8);
+        touch(&mut app, 138., 145., true);
+        touch(&mut app, 35., 146., true);
+        touch(&mut app, 35., 146., false);
+        assert!(app.overview);
+        assert_eq!(app.tabs.len(), 7);
+        assert_eq!(app.closed.len(), 1);
+        touch(&mut app, 102., 216., true);
+        touch(&mut app, 104., 112., true);
+        touch(&mut app, 106., 72., false);
+        assert!(app.overview && app.scroll > 100.);
+        assert_eq!(app.tabs.len(), 7);
+        touch(&mut app, 75., 724., true);
+        touch(&mut app, 75., 724., false);
+        assert_eq!(app.tabs.len(), 8);
+        assert!(app.closed.is_empty());
+        assert_eq!(app.tabs[app.active].url(), "https://example.test/first");
+        assert_eq!(app.tabs[app.active].slot, 8);
+        app.cancel(&mut sys);
+    }
+
+    #[test]
+    fn dragging_a_tab_preserves_ownership_and_keeps_the_active_page() {
+        let mut sys = system();
+        let mut app = BrowserApp::new(Some("http://10.0.2.2/"), &mut sys);
+        assert!(app.add());
+        assert!(app.add());
+        app.tabs[2].address = crate::ui::TextEdit::new("unfinished");
+        app.reorder(2, 0);
+        assert_eq!(app.active, 0);
+        assert_eq!(app.tabs[0].address.text, "unfinished");
+        assert_eq!(app.tabs[1].transfer(), Some((1, 0, None)));
+        app.reorder(1, 0);
+        assert_eq!(app.active, 1);
+        assert_eq!(app.tabs[1].address.text, "unfinished");
+        app.close(0, &mut sys);
+        assert_eq!(app.active, 0);
+        assert_eq!(sys.cancelled, [1]);
+        assert_eq!(app.tabs[0].address.text, "unfinished");
     }
 
     #[test]

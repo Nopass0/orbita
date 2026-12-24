@@ -75,6 +75,11 @@ def assemble(output, profiles, packages):
     # JPEG chunks only. Do not copy audio, host files or a saved session.
     files["camera.mjpg"] = b"".join(camera_frames(DEMO))
 
+    return write_archive(output, files)
+
+
+def write_archive(output, files):
+    """Stream a deterministic ZIP and compare each member to the source."""
     output.parent.mkdir(parents=True, exist_ok=True)
     dest = output.open("x+b")
     try:
@@ -90,7 +95,7 @@ def assemble(output, profiles, packages):
                         shutil.copyfileobj(src, member, CHUNK)
             with ZipFile(dest, "r") as archive:
                 if archive.namelist() != list(files):
-                    raise BadZipFile("Unexpected UEFI bundle contents")
+                    raise BadZipFile("Unexpected bundle contents")
                 for name, source in files.items():
                     # A complete read checks ZIP CRCs as well as source equality.
                     with archive.open(name) as member, open_source(source) as src:

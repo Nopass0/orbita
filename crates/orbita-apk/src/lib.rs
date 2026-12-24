@@ -16,7 +16,7 @@ mod resources;
 pub mod storage;
 mod xml;
 
-pub use activity::{Activity, View, Widget};
+pub use activity::{Activity, TextInput, View, Widget};
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
@@ -153,6 +153,12 @@ pub fn valid_id(id: &str) -> bool {
     id.len() <= 52 && id.contains('.') && id.split('.').all(segment)
 }
 
+/// Whether our Android resource profile understands this language tag,
+/// such as 'en' or 'de-DE'. This checks syntax, not translation coverage.
+pub fn supported_language(tag: &str) -> bool {
+    resources::supported_tag(tag)
+}
+
 /// Return the canonical per-user installation path for a validated package.
 pub fn installed_path(id: &str) -> Option<String> {
     valid_id(id).then(|| format!("{DIRECTORY}/{id}.apk"))
@@ -183,7 +189,7 @@ fn segment(s: &str) -> bool {
 pub struct Info {
     /// Manifest package identifier.
     pub id: String,
-    /// Literal or local default string label. The package ID is the fallback.
+    /// Literal or localized string label. The package ID is the fallback.
     pub label: String,
     /// Version name when present as a literal.
     pub version: String,
@@ -208,11 +214,18 @@ pub struct Info {
 impl Info {
     /// Read bounded metadata and, when referenced, a default label resource.
     pub fn inspect(bytes: &[u8]) -> Result<Self> {
+        Self::inspect_language(bytes, "")
+    }
+
+    /// As inspect, choosing a label from this archive for the given language
+    /// or language-region pair. Unsupported tags fall back to the default.
+    pub fn inspect_language(bytes: &[u8], language: &str) -> Result<Self> {
         let zip = Archive::open(bytes)?;
         let (mut info, label) = Self::read(&zip)?;
         if let Some(id) = label
-            && let Ok(res) = resources::Resources::read(&zip, &info.id)
+            && let Ok(mut res) = resources::Resources::read(&zip, &info.id)
         {
+            res.select_language(language);
             info.resolve_label(id, &res);
         }
         Ok(info)
@@ -223,6 +236,8 @@ impl Info {
             && xml::visible(label, 96)
         {
             self.label = String::from(label);
+        } else {
+            self.label.clone_from(&self.id);
         }
     }
 
@@ -280,6 +295,7 @@ impl Info {
 pub struct Package {
     bytes: Arc<Vec<u8>>,
     info: Info,
+    label: Option<u32>,
     program: Result<dex::Program>,
 }
 
@@ -305,8 +321,22 @@ impl Package {
         Ok(Self {
             bytes,
             info,
+            label,
             program,
         })
+    }
+
+    /// Bind a supported Activity and its review to a locale from this APK.
+    /// Prefer the region, then the base language and finally default values.
+    /// No archive or external files are read and no DEX is run here.
+    pub fn with_language(mut self, language: &str) -> Self {
+        if let Ok(program) = &mut self.program {
+            program.resources.select_language(language);
+            if let Some(id) = self.label {
+                self.info.resolve_label(id, &program.resources);
+            }
+        }
+        self
     }
 
     /// Metadata read from this candidate's manifest and ZIP directory.

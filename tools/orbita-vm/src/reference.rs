@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(super) mod arm;
 mod boot_log;
 #[cfg(any(windows, test))]
 mod windows_temp;

@@ -21,7 +21,7 @@ use crate::tcp::{TcpFlags, TcpSegment};
 use crate::tcp_socket::{find_endpoint, TcpEndpoint};
 use crate::tcp_state::{SendPlan, TcpAction, TcpState};
 use crate::udp::UdpDatagram;
-use orbita_std::{String, Vec, format};
+use alloc::{format, string::String, vec::Vec};
 use core::net::Ipv6Addr;
 
 /// Derive an RFC 4291 modified EUI-64 link-local address from a MAC.
@@ -1536,7 +1536,7 @@ impl NetworkStack {
         self.tcp.iter().filter(|ep| ep.cb.state != TcpState::Closed).flat_map(|ep| {
             ep.timers.next_deadline(ep.cb.state).into_iter()
                 .chain(ep.flow.persist.filter(|_| ep.cb.state == TcpState::Established))
-        }).chain(self.http.deadline()).min()
+        }).chain(self.http.deadline()).chain(self.idle_fetch_deadline()).min()
     }
 
     /// Consume the activity latch when entering a blocking network wait.

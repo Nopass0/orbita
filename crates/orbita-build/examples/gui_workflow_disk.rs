@@ -1,4 +1,7 @@
 //! Seed and verify a disposable OrbitaFS image for the QEMU desktop workflow.
+#[path = "../../../scripts/fixtures/recording.rs"]
+mod recording;
+
 use std::{
     env,
     fs::{File, OpenOptions},
@@ -97,12 +100,16 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
-        "seed-android" | "seed-android-desktop" | "seed-calculator" | "seed-calculator-desktop" => {
+        "seed-android" | "seed-android-desktop" | "seed-calculator" | "seed-calculator-desktop"
+        | "seed-words" | "seed-words-desktop" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            let (source, apk): (&str, &[u8]) = if action.starts_with("seed-calculator") {
+            let (source, apk): (&str, &[u8]) = if action.starts_with("seed-words") {
+                let path = if action.ends_with("-desktop") {"/home/user/words.apk"} else {"/home/user/Загрузки/Words.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/words/Words.apk"))
+            } else if action.starts_with("seed-calculator") {
                 let path = if action.ends_with("-desktop") {"/home/user/integer.apk"} else {"/home/user/Загрузки/Integer.apk"};
                 (path, include_bytes!("../../orbita-apk/tests/calculator/Integer.apk"))
             } else {
@@ -119,9 +126,12 @@ fn main() {
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let caption = "1\n00:00:00,000 --> 00:00:01,000\nСвет над водой\n\n2\n00:00:01,000 --> 00:00:03,900\nЦвет и движение\n";
+            let tagged;
             let files: &[(&str, &[u8])] = if action == "seed-audio" {
+                tagged = recording::chart();
                 &[
-                    ("chart.mp3", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.mp3")),
+                    ("chart.mp3", &tagged),
+                    ("spiral.flac", include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.flac")),
                     ("chart.opus", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.opus")),
                     ("chart.weba", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.weba")),
                     ("chart.aac", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.aac")),

@@ -60,6 +60,7 @@ mixer browser unmute
 | Формат | Поддержка |
 |---|---|
 | WAV | PCM16 little endian, 8–96 кГц |
+| FLAC | 8, 12, 16, 20 или 24 бита, 8–96 кГц, до 32 768 блоков размером до 16 384 отсчётов |
 | MP3 | MPEG-1, MPEG-2 и MPEG-2.5 Layer III, постоянный и переменный битрейт, ID3 до 256 КиБ, до 32 768 кадров |
 | M4A | AAC-LC с таблицей отсчётов, включая начальную задержку и окончание по таблице монтажа |
 | AAC | Поток ADTS AAC-LC с постоянной конфигурацией |
@@ -71,6 +72,42 @@ mixer browser unmute
 При воспроизведении MP3 используются данные Xing/Info о числе отсчётов
 и метки LAME, Lavc или Lavf для обрезки задержки и заполнения.
 Если таких меток нет, длительность выводится из таблицы кадров.
+
+Во FLAC проверяются заголовки, порядок фреймов и суммы CRC-8 и
+CRC-16. Поддерживаются независимые каналы, разностное стерео,
+предсказатели фиксированного порядка и LPC до 32 коэффициентов,
+коды Rice и несжатые блоки. Для микшера старшие 16 бит сохраняются,
+младшие биты отбрасываются. MD5 записи целиком не проверяется.
+Декодированные блоки занимают до 2 МиБ на дорожку.
+
+## Обложки и подписи
+
+Если в локальном файле есть название, альбом или исполнитель,
+[плеер](../crates/orbita-ui/src/apps/video/audio/tags.rs) читает их на
+рабочем ядре при первом обращении. При отсутствии названия используется
+имя файла. Открытие медиатеки и перемотка не требуют повторного
+декодирования в окне плеера. Центр управления получает ссылку на ту
+же обложку. В узком окне подписи идут под ней, в широком рядом.
+В отсутствие обложки остаётся график уровня сигнала.
+Параметры [оформления](ui-customization.md#видео) меняются без
+пересборки системы.
+
+| Контейнер | Поля |
+|---|---|
+| MP3 | ID3v1, текст ID3v2.2–2.4 и PIC или APIC без преобразований |
+| M4A | Поля названия, исполнителя, альбома и covr из ilst |
+| FLAC | Комментарии Vorbis и PICTURE |
+| Ogg Opus | OpusTags, включая METADATA_BLOCK_PICTURE |
+| WebM | Текстовые поля SimpleTag и вложенный файл cover или front |
+| WAV | LIST INFO и блок ID3 |
+
+Принимаются встроенные изображения PNG, JPEG и WebP до 512 КиБ и
+1 048 576 пикселей. В памяти остаётся до 512×512 пикселей на окно
+плеера и до 32 768 пикселей на карточку медиатеки. Ограничения
+самого контейнера могут быть ниже. Для MP3 предел тега 256 КиБ,
+для Ogg Opus 128 КиБ. Ссылки, внешние файлы и пути из тегов не
+открываются. Слишком длинные строки, неподдерживаемые поля и
+ошибочные вложения пропускаются.
 
 ## Устройство плеера
 
@@ -109,8 +146,15 @@ flowchart LR
 cargo test --locked -p orbita-ui --lib -- apps::video::audio shell::sound
 cargo build --locked -p orbita-build --example gui_workflow_disk
 python3 scripts/qemu-audio.py --efi "$DESKTOP_EFI" --verifier target/debug/examples/gui_workflow_disk --out target/check-audio
-python3 scripts/qemu-audio.py --phone --efi "$PHONE_EFI" --verifier target/debug/examples/gui_workflow_disk --out target/check-phone-audio
+python3 scripts/qemu-audio.py --phone --cover --flac --efi "$PHONE_EFI" --verifier target/debug/examples/gui_workflow_disk --out target/check-phone-audio
 ```
+
+Для проверки подписей и обложек [сборщик фикстуры](../scripts/fixtures/recording.rs)
+записывает в ID3v2.4 тестового MP3 локальные обои Glacier Arc и три
+текстовых поля. Содержимое аудиокадров сохраняется побайтно.
+Ключ `--cover` сверяет цвета обложки в плеере и шторке с оригиналом
+на телефоне. Ключ `--flac` выбирает для второго файла запись FLAC
+вместо Opus.
 
 Сценарий использует временный диск и файловый приёмник QEMU.
 Проверяются сигналы на AC’97 при смене окон, возврате на домашний
@@ -124,6 +168,8 @@ python3 scripts/qemu-audio.py --phone --efi "$PHONE_EFI" --verifier target/debug
 `crates/orbita-ui/src/apps/video/fixtures` без выходных файлов
 
 ```sh
+ffmpeg -v error -nostdin -i ../spiral.avi -map 0:a -fflags +bitexact -map_metadata -1 -c:a flac -compression_level 8 -sample_fmt s16 -metadata_header_padding 0 spiral.flac
+ffmpeg -v error -nostdin -i chart.mp4 -t 0.5 -map 0:a -fflags +bitexact -map_metadata -1 -c:a flac -compression_level 10 -sample_fmt s32 -metadata_header_padding 0 chart.flac
 ffmpeg -v error -nostdin -i chart-vp9.webm -map 0:a -c copy -fflags +bitexact -map_metadata -1 -f ogg chart.opus
 ffmpeg -v error -nostdin -i chart-vp9.webm -map 0:a -c copy -fflags +bitexact -map_metadata -1 -f webm chart.weba
 ffmpeg -v error -nostdin -i chart.mp4 -map 0:a -c copy -fflags +bitexact -map_metadata -1 -f adts chart.aac
@@ -136,3 +182,8 @@ ffmpeg -v error -nostdin -i chart.mp4 -map 0:a -t 2 -map_metadata -1 -fflags +bi
 при независимом запуске декодера перед каждой перемоткой. Допуск
 две единицы PCM16. После учёта меток двухсекундная дорожка содержит
 88 200 стереопар при частоте 44,1 кГц и 96 000 на выходе микшера.
+
+
+Для FLAC сверяются все отсчёты PCM16 по CRC32. На выходе FFmpeg
+в формате s16le монофайл дал 32 000 отсчётов и CRC32 `b9d72833`,
+стереофайл 24 бита дал 22 050 пар и CRC32 `91e4abf7`.

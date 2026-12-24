@@ -142,6 +142,7 @@ class HTMLMediaElement extends Element {
         if(/^audio\/(wav|wave|x-wav)$/.test(mime)) formats=["1","pcm"];
         if(env[10]) {
             if(/^audio\/(mp3|mpeg)$/.test(mime)) formats=["mp3"];
+            if(/^audio\/(flac|x-flac)$/.test(mime)) formats=["flac"];
             if(mime==="video/webm") formats=["vp8","vp9","vp09","opus"];
             if(/^audio\/(opus|ogg|webm)$/.test(mime)) formats=["opus"];
             if(/^audio\/(mp4|x-m4a|aac|aacp)$/.test(mime)) formats=["aac","mp4a"];
@@ -155,7 +156,7 @@ class HTMLMediaElement extends Element {
         if(this._pending) return this._pending.promise;
         if(this.error || !this.currentSrc) return Promise.reject(new DOMException("Unavailable media","NotSupportedError"));
         if(!mediaGesture) return Promise.reject(new DOMException("Playback requires a tap","NotAllowedError"));
-        if(!this.readyState) return Promise.reject(new DOMException("Media is still loading","InvalidStateError"));
+        if(!this.readyState && !this._liveReady) return Promise.reject(new DOMException("Media is still loading","InvalidStateError"));
         mediaWrite(this)[1]=1;
         let resolve,reject;
         const promise=new Promise((ok,no)=>{resolve=ok;reject=no});
@@ -164,7 +165,7 @@ class HTMLMediaElement extends Element {
     }
     pause() {
         this._cancelPlay("Playback was paused");
-        if(this.readyState) mediaWrite(this)[1]=2;
+        if(this.readyState || this._liveReady) mediaWrite(this)[1]=2;
     }
     load() {
         this.pause();
@@ -182,7 +183,7 @@ class HTMLMediaElement extends Element {
         const active=this.readyState;
         this._error=this._source=null;
         this._position=this._duration=this._buffer=this._played=this._width=this._height=0;
-        this._playing=this._waiting=this._loading=this._seeking=false;
+        this._playing=this._waiting=this._loading=this._seeking=this._liveReady=false;
         this._muted=true;
         if(active) this._event("emptied");
     }
@@ -232,6 +233,18 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
         el._event("error");
         return;
     }
+    // A live manifest authorizes an explicit Play without claiming a
+    // frame, duration or buffer before the first verified media group.
+    if(flags&64) {
+        const initial=!el._liveReady || el._source!==source;
+        el._liveReady=true;
+        el._source=source;
+        if(initial) el._event("loadstart");
+        else if(!(flags&1)) el._cancelPlay("Playback was stopped");
+        return;
+    }
+    const live=el._liveReady && el._source===source;
+    el._liveReady=false;
     const first=!el.readyState || el._source!==source;
     const paused=el.paused, waiting=el._waiting, ended=el.ended;
     const seek=el.seeking,previous=el.currentTime,oldVolume=el._sound;
@@ -251,7 +264,7 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
     el._gain=volume/100;
     el._reportedRate=el._rate=rate/100;
     el._sound=volume+(el._muted?128:0);
-    if(first) el._event("loadstart");
+    if(first && !live) el._event("loadstart");
     if(oldDuration!==el.duration) el._event("durationchange");
     if(first) {
         if(initialGain!==el.volume) el.volume=initialGain;

@@ -4,3 +4,4 @@
 # медленнее. Использование: `cargo kernel`.
 [alias]
 kernel = "build --release -p orbita-kernel --target targets/x86_64-orbita-uefi.json -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem"
+handset = "build --release -p orbita-handset --target aarch64-unknown-none -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem"

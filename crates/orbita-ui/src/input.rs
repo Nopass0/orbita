@@ -14,6 +14,7 @@ use crate::geom::Vec2;
 pub mod keyboard_pointer;
 pub mod layout_shortcut;
 pub mod session_layout;
+pub mod set1;
 /// In-memory choice model for multiple verified layout descriptors.
 pub mod session_layouts;
 

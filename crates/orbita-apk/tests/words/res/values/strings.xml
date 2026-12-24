@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Words</string>
+    <string name="heading">Счётчик слов</string>
+    <string name="hint">Введите текст</string>
+    <string name="spaces">Пробелы</string>
+    <string name="show">Показать</string>
+    <string name="hidden">Текст скрыт</string>
+    <string name="words">Слов</string>
+    <string name="letters">Символов</string>
+    <string name="count">Посчитать</string>
+    <string name="reset">Очистить</string>
+    <string name="empty">До 80 символов</string>
+</resources>

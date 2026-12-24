@@ -211,3 +211,21 @@ fn java_review_checks_method_resolution_without_invoking_main() {
     assert_eq!(task.run(), Err(Error::Value));
     assert!(Format::document("sum.class.exe").is_none());
 }
+
+#[test]
+fn reviewed_class_rebinds_arguments_without_inheriting_an_invocation_stop_signal() {
+    let review = task(Format::Class, CLASS, &[]);
+    let invocation = review.with_arguments(&[String::from("Итог")]).unwrap();
+    assert!(Arc::ptr_eq(&review.source, &invocation.source));
+    assert_eq!(invocation.run().unwrap().text, "Итог = 31\n");
+    assert!(matches!(
+        review.with_arguments(&[String::from("\n")]),
+        Err(Error::Arguments)
+    ));
+    let retry = review.with_arguments(&[]).unwrap();
+    retry.cancellation().cancel();
+    assert_eq!(retry.run(), Err(Error::Cancelled));
+    assert_eq!(review.clone().run().unwrap().text, "Sum = 31\n");
+    review.cancellation().cancel();
+    assert!(matches!(review.with_arguments(&[]), Err(Error::Cancelled)));
+}

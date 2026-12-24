@@ -1,11 +1,15 @@
 //! Build a fresh, temporary Taffy tree only on invalidation. Retain compact
 //! final positions and UTF-8 fragment ranges for scrolling and hit testing.
-use super::{Document, Fonts, Fragment, Geometry, Problem, Rect, Vec2, flow::Lines};
-use crate::apps::browser::document::Kind;
+use super::{
+    Document, Fonts, Fragment, Geometry, Problem, Rect, Vec2,
+    flow::Lines,
+    position::{self, Anchor},
+};
+use crate::apps::browser::{css::Placement, document::Kind};
 use alloc::vec::Vec;
 use taffy::{
     geometry::Size,
-    prelude::{AvailableSpace, Display, GridTemplateComponent, TaffyTree},
+    prelude::{AvailableSpace, Display, GridTemplateComponent, TaffyTree, auto, length},
     style::{RepetitionCount, Style},
 };
 
@@ -46,11 +50,20 @@ pub(super) fn reflow(
     let mut nodes = Vec::with_capacity(doc.boxes.len());
     let mut lines = Lines::new(&doc.spans, fonts)?;
     let mut counts = alloc::vec![0u16;doc.boxes.len()];
-    for child in doc.boxes.iter().skip(1) {
-        counts[child.parent] += 1;
+    let parents = (0..doc.boxes.len())
+        .map(|i| position::container(doc, i))
+        .collect::<Vec<_>>();
+    for &parent in parents.iter().flatten() {
+        counts[parent] += 1;
     }
+    let mut viewport_children = Vec::new();
     for (idx, item) in doc.boxes.iter().enumerate() {
         let mut style = item.layout.clone();
+        if matches!(item.decor.position, Placement::Static | Placement::Sticky) {
+            // Sticky constraints apply only to the scrolled projection. Taffy
+            // must reserve the unshifted position in normal flow.
+            style.inset = auto();
+        }
         // Large sparse grids can otherwise allocate a dense cell matrix
         // many times larger than the rendered document.
         if style.display == Display::Grid {
@@ -65,23 +78,41 @@ pub(super) fn reflow(
             _ => engine.new_leaf(style),
         }
         .map_err(|_| Problem::Limit)?;
-        if idx > 0 {
-            let parent = nodes[item.parent];
-            if counts[item.parent] > 1024 && doc.boxes[item.parent].layout.display == Display::Flex
+        if let Some(parent_index) = parents[idx] {
+            let parent = nodes[parent_index];
+            if counts[parent_index] > 1024
+                && doc.boxes[parent_index].layout.display == Display::Flex
             {
                 return Err(Problem::Limit);
             }
             engine.add_child(parent, id).map_err(|_| Problem::Limit)?;
+        } else {
+            viewport_children.push(id);
         }
         nodes.push(id);
     }
+    let root = if viewport_children.len() == 1 {
+        nodes[0]
+    } else {
+        let frame = Style {
+            size: Size {
+                width: length(width / scale),
+                height: length(doc.view.height),
+            },
+            display: Display::Block,
+            ..Style::default()
+        };
+        engine
+            .new_with_children(frame, &viewport_children)
+            .map_err(|_| Problem::Limit)?
+    };
     let viewport = Size {
         width: AvailableSpace::Definite(width / scale),
         height: AvailableSpace::Definite(doc.view.height),
     };
     let mut failed = false;
     engine
-        .compute_layout_with_measure(nodes[0], viewport, |inputs, _, context, style| {
+        .compute_layout_with_measure(root, viewport, |inputs, _, context, style| {
             taffy::compute_leaf_layout(
                 inputs,
                 style,
@@ -113,17 +144,22 @@ pub(super) fn reflow(
         let l = engine.layout(id).map_err(|_| Problem::Limit)?;
         let item = &doc.boxes[i];
         let mut inherited_clip = None;
-        let origin = if i == 0 {
-            Vec2::ZERO
-        } else {
-            let parent = &output[item.parent];
+        let mut anchor = None;
+        let origin = if let Some(p) = parents[i] {
+            let parent = &output[p];
+            anchor = parent.anchor;
             inherited_clip = parent.clip;
-            if doc.boxes[item.parent].decor.clip {
+            if doc.boxes[p].decor.clip {
                 inherited_clip = Some(
                     inherited_clip.map_or(parent.bounds, |clip| clip.intersect(&parent.bounds)),
                 );
             }
             Vec2::new(parent.bounds.x / scale, parent.bounds.y / scale)
+        } else {
+            if i != 0 && item.decor.position == Placement::Fixed {
+                anchor = Some(Anchor::FIXED);
+            }
+            Vec2::ZERO
         };
         let left = origin.x + l.location.x + item.decor.translate[0];
         let top = origin.y + l.location.y + item.decor.translate[1];
@@ -152,8 +188,18 @@ pub(super) fn reflow(
         let border =
             [l.border.top, l.border.right, l.border.bottom, l.border.left].map(|v| v * scale);
         let visible = inherited_clip.map_or(bounds, |r| r.intersect(&bounds));
-        max_height = max_height.max(visible.bottom());
+        if anchor.is_none()
+            && item.decor.position == Placement::Sticky
+            && let Some(parent) = parents[i]
+        {
+            anchor = Anchor::sticky(doc, i, bounds, output[parent].content, scale);
+        }
+        if !anchor.is_some_and(Anchor::fixed) {
+            max_height = max_height.max(visible.bottom());
+        }
         output.push(Geometry {
+            anchor,
+            clip_parent: parents[i].unwrap_or(0),
             bounds,
             content: Rect::new(
                 content.x * scale,

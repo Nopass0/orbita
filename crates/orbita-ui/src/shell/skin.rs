@@ -97,6 +97,8 @@ pub(super) struct Style {
     pub phone_panel_flow: bool,
     pub phone_control_opacity: f32,
     pub phone_control_radius: f32,
+    pub phone_control_cover: f32,
+    pub phone_player_edges: bool,
     pub indicator_linger: f32,
     pub indicator_fade: f32,
     pub indicator_height: f32,
@@ -213,6 +215,8 @@ impl Style {
             phone_panel_flow: false,
             phone_control_opacity: 0.66,
             phone_control_radius: 32.,
+            phone_control_cover: 0.,
+            phone_player_edges: false,
             indicator_linger: 0.55,
             indicator_fade: 0.30,
             indicator_height: 3.,
@@ -379,6 +383,15 @@ impl Style {
                     optional += 1;
                 }
                 "--phone-control-opacity" => { out.phone_control_opacity = pc(32, 100)?; optional += 1; }
+                "--phone-player-edges" => {
+                    out.phone_player_edges = match raw {
+                        "artwork" => true,
+                        "black" => false,
+                        _ => return Err(error()),
+                    };
+                    optional += 1;
+                }
+                "--phone-control-cover" => { out.phone_control_cover = px(0, 88)?; optional += 1; }
                 "--phone-control-radius" => { out.phone_control_radius = px(0, 64)?; optional += 1; }
                 "--phone-widget-height" => { out.widget_height = pc(0, 36)?; optional += 1; }
                 "--phone-widget-radius" => { out.widget_radius = px(0, 72)?; optional += 1; }
@@ -793,6 +806,8 @@ mod tests {
         let theme = Style::parse(CSS).unwrap();
         assert!(theme.phone_panel_flow);
         assert_eq!(theme.phone_control_radius, 46.);
+        assert_eq!(theme.phone_control_cover, 64.);
+        assert!(theme.phone_player_edges);
         assert_eq!(theme.phone_control_opacity, 0.52);
         let slide = CSS.replace("phone-panel-motion: flow", "phone-panel-motion: slide");
         assert!(!Style::parse(&slide).unwrap().phone_panel_flow);
@@ -800,6 +815,8 @@ mod tests {
             CSS.replace("phone-panel-motion: flow", "phone-panel-motion: fast"),
             CSS.replace("control-opacity: 52%", "control-opacity: 31%"),
             CSS.replace("control-radius: 46px", "control-radius: 65px"),
+            CSS.replace("control-cover: 64px", "control-cover: 89px"),
+            CSS.replace("player-edges: artwork", "player-edges: white"),
         ] {
             assert!(Style::parse(&invalid).is_err());
         }

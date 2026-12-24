@@ -14,6 +14,7 @@ members = [
     "crates/orbita-async",
     "crates/orbita-fs",
     "crates/orbita-hw",
+    "crates/orbita-handset",
     "crates/orbita-js",
     "crates/orbita-kernel",
     "crates/orbita-mm",

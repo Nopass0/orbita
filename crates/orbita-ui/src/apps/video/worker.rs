@@ -1,7 +1,7 @@
 //! The rendering thread owns the playback clock. A job owns just the
 //! immutable movie, optional codec state and requested presentation index.
 //! Dropping the ticket on close cannot access a window or the filesystem.
-use super::{Error, Movie, Picture, Player};
+use super::{Error, Movie, Picture, Player, audio::tags::Tags};
 use crate::system::{SystemPort, ThumbnailRequest, ThumbnailTicket};
 use alloc::boxed::Box;
 use core::task::Poll;
@@ -40,6 +40,7 @@ impl Stream {
 /// Encoded, validated video input and exclusive ownership of one codec
 /// cursor. May be transferred to a worker. Contains no UI or volume handle.
 pub struct DecodeJob {
+    tags: bool,
     stream: Stream,
     movie: Movie,
     index: Option<usize>,
@@ -51,6 +52,7 @@ pub struct DecodeJob {
 /// One completed scheduling slice. The cursor returns even on a partial
 /// decode so a long seek can yield repeatedly without redoing earlier work.
 pub struct DecodeReply {
+    tags: Option<Box<Tags>>,
     stream: Stream,
     result: Result<Option<Picture>, Error>,
     revision: u64,
@@ -64,6 +66,11 @@ impl DecodeJob {
         if let (Some(super::pcm::Sound::Aac(track)), Some(first)) = (&self.movie.audio, self.audio)
         {
             super::aac::Producer::advance(&mut self.stream.aac, track, &self.movie.data, first);
+        }
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if let (Some(super::pcm::Sound::Flac(track)), Some(first)) = (&self.movie.audio, self.audio)
+        {
+            track.advance(&self.movie.data, first);
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if let (Some(super::pcm::Sound::Mp3(track)), Some(first)) = (&self.movie.audio, self.audio)
@@ -81,6 +88,7 @@ impl DecodeJob {
             Ok(None)
         };
         DecodeReply {
+            tags: self.tags.then(|| Box::new(Tags::read(&self.movie, false))),
             stream: self.stream,
             result,
             revision: self.revision,
@@ -90,6 +98,8 @@ impl DecodeJob {
 
 #[derive(Default)]
 pub(super) struct Pipeline {
+    pub(super) want_tags: bool,
+    pub(super) tags: Option<Box<Tags>>,
     stream: Stream,
     ticket: Option<Box<dyn ThumbnailTicket<DecodeReply>>>,
     pub(super) waiting: bool,
@@ -120,6 +130,10 @@ impl Player {
         if self.pipeline.sound {
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             if let Some(super::pcm::Sound::Aac(track)) = &self.movie.audio {
+                return track.request(self.position);
+            }
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            if let Some(super::pcm::Sound::Flac(track)) = &self.movie.audio {
                 return track.request(self.position);
             }
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -157,13 +171,14 @@ impl Player {
         if !missing {
             self.pipeline.waiting = priming;
             self.pipeline.revision = self.revision;
-            if audio.is_none() {
+            if audio.is_none() && !self.pipeline.want_tags {
                 return Ok(false);
             }
         } else {
             self.pipeline.waiting |= priming;
         }
         let mut request = Some(DecodeJob {
+            tags: self.pipeline.want_tags,
             stream: core::mem::take(&mut self.pipeline.stream),
             movie: self.movie.clone(),
             index: missing.then_some(index),
@@ -196,6 +211,11 @@ impl Player {
 
     fn accept(&mut self, response: Option<DecodeReply>) -> Result<(), Error> {
         let reply = response.ok_or(Error::Frame)?;
+        // A seek within this file cannot invalidate its embedded tags.
+        if let Some(tags) = reply.tags {
+            self.pipeline.want_tags = false;
+            self.pipeline.tags = Some(tags);
+        }
         // A drag can supersede a pending seek. Retain the reference pictures,
         // but do not present a stale result or abort a newer valid seek.
         if reply.revision == self.revision {
@@ -241,6 +261,7 @@ mod tests {
         let movie = Movie::parse(Cow::Borrowed(super::super::avi::DEMO)).unwrap();
         let mut p = Player::new(movie);
         let job = DecodeJob {
+            tags: false,
             stream: Stream::default(),
             movie: p.movie.clone(),
             index: Some(0),

@@ -279,3 +279,29 @@ fn compat_diagnostics_only_report_guest_instruction_or_syscall_number() {
     );
     assert_eq!(Error::Limit.diagnostic(true), Error::Limit.describe(true));
 }
+
+#[test]
+fn reviewed_image_and_input_are_shared_only_as_immutable_bytes_between_runs() {
+    let review = Task::new("hello", LINUX.to_vec(), &[])
+        .unwrap()
+        .with_stdin(b"data".to_vec())
+        .unwrap();
+    let job = review.with_arguments(&[String::from(" > data")]).unwrap();
+    assert!(Arc::ptr_eq(&review.source, &job.source));
+    assert!(Arc::ptr_eq(
+        review.stdin.as_ref().unwrap(),
+        job.stdin.as_ref().unwrap()
+    ));
+    assert_eq!(job.name(), "hello");
+    assert_eq!(job.run().unwrap().stdout, "Hello from Linux > data\n");
+    assert!(matches!(
+        review.with_arguments(&[String::from("a").repeat(513)]),
+        Err(Error::Arguments)
+    ));
+    let retry = review.with_arguments(&[]).unwrap();
+    retry.cancellation().cancel();
+    assert_eq!(retry.run(), Err(Error::Cancelled));
+    assert_eq!(review.clone().run().unwrap().stdout, "Hello from Linux\n");
+    review.cancellation().cancel();
+    assert!(matches!(review.with_arguments(&[]), Err(Error::Cancelled)));
+}

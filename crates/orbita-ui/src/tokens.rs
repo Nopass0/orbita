@@ -249,7 +249,16 @@ impl AccentChoice {
         if let Self::Spectrum { hue, saturation } = self {
             return (hue.min(360), saturation.min(100));
         }
-        let Color { r,g,b,.. } = self.swatch(theme);
+        Self::components(self.swatch(theme))
+    }
+
+    pub(crate) fn from_wallpaper(color: Color) -> Self {
+        let (hue, saturation) = Self::components(color);
+        Self::Spectrum { hue, saturation }
+    }
+
+    fn components(color: Color) -> (u16, u8) {
+        let Color { r,g,b,.. } = color;
         let m = r.max(g).max(b);
         let d = m - r.min(g).min(b);
         if d <= 0.0001 { return (0,0); }

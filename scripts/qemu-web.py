@@ -36,6 +36,9 @@ SOURCES = {
 }
 
 
+CARD_COLORS = ("115d82", "135876", "0d6977", "16666b", "1c6d62", "1b7357")
+
+
 FRAMEWORKS = {
     "react": "react-19.3.1/react.client.mjs",
     "vue": "vue-3.5.48/vue.runtime.esm-browser.prod.js",
@@ -46,13 +49,46 @@ def route_event(step):
     return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
 
 
-def prepare(server, post, app=None, pictures=False, motion=False):
+def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False):
     server.seen = []
     server.sources = dict(SOURCES)
     server.posts = {}
     server.app = app
     server.pictures = pictures
     server.motion = motion
+    server.suggestions = suggestions or layers
+    server.layers = layers
+    server.persistent = persistent
+    server.channels = []
+    if layers or persistent:
+        server.sources = {
+            "/breakwater": ("text/html; charset=utf-8", (TEST_SITE / "persistent.html").read_bytes()),
+            **{
+                f"/cards/{i}.css": ("text/css", f"#stop{i}{{background:#{color}}}".encode())
+                for i, color in enumerate(CARD_COLORS, 1)
+            },
+        }
+        if persistent:
+            return
+    if layers:
+        server.final = "/harbor"
+        server.sources = {
+            **server.sources,
+            "/harbor": ("text/html; charset=utf-8", (TEST_SITE / "layers.html").read_bytes()),
+            "/forecast-view/1": ("text/plain", b"ack"),
+            "/forecast-view/2": ("text/plain", b"ack"),
+            "/scrolled": ("text/plain", b"ack"),
+            "/chosen": ("text/plain", b"ack"),
+        }
+        return
+    if suggestions:
+        server.final = "/harbor"
+        server.sources = {
+            "/harbor": ("text/html; charset=utf-8",
+                        b'<title>Harbor forecast</title><style>h1 {background:#107171;color:white;padding:32px}</style>'
+                        b'<h1>Harbor forecast</h1><p>East pier, 8 knots.</p>'),
+        }
+        return
     if motion:
         server.final = "/pier"
         server.sources = {
@@ -145,6 +181,15 @@ class Site(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class LayerSite(Site):
+    protocol_version = "HTTP/1.1"
+
+    def serve(self):
+        if self.path.startswith("/cards/"):
+            self.server.channels.append((self.path, self.client_address, self.headers.get("Connection")))
+        super().serve()
+
+
 def wait_for(server, path, serial, timeout=100):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
@@ -157,25 +202,34 @@ def wait_for(server, path, serial, timeout=100):
     raise TimeoutError(f"missing {path}, actual requests {server.seen!r}")
 
 
-def button_center(screen, rgb):
+def button_center(screen, rgb, *, covered=False):
     """Find a flat interior in the rendered author color, independent of window position."""
     width, height, pixels = screen
     red, green, blue = rgb
     lines = []
     for y in range(0, height, 2):
         start = None
+        end = count = 0
         for x in range(0, width, 3):
             k = (y * width + x) * 3
             if (abs(pixels[k] - red) < 6 and abs(pixels[k + 1] - green) < 6
                     and abs(pixels[k + 2] - blue) < 6):
                 if start is None:
                     start = x
-            else:
+                end = x
+                count += 1
+            elif not covered:
                 if start is not None and x - start > 92:
                     lines.append(((start + x) // 2, y))
                 start = None
+        # The cursor and changing label can interrupt an otherwise solid
+        # horizontal run. Compare the bounds of the whole button instead.
+        if covered and count >= 24 and end - start >= 92:
+            lines.append(((start + end) // 2, y))
     if len(lines) < 4:
         raise RuntimeError(f"styled button not rendered in {rgb}")
+    if covered:
+        return sorted(x for x, _ in lines)[len(lines) // 2], (lines[0][1] + lines[-1][1]) // 2
     return tuple(sum(v) // len(v) for v in zip(*lines))
 
 
@@ -191,6 +245,39 @@ def require_area(screen, rgb, minimum):
                 if count >= minimum:
                     return
     raise RuntimeError(f"only {count} pixels of {rgb} in rendered page, expected {minimum}")
+
+
+def check_connections(qmp, server, key, command, capture, serial, base):
+    """Fetch two copies in different tabs. Each copy uses its own persistent transports."""
+    peers = set()
+    expected = sorted(path for path in server.sources if path.startswith("/cards/"))
+    for index in range(2):
+        key("ctrl", "t" if index else "l")
+        gui["wait_for_gui_cycles"](serial, 3)
+        start = len(server.channels)
+        command(base + "/breakwater")
+        until = time.monotonic() + 100
+        while len(server.channels) - start < len(expected) and time.monotonic() < until:
+            time.sleep(0.2)
+        channels = server.channels[start:]
+        ports = {addr for _, addr, _ in channels}
+        if sorted(path for path, _, _ in channels) != expected or not 1 <= len(ports) <= 2:
+            raise RuntimeError(f"assets did not reuse two bounded connections {channels!r}")
+        if any(header != "keep-alive" for _, _, header in channels) or peers & ports:
+            raise RuntimeError(f"invalid document boundary {peers!r}, {channels!r}")
+        peers.update(ports)
+        gui["wait_for_gui_cycles"](serial, 6)
+        screen = capture(f"cards-{index}")
+        for color in CARD_COLORS[:4]:
+            require_area(screen, tuple(bytes.fromhex(color)), 2400)
+        print(f"document {index + 1} fetched six stylesheets on {len(ports)} TCP connections")
+    key("ctrl", "w")
+    gui["wait_for_gui_cycles"](serial, 3)
+    require_area(capture("previous-tab"), tuple(bytes.fromhex(CARD_COLORS[0])), 2400)
+    if server.seen.count("/breakwater") != 2 or len(server.channels) != 2 * len(expected):
+        raise RuntimeError("closing a tab repeated an earlier request")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest rebooted")
 
 
 def exercise(qmp, out, root, server, verifier):
@@ -213,6 +300,73 @@ def exercise(qmp, out, root, server, verifier):
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if server.persistent:
+        check_connections(qmp, server, key, command, capture, serial, base)
+        return
+    if server.suggestions:
+        path = server.final
+        url = (base + path).encode()
+        command(url.decode())
+        wait_for(server, path, serial)
+        first_requests = [path]
+        if server.layers:
+            wait_for(server, "/forecast-view/1", serial)
+            first_requests.append("/forecast-view/1")
+        persisted(".orbita-visited", url)
+        require_area(capture("harbor"), (16, 113, 113), 6400)
+        key("ctrl", "d")
+        persisted(".orbita-bookmarks", url)
+        key("ctrl", "t")
+        gui["wait_for_gui_cycles"](serial, 3)
+        for letter in ("slash", "h", "a", "r"):
+            key(letter)
+        capture("choices")
+        if server.seen != first_requests:
+            raise RuntimeError(f"unexpected request while typing {server.seen!r}")
+        key("down")
+        capture("highlight")
+        # An uncompleted /har would be treated as an absolute local path.
+        # Only selecting the real shortcut can issue another GET /harbor.
+        key("ret")
+        until = time.monotonic() + 30
+        while len(server.seen) <= len(first_requests) and time.monotonic() < until:
+            time.sleep(0.20)
+        expected = first_requests + [path]
+        if server.layers:
+            wait_for(server, "/forecast-view/2", serial)
+            expected.append("/forecast-view/2")
+        if server.seen != expected:
+            raise RuntimeError(f"selection did not restore saved address {server.seen!r}")
+        gui["wait_for_gui_cycles"](serial, 3)
+        reopened = capture("reopened")
+        require_area(reopened, (16, 113, 113), 6400)
+        if server.layers:
+            # An actual text input is underneath this button and a transparent
+            # ornament is above. Only one of the three may consume the tap.
+            before = button_center(reopened, (156, 57, 95), covered=True)
+            old_heading = button_center(reopened, (25, 60, 101))
+            touch(qmp, *before)
+            wait_for(server, "/scrolled", serial)
+            gui["wait_for_gui_cycles"](serial, 3)
+            scrolled = capture("scrolled")
+            after = button_center(scrolled, (80, 59, 158), covered=True)
+            new_heading = button_center(scrolled, (25, 60, 101))
+            if max(abs(a - b) for a, b in zip(before, after)) > 3 or old_heading[1] - new_heading[1] < 136:
+                raise RuntimeError(f"wrong fixed or sticky position {before}, {after}, {old_heading}, {new_heading}")
+            touch(qmp, *after)
+            wait_for(server, "/chosen", serial)
+            capture("chosen")
+            key("ctrl", "d")
+            # The first bookmark survives the second tab's pushState.
+            persisted(".orbita-bookmarks", url + b"\n" + (base + "/later").encode())
+            if server.seen != expected + ["/scrolled", "/chosen"]:
+                raise RuntimeError(f"wrong request set {server.seen!r}")
+            print("verified Web Storage isolation, JS geometry, fixed and sticky painting, layered taps, pushState and saved URL")
+            check_connections(qmp, server, key, command, capture, serial, base)
+        if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+            raise RuntimeError("guest rebooted")
+        print("verified local history, bookmark, new tab and chosen address, two exact navigations")
+        return
     command(base + "/")
     if server.motion:
         # The SRI-checked script confirms a 220 px layout. The badge starts
@@ -287,9 +441,13 @@ def main():
     scenario.add_argument("--post", action="store_true", help="check JSON POST, a form POST and 303")
     scenario.add_argument("--pictures", action="store_true", help="check responsive and inline SVG")
     scenario.add_argument("--motion", action="store_true", help="check keyframes and DOM observers")
+    scenario.add_argument("--suggestions", action="store_true", help="check local URL completion and a saved shortcut")
+    scenario.add_argument("--layers", action="store_true", help="check local URL completion with fixed and sticky layers")
+    scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
     args = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
-        prepare(server, args.post, args.app, args.pictures, args.motion)
+    handler = LayerSite if args.layers or args.persistent else Site
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:

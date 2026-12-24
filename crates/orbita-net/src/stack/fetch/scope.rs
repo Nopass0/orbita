@@ -7,12 +7,22 @@ use orbita_web::CorsOrigin;
 pub(super) enum Scope {
     Navigation,
     SameOrigin,
+    // Opt in explicitly. This key comes only from the native document's
+    // resource queue and is never supplied by JS or a response header.
+    Asset(u64),
     Anonymous(CorsOrigin),
 }
 
 pub(super) const DENIED: &str = "Доступ к внешнему ресурсу HTTPS запрещён";
 
 impl Scope {
+    pub(super) fn group(&self) -> Option<u64> {
+        match self {
+            Self::Asset(n) if *n != 0 => Some(*n),
+            _ => None,
+        }
+    }
+
     pub(super) fn cors(&self) -> Option<&CorsOrigin> {
         if let Self::Anonymous(origin) = self {
             Some(origin)

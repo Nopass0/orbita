@@ -36,6 +36,9 @@ pub(crate) struct Icons {
 // This table is also the allow-list for the declarative shell layout.
 macro_rules! tiles {
     ($($name:literal),+ $(,)?) => {
+        const GLASS: &[&[u8]] = &[$(
+            include_bytes!(concat!("../../../../assets/icons/tide/ui/glass/", $name, ".png")),
+        )+];
         const TILES: &[(&str, &[u8], &[u8])] = &[$((
             $name,
             include_bytes!(concat!("../../../../assets/icons/tide/ui/", $name, ".png")),
@@ -137,10 +140,19 @@ pub(crate) fn prepare(ui: &mut Ui, mode: crate::tokens::ThemeMode, radius: f32) 
 
 fn prepare_etched(icons: &mut Icons) {
     if icons.etched.is_empty() {
-        icons.etched.extend(icons.dark.iter().map(|tile| {
-            tile.as_ref().map(|(key, bitmap)| (key ^ 0x16e1_5125, Arc::new(bitmap.etched())))
-        }));
+        // Keep transparent sublayers from the authored drawing. A luminance
+        // conversion loses the holes in the dial, keys and overlapping petals.
+        icons.etched.extend(GLASS.iter().map(|raw| decode(raw)));
     }
+}
+
+/// Reduce transmission over bright scenery. A continuous response avoids
+/// toggling between two palettes while the dock moves or a sheet slides.
+fn veil(average: f32, depth: f32, night: f32) -> [f32; 2] {
+    let w = ((average - 92.) / 150.).clamp(0., 1.);
+    let w = w * w * (3. - 2. * w);
+    [0.96 - depth * (0.88 - 0.075 * night - 0.24 * w),
+     0.98 - depth * (0.81 - 0.08 * night - 0.18 * w)]
 }
 
 /// Use one of the installed tiles in the material selector. No duplicate
@@ -183,9 +195,23 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
     let accent = ui.theme.accent.mix(crate::Color::rgb_hex(0x091229), 0.15 + k * 0.40);
     let first = a.mix(c, k).with_alpha(1. - depth * (0.028 + 0.105 * k));
     let last = b.mix(d, k).with_alpha(1. - depth * (0.011 + 0.073 * k));
-    let accent = accent.with_alpha(1. - 0.38 * depth);
-    let top = pool.mix(pearl, depth * 0.97).with_alpha(0.91 - depth * (0.88 - 0.035 * k)).mix(accent, tint);
-    let bottom = pool.with_alpha(0.96 - depth * (0.84 - 0.06 * k)).mix(accent, tint);
+    let mut pool = pool;
+    let average = if clear > 0. && depth > 0. {
+        ui.p.frame().bitmap_background.as_ref().map_or(192. - k * 128., |bitmap| {
+            let light = f32::from(bitmap.label_luma(ui.screen(), r).0);
+            // Pass the local hue through the shade on bright wallpaper.
+            // This keeps light blue or green fields from going flat grey.
+            let sample = bitmap.cover_color(ui.screen(), r.center());
+            pool = pool.mix(sample.mix(crate::Color::BLACK, 0.48), (light / 310.) * (1. - k * 0.61));
+            light
+        })
+    } else { 0. };
+    let [face, foot] = veil(average, depth, k);
+    let pearl = pool.mix(pearl, depth * (0.82 - (average / 255.) * 0.62));
+    let accent_top = accent.mix(ui.theme.accent, 0.32).with_alpha(1. - 0.50 * depth);
+    let accent_bottom = accent.mix(pool, 0.32).with_alpha(1. - 0.29 * depth);
+    let top = pearl.with_alpha(face).mix(accent_top, tint);
+    let bottom = pool.with_alpha(foot).mix(accent_bottom, tint);
     let top = first.mix(top, clear);
     let bottom = last.mix(bottom, clear);
     ui.p.lens(r, radius, [top, bottom], depth);
@@ -327,14 +353,33 @@ mod tests {
         let mut tiles = Icons::default();
         tiles.restore(crate::system::DemoSystem::boxed().as_mut());
         let mut ids = Vec::new();
+        prepare_etched(&mut tiles);
         assert_eq!(tiles.stock.len(), tiles.dark.len());
-        for tile in tiles.stock.iter().chain(&tiles.dark) {
+        assert_eq!(tiles.etched.len(), tiles.dark.len());
+        for tile in tiles.stock.iter().chain(&tiles.dark).chain(&tiles.etched) {
             let (id, bitmap) = tile.as_ref().unwrap();
             assert!(bitmap.dimensions() == (128, 128) && !ids.contains(id));
             ids.push(*id);
         }
         for kind in AppKind::ALL {
             assert!(TILES.iter().any(|(name, ..)| *name == key(kind)));
+        }
+    }
+
+    #[test]
+    fn symbols_keep_contrast_on_bright_backdrops_and_respect_glass_strength() {
+        for tone in [0., 0.4, 1.] {
+            let mut last = veil(0., 1., tone);
+            for luma in 0..=255 {
+                let v = veil(luma as f32, 1., tone);
+                for i in 0..2 {
+                    assert!(v[i] >= last[i] && v[i]-last[i] < 0.005);
+                    assert!(v[i] > 0. && v[i] < 0.56);
+                }
+                last = v;
+            }
+            assert!(last[0] > 0.31);
+            assert!(veil(255., 0., tone)[0] > 0.90);
         }
     }
 

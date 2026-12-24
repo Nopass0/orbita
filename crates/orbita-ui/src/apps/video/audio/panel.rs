@@ -6,8 +6,7 @@ use crate::{
     anim::Ease,
     color::Color,
     geom::Rect,
-    gfx::Paint,
-    icons::Icon,
+    gfx::{Paint, Shadow},
     tokens::{TextStyle, text},
     ui::{Ui, id2},
 };
@@ -69,7 +68,7 @@ impl Player {
         ui: &mut Ui,
         scope: u64,
         body: Rect,
-        native: Option<(&str, &Bar)>,
+        native: Option<(&str, &Bar, &mut Option<(Color, Color)>)>,
     ) {
         let Some(info) = self.movie.audio_only else {
             return;
@@ -78,16 +77,30 @@ impl Player {
         let d = ui.views.video;
         let surface = d.surface.color(t);
         let tint = d.tint;
-        let accent = t.accent.mix(t.amb_indigo, 0.24).with_alpha(1.);
-        let shade = t.amb_cyan.mix(t.accent, 0.28).with_alpha(1.);
+        let mut accent = t.accent.mix(t.amb_indigo, 0.24).with_alpha(1.);
+        let mut shade = t.amb_cyan.mix(t.accent, 0.28).with_alpha(1.);
+        if d.artwork
+            && d.palette
+            && let Some([sky, base]) = self.pipeline.tags.as_ref().and_then(|tags| tags.palette)
+        {
+            let k = if ui.look.animations {
+                ui.anim(id2(scope, 0x1391), 1., 0.30, Ease::Out)
+            } else {
+                1.
+            };
+            shade = shade.mix(sky, 0.88 * k);
+            accent = accent.mix(base, 0.86 * k);
+        }
+        let top = surface.mix(shade, tint * 0.65);
+        let bottom = surface.mix(t.amb_rose.with_alpha(1.), tint * 0.48);
         ui.p.rect(
             body,
             0.,
             Paint::Linear {
-                angle: 146.,
-                c0: surface.mix(shade, tint * 0.65),
+                angle: if ui.touch { 180. } else { 146. },
+                c0: top,
                 c1: surface.mix(accent, tint),
-                c2: surface.mix(t.amb_rose.with_alpha(1.), tint * 0.48),
+                c2: bottom,
                 mid: 0.52,
             },
         );
@@ -95,7 +108,7 @@ impl Player {
             ui.anims.mark_active();
         }
 
-        let Some((name, bar)) = native else {
+        let Some((name, bar, edges)) = native else {
             // The browser owns its own timeline and controls below this row.
             let h = body.h - ui.views.browser.media_height - 9.;
             if h < 12. || body.w < 76. {
@@ -108,69 +121,204 @@ impl Player {
             return;
         };
 
+        let safe = |c: Color| {
+            let max = c.r.max(c.g).max(c.b).max(0.39);
+            c.mix(Color::BLACK, 1. - 0.39 / max).with_alpha(1.)
+        };
+        *edges = Some((safe(top), safe(bottom)));
         let band = bar.recording_area(body);
-        if band.h < 27. {
+        if band.h < 27. || band.w < 40. {
             return;
         }
-        let center = band.center();
-        let width = band.w.min(d.audio_width);
-        let title_style = TextStyle {
-            size: (width * 0.071).clamp(17., 32.),
-            line: 39.,
-            tracking: -0.6,
-            ..text::TITLE_LG
+        let details = self.pipeline.tags.as_deref();
+        let cover = details.and_then(|m| m.cover.as_ref()).filter(|_| d.artwork);
+        let tags = details.filter(|_| d.metadata);
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        let title = tags.map_or(stem, |m| m.name(stem));
+        let byline = tags
+            .map(|m| match (m.artist.is_empty(), m.album.is_empty()) {
+                (false, false) if m.artist != m.album => format!("{}  ·  {}", m.artist, m.album),
+                (false, _) => m.artist.clone(),
+                _ => m.album.clone(),
+            })
+            .unwrap_or_default();
+        let horizontal = band.w >= 430. && band.w > band.h * 1.55 && band.h >= 90.;
+        let with_art = cover.is_some() && band.h >= if horizontal { 90. } else { 207. };
+        let has_credit = !byline.is_empty() && band.h >= 66.;
+        let has_format = band.h >= if has_credit { 94. } else { 67. };
+        let gap = (band.w * 0.063).clamp(11., 36.);
+        let available = band.w.min(d.audio_width);
+        let line_h = if band.h >= 86. { 39. } else { 27. };
+        let lines = line_h + if has_credit { 26. } else { 0. } + if has_format { 25. } else { 0. };
+        let (panel, labels) = if horizontal && with_art {
+            let side = (band.w * 0.42).min(band.h - 6.).min(d.cover_size);
+            let width = (band.w - side - gap)
+                .min(available)
+                .min((side * 1.36).max(218.));
+            let group = band.center_box(side + gap + width, side);
+            (group.split_left(side).0, group.split_right(width).1)
+        } else {
+            let h = (band.h - lines - gap).max(0.);
+            let (w, h) = if with_art {
+                let side = available.min(d.cover_size).min(h);
+                (side, side)
+            } else if d.waveform && h >= 46. {
+                (available, h.min(available * 0.57).min(222.))
+            } else {
+                (0., 0.)
+            };
+            let width = if with_art {
+                w.max(available.min(296.)).min(available)
+            } else {
+                available
+            };
+            let space = if h > 0. { gap.min(24.) } else { 0. };
+            let group = band.center_box(width, h + space + lines);
+            let panel = group.split_top(h).0.center_box(w, h);
+            (panel, group.split_bottom(lines).1)
         };
-        let name = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        let title = ui.p.ellipsize(&title_style, name, width);
-        let title_h = title_style.line.min(band.h);
-        let details_h = if band.h >= 94. { 26. } else { 0. };
-        let gap = (band.h * 0.06).clamp(3., 25.);
-        let wave_h = if d.waveform {
-            (band.h - title_h - details_h - gap * 2.).clamp(0., 174.)
+        let active = if ui.look.animations {
+            ui.anim(
+                id2(scope, 0x1390),
+                if self.playing && !self.suspended {
+                    1.
+                } else {
+                    0.
+                },
+                0.30,
+                Ease::Out,
+            )
+        } else {
+            1.
+        };
+        if panel.h > 0. {
+            let amount = if with_art { 0.935 + 0.065 * active } else { 1. };
+            let card = panel.center_box(panel.w * amount, panel.h * amount);
+            let rad = if with_art {
+                (card.h * 0.075).min(d.radius + 4.)
+            } else {
+                (card.h * 0.34).min(d.radius + 8.)
+            };
+            if let Some(art) = cover.filter(|_| with_art) {
+                let opacity = if ui.look.animations {
+                    ui.anim(id2(scope, 0x1392), 1., 0.21, Ease::Out)
+                } else {
+                    1.
+                };
+                ui.p.push_opacity(opacity);
+                ui.p.shadow(
+                    card,
+                    rad,
+                    Shadow::new(0., 8. + active * 5., 30., -6., Color::BLACK.fade(0.28)),
+                );
+                ui.p.bitmap_card(card, rad, t.surface_sunken, || Some(art.clone()));
+                ui.p.stroke_rect(card, rad, 1., Color::WHITE.fade(0.22));
+                ui.p.pop_opacity();
+            } else {
+                // Even without artwork this area remains a live view of
+                // the recording. Silence always renders a quiet baseline.
+                ui.p.rect(
+                    card,
+                    rad,
+                    Paint::Radial {
+                        cx: 0.19,
+                        cy: 0.03,
+                        rx: 0.94,
+                        ry: 1.38,
+                        c0: shade.fade(tint * 0.70),
+                        c1: accent.fade(tint * 0.40),
+                        c2: t.amb_rose.fade(tint * 0.28),
+                        mid: 0.58,
+                        end: 1.,
+                    },
+                );
+                if d.glass {
+                    ui.p.fresh_lenses();
+                    ui.lens(card, rad, t.surface_raised.fade(0.23));
+                } else {
+                    ui.p.stroke_rect(card, rad, 1., t.ink.fade(0.12));
+                }
+                let graph = card.inset_xy((card.w * 0.07).min(32.), (card.h * 0.18).min(33.));
+                self.waveform(ui, scope, graph, t.ink);
+            }
+        }
+
+        // Split landscape keeps its waveform below the text. Portrait
+        // uses a small meter beside the label, away from the artwork.
+        let under = with_art && horizontal && d.waveform && labels.h >= lines + 64.;
+        let meter = with_art && d.waveform && !under && labels.w >= 230.;
+        let meter_w = if meter {
+            (labels.w * 0.23).min(78.)
         } else {
             0.
         };
-        let wave_h = if wave_h >= 46. { wave_h } else { 0. };
-        let total = title_h + details_h + wave_h + if wave_h > 0. { gap } else { 0. };
-        let block = Rect::new(center.x - width / 2., center.y - total / 2., width, total);
-        let (panel, remainder) = block.split_top(wave_h);
-        if wave_h > 0. {
-            let radius = (wave_h * 0.38).min(d.radius + 5.);
-            let fill = t.surface_raised.fade(0.34);
-            if d.glass {
-                ui.p.fresh_lenses();
-                ui.lens(panel, radius, fill);
-            } else {
-                ui.p.rect(panel, radius, Paint::Solid(fill));
-            }
-            let graph = panel.inset_xy((width * 0.06).min(27.), (wave_h * 0.14).min(17.));
-            self.waveform(ui, scope, graph, t.ink);
+        let row_h = if under {
+            (labels.h - lines - 16.).clamp(38., 78.)
+        } else {
+            0.
+        };
+        let group = labels.center_box(labels.w, lines + if under { row_h + 16. } else { 0. });
+        let row = group.split_top(lines).0;
+        let align = if with_art { 0. } else { 0.5 };
+        let words = row
+            .split_left((row.w - meter_w - if meter { 12. } else { 0. }).max(18.))
+            .0;
+        let style = TextStyle {
+            size: (labels.w * 0.076).clamp(17., if line_h < 30. { 21. } else { 31. }),
+            line: line_h,
+            tracking: -0.55,
+            ..text::TITLE_LG
+        };
+        let title = ui.p.ellipsize(&style, title, words.w);
+        let (heading, lower) = words.split_top(line_h);
+        ui.p.text_in(heading, &style, &title, t.ink, align);
+        if has_credit {
+            let style = TextStyle {
+                size: 17.,
+                line: 24.,
+                ..text::LABEL_MD
+            };
+            let credit = ui.p.ellipsize(&style, &byline, words.w);
+            ui.p.text_in(
+                lower.split_top(26.).0,
+                &style,
+                &credit,
+                t.ink.fade(0.83),
+                align,
+            );
         }
-        let (heading, caption) = remainder.split_bottom(details_h);
-        let label = heading.split_bottom(title_h).1;
-        ui.p.text_in(label, &title_style, &title, t.ink, 0.5);
-        if details_h > 0. {
+        if has_format {
             let description = format!(
                 "{}   ·   {} Hz   ·   {}",
                 info.container,
                 info.rate,
                 if info.channels == 1 { "Mono" } else { "Stereo" }
             );
-            let size = ui.p.measure(&text::LABEL_13, &description);
-            let icon = width >= size + 26.;
-            let line =
-                caption.center_box((size + if icon { 24. } else { 0. }).min(width), details_h);
-            let (speaker, text_area) = line.split_left(if icon { 24. } else { 0. });
-            if icon {
-                ui.icon_w(
-                    Icon::IVolume,
-                    speaker.center_box(16., 16.),
-                    t.ink_muted,
-                    1.4,
-                );
+            let caption = row.split_bottom(25.).1;
+            let details = ui.p.ellipsize(&text::LABEL_13, &description, caption.w);
+            ui.p.text_in(caption, &text::LABEL_13, &details, t.ink_muted, align);
+        }
+        if under || meter {
+            let slot = if under {
+                group.split_bottom(row_h).1
+            } else {
+                let top = if has_format {
+                    row.split_bottom(25.).0
+                } else {
+                    row
+                };
+                top.split_right(meter_w)
+                    .1
+                    .center_box(meter_w, top.h.min(41.))
+            };
+            let rad = (slot.h / 2.).min(22.);
+            if d.glass {
+                ui.p.fresh_lenses();
+                ui.lens(slot, rad, t.surface_raised.fade(0.24));
+            } else {
+                ui.p.rect(slot, rad, Paint::Solid(t.surface_raised.fade(0.50)));
             }
-            let label = ui.p.ellipsize(&text::LABEL_13, &description, text_area.w);
-            ui.p.text_in(text_area, &text::LABEL_13, &label, t.ink_muted, 0.5);
+            self.waveform(ui, scope, slot.inset_xy(11., 5.), t.ink);
         }
     }
 }

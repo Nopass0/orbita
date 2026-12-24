@@ -1,6 +1,6 @@
 //! Same paint and input paths on a desktop or a touch screen. The decoder
 //! owns only the bytes received for this element, never a path or a URL.
-use super::resources::{Resources, Surface};
+use super::resources::{Picture, Quality, Resources, Surface};
 use crate::{
     Color,
     apps::video::Embedded,
@@ -11,9 +11,11 @@ use crate::{
     ui::{CursorKind, Ui, id2},
 };
 use alloc::format;
+use orbita_abi::appearance::Language;
 
 impl Resources {
     pub fn freeze(&mut self) {
+        self.hide_live();
         for surface in self.surfaces.values_mut() {
             if let Surface::Movie(movie) = surface {
                 movie.freeze();
@@ -39,6 +41,98 @@ impl Resources {
         let ui = &mut *cx.ui;
         let id = id2(id2(scope, 0x4d44), key as u64);
         let t = ui.theme;
+        let lang = cx.settings.language;
+        if controls
+            && let Some(q) = self.quality(key, id)
+            && let Some(choice) = ui.take_popup_result(q.owner)
+        {
+            self.select_quality(key, choice);
+            ui.anims.mark_active();
+        }
+        if let Some(playing) = self.live_poster(key) {
+            ui.p.rect(area, radius, Paint::Solid(Color::BLACK));
+            ui.push_clip(area, radius);
+            if let Some(poster) = self.posters.get_mut(&key) {
+                picture(ui, poster, area, radius, cover);
+            }
+            if playing {
+                ui.anims.mark_active();
+            }
+            if controls {
+                let hit = ui.interact(id2(id, 0x31ad), area);
+                if hit.hovered {
+                    ui.cursor = CursorKind::Hand;
+                }
+                let slot = area.center_box(area.w.min(124.), area.h.min(46.));
+                let pill = if slot.w >= 98. {
+                    slot
+                } else {
+                    slot.center_box(slot.h.min(slot.w), slot.h.min(slot.w))
+                };
+                if ui.views.browser.media_glass {
+                    ui.p.fresh_lenses();
+                    ui.lens(pill, pill.h * 0.5, Color::BLACK.fade(0.54));
+                } else {
+                    ui.p.rect(
+                        pill,
+                        pill.h * 0.5,
+                        Paint::Solid(t.surface_raised.fade(0.75)),
+                    );
+                }
+                let (symbol, label) = if pill.w >= 98. {
+                    pill.split_left(44.)
+                } else {
+                    (pill, Rect::new(0., 0., 0., 0.))
+                };
+                let icon = symbol.center_box(18., 18.);
+                if playing {
+                    ui.activity(icon, Color::WHITE);
+                } else {
+                    ui.icon(Icon::IPlay, icon, Color::WHITE);
+                }
+                if label.w > 0. {
+                    ui.p.text_in(
+                        label,
+                        &text::LABEL_MD,
+                        if playing {
+                            lang.text("Стоп", "Stop")
+                        } else {
+                            lang.text("Эфир", "Live")
+                        },
+                        Color::WHITE,
+                        0.,
+                    );
+                }
+                if hit.clicked {
+                    self.start_live(key, !playing);
+                    ui.anims.mark_active();
+                }
+            }
+            ui.pop_clip();
+            return;
+        }
+        let quality = self.quality(key, id);
+        if let Some(poster) = self.posters.get_mut(&key)
+            && self
+                .surfaces
+                .get(&key)
+                .is_none_or(|s| matches!(s,Surface::Movie(m) if m.shows_poster()))
+        {
+            ui.p.rect(area, radius, Paint::Solid(Color::BLACK));
+            ui.push_clip(area, radius);
+            picture(ui, poster, area, radius, cover);
+            if let Some(Surface::Movie(movie)) = self.surfaces.get_mut(&key) {
+                movie.freeze();
+                movie.set_loop(looping);
+                if controls {
+                    if let Some((q, slot)) = transport(ui, id, area, movie, quality, lang) {
+                        self.quality_menu(ui, key, q, slot, lang);
+                    }
+                }
+            }
+            ui.pop_clip();
+            return;
+        }
         let Some(surface) = self.surfaces.get_mut(&key) else {
             ui.p.rect(area, radius, Paint::Solid(t.surface_sunken));
             let size = 26f32.min(area.w).min(area.h);
@@ -51,24 +145,16 @@ impl Resources {
             return;
         };
         match surface {
-            Surface::Picture(photo) => {
-                let (w, h) = photo.dimensions();
-                let r = if cover {
-                    area
-                } else {
-                    let scale = (area.w / w as f32).min(area.h / h as f32);
-                    area.center_box(w as f32 * scale, h as f32 * scale)
-                };
-                let picture = photo.frame(ui);
-                ui.p.bitmap_card(r, radius, t.surface_raised, || Some(picture));
-            }
+            Surface::Picture(photo) => picture(ui, photo, area, radius, cover),
             Surface::Movie(clip) => {
                 clip.set_loop(looping);
                 ui.p.rect(area, radius, Paint::Solid(Color::BLACK));
                 ui.push_clip(area, radius);
                 if clip.draw_attached(cx, id, area) {
                     if controls {
-                        transport(cx.ui, id, area, clip);
+                        if let Some((q, slot)) = transport(cx.ui, id, area, clip, quality, lang) {
+                            self.quality_menu(cx.ui, key, q, slot, lang);
+                        }
                     } else if clip.playing() {
                         cx.ui.anims.mark_active();
                     }
@@ -82,9 +168,29 @@ impl Resources {
     }
 }
 
+fn picture(ui: &mut Ui, photo: &mut Picture, area: Rect, radius: f32, cover: bool) {
+    let (w, h) = photo.dimensions();
+    let r = if cover {
+        area
+    } else {
+        let scale = (area.w / w as f32).min(area.h / h as f32);
+        area.center_box(w as f32 * scale, h as f32 * scale)
+    };
+    let frame = photo.frame(ui);
+    ui.p.bitmap_card(r, radius, ui.theme.surface_raised, || Some(frame));
+}
+
 // Timeline and play button share the page's gesture arbitration. A vertical
 // scroll which started on the track must neither seek nor toggle playback.
-fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
+fn transport(
+    ui: &mut Ui,
+    id: u64,
+    area: Rect,
+    movie: &mut Embedded,
+    quality: Option<Quality>,
+    lang: Language,
+) -> Option<(Quality, Rect)> {
+    let mut choose = None;
     let duration = movie.duration();
     let playing = movie.playing();
     if playing {
@@ -110,13 +216,17 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
         }
         let size = height.min(40.);
         let mut row = bar.inset_xy(3., 0.);
-        let mut widths = [size, 0., 65., size, 84.];
+        let options = quality.is_some() && d.media().any(|a| a == 5);
+        let mut widths = [size, 0., 65., size, 84., if options { 65. } else { 0. }];
+        if options && row.w < 399. {
+            widths[2] = 0.;
+        }
         if !movie.has_audio() {
             widths[3] = 0.;
             widths[4] = 0.;
         }
         // Reduce secondary controls before sacrificing a usable seek rail.
-        for optional in [4, 2, 3] {
+        for optional in [4, 2, 5, 3] {
             let occupied = d.media().map(|i| widths[i]).sum::<f32>();
             if row.w - occupied < 56. {
                 widths[optional] = 0.;
@@ -162,7 +272,7 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
                     if ui.slider(owner, track, &mut progress) {
                         movie.seek(duration * progress as f64);
                     }
-                    if movie.loading() {
+                    if movie.loading() && !movie.live() {
                         let buffered = (movie.buffered() / duration).clamp(0., 1.) as f32;
                         let width = (buffered * track.w).max(2.);
                         let line = Rect::new(track.x, slot.bottom() - 6., track.w, 2.);
@@ -174,6 +284,34 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
                         );
                     }
                 }
+                2 if movie.live() => {
+                    let hit = ui.interact(owner, slot);
+                    if hit.hovered {
+                        ui.cursor = CursorKind::Hand;
+                    }
+                    if hit.clicked {
+                        movie.seek((movie.buffered() - 0.35).max(0.));
+                        movie.play();
+                    }
+                    let edge = movie.buffered() - movie.position() < 1.;
+                    let dot = slot.split_left(15.).0.center_box(7., 7.);
+                    ui.p.rect(
+                        dot,
+                        3.5,
+                        Paint::Solid(if edge {
+                            ui.theme.danger
+                        } else {
+                            Color::WHITE.fade(0.44)
+                        }),
+                    );
+                    ui.p.text_in(
+                        slot.split_left(15.).1,
+                        &text::LABEL_SM,
+                        lang.text("Эфир", "Live"),
+                        Color::WHITE,
+                        0.,
+                    );
+                }
                 2 => {
                     let seconds = movie.position() as usize;
                     ui.p.text_in(
@@ -183,6 +321,63 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
                         Color::WHITE,
                         0.5,
                     );
+                }
+                5 => {
+                    let Some(q) = quality else { continue };
+                    let hit = ui.interact(owner, slot);
+                    let pill = slot.inset_xy(4., 6.);
+                    ui.p.rect(
+                        pill,
+                        pill.h / 2.,
+                        Paint::Solid(Color::WHITE.fade(if hit.hovered { 0.24 } else { 0.13 })),
+                    );
+                    if q.busy {
+                        ui.activity(pill.center_box(16., 16.), Color::WHITE);
+                    } else {
+                        if hit.hovered {
+                            ui.cursor = CursorKind::Hand;
+                            if q.failed {
+                                ui.show_tooltip(
+                                    lang.text(
+                                        "Смена качества не удалась",
+                                        "Could not switch quality",
+                                    ),
+                                    slot,
+                                );
+                            } else {
+                                let (w, h) = movie.size();
+                                ui.show_tooltip(
+                                    &format!(
+                                        "{} · {} × {}",
+                                        lang.text("Качество", "Quality"),
+                                        w,
+                                        h
+                                    ),
+                                    slot,
+                                );
+                            }
+                        }
+                        if hit.clicked {
+                            choose = Some((q, slot));
+                        }
+                        let label;
+                        let title = if q.automatic {
+                            lang.text("Авто", "Auto")
+                        } else if let Some(h) = q.height {
+                            label = format!("{h}p");
+                            &label
+                        } else {
+                            lang.text("Видео", "Video")
+                        };
+                        ui.p.text_in(pill, &text::LABEL_SM, title, Color::WHITE, 0.5);
+                        if q.failed {
+                            ui.p.rect(
+                                Rect::new(pill.right() - 5., pill.y, 5., 5.),
+                                2.5,
+                                Paint::Solid(ui.theme.danger),
+                            );
+                        }
+                    }
                 }
                 _ => {
                     let mut fraction = if movie.muted() {
@@ -230,4 +425,5 @@ fn transport(ui: &mut Ui, id: u64, area: Rect, movie: &mut Embedded) {
         }
         ui.anims.mark_active();
     }
+    choose
 }

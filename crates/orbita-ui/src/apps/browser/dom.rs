@@ -5,6 +5,9 @@
 use super::{MAX_DOCUMENT, Problem};
 use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
 
+mod delta;
+pub(super) use delta::Edits;
+
 pub(super) const NODES: usize = 8_192;
 const DEPTH: usize = 48;
 const ATTRS: usize = 64;

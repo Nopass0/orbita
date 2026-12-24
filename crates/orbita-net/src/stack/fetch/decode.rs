@@ -30,6 +30,7 @@ pub(super) struct Decoder {
     pub(super) encoding: Option<Coding>,
     pub(super) location: Option<String>,
     origin: Option<CorsOrigin>,
+    pub(super) reusable: bool,
     interim: u8,
     framing: Framing,
     line: Vec<u8>,
@@ -48,7 +49,8 @@ impl Decoder {
         let text = core::str::from_utf8(&self.line[..self.line.len() - 4]).map_err(|_| INVALID)?;
         let mut lines = text.split("\r\n");
         let mut status = lines.next().ok_or(INVALID)?.split_whitespace();
-        if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        let version = status.next();
+        if !matches!(version, Some("HTTP/1.0" | "HTTP/1.1")) {
             return Err(INVALID);
         }
         self.status = status
@@ -58,6 +60,7 @@ impl Decoder {
             .filter(|n| (200..600).contains(n) || matches!(n, 100 | 102 | 103))
             .ok_or(INVALID)?;
         let mut chunked = false;
+        let mut persistent = version == Some("HTTP/1.1") && self.status == 200 && self.interim==0;
         let mut allowed = false;
         let mut typed = false;
         for line in lines {
@@ -84,7 +87,14 @@ impl Decoder {
                 }
             }
             let value = value.trim();
-            if key.eq_ignore_ascii_case("Content-Length") {
+            if key.eq_ignore_ascii_case("Connection") {
+                persistent &= value.split(',').all(|v| v.trim().eq_ignore_ascii_case("keep-alive"));
+            } else if key.eq_ignore_ascii_case("Upgrade")
+                || key.eq_ignore_ascii_case("Proxy-Connection")
+                || key.eq_ignore_ascii_case("WWW-Authenticate")
+                || key.eq_ignore_ascii_case("Set-Cookie") {
+                persistent = false;
+            } else if key.eq_ignore_ascii_case("Content-Length") {
                 if self.total.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(INVALID);
                 }
@@ -137,6 +147,7 @@ impl Decoder {
         if matches!(self.status, 204 | 304) {
             self.encoding = None;
         }
+        self.reusable = persistent && (chunked || self.total.is_some()) && self.origin.is_none();
         self.framing = match (self.status, chunked, self.total) {
             (204 | 304, _, _) | (_, _, Some(0)) => Framing::Complete,
             (_, true, _) => Framing::ChunkSize,
@@ -144,6 +155,10 @@ impl Decoder {
             _ => Framing::UntilClose,
         };
         Ok(())
+    }
+
+    pub(super) fn untouched(&self) -> bool {
+        self.status == 0 && self.line.is_empty() && self.framing == Framing::Headers
     }
 
     /// Consume a bounded receive slice. Never allocate using an unchecked size.

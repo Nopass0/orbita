@@ -244,3 +244,32 @@ fn library_work_is_shared_only_before_the_first_document_flush() {
     eval(&mut realm, "library()", Mode::Script).unwrap();
     assert!(realm.remaining < SCRIPT_FUEL);
 }
+
+#[test]
+fn eight_realms_keep_independent_globals_and_release_all_wasm_reservations() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    let mut tabs = alloc::vec::Vec::new();
+    for i in 0..8 {
+        let mut page = Realm::with_pool([i + 1; SEED_BYTES], &USED).unwrap();
+        eval(
+            &mut page,
+            &alloc::format!("globalThis.i={i};"),
+            Mode::Script,
+        )
+        .unwrap();
+        assert_ne!(page.store.data().limits.reserved(), 0);
+        tabs.push(page);
+    }
+    let total = tabs
+        .iter()
+        .map(|page| page.store.data().limits.reserved())
+        .sum::<usize>();
+    assert!(total <= 48 << 20);
+    assert_eq!(USED.load(Ordering::Relaxed), total);
+    for (i, ctx) in tabs.iter_mut().enumerate().rev() {
+        assert_eq!(eval(ctx, "i", Mode::Value).unwrap(), alloc::format!("{i}"));
+    }
+    drop(tabs);
+    assert_eq!(USED.load(Ordering::Relaxed), 0);
+}

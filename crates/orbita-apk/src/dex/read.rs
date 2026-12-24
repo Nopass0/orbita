@@ -225,10 +225,19 @@ impl Program {
             return Err(Error::Framework);
         }
         let interfaces = d.word(def + 12)?;
+        let (mut has_click, mut has_change) = (false, false);
         if interfaces != 0 {
             d.data(interfaces, 4)?;
-            if d.word(interfaces)? != 1 || class(d.u16(interfaces + 4)?)? != LISTENER {
+            let count = d.word(interfaces)?;
+            if !(1..=2).contains(&count) {
                 return Err(Error::Framework);
+            }
+            for i in 0..count {
+                match class(d.u16(interfaces + 4 + 2 * i)?)? {
+                    LISTENER if !has_click => has_click = true,
+                    CHECKED_LISTENER if !has_change => has_change = true,
+                    _ => return Err(Error::Framework),
+                }
             }
         }
         if d.word(def + 28)? != 0 {
@@ -242,8 +251,8 @@ impl Program {
             string(d.word(p + 4)?)?;
             fields.push(match class(d.u16(p + 2)?)? {
                 "I" | "Z" => Field::Int,
-                TEXT | BUTTON | LAYOUT | VIEW => Field::View,
-                STRING | "Ljava/lang/CharSequence;" => Field::String,
+                TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | COMPOUND | LAYOUT | VIEW => Field::View,
+                STRING | CHAR_SEQUENCE => Field::String,
                 _ => return Err(Error::Framework),
             });
         }
@@ -297,7 +306,7 @@ impl Program {
             }
         }
         let mut targets = Vec::new();
-        let (mut init, mut create, mut click) = (None, None, None);
+        let (mut init, mut create, mut click, mut change) = (None, None, None, None);
         for (i, m) in methods.iter().enumerate() {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
@@ -318,7 +327,8 @@ impl Program {
             let special = match (name, proto.descriptor.as_str()) {
                 ("<init>", "()V") => Some(&mut init),
                 ("onCreate", BUNDLE) => Some(&mut create),
-                ("onClick", ONE_VIEW) => Some(&mut click),
+                ("onClick", ONE_VIEW) if has_click => Some(&mut click),
+                ("onCheckedChanged", ONE_CHANGE) if has_change => Some(&mut change),
                 _ => None,
             };
             if let Some(role) = special
@@ -332,6 +342,9 @@ impl Program {
                 is_static,
                 returns: !proto.descriptor.ends_with(")V"),
             });
+        }
+        if has_click != click.is_some() || has_change != change.is_some() {
+            return Err(Error::Framework);
         }
         let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
         let mut total_words = 0usize;
@@ -377,6 +390,7 @@ impl Program {
             init: init.ok_or(Bad)?,
             create: create.ok_or(Error::Launcher)?,
             click,
+            change,
         })
     }
 }

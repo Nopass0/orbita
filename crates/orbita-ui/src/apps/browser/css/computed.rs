@@ -53,8 +53,20 @@ impl Default for Ink {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Placement {
+    #[default]
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    Sticky,
+}
+
 #[derive(Default, Clone, Copy, PartialEq)]
 pub(crate) struct Decoration {
+    pub position: Placement,
+    pub z: Option<i32>,
     pub fill: Option<Paint>,
     pub border: Option<Color>,
     pub border_visible: bool,
@@ -513,10 +525,53 @@ impl Computed {
                 }
             }
             "position" => {
-                s.position = if matches!(raw, "absolute" | "fixed") {
+                d.position = match raw {
+                    "static" | "initial" | "unset" => Placement::Static,
+                    "relative" => Placement::Relative,
+                    "absolute" => Placement::Absolute,
+                    "sticky" | "-webkit-sticky" => Placement::Sticky,
+                    "fixed" => Placement::Fixed,
+                    _ => return,
+                };
+                s.position = if matches!(d.position, Placement::Absolute | Placement::Fixed) {
                     Position::Absolute
                 } else {
                     Position::Relative
+                };
+            }
+            "z-index" if matches!(raw, "auto" | "unset" | "initial") => d.z = None,
+            "z-index" => {
+                if let Ok(index) = raw.parse::<i32>() {
+                    d.z = Some(index);
+                }
+            }
+            "inset-block-start" => set!(s.inset.top, u.inset(raw)),
+            "inset-block-end" => set!(s.inset.bottom, u.inset(raw)),
+            "inset-inline-start" => set!(s.inset.left, u.inset(raw)),
+            "inset-inline-end" => set!(s.inset.right, u.inset(raw)),
+            "inset-inline" | "inset-block" => {
+                let mut values = words(raw);
+                let Some(first) = values.next().and_then(|v| u.inset(v)) else {
+                    return;
+                };
+                let last = match values.next() {
+                    Some(v) => {
+                        if let Some(n) = u.inset(v) {
+                            n
+                        } else {
+                            return;
+                        }
+                    }
+                    None => first,
+                };
+                if values.next().is_none() {
+                    if key == "inset-inline" {
+                        s.inset.left = first;
+                        s.inset.right = last;
+                    } else {
+                        s.inset.top = first;
+                        s.inset.bottom = last;
+                    }
                 }
             }
             "inset" => set!(s.inset, edges(raw, |v| u.inset(v))),

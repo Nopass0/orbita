@@ -1,4 +1,4 @@
-//! Shared AAC, MPEG Layer III and Opus PCM packet cache. Producers publish a whole
+//! Shared AAC, MPEG Layer III, FLAC and Opus PCM packet cache. Producers publish a whole
 //! immutable packet and tag it atomically. The audio thread only tries a
 //! lock when crossing a packet boundary. It never waits for the producer.
 use alloc::{sync::Arc, vec::Vec};
@@ -17,8 +17,14 @@ struct Slot {
 pub(super) struct Ring(Vec<Slot>);
 impl Ring {
     pub(super) fn new() -> Self {
+        Self::bounded(1024)
+    }
+
+    /// Keep decoded blocks below 2 MiB even for 16K-sample FLAC frames.
+    pub(super) fn bounded(block: usize) -> Self {
+        let count = (524_288 / block.max(1).next_power_of_two()).clamp(16, SLOTS);
         Self(
-            (0..SLOTS)
+            (0..count)
                 .map(|_| Slot {
                     id: AtomicUsize::new(usize::MAX),
                     samples: Mutex::new(None),
@@ -26,6 +32,10 @@ impl Ring {
                 .collect(),
         )
     }
+    pub(super) fn capacity(&self) -> usize {
+        self.0.len()
+    }
+
     /// At least an eighth of a second before starting. Keep up to
     /// three quarters of a second ahead in fixed-size packet formats.
     pub(super) fn request(
@@ -55,10 +65,13 @@ impl Ring {
     }
 
     pub(super) fn ready(&self, id: usize) -> bool {
-        self.0[id % SLOTS].id.load(Ordering::Acquire) == id
+        self.0[id & (self.capacity() - 1)]
+            .id
+            .load(Ordering::Acquire)
+            == id
     }
     pub(super) fn publish(&self, id: usize, samples: Block) {
-        let slot = &self.0[id % SLOTS];
+        let slot = &self.0[id & (self.capacity() - 1)];
         let mut data = slot.samples.lock();
         let old = data.replace(samples);
         slot.id.store(id, Ordering::Release);
@@ -66,7 +79,7 @@ impl Ring {
         drop(old);
     }
     pub(super) fn read(&self, id: usize) -> Option<Block> {
-        let slot = &self.0[id % SLOTS];
+        let slot = &self.0[id & (self.capacity() - 1)];
         let data = slot.samples.try_lock()?;
         if !self.ready(id) {
             return None;
@@ -132,6 +145,75 @@ impl Reader {
             data[i + 1]
         } else {
             self.slots.read(id + 1).map_or(a, |next| next[0])
+        };
+        [a, b]
+    }
+}
+
+/// A prevalidated stream of variable-duration PCM packets. A track
+/// supplies its compressed stream's offsets without copying the index.
+pub(super) trait PacketTrack {
+    fn ring(&self) -> &Ring;
+    fn end(&self) -> usize;
+    fn packet(&self, offset: usize) -> (usize, usize);
+    fn offset(&self, frame: usize) -> Option<usize> {
+        Some(frame)
+    }
+}
+
+pub(super) struct Variable<T> {
+    track: Arc<T>,
+    current: Option<(usize, usize, Block)>,
+}
+
+impl<T> Clone for Variable<T> {
+    fn clone(&self) -> Self {
+        Self {
+            track: self.track.clone(),
+            current: self.current.clone(),
+        }
+    }
+}
+
+impl<T> PartialEq for Variable<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.track, &other.track)
+    }
+}
+
+impl<T: PacketTrack> Variable<T> {
+    pub(super) fn new(track: Arc<T>) -> Self {
+        Self {
+            track,
+            current: None,
+        }
+    }
+
+    pub(super) fn pair(&mut self, frame: usize) -> [Frame; 2] {
+        let Some(offset) = self.track.offset(frame) else {
+            return [[0; 2]; 2];
+        };
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|(_, start, data)| offset < *start || offset - *start >= data.len())
+        {
+            let (id, start) = self.track.packet(offset);
+            self.current = self.track.ring().read(id).map(|pcm| (id, start, pcm));
+        }
+        let Some((id, start, data)) = &self.current else {
+            return [[0; 2]; 2];
+        };
+        let i = offset - *start;
+        let Some(&a) = data.get(i) else {
+            return [[0; 2]; 2];
+        };
+        let b = if offset + 1 >= self.track.end() {
+            a
+        } else if i + 1 < data.len() {
+            data[i + 1]
+        } else {
+            self.track.ring().read(*id + 1).map_or(a, |next| next[0])
         };
         [a, b]
     }

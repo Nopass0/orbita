@@ -7,6 +7,17 @@ mod history;
 
 const PANEL_LAYER: u32 = 60_000;
 
+/// Move only within the header's spare padding. Fade in after the entire
+/// control row clears the leading edge, including in landscape. Hit testing
+/// remains at the final coordinates and stays suspended during the drag.
+fn header_motion(screen: Rect, header: Rect, k: f32) -> (f32, f32) {
+    let slack = ((header.h - 46.) * 0.5 - 2.).clamp(0., 16.);
+    let shift = -slack * (1. - k) * (1. - k);
+    let edge = header.center().y + 23. + shift;
+    let t = ((screen.bottom() * k - edge) / 36.).clamp(0., 1.);
+    (shift, t * t * (3. - 2. * t))
+}
+
 impl Desktop {
     pub(in crate::shell) fn draw_phone_panel(&mut self) {
         let Some(panel) = self.phone.as_ref().map(|p| &p.panel) else {
@@ -44,8 +55,19 @@ impl Desktop {
         // finger. The reveal edge follows the gesture without a trailing
         // spring. Inertia belongs to the content alone.
         let flow = style.phone_panel_flow && self.ui.look.animations;
-        let travel = if flow { (screen.h * 0.085).min(74.) } else { screen.h };
-        let shift = -travel * (1. - k) * if flow { 1. - k } else { 1. };
+        let body = Rect::new(
+            inset,
+            TOP,
+            screen.w - 2. * inset,
+            (screen.h - TOP - BOTTOM).max(60.),
+        );
+        let header_h = (body.h * 0.105).clamp(54., 80.);
+        let (header, area) = body.split_top(header_h);
+        let (shift, fade) = if flow {
+            header_motion(screen, header, k)
+        } else {
+            (-screen.h * (1. - k), (2. * k).min(1.))
+        };
         let reveal = Rect::new(0., 0., screen.w, screen.h * k);
         // One backdrop shared across the entire grid. Cap material clipping
         // to the part already uncovered, including the bottom corners.
@@ -64,15 +86,7 @@ impl Desktop {
         self.ui
             .push_clip(Rect::new(0., TOP, screen.w, (reveal.h - TOP).max(0.)), 0.);
         self.ui.p.push_transform(Vec2::ZERO, 1., Vec2::new(0., shift));
-        self.ui.p.push_opacity((k * if flow { 5. } else { 2. }).min(1.));
-        let body = Rect::new(
-            inset,
-            TOP,
-            screen.w - 2. * inset,
-            (screen.h - TOP - BOTTOM).max(60.),
-        );
-        let header_h = (body.h * 0.105).clamp(54., 80.);
-        let (header, area) = body.split_top(header_h);
+        self.ui.p.push_opacity(fade);
         let close = Rect::new(header.right() - 46., header.center().y - 23., 46., 46.);
         if round(&mut self.ui, id("pane-dismiss"), close, Icon::IClose) {
             self.center_open = false;
@@ -100,6 +114,10 @@ impl Desktop {
         };
         let label = self.ui.p.ellipsize(&font, label, room);
         self.ui.p.text_in(header, &font, &label, t.ink, 0.);
+        // Staggered controls must never pass across the status row or
+        // cover the edit button, even if the pull is held mid-animation.
+        let clip_rows = flow && k < 1.;
+        if clip_rows { self.ui.p.push_clip(area, 0.); }
         // Ease the new page into place if the opposite side of the status
         // bar is tapped while the shade is already open.
         self.ui.p.push_transform(
@@ -117,6 +135,7 @@ impl Desktop {
         }
         self.ui.p.pop_opacity();
         self.ui.p.pop_transform();
+        if clip_rows { self.ui.p.pop_clip(); }
         self.ui.p.pop_opacity();
         self.ui.p.pop_transform();
         self.ui.pop_clip();

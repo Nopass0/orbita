@@ -56,18 +56,41 @@ impl Monitor {
         self.previous = None;
     }
     pub fn report(&mut self, r: &Resources, now: u64) -> Option<[Report; 1]> {
-        let Some((key, url, clip)) = r.loaded_movie() else {
+        let (key, url, state, position) = if let Some((key, url, clip)) = r.loaded_movie() {
+            (
+                key,
+                url,
+                Snapshot::read(key, clip),
+                milliseconds(clip.position()),
+            )
+        } else if let Some((key, url, requested)) = r.live_notice() {
+            // A live playlist is available, but no bytes have been
+            // requested for playback yet. Metadata follows the gesture.
+            (
+                key,
+                url,
+                Snapshot {
+                    key,
+                    width: 0,
+                    height: 0,
+                    duration: 0,
+                    buffered: 0,
+                    flags: 64 | u8::from(requested),
+                    rate: 100,
+                    volume: 100,
+                },
+                0,
+            )
+        } else {
             self.previous = None;
             return None;
         };
-        let state = Snapshot::read(key, clip);
-        let position = milliseconds(clip.position());
         if self.previous == Some(state) && self.url == url {
             if self.position == position {
                 return None;
             }
             let elapsed = now.saturating_sub(self.at);
-            if clip.playing()
+            if state.flags & 1 != 0
                 && elapsed < 250
                 && position >= self.position
                 && position - self.position < 300
@@ -118,6 +141,11 @@ impl Control {
     pub fn apply(self, r: &mut Resources, action: DefaultAction) {
         use super::super::resources::Surface;
         let Some(Surface::Movie(clip)) = r.surfaces.get_mut(&self.key) else {
+            if self.state == Playback::Pause {
+                r.start_live(self.key, false);
+            } else if self.state == Playback::Play && matches!(action, DefaultAction::Click(_)) {
+                r.play_live_script(self.key, self.muted == Some(false));
+            }
             return;
         };
         // JavaScript can forge any field of a message, including a synthetic

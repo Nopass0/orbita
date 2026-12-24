@@ -56,6 +56,8 @@
   --phone-panel-opacity: 46%;
   --phone-panel-motion: flow;
   --phone-control-opacity: 52%;
+  --phone-control-cover: 64px;
+  --phone-player-edges: artwork;
   --phone-control-radius: 46px;
   --phone-columns: 4;
   --phone-icon: 76px;

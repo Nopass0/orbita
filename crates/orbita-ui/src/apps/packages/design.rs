@@ -16,7 +16,8 @@ pub(crate) struct Design {
     pub(super) review: Order<3>,
     pub(super) compat_facts: Order<4>,
     pub(super) compat_review: Order<2>,
-    pub(super) compat_output: Order<2>,
+    pub(super) compat_output: Order<3>,
+    pub(super) argument_height: f32,
     pub(super) console_inset: f32,
     surface: Surface,
     sheet: Surface,
@@ -25,6 +26,10 @@ pub(crate) struct Design {
     pub(super) row: f32,
     pub(super) fact: f32,
     pub(super) button: f32,
+    pub(super) edit_height: f32,
+    pub(super) compact_height: f32,
+    pub(super) compact_inset: f32,
+    pub(super) compact_gap: f32,
     pub(super) key_height: f32,
     pub(super) key_radius: f32,
     pub(super) column_gap: f32,
@@ -51,6 +56,11 @@ impl Design {
                 &sdk::COMPAT_REVIEW,
             )?,
             compat_output: h.nav_or_default("compat-output", sdk::COMPAT_OUTPUT, &["done"])?,
+            argument_height: if c.has("--argument-height") {
+                c.px("--argument-height", 44, 60)?
+            } else {
+                46.
+            },
             console_inset: if c.has("--console-inset") {
                 c.px("--console-inset", 8, 24)?
             } else {
@@ -63,6 +73,26 @@ impl Design {
             row: c.px("--entry-height", 52, 86)?,
             fact: c.px("--fact-height", 31, 50)?,
             button: c.px("--button-height", 44, 72)?,
+            edit_height: if c.has("--android-edit-height") {
+                c.px("--android-edit-height", 44, 72)?
+            } else {
+                50.
+            },
+            compact_height: if c.has("--android-compact-height") {
+                c.px("--android-compact-height", 44, 60)?
+            } else {
+                44.
+            },
+            compact_inset: if c.has("--android-compact-inset") {
+                c.px("--android-compact-inset", 4, 18)?
+            } else {
+                8.
+            },
+            compact_gap: if c.has("--android-compact-gap") {
+                c.px("--android-compact-gap", 2, 10)?
+            } else {
+                4.
+            },
             key_height: if c.has("--android-key-height") {
                 c.px("--android-key-height", 44, 72)?
             } else {
@@ -106,6 +136,22 @@ mod tests {
     fn compat_design_requires_a_decision_and_supports_existing_v1_layouts() {
         let design = Design::parse(HTML, CSS).unwrap();
         assert!(design.tabs.contains(2));
+        assert!(design.compat_output.contains(2));
+        assert!(sdk::allows("compat-output", "edit"));
+        let legacy = Design::parse(
+            &HTML.replace("<button data-action=\"edit\"></button>", ""),
+            &CSS.replace("--argument-height: 46px;", ""),
+        )
+        .unwrap();
+        assert!(!legacy.compat_output.contains(2));
+        assert_eq!(legacy.argument_height, 46.);
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace("--argument-height: 46px;", "--argument-height: 3px;")
+            )
+            .is_err()
+        );
         assert!(sdk::allows("compat-review", "run"));
         assert!(!sdk::allows("compat-review", "auto"));
         assert!(Design::parse(&HTML.replace("action=\"run\"", "action=\"auto\""), CSS).is_err());
@@ -130,6 +176,38 @@ mod tests {
     #[test]
     fn android_design_keeps_approval_and_isolation_in_rust() {
         assert!(Design::parse(HTML, CSS).is_ok());
+        let height = "--android-edit-height: 50px;";
+        let legacy = CSS
+            .lines()
+            .filter(|line| !line.contains("--android-compact-"))
+            .collect::<alloc::vec::Vec<_>>()
+            .join("\n");
+        let parsed = Design::parse(HTML, &legacy).unwrap();
+        assert_eq!(
+            (
+                parsed.compact_height,
+                parsed.compact_inset,
+                parsed.compact_gap
+            ),
+            (44., 8., 4.)
+        );
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace(
+                    "--android-compact-height: 44px;",
+                    "--android-compact-height: 1px;"
+                )
+            )
+            .is_err()
+        );
+        assert_eq!(
+            Design::parse(HTML, &CSS.replace(height, ""))
+                .unwrap()
+                .edit_height,
+            50.
+        );
+        assert!(Design::parse(HTML, &CSS.replace(height, "--android-edit-height: 2px;")).is_err());
         for word in ["autorun", "grant", "usb", "root", "delete"] {
             assert!(Design::parse(&HTML.replace("confirm", word), CSS).is_err());
             assert!(!sdk::allows("android-review", word));

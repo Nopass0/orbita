@@ -7,9 +7,14 @@ use crate::{
 use Error::State as Bad;
 use alloc::{
     string::{String, ToString},
+    sync::Arc,
     vec,
     vec::Vec,
 };
+
+mod input;
+pub use input::TextInput;
+pub(crate) const MAX_UNITS: u16 = 128;
 
 const STEPS: usize = 4096;
 const FRAMES: usize = 12;
@@ -20,6 +25,12 @@ const NODES: usize = crate::resources::MAX_NODES;
 pub enum Widget {
     /// An Android TextView.
     Text,
+    /// A plain, single-line Android EditText.
+    Edit,
+    /// A CheckBox with its own state and an optional change listener.
+    CheckBox,
+    /// A Switch mapped to Orbita's theme-aware toggle.
+    Switch,
     /// An Android Button.
     Button,
 }
@@ -32,8 +43,12 @@ pub struct View {
     pub kind: Widget,
     /// Application text, rendered as plain text only.
     pub text: String,
+    /// Plain-text editing contract, present only for EditText.
+    pub input: Option<TextInput>,
     /// Whether an Android listener can receive a click.
     pub interactive: bool,
+    /// Current state of a CheckBox or Switch.
+    pub checked: bool,
     /// Explicit Android text size in scaled pixels when provided.
     pub text_sp: Option<f32>,
     /// Requested horizontal alignment.
@@ -42,6 +57,14 @@ pub struct View {
     pub padding: [u16; 4],
     object: usize,
     columns: u8,
+}
+
+impl View {
+    /// Stable control identity for this Activity only. Unlike its position in
+    /// the current projection, this never changes when content is replaced.
+    pub fn identity(&self) -> usize {
+        self.object
+    }
 }
 
 /// A running, foreground-only Android activity with private heap and fields.
@@ -57,6 +80,7 @@ impl Activity {
         let mut state = State {
             fields: vec![Value::Int(0); program.fields.len()],
             objects: Vec::new(),
+            inputs: Vec::new(),
             content: None,
             title: None,
             initialized: false,
@@ -105,17 +129,28 @@ impl Activity {
         &self.title
     }
 
-    /// Call onClick with the actual clicked View. A failed callback leaves
-    /// the previous fields, content and projected views untouched.
+    /// Toggle checkable controls before dispatching their click. Change
+    /// listeners share the same execution budget. A failed callback leaves
+    /// the previous fields, selection and visible controls untouched.
     pub fn click(&mut self, index: usize) -> Result<()> {
         let view = self.views.get(index).filter(|v| v.interactive).ok_or(Bad)?;
         let mut state = self.state.clone();
-        let handler = self.program.click.ok_or(Bad)?;
-        state.event(
-            &self.program,
-            handler,
-            &[Value::This, Value::Object(view.object)],
-        )?;
+        let mut budget = Budget::new();
+        let p = &self.program;
+        let target = view.object;
+        if state.object(target)?.kind.checkable()
+            && let Some(frame) = state.set_checked(p, target, None)?
+        {
+            state.run(p, frame, &mut budget)?;
+        }
+        if state.object(target)?.listener {
+            let frame = Frame::new(
+                p,
+                p.click.ok_or(Bad)?,
+                &[Value::This, Value::Object(target)],
+            )?;
+            state.run(p, frame, &mut budget)?;
+        }
         let (views, title) = state.visible(&self.program)?;
         self.state = state;
         self.views = views;
@@ -132,6 +167,9 @@ enum Value {
     String(u16),
     Number(i32),
     Resource(u16),
+    Editable(usize),
+    Input(u16),
+    Empty,
 }
 impl Value {
     fn int(self) -> Result<i32> {
@@ -148,14 +186,8 @@ impl Value {
             Err(Bad)
         }
     }
-    fn text(self, p: &Program) -> Result<String> {
-        match self {
-            Self::String(i) => Ok(p.strings.get(usize::from(i)).ok_or(Bad)?.clone()),
-            Self::Resource(i) => Ok(String::from(p.resources.text(i)?)),
-            Self::Number(i) => Ok(i.to_string()),
-            Self::Int(0) => Ok(String::new()),
-            _ => Err(Bad),
-        }
+    fn text(self, p: &Program, state: &State) -> Result<String> {
+        Ok(self.non_null().string_ref(p, state)?.into_owned())
     }
     fn matches(self, kind: Field) -> bool {
         matches!(
@@ -164,7 +196,11 @@ impl Value {
                 | (Self::Int(_), Field::Int)
                 | (Self::Object(_), Field::View)
                 | (
-                    Self::Number(_) | Self::String(_) | Self::Resource(_),
+                    Self::Number(_)
+                        | Self::String(_)
+                        | Self::Resource(_)
+                        | Self::Input(_)
+                        | Self::Empty,
                     Field::String
                 )
         )
@@ -177,8 +213,13 @@ struct Object {
     id: i32,
     ready: bool,
     text: Value,
+    hint: Value,
+    max_units: u16,
     children: Vec<usize>,
     listener: bool,
+    change_listener: bool,
+    checked: bool,
+    broadcasting: bool,
     enabled: bool,
     padding: [u16; 4],
     centered: bool,
@@ -191,8 +232,13 @@ impl Object {
             id: -1,
             ready: false,
             text: Value::Int(0),
+            hint: Value::Int(0),
+            max_units: MAX_UNITS,
             children: Vec::new(),
             listener: false,
+            change_listener: false,
+            checked: false,
+            broadcasting: false,
             enabled: true,
             padding: [0; 4],
             centered: kind == Node::Button,
@@ -205,13 +251,30 @@ impl Object {
 struct State {
     fields: Vec<Value>,
     objects: Vec<Object>,
+    inputs: Vec<Arc<str>>,
     content: Option<usize>,
     title: Option<Value>,
     initialized: bool,
     created: bool,
 }
 
+struct Budget {
+    steps: usize,
+    text_bytes: usize,
+}
+impl Budget {
+    fn new() -> Self {
+        Self {
+            steps: STEPS,
+            text_bytes: 64 * 1024,
+        }
+    }
+}
+
 struct Frame {
+    // Suppress listener re-entry only for the same CompoundButton, as
+    // Android does when a callback calls setChecked on its own button.
+    broadcasting: Option<usize>,
     method: usize,
     ip: usize,
     regs: [Option<Value>; MAX_REGISTERS],
@@ -230,6 +293,7 @@ impl Frame {
         }
         Ok(Self {
             method,
+            broadcasting: None,
             ip: 0,
             regs,
             result: None,
@@ -277,13 +341,33 @@ impl State {
                 let o = self.object(object)?;
                 let kind = match o.kind {
                     Node::Text => Widget::Text,
+                    Node::Edit => Widget::Edit,
+                    Node::CheckBox => Widget::CheckBox,
+                    Node::Switch => Widget::Switch,
                     Node::Button => Widget::Button,
                     _ => return Err(Bad),
                 };
+                let text = o.text.text(p, self)?;
+                let input = if kind == Widget::Edit {
+                    let hint = o.hint.text(p, self)?;
+                    if !input::valid(&text, o.max_units) || !input::valid(&hint, MAX_UNITS) {
+                        return Err(Bad);
+                    }
+                    Some(TextInput {
+                        hint,
+                        max_units: o.max_units,
+                        enabled: o.enabled,
+                    })
+                } else {
+                    None
+                };
                 views.push(View {
                     kind,
-                    text: o.text.text(p)?,
-                    interactive: o.enabled && o.listener && p.click.is_some(),
+                    text,
+                    input,
+                    interactive: o.enabled
+                        && (o.kind.checkable() || o.listener && p.click.is_some()),
+                    checked: o.checked,
                     text_sp: o.size,
                     centered: o.centered,
                     padding: o.padding,
@@ -292,7 +376,7 @@ impl State {
                 });
             }
         }
-        let title = self.title.unwrap_or(Value::Int(0)).text(p)?;
+        let title = self.title.unwrap_or(Value::Int(0)).text(p, self)?;
         Ok((views, title))
     }
 
@@ -307,7 +391,10 @@ impl State {
             o.id = item.id;
             o.ready = true;
             o.enabled = item.enabled;
+            o.checked = item.checked;
             o.text = item.text.map_or(Value::Int(0), Value::Resource);
+            o.hint = item.hint.map_or(Value::Int(0), Value::Resource);
+            o.max_units = item.max_units;
             o.size = item.size;
             o.centered = item.centered;
             o.padding = item.padding;
@@ -346,7 +433,45 @@ impl State {
         Ok(Value::Int(0))
     }
 
-    fn framework(&mut self, p: &Program, call: Call, args: &[Value]) -> Result<Option<Value>> {
+    fn set_checked(
+        &mut self,
+        p: &Program,
+        target: usize,
+        checked: Option<bool>,
+    ) -> Result<Option<Frame>> {
+        if !self.object(target)?.kind.checkable() {
+            return Err(Bad);
+        }
+        let o = &mut self.objects[target];
+        let next = checked.unwrap_or(!o.checked);
+        if o.checked == next {
+            return Ok(None);
+        }
+        o.checked = next;
+        if o.broadcasting || !o.change_listener {
+            return Ok(None);
+        }
+        let mut frame = Frame::new(
+            p,
+            p.change.ok_or(Bad)?,
+            &[
+                Value::This,
+                Value::Object(target),
+                Value::Int(i32::from(next)),
+            ],
+        )?;
+        o.broadcasting = true;
+        frame.broadcasting = Some(target);
+        Ok(Some(frame))
+    }
+
+    fn framework(
+        &mut self,
+        p: &Program,
+        call: Call,
+        args: &[Value],
+        remaining: &mut usize,
+    ) -> Result<Option<Value>> {
         use Call::*;
         let arg = |i: usize| args.get(i).copied().ok_or(Bad);
         let this = arg(0)?;
@@ -374,8 +499,13 @@ impl State {
                 self.object(object)?;
                 self.content = Some(object);
             }
-            SetTitle if this == Value::This && arg(1)?.matches(Field::String) => {
-                self.title = Some(arg(1)?)
+            SetTitle if this == Value::This => {
+                let src = arg(1)?;
+                self.title = Some(if src == Value::Int(0) {
+                    src
+                } else {
+                    src.snapshot(self)?
+                });
             }
             Construct(kind) if arg(1)? == Value::This => {
                 let o = self.objects.get_mut(this.object()?).ok_or(Bad)?;
@@ -385,6 +515,9 @@ impl State {
                 o.ready = true;
             }
             ToString => return Ok(Some(Value::Number(this.int()?))),
+            Snapshot | Length | CharAt | IsEmpty | IsSpace | CodePointCount | ContentEquals => {
+                return self.string_call(p, call, args, remaining).map(Some);
+            }
             _ => {
                 let receiver = this.object()?;
                 let kind = self.object(receiver)?.kind;
@@ -399,20 +532,56 @@ impl State {
                     self.objects[receiver].children.push(child);
                     return Ok(None);
                 }
+                if matches!(call, SetText | SetHint) {
+                    let src = arg(1)?;
+                    let value = if src == Value::Int(0) {
+                        src
+                    } else {
+                        src.snapshot(self)?
+                    };
+                    let o = &mut self.objects[receiver];
+                    match call {
+                        SetText if !kind.container() => o.text = value,
+                        SetHint if kind == Node::Edit => o.hint = value,
+                        _ => return Err(Bad),
+                    }
+                    return Ok(None);
+                }
                 let o = &mut self.objects[receiver];
                 match call {
                     GetId => return Ok(Some(Value::Int(o.id))),
+                    GetText if kind == Node::Edit => return Ok(Some(Value::Editable(receiver))),
+                    GetText if !kind.container() => return Ok(Some(o.text.non_null())),
+                    GetHint if kind == Node::Edit => return Ok(Some(o.hint)),
+                    HintResource if kind == Node::Edit => {
+                        o.hint = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?)
+                    }
+                    SingleLine
+                        if kind == Node::Edit && (args.len() == 1 || arg(1)?.int()? == 1) => {}
+                    InputType if kind == Node::Edit && arg(1)?.int()? == 1 => {}
+                    SingleLine | InputType => return Err(Error::Framework),
                     TextResource if !kind.container() => {
                         o.text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
                     }
                     SetOrientation if kind == Node::Column && arg(1)?.int()? == 1 => {}
                     SetListener
-                        if !kind.container() && arg(1)? == Value::This && p.click.is_some() =>
+                        if matches!(kind, Node::Text | Node::Button) || kind.checkable() =>
                     {
-                        o.listener = true
+                        o.listener = match arg(1)? {
+                            Value::This if p.click.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
                     }
-                    SetText if !kind.container() && arg(1)?.matches(Field::String) => {
-                        o.text = arg(1)?
+                    SetCheckedListener if kind.checkable() => {
+                        o.change_listener = match arg(1)? {
+                            Value::This if p.change.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    Checked if kind.checkable() => {
+                        return Ok(Some(Value::Int(i32::from(o.checked))));
                     }
                     SetEnabled if !kind.container() => o.enabled = arg(1)?.int()? != 0,
                     SetPadding => {
@@ -436,8 +605,13 @@ impl State {
     }
 
     fn event(&mut self, p: &Program, method: usize, args: &[Value]) -> Result<()> {
-        let mut stack = vec![Frame::new(p, method, args)?];
-        for _ in 0..STEPS {
+        self.run(p, Frame::new(p, method, args)?, &mut Budget::new())
+    }
+
+    fn run(&mut self, p: &Program, first: Frame, budget: &mut Budget) -> Result<()> {
+        let mut stack = vec![first];
+        while budget.steps > 0 {
+            budget.steps -= 1;
             let frame = stack.last_mut().ok_or(Bad)?;
             let method = p.methods[frame.method].as_ref().ok_or(Bad)?;
             let op = *method.ops.get(frame.ip).ok_or(Bad)?;
@@ -456,7 +630,9 @@ impl State {
                         let kind = self.object(value.object()?)?.kind;
                         if !match ty {
                             None => true,
-                            Some(Node::Text) => matches!(kind, Node::Text | Node::Button),
+                            Some(Node::Text) => !kind.container(),
+                            Some(Node::Button) => kind == Node::Button || kind.checkable(),
+                            Some(Node::Compound) => kind.checkable(),
                             Some(Node::Column) => kind.container(),
                             Some(other) => other == kind,
                         } {
@@ -547,18 +723,35 @@ impl State {
                     for (slot, r) in params.iter_mut().zip(args) {
                         *slot = frame.get(r)?
                     }
-                    if let Call::Local(method) = target {
+                    let next = match target {
+                        Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::SetChecked | Call::Toggle => {
+                            let target_id = params.first().copied().ok_or(Bad)?.object()?;
+                            let checked = if target == Call::SetChecked {
+                                Some(params.get(1).copied().ok_or(Bad)?.int()? != 0)
+                            } else {
+                                None
+                            };
+                            self.set_checked(p, target_id, checked)?
+                        }
+                        _ => {
+                            frame.result =
+                                self.framework(p, target, params, &mut budget.text_bytes)?;
+                            None
+                        }
+                    };
+                    if let Some(next) = next {
                         if stack.len() >= FRAMES {
                             return Err(Error::Budget);
                         }
-                        stack.push(Frame::new(p, method, params)?);
-                    } else {
-                        frame.result = self.framework(p, target, params)?;
+                        stack.push(next);
                     }
                 }
                 Op::Return(r) => {
                     let value = r.map(|r| frame.get(r)).transpose()?;
-                    stack.pop();
+                    if let Some(target) = stack.pop().ok_or(Bad)?.broadcasting {
+                        self.objects.get_mut(target).ok_or(Bad)?.broadcasting = false;
+                    }
                     if let Some(caller) = stack.last_mut() {
                         caller.result = value
                     } else {

@@ -6,6 +6,26 @@ use geometry::Grid;
 mod material;
 use material::Reveal;
 
+#[derive(Clone, Copy)]
+struct Track<'a> {
+    window: u64,
+    title: &'a str,
+    artist: Option<&'a str>,
+    image: Option<&'a crate::system::Thumbnail>,
+    playing: bool,
+}
+
+// Keep the live transport and the artwork distinct touch targets. A compact
+// or legacy tile can collapse the cover without changing playback controls.
+fn artwork(rect: Rect, badge: Rect, margin: f32, limit: f32) -> Option<Rect> {
+    let room = rect.right() - margin - badge.right() - 14.;
+    let size = limit.min(room).min(rect.bottom() - 70. - badge.y);
+    if size < 36. {
+        return None;
+    }
+    Some(Rect::new(rect.right() - margin - size, badge.y, size, size))
+}
+
 fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
     let t = d.ui.theme;
     let lang = d.settings.language;
@@ -18,7 +38,13 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         d.windows.iter().rev().filter(|w| !w.closing).find_map(|w| {
             let App::Video(v) = &w.app else { return None };
             let (label, playing) = v.playing_item()?;
-            Some((w.id, label, playing))
+            Some(Track {
+                window: w.id,
+                title: label,
+                artist: v.playing_artist(),
+                image: v.playing_cover(),
+                playing,
+            })
         })
     } else {
         None
@@ -75,7 +101,7 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         }
         1 => {
             let title = match transport {
-                Some((_, label, _)) => label,
+                Some(item) => item.title,
                 None if !wide => lang.text("Звук", "Sound"),
                 None if muted => lang.text("Без звука", "Muted"),
                 None if d.settings.mixer.pcm => {
@@ -85,7 +111,7 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
                 None => lang.text("Звук", "Sound"),
             };
             let glyph = match transport {
-                Some((_, _, true)) => Icon::IPause,
+                Some(Track { playing: true, .. }) => Icon::IPause,
                 Some(_) => Icon::IPlay,
                 None if muted => Icon::IMute,
                 None => Icon::IVolume,
@@ -93,7 +119,9 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
             (
                 glyph,
                 title,
-                d.settings.mixer.device(lang),
+                transport
+                    .and_then(|a| a.artist)
+                    .unwrap_or_else(|| d.settings.mixer.device(lang)),
                 !muted || transport.is_some(),
                 0xe94878,
             )
@@ -187,13 +215,19 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         side,
         side,
     );
-    let pressed = transport.map(|(wid, _, _)| {
+    let pressed = transport.map(|item| {
+        let wid = item.window;
         // A release on another window's newly appeared track must never
         // consume the old pointer grab.
         let key = id2(id("shade-playback"), wid);
         let side = (badge.w + 8.).max(44.).min(rect.h);
         let touch = d.ui.interact(key, badge.center_box(side, side));
         (wid, touch.clicked, d.ui.hover_t(key, touch.down))
+    });
+    let art = transport.filter(|_| wide).and_then(|track| {
+        let cover = track.image?;
+        let r = artwork(rect, badge, margin, d.skin.style.phone_control_cover)?;
+        Some((track.window, cover, r))
     });
     let opacity = d.skin.style.phone_control_opacity;
     let animated = Reveal::begin(
@@ -203,7 +237,10 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         rect,
     );
     let ui = &mut d.ui;
-    let response = ui.interact(key, rect);
+    // Bind the grab to this track's window even if another player takes
+    // ownership between pointer down and up.
+    let action_key = transport.map_or(key, |a| id2(id("shade-player"), a.window));
+    let response = ui.interact(action_key, rect);
     let press = ui.hover_t(key, response.down);
     let k = ui.anim(
         id2(key, 1),
@@ -240,13 +277,50 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
         Paint::Solid(t.ink.fade(0.09).mix(tint, k)),
     );
     let size = side * 0.56;
-    ui.icon_w(
-        icon,
-        badge.center_box(size, size),
-        t.ink_muted.mix(Color::WHITE, k),
-        1.16,
-    );
+    if let Some(track) = transport {
+        let progress = ui.anim(
+            id2(id("shade-playing"), track.window),
+            if track.playing { 1. } else { 0. },
+            motion::BASE,
+            Ease::Soft,
+        );
+        for (glyph, mix) in [(Icon::IPlay, 1. - progress), (Icon::IPause, progress)] {
+            if mix > 0. {
+                let edge = size * (0.64 + 0.36 * mix);
+                ui.icon_w(
+                    glyph,
+                    badge.center_box(edge, edge),
+                    Color::WHITE.fade(mix),
+                    1.16,
+                );
+            }
+        }
+    } else {
+        ui.icon_w(
+            icon,
+            badge.center_box(size, size),
+            t.ink_muted.mix(Color::WHITE, k),
+            1.16,
+        );
+    }
     ui.p.pop_transform();
+    if let Some((owner, cover, card)) = art {
+        let grow = ui.anim(
+            id2(id("shade-artwork"), owner),
+            if transport.is_some_and(|a| a.playing) {
+                1.
+            } else {
+                0.
+            },
+            motion::BASE,
+            Ease::Soft,
+        );
+        let radius = card.w * 0.229;
+        ui.p.push_transform(card.center(), 0.87 + 0.13 * grow, Vec2::ZERO);
+        ui.p.bitmap_card(card, radius, t.surface_sunken, || Some(cover.clone()));
+        ui.p.stroke_rect(card, radius, 1., Color::WHITE.fade(0.19));
+        ui.p.pop_transform();
+    }
     if vertical && action == 0 {
         if let Some(signal) = cellular.and_then(|r| r.bars()).filter(|_| rect.w >= 165.) {
             let left = badge.right() + 13.;
@@ -314,7 +388,7 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
             0.,
         );
     }
-    if vertical && matches!(action, 0 | 1 | 6) {
+    if vertical && art.is_none() && matches!(action, 0 | 1 | 6) {
         ui.icon(
             Icon::IChevR,
             Rect::new(rect.right() - margin - 18., badge.center().y - 9., 18., 18.),
@@ -323,11 +397,28 @@ fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
     }
     ui.p.pop_transform();
     animated.end(ui);
+    let owner = transport.map(|a| a.window);
+    let origin = art.map_or(rect.center(), |(_, _, r)| r.center());
     if let Some((wid, true, _)) = pressed
         && let Some(w) = d.windows.iter_mut().find(|w| w.id == wid && !w.closing)
         && let App::Video(video) = &mut w.app
     {
         video.toggle_playback();
+    } else if response.clicked
+        && let Some(wid) = owner
+    {
+        d.center_open = false;
+        let was_top = d.focused == Some(wid);
+        d.set_minimized(wid, false);
+        if !was_top && d.ui.look.animations {
+            d.ui.anims
+                .start(win_key(wid, 1), 0., 1., motion::WINDOW, Ease::Out, d.ui.now);
+        }
+        if let Some(phone) = d.phone.as_mut() {
+            phone.keyboard = false;
+            phone.search = false;
+            phone.motion.launched(wid, origin);
+        }
     } else if response.clicked {
         match action {
             0 | 1 | 6 => {
@@ -687,6 +778,33 @@ mod tests {
                 let left = Grid::cell(g.levels, g.gap, 2, 0);
                 let right = Grid::cell(g.levels, g.gap, 2, 1);
                 assert!(left.right() < right.x && left.w > 44. && left.h > 68.);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod artwork_tests {
+    use super::*;
+    #[test]
+    fn media_artwork_respects_legacy_themes_playback_hit_and_title() {
+        for w in [130., 145., 168., 192., 224., 280.] {
+            for h in [146., 179., 209., 275.] {
+                let surface = Rect::new(32., 83., w, h);
+                let m = (w * 0.11).clamp(15., 24.);
+                let d = (h * 0.3).clamp(42., 56.);
+                let badge = Rect::new(surface.x + m, surface.y + m.min(h * 0.115), d, d);
+                assert!(artwork(surface, badge, m, 0.).is_none());
+                let a = artwork(surface, badge, m, 88.);
+                if w >= 168. {
+                    assert!(a.is_some());
+                }
+                if let Some(a) = a {
+                    assert!(a.x >= badge.right() + 13.9);
+                    assert!(a.right() <= surface.right() - m + 0.1);
+                    assert!(a.bottom() <= surface.bottom() - 69.9);
+                    assert_eq!(a.w, a.h);
+                }
             }
         }
     }

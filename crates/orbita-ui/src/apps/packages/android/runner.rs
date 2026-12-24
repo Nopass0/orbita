@@ -1,59 +1,170 @@
 //! Android controls are clipped to the untrusted activity surface. A button
 //! dispatches only its own numeric reference to the isolated interpreter.
 use super::*;
+mod choice;
+mod layout;
+use crate::ui::TextEdit;
 use orbita_apk::{View, Widget};
+
+#[derive(Default)]
+pub(super) struct Editors {
+    fields: Vec<(usize, TextEdit)>,
+    rejected_until: f64,
+    previous: Option<(u64, f32)>,
+}
+
+fn field_key(cx: &AppCx, sequence: u64, view: &View) -> u64 {
+    id2(id2(cx.id("android-edit"), sequence), view.identity() as u64)
+}
+
+impl Editors {
+    /// Keep the caret in view while the soft keyboard changes the viewport.
+    /// Once the size is stable the user's own scroll position takes priority.
+    fn reveal(
+        &mut self,
+        cx: &AppCx,
+        sequence: u64,
+        app: &Activity,
+        metrics: layout::Metrics,
+        available: f32,
+        target: &mut f32,
+    ) {
+        let previous = self.previous.take();
+        let Some(focus) = cx.ui.focus.filter(|_| cx.focused) else {
+            return;
+        };
+        self.previous = Some((focus, available));
+        let keys = !cx.ui.input.text.is_empty() || cx.ui.input.keys.iter().any(|e| e.down);
+        if (!keys && previous == self.previous) || cx.ui.panning() || cx.ui.input.wheel.y != 0. {
+            return;
+        }
+        let mut top = metrics.inset + f32::from(app.insets()[1]);
+        for row in app.rows() {
+            let h = metrics.row(row);
+            if row.iter().any(|v| {
+                v.input.as_ref().is_some_and(|i| i.enabled) && field_key(cx, sequence, v) == focus
+            }) {
+                layout::reveal(target, top, h, available);
+                return;
+            }
+            top += h + metrics.gap;
+        }
+    }
+
+    fn field(
+        &mut self,
+        cx: &mut AppCx,
+        row: Rect,
+        view: &View,
+        index: usize,
+        sequence: u64,
+    ) -> Option<Event> {
+        let input = view.input.as_ref()?;
+        let id = field_key(cx, sequence, view);
+        if !input.enabled {
+            if cx.ui.focus == Some(id) {
+                cx.ui.focus = None;
+                cx.ui.hide_keyboard = true;
+            }
+            let t = cx.ui.theme;
+            let label = cx
+                .ui
+                .p
+                .ellipsize(&text::BODY_MD, &view.text, (row.w - 24.).max(1.));
+            cx.ui
+                .p
+                .text_in(row.inset(8.), &text::BODY_MD, &label, t.ink_muted, 0.);
+            return None;
+        }
+        let pos = self
+            .fields
+            .iter()
+            .position(|f| f.0 == view.identity())
+            .unwrap_or_else(|| {
+                self.fields
+                    .push((view.identity(), TextEdit::new(&view.text)));
+                self.fields.len() - 1
+            });
+        let edit = &mut self.fields[pos].1;
+        if edit.text != view.text {
+            edit.set(&view.text);
+        }
+        let (submitted, rejected) =
+            cx.ui
+                .filtered_field(id, row, edit, &input.hint, None, 512, &|s| input.accepts(s));
+        if rejected {
+            self.rejected_until = cx.ui.now + 1.8;
+        }
+        if submitted.clicked {
+            cx.ui.focus = None;
+            cx.ui.hide_keyboard = true;
+        }
+        if edit.text != view.text {
+            self.rejected_until = 0.;
+            return Some(Event::Input(index, edit.text.clone()));
+        }
+        None
+    }
+}
 
 fn line_height(view: &View) -> f32 {
     view.text_sp.map_or(24., |n| n * 1.24)
 }
 
-fn height(view: &View, button: f32) -> f32 {
-    let line = line_height(view);
-    let body = match view.kind {
-        Widget::Text => line + 10.,
-        Widget::Button => button.max(line + 8.),
-    };
-    body + f32::from(view.padding[1] + view.padding[3])
-}
-
-pub(super) fn draw(cx: &mut AppCx, r: Rect, app: &Activity, scroll: &mut f32) -> Option<Event> {
+pub(super) fn draw(
+    cx: &mut AppCx,
+    r: Rect,
+    app: &Activity,
+    scroll: &mut f32,
+    editors: &mut Editors,
+    sequence: u64,
+) -> Option<Event> {
     let s = cx.ui.views.packages;
     let t = cx.ui.theme;
     let l = cx.settings.language;
     let footer = Rect::new(r.x, r.bottom() - 34., r.w, 34.);
-    let note = l.text(
-        "Изолировано · без доступа к устройству",
-        "Isolated · no device access",
-    );
+    let rejected = editors.rejected_until > cx.ui.now;
+    let note = if rejected {
+        cx.ui.anims.mark_active();
+        l.text(
+            "Проверьте длину и символы",
+            "Check text length and characters",
+        )
+    } else if app.views().iter().any(|v| v.input.is_some()) {
+        l.text(
+            "Изолировано · не вводите пароли",
+            "Isolated · do not enter passwords",
+        )
+    } else {
+        l.text(
+            "Изолировано · без доступа к устройству",
+            "Isolated · no device access",
+        )
+    };
     let text = cx.ui.p.ellipsize(&text::LABEL_13, note, r.w.max(1.));
-    cx.ui
-        .p
-        .text_in(footer, &text::LABEL_13, &text, t.ink_muted, 0.5);
+    cx.ui.p.text_in(
+        footer,
+        &text::LABEL_13,
+        &text,
+        if rejected { t.danger } else { t.ink_muted },
+        0.5,
+    );
     let area = Rect {
         h: (r.h - 42.).max(1.),
         ..r
     };
-    let [start, before, end, after] = app.insets().map(f32::from);
-    let row_height = |row: &[View]| {
-        let button = if row.len() > 1 {
-            s.key_height
-        } else {
-            s.button
-        };
-        row.iter().map(|v| height(v, button)).fold(0., f32::max)
-    };
-    let h =
-        app.rows().map(|row| row_height(row) + s.gap).sum::<f32>() + s.inset * 2. + before + after
-            - s.gap;
+    let [start, before, end, _] = app.insets().map(f32::from);
+    let (metrics, h) = layout::Metrics::fit(s, app, area.h);
+    editors.reveal(cx, sequence, app, metrics, area.h, scroll);
     let offset = cx.ui.scroll(cx.id("android-content"), area, h, scroll);
     let card = area.center_box((area.w - 14.).clamp(1., 442.), h.min(area.h));
     cx.ui.p.rect(card, s.radius, Paint::Solid(s.sheet(t)));
     cx.ui.push_clip(card, s.radius);
-    let mut y = card.y + s.inset + before - offset;
+    let mut y = card.y + metrics.inset + before - offset;
     let mut event = None;
     let mut first = 0;
     for views in app.rows() {
-        let total = row_height(views);
+        let total = metrics.row(views);
         let count = views.len() as f32;
         let usable = (card.w - s.inset * 2. - start - end).max(1.);
         let gap = s.column_gap.min(usable / (count * 4.));
@@ -71,7 +182,19 @@ pub(super) fn draw(cx: &mut AppCx, r: Rect, app: &Activity, scroll: &mut f32) ->
             if clipped.is_empty() {
                 continue;
             }
-            let key = id2(cx.id("android-widget"), index as u64);
+            if v.kind == Widget::Edit {
+                if let Some(input) = editors.field(cx, row, v, index, sequence) {
+                    event = Some(input);
+                }
+                continue;
+            }
+            let key = id2(id2(cx.id("android-widget"), sequence), v.identity() as u64);
+            if matches!(v.kind, Widget::CheckBox | Widget::Switch) {
+                if choice::draw(cx, row, v, key) {
+                    event = Some(Event::Click(index));
+                }
+                continue;
+            }
             let hit = cx.ui.interact(key, clipped);
             let hover = if v.interactive {
                 cx.ui.hover_t(key, hit.hovered)
@@ -121,7 +244,7 @@ pub(super) fn draw(cx: &mut AppCx, r: Rect, app: &Activity, scroll: &mut f32) ->
             }
         }
         first += views.len();
-        y += total + s.gap;
+        y += total + metrics.gap;
     }
     cx.ui.pop_clip();
     event

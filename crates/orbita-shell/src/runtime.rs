@@ -563,7 +563,7 @@ fn help_text() -> CommandResult {
             "server start [port] [lan] | publish <file> | status | stop",
             "ui <setting> [value...]  icons  glass  center  developer",
             "id  whoami  account [list|setup|switch|add|root|drop]  passwd  lock",
-            "android [list|inspect FILE.apk|install FILE.apk|open ID|remove ID]",
+            "android [list|inspect FILE.apk [LANG]|install FILE.apk|open ID|remove ID]",
             "compat inspect FILE | compat open FILE | compat run FILE [args]",
             "java FILE.class [args] | java -jar FILE.jar [args] | java -version",
             "pkg list | install <name> | remove <name> | info <name>",

@@ -9,7 +9,7 @@ mod selector;
 mod syntax;
 mod values;
 
-pub(super) use computed::{Computed, Decoration, Ink};
+pub(super) use computed::{Computed, Decoration, Ink, Placement};
 pub(super) use values::Units;
 
 use super::dom::Tree;

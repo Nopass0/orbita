@@ -1,4 +1,5 @@
 use super::*;
+mod phone;
 use crate::{FrameInput, apps::App, shell::Desktop, system::DemoSystem};
 
 const COUNTER: &[u8] = include_bytes!("../../../../../orbita-apk/tests/counter/Counter.apk");
@@ -345,4 +346,176 @@ fn android_xml_install_finds_buttons_by_id_and_keeps_dex_off_the_review_page() {
         panic!()
     };
     assert_eq!(activity.views()[1].text, "42");
+}
+
+#[test]
+fn compat_literal_fields_rerun_the_snapshot_only_after_fresh_confirmation() {
+    let mut d = setup();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    for (source, data, args, expected) in [
+        (
+            "/home/user/order.jar",
+            &include_bytes!("../../../../../orbita-jvm/tests/examples/order.jar")[..],
+            "7",
+            "Items 7 = 1043\n",
+        ),
+        (
+            "/home/user/demo.elf",
+            &include_bytes!("../../../../../orbita-compat/tests/examples/hello.elf")[..],
+            "' words > fake'",
+            "Hello from Linux words > fake\n",
+        ),
+    ] {
+        cx.sys.write_file(source, data).unwrap();
+        let mut app = Android::default();
+        assert!(app.route(source, cx.sys));
+        app.poll(&mut cx);
+        app.poll(&mut cx);
+        cx.ui.now += 1.;
+        let set_args = |app: &mut Android, value: &str| {
+            let Page::Console(compat::Panel::Review(
+                compat::Reviewed::Java { arguments, .. }
+                | compat::Reviewed::Binary { arguments, .. },
+            )) = &mut app.page
+            else {
+                panic!()
+            };
+            arguments.set(value);
+        };
+        set_args(&mut app, "\"missing end");
+        app.event(&mut cx, Event::RunConsole);
+        assert!(matches!(app.page, Page::Console(compat::Panel::Review(_))));
+        set_args(&mut app, args);
+        cx.sys.write_file(source, b"changed").unwrap();
+        app.event(&mut cx, Event::RunConsole);
+        app.poll(&mut cx);
+        let Page::Console(compat::Panel::Done(done)) = &app.page else {
+            panic!()
+        };
+        assert_eq!(done.output.stdout, expected);
+        assert!(cx.sys.read_file("/home/user/fake").is_err());
+        app.event(&mut cx, Event::EditConsole);
+        assert!(matches!(app.page, Page::Console(compat::Panel::Done(_))));
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::EditConsole);
+        set_args(&mut app, "");
+        app.event(&mut cx, Event::RunConsole);
+        assert!(matches!(app.page, Page::Console(compat::Panel::Review(_))));
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::RunConsole);
+        app.poll(&mut cx);
+        let Page::Console(compat::Panel::Done(done)) = &app.page else {
+            panic!()
+        };
+        assert_ne!(done.output.stdout, expected);
+    }
+}
+
+#[test]
+fn android_words_uses_only_its_focused_edit_text_and_counts_after_click() {
+    let source = "/home/user/words.apk";
+    let bytes = include_bytes!("../../../../../orbita-apk/tests/words/Words.apk");
+    let mut d = setup();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    cx.sys.write_file(source, bytes).unwrap();
+    let mut app = Android::default();
+    assert!(app.route(source, cx.sys));
+    app.poll(&mut cx);
+    for _ in 0..2 {
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::Confirm);
+    }
+    let Page::Running { activity, .. } = &app.page else {
+        panic!("Words did not open")
+    };
+    let input = activity.views()[1].identity();
+    let key = id2(id2(cx.id("android-edit"), app.sequence), input as u64);
+    cx.ui.look.animations = false;
+    app.event(&mut cx, Event::Input(1, String::from("held")));
+    let draw = |cx: &mut AppCx, app: &mut Android, typed: &str| {
+        cx.ui.begin(&FrameInput {
+            time: cx.ui.now + 1.,
+            width: 480,
+            height: 1040,
+            scale: 1.,
+            text: String::from(typed),
+            ..Default::default()
+        });
+        app.ui(cx, Rect::new(0., 50., 480., 936.), false);
+    };
+    draw(&mut cx, &mut app, "not focused");
+    cx.ui.focus = Some(key);
+    draw(&mut cx, &mut app, "Привет 👋");
+    draw(&mut cx, &mut app, "\u{2067}override");
+    draw(&mut cx, &mut app, &"я".repeat(81));
+    draw(&mut cx, &mut app, &"я".repeat(300));
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    assert_eq!(activity.views()[1].text, "Привет 👋");
+    assert_eq!(activity.views()[7].text, "0");
+    app.event(&mut cx, Event::Click(4));
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    assert_eq!(activity.views()[7].text, "2");
+    assert_eq!(activity.views()[8].text, "8");
+    assert_eq!(activity.views()[9].text, "Привет 👋");
+    app.event(&mut cx, Event::Click(2));
+    app.event(&mut cx, Event::Click(3));
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    assert_eq!(activity.views()[8].text, "7");
+    assert_eq!(activity.views()[9].text, "Текст скрыт");
+    app.event(&mut cx, Event::Click(10));
+    draw(&mut cx, &mut app, "");
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    assert_eq!(activity.views()[1].text, "");
+    assert_eq!(activity.views()[7].text, "0");
+    assert!(cx.ui.clipboard.text().is_empty());
+}
+
+#[test]
+fn android_uses_the_restored_language_pack_without_reading_it_from_dex() {
+    let source = "/home/user/words.apk";
+    let words = include_bytes!("../../../../../orbita-apk/tests/words/Words.apk");
+    let mut d = setup();
+    d.settings.language = Language::English;
+    d.sys.write_file(source, words).unwrap();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut app = Android::default();
+    assert!(app.route(source, cx.sys));
+    app.poll(&mut cx);
+    assert!(matches!(&app.page, Page::Review{package,..} if package.info().label == "Word count"));
+
+    let mut record = b"orbita-language-v1\nde-DE\napp.files=Dateien\n".to_vec();
+    record.extend_from_slice(&crate::gfx::bitmap::crc32(&record).to_le_bytes());
+    cx.sys.mkdir("/home/user/Locales").unwrap();
+    cx.sys
+        .write_file("/home/user/Locales/.active-v1", &record)
+        .unwrap();
+    let mut restored = Desktop::new(d.sys);
+    restored.settings.language = Language::English;
+    let mut cx = context(&mut restored, &mut requests);
+    assert_eq!(cx.ui.locale.active_tag(), Some("de-DE"));
+    // Changing languages does not change an existing approval dialog.
+    assert!(matches!(&app.page, Page::Review{package,..} if package.info().label == "Word count"));
+    assert!(app.replace_review(source, cx.sys));
+    app.poll(&mut cx);
+    assert!(matches!(&app.page, Page::Review{package,..} if package.info().label == "Wortzahl"));
+    for _ in 0..2 {
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::Confirm);
+    }
+    let Page::Running { activity, .. } = &app.page else {
+        panic!("Words did not launch after explicit confirmation")
+    };
+    assert_eq!(activity.views()[0].text, "Wortzähler");
+    assert_eq!(activity.views()[4].text, "Zählen");
 }

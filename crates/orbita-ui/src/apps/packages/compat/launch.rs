@@ -1,8 +1,10 @@
 //! One program, one immutable snapshot and one explicit user decision.
 //! Java archives are checked on the worker before confirmation. Neither
 //! the file manager nor a second launcher request can enter main.
+use super::arguments::Arguments;
 use super::*;
 use crate::{apps::program::Program, system::ThumbnailRequest};
+use alloc::boxed::Box;
 use core::task::Poll;
 use orbita_compat::{Info, Task};
 use orbita_jvm as java;
@@ -26,15 +28,15 @@ pub(in crate::apps::packages) enum Fault {
 }
 
 impl Fault {
-    pub(super) fn describe(&self, lang: Language) -> &'static str {
+    pub(super) fn describe(&self, lang: Language) -> String {
         let ru = lang == Language::Russian;
         match self {
-            Self::Installer => lang.text(
+            Self::Installer => String::from(lang.text(
                 "Этот формат пакета пока не поддерживается",
                 "This package format is not supported yet",
-            ),
-            Self::Binary(e) => e.describe(ru),
-            Self::Java(e) => e.describe(ru),
+            )),
+            Self::Binary(e) => e.diagnostic(ru),
+            Self::Java(e) => String::from(e.describe(ru)),
         }
     }
 }
@@ -62,15 +64,18 @@ pub(in crate::apps::packages) struct Inspection {
     work: Execution<Check>,
 }
 
+#[derive(Clone)]
 pub(in crate::apps::packages) enum Reviewed {
     Binary {
         task: Task,
         info: Info,
+        arguments: Box<Arguments>,
     },
     Java {
         task: java::Task,
         name: String,
         info: java::Info,
+        arguments: Box<Arguments>,
     },
 }
 
@@ -83,6 +88,7 @@ pub(in crate::apps::packages) struct Invocation {
     work: Worker,
     name: String,
     format: &'static str,
+    review: Option<Box<Reviewed>>,
 }
 
 pub(in crate::apps::packages) enum Panel {
@@ -163,16 +169,31 @@ impl Reviewed {
         }
     }
 
-    pub(in crate::apps::packages) fn start(&self) -> Panel {
+    pub(super) fn arguments(&mut self) -> &mut Arguments {
+        match self {
+            Self::Binary { arguments, .. } | Self::Java { arguments, .. } => arguments,
+        }
+    }
+
+    pub(in crate::apps::packages) fn start(&self) -> Option<Panel> {
         let work = match self {
-            Self::Binary { task, .. } => Worker::Binary(Execution::new(task.clone())),
-            Self::Java { task, .. } => Worker::Java(Execution::new(task.clone())),
+            Self::Binary {
+                task, arguments, ..
+            } => Worker::Binary(Execution::new(
+                task.with_arguments(arguments.values()?).ok()?,
+            )),
+            Self::Java {
+                task, arguments, ..
+            } => Worker::Java(Execution::new(
+                task.with_arguments(arguments.values()?).ok()?,
+            )),
         };
-        Panel::Running(Invocation {
+        Some(Panel::Running(Invocation {
             work,
             name: String::from(self.name()),
             format: self.title(),
-        })
+            review: Some(Box::new(self.clone())),
+        }))
     }
 }
 
@@ -204,7 +225,11 @@ impl Panel {
         }
         let task = sys.compat_snapshot(path).map_err(Fault::Binary)?;
         let info = task.inspect().map_err(Fault::Binary)?;
-        Ok(Self::Review(Reviewed::Binary { task, info }))
+        Ok(Self::Review(Reviewed::Binary {
+            task,
+            info,
+            arguments: Default::default(),
+        }))
     }
 
     pub(in crate::apps::packages) fn poll(
@@ -218,6 +243,7 @@ impl Panel {
                 Ok(info) => Self::Review(Reviewed::Java {
                     task: check.task.clone(),
                     name: core::mem::take(&mut check.name),
+                    arguments: Default::default(),
                     info,
                 }),
                 Err(e) => Self::Failed(Fault::Java(e)),
@@ -240,6 +266,7 @@ impl Panel {
                         core::mem::take(&mut job.name),
                         job.format,
                         out,
+                        job.review.take(),
                     )),
                     Err(e) => Self::Failed(e),
                 })

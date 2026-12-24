@@ -2,6 +2,7 @@
 
 mod boxes;
 mod flow;
+mod position;
 use super::{
     Problem,
     document::{Document, Kind},
@@ -23,6 +24,8 @@ pub(super) struct Fragment {
 }
 
 pub(super) struct Geometry {
+    pub anchor: Option<position::Anchor>,
+    pub clip_parent: usize,
     pub bounds: Rect,
     pub content: Rect,
     pub border: [f32; 4],
@@ -33,6 +36,7 @@ pub(super) struct Geometry {
 // Contiguous groups keep paint order and support reverse hit testing, even
 // for grid and flex layouts whose DOM order is not vertically sorted.
 struct Band {
+    anchored: bool,
     items: Range<usize>,
     top: f32,
     bottom: f32,
@@ -41,6 +45,7 @@ struct Band {
 #[derive(Default)]
 pub(super) struct Layout {
     bands: Vec<Band>,
+    order: Vec<usize>,
     pub boxes: Vec<Geometry>,
     pub fragments: Vec<Fragment>,
     width: f32,
@@ -50,13 +55,23 @@ pub(super) struct Layout {
 }
 
 impl Layout {
+    pub fn stacking(&self) -> &[usize] {
+        &self.order
+    }
+    fn paint_index(&self, i: usize) -> usize {
+        self.order.get(i).copied().unwrap_or(i)
+    }
     fn index_bands(&mut self) {
         const GROUP: usize = 24;
         self.bands.clear();
-        for (group, items) in self.boxes.chunks(GROUP).enumerate() {
+        for first in (0..self.boxes.len()).step_by(GROUP) {
             let mut top = f32::INFINITY;
             let mut bottom = f32::NEG_INFINITY;
-            for item in items {
+            let mut anchored = false;
+            let items = first..(first + GROUP).min(self.boxes.len());
+            for i in items.clone() {
+                let item = &self.boxes[self.paint_index(i)];
+                anchored |= item.anchor.is_some();
                 top = top.min(item.bounds.y);
                 bottom = bottom.max(item.bounds.bottom());
                 for f in &self.fragments[item.fragments.clone()] {
@@ -64,11 +79,11 @@ impl Layout {
                     bottom = bottom.max(f.bounds.bottom());
                 }
             }
-            let first = group * GROUP;
             self.bands.push(Band {
-                items: first..first + items.len(),
+                items,
                 top,
                 bottom,
+                anchored,
             });
         }
     }
@@ -80,8 +95,11 @@ impl Layout {
     ) -> impl DoubleEndedIterator<Item = usize> + '_ {
         self.bands
             .iter()
-            .filter(move |band| transformed || band.bottom >= top && band.top <= bottom)
+            .filter(move |band| {
+                transformed || band.anchored || band.bottom >= top && band.top <= bottom
+            })
             .flat_map(|band| band.items.clone())
+            .map(|i| self.paint_index(i))
     }
     pub fn zoom(&self) -> u16 {
         self.zoom
@@ -133,6 +151,7 @@ impl Layout {
                 &mut self.boxes,
                 &mut self.fragments,
             )?;
+            self.stack(doc);
             self.index_bands();
             self.width = width;
             self.zoom = zoom;
@@ -270,19 +289,27 @@ impl Layout {
                 ui.p.rect(area, 0., fill);
             }
         }
-        let mut undrawn = resources.loaded_movie().map(|(key, _, _)| key);
+        let mut undrawn = resources
+            .loaded_movie()
+            .map(|(key, _, _)| key)
+            .or_else(|| resources.live_key());
         for index in self.candidates(offset - 12., offset + area.h + 12., motion.displaced()) {
             let item = &doc.boxes[index];
             let geo = &self.boxes[index];
             let ui = &mut *cx.ui;
-            let transform = motion.project(index);
+            let transform = self.project(motion, index, offset);
             let scale = zoom * transform.scale;
             let r = transform.apply(geo.bounds).translate(delta);
             if r.inset(-12.).intersect(&area).is_empty() {
                 continue;
             }
             if let Some(clip) = geo.clip {
-                ui.push_clip(motion.project(item.parent).apply(clip).translate(delta), 0.);
+                ui.push_clip(
+                    self.project(motion, geo.clip_parent, offset)
+                        .apply(clip)
+                        .translate(delta),
+                    0.,
+                );
             }
             let (d, opacity) = motion.paint(
                 index,
@@ -330,6 +357,11 @@ impl Layout {
                         }
                     }
                 }
+                // Native controls have their own input handlers. Do not let
+                // them act on a click already targeting a higher layer.
+                let mask = matches!(item.kind, Kind::Field | Kind::Video)
+                    && (item.disabled || (ui.hovering(r) && forms.hover != Some(item.node)));
+                let held = mask.then(|| ui.hold_input());
                 if matches!(item.kind, Kind::Field) {
                     forms.draw(
                         ui,
@@ -345,8 +377,8 @@ impl Layout {
                     if undrawn == Some(doc.tree.nodes[item.node].key)
                         && !r.intersect(&area).is_empty()
                         && geo.clip.is_none_or(|clip| {
-                            !motion
-                                .project(item.parent)
+                            !self
+                                .project(motion, geo.clip_parent, offset)
                                 .apply(clip)
                                 .translate(delta)
                                 .intersect(&area)
@@ -354,6 +386,7 @@ impl Layout {
                                 .is_empty()
                         })
                     {
+                        resources.show_live(doc.tree.nodes[item.node].key, true);
                         undrawn = None;
                     }
                     resources.draw_media(
@@ -366,6 +399,9 @@ impl Layout {
                         !interactive || doc.tree.nodes[item.node].has("controls"),
                         doc.tree.nodes[item.node].has("loop"),
                     );
+                }
+                if let Some(held) = held {
+                    cx.ui.resume_input(held);
                 }
                 cx.ui.p.pop_opacity();
             }

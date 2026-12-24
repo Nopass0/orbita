@@ -33,7 +33,7 @@ fn icon(ui: &mut Ui, id: u64, rect: Rect, image: Icon, tip: &str, enabled: bool)
 impl Tab {
     /// Render the navigation bar, selected panel and any live transfer.
     /// Network progress is driven separately by [`Self::poll`].
-    pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+    pub(super) fn content(&mut self, cx: &mut AppCx, body: Rect) {
         self.session.now = (cx.ui.now * 1000.) as u64;
         if self.session.timed() {
             cx.ui.anims.mark_active();
@@ -390,7 +390,7 @@ impl Tab {
     }
 
     fn page(&mut self, cx: &mut AppCx, pane: Rect, advance: Option<bool>) {
-        let scope = id2(cx.id("document"), self.slot);
+        let scope = id2(id2(cx.id("document"), self.slot), self.epoch);
         let lang = self.language;
         let ui = &mut cx.ui;
         let t = ui.theme;

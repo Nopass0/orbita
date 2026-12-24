@@ -7,6 +7,9 @@
 //! `ORBITA_PREVIEW_LANDSCAPE=1` also accepts a wide logical phone viewport,
 //! e.g. `1040x480 phone-center`. The QEMU rotation test additionally checks
 //! the actual transformation to and from physical tablet coordinates.
+#[path = "../../../scripts/fixtures/recording.rs"]
+mod recording;
+
 use orbita_ui::{
     Desktop, FrameInput, Key, KeyEvent, Modifiers, apps::AppKind, gfx::soft::SoftRenderer,
     system::ShellPort, tokens::ThemeMode,
@@ -93,8 +96,8 @@ fn main() {
                 desktop.settings.look.icon_style=1;
                 desktop.settings.accent=orbita_ui::tokens::AccentChoice::Spectrum { hue: 216, saturation: 81 };
             }
-            "customize" | "customize-tint" if phone => {
-                if page == "customize-tint" {
+            "customize" | "customize-tint" | "pick" if phone => {
+                if page != "customize" {
                     desktop.settings.look.icon_style=1;
                     desktop.settings.accent=orbita_ui::tokens::AccentChoice::Spectrum { hue: 216, saturation: 81 };
                 }
@@ -137,11 +140,18 @@ fn main() {
                     _ => { desktop.open(AppKind::Photos, None); }
                 }
             }
-            "audio" | "photo-audio" | "audio-center" | "settings-mixer" => {
+            "audio" | "audio-plain" | "photo-audio" | "audio-center" | "settings-mixer" => {
+                let tagged = recording::chart();
+                let source = if page == "audio-plain" {
+                    &include_bytes!("../src/apps/video/fixtures/chart.mp3")[..]
+                } else {
+                    tagged.as_slice()
+                };
                 let recording = "/home/user/Проверка стерео.mp3";
                 desktop.settings.mixer.pcm = true;
                 for (path, bytes) in [
-                    (recording, &include_bytes!("../src/apps/video/fixtures/chart.mp3")[..]),
+                    (recording, source),
+                    ("/home/user/Спираль.flac", &include_bytes!("../src/apps/video/fixtures/spiral.flac")[..]),
                     ("/home/user/Импульс.opus", &include_bytes!("../src/apps/video/fixtures/chart.opus")[..]),
                     ("/home/user/Сигнал.m4a", &include_bytes!("../src/apps/video/fixtures/chart.m4a")[..]),
                     ("/home/user/Проба.wav", &include_bytes!("../src/apps/video/fixtures/spiral.wav")[..]),
@@ -447,6 +457,22 @@ fn main() {
             input.keys.clear();
             input.time += 0.5;
             desktop.frame_without_cursor(&input);
+        }
+        if phone && page == "pick" {
+            let margin = (width as f32 * 0.027).clamp(9., 18.);
+            let w = (width as f32 - margin * 2.).min(540.);
+            let row = (w * 0.22).clamp(82., 106.);
+            let h = (462. + row).min(height as f32 - margin - 164.);
+            let x = (width as f32 - w)*0.5 + 38.;
+            let y = height as f32 - margin - h + 41.;
+            for (x, y,dt,down) in [(x,y,0.2,false),(x,y,0.1,true),(x,y,0.1,false),
+                (x,y,0.02,false),(x,y,0.5,false),
+                (width as f32 * 0.38, height as f32 * 0.73,0.1,true)] {
+                input.time += dt;
+                input.mouse = Some(orbita_ui::Vec2::new(x,y));
+                input.buttons = orbita_ui::input::MouseButtons(if down { 1 } else { 0 });
+                desktop.frame_without_cursor(&input);
+            }
         }
         if page.starts_with("browser-") {
             // A keyboard hide request is queued by the app, after the phone

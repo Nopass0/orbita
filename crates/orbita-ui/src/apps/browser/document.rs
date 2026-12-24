@@ -134,6 +134,14 @@ impl Document {
             boxes: &mut self.boxes,
         };
         out.build(&self.tree, &self.sheet, &self.sizes, next)?;
+        self.sheet.responsive |= self.boxes.iter().any(|item| {
+            matches!(
+                item.decor.position,
+                super::css::Placement::Absolute
+                    | super::css::Placement::Fixed
+                    | super::css::Placement::Sticky
+            )
+        });
         self.stale = false;
         self.geometry_revision = self.geometry_revision.wrapping_add(1);
         Ok(true)
@@ -350,7 +358,16 @@ impl Output<'_> {
                 .boxes
                 .get(parent)
                 .is_some_and(|b| matches!(b.layout.display, Display::Flex | Display::Grid));
-            let own = !style.contents && (!style.inline || grouped || kind != Kind::Box);
+            let own = !style.contents
+                && (!style.inline
+                    || grouped
+                    || kind != Kind::Box
+                    || matches!(
+                        style.decor.position,
+                        super::css::Placement::Absolute
+                            | super::css::Placement::Fixed
+                            | super::css::Placement::Sticky
+                    ));
             let mut ink = style.ink;
             if !own && let Some(Paint::Solid(background)) = style.decor.fill {
                 ink.background = Some(background);

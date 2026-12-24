@@ -15,7 +15,7 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def exercise(qmp, out, root, verifier, *, portrait=False):
+def exercise(qmp, out, root, verifier, *, portrait=False, replay=False):
     log = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "java")
 
@@ -79,6 +79,46 @@ def exercise(qmp, out, root, verifier, *, portrait=False):
     result = capture("result")
     require(difference(review, result, card) > 0.02, "no JAR result after approval")
     print("JAVA_REVIEW_PASS", flush=True)
+    if replay:
+        # Editing is always a distinct operation from approval. The original
+        # checked bytes remain the same even when the invocation changes.
+        if portrait:
+            phone.tap(84, 944)
+        else:
+            touch(qmp, 720, 755)
+        edit = capture("edit")
+        require(difference(edit, result, card) > 0.02, "edit did not return to the review")
+        if portrait:
+            phone.tap(230, 829)
+            keyboard = capture("keyboard")
+            require(difference(keyboard, edit, (21, 786, 460, 940)) > 0.17,
+                    "phone keyboard did not appear")
+            phone.tap(35, 952)  # 123
+            phone.settle()
+            phone.tap(310, 776)  # 7
+            phone.settle()
+            phone.tap(444, 952)  # Enter closes the keyboard, without executing the JAR.
+            field = (34, 791, 453, 851)
+            digits = (75, 261, 169, 293)
+        else:
+            touch(qmp, 920, 640)
+            gui["wait_for_gui_cycles"](log, 1)
+            key("7")
+            key("ret")
+            field = (645, 605, 1210, 658)
+            digits = (688, 518, 776, 546)
+        typed = capture("arguments")
+        require(difference(edit, typed, field) > 0.003, "argument was not accepted")
+        require(difference(edit, typed, card if portrait else (680, 405, 1170, 555)) < 0.018,
+                "enter executed the program or dismissed the review")
+        if portrait:
+            phone.tap(334, 944)
+        else:
+            touch(qmp, 1024, 755)
+        replayed = capture("replayed")
+        require(difference(typed, replayed, card) > 0.02, "run did not show a transcript")
+        require(difference(result, replayed, digits) > 0.014, "unchanged result after setting 7")
+        print("JAVA_ARGUMENTS_REPLAY_PASS", flush=True)
     markers = log.read_text(errors="replace")
     require(markers.count("UEFI entry reached") == 1, "unexpected second boot")
     require("PANIC:" not in markers and "Exception Type" not in markers, "guest error")
@@ -88,6 +128,7 @@ def exercise(qmp, out, root, verifier, *, portrait=False):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--phone", action="store_true", help="use 480x1040 and enable Developer by touch")
+    parser.add_argument("--arguments", action="store_true", help="edit and rerun through the review")
     args = parser.parse_args()
-    run(args, lambda *data: exercise(*data, portrait=args.phone),
+    run(args, lambda *data: exercise(*data, portrait=args.phone, replay=args.arguments),
         cpus=2, portrait=args.phone, seed="seed-java")

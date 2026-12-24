@@ -6,9 +6,9 @@
 //! Renewal timers are the socket layer's business (v1: single-shot lease).
 
 use crate::ipv4::Ipv4Address;
-use orbita_std::Vec;
+use alloc::vec::Vec;
 #[allow(unused_imports)]
-use orbita_std::vec;
+use alloc::vec;
 
 /// Server port.
 pub const SERVER_PORT: u16 = 67;
@@ -311,7 +311,7 @@ impl DhcpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbita_std::vec;
+    use alloc::vec;
 
     /// Builds a synthetic server OFFER/ACK wire message.
     fn server_reply(op: DhcpOp, transaction: u32, yiaddr: [u8; 4], server: [u8; 4]) -> Vec<u8> {

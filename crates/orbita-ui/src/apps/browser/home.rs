@@ -5,12 +5,12 @@ use crate::{
     anim::Ease,
     apps::{AppCx, AppKind, Request},
     color::Color,
-    geom::Rect,
+    geom::{Rect, Vec2},
     gfx::{Paint, Shadow},
     icons::Icon,
     shell::{Notice, Status, logo},
     tokens::{motion, text},
-    ui::{CursorKind, TextEdit, id2},
+    ui::{CursorKind, MenuItem, TextEdit, id2},
 };
 use orbita_abi::shell_actions as sdk;
 
@@ -19,8 +19,27 @@ impl Tab {
         let scope = id2(cx.id("new-tab"), self.slot);
         let search = id2(cx.id("browser"), 3);
         let l = self.language;
+        let engines = id2(scope, 0x380);
+        let d = cx.ui.views.browser;
+        let selector = d.home_engine
+            && d.preferences()
+                .any(|i| sdk::BROWSER_PREFERENCES[i] == "engine");
+        if let Some(engine) = cx.ui.take_popup_result(engines)
+            && selector
+            && engine <= profile::ENGINES.len()
+            && self.prefs.engine != engine
+            && let Err(err) = self.save_preferences(
+                cx.sys,
+                profile::Preferences {
+                    engine,
+                    ..self.prefs
+                },
+            )
+        {
+            cx.notify(Notice::new("Orbita", &err, Status::Warning));
+        }
         let ui = &mut *cx.ui;
-        let d = ui.views.browser;
+        let entrance = self.motion.entrance(ui);
         let t = ui.theme;
         let narrow = area.w < 550.;
         let inset = d.inset + if narrow { 4. } else { 18. };
@@ -52,6 +71,43 @@ impl Tab {
                 0.,
                 Paint::linear(170., paper.mix(t.accent, 0.18), paper),
             ),
+            3 => {
+                // Keep both edges close to the toolbar. The glows are
+                // confined to the upper field and never animate at rest.
+                let wash = area.split_top((area.w * 0.91).min(area.h * 0.94)).0;
+                let blue = t.amb_blue.mix(t.accent, 0.34);
+                ui.p.rect(
+                    wash,
+                    0.,
+                    Paint::Radial {
+                        cx: 0.25,
+                        cy: 0.17,
+                        rx: 0.96,
+                        ry: 0.82,
+                        c0: paper.mix(t.amb_cyan, 0.40),
+                        c1: paper.mix(blue, 0.28),
+                        c2: paper,
+                        mid: 0.51,
+                        end: 1.,
+                    },
+                );
+                let far = wash.split_right(wash.w * 0.82).1;
+                ui.p.rect(
+                    far,
+                    0.,
+                    Paint::Radial {
+                        cx: 0.88,
+                        cy: 0.10,
+                        rx: 0.84,
+                        ry: 0.86,
+                        c0: t.amb_rose.with_alpha(0.26),
+                        c1: t.amb_indigo.with_alpha(0.22),
+                        c2: t.amb_indigo.with_alpha(0.),
+                        mid: 0.53,
+                        end: 1.,
+                    },
+                );
+            }
             _ => {}
         }
         ui.push_clip(area, 0.);
@@ -109,7 +165,16 @@ impl Tab {
             let w = ui.p.measure(&logo_text, "Orbita");
             let brand = line(0., size).center_box(size + w + 5., size);
             let (mark, word) = brand.split_left(size + 5.);
-            logo::draw(&mut ui.p, mark.center(), size, &t, -0.45, 0.15);
+            let appear = Ease::Out.apply(entrance);
+            let hover = ui.hover_t(id2(scope, 0x98), ui.hovering(brand));
+            logo::draw(
+                &mut ui.p,
+                mark.center(),
+                size * (0.93 + 0.07 * appear),
+                &t,
+                -0.45 - (1. - appear) * 2.7 + 0.59 * hover,
+                0.19 + 0.17 * (1. - appear) + 0.11 * hover,
+            );
             ui.p.text_in(word, &logo_text, "Orbita", t.ink, 0.);
         }
         let field = line(brand, 54.);
@@ -142,13 +207,71 @@ impl Tab {
         let (lead, edit) = field.split_left(if width > 240. { 50. } else { 36. });
         ui.icon(Icon::ISearch, lead.center_box(20., 20.), t.ink_muted);
         let typed = !self.query.text.is_empty();
-        let (edit, send) = edit.split_right(if typed { 51. } else { 8. });
-        let hint = if self.prefs.engine >= profile::ENGINES.len() {
+        let badge = selector && !typed && !focus && width >= 352.;
+        let choices = [
+            profile::ENGINES[0],
+            profile::ENGINES[1],
+            profile::ENGINES[2],
+            l.text("Без поиска", "No search"),
+        ];
+        let current = choices[self.prefs.engine.min(choices.len() - 1)];
+        let pad = if typed {
+            51.
+        } else if badge {
+            (ui.p.measure(&text::LABEL_13, current) + 48.).min(148.)
+        } else {
+            8.
+        };
+        let (edit, send) = edit.split_right(pad);
+        if badge {
+            let item = send.split_right(9.).0;
+            let visible = item.center_box(item.w, 36.);
+            let radius = radius.min(18.);
+            let hit = ui.interact(engines, item);
+            let k = ui.hover_t(engines, hit.hovered || ui.popup_open_for(engines));
+            ui.p.rect(
+                visible,
+                radius,
+                Paint::Solid(t.ink.with_alpha(0.054 + k * 0.055)),
+            );
+            ui.p.stroke_rect(visible, radius, 1., t.stroke_subtle.fade(0.7));
+            let (title, arrow) = visible.inset_xy(11., 0.).split_right(15.);
+            ui.p.text_in(title, &text::LABEL_13, current, t.ink, 0.);
+            ui.icon(Icon::IChevD, arrow.center_box(12., 12.), t.ink_muted);
+            if hit.hovered {
+                ui.cursor = CursorKind::Hand;
+                if !ui.touch {
+                    ui.show_tooltip(l.text("Поисковая система", "Search engine"), visible);
+                }
+            }
+            if hit.clicked {
+                ui.hide_keyboard = true;
+                let items = choices
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        MenuItem::new(name, None).checked(index == self.prefs.engine)
+                    })
+                    .collect();
+                ui.open_keyboard_popup(
+                    engines,
+                    Vec2::new((visible.right() - 216.).max(area.x), field.bottom() + 5.),
+                    216.,
+                    items,
+                );
+            }
+        }
+        let hint = if badge && edit.w < 214. {
+            l.text("Поиск или адрес", "Search or URL")
+        } else if self.prefs.engine >= profile::ENGINES.len() {
             l.text("Адрес или путь к файлу", "Address or file path")
         } else {
             l.text("Поиск или адрес сайта", "Search or enter website")
         };
         let mut go = ui.inline_field(search, edit, &mut self.query, hint).clicked;
+        if ui.focus == Some(search) {
+            self.suggestions.anchor = field;
+        }
         if typed {
             let r = send.center_box(38., 38.);
             let hit = ui.interact(id2(scope, 5), r);
@@ -195,27 +318,85 @@ impl Tab {
                     motion::FAST,
                     Ease::Soft,
                 );
-                let size = 47. + k * 2. - pressed * 4.;
+                let delay = 0.055 * i as f32;
+                let show = Ease::Out.apply(((entrance - delay) / (1. - delay)).clamp(0., 1.));
+                let base = (d.home_icon_size * ui.app_icons.scale.unwrap_or(1.))
+                    .min(54.)
+                    .min(step * 0.76);
+                let size = base * (0.89 + 0.11 * show) + k * 1.7 - pressed * 3.4;
                 let tile = cell.split_top(57.).0.center_box(size, size);
                 let radius = d.home_radius.min(size * 0.34);
-                let c = Color::rgb_hex(b);
+                let style = match d.home_icon_style {
+                    0 => {
+                        if ui.look.icon_style == 5 {
+                            2
+                        } else if ui.look.icon_style == 1 {
+                            3
+                        } else {
+                            1
+                        }
+                    }
+                    n => n,
+                };
+                let shade = ui.anim(
+                    id2(key, 0x22),
+                    if d.home_icon_style == 0 {
+                        match ui.look.icon_style {
+                            3 => 0.,
+                            4 => 1.,
+                            _ if style > 1 && ui.look.icon_tone != 0 => {
+                                f32::from(ui.look.icon_tone == 2)
+                            }
+                            _ => t.ink.luma(),
+                        }
+                    } else {
+                        t.ink.luma()
+                    },
+                    motion::BASE,
+                    Ease::Soft,
+                );
+                let clear = ui.anim(
+                    id2(key, 0x23),
+                    if style == 2 { 1. } else { 0. },
+                    motion::BASE,
+                    Ease::Soft,
+                );
+                let tint = ui.anim(
+                    id2(key, 0x24),
+                    if style == 3 { 1. } else { 0. },
+                    motion::BASE,
+                    Ease::Soft,
+                );
+                let a = Color::rgb_hex(a).mix(t.accent_hover, tint);
+                let c = Color::rgb_hex(b).mix(t.accent_deep, tint);
+                let top = a.mix(c, 0.15 * shade).mix(d.address.color(t), clear);
+                let low = c.mix(Color::BLACK, 0.23 * shade).mix(d.bar.color(t), clear);
                 ui.p.shadow(
                     tile,
                     radius,
-                    Shadow::new(0., 4., 10., -3., c.with_alpha(0.25 + 0.18 * k)),
+                    Shadow::new(0., 2.5, 8., -2.8, c.with_alpha(0.18 + 0.14 * k)),
                 );
                 if d.toolbar_glass {
+                    let depth = ui.app_icons.depth;
                     ui.p.lens(
                         tile,
                         radius,
-                        [Color::rgb_hex(a).fade(0.9), c.fade(0.94)],
-                        ui.app_icons.depth,
+                        [
+                            top.fade(0.96 - depth * (0.1 + 0.42 * clear)),
+                            low.fade(0.99 - depth * (0.08 + 0.32 * clear)),
+                        ],
+                        depth,
                     );
                 } else {
-                    ui.p.rect(tile, radius, Paint::linear(151., Color::rgb_hex(a), c));
+                    ui.p.rect(tile, radius, Paint::linear(151., top, low));
                 }
-                ui.p.stroke_rect(tile, radius, 1., Color::WHITE.with_alpha(0.21));
-                ui.icon_w(glyph, tile.inset(size * 0.239), Color::WHITE, 1.15);
+                ui.p.stroke_rect(tile, radius, 1., Color::WHITE.with_alpha(0.17));
+                ui.icon_w(
+                    glyph,
+                    tile.inset(size * 0.236),
+                    Color::WHITE.mix(t.ink, clear),
+                    1.15,
+                );
                 let label = if step < 85. {
                     text::LABEL_SM
                 } else {

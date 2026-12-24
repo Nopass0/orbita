@@ -1,15 +1,20 @@
 //! Direct videos and HLS share the document's network permissions. The AP
 //! gets immutable bytes only. Dropping a playlist also drops its work slot,
 //! so a late reply cannot replace a newer source in the same DOM element.
+mod adapt;
+mod options;
 use super::{Document, Embedded, MAX_VIDEO, Request, Resources, Role, Surface, SystemPort, Work};
 use crate::apps::video::hls::{Manifest, Prefix, Variants};
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use core::task::Poll;
+pub(in crate::apps::browser) use options::Quality;
 
 pub(super) struct Playlist {
     pub(super) key: u32,
     pub(super) urls: VecDeque<String>,
     variants: Option<Variants>,
+    quality: adapt::Adapt,
+    selection: options::Selection,
     mapped: bool,
     seconds: f64,
     chunks: Vec<Arc<Vec<u8>>>,
@@ -27,6 +32,8 @@ impl Playlist {
             mapped: false,
             variants: None,
             seconds: 0.,
+            quality: adapt::Adapt::default(),
+            selection: options::Selection::default(),
             chunks: Vec::new(),
             bytes: bytes.len(),
             pending: Some((request, Work::new(move |_| Prefix::complete(bytes)))),
@@ -40,6 +47,8 @@ impl Playlist {
             mapped: manifest.mapped,
             variants: None,
             seconds: manifest.seconds,
+            quality: adapt::Adapt::default(),
+            selection: options::Selection::default(),
             chunks: Vec::new(),
             bytes: 0,
             pending: None,
@@ -53,14 +62,12 @@ impl Playlist {
             variants: Some(variants),
             mapped: false,
             seconds: 0.,
+            quality: adapt::Adapt::default(),
+            selection: options::Selection::default(),
             chunks: Vec::new(),
             bytes: 0,
             pending: None,
         }
-    }
-
-    pub(super) fn selecting(&self) -> bool {
-        self.variants.is_some()
     }
 
     pub(super) fn indexing(&self) -> bool {
@@ -74,7 +81,7 @@ impl Playlist {
         self.bytes += bytes.len();
         self.chunks.push(Arc::new(bytes));
         let mapped = self.mapped;
-        if mapped && self.chunks.len() == 1 {
+        if mapped && self.chunks.len() == 1 || self.replacing() && !self.urls.is_empty() {
             return true;
         }
         let parts = self.chunks.clone();
@@ -102,7 +109,19 @@ impl Resources {
             return self.next_part();
         }
         let Some(manifest) = Manifest::parse(body) else {
-            return false;
+            // Only an original media list or the first selected child
+            // may establish a live feed. Never promote a quality retry.
+            if let Some(active) = self.playlist.as_ref()
+                && (active.key != key || active.quality.timeline.is_some() || !active.selecting())
+            {
+                return false;
+            }
+            let inherited = self
+                .playlist
+                .as_ref()
+                .and_then(|p| p.variants.as_ref())
+                .is_some_and(|m| m.independent);
+            return self.register_live(key, url, body, inherited);
         };
         let Some(urls) = manifest
             .parts
@@ -112,6 +131,20 @@ impl Resources {
         else {
             return false;
         };
+        if let Some(stream) = self
+            .playlist
+            .as_mut()
+            .filter(|p| p.key == key && p.switching())
+        {
+            return stream.match_trial(manifest, urls) && self.next_part();
+        }
+        if let Some(stream) = self
+            .playlist
+            .as_mut()
+            .filter(|p| p.key == key && p.matching())
+        {
+            return stream.replacement(manifest, urls) && self.next_part();
+        }
         let remaining = MAX_VIDEO.min(super::TOTAL.saturating_sub(self.used));
         if let Some(stream) = self.playlist.as_mut()
             && let Some(variants) = &mut stream.variants
@@ -128,7 +161,12 @@ impl Resources {
             return false;
         }
         self.attempts += urls.len();
-        self.playlist = Some(Playlist::new(key, urls, &manifest));
+        let mut stream = Playlist::new(key, urls, &manifest);
+        if let Some(master) = self.playlist.take() {
+            stream.variants = master.variants;
+            stream.quality.timeline = Some(manifest);
+        }
+        self.playlist = Some(stream);
         self.next_part()
     }
 
@@ -147,14 +185,21 @@ impl Resources {
         };
         let last = stream.urls.is_empty();
         let seconds = stream.seconds;
+        let trial = stream.switching_at();
+        let replacing = stream.replacing();
         let key = stream.key;
         if !self.current(doc, &request) {
             self.playlist = None;
             return;
         }
+        let indexed = matches!(index, Ok(Some(_)));
         let valid = match index {
             Ok(Some(prefix)) => match self.surfaces.get_mut(&key) {
-                Some(Surface::Movie(clip)) => clip.extend(prefix, last),
+                Some(Surface::Movie(clip)) if replacing => last && clip.replace_rendition(prefix),
+                Some(Surface::Movie(clip)) => match trial {
+                    Some((at, len)) => clip.switch_rendition(prefix, at, len, last),
+                    None => clip.extend(prefix, last),
+                },
                 Some(Surface::Picture(_)) => false,
                 None => {
                     let clip = Embedded::initial(prefix, seconds, last);
@@ -165,17 +210,29 @@ impl Resources {
             },
             // An access unit may end in the following segment. Only an
             // index accepted by the full parser is exposed to the player.
-            Ok(None) => !last,
+            Ok(None) => !last && trial.is_none(),
             Err(_) => false,
         };
+        if valid
+            && indexed
+            && !last
+            && let Some(stream) = self.playlist.as_mut()
+        {
+            if trial.is_some() {
+                stream.commit_trial();
+            } else if request.role == Role::Part && !stream.queued() {
+                let remaining =
+                    (MAX_VIDEO - stream.bytes).min(super::TOTAL.saturating_sub(self.used));
+                stream.propose(remaining, &mut self.attempts);
+            }
+        }
         if !valid || !last && !self.next_part() {
             if request.role == Role::Movie {
                 self.playlist = None;
             }
             self.failed(request);
         } else if last {
-            self.seen.remove(&(Role::Part, key));
-            self.playlist = None;
+            self.finished(key);
         }
     }
 }

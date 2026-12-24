@@ -1,0 +1,200 @@
+//! Board-facing system services. The native shell owns the RAM volume and
+//! executes the same local commands and bounded interpreters as the desktop.
+use super::{
+    network::{self, Link},
+    radio::Radio,
+    storage::Storage,
+};
+use alloc::{format, string::String, sync::Arc, vec::Vec};
+use orbita_ui::system::{
+    DirEntry, EthernetInfo, ExecOutput, HttpPost, HttpProgress, ShellPort, SysInfo, SystemPort,
+    WallClock,
+};
+
+pub struct Services {
+    pub local: ShellPort,
+    pub storage: Option<Storage>,
+    pub net: Option<Link>,
+    pub radio: Option<Radio>,
+}
+
+impl Services {
+    fn online(&mut self) -> Result<&mut Link, String> {
+        self.net
+            .as_mut()
+            .ok_or_else(|| String::from("VirtIO network unavailable"))
+    }
+}
+
+impl SystemPort for Services {
+    fn random_bytes(&self, bytes: &mut [u8]) -> bool {
+        network::entropy(bytes).is_ok()
+    }
+    fn devices(&mut self, ms: u64) -> orbita_mobile::Devices {
+        if let Some(d) = &mut self.storage {
+            d.step(&mut self.local.fs);
+        }
+        if let Some(n) = &mut self.net {
+            n.tick(ms);
+        }
+        self.radio.as_mut().map(|m| m.poll(ms)).unwrap_or_default()
+    }
+    fn mobile_action(&mut self, ms: u64, a: orbita_mobile::Action) -> bool {
+        self.radio.as_mut().is_some_and(|m| m.act(ms, a))
+    }
+    fn clock(&self) -> Option<WallClock> {
+        self.local.clock()
+    }
+    fn info(&self) -> SysInfo {
+        self.local.info()
+    }
+    fn network(&self) -> String {
+        self.net
+            .as_ref()
+            .and_then(Link::iface)
+            .map(|i| format!("VirtIO · {}", i.summary()))
+            .unwrap_or_else(|| self.local.network())
+    }
+    fn ethernet(&self) -> Option<EthernetInfo> {
+        self.net.as_ref().and_then(Link::info)
+    }
+    fn wired_link(&self) -> bool {
+        self.net
+            .as_ref()
+            .and_then(Link::iface)
+            .is_some_and(|i| i.up)
+    }
+    fn http_start(&mut self, url: &str) -> Result<u64, String> {
+        self.online()?
+            .stack
+            .fetch_start(url, None)
+            .map_err(String::from)
+    }
+    fn http_resource(&mut self, url: &str, doc: &str) -> Result<u64, String> {
+        self.online()?
+            .stack
+            .fetch_resource(url, doc, None)
+            .map_err(String::from)
+    }
+    fn http_asset(&mut self, url: &str, doc: &str, group: u64) -> Result<u64, String> {
+        self.online()?
+            .stack
+            .fetch_asset(url, doc, None, group)
+            .map_err(String::from)
+    }
+    fn http_close_assets(&mut self, group: u64) {
+        if let Some(link) = &mut self.net {
+            link.stack.fetch_close_assets(group);
+        }
+    }
+    fn http_anonymous(&mut self, url: &str, doc: &str) -> Result<u64, String> {
+        self.online()?
+            .stack
+            .fetch_anonymous(url, doc, None)
+            .map_err(String::from)
+    }
+    fn http_post(&mut self, url: &str, doc: &str, body: HttpPost) -> Result<u64, String> {
+        self.online()?
+            .stack
+            .fetch_post(url, doc, None, body)
+            .map_err(String::from)
+    }
+    fn http_poll(&mut self, id: u64) -> Result<HttpProgress, String> {
+        self.online()?.progress(id)
+    }
+    fn http_cancel(&mut self, id: u64) {
+        if let Some(link) = &mut self.net {
+            link.stack.fetch_cancel(id);
+        }
+    }
+
+    fn exec(&mut self, s: &str) -> ExecOutput {
+        self.local.exec(s)
+    }
+    fn exec_at(&mut self, cwd: &mut String, s: &str) -> ExecOutput {
+        self.local.exec_at(cwd, s)
+    }
+    fn cwd(&self) -> String {
+        self.local.cwd()
+    }
+    fn ui_action(&mut self) -> Option<(String, Vec<String>)> {
+        self.local.ui_action()
+    }
+    fn fs_revision(&self) -> Option<u64> {
+        self.local.fs_revision()
+    }
+    fn file_stamp(&self, path: &str) -> Option<(u64, u64)> {
+        self.local.file_stamp(path)
+    }
+    fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
+        self.local.list_dir(path)
+    }
+    fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        self.local.read_file(path)
+    }
+    fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        self.local.read_optional(path, limit)
+    }
+    fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        self.local.read_limited(path, limit)
+    }
+    fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        self.local.write_file(path, bytes)
+    }
+    fn remove(&mut self, path: &str) -> Result<(), String> {
+        self.local.remove(path)
+    }
+    fn mkdir(&mut self, path: &str) -> Result<(), String> {
+        self.local.mkdir(path)
+    }
+    fn disk_usage(&mut self) -> (u64, u64) {
+        self.local.disk_usage()
+    }
+    fn java_snapshot(
+        &mut self,
+        format: orbita_jvm::Format,
+        path: &str,
+    ) -> Result<orbita_jvm::Task, orbita_jvm::Error> {
+        self.local.java_snapshot(format, path)
+    }
+    fn java_task(
+        &mut self,
+        cwd: &str,
+        line: &str,
+    ) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> {
+        self.local.java_task(cwd, line)
+    }
+    fn compat_snapshot(&mut self, path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
+        self.local.compat_snapshot(path)
+    }
+    fn compat_task(
+        &mut self,
+        cwd: &str,
+        line: &str,
+    ) -> Option<Result<orbita_compat::Invocation, orbita_compat::Error>> {
+        self.local.compat_task(cwd, line)
+    }
+    fn compat_save(
+        &mut self,
+        target: orbita_compat::Destination,
+        text: &str,
+    ) -> Result<(), orbita_compat::Error> {
+        self.local.compat_save(target, text)
+    }
+    fn program_status(&mut self, status: u32) {
+        self.local.program_status(status)
+    }
+    fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+        self.local.android_catalog()
+    }
+    fn android_snapshot(&mut self, path: &str) -> Result<Arc<Vec<u8>>, orbita_apk::Error> {
+        self.local.android_snapshot(path)
+    }
+    fn android_apply(
+        &mut self,
+        op: orbita_apk::Operation,
+        p: &orbita_apk::Package,
+    ) -> Result<(), orbita_apk::Error> {
+        self.local.android_apply(op, p)
+    }
+}

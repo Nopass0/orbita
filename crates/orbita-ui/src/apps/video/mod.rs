@@ -12,6 +12,8 @@ mod controls;
 mod decoded;
 pub(crate) mod design;
 mod embedded;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod flac;
 pub(crate) mod hls;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod mp3;
@@ -47,7 +49,7 @@ enum Error {
 }
 
 pub(crate) fn audio_extension(ext: &str) -> bool {
-    ["ogg", "opus", "weba", "aac", "wav", "m4a", "mp3"]
+    ["ogg", "opus", "weba", "aac", "wav", "m4a", "mp3", "flac"]
         .iter()
         .any(|s| ext.eq_ignore_ascii_case(s))
 }
@@ -59,10 +61,19 @@ pub(super) fn extension(ext: &str) -> bool {
             .any(|s| ext.eq_ignore_ascii_case(s))
 }
 
-/// Index only the container. A gallery card never starts a decoder.
-pub(crate) fn audio_duration(bytes: alloc::vec::Vec<u8>) -> Option<f64> {
+/// A gallery card never starts audio or video decoding. Only the
+/// embedded image, if any, is decoded on the photo worker.
+pub(crate) fn audio_card(bytes: alloc::vec::Vec<u8>) -> Option<crate::gfx::bitmap::photos::Output> {
     let movie = Movie::parse(alloc::borrow::Cow::Owned(bytes)).ok()?;
-    Some(movie.audio_only?.duration)
+    let duration = movie.audio_only?.duration;
+    let tags = audio::tags::Tags::read(&movie, true);
+    let labels =
+        (!tags.title.is_empty() || !tags.artist.is_empty()).then_some((tags.title, tags.artist));
+    Some(crate::gfx::bitmap::photos::Output::Recording {
+        duration,
+        cover: tags.cover,
+        labels,
+    })
 }
 
 pub(crate) fn poster(bytes: alloc::vec::Vec<u8>) -> Option<(crate::system::Thumbnail, f64)> {
@@ -164,14 +175,59 @@ pub struct VideoApp {
     demo: bool,
     player: Result<Player, Error>,
     audio: Option<(u64, usize)>,
+    edges: Option<(crate::Color, crate::Color)>,
 }
 
 impl VideoApp {
+    /// Continue the active audio surface into phone safe areas. Never
+    /// sample movie frames or depend on a particular wallpaper.
+    pub fn phone_colors(&self) -> Option<(crate::Color, crate::Color)> {
+        let p = self.player.as_ref().ok()?;
+        if p.movie.audio_only.is_none() || !p.playing || p.suspended {
+            return None;
+        }
+        self.edges
+    }
+
     /// Active user-opened local playback. The built-in demo and tracks
     /// without supported audio do not own a notification-center widget.
     pub(crate) fn playing_item(&self) -> Option<(&str, bool)> {
         let p = self.player.as_ref().ok()?;
-        (!self.demo && p.movie.has_audio()).then_some((&self.name, p.playing))
+        let title = p
+            .pipeline
+            .tags
+            .as_ref()
+            .map_or(self.name.as_str(), |tags| tags.name(&self.name));
+        (!self.demo && !p.suspended && p.movie.has_audio()).then_some((title, p.playing))
+    }
+
+    /// Performer from the active recording. A file without embedded
+    /// attribution uses the normal device label in system controls.
+    pub fn playing_artist(&self) -> Option<&str> {
+        self.playing_item()?;
+        let artist = self
+            .player
+            .as_ref()
+            .ok()?
+            .pipeline
+            .tags
+            .as_ref()?
+            .artist
+            .as_str();
+        (!artist.is_empty()).then_some(artist)
+    }
+
+    /// Share the immutable embedded artwork with a system transport.
+    pub fn playing_cover(&self) -> Option<&crate::system::Thumbnail> {
+        self.playing_item()?;
+        self.player
+            .as_ref()
+            .ok()?
+            .pipeline
+            .tags
+            .as_ref()?
+            .cover
+            .as_ref()
     }
 
     /// Toggle from a system transport. Reset the clock so the next update
@@ -272,12 +328,17 @@ impl VideoApp {
             folder: arg
                 .map(parent_path)
                 .unwrap_or_else(|| String::from("/home/user")),
-            player: Movie::open(arg, sys).map(Player::new),
+            player: Movie::open(arg, sys).map(|movie| {
+                let mut player = Player::new(movie);
+                player.pipeline.want_tags = player.movie.audio_only.is_some();
+                player
+            }),
             controls: controls::Controls::default(),
             subtitles: arg
                 .and_then(|path| captions::Track::load(path, sys))
                 .unwrap_or_default(),
             demo: arg.is_none(),
+            edges: None,
             audio: None,
         }
     }

@@ -235,3 +235,25 @@ fn history_buttons_only_resolve_the_selected_trusted_path() {
         }
     }
 }
+
+
+#[test]
+fn a_visible_heading_stays_inside_the_revealed_shade_on_any_aspect() {
+    for (w,h) in [(320.,540.),(375.,812.),(480.,1040.),(740.,360.),(1040.,480.)] {
+        let s = Rect::new(0.,0.,w,h);
+        let r = Rect::new(20., TOP, w-40., ((s.h-TOP-BOTTOM)*0.105).clamp(54.,80.));
+        let mut last=0.;
+        for i in 0..=240 {
+            let k=i as f32/240.;
+            let (dy,alpha)=header_motion(s,r,k);
+            assert!(alpha>=last);
+            last=alpha;
+            if alpha>0. {
+                assert!(r.center().y+dy-23.>=TOP);
+                assert!(r.center().y+dy+23.<=k*h);
+            }
+            assert_eq!(header_motion(s,r,k),(dy,alpha));
+        }
+        assert_eq!(header_motion(s,r,1.),(0.,1.));
+    }
+}

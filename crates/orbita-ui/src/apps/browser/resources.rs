@@ -3,6 +3,7 @@
 //! static resources require anonymous HTTPS, settings and CORS. Local HTML
 //! may use inline data. It cannot access sibling files or network hosts.
 mod integrity;
+mod live;
 mod origin;
 mod pictures;
 mod sources;
@@ -100,6 +101,10 @@ impl Preview {
             && (matches!(mime, "audio/aac" | "audio/aacp") || suggested == "aac")
         {
             ("aac", true)
+        } else if data.starts_with(b"fLaC")
+            && (matches!(mime, "audio/flac" | "audio/x-flac") || suggested == "flac")
+        {
+            ("flac", true)
         } else if (data.starts_with(b"ID3")
             || data.first() == Some(&0xff) && data.get(1).is_some_and(|n| n & 0xe6 == 0xe2))
             && (matches!(mime, "audio/mpeg" | "audio/mp3") || suggested == "mp3")
@@ -217,6 +222,7 @@ enum Role {
     Script,
     Import,
     Image,
+    Poster,
     Movie,
     Part,
     Fetch,
@@ -225,6 +231,7 @@ enum Role {
 use integrity::{Integrity, Verify};
 use origin::Destination;
 use stream::Playlist;
+pub(super) use stream::Quality;
 
 #[derive(Debug)]
 struct Request {
@@ -250,6 +257,7 @@ impl Request {
 }
 
 struct Loading {
+    started: u64,
     request: Request,
     ticket: u64,
 }
@@ -281,6 +289,8 @@ impl Reply {
 
 #[derive(Default)]
 pub(super) struct Resources {
+    group: u64,
+    pub(super) now: u64,
     queue: VecDeque<Request>,
     loading: Vec<Loading>,
     verifying: Vec<Verify>,
@@ -288,11 +298,13 @@ pub(super) struct Resources {
     pub foreign_scripts: bool,
     decode: Option<Decode>,
     playlist: Option<Playlist>,
+    live: live::Dispatcher,
     seen: BTreeMap<(Role, u32), String>,
     // Policy refusals have no network request or canonical URL. Remember
     // them by source so an error listener cannot form a redraw/error loop.
     denied: BTreeMap<(Role, u32), String>,
     pub surfaces: BTreeMap<u32, Surface>,
+    pub(super) posters: BTreeMap<u32, Picture>,
     pub scripts: BTreeMap<u32, (String, String)>,
     // At most one suspended import per realm. The outer option denotes a
     // ready reply. A missing source in a ready reply is a rejected request.
@@ -345,6 +357,23 @@ pub(super) fn same_origin(page: &str, value: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// A poster is an independent, same-origin picture owned by a video.
+/// It may arrive before the video or exist without a playable source.
+fn poster(tree: &Tree, i: usize, page: &str) -> Option<String> {
+    let n = &tree.nodes[i];
+    if n.tag != "video" {
+        return None;
+    }
+    let raw = n.attr("poster")?.trim();
+    if raw.starts_with("data:image/") {
+        return (raw.len() <= INLINE_BYTES).then(|| String::from(raw));
+    }
+    if raw.is_empty() {
+        return None;
+    }
+    same_origin(page, raw)
 }
 
 fn candidate<'a>(
@@ -428,7 +457,7 @@ impl Resources {
             "",
             bytes.to_vec(),
         );
-        if !self.busy() && self.surfaces.is_empty() {
+        if !self.busy() && self.surfaces.is_empty() && self.live_key().is_none() {
             return Err(super::Problem::Binary);
         }
         Ok(doc)
@@ -460,8 +489,10 @@ impl Resources {
             doc.invalidate_media();
         }
         let current = |request: &Request| {
-            !matches!(request.role, Role::Image | Role::Movie | Role::Part)
-                || self.seen.get(&(request.role, request.key)) == Some(&request.url)
+            !matches!(
+                request.role,
+                Role::Image | Role::Poster | Role::Movie | Role::Part
+            ) || self.seen.get(&(request.role, request.key)) == Some(&request.url)
         };
         self.loading.retain(|pending| {
             if current(&pending.request) {
@@ -505,6 +536,9 @@ impl Resources {
                 let Some(i) = doc.tree.index(key) else {
                     return false;
                 };
+                if role == Role::Poster {
+                    return prefs.images && poster(&doc.tree, i, page).as_ref() == Some(url);
+                }
                 let Some((candidate_role, value)) =
                     candidate(&doc.tree, i, prefs, role == Role::Script, view, &inline)
                 else {
@@ -548,6 +582,8 @@ impl Resources {
                         .get(&(role, event.target))
                         .is_some_and(|url| event.value.as_ref().is_none_or(|s| s == url))
             });
+            self.posters
+                .retain(|&key, _| self.seen.contains_key(&(Role::Poster, key)));
             self.surfaces.retain(|&key, surface| {
                 let role = match surface {
                     Surface::Picture(_) => Role::Image,
@@ -557,13 +593,25 @@ impl Resources {
             });
             doc.styles
                 .retain(|&key, _| self.seen.contains_key(&(Role::Sheet, key)));
-            doc.sizes.retain(|&key, _| self.surfaces.contains_key(&key));
+            doc.sizes.retain(|&key, _| {
+                self.surfaces.contains_key(&key) || self.posters.contains_key(&key)
+            });
         }
         for i in 0..doc.tree.nodes.len() {
             let node = &doc.tree.nodes[i];
             self.responsive |= node.tag == "svg"
                 || pictures::responsive(&doc.tree, i)
                 || sources::responsive(&doc.tree, i);
+            if prefs.images
+                && self.attempts < REQUESTS
+                && !self.seen.contains_key(&(Role::Poster, node.key))
+                && let Some(url) = poster(&doc.tree, i, page)
+            {
+                self.seen.insert((Role::Poster, node.key), url.clone());
+                self.attempts += 1;
+                self.queue
+                    .push_back(Request::local(node.key, Role::Poster, url));
+            }
             let Some((role, value)) = candidate(&doc.tree, i, prefs, initial, view, &inline) else {
                 continue;
             };
@@ -724,7 +772,7 @@ impl Resources {
     pub fn restrict(&mut self, sys: &mut dyn SystemPort, prefs: Preferences) {
         let allowed = |role: Role| match role {
             Role::Script | Role::Import | Role::Fetch => prefs.scripts,
-            Role::Image | Role::Movie | Role::Part => prefs.images,
+            Role::Image | Role::Poster | Role::Movie | Role::Part => prefs.images,
             Role::Sheet => prefs.css,
         };
         let mut import_aborted = false;
@@ -754,7 +802,9 @@ impl Resources {
         }
         if !prefs.images {
             self.freeze();
+            self.close_live(sys);
             self.surfaces.clear();
+            self.posters.clear();
             self.denied.clear();
             self.decode = None;
             self.playlist = None;
@@ -767,10 +817,12 @@ impl Resources {
     }
 
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
+        self.close_live(sys);
         for pending in self.loading.drain(..) {
             sys.http_cancel(pending.ticket);
         }
         self.queue.clear();
+        self.posters.clear();
         self.verifying.clear();
         self.images.clear();
         self.denied.clear();
@@ -783,6 +835,9 @@ impl Resources {
         self.imported = None;
         self.replies.clear();
         self.cancelled = true;
+        if self.group != 0 {
+            sys.http_close_assets(core::mem::take(&mut self.group));
+        }
     }
 
     pub fn loaded_movie(&self) -> Option<(u32, &str, &Embedded)> {
@@ -811,6 +866,22 @@ impl Resources {
     }
 
     fn failed(&mut self, req: Request) {
+        if req.role == Role::Part
+            && self.seen.get(&(Role::Part, req.key)) == Some(&req.url)
+            && let Some(stream) = self.playlist.as_mut().filter(|p| p.key == req.key)
+            && stream.abandon()
+        {
+            self.seen.remove(&(Role::Part, req.key));
+            return;
+        }
+        if req.role == Role::Part
+            && self.seen.get(&(Role::Part, req.key)) == Some(&req.url)
+            && let Some(stream) = self.playlist.as_mut().filter(|p| p.key == req.key)
+            && stream.recover()
+            && self.next_part()
+        {
+            return;
+        }
         if req.role == Role::Image {
             self.image_event(&req, (0, 0));
         }
@@ -857,6 +928,7 @@ impl Resources {
                 Surface::Picture(p) => p.pixels,
                 _ => 0,
             })
+            .chain(self.posters.values().map(|p| p.pixels))
             .sum();
         PAGE_PIXELS
             .saturating_sub(used)
@@ -971,7 +1043,7 @@ impl Resources {
                     return;
                 }
             }
-            Role::Image
+            Role::Image | Role::Poster
                 if self.decode.is_none()
                     && (mime.starts_with("image/")
                         || !req.anonymous
@@ -989,6 +1061,7 @@ impl Resources {
             Role::Movie
                 if n <= MAX_VIDEO
                     && self.playlist.is_none()
+                    && self.live_key().is_none()
                     && !self
                         .surfaces
                         .values()
@@ -1021,9 +1094,26 @@ impl Resources {
         self.failed(req);
     }
 
+    fn asset_group(&mut self) -> u64 {
+        // Independent of element keys, URLs, and tab slots. Never
+        // allow a stale socket to migrate to a later document.
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if self.group == 0 {
+            self.group = NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .unwrap_or(0);
+        }
+        self.group
+    }
+
     pub fn poll(&mut self, sys: &mut dyn SystemPort, doc: &mut Document, page: &str) -> bool {
-        if self.cancelled || !self.busy() {
+        if self.cancelled {
             return false;
+        }
+        let rolling = self.poll_live(sys, doc, page);
+        if !self.busy() {
+            return rolling;
         }
         self.poll_prefix(sys, doc);
         let mut index = 0;
@@ -1049,9 +1139,16 @@ impl Resources {
                     && self.current(doc, &active.request)
                 {
                     let key = active.request.key;
-                    self.image_event(&active.request, image.dimensions());
-                    doc.resize_media(key, image.dimensions());
-                    self.surfaces.insert(key, Surface::Picture(image));
+                    if active.request.role == Role::Poster {
+                        if !self.surfaces.contains_key(&key) {
+                            doc.resize_media(key, image.dimensions());
+                        }
+                        self.posters.insert(key, image);
+                    } else {
+                        self.image_event(&active.request, image.dimensions());
+                        doc.resize_media(key, image.dimensions());
+                        self.surfaces.insert(key, Surface::Picture(image));
+                    }
                 } else {
                     self.failed(active.request);
                 }
@@ -1059,7 +1156,9 @@ impl Resources {
         }
         let mut index = 0;
         while index < self.loading.len() {
-            if self.decode.is_some() && self.loading[index].request.role == Role::Image {
+            if self.decode.is_some()
+                && matches!(self.loading[index].request.role, Role::Image | Role::Poster)
+            {
                 index += 1;
                 continue;
             }
@@ -1076,13 +1175,28 @@ impl Resources {
                     content_type,
                     body,
                 }) if pending.request.valid_reply(page, &url, self.external) => {
+                    if pending.request.role == Role::Part
+                        && status == 200
+                        && self.current(doc, &pending.request)
+                        && let Some(stream) = self
+                            .playlist
+                            .as_mut()
+                            .filter(|p| p.key == pending.request.key)
+                    {
+                        stream.transfer(self.now.saturating_sub(pending.started), body.len());
+                    }
                     self.receive(doc, pending.request, status, url, &content_type, body)
                 }
                 _ => self.failed(pending.request),
             }
         }
         while self.loading.len() + self.verifying.len() < PARALLEL {
-            if self.decode.is_some() && self.queue.front().is_some_and(|q| q.role == Role::Image) {
+            if self.decode.is_some()
+                && self
+                    .queue
+                    .front()
+                    .is_some_and(|q| matches!(q.role, Role::Image | Role::Poster))
+            {
                 break;
             }
             let Some(mut request) = self.queue.pop_front() else {
@@ -1095,7 +1209,9 @@ impl Resources {
                 self.failed(request);
                 continue;
             }
-            if request.role == Role::Image && request.url.starts_with("data:") {
+            if matches!(request.role, Role::Image | Role::Poster)
+                && request.url.starts_with("data:")
+            {
                 if let Some(bytes) = data_image(&request.url) {
                     self.receive(doc, request, 200, String::new(), "image/", bytes);
                 } else {
@@ -1118,10 +1234,15 @@ impl Resources {
                     self.failed(request);
                     continue;
                 }
-                None => sys.http_resource(&request.url, page),
+                None if request.role == Role::Fetch => sys.http_resource(&request.url, page),
+                None => sys.http_asset(&request.url, page, self.asset_group()),
             };
             match result {
-                Ok(ticket) => self.loading.push(Loading { ticket, request }),
+                Ok(ticket) => self.loading.push(Loading {
+                    started: self.now,
+                    ticket,
+                    request,
+                }),
                 Err(_) => self.failed(request),
             }
         }

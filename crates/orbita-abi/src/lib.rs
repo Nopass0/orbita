@@ -4,7 +4,7 @@
 //!
 //! This crate is the *single source of truth* shared by two sides:
 //!
-//! - the **kernel** implements the function-pointer table [`OrbAbi`] over
+//! - the **kernel** implements the x86-64 function-pointer table `OrbAbi` over
 //!   its live services (filesystem, memory, time, network inventory) and
 //!   passes a `*const OrbAbi` to every native application at entry;
 //! - **applications** (via `orbita-sdk`) call through that table — the
@@ -91,6 +91,9 @@ pub enum AbiStatus {
 /// built for `x86_64-unknown-none` (SysV), while the kernel target
 /// (`x86_64-unknown-uefi`) defaults to Win64 — pinning the convention in
 /// the table type keeps both sides in agreement without wrapper thunks.
+/// Other architectures use the data-only modules of this crate. They
+/// must not export a v1 table whose calling convention they can't honor.
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 pub struct OrbAbi {
     /// [`ABI_VERSION`] of the kernel implementation.
@@ -131,7 +134,9 @@ pub struct OrbAbi {
 }
 
 // The table is plain shared data; both sides only read function pointers.
+#[cfg(target_arch = "x86_64")]
 unsafe impl Send for OrbAbi {}
+#[cfg(target_arch = "x86_64")]
 unsafe impl Sync for OrbAbi {}
 
 // ---------------------------------------------------------------------------

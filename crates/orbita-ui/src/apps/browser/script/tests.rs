@@ -465,3 +465,72 @@ fn scroll_uses_offsets_and_compiled_selectors_see_live_classes() {
     );
     assert!(delta.len() < 100 && cost * 2 < full_cost && cost < 32);
 }
+
+#[test]
+fn text_clock_only_sends_the_changed_slots_and_reverts_to_full_on_reparent() {
+    extern crate std;
+    use super::super::dom::Tree;
+    use alloc::format;
+    let mut realm = Realm::new([84; 64]).unwrap();
+    let mut run = |source: &str, mode| {
+        let mut reply = realm.start(source, mode, 1_800_000_000_000);
+        let mut slices = 1;
+        while reply.is_pending() {
+            reply = realm.resume(1_800_000_000_000);
+            slices += 1;
+        }
+        let Poll::Ready(output) = reply else {
+            unreachable!()
+        };
+        (output.unwrap(), slices)
+    };
+    let mut tree = Tree::parse(&format!(
+        "<body><p id=clock>00</p>{}</body>",
+        "<i>Tick</i>".repeat(96)
+    ))
+    .unwrap();
+    run("", Mode::Browser);
+    run(
+        &format!(
+            r#"[0,{},"https://test.example/",[390,800,false,true,false,"en",100,0,1,1000,true],[],0,true]"#,
+            tree.snapshot().unwrap()
+        ),
+        Mode::Message,
+    );
+    run(
+        "const el=document.getElementById('clock'); const old=el.firstChild; const records=[]; new MutationObserver(list=>records.push(...list)).observe(el,{childList:true});",
+        Mode::Script,
+    );
+    run("__orbita.flush()", Mode::Value);
+    run(
+        "el.textContent='01';el.textContent='02';el.classList.add('active')",
+        Mode::Script,
+    );
+    let (brief, small) = run("__orbita.flush()", Mode::Value);
+    let mut delta = super::Change::decode(&brief).unwrap();
+    assert!(delta.tree.is_none() && !delta.edits.is_empty(), "{brief}");
+    delta.edits.validate(&tree).unwrap();
+    delta.edits.apply(&mut tree);
+    assert!(tree.contents(tree.body).starts_with("02Tick"));
+    assert_eq!(
+        run(
+            "records[0].removedNodes[0]===old && old.parentNode===null && el.firstChild!==old",
+            Mode::Value
+        )
+        .0,
+        "true"
+    );
+    run("el.textContent='02'; old.data='saved'", Mode::Script);
+    let same = super::Change::decode(&run("__orbita.flush()", Mode::Value).0).unwrap();
+    assert!(same.edits.is_empty() && same.tree.is_none());
+    run("el.firstChild.data='03';el.appendChild(old)", Mode::Script);
+    let (full, large) = run("__orbita.flush()", Mode::Value);
+    let next = super::Change::decode(&full).unwrap().tree.unwrap();
+    assert!(next.contents(next.body).starts_with("03savedTick"));
+    std::println!(
+        "Clock delta {} B {small} slices, full {} B {large} slices",
+        brief.len(),
+        full.len()
+    );
+    assert!(brief.len() < 150 && small * 4 < large);
+}

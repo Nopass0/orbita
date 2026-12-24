@@ -251,6 +251,22 @@ pub struct Task {
 impl Task {
     /// Capture a program without executing it.
     pub fn new(name: &str, source: Vec<u8>, args: &[String]) -> Result<Self> {
+        Self::from_snapshot(name, Arc::new(source), None, args)
+    }
+
+    /// Bind literal arguments to this reviewed copy. Every foreground
+    /// invocation has a fresh, independent cancellation signal.
+    pub fn with_arguments(&self, args: &[String]) -> Result<Self> {
+        self.signal.check()?;
+        Self::from_snapshot(self.name(), self.source.clone(), self.stdin.clone(), args)
+    }
+
+    fn from_snapshot(
+        name: &str,
+        source: Arc<Vec<u8>>,
+        stdin: Option<Arc<Vec<u8>>>,
+        args: &[String],
+    ) -> Result<Self> {
         if source.len() > MAX_FILE {
             return Err(Error::Limit);
         }
@@ -268,9 +284,9 @@ impl Task {
         argv.push(String::from(name));
         argv.extend_from_slice(args);
         Ok(Self {
-            source: Arc::new(source),
+            source,
             argv: Arc::new(argv),
-            stdin: None,
+            stdin,
             signal: Cancellation(Arc::new(AtomicBool::new(false))),
         })
     }

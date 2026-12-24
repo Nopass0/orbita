@@ -7,6 +7,8 @@ are used. QEMU emits temporary PCM to a file, never to host speakers.
 from pathlib import Path
 import runpy
 
+from PIL import Image
+
 from gui_fixture import actions, arguments, gui, run
 
 HERE = Path(__file__).resolve().parent
@@ -14,7 +16,26 @@ mobile = runpy.run_path(str(HERE / "qemu-mobile.py"))
 audio_windows = runpy.run_path(str(HERE / "qemu-hls.py"))["audio_windows"]
 
 
-def check(qmp, out, root, verifier, *, phone):
+def verify_cover(data, name, x, y, side):
+    """Compare interior block means with the original square crop.
+
+    Ignore the rounded corners, glass rim and a few pixels of animation.
+    Sizes are in the 480x1040 portrait coordinate space.
+    """
+    def sample(frame, x, y, edge):
+        area = (x + .1 * edge, y + .1 * edge, x + .9 * edge, y + .9 * edge)
+        return frame.crop(tuple(map(round, area))).resize((16, 16), Image.Resampling.BOX).tobytes()
+
+    with Image.open(HERE.parent / "assets/wallpapers/glacier-arc.png") as source:
+        ref = sample(source.convert("RGB"), (source.width - source.height) / 2, 0, source.height)
+    actual = sample(Image.frombytes("RGB", (480, 1040), data), x, y, side)
+    error = sum(abs(a - b) for a, b in zip(actual, ref)) / len(ref)
+    if error > 4.5:
+        raise RuntimeError(f"wrong recording artwork in {name}, RGB mean error {error:.2f}")
+    print(f"verified {name} artwork, RGB mean error {error:.2f}", flush=True)
+
+
+def check(qmp, out, root, verifier, *, phone, flac, cover):
     serial = root / "serial.log"
     wav = root / "guest.wav"
     key, command, desktop_shot, _ = actions(qmp, out, root, verifier, "audio")
@@ -61,7 +82,7 @@ def check(qmp, out, root, verifier, *, phone):
         wait(1)
         key("home")
         wait(1)
-        key("l")  # Repeat the short, two-second test recording.
+        key("l")  # Repeat the short test recording.
         wait(1)
 
     open_recording("chart.mp3")
@@ -69,6 +90,8 @@ def check(qmp, out, root, verifier, *, phone):
     listen("initial pause", audible=False)
     key("spc")
     running = shot("playing")
+    if cover:
+        verify_cover(running, "player", 53, 140, 374)
     listen("mp3", audible=True)
     if running == before:
         raise RuntimeError("transport never changed after play")
@@ -84,6 +107,8 @@ def check(qmp, out, root, verifier, *, phone):
         listen("home", audible=True)
         p.swipe(428, 18, 418, 730)
         on = shot("controls")
+        if cover:
+            verify_cover(on, "control center", 371, 159, 64)
         p.tap(298, 187)
         off = shot("controls-paused")
         if mobile["fraction"](on, off, (260, 150, 336, 230), 30) < 0.008:
@@ -99,11 +124,11 @@ def check(qmp, out, root, verifier, *, phone):
 
     # A second recording must take ownership even after pausing and
     # closing the new foreground window. The older MP3 stays paused.
-    open_recording("chart.opus")
+    open_recording("spiral.flac" if flac else "chart.opus")
     shot("second")
     listen("second file paused", audible=False)
     key("spc")
-    listen("ogg opus", audible=True)
+    listen("flac" if flac else "ogg opus", audible=True)
     key("alt", "f4")
     shot("closed")
     listen("after close", audible=False)
@@ -116,7 +141,12 @@ def check(qmp, out, root, verifier, *, phone):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--phone", action="store_true", help="use phone EFI and 480x1040 VirtIO portrait")
+    parser.add_argument("--flac", action="store_true", help="use FLAC for the second recording")
+    parser.add_argument("--cover", action="store_true", help="verify ID3 artwork in player and mobile controls")
     args = parser.parse_args()
-    run(args, lambda *params: check(*params, phone=args.phone), seed="seed-audio", portrait=args.phone,
+    if args.cover and not args.phone:
+        parser.error("--cover requires --phone")
+    run(args, lambda *params: check(*params, phone=args.phone, flac=args.flac, cover=args.cover),
+        seed="seed-audio", portrait=args.phone,
         devices=("-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
                  "-device", "AC97,audiodev=sink"))

@@ -16,6 +16,7 @@
 
 extern crate alloc;
 
+mod filtered_field;
 mod liquid;
 mod spectrum;
 pub(crate) use liquid::ControlStyle;
@@ -1310,16 +1311,17 @@ impl Ui {
     ///
     /// Возвращает: [`Resp`]; `clicked` здесь означает Enter.
     pub fn text_field(&mut self, id: Id, r: Rect, edit: &mut TextEdit, placeholder: &str, icon: Option<Icon>) -> Resp {
-        self.field_content(id,r,edit,placeholder,icon,true)
+        self.field_content(id,r,edit,placeholder,icon,true,None)
     }
 
     /// Plain text input for an app-provided frame, preserving hit testing,
     /// cursor scrolling, selection, clipboard and phone keyboard behavior.
     pub(crate) fn inline_field(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str) -> Resp {
-        self.field_content(id,r,edit,placeholder,None,false)
+        self.field_content(id,r,edit,placeholder,None,false,None)
     }
 
-    fn field_content(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str, icon:Option<Icon>, framed:bool) -> Resp {
+    fn field_content(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str, icon:Option<Icon>, framed:bool,
+        filter:Option<&mut filtered_field::Filter<'_>>) -> Resp {
         let search = icon == Some(Icon::ISearch);
         let clear = search && !edit.text.is_empty() && r.w >= 118.;
         let erase = Rect::new(r.right()-r.h,r.y,r.h,r.h);
@@ -1381,7 +1383,11 @@ impl Ui {
             edit.cursor = column;
         }
         if focused && !self.keys_taken {
-            edit.apply(&self.input, &mut self.clipboard);
+            if let Some(filter) = filter {
+                filter.apply(edit,&self.input,&mut self.clipboard);
+            } else {
+                edit.apply(&self.input, &mut self.clipboard);
+            }
             if self.input.pressed(Key::Enter) {
                 resp.clicked = true;
             }

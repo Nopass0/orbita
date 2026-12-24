@@ -2,9 +2,11 @@
 //! are never used to locate payloads. The AP decodes from the preceding
 //! coded key frame, including any hidden reference packets.
 mod ebml;
+mod tags;
 #[cfg(test)]
 mod tests;
 mod tracks;
+pub(super) use tags::read as tags;
 mod vpx;
 
 use super::{

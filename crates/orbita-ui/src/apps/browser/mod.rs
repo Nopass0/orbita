@@ -18,6 +18,7 @@ mod motion;
 mod profile;
 mod resources;
 mod script;
+mod suggest;
 mod tabs;
 mod worker;
 pub use tabs::BrowserApp;
@@ -101,8 +102,10 @@ struct Find {
 
 struct Tab {
     slot: u64,
+    epoch: u64,
     address: TextEdit,
     query: TextEdit,
+    suggestions: suggest::Suggestions,
     confirm_clear: bool,
     history: Vec<String>,
     routes: history::Routes,
@@ -119,6 +122,7 @@ struct Tab {
     pending: Option<Transfer>,
     resources: resources::Resources,
     session: script::Session,
+    stores: script::Stores,
     forms: forms::Forms,
     motion: motion::Motion,
     redirects: u8,
@@ -152,8 +156,10 @@ impl Tab {
     fn blank(slot: u64) -> Self {
         Self {
             slot,
+            epoch: 0,
             address: TextEdit::default(),
             query: TextEdit::default(),
+            suggestions: Default::default(),
             confirm_clear: false,
             history: alloc::vec![location::HOME.into()],
             routes: Default::default(),
@@ -170,6 +176,7 @@ impl Tab {
             pending: None,
             resources: Default::default(),
             session: Default::default(),
+            stores: Default::default(),
             forms: Default::default(),
             motion: Default::default(),
             redirects: 0,
@@ -215,6 +222,7 @@ impl Tab {
 
     fn target(&mut self, url: String) {
         if self.url() != url {
+            self.branch();
             self.history.truncate(self.current + 1);
             if self.history.len() == MAX_ITEMS {
                 self.history.remove(0);
@@ -226,6 +234,7 @@ impl Tab {
 
     fn prepare_target(&mut self, sys: &mut dyn SystemPort) {
         self.cancel(sys);
+        self.epoch = self.epoch.wrapping_add(1);
         self.routes.reset(
             self.current,
             self.url().contains('#') && orbita_web::Address::parse(self.url()).is_some(),
@@ -450,19 +459,27 @@ impl Tab {
             return false;
         }
         let url = &self.history[self.current];
+        self.resources.now = self.session.now;
+        if self.session.hidden {
+            self.resources.hide_live();
+        }
         let work = self.resources.poll(sys, &mut self.document, url);
         if self
             .source
             .as_ref()
             .is_some_and(|s| matches!(s.kind, Media::Preview(_)))
         {
-            if !self.resources.busy() && self.resources.surfaces.is_empty() {
+            if !self.resources.busy()
+                && self.resources.surfaces.is_empty()
+                && self.resources.live_key().is_none()
+            {
                 self.problem = Some(Problem::Binary);
                 return true;
             }
             return work;
         }
         let page = script::Page {
+            stores: &mut self.stores,
             doc: &self.document,
             layout: &self.layout,
             url,
@@ -474,10 +491,14 @@ impl Tab {
             core::task::Poll::Pending => true,
             core::task::Poll::Ready(None) => work,
             core::task::Poll::Ready(Some((change, action))) => {
-                if let Some(tree) = change.tree {
-                    self.forms.replace(&tree);
-                    self.document.title = tree.title();
-                    self.document.tree = tree;
+                if change.tree.is_some() || !change.edits.is_empty() {
+                    if let Some(tree) = change.tree {
+                        self.document.tree = tree;
+                    } else {
+                        change.edits.apply(&mut self.document.tree);
+                    }
+                    self.forms.replace(&self.document.tree);
+                    self.document.title = self.document.tree.title();
                     self.resources.scan(&mut self.document, url, self.prefs);
                     self.document.restyle(self.prefs.css);
                     self.layout = Layout::default();

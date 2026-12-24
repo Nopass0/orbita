@@ -1,4 +1,8 @@
-function initialize(rows,url,view,rects,stamp) {
+function initialize(rows,url,view,rects,stamp,compact=false,storage) {
+    hydrateStorage(storage);
+    incremental=false;
+    staged=compact===true;
+    edits.clear();
     now=stamp;
     doc=win.document=new Document();
     handles.set(0,doc);
@@ -92,13 +96,19 @@ function input([type,key,value,checked,x,y,submitter]) {
     try { prevented=!el.dispatchEvent(event); }
     finally { mediaGesture=false; }
 }
-function cycle(stamp,view,rects,event,reply,media) {
+function cycle(stamp,view,rects,event,reply,media,hidden,storage) {
     now=stamp;
+    if (storage) hydrateStorage(storage,true);
+    if (typeof hidden==="boolean" && hidden!==doc.hidden) {
+        doc.hidden=hidden;
+        doc.visibilityState=hidden?"hidden":"visible";
+        doc.dispatchEvent(new Event("visibilitychange",{bubbles:true}));
+    }
     if (view) resize(view,rects);
     if (media) for(const state of media) receiveMedia(state);
     if (event) input(event);
     if (reply) receive(reply);
-    runTimers();
+    if(!hidden) runTimers();
 }
 function flatten() {
     const rows=[];
@@ -119,16 +129,24 @@ function flatten() {
     return rows;
 }
 function flush() {
-    const rows=dirty ? flatten() : null;
+    let rows=null;
+    if (dirty) rows=flatten();
+    else if(edits.size) rows={updates:Array.from(edits,([key,n])=>[
+        key,n.nodeType===3?n._raw:Array.from(n._attrs)
+    ])};
+    edits.clear();
+    incremental=staged;
     const deadlines=Array.from(timers.values(),t=>t.at);
     const delay=deadlines.length ? Math.max(0,Math.ceil(Math.min(...deadlines)-now)) : null;
     const destination=routes.length?[routes,nextLocation]:nextLocation;
     const packet=[rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors];
     const scroll=wantsScroll(), watch=scroll || layoutJobs.size>0;
     const media=mediaPacket();
-    if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
+    if (storeChanges.length) packet.push([watch,nextScroll,media,scroll,storeChanges]);
+    else if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
     else if (watch || nextScroll!==null) packet.push([watch,nextScroll]);
     const message=stringify(packet);
+    storeChanges.length=storeBytes=0;
     nextScroll=null;
     routes.length=0;
     requests.length=0;

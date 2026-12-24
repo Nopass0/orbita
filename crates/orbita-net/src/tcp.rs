@@ -41,8 +41,8 @@ impl TcpFlags {
         self.0 & flag != 0
     }
 
-    pub fn text(self) -> orbita_std::String {
-        let mut out = orbita_std::String::new();
+    pub fn text(self) -> alloc::string::String {
+        let mut out = alloc::string::String::new();
         for (bit, name) in [
             (Self::FIN, "FIN"),
             (Self::SYN, "SYN"),

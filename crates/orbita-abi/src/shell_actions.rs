@@ -82,7 +82,7 @@ pub const PHONE_BUTTONS: [&str; 7] = ["notifications", "display", "mute", "clock
 pub const PHONE_LEVELS: [&str; 2] = ["brightness", "volume"];
 
 /// Rows of the home screen customization sheet, in display order.
-pub const PHONE_CUSTOMIZE: [&str; 7] = ["icons", "tone", "accent", "size", "glass", "wallpaper", "spectrum"];
+pub const PHONE_CUSTOMIZE: [&str; 8] = ["icons", "tone", "accent", "size", "glass", "wallpaper", "spectrum", "sample-wallpaper"];
 
 /// Optional sections offered by the interactive control-center editor.
 pub const CENTER_EDITOR: [&str; 5] = ["controls", "buttons", "levels", "quick", "notices"];
@@ -347,8 +347,8 @@ pub const BROWSER_PREFERENCES: [&str; 8] = [
 
 /// Inline media controls. These commands act on an already decoded source
 /// in the active tab, with no path, shell or network capability.
-pub const BROWSER_MEDIA: [&str; 5] = [
-    "play", "seek", "time", "mute", "volume",
+pub const BROWSER_MEDIA: [&str; 6] = [
+    "play", "seek", "time", "mute", "volume", "quality",
 ];
 
 /// Registered controls for the terminal-tabs section.
@@ -415,8 +415,8 @@ pub const COMPAT_FACTS: [&str; 4] = ["format", "size", "memory", "interfaces"];
 /// outside the current review or synthesize a user's decision.
 pub const COMPAT_REVIEW: [&str; 2] = ["back", "run"];
 
-/// Optional text export after a completed run. Done is always reachable.
-pub const COMPAT_OUTPUT: [&str; 2] = ["copy", "done"];
+/// Optional text export and return to argument editing. Done stays reachable.
+pub const COMPAT_OUTPUT: [&str; 3] = ["copy", "done", "edit"];
 
 /// Editable portions of the protected sign-in cover. The security
 /// decision and credential prompt always remain owned by the desktop.

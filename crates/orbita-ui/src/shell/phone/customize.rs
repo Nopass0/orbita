@@ -1,12 +1,15 @@
 //! A bottom sheet keeps the actual grid visible as a live preview.
 use super::*;
 
+mod sampler;
+
 #[derive(Default)]
 pub(super) struct Sheet {
     pub(super) open: bool,
     drag: Option<(f32, f32)>,
     scroll: f32,
     geometry: Option<Geometry>,
+    picker: sampler::Picker,
 }
 
 #[derive(Clone, Copy)]
@@ -51,10 +54,15 @@ impl Sheet {
         }
     }
 
+    pub(super) fn home_opacity(&self) -> f32 {
+        1. - self.picker.fade
+    }
+
     pub(super) fn progress(&mut self, d: &mut Desktop, home: bool) -> f32 {
         let style = d.skin.style;
         self.geometry = None;
-        if !home || d.ui.input.pressed(Key::Escape) {
+        let cancelled = self.picker.progress(d, home && self.open);
+        if !home || (!cancelled && d.ui.input.pressed(Key::Escape)) {
             self.open = false;
             self.drag = None;
         }
@@ -97,7 +105,7 @@ impl Sheet {
             .map_or(0., |(start, _)| (d.ui.mouse.y - start).max(0.));
         let offset = d.ui.anim(id("style-release"), 0., 0.24, Ease::Out);
         let slide = dy.max(offset);
-        let travel = (1. - level) * (h + margin) + slide;
+        let travel = (1. - level * self.home_opacity()) * (h + margin) + slide;
         let rect = Rect::new(
             screen.center().x - width / 2.,
             screen.bottom() - h - margin + travel,
@@ -134,12 +142,22 @@ impl Sheet {
         let header = Rect::new(rect.x, rect.y, rect.w, 74.);
         d.ui.layer(42_000, screen);
         let done = Rect::new(rect.right() - 60., rect.y + 19., 44., 44.);
-        if d.ui.left_pressed() && self.open && level > 0.92 {
+        let sampling = self.picker.fade > 0.001;
+        if sampling {
+            self.picker.draw(d);
+            if self.picker.fade >= 0.999 {
+                return;
+            }
+        }
+        let sample = Rect::new(rect.x + 16., done.y, 44., 44.);
+        let available = sampler::Picker::available(d);
+        if !sampling && d.ui.left_pressed() && self.open && level > 0.92 {
             if !rect.contains(d.ui.mouse) {
                 self.open = false;
                 d.ui.anims.mark_active();
                 return;
-            } else if header.contains(d.ui.mouse) && !done.contains(d.ui.mouse) {
+            } else if header.contains(d.ui.mouse) && !done.contains(d.ui.mouse)
+                && !(available && sample.contains(d.ui.mouse)) {
                 self.drag = Some((d.ui.mouse.y, d.ui.now as f32));
             }
         }
@@ -163,7 +181,7 @@ impl Sheet {
                     .start(id("style-release"), dy, 0., 0.24, Ease::Out, d.ui.now);
             }
         }
-        let interactive = self.open && level > 0.93 && self.drag.is_none();
+        let interactive = !sampling && self.open && level > 0.93 && self.drag.is_none();
         let held = (!interactive).then(|| d.ui.hold_input());
         d.ui.p.push_opacity((level * 2.6).min(1.));
         d.ui.lens(
@@ -174,7 +192,7 @@ impl Sheet {
         let grip = Rect::new(header.center().x - 19., header.y + 10., 38., 4.);
         d.ui.p.rect(grip, 2., Paint::Solid(t.ink.fade(0.37)));
         let liquid = d.ui.controls.liquid;
-        let title = if liquid {
+        let title = if liquid || available {
             Rect::new(
                 header.x + 56.,
                 header.y + 19.,
@@ -199,6 +217,9 @@ impl Sheet {
                 .ellipsize(&font, language.text("Оформление", "Customize"), title.w);
         d.ui.p
             .text_in(title, &font, &label, t.ink, if liquid { 0.5 } else { 0. });
+        if available {
+            self.picker.button(d, sample);
+        }
         let key = id("style-done");
         let accept = if liquid {
             let hit = d.ui.interact(key, done);
@@ -406,6 +427,7 @@ fn height(slot: usize, width: f32, spectrum: f32) -> f32 {
         1 => 56.,
         2 => 58.,
         6 => 94. * spectrum,
+        7 => 0., // The eyedropper lives in the header.
         _ => 52.,
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+mod locale;
 
 const COUNTER: &[u8] = include_bytes!("../tests/counter/Counter.apk");
 
@@ -419,4 +420,176 @@ fn checked_cast_and_unknown_resource_do_not_publish_partial_changes() {
     assert_eq!(activity.click(2), Err(Error::Resources));
     assert_eq!(activity.views(), before);
     assert_eq!(activity.title(), "Integer");
+}
+
+const WORDS: &[u8] = include_bytes!("../tests/words/Words.apk");
+
+#[test]
+fn android_edit_text_counts_words_and_unicode_from_the_real_dex() {
+    let package = Package::inspect(WORDS.to_vec()).unwrap();
+    assert_eq!(package.info().id, "dev.orbita.words");
+    assert_eq!(package.info().label, "Words");
+    assert_eq!(package.compatible(), Ok(()));
+    let mut app = package.launch().unwrap();
+    assert_eq!(app.views().len(), 11);
+    let input = &app.views()[1];
+    assert_eq!(input.kind, Widget::Edit);
+    let spec = input.input.as_ref().unwrap();
+    assert_eq!(spec.hint, "Введите текст");
+    assert_eq!(spec.max_units, 80);
+    assert!(spec.enabled);
+    let id = input.identity();
+    assert_eq!(app.click(1), Err(Error::State));
+    for (entry, words, letters) in [
+        ("Orbita OS", "2", "9"),
+        ("  Привет  🌏", "2", "11"),
+        ("A\u{2003}B\u{00a0}C", "2", "5"),
+        ("", "0", "0"),
+    ] {
+        let old_preview = app.views()[9].text.clone();
+        app.replace_text(1, entry).unwrap();
+        assert_eq!(app.views()[9].text, old_preview);
+        app.click(4).unwrap();
+        assert_eq!(app.views()[1].identity(), id);
+        assert_eq!(app.views()[1].text, entry);
+        assert_eq!(app.views()[7].text, words);
+        assert_eq!(app.views()[8].text, letters);
+        assert_eq!(
+            app.views()[9].text,
+            if entry.is_empty() {
+                "До 80 символов"
+            } else {
+                entry
+            }
+        );
+    }
+    app.replace_text(1, "  Hello  world ").unwrap();
+    app.click(4).unwrap();
+    for i in 0..600 {
+        app.replace_text(1, &alloc::format!("Edit {i}")).unwrap();
+    }
+    assert_eq!(app.views()[9].text, "  Hello  world ");
+    app.click(10).unwrap();
+    assert_eq!(app.views()[1].text, "");
+    assert_eq!(app.views()[7].text, "0");
+    assert_eq!(app.views()[8].text, "0");
+    assert_eq!(app.views()[9].text, "До 80 символов");
+}
+
+#[test]
+fn android_edit_text_rejects_hidden_controls_and_counts_surrogate_pairs() {
+    let mut app = Package::inspect(WORDS.to_vec()).unwrap().launch().unwrap();
+    let full = "🌏".repeat(40);
+    app.replace_text(1, &full).unwrap();
+    app.click(4).unwrap();
+    assert_eq!(app.views()[7].text, "1");
+    assert_eq!(app.views()[8].text, "40");
+    let before = app.views().to_vec();
+    for (i, value) in [
+        (0, "x"),
+        (2, "x"),
+        (usize::MAX, "x"),
+        (1, &alloc::format!("{full}z")[..]),
+        (1, "\u{202e}hidden"),
+        (1, "\u{0000}"),
+        (1, "\u{2067}x"),
+        (1, "first\nsecond"),
+        (1, "\u{2028}"),
+    ] {
+        assert_eq!(app.replace_text(i, value), Err(Error::State));
+        assert_eq!(app.views(), before);
+    }
+}
+
+#[test]
+fn android_edit_text_password_and_multiline_modes_never_become_visible_plain_text() {
+    let archive = Archive::open(WORDS).unwrap();
+    let part = |name| archive.extract(name, 65536).unwrap().unwrap();
+    let layout = part("res/layout/main.xml");
+    let manifest = part("AndroidManifest.xml");
+    let table = part("resources.arsc");
+    let dex = part("classes.dex");
+    for (index, kind, before, after) in [
+        (13u32, 0x11u8, 1u32, 0x81u32), // TYPE_TEXT_VARIATION_PASSWORD
+        (13, 0x11, 1, 0x12),            // TYPE_NUMBER_VARIATION_PASSWORD
+        (13, 0x11, 1, 0x20001),         // TYPE_TEXT_FLAG_MULTI_LINE
+        (10, 0x12, u32::MAX, 0),        // singleLine=false
+        (11, 0x10, 80, 129),            // maxLength outside our profile
+    ] {
+        // AAPT2 attribute tuple in the signed reference layout. Build a new
+        // in-memory, unsigned archive for the negative compatibility check.
+        let mut altered = layout.clone();
+        let mut tuple = index.to_le_bytes().to_vec();
+        tuple.extend_from_slice(&u32::MAX.to_le_bytes());
+        tuple.extend_from_slice(&[8, 0, 0, kind]);
+        tuple.extend_from_slice(&before.to_le_bytes());
+        let mut update = tuple.clone();
+        update[12..16].copy_from_slice(&after.to_le_bytes());
+        replace_bytes(&mut altered, &tuple, &update);
+        let bytes = zip(&[
+            ("AndroidManifest.xml", &manifest),
+            ("classes.dex", &dex),
+            ("resources.arsc", &table),
+            ("res/layout/main.xml", &altered),
+        ]);
+        let apk = Package::inspect(bytes).unwrap();
+        assert_eq!(apk.compatible(), Err(Error::Resources));
+        assert!(matches!(apk.launch(), Err(Error::Resources)));
+    }
+}
+
+#[test]
+fn android_compound_listeners_observe_the_new_state_before_returning() {
+    let mut app = Package::inspect(WORDS.to_vec()).unwrap().launch().unwrap();
+    assert_eq!(app.views()[2].kind, Widget::CheckBox);
+    assert_eq!(app.views()[3].kind, Widget::Switch);
+    assert!(app.views()[2].checked && app.views()[3].checked);
+    app.replace_text(1, "12 345").unwrap();
+    app.click(4).unwrap();
+    assert_eq!(app.views()[7].text, "2");
+    assert_eq!(app.views()[8].text, "6");
+    app.replace_text(1, "uncommitted").unwrap();
+    app.click(2).unwrap();
+    assert!(!app.views()[2].checked);
+    assert_eq!(app.views()[8].text, "5");
+    assert_eq!(app.views()[9].text, "12 345");
+    app.click(3).unwrap();
+    assert!(!app.views()[3].checked);
+    assert_eq!(app.views()[9].text, "Текст скрыт");
+    app.click(10).unwrap();
+    assert!(app.views()[2].checked && app.views()[3].checked);
+    assert_eq!(app.views()[1].text, "");
+    assert_eq!(app.views()[8].text, "0");
+    assert_eq!(app.views()[9].text, "До 80 символов");
+}
+
+#[test]
+fn android_checked_listener_reentry_is_suppressed_and_failed_changes_roll_back() {
+    use crate::dex::{Call, Op};
+    let mut pkg = Package::inspect(WORDS.to_vec()).unwrap();
+    let p = pkg.program.as_mut().unwrap();
+    let method = p.methods[p.change.unwrap()].as_mut().unwrap();
+    let receiver = method.registers - 2;
+    method.ops = alloc::vec![
+        Op::Invoke {
+            target: Call::Toggle,
+            argc: 1,
+            args: [receiver, 0, 0, 0, 0]
+        },
+        Op::Return(None),
+    ];
+    let mut app = pkg.launch().unwrap();
+    app.click(2).unwrap();
+    assert!(app.views()[2].checked);
+    app.click(2).unwrap();
+    assert!(app.views()[2].checked);
+    let mut pkg = Package::inspect(WORDS.to_vec()).unwrap();
+    let p = pkg.program.as_mut().unwrap();
+    let method = p.methods[p.change.unwrap()].as_mut().unwrap();
+    method.ops = alloc::vec![Op::Goto(0)];
+    let mut app = pkg.launch().unwrap();
+    app.replace_text(1, "Orbita").unwrap();
+    let before = app.views().to_vec();
+    assert_eq!(app.click(3), Err(Error::Budget));
+    assert_eq!(app.views(), before);
 }

@@ -296,7 +296,13 @@ impl Photos {
                         .text_in(caption, &text::LABEL_SM, s, Color::WHITE, 0.);
                 }
             }
-            let name = self.album.entries[i].name();
+            let filename = self.album.entries[i].name();
+            let name = self
+                .labels
+                .get(&i)
+                .map(|(s, _)| s.as_str())
+                .filter(|s| cx.ui.views.video.metadata && !s.is_empty())
+                .unwrap_or(filename);
             if caption {
                 let r = Rect::new(x + 2., r.bottom() + 5., w - 4., 23.);
                 let label = cx.ui.p.ellipsize(&text::LABEL_13, name, w - 4.);

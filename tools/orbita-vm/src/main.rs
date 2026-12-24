@@ -9,7 +9,7 @@ mod reference;
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
+const USAGE: &str = "orbita-vm probe\norbita-vm build-handset\norbita-vm <run|build-run> qemu 1 <384..1024> <1..256> --phone-arm64 [--network] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -82,6 +82,7 @@ fn launch_flags(args: &[String]) -> Result<(reference::Guest, bool, bool), Strin
 /// Example: `run_text(&["probe".into()])` reports visible host capability hints.
 fn run_text(args: &[String]) -> Result<(), String> {
     match args {
+        [cmd] if cmd == "build-handset" => reference::arm::build(),
         [cmd] if cmd == "probe" => {
             let h = HostHints::inspect();
             println!(
@@ -117,6 +118,10 @@ fn run_text(args: &[String]) -> Result<(), String> {
         [cmd, backend, cpus, ram, disk, rest @ ..] if cmd == "run" || cmd == "build-run" => {
             if backend != "qemu" {
                 return Err("only explicit reference backend qemu can boot; native KVM/WHP are not implemented".into());
+            }
+            if rest.iter().any(|f| f == "--phone-arm64") {
+                let plan = parse_plan(CpuBackend::Software, cpus, ram, disk)?;
+                return reference::arm::launch(plan, cmd == "build-run", rest);
             }
             let (camera, rest) = camera::Choice::extract(rest)?;
             let (profile, flags) = devices::Profile::parse(&rest, rest.iter().any(|f|f == "--phone"))?;

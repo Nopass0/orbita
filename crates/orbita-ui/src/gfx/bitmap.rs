@@ -79,41 +79,6 @@ impl BitmapWallpaper {
         Self::decode(png, true, true).ok()
     }
 
-    // A translucent silver mask for the Clear set. Preserve internal detail
-    // from the original luminance and light the upper edge of each layer.
-    // Computed only when selecting the set, on bounded 128x128 symbols.
-    pub(crate) fn etched(&self) -> Self {
-        let mut pixels = Vec::with_capacity(self.pixels.len());
-        let luma = |i: usize| {
-            let p = self.pixels[i];
-            (((p >> 16 & 255) * 54 + (p >> 8 & 255) * 183 + (p & 255) * 19) >> 8) as i32
-        };
-        let w = self.width;
-        let sample = |x: isize,y: isize| {
-            if x < 0 || y < 0 || x as usize >= w || y as usize >= self.height { return 0 }
-            (self.pixels[y as usize*w+x as usize] >> 24) as i32
-        };
-        for (i, &original) in self.pixels.iter().enumerate() {
-            let alpha = (original >> 24) as i32;
-            let x=(i%w) as isize;
-            let y=(i/w) as isize;
-            // Soft contact line inside the tile gives pale symbols contrast
-            // on bright wallpaper. Sample once at mask creation, never on scroll.
-            let coverage=(sample(x,y-2)*4 + sample(x-2,y-2)*2 + sample(x+2,y-2)*2
-                +sample(x,y-4)*2 + sample(x,y+1) +sample(x-4,y-1) +sample(x+4,y-1))/13;
-            let shadow=coverage*(255-alpha)*67/(255*255);
-            let up = i.saturating_sub(w + 1);
-            let down = (i + w + 1).min(self.pixels.len() - 1);
-            let relief = (luma(down) - luma(up)).clamp(-108, 112);
-            let gloss = 23 - (41 * y as i32 / self.height as i32);
-            let a = ((alpha * 123 + luma(i) * 131) / 255 + relief.abs()*alpha/620).min(alpha);
-            let base = 186 + luma(i) * 82 / alpha.max(1) + gloss + relief;
-            let channel = |v: i32| ((base + v).clamp(0, 255) * a / 255 + shadow * (v+3) / 255) as u32;
-            pixels.push(((a+shadow) as u32) << 24 | channel(0) << 16 | channel(6) << 8 | channel(16));
-        }
-        Self { width: self.width, height: self.height, pixels, opaque: false }
-    }
-
     fn decode(png: &[u8], allow_alpha: bool, sprite: bool) -> Result<Self, PngError> {
         let mut channels = 3;
         if png.len() > MAX_PNG_BYTES {
@@ -226,6 +191,21 @@ impl BitmapWallpaper {
             }));
         }
         Ok(Self { width, height, pixels, opaque: channels==3 || !sprite })
+    }
+
+    /// Sample a background through the same crop and bilinear weights used by
+    /// the compositor. There is no readback of app contents or partial frames.
+    pub(crate) fn cover_color(&self, view: crate::Rect, p: crate::Vec2) -> crate::Color {
+        let w = (view.w as usize).max(1);
+        let h = (view.h as usize).max(1);
+        let scale = (w as f32 / self.width as f32).max(h as f32 / self.height as f32);
+        let (x0, x1, dx) = sample_axis(((p.x - view.x) as usize).min(w - 1), w, self.width, scale);
+        let (y0, y1, dy) = sample_axis(((p.y - view.y) as usize).min(h - 1), h, self.height, scale);
+        let row = |y: usize| {
+            let start = y * self.width;
+            interpolate(self.pixels[start + x0], self.pixels[start + x1], dx)
+        };
+        crate::Color::rgb_hex(interpolate(row(y0), row(y1), dy))
     }
 
     /// Average luminance under a label, in the same centered cover projection as the background.
@@ -736,6 +716,15 @@ mod tests {
         let mut dst = [0; 4];
         b.fill_cover(&mut dst, 2, 2);
         assert_eq!(dst, [0xff00ff00, 0xff0000ff, 0xff00ff00, 0xff0000ff]);
+        for (w, h) in [(2, 2), (23, 7), (5, 11)] {
+            let mut buffer = vec![0; w*h];
+            b.fill_cover(&mut buffer, w, h);
+            let view = crate::Rect::new(5., 7., w as f32, h as f32);
+            for (i, &pixel) in buffer.iter().enumerate() {
+                let p = crate::Vec2::new(5. + (i%w) as f32, 7. + (i/w) as f32);
+                assert_eq!(b.cover_color(view,p).to_bgra_u32(), pixel);
+            }
+        }
         let mut dst = [0; 8];
         b.fill_cover(&mut dst, 4, 2);
         assert_eq!(dst, b.pixels.as_slice());

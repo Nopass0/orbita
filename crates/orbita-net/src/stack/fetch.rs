@@ -5,6 +5,7 @@ mod cors_tests;
 mod decode;
 mod encoding;
 mod request;
+mod persistent;
 mod scope;
 #[cfg(test)]
 mod request_tests;
@@ -62,6 +63,7 @@ pub(super) struct Fetches {
     tcp: Vec<usize>,
     pub(super) udp: Vec<usize>,
     closing: Vec<(usize, u64)>,
+    idle: Vec<persistent::Idle>,
 }
 
 #[derive(Debug)]
@@ -82,6 +84,7 @@ struct Job {
     endpoint: Endpoint,
     port: u16,
     request: Wire,
+    reused: u8,
     sent: usize,
     decoder: Decoder,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -171,6 +174,7 @@ impl NetworkStack {
                     .iter()
                     .any(|j| matches!(j.endpoint, Endpoint::Tcp(sock) if sock == *id))
                 && !self.fetch.closing.iter().any(|(sock, _)| *sock == *id)
+                && !self.fetch.idle.iter().any(|conn| conn.id == *id)
         });
         if self.fetch.tcp.len() >= 32 && free.is_none() {
             return Err("Ожидание закрытия соединений HTTP");
@@ -307,6 +311,26 @@ impl NetworkStack {
         if target.url.secure() {
             return Err("Для HTTPS выберите сборку Orbita с SSE2");
         }
+        let group = scope.group().filter(|_| hops == 0 && post.is_none());
+        if let Some(idle) = group.and_then(|id| self.take_idle(&target.url, id, dns)) {
+            self.fetch.jobs.push(Job {
+                ticket,
+                expires: self.tcp_now.saturating_add(IDLE_MS),
+                endpoint: Endpoint::Tcp(idle.id),
+                port: target.url.port(),
+                request: Wire::asset(&target.url),
+                url: target.url,
+                scope,
+                dns,
+                hops,
+                reused: idle.count,
+                sent: 0,
+                decoder: Decoder::default(),
+                #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+                tls: idle.tls,
+            });
+            return Ok(());
+        }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         let tls = if target.url.secure() {
             Some(alloc::boxed::Box::new(secure::Client::start(
@@ -319,7 +343,11 @@ impl NetworkStack {
         let request=if let Some(origin)=scope.cors(){
             if post.is_some() { return Err(scope::DENIED); }
             Wire::anonymous(&target.url,origin)
-        }else{Wire::new(&target.url,post)};
+        } else if group.is_some() {
+            Wire::asset(&target.url)
+        } else {
+            Wire::new(&target.url,post)
+        };
         let decoder=Decoder::with_origin(scope.cors().cloned());
         let port = target.url.port();
         let endpoint = if let Some(address) = target.address {
@@ -343,6 +371,7 @@ impl NetworkStack {
             dns,
             hops,
             request,
+            reused: 0,
             sent: 0,
             decoder,
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -394,6 +423,9 @@ impl NetworkStack {
         let Endpoint::Tcp(id) = job.endpoint else {
             return Ok(false);
         };
+        if self.renew_idle(job, id)? {
+            return Ok(false);
+        }
         match self.tcp_state(id) {
             TcpState::SynSent | TcpState::SynReceived => return Ok(false),
             TcpState::Established | TcpState::CloseWait => {}
@@ -410,6 +442,7 @@ impl NetworkStack {
                         .min(self.tcp_send_space(id));
                     if n > 0 && self.tcp_send(id, &tls.pending()[..n]) {
                         tls.sent(n);
+                        job.sent = job.sent.saturating_add(n);
                         job.expires = self.tcp_now.saturating_add(IDLE_MS);
                     }
                     Ok(false)
@@ -517,11 +550,10 @@ impl NetworkStack {
                 Ok(progress)
             }
             Ok(true) => {
-                if let Endpoint::Tcp(id) = job.endpoint {
-                    self.tcp_release(id);
-                    self.fetch
-                        .closing
-                        .push((id, self.tcp_now.saturating_add(IDLE_MS)));
+                if let Endpoint::Tcp(id) = job.endpoint
+                    && !self.park(id, &mut job)
+                {
+                    self.release_fetch_socket(id);
                 }
                 if let Some(location) = &job.decoder.location {
                     // A POST -> GET transition may legitimately point back
@@ -643,6 +675,7 @@ impl NetworkStack {
     }
 
     pub(super) fn reap_fetches(&mut self) {
+        self.reap_idle();
         if matches!(
             self.fetch.shell,
             Some((_, Ok(FetchProgress::Receiving { .. })))

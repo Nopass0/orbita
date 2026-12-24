@@ -53,6 +53,11 @@ pub fn inspect(fs: &MemoryVolume, path: &str) -> Result<Info> {
     Info::inspect(literal(fs, path)?)
 }
 
+/// Inspect the same local manifest, resolving its label in one language.
+pub fn inspect_language(fs: &MemoryVolume, path: &str, tag: &str) -> Result<Info> {
+    Info::inspect_language(literal(fs, path)?, tag)
+}
+
 fn entries(fs: &MemoryVolume) -> Result<(Vec<String>, u64)> {
     for path in ["/home", "/home/user", DIRECTORY] {
         match fs.stat_path_nofollow(path) {

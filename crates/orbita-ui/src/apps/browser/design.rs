@@ -11,7 +11,7 @@ pub(crate) struct Design {
     pub(super) home: Order<6>,
     pub(super) library: Order<4>,
     preferences: Order<8>,
-    media: Order<5>,
+    media: Order<6>,
     pub(super) settings_height: f32,
     pub(in crate::apps) media_height: f32,
     pub(super) media_radius: f32,
@@ -19,6 +19,10 @@ pub(crate) struct Design {
     pub(super) progress_height: f32,
     pub(super) motion: f32,
     pub(super) toolbar_glass: bool,
+    pub(super) suggestions: usize,
+    pub(super) home_engine: bool,
+    pub(super) home_icon_size: f32,
+    pub(super) home_icon_style: usize,
     pub(in crate::apps) surface: Surface,
     pub(super) bar: Surface,
     pub(super) address: Surface,
@@ -108,6 +112,23 @@ impl Design {
             },
             toolbar_glass: !s.has("--toolbar-fill")
                 || s.choice("--toolbar-fill", &["glass", "solid"])? == 0,
+            suggestions: if s.has("--local-suggestions") {
+                s.count("--local-suggestions", 0, 8)?
+            } else {
+                0
+            },
+            home_engine: s.has("--home-engine")
+                && s.choice("--home-engine", &["show", "hide"])? == 0,
+            home_icon_size: if s.has("--home-icon-size") {
+                s.px("--home-icon-size", 34, 56)?
+            } else {
+                47.
+            },
+            home_icon_style: if s.has("--home-icon-style") {
+                s.choice("--home-icon-style", &["auto", "color", "glass", "tinted"])?
+            } else {
+                1
+            },
             surface: s.surface()?,
             bar: s.pair("--toolbar-dark", "--toolbar-light")?,
             address: s.pair("--address-dark", "--address-light")?,
@@ -121,7 +142,7 @@ impl Design {
             address_radius: s.px("--address-radius", 0, 32)?,
             inset: s.px("--inset", 8, 28)?,
             icon: s.px("--icon-size", 16, 24)?,
-            background: s.choice("--home-background", &["sky", "plain", "accent"])?,
+            background: s.choice("--home-background", &["sky", "plain", "accent", "aurora"])?,
             home_width: s.px("--home-width", 360, 900)?,
             home_radius: s.px("--home-radius", 0, 30)?,
             links: s.choice("--home-links", &["show", "hide"])? == 0,
@@ -162,7 +183,23 @@ mod tests {
         );
         let old = Design::parse(&h, &old_style).unwrap();
         assert!(old.media().eq(0..5) && old.preferences().eq(0..8));
+        let prior = HTML.replace("<button data-action=\"quality\"></button>", "");
+        assert!(
+            Design::parse(&prior, CSS)
+                .unwrap()
+                .media()
+                .eq([0, 1, 2, 4, 3])
+        );
+        assert!(
+            Design::parse(HTML, CSS)
+                .unwrap()
+                .media()
+                .eq([0, 1, 2, 5, 4, 3])
+        );
         assert_eq!(old.favorites, 0);
+        assert_eq!(old.suggestions, 0);
+        assert_eq!(old.home_icon_size, 47.);
+        assert!(!old.home_engine);
         let style = CSS
             .replace("glass", "solid")
             .replace("--page-motion: 190", "--page-motion: 0");
@@ -171,8 +208,15 @@ mod tests {
         assert!(!current.media_glass && !current.toolbar_glass);
         assert_eq!(current.motion, 0.);
         assert_eq!(current.favorites, 4);
+        assert_eq!(current.suggestions, 5);
+        assert_eq!(current.home_icon_style, 0);
+        assert!(current.home_engine);
         for (valid, bad) in [
             ("favorites: 4", "favorites: 9"),
+            ("suggestions: 5", "suggestions: 9"),
+            ("icon-size: 44px", "icon-size: 25px"),
+            ("icon-style: auto", "icon-style: chrome"),
+            ("home-engine: show", "home-engine: url(https://bad.test)"),
             ("motion: 190", "motion: 601"),
             ("height: 38px", "height: 12px"),
             ("fill: glass", "fill: url(bad)"),

@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod limits;
 mod modules;
 
 use alloc::string::String;
@@ -82,6 +83,7 @@ pub enum Mode {
 }
 
 struct Host {
+    limits: limits::Limits,
     seed: [u8; SEED_BYTES],
     left: usize,
     unix_ns: u64,
@@ -198,12 +200,20 @@ impl Realm {
     /// Instantiate an isolated realm. Supply fresh OS entropy per page.
     /// Initial validation and compilation are shared across all documents.
     pub fn new(seed: [u8; SEED_BYTES]) -> Result<Self, Error> {
+        Self::with_pool(seed, &limits::TOTAL)
+    }
+
+    fn with_pool(
+        seed: [u8; SEED_BYTES],
+        pool: &'static core::sync::atomic::AtomicUsize,
+    ) -> Result<Self, Error> {
         static MODULE: Once<Option<Module>> = Once::new();
         let module = MODULE.call_once(compile).as_ref().ok_or(Error::Engine)?;
         let engine = module.engine();
         let mut store = Store::new(
             engine,
             Host {
+                limits: limits::Limits::new(pool),
                 seed,
                 left: SEED_BYTES,
                 unix_ns: 0,
@@ -211,6 +221,7 @@ impl Realm {
                 exchange: Default::default(),
             },
         );
+        store.limiter(|s| &mut s.limits);
         store.set_fuel(STEP).map_err(|_| Error::Engine)?;
         let instance = link(engine)
             .map_err(|_| Error::Engine)?

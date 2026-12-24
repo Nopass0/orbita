@@ -37,6 +37,10 @@ pub(crate) struct Design {
     pub(super) dim: f32,
     pub(super) waveform: bool,
     pub(super) audio_width: f32,
+    pub(in crate::apps) artwork: bool,
+    pub(in crate::apps) metadata: bool,
+    pub(super) palette: bool,
+    pub(super) cover_size: f32,
     pub(super) bars: usize,
     pub(super) tint: f32,
 }
@@ -92,6 +96,17 @@ impl Design {
             },
             waveform: !style.has("--audio-waveform")
                 || style.choice("--audio-waveform", &["on", "off"])? == 0,
+            artwork: !style.has("--audio-artwork")
+                || style.choice("--audio-artwork", &["on", "off"])? == 0,
+            metadata: !style.has("--audio-tags")
+                || style.choice("--audio-tags", &["on", "off"])? == 0,
+            palette: !style.has("--audio-palette")
+                || style.choice("--audio-palette", &["on", "off"])? == 0,
+            cover_size: if style.has("--audio-cover-size") {
+                style.px("--audio-cover-size", 128, 512)?
+            } else {
+                374.
+            },
             audio_width: if style.has("--audio-width") {
                 style.px("--audio-width", 180, 760)?
             } else {
@@ -146,7 +161,14 @@ mod tests {
         let markup = HTML.replace("<button data-action=\"library\"></button>", "");
         let old = Design::parse(&markup, &legacy).unwrap();
         assert_eq!(old.bars, 48);
-        assert!(old.waveform);
+        assert!(old.waveform && old.artwork && old.palette && old.metadata);
+        let compact = CSS
+            .replace("--audio-artwork: on", "--audio-artwork: off")
+            .replace("--audio-tags: on", "--audio-tags: off")
+            .replace("--audio-palette: on", "--audio-palette: off");
+        let minimal = Design::parse(HTML, &compact).unwrap();
+        assert!(!minimal.artwork && !minimal.metadata && !minimal.palette);
+        assert!(Design::parse(HTML, &CSS.replace("374px;", "1024px;")).is_err());
         assert!(
             Design::parse(HTML, &CSS.replace("--audio-bars: 48;", "--audio-bars: 81;")).is_err()
         );

@@ -81,10 +81,13 @@ impl Compiler<'_> {
                         },
                     )
                 }
-                0x22 => Op::New(
-                    a()?,
-                    Node::from_class(self.types.get(usize::from(take()?)).ok_or(Bad)?)?,
-                ),
+                0x22 => {
+                    let class = Node::from_class(self.types.get(usize::from(take()?)).ok_or(Bad)?)?;
+                    if class == Node::Compound {
+                        return Err(Error::Framework);
+                    }
+                    Op::New(a()?, class)
+                }
                 0x28 => Op::Goto(dest(i32::from(high as i8))?),
                 0x29 if high == 0 => Op::Goto(dest(i32::from(take()? as i16))?),
                 0x2a if high == 0 => {

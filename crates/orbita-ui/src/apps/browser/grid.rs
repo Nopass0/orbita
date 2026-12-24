@@ -2,11 +2,12 @@
 //! page, requests a thumbnail from a site, or duplicates a page framebuffer.
 use super::{BrowserApp, Tab, TabAction, location, profile};
 use crate::{
+    anim::Ease,
     apps::{AppCx, AppKind, draw_app_icon},
-    geom::Rect,
+    geom::{Rect, Vec2},
     gfx::Paint,
     icons::Icon,
-    tokens::text,
+    tokens::{motion, text},
     ui::{CursorKind, Ui, id2},
 };
 use orbita_abi::appearance::Language;
@@ -103,7 +104,10 @@ impl BrowserApp {
         ui.p.rect(body, 0., Paint::Solid(d.surface.color(t)));
         ui.p.rect(bar, 0., Paint::Solid(d.bar.color(t)));
         let mut action = None;
-        let (plus, rest) = bar.inset_xy(d.inset, 0.).split_left(68.);
+        let restore = !self.closed.is_empty() && bar.w >= 282.;
+        let (plus, rest) = bar
+            .inset_xy(d.inset, 0.)
+            .split_left(if restore { 84. } else { 68. });
         let (title, done) = rest.split_right(68.);
         if ui
             .icon_button(
@@ -115,6 +119,22 @@ impl BrowserApp {
             .clicked
         {
             action = Some(TabAction::New);
+        }
+        if restore {
+            let button = plus.split_right(40.).1.center_box(38., 38.);
+            let action_restore = ui.icon_button(id2(id, 4), button, Icon::IHistory, false);
+            if action_restore.hovered {
+                ui.show_tooltip(
+                    l.text(
+                        "Вернуть закрытую вкладку  Ctrl Shift T",
+                        "Reopen closed tab  Ctrl Shift T",
+                    ),
+                    button,
+                );
+            }
+            if action_restore.clicked {
+                action = Some(TabAction::Restore);
+            }
         }
         let label = alloc::format!("{}  {}", l.text("Вкладки", "Tabs"), self.tabs.len());
         ui.p.text_in(title, &text::TITLE_SM, &label, t.ink, 0.5);
@@ -145,9 +165,22 @@ impl BrowserApp {
         let offset = ui.scroll(id2(id, 3), bounds, height, &mut self.scroll);
         ui.push_clip(area, 0.);
         for (i, tab) in self.tabs.iter().enumerate() {
+            let key = id2(id, tab.slot + 100);
+            let left = ui.anim(
+                id2(key, 5),
+                (i % cols) as f32 * step,
+                motion::BASE,
+                Ease::Out,
+            );
+            let top = ui.anim(
+                id2(key, 6),
+                (i / cols) as f32 * row,
+                motion::BASE,
+                Ease::Out,
+            );
             let cell = Rect::new(
-                bounds.x + (i % cols) as f32 * step,
-                bounds.y + margin / 2. + (i / cols) as f32 * row - offset,
+                bounds.x + left,
+                bounds.y + margin / 2. + top - offset,
                 step,
                 row,
             );
@@ -155,21 +188,60 @@ impl BrowserApp {
                 continue;
             }
             let card = cell.inset(margin / 2.);
-            let (head, body) = card.split_top(if phone { 44. } else { 40. });
-            let (title, x) = head.split_right(head.h);
-            let key = id2(id, tab.slot + 100);
+            let head_height = if phone { 44. } else { 40. };
+            let x = card.split_top(head_height).0.split_right(head_height).1;
             let close = ui.interact(id2(key, 2), x.inset(1.));
             let hit = ui.interact(key, card);
             let hover = ui.hover_t(key, hit.hovered);
-            if close.clicked {
+            let drag = if phone && self.tabs.len() > 1 {
+                self.drag.track(ui, key, hit.pressed, card.w)
+            } else {
+                Default::default()
+            };
+            if close.clicked || drag.commit {
                 action = Some(TabAction::Close(i));
-            } else if hit.clicked {
+            } else if hit.clicked && !drag.block_click && !ui.panning() {
                 action = Some(TabAction::Show(i));
             }
             if hit.hovered || close.hovered {
                 ui.cursor = CursorKind::Hand;
             }
             let radius = d.home_radius.min(18.);
+            let press = ui.anim(
+                id2(key, 7),
+                if hit.down && !drag.block_click {
+                    2.
+                } else {
+                    0.
+                },
+                motion::FAST,
+                Ease::Out,
+            );
+            ui.push_clip(cell, 0.);
+            if drag.x.abs() > 1. {
+                let reveal = drag.x.abs();
+                let alpha = (reveal / 64.).clamp(0., 1.);
+                ui.p.rect(
+                    card,
+                    radius,
+                    Paint::Solid(t.danger.fade(0.08 + alpha * 0.12)),
+                );
+                if reveal > 30. {
+                    let strip = if drag.x < 0. {
+                        card.split_right(reveal).1
+                    } else {
+                        card.split_left(reveal).0
+                    };
+                    ui.icon(
+                        Icon::ITrash,
+                        strip.center_box(21., 21.),
+                        t.danger.fade(alpha),
+                    );
+                }
+            }
+            let card = card.translate(Vec2::new(drag.x, 0.)).inset(press);
+            let (head, body) = card.split_top(head_height);
+            let (title, x) = head.split_right(head.h);
             ui.p.rect(
                 card,
                 radius,
@@ -207,6 +279,7 @@ impl BrowserApp {
                     ui.p.ellipsize(&text::LABEL_SM, profile::short_title(tab.url()), site.w);
                 ui.p.text_in(site, &text::LABEL_SM, &address, t.ink_muted, 0.5);
             }
+            ui.pop_clip();
         }
         ui.pop_clip();
         if let Some(cmd) = action {

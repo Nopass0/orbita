@@ -18,12 +18,12 @@ status = (301, 9, 471, 43)
 
 
 def marker(phone, value, start=0):
-    end = time.monotonic() + 22
+    end = time.monotonic() + getattr(phone, "serial_timeout", 22)
     while time.monotonic() < end:
         log = phone.log.read_text(errors="replace")
         if value in log[start:]:
             return
-        if "PANIC:" in log or "Exception Type" in log:
+        if any(x in log for x in ("PANIC:", "Exception Type", "ARM64 panic", "ARM64 fault")):
             raise RuntimeError(log[-900:])
         time.sleep(0.12)
     raise TimeoutError(f"missing {value}: {log[-700:]}")
@@ -41,6 +41,14 @@ def attach(listener, station):
 def exercise(qmp, out, root, _verifier):
     phone = Phone(qmp, out, root)
     marker(phone, "device port Some(SimulatedModem)")
+    verify_devices(phone, station, args.calls)
+    log = phone.log.read_text(errors="replace")
+    if "PANIC:" in log or "Exception Type" in log or log.count("UEFI entry reached") != 1:
+        raise RuntimeError("guest rebooted or failed")
+
+
+def verify_devices(phone, station, with_calls):
+    """Exercise both phone architectures using exactly the same touch targets."""
     marker(phone, "radio sim=Ready mode=4G")
     marker(phone, "battery Some(Battery { percent: 87")
     initial = phone.frame("status", lambda f: contrast(f, status) >= 200)
@@ -67,7 +75,15 @@ def exercise(qmp, out, root, _verifier):
                 and fraction(f, initial, status) < 0.012)
     phone.swipe(423, 14, 420, 540)
     phone.settle()
-    controls = phone.frame("devices", lambda f: fraction(f, initial, mobile["GRID"]) > 0.3)
+    # The upper grid changes before the trailing edge of the panel arrives.
+    # On a busy TCG host the same intermediate frame can last multiple samples.
+    def expanded(f):
+        # The bright lower end of the brightness rail is level with the
+        # flight button. A dim overlay on top of the dock is not sufficient.
+        rail = 3 * (781 * 480 + 320)
+        return min(f[rail:rail+3]) > 195 and fraction(f, initial, mobile["GRID"]) > 0.3
+    controls = phone.frame("devices", expanded)
+    phone.settle()
     start = len(phone.log.read_text(errors="replace"))
     phone.tap(109, 765)
     marker(phone, "airplane=true", start)
@@ -82,14 +98,11 @@ def exercise(qmp, out, root, _verifier):
         assert not station.airplane and "AT+CFUN=1" in station.requested
     phone.swipe(239, 1027, 238, 462)
     phone.settle()
-    if args.calls:
-        calls(phone)
-    log = phone.log.read_text(errors="replace")
-    if "PANIC:" in log or "Exception Type" in log or log.count("UEFI entry reached") != 1:
-        raise RuntimeError("guest rebooted or failed")
+    if with_calls:
+        calls(phone, station)
 
 
-def calls(phone):
+def calls(phone, station):
     start = len(phone.log.read_text(errors="replace"))
     with station.lock:
         station.send(station.dial_in("5550100"))

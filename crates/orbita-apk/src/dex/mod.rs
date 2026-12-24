@@ -9,7 +9,15 @@ use alloc::{string::String, vec::Vec};
 const ACTIVITY: &str = "Landroid/app/Activity;";
 const VIEW: &str = "Landroid/view/View;";
 const TEXT: &str = "Landroid/widget/TextView;";
+const EDIT: &str = "Landroid/widget/EditText;";
+const EDITABLE: &str = "Landroid/text/Editable;";
+const CHAR_SEQUENCE: &str = "Ljava/lang/CharSequence;";
 const BUTTON: &str = "Landroid/widget/Button;";
+const CHECKBOX: &str = "Landroid/widget/CheckBox;";
+const SWITCH: &str = "Landroid/widget/Switch;";
+const COMPOUND: &str = "Landroid/widget/CompoundButton;";
+const CHECKED_LISTENER: &str = "Landroid/widget/CompoundButton$OnCheckedChangeListener;";
+const ONE_CHANGE: &str = "(Landroid/widget/CompoundButton;Z)V";
 const LAYOUT: &str = "Landroid/widget/LinearLayout;";
 const LISTENER: &str = "Landroid/view/View$OnClickListener;";
 const STRING: &str = "Ljava/lang/String;";
@@ -20,7 +28,12 @@ pub(super) const MAX_REGISTERS: usize = 48;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Node {
     Text,
+    Edit,
     Button,
+    CheckBox,
+    Switch,
+    // Cast target only. The abstract base class cannot be instantiated.
+    Compound,
     Column,
     Row,
 }
@@ -28,10 +41,17 @@ impl Node {
     pub(super) fn container(self) -> bool {
         matches!(self, Self::Column | Self::Row)
     }
+    pub(super) fn checkable(self) -> bool {
+        matches!(self, Self::CheckBox | Self::Switch)
+    }
     fn from_class(s: &str) -> Result<Self> {
         match s {
             TEXT => Ok(Self::Text),
+            EDIT => Ok(Self::Edit),
             BUTTON => Ok(Self::Button),
+            CHECKBOX => Ok(Self::CheckBox),
+            SWITCH => Ok(Self::Switch),
+            COMPOUND => Ok(Self::Compound),
             LAYOUT => Ok(Self::Column),
             _ => Err(Error::Framework),
         }
@@ -61,8 +81,25 @@ pub(super) enum Call {
     SetOrientation,
     AddView,
     SetText,
+    GetText,
+    SetHint,
+    SingleLine,
+    InputType,
+    HintResource,
+    GetHint,
+    Snapshot,
+    Length,
+    IsEmpty,
+    CharAt,
+    CodePointCount,
+    IsSpace,
+    ContentEquals,
     SetTitle,
     SetListener,
+    SetCheckedListener,
+    Checked,
+    SetChecked,
+    Toggle,
     ToString,
     SetSize,
     SetPadding,
@@ -127,6 +164,7 @@ pub(super) struct Program {
     pub init: usize,
     pub create: usize,
     pub click: Option<usize>,
+    pub change: Option<usize>,
 }
 
 struct Ref {
@@ -154,9 +192,11 @@ impl Target {
         let (call, is_static) = match (owner, name, p.descriptor.as_str()) {
             (ACTIVITY, "<init>", "()V") => (BaseInit, false),
             (ACTIVITY, "onCreate", BUNDLE) => (BaseCreate, false),
-            (TEXT | BUTTON | LAYOUT, "<init>", "(Landroid/content/Context;)V") => {
-                (Construct(Node::from_class(owner)?), false)
-            }
+            (
+                TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | LAYOUT,
+                "<init>",
+                "(Landroid/content/Context;)V",
+            ) => (Construct(Node::from_class(owner)?), false),
             (ACTIVITY, "setContentView", ONE_VIEW) => (SetContent, false),
             (_, "setContentView", ONE_VIEW) if own => (SetContent, false),
             (_, "setTitle", "(Ljava/lang/CharSequence;)V") if own || owner == ACTIVITY => {
@@ -172,20 +212,70 @@ impl Target {
             {
                 (GetString, false)
             }
-            (TEXT | BUTTON | VIEW | LAYOUT, "getId", "()I") => (GetId, false),
-            (TEXT | BUTTON, "setText", "(I)V") => (TextResource, false),
+            (
+                TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH | VIEW | LAYOUT,
+                "getId",
+                "()I",
+            ) => (GetId, false),
+            (TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH, "setText", "(I)V") => {
+                (TextResource, false)
+            }
+            (
+                TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH,
+                "getText",
+                "()Ljava/lang/CharSequence;",
+            )
+            | (EDIT, "getText", "()Landroid/text/Editable;") => (GetText, false),
+            (EDIT | TEXT, "setSingleLine", "()V" | "(Z)V") => (SingleLine, false),
+            (EDIT | TEXT, "setInputType", "(I)V") => (InputType, false),
+            (EDIT | TEXT, "setHint", "(Ljava/lang/CharSequence;)V") => (SetHint, false),
+            (EDIT | TEXT, "setHint", "(I)V") => (HintResource, false),
+            (EDIT | TEXT, "getHint", "()Ljava/lang/CharSequence;") => (GetHint, false),
+            (
+                STRING | EDITABLE | CHAR_SEQUENCE | "Ljava/lang/Object;",
+                "toString",
+                "()Ljava/lang/String;",
+            ) => (Snapshot, false),
+            (STRING | EDITABLE | CHAR_SEQUENCE, "length", "()I") => (Length, false),
+            (STRING | EDITABLE | CHAR_SEQUENCE, "charAt", "(I)C") => (CharAt, false),
+            (STRING, "isEmpty", "()Z") => (IsEmpty, false),
+            (STRING, "codePointCount", "(II)I") => (CodePointCount, false),
+            (STRING, "equals", "(Ljava/lang/Object;)Z") => (ContentEquals, false),
+            ("Ljava/lang/Character;", "isWhitespace", "(C)Z") => (IsSpace, true),
             (LAYOUT, "setOrientation", "(I)V") => (SetOrientation, false),
             (LAYOUT | "Landroid/view/ViewGroup;", "addView", ONE_VIEW) => (AddView, false),
-            (TEXT | BUTTON, "setText", "(Ljava/lang/CharSequence;)V") => (SetText, false),
-            (TEXT | BUTTON, "setTextSize", "(F)V") => (SetSize, false),
-            (TEXT | BUTTON | LAYOUT | VIEW, "setPadding", "(IIII)V") => (SetPadding, false),
-            (TEXT | BUTTON, "setGravity", "(I)V") => (SetGravity, false),
-            (TEXT | BUTTON | VIEW, "setEnabled", "(Z)V") => (SetEnabled, false),
             (
-                TEXT | BUTTON | VIEW,
+                TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH,
+                "setText",
+                "(Ljava/lang/CharSequence;)V",
+            ) => (SetText, false),
+            (TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH, "setTextSize", "(F)V") => {
+                (SetSize, false)
+            }
+            (
+                TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH | LAYOUT | VIEW,
+                "setPadding",
+                "(IIII)V",
+            ) => (SetPadding, false),
+            (TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH, "setGravity", "(I)V") => {
+                (SetGravity, false)
+            }
+            (TEXT | BUTTON | EDIT | COMPOUND | CHECKBOX | SWITCH | VIEW, "setEnabled", "(Z)V") => {
+                (SetEnabled, false)
+            }
+            (
+                TEXT | BUTTON | VIEW | COMPOUND | CHECKBOX | SWITCH,
                 "setOnClickListener",
                 "(Landroid/view/View$OnClickListener;)V",
             ) => (SetListener, false),
+            (COMPOUND | CHECKBOX | SWITCH, "isChecked", "()Z") => (Checked, false),
+            (COMPOUND | CHECKBOX | SWITCH, "setChecked", "(Z)V") => (SetChecked, false),
+            (COMPOUND | CHECKBOX | SWITCH, "toggle", "()V") => (Toggle, false),
+            (
+                COMPOUND | CHECKBOX | SWITCH,
+                "setOnCheckedChangeListener",
+                "(Landroid/widget/CompoundButton$OnCheckedChangeListener;)V",
+            ) => (SetCheckedListener, false),
             ("Ljava/lang/Integer;", "toString", "(I)Ljava/lang/String;")
             | (STRING, "valueOf", "(I)Ljava/lang/String;") => (ToString, true),
             _ => return Err(Error::Framework),
@@ -194,7 +284,23 @@ impl Target {
             call,
             is_static,
             argc: p.count + u8::from(!is_static),
-            returns: matches!(call, ToString | FindView | GetId | GetString),
+            returns: matches!(
+                call,
+                ToString
+                    | FindView
+                    | GetId
+                    | GetString
+                    | GetText
+                    | GetHint
+                    | Snapshot
+                    | Length
+                    | CharAt
+                    | CodePointCount
+                    | IsEmpty
+                    | IsSpace
+                    | ContentEquals
+                    | Checked
+            ),
         })
     }
 }

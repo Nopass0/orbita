@@ -10,7 +10,8 @@ use core::{
 use orbita_js::{Error, Mode, Realm, SEED_BYTES};
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
-const MAX_LIVE: usize = 3;
+// Each Wasmi store separately reserves its buffer against a shared 48 MiB budget.
+const MAX_LIVE: usize = 8;
 const WORKER_SLICES: u16 = 8;
 const MAX_BATCH: u16 = 1_024;
 

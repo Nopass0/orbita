@@ -30,6 +30,9 @@ fn u64_at(b: &[u8], i: usize) -> R<usize> {
     usize::try_from(u64::from_be_bytes(bytes(b, i)?)).map_err(|_| Error::Limit)
 }
 
+mod tags;
+pub(super) use tags::read as tags;
+
 struct Atom<'a> {
     kind: [u8; 4],
     body: &'a [u8],

@@ -1,7 +1,7 @@
 //! Opus for mono/stereo WebM. Decode and 80 ms seek preroll run on
 //! the same bounded worker as video. The mixer pins a ready packet and
 //! never takes a blocking lock or calls the bitstream decoder.
-use super::ring::{Block, Frame, Ring};
+use super::ring::{PacketTrack, Ring, Variable};
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::{
     ops::Range,
@@ -275,54 +275,21 @@ impl Producer {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct Reader {
-    track: Arc<Track>,
-    current: Option<(usize, usize, Block)>,
-}
-impl PartialEq for Reader {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.track, &other.track)
-    }
-}
-impl Reader {
-    pub(super) fn new(track: Arc<Track>) -> Self {
-        Self {
-            track,
-            current: None,
-        }
-    }
+pub(super) type Reader = Variable<Track>;
 
-    pub(super) fn pair(&mut self, frame: usize) -> [Frame; 2] {
-        if frame < self.track.silence {
-            return [[0; 2]; 2];
-        }
-        let offset = frame - self.track.silence + self.track.skip;
-        if self
-            .current
-            .as_ref()
-            .is_none_or(|(_, start, pcm)| offset < *start || offset - *start >= pcm.len())
-        {
-            let id = self.track.index(offset);
-            self.current = self
-                .track
-                .ring
-                .read(id)
-                .map(|pcm| (id, self.track.packets[id].start, pcm));
-        }
-        let Some((id, start, data)) = &self.current else {
-            return [[0; 2]; 2];
-        };
-        let index = offset - *start;
-        let a = data[index];
-        let b = if offset + 1 >= self.track.count {
-            a
-        } else if index + 1 < data.len() {
-            data[index + 1]
-        } else {
-            self.track.ring.read(*id + 1).map_or(a, |b| b[0])
-        };
-        [a, b]
+impl PacketTrack for Track {
+    fn ring(&self) -> &Ring {
+        &self.ring
+    }
+    fn end(&self) -> usize {
+        self.count
+    }
+    fn offset(&self, frame: usize) -> Option<usize> {
+        Some(frame.checked_sub(self.silence)? + self.skip)
+    }
+    fn packet(&self, offset: usize) -> (usize, usize) {
+        let id = self.index(offset);
+        (id, self.packets[id].start)
     }
 }
 

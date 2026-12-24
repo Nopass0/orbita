@@ -56,8 +56,11 @@ mod devices;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
 use orbita_ui::input::session_layouts::SessionLayouts;
-use orbita_ui::input::layout_shortcut::{KeyboardLayout, LayoutModifiers, LayoutPreference, LayoutShortcut, ModifierEvent};
-use orbita_ui::input::{FrameInput, Key, KeyEvent, MouseButtons};
+use orbita_ui::input::layout_shortcut::LayoutPreference;
+use orbita_ui::input::set1::KeyDecoder;
+#[cfg(feature = "screenshot-notice-open-pilot")]
+use orbita_ui::input::layout_shortcut::LayoutShortcut;
+use orbita_ui::input::{FrameInput, MouseButtons};
 use orbita_ui::system::{DirEntry, ExecOutput, SysInfo, SystemPort, WallClock};
 use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
@@ -532,6 +535,17 @@ impl SystemPort for KernelPort {
         let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
         let dns = crate::hosts::fetch_dns(fs);
         net.fetch_resource(url, document, dns).map_err(String::from)
+    }
+
+    fn http_asset(&mut self, url: &str, document: &str, group: u64) -> Result<u64, String> {
+        // SAFETY: single GUI loop, as for the nonpersistent resource path.
+        let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
+        net.fetch_asset(url, document, crate::hosts::fetch_dns(fs), group).map_err(String::from)
+    }
+
+    fn http_close_assets(&mut self, group: u64) {
+        // SAFETY: main-thread GUI teardown owns network access.
+        unsafe { (&mut *self.k.net).fetch_close_assets(group); }
     }
 
     fn http_anonymous(&mut self, url: &str, document: &str) -> Result<u64, String> {
@@ -1037,106 +1051,6 @@ fn init_virgl(pci: &PciInventory, software: &mut Option<VirtioGpu>) -> Option<(V
     ))
 }
 
-
-// ------------------------------------------------------------------ клавиатура
-
-/// Декодер PS/2 set 1 → события `orbita-ui` (модификаторы, раскладка RU/EN).
-struct KeyDecoder {
-    ext: bool,
-    mods: LayoutModifiers,
-}
-
-const RU_LOWER: &[(u8, char)] = &[
-    (0x10, 'й'), (0x11, 'ц'), (0x12, 'у'), (0x13, 'к'), (0x14, 'е'), (0x15, 'н'), (0x16, 'г'), (0x17, 'ш'),
-    (0x18, 'щ'), (0x19, 'з'), (0x1A, 'х'), (0x1B, 'ъ'), (0x1E, 'ф'), (0x1F, 'ы'), (0x20, 'в'), (0x21, 'а'),
-    (0x22, 'п'), (0x23, 'р'), (0x24, 'о'), (0x25, 'л'), (0x26, 'д'), (0x27, 'ж'), (0x28, 'э'), (0x2C, 'я'),
-    (0x2D, 'ч'), (0x2E, 'с'), (0x2F, 'м'), (0x30, 'и'), (0x31, 'т'), (0x32, 'ь'), (0x33, 'б'), (0x34, 'ю'),
-    (0x29, 'ё'),
-];
-
-impl KeyDecoder {
-    fn new() -> KeyDecoder {
-        KeyDecoder { ext: false, mods: LayoutModifiers::default() }
-    }
-
-    /// Обрабатывает байт: добавляет события и набранный текст.
-    fn feed(&mut self, sc: u8, keys: &mut Vec<KeyEvent>, text: &mut String, layout: &mut KeyboardLayout, external: &mut SessionLayouts, shortcut: LayoutShortcut) {
-        if sc == 0xE0 {
-            self.ext = true;
-            return;
-        }
-        let down = sc & 0x80 == 0;
-        let code = sc & 0x7F;
-        let ext = core::mem::replace(&mut self.ext, false);
-        match self.mods.feed_with_shortcut(ext, code, down, shortcut) {
-            ModifierEvent::SwitchLayout => {
-                if external.active().is_some() {
-                    external.use_builtin();
-                } else {
-                    *layout = layout.next();
-                }
-                return;
-            }
-            ModifierEvent::Handled => return,
-            ModifierEvent::Other => {}
-        }
-        let mods = self.mods.logical();
-        let key = if ext {
-            match code {
-                0x48 => Some(Key::Up),
-                0x50 => Some(Key::Down),
-                0x4B => Some(Key::Left),
-                0x4D => Some(Key::Right),
-                0x47 => Some(Key::Home),
-                0x4F => Some(Key::End),
-                0x49 => Some(Key::PageUp),
-                0x51 => Some(Key::PageDown),
-                0x53 => Some(Key::Delete),
-                0x1C => Some(Key::Enter),
-                0x5B | 0x5C => Some(Key::Super),
-                _ => None,
-            }
-        } else {
-            match code {
-                0x01 => Some(Key::Escape),
-                0x0E => Some(Key::Backspace),
-                0x0F => Some(Key::Tab),
-                0x1C => Some(Key::Enter),
-                0x39 => Some(Key::Space),
-                0x3B..=0x44 => Some(Key::F(code - 0x3A)),
-                0x57 => Some(Key::F(11)),
-                0x58 => Some(Key::F(12)),
-                _ => crate::console::map_scancode_set1(code, false).and_then(Key::shortcut_char),
-            }
-        };
-        if let Some(k) = key {
-            keys.push(KeyEvent { key: k, down, mods });
-        }
-        if !down || mods.ctrl || mods.alt || mods.logo || ext {
-            return;
-        }
-        if let Some(ch) = external.active().and_then(|candidate| candidate.text_for_set1(code, mods.shift)) {
-            text.push(ch);
-            return;
-        }
-        if code == 0x39 {
-            text.push(' ');
-            return;
-        }
-        if *layout == KeyboardLayout::Russian {
-            if let Some((_, c)) = RU_LOWER.iter().find(|(s, _)| *s == code) {
-                let c = if mods.shift { c.to_uppercase().next().unwrap_or(*c) } else { *c };
-                text.push(c);
-                return;
-            }
-        }
-        if let Some(c) = crate::console::map_scancode_set1(code, mods.shift) {
-            if !c.is_control() {
-                text.push(c);
-            }
-        }
-    }
-}
 
 // ------------------------------------------------------------------ сеть
 

@@ -1,3 +1,6 @@
+#[path = "../../../../../scripts/fixtures/recording.rs"]
+mod fixture;
+
 use super::*;
 use crate::{
     apps::Request,
@@ -638,4 +641,39 @@ fn recording_cards_have_duration_and_open_with_the_native_mixer_without_entering
         v.app.album.rebuild();
         assert_eq!(v.app.album.grid, [2]);
     }
+}
+
+#[test]
+fn recording_cards_share_embedded_art_and_drop_old_labels_on_refresh() {
+    let mut v = Viewer::mixed(true);
+    let path = "/home/user/roll/04 Каскад.mp3";
+    v.sys.write_file(path, &fixture::chart()).unwrap();
+    v.app = Photos::new(Some(ALBUM), v.sys.as_mut());
+    for _ in 0..10 {
+        v.advance();
+    }
+    let (title, artist) = v.app.labels.get(&3).unwrap();
+    assert_eq!(
+        (title.as_str(), artist.as_str()),
+        ("Проверка стерео", "Orbita Lab")
+    );
+    let (w, h) = v
+        .app
+        .cards
+        .get(&3)
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .1
+        .dimensions();
+    assert!(w * h <= 32768);
+    v.sys
+        .write_file(path, include_bytes!("../video/fixtures/chart.mp3"))
+        .unwrap();
+    v.press(Key::F(5), false);
+    for _ in 0..10 {
+        v.advance();
+    }
+    assert!(!v.app.labels.contains_key(&3));
+    assert!(v.app.cards.get(&3).unwrap().is_none());
 }

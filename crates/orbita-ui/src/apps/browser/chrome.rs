@@ -230,6 +230,31 @@ impl Tab {
             );
             return false;
         }
+        // The central field on a new tab already names the selected engine.
+        if phone
+            && !focused
+            && self.url() == location::HOME
+            && self.address.text.is_empty()
+            && d.home_engine
+        {
+            let hit = ui.interact(id, line);
+            if hit.hovered {
+                ui.cursor = CursorKind::Text;
+            }
+            if hit.pressed {
+                ui.focus = Some(id);
+                ui.show_keyboard = true;
+                ui.anims.mark_active();
+            }
+            ui.p.text_in(
+                line,
+                &crate::tokens::text::BODY_MD,
+                l.text("Новая вкладка", "New tab"),
+                t.ink_muted,
+                0.5,
+            );
+            return false;
+        }
         let hint = if line.w < 165. {
             l.text("Адрес", "Address")
         } else if self.prefs.engine >= super::profile::ENGINES.len() {
@@ -238,6 +263,9 @@ impl Tab {
             l.text("Поиск или адрес сайта", "Search or enter website")
         };
         let hit = ui.inline_field(id, line, &mut self.address, hint);
+        if ui.focus == Some(id) {
+            self.suggestions.anchor = r;
+        }
         if hit.pressed && !focused {
             self.address.anchor = 0;
             self.address.cursor = self.address.text.chars().count();
@@ -266,7 +294,9 @@ impl Tab {
             // Keep the OS navigation edge seamless. Leave a visible gap
             // between the three lenses, with no enclosing rectangular bezel.
             let edge = d.surface.color(t);
-            let tint = if self.url() == location::HOME && d.background == 0 {
+            let tint = if self.url() == location::HOME && d.background == 3 && bottom {
+                d.paper.color(t)
+            } else if self.url() == location::HOME && d.background == 0 {
                 d.paper.color(t).mix(t.amb_indigo, 0.13)
             } else {
                 d.bar.color(t)

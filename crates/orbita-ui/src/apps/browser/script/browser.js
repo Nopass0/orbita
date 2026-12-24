@@ -2,6 +2,7 @@
 // grants a new slice. There is no loop that waits on a device here.
 let now=0, serial=0, focus=null, nextLocation=null, prevented=false;
 let geometry=new Map(), geometryOrigin=0, handles=new Map(), env=[];
+let anchors=new Map(), levels=new Map(), paintOrder=[];
 const timers=new Map(), pending=new Map(), requests=[];
 const enqueueMicrotask=fn => Promise.resolve().then(fn);
 function schedule(fn, delay, repeat, frame, args) {
@@ -229,7 +230,17 @@ function resize(view, rects) {
     env=view;
     win.devicePixelRatio=(view[6] || 100)/100;
     if(rects) {
-        geometry=new Map(rects);
+        if (rects[0]==="geometry") {
+            geometry=new Map(rects[1]);
+            anchors=new Map(rects[2]);
+            levels=new Map(rects[3]);
+            paintOrder=rects[4];
+        } else {
+            geometry=new Map(rects);
+            anchors=new Map();
+            levels=new Map();
+            paintOrder=[];
+        }
         geometryOrigin=win.scrollY;
     }
     win.innerWidth=view[0]; win.innerHeight=view[1];

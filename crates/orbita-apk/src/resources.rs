@@ -1,6 +1,7 @@
-//! Resolve an APK's own default string and layout resources. No Android
+//! Resolve an APK's own localized strings and default layouts. No Android
 //! framework resource fallback, file paths, external packages or themes.
 mod layout;
+mod locale;
 mod table;
 
 use super::{Error, Error::Resources as Bad, Result, dex::Node, xml};
@@ -22,17 +23,25 @@ pub(crate) struct Item {
     pub parent: Option<usize>,
     pub id: i32,
     pub text: Option<u16>,
+    pub hint: Option<u16>,
+    pub max_units: u16,
     pub size: Option<f32>,
     pub centered: bool,
     pub enabled: bool,
+    pub checked: bool,
     pub padding: [u16; 4],
 }
 
 #[derive(Default)]
 pub(crate) struct Resources {
     text: Vec<String>,
+    translations: locale::Translations,
     strings: BTreeMap<u32, u16>,
     layouts: BTreeMap<u32, Vec<Item>>,
+}
+
+pub(crate) fn supported_tag(tag: &str) -> bool {
+    locale::Locale::parse(tag).is_some()
 }
 
 impl Resources {
@@ -58,8 +67,8 @@ impl Resources {
         if !text.is_empty() && !xml::visible(text, 512) {
             return Err(Bad);
         }
-        // At most one string per resource and one literal per node.
-        if self.text.len() >= MAX_ENTRIES + MAX_LAYOUTS * MAX_NODES {
+        // At most one string per resource and a label plus a hint per node.
+        if self.text.len() >= MAX_ENTRIES + 2 * MAX_LAYOUTS * MAX_NODES {
             return Err(Error::Limit);
         }
         let index = self.text.len() as u16;
@@ -70,7 +79,14 @@ impl Resources {
     pub(crate) fn reference(&self, id: u32) -> Result<u16> {
         self.strings.get(&id).copied().ok_or(Bad)
     }
+    pub(crate) fn select_language(&mut self, tag: &str) {
+        self.translations.select(tag);
+    }
+
     pub(crate) fn text(&self, index: u16) -> Result<&str> {
+        if let Some(translation) = self.translations.text(index) {
+            return Ok(translation);
+        }
         self.text
             .get(usize::from(index))
             .map(String::as_str)

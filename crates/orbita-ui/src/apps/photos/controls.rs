@@ -168,6 +168,7 @@ impl Photos {
         self.cards.clear();
         self.accessed.clear();
         self.durations.clear();
+        self.labels.clear();
         self.offset = 0.;
         if let Some(i) = restore {
             self.select(i, 0.);

@@ -35,7 +35,13 @@ pub fn about_page(cx: &mut AppCx, a: Rect) {
     let logo = Rect::new(a.x, a.y + 4.0, 72.0, 72.0);
     cx.ui.p.icon(Icon::Logo, logo, t.ink, &theme, 1.0);
     cx.ui.p.text(Vec2::new(logo.right() + 16.0, a.y + 10.0), &text::TITLE_LG, "Orbita OS", t.ink);
-    cx.ui.p.text(Vec2::new(logo.right() + 16.0, a.y + 44.0), &text::MONO_SM, "0.1.0 · x86_64 · no_std Rust", t.ink_muted);
+    #[cfg(target_arch = "aarch64")]
+    let platform = "0.1.0 · ARM64 · no_std Rust";
+    #[cfg(target_arch = "x86_64")]
+    let platform = "0.1.0 · x86_64 · no_std Rust";
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    let platform = "0.1.0 · no_std Rust";
+    cx.ui.p.text(Vec2::new(logo.right() + 16.0, a.y + 44.0), &text::MONO_SM, platform, t.ink_muted);
     let info = cx.sys.info();
     let rows = [
         ("Система", info.os.clone()),

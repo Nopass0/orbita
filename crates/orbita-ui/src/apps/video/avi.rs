@@ -216,7 +216,11 @@ impl Movie {
         if data.len() > MAX_FILE {
             return Err(Error::Limit);
         }
-        if data.starts_with(b"OggS") || data.starts_with(b"ID3") || data.first() == Some(&0xff) {
+        if data.starts_with(b"fLaC")
+            || data.starts_with(b"OggS")
+            || data.starts_with(b"ID3")
+            || data.first() == Some(&0xff)
+        {
             return super::audio::parse(data);
         }
         if data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
@@ -317,6 +321,8 @@ impl Movie {
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Some(Sound::Aac(track)) => track.playable(),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Some(Sound::Flac(track)) => track.playable(),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Some(Sound::Mp3(track)) => track.playable(),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Some(Sound::Opus(track)) => track.playable(),
@@ -336,7 +342,7 @@ impl Movie {
                 }
             }
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-            Some(Sound::Mp3(_)) => "",
+            Some(Sound::Mp3(_) | Sound::Flac(_)) => "",
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Some(Sound::Opus(track)) => {
                 if track.playable() {

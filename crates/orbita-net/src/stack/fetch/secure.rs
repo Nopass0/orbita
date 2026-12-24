@@ -149,6 +149,21 @@ impl Client {
         }
     }
 
+    /// Only at a complete HTTP boundary and with neither ciphertext nor
+    /// an outbound flight pending. The same verified Rustls session stays
+    /// attached to its original TCP socket until the next request.
+    pub(super) fn restart(&mut self) -> bool {
+        if !self.requested || self.ready || !self.incoming.is_empty() || !self.outgoing.is_empty() {
+            return false;
+        }
+        self.requested = false;
+        true
+    }
+
+    pub(super) fn input_empty(&self) -> bool {
+        self.incoming.is_empty()
+    }
+
     /// At most eight transitions per invocation. A partially transmitted
     /// flight blocks further processing until the socket has accepted it.
     pub(super) fn advance(
@@ -207,7 +222,9 @@ impl Client {
                         let record = result.map_err(message)?;
                         discard += record.discard;
                         if decoder.feed(record.payload, false)? {
-                            return Ok(Step::Complete);
+                            // Consume all bytes of the authenticated record
+                            // before considering this connection reusable.
+                            step = Some(Step::Complete);
                         }
                     }
                 }
@@ -341,6 +358,70 @@ mod tests {
             }
         }
         panic!("handshake did not complete")
+    }
+
+    #[test]
+    fn three_ordinary_gets_share_a_single_authenticated_tls_session() {
+        let (mut peer, roots) = server();
+        let mut client = Client::connect("notes.example", Some(clock), roots).unwrap();
+        for number in 0..3 {
+            let path = alloc::format!("/notes/{number}");
+            let request = alloc::format!(
+                "GET {path} HTTP/1.1\r\nHost: notes.example\r\nConnection: keep-alive\r\n\r\n"
+            );
+            let body = alloc::format!("notes {number}");
+            let response = alloc::format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let mut decoder = Decoder::default();
+            let mut plaintext = Vec::new();
+            let mut complete = false;
+            let mut responded = false;
+            for _ in 0..1024 {
+                match client.advance(request.as_bytes(), &mut decoder).unwrap() {
+                    Step::Send => {
+                        let src = client.pending();
+                        assert!(!src.windows(request.len()).any(|w| w == request.as_bytes()));
+                        let n = peer.read_tls(&mut &src[..src.len().min(43)]).unwrap();
+                        assert!(n > 0);
+                        client.sent(n);
+                        let pending = peer
+                            .process_new_packets()
+                            .unwrap()
+                            .plaintext_bytes_to_read();
+                        if pending > 0 {
+                            let at = plaintext.len();
+                            plaintext.resize(at + pending, 0);
+                            peer.reader().read_exact(&mut plaintext[at..]).unwrap();
+                        }
+                        if !responded && plaintext == request.as_bytes() {
+                            assert_eq!(peer.server_name(), Some("notes.example"));
+                            peer.writer().write_all(response.as_bytes()).unwrap();
+                            responded = true;
+                        }
+                    }
+                    Step::Receive => {
+                        let mut wire = Vec::new();
+                        while peer.wants_write() {
+                            peer.write_tls(&mut wire).unwrap();
+                        }
+                        assert!(!wire.is_empty());
+                        client.receive(&wire).unwrap();
+                    }
+                    Step::Yield => {}
+                    Step::Complete => {
+                        assert_eq!(decoder.body, body.as_bytes());
+                        assert!(decoder.reusable);
+                        assert!(client.input_empty());
+                        assert!(client.restart());
+                        complete = true;
+                        break;
+                    }
+                }
+            }
+            assert!(complete);
+        }
     }
 
     #[test]

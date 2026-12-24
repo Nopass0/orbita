@@ -108,7 +108,9 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
     let t = cx.ui.theme;
     let l = cx.settings.language;
     let title = match page {
-        Page::Running { label, activity } => {
+        Page::Running {
+            label, activity, ..
+        } => {
             if activity.title().is_empty() {
                 label.as_str()
             } else {

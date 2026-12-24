@@ -201,6 +201,17 @@ pub struct Task {
 impl Task {
     /// Validate input bounds without running the program.
     pub fn new(format: Format, source: Vec<u8>, args: &[String]) -> Result<Self> {
+        Self::from_snapshot(format, Arc::new(source), args)
+    }
+
+    /// Prepare an independent foreground invocation of this exact immutable
+    /// snapshot. Restarting never reopens a path or reuses the old stop flag.
+    pub fn with_arguments(&self, args: &[String]) -> Result<Self> {
+        self.signal.check()?;
+        Self::from_snapshot(self.format, self.source.clone(), args)
+    }
+
+    fn from_snapshot(format: Format, source: Arc<Vec<u8>>, args: &[String]) -> Result<Self> {
         if source.len() > format.limit() {
             return Err(Error::Limit);
         }
@@ -213,7 +224,7 @@ impl Task {
             return Err(Error::Arguments);
         }
         Ok(Self {
-            source: Arc::new(source),
+            source,
             format,
             args: Arc::new(args.to_vec()),
             signal: Cancellation(Arc::new(AtomicBool::new(false))),

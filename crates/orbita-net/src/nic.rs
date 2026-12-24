@@ -5,7 +5,7 @@
 //! the contract and inventory layer.
 
 use crate::ethernet::MacAddress;
-use orbita_std::{String, format};
+use alloc::{format, string::String};
 
 /// Which driver backend should handle a NIC.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]

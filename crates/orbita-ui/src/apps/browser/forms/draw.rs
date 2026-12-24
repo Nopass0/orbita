@@ -37,17 +37,21 @@ struct Hit {
     field: bool,
 }
 
-fn hit(layout: &Layout, doc: &Document, motion: &Motion, point: Vec2) -> Option<Hit> {
+fn hit(layout: &Layout, doc: &Document, motion: &Motion, point: Vec2, scroll: f32) -> Option<Hit> {
     for i in layout
         .candidates(point.y, point.y, motion.displaced())
         .rev()
     {
         let item = &doc.boxes[i];
         let g = &layout.boxes[i];
-        let transform = motion.project(i);
+        let transform = layout.project(motion, i, scroll);
         if item.disabled
-            || g.clip
-                .is_some_and(|r| !motion.project(item.parent).apply(r).contains(point))
+            || g.clip.is_some_and(|r| {
+                !layout
+                    .project(motion, g.clip_parent, scroll)
+                    .apply(r)
+                    .contains(point)
+            })
         {
             continue;
         }
@@ -88,22 +92,26 @@ impl Forms {
         delta: Vec2,
         js: bool,
     ) {
+        let scroll = area.y - delta.y;
         let old = (self.hover, self.active, self.focus);
         self.hover = None;
         self.active = None;
         if ui.left_pressed() {
             self.status = None;
         }
+        let hovered = if ui.hovering(area) {
+            hit(layout, doc, motion, ui.mouse.sub(delta), scroll)
+        } else {
+            None
+        };
         if let Some(i) = self.focus
             && let Some(node) = doc.tree.nodes.get(i)
             && (ui.focus != Some(id(scope, node.key))
-                || ui.left_pressed()
-                    && !layout
-                        .boxes
-                        .iter()
-                        .zip(&doc.boxes)
-                        .any(|(g, b)| b.node == i && g.bounds.translate(delta).contains(ui.mouse)))
+                || ui.left_pressed() && hovered.as_ref().is_none_or(|target| target.target != i))
         {
+            if ui.focus == Some(id(scope, node.key)) {
+                ui.focus = None;
+            }
             self.focus = None;
             self.commit(node.key);
             self.events.push(Event {
@@ -112,10 +120,7 @@ impl Forms {
                 ..Default::default()
             });
         }
-        let point = ui.mouse.sub(delta);
-        if ui.hovering(area)
-            && let Some(hit) = hit(layout, doc, motion, point)
-        {
+        if let Some(hit) = hovered {
             let n = &doc.tree.nodes[hit.target];
             self.hover = Some(hit.target);
             if !hit.field

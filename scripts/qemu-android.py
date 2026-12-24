@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise a real D8-built APK in the 480x1040 phone or a 1920x1080 desktop.
 
-Both input applications come from this repository's Android examples.
+All input applications come from this repository's Android examples.
 No external network, Android host or personal phone is involved.
 """
 from pathlib import Path
@@ -17,6 +17,7 @@ fraction = mobile["fraction"]
 contrast = mobile["contrast"]
 EXAMPLE = Path(__file__).resolve().parents[1] / "crates/orbita-apk/tests/counter/Counter.apk"
 INTEGER = EXAMPLE.parent.parent / "calculator/Integer.apk"
+WORDS = EXAMPLE.parent.parent / "words/Words.apk"
 SOURCE = "/home/user/Загрузки/Counter.apk"
 SAVED = "/home/user/Android/dev.orbita.counter.apk"
 COUNTER = (190, 460, 290, 516)
@@ -166,25 +167,33 @@ def desktop(qmp, out, root, verifier):
     print("ANDROID_COUNTER_DESKTOP_PASS", flush=True)
 
 
-def calculator(qmp, out, root, verifier, *, desktop):
+def interactive(qmp, out, root, verifier, *, desktop, words=False):
     """Install through the normal review and verify transitions of the real DEX display."""
-    source = "/home/user/integer.apk" if desktop else "/home/user/Загрузки/Integer.apk"
-    disk = Disk(root, verifier, source, example=INTEGER, saved="/home/user/Android/dev.orbita.calculator.apk")
+    example = WORDS if words else INTEGER
+    prefix = example.stem.lower()
+    package = "dev.orbita.words" if words else "dev.orbita.calculator"
+    source = f"/home/user/{prefix}.apk" if desktop else f"/home/user/Загрузки/{example.name}"
+    disk = Disk(root, verifier, source, example=example, saved=f"/home/user/Android/{package}.apk")
     serial = root / "serial.log"
     if desktop:
-        key, command, snap, persisted = actions(qmp, out, root, verifier, "integer")
+        key, command, snap, persisted = actions(qmp, out, root, verifier, prefix)
         gui["wait_ready"](serial, "software", 120)
         key("ctrl", "alt", "t")
         gui["wait_for_gui_cycles"](serial, 2)
-        command("android inspect integer.apk > info")
+        command(f"android inspect {prefix}.apk > info")
         info = persisted("info")
-        require(b"dev.orbita.calculator" in info and b"signature unverified" in info,
+        require(package.encode() in info and b"signature unverified" in info,
                 "missing package name or unverified signature")
-        command("android install integer.apk")
+        if words:
+            command("android inspect words.apk de > localized")
+            localized = persisted("localized")
+            require(b"label Wortzahl\n" in localized, "localized manifest label not resolved")
+        command(f"android install {prefix}.apk")
         gui["wait_for_gui_cycles"](serial, 2)
         snap("review")
         approve = lambda: touch(qmp, 1024, 755)
         delta = changed
+
         def click(x, y):
             touch(qmp, x, y)
             gui["wait_for_gui_cycles"](serial, 1)
@@ -192,7 +201,7 @@ def calculator(qmp, out, root, verifier, *, desktop):
         phone = Phone(qmp, out, root)
         review(phone, False)
         approve = lambda: tap(phone, 340, 944, 2)
-        snap = lambda name: phone.frame("integer-" + name)
+        snap = lambda name: phone.frame(prefix + "-" + name)
         center_x, center_y = 240, 522
         delta = fraction
         click = lambda x, y: tap(phone, x, y)
@@ -204,11 +213,24 @@ def calculator(qmp, out, root, verifier, *, desktop):
     if desktop:
         # The ordinary package window scrolls long Android layouts. Maximize
         # after opening so the first and last key rows are visible together.
-        gui["wait_for_gui_cycles"](serial, 2)
+        snap("window")
         key("f11")
         gui["wait_for_gui_cycles"](serial, 2)
         center_x, center_y = 960, 589
     zero = snap("zero")
+    if words:
+        check_words(snap, click, center_x, center_y, zero, delta, key if desktop else None)
+    else:
+        check_integer(snap, click, center_x, center_y, zero, delta)
+    disk.expect(True)
+    log = serial.read_text(errors="replace")
+    require(log.count("UEFI entry reached") == 1 and "android offloaded to AP worker" in log
+            and "PANIC:" not in log and "Exception Type" not in log,
+            "missing AP worker or abnormal boot")
+    print("ANDROID_EDIT_TEXT_PASS" if words else "ANDROID_INTEGER_RESOURCES_PASS", flush=True)
+
+
+def check_integer(snap, click, center_x, center_y, zero, delta):
     display = (center_x - 48, center_y - 169, center_x + 48, center_y - 111)
     hint = (center_x - 54, center_y - 209, center_x + 54, center_y - 178)
 
@@ -237,23 +259,63 @@ def calculator(qmp, out, root, verifier, *, desktop):
     press(0, 0)  # AC
     reset = snap("clear")
     require(delta(reset, zero, hint) < 0.008, "AC did not restore the initial resource")
-    disk.expect(True)
-    log = serial.read_text(errors="replace")
-    require(log.count("UEFI entry reached") == 1 and "android offloaded to AP worker" in log
-            and "PANIC:" not in log and "Exception Type" not in log,
-            "missing AP worker or abnormal boot")
-    print("ANDROID_INTEGER_RESOURCES_PASS", flush=True)
+
+
+def check_words(snap, click, x, y, blank, delta, key):
+    # The word counter is an ordinary single-line EditText + two DEX callbacks.
+    # Entries are numeric to make the touch test independent of keyboard language.
+    field = (x - 185, y - 160, x - 20, y - 113)
+    left = (x - 128, y + 58, x - 73, y + 111)
+    right = (x + 71, y + 58, x + 128, y + 111)
+    preview = (x - 83, y + 120, x + 83, y + 150)
+    click(x, y - 136)
+    if key is None:
+        keyboard = snap("keyboard")
+        require(delta(keyboard, blank, (17, 768, 461, 961)) > 0.18, "no EditText keyboard")
+        click(35, 952)  # 123
+        for px in (29, 76):
+            click(px, 776)
+        click(265, 952)  # Space
+        for px in (123, 170, 217):
+            click(px, 776)
+        snap("numeric")
+        click(445, 952)  # Enter must only end editing.
+    else:
+        for code in ("1", "2", "spc", "3", "4", "5", "ret"):
+            key(code)
+    typed = snap("typed")
+    require(delta(typed, blank, field) > 0.012, "EditText unchanged")
+    require(delta(typed, blank, left) < 0.008 and delta(typed, blank, right) < 0.008,
+            "typing ran an unrequested DEX callback")
+    click(x, y - 20)
+    result = snap("result")
+    require(delta(typed, result, left) > 0.02 and delta(typed, result, right) > 0.02
+            and delta(typed, result, preview) > 0.012, "no visible count or preview")
+    click(x - 100, y - 79)  # Checkbox label, immediately recount ignoring spaces.
+    compact = snap("no-spaces")
+    require(delta(compact, result, left) < 0.008 and delta(compact, result, right) > 0.012
+            and delta(compact, result, preview) < 0.008, "checkbox did not recount")
+    click(x + 159, y - 79)  # Switch thumb, hide the count preview.
+    hidden = snap("hidden")
+    require(delta(hidden, compact, preview) > 0.012 and delta(hidden, compact, right) < 0.008,
+            "switch did not update the preview")
+    click(x, y + 185)
+    reset = snap("reset")
+    for region in (left, right, preview, field):
+        require(delta(reset, blank, region) < 0.008, "DEX reset did not restore initial state")
 
 
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--desktop", action="store_true", help="exercise shell commands on GOP")
-    parser.add_argument("--calculator", action="store_true", help="exercise AAPT2 XML and Integer")
+    sample = parser.add_mutually_exclusive_group()
+    sample.add_argument("--words", action="store_true", help="exercise Words and EditText")
+    sample.add_argument("--calculator", action="store_true", help="exercise AAPT2 XML and Integer")
     args = parser.parse_args()
-    if args.calculator:
-        seed = "seed-calculator-desktop" if args.desktop else "seed-calculator"
-        run(args, lambda *ctx: calculator(*ctx, desktop=args.desktop), cpus=2,
-            portrait=not args.desktop, seed=seed)
+    if args.calculator or args.words:
+        seed = "seed-words" if args.words else "seed-calculator"
+        run(args, lambda *ctx: interactive(*ctx, desktop=args.desktop, words=args.words), cpus=2,
+            portrait=not args.desktop, seed=seed + ("-desktop" if args.desktop else ""))
     elif args.desktop:
         run(args, desktop, cpus=2, seed="seed-android-desktop")
     else:

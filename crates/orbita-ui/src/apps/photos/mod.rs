@@ -64,6 +64,7 @@ pub struct Photos {
     image: Option<Arc<Picture>>,
     cards: BTreeMap<usize, Option<Thumbnail>>,
     durations: BTreeMap<usize, f64>,
+    labels: BTreeMap<usize, (String, String)>,
     accessed: BTreeMap<usize, u64>,
     access: u64,
     stock_preview: crate::shell::wallpaper::PreviewCache,
@@ -101,6 +102,7 @@ impl Photos {
             image: None,
             cards: BTreeMap::new(),
             durations: BTreeMap::new(),
+            labels: BTreeMap::new(),
             accessed: BTreeMap::new(),
             access: 0,
             stock_preview: Default::default(),
@@ -266,6 +268,7 @@ impl Photos {
             self.accessed.remove(&old);
             self.cards.remove(&old);
             self.durations.remove(&old);
+            self.labels.remove(&old);
         }
         self.touch_card(index);
         self.cards.insert(index, photo);
@@ -332,9 +335,19 @@ impl Photos {
                 self.durations.insert(i, duration);
                 self.cache(i, Some(card));
             }
-            (Operation::Card(i), Some(Output::Recording(duration))) => {
+            (
+                Operation::Card(i),
+                Some(Output::Recording {
+                    duration,
+                    cover,
+                    labels,
+                }),
+            ) => {
                 self.durations.insert(i, duration);
-                self.cache(i, None);
+                if let Some(labels) = labels {
+                    self.labels.insert(i, labels);
+                }
+                self.cache(i, cover);
             }
             (Operation::Card(i), _) => self.cache(i, None),
             (Operation::Decode | Operation::Rotate(_), Some(Output::Picture(picture))) => {

@@ -6,6 +6,7 @@ const WAV: &[u8] = include_bytes!("../fixtures/spiral.wav");
 const OPUS: &[u8] = include_bytes!("../fixtures/chart.opus");
 const WEBA: &[u8] = include_bytes!("../fixtures/chart.weba");
 const M4A: &[u8] = include_bytes!("../fixtures/chart.m4a");
+const FLAC: &[u8] = include_bytes!("../fixtures/chart.flac");
 const MP3: &[u8] = include_bytes!("../fixtures/chart.mp3");
 const AAC: &[u8] = include_bytes!("../fixtures/chart.aac");
 
@@ -29,6 +30,7 @@ fn standalone_containers_expose_their_sample_clock_without_fictitious_frames() {
         (WAV, "WAV", 0.128, 8000, 1),
         (OPUS, "Ogg", 96648. / 48000., 48000, 2),
         (WEBA, "WebM", 2., 48000, 2),
+        (FLAC, "FLAC", 0.5, 44100, 2),
         (MP3, "MP3", 2., 44100, 2),
         (M4A, "M4A", 2., 44100, 2),
         (AAC, "ADTS", 88. * 1024. / 44100., 44100, 2),
@@ -70,7 +72,7 @@ fn standalone_containers_expose_their_sample_clock_without_fictitious_frames() {
 
 #[test]
 fn malformed_pcm_opus_aac_and_partial_files_never_become_a_track() {
-    for source in [WAV, OPUS, WEBA, M4A, AAC, MP3] {
+    for source in [WAV, OPUS, WEBA, M4A, AAC, MP3, FLAC] {
         for n in [0, 1, 8, 18, source.len() - 1] {
             assert!(Movie::parse(Cow::Borrowed(&source[..n])).is_err());
         }

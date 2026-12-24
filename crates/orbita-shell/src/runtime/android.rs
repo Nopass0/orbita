@@ -21,7 +21,10 @@ pub(super) fn command(
             Ok(names) => CommandResult::ok(names.join("\n"), None),
             Err(e) => CommandResult::err(e.describe(false), None),
         },
-        [verb, file] if verb == "inspect" || verb == "install" => {
+        [verb, file, extra @ ..]
+            if (verb == "inspect" && extra.len() <= 1)
+                || (verb == "install" && extra.is_empty()) =>
+        {
             let path = resolve_path(env.cwd(), file);
             if !user_apk(&path) {
                 return CommandResult::err("android: select a local .apk in /home/user", None);
@@ -29,7 +32,19 @@ pub(super) fn command(
             if verb == "install" {
                 return ask(env, &[verb.clone(), path]);
             }
-            let info = match storage::inspect(fs, &path) {
+            let inspect = match extra.first() {
+                None => storage::inspect(fs, &path),
+                Some(tag) if orbita_apk::supported_language(tag) => {
+                    storage::inspect_language(fs, &path, tag)
+                }
+                _ => {
+                    return CommandResult::err(
+                        "android: use a language tag such as en or de-DE",
+                        None,
+                    );
+                }
+            };
+            let info = match inspect {
                 Ok(info) => info,
                 Err(e) => return CommandResult::err(e.describe(false), None),
             };
@@ -66,7 +81,7 @@ pub(super) fn command(
         }
         [verb, id] if matches!(verb.as_str(), "open" | "remove") && valid_id(id) => ask(env, args),
         _ => CommandResult::err(
-            "android [list|inspect FILE.apk|install FILE.apk|open ID|remove ID]",
+            "android [list|inspect FILE.apk [LANG]|install FILE.apk|open ID|remove ID]",
             None,
         ),
     }
@@ -106,10 +121,32 @@ mod tests {
         let (s, text) = run(&mut env, &mut fs, "android inspect Counter.apk");
         assert_eq!(s, 0);
         assert!(text.contains("dev.orbita.counter 1.0") && text.contains("signature unverified"));
+        fs.replace_file_path(
+            "/home/user/Words.apk",
+            include_bytes!("../../../orbita-apk/tests/words/Words.apk"),
+        )
+        .unwrap();
+        for (tag, name) in [
+            ("en-GB", "Word count"),
+            ("de", "Wortzahl"),
+            ("fr-FR", "Words"),
+        ] {
+            let (status, text) = run(
+                &mut env,
+                &mut fs,
+                &format!("android inspect Words.apk {tag}"),
+            );
+            assert_eq!(status, 0);
+            assert!(text.contains(&format!("label {name}\n")));
+            assert!(env.take_ui_action().is_none());
+        }
         assert_ne!(run(&mut env, &mut fs, "android install Counter.apk").0, 0);
         env.enable_account_controls();
         for line in [
             "android open ../bad",
+            "android inspect Words.apk --bad",
+            "android inspect Words.apk en de",
+            "android install Words.apk en",
             "android install /etc/file.apk",
             "android remove root",
             "android run a.b",

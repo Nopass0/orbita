@@ -5,6 +5,20 @@
 const win = globalThis;
 let doc, nextKey = 1, dirty = false, errors = 0;
 const fields = new Map();
+// Small changes to connected text and attributes can be sent without
+// serializing the entire document. Structural edits retain the full path.
+let incremental=false, staged=false;
+const edits=new Map();
+function mark(node) {
+    if(dirty) return;
+    if(!incremental) {dirty=true;return;}
+    if(handles.get(node._key)!==node) {
+        if(node.isConnected) dirty=true;
+        return;
+    }
+    edits.set(node._key,node);
+    if(edits.size>32) dirty=true;
+}
 const empty = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
 const raw = new Set("script style title textarea iframe template xmp noembed".split(" "));
 const stringify = JSON.stringify;
@@ -279,7 +293,19 @@ function detached(target,node) {
     return items;
 }
 function changedChildren(target,added,removed,prev,next) {
-    dirty=true;
+    if (!dirty && incremental && added.length===1 && removed.length===1 &&
+        added[0].nodeType===3 && removed[0].nodeType===3 &&
+        handles.get(removed[0]._key)===removed[0] && !handles.has(added[0]._key)) {
+        // Preserve JS identities (including MutationRecord.removedNodes).
+        // Only their private transport slots exchange ownership.
+        const before=removed[0],after=added[0],slot=before._key;
+        before._key=after._key;
+        after._key=slot;
+        handles.set(slot,after);
+        if(before._raw!==after._raw || edits.has(slot)) mark(after);
+    } else if(!incremental || handles.get(target._key)===target || target.isConnected) {
+        dirty=true;
+    }
     if (mutationJobs.size && (added.length || removed.length))
         mutation("childList",target,null,null,added,removed,prev,next);
 }
@@ -396,7 +422,7 @@ class Node extends EventTarget {
         if (this.nodeType===3 || this.nodeType===8) {
             const old=this._raw;
             this._raw=s;
-            dirty=true;
+            if (old!==s) mark(this);
             mutation("characterData",this,null,old);
         } else if (s) this.replaceChildren(new Text(s));
         else this.replaceChildren();

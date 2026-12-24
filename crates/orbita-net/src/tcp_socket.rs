@@ -8,7 +8,7 @@
 
 use crate::ipv4::Ipv4Address;
 use crate::tcp_state::TcpControlBlock;
-use orbita_std::Vec;
+use alloc::vec::Vec;
 
 /// One TCP connection (or listening slot) owned by the stack.
 #[derive(Debug, Clone)]

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Touch the live style editor, then prove its validated preferences survive a cold boot."""
 from pathlib import Path
+import colorsys
 import runpy
 import subprocess
 import time
@@ -32,6 +33,37 @@ def check_record(root, tool):
     raise AssertionError(f"unexpected saved preferences: {raw[:72].hex()}")
 
 
+def sample(p, root, verifier, start):
+    """Check the actual wallpaper under a finger against the committed HSV pair."""
+    p.tap(54, 505)
+    p.settle(2)
+    plain = p.frame("pipette", lambda f: fraction(f, start, LOWER, 46) > 0.64)
+    x, y = 122, 773
+    i = 3 * (y * 480 + x)
+    hue, sat, _ = colorsys.rgb_to_hsv(*(channel / 255 for channel in plain[i:i+3]))
+    p.move(260, 230)
+    p.button(True)
+    p.move(x, y)
+    p.settle()
+    p.frame("loupe", lambda f: fraction(f, plain, (79, 645, 164, 734), 18) > 0.12)
+    p.button(False)
+    p.settle(2)
+    p.frame("picked", lambda f: fraction(f, plain, LOWER, 46) > 0.64)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        result = subprocess.run([verifier, "read", root / "disk.img", "/etc/orbita-desktop.dat"],
+                                check=False, capture_output=True, timeout=5)
+        raw = result.stdout
+        if result.returncode == 0 and len(raw) == 72 and raw.startswith(b"OBDP\x06\x07") \
+                and zlib.crc32(raw[:-4]) == int.from_bytes(raw[-4:], "little"):
+            angle = int.from_bytes(raw[64:66], "little")
+            if abs(angle - hue*360) < 5 and abs(raw[66] - sat*100) < 4:
+                print(f"sample persisted hue={angle} saturation={raw[66]}", flush=True)
+                return
+        time.sleep(0.18)
+    raise AssertionError(f"the saved accent does not match the wallpaper at {x} {y}")
+
+
 def exercise(qmp, out, root, verifier):
     p = Phone(qmp, out, root)
     home = p.frame("home")
@@ -58,6 +90,7 @@ def exercise(qmp, out, root, verifier):
     p.tap(295, 670)
     p.settle(2)
     tinted = p.frame("tint", lambda f: fraction(clear, f, COLOR, 34) > 0.40)
+    sample(p, root, verifier, tinted)
     # Slide to a violet hue and reduce saturation. The real knob positions
     # depend on the available width, so verify the persisted numerical range.
     p.tap(380, 773)

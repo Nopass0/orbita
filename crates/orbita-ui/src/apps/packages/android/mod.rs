@@ -54,6 +54,7 @@ enum Page {
     Running {
         label: String,
         activity: Activity,
+        editors: runner::Editors,
     },
     Failed(Error),
 }
@@ -81,6 +82,7 @@ enum Event {
     PcList,
     RunConsole,
     CopyConsole,
+    EditConsole,
     Native,
     RefreshNative,
     Files,
@@ -90,6 +92,7 @@ enum Event {
     Remove,
     Confirm,
     Click(usize),
+    Input(usize, String),
 }
 
 impl Job {
@@ -271,6 +274,12 @@ impl Android {
         let next = match result {
             Err(e) => Page::Failed(e),
             Ok(package) => {
+                let tag = cx
+                    .ui
+                    .locale
+                    .active_tag()
+                    .unwrap_or(cx.settings.language.key());
+                let package = package.with_language(tag);
                 let installed =
                     installed_path(&package.info().id).as_deref() == Some(job.path.as_str());
                 let in_library = job
@@ -342,6 +351,7 @@ impl Android {
                 self.set(Page::Running {
                     label: name,
                     activity,
+                    editors: runner::Editors::default(),
                 });
                 self.armed_at = cx.ui.now + 0.35;
             }
@@ -352,6 +362,16 @@ impl Android {
 
     fn event(&mut self, cx: &mut AppCx, event: Event) {
         cx.ui.anims.mark_active();
+        if cx.focused
+            && matches!(event, Event::Back)
+            && matches!(
+                self.page,
+                Page::Running { .. } | Page::Console(compat::Panel::Review(_))
+            )
+        {
+            cx.ui.focus = None;
+            cx.ui.hide_keyboard = true;
+        }
         match event {
             Event::Native | Event::RefreshNative => self.set(Page::Hidden),
             Event::Catalog => self.catalog(cx.sys),
@@ -360,9 +380,21 @@ impl Android {
                 self.review_program(path)
             }
             Event::RunConsole if cx.ui.now >= self.armed_at => {
-                if let Page::Console(compat::Panel::Review(program)) = &self.page {
-                    self.set(Page::Console(program.start()));
+                if let Page::Console(compat::Panel::Review(program)) = &self.page
+                    && let Some(next) = program.start()
+                {
+                    self.set(Page::Console(next));
                     self.armed_at = f64::INFINITY;
+                    cx.ui.focus = None;
+                    cx.ui.hide_keyboard = true;
+                }
+            }
+            Event::EditConsole if cx.ui.now >= self.armed_at => {
+                if let Page::Console(compat::Panel::Done(output)) = &mut self.page
+                    && let Some(program) = output.review.take()
+                {
+                    self.set(Page::Console(compat::Panel::Review(*program)));
+                    self.armed_at = cx.ui.now + 0.42;
                 }
             }
             Event::CopyConsole if cx.ui.now >= self.armed_at => {
@@ -404,6 +436,13 @@ impl Android {
             Event::Confirm if cx.ui.now >= self.armed_at => {
                 if let Err(e) = self.confirm(cx) {
                     self.set(Page::Failed(e))
+                }
+            }
+            Event::Input(i, text) if cx.ui.now >= self.armed_at && cx.focused => {
+                if let Page::Running { activity, .. } = &mut self.page
+                    && let Err(e) = activity.replace_text(i, &text)
+                {
+                    self.set(Page::Failed(e));
                 }
             }
             Event::Click(i) if cx.ui.now >= self.armed_at => {
@@ -494,6 +533,7 @@ impl Android {
                     compat::Action::Back => Event::Back,
                     compat::Action::Run => Event::RunConsole,
                     compat::Action::Copy => Event::CopyConsole,
+                    compat::Action::Edit => Event::EditConsole,
                 }),
             Page::Review {
                 package,
@@ -508,7 +548,9 @@ impl Android {
                 &mut self.scroll,
                 self.sequence,
             ),
-            Page::Running { activity, .. } => runner::draw(cx, main, activity, &mut self.scroll),
+            Page::Running {
+                activity, editors, ..
+            } => runner::draw(cx, main, activity, &mut self.scroll, editors, self.sequence),
             Page::Hidden => None,
         };
         cx.ui.p.pop_transform();

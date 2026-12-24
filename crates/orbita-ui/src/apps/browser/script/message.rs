@@ -1,6 +1,10 @@
 //! Decode the entire untrusted reply before publishing any part. Reject
 //! oversized lists and deep JSON before recursive deserialization on an AP.
-use super::super::{dom::Tree, history::Route, location::LIMIT};
+use super::super::{
+    dom::{Edits, Tree},
+    history::Route,
+    location::LIMIT,
+};
 use super::{
     Change, Fault, Fetch,
     media::{Control, Playback},
@@ -135,15 +139,19 @@ impl Change {
             return Err(Fault::Message);
         };
         let mut media = Vec::new();
+        let mut writes = Vec::new();
         let (watch_geometry, watch_scroll, scroll) = if let [state] = extra {
-            let [watch, y, commands @ ..] = list(state, 4)? else {
+            let [watch, y, commands @ ..] = list(state, 5)? else {
                 return Err(Fault::Message);
             };
             let watch = watch.as_bool().ok_or(Fault::Message)?;
             let mut watch_scroll = watch;
             if let [rows, tail @ ..] = commands {
                 media = controls(rows)?;
-                if let [scrolling] = tail {
+                if let [scrolling, extra @ ..] = tail {
+                    if let [rows] = extra {
+                        writes = super::storage::decode(rows)?;
+                    }
                     watch_scroll = scrolling.as_bool().ok_or(Fault::Message)?;
                     if watch_scroll && !watch {
                         return Err(Fault::Message);
@@ -163,7 +171,11 @@ impl Change {
         } else {
             (false, false, None)
         };
-        let tree = if nodes.is_null() {
+        let mut edits = Edits::default();
+        let tree = if nodes.is_object() {
+            edits = Edits::decode(nodes).map_err(|_| Fault::Message)?;
+            None
+        } else if nodes.is_null() {
             None
         } else {
             Some(
@@ -246,12 +258,14 @@ impl Change {
             go
         };
         Ok(Self {
+            writes,
             watch_geometry,
             watch_scroll,
             media,
             scroll,
             routes,
             tree,
+            edits,
             values,
             fetch,
             delay: if delay.is_null() {

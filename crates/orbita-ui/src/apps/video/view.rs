@@ -33,6 +33,7 @@ impl Error {
 impl VideoApp {
     /// Draw one player frame. The desktop can sleep when playback is paused.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
+        self.edges = None;
         if body.w < 188. || body.h < 116. {
             if let Ok(player) = &mut self.player {
                 player.last = None;
@@ -68,7 +69,12 @@ impl VideoApp {
                 self.player = Err(error);
             } else {
                 if player.movie.audio_only.is_some() {
-                    player.recording(cx.ui, scope, body, Some((&self.name, &bar)));
+                    player.recording(
+                        cx.ui,
+                        scope,
+                        body,
+                        Some((&self.name, &bar, &mut self.edges)),
+                    );
                 } else {
                     player.draw(cx.ui, scope, body, self.controls.cover);
                 }

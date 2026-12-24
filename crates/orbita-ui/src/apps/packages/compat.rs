@@ -1,6 +1,7 @@
 //! Explicit review and console output for a single immutable document.
 //! Format, limits and labels are derived from the input bytes. The
 //! document itself supplies no UI markup, callbacks or permission requests.
+mod arguments;
 mod launch;
 mod output;
 use super::*;
@@ -12,6 +13,7 @@ pub(super) enum Action {
     Back,
     Run,
     Copy,
+    Edit,
 }
 
 use crate::{Color, Vec2, tokens::TextStyle, ui::Ui};
@@ -22,28 +24,48 @@ fn line(ui: &mut Ui, r: Rect, font: &TextStyle, label: &str, color: Color, align
     ui.p.text_in(r, font, &text, color, align);
 }
 
-fn review(cx: &mut AppCx, r: Rect, scroll: &mut f32, program: &Reviewed) {
+fn review(
+    cx: &mut AppCx,
+    r: Rect,
+    scroll: &mut f32,
+    program: &mut Reviewed,
+    sequence: u64,
+) -> bool {
     let t = cx.ui.theme;
     let s = cx.ui.views.packages;
     let l = cx.settings.language;
     let (content, note) = r.split_bottom(66.);
+    let (content, input) = content.split_bottom(30. + s.argument_height);
+    let input = Rect {
+        x: input.x + 2.,
+        w: (input.w - 4.).max(1.),
+        ..input
+    };
     let imports = if s.compat_facts.contains(3) {
         program.imports()
     } else {
         &[]
     };
     let rows = s.compat_facts.iter().count() + imports.len();
-    let height = s.icon + 32. + s.gap + 16. + s.fact * rows as f32;
+    // Reserve the action row and the argument field while a phone keyboard
+    // appears. Only the facts scroll, so focus never leaves the field.
+    let header = if s.icon + 32. + 2. * s.gap + 16. + s.fact * rows as f32 > content.h {
+        s.icon + 14.
+    } else {
+        s.icon + 32.
+    };
+    let row_h = ((content.h - header - 2. * s.gap - 16.) / (rows.max(1) as f32)).clamp(28., s.fact);
+    let height = header + s.gap * 2. + 16. + row_h * rows as f32;
     let offset = cx.ui.scroll(cx.id("compat-facts"), content, height, scroll);
     cx.ui.push_clip(content, 0.);
     let w = content.w - if height > content.h { 12. } else { 0. };
-    let card = Rect::new(content.x, content.y - offset, w, s.icon + 32.);
+    let card = Rect::new(content.x, content.y - offset, w, header);
     cx.ui.p.rect(
         card,
         s.radius,
         Paint::linear(136., s.sheet(t).mix(t.accent, 0.10), s.sheet(t)),
     );
-    let icon = Rect::new(card.x + 14., card.y + 16., s.icon, s.icon);
+    let icon = Rect::new(card.x + 14., card.center().y - s.icon * 0.5, s.icon, s.icon);
     cx.ui.p.rect(
         icon,
         s.radius.min(s.icon * 0.32),
@@ -70,25 +92,26 @@ fn review(cx: &mut AppCx, r: Rect, scroll: &mut f32, program: &Reviewed) {
         t.ink_muted,
         0.,
     );
-    let facts = Rect::new(card.x, card.bottom() + s.gap, w, rows as f32 * s.fact + 16.);
+    let facts = Rect::new(card.x, card.bottom() + s.gap, w, rows as f32 * row_h + 16.);
     cx.ui.p.rect(facts, s.radius, Paint::Solid(s.sheet(t)));
-    let mut row = Rect::new(facts.x + 14., facts.y + 8., facts.w - 28., s.fact);
+    let mut row = Rect::new(facts.x + 14., facts.y + 8., facts.w - 28., row_h);
     for field in s.compat_facts.iter() {
         let (label, value) = program.field(field, l);
         let (key, detail) = row.split_left((row.w * 0.38).min(152.));
         line(cx.ui, key, &text::BODY_MD, label, t.ink_muted, 0.);
         line(cx.ui, detail, &text::LABEL_MD, &value, t.ink, 1.);
-        row.y += s.fact;
+        row.y += row_h;
         if field == 3 {
             for name in imports {
                 if !row.intersect(&content).is_empty() {
                     line(cx.ui, row, &text::MONO_SM, name, t.ink_muted, 1.)
                 }
-                row.y += s.fact;
+                row.y += row_h;
             }
         }
     }
     cx.ui.pop_clip();
+    program.arguments().draw(cx, input, sequence);
     let (shield, label) = note.split_left(38.);
     cx.ui.icon_w(
         Icon::IShield,
@@ -116,6 +139,7 @@ fn review(cx: &mut AppCx, r: Rect, scroll: &mut f32, program: &Reviewed) {
         t.ink_muted,
         0.,
     );
+    program.arguments().values().is_some()
 }
 
 impl Panel {
@@ -134,8 +158,9 @@ impl Panel {
         let reviewing = matches!(self, Self::Review(_));
         let checking = matches!(self, Self::Read(_) | Self::Checking(_));
         let busy = checking || matches!(self, Self::Running(_));
+        let mut valid = true;
         match self {
-            Self::Review(program) => review(cx, content, scroll, program),
+            Self::Review(program) => valid = review(cx, content, scroll, program, sequence),
             Self::Done(output) => return output.ui(cx, content, controls, scroll, sequence),
             Self::Read(_) | Self::Checking(_) | Self::Running(_) | Self::Failed(_) => {
                 let card = content.center_box(content.w.min(456.), content.h.min(216.));
@@ -156,7 +181,7 @@ impl Panel {
                         cx.ui,
                         caption.translate(Vec2::new(0., 30.)),
                         &text::BODY_MD,
-                        e.describe(l),
+                        &e.describe(l),
                         t.ink_muted,
                         0.5,
                     );
@@ -224,8 +249,10 @@ impl Panel {
                 {
                     return Some(Action::Back);
                 }
-            } else if !armed {
-                cx.ui.anims.mark_active();
+            } else if !armed || !valid {
+                if !armed {
+                    cx.ui.anims.mark_active();
+                }
                 cx.ui
                     .p
                     .rect(button, button.h * 0.35, Paint::Solid(t.accent.fade(0.14)));

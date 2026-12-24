@@ -23,6 +23,10 @@
   --caption-size: 19px;
   --audio-waveform: on;
   --audio-width: 472px;
+  --audio-artwork: on;
+  --audio-tags: on;
+  --audio-palette: on;
+  --audio-cover-size: 374px;
   --audio-bars: 48;
   --audio-tint: 34%;
   --phone-play-size: 66px;

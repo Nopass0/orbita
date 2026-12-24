@@ -19,7 +19,22 @@ impl Photos {
         if self.album.entries[index].audio() {
             self.request_card(index);
             let broken = self.cards.contains_key(&index) && !self.durations.contains_key(&index);
-            recording_card(ui, self.album.entries[index].name(), r, radius, t, broken);
+            let labels = self.labels.get(&index).filter(|_| ui.views.video.metadata);
+            let cover = self
+                .cards
+                .get(&index)
+                .and_then(Option::as_ref)
+                .filter(|_| ui.views.video.artwork);
+            recording_card(
+                ui,
+                self.album.entries[index].name(),
+                r,
+                radius,
+                t,
+                broken,
+                labels,
+                cover,
+            );
             return;
         }
         match self.cards.get(&index) {
@@ -173,14 +188,28 @@ impl Photos {
 
 // A recording has no synthetic cover frame. A legible file label and
 // container badge keep adjacent tracks distinguishable on a dense grid.
-fn recording_card(ui: &mut Ui, name: &str, r: Rect, radius: f32, t: Theme, broken: bool) {
+fn recording_card(
+    ui: &mut Ui,
+    name: &str,
+    r: Rect,
+    radius: f32,
+    t: Theme,
+    broken: bool,
+    labels: Option<&(alloc::string::String, alloc::string::String)>,
+    cover: Option<&crate::system::Thumbnail>,
+) {
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let title = labels
+        .map(|(s, _)| s.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(stem);
+    let artist = labels.map(|(_, s)| s.as_str()).filter(|s| !s.is_empty());
     // A consistent container tint makes a mixed-format album scannable.
     let family = match ext.to_ascii_lowercase().as_str() {
         "m4a" | "aac" => t.amb_rose,
         "webm" | "weba" => t.amb_cyan,
         "ogg" | "opus" => t.amb_indigo,
-        "wav" => t.amb_teal,
+        "wav" | "flac" => t.amb_teal,
         _ => t.amb_amber,
     };
     let tint = if broken {
@@ -188,23 +217,46 @@ fn recording_card(ui: &mut Ui, name: &str, r: Rect, radius: f32, t: Theme, broke
     } else {
         t.accent.mix(family.with_alpha(1.), 0.78)
     };
-    let base = t.surface_raised;
+    let base = if cover.is_some() {
+        Color::BLACK
+    } else {
+        t.surface_raised
+    };
     let angle = 120. + (crate::ui::id(name) % 100) as f32;
-    ui.p.rect(
-        r,
-        radius,
-        Paint::Linear {
-            angle,
-            c0: base.mix(tint, 0.15),
-            c1: base.mix(tint, 0.32),
-            c2: base.mix(tint, 0.62),
-            mid: 0.70,
-        },
-    );
+    if let Some(image) = cover {
+        ui.p.bitmap_card(r, radius, t.surface_sunken, || Some(image.clone()));
+        ui.p.rect(
+            r,
+            radius,
+            Paint::Linear {
+                angle: 180.,
+                c0: Color::BLACK.fade(0.12),
+                c1: Color::BLACK.fade(if ui.touch || !ui.views.photos.captions {
+                    0.54
+                } else {
+                    0.08
+                }),
+                c2: Color::BLACK.fade(0.58),
+                mid: 0.52,
+            },
+        );
+    } else {
+        ui.p.rect(
+            r,
+            radius,
+            Paint::Linear {
+                angle,
+                c0: base.mix(tint, 0.15),
+                c1: base.mix(tint, 0.32),
+                c2: base.mix(tint, 0.62),
+                mid: 0.70,
+            },
+        );
+    }
     if r.w < 46. || r.h < 48. {
         return;
     }
-    let ink = t.ink;
+    let ink = if cover.is_some() { Color::WHITE } else { t.ink };
     let pad = (r.w * 0.08).clamp(5., 15.);
     let inset = r.inset(pad);
     let header = inset.split_top(25.).0;
@@ -220,16 +272,26 @@ fn recording_card(ui: &mut Ui, name: &str, r: Rect, radius: f32, t: Theme, broke
         ui.p.text_in(chip, &text::LABEL_SM, &format, ink, 0.5);
     }
     if !ui.touch && ui.views.photos.captions && r.h >= 100. {
+        if cover.is_some() {
+            return;
+        }
         let side = (r.h * 0.28).min(46.);
         ui.icon_w(Icon::IVolume, r.center_box(side, side), ink.fade(0.80), 1.3);
     } else if r.h > 78. {
-        let label = inset.center_box(inset.w, 23.);
+        let show_credit = artist.is_some() && inset.h >= 99.;
+        let group = inset.center_box(inset.w, if show_credit { 44. } else { 23. });
+        let label = group.split_top(23.).0;
         let font = if inset.w > 109. {
             &text::LABEL_MD
         } else {
             &text::LABEL_SM
         };
-        let title = ui.p.ellipsize(font, stem, label.w);
+        let title = ui.p.ellipsize(font, title, label.w);
         ui.p.text_in(label, font, &title, ink, 0.);
+        if let Some(artist) = artist.filter(|_| show_credit) {
+            let caption = group.split_bottom(20.).1;
+            let label = ui.p.ellipsize(&text::LABEL_SM, artist, caption.w);
+            ui.p.text_in(caption, &text::LABEL_SM, &label, ink.fade(0.8), 0.);
+        }
     }
 }

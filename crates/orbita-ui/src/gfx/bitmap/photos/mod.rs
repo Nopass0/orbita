@@ -3,6 +3,8 @@
 #[cfg(all(test,feature="system"))]
 pub(crate) use animation::test_gif;
 mod animation;
+mod art;
+pub(crate) use art::cover;
 pub(crate) use animation::{Animation,web_motion};
 mod decode;
 mod exif;
@@ -208,8 +210,15 @@ pub enum Output {
     Card(crate::system::Thumbnail),
     /// A small image and the movie's presentation duration in seconds.
     Poster(crate::system::Thumbnail, f64),
-    /// Total duration of an audio-only recording without a poster image.
-    Recording(f64),
+    /// Audio library card with an optional embedded image and two labels.
+    Recording {
+        /// Duration of this recording, in seconds.
+        duration: f64,
+        /// Embedded image, never a network or filesystem reference.
+        cover: Option<crate::system::Thumbnail>,
+        /// Title and artist, without control characters.
+        labels: Option<(alloc::string::String, alloc::string::String)>,
+    },
     /// A viewfinder picture without the library histogram or metadata.
     Exposure(crate::system::Thumbnail),
     /// Encoded PNG snapshot.
@@ -275,7 +284,7 @@ impl Work {
             }
             Task::Poster(path) => {
                 if path.rsplit_once('.').is_some_and(|(_, ext)| crate::apps::video::audio_extension(ext)) {
-                    return crate::apps::video::audio_duration(self.file?).map(Output::Recording);
+                    return crate::apps::video::audio_card(self.file?);
                 }
                 let (thumb, duration) = crate::apps::video::poster(self.file?)?;
                 return Some(Output::Poster(thumb, duration));

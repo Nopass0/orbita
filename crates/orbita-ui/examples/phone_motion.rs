@@ -158,13 +158,35 @@ fn main() -> io::Result<()> {
     r.press(88., 760., 4)?;
     r.slide(390., 760., 27)?;
     r.lift(27)?;
+    r.press(296., 670., 7)?;
+    r.lift(45)?;
+    assert_eq!(r.desktop.settings.look.icon_style, 1);
+    let old = r.desktop.settings.accent;
+    r.press(51., 505., 7)?;
+    r.lift(34)?;
+    r.press(324., 243., 15)?;
+    r.slide(207., 471., 26)?;
+    r.slide(122., 773., 28)?;
+    r.lift(52)?;
+    assert_ne!(r.desktop.settings.accent, old);
+    r.press(195., 773., 5)?;
+    r.slide(383., 773., 41)?;
+    r.lift(26)?;
     r.press(428., 507., 5)?;
-    r.lift(56)?;
+    r.lift(70)?;
     r.press(78., 360., 9)?;
     r.lift(64)?;
     r.press(226., 1028., 5)?;
     r.slide(236., 512., 19)?;
-    r.lift(82)?;
+    r.lift(63)?;
+    r.press(62., 13., 4)?;
+    r.slide(102., 647., 27)?;
+    r.lift(39)?;
+    assert!(r.desktop.center_open);
+    r.press(237., 1027., 3)?;
+    r.slide(239., 377., 23)?;
+    r.lift(58)?;
+    assert!(!r.desktop.center_open);
     eprintln!(
         "{} frames at {} Hz, 480x1040, scale 1, host CPU renderer",
         r.frame, FPS

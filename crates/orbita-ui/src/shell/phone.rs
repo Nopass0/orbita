@@ -5,6 +5,12 @@ use crate::input::KeyEvent;
 
 pub(super) const TOP: f32 = 50.;
 const BOTTOM: f32 = 54.;
+
+// Keep white status text readable as album colors blend into the safe area.
+fn player_edge(ui: &mut Ui, key: u64, target: Color) -> Color {
+    let mut channel = |i, value:f32| ui.anim(id2(key,i), value.clamp(0.,0.39), motion::BASE, Ease::Soft);
+    Color::rgba(channel(1,target.r),channel(2,target.g),channel(3,target.b),1.)
+}
 const KEYS: f32 = 244.;
 const HOLD_SECONDS: f64 = 0.46;
 const HOME_FILE: &str = "/home/user/.orbita-phone";
@@ -112,6 +118,7 @@ pub(super) struct Phone {
     handle: handle::Handle,
     customize: customize::Sheet,
     start: Option<(Vec2, f64)>,
+    lift_pause: Option<(Vec2, f64, bool)>,
     pub(super) panel: pull::Pull,
     recent: bool,
     search: bool,
@@ -164,17 +171,34 @@ impl Phone {
         let screen = ui.screen();
         if ui.left_pressed() {
             self.start = screen.contains(ui.mouse).then_some((ui.mouse, ui.now));
+            self.lift_pause = None;
         }
+        // Recents requires a real stationary hold *after* lifting the app.
+        // Input queued behind a slow scanout still represents a single swipe.
+        let near = |p: Vec2| (ui.mouse.x - p.x).abs() < 10. && (ui.mouse.y - p.y).abs() < 10.;
         if !ui.left_released() {
+            if let Some((start, _)) = self.start
+                && start.y >= screen.h - BOTTOM
+                && start.y - ui.mouse.y > 54.
+                && ui.input.buttons.has(crate::input::MouseButtons::LEFT)
+            {
+                match &mut self.lift_pause {
+                    Some((p, since, ready)) if near(*p) => *ready |= ui.now - *since >= 0.26,
+                    _ => self.lift_pause = Some((ui.mouse, ui.now, false)),
+                }
+            } else {
+                self.lift_pause = None;
+            }
             return None;
         }
+        let paused = self.lift_pause.take().is_some_and(|(p, _, ready)| ready && near(p));
         let (start, time) = self.start.take()?;
         let dy = ui.mouse.y - start.y;
         let dx = (ui.mouse.x - start.x).abs();
         let tap = dx < 12. && dy.abs() < 12.;
         if start.y >= screen.h - BOTTOM {
             if -dy > 54. && -dy > dx {
-                return Some(if ui.now - time > 0.65 {
+                return Some(if paused {
                     Gesture::Recent
                 } else {
                     Gesture::Home
@@ -464,6 +488,13 @@ impl Desktop {
         let bar_color = if cinema { Color::BLACK } else {
             active.and_then(|i| self.windows[i].app.tinted_bg(&self.ui)).unwrap_or(t.surface_base)
         };
+        let (bar_color, bottom_color) = if cinema && self.skin.style.phone_player_edges
+            && let Some(index)=active && let App::Video(v)=&self.windows[index].app {
+            let (a,b)=v.phone_colors().unwrap_or((Color::BLACK,Color::BLACK));
+            let owner=self.windows[index].id;
+            (player_edge(&mut self.ui,id2(id("phone-player-top"),owner),a),
+             player_edge(&mut self.ui,id2(id("phone-player-bottom"),owner),b))
+        } else { (bar_color,bar_color) };
         let bar_ink = if cinema { Color::WHITE } else { t.ink };
         let home = active.is_none() && !phone.recent && !phone.search;
         let home_margin = self.skin.style.phone_dock_inset.min(screen.h * 0.14);
@@ -475,7 +506,7 @@ impl Desktop {
         }
         self.ui.layer(600, bottom);
         if !home {
-            self.ui.p.rect(bottom, 0., Paint::Solid(bar_color));
+            self.ui.p.rect(bottom, 0., Paint::Solid(bottom_color));
         }
         // Keep the home strip quiet. The whole strip still catches upward
         // swipes and a long hold on the handle opens the task switcher.
@@ -611,7 +642,12 @@ impl Desktop {
         } else if phone.recent {
             self.phone_recents(&mut phone, area);
         } else {
-            self.phone_home(&mut phone, &time, rtc, area);
+            let opacity = phone.customize.home_opacity();
+            if opacity > 0.001 {
+                if opacity < 1. { self.ui.p.push_opacity(opacity); }
+                self.phone_home(&mut phone, &time, rtc, area);
+                if opacity < 1. { self.ui.p.pop_opacity(); }
+            }
             if self.focused.is_none()
                 && let Some((wid, pose)) = phone.motion.leaving(&mut self.ui, area)
                 && let Some(idx) = self.windows.iter().position(|w| w.id == wid && !w.closing)
@@ -860,7 +896,9 @@ impl Desktop {
             if !phone.editing {
                 if origin.sub(self.ui.mouse).length() >= 15. {
                     phone.icon_start = None;
-                } else if self.ui.now - start >= HOLD_SECONDS {
+                } else if self.ui.now - start >= HOLD_SECONDS
+                    && self.ui.input.buttons.has(crate::input::MouseButtons::LEFT)
+                {
                     phone.editing = true;
                 } else {
                     self.ui.anims.mark_active();
@@ -965,7 +1003,7 @@ impl Desktop {
             && let Some((down, time)) = phone.start.filter(|(p, _)| free.contains(*p))
             && down.sub(self.ui.mouse).length() < 12.
         {
-            if self.ui.now - time >= HOLD_SECONDS {
+            if self.ui.now - time >= HOLD_SECONDS && self.ui.input.buttons.has(crate::input::MouseButtons::LEFT) {
                 phone.customize.open = true;
                 phone.start = None;
             }
@@ -1291,6 +1329,23 @@ mod tests {
     }
 
     #[test]
+    fn slow_swipe_goes_home_but_a_deliberate_pause_opens_recents() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.enable_phone();
+        for (hold, resume) in [(false, false), (true, false), (true, true)] {
+            d.open(AppKind::Browser, None);
+            input(&mut d, (300., 1007.), true, 0.1);
+            input(&mut d, (300., 687.), true, 0.74);
+            if hold {
+                input(&mut d, (303., 688.), true, 0.31);
+            }
+            input(&mut d, (304., if resume { 470. } else { 686. }), false, 0.71);
+            assert_eq!(d.phone.as_ref().unwrap().recent, hold && !resume);
+            assert!(d.focused.is_none());
+        }
+    }
+
+    #[test]
     fn interior_scroll_does_not_trigger_edge_actions_and_long_press_shows_tasks() {
         let mut d = Desktop::new(DemoSystem::boxed());
         d.enable_phone();
@@ -1329,6 +1384,37 @@ mod tests {
         assert!(d.windows.is_empty());
         tap(&mut d, 110., 365.);
         assert_eq!(d.windows.last().unwrap().app.kind(), AppKind::Browser);
+    }
+
+    #[test]
+    fn picker_samples_the_wallpaper_and_cancel_keeps_the_selected_color() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.enable_phone();
+        d.settings.look.animations = false;
+        d.phone.as_mut().unwrap().customize.open = true;
+        input(&mut d, (180., 540.), false, 0.1);
+        // 540px wide sheet, first 44px of the title row.
+        tap(&mut d, 68., 575.);
+        input(&mut d, (200., 200.), false, 0.25);
+        assert_eq!(d.phone.as_ref().unwrap().customize.home_opacity(), 0.);
+        let original = d.settings.accent;
+        input(&mut d, (200., 200.), true, 0.1);
+        input(&mut d, (374., 634.), true, 0.21);
+        assert_eq!(d.settings.accent, original);
+        let source = d.ui.p.frame().bitmap_background.as_ref().unwrap();
+        let color = source.cover_color(d.ui.screen(), Vec2::new(374., 634.));
+        input(&mut d, (374., 634.), false, 0.1);
+        let sample = AccentChoice::from_wallpaper(color);
+        assert_eq!(d.settings.accent, sample);
+        assert_ne!(sample, original);
+        assert!(d.phone.as_ref().unwrap().customize.open);
+        tap(&mut d, 68., 575.);
+        tap(&mut d, 44., 935.);
+        input(&mut d, (260., 620.), false, 0.1);
+        assert_eq!(d.settings.accent, sample);
+        assert_eq!(d.phone.as_ref().unwrap().customize.home_opacity(), 1.);
+        assert!(d.phone.as_ref().unwrap().customize.open);
+        assert!(d.windows.is_empty());
     }
 
     #[test]
@@ -1411,6 +1497,19 @@ mod tests {
         assert!(decode_home(&d.skin,corrupt.as_bytes()).is_none());
     }
 
+    #[test]
+    fn slow_presentation_cannot_turn_a_released_icon_tap_into_editing() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.enable_phone();
+        input(&mut d,(74.,337.),false,0.1);
+        input(&mut d,(74.,337.),true,0.1);
+        // A blocking first render can delay the next report beyond the long
+        // press threshold. Do not infer a held key from a release report.
+        input(&mut d,(74.,337.),false,0.72);
+        assert!(!d.phone.as_ref().unwrap().editing);
+        assert!(d.windows.iter().any(|w|w.app.kind()==AppKind::Browser));
+    }
+
     #[cfg(feature = "system")]
     #[test]
     fn hold_swap_home_and_dock_persist_reset_and_reject_stale_layout() {
@@ -1438,7 +1537,11 @@ mod tests {
         d.enable_phone();
         assert_eq!(order(&d), swapped);
         input(&mut d, (110., 355.), true, 0.15);
-        input(&mut d, (110., 355.), false, 0.5);
+        // Observe a stationary contact through the threshold. A delayed
+        // release on its own is deliberately a tap on a slow renderer.
+        input(&mut d, (110., 355.), true, 0.5);
+        assert!(d.phone.as_ref().unwrap().editing);
+        input(&mut d, (110., 355.), false, 0.06);
         assert!(d.phone.as_ref().unwrap().editing);
         tap(&mut d, 228., 824.);
         assert_eq!(order(&d), original);

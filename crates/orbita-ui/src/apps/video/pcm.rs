@@ -90,6 +90,8 @@ pub(super) enum Sound {
     Opus(Arc<super::opus::Track>),
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     Mp3(Arc<super::mp3::Track>),
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    Flac(Arc<super::flac::Track>),
 }
 
 impl Sound {
@@ -98,6 +100,8 @@ impl Sound {
             Self::Pcm(p) => (p.rate, p.stride / 2, p.frames),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Self::Aac(t) => (t.rate, t.channels(), t.frames - t.skip + t.silence),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Self::Flac(t) => t.format(),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Self::Mp3(t) => t.format(),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -117,6 +121,8 @@ enum Samples {
     Fixed(super::ring::Reader),
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     Opus(super::opus::Reader),
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    Flac(super::flac::Reader),
 }
 
 // Browser surfaces can disappear during a navigation or while background
@@ -206,6 +212,8 @@ impl AudioTrack {
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Sound::Aac(track) => Samples::Fixed(track.reader()),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Sound::Flac(track) => Samples::Flac(super::flac::Reader::new(track)),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Sound::Mp3(track) => Samples::Fixed(track.reader()),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Sound::Opus(track) => Samples::Opus(super::opus::Reader::new(track)),
@@ -276,6 +284,8 @@ impl AudioTrack {
             }
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Samples::Fixed(reader) => reader.pair(frame),
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            Samples::Flac(reader) => reader.pair(frame),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             Samples::Opus(reader) => reader.pair(frame),
         };

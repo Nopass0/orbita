@@ -1,4 +1,4 @@
-//! Finite fMP4 and MPEG-TS HLS playlists. The browser resolves references relative to
+//! Finite and rolling fMP4 and MPEG-TS HLS playlists. The browser resolves references relative to
 //! the playlist and applies its usual origin and byte limits to each GET.
 //! Parsing never performs I/O or grants access to the local filesystem.
 mod master;
@@ -16,6 +16,11 @@ pub(crate) struct Manifest {
     pub(crate) parts: Vec<String>,
     pub(crate) mapped: bool,
     pub(crate) seconds: f64,
+    pub(crate) durations: Vec<f64>,
+    pub(crate) sequence: u64,
+    pub(crate) independent: bool,
+    pub(crate) target: u32,
+    pub(crate) ended: bool,
 }
 
 fn reference(value: &str) -> Option<String> {
@@ -39,10 +44,31 @@ fn seconds(extinf: &str) -> Option<f64> {
 }
 
 impl Manifest {
+    pub(crate) fn aligned(&self, other: &Self) -> bool {
+        self.mapped == other.mapped
+            && self.sequence == other.sequence
+            && self.durations.len() == other.durations.len()
+            && self
+                .durations
+                .iter()
+                .zip(&other.durations)
+                .all(|(a, b)| (a - b).abs() <= 0.001)
+    }
+
     /// Accept a complete media playlist with an optional initialization
     /// section. Reject unknown EXT directives, including any encryption,
     /// byte-range, discontinuity and alternate rendition directives.
     pub(crate) fn parse(input: &[u8]) -> Option<Self> {
+        Self::read(input, false, false)
+    }
+
+    /// A rolling list must explicitly declare a sequence and independent
+    /// segments. Never promote an incomplete VOD response to live playback.
+    pub(crate) fn rolling(input: &[u8], independent: bool) -> Option<Self> {
+        Self::read(input, true, independent)
+    }
+
+    fn read(input: &[u8], rolling: bool, inherited: bool) -> Option<Self> {
         if input.len() > 32 * 1024 {
             return None;
         }
@@ -52,7 +78,11 @@ impl Manifest {
         }
         let mut parts = Vec::new();
         let mut total = 0.;
+        let mut durations = Vec::new();
+        let mut sequence = None;
+        let mut independent = false;
         let mut ended = false;
+        let mut playlist = None;
         let mut pending = false;
         let mut mapped = false;
         let mut target = None;
@@ -77,6 +107,7 @@ impl Manifest {
                 if duration >= target? as f64 + 0.5 {
                     return None;
                 }
+                durations.push(duration);
                 total += duration;
                 if total > MAX_SECONDS {
                     return None;
@@ -94,13 +125,18 @@ impl Manifest {
                 }
             } else if let Some(version) = line.strip_prefix("#EXT-X-VERSION:") {
                 version.parse::<u16>().ok()?;
-            } else if let Some(sequence) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
-                sequence.parse::<u64>().ok()?;
-            } else if matches!(
-                line,
-                "#EXT-X-INDEPENDENT-SEGMENTS" | "#EXT-X-PLAYLIST-TYPE:VOD"
-            ) {
-                continue;
+            } else if let Some(value) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+                if !durations.is_empty() || sequence.replace(value.parse::<u64>().ok()?).is_some() {
+                    return None;
+                }
+            } else if line == "#EXT-X-INDEPENDENT-SEGMENTS" && !independent {
+                independent = true;
+            } else if line == "#EXT-X-PLAYLIST-TYPE:VOD"
+                || rolling && line == "#EXT-X-PLAYLIST-TYPE:EVENT"
+            {
+                if playlist.replace(line).is_some() {
+                    return None;
+                }
             } else if !line.starts_with('#') && pending {
                 if !mapped {
                     let path = line.split('?').next()?;
@@ -118,7 +154,31 @@ impl Manifest {
                 return None;
             }
         }
-        ended.then_some(Self {
+        let independent = independent || inherited;
+        let target = target?;
+        if rolling {
+            if !independent
+                || sequence.is_none()
+                || target > 10
+                || pending
+                || durations.is_empty()
+                || durations.iter().any(|&t| !(0.25..=10.).contains(&t))
+                || !ended && playlist == Some("#EXT-X-PLAYLIST-TYPE:VOD")
+            {
+                return None;
+            }
+            sequence?.checked_add(durations.len() as u64)?;
+        } else if !ended {
+            return None;
+        }
+        let sequence = sequence.unwrap_or(0);
+        sequence.checked_add(durations.len().saturating_sub(1) as u64)?;
+        Some(Self {
+            target,
+            ended,
+            sequence,
+            independent,
+            durations,
             parts,
             mapped,
             seconds: total,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a finite HLS or WebM clip on a private site in desktop or phone QEMU.
+"""Check live HLS, finite HLS or WebM on a private site in desktop or phone QEMU.
 
 Pillow verifies the actual framebuffer. The disposable WAV sink is inspected
 while QEMU runs and discarded with the guest disk. No host speaker is used.
@@ -74,6 +74,48 @@ def master_site():
     }
 
 
+def live_site():
+    """Final segment is only published after the first HTTP body is sent."""
+    return {
+        "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", b"live.m3u8")),
+        "/v/live.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / "live-first.m3u8").read_bytes()),
+        "/v/init.mp4": RESPONSES["/v/init.mp4"],
+        "/v/part0.m4s": RESPONSES["/v/part0.m4s"],
+        "/v/part1.m4s": RESPONSES["/v/part1.m4s"],
+    }
+
+
+def adaptive_site():
+    """The first half uses the 96x64 chart, the second a 72x48 rendition.
+
+    Derive the reference directly from the isolated second fragment. It
+    must be decodable without fetching the low-quality first fragment.
+    """
+    init = (FIXTURES / "compact-init.mp4").read_bytes()
+    tail = (FIXTURES / "compact1.m4s").read_bytes()
+    raw = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", "pipe:0",
+        "-map", "0:v", "-f", "rawvideo", "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "pipe:1",
+    ], input=init + tail, timeout=20)
+    stride = 72 * 48 * 3
+    if len(raw) != 6 * stride:
+        raise RuntimeError("expected six independent frames in the reduced rendition")
+    for i in [0, 5]:
+        full = Image.frombytes("RGB", (72, 48), raw[stride*i:stride*(i+1)])
+        FRAMES[i + 6] = full.crop((0, 0, 72, 33)).resize((8, 4), Image.Resampling.BOX).tobytes()
+    playlist = "application/vnd.apple.mpegurl"
+    return {
+        "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", b"adaptive.m3u8")),
+        "/v/adaptive.m3u8": (playlist, (FIXTURES / "adaptive.m3u8").read_bytes()),
+        "/v/chart.m3u8": RESPONSES["/v/chart.m3u8"],
+        "/v/init.mp4": RESPONSES["/v/init.mp4"],
+        "/v/part0.m4s": RESPONSES["/v/part0.m4s"],
+        "/v/compact.m3u8": (playlist, (FIXTURES / "compact.m3u8").read_bytes()),
+        "/v/compact-init.mp4": ("video/mp4", init),
+        "/v/compact1.m4s": ("video/iso.segment", tail),
+    }
+
+
 def webm_site(codec):
     """Use separate RGB reference frames for each WebM transcode."""
     path = FIXTURES.parent / f"chart-{codec}.webm"
@@ -100,10 +142,18 @@ class Site(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         mime, data = self.server.responses[self.path]
+        if self.server.live and self.path == "/v/live.m3u8" and "/v/part0.m4s" in self.server.seen:
+            data = (FIXTURES / "live-final.m3u8").read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
+        if self.server.adaptive and self.path == "/v/part0.m4s":
+            # Sustain less than 160 kbit/s without closing the connection.
+            for _ in range(8):
+                self.wfile.write(data[:1024])
+                data = data[1024:]
+                time.sleep(0.21)
         if self.server.progressive and self.path == next(reversed(self.server.responses)):
             # Keep the connection active while preventing completion of
             # the last part. The guest has to present frame zero first.
@@ -202,6 +252,24 @@ def exercise(qmp, out, root, reader, server):
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
     command(f"http://10.0.2.2:{server.server_port}/")
+
+    def shot(name):
+        w, h, rgb = capture(name)
+        return Image.frombytes("RGB", (w, h), rgb)
+
+    if server.live:
+        until = time.monotonic() + 60
+        while "/v/live.m3u8" not in server.seen:
+            if time.monotonic() >= until:
+                raise TimeoutError(f"no initial live manifest, requests={server.seen!r}")
+            time.sleep(0.3)
+        ready = shot("live-ready")
+        x, y, scale = locate(ready)
+        gui["wait_for_gui_cycles"](serial, 2)
+        if server.seen != ["/", "/v/live.m3u8"]:
+            raise RuntimeError(f"unexpected pre-playback request {server.seen!r}")
+        print("verified live poster, no refresh or media GET before play", flush=True)
+        touch(qmp, round(x + 176 * scale), round(y + 112 * scale))
     until = time.monotonic() + 125
     while time.monotonic() < until:
         log = serial.read_text(errors="replace")
@@ -237,16 +305,14 @@ def exercise(qmp, out, root, reader, server):
         finally:
             server.release.set()
 
-    def shot(name):
-        w, h, rgb = capture(name)
-        return Image.frombytes("RGB", (w, h), rgb)
-
+    if server.live:
+        gui["wait_for_gui_cycles"](serial, 4)
     move_pointer(qmp, 690, 934)
     gui["wait_for_gui_cycles"](serial, 2)
-    first = shot("paused")
+    first = shot("live-ended" if server.live else "paused")
     anchor = locate(first)
     print("video frame origin and scale", anchor, flush=True)
-    verify_frame(first, anchor, 0)
+    verify_frame(first, anchor, 11 if server.live else 0)
 
     def press(x, y):
         ox, oy, scale = anchor
@@ -270,7 +336,15 @@ def exercise(qmp, out, root, reader, server):
     windows = audio_windows(wav, start)
     if windows < 3:
         raise RuntimeError(f"insufficient decoded audio in guest output ({windows} windows)")
-    if server.seen != list(server.responses):
+    if server.live:
+        # The manifest may expire while the poster is still on screen.
+        # Only one extra refresh at the user gesture is legitimate.
+        prefix = ["/", "/v/live.m3u8"]
+        body = ["/v/init.mp4", "/v/part0.m4s", "/v/live.m3u8", "/v/part1.m4s"]
+        orders = [prefix + body, prefix + ["/v/live.m3u8"] + body]
+    else:
+        orders = [list(server.responses)]
+    if server.seen not in orders:
         raise RuntimeError(f"unexpected request order {server.seen!r}")
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("unexpected reboot")
@@ -284,15 +358,27 @@ def main():
                         help="check a direct WebM clip with Opus instead of HLS")
     source.add_argument("--master", action="store_true",
                         help="choose an affordable HLS rendition before requesting segments")
+    source.add_argument("--live", action="store_true",
+                        help="publish a rolling window, check explicit play and transition to ENDLIST")
+    source.add_argument("--adaptive", action="store_true",
+                        help="throttle the first body and require a matching lower rendition")
     source.add_argument("--ts", action="store_true", help="use two MPEG-TS media segments")
     parser.add_argument("--progressive", action="store_true",
                         help="require the first frame while the final HTTP body is incomplete")
     args = parser.parse_args()
-    if args.webm and args.progressive:
-        parser.error("--progressive applies to segmented HLS only")
+    if (args.webm or args.live) and args.progressive:
+        parser.error("--progressive applies to finite HLS only")
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         server.kind = (args.webm.upper() + "/Opus") if args.webm else "HLS"
-        if args.webm:
+        server.adaptive = args.adaptive
+        server.live = args.live
+        if args.live:
+            server.kind = "live HLS"
+            server.responses = live_site()
+        elif args.adaptive:
+            server.kind = "adaptive HLS"
+            server.responses = adaptive_site()
+        elif args.webm:
             server.responses = webm_site(args.webm)
         elif args.master:
             server.responses = master_site()

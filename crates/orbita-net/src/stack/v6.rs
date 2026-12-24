@@ -7,7 +7,7 @@
 
 use core::net::Ipv6Addr;
 
-use orbita_std::Vec;
+use alloc::vec::Vec;
 
 use crate::ethernet::{EtherType, EthernetFrame, MacAddress};
 use crate::tcp::TcpSegment;

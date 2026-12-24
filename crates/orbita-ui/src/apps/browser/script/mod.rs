@@ -3,11 +3,17 @@
 mod engine;
 mod media;
 mod message;
+mod storage;
+pub(super) use storage::Stores;
 #[cfg(test)]
 mod tests;
 
 use super::{
-    Document, Layout, SystemPort, document::Kind, dom::Tree, resources::Resources, worker::Work,
+    Document, Layout, SystemPort,
+    document::Kind,
+    dom::{Edits, Tree},
+    resources::Resources,
+    worker::Work,
 };
 use alloc::{boxed::Box, collections::VecDeque, format, string::String, vec::Vec};
 use core::task::Poll;
@@ -38,7 +44,9 @@ pub(super) enum Fetch {
 }
 
 pub(super) struct Change {
+    writes: Vec<storage::Edit>,
     pub tree: Option<Tree>,
+    pub edits: Edits,
     pub media: Vec<media::Control>,
     pub values: Vec<(u32, String, bool)>,
     pub fetch: Vec<Fetch>,
@@ -77,6 +85,7 @@ pub(super) struct Event {
 }
 
 pub(super) struct Page<'a> {
+    pub stores: &'a mut Stores,
     pub doc: &'a Document,
     pub layout: &'a Layout,
     pub url: &'a str,
@@ -100,6 +109,16 @@ type View = (
     u32,
     bool,
 );
+// Sparse supplementary tables: ordinary flow boxes do not need any
+// scrolling constraints or layer metadata.
+type Rectangles = (
+    &'static str,
+    Vec<(u32, [i32; 8])>,
+    Vec<(u32, [i32; 3])>,
+    Vec<(u32, (u8, Option<i32>, u8, bool))>,
+    Vec<u32>,
+);
+
 impl Page<'_> {
     fn view(&self) -> View {
         let v = self.doc.view;
@@ -117,18 +136,22 @@ impl Page<'_> {
             cfg!(any(not(target_os = "uefi"), target_feature = "sse2")),
         )
     }
-    fn rects(&self) -> Vec<(u32, [i32; 8])> {
+    fn rects(&self) -> Rectangles {
+        use super::css::Placement;
+        use taffy::prelude::Display;
         let scale = 100. / f32::from(self.zoom);
-        self.doc
-            .boxes
-            .iter()
-            .zip(&self.layout.boxes)
-            .filter(|(b, _)| !matches!(b.kind, Kind::Lines { .. }))
-            .take(MAX_RECTS)
-            .map(|(b, geo)| {
-                let r = geo.bounds;
-                let c = geo.content;
-                let bounds = [
+        let (mut rectangles, mut anchors, mut layers) = (Vec::new(), Vec::new(), Vec::new());
+        let mut through = 0;
+        for (i, (b, geo)) in self.doc.boxes.iter().zip(&self.layout.boxes).enumerate() {
+            if matches!(b.kind, Kind::Lines { .. }) {
+                continue;
+            }
+            let r = geo.bounds;
+            let c = geo.content;
+            let key = self.doc.tree.nodes[b.node].key;
+            rectangles.push((
+                key,
+                [
                     r.x,
                     r.y - self.scroll,
                     r.w,
@@ -138,10 +161,42 @@ impl Page<'_> {
                     c.w,
                     c.h,
                 ]
-                .map(|n| (n * scale) as i32);
-                (self.doc.tree.nodes[b.node].key, bounds)
+                .map(|n| (n * scale) as i32),
+            ));
+            through = i;
+            if let Some(pin) = geo.anchor {
+                anchors.push((key, pin.css(scale)));
+            }
+            let position = match b.decor.position {
+                Placement::Static => 0,
+                Placement::Relative => 1,
+                Placement::Absolute => 2,
+                Placement::Fixed => 3,
+                Placement::Sticky => 4,
+            };
+            let display = match b.layout.display {
+                Display::Flex => 1,
+                Display::Grid => 2,
+                _ => 0,
+            };
+            if position != 0 || b.decor.z.is_some() || display != 0 || b.disabled {
+                layers.push((key, (position, b.decor.z, display, b.disabled)));
+            }
+            if rectangles.len() == MAX_RECTS {
+                break;
+            }
+        }
+        let order = self
+            .layout
+            .stacking()
+            .iter()
+            .filter_map(|&i| {
+                let el = &self.doc.boxes[i];
+                (i <= through && !matches!(el.kind, Kind::Lines { .. }))
+                    .then(|| self.doc.tree.nodes[el.node].key)
             })
-            .collect()
+            .collect();
+        ("geometry", rectangles, anchors, layers, order)
     }
     fn scripts(&self, r: &mut Resources, batch: &mut Batch, url: &str) -> (u32, usize, usize) {
         let (mut bytes, mut count, mut errors) = (0, 0, 0);
@@ -191,6 +246,8 @@ pub(super) struct Session {
     pub fault: Option<Fault>,
     pub errors: u32,
     pub enabled: bool,
+    pub hidden: bool,
+    was_hidden: bool,
     initial: bool,
     importing: bool,
     script_count: usize,
@@ -222,8 +279,10 @@ impl Session {
         self.initial
     }
     pub fn timed(&self) -> bool {
-        self.deadline
-            .is_some_and(|d| d <= self.now.saturating_add(1000))
+        !self.hidden
+            && self
+                .deadline
+                .is_some_and(|d| d <= self.now.saturating_add(1000))
     }
     pub fn push(&mut self, input: Event) {
         if !self.enabled {
@@ -250,7 +309,7 @@ impl Session {
         &mut self,
         sys: &mut dyn SystemPort,
         r: &mut Resources,
-        p: &Page,
+        p: &mut Page,
     ) -> Result<(), Fault> {
         let lease = Lease::acquire()?;
         let mut seed = [0; orbita_js::SEED_BYTES];
@@ -266,7 +325,8 @@ impl Session {
         } else {
             ""
         };
-        let env = serde_json::to_string(&(url, view, p.rects(), self.now))
+        let snapshot = p.stores.open(url);
+        let env = serde_json::to_string(&(url, view, p.rects(), self.now, true, snapshot))
             .map_err(|_| Fault::Capacity)?;
         let init = format!("[0,{rows},{}", &env[1..]);
         if init.len() > orbita_js::MESSAGE_BYTES {
@@ -296,7 +356,30 @@ impl Session {
         ));
         Ok(())
     }
-    fn next(&mut self, r: &mut Resources, p: &Page) -> Result<bool, Fault> {
+    fn next(&mut self, r: &mut Resources, p: &mut Page) -> Result<bool, Fault> {
+        let snapshot = if self.hidden {
+            None
+        } else {
+            p.stores.refresh()
+        };
+        if self.was_hidden != self.hidden || snapshot.is_some() {
+            // A visibility transition is never a trusted user action. Keep
+            // accepted input, HTTP responses and metadata for the next
+            // foreground batch. Hidden pages cannot wake up on deadlines.
+            let mut batch = Batch::default();
+            let realm = self.ready.take().ok_or(Fault::Engine)?;
+            let snapshot = serde_json::to_string(&snapshot).map_err(|_| Fault::Capacity)?;
+            batch.setup(format!(
+                "[3,{},null,null,null,null,null,{},{}]",
+                self.now, self.hidden, snapshot
+            ));
+            self.was_hidden = self.hidden;
+            self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
+            return Ok(true);
+        }
+        if self.hidden {
+            return Ok(false);
+        }
         let view = p.view();
         let resize = self.view != Some(view);
         // Moving the viewport does not change a single document-space
@@ -377,12 +460,12 @@ impl Session {
         &mut self,
         sys: &mut dyn SystemPort,
         r: &mut Resources,
-        p: Page,
+        mut p: Page,
     ) -> Poll<Option<(Change, DefaultAction)>> {
         if !self.enabled {
             return Poll::Ready(None);
         }
-        match self.advance(sys, r, &p) {
+        match self.advance(sys, r, &mut p) {
             Ok(result) => result,
             Err(fault) => {
                 r.scripts.clear();
@@ -399,7 +482,7 @@ impl Session {
         &mut self,
         sys: &mut dyn SystemPort,
         r: &mut Resources,
-        p: &Page,
+        p: &mut Page,
     ) -> Result<Poll<Option<(Change, DefaultAction)>>, Fault> {
         if self.work.is_none() {
             if self.importing {
@@ -416,6 +499,9 @@ impl Session {
                 self.importing = false;
                 self.work = Some(realm.resume(self.offset.saturating_add(self.now)));
             } else if self.initial {
+                if self.hidden {
+                    return Ok(Poll::Ready(None));
+                }
                 if r.blocking() {
                     return Ok(Poll::Pending);
                 }
@@ -447,14 +533,19 @@ impl Session {
                 self.work = Some(realm.resume(self.offset.saturating_add(self.now)));
                 Ok(Poll::Pending)
             }
-            State::Complete(realm, change) => {
+            State::Complete(realm, mut change) => {
+                change
+                    .edits
+                    .validate(&p.doc.tree)
+                    .map_err(|_| Fault::Message)?;
+                p.stores.apply(core::mem::take(&mut change.writes))?;
                 self.initial = false;
                 self.ready = Some(realm);
                 self.errors = self.errors.saturating_add(change.errors);
                 self.watch_geometry = change.watch_geometry;
                 self.watch_scroll = change.watch_scroll;
                 self.deadline = change.delay.map(|ms| self.now.saturating_add(ms.into()));
-                if change.tree.is_some() {
+                if change.tree.is_some() || !change.edits.is_empty() {
                     self.view = None;
                 }
                 if !change.media.is_empty() {

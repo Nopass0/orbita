@@ -1,6 +1,7 @@
 //! A completed result contains plain text and static metadata. Reflow is
 //! cached by column count and keeps byte indices on character boundaries.
 use super::*;
+use alloc::boxed::Box;
 
 struct Row {
     error: bool,
@@ -10,6 +11,7 @@ struct Row {
 
 pub(in crate::apps::packages) struct Transcript {
     pub(in crate::apps::packages) output: Output,
+    pub(in crate::apps::packages) review: Option<Box<Reviewed>>,
     name: String,
     format: &'static str,
     columns: usize,
@@ -17,9 +19,15 @@ pub(in crate::apps::packages) struct Transcript {
 }
 
 impl Transcript {
-    pub(super) fn new(name: String, format: &'static str, output: Output) -> Self {
+    pub(super) fn new(
+        name: String,
+        format: &'static str,
+        output: Output,
+        review: Option<Box<Reviewed>>,
+    ) -> Self {
         Self {
             output,
+            review,
             name,
             format,
             columns: 0,
@@ -212,43 +220,64 @@ impl Transcript {
             );
         }
         cx.ui.pop_clip();
-        let copy = !self.rows.is_empty() && s.compat_output.contains(0);
-        let width = if copy {
-            (controls.w - s.gap) / 2.
-        } else {
-            controls.w
+        let visible = |id: usize| match id {
+            0 => !self.rows.is_empty(),
+            2 => self.review.is_some(),
+            _ => true,
         };
+        let count = s
+            .compat_output
+            .iter()
+            .filter(|id| visible(*id))
+            .count()
+            .max(1) as f32;
+        let width = ((controls.w - (count - 1.) * s.gap) / count).max(1.);
         let mut at = Rect {
             w: width,
             ..controls
         };
         for id in s.compat_output.iter() {
-            if id == 0 && !copy {
+            if !visible(id) {
                 continue;
             }
-            let (label, kind, icon, event) = if id == 0 {
-                (
+            let (key, label, kind, icon, event) = match id {
+                0 => (
+                    "compat-copy",
                     l.text("Копировать", "Copy"),
                     ButtonKind::Neutral,
-                    (at.w > 135.).then_some(Icon::ICopy),
+                    Some(Icon::ICopy),
                     Action::Copy,
-                )
-            } else {
-                (
+                ),
+                2 => (
+                    "compat-edit",
+                    l.text("Параметры", "Arguments"),
+                    ButtonKind::Neutral,
+                    Some(Icon::ITerminal),
+                    Action::Edit,
+                ),
+                _ => (
+                    "compat-done",
                     l.text("Готово", "Done"),
                     ButtonKind::Primary,
                     None,
                     Action::Back,
-                )
+                ),
             };
-            let key = id2(
-                cx.id(if id == 0 {
-                    "compat-copy"
-                } else {
-                    "compat-done"
-                }),
-                sequence,
-            );
+            let key = id2(cx.id(key), sequence);
+            if width < 116.
+                && let Some(icon) = icon
+            {
+                let hit = cx.ui.icon_button(key, at, icon, false);
+                if hit.hovered {
+                    cx.ui.show_tooltip(label, at);
+                }
+                if hit.clicked {
+                    return Some(event);
+                }
+                at.x += width + s.gap;
+                continue;
+            }
+            let icon = if width > 152. { icon } else { None };
             if cx
                 .ui
                 .button(key, at, label, kind, ButtonSize::Md, icon)
@@ -273,7 +302,7 @@ mod tests {
             code: 0,
             instructions: 4,
         };
-        let mut text = Transcript::new("demo".into(), "ELF64", output);
+        let mut text = Transcript::new("demo".into(), "ELF64", output, None);
         text.reflow(3);
         assert_eq!(text.rows.len(), 4);
         let r = &text.rows[1];

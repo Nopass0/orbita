@@ -285,6 +285,15 @@ pub trait SystemPort {
     fn http_resource(&mut self, _url: &str, _document: &str) -> Result<u64, String> {
         Err(String::from("HTTP subresources unavailable"))
     }
+    /// Request a same-origin page asset. The browser supplies a distinct
+    /// nonzero connection group for every document. Without pooling this
+    /// is exactly the ordinary, origin-confined resource operation.
+    fn http_asset(&mut self, url: &str, document: &str, _group: u64) -> Result<u64, String> {
+        self.http_resource(url, document)
+    }
+    /// Release idle sockets after the owning document has closed.
+    fn http_close_assets(&mut self, _group: u64) {}
+
     /// Anonymous GET of a cross-origin HTTPS resource. Implementations must
     /// check public addressing, TLS, every redirect and final CORS permission.
     /// Never fall back to navigation or an ordinary unrestricted request.

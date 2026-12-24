@@ -19,6 +19,7 @@ pub struct Embedded {
     player: Player,
     buffer: buffer::Buffer,
     muted: bool,
+    poster: bool,
     volume: u8,
     binding: Option<super::pcm::Binding>,
 }
@@ -37,6 +38,7 @@ impl Embedded {
             player,
             buffer: buffer::Buffer::default(),
             muted: true,
+            poster: true,
             volume: 100,
             binding: None,
         }
@@ -65,9 +67,20 @@ impl Embedded {
 
     /// Start or resume at the next draw, replaying from zero at the end.
     pub fn play(&mut self) {
+        self.poster = false;
         if let Some((_, resume)) = &mut self.buffer.waiting {
             *resume = true;
         } else if !self.playing() {
+            if self.player.position >= self.player.movie.duration() {
+                let at = self.position();
+                let start = if !self.loading() && at >= self.duration() {
+                    0.
+                } else {
+                    at
+                };
+                self.jump(start, true);
+                return;
+            }
             self.player.toggle();
             self.freeze();
         }
@@ -114,6 +127,7 @@ impl Embedded {
     /// Jump within the clip, in seconds. Ignore non-finite arguments.
     pub fn seek(&mut self, seconds: f64) {
         if seconds.is_finite() {
+            self.poster = false;
             self.jump(seconds, self.playing());
         }
     }
@@ -127,12 +141,19 @@ impl Embedded {
     pub fn position(&self) -> f64 {
         self.buffer
             .waiting
-            .map_or(self.player.position, |(time, _)| time)
+            .map_or(self.buffer.origin() + self.player.position, |(time, _)| {
+                time
+            })
     }
 
     /// The container has a supported and usable audio stream.
     pub fn has_audio(&self) -> bool {
         self.player.movie.has_audio()
+    }
+
+    /// A video poster is available only before the first play or seek.
+    pub(crate) fn shows_poster(&self) -> bool {
+        self.poster && !self.audio_only()
     }
 
     /// Whether audio is disabled for this surface. Initially true.
@@ -189,7 +210,7 @@ impl Embedded {
         if !self.player.pipeline.sound || self.player.pipeline.waiting || !self.has_audio() {
             self.binding = None;
         } else if self.binding.as_ref().is_none_or(|b| !b.live()) {
-            if let Some(mut track) = self.player.movie.track(self.position(), self.rate()) {
+            if let Some(mut track) = self.player.movie.track(self.player.position, self.rate()) {
                 self.binding = Some(track.attach(self.volume));
                 cx.requests.push(Request::VideoAudio {
                     owner: cx.wid,

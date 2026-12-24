@@ -29,6 +29,29 @@ WEB(request) int request_module(const char *name, int length);
 WEB(receive) int receive_module(char *dst, int length,
                               char *url, int url_capacity);
 
+// Match the host's UTF-8 byte quotas without running an interpreted JS
+// loop for every code point. This helper never leaves private Wasm memory.
+static JSValue string_bytes(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc != 1 || !JS_IsString(argv[0]))
+        return JS_ThrowTypeError(ctx, "A string is required");
+    size_t len = 0;
+    const char *text = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!text) return JS_EXCEPTION;
+    // JSON storage uses Unicode scalar values. The engine may also return
+    // lone UTF-16 surrogates as three bytes when converting to a C string.
+    const uint8_t *p = (const uint8_t *)text;
+    int valid = 1;
+    for (size_t i = 0; i + 1 < len; ++i) {
+        if (p[i] == 0xed && (p[i + 1] & 0xe0) == 0xa0) {
+            valid = 0;
+            break;
+        }
+    }
+    JS_FreeCString(ctx, text);
+    if (!valid) return JS_ThrowTypeError(ctx, "Expected a Unicode string");
+    return JS_NewUint32(ctx, (uint32_t)len);
+}
+
 // A pure URL parser shared with the native address bar. No network I/O.
 static JSValue parse_url(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
     if (argc != 2) return JS_ThrowTypeError(ctx, "URL input required");
@@ -157,6 +180,9 @@ int evaluate(uint32_t length, int mode) {
         JSValue global = JS_GetGlobalObject(context);
         int installed = JS_DefinePropertyValueStr(context, global, "__orbitaURL",
             JS_NewCFunction(context, parse_url, "parseURL", 2), JS_PROP_CONFIGURABLE);
+        if (installed >= 0)
+            installed = JS_DefinePropertyValueStr(context, global, "__orbitaBytes",
+                JS_NewCFunction(context, string_bytes, "stringBytes", 1), JS_PROP_CONFIGURABLE);
         JS_FreeValue(context, global);
         if (installed < 0) return -1;
         value = JS_ReadObject(context, bootstrap, sizeof(bootstrap), JS_READ_OBJ_BYTECODE);

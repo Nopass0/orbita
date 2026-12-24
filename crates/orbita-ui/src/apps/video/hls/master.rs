@@ -1,6 +1,6 @@
 //! One-level HLS variant selection. Validate every URI, including those
-//! not selected. A variant is considered only before any media packet has
-//! been delivered. This avoids splicing incompatible AVC reference chains.
+//! not selected. During playback, adaptation only proposes another
+//! checked playlist. The decoder and timestamps are verified separately.
 use super::reference;
 use alloc::{string::String, vec::Vec};
 
@@ -16,6 +16,8 @@ struct Variant {
 
 pub(crate) struct Variants {
     streams: Vec<Variant>,
+    selected: usize,
+    pub(crate) independent: bool,
 }
 
 fn integer(s: &str) -> Option<u32> {
@@ -126,6 +128,7 @@ impl Variants {
         let mut streams = Vec::new();
         let mut header: Option<Variant> = None;
         let mut version = false;
+        let mut independent = false;
         for line in lines {
             if line.is_empty() || line.starts_with('#') && !line.starts_with("#EXT") {
                 continue;
@@ -149,7 +152,9 @@ impl Variants {
                     return None;
                 }
                 version = true;
-            } else if line != "#EXT-X-INDEPENDENT-SEGMENTS" {
+            } else if line == "#EXT-X-INDEPENDENT-SEGMENTS" && !independent {
+                independent = true;
+            } else {
                 return None;
             }
         }
@@ -165,11 +170,28 @@ impl Variants {
             };
             (class, rank, s.rate)
         });
-        (!streams.is_empty()).then_some(Self { streams })
+        (!streams.is_empty()).then_some(Self {
+            streams,
+            selected: 0,
+            independent,
+        })
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.streams.len()
+    }
+
+    pub(crate) fn index(&self) -> usize {
+        self.selected
+    }
+
+    pub(crate) fn describe(&self, index: usize) -> Option<(u32, Option<(u32, u32)>, &str)> {
+        let variant = self.streams.get(index)?;
+        Some((variant.rate, variant.size, variant.url.as_str()))
     }
 
     pub(crate) fn first(&self) -> String {
-        self.streams[0].url.clone()
+        self.streams[self.selected].url.clone()
     }
 
     /// The media list supplies the first reliable duration. If the
@@ -177,21 +199,64 @@ impl Variants {
     /// before fetching media. Actual response bytes are checked separately.
     pub(crate) fn smaller(&mut self, seconds: f64, remaining: usize) -> Option<String> {
         let fits = |v: &Variant| seconds * f64::from(v.rate) <= (remaining * 8) as f64;
-        let active = self.streams.first()?;
+        let active = &self.streams[self.selected];
         if fits(active) {
             return None;
         }
         let rate = active.rate;
-        self.streams.retain(|v| v.rate < rate);
-        let index = self.streams.iter().position(fits).or_else(|| {
+        let lower = || {
             self.streams
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, v)| v.rate)
-                .map(|(i, _)| i)
-        })?;
-        self.streams.swap(index, 0);
+                .filter(|(_, v)| v.rate < rate)
+        };
+        self.selected = lower()
+            .find(|(_, v)| fits(v))
+            .or_else(|| lower().min_by_key(|(_, v)| v.rate))?
+            .0;
         Some(self.first())
+    }
+
+    pub(crate) fn rate(&self) -> u32 {
+        self.streams[self.selected].rate
+    }
+
+    /// Retain the initial viewport ranking. Reduce as soon as the
+    /// remaining budget or measured bandwidth is too low, and only
+    /// climb with a sustained headroom of at least 50 percent.
+    pub(crate) fn alternative(
+        &self,
+        throughput: u64,
+        up: bool,
+        left: f64,
+        bytes: usize,
+    ) -> Option<(usize, String)> {
+        let rate = self.rate();
+        let fits = |v: &Variant| left * f64::from(v.rate) <= (bytes * 8) as f64;
+        let lower = || {
+            self.streams
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.rate < rate && fits(v))
+        };
+        let (i, v) = if throughput < u64::from(rate) || !fits(&self.streams[self.selected]) {
+            lower()
+                .find(|(_, v)| u64::from(v.rate) * 5 <= throughput * 4)
+                .or_else(|| lower().min_by_key(|(_, v)| v.rate))?
+        } else if up {
+            self.streams
+                .iter()
+                .take(self.selected)
+                .enumerate()
+                .find(|(_, v)| fits(v) && u64::from(v.rate) * 3 <= throughput * 2)?
+        } else {
+            return None;
+        };
+        Some((i, v.url.clone()))
+    }
+
+    pub(crate) fn select(&mut self, index: usize) {
+        self.selected = index;
     }
 }
 

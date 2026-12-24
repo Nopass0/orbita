@@ -1,4 +1,4 @@
-//! Inflation schema for TextView, Button and LinearLayout. Layout XML
+//! Inflation schema for text, controls and equal-weight LinearLayout rows. Layout XML
 //! can never install a listener, instantiate code or access shell actions.
 use super::*;
 use xml::{Attrs, Value, Visitor};
@@ -37,6 +37,9 @@ impl Visitor for Tree<'_> {
         }
         let kind = match tag {
             "TextView" | "android.widget.TextView" => Node::Text,
+            "CheckBox" | "android.widget.CheckBox" => Node::CheckBox,
+            "Switch" | "android.widget.Switch" => Node::Switch,
+            "EditText" | "android.widget.EditText" => Node::Edit,
             "Button" | "android.widget.Button" => Node::Button,
             "LinearLayout" | "android.widget.LinearLayout" => {
                 match attrs.number("orientation").unwrap_or(0) {
@@ -51,7 +54,7 @@ impl Visitor for Tree<'_> {
         let row = match parent.map(|index| self.items[index].kind) {
             None => false,
             Some(Node::Column) if kind != Node::Column => false,
-            Some(Node::Row) if !kind.container() => {
+            Some(Node::Row) if !kind.container() && kind != Node::Edit => {
                 if self
                     .items
                     .iter()
@@ -77,7 +80,9 @@ impl Visitor for Tree<'_> {
                     | "orientation"
                     | "text"
                     | "textSize"
-            )
+            ) && !(kind.checkable() && *name == "checked")
+                && !(kind == Node::Edit
+                    && matches!(*name, "hint" | "singleLine" | "maxLength" | "inputType"))
         }) {
             return Err(Bad);
         }
@@ -114,11 +119,39 @@ impl Visitor for Tree<'_> {
         ) {
             return Err(Bad);
         }
-        let text = match attrs.0.get("text") {
-            Some(Value::Reference(n)) => Some(self.res.reference(*n)?),
-            Some(Value::String(s)) => Some(self.res.literal(s)?),
-            None => None,
-            _ => return Err(Bad),
+        let mut label = |name| match attrs.0.get(name) {
+            Some(Value::Reference(n)) => self.res.reference(*n).map(Some),
+            Some(Value::String(s)) => self.res.literal(s).map(Some),
+            None => Ok(None),
+            _ => Err(Bad),
+        };
+        let text = label("text")?;
+        let hint = label("hint")?;
+        // A one-line, non-secret field. Passwords and unsupported input
+        // modes must never fall back to a visible plain text widget.
+        let max_units = if kind == Node::Edit {
+            if !attrs.yes("singleLine")
+                || (attrs.0.contains_key("inputType") && attrs.number("inputType") != Some(1))
+            {
+                return Err(Bad);
+            }
+            let max = match attrs.0.get("maxLength") {
+                Some(Value::Integer(value))
+                    if (1..=u32::from(crate::activity::MAX_UNITS)).contains(value) =>
+                {
+                    *value as u16
+                }
+                None => crate::activity::MAX_UNITS,
+                _ => return Err(Bad),
+            };
+            if let Some(i) = text
+                && self.res.text(i)?.encode_utf16().count() > usize::from(max)
+            {
+                return Err(Bad);
+            }
+            max
+        } else {
+            0
         };
         let size = dimension(&attrs, "textSize", 2)?.map(|v| v.clamp(10., 42.));
         let padding = dimension(&attrs, "padding", 1)?
@@ -138,9 +171,16 @@ impl Visitor for Tree<'_> {
             parent,
             id,
             text,
+            hint,
+            max_units,
             size,
             centered,
             enabled: attrs.yes("enabled"),
+            checked: match attrs.0.get("checked") {
+                None => false,
+                Some(Value::Integer(value)) => *value != 0,
+                _ => return Err(Bad),
+            },
             padding: [padding; 4],
         });
         Ok(())

@@ -1,6 +1,7 @@
 //! Android ResTable (resources.arsc), one 0x7f package with dense
-//! unqualified type tables. Sizes and offsets are relative to their chunk.
+//! type tables and optional translations. Sizes and offsets are relative to their chunk.
 use super::*;
+use locale::{Locale, MAX_VARIANTS};
 use xml::{pool, short, word};
 
 #[derive(Default)]
@@ -93,74 +94,99 @@ pub(super) fn read(mut bytes: &[u8], package: &str) -> Result<Table> {
         if spec.bytes.len() != 16 + 4 * count {
             return Err(Bad);
         }
-        let typ = take(&mut rest, 0x201)?;
-        let raw = typ.bytes;
-        let h = typ.header;
-        if h < 24
-            || word(raw, 8)? != u32::from(id)
-            || word(raw, 12)? as usize != count
-            || word(raw, 20)? as usize != h - 20
-            || raw[24..h].iter().any(|&b| b != 0)
-        {
-            return Err(Bad);
-        }
-        let start = word(raw, 16)? as usize;
-        if start != h + count * 4 || start > raw.len() {
-            return Err(Bad);
-        }
-        let body = &raw[start..];
-        let mut offsets = BTreeSet::new();
-        for i in 0..count {
-            let off = word(raw, h + 4 * i)?;
-            if off == u32::MAX {
-                continue;
-            }
-            let off = off as usize;
-            if off % 16 != 0 || off >= body.len() || !offsets.insert(off) {
-                return Err(Bad);
-            }
-            let entry = body.get(off..off + 16).ok_or(Bad)?;
-            // Only simple ResTable_entry and Res_value, never bags/aliases.
-            if short(entry, 0)? != 8
-                || short(entry, 2)? & !6 != 0
-                || short(entry, 8)? != 8
-                || entry[10] != 0
+        // Resolve default resource indices first. Each translated entry must
+        // point back to the same key and index in this type.
+        let mut base = BTreeMap::new();
+        let mut variants = BTreeSet::new();
+        loop {
+            let typ = take(&mut rest, 0x201)?;
+            let raw = typ.bytes;
+            let h = typ.header;
+            if h < 24
+                || word(raw, 8)? != u32::from(id)
+                || word(raw, 12)? as usize != count
+                || word(raw, 20)? as usize != h - 20
             {
                 return Err(Bad);
             }
-            let key = keys.get(word(entry, 4)? as usize).ok_or(Bad)?;
-            let rid = 0x7f00_0000 | (u32::from(id) << 16) | i as u32;
-            let value = word(entry, 12)?;
-            let text = || values.get(value as usize).ok_or(Bad);
-            match (kind.as_str(), entry[11]) {
-                ("id", 0x12) if value == 0 => {
-                    table.ids.insert(rid);
-                }
-                ("string", 3) => {
-                    let index = table.res.literal(text()?)?;
-                    table.res.strings.insert(rid, index);
-                }
-                ("layout", 3) => {
-                    let path = text()?;
-                    if table.paths.len() >= MAX_LAYOUTS {
-                        return Err(Error::Limit);
-                    }
-                    if !crate::segment(key)
-                        || key.len() > 96
-                        || path
-                            .strip_prefix("res/layout/")
-                            .and_then(|f| f.strip_suffix(".xml"))
-                            != Some(key.as_str())
-                    {
-                        return Err(Bad);
-                    }
-                    table.paths.insert(rid, path.clone());
-                }
-                _ => return Err(Bad),
+            let locale = Locale::configuration(&raw[24..h])?;
+            let translated = locale != Locale::default();
+            if translated && (kind != "string" || variants.is_empty()) || !variants.insert(locale) {
+                return Err(Bad);
             }
-        }
-        if offsets.len() * 16 != body.len() {
-            return Err(Bad);
+            if variants.len() > MAX_VARIANTS + 1 {
+                return Err(Error::Limit);
+            }
+            let start = word(raw, 16)? as usize;
+            if start != h + count * 4 || start > raw.len() {
+                return Err(Bad);
+            }
+            let body = &raw[start..];
+            let mut offsets = BTreeSet::new();
+            for i in 0..count {
+                let off = word(raw, h + 4 * i)?;
+                if off == u32::MAX {
+                    continue;
+                }
+                let off = off as usize;
+                if off % 16 != 0 || off >= body.len() || !offsets.insert(off) {
+                    return Err(Bad);
+                }
+                let entry = body.get(off..off + 16).ok_or(Bad)?;
+                // Only simple ResTable_entry and Res_value, never bags/aliases.
+                if short(entry, 0)? != 8
+                    || short(entry, 2)? & !6 != 0
+                    || short(entry, 8)? != 8
+                    || entry[10] != 0
+                {
+                    return Err(Bad);
+                }
+                let key_id = word(entry, 4)?;
+                let key = keys.get(key_id as usize).ok_or(Bad)?;
+                let rid = 0x7f00_0000 | (u32::from(id) << 16) | i as u32;
+                let value = word(entry, 12)?;
+                let text = || values.get(value as usize).ok_or(Bad);
+                match (kind.as_str(), entry[11]) {
+                    ("id", 0x12) if value == 0 => {
+                        table.ids.insert(rid);
+                    }
+                    ("string", 3) if translated => {
+                        let &(original_key, index) = base.get(&rid).ok_or(Bad)?;
+                        if original_key != key_id {
+                            return Err(Bad);
+                        }
+                        table.res.translations.insert(locale, index, text()?)?;
+                    }
+                    ("string", 3) => {
+                        let index = table.res.literal(text()?)?;
+                        base.insert(rid, (key_id, index));
+                        table.res.strings.insert(rid, index);
+                    }
+                    ("layout", 3) => {
+                        let path = text()?;
+                        if table.paths.len() >= MAX_LAYOUTS {
+                            return Err(Error::Limit);
+                        }
+                        if !crate::segment(key)
+                            || key.len() > 96
+                            || path
+                                .strip_prefix("res/layout/")
+                                .and_then(|f| f.strip_suffix(".xml"))
+                                != Some(key.as_str())
+                        {
+                            return Err(Bad);
+                        }
+                        table.paths.insert(rid, path.clone());
+                    }
+                    _ => return Err(Bad),
+                }
+            }
+            if offsets.len() * 16 != body.len() {
+                return Err(Bad);
+            }
+            if !rest.starts_with(&0x201u16.to_le_bytes()) {
+                break;
+            }
         }
     }
     Ok(table)

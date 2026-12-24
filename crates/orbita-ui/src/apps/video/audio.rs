@@ -3,6 +3,7 @@
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod ogg;
 mod panel;
+pub(super) mod tags;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +52,9 @@ impl Movie {
 pub(super) fn parse(encoded: Cow<'static, [u8]>) -> Result<Movie, Error> {
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     {
+        if encoded.starts_with(b"fLaC") {
+            return super::flac::parse(encoded);
+        }
         if encoded.starts_with(b"OggS") {
             return ogg::parse(&encoded);
         }

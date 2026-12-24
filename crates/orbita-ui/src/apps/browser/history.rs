@@ -5,6 +5,9 @@ use super::{MAX_ITEMS, SystemPort, Tab, TextEdit, location, script};
 use alloc::{string::String, vec::Vec};
 use orbita_web::Address;
 
+mod restore;
+pub(super) use restore::Closed;
+
 pub(super) enum Route {
     State {
         target: String,
@@ -26,10 +29,12 @@ pub(super) struct Routes {
     first: usize,
     entries: Vec<Entry>,
     pub anchor: bool,
+    positions: restore::Positions,
 }
 
 impl Routes {
     pub fn reset(&mut self, current: usize, anchor: bool) {
+        self.positions.restore = None;
         self.first = current;
         self.entries.clear();
         self.entries.push(Entry::default());
@@ -60,7 +65,7 @@ fn id(raw: &str) -> Option<String> {
 
 impl Tab {
     pub(super) fn anchor_scroll(&mut self) {
-        if !self.routes.anchor {
+        if self.restore_offset() || !self.routes.anchor {
             return;
         }
         let name = self.url().split_once('#').map_or("", |(_, id)| id);
@@ -113,11 +118,13 @@ impl Tab {
             scroll: self.scroll,
         };
         if replace {
+            self.save_position();
             self.history[self.current] = url;
             self.routes.entries[pos] = next;
         } else {
             self.routes.entries[pos].scroll = self.scroll;
             self.routes.entries.truncate(pos + 1);
+            self.branch();
             self.history.truncate(self.current + 1);
             if self.history.len() == MAX_ITEMS {
                 self.history.remove(0);
@@ -214,8 +221,7 @@ impl Tab {
 
     pub(super) fn move_history(&mut self, index: usize, sys: &mut dyn SystemPort) {
         if !self.move_route(index) && index < self.history.len() {
-            self.current = index;
-            self.load(sys);
+            self.across_documents(index, sys);
         }
     }
 }

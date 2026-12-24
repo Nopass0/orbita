@@ -46,6 +46,10 @@ impl Transform {
             y: (self.y + origin.y * delta + self.scale * offset.y).clamp(-1e7, 1e7),
         }
     }
+    pub fn shift_y(mut self, delta: f32) -> Self {
+        self.y += delta;
+        self
+    }
     pub fn apply(self, r: Rect) -> Rect {
         Rect::new(
             self.x + r.x * self.scale,
@@ -167,6 +171,17 @@ impl Motion {
         }
         // Start legibly even when the first frame remains on a slow display.
         0.68 + 0.32 * Ease::Out.apply(p)
+    }
+    pub(super) fn entrance(&self, ui: &mut Ui) -> f32 {
+        let duration = ui.views.browser.motion;
+        if !ui.look.animations || duration <= 0. {
+            return 1.;
+        }
+        let p = ((ui.now - self.entered) as f32 / (duration * 1.7)).clamp(0., 1.);
+        if p < 1. {
+            ui.anims.mark_active();
+        }
+        p
     }
     pub fn displaced(&self) -> bool {
         self.displaced

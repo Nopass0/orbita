@@ -55,6 +55,22 @@ class CSSStyleDeclaration {
     }
     removeProperty(k) { const old=this.getPropertyValue(k); this.setProperty(k,""); return old; }
 }
+class ComputedStyle extends CSSStyleDeclaration {
+    getPropertyValue(key) {
+        const id=this.el._key, box=geometry.get(id), layer=levels.get(id);
+        if (box) switch (key) {
+            case "position": return ["static","relative","absolute","fixed","sticky"][layer?.[0]||0];
+            case "z-index": return string(layer?.[1]??"auto");
+            case "display": return ["block","flex","grid"][layer?.[2]||0];
+            case "pointer-events": return layer?.[3]?"none":"auto";
+            case "width": return box[6]+"px";
+            case "height": return box[7]+"px";
+        }
+        return super.getPropertyValue(key);
+    }
+    get cssText() { return super.cssText; }
+    set cssText(_) { throw new DOMException("Computed style is read-only","NoModificationAllowedError"); }
+}
 const styleProxy = {
     get(o,k) { return k in o || typeof k !== "string" ? o[k] : o.getPropertyValue(dashed(k)); },
     set(o,k,v) {
@@ -127,7 +143,7 @@ class Element extends Node {
     setAttribute(k,v) {
         k=string(k).toLowerCase(); v=string(v);
         const old=this._attrs.get(k);
-        if (old!==v) { this._attrs.set(k,v); dirty=true; }
+        if (old!==v) { this._attrs.set(k,v); mark(this); }
         mutation("attributes",this,k,old);
     }
     getAttributeNS(ns,k) { return this.getAttribute(k); }
@@ -136,7 +152,7 @@ class Element extends Node {
     removeAttribute(k) {
         k=string(k).toLowerCase();
         const old=this._attrs.get(k);
-        if (this._attrs.delete(k)) { dirty=true; mutation("attributes",this,k,old); }
+        if (this._attrs.delete(k)) { mark(this); mutation("attributes",this,k,old); }
     }
     removeAttributeNS(ns,k) { this.removeAttribute(k); }
     toggleAttribute(k,force) {
@@ -212,7 +228,10 @@ class Element extends Node {
         const rect=geometry.get(this._key);
         if(!rect) return new DOMRect();
         const [x,y,width,height]=rect;
-        return new DOMRect(x,y+geometryOrigin-(env[7]||0),width,height);
+        const scroll=env[7]||0;
+        const pin=anchors.get(this._key);
+        const dy=pin?Math.max(pin[1],Math.min(pin[2],scroll-pin[0])):0;
+        return new DOMRect(x,y+geometryOrigin-scroll+dy,width,height);
     }
     getClientRects() { return list(geometry.has(this._key)?[this.getBoundingClientRect()]:[]); }
     get scrollTop() { return this===doc.documentElement || this===doc.body?win.scrollY:0; }
@@ -233,6 +252,22 @@ class Element extends Node {
     }
     get clientWidth() { return this.getBoundingClientRect().width; }
     get clientHeight() { return this.getBoundingClientRect().height; }
+    get offsetParent() {
+        if(this===doc.body || this===doc.documentElement || levels.get(this._key)?.[0]===3 ||
+            !geometry.has(this._key)) return null;
+        for(let p=this.parentElement;p;p=p.parentElement) {
+            if(p===doc.body || levels.get(p._key)?.[0]) return p;
+        }
+        return null;
+    }
+    get offsetTop() {
+        const p=this.offsetParent;
+        return Math.round(this.getBoundingClientRect().y-(p?p.getBoundingClientRect().y:0));
+    }
+    get offsetLeft() {
+        const p=this.offsetParent;
+        return Math.round(this.getBoundingClientRect().x-(p?p.getBoundingClientRect().x:0));
+    }
     get offsetWidth() { return this.clientWidth; }
     get offsetHeight() { return this.clientHeight; }
 }
@@ -346,6 +381,20 @@ class Document extends Node {
     createComment(value) { return new Comment(value); }
     createDocumentFragment() { return new DocumentFragment(); }
     createEvent(type) { return new Event(type); }
+    elementsFromPoint(x,y) {
+        const result=[];
+        if (!Number.isFinite(x) || !Number.isFinite(y) || x<0 || y<0 ||
+            x>=win.innerWidth || y>=win.innerHeight) return result;
+        const stack=paintOrder.length?paintOrder:Array.from(geometry.keys());
+        for(let i=stack.length-1;i>=0;--i) {
+            const k=stack[i],el=handles.get(k);
+            if(!el || levels.get(k)?.[3]) continue;
+            const r=el.getBoundingClientRect();
+            if (x>=r.left && x<r.right && y>=r.top && y<r.bottom) result.push(el);
+        }
+        return result;
+    }
+    elementFromPoint(x,y) {return this.elementsFromPoint(x,y)[0] || null;}
     getElementsByName(name) { return list(this.querySelectorAll("[name]").filter(n=>n.name===name)); }
     write(...args) { this.body.insertAdjacentHTML("beforeend",args.join("")); }
     writeln(...args) { this.write(...args,"\n"); }
@@ -355,5 +404,5 @@ Object.assign(win, {
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
     Text, Comment, Document, DocumentFragment,
     Event, NodeList, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
-    getComputedStyle: el => el.style
+    getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });
