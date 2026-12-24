@@ -848,9 +848,10 @@ impl Desktop {
         if !self.welcomed {
             self.welcomed = true;
             let info = self.sys.info();
+            let lang = self.settings.language;
             self.notify(Notice::new(
-                "Добро пожаловать",
-                &format!("{} · {}", info.os, if info.gpu.is_empty() { "графика готова" } else { info.gpu.as_str() }),
+                lang.text("Добро пожаловать", "Welcome"),
+                &format!("{} · {}", info.os, lang.text("Меню приложений — Super", "Press Super for apps")),
                 Status::Info,
             ));
         }

@@ -20,13 +20,12 @@ fn bake_startup(out: &std::path::Path) {
 
 /// Compile the SDK shader on the build host. The guest exposes neither a
 /// shader compiler nor an entry point for untrusted SPIR-V submissions.
-fn compile_compositor(out: &std::path::Path) {
+fn compile_compositor(out: &std::path::Path, path: &str, name: &str) {
     use naga::{back::spv, front::wgsl, valid};
-    let path = "../orbita-sdk/src/compose.wgsl";
     println!("cargo:rerun-if-changed={path}");
     let source = fs::read_to_string(path).expect("load composition shader");
     let module = wgsl::parse_str(&source).expect("parse composition shader");
-    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::IMMEDIATES)
         .validate(&module)
         .expect("validate composition shader");
     let mut options = spv::Options {
@@ -51,12 +50,13 @@ fn compile_compositor(out: &std::path::Path) {
     };
     let words = spv::write_vec(&module, &info, &options, Some(&entry)).expect("compile compositor");
     let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-    fs::write(out.join("compose.spv"), bytes).expect("write composition shader");
+    fs::write(out.join(name), bytes).expect("write composition shader");
 }
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
-    compile_compositor(&out);
+    compile_compositor(&out, "../orbita-sdk/src/compose.wgsl", "compose.spv");
+    compile_compositor(&out, "../orbita-virgl/src/renderer/desktop.wgsl", "desktop.spv");
     bake_startup(&out);
     println!("cargo:rerun-if-env-changed=ORBITA_LIVE_PACKAGES");
     if env::var_os("CARGO_FEATURE_LIVE_USB").is_none() {

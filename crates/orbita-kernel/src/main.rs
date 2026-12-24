@@ -890,6 +890,9 @@ fn kernel_main(
             // выше 4 ГиБ, вне карты памяти UEFI — отображаем явно.
             let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
             for dev in pci_inventory.devices() {
+                if let Some(region) = orbita_hw::virtio_gpu::venus::shared_window(dev) {
+                    extra.push(region);
+                }
                 for bar in dev.bars.iter().flatten() {
                     // Размер BAR инвентаризация не измеряет (size=0):
                     // берём окно 2 МиБ — регистры virtio занимают 16 КиБ.

@@ -5,10 +5,14 @@ import unittest
 
 verify = runpy.run_path(str(Path(__file__).with_name("qemu-venus.py")))["verify"]
 
-VIRGL = """UEFI entry reached
+FRAME = """UEFI entry reached
 virgl context ready
 pointer = virtio-tablet
 gui first frame on GPU"""
+VIRGL = FRAME + "\ndisplay compositor=VirGL scanout=virtio-gpu"
+VULKAN = FRAME + """\ndisplay compositor=Vulkan/Venus scanout=virtio-gpu
+Venus display pipeline ready=true
+Venus frames=20 unchanged=3 readback_pixels=1033000 texture_bytes=25000000"""
 COMPUTE = """id=4 version=0
 venus=Advertised
 Venus vkEnumerateInstanceVersion 1.3.309 reply=shm
@@ -19,21 +23,37 @@ Venus vkCmdDispatch compose RGBA8 65536/65536 readback=exact
 
 class GraphicsSmoke(unittest.TestCase):
     def test_readback_is_required_before_success(self):
-        verify(COMPUTE + VIRGL)
+        verify(COMPUTE + VULKAN)
         for missing in ("65536/65536", "reply=shm", "gui first frame", "vkCreateDevice OK"):
             with self.assertRaises(RuntimeError):
-                verify((COMPUTE + VIRGL).replace(missing, ""))
+                verify((COMPUTE + VULKAN).replace(missing, ""))
         for crash in ("PANIC:", "Exception Type", "gpu frame error", "UEFI entry reached"):
             with self.assertRaises(RuntimeError):
-                verify(COMPUTE + VIRGL + crash)
+                verify(COMPUTE + VULKAN + crash)
 
     def test_hardware_is_opt_in_and_independent_from_presence(self):
         with self.assertRaises(RuntimeError):
-            verify(COMPUTE + VIRGL, physical=True)
+            verify(COMPUTE + VULKAN, physical=True)
         for kind in (1, 2):
-            verify(COMPUTE.replace("type=4", f"type={kind}") + VIRGL, physical=True)
+            verify(COMPUTE.replace("type=4", f"type={kind}") + VULKAN, physical=True)
         with self.assertRaises(RuntimeError):
-            verify(COMPUTE.replace("type=4", "type=3") + VIRGL, physical=True)
+            verify(COMPUTE.replace("type=4", "type=3") + VULKAN, physical=True)
+
+    def test_display_cannot_fall_back_or_lose_the_context(self):
+        for display in (VIRGL, VULKAN + "Venus frame failed", VULKAN.replace("frames=20", "frames=0")):
+            with self.assertRaises(RuntimeError):
+                verify(COMPUTE + display)
+
+    def test_reset_requires_ack_then_a_new_frame(self):
+        gpu = COMPUTE + VULKAN
+        reset = "\ngpu retired reset=true fallback=GOP 1920x1080"
+        software = "\ngui first frame (software)"
+        verify(gpu + reset + software, reset=True)
+        for suffix in ("", software, reset, software + reset, reset.replace("true", "false") + software):
+            with self.assertRaises(RuntimeError):
+                verify(gpu + suffix, reset=True)
+        with self.assertRaises(RuntimeError):
+            verify(gpu + reset + software)
 
     def test_no_venus_fallback(self):
         verify(VIRGL, virgl_only=True)

@@ -26,26 +26,28 @@ const PKG: &str = "target/orbita-pkg.img";
 const QEMU_TEMP: &str = "qemu-temp";
 static SESSION_ID: AtomicU64 = AtomicU64::new(0);
 
-/// Both profiles use the x86-64 software renderer. The phone shell has
-/// its own build tree so selecting it cannot replace a desktop EFI.
+/// Desktop graphics profiles reuse the same EFI. The portrait shell
+/// has a separate build tree and a software framebuffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Guest {
     #[default]
     Desktop,
     Phone,
+    Virgl,
+    Vulkan,
 }
 
 impl Guest {
     fn kernel_args(self) -> &'static [&'static str] {
         match self {
-            Self::Desktop => &["kernel", "--locked"],
+            Self::Desktop | Self::Virgl | Self::Vulkan => &["kernel", "--locked"],
             Self::Phone => &["kernel", "--locked", "--features", "phone", "--target-dir", PHONE_TARGET],
         }
     }
 
     fn efi(self, root: &Path) -> PathBuf {
         let target = match self {
-            Self::Desktop => "target",
+            Self::Desktop | Self::Virgl | Self::Vulkan => "target",
             Self::Phone => PHONE_TARGET,
         };
         root.join(target).join(EFI)
@@ -55,6 +57,8 @@ impl Guest {
         match self {
             Self::Desktop => GUI_MARKER,
             Self::Phone => PHONE_MARKER,
+            Self::Vulkan => boot_log::VULKAN_MARKER,
+            Self::Virgl => boot_log::VIRGL_MARKER,
         }
     }
 }
@@ -230,11 +234,20 @@ fn build(root: &Path, guest: Guest) -> Result<(), String> {
 
 /// Constructs QEMU's argv. Paths visible in drive specifications are constant
 /// session-relative filenames, so commas/spaces in parent paths are not syntax.
-fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: Guest, smoke: bool, network: bool) -> Command {
+fn command(
+    root: &Path,
+    session: &Path,
+    child_temp: &Path,
+    plan: VmPlan,
+    guest: Guest,
+    smoke: bool,
+    network: bool,
+) -> Command {
     let mut child = Command::new(executable(root));
     // The whole directory belongs to Session and is reclaimed after Emulator
     // has waited for the child. Never sweep the parent's shared TEMP directory.
-    child.current_dir(session)
+    child
+        .current_dir(session)
         .env("TMP", child_temp)
         .env("TEMP", child_temp)
         .env("TMPDIR", child_temp);
@@ -246,10 +259,16 @@ fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: 
             "-name",
             match guest {
                 Guest::Desktop => "Orbita VM reference (QEMU TCG)",
+                Guest::Virgl => "Orbita VM (QEMU VirGL)",
+                Guest::Vulkan => "Orbita VM (QEMU Vulkan / Venus)",
                 Guest::Phone => "Orbita Phone (QEMU TCG)",
             },
             "-machine",
-            "q35",
+            if guest == Guest::Vulkan {
+                "q35,memory-backend=ram"
+            } else {
+                "q35"
+            },
             "-accel",
             "tcg",
             "-cpu",
@@ -266,7 +285,11 @@ fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: 
             "none",
             "-no-reboot",
             "-vga",
-            "std",
+            if matches!(guest, Guest::Vulkan | Guest::Virgl) {
+                "none"
+            } else {
+                "std"
+            },
             "-device",
             "virtio-tablet-pci",
             "-drive",
@@ -286,6 +309,30 @@ fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: 
             "-drive",
             "format=raw,file=fat:rw:esp",
         ]);
+    let gpu = matches!(guest, Guest::Virgl | Guest::Vulkan);
+    if guest == Guest::Vulkan {
+        child.arg("-object").arg(format!(
+            "memory-backend-memfd,id=ram,size={}M,share=on",
+            plan.ram_bytes / MIB
+        ));
+    }
+    if gpu {
+        child.args([
+            "-display",
+            "sdl,gl=on",
+            "-device",
+            if guest == Guest::Vulkan {
+                "virtio-vga-gl,venus=on,blob=on,hostmem=256M"
+            } else {
+                "virtio-vga-gl"
+            },
+        ]);
+        if smoke {
+            child
+                .env("SDL_VIDEODRIVER", "offscreen")
+                .env("EGL_PLATFORM", "surfaceless");
+        }
+    }
     if network {
         child.args(["-netdev", "user,id=net", "-device", "e1000,netdev=net"]);
     } else {
@@ -294,12 +341,17 @@ fn command(root: &Path, session: &Path, child_temp: &Path, plan: VmPlan, guest: 
     if guest == Guest::Phone {
         // The guest maps a single absolute pointer to the portrait viewport.
         child.args([
-            "-fw_cfg", "opt/ovmf/XResolution,string=1920",
-            "-fw_cfg", "opt/ovmf/YResolution,string=1080",
+            "-fw_cfg",
+            "opt/ovmf/XResolution,string=1920",
+            "-fw_cfg",
+            "opt/ovmf/YResolution,string=1080",
         ]);
     }
     if smoke {
-        child.args(["-display", "none", "-serial", "file:serial.log"]);
+        if !gpu {
+            child.args(["-display", "none"]);
+        }
+        child.args(["-serial", "file:serial.log"]);
     } else {
         child.args(["-serial", "stdio"]);
     }
@@ -318,7 +370,7 @@ impl Drop for Emulator {
     }
 }
 
-/// Polls a bounded serial capture until the chosen software shell draws a frame.
+/// Polls a bounded serial capture until the selected renderer produces a frame.
 /// On error the caller-owned process guard terminates the emulator.
 fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest) -> Result<(), String> {
     let start = Instant::now();
@@ -354,7 +406,7 @@ fn verify_boot(emulator: &mut Emulator, log: &Path, guest: Guest) -> Result<(), 
 }
 
 /// Boots a reference guest with the validated vCPUs/RAM and a fresh bounded disk.
-/// `build_first` refreshes the artifacts, `smoke` stops after one software frame.
+/// `build_first` refreshes the artifacts, `smoke` stops after the first matching guest frame.
 /// Networking is opt-in via user-mode NAT, with no forwarded ports.
 pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool, network: bool) -> Result<(), String> {
     let root = env::current_dir().map_err(|error| error.to_string())?;
@@ -472,6 +524,42 @@ mod tests {
                 assert_eq!(args.windows(2).filter(|w| *w == pair).count(), 1);
             }
             assert!(!args.iter().any(|s| s == "-net" || s.contains("fwd=")));
+        }
+    }
+
+    #[test]
+    fn graphics_uses_a_single_display_and_offscreen_smoke() {
+        let session = Path::new("session");
+        let plan = VmPlan::new(CpuBackend::Software, 4, 896, 32).unwrap();
+        for guest in [Guest::Vulkan, Guest::Virgl] {
+            for smoke in [false, true] {
+                let c = command(
+                    Path::new("repo"),
+                    session,
+                    &session.join(QEMU_TEMP),
+                    plan,
+                    guest,
+                    smoke,
+                    false,
+                );
+                let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
+                assert_eq!(args.iter().filter(|s| *s == "-display").count(), 1);
+                assert!(args.windows(2).any(|p| p == ["-display", "sdl,gl=on"]));
+                assert!(args.windows(2).any(|p| p == ["-vga", "none"]));
+                assert_eq!(
+                    args.iter().any(|s| s.contains("venus=on")),
+                    guest == Guest::Vulkan
+                );
+                assert_eq!(
+                    args.iter().any(|s| s.contains("size=896M,share=on")),
+                    guest == Guest::Vulkan
+                );
+                assert_eq!(
+                    c.get_envs()
+                        .any(|(k, v)| k == "SDL_VIDEODRIVER" && v.unwrap() == "offscreen"),
+                    smoke
+                );
+            }
         }
     }
 

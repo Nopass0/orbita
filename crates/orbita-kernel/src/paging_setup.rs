@@ -30,7 +30,7 @@ pub(crate) fn mapped_device_pages(start: u64, len: u64) -> bool {
         || start < 0x1_0000_0000
         || start % 4096 != 0
         || len == 0
-        || len > 0x20_0000
+        || len > orbita_hw::virtio_gpu::venus::MAX_SHARED_BYTES
         || len % 4096 != 0
         || !start.checked_add(len).is_some_and(|end| end <= 1 << 47)
     {

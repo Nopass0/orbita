@@ -5,7 +5,7 @@ mod reference;
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone] [--network] [--smoke]";
+const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan] [--network] [--smoke]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -54,6 +54,8 @@ fn launch_flags(args: &[String]) -> Result<(reference::Guest, bool, bool), Strin
     for arg in args {
         match arg.as_str() {
             "--phone" if guest == reference::Guest::Desktop => guest = reference::Guest::Phone,
+            "--virgl" if guest == reference::Guest::Desktop => guest = reference::Guest::Virgl,
+            "--vulkan" if guest == reference::Guest::Desktop => guest = reference::Guest::Vulkan,
             "--smoke" if !smoke => smoke = true,
             "--network" if !network => network = true,
             _ => return Err(USAGE.into()),
@@ -82,7 +84,7 @@ fn run_text(args: &[String]) -> Result<(), String> {
                 h.kvm_node_visible, h.drm_render_node_visible, h.vfio_node_visible
             );
             println!(
-                "Reference QEMU/TCG is explicit; native VMM, Vulkan presentation and PCI passthrough are unavailable."
+                "Reference QEMU/TCG supports optional --virgl and --vulkan (Venus). Native VMM and PCI passthrough are unavailable."
             );
             Ok(())
         }
@@ -147,6 +149,20 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{launch_flags, reference::Guest};
+
+    #[test]
+    fn graphics_profiles_are_explicit_and_exclusive() {
+        for (flag, kind) in [("--virgl", Guest::Virgl), ("--vulkan", Guest::Vulkan)] {
+            assert_eq!(
+                launch_flags(&["--network".into(), flag.into(), "--smoke".into()]),
+                Ok((kind, true, true))
+            );
+            for other in ["--virgl", "--vulkan", "--phone"] {
+                assert!(launch_flags(&[flag.into(), other.into()]).is_err());
+                assert!(launch_flags(&[other.into(), flag.into()]).is_err());
+            }
+        }
+    }
 
     #[test]
     fn phone_and_smoke_are_orthogonal_and_duplicates_are_errors() {

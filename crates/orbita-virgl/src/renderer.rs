@@ -18,6 +18,8 @@
 extern crate alloc;
 
 mod media;
+pub mod compute;
+mod damage;
 
 use alloc::string::String;
 use alloc::vec;
@@ -49,6 +51,12 @@ pub struct ResourceDesc {
 
 /// Устройство, исполняющее команды (в ядре — `VirtioGpu`, в тестах — запись).
 pub trait GpuDevice {
+    /// Offer the baked display list to a compute compositor. On success the
+    /// target contains the finished image and only needs presentation.
+    fn compose(&mut self, _target: u32, _scene: compute::Scene<'_>) -> Result<compute::Outcome, String> {
+        Ok(compute::Outcome::Fallback)
+    }
+
     /// Создаёт ресурс и привязывает к 3D-контексту. Возвращает его id.
     fn create_resource(&mut self, desc: ResourceDesc) -> Result<u32, String>;
     /// Удаляет ресурс (освобождает память на хосте).
@@ -223,6 +231,10 @@ struct Targets {
 /// Статистика последнего кадра.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GpuStats {
+    /// The compute compositor produced this frame.
+    pub computed: bool,
+    /// An identical frame required no transfer or scanout flush.
+    pub unchanged: bool,
     /// Нарисовано примитивов.
     pub instances: usize,
     /// Снимков стекла (пирамид блюра).
@@ -266,6 +278,7 @@ pub struct GpuRenderer {
     blit: Vec<f32>,
     wall: Vec<u32>,
     wall_key: u32,
+    compute_last: bool,
     sprites: Sprites,
     atlas_gen: u32,
     enc: Encoder,
@@ -280,8 +293,13 @@ pub struct GpuRenderer {
     pub clock: Option<fn() -> f64>,
 }
 
-fn map_err(e: String) -> String {
-    e
+// Reject invalid or impractical scanout modes before allocating resources.
+// The pixel cap admits both orientations of 4K UHD and DCI.
+fn checked_pixels(width: u32, height: u32) -> Result<usize, String> {
+    match width.checked_mul(height) {
+        Some(n) if n != 0 && width <= 8192 && height <= 8192 && n <= 4096 * 2160 => Ok(n as usize),
+        _ => Err(String::from("unsupported scanout size")),
+    }
 }
 
 impl GpuRenderer {
@@ -327,6 +345,10 @@ impl GpuRenderer {
         dev.attach_backing(res_blit, blit.as_ptr() as u64, 96)?;
         dev.attach_backing(res_atlas, atlas.pixels.as_ptr() as u64, atlas.pixels.len() as u32)?;
         dev.attach_backing(res_sprites, sprites.pixels.as_ptr() as u64, (sprites.pixels.len() * 4) as u32)?;
+        // These two buffers may be read asynchronously before the first
+        // finish. On an initialization timeout keep both allocations pinned.
+        let ibuf = core::mem::ManuallyDrop::new(ibuf);
+        let blit = core::mem::ManuallyDrop::new(blit);
         dev.upload(res_ibuf, 0, 0, (ibuf.len() * 4) as u32, 1, 0, 0)?;
         dev.upload(res_blit, 0, 0, 96, 1, 0, 0)?;
         let mut e = Encoder::new();
@@ -350,7 +372,9 @@ impl GpuRenderer {
         e.viewport(w as f32, h as f32);
         e.clear_color([0.12, 0.12, 0.12, 1.0]);
         dev.submit(&e.buf)?;
-        dev.finish().map_err(map_err)?;
+        dev.finish()?;
+        let ibuf = core::mem::ManuallyDrop::into_inner(ibuf);
+        let blit = core::mem::ManuallyDrop::into_inner(blit);
         dev.set_scanout(res_scene, w, h)?;
 
         Ok(GpuRenderer {
@@ -370,6 +394,7 @@ impl GpuRenderer {
             blit,
             wall,
             wall_key: 0,
+            compute_last: false,
             sprites,
             atlas_gen: 0,
             enc: Encoder::new(),
@@ -385,6 +410,7 @@ impl GpuRenderer {
     /// копию для стекла, пирамиду 1/2·1/4·1/8 и текстуру обоев.
     fn create_targets(dev: &mut dyn GpuDevice, w: u32, h: u32) -> Result<Targets, String> {
         let tex = |format, bind, w, h| ResourceDesc { target: 2, format, bind, width: w, height: h };
+        let area = checked_pixels(w, h)?;
         let rt = bind::RENDER_TARGET | bind::SAMPLER_VIEW;
         let scene = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt | bind::SCANOUT, w, h))?;
         let cap = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt, w, h))?;
@@ -394,7 +420,7 @@ impl GpuRenderer {
             *r = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, rt, (w / k).max(1), (h / k).max(1)))?;
         }
         let wall_res = dev.create_resource(tex(fmt::B8G8R8A8_UNORM, bind::SAMPLER_VIEW, w, h))?;
-        let wall = vec![0u32; (w * h) as usize];
+        let wall = vec![0u32; area];
         dev.attach_backing(wall_res, wall.as_ptr() as u64, (wall.len() * 4) as u32)?;
         Ok(Targets { scene, cap, pyr, wall_res, wall })
     }
@@ -636,7 +662,12 @@ impl GpuRenderer {
     /// Рисует кадр на GPU и показывает его на экране.
     ///
     /// Принимает: устройство, кадр и атлас глифов, на который ссылается кадр.
-    pub fn render(&mut self, dev: &mut dyn GpuDevice, frame: &Frame, atlas: &mut Atlas) -> Result<(), String> {
+    pub fn render(
+        &mut self,
+        dev: &mut dyn GpuDevice,
+        frame: &Frame,
+        atlas: &mut Atlas,
+    ) -> Result<(), String> {
         self.stats = GpuStats::default();
         let clk = self.clock;
         let t = || clk.map(|f| f()).unwrap_or(0.0);
@@ -644,13 +675,20 @@ impl GpuRenderer {
         let full = [0.0, 0.0, self.w as f32, self.h as f32];
 
         // 1. Статичный пакет (обои) → текстура, только при смене ключа.
-        let mut skip: Option<(usize, usize)> = None;
+        let mut wall_changed = false;
         for b in &frame.batches {
             if b.cache_key != 0 {
-                skip = Some((b.start as usize, b.end as usize));
                 if b.cache_key != self.wall_key {
-                    rasterize_range(frame, atlas, b.start as usize, b.end as usize, &mut self.wall, self.w, self.h);
-                    dev.upload(self.res_wall, 0, 0, self.w, self.h, 0, self.w * 4)?;
+                    rasterize_range(
+                        frame,
+                        atlas,
+                        b.start as usize,
+                        b.end as usize,
+                        &mut self.wall,
+                        self.w,
+                        self.h,
+                    );
+                    wall_changed = true;
                     self.wall_key = b.cache_key;
                 }
                 break;
@@ -661,25 +699,31 @@ impl GpuRenderer {
         // 2. Атлас глифов: только грязная область.
         let gen_changed = atlas.generation != self.atlas_gen;
         let dirty = atlas.take_dirty();
-        if gen_changed {
+        let glyph_dirty = if gen_changed {
             self.atlas_gen = atlas.generation;
-            dev.upload(self.res_atlas, 0, 0, ATLAS_SIZE, ATLAS_SIZE, 0, ATLAS_SIZE)?;
-        } else if let Some(d) = dirty {
-            dev.upload(self.res_atlas, d[0], d[1], d[2] - d[0], d[3] - d[1], (d[1] * ATLAS_SIZE + d[0]) as u64, ATLAS_SIZE)?;
-        }
+            Some([0, 0, ATLAS_SIZE, ATLAS_SIZE])
+        } else {
+            dirty
+        };
 
         // 3. Список примитивов для GPU (пути → спрайты, обои → картинка).
         let mut insts = core::mem::take(&mut self.insts);
         insts.clear();
         let t_bake = t();
-        self.sprites.stream_count=frame.previews.iter().filter(|photo|media::needs_slot(photo)).count();
+        self.sprites.stream_count = frame
+            .previews
+            .iter()
+            .filter(|photo| media::needs_slot(photo))
+            .count();
         // Never invalidate UVs assigned earlier in this pass. If a shelf
         // overflows, compact the atlas once and rebuild the whole command
         // list before the first upload. A truly oversized frame uses the
         // original fallback for any item that did not fit on the second pass.
         for attempt in 0..2 {
-            self.sprites.exhausted=false;
-            for slot in &mut self.sprites.streams {slot.used=false;}
+            self.sprites.exhausted = false;
+            for slot in &mut self.sprites.streams {
+                slot.used = false;
+            }
             self.ranges.clear();
             for b in &frame.batches {
                 let start = insts.len();
@@ -693,12 +737,18 @@ impl GpuRenderer {
                     img.extra[1] = 1.0;
                     insts.push(img);
                 } else {
-                    for (i,inst) in frame.instances[b.start as usize..b.end as usize].iter().enumerate() {
+                    for (i, inst) in frame.instances[b.start as usize..b.end as usize]
+                        .iter()
+                        .enumerate()
+                    {
                         if insts.len() >= MAX_INSTANCES {
                             break;
                         }
-                        if let Ok(index) = frame.previews.binary_search_by_key(&(b.start as usize+i), |p| p.position) {
-                            insts.push(self.preview_sprite(inst,&frame.previews[index]).unwrap_or(*inst));
+                        if let Ok(index) = frame
+                            .previews
+                            .binary_search_by_key(&(b.start as usize + i), |p| p.position)
+                        {
+                            insts.push(self.preview_sprite(inst, &frame.previews[index]).unwrap_or(*inst));
                         } else if inst.params[0] as u32 == Kind::Path as u32 {
                             if let Some(s) = self.path_to_sprite(inst, frame, atlas) {
                                 insts.push(s);
@@ -710,23 +760,97 @@ impl GpuRenderer {
                 }
                 self.ranges.push((start, insts.len(), b.capture != 0));
             }
-            if !self.sprites.exhausted || attempt==1 {break;}
+            if !self.sprites.exhausted || attempt == 1 {
+                break;
+            }
             self.sprites.reset();
-            self.sprites.dirty=None;
+            self.sprites.dirty = None;
             insts.clear();
         }
         self.insts = insts;
-        let _ = skip;
         self.stats.bake_ms = ((t() - t_bake) * 1000.0) as f32;
-        if let Some(d) = self.sprites.dirty.take() {
-            dev.upload(self.res_sprites, d[0], d[1], d[2] - d[0], d[3] - d[1], ((d[1] * SPRITE_ATLAS + d[0]) * 4) as u64, SPRITE_ATLAS * 4)?;
+        let sprite_dirty = self.sprites.dirty.take();
+        let composed = t();
+        let scene = compute::Scene {
+            size: [self.w, self.h],
+            clear: frame.clear,
+            instances: &self.insts,
+            batches: &self.ranges,
+            blur: self.blur,
+            images: compute::Images {
+                wallpaper: &self.wall,
+                changed: wall_changed,
+                glyphs: &atlas.pixels,
+                glyph_dirty,
+                sprites: &self.sprites.pixels,
+                sprite_dirty,
+            },
+        };
+        let outcome = dev.compose(self.res_scene, scene)?;
+        if outcome != compute::Outcome::Fallback {
+            self.compute_last = true;
+            self.stats.computed = true;
+            self.stats.instances = self.insts.len();
+            self.stats.captures = self.ranges.iter().filter(|r| r.2 && self.blur).count();
+            if outcome == compute::Outcome::Unchanged {
+                self.stats.unchanged = true;
+                return Ok(());
+            }
+            dev.present(self.res_scene, self.w, self.h)?;
+            let submitted = t();
+            dev.finish()?;
+            let finished = t();
+            self.stats.queue_ms = ((submitted - composed) * 1000.0) as f32;
+            self.stats.finish_ms = ((finished - submitted) * 1000.0) as f32;
+            self.stats.submit_ms = ((finished - composed) * 1000.0) as f32;
+            return Ok(());
+        }
+        // A backend switch invalidates every GL texture. Never mix a newer
+        // cached atlas on the guest with stale texels on the device.
+        let refresh = core::mem::take(&mut self.compute_last);
+        if wall_changed || refresh {
+            dev.upload(self.res_wall, 0, 0, self.w, self.h, 0, self.w * 4)?;
+        }
+        if let Some(d) = if refresh {
+            Some([0, 0, ATLAS_SIZE, ATLAS_SIZE])
+        } else {
+            glyph_dirty
+        } {
+            dev.upload(
+                self.res_atlas,
+                d[0],
+                d[1],
+                d[2] - d[0],
+                d[3] - d[1],
+                (d[1] * ATLAS_SIZE + d[0]) as u64,
+                ATLAS_SIZE,
+            )?;
+        }
+        if let Some(d) = if refresh {
+            Some([0, 0, SPRITE_ATLAS, SPRITE_ATLAS])
+        } else {
+            sprite_dirty
+        } {
+            dev.upload(
+                self.res_sprites,
+                d[0],
+                d[1],
+                d[2] - d[0],
+                d[3] - d[1],
+                ((d[1] * SPRITE_ATLAS + d[0]) * 4) as u64,
+                SPRITE_ATLAS * 4,
+            )?;
         }
 
         let t_encode = t();
         // 4. Четыре угла на примитив; спрайты используют уже сглаженный растр.
         let n = self.insts.len();
         let off = n * QUAD_WORDS;
-        for (inst, quad) in self.insts.iter().zip(self.vbuf[..off].chunks_exact_mut(QUAD_WORDS)) {
+        for (inst, quad) in self
+            .insts
+            .iter()
+            .zip(self.vbuf[..off].chunks_exact_mut(QUAD_WORDS))
+        {
             pack_quad(inst, quad);
         }
         self.stats.instances = n;
@@ -776,6 +900,27 @@ impl GpuRenderer {
         self.stats.submit_ms = ((finished - t_sub) * 1000.0) as f32;
         r
     }
+
+}
+
+fn pack_attributes(inst: &Instance, attributes: &mut [u32]) {
+    let fields = [
+        &inst.rect,
+        &inst.radii,
+        &inst.color0,
+        &inst.color1,
+        &inst.color2,
+        &inst.border,
+        &inst.params,
+        &inst.grad0,
+        &inst.grad1,
+        &inst.clip,
+        &inst.extra,
+        &inst.uv,
+    ];
+    for (slot, value) in attributes.iter_mut().zip(fields.into_iter().flatten()) {
+        *slot = value.to_bits();
+    }
 }
 
 /// Packs one primitive into a slice of exactly [`QUAD_WORDS`] wire words.
@@ -786,13 +931,7 @@ fn pack_quad(inst: &Instance, quad: &mut [u32]) {
     debug_assert_eq!(quad.len(), QUAD_WORDS);
     let (first, rest) = quad.split_at_mut(VERTEX_WORDS);
     let attributes = &mut first[POSITION_WORDS..];
-    let fields = [
-        &inst.rect, &inst.radii, &inst.color0, &inst.color1, &inst.color2, &inst.border,
-        &inst.params, &inst.grad0, &inst.grad1, &inst.clip, &inst.extra, &inst.uv,
-    ];
-    for (slot, value) in attributes.iter_mut().zip(fields.into_iter().flatten()) {
-        *slot = value.to_bits();
-    }
+    pack_attributes(inst,attributes);
     let [x, y, w, h] = inst.rect;
     // Path sprites already bake antialiasing and include a transparent
     // one-pixel border. Expanding their quad sampled unrelated atlas entries.
@@ -986,6 +1125,17 @@ mod tests {
         p.identity+=1;
         let independent=r.preview_sprite(&Instance::default(),&p).unwrap();
         assert_ne!(independent.uv,first.uv);
+    }
+
+    #[test]
+    fn scanout_area_is_bounded_before_resource_creation() {
+        assert_eq!(checked_pixels(4096, 2160), Ok(8_847_360));
+        assert_eq!(checked_pixels(2160, 3840), Ok(8_294_400));
+        for (w, h) in [(0, 0), (u32::MAX, 2), (8193, 1), (1, 8193), (4096, 4096)] {
+            let mut dev = Recorder { next: 0, submits: 0, uploads: 0, words: 0, presents: 0 };
+            assert!(GpuRenderer::create_targets(&mut dev, w, h).is_err());
+            assert_eq!(dev.next, 0);
+        }
     }
 
     #[test]

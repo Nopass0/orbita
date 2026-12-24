@@ -167,6 +167,7 @@ pub struct VirtioGpu {
     pub offered_features: u64,
     accepted: u64,
     timeout: Option<(fn() -> u64, u64)>,
+    compositor: Option<venus::Resident>,
     /// Number of capability sets advertised in the device configuration.
     pub num_capsets: u32,
     next_res: u32,
@@ -203,6 +204,7 @@ impl VirtioGpu {
             offered_features,
             accepted: feats,
             timeout: None,
+            compositor: None,
             num_capsets,
             next_res: 1,
             fence: 1,
@@ -212,7 +214,27 @@ impl VirtioGpu {
         })
     }
 
-    /// Bound synchronous device initialization waits in units of a
+    /// Stop drawing after a control timeout. A fresh device needs fresh rings.
+    pub fn timed_out(&self) -> bool {
+        self.ctrl.timed_out()
+    }
+
+    /// Retire the device and acknowledge that all external backing can be
+    /// released. If reset fails, keep the queues and transfers allocated.
+    /// The caller must then keep its own backing allocations alive too.
+    pub fn shutdown(mut self) -> bool {
+        if !self.timed_out() {
+            let _ = self.release_display();
+        }
+        if self.pci.reset().is_ok() {
+            true
+        } else {
+            core::mem::forget(self);
+            false
+        }
+    }
+
+    /// Bound synchronous and batched control waits in units of a
     /// monotonic clock. A broken renderer must not block desktop startup.
     pub fn set_control_timeout(&mut self, ticks: fn() -> u64, limit: u64) {
         self.timeout = (limit != 0).then_some((ticks, limit));
@@ -238,10 +260,8 @@ impl VirtioGpu {
             &[(resp.as_mut_ptr() as u64, resp.len() as u32)])?;
         self.ctrl.kick();
         if let Err(error) = self.wait_control() {
-            // Without a successful device reset there is no proof that DMA
-            // has stopped. Preserve these buffers instead of freeing them.
-            core::mem::forget(req);
-            core::mem::forget(resp);
+            // Keep all descriptors alive until an acknowledged device reset.
+            self.pending.push((req, resp));
             return Err(error.into());
         }
         Ok(resp)
@@ -289,7 +309,7 @@ impl VirtioGpu {
     /// after completion. Returns a transport or device failure.
     fn drain(&mut self) -> Result<(), GpuError> {
         self.ctrl.kick();
-        self.ctrl.wait_all()?;
+        self.wait_control()?;
         for (_, resp) in self.pending.drain(..) {
             let t = Self::resp_type(&resp);
             if t >= 0x1200 {

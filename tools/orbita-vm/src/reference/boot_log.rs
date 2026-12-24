@@ -6,14 +6,16 @@ use std::io::{self, Read, Seek, SeekFrom};
 const CHUNK: usize = 4096;
 pub(super) const GUI_MARKER: &str = "Orbita OS: gui first frame (software)";
 pub(super) const PHONE_MARKER: &str = "Orbita OS: phone shell ready";
-const _: () = assert!(GUI_MARKER.len() >= PHONE_MARKER.len());
-const OVERLAP: usize = GUI_MARKER.len() - 1;
+pub(super) const VULKAN_MARKER: &str = "Orbita OS: display compositor=Vulkan/Venus scanout=virtio-gpu";
+pub(super) const VIRGL_MARKER: &str = "Orbita OS: display compositor=VirGL scanout=virtio-gpu";
+const GPU_FRAME: &str = "Orbita OS: gui first frame on GPU";
+const OVERLAP: usize = VULKAN_MARKER.len() - 1;
 
 #[derive(Default)]
 pub(super) struct BootLog {
     guest: Guest,
     saw_frame: bool,
-    saw_phone: bool,
+    saw_profile: bool,
     consumed: u64,
     tail: Option<([u8; OVERLAP], usize)>,
 }
@@ -54,12 +56,13 @@ impl BootLog {
             let incoming = (length - self.consumed).min(CHUNK as u64) as usize;
             let end = carried + incoming;
             reader.read_exact(&mut buf[carried..end])?;
-            self.saw_frame |= buf[..end].windows(GUI_MARKER.len())
-                .any(|text| text == GUI_MARKER.as_bytes());
-            if self.guest == Guest::Phone {
-                self.saw_phone |= buf[..end].windows(PHONE_MARKER.len())
-                    .any(|text| text == PHONE_MARKER.as_bytes());
-            }
+            let frame = match self.guest {
+                Guest::Virgl | Guest::Vulkan => GPU_FRAME,
+                _ => GUI_MARKER,
+            };
+            let profile = self.guest.marker();
+            self.saw_frame |= buf[..end].windows(frame.len()).any(|text| text == frame.as_bytes());
+            self.saw_profile |= buf[..end].windows(profile.len()).any(|text| text == profile.as_bytes());
             carried = OVERLAP.min(end);
             buf.copy_within(end - carried..end, 0);
             self.consumed += incoming as u64;
@@ -67,7 +70,7 @@ impl BootLog {
         let mut tail = [0; OVERLAP];
         tail[..carried].copy_from_slice(&buf[..carried]);
         self.tail = Some((tail, carried));
-        Ok(self.saw_frame && (self.guest == Guest::Desktop || self.saw_phone))
+        Ok(self.saw_frame && self.saw_profile)
     }
 }
 
@@ -75,6 +78,17 @@ impl BootLog {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn compute_readback_and_gl_fallback_do_not_count_as_a_vulkan_frame(){
+        let mut data=format!("{GUI_MARKER}\nVenus vkCmdDispatch compose RGBA8 65536/65536 readback=exact\n{VIRGL_MARKER}\n{GPU_FRAME}");
+        let mut scan=BootLog::new(Guest::Vulkan);
+        data.push_str(&VULKAN_MARKER[..16]);
+        assert!(!scan.poll(&mut Cursor::new(data.as_bytes()),data.len()as u64,8192).unwrap());
+        data.push_str(&VULKAN_MARKER[16..]);
+        assert!(scan.poll(&mut Cursor::new(data.as_bytes()),data.len()as u64,8192).unwrap());
+        assert!(!BootLog::new(Guest::Virgl).poll(&mut Cursor::new(GPU_FRAME),GPU_FRAME.len()as u64,8192).unwrap());
+    }
 
     #[test]
     fn recognizes_the_marker_across_reads_and_polls() {

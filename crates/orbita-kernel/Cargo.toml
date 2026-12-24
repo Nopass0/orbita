@@ -8,6 +8,7 @@ authors.workspace = true
 [features]
 server = []
 phone = []
+gpu-reset-smoke = []
 desktop-job-smoke = []
 desktop-calculator-smoke = []
 desktop-about-smoke = []

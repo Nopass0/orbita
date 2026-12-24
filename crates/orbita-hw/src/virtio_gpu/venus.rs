@@ -12,6 +12,11 @@ use super::{
 use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, fence};
 
+mod display;
+pub(crate) use display::Resident;
+use display::Storage;
+pub use display::{Dispatch, DisplayProgram, MAX_SHARED_BYTES, Render, Write, shared_window};
+
 const GET_CAPSET: u32 = 0x109;
 const CREATE_BLOB: u32 = 0x10c;
 const MAP_BLOB: u32 = 0x208;
@@ -44,6 +49,7 @@ enum Op {
     GetBufferMemoryRequirements = 30,
     CreateFence = 35,
     DestroyFence = 36,
+    ResetFences = 37,
     WaitForFences = 39,
     CreateBuffer = 50,
     DestroyBuffer = 51,
@@ -67,7 +73,9 @@ enum Op {
     CmdBindPipeline = 93,
     CmdBindDescriptorSets = 103,
     CmdDispatch = 110,
+    CmdDispatchIndirect = 111,
     CmdPipelineBarrier = 126,
+    CmdPushConstants = 132,
     EnumerateInstanceVersion = 137,
     GetDeviceQueue2 = 155,
 }
@@ -206,6 +214,8 @@ struct Session<'a> {
     blob: u32,
     start: u64,
     shader: &'static [u8],
+    storage: Storage,
+    display: Option<DisplayProgram>,
 }
 
 fn properties(reply: &[u32], loader: u32) -> Result<Report, Error> {
@@ -253,6 +263,10 @@ fn graphics_queue(reply: &[u32]) -> Result<u32, Error> {
 
 impl Session<'_> {
     fn call(&mut self, cmd: &Cmd, count: usize) -> Result<Vec<u32>, Error> {
+        self.synchronized(cmd, count, 0)
+    }
+
+    fn synchronized(&mut self, cmd: &Cmd, count: usize, ring: u8) -> Result<Vec<u32>, Error> {
         if count == 0 || count > (REPLY_BYTES / 4) as usize {
             return Err(Error::Protocol);
         }
@@ -265,7 +279,7 @@ impl Session<'_> {
             unsafe { core::ptr::write_volatile(page.add(i), u32::MAX) };
         }
         fence(Ordering::SeqCst);
-        self.gpu.venus_command(&words)?;
+        self.gpu.venus_fence(&words, ring)?;
         fence(Ordering::SeqCst);
         let mut reply = Vec::with_capacity(count);
         for i in 0..count {
@@ -307,7 +321,7 @@ impl Session<'_> {
             INSTANCE,
         )?;
         let result = self.adapter(loader);
-        if !result.as_ref().is_err_and(|e| e.lost_queue()) {
+        if self.gpu.compositor.is_none() && !result.as_ref().is_err_and(|e| e.lost_queue()) {
             self.call(Cmd::new(Op::DestroyInstance).wide(INSTANCE).wide(0), 1)?;
         }
         result
@@ -364,7 +378,7 @@ impl Session<'_> {
             DEVICE,
         )?;
         let result = self.device(report);
-        if !result.as_ref().is_err_and(|e| e.lost_queue()) {
+        if self.gpu.compositor.is_none() && !result.as_ref().is_err_and(|e| e.lost_queue()) {
             self.call(Cmd::new(Op::DestroyDevice).wide(DEVICE).wide(0), 1)?;
         }
         result
@@ -436,7 +450,7 @@ impl Session<'_> {
             let (ty, bytes) = if i == 3 {
                 (UNIFORM, 32)
             } else {
-                (STORAGE, PLANE)
+                (STORAGE, self.storage.size(i as usize))
             };
             layout.words(&[i, ty, 1, COMPUTE]).wide(0);
             writes
@@ -446,7 +460,7 @@ impl Session<'_> {
                 .wide(0)
                 .wide(1)
                 .wide(BUFFER)
-                .wide(i * PLANE)
+                .wide(self.storage.offset(i as usize))
                 .wide(bytes)
                 .wide(0);
         }
@@ -475,11 +489,21 @@ impl Session<'_> {
             &[1, 0, SET, 0],
         )?;
         self.call(writes.words(&[0, 0, 0]), 1)?;
+        self.create(
+            Cmd::new(Op::CreatePipelineLayout)
+                .wide(DEVICE)
+                .wide(1)
+                .info(30)
+                .words(&[0, 1])
+                .wide(1)
+                .wide(SET_LAYOUT)
+                .words(&[1, 1, 0, COMPUTE, 0, 4]),
+            LAYOUT,
+        )?;
         Ok(())
     }
 
     fn pipeline(&mut self) -> Result<(), Error> {
-        self.bindings()?;
         let mut shader = Cmd::new(Op::CreateShaderModule);
         let size = self.shader.len() as u32;
         shader
@@ -495,17 +519,6 @@ impl Session<'_> {
                 .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
         );
         self.create(&mut shader, SHADER)?;
-        self.create(
-            Cmd::new(Op::CreatePipelineLayout)
-                .wide(DEVICE)
-                .wide(1)
-                .info(30)
-                .words(&[0, 1])
-                .wide(1)
-                .wide(SET_LAYOUT)
-                .words(&[0, 0, 0]),
-            LAYOUT,
-        )?;
         self.success(
             Cmd::new(Op::CreateComputePipelines)
                 .wide(DEVICE)
@@ -577,19 +590,21 @@ impl Session<'_> {
     fn validate_shader(&mut self) -> Result<(), Error> {
         let ptr = (self.start + REPLY_BYTES as u64) as *mut u32;
         let pixels = PIXELS as usize;
+        let offset = |plane| self.storage.offset(plane) as usize / 4;
+        let (source, result, params) = (offset(1), offset(2), offset(3));
         for i in 0..pixels {
-            // SAFETY: the exclusive coherent buffer contains three equally
-            // sized planes and a separate 4 KiB page for the uniform.
+            // SAFETY: the exclusive coherent buffer contains three bounded
+            // planes and a separate 4 KiB page for the uniform.
             unsafe {
                 core::ptr::write_volatile(ptr.add(i), (i as u32 >> 8) << 24 | 0xff0000);
-                core::ptr::write_volatile(ptr.add(pixels + i), (i as u32) << 24 | 0xff);
-                core::ptr::write_volatile(ptr.add(2 * pixels + i), 0x61234789);
+                core::ptr::write_volatile(ptr.add(source + i), (i as u32) << 24 | 0xff);
+                core::ptr::write_volatile(ptr.add(result + i), 0x61234789);
             }
         }
         let uniform = [256, 256, 0, 0, 256, 256, 0, 0];
         for (i, word) in uniform.into_iter().enumerate() {
             // SAFETY: this writes 32 bytes of the uniform page.
-            unsafe { core::ptr::write_volatile(ptr.add(3 * pixels + i), word) };
+            unsafe { core::ptr::write_volatile(ptr.add(params + i), word) };
         }
         fence(Ordering::SeqCst);
         self.dispatch(32, 32)?;
@@ -597,7 +612,7 @@ impl Session<'_> {
         for i in 0..pixels {
             // SAFETY: the output is host coherent and both the visibility
             // barrier and the queue fence completed.
-            let actual = unsafe { core::ptr::read_volatile(ptr.add(2 * pixels + i)) };
+            let actual = unsafe { core::ptr::read_volatile(ptr.add(result + i)) };
             if actual != reference(i as u32) {
                 return Err(Error::Readback(i as u32, actual));
             }
@@ -607,6 +622,19 @@ impl Session<'_> {
 }
 
 const WINDOW_BYTES: u64 = REPLY_BYTES as u64 + STORAGE_BYTES as u64;
+
+fn submission(fence: u32) -> Cmd {
+    let mut cmd = Cmd::new(Op::QueueSubmit);
+    cmd.wide(QUEUE)
+        .words(&[1])
+        .wide(1)
+        .info(4)
+        .words(&[0, 0, 0, 0, 0, 1, 1, 0])
+        .wide(CB)
+        .words(&[0, 0, 0])
+        .wide(fence);
+    cmd
+}
 
 fn coherent_type(reply: &[u32], allowed: u32) -> Result<u32, Error> {
     let &[8, 1, 0, n, 32, 0, ref types @ ..] = reply else {
@@ -624,7 +652,7 @@ fn coherent_type(reply: &[u32], allowed: u32) -> Result<u32, Error> {
 
 impl Session<'_> {
     fn buffer(&mut self) -> Result<(), Error> {
-        // TRANSFER_DST | STORAGE_BUFFER | UNIFORM_BUFFER. Concurrent sharing
+        // INDIRECT_BUFFER | TRANSFER_DST | STORAGE_BUFFER | UNIFORM_BUFFER. Concurrent sharing
         // is unnecessary as all work belongs to one graphics queue.
         self.create(
             Cmd::new(Op::CreateBuffer)
@@ -632,8 +660,8 @@ impl Session<'_> {
                 .wide(1)
                 .info(12)
                 .words(&[0])
-                .wide(STORAGE_BYTES)
-                .words(&[0x32, 0, 0, 0, 0]),
+                .wide(self.storage.bytes())
+                .words(&[0x132, 0, 0, 0, 0]),
             BUFFER,
         )?;
         let req = self.call(
@@ -646,7 +674,7 @@ impl Session<'_> {
         let &[30, 1, 0, size, 0, align, 0, bits] = req.as_slice() else {
             return Err(Error::Protocol);
         };
-        if size != STORAGE_BYTES || !align.is_power_of_two() {
+        if size != self.storage.bytes() || !align.is_power_of_two() {
             return Err(Error::Unsupported);
         }
         let props = self.call(
@@ -711,35 +739,42 @@ impl Session<'_> {
 
     fn submit(&mut self) -> Result<(), Error> {
         self.success(Cmd::new(Op::EndCommandBuffer).wide(CB), &[])?;
-        self.success(
-            Cmd::new(Op::QueueSubmit)
-                .wide(QUEUE)
-                .words(&[1])
-                .wide(1)
-                .info(4)
-                .words(&[0, 0, 0, 0, 0, 1, 1, 0])
-                .wide(CB)
-                .words(&[0, 0, 0])
-                .wide(FENCE),
-            &[],
-        )?;
+        self.execute(false)
+    }
+
+    fn execute(&mut self, cold: bool) -> Result<(), Error> {
+        self.success(&submission(FENCE), &[])?;
         // Venus forbids vkQueueWaitIdle. Bound the Vulkan wait separately
         // from the transport timeout and the command-consumption fence.
-        self.success(
-            Cmd::new(Op::WaitForFences)
-                .wide(DEVICE)
-                .words(&[1])
-                .wide(1)
-                .wide(FENCE)
-                .words(&[1])
-                .wide(1_000_000_000),
-            &[],
-        )
+        // Some renderers JIT the desktop shader on first submission. Wait in
+        // bounded intervals for that one fence, never resubmit the same work.
+        let mut wait = Cmd::new(Op::WaitForFences);
+        wait.wide(DEVICE)
+            .words(&[1])
+            .wide(1)
+            .wide(FENCE)
+            .words(&[1])
+            .wide(500_000_000);
+        for _ in 0..if cold { 12 } else { 2 } {
+            match self.success(&wait, &[]) {
+                Err(Error::Vulkan(2)) => continue,
+                result => return result,
+            }
+        }
+        Err(Error::Vulkan(2))
     }
 
     fn destroy(&mut self, op: Op, id: u32) -> Result<(), Error> {
         self.call(Cmd::new(op).wide(DEVICE).wide(id).wide(0), 1)?;
         Ok(())
+    }
+
+    fn release_layout(&mut self) -> Result<(), Error> {
+        self.destroy(Op::DestroyCommandPool, POOL)?;
+        self.destroy(Op::DestroyPipelineLayout, LAYOUT)?;
+        self.destroy(Op::DestroyDescriptorPool, DESCRIPTORS)?;
+        self.destroy(Op::DestroyDescriptorSetLayout, SET_LAYOUT)?;
+        self.destroy(Op::DestroyFence, FENCE)
     }
 
     fn verify_composition(&mut self, family: u32) -> Result<(), Error> {
@@ -749,7 +784,16 @@ impl Session<'_> {
         self.gpu.expect_ok(request(
             CREATE_BLOB,
             CTX,
-            &[res, HOST_3D, MAPPABLE, 0, MEMORY, 0, STORAGE_BYTES, 0],
+            &[
+                res,
+                HOST_3D,
+                MAPPABLE,
+                0,
+                MEMORY,
+                0,
+                self.storage.bytes(),
+                0,
+            ],
         ))?;
         let mut mapped = false;
         let result = (|| {
@@ -761,17 +805,25 @@ impl Session<'_> {
             }
             mapped = true;
             self.control(family)?;
+            self.bindings()?;
             self.pipeline()?;
             self.validate_shader()?;
             self.destroy(Op::DestroyPipeline, PIPELINE)?;
-            self.destroy(Op::DestroyPipelineLayout, LAYOUT)?;
-            self.destroy(Op::DestroyDescriptorPool, DESCRIPTORS)?;
-            self.destroy(Op::DestroyDescriptorSetLayout, SET_LAYOUT)?;
-            self.destroy(Op::DestroyCommandPool, POOL)?;
-            self.destroy(Op::DestroyFence, FENCE)?;
-            Ok(())
+            if let Some(display) = self.display {
+                self.shader = display.shader;
+                self.pipeline()?;
+                self.gpu.compositor = Some(Resident {
+                    start: self.start,
+                    blob: self.blob,
+                    memory_blob: res,
+                    storage: self.storage,
+                    recorded: Vec::new(),
+                });
+                return Ok(());
+            }
+            self.release_layout()
         })();
-        if result.is_err_and(Error::lost_queue) {
+        if self.gpu.compositor.is_some() || result.is_err_and(Error::lost_queue) {
             return result;
         }
         if mapped {
@@ -788,22 +840,27 @@ impl Session<'_> {
 
 impl VirtioGpu {
     /// Create and validate a device and graphics queue in a separate Venus context,
-    /// then release its reply page. The display context remains independent.
+    /// optionally retaining the device for the desktop after exact validation.
     ///
     /// # Safety
-    /// The shader must be the trusted SDK compositor compiled by the build.
+    /// Only trusted shaders compiled by the kernel build may be supplied.
     /// The caller must have exclusive device access. Its page verifier must
     /// accept only writable, identity-mapped PCI memory in the active kernel
-    /// address space. The range must remain mapped until this call returns.
+    /// address space. With a display program the mapping must remain valid
+    /// for the lifetime of the adapter, otherwise until the query returns.
     pub unsafe fn query_venus(
         &mut self,
         size: u32,
         shader: &'static [u8],
-        mapped: impl FnOnce(u64, u64) -> bool,
+        display: Option<DisplayProgram>,
+        mapped: impl Fn(u64, u64) -> bool,
     ) -> Result<Report, Error> {
-        if !(20..=64 * 1024).contains(&shader.len())
-            || shader.len() % 4 != 0
-            || !shader.starts_with(&0x07230203u32.to_le_bytes())
+        let valid = |s: &[u8]| {
+            (20..=64 * 1024).contains(&s.len())
+                && s.len() % 4 == 0
+                && s.starts_with(&0x07230203u32.to_le_bytes())
+        };
+        if self.compositor.is_some() || !valid(shader) || display.is_some_and(|p| !valid(p.shader))
         {
             return Err(Error::Unsupported);
         }
@@ -819,6 +876,19 @@ impl VirtioGpu {
         {
             return Err(Error::Aperture);
         }
+        let mut storage = Storage::SMALL;
+        let display = if let Some(program) = display {
+            let large = Storage::display(program.sizes)?;
+            let bytes = u64::from(large.bytes()) + u64::from(REPLY_BYTES);
+            if bytes <= region.size && mapped(region.start, bytes) {
+                storage = large;
+                Some(program)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let response = self.call(
             request(GET_CAPSET, 0, &[VIRTIO_GPU_CAPSET_VENUS, 0]),
             24 + size as usize,
@@ -849,10 +919,12 @@ impl VirtioGpu {
                 blob: res,
                 start: region.start,
                 shader,
+                storage,
+                display,
             }
             .probe()
         })();
-        if result.as_ref().is_err_and(|e| e.lost_queue()) {
+        if self.compositor.is_some() || result.as_ref().is_err_and(|e| e.lost_queue()) {
             return result;
         }
         if mapped_page {
@@ -866,6 +938,10 @@ impl VirtioGpu {
     }
 
     fn venus_command(&mut self, words: &[u32]) -> Result<(), Error> {
+        self.venus_fence(words, 0)
+    }
+
+    fn venus_fence(&mut self, words: &[u32], ring: u8) -> Result<(), Error> {
         let mut req = Vec::with_capacity(32 + words.len() * 4);
         let id = self.fence;
         self.fence += 1;
@@ -878,6 +954,7 @@ impl VirtioGpu {
             id,
             CTX,
         );
+        req[20] = ring;
         put(&mut req, &[(words.len() * 4) as u32, 0]);
         put(&mut req, words);
         let response = self.call(req, 24)?;
@@ -938,12 +1015,12 @@ mod tests {
             .info(12)
             .words(&[0])
             .wide(4096)
-            .words(&[0x32, 0, 0, 0, 0])
+            .words(&[0x132, 0, 0, 0, 0])
             .object(5);
         assert_eq!(
             buf.0,
             [
-                50, 1, 3, 0, 1, 0, 12, 0, 0, 0, 4096, 0, 0x32, 0, 0, 0, 0, 0, 0, 1, 0, 5, 0
+                50, 1, 3, 0, 1, 0, 12, 0, 0, 0, 4096, 0, 0x132, 0, 0, 0, 0, 0, 0, 1, 0, 5, 0
             ]
         );
     }

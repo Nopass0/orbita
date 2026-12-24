@@ -20,6 +20,9 @@
 
 extern crate alloc;
 
+mod vulkan;
+use vulkan::Renderer;
+
 #[cfg(feature = "screenshot-preview")]
 mod screenshot_preview;
 #[cfg(feature = "screenshot-notice-open-pilot")]
@@ -81,7 +84,8 @@ struct KernelPort {
     runtime: ShellRuntime,
     info: SysInfo,
     // Only the render loop can publish a successfully initialized backend.
-    virgl_active: Rc<Cell<bool>>,
+    active_renderer: Rc<Cell<Renderer>>,
+    vulkan_adapter: Option<String>,
 }
 
 struct Collect {
@@ -105,7 +109,13 @@ impl ShellOutput for Collect {
 impl SystemPort for KernelPort {
     fn info(&self) -> SysInfo {
         let mut info = self.info.clone();
-        if self.virgl_active.get() {
+        if self.active_renderer.get() == Renderer::Vulkan {
+            info.gpu = self
+                .vulkan_adapter
+                .clone()
+                .unwrap_or_else(|| String::from("virtio-gpu"));
+            info.renderer = String::from("Vulkan · Venus");
+        } else if self.active_renderer.get() == Renderer::Virgl {
             info.gpu = String::from("virtio-gpu (виртуальный адаптер)");
             info.renderer = String::from("GPU · virgl · OpenGL хоста");
         }
@@ -548,6 +558,7 @@ fn calibrate_tsc() -> f64 {
 
 /// Адаптер драйвера virtio-gpu к трейту рендерера.
 struct VirglDevice {
+    compositor: vulkan::Compositor,
     gpu: VirtioGpu,
     ctx: u32,
     frames_since_sync: u8,
@@ -561,13 +572,22 @@ fn err<E: core::fmt::Debug>(e: E) -> String {
 }
 
 impl GpuDevice for VirglDevice {
+    fn compose(
+        &mut self,
+        target: u32,
+        scene: orbita_virgl::renderer::compute::Scene<'_>,
+    ) -> Result<orbita_virgl::renderer::compute::Outcome, String> {
+        self.compute(target, scene)
+    }
     fn create_resource(&mut self, d: ResourceDesc) -> Result<u32, String> {
         self.gpu
             .resource_create_3d(self.ctx, Resource3d { target: d.target, format: d.format, bind: d.bind, width: d.width, height: d.height })
             .map_err(err)
     }
     fn destroy_resource(&mut self, res: u32) -> Result<(), String> {
-        self.gpu.resource_unref(res).map_err(err)
+        let result = self.gpu.resource_unref(res);
+        self.compositor.released(res, result.is_ok());
+        result.map_err(err)
     }
     fn attach_backing(&mut self, res: u32, addr: u64, len: u32) -> Result<(), String> {
         self.gpu.attach_backing(res, addr, len).map_err(err)
@@ -630,6 +650,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
     let hz = f64::from_bits(TSC_HZ.load(core::sync::atomic::Ordering::Relaxed));
     gpu.set_control_timeout(rdtsc, (hz * 3.0) as u64);
     println!("Orbita OS: {}", gpu.describe());
+    let mut compositor = vulkan::Compositor::default();
     let mut venus = None;
     let mut inspected = 0;
     if gpu.virgl {
@@ -649,7 +670,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
                     println!("Orbita OS: virtio-gpu capset query stopped: {e:?}");
                     // A transport timeout can leave outstanding queue ownership.
                     // Do not submit a subsequent context command through it.
-                    core::mem::forget(gpu);
+                    gpu.shutdown();
                     return None;
                 }
             }
@@ -665,7 +686,18 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
         // SAFETY: this is the sole owner during initialization, before
         // creation of the display context or any user-mode GPU client.
         const COMPOSE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/compose.spv"));
-        match unsafe { gpu.query_venus(size, COMPOSE, crate::paging_setup::mapped_device_pages) } {
+        let display = orbita_hw::virtio_gpu::venus::DisplayProgram {
+            shader: include_bytes!(concat!(env!("OUT_DIR"), "/desktop.spv")),
+            sizes: orbita_virgl::renderer::compute::SIZES,
+        };
+        match unsafe {
+            gpu.query_venus(
+                size,
+                COMPOSE,
+                Some(display),
+                crate::paging_setup::mapped_device_pages,
+            )
+        } {
             Ok(report) => {
                 let v = report.loader;
                 println!(
@@ -687,11 +719,20 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
                     report.name
                 );
                 println!("Orbita OS: Venus vkCmdDispatch compose RGBA8 65536/65536 readback=exact");
+                println!(
+                    "Orbita OS: Venus display pipeline ready={}",
+                    gpu.has_venus_display()
+                );
+                compositor.adapter = Some(format!(
+                    "{} · {}",
+                    if report.kind == 4 { "CPU" } else { "GPU" },
+                    report.name
+                ));
             }
             Err(error) => {
                 println!("Orbita OS: Venus query unavailable: {error:?}");
                 if error.lost_queue() {
-                    core::mem::forget(gpu);
+                    gpu.shutdown();
                     return None;
                 }
             }
@@ -699,7 +740,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
     }
     if !gpu.virgl {
         println!("Orbita OS: 2D-only virtio-gpu; using GOP");
-        core::mem::forget(gpu);
+        gpu.shutdown();
         return None;
     }
     let (w, h) = gpu
@@ -710,12 +751,13 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
     println!("Orbita OS: virgl display {}x{}", w, h);
     if let Err(e) = gpu.ctx_create(1, "orbita-ui") {
         println!("Orbita OS: virgl ctx_create failed: {e:?}");
-        core::mem::forget(gpu);
+        gpu.shutdown();
         return None;
     }
     println!("Orbita OS: virgl context ready");
     Some((
         VirglDevice {
+            compositor,
             gpu,
             ctx: 1,
             frames_since_sync: 0,
@@ -727,6 +769,7 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
         h,
     ))
 }
+
 
 // ------------------------------------------------------------------ клавиатура
 
@@ -907,7 +950,8 @@ pub(crate) fn run(
     } else { (0,0) };
     let virgl = if cfg!(feature = "phone") { None } else { init_virgl(pci) };
     let virgl_size = virgl.as_ref().map(|(_, w, h)| (*w, *h));
-    let virgl_active = Rc::new(Cell::new(false));
+    let active_renderer = Rc::new(Cell::new(Renderer::Firmware));
+    let vulkan_adapter = virgl.as_ref().and_then(|(dev, _, _)| dev.compositor.adapter.clone());
     let info = SysInfo {
         os: String::from("Orbita OS 0.1.0"),
         machine: String::from("x86_64 UEFI"),
@@ -917,7 +961,7 @@ pub(crate) fn run(
         renderer: String::from("программный (CPU)"),
         hostname: String::from("orbita"),
     };
-    let port = KernelPort { k, clock: Default::default(), runtime: ShellRuntime::new(), info, virgl_active: virgl_active.clone() };
+    let port = KernelPort { k, clock: Default::default(), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
     unsafe {
         seed_home(&mut *k.fs);
         let env = &mut *k.env;
@@ -989,12 +1033,16 @@ pub(crate) fn run(
         Some((mut dev, w, h)) => match GpuRenderer::new(&mut dev, w, h, &desktop.ui.p.fonts.atlas) {
             Ok(mut r) => {
                 r.clock = Some(now_s);
-                println!("Orbita OS: gui renderer = virgl GPU {}x{}", w, h);
+                if dev.gpu.has_venus_display() {
+                    println!("Orbita OS: Vulkan/Venus compositor initialized {}x{}", w, h);
+                } else {
+                    println!("Orbita OS: gui renderer = virgl GPU {}x{}", w, h);
+                }
                 Some((dev, r))
             }
             Err(e) => {
                 println!("Orbita OS: virgl renderer init failed: {e} — программный режим");
-                core::mem::forget(dev);
+                dev.gpu.shutdown();
                 None
             }
         },
@@ -1078,7 +1126,35 @@ pub(crate) fn run(
         println!("Orbita OS: native images smoke {:?}", result.lines);
     }
 
+    let mut retire_gpu = false;
     loop {
+        if gpu.as_ref().is_some_and(|(dev, _)| retire_gpu || dev.gpu.timed_out()) {
+            // A timed out control ring must never receive another submission.
+            // Keep the original atlas for any outstanding host read if reset
+            // was not acknowledged. Software rendering then owns a fresh copy.
+            let (dev, renderer) = gpu.take().unwrap();
+            let reset = dev.gpu.shutdown();
+            if !reset {
+                core::mem::forget((dev.compositor, renderer));
+                let atlas = &mut desktop.ui.p.fonts.atlas.pixels;
+                let replacement = atlas.clone();
+                core::mem::forget(core::mem::replace(atlas, replacement));
+            } else {
+                drop((dev.compositor, renderer));
+            }
+            active_renderer.set(Renderer::Firmware);
+            (width, height) = (framebuffer.width() as u32, framebuffer.height() as u32);
+            soft = SoftRenderer::new(width, height);
+            back = vec![0; width as usize * height as usize];
+            pipeline = raster::Pipeline::start(&mut soft, &mut back, width);
+            logged_first = false;
+            pointer = None;
+            #[cfg(all(feature = "screenshot-notice-save-pilot", not(feature = "live-usb")))]
+            desktop.enable_screenshot_notice_save(true);
+            #[cfg(feature = "screenshot-notice-open-pilot")]
+            desktop.enable_screenshot_notice_open(true);
+            println!("Orbita OS: gpu retired reset={reset} fallback=GOP {width}x{height}");
+        }
         if logged_first { playback.poll(&mut desktop, (now() * 1000.) as u64); }
         if let Some((updated, elapsed)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
             if !logged_first {
@@ -1144,11 +1220,18 @@ pub(crate) fn run(
                                 width = w;
                                 height = h;
                             }
-                            Err(e) => println!("Orbita OS: resize failed: {e}"),
+                            Err(e) => {
+                                println!("Orbita OS: resize failed: {e}");
+                                retire_gpu = true;
+                                continue;
+                            }
                         }
                     }
                 }
             }
+        }
+        if gpu.as_ref().is_some_and(|(dev, _)| dev.gpu.timed_out()) {
+            continue;
         }
         let scale = ui_scale(width, height);
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
@@ -1290,14 +1373,19 @@ pub(crate) fn run(
                 let frame: *const orbita_ui::gfx::Frame = desktop.ui.p.frame();
                 // SAFETY: кадр не меняется до следующего Desktop::frame.
                 let updated = match r.render(dev, unsafe { &*frame }, &mut desktop.ui.p.fonts.atlas) {
-                    Ok(()) => true,
+                    Ok(()) => !r.stats.unchanged,
                     Err(e) => {
                         println!("Orbita OS: gpu frame error: {e}");
+                        retire_gpu = true;
                         false
                     }
                 };
+                if updated {
+                    active_renderer.set(if r.stats.computed { Renderer::Vulkan } else { Renderer::Virgl });
+                }
                 if !logged_first && updated {
-                    virgl_active.set(true);
+                    println!("Orbita OS: display compositor={} scanout=virtio-gpu",
+                        if r.stats.computed { "Vulkan/Venus" } else { "VirGL" });
                     logged_first = true;
                     println!("Orbita OS: gui first frame on GPU, instances={} captures={} baked={} wall={:.0}ms bake={:.0}ms submit={:.0}ms", r.stats.instances, r.stats.captures, r.stats.baked, r.stats.wall_ms, r.stats.bake_ms, r.stats.submit_ms);
                 }
@@ -1368,11 +1456,21 @@ pub(crate) fn run(
                 fps, cpu_ms, gpu_ms
             );
             if let Some((dev, r)) = gpu.as_mut() {
+                #[cfg(feature = "gpu-reset-smoke")]
+                if logged_first {
+                    println!("Orbita OS: requesting test GPU retirement");
+                    retire_gpu = true;
+                }
                 let q = dev.gpu.take_queue_stats();
                 let uploads = core::mem::take(&mut dev.upload_drains);
                 let throttles = core::mem::take(&mut dev.throttle_drains);
+                let [drawn, skipped, pixels, uploaded] = dev.compositor.take_counters();
+                if drawn != 0 || skipped != 0 {
+                    println!("Orbita OS: Venus frames={drawn} unchanged={skipped} readback_pixels={pixels} texture_bytes={uploaded}");
+                }
+                let engine = if r.stats.computed { "venus" } else { "virgl" };
                 println!(
-                    "Orbita OS: virgl queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={}",
+                    "Orbita OS: {engine} queue guest_encode_ms={:.2} guest_submit_ms={:.2} guest_finish_ms={:.2} instances={} captures={} cmds={} kicks={} frame_drains={} upload_finish={} throttle_finish={} pressure_drains={} sync_drains={}",
                     r.stats.encode_ms, r.stats.queue_ms, r.stats.finish_ms, r.stats.instances, r.stats.captures,
                     q.queued, q.kicks, q.frame_drains, uploads, throttles, q.pressure_drains, q.sync_drains,
                 );

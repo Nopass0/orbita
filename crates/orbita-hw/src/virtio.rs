@@ -128,6 +128,17 @@ impl VirtioPci {
     /// Принимает: PCI-устройство (modern virtio).
     /// Возвращает: транспорт или [`VirtioError::NoCapability`].
     pub fn probe(dev: &PciDevice) -> Result<VirtioPci, VirtioError> {
+        let regions = Self::regions(dev)?;
+        enable_bus_master(dev.address);
+        Ok(regions)
+    }
+
+    /// Inspect shared memory without enabling DMA or touching device registers.
+    pub(crate) fn shared_region(dev: &PciDevice) -> Option<SharedRegion> {
+        Self::regions(dev).ok()?.shared
+    }
+
+    fn regions(dev: &PciDevice) -> Result<VirtioPci, VirtioError> {
         let a = dev.address;
         let mut common = None;
         let mut notify = None;
@@ -190,7 +201,6 @@ impl VirtioPci {
         let (Some(common), Some(notify), Some(isr)) = (common, notify, isr) else {
             return Err(VirtioError::NoCapability);
         };
-        enable_bus_master(a);
         Ok(VirtioPci {
             address: a,
             common,
@@ -226,6 +236,20 @@ impl VirtioPci {
         self.w32(off + 4, (v >> 32) as u32);
     }
 
+    /// A zero readback is the device acknowledgement that DMA has stopped.
+    pub(crate) fn reset(&mut self) -> Result<(), VirtioError> {
+        self.w8(C_STATUS, 0);
+        let mut spins = 0;
+        while self.r8(C_STATUS) != 0 && spins < 1_000_000 {
+            spins += 1;
+            for _ in 0..200 {
+                core::hint::spin_loop(); // не душим QEMU опросом MMIO
+            }
+        }
+        if self.r8(C_STATUS) != 0 { return Err(VirtioError::Timeout); }
+        Ok(())
+    }
+
     /// Сбрасывает устройство и согласует фичи.
     ///
     /// Принимает: желаемые фичи (`VIRTIO_F_VERSION_1` добавляется сам).
@@ -237,15 +261,7 @@ impl VirtioPci {
     /// Performs the same negotiation as [Self::negotiate], returning the
     /// offered and accepted feature words separately for device diagnostics.
     pub(crate) fn negotiate_with_offer(&mut self, wanted: u64) -> Result<(u64, u64), VirtioError> {
-        self.w8(C_STATUS, 0);
-        let mut spins = 0;
-        while self.r8(C_STATUS) != 0 && spins < 1_000_000 {
-            spins += 1;
-            for _ in 0..200 {
-                core::hint::spin_loop(); // не душим QEMU опросом MMIO
-            }
-        }
-        if self.r8(C_STATUS) != 0 { return Err(VirtioError::Timeout); }
+        self.reset()?;
         self.w8(C_STATUS, STATUS_ACKNOWLEDGE);
         self.w8(C_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
         self.w32(C_DFSELECT, 0);
@@ -373,6 +389,7 @@ pub struct Virtqueue {
     avail_idx: u16,
     notify: *mut u16,
     in_flight: usize,
+    timed_out: bool,
 }
 
 unsafe impl Send for Virtqueue {}
@@ -402,6 +419,7 @@ impl Virtqueue {
             avail_idx: 0,
             notify: core::ptr::null_mut(),
             in_flight: 0,
+            timed_out: false,
         }
     }
 
@@ -436,6 +454,7 @@ impl Virtqueue {
     ///
     /// Буферы должны жить до [`Virtqueue::wait_all`]/[`Virtqueue::collect`].
     pub fn push(&mut self, out: &[(u64, u32)], inp: &[(u64, u32)]) -> Result<u16, VirtioError> {
+        if self.timed_out { return Err(VirtioError::Timeout); }
         let n = out.len() + inp.len();
         if n == 0 || self.free.len() < n {
             return Err(VirtioError::QueueFull);
@@ -470,7 +489,7 @@ impl Virtqueue {
     /// «Звонок» устройству: в очереди есть новые цепочки.
     pub fn kick(&self) {
         fence(Ordering::SeqCst);
-        if !self.notify.is_null() {
+        if !self.timed_out && !self.notify.is_null() {
             unsafe { write_volatile(self.notify, self.index) };
         }
     }
@@ -533,13 +552,20 @@ impl Virtqueue {
         self.wait_while(|| true)
     }
 
+    /// A timed-out ring cannot be reused, even after a late completion.
+    pub(crate) fn timed_out(&self) -> bool {
+        self.timed_out
+    }
+
     /// Timeout does not return descriptor ownership to the driver.
     pub(crate) fn wait_while(&mut self, mut waiting: impl FnMut() -> bool) -> Result<(), VirtioError> {
+        if self.timed_out { return Err(VirtioError::Timeout); }
         let mut spins: u64 = 0;
         while self.in_flight > 0 {
             if self.collect() == 0 {
                 spins += 1;
                 if spins > 4_000_000_000 || (spins & 1023 == 0 && !waiting()) {
+                    self.timed_out = true;
                     return Err(VirtioError::Timeout);
                 }
                 core::hint::spin_loop();
@@ -620,4 +646,30 @@ fn wait_deadline_keeps_descriptor_ownership_with_device() {
     assert_eq!(checks, 1);
     assert_eq!(queue.in_flight(), 1);
     assert_eq!(queue.free_count(), 2);
+    assert!(queue.timed_out());
+    assert_eq!(queue.wait_all(), Err(VirtioError::Timeout));
+    let mut doorbell = 0xbeef;
+    queue.notify = &mut doorbell;
+    queue.kick();
+    assert_eq!(doorbell, 0xbeef);
+    assert_eq!(queue.push(&[(100, 32)], &[]), Err(VirtioError::Timeout));
+    assert_eq!(queue.free_count(), 2);
+}
+
+#[test]
+fn device_reset_requires_status_zero_before_releasing_storage() {
+    let mut registers = [0xffu8; 64];
+    let mut pci = VirtioPci {
+        address: PciAddress { segment: 0, bus: 0, device: 0, function: 0 },
+        common: registers.as_mut_ptr(),
+        notify: core::ptr::null_mut(),
+        notify_mult: 0,
+        isr: core::ptr::null_mut(),
+        device: core::ptr::null_mut(),
+        device_len: 0,
+        shared: None,
+    };
+    pci.reset().unwrap();
+    assert_eq!(registers[C_STATUS], 0);
+    assert_eq!(registers.iter().filter(|v| **v != 0xff).count(), 1);
 }
