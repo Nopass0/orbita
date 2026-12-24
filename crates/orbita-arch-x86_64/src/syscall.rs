@@ -12,8 +12,8 @@
 //!   `CS=0x2B`, `SS=0x23` (matches [`crate::gdt`]).
 //! * FMASK clears IF for the whole kernel side of the gate.
 //!
-//! The gate installs a dedicated kernel stack (TSS.rsp0 points at the
-//! same buffer, so interrupts from ring 3 land on a valid stack).
+//! The gate uses a dedicated kernel stack. Interrupts arriving in ring 3
+//! use the separate TSS.rsp0 stack installed by `gdt`.
 //! Ring-3 termination: the dispatcher calls [`finish_ring3`] on the EXIT
 //! syscall; the asm epilogue then unwinds to the kernel context saved by
 //! [`enter_ring3`] instead of executing `sysret` (the exit code travels
@@ -33,6 +33,10 @@ const MSR_EFER: u32 = 0xC000_0080;
 const EFER_SCE: u64 = 1;
 /// Flags cleared on syscall entry: IF + the always-1 bit.
 const SYSCALL_FLAG_MASK: u64 = 0x202;
+
+/// Socket syscalls can drive the NIC, protocol stack and local services
+/// synchronously. Reserve the same aligned budget at every nesting level.
+pub const KERNEL_STACK_BYTES: usize = 64 * 1024;
 
 /// Complete ring-3 state used by the cooperative process scheduler.
 ///
@@ -110,7 +114,7 @@ global_asm!(
     .section .bss
     .align 16
 orbita_syscall_kernel_stack:
-    .zero 16384
+    .zero {stack_bytes}
 orbita_syscall_kernel_stack_end:
     .align 8
     .global orbita_syscall_user_rsp
@@ -402,6 +406,7 @@ orbita_ring3_context_halt:
     hlt
     jmp orbita_ring3_context_halt
     "#,
+    stack_bytes = const KERNEL_STACK_BYTES,
     tick = sym crate::user_timer::TICK,
 );
 

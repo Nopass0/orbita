@@ -565,7 +565,7 @@ fn run_nested_child(
     *CHILD_OUTPUT.lock() = None;
     CHILD_IO.lock().push(io);
 
-    const CHILD_STACK: usize = 64 * 1024;
+    const CHILD_STACK: usize = orbita_arch_x86_64::syscall::KERNEL_STACK_BYTES;
     let layout = Layout::from_size_align(CHILD_STACK, 16).expect("child stack layout");
     // SAFETY: kernel global allocator backs the private child stack.
     let child_stack = unsafe { alloc::alloc::alloc(layout) };
