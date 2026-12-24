@@ -1,4 +1,5 @@
 //! Persistent Vulkan graphics queue for guest scanout and triangle commands.
+pub(crate) mod desktop;
 #[cfg(test)]
 use orbita_proto::vm::{HEIGHT, WIDTH};
 use std::error::Error;
@@ -247,6 +248,11 @@ impl Scanout {
         if readback {
             return self.capture(encoder, output).map(Some);
         }
+        self.submit_queued(encoder)?;
+        Ok(None)
+    }
+
+    fn submit_queued(&mut self, encoder: CommandEncoder) -> Result<()> {
         // Leave one submission in flight. Waiting on the *previous* frame
         // bounds staging memory without serializing CPU and GPU every frame.
         let submitted = self.queue.submit([encoder.finish()]);
@@ -254,7 +260,7 @@ impl Scanout {
             self.device
                 .poll(PollType::WaitForSubmissionIndex(previous))?;
         }
-        Ok(None)
+        Ok(())
     }
 
     fn capture(&self, mut encoder: CommandEncoder, output: &Texture) -> Result<Vec<u8>> {

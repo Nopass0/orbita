@@ -141,9 +141,13 @@ struct Sprites {
 
 impl Sprites {
     fn new() -> Sprites {
+        Self::with_pixels(vec![0u32; (SPRITE_ATLAS * SPRITE_ATLAS) as usize])
+    }
+
+    fn with_pixels(pixels: Vec<u32>) -> Sprites {
         Sprites {
             scratch: Vec::new(),
-            pixels: vec![0u32; (SPRITE_ATLAS * SPRITE_ATLAS) as usize],
+            pixels,
             shelves: Vec::new(),
             next_y: 0,
             icon_limit: SPRITE_ATLAS,
@@ -284,6 +288,13 @@ struct WallMix {
     weight: u16,
 }
 
+struct Prepared {
+    wall_changed: bool,
+    glyph_dirty: Option<[u32; 4]>,
+    compare: bool,
+    split: Option<usize>,
+}
+
 /// Рендерер интерфейса на GPU через virgl.
 pub struct GpuRenderer {
     w: u32,
@@ -417,10 +428,21 @@ impl GpuRenderer {
             res_ibuf,
             res_blit,
             vbuf,
-            valid_words: [0; VB_POOL],
             ibuf,
             blit,
-            wall,
+            ..Self::scene_cache(w, h, wall, sprites)
+        })
+    }
+
+    // A compute-only canvas needs the same glyph and path cache, without
+    // allocating a GL context, a pyramid of targets or a vertex pool.
+    fn scene_cache(w: u32, h: u32, wall: Vec<u32>, sprites: Sprites) -> Self {
+        Self {
+            w, h, wall, sprites,
+            res_scene: 0, res_cap: 0, res_pyr: [0; 3], res_wall: 0,
+            res_atlas: 0, res_sprites: 0, res_ibuf: 0, res_blit: 0,
+            res_vbufs: Vec::new(), vbuf: Vec::new(), ibuf: Vec::new(), blit: Vec::new(),
+            valid_words: [0; VB_POOL],
             wall_key: 0,
             previous_wall: None,
             wall_fade: Default::default(),
@@ -430,7 +452,6 @@ impl GpuRenderer {
             wall_view: H_VIEW_WALL,
             wall_changes: (0, 0),
             standby_upload: false,
-            sprites,
             atlas_gen: 0,
             enc: Encoder::new(),
             insts: Vec::new(),
@@ -439,7 +460,7 @@ impl GpuRenderer {
             stats: GpuStats::default(),
             blur: true,
             clock: None,
-        })
+        }
     }
 
     /// Создаёт ресурсы, зависящие от размера экрана: сцену (scanout),
@@ -618,7 +639,7 @@ impl GpuRenderer {
     // its two resident textures directly. Compute and single-texture devices
     // keep pinned guest addresses and blend only during a visible dissolve.
     fn select_wall(
-        &mut self, dev: &mut dyn GpuDevice, frame: &Frame, atlas: &Atlas,
+        &mut self, dev: Option<&mut dyn GpuDevice>, frame: &Frame, atlas: &Atlas,
     ) -> Result<bool, String> {
         if frame.fresh_background {
             // Never let an outgoing desktop appear beneath another session.
@@ -662,7 +683,9 @@ impl GpuRenderer {
                 self.wall_changes.1 += 1;
                 self.wall_view = view;
             } else {
-                if !self.compute_last && !self.wall_fade.active() && !frame.fresh_background {
+                if !self.compute_last && !self.wall_fade.active() && !frame.fresh_background
+                    && let Some(dev) = dev
+                {
                     self.save_wall(dev)?;
                 }
                 let saved = !self.compute_last && !self.wall_fade.active()
@@ -943,30 +966,10 @@ impl GpuRenderer {
         Some(region)
     }
 
-    /// Рисует кадр на GPU и показывает его на экране.
-    ///
-    /// Принимает: устройство, кадр и атлас глифов, на который ссылается кадр.
-    pub fn render(&mut self, dev: &mut dyn GpuDevice, frame: &Frame, atlas: &mut Atlas) -> Result<(), String> {
-        self.render_with_pointer(dev, frame, atlas, None)
-    }
-
-    /// Render a frame with the optional final pointer index from
-    /// [`orbita_ui::gfx::Painter::cursor_start`]. Passing `None` forces
-    /// ordinary full rendering. Any earlier scene change, texture upload,
-    /// failed submission or resize also forces the full path.
-    pub fn render_with_pointer(
-        &mut self,
-        dev: &mut dyn GpuDevice,
-        frame: &Frame,
-        atlas: &mut Atlas,
-        cursor_start: Option<usize>,
-    ) -> Result<(), String> {
-        // Consume before any fallible operation. A failed transfer must
-        // never allow restoration from a possibly incomplete previous frame.
-        let previous = self.underlay.take();
-        self.finish_standby(dev)?;
-        let cursor = pointer::start(frame, cursor_start, self.size());
-        let mut compare = previous.is_some() && cursor.is_some() && frame.batches.len() == self.ranges.len();
+    fn bake(
+        &mut self, dev: Option<&mut dyn GpuDevice>, frame: &Frame, atlas: &mut Atlas,
+        cursor: Option<usize>, mut compare: bool,
+    ) -> Result<Prepared, String> {
         self.stats = GpuStats::default();
         let clk = self.clock;
         let t = || clk.map(|f| f()).unwrap_or(0.0);
@@ -1046,26 +1049,62 @@ impl GpuRenderer {
             self.sprites.reset();
         }
         self.stats.bake_ms = ((t() - t_bake) * 1000.0) as f32;
+        Ok(Prepared { wall_changed, glyph_dirty, compare, split })
+    }
+
+    fn scene<'a>(&'a self, frame: &Frame, atlas: &'a Atlas, wall_changed: bool,
+        glyph_dirty: Option<[u32; 4]>) -> compute::Scene<'a> {
+        compute::Scene {
+            size: [self.w, self.h],
+            clear: frame.clear,
+            instances: &self.insts,
+            batches: &self.ranges,
+            blur: self.blur,
+            images: compute::Images {
+                wallpaper: &self.wall,
+                changed: wall_changed || !self.compute_last,
+                glyphs: &atlas.pixels,
+                glyph_dirty: if self.compute_last { glyph_dirty } else { Some([0,0,ATLAS_SIZE,ATLAS_SIZE]) },
+                sprites: &self.sprites.pixels,
+                sprite_dirty: if self.compute_last { self.sprites.dirty } else { Some([0,0,SPRITE_ATLAS,SPRITE_ATLAS]) },
+            },
+        }
+    }
+
+    /// Рисует кадр на GPU и показывает его на экране.
+    ///
+    /// Принимает: устройство, кадр и атлас глифов, на который ссылается кадр.
+    pub fn render(&mut self, dev: &mut dyn GpuDevice, frame: &Frame, atlas: &mut Atlas) -> Result<(), String> {
+        self.render_with_pointer(dev, frame, atlas, None)
+    }
+
+    /// Render a frame with the optional final pointer index from
+    /// [`orbita_ui::gfx::Painter::cursor_start`]. Passing `None` forces
+    /// ordinary full rendering. Any earlier scene change, texture upload,
+    /// failed submission or resize also forces the full path.
+    pub fn render_with_pointer(
+        &mut self,
+        dev: &mut dyn GpuDevice,
+        frame: &Frame,
+        atlas: &mut Atlas,
+        cursor_start: Option<usize>,
+    ) -> Result<(), String> {
+        // Consume before any fallible operation. A failed transfer must
+        // never allow restoration from a possibly incomplete previous frame.
+        let previous = self.underlay.take();
+        self.finish_standby(dev)?;
+        let cursor = pointer::start(frame, cursor_start, self.size());
+        let compare = previous.is_some() && cursor.is_some() && frame.batches.len() == self.ranges.len();
+        let Prepared { wall_changed, glyph_dirty, mut compare, split } =
+            self.bake(Some(dev), frame, atlas, cursor, compare)?;
+        let clk = self.clock;
+        let t = || clk.map(|f| f()).unwrap_or(0.0);
         let composed = t();
         // A device-resident standby has no guest backing. During a texture
         // fade the pair is sampled by the fragment shader in a single draw.
         // Re-entering compute after a GL frame resynchronizes all atlases.
         if self.wall_view == H_VIEW_WALL && self.wall_mix.is_none() {
-            let scene = compute::Scene {
-                size: [self.w, self.h],
-                clear: frame.clear,
-                instances: &self.insts,
-                batches: &self.ranges,
-                blur: self.blur,
-                images: compute::Images {
-                    wallpaper: &self.wall,
-                    changed: wall_changed || !self.compute_last,
-                    glyphs: &atlas.pixels,
-                    glyph_dirty: if self.compute_last { glyph_dirty } else { Some([0,0,ATLAS_SIZE,ATLAS_SIZE]) },
-                    sprites: &self.sprites.pixels,
-                    sprite_dirty: if self.compute_last { self.sprites.dirty } else { Some([0,0,SPRITE_ATLAS,SPRITE_ATLAS]) },
-                },
-            };
+            let scene = self.scene(frame, atlas, wall_changed, glyph_dirty);
             let outcome = match dev.compose(self.res_scene, scene) {
                 Ok(outcome) => outcome,
                 Err(error) => {

@@ -1,6 +1,7 @@
 //! Userspace Orbita machine. KVM, WHP or Unicorn supplies the CPU. Guest
 //! devices, address space, disk access and display submissions live here.
 use crate::scanout::Scanout;
+mod draw;
 mod entropy;
 mod image;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -107,6 +108,9 @@ struct Devices {
     resized: bool,
     closing: Option<Instant>,
     gpu: Scanout,
+    compositor: Option<crate::scanout::desktop::Renderer>,
+    composed: bool,
+    seen_composition: bool,
     disk: DiskImage,
     net: net::Adapter,
     input: Receiver<u8>,
@@ -179,6 +183,25 @@ impl Devices {
         0
     }
 
+    fn published(&mut self) {
+        let (w, h) = self.gpu.size();
+        self.frames += 1;
+        #[cfg(feature = "window")]
+        if let Some(port) = &self.port {
+            if std::mem::take(&mut self.resized) {
+                port.replace(self.gpu.surface_texture());
+                eprintln!("Orbita VM: guest frame {w}x{h} after resize");
+            }
+            port.presented();
+        }
+        if self.frames == 1 {
+            eprintln!(
+                "Orbita VM: first frame {w}x{h} in {} ms",
+                self.boot_start.elapsed().as_millis()
+            );
+        }
+    }
+
     fn check_timeout(&self) -> Result<(), Error> {
         if self.frames == 0 && self.boot_start.elapsed() > Duration::from_secs(180) {
             return Err("guest timed out before its first frame".into());
@@ -202,6 +225,8 @@ impl Devices {
             },
             NET_STATUS | NET_TX | NET_RX if size == 4 => d.net.read(port),
             BOOT_ENTROPY if size == 4 => SEED_SIZE as u32,
+            composite::VERSION_PORT if size == 4 && d.compositor.is_some() => composite::VERSION,
+            composite::SUBMIT_PORT if size == 4 => u32::from(d.composed),
             DISPLAY if size == 4 => d.display,
             RESIZE_COMMIT if size == 4 && d.display == DESKTOP => {
                 let (w, h) = d.gpu.size();
@@ -283,6 +308,15 @@ impl Devices {
                     self.resized = true;
                 }
             }
+            composite::SUBMIT_PORT if size == 4 => {
+                let packet = if value == composite::VERSION {
+                    low.get(composite::LIST..composite::LIST + composite::LIST_BYTES)
+                        .and_then(|list| draw::Packet::decode(list, self.display_size()))
+                } else {
+                    None
+                };
+                self.compose(packet, low)?;
+            }
             PRESENT | TRIANGLE if size == 4 && value == 1 => {
                 let (w, h) = self.gpu.size();
                 let pixels = &low[FRAME as usize..FRAME as usize + w * h * 4];
@@ -305,21 +339,7 @@ impl Devices {
                     }
                 }
                 if port == PRESENT {
-                    self.frames += 1;
-                    #[cfg(feature = "window")]
-                    if let Some(port) = &self.port {
-                        if std::mem::take(&mut self.resized) {
-                            port.replace(self.gpu.surface_texture());
-                            eprintln!("Orbita VM: guest frame {w}x{h} after resize");
-                        }
-                        port.presented();
-                    }
-                    if self.frames == 1 {
-                        eprintln!(
-                            "Orbita VM: first frame {w}x{h} in {} ms",
-                            self.boot_start.elapsed().as_millis()
-                        );
-                    }
+                    self.published();
                 }
             }
             EXIT if size == 4 && value == 0 => {
@@ -339,6 +359,7 @@ pub(super) struct Options {
     accel: Option<Accel>,
     frame: Option<PathBuf>,
     require_gpu: bool,
+    cpu_ui: bool,
     network: bool,
     host_loopback: bool,
     terminal: bool,
@@ -357,6 +378,7 @@ impl Options {
                 "--network" if !options.network => options.network = true,
                 "--host-loopback" if !options.host_loopback => options.host_loopback = true,
                 "--window" if !options.window => options.window = true,
+                "--cpu-ui" if !options.cpu_ui => options.cpu_ui = true,
                 "--phone" if !options.phone => options.phone = true,
                 arg if arg.starts_with("--accel=") && options.accel.is_none() => {
                     options.accel = Some(match &arg["--accel=".len()..] {
@@ -428,7 +450,21 @@ pub(super) fn boot(kernel: &Path, disk: &Path, options: Options) -> Result<(), E
             );
         }
     }
+    let compositor = if options.cpu_ui {
+        None
+    } else {
+        match crate::scanout::desktop::Renderer::new(&gpu) {
+            Ok(compositor) => Some(compositor),
+            Err(error) => {
+                eprintln!("Orbita VM: {error}, using the guest CPU compositor");
+                None
+            }
+        }
+    };
     let devices = Devices {
+        compositor,
+        composed: false,
+        seen_composition: false,
         net,
         display,
         accel,

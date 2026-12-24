@@ -1,5 +1,23 @@
 # Галерея Orbita OS
 
+<a id="vm-compute"></a>
+
+## 24 декабря 2026 года · Интерфейс ПК и телефона через Vulkan в Orbita VM
+
+| Телефон | Переход в браузер | Центр управления |
+| --- | --- | --- |
+| [![Домашний экран](media/orbita-dec24-68-vm-phone.webp)](media/orbita-dec24-68-vm-phone.webp) | [![Новая вкладка](media/orbita-dec24-68-vm-browser.webp)](media/orbita-dec24-68-vm-browser.webp) | [![Регуляторы звука и яркости](media/orbita-dec24-68-vm-controls.webp)](media/orbita-dec24-68-vm-controls.webp) |
+
+[![Растягивание рабочего стола до 1217×723](media/orbita-dec24-68-vm-edge.webp)](media/orbita-dec24-68-vm-edge.webp)
+
+[Оконная проверка](../scripts/vm-window.py) в Xvfb и xfwm4 на Linux,
+масштаб 100 %, программный x86-64 и Mesa lavapipe. У телефона размер
+содержимого 480×1040. В этом запуске батарея и SIM не подключались.
+У рабочего стола после перетаскивания края ширина 1217 пикселей, шаг
+строки Vulkan 5120 байт. Захваченные кадры окна сохранены без изменения
+RGB. Хост принял четыре слоя начального рабочего стола и два слоя
+телефона. Ядро подтвердило `vm-vulkan` в обоих запусках.
+
 <a id="direct-vm-modes"></a>
 
 ## 24 декабря 2026 года · Заголовок и разрешение Orbita VM

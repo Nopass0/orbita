@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive a trusted Orbita VM desktop on a private Xvfb display and a fresh disk.
+"""Drive a trusted Orbita VM desktop or phone on a private Xvfb display and a fresh disk.
 
 Requires Linux, Xvfb, xfwm4, XTest, xprop, xwininfo, ImageMagick import,
 Pillow and a Vulkan ICD. Software Vulkan is sufficient. The host display is
@@ -12,6 +12,7 @@ import ctypes as c
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import signal
 import subprocess
@@ -20,6 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = (1280, 800)
+PHONE = (480, 1040)
 # Leave room for native 1:1 launch even with a 72px caption. Both virtual
 # monitors stay within the guest's 2 Mi-pixel limit in fullscreen.
 MONITORS = {1: (1920, 1080), 2: (1728, 1152)}
@@ -42,6 +44,20 @@ def guest_size(client, scale, *, maximized=False, fullscreen=False):
         return client
     rim = 0 if maximized else scale * 4
     return width - 2 * rim, height - 36 * scale - rim
+
+
+def composed(log, size, cpu_ui=False):
+    """Distinguish Vulkan composition from uploading CPU frames to Vulkan."""
+    if "PANIC:" in log or "native VM composition declined" in log or "canvas resize failed" in log:
+        return False
+    submitted = re.findall(
+        r"Orbita VM: Vulkan UI submitted (\d+)x(\d+) layers=[1-9]\d* scene=[1-9]\d* textures=[1-9]\d*",
+        log)
+    if cpu_ui:
+        return "gui first frame (software)" in log and not submitted
+    return (submitted == [tuple(map(str, size))]
+            and "gui first frame on Vulkan (Orbita VM)" in log
+            and "gui first frame (software)" not in log)
 
 
 def confirmed(log, title, expected):
@@ -122,11 +138,11 @@ class Input:
 
 
 @contextmanager
-def private_display(work, out, scale):
+def private_display(work, out, scale, phone=False):
     for tool in ("Xvfb", "xfwm4", "dbus-run-session", "xprop", "xwininfo", "import"):
         if not shutil.which(tool):
             raise RuntimeError(f"{tool} is required")
-    width, height = MONITORS[scale]
+    width, height = (1920, 1440) if phone else MONITORS[scale]
     server = ["Xvfb", "-screen", "0", f"{width}x{height}x24", "-displayfd", "1", "-nolisten", "tcp"]
     with subprocess.Popen(server, stdout=subprocess.PIPE) as xvfb:
         try:
@@ -160,7 +176,7 @@ def private_display(work, out, scale):
             xvfb.terminate()
 
 
-def exercise(process, controls, env, log, out, scale, timeout):
+def exercise(process, controls, env, log, out, scale, timeout, phone=False):
     from PIL import Image, ImageChops
 
     def run(*args):
@@ -232,11 +248,64 @@ def exercise(process, controls, env, log, out, scale, timeout):
         print(tag, client, prop().strip(), flush=True)
         return image
 
+    def close():
+        target(0)
+        controls.click()
+        if process.wait(timeout=timeout) or b"Orbita VM: guest shutdown" not in log.read_bytes():
+            raise RuntimeError("close did not complete a guest shutdown")
+
     screen = MONITORS[scale]
     controls.focus(controls.display, handle, 2, 0)
     controls.flush()
     wait(process, "first frame", lambda: "Ctrl" in prop(), timeout)
     x, y, width, height = rect()
+    if phone:
+        if guest_size((width, height), scale) != PHONE or "480×1040" not in prop():
+            raise RuntimeError(f"expected an unscaled phone viewport, got {rect()} / {prop()}")
+        wait(process, "phone session", lambda: b"phone shell ready" in log.read_bytes(), timeout)
+        # Share the pixel checks with the tablet test. Input here is sent
+        # through X11 and the direct VM, with no QMP or reference process.
+        mobile = runpy.run_path(str(Path(__file__).with_name("qemu-mobile.py")))
+        left, top = 4 * scale, 36 * scale
+        def frame(tag, check):
+            def captured():
+                image = capture(tag)
+                data = image.crop((left, top, left + PHONE[0], top + PHONE[1])).tobytes()
+                return data if header(image) and check(data) else None
+
+            data = wait(process, tag, captured, timeout)
+            print(tag, prop().strip(), flush=True)
+            return data
+
+        def at(px, py):
+            controls.move(x + left + px, y + top + py)
+
+        def swipe(px, py, end_y):
+            at(px, py)
+            controls.button(True)
+            for step in range(1, 5):
+                at(px, py + (end_y - py) * step // 4)
+            controls.button(False)
+            controls.move(2, 2)
+
+        contrast, fraction = mobile["contrast"], mobile["fraction"]
+        grid, dock = mobile["GRID"], mobile["DOCK"]
+        status = lambda f: (contrast(f, mobile["CLOCK"]) >= 70
+                            and contrast(f, mobile["RIGHT"]) >= 45)
+        home = frame("phone", lambda f: status(f) and mobile["indicator"](f) == 0)
+        at(74, 337)
+        controls.click()
+        frame("browser", lambda f: status(f) and fraction(f, home, grid) > .5)
+        returned = lambda f: fraction(f, home, grid) < .025 and fraction(f, home, dock) < .025
+        swipe(236, 1035, 650)
+        frame("home", returned)
+        swipe(449, 9, 430)
+        frame("controls", lambda f: mobile["brightness_at"](f, dimmed=False)
+              and fraction(f, home, grid) > .45)
+        swipe(237, 1025, 590)
+        frame("dismissed", returned)
+        close()
+        return
     if guest_size((width, height), scale) != DESKTOP:
         raise RuntimeError(f"expected native launch dimensions for {DESKTOP}, got {rect()}")
     controls.move(2, screen[1] - 1)
@@ -324,11 +393,7 @@ def exercise(process, controls, env, log, out, scale, timeout):
     controls.chord(0xff0d)
     wait(process, "exit fullscreen", lambda: rect()[2:] == original)
     ready_for("restored", offset)
-    target(0)
-    controls.click()
-    if process.wait(timeout=timeout) or b"Orbita VM: guest shutdown" not in log.read_bytes():
-        raise RuntimeError("close did not complete a guest shutdown")
-    print("NATIVE_WINDOW_CHROME_PASS", flush=True)
+    close()
 
 
 def main():
@@ -338,21 +403,33 @@ def main():
     parser.add_argument("--accel", choices=("auto", "software", "kvm"), default="auto")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scale", type=int, choices=MONITORS, default=1)
+    parser.add_argument("--cpu-ui", action="store_true", help="force and verify the software compositor")
+    parser.add_argument("--phone", action="store_true", help="use a phone EFI and verify taps and swipes")
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
     if not args.vm.is_file() or not args.efi.is_file():
-        parser.error("provide the trusted window build of Orbita VM and the desktop EFI")
+        parser.error("provide the trusted window build of Orbita VM and the matching EFI")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     log = out / "guest.log"
     with tempfile.TemporaryDirectory(prefix="orbita-window-") as directory:
         work = Path(directory).resolve()
         cmd = [args.vm, "boot", args.efi, work / "disk.img", "--window", "--accel=" + args.accel]
-        with private_display(work, out, args.scale) as (controls, env), log.open("wb") as stdout:
+        if args.phone:
+            cmd.append("--phone")
+        if args.cpu_ui:
+            cmd.append("--cpu-ui")
+        with private_display(work, out, args.scale, args.phone) as (controls, env), log.open("wb") as stdout:
             with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
                                   stdout=stdout, stderr=stdout) as process:
                 try:
-                    exercise(process, controls, env, log, out, args.scale, args.timeout)
+                    exercise(process, controls, env, log, out, args.scale, args.timeout, args.phone)
+                    output = log.read_text(errors="replace")
+                    if not composed(output, PHONE if args.phone else DESKTOP, args.cpu_ui):
+                        raise RuntimeError("guest and host did not confirm the requested UI renderer")
+                    print("CPU_UI_PASS" if args.cpu_ui else "VULKAN_UI_PASS", flush=True)
+                    print("NATIVE_PHONE_WINDOW_PASS" if args.phone else "NATIVE_WINDOW_CHROME_PASS",
+                          flush=True)
                 finally:
                     if process.poll() is None:
                         process.kill()

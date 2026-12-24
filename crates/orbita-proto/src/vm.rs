@@ -1,6 +1,7 @@
 //! Orbita VM direct-boot v1. Addresses are guest physical, identity mapped.
 //! The disk mailbox transfers one sector synchronously on a single vCPU.
 #![allow(missing_docs)]
+pub mod composite;
 
 pub const ENTRY: &[u8] = b"orbita_vm_boot_v1";
 pub const COOKIE: u64 = 0x4f52_4256_4d00_0001;

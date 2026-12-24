@@ -34,6 +34,11 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 Заголовок показывает фактическое разрешение гостя. Двойной щелчок
 разворачивает окно, правый Ctrl+Enter переключает полный экран.
 [Размер рабочего стола меняется вместе с окном](docs/vm.md#как-меняется-разрешение).
+При сообщении `Vulkan UI submitted` интерфейс гостя
+[рисует композитор Vulkan](docs/vm.md#композиция-интерфейса-в-vulkan).
+Параметр `--cpu-ui` оставляет расчёт пикселей гостевому процессору.
+
+<a href="docs/screenshots.md#vm-compute"><img src="docs/media/orbita-dec24-68-vm-phone.webp" alt="Домашний экран" width="29%"> <img src="docs/media/orbita-dec24-68-vm-browser.webp" alt="Браузер" width="29%"> <img src="docs/media/orbita-dec24-68-vm-controls.webp" alt="Центр управления" width="29%"></a>
 
 ## Рабочий стол, телефон и сервер в QEMU
 

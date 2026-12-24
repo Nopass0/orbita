@@ -9,6 +9,28 @@ struct State {
 }
 
 fn output(cpu: &mut Unicorn<State>, port: u16, size: usize, value: u32) -> Result<(), Error> {
+    if size == 4 && port == composite::SUBMIT_PORT {
+        let mut list = [0; composite::HEADER * 4];
+        cpu.mem_read(composite::LIST as u64, &mut list)?;
+        let size = cpu.get_data().devices.display_size();
+        let header = composite::Header::decode(&list, size);
+        let mut arena = std::mem::take(&mut cpu.get_data_mut().buffer);
+        let mut packet = if let Some(h) = header
+            && value == composite::VERSION
+        {
+            let n = h.list_size();
+            cpu.mem_read(composite::LIST as u64, &mut arena[..n])?;
+            draw::Packet::decode(&arena[..n], size)
+        } else {
+            None
+        };
+        if let Some(p) = packet.as_mut() {
+            p.gather(&mut arena, |address, out| cpu.mem_read(address as u64, out))?;
+        }
+        let result = cpu.get_data_mut().devices.compose(packet, &arena);
+        cpu.get_data_mut().buffer = arena;
+        return result;
+    }
     let (w, h) = cpu.get_data().devices.gpu.size();
     let len = w * h * 4;
     let mut low = std::mem::take(&mut cpu.get_data_mut().buffer);

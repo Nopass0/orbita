@@ -20,7 +20,9 @@
 
 extern crate alloc;
 
+mod native;
 mod vulkan;
+use orbita_virgl::renderer::compute::Outcome;
 use vulkan::Renderer;
 
 #[cfg(feature = "screenshot-preview")]
@@ -271,7 +273,9 @@ impl SystemPort for KernelPort {
 
     fn info(&self) -> SysInfo {
         let mut info = self.info.clone();
-        if self.active_renderer.get() == Renderer::Vulkan {
+        if self.active_renderer.get() == Renderer::NativeVulkan {
+            info.renderer = String::from("Vulkan · Orbita VM");
+        } else if self.active_renderer.get() == Renderer::Vulkan {
             info.gpu = self
                 .vulkan_adapter
                 .clone()
@@ -1522,6 +1526,10 @@ pub(crate) fn run(
     } else {
         desktop.fixed_display(width, height, gpu.is_some());
     }
+    let mut native = native::start(width, height);
+    if native.is_some() {
+        active_renderer.set(Renderer::NativeVulkan);
+    }
     let mut soft = SoftRenderer::new(width, height);
     // Resolve the initial image before the first frame. No intermediate
     // procedural background or duplicate boot-size surface is necessary.
@@ -1775,6 +1783,11 @@ pub(crate) fn run(
             (width,height)=(framebuffer.width() as u32,framebuffer.height() as u32);
             // A new renderer starts with an empty damage history. No old
             // frame or clipped cursor is reused with the new row pitch.
+            if native.as_mut().is_some_and(|canvas| !canvas.resize(width, height)) {
+                native = None;
+                active_renderer.set(Renderer::Firmware);
+                println!("Orbita OS: native VM canvas resize failed, using CPU");
+            }
             soft=SoftRenderer::new(width,height);
             desktop.vm_display(width,height);
             pointer=None;
@@ -2065,13 +2078,22 @@ pub(crate) fn run(
             println!("Orbita OS: keyboard layout active={}", layout.label());
         }
         let t1 = now();
+        let computed = native.as_mut().map(|canvas| {
+            let (frame, atlas) = desktop.ui.p.frame_and_atlas();
+            canvas.render(frame, atlas, native::submit)
+        });
+        if computed == Some(Outcome::Fallback) {
+            // Retry this very frame on the CPU, with no stale damage history.
+            native = None;
+            active_renderer.set(Renderer::Firmware);
+            soft = SoftRenderer::new(width, height);
+            println!("Orbita OS: native VM composition declined, using CPU");
+        }
         let updated = match gpu.as_mut() {
             Some((dev, r)) => {
                 let cursor = desktop.ui.p.cursor_start();
-                let frame: *const orbita_ui::gfx::Frame = desktop.ui.p.frame();
-                // SAFETY: кадр не меняется до следующего Desktop::frame.
-                let frame = unsafe { &*frame };
-                let updated = match r.render_with_pointer(dev, frame, &mut desktop.ui.p.fonts.atlas, cursor) {
+                let (frame, atlas) = desktop.ui.p.frame_and_atlas();
+                let updated = match r.render_with_pointer(dev, frame, atlas, cursor) {
                     Ok(()) => !r.stats.unchanged,
                     Err(e) => {
                         println!("Orbita OS: gpu frame error: {e}");
@@ -2089,7 +2111,7 @@ pub(crate) fn run(
                     #[cfg(feature = "virgl-readback-smoke")]
                     {
                         dev.probe.inspect(&mut dev.gpu, dev.ctx, frame);
-                        dev.check_pointer(r, frame, &mut desktop.ui.p.fonts.atlas, cursor);
+                        dev.check_pointer(r, frame, atlas, cursor);
                     }
                 }
                 if !logged_first && updated {
@@ -2097,6 +2119,14 @@ pub(crate) fn run(
                     println!("Orbita OS: gui first frame on GPU, instances={} captures={} baked={} wall={:.0}ms bake={:.0}ms submit={:.0}ms", r.stats.instances, r.stats.captures, r.stats.baked, r.stats.wall_ms, r.stats.bake_ms, r.stats.submit_ms);
                 }
                 updated
+            }
+            None if native.is_some() => {
+                if !logged_first && computed == Some(Outcome::Rendered) {
+                    logged_first = true;
+                    println!("Orbita OS: gui first frame on Vulkan (Orbita VM)");
+                    if cfg!(feature = "phone") { println!("Orbita OS: phone shell ready"); }
+                }
+                computed == Some(Outcome::Rendered)
             }
             None if pipeline.is_some() => {
                 present_ready!();
@@ -2147,11 +2177,9 @@ pub(crate) fn run(
                 !dmg.is_empty()
             }
         };
-        if crate::vm::active() && logged_first {
-            if updated {
-                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
-                crate::vm::output(orbita_proto::vm::PRESENT, 1);
-            }
+        if direct && native.is_none() && logged_first && updated {
+            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
+            crate::vm::output(orbita_proto::vm::PRESENT, 1);
         }
         let t2 = now();
         if pipeline.is_none() && updated { timings.presented(stamp, t2); }
@@ -2172,7 +2200,11 @@ pub(crate) fn run(
         if t2 - last_sync > 5.0 {
             let report = timings.close_interval(t2 - last_sync);
             last_sync = t2;
-            raster::report(pipeline.as_mut(), report, gpu.is_some(), fps, cpu_ms, gpu_ms);
+            let backend = if native.is_some() { "vm-vulkan" }
+                else if direct { "vm-cpu" }
+                else if gpu.is_some() { "virgl-submit" }
+                else { "gop" };
+            raster::report(pipeline.as_mut(), report, backend, fps, cpu_ms, gpu_ms);
             if let Some(host) = &mut outputs {
                 host.report();
             }
