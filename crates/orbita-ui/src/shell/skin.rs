@@ -440,7 +440,7 @@ impl Desktop {
                 title,
                 lang.text("Оформление применено", "Design applied"),
                 Status::Success,
-            )),
+            ).refreshable()),
             Err(error) => self.notify(Notice::new(
                 lang.text("Прежнее оформление сохранено", "Design unchanged"),
                 &error,

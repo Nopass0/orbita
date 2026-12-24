@@ -275,7 +275,7 @@ impl EditorApp {
                 let path = self.path.as_deref().unwrap_or_default();
                 cx.notify(
                     Notice::new(lang.text("Файл сохранён", "File saved"), path, Status::Success)
-                        .with_file(path),
+                        .with_file(path).refreshable(),
                 );
                 cx.requests.push(super::Request::Saved(path.into()));
                 true

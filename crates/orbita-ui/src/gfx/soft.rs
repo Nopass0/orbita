@@ -14,6 +14,8 @@
 
 extern crate alloc;
 
+mod layers;
+
 use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
@@ -642,6 +644,7 @@ fn inst_hash(inst: &Instance, segs: &[[f32; 4]]) -> u64 {
 pub struct RasterScratch {
     stroke_scratch: Vec<f32>,
     backdrop_rows: BackdropRows,
+    material: layers::Patch,
 }
 
 // Keep absolute pixel centres throughout the shader. Moving a shape into
@@ -694,6 +697,9 @@ pub struct SoftRenderer {
     blur_w: u32,
     blur_h: u32,
     atlas_gen: u32,
+    covers: Vec<usize>,
+    background_generation: usize,
+    last_clear: Option<[f32;4]>,
     /// Принудительно перерисовать весь экран в следующем кадре.
     pub force_full: bool,
 }
@@ -749,6 +755,9 @@ impl SoftRenderer {
             blur_w: 0,
             blur_h: 0,
             atlas_gen: 0,
+            covers: Vec::new(),
+            background_generation: 0,
+            last_clear: None,
             force_full: true,
         }
     }
@@ -815,7 +824,7 @@ impl SoftRenderer {
     /// wallpaper cache if needed. Supply the returned pixel rectangles and
     /// exactly the same frame and atlas to [Self::compose_rows] for every
     /// band of the back buffer before planning the next frame.
-    pub fn plan(&mut self,frame:&Frame,atlas:&Atlas,mut on_rebuild:impl FnMut(u32))->Vec<Rect> {
+    pub fn plan(&mut self, frame: &Frame, atlas: &Atlas, mut on_rebuild: impl FnMut(u32)) -> Vec<Rect> {
         if frame.width != self.width || frame.height != self.height {
             *self = SoftRenderer::new(frame.width, frame.height);
         }
@@ -840,6 +849,18 @@ impl SoftRenderer {
             }
         }
 
+        if cached_batch.is_none() {
+            if self.cache_key != 0 || self.last_clear != Some(frame.clear) {
+                self.force_full = true;
+            }
+            // A scene with no cached batch has no wallpaper for blur sampling.
+            self.cache_key = 0;
+            self.blur.clear();
+            self.background_generation = 0;
+        }
+        self.last_clear = Some(frame.clear);
+        self.covers.clear();
+
         // 2. Повреждения: инстансы, появившиеся или исчезнувшие с прошлого кадра.
         // Переиспользуем карту инстансов прошлого кадра вместо новой аллокации.
         let mut cur = core::mem::take(&mut self.scratch);
@@ -858,8 +879,12 @@ impl SoftRenderer {
             let mut h = inst_hash(inst, &frame.segments);
             if previews.peek().is_some_and(|photo| photo.position == i) {
                 let photo = previews.next().unwrap();
-                h = (h ^ 0x8b19_3ea4_52f6_c2a7 ^ photo.identity as u64)
-                    .wrapping_mul(0x0100_0000_01b3);
+                h = (h ^ 0x8b19_3ea4_52f6_c2a7 ^ photo.identity as u64).wrapping_mul(0x0100_0000_01b3);
+            } else if layers::candidate(inst) {
+                // A photo uses an opaque fallback rectangle in the display
+                // list; its actual pixels may be transparent. Never use it
+                // to mask objects underneath.
+                self.covers.push(i);
             }
             order.push(h);
             let e = cur.entry(h).or_insert((0, inst_bounds(inst)));
@@ -892,7 +917,9 @@ impl SoftRenderer {
                 // remaining occurrences so inserting an unrelated primitive
                 // does not dirty every later primitive in the display list.
                 let retained = |key: &&u64| {
-                    self.prev.get(*key).zip(cur.get(*key))
+                    self.prev
+                        .get(*key)
+                        .zip(cur.get(*key))
                         .is_some_and(|(old, new)| old.0 == new.0)
                 };
                 let prior = self.prev_order.iter().filter(retained);
@@ -917,8 +944,10 @@ impl SoftRenderer {
             damage.push(screen);
         }
 
-        for d in &mut damage { *d = snap_out(d.intersect(&screen)); }
-        damage.retain(|r|!r.is_empty());
+        for d in &mut damage {
+            *d = snap_out(d.intersect(&screen));
+        }
+        damage.retain(|r| !r.is_empty());
         damage
     }
 
@@ -929,38 +958,72 @@ impl SoftRenderer {
     ///
     /// # Panics
     /// Mismatched frame dimensions or a stride shorter than one row are invalid.
-    pub fn compose_rows(&self, frame:&Frame,atlas:&Atlas,damage:&[Rect],start:usize,
-        pixels:&mut [u32],stride:usize,scratch:&mut RasterScratch) {
-        assert_eq!((frame.width,frame.height),(self.width,self.height));
-        assert!(stride>=self.width as usize);
-        if stride==0 || start>=self.height as usize || damage.is_empty() {return;}
-        let height=(pixels.len()/stride).min(self.height as usize-start);
-        if height==0 {return;}
-        let target=&mut TargetRows{offset:start*stride,pixels};
-        let rows=Rect::new(0.,start as f32,self.width as f32,height as f32);
-        let cached_batch=frame.batches.iter().find(|b|b.cache_key!=0)
-            .map(|b|(b.start as usize,b.end as usize));
+    pub fn compose_rows(
+        &self,
+        frame: &Frame,
+        atlas: &Atlas,
+        damage: &[Rect],
+        start: usize,
+        pixels: &mut [u32],
+        stride: usize,
+        scratch: &mut RasterScratch,
+    ) {
+        assert_eq!((frame.width, frame.height), (self.width, self.height));
+        assert!(stride >= self.width as usize);
+        if stride == 0 || start >= self.height as usize || damage.is_empty() {
+            return;
+        }
+        let height = (pixels.len() / stride).min(self.height as usize - start);
+        if height == 0 {
+            return;
+        }
+        let target = &mut TargetRows {
+            offset: start * stride,
+            pixels,
+        };
+        let rows = Rect::new(0., start as f32, self.width as f32, height as f32);
+        let cached_batch = frame
+            .batches
+            .iter()
+            .find(|b| b.cache_key != 0)
+            .map(|b| (b.start as usize, b.end as usize));
         let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
         for dirty in damage {
-            let d=dirty.intersect(&rows);
-            if d.is_empty(){continue;}
+            let d = dirty.intersect(&rows);
+            if d.is_empty() {
+                continue;
+            }
             let (x0, y0) = (d.x as u32, d.y as u32);
             let (x1, y1) = ((d.right() as u32).min(self.width), (d.bottom() as u32).min(self.height));
-            // Фон: кэш обоев или цвет очистки.
-            for y in y0..y1 {
-                let row = (y as usize) * stride;
-                if !self.cache.is_empty() && cached_batch.is_some() {
-                    let src = (y * self.width) as usize;
-                    target[row + x0 as usize..row + x1 as usize]
-                        .copy_from_slice(&self.cache[src + x0 as usize..src + x1 as usize]);
-                } else {
-                    target[row + x0 as usize..row + x1 as usize].fill(clear);
+            let mut first = 0;
+            let mut save = None;
+            if let Some(cover) = layers::find(frame, &self.covers, d) {
+                first = cover.first;
+                if let Some(span) = cover.material(frame, self.background_generation, cached_batch) {
+                    if scratch.material.restore(span.key, d, target, stride) {
+                        first = span.end;
+                    } else if layers::worth_saving(d, self.width, height) {
+                        save = Some(span);
+                    }
+                }
+            } else {
+                // Фон: кэш обоев или цвет очистки.
+                for y in y0..y1 {
+                    let row = (y as usize) * stride;
+                    if !self.cache.is_empty() && cached_batch.is_some() {
+                        let src = (y * self.width) as usize;
+                        target[row + x0 as usize..row + x1 as usize]
+                            .copy_from_slice(&self.cache[src + x0 as usize..src + x1 as usize]);
+                    } else {
+                        target[row + x0 as usize..row + x1 as usize].fill(clear);
+                    }
                 }
             }
-            let mut previews = frame.previews.iter().peekable();
-            for (i, inst) in frame.instances.iter().enumerate() {
+            let first_preview = frame.previews.partition_point(|p| p.position < first);
+            let mut previews = frame.previews[first_preview..].iter().peekable();
+            for (i, inst) in frame.instances.iter().enumerate().skip(first) {
                 if let Some((s, e)) = cached_batch {
                     if i >= s && i < e {
                         continue;
@@ -969,11 +1032,23 @@ impl SoftRenderer {
                 if previews.peek().is_some_and(|photo| photo.position == i) {
                     let photo = previews.next().unwrap();
                     let [l, t, r, bottom] = inst.clip.map(|v| (v + 0.5) as i32);
-                    let clip = [l.max(x0 as i32), t.max(y0 as i32)-start as i32, r.min(x1 as i32), bottom.min(y1 as i32)-start as i32];
-                    let mut card=photo.card;
-                    card[1]=card[1].saturating_sub(start as i32);
-                    photo.image.blit_faded_preview(target.pixels,(self.width as usize,height,stride),
-                        card,clip,photo.radius,inst.color0[3],(inst.extra[0]>0.).then_some((inst,start)));
+                    let clip = [
+                        l.max(x0 as i32),
+                        t.max(y0 as i32) - start as i32,
+                        r.min(x1 as i32),
+                        bottom.min(y1 as i32) - start as i32,
+                    ];
+                    let mut card = photo.card;
+                    card[1] = card[1].saturating_sub(start as i32);
+                    photo.image.blit_faded_preview(
+                        target.pixels,
+                        (self.width as usize, height, stride),
+                        card,
+                        clip,
+                        photo.radius,
+                        inst.color0[3],
+                        (inst.extra[0] > 0.).then_some((inst, start)),
+                    );
                     continue;
                 }
                 let b = inst_bounds(inst).intersect(&d);
@@ -983,9 +1058,25 @@ impl SoftRenderer {
                 // The setup is reserved for large panes; small popup and dock
                 // surfaces keep the measured scalar path.
                 if inst.rect[2] < 512.0
-                    || !scratch.backdrop_rows.try_draw(inst, b, target, stride, blur, &bd, &frame.segments, atlas)
+                    || !scratch
+                        .backdrop_rows
+                        .try_draw(inst, b, target, stride, blur, &bd, &frame.segments, atlas)
                 {
-                    draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut scratch.stroke_scratch);
+                    draw_instance(
+                        inst,
+                        &frame.segments,
+                        atlas,
+                        b,
+                        target,
+                        stride,
+                        &bd,
+                        &mut scratch.stroke_scratch,
+                    );
+                }
+                if let Some(span) = save
+                    && i + 1 == span.end
+                {
+                    scratch.material.remember(span.key, d, target, stride);
                 }
             }
         }
@@ -1047,6 +1138,7 @@ impl SoftRenderer {
     }
 
     fn build_blur(&mut self) {
+        self.background_generation=layers::next_generation();
         let (w, h) = (self.width, self.height);
         // Размытая копия: уменьшение в 4 раза + 3 прохода бокс-фильтра
         // (≈ гауссиан σ≈20px на исходном разрешении).

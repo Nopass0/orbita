@@ -208,6 +208,7 @@ pub struct Notice {
     transfer: Option<(u64, u64)>,
     indeterminate: bool,
     sender: Option<AppKind>,
+    refresh: bool,
 }
 
 impl Notice {
@@ -225,7 +226,14 @@ impl Notice {
             Status::Warning => Icon::IBell,
             Status::Danger => Icon::IClose,
         };
-        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None }
+        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None, refresh: false }
+    }
+
+    /// Refresh the same visible confirmation if the action is repeated.
+    /// Only successful file saves and live style changes opt in.
+    pub(crate) fn refreshable(mut self) -> Self {
+        self.refresh = true;
+        self
     }
 
     /// Attribute a background notice to the same mixer as its foreground app.
@@ -707,9 +715,37 @@ impl Desktop {
     /// popups are not replayed and their history entries are unaffected.
     pub fn notify(&mut self, mut n: Notice) {
         let source = n.sender.map(sound::Source::app).unwrap_or(sound::Source::System);
-        let quiet = source != sound::Source::System
-            && self.settings.quiet_apps & (1 << (source as u8 - 1)) != 0;
-        if !quiet { self.audio.notice(&self.settings, &n); }
+        let quiet = source != sound::Source::System && self.settings.quiet_apps & (1 << (source as u8 - 1)) != 0;
+        // Leave independent events and failed operations untouched. Reuse
+        // only an active, semantically identical confirmation in this burst.
+        // Do not play a new alert, restart the slide or reset list scrolling.
+        if n.refresh
+            && n.status == Status::Success
+            && !quiet
+            && !self.settings.dnd
+            && n.capture.is_none()
+            && n.progress.is_none()
+            && n.transfer.is_none()
+            && let Some(old) = self.notices.iter_mut().take(MAX_ACTIVE_TOASTS).find(|old| {
+                old.refresh
+                    && old.status == n.status
+                    && old.sender == n.sender
+                    && old.file == n.file
+                    && old.title == n.title
+                    && old.text == n.text
+                    && old.capture.is_none()
+                    && old.progress.is_none()
+                    && old.transfer.is_none()
+                    && self.toasts.contains(&old.id)
+                    && (0.0..=1.5).contains(&(self.ui.now - old.time))
+            })
+        {
+            old.time = self.ui.now;
+            return;
+        }
+        if !quiet {
+            self.audio.notice(&self.settings, &n);
+        }
         self.notice_scroll = 0.;
         n.time = self.ui.now;
         n.id = self.next_notice;
@@ -721,12 +757,17 @@ impl Desktop {
             }
             self.toasts.push(n.id);
             let now = self.ui.now;
-            self.ui.anims.start(id2(id("toast"), n.id), 0.0, 1.0, motion::TOAST, Ease::Out, now);
+            self.ui
+                .anims
+                .start(id2(id("toast"), n.id), 0.0, 1.0, motion::TOAST, Ease::Out, now);
         }
         self.notices.insert(0, n);
         if self.notices.len() > MAX_NOTICE_HISTORY {
             // A live job may have no remaining window. Preserve its Cancel action.
-            let index = self.notices.iter().rposition(|entry| entry.progress.is_none())
+            let index = self
+                .notices
+                .iter()
+                .rposition(|entry| entry.progress.is_none())
                 .unwrap_or(MAX_NOTICE_HISTORY);
             let removed = self.notices.remove(index);
             self.dismiss_toast(removed.id);
@@ -1704,6 +1745,32 @@ mod focus_tests {
         desktop.notices.remove(0);
         assert_eq!(desktop.screenshot_png_for_notice(latest), None);
         assert!(desktop.ui.clipboard.png().is_some());
+    }
+
+    #[test]
+    fn repeated_save_renews_one_confirmation_without_hiding_errors_or_other_files() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        let make = |path: &str, status| Notice::new("Save", "Done", status)
+            .with_file(path).from_app(AppKind::Editor).refreshable();
+        d.notify(make("/a",Status::Success));
+        let first=d.notices[0].id;
+        d.ui.now=f64::from(motion::TOAST)+0.1;
+        d.notify(make("/b",Status::Success));
+        d.notify(make("/a",Status::Success));
+        assert_eq!(d.toasts.len(),2);
+        assert_eq!(d.notices[1].time,d.ui.now);
+        assert_eq!(d.notices[1].id,first);
+        assert!(d.ui.anims.finished(id2(id("toast"),first),d.ui.now));
+        for _ in 0..2 {d.notify(make("/a",Status::Danger));}
+        assert_eq!(d.notices.len(),4);
+        d.ui.now+=1.51;
+        d.notify(make("/a",Status::Success));
+        assert_eq!(d.notices.len(),5);
+        assert!(!d.toasts.contains(&first));
+        let latest=d.notices[0].id;
+        d.dismiss_toast(latest);
+        d.notify(make("/a",Status::Success));
+        assert_ne!(d.notices[0].id,latest);
     }
 
     #[test]
