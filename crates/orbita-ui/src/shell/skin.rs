@@ -76,6 +76,9 @@ pub(super) struct Style {
     pub lens: f32,
     pub tilt: f32,
     pub reflection: f32,
+    pub glass_focus: f32,
+    pub icon_press: f32,
+    pub custom_icon_glass: f32,
     pub icon_parallax: f32,
     pub controls: crate::ui::ControlStyle,
     pub icon_fit: f32,
@@ -193,6 +196,9 @@ impl Style {
             lens: 0.86,
             tilt: 0.78,
             reflection: 0.94,
+            glass_focus: 0.76,
+            icon_press: 0.78,
+            custom_icon_glass: 0.,
             icon_parallax: 0.72,
             controls: Default::default(),
             icon_fit: 1.,
@@ -328,6 +334,9 @@ impl Style {
                 "--glass-depth" => { out.lens=pc(0,100)?; optional+=1; }
                 "--glass-tilt" => { out.tilt=pc(0,100)?; optional+=1; }
                 "--icon-parallax" => { out.icon_parallax=pc(0,100)?; optional+=1; }
+                "--glass-focus" => { out.glass_focus=pc(0,100)?; optional+=1; }
+                "--custom-icon-glass" => { out.custom_icon_glass=pc(0,100)?; optional+=1; }
+                "--icon-press" => { out.icon_press=pc(0,100)?; optional+=1; }
                 "--glass-reflection" => { out.reflection=pc(0,100)?; optional+=1; }
                 "--phone-icon-fit" => { out.icon_fit=pc(55,100)?; optional+=1; }
                 "--dock-icon-fit" => { out.dock_fit=pc(65,100)?; optional+=1; }
@@ -769,6 +778,15 @@ mod tests {
         assert!(Style::parse(&CSS.replace("icon-parallax: 72%", "icon-parallax: 110%")).is_err());
         let muted = Style::parse(&CSS.replace("glass-reflection: 94%", "glass-reflection: 0%")).unwrap();
         assert_eq!(muted.reflection, 0.);
+        let still = Style::parse(&CSS.replace("glass-focus: 76%", "glass-focus: 0%")
+            .replace("icon-press: 78%", "icon-press: 0%")).unwrap();
+        assert_eq!(still.glass_focus, 0.);
+        assert_eq!(still.icon_press, 0.);
+        assert!((still.custom_icon_glass - 0.90).abs() < 0.001);
+        assert_eq!(Style::parse(&CSS.replace("  --custom-icon-glass: 90%;", "")).unwrap().custom_icon_glass, 0.);
+        assert!(Style::parse(&CSS.replace("custom-icon-glass: 90%", "custom-icon-glass: 101%")).is_err());
+        assert!(Style::parse(&CSS.replace("glass-focus: 76%", "glass-focus: 101%")).is_err());
+        assert!(Style::parse(&CSS.replace("icon-press: 78%", "icon-press: -1%")).is_err());
         assert!(Style::parse(&CSS.replace("glass-tilt: 78%", "glass-tilt: 101%")).is_err());
         let legacy = CSS.lines().filter(|line| !line.contains("--key-volume") && !line.contains("--glass-tilt"))
             .collect::<alloc::vec::Vec<_>>().join("\n");

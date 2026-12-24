@@ -426,6 +426,22 @@ impl Builder {
 }
 
 impl Tree {
+    /// The first base[href] may move relative requests within the response
+    /// origin only. A local document cannot opt itself into web access.
+    pub fn base<'a>(&self, page: &'a str) -> alloc::borrow::Cow<'a, str> {
+        let Some(raw) = self
+            .nodes
+            .iter()
+            .find_map(|n| (n.tag == "base").then(|| n.attr("href")).flatten())
+        else {
+            return alloc::borrow::Cow::Borrowed(page);
+        };
+        super::resources::same_origin(page, raw).map_or(
+            alloc::borrow::Cow::Borrowed(page),
+            alloc::borrow::Cow::Owned,
+        )
+    }
+
     pub fn parse(mut input: &str) -> Result<Self, Problem> {
         if input.len() > MAX_DOCUMENT {
             return Err(Problem::Limit);

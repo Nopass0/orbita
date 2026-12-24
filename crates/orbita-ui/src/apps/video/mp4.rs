@@ -4,6 +4,7 @@
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod audio;
 mod fragments;
+pub(super) mod media_source;
 use super::{
     Error, Movie,
     avi::{MAX_FRAME, MAX_FRAMES},

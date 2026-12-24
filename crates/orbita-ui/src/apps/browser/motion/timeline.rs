@@ -201,7 +201,7 @@ mod tests {
         let child = index(&doc, "p");
         let key = doc.tree.nodes[doc.boxes[section].node].key;
         assert_eq!(doc.animations.len(), 1);
-        assert_eq!(doc.animations[&key][0].stops.len(), 3);
+        assert_eq!(doc.animations[&(key, 0)][0].stops.len(), 3);
         let original = layout.boxes[section].bounds;
         let mut ui = Ui::new();
         ui.look.animations = true;
@@ -252,13 +252,13 @@ mod tests {
         let mut layout = Layout::default();
         layout.reflow(&doc, &mut Fonts::new(), 900., 100).unwrap();
         assert!(frame(&mut motion, &mut ui, &doc, &layout, 0.));
-        doc.animations.get_mut(&key).unwrap()[0].spec.paused = true;
+        doc.animations.get_mut(&(key, 0)).unwrap()[0].spec.paused = true;
         assert!(!frame(&mut motion, &mut ui, &doc, &layout, 0.5));
         assert!(!frame(&mut motion, &mut ui, &doc, &layout, 4.));
         let (d, a) = motion.paint(section, key, doc.boxes[section].decor, 1.);
         assert_eq!(a, 0.8);
         assert_eq!(d.radius, 10.);
-        doc.animations.get_mut(&key).unwrap()[0].spec.paused = false;
+        doc.animations.get_mut(&(key, 0)).unwrap()[0].spec.paused = false;
         assert!(frame(&mut motion, &mut ui, &doc, &layout, 10.));
         assert!(frame(&mut motion, &mut ui, &doc, &layout, 10.5));
         assert_eq!(

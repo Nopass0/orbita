@@ -83,6 +83,12 @@ def exercise(phone, read, wait, expected):
     wait()
     installed = phone.frame("installed", lambda f: fraction(f, before, SHEET, 35) > 0.022)
     require(read(SAVED) == expected and not four_lines(installed), "unexpected install state")
+    interact(phone)
+    require(read(SOURCE) == read(SAVED) == expected, "package changed during execution")
+
+
+def interact(phone):
+    """Ask the offline guest to run the already reviewed app."""
     tap(phone, 340, 944, 2)
     opened = phone.frame("release", four_lines)
     # A short tap never dispatches the long-click handler.
@@ -98,48 +104,63 @@ def exercise(phone, read, wait, expected):
         phone.button(False)
     phone.frame("restored", lambda f: four_lines(f) and fraction(f, opened, MESSAGE, 26) < 0.01
                 and fraction(f, toast, MESSAGE, 26) > 0.03)
-    require(read(SOURCE) == read(SAVED) == expected, "package changed during execution")
 
 
-def check(args, folder, apk):
-    seed = "seed-external-apk=" + str(apk)
+def check(args, folder, apk, *, name="release", runner=exercise, source=SOURCE, saved=SAVED):
+    seed = {"release": "seed-external-apk=", "commons": "seed-commons-apk="}[name] + str(apk)
     expected = apk.read_bytes()
     if args.arm:
         subprocess.run([args.verifier, seed, folder / "phone.img"], check=True, timeout=12)
-        with arm["boot"](args, folder, "release") as base:
+        with arm["boot"](args, folder, name) as base:
             guest = arm_fixture.Guest(args, folder, base)
             guest.phone.settle()
-            exercise(guest.phone, guest.read,
-                     lambda: guest.expect(SAVED, lambda b: b == expected), expected)
+            runner(guest.phone, guest.read,
+                   lambda: guest.expect(saved, lambda b: b == expected), expected)
             text = base.log.read_text(errors="replace")
             require(text.count("Orbita Phone ARM64 EL1") == 1, "unexpected guest reset")
             for marker in ("ARM64 panic", "ARM64 fault", "flushed=false", "disk error"):
                 require(marker not in text, "unexpected ARM64 guest error")
-        print("ARM64_APK_RELEASE_PASS")
+        print(f"ARM64_APK_{name.upper()}_PASS")
     else:
         def x86(qmp, out, root, verifier):
             phone = android["Phone"](qmp, out, root)
-            disk = android["Disk"](root, verifier, source=SOURCE, example=apk, saved=SAVED)
-            exercise(phone, disk.read, lambda: disk.expect(True), expected)
+            disk = android["Disk"](root, verifier, source=source, example=apk, saved=saved)
+            runner(phone, disk.read, lambda: disk.expect(True), expected)
             android["check_log"](phone)
         gui_fixture.run(args, x86, seed=seed, portrait=True, cpus=2)
-        print("X86_64_APK_RELEASE_PASS")
+        print(f"X86_64_APK_{name.upper()}_PASS")
 
 
-if __name__ == "__main__":
-    parser = gui_fixture.arguments(__doc__)
-    parser.add_argument("--apk", type=Path, help="official unmodified v1.1.0 release")
-    parser.add_argument("--apksig", type=Path, help="Android apksig-8.8.2.jar")
+def arguments(description):
+    parser = gui_fixture.arguments(description)
     parser.add_argument("--download", action="store_true", help="fetch only missing input files")
     parser.add_argument("--verify-only", action="store_true", help="verify inputs without booting")
     parser.add_argument("--arm", action="store_true", help="use the ARM64 EL1 guest")
     parser.add_argument("--image", type=Path, default=Path("target/orbita-phone-arm64.Image"))
     parser.add_argument("--ram", type=int, choices=(384, 512, 768, 1024), default=384)
+    parser.add_argument("--cpus", type=int, choices=range(1, 5), default=None,
+                        help="ARM64 vCPUs. Defaults to one for ARM and two for x86-64")
     parser.set_defaults(qemu=None)
+    return parser
+
+
+def parse(parser):
     args = parser.parse_args()
+    if not args.arm and args.cpus is not None:
+        parser.error("--cpus requires --arm")
+    if args.arm and args.cpus is None:
+        args.cpus = 1
     if args.qemu is None:
         args.qemu = (os.getenv("QEMU_ARM_BIN", "qemu-system-aarch64") if args.arm else
                      os.getenv("QEMU_BIN", "qemu-system-x86_64"))
+    return args
+
+
+if __name__ == "__main__":
+    parser = arguments(__doc__)
+    parser.add_argument("--apk", type=Path, help="official unmodified v1.1.0 release")
+    parser.add_argument("--apksig", type=Path, help="Android apksig-8.8.2.jar")
+    args = parse(parser)
     if not args.download and (args.apk is None or args.apksig is None):
         parser.error("supply --apk and --apksig, or explicitly request --download")
     with tempfile.TemporaryDirectory(prefix="orbita-release-") as temp:

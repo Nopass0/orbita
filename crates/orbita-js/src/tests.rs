@@ -273,3 +273,102 @@ fn eight_realms_keep_independent_globals_and_release_all_wasm_reservations() {
     drop(tabs);
     assert_eq!(USED.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn mapped_static_scoped_and_dynamic_imports_share_cache_and_fetch_authority() {
+    let base = orbita_web::Address::parse("https://example.org/start").unwrap();
+    let mut map = ImportMap::default();
+    for (scope, name, target) in [
+        (None, "ui", Some("./vendor/ui.mjs")),
+        (None, "lib/", Some("./v2/")),
+        (Some("/vendor/"), "lib/util", Some("/v1/util")),
+        (None, "private", None),
+        (None, "insecure", Some("http://example.org/file.mjs")),
+        (None, "cdn", Some("https://cdn.example.net/lib.mjs")),
+    ] {
+        assert!(map.insert(&base, scope, name, target));
+    }
+    let mut ctx = Realm::new([114; SEED_BYTES]).unwrap().with_imports(map);
+    eval(&mut ctx, base.as_str(), Mode::Base).unwrap();
+    let mut call = ctx.start(
+        r#"
+      import number from "ui";
+      import after from "lib/util";
+      const resolve=import.meta.resolve;
+      globalThis.resolved=resolve("lib/util");
+      try { resolve("private"); globalThis.resolved="invalid" } catch {}
+      globalThis.total=number+after;
+      import("ui").then(m=>globalThis.total+=m.default);
+      import("cdn").catch(()=>globalThis.total++);
+    "#,
+        Mode::Module,
+        TIME,
+    );
+    let mut order = 0;
+    loop {
+        if let Poll::Ready(result) = call {
+            result.unwrap();
+            break;
+        }
+        if let Some(url) = ctx.requested_module() {
+            let (expected, script) = match order {
+                0 => (
+                    "https://example.org/vendor/ui.mjs",
+                    Some("export { default } from 'lib/util'"),
+                ),
+                1 => ("https://example.org/v1/util", Some("export default 10")),
+                2 => ("https://example.org/v2/util", Some("export default 21")),
+                3 => ("https://cdn.example.net/lib.mjs", None),
+                _ => panic!("unexpected request {url}"),
+            };
+            assert_eq!(url, expected);
+            if let Some(source) = script {
+                ctx.supply_module(expected.into(), source.into()).unwrap();
+            }
+            order += 1;
+        }
+        call = ctx.resume(TIME);
+    }
+    assert_eq!(order, 4);
+    assert_eq!(
+        eval(&mut ctx, "resolved", Mode::Value).unwrap(),
+        "https://example.org/v2/util"
+    );
+    assert_eq!(eval(&mut ctx, "total", Mode::Value).unwrap(), "42");
+    for alias in [
+        "private",
+        "insecure",
+        "lib/../blocked",
+        "missing",
+        "node:net",
+    ] {
+        let mut call = ctx.start(&alloc::format!("import '{alias}'"), Mode::Module, TIME);
+        loop {
+            if let Poll::Ready(result) = call {
+                assert!(matches!(result, Err(Error::Exception(_))));
+                break;
+            }
+            assert!(ctx.requested_module().is_none(), "{alias}");
+            call = ctx.resume(TIME);
+        }
+    }
+}
+
+#[test]
+fn component_mount_allowance_is_shared_by_the_entire_initial_graph() {
+    let mut realm = Realm::new([0xA5; SEED_BYTES]).unwrap();
+    realm.script = true;
+    realm.remaining = SCRIPT_FUEL;
+    realm.parse_left = COMPILED_FUEL - SCRIPT_FUEL;
+    realm.allow_module(100);
+    assert_eq!(realm.remaining, SCRIPT_FUEL);
+    realm.startup_credit = Some(0);
+    for _ in 0..32 {
+        realm.allow_module(100);
+    }
+    assert_eq!(realm.remaining, DOM_FUEL);
+    assert_eq!(realm.remaining + realm.parse_left, COMPILED_FUEL);
+    realm.remaining = 13;
+    realm.allow_module(100);
+    assert_eq!(realm.remaining, 13);
+}

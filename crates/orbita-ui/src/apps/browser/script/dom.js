@@ -5,11 +5,13 @@
 const win = globalThis;
 let doc, nextKey = 1, dirty = false, errors = 0;
 const fields = new Map();
+let baseVersion=0;
 // Small changes to connected text and attributes can be sent without
 // serializing the entire document. Structural edits retain the full path.
 let incremental=false, staged=false;
 const edits=new Map();
 function mark(node) {
+    if(node.localName==="base") baseVersion++;
     if(dirty) return;
     if(!incremental) {dirty=true;return;}
     if(handles.get(node._key)!==node) {
@@ -293,6 +295,7 @@ function detached(target,node) {
     return items;
 }
 function changedChildren(target,added,removed,prev,next) {
+    if(added.some(n=>n.nodeType===1) || removed.some(n=>n.nodeType===1)) baseVersion++;
     if (!dirty && incremental && added.length===1 && removed.length===1 &&
         added[0].nodeType===3 && removed[0].nodeType===3 &&
         handles.get(removed[0]._key)===removed[0] && !handles.has(added[0]._key)) {
@@ -306,6 +309,8 @@ function changedChildren(target,added,removed,prev,next) {
     } else if(!incremental || handles.get(target._key)===target || target.isConnected) {
         dirty=true;
     }
+    if (target._tracks && (target.localName==="video" || target.localName==="audio"))
+        captionChildren(target,true);
     if (mutationJobs.size && (added.length || removed.length))
         mutation("childList",target,null,null,added,removed,prev,next);
     if (definitions.size && target.isConnected) {
@@ -323,6 +328,7 @@ class Node extends EventTarget {
         this.childNodes = list([]);
         this._raw = "";
     }
+    get baseURI() { return doc.baseURI; }
     get ownerDocument() { return this === doc ? null : doc; }
     get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
     get children() { return list(this.childNodes.filter(n => n.nodeType === 1)); }

@@ -21,6 +21,12 @@
   --timeline: bottom;
   --timeline-color: foreground;
   --caption-size: 19px;
+  --caption-width: 90%;
+  --caption-position: track;
+  --caption-theme: glass;
+  --caption-opacity: 77%;
+  --caption-radius: 6px;
+  --caption-motion: on;
   --audio-waveform: on;
   --audio-width: 472px;
   --audio-artwork: on;

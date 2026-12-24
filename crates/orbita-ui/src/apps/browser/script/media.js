@@ -21,11 +21,11 @@ function mediaPacket() {
     return rows;
 }
 class TimeRanges {
-    constructor(end) { this._end=end; }
-    get length() { return this._end>0?1:0; }
+    constructor(end,start=0) { this._end=end;this._start=start; }
+    get length() { return this._end>this._start?1:0; }
     start(i) {
         if(!this.length || Number(i)!==0) throw new DOMException("No such range","IndexSizeError");
-        return 0;
+        return this._start;
     }
     end(i) { this.start(i);return this._end; }
 }
@@ -42,43 +42,11 @@ class VTTCue extends EventTarget {
         this.text=string(text);this.track=null;this.id="";
     }
 }
-class TextTrack extends EventTarget {
-    constructor(kind,label="",language="") {
-        super();this.kind=kind;this.label=label;this.language=language;
-        this.mode="disabled";
-        this.cues=list([]); this.activeCues=list([]);
-    }
-    addCue(cue) {
-        if(!(cue instanceof VTTCue)) throw TypeError("Expected VTTCue");
-        if(cue.track) cue.track.removeCue(cue);
-        cue.track=this;this.cues.push(cue);
-        this.cues.sort((a,b)=>a.startTime-b.startTime || b.endTime-a.endTime);
-    }
-    removeCue(cue) {
-        const i=this.cues.indexOf(cue);
-        if(i<0) throw new DOMException("Missing cue","NotFoundError");
-        this.cues.splice(i,1);cue.track=null;
-    }
-    _tick(time) {
-        const next=this.mode==="disabled"?[]:this.cues.filter(c=>time>=c.startTime && time<c.endTime);
-        if(next.length===this.activeCues.length && next.every((c,i)=>c===this.activeCues[i])) return;
-        for(const c of this.activeCues) if(!next.includes(c)) c.dispatchEvent(new Event("exit"));
-        for(const c of next) if(!this.activeCues.includes(c)) c.dispatchEvent(new Event("enter"));
-        this.activeCues=list(next);
-        this.dispatchEvent(new Event("cuechange"));
-    }
-}
-class TextTrackList extends EventTarget {
-    constructor() { super();this.length=0; }
-    *[Symbol.iterator]() { for(let i=0;i<this.length;i++) yield this[i]; }
-    getTrackById(id) { return Array.from(this).find(t=>t.id===id)||null; }
-}
-Object.assign(win,{TextTrack,TextTrackList,VTTCue,TextTrackCue:VTTCue});
 class HTMLMediaElement extends Element {
-    get textTracks() { return this._tracks??=new TextTrackList(); }
+    get textTracks() { return this._tracks || captionChildren(this,false); }
     addTextTrack(kind,label,language) {
         const tracks=this.textTracks,track=new TextTrack(kind,label,language);
-        tracks[tracks.length++]=track;
+        tracks[tracks.length++]=track;track._media=this;
         const event=new Event("addtrack");event.track=track;tracks.dispatchEvent(event);
         return track;
     }
@@ -127,8 +95,8 @@ class HTMLMediaElement extends Element {
         this.playbackRate=v;
         this._defaultRate=this.playbackRate;
     }
-    get buffered() { return new TimeRanges(this._buffer); }
-    get seekable() { return new TimeRanges(this.duration); }
+    get buffered() { return new TimeRanges(this._buffer,this._base); }
+    get seekable() { return new TimeRanges(this.duration,this._base); }
     get played() { return new TimeRanges(this._played); }
     canPlayType(type) {
         const [mime,...args]=string(type).toLowerCase().split(";").map(s=>s.trim());
@@ -183,7 +151,7 @@ class HTMLMediaElement extends Element {
         this._cancelPlay("The source changed");
         const active=this.readyState;
         this._error=this._source=null;
-        this._position=this._duration=this._buffer=this._played=this._width=this._height=0;
+        this._position=this._duration=this._base=this._buffer=this._played=this._width=this._height=0;
         this._playing=this._waiting=this._loading=this._seeking=this._liveReady=false;
         this._muted=true;
         if(active) this._event("emptied");
@@ -265,7 +233,7 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
     el._gain=volume/100;
     el._reportedRate=el._rate=rate/100;
     el._sound=volume+(el._muted?128:0);
-    if(first && !live) el._event("loadstart");
+    if(first && !live && activeSource?._element!==el) el._event("loadstart");
     if(oldDuration!==el.duration) el._event("durationchange");
     if(first) {
         if(initialGain!==el.volume) el.volume=initialGain;

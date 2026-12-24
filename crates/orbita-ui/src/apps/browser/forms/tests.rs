@@ -79,3 +79,39 @@ fn form_post_keeps_query_separate_and_allows_passwords_only_over_https() {
         Err(Status::Unsupported)
     );
 }
+
+#[test]
+fn forms_use_the_first_base_except_for_empty_actions_and_reject_foreign_authority() {
+    let url = "https://example.test/login/page";
+    for (href, expected) in [
+        ("../check/", "https://example.test/check/auth"),
+        ("//other.test/", "https://example.test/login/auth"),
+        ("file:///secret/", "https://example.test/login/auth"),
+        (
+            "https://user@example.test/new/",
+            "https://example.test/login/auth",
+        ),
+        ("http://example.test/", "https://example.test/login/auth"),
+    ] {
+        let t = Tree::parse(&alloc::format!(
+            r#"<base href="{href}"><base href="/ignored/"><form action="auth"></form><form></form>"#
+        ))
+        .unwrap();
+        let mut forms = t
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| (n.tag == "form").then_some(i));
+        let f = Forms::default();
+        let first = forms.next().unwrap();
+        assert_eq!(f.destination(&t, first, 0, url).unwrap().0, expected);
+        assert_eq!(
+            f.destination(&t, forms.next().unwrap(), 0, url).unwrap().0,
+            url
+        );
+        assert_eq!(
+            f.destination(&t, first, 0, "/home/user/local.html"),
+            Err(Status::Offline)
+        );
+    }
+}

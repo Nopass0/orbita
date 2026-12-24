@@ -732,3 +732,95 @@ fn paused_phone_recording_keeps_the_same_surface_but_a_film_never_tints_the_edge
     app.player = Ok(Player::new(demo()));
     assert_eq!(draw(&mut app, 5.), None);
 }
+
+#[cfg(feature = "system")]
+#[test]
+fn local_webvtt_menu_switches_tracks_and_appearance_without_seeking() {
+    for (touch, language) in [(true, Language::Russian), (false, Language::English)] {
+        let mut sys = crate::system::DemoSystem::boxed();
+        sys.write_file("/home/user/film.avi", DEMO).unwrap();
+        sys.write_file(
+            "/home/user/film.en.vtt",
+            b"WEBVTT\n\n00:00.000 --> 00:04.000\nShore",
+        )
+        .unwrap();
+        sys.write_file(
+            "/home/user/film.ru.vtt",
+            "WEBVTT\n\n00:00.000 --> 00:04.000\nБерег".as_bytes(),
+        )
+        .unwrap();
+        sys.write_file(
+            "/home/user/film.srt",
+            b"1\n00:00:00,000 --> 00:00:04,000\nWater",
+        )
+        .unwrap();
+        let mut app = VideoApp::new(Some("/home/user/film.avi"), sys.as_mut());
+        let mut ui = Ui::new();
+        ui.look.animations = false;
+        ui.touch = touch;
+        let mut settings = Settings::default();
+        settings.language = language;
+        let mut time = 0.;
+        let mut frame = |app: &mut VideoApp, ui: &mut Ui, key: Key, shift: bool| {
+            time += 0.04;
+            let mut input = FrameInput {
+                width: 480,
+                height: 640,
+                time,
+                scale: 1.,
+                ..Default::default()
+            };
+            input.mods.shift = shift;
+            input.keys.push(KeyEvent {
+                key,
+                down: true,
+                mods: input.mods,
+            });
+            input.keys.push(KeyEvent {
+                key,
+                down: false,
+                mods: input.mods,
+            });
+            ui.begin(&input);
+            ui.route_popup_keyboard();
+            app.ui(
+                &mut AppCx {
+                    ui,
+                    sys: sys.as_mut(),
+                    settings: &mut settings,
+                    stats: &Stats::default(),
+                    requests: &mut Vec::new(),
+                    focused: true,
+                    wid: 1,
+                },
+                Rect::new(0., 0., 480., 640.),
+            );
+            ui.end();
+        };
+        frame(&mut app, &mut ui, Key::Space, false);
+        assert!(!app.player.as_ref().unwrap().playing);
+        let idx = if touch { 2 } else { 1 };
+        assert_eq!(app.subtitles.selected(), Some(idx));
+        frame(&mut app, &mut ui, Key::Char('c'), true);
+        let entries = &ui.popup.as_ref().unwrap().items;
+        assert!(entries[idx + 1].checked);
+        assert!(entries[1].label.ends_with("SRT"));
+        for _ in 0..idx {
+            frame(&mut app, &mut ui, Key::Up, false);
+        }
+        frame(&mut app, &mut ui, Key::Enter, false);
+        assert_eq!(app.subtitles.selected(), Some(0));
+        assert_eq!(app.subtitles.track().unwrap().at(0.), Some("Water"));
+        frame(&mut app, &mut ui, Key::Char('c'), false);
+        assert!(app.controls.captions_hidden);
+        frame(&mut app, &mut ui, Key::Char('c'), false);
+        assert!(!app.controls.captions_hidden);
+        frame(&mut app, &mut ui, Key::Char('c'), true);
+        for _ in 0..4 {
+            frame(&mut app, &mut ui, Key::Down, false);
+        }
+        frame(&mut app, &mut ui, Key::Enter, false);
+        assert_eq!(app.subtitles.style, SubtitleStyle::Large);
+        assert_eq!(app.player.as_ref().unwrap().position, 0.);
+    }
+}

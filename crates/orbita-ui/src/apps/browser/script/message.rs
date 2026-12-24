@@ -4,6 +4,7 @@ use super::super::{
     dom::{Edits, Tree},
     history::Route,
     location::LIMIT,
+    resources::source::{Action, Command},
 };
 use super::{
     Change, Fault, Fetch,
@@ -30,7 +31,7 @@ fn list(v: &Value, max: usize) -> Result<&[Value], Fault> {
         .ok_or(Fault::Message)
 }
 
-fn shallow(source: &str) -> bool {
+pub(super) fn shallow(source: &str) -> bool {
     let (mut inside, mut escaped, mut depth) = (false, false, 0u8);
     // The valid DOM payload needs at most five array levels.
     for c in source.bytes() {
@@ -71,7 +72,7 @@ fn shallow(source: &str) -> bool {
 fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
     let mut controls = Vec::<Control>::new();
     for row in list(rows, 8)? {
-        let [id, action, time, volume, muted, speed @ ..] = list(row, 6)? else {
+        let [id, action, time, volume, muted, speed @ ..] = list(row, 7)? else {
             return Err(Fault::Message);
         };
         let target = key(id)?;
@@ -100,13 +101,20 @@ fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
             Some(muted.as_bool().ok_or(Fault::Message)?)
         };
         let rate = match speed {
-            [value] if !value.is_null() => match key(value)? {
+            [value, ..] if !value.is_null() => match key(value)? {
                 n @ (25 | 50 | 100 | 150 | 200) => Some(n as u8),
                 _ => return Err(Fault::Message),
             },
             _ => None,
         };
+        let caption = if let [_, value] = speed {
+            let id = key(value)?;
+            Some((id != 0).then_some(id))
+        } else {
+            None
+        };
         controls.push(Control {
+            caption,
             rate,
             key: target,
             state,
@@ -116,6 +124,66 @@ fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
         });
     }
     Ok(controls)
+}
+
+fn source_command(value: &Value) -> Result<Command, Fault> {
+    use base64ct::{Base64, Encoding};
+    const BLOCK: usize = 256 * 1024;
+    let [
+        generation,
+        node,
+        sequence,
+        action,
+        track,
+        separate,
+        duration,
+        payload,
+    ] = list(value, 8)?
+    else {
+        return Err(Fault::Message);
+    };
+    let (generation, node, sequence) = (key(generation)?, key(node)?, key(sequence)?);
+    let separate = separate.as_bool().ok_or(Fault::Message)?;
+    let duration = (!duration.is_null())
+        .then(|| key(duration))
+        .transpose()?
+        .map(|ms| f64::from(ms) / 1000.);
+    let track = key(track)?;
+    if generation == 0
+        || node == 0
+        || sequence == 0
+        || track > u32::from(separate)
+        || duration == Some(0.)
+    {
+        return Err(Fault::Message);
+    }
+    let action = match (key(action)?, sequence) {
+        (0, 1) if !separate && duration.is_none() && payload.is_null() => Action::Open,
+        (_, 1) => return Err(Fault::Message),
+        (1, _) => {
+            let text = payload
+                .as_str()
+                .filter(|s| s.len() <= BLOCK.div_ceil(3) * 4)
+                .ok_or(Fault::Message)?;
+            let data = Base64::decode_vec(text).map_err(|_| Fault::Message)?;
+            if data.len() > BLOCK {
+                return Err(Fault::Message);
+            }
+            Action::Append(track as u8, data)
+        }
+        (2, _) if track == 0 && payload.is_null() => Action::End,
+        (3, _) => Action::Remove(key(payload)?),
+        (4, _) if track == 0 && payload.is_null() => Action::Fail,
+        _ => return Err(Fault::Message),
+    };
+    Ok(Command {
+        generation,
+        key: node,
+        sequence,
+        separate,
+        duration,
+        action,
+    })
 }
 
 impl Change {
@@ -139,9 +207,10 @@ impl Change {
             return Err(Fault::Message);
         };
         let mut media = Vec::new();
+        let mut source = None;
         let mut writes = Vec::new();
         let (watch_geometry, watch_scroll, scroll) = if let [state] = extra {
-            let [watch, y, commands @ ..] = list(state, 5)? else {
+            let [watch, y, commands @ ..] = list(state, 6)? else {
                 return Err(Fault::Message);
             };
             let watch = watch.as_bool().ok_or(Fault::Message)?;
@@ -149,8 +218,11 @@ impl Change {
             if let [rows, tail @ ..] = commands {
                 media = controls(rows)?;
                 if let [scrolling, extra @ ..] = tail {
-                    if let [rows] = extra {
+                    if let [rows, append @ ..] = extra {
                         writes = super::storage::decode(rows)?;
+                        if let [op] = append {
+                            source = Some(source_command(op)?);
+                        }
                     }
                     watch_scroll = scrolling.as_bool().ok_or(Fault::Message)?;
                     if watch_scroll && !watch {
@@ -258,6 +330,7 @@ impl Change {
             go
         };
         Ok(Self {
+            source,
             writes,
             watch_geometry,
             watch_scroll,
@@ -292,6 +365,31 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_appends_cannot_escape_shape_sequence_or_track_limits() {
+        let row = |s: &str| source_command(&serde_json::from_str(s).unwrap());
+        assert!(matches!(
+            row("[3,5,1,0,0,false,null,null]").unwrap().action,
+            Action::Open
+        ));
+        assert!(
+            matches!(row(r#"[3,5,2,1,1,true,1200,"AAH/"]"#).unwrap().action,Action::Append(1,data) if data==[0,1,255])
+        );
+        for invalid in [
+            "[0,5,1,0,0,false,null,null]",
+            "[1,0,1,0,0,false,null,null]",
+            "[1,5,2,0,0,false,null,null]",
+            "[1,5,1,2,0,false,null,null]",
+            r#"[1,5,2,1,1,false,1200,"AAH/"]"#,
+            r#"[1,5,2,1,0,false,null,"*"]"#,
+            r#"[1,5,2,1,0,false,0,""]"#,
+            "[1,5,2,3,0,false,null,-1]",
+        ] {
+            assert!(row(invalid).is_err(), "{invalid}");
+        }
+        let invalid = alloc::format!(r#"[1,5,2,1,0,false,null,"{}"]"#, "A".repeat(349528));
+        assert!(row(&invalid).is_err());
+    }
     #[test]
     fn validate_the_whole_batch_including_shape_and_depth() {
         assert!(Change::decode(r#"[null,[[7,"]\"[",false]],[],1,false,null,0,1]"#).is_ok());

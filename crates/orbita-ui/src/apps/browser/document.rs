@@ -2,6 +2,8 @@
 //! changes on a viewport or state change. Script text and hidden content
 //! never become paint commands or hit targets.
 
+mod generated;
+
 use super::{
     Problem,
     css::{Computed, Decoration, Ink, Sheet, Units, Viewport},
@@ -49,9 +51,10 @@ pub(super) struct Document {
     pub links: Vec<String>,
     pub tree: Tree,
     pub boxes: Vec<Element>,
+    pub backgrounds: super::css::background::Registry,
     pub view: Viewport,
     pub geometry_revision: u32,
-    pub animations: BTreeMap<u32, Vec<super::css::animation::Track>>,
+    pub animations: BTreeMap<(u32, u8), Vec<super::css::animation::Track>>,
     sheet: Sheet,
     stale: bool,
     pub styles: BTreeMap<u32, String>,
@@ -135,11 +138,14 @@ impl Document {
         self.boxes.clear();
         self.links.clear();
         self.animations.clear();
+        self.backgrounds = Default::default();
+        self.backgrounds.pending = true;
         let mut out = Output {
             spans: &mut self.spans,
             animations: &mut self.animations,
             links: &mut self.links,
             boxes: &mut self.boxes,
+            backgrounds: &mut self.backgrounds,
         };
         out.build(&self.tree, &self.sheet, &self.sizes, next)?;
         self.sheet.responsive |= self.boxes.iter().any(|item| {
@@ -157,6 +163,7 @@ impl Document {
 }
 
 struct Frame {
+    host: usize,
     end: usize,
     ink: Ink,
     vars: usize,
@@ -167,9 +174,10 @@ struct Frame {
 
 struct Output<'a> {
     spans: &'a mut Vec<Span>,
-    animations: &'a mut BTreeMap<u32, Vec<super::css::animation::Track>>,
+    animations: &'a mut BTreeMap<(u32, u8), Vec<super::css::animation::Track>>,
     links: &'a mut Vec<String>,
     boxes: &'a mut Vec<Element>,
+    backgrounds: &'a mut super::css::background::Registry,
 }
 
 impl Output<'_> {
@@ -298,14 +306,20 @@ impl Output<'_> {
         let mut stack = Vec::<Frame>::new();
         let mut root = 16.;
         let mut i = 0;
-        while i < t.nodes.len() {
+        let mut inline = Node::default();
+        inline.tag = "span".into();
+        while i <= t.nodes.len() {
             while stack.last().is_some_and(|f| f.end <= i) {
                 let frame = stack.pop().unwrap();
+                self.generated(t, &mut css, 2, &frame, &inline, root, view)?;
                 if frame.own {
                     self.drop_space(frame.parent);
                     self.boxes[frame.parent].end = self.boxes.len();
                 }
                 css.pop(frame.vars);
+            }
+            if i == t.nodes.len() {
+                break;
             }
             let n = &t.nodes[i];
             let parent = stack.last().map_or(0, |f| f.parent);
@@ -387,9 +401,10 @@ impl Output<'_> {
                 if self.animations.len() < 256 {
                     let tracks = css.animations(&style, inherited, root);
                     if !tracks.is_empty() {
-                        self.animations.insert(n.key, tracks);
+                        self.animations.insert((n.key, 0), tracks);
                     }
                 }
+                style.decor.image = self.backgrounds.insert(style.background);
                 self.drop_space(parent);
             }
             let element = if own {
@@ -424,6 +439,7 @@ impl Output<'_> {
                 continue;
             }
             stack.push(Frame {
+                host: i,
                 end: n.end,
                 vars,
                 parent: element,
@@ -431,13 +447,8 @@ impl Output<'_> {
                 own,
                 disabled,
             });
+            self.generated(t, &mut css, 1, stack.last().unwrap(), &inline, root, view)?;
             i += 1;
-        }
-        for frame in stack {
-            if frame.own {
-                self.drop_space(frame.parent);
-                self.boxes[frame.parent].end = self.boxes.len();
-            }
         }
         Ok(())
     }

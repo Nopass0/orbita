@@ -25,12 +25,15 @@ impl Activity {
     /// Dispatch a long press to a checked visible widget. The boolean
     /// result tells the UI whether the listener consumed the normal click.
     pub fn long_click(&mut self, index: usize) -> Result<bool> {
+        if self.closed {
+            return Err(Bad);
+        }
         let view = self.views.get(index).filter(|v| v.long_press).ok_or(Bad)?;
         let mut state = self.state.clone();
         let p = &self.program;
         let frame = Frame::new(
             p,
-            p.long_click.ok_or(Bad)?,
+            state.screen.long_click.ok_or(Bad)?,
             &[Value::This, Value::Object(view.object)],
         )?;
         let mut budget = Budget::new(&state)?;
@@ -38,10 +41,7 @@ impl Activity {
         if !matches!(result, 0 | 1) {
             return Err(Bad);
         }
-        let (views, title) = state.visible(p)?;
-        self.state = state;
-        self.views = views;
-        self.title = title;
+        self.publish(state)?;
         Ok(result != 0)
     }
 }
@@ -73,7 +73,7 @@ impl Budget {
         Ok(())
     }
 
-    fn charge(&mut self, bytes: usize) -> Result<()> {
+    pub(super) fn charge(&mut self, bytes: usize) -> Result<()> {
         self.text_bytes = self.text_bytes.checked_sub(bytes).ok_or(Error::Budget)?;
         Ok(())
     }
@@ -270,7 +270,7 @@ mod tests {
         // The listener copies new text and posts a toast but fails to return
         // a valid boolean. Neither side effect can escape the failed event.
         app.click(3).unwrap();
-        let method = app.program.long_click.unwrap();
+        let method = app.state.screen.long_click.unwrap();
         let ops = &mut app.program.methods[method].as_mut().unwrap().ops;
         assert!(matches!(ops.last(), Some(Op::Return(Some(_)))));
         *ops.last_mut().unwrap() = Op::Return(None);

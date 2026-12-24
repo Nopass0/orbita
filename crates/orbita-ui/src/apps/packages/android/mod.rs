@@ -46,6 +46,11 @@ enum Page {
     PcList(Vec<Entry>),
     Console(compat::Panel),
     Loading(Job),
+    Metadata {
+        info: orbita_apk::Info,
+        size: usize,
+        source: String,
+    },
     Review {
         package: Package,
         installed: bool,
@@ -69,6 +74,7 @@ pub(super) struct Android {
     // Never transfer a held pointer press to a different confirmation.
     sequence: u64,
     selected: Option<usize>,
+    offsets: Vec<f32>,
 }
 
 pub(super) enum Frame {
@@ -123,6 +129,7 @@ impl Android {
         self.entered = None;
         self.scroll = 0.;
         self.selected = None;
+        self.offsets.clear();
         self.sequence = self.sequence.wrapping_add(1);
     }
 
@@ -273,6 +280,14 @@ impl Android {
             return;
         };
         let next = match result {
+            Err(Error::Limit) if !job.remove => match cx.sys.android_metadata(&job.path) {
+                Ok((info, size)) => Page::Metadata {
+                    info,
+                    size,
+                    source: job.path.clone(),
+                },
+                Err(e) => Page::Failed(e),
+            },
             Err(e) => Page::Failed(e),
             Ok(package) => {
                 let tag = cx
@@ -344,11 +359,19 @@ impl Android {
                 self.catalog(cx.sys);
             }
             (true, false) => {
-                cx.sys.android_apply(Operation::Check, package)?;
+                let values = if package.uses_preferences() {
+                    cx.sys.android_preferences(package)?
+                } else {
+                    cx.sys.android_apply(Operation::Check, package)?;
+                    Default::default()
+                };
                 let Page::Review { package, .. } = core::mem::take(&mut self.page) else {
                     return Err(Error::State);
                 };
-                let activity = package.launch()?;
+                let mut activity = package.launch_with(values)?;
+                if activity.needs_save() {
+                    cx.sys.android_save(&mut activity)?;
+                }
                 self.set(Page::Running {
                     label: name,
                     activity,
@@ -358,6 +381,58 @@ impl Android {
             }
             _ => return Err(Error::State),
         }
+        Ok(())
+    }
+
+    // Back and DEX finish restore the same parent screen. Reset editing
+    // and interaction IDs so a held touch or key cannot hit the next view.
+    fn dispatch(&mut self, cx: &mut AppCx, event: Event) -> Result<(), Error> {
+        let Page::Running {
+            activity, editors, ..
+        } = &mut self.page
+        else {
+            return Ok(());
+        };
+        let before = activity.depth();
+        match event {
+            Event::Click(i) => activity.click(i)?,
+            Event::LongClick(i) => {
+                if activity.long_click(i)? {
+                    cx.ui.active = None;
+                }
+            }
+            Event::Back => {
+                if !activity.back()? {
+                    self.catalog(cx.sys);
+                    return Ok(());
+                }
+            }
+            _ => return Err(Error::State),
+        }
+        if activity.needs_save() {
+            cx.sys.android_save(activity)?;
+        }
+        let after = activity.depth();
+        if before == after {
+            return Ok(());
+        }
+        *editors = runner::Editors::default();
+        cx.ui.focus = None;
+        cx.ui.active = None;
+        cx.ui.hide_keyboard = true;
+        if after == 0 {
+            self.catalog(cx.sys);
+            return Ok(());
+        }
+        if after > before {
+            self.offsets.push(self.scroll);
+            self.scroll = 0.;
+        } else {
+            self.scroll = self.offsets.pop().unwrap_or_default();
+        }
+        self.entered = None;
+        self.sequence = self.sequence.wrapping_add(1);
+        self.armed_at = cx.ui.now + 0.28;
         Ok(())
     }
 
@@ -411,6 +486,11 @@ impl Android {
             Event::Edit => cx
                 .requests
                 .push(Request::AppDesign(AppKind::Packages, ShellDesign::Edit)),
+            Event::Back if matches!(self.page, Page::Running { .. }) => {
+                if let Err(e) = self.dispatch(cx, event) {
+                    self.set(Page::Failed(e))
+                }
+            }
             Event::Back => match &mut self.page {
                 Page::Catalog(_) | Page::PcList(_) => self.set(Page::Hidden),
                 Page::Console(_) => self.downloads(cx.sys, Vec::new(), true),
@@ -434,7 +514,9 @@ impl Android {
                     self.armed_at = cx.ui.now + 0.4;
                 }
             }
-            Event::Confirm if cx.ui.now >= self.armed_at => {
+            Event::Confirm
+                if cx.ui.now >= self.armed_at && matches!(self.page, Page::Review { .. }) =>
+            {
                 if let Err(e) = self.confirm(cx) {
                     self.set(Page::Failed(e))
                 }
@@ -446,19 +528,8 @@ impl Android {
                     self.set(Page::Failed(e));
                 }
             }
-            Event::LongClick(i) if cx.ui.now >= self.armed_at && cx.focused => {
-                if let Page::Running { activity, .. } = &mut self.page {
-                    match activity.long_click(i) {
-                        Ok(true) => cx.ui.active = None,
-                        Ok(false) => {}
-                        Err(e) => self.set(Page::Failed(e)),
-                    }
-                }
-            }
-            Event::Click(i) if cx.ui.now >= self.armed_at && cx.focused => {
-                if let Page::Running { activity, .. } = &mut self.page
-                    && let Err(e) = activity.click(i)
-                {
+            Event::LongClick(_) | Event::Click(_) if cx.ui.now >= self.armed_at && cx.focused => {
+                if let Err(e) = self.dispatch(cx, event) {
                     self.set(Page::Failed(e))
                 }
             }
@@ -518,6 +589,17 @@ impl Android {
             Vec2::new(0., design.distance * (1. - progress)),
         );
         let inner = match &mut self.page {
+            Page::Metadata { info, size, source } => view::review(
+                cx,
+                main,
+                view::Sheet::Manifest {
+                    info,
+                    size: *size,
+                    source,
+                },
+                &mut self.scroll,
+                self.sequence,
+            ),
             Page::Loading(_) => {
                 view::loading(cx, main);
                 None
@@ -552,9 +634,11 @@ impl Android {
             } => view::review(
                 cx,
                 main,
-                package,
-                *installed,
-                *deleting,
+                view::Sheet::Package {
+                    package,
+                    installed: *installed,
+                    deleting: *deleting,
+                },
                 &mut self.scroll,
                 self.sequence,
             ),

@@ -20,7 +20,7 @@ pub(super) struct Motion {
     panel: Option<Panel>,
     waiting: bool,
     entered: f64,
-    values: BTreeMap<u32, Tween>,
+    values: BTreeMap<(u32, u8), Tween>,
     layers: Vec<Layer>,
     displaced: bool,
 }
@@ -215,7 +215,7 @@ impl Motion {
                 self.layers.push(parent);
                 continue;
             }
-            let key = doc.tree.nodes[item.node].key;
+            let key = (doc.tree.nodes[item.node].key, item.decor.generated);
             let tracks = doc.animations.get(&key).map(Vec::as_slice).unwrap_or(&[]);
             let next = Values {
                 d: item.decor,
@@ -277,7 +277,10 @@ impl Motion {
         target: Decoration,
         opacity: f32,
     ) -> (Decoration, f32) {
-        let decoration = self.values.get(&key).map_or(target, |v| v.painted.d);
+        let decoration = self
+            .values
+            .get(&(key, target.generated))
+            .map_or(target, |v| v.painted.d);
         (
             decoration,
             self.layers.get(index).map_or(opacity, |v| v.opacity),

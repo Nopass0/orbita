@@ -42,7 +42,7 @@ fn omitted_helpers_and_duplicate_loads_fail_before_any_event() {
     assert!(n > 2);
     let offset = u32::from_le_bytes(bytes[100..104].try_into().unwrap()) as usize;
     let name = "dev.orbita.basket.BasketActivity";
-    assert!(dex::Program::parse(&bytes, name).is_ok());
+    assert!(dex::Program::parse(&bytes, name, &[]).is_ok());
     fn refresh(bytes: &mut [u8]) {
         use sha1::{Digest, Sha1};
         let contents = Sha1::digest(&bytes[32..]);
@@ -54,9 +54,9 @@ fn omitted_helpers_and_duplicate_loads_fail_before_any_event() {
         let mut truncated = bytes.clone();
         truncated[96..100].copy_from_slice(&u32::to_le_bytes(count));
         refresh(&mut truncated);
-        assert!(dex::Program::parse(&truncated, name).is_err());
+        assert!(dex::Program::parse(&truncated, name, &[]).is_err());
     }
     bytes.copy_within(offset..offset + 32, offset + 32);
     refresh(&mut bytes);
-    assert!(dex::Program::parse(&bytes, name).is_err());
+    assert!(dex::Program::parse(&bytes, name, &[]).is_err());
 }

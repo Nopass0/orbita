@@ -1,7 +1,10 @@
 //! Per-profile APK storage. Only the desktop and shell have access to this
 //! module. A running Activity never receives a filesystem handle.
 use super::*;
+mod state;
 use orbita_fs::{FsError, MemoryVolume};
+pub(crate) use state::Binding;
+pub use state::{preferences, save_preferences};
 
 /// Sum of reviewed APK files admitted by the installer in one profile.
 pub const MAX_TOTAL: usize = 24 * 1024 * 1024;
@@ -15,6 +18,10 @@ fn require_directory(fs: &MemoryVolume, path: &str) -> Result<()> {
 }
 
 fn literal<'a>(fs: &'a MemoryVolume, path: &str) -> Result<&'a [u8]> {
+    literal_limit(fs, path, MAX_APK)
+}
+
+fn literal_limit<'a>(fs: &'a MemoryVolume, path: &str, limit: usize) -> Result<&'a [u8]> {
     if !user_apk(path) {
         return Err(Error::Storage);
     }
@@ -25,11 +32,11 @@ fn literal<'a>(fs: &'a MemoryVolume, path: &str) -> Result<&'a [u8]> {
     if !meta.is_file() {
         return Err(Error::Storage);
     }
-    if meta.size_bytes > MAX_APK as u64 {
+    if meta.size_bytes > limit as u64 {
         return Err(Error::Limit);
     }
     let bytes = fs
-        .regular_file_range(meta.inode, 0, MAX_APK)
+        .regular_file_range(meta.inode, 0, limit)
         .map_err(|_| Error::Storage)?;
     if bytes.len() as u64 != meta.size_bytes {
         return Err(Error::Changed);
@@ -46,6 +53,13 @@ pub fn snapshot(fs: &MemoryVolume, path: &str) -> Result<Arc<Vec<u8>>> {
         .map_err(|_| Error::Limit)?;
     data.extend_from_slice(bytes);
     Ok(Arc::new(data))
+}
+
+/// Fallback for a file that exceeds the ordinary review limits. The
+/// borrowed bytes stay in this profile. Only manifest facts cross into UI.
+pub fn metadata(fs: &MemoryVolume, path: &str) -> Result<(Info, usize)> {
+    let bytes = literal_limit(fs, path, orbita_zip::MAX_INDEX)?;
+    Ok((Info::metadata(bytes)?, bytes.len()))
 }
 
 /// Inspect a local manifest without copying the full file or executing DEX.
@@ -109,8 +123,18 @@ pub fn install(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
     if fs.stat_path_nofollow(&dest) != Err(FsError::NotFound) {
         return Err(Error::Changed);
     }
+    let prior = state::prior(fs, id)?;
     fs.replace_file_path(&dest, &package.bytes)
-        .map_err(|_| Error::Storage)
+        .map_err(|_| Error::Storage)?;
+    // A manual file removal may have left an old preferences record.
+    // Explicit reinstallation, even of identical bytes, must start fresh.
+    if let Some(path) = prior
+        && fs.remove_path(&path).is_err()
+    {
+        let _ = fs.remove_path(&dest);
+        return Err(Error::Storage);
+    }
+    Ok(())
 }
 
 /// Confirm the visible installation still matches the immutable review.
@@ -127,6 +151,9 @@ pub fn current(fs: &MemoryVolume, package: &Package) -> Result<()> {
 /// user files are ever selected using paths originating inside an APK.
 pub fn remove(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
     current(fs, package)?;
+    if let Some(path) = state::prior(fs, &package.info().id)? {
+        fs.remove_path(&path).map_err(|_| Error::Storage)?;
+    }
     let dest = installed_path(&package.info().id).ok_or(Error::Storage)?;
     fs.remove_path(&dest).map_err(|_| Error::Storage)
 }

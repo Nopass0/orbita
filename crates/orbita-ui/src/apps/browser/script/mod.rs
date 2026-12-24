@@ -1,6 +1,8 @@
 //! Script batches and event dispatch for one page. The realm can only
 //! exchange value messages. It has no SystemPort, native DOM pointers or UI.
+mod captions;
 mod engine;
+mod imports;
 mod media;
 mod message;
 mod storage;
@@ -48,6 +50,7 @@ pub(super) struct Change {
     pub tree: Option<Tree>,
     pub edits: Edits,
     pub media: Vec<media::Control>,
+    pub source: Option<super::resources::source::Command>,
     pub values: Vec<(u32, String, bool)>,
     pub fetch: Vec<Fetch>,
     pub delay: Option<u32>,
@@ -143,7 +146,7 @@ impl Page<'_> {
         let (mut rectangles, mut anchors, mut layers) = (Vec::new(), Vec::new(), Vec::new());
         let mut through = 0;
         for (i, (b, geo)) in self.doc.boxes.iter().zip(&self.layout.boxes).enumerate() {
-            if matches!(b.kind, Kind::Lines { .. }) {
+            if b.decor.generated != 0 || matches!(b.kind, Kind::Lines { .. }) {
                 continue;
             }
             let r = geo.bounds;
@@ -192,7 +195,7 @@ impl Page<'_> {
             .iter()
             .filter_map(|&i| {
                 let el = &self.doc.boxes[i];
-                (i <= through && !matches!(el.kind, Kind::Lines { .. }))
+                (i <= through && el.decor.generated == 0 && !matches!(el.kind, Kind::Lines { .. }))
                     .then(|| self.doc.tree.nodes[el.node].key)
             })
             .collect();
@@ -260,11 +263,15 @@ pub(super) struct Session {
     ready: Option<Box<Engine>>,
     work: Option<Work<State>>,
     media: media::Monitor,
+    captions: captions::Transfer,
     events: VecDeque<Event>,
     action: DefaultAction,
 }
 
 impl Session {
+    pub fn cancel_captions(&mut self) {
+        self.captions.cancel();
+    }
     pub fn configure(&mut self, doc: &Document, allow: bool) {
         self.enabled = allow
             && doc.tree.nodes.iter().any(|n| {
@@ -352,9 +359,11 @@ impl Session {
             .saturating_mul(1000)
             .saturating_sub(self.now);
         let mut batch = Batch::default();
+        let base = p.doc.tree.base(url);
+        batch.maps.collect(&p.doc.tree, &base);
         batch.boot();
         batch.setup(init);
-        (self.errors, self.script_count, self.script_bytes) = p.scripts(r, &mut batch, url);
+        (self.errors, self.script_count, self.script_bytes) = p.scripts(r, &mut batch, &base);
         batch.setup("[2]");
         self.work = Some(Engine::launch(
             lease,
@@ -388,6 +397,20 @@ impl Session {
         if self.hidden {
             return Ok(false);
         }
+        // Caption batches carry plain strings in a separate envelope.
+        // Do not delay a click, an awaited request or a SourceBuffer ACK.
+        if self.events.is_empty()
+            && r.images.is_empty()
+            && r.replies.is_empty()
+            && r.source_reply.is_none()
+            && let Some(encoded) = self.captions.next(r, p.doc, self.now)?
+        {
+            let mut batch = Batch::default();
+            batch.setup(encoded);
+            let realm = self.ready.take().ok_or(Fault::Engine)?;
+            self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
+            return Ok(true);
+        }
         let view = p.view();
         let resize = self.view != Some(view);
         // Moving the viewport does not change a single document-space
@@ -412,6 +435,7 @@ impl Session {
             && self.events.is_empty()
             && r.images.is_empty()
             && r.replies.is_empty()
+            && r.source_reply.is_none()
             && self.deadline.is_none_or(|d| d > self.now)
         {
             return Ok(false);
@@ -449,6 +473,9 @@ impl Session {
             event,
             reply,
             media,
+            Option::<bool>::None,
+            Option::<bool>::None,
+            r.source_reply.take(),
         );
         let encoded = serde_json::to_string(&data).map_err(|_| Fault::Capacity)?;
         if encoded.len() > orbita_js::MESSAGE_BYTES {
@@ -476,6 +503,7 @@ impl Session {
         match self.advance(sys, r, &mut p) {
             Ok(result) => result,
             Err(fault) => {
+                r.drop_source(false);
                 r.scripts.clear();
                 *self = Self {
                     fault: Some(fault),
@@ -564,6 +592,11 @@ impl Session {
                     self.view = None;
                 }
                 if !change.media.is_empty() {
+                    for control in &change.media {
+                        if let Some(track) = control.caption {
+                            self.captions.select(control.key, track);
+                        }
+                    }
                     self.media.refresh();
                 }
                 let action = core::mem::take(&mut self.action);

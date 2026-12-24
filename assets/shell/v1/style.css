@@ -22,6 +22,9 @@
   --glass-depth: 86%;
   --glass-tilt: 78%;
   --glass-reflection: 94%;
+  --glass-focus: 76%;
+  --icon-press: 78%;
+  --custom-icon-glass: 90%;
   --control-material: liquid;
   --control-transmission: 82%;
   --control-duration: 320ms;

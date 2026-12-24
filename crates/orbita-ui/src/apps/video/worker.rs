@@ -42,53 +42,95 @@ impl Stream {
 pub struct DecodeJob {
     tags: bool,
     stream: Stream,
-    movie: Movie,
+    source: Source,
     index: Option<usize>,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     audio: Option<usize>,
     revision: u64,
 }
 
+enum Source {
+    Playing(Movie),
+    Recording(alloc::vec::Vec<u8>),
+}
+
 /// One completed scheduling slice. The cursor returns even on a partial
 /// decode so a long seek can yield repeatedly without redoing earlier work.
 pub struct DecodeReply {
+    recording: Option<Box<Movie>>,
     tags: Option<Box<Tags>>,
     stream: Stream,
     result: Result<Option<Picture>, Error>,
     revision: u64,
 }
 
+impl DecodeReply {
+    pub(super) fn recording(reply: Option<Self>) -> Result<Movie, Error> {
+        let completed = reply.ok_or(Error::Open)?;
+        completed.result?;
+        completed.recording.map(|movie| *movie).ok_or(Error::Format)
+    }
+}
+
 impl DecodeJob {
+    pub(super) fn recording(bytes: alloc::vec::Vec<u8>) -> Self {
+        Self {
+            tags: false,
+            stream: Stream::default(),
+            source: Source::Recording(bytes),
+            index: None,
+            revision: 0,
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            audio: None,
+        }
+    }
+
     /// Decode one JPEG, one VP8 or VP9 packet, or up to two AVC
     /// access units plus up to eight AAC, MPEG Layer III or Opus packets.
     pub fn run(mut self) -> DecodeReply {
+        let movie = match self.source {
+            Source::Playing(movie) => movie,
+            Source::Recording(bytes) => {
+                let result = Movie::parse(alloc::borrow::Cow::Owned(bytes)).and_then(|movie| {
+                    if movie.audio_only.is_some() && movie.has_audio() {
+                        Ok(movie)
+                    } else {
+                        Err(Error::Codec)
+                    }
+                });
+                return DecodeReply {
+                    result: result.as_ref().map(|_| None).map_err(|e| *e),
+                    recording: result.ok().map(Box::new),
+                    tags: None,
+                    stream: self.stream,
+                    revision: 0,
+                };
+            }
+        };
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-        if let (Some(super::pcm::Sound::Aac(track)), Some(first)) = (&self.movie.audio, self.audio)
-        {
-            super::aac::Producer::advance(&mut self.stream.aac, track, &self.movie.data, first);
+        if let (Some(super::pcm::Sound::Aac(track)), Some(first)) = (&movie.audio, self.audio) {
+            super::aac::Producer::advance(&mut self.stream.aac, track, &movie.data, first);
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-        if let (Some(super::pcm::Sound::Flac(track)), Some(first)) = (&self.movie.audio, self.audio)
-        {
-            track.advance(&self.movie.data, first);
+        if let (Some(super::pcm::Sound::Flac(track)), Some(first)) = (&movie.audio, self.audio) {
+            track.advance(&movie.data, first);
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-        if let (Some(super::pcm::Sound::Mp3(track)), Some(first)) = (&self.movie.audio, self.audio)
-        {
-            super::mp3::Producer::advance(&mut self.stream.mp3, track, &self.movie.data, first);
+        if let (Some(super::pcm::Sound::Mp3(track)), Some(first)) = (&movie.audio, self.audio) {
+            super::mp3::Producer::advance(&mut self.stream.mp3, track, &movie.data, first);
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-        if let (Some(super::pcm::Sound::Opus(track)), Some(first)) = (&self.movie.audio, self.audio)
-        {
-            super::opus::Producer::advance(&mut self.stream.opus, track, &self.movie.data, first);
+        if let (Some(super::pcm::Sound::Opus(track)), Some(first)) = (&movie.audio, self.audio) {
+            super::opus::Producer::advance(&mut self.stream.opus, track, &movie.data, first);
         }
         let result = if let Some(index) = self.index {
-            self.stream.step(&self.movie, index)
+            self.stream.step(&movie, index)
         } else {
             Ok(None)
         };
         DecodeReply {
-            tags: self.tags.then(|| Box::new(Tags::read(&self.movie, false))),
+            recording: None,
+            tags: self.tags.then(|| Box::new(Tags::read(&movie, false))),
             stream: self.stream,
             result,
             revision: self.revision,
@@ -106,7 +148,7 @@ pub(super) fn levels(movie: &Movie) -> Option<[u8; 32]> {
         let _ = DecodeJob {
             tags: false,
             stream: Stream::default(),
-            movie: movie.clone(),
+            source: Source::Playing(movie.clone()),
             index: None,
             audio: Some(0),
             revision: 0,
@@ -217,7 +259,7 @@ impl Player {
         let mut request = Some(DecodeJob {
             tags: self.pipeline.want_tags,
             stream: core::mem::take(&mut self.pipeline.stream),
-            movie: self.movie.clone(),
+            source: Source::Playing(self.movie.clone()),
             index: missing.then_some(index),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             audio,
@@ -300,7 +342,7 @@ mod tests {
         let job = DecodeJob {
             tags: false,
             stream: Stream::default(),
-            movie: p.movie.clone(),
+            source: Source::Playing(p.movie.clone()),
             index: Some(0),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             audio: None,

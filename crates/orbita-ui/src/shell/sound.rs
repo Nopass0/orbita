@@ -488,6 +488,29 @@ impl Desktop {
         })
     }
 
+    /// Only a visible, originating media library can attach files. A
+    /// terminal command or browser link does not inherit its queue.
+    pub(super) fn recording_order(&self, viewer: u64, path: &str) -> Vec<String> {
+        self.windows
+            .iter()
+            .find_map(|w| match &w.app {
+                super::App::Photos(p) if w.id == viewer && !w.closing && !w.minimized => {
+                    Some(p.recording_order(path))
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn attach_queue(&mut self, target: u64, path: &str, order: Vec<String>) {
+        if order.len() > 1
+            && let Some(window) = self.windows.iter_mut().find(|w| w.id == target && !w.closing)
+            && let super::App::Video(v) = &mut window.app
+        {
+            v.set_queue(path, order);
+        }
+    }
+
     /// The trailing control in a library row can audition a recording
     /// without taking focus away from Photos. Reuse one minimized player.
     /// A different file must never replace a user's visible video window.
@@ -503,6 +526,7 @@ impl Desktop {
         {
             return;
         }
+        let order = self.recording_order(viewer, path);
         let field = self.ui.focus.filter(|_| self.focused == Some(viewer));
         let same = self.windows.iter().rposition(|w| !w.closing
             && matches!(&w.app, super::App::Video(v) if v.recording_matches(path)));
@@ -544,6 +568,7 @@ impl Desktop {
             }
             id
         };
+        self.attach_queue(target, path, order);
         // Keep the most recently used transport first among the media
         // windows, while retaining the library as the actual foreground.
         self.focus(target);
@@ -572,6 +597,7 @@ impl Desktop {
             super::App::Video(v) if !w.closing && recording.is_none_or(|id| id == w.id) => v.library_position(),
             _ => None,
         });
+        let mut failed = None;
         for window in &mut self.windows {
             let hidden = window.minimized
                 || window.closing
@@ -597,6 +623,9 @@ impl Desktop {
                 let (active, update) = video.service_audio(
                     self.sys.as_mut(), self.ui.now, self.settings.mixer.pcm, hidden,
                 );
+                if let Some(name) = video.take_queue_failure() {
+                    failed = Some(name);
+                }
                 if active { self.ui.anims.mark_active(); }
                 if let Some(track) = update {
                     self.audio.video(super::win_key(window.id, 0), track);
@@ -609,6 +638,17 @@ impl Desktop {
             } else if changed {
                 self.ui.anims.mark_active();
             }
+        }
+        if let Some(name) = failed {
+            let lang = self.settings.language;
+            self.notify(
+                Notice::new(
+                    lang.text("Запись недоступна", "Recording unavailable"),
+                    &name,
+                    Status::Warning,
+                )
+                .from_app(AppKind::Video),
+            );
         }
     }
 

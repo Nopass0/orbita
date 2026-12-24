@@ -123,6 +123,7 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
         } => l.text("Приложение", "Installed app"),
         Page::Console(compat::Panel::Done(_)) => l.text("Результат", "Result"),
         Page::Console(_) => l.text("Консоль", "Console"),
+        Page::Metadata { .. } => l.text("Состав APK", "APK contents"),
         Page::Failed(_) => l.text("Проверка APK", "APK review"),
         _ => l.text("Установка", "Installation"),
     };
@@ -410,25 +411,56 @@ pub(super) fn list(
     event
 }
 
+pub(super) enum Sheet<'a> {
+    Package {
+        package: &'a Package,
+        installed: bool,
+        deleting: bool,
+    },
+    Manifest {
+        info: &'a orbita_apk::Info,
+        size: usize,
+        source: &'a str,
+    },
+}
+
 pub(super) fn review(
     cx: &mut AppCx,
     r: Rect,
-    package: &Package,
-    installed: bool,
-    deleting: bool,
+    sheet: Sheet<'_>,
     scroll: &mut f32,
     sequence: u64,
 ) -> Option<Event> {
     let t = cx.ui.theme;
     let s = cx.ui.views.packages;
     let l = cx.settings.language;
-    let info = package.info();
-    let unsupported = package.compatible().err();
+    let (info, size, installed, deleting, unsupported, source) = match sheet {
+        Sheet::Package {
+            package,
+            installed,
+            deleting,
+        } => (
+            package.info(),
+            package.size(),
+            installed,
+            deleting,
+            package.compatible().err(),
+            None,
+        ),
+        Sheet::Manifest { info, size, source } => {
+            (info, size, false, false, Some(Error::Limit), Some(source))
+        }
+    };
     let controls = Rect::new(r.x, r.bottom() - s.control, r.w, s.control);
     let note = Rect::new(r.x, controls.y - 67., r.w, 58.);
     let content = Rect::new(r.x, r.y, r.w, (note.y - r.y - s.gap).max(1.));
     let count = info.permissions.len();
-    let n = s.facts.iter().count() + count;
+    let extras = if source.is_some() {
+        2 + info.abis.len() + info.activities.len() + info.components.len()
+    } else {
+        0
+    };
+    let n = s.facts.iter().count() + count + extras;
     let h = s.icon + 34. + s.gap + s.fact * n as f32 + 18.;
     let offset = cx.ui.scroll(cx.id("android-sheet"), content, h, scroll);
     cx.ui.push_clip(content, 0.);
@@ -465,6 +497,20 @@ pub(super) fn review(
     cx.ui.p.rect(panel, s.radius, Paint::Solid(s.sheet(t)));
     let mut row = Rect::new(panel.x + 14., panel.y + 8., panel.w - 28., s.fact);
     let level = |v: Option<u32>| v.map_or_else(|| String::from("—"), |n| format!("{n}"));
+    if let Some(path) = source {
+        text_line(
+            cx.ui,
+            row,
+            &text::LABEL_MD,
+            l.text("Превышен лимит установки", "Exceeds install limits"),
+            t.ink,
+            0.,
+        );
+        row.y += s.fact;
+        let source = format!("{} · {path}", l.text("Файл", "File"));
+        text_line(cx.ui, row, &text::MONO_SM, &source, t.ink_muted, 0.);
+        row.y += s.fact;
+    }
     let mut permissions = 0;
     for fact in s.facts.iter() {
         let (key, value) = match fact {
@@ -473,7 +519,7 @@ pub(super) fn review(
                 format!(
                     "{} · {}",
                     info.version,
-                    crate::system::format_size(package.size() as u64)
+                    crate::system::format_size(size as u64)
                 ),
             ),
             1 => (
@@ -534,6 +580,27 @@ pub(super) fn review(
             1.,
         );
         row.y += s.fact;
+        if fact == 2 && source.is_some() {
+            let details = info
+                .abis
+                .iter()
+                .map(|s| ("ABI", s))
+                .chain(info.activities.iter().map(|s| ("Activity", s)))
+                .chain(info.components.iter().map(|(kind, name)| (*kind, name)));
+            for (kind, name) in details {
+                if !row.intersect(&content).is_empty() {
+                    let key = Rect {
+                        w: (row.w * 0.32).min(118.),
+                        ..row
+                    };
+                    text_line(cx.ui, key, &text::LABEL_MD, kind, t.ink_muted, 0.);
+                    let value = Rect::new(key.right() + 4., row.y, row.w - key.w - 4., row.h);
+                    let short = name.rsplit('.').next().unwrap_or(name);
+                    text_line(cx.ui, value, &text::MONO_SM, short, t.ink, 1.);
+                }
+                row.y += s.fact;
+            }
+        }
         for permission in info.permissions.iter().take(permissions) {
             if !row.intersect(&content).is_empty() {
                 let label = permission
@@ -555,6 +622,15 @@ pub(super) fn review(
                 "The local APK copy will be deleted",
             ),
             t.danger,
+        )
+    } else if source.is_some() {
+        (
+            l.text("Только просмотр", "View only"),
+            l.text(
+                "Код и подпись не проверены",
+                "Code and signature unverified",
+            ),
+            t.ink,
         )
     } else if let Some(e) = unsupported {
         (

@@ -176,7 +176,7 @@ fn dispatch_budgets_leave_the_previous_activity_state_intact() {
     for recursion in [false, true] {
         let mut package = Package::inspect(COUNTER.to_vec()).unwrap();
         let p = package.program.as_mut().unwrap();
-        let click = p.click.unwrap();
+        let click = p.screens[&p.entry].click.unwrap();
         let m = p.methods[click].as_mut().unwrap();
         let stop = m.ops.len() - 1;
         assert!(matches!(m.ops[stop], Op::Return(_)));
@@ -213,6 +213,56 @@ mod stored {
         );
         volume.create_dir_all("/home/user").unwrap();
         volume
+    }
+
+    #[test]
+    fn metadata_is_readable_above_install_limits_without_creating_a_snapshot() {
+        let (xml, _) = parts();
+        let payload = alloc::vec![0u8; MAX_APK];
+        let bytes = zip(&[
+            ("AndroidManifest.xml", &xml),
+            ("classes.dex", &payload),
+            ("classes2.dex", b"ignored"),
+            ("lib/arm64-v8a/opaque.so", b"ignored"),
+            ("lib/unknown-abi/libexample.so", b"ignored"),
+        ]);
+        let mut fs = volume();
+        let path = "/home/user/Large.apk";
+        fs.replace_file_path(path, &bytes).unwrap();
+        assert_eq!(storage::snapshot(&fs, path).err(), Some(Error::Limit));
+        assert_eq!(storage::inspect(&fs, path).err(), Some(Error::Limit));
+        let (info, n) = storage::metadata(&fs, path).unwrap();
+        assert_eq!(n, bytes.len());
+        assert_eq!(info.id, "dev.orbita.counter");
+        assert_eq!(info.abis, ["arm64-v8a", "unknown-abi"]);
+        assert_eq!(info.dex_files, 2);
+        assert_eq!(
+            orbita_zip::Index::open(&bytes)
+                .unwrap()
+                .metadata("classes.dex"),
+            Err(orbita_zip::Error::Limit)
+        );
+        assert_eq!(Package::inspect(bytes).err(), Some(Error::Limit));
+        assert!(storage::catalog(&fs).unwrap().is_empty());
+    }
+
+    #[test]
+    fn metadata_rejects_corruption_oversized_inputs_and_invalid_paths() {
+        let (mut xml, _) = parts();
+        let mut bytes = zip(&[("AndroidManifest.xml", &xml)]);
+        bytes[30 + "AndroidManifest.xml".len()] ^= 1;
+        assert_eq!(Info::metadata(&bytes).err(), Some(Error::Integrity));
+        xml.resize(256 * 1024 + 1, 0);
+        assert_eq!(
+            Info::metadata(&zip(&[("AndroidManifest.xml", &xml)])).err(),
+            Some(Error::Limit)
+        );
+        assert!(!user_apk("/home/user/\u{202e}source.apk"));
+        let fs = volume();
+        assert_eq!(
+            storage::metadata(&fs, "/etc/file.apk").err(),
+            Some(Error::Storage)
+        );
     }
 
     #[test]
@@ -391,7 +441,9 @@ fn checked_cast_and_unknown_resource_do_not_publish_partial_changes() {
     use crate::dex::{Call, Node, Op};
     let mut pkg = Package::inspect(INTEGER.to_vec()).unwrap();
     let p = pkg.program.as_mut().unwrap();
-    let method = p.methods[p.click.unwrap()].as_mut().unwrap();
+    let method = p.methods[p.screens[&p.entry].click.unwrap()]
+        .as_mut()
+        .unwrap();
     let actor = method.registers - 2;
     let button = method.registers - 1;
     method.ops = alloc::vec![Op::Cast(button, Some(Node::Column)), Op::Return(None)];
@@ -401,7 +453,9 @@ fn checked_cast_and_unknown_resource_do_not_publish_partial_changes() {
     assert_eq!(activity.views(), before);
     let mut pkg = Package::inspect(INTEGER.to_vec()).unwrap();
     let p = pkg.program.as_mut().unwrap();
-    let method = p.methods[p.click.unwrap()].as_mut().unwrap();
+    let method = p.methods[p.screens[&p.entry].click.unwrap()]
+        .as_mut()
+        .unwrap();
     method.ops = alloc::vec![
         Op::Const(0, 0x7f03_0006),
         Op::Invoke {
@@ -569,7 +623,9 @@ fn android_checked_listener_reentry_is_suppressed_and_failed_changes_roll_back()
     use crate::dex::{Call, Op};
     let mut pkg = Package::inspect(WORDS.to_vec()).unwrap();
     let p = pkg.program.as_mut().unwrap();
-    let method = p.methods[p.change.unwrap()].as_mut().unwrap();
+    let method = p.methods[p.screens[&p.entry].change.unwrap()]
+        .as_mut()
+        .unwrap();
     let receiver = method.registers - 2;
     method.ops = alloc::vec![
         Op::Invoke {
@@ -586,7 +642,9 @@ fn android_checked_listener_reentry_is_suppressed_and_failed_changes_roll_back()
     assert!(app.views()[2].checked);
     let mut pkg = Package::inspect(WORDS.to_vec()).unwrap();
     let p = pkg.program.as_mut().unwrap();
-    let method = p.methods[p.change.unwrap()].as_mut().unwrap();
+    let method = p.methods[p.screens[&p.entry].change.unwrap()]
+        .as_mut()
+        .unwrap();
     method.ops = alloc::vec![Op::Goto(0)];
     let mut app = pkg.launch().unwrap();
     app.replace_text(1, "Orbita").unwrap();

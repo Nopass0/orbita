@@ -62,6 +62,53 @@ FRAMES = {
 }
 
 
+def caption_site():
+    """Two language choices in the movie's own origin."""
+    tracks = b"""<track kind="subtitles" src="v/ru.vtt" srclang="ru" default>
+    <track kind="captions" src="v/en.vtt" srclang="en">"""
+    body = PAGE.replace(b"chart.m3u8", b"chart.mp4").replace(b"</video>", tracks + b"</video>")
+    timing = "WEBVTT\n\n00:00.650 --> 00:01.500\n"
+    return {
+        "/": ("text/html; charset=utf-8", body),
+        "/v/ru.vtt": ("text/vtt; charset=utf-8", (timing + "Цвет и движение").encode()),
+        "/v/en.vtt": ("text/vtt", (timing + "Colour &amp; motion").encode()),
+        "/v/chart.mp4": ("video/mp4", (FIXTURES.parent / "chart.mp4").read_bytes()),
+    }
+
+
+def verify_languages(press, key, shot, anchor, shown, serial):
+    """Compare one paused frame across two VTT tracks and captions off."""
+    def change(move, name):
+        # With two tracks and the time label, the 336 px player drops
+        # the volume rail. The CC button is just before the speaker.
+        press(8 + 336 - 9 - 38 * 1.5, 8 + 224 - 25)
+        gui["wait_for_gui_cycles"](serial, 2)
+        if name == "english":
+            shot("cc-menu")
+        key(move)
+        key("ret")
+        gui["wait_for_gui_cycles"](serial, 1)
+        return shot(name)
+
+    english = change("down", "english")
+    clean = change("home", "cc-off")
+    x, y, scale = anchor
+
+    def changed(first, second, y0, y1):
+        area = tuple(map(round, (x + 25 * scale, y + y0 * scale,
+                                 x + 327 * scale, y + y1 * scale)))
+        pixels = ImageChops.difference(first.crop(area), second.crop(area)).convert("L")
+        return sum(pixels.histogram()[32:]) / (pixels.width * pixels.height)
+
+    for first, second in [(shown, english), (english, clean), (shown, clean)]:
+        if changed(first, second, 145, 187) < 0.02:
+            raise RuntimeError("the active WebVTT cue did not change")
+        if changed(first, second, 20, 110) > 0.01:
+            raise RuntimeError("the paused frame changed when switching subtitles")
+    verify_frame(clean, anchor, 6)
+    print("verified WebVTT track, native menu, language change and captions off", flush=True)
+
+
 def dash_site():
     """Serve two AVC and three AAC fragments from independent fMP4 files."""
     root = FIXTURES.parent / "dash"
@@ -253,7 +300,9 @@ def audio_windows(path, start):
 
 def exercise(qmp, out, root, reader, server):
     serial = root / "serial.log"
-    gui["wait_ready"](serial, "software", 115)
+    # Loaded TCG hosts can spend most of the startup budget in OVMF.
+    # Playback and in-flight frame assertions keep their separate limits.
+    gui["wait_ready"](serial, "software", 240)
     gui["wait_for_gui_cycles"](serial, 1)
     boot = serial.read_text(errors="replace")
     if "audio output = AC97 PCM 48000 Hz stereo" not in boot:
@@ -337,10 +386,13 @@ def exercise(qmp, out, root, reader, server):
 
     # The default browser layout at 336 px uses a 73 px seek rail.
     # Select a timestamp inside frame six, the first frame in part1.
-    press(8 + 57 + 73 * 0.54, 8 + 224 - 25)
+    rail = 119 if server.captions else 73
+    press(8 + 57 + rail * 0.54, 8 + 224 - 25)
     gui["wait_for_gui_cycles"](serial, 3)
     second = shot("seek")
     verify_frame(second, anchor, 6)
+    if server.captions:
+        verify_languages(press, key, shot, anchor, second, serial)
     wav = root / "guest.wav"
     start = wav.stat().st_size
     press(8 + 336 - 28, 8 + 224 - 25)
@@ -358,9 +410,15 @@ def exercise(qmp, out, root, reader, server):
         prefix = ["/", "/v/live.m3u8"]
         body = ["/v/init.mp4", "/v/part0.m4s", "/v/live.m3u8", "/v/part1.m4s"]
         orders = [prefix + body, prefix + ["/v/live.m3u8"] + body]
+    elif server.captions:
+        # The three requests can arrive in any order on the broker's
+        # independent lanes. Reject duplicate or unexpected requests.
+        if server.seen[:1] != ["/"] or sorted(server.seen) != sorted(server.responses):
+            raise RuntimeError(f"unexpected movie or track requests {server.seen!r}")
+        orders = None
     else:
         orders = [list(server.responses)]
-    if server.seen not in orders:
+    if orders is not None and server.seen not in orders:
         raise RuntimeError(f"unexpected request order {server.seen!r}")
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("unexpected reboot")
@@ -372,6 +430,8 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--webm", choices=("vp8", "vp9"),
                         help="check a direct WebM clip with Opus instead of HLS")
+    source.add_argument("--captions", action="store_true",
+                        help="switch WebVTT languages on a paused MP4")
     source.add_argument("--dash", action="store_true",
                         help="pair AVC and AAC from separate DASH representations")
     source.add_argument("--master", action="store_true",
@@ -384,15 +444,19 @@ def main():
     parser.add_argument("--progressive", action="store_true",
                         help="require the first frame while the final HTTP body is incomplete")
     args = parser.parse_args()
-    if (args.webm or args.live) and args.progressive:
+    if (args.webm or args.live or args.captions) and args.progressive:
         parser.error("--progressive applies to finite HLS and DASH only")
     with ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         server.kind = (args.webm.upper() + "/Opus") if args.webm else "HLS"
         server.adaptive = args.adaptive
         server.live = args.live
+        server.captions = args.captions
         if args.live:
             server.kind = "live HLS"
             server.responses = live_site()
+        elif args.captions:
+            server.kind = "WebVTT"
+            server.responses = caption_site()
         elif args.dash:
             server.kind = "MPEG-DASH"
             server.responses = dash_site()

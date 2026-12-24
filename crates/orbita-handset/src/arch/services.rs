@@ -231,6 +231,9 @@ impl SystemPort for Services {
     fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         self.local.android_catalog()
     }
+    fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
+        self.local.android_metadata(path)
+    }
     fn android_snapshot(&mut self, path: &str) -> Result<Arc<Vec<u8>>, orbita_apk::Error> {
         self.local.android_snapshot(path)
     }
@@ -240,5 +243,14 @@ impl SystemPort for Services {
         p: &orbita_apk::Package,
     ) -> Result<(), orbita_apk::Error> {
         self.local.android_apply(op, p)
+    }
+    fn android_preferences(
+        &mut self,
+        package: &orbita_apk::Package,
+    ) -> Result<orbita_apk::Preferences, orbita_apk::Error> {
+        self.local.android_preferences(package)
+    }
+    fn android_save(&mut self, activity: &mut orbita_apk::Activity) -> Result<(), orbita_apk::Error> {
+        self.local.android_save(activity)
     }
 }

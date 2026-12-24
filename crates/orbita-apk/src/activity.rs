@@ -13,9 +13,13 @@ use alloc::{
 };
 
 mod input;
+mod intents;
+mod list;
 mod platform;
+pub(crate) mod preferences;
 pub use input::TextInput;
 pub use platform::Toast;
+pub use preferences::Preferences;
 pub(crate) const MAX_UNITS: u16 = 128;
 
 const STEPS: usize = 4096;
@@ -33,6 +37,8 @@ pub enum Widget {
     CheckBox,
     /// A Switch mapped to Orbita's theme-aware toggle.
     Switch,
+    /// TextView provided by a read-only Android ArrayAdapter.
+    ListRow,
     /// An Android Button.
     Button,
 }
@@ -79,29 +85,26 @@ impl View {
 pub struct Activity {
     program: Program,
     state: State,
+    history: Vec<State>,
+    closed: bool,
     views: Vec<View>,
     title: String,
 }
 
 impl Activity {
-    pub(crate) fn new(program: Program) -> Result<Self> {
-        let mut state = State {
-            fields: vec![Value::Int(0); program.fields.len()],
-            objects: Vec::new(),
-            inputs: Vec::new(),
-            private_clip: None,
-            toast: None,
-            content: None,
-            title: None,
-            initialized: false,
-            created: false,
-        };
-        state.event(&program, program.init, &[Value::This])?;
-        state.event(&program, program.create, &[Value::This, Value::Int(0)])?;
+    pub(crate) fn new(program: Program, preferences: Preferences) -> Result<Self> {
+        let state = State::begin(
+            &program,
+            intents::Intent::new(program.entry),
+            preferences,
+            None,
+        )?;
         let (views, title) = state.visible(&program)?;
         Ok(Self {
             program,
             state,
+            history: Vec::new(),
+            closed: false,
             views,
             title,
         })
@@ -143,11 +146,17 @@ impl Activity {
     /// listeners share the same execution budget. A failed callback leaves
     /// the previous fields, selection and visible controls untouched.
     pub fn click(&mut self, index: usize) -> Result<()> {
+        if self.closed {
+            return Err(Bad);
+        }
         let view = self.views.get(index).filter(|v| v.interactive).ok_or(Bad)?;
         let mut state = self.state.clone();
         let mut budget = Budget::new(&state)?;
         let p = &self.program;
         let target = view.object;
+        if let Some(frame) = state.list_click(p, target)? {
+            state.run(p, frame, &mut budget)?;
+        }
         if state.object(target)?.kind.checkable()
             && let Some(frame) = state.set_checked(p, target, None)?
         {
@@ -156,22 +165,21 @@ impl Activity {
         if state.object(target)?.listener {
             let frame = Frame::new(
                 p,
-                p.click.ok_or(Bad)?,
+                state.screen.click.ok_or(Bad)?,
                 &[Value::This, Value::Object(target)],
             )?;
             state.run(p, frame, &mut budget)?;
         }
-        let (views, title) = state.visible(&self.program)?;
-        self.state = state;
-        self.views = views;
-        self.title = title;
-        Ok(())
+        self.publish(state)
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Value {
     This,
+    Class(usize),
+    Intent(u8),
+    CurrentIntent,
     Int(i32),
     Object(usize),
     String(u16),
@@ -179,6 +187,10 @@ enum Value {
     Integer(i32),
     Platform(&'static str),
     Array(u8),
+    Adapter(u8),
+    Strings(u8),
+    Store(u8),
+    Editor(u8),
     Clipboard,
     Resolver,
     Clip(u8),
@@ -212,6 +224,7 @@ impl Value {
             (Self::Int(0), _)
                 | (Self::Int(_), Field::Int)
                 | (Self::Object(_), Field::View)
+                | (Self::Store(_), Field::Preferences)
                 | (
                     Self::Platform(_)
                         | Self::Number(_)
@@ -234,6 +247,7 @@ struct Object {
     hint: Value,
     max_units: u16,
     children: Vec<usize>,
+    list_item: Option<(usize, u8)>,
     listener: bool,
     long_listener: bool,
     change_listener: bool,
@@ -256,6 +270,7 @@ impl Object {
             hint: Value::Int(0),
             max_units: MAX_UNITS,
             children: Vec::new(),
+            list_item: None,
             listener: false,
             long_listener: false,
             change_listener: false,
@@ -273,6 +288,11 @@ impl Object {
 
 #[derive(Clone)]
 struct State {
+    screen: crate::dex::Screen,
+    intent: intents::Intent,
+    pending: Option<intents::Action>,
+    preferences: Preferences,
+    stores: Vec<String>,
     fields: Vec<Value>,
     objects: Vec<Object>,
     inputs: Vec<Arc<str>>,
@@ -288,6 +308,9 @@ struct Budget {
     steps: usize,
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
+    adapters: Vec<Option<u8>>,
+    editors: Vec<preferences::Editor>,
+    intents: Vec<Option<intents::Intent>>,
     clips: Vec<Value>,
     live: [bool; input::SLOTS],
 }
@@ -297,6 +320,9 @@ impl Budget {
             steps: STEPS,
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
+            adapters: Vec::new(),
+            editors: Vec::new(),
+            intents: Vec::new(),
             clips: Vec::new(),
             live: state.live_inputs()?,
         })
@@ -359,7 +385,7 @@ impl State {
             if depth > 8 || core::mem::replace(seen.get_mut(index).ok_or(Bad)?, true) {
                 return Err(Bad);
             }
-            if matches!(object.kind, Node::Column | Node::Scroll) {
+            if matches!(object.kind, Node::Column | Node::Scroll | Node::List) {
                 if object.children.is_empty()
                     || (object.kind == Node::Scroll && (depth != 0 || object.children.len() != 1))
                 {
@@ -393,6 +419,7 @@ impl State {
             for &object in children {
                 let o = self.object(object)?;
                 let kind = match o.kind {
+                    Node::Text if o.list_item.is_some() => Widget::ListRow,
                     Node::Text => Widget::Text,
                     Node::Edit => Widget::Edit,
                     Node::CheckBox => Widget::CheckBox,
@@ -417,13 +444,17 @@ impl State {
                 } else {
                     None
                 };
+                let active = if let Some((list, _)) = o.list_item {
+                    self.object(list)?.enabled && self.screen.list_click.is_some()
+                } else {
+                    o.kind.checkable() || o.listener && self.screen.click.is_some()
+                };
                 views.push(View {
                     kind,
                     text,
                     input,
-                    interactive: o.enabled
-                        && (o.kind.checkable() || o.listener && p.click.is_some()),
-                    long_press: o.enabled && o.long_listener && p.long_click.is_some(),
+                    interactive: o.enabled && active,
+                    long_press: o.enabled && o.long_listener && self.screen.long_click.is_some(),
                     checked: o.checked,
                     text_sp: o.size,
                     spacing: o.spacing,
@@ -517,7 +548,7 @@ impl State {
         }
         let mut frame = Frame::new(
             p,
-            p.change.ok_or(Bad)?,
+            self.screen.change.ok_or(Bad)?,
             &[
                 Value::This,
                 Value::Object(target),
@@ -630,7 +661,7 @@ impl State {
                     SetOrientation if kind == Node::Column && arg(1)?.int()? == 1 => {}
                     SetLongListener if matches!(kind, Node::Text | Node::Button) => {
                         o.long_listener = match arg(1)? {
-                            Value::This if p.long_click.is_some() => true,
+                            Value::This if self.screen.long_click.is_some() => true,
                             Value::Int(0) => false,
                             _ => return Err(Bad),
                         }
@@ -639,14 +670,14 @@ impl State {
                         if matches!(kind, Node::Text | Node::Button) || kind.checkable() =>
                     {
                         o.listener = match arg(1)? {
-                            Value::This if p.click.is_some() => true,
+                            Value::This if self.screen.click.is_some() => true,
                             Value::Int(0) => false,
                             _ => return Err(Bad),
                         }
                     }
                     SetCheckedListener if kind.checkable() => {
                         o.change_listener = match arg(1)? {
-                            Value::This if p.change.is_some() => true,
+                            Value::This if self.screen.change.is_some() => true,
                             Value::Int(0) => false,
                             _ => return Err(Bad),
                         }
@@ -701,6 +732,13 @@ impl State {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::Clipboard) {
                         return Err(Bad);
                     }
+                }
+                Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
+                Op::NewIntent(dst) => frame.put(dst, budget.allocate_intent()?),
+                Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
+                Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
+                Op::GetObject(dst, array, index) => {
+                    frame.put(dst, p.word(frame.get(array)?, frame.get(index)?)?);
                 }
                 Op::NewArray(dst, count) => {
                     let n = frame.get(count)?.int()?;
@@ -829,6 +867,18 @@ impl State {
                         | Call::Integer
                         | Call::ObjectInit => {
                             frame.result = self.platform(p, target, params, budget)?;
+                            None
+                        }
+                        Call::Navigate(op) => {
+                            frame.result = self.navigate(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Preferences(op) => {
+                            frame.result = self.preference(p, op, params, budget)?;
+                            None
+                        }
+                        Call::AdapterInit | Call::SetAdapter => {
+                            budget.adapter(self, p, target, params)?;
                             None
                         }
                         Call::SetChecked | Call::Toggle => {

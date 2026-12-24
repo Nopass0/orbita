@@ -103,7 +103,7 @@ def arguments(description):
 
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
-        displays=0, reboot=None, portrait=False):
+        displays=0, reboot=None, portrait=False, offline_reboot=False):
     out = args.out.resolve()
     out.mkdir(parents=True)
     executable = shutil.which(args.qemu)
@@ -154,7 +154,8 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "format=raw,file=fat:rw:esp",
             "-fw_cfg", "opt/ovmf/XResolution,string=1920", "-fw_cfg", "opt/ovmf/YResolution,string=1080",
             *([] if displays else ["-device", "virtio-tablet-pci"]), "-device", "virtio-rng-pci",
-            *(["-netdev", "user,id=net", "-device", "e1000,netdev=net"] if network else ["-nic", "none"]),
+        ]
+        tail = [
             *devices, "-no-reboot",
             "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
         ]
@@ -163,7 +164,9 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
                 shutil.copyfile(args.vars, root / "vars.fd")
                 (root / "serial.log").write_bytes(b"")
             log = out / ("reboot.log" if index else "serial.log")
-            with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
+            net = (["-netdev", "user,id=net", "-device", "e1000,netdev=net"]
+                   if network and not (index and offline_reboot) else ["-nic", "none"])
+            with subprocess.Popen([*command, *net, *tail], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
                 try:
                     qmp = gui["Qmp"](vm.stdout, vm.stdin)
                     try:

@@ -10,6 +10,9 @@ pub(crate) struct Design {
     pub(super) tools: Order<8>,
     pub(super) phone: Order<5>,
     pub(super) menu: Order<12>,
+    pub(super) audio_tools: Order<5>,
+    pub(super) audio_menu: Order<11>,
+    pub(super) queue: Order<5>,
     pub(in crate::apps) surface: Surface,
     pub(super) controls: Surface,
     pub(super) cinema: bool,
@@ -24,6 +27,12 @@ pub(crate) struct Design {
     pub(super) bottom: bool,
     pub(super) accent: bool,
     pub(super) font: f32,
+    pub(super) caption_width: f32,
+    pub(super) caption_radius: f32,
+    pub(super) caption_position: usize,
+    pub(super) caption_tone: usize,
+    pub(super) caption_opacity: f32,
+    pub(super) caption_motion: bool,
     pub(super) play_size: f32,
     pub(super) skip_size: f32,
     pub(super) margin: f32,
@@ -55,6 +64,14 @@ impl Design {
             tools: doc.nav("video-tools", sdk::VIDEO_TOOLS, &["menu"])?,
             phone: doc.nav("video-phone", sdk::VIDEO_PHONE, &["play"])?,
             menu: doc.nav("video-menu", sdk::VIDEO_MENU, &["style"])?,
+            audio_tools: doc.nav_or_default("video-audio", sdk::VIDEO_AUDIO, &["menu"])?,
+            audio_menu: doc.nav_or_default(
+                "video-audio-menu",
+                sdk::VIDEO_AUDIO_MENU,
+                &["style"],
+            )?,
+            queue: doc.optional_nav("video-queue", sdk::VIDEO_TRANSPORT)?,
+
             surface: style.surface()?,
             controls: style.pair("--controls-dark", "--controls-light")?,
             cinema: style.choice("--theme", &["cinema", "system"])? == 0,
@@ -69,6 +86,33 @@ impl Design {
             bottom: style.choice("--timeline", &["bottom", "top"])? == 0,
             accent: style.choice("--timeline-color", &["foreground", "accent"])? == 1,
             font: style.px("--caption-size", 14, 32)?,
+            caption_width: if style.has("--caption-width") {
+                style.percent("--caption-width", 40, 96)?
+            } else {
+                0.90
+            },
+            caption_radius: if style.has("--caption-radius") {
+                style.px("--caption-radius", 0, 20)?
+            } else {
+                6.
+            },
+            caption_position: if style.has("--caption-position") {
+                style.choice("--caption-position", &["track", "top", "bottom"])?
+            } else {
+                0
+            },
+            caption_tone: if style.has("--caption-theme") {
+                style.choice("--caption-theme", &["glass", "solid", "yellow", "paper"])?
+            } else {
+                0
+            },
+            caption_opacity: if style.has("--caption-opacity") {
+                style.percent("--caption-opacity", 55, 100)?
+            } else {
+                0.77
+            },
+            caption_motion: !style.has("--caption-motion")
+                || style.choice("--caption-motion", &["on", "off"])? == 0,
             play_size: style.px("--phone-play-size", 50, 82)?,
             skip_size: style.px("--phone-skip-size", 38, 62)?,
             wide: if style.has("--phone-landscape-width") {
@@ -128,6 +172,9 @@ impl Design {
                 0.22
             },
         };
+        if d.queue.iter().len() > 0 && !d.queue.contains(1) {
+            return Err(String::from("video-queue / play"));
+        }
         doc.end()?;
         style.end()?;
         Ok(d)
@@ -199,5 +246,55 @@ mod tests {
         assert!(Design::parse(&HTML.replace("\"play\"", "\"menu\""), CSS).is_err());
         assert!(Design::parse(&HTML.replace("\"save\"", "\"exec\""), CSS).is_err());
         assert!(Design::parse(HTML, &CSS.replace("85%", "5%")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod audio_layout {
+    use super::*;
+    const HTML: &str = include_str!("../../../../../assets/apps/video/v1/layout.html");
+    const CSS: &str = include_str!("../../../../../assets/apps/video/v1/style.css");
+
+    #[test]
+    fn queue_menu_and_subtitle_preferences_upgrade_independently() {
+        let old = alloc::format!(
+            "{}</main>",
+            HTML.split_once("<nav id=\"video-audio\">").unwrap().0
+        );
+        let legacy = CSS
+            .lines()
+            .filter(|s| !s.contains("--caption-") || s.contains("--caption-size"))
+            .collect::<alloc::vec::Vec<_>>()
+            .join("\n");
+        let d = Design::parse(&old, &legacy).unwrap();
+        assert!(d.audio_menu.contains(10) && d.audio_tools.contains(4));
+        assert_eq!(d.queue.iter().len(), 0);
+        assert_eq!(d.caption_width, 0.90);
+        assert_eq!(d.caption_radius, 6.);
+        let d = Design::parse(
+            HTML,
+            &CSS.replace("theme: glass", "theme: paper")
+                .replace("motion: on", "motion: off"),
+        )
+        .unwrap();
+        assert_eq!(d.caption_tone, 3);
+        assert!(!d.caption_motion);
+        assert!(d.queue.iter().eq([0, 1, 2]));
+        for bad in [
+            "--caption-motion: indefinitely",
+            "--caption-width: 999%",
+            "--caption-theme: javascript",
+        ] {
+            let key = bad.split_once(':').unwrap().0;
+            let line = CSS.lines().find(|s| s.contains(key)).unwrap();
+            assert!(Design::parse(HTML, &CSS.replace(line, &alloc::format!("{bad};"))).is_err());
+        }
+        let (top, body) = HTML.split_once("<nav id=\"video-queue\">").unwrap();
+        let missing = alloc::format!(
+            "{}<nav id=\"video-queue\">{}",
+            top,
+            body.replace("<button data-action=\"play\"></button>", "")
+        );
+        assert!(Design::parse(&missing, CSS).is_err());
     }
 }

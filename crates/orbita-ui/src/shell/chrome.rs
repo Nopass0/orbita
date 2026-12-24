@@ -954,12 +954,11 @@ pub fn launcher(d: &mut Desktop) {
         // Offset each row without spawning animation tracks for invisible cells.
         let lead = (row.min(4) as f32) * 0.075;
         let stagger = ((k-lead)/(1.-lead)).clamp(0.,1.);
-        let press = d.ui.hover_t(id2(key,2),r.down);
         let phase = if flow { entry_motion(k, row, col) } else { 1. - stagger };
         let morph = 1. - visibility;
         let dy = if list { -9. } else { 9. };
         let slide = (panel.center().x - cell.center().x) * 0.055;
-        d.ui.p.push_transform(cell.center(), 1. - 0.12*phase - 0.044*press - 0.18*morph,
+        d.ui.p.push_transform(cell.center(), 1. - 0.12*phase - 0.18*morph,
             Vec2::new(slide * (phase + morph), 18.*phase + dy*morph));
         if h > 0.01 {
             d.ui.p.rect_ex(cell, Radii::all(17.), Paint::Solid(t.accent_soft.fade(h*0.7)), 1.,
@@ -967,7 +966,8 @@ pub fn launcher(d: &mut Desktop) {
         }
         let ir = if list { Rect::new(cell.x+12.,cell.center().y-icon*0.5,icon,icon) }
             else { Rect::new(cell.center().x-icon*0.5,cell.y+10.-h*2.,icon,icon) };
-        launch_icon(d,e,ir);
+        let face = crate::apps::icon_pack::pressed(&mut d.ui, key, ir, r.down);
+        launch_icon(d,e,face);
         let lr = if list { Rect::new(ir.right()+14.,cell.y,cell.w-76.,cell.h) }
             else { Rect::new(cell.x,ir.bottom()+10.,cell.w,20.) };
         let label = d.ui.p.ellipsize(&text::LABEL_MD,title,lr.w);

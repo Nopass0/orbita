@@ -735,9 +735,8 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
             cell,
         );
         let hit = d.ui.interact(key, cell);
-        let pressed = d.ui.hover_t(key, hit.down);
-        let side = (cell.w.min(cell.h) * 0.75).clamp(36., 68.) * (1. - 0.09 * pressed);
-        let icon = cell.center_box(side, side);
+        let side = (cell.w.min(cell.h) * 0.75).clamp(36., 68.);
+        let icon = crate::apps::icon_pack::pressed(&mut d.ui, key, cell.center_box(side, side), hit.down);
         chrome::launch_icon(d, entry, icon);
         animated.end(&mut d.ui);
         if hit.clicked {

@@ -13,7 +13,7 @@ use alloc::{borrow::Cow, sync::Arc, vec::Vec};
 use core::ops::Range;
 
 pub(super) const DEMO: &[u8] = include_bytes!("spiral.avi");
-const MAX_FILE: usize = 8 * 1024 * 1024;
+pub(super) const MAX_FILE: usize = 8 * 1024 * 1024;
 pub(super) const MAX_FRAME: usize = 1024 * 1024;
 pub(super) const MAX_FRAMES: usize = 4096;
 
@@ -212,7 +212,7 @@ impl Movie {
             return Err(Error::Limit);
         }
         drop(entries);
-        let bytes = sys.read_file(path).map_err(|_| Error::Open)?;
+        let bytes = sys.read_limited(path, MAX_FILE).ok_or(Error::Open)?;
         Self::parse(Cow::Owned(bytes))
     }
 

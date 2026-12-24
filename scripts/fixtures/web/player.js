@@ -8,15 +8,18 @@ const player = new Plyr(clip, {
 });
 document.querySelector('[data-plyr="play"]').id = "toggle";
 document.querySelector('[data-plyr="mute"]').id = "sound";
-let ready = false, loaded = false, started = false;
+let ready = false, loaded = false, started = false, announced = false;
 function show() {
+    if (announced || (window.segments && window.segments.readyState !== "ended")) return;
     if (ready && loaded && player.duration === 2 &&
         clip.videoWidth === 96 && clip.videoHeight === 64 &&
         clip.buffered.length === 1 && clip.buffered.end(0) === 2) {
+        announced = true;
         statusLine.textContent = "96 × 64 · Ready";
         fetch("/studio-ready");
     }
 }
+clip.addEventListener("buffercomplete", show);
 player.on("ready", () => { ready = true; show(); });
 player.on("loadedmetadata", () => { loaded = true; show(); });
 player.on("volumechange", () => {

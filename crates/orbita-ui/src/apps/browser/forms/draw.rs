@@ -9,7 +9,7 @@ use crate::{
     geom::{Rect, Vec2},
     gfx::Paint,
     icons::Icon,
-    input::Key,
+    input::{Key, MouseButtons},
     tokens::text,
     ui::{CursorKind, TextEdit, Ui, id2},
 };
@@ -104,6 +104,7 @@ impl Forms {
         } else {
             None
         };
+        self.pointer_target = hovered.as_ref().map(|hit| hit.target);
         if let Some(i) = self.focus
             && let Some(node) = doc.tree.nodes.get(i)
             && (ui.focus != Some(id(scope, node.key))
@@ -122,7 +123,12 @@ impl Forms {
         }
         if let Some(hit) = hovered {
             let n = &doc.tree.nodes[hit.target];
-            self.hover = Some(hit.target);
+            // An absolute tablet retains its final position after a tap.
+            // Keep hit testing for release and click, but never leave
+            // :hover painted over an unrelated page under a lifted finger.
+            if !ui.touch || (ui.input.buttons.has(MouseButtons::LEFT) && !ui.panning()) {
+                self.hover = Some(hit.target);
+            }
             if !hit.field
                 && (hit.pointer || js || matches!(n.tag.as_str(), "button" | "a" | "label"))
             {

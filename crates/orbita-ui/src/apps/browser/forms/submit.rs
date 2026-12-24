@@ -57,7 +57,7 @@ impl Forms {
         let action = button
             .and_then(|n| n.attr("formaction"))
             .unwrap_or_else(|| form.get("action"));
-        let mut dest = same_origin(page, if action.is_empty() { page } else { action })
+        let mut dest = same_origin(&t.base(page), if action.is_empty() { page } else { action })
             .ok_or(Status::Offline)?;
         if !post && let Some(i) = dest.find('?') {
             dest.truncate(i);

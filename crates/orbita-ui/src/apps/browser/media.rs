@@ -1,6 +1,6 @@
 //! Same paint and input paths on a desktop or a touch screen. The decoder
 //! owns only the bytes received for this element, never a path or a URL.
-use super::resources::{Picture, Quality, Resources, Surface};
+use super::resources::{Picture, Quality, Resources, Surface, captions::Captions};
 use crate::{
     Color,
     apps::video::Embedded,
@@ -42,6 +42,9 @@ impl Resources {
         let id = id2(id2(scope, 0x4d44), key as u64);
         let t = ui.theme;
         let lang = cx.settings.language;
+        if controls {
+            self.captions.apply(ui, key, id);
+        }
         if controls
             && let Some(q) = self.quality(key, id)
             && let Some(choice) = ui.take_popup_result(q.owner)
@@ -125,7 +128,9 @@ impl Resources {
                 movie.freeze();
                 movie.set_loop(looping);
                 if controls {
-                    if let Some((q, slot)) = transport(ui, id, area, movie, quality, lang) {
+                    if let Some((q, slot)) =
+                        transport(ui, id, area, movie, quality, lang, &self.captions, key)
+                    {
                         self.quality_menu(ui, key, q, slot, lang);
                     }
                 }
@@ -151,8 +156,24 @@ impl Resources {
                 ui.p.rect(area, radius, Paint::Solid(Color::BLACK));
                 ui.push_clip(area, radius);
                 if clip.draw_attached(cx, id, area) {
+                    if !clip.audio_only() {
+                        let bottom = if controls && area.h > cx.ui.views.browser.media_height + 32.
+                        {
+                            cx.ui.views.browser.media_height + 6.
+                        } else {
+                            0.
+                        };
+                        self.captions.paint(
+                            cx.ui,
+                            key,
+                            area.split_bottom(bottom).0,
+                            clip.position(),
+                        );
+                    }
                     if controls {
-                        if let Some((q, slot)) = transport(cx.ui, id, area, clip, quality, lang) {
+                        if let Some((q, slot)) =
+                            transport(cx.ui, id, area, clip, quality, lang, &self.captions, key)
+                        {
                             self.quality_menu(cx.ui, key, q, slot, lang);
                         }
                     } else if clip.playing() {
@@ -189,6 +210,8 @@ fn transport(
     movie: &mut Embedded,
     quality: Option<Quality>,
     lang: Language,
+    captions: &Captions,
+    media: u32,
 ) -> Option<(Quality, Rect)> {
     let mut choose = None;
     let duration = movie.duration();
@@ -217,7 +240,20 @@ fn transport(
         let size = height.min(40.);
         let mut row = bar.inset_xy(3., 0.);
         let options = quality.is_some() && d.media().any(|a| a == 5);
-        let mut widths = [size, 0., 65., size, 84., if options { 65. } else { 0. }];
+        let cc = if movie.audio_only() {
+            None
+        } else {
+            captions.enabled(media)
+        };
+        let mut widths = [
+            size,
+            0.,
+            65.,
+            size,
+            84.,
+            if options { 65. } else { 0. },
+            if cc.is_some() { size } else { 0. },
+        ];
         if options && row.w < 399. {
             widths[2] = 0.;
         }
@@ -226,7 +262,7 @@ fn transport(
             widths[4] = 0.;
         }
         // Reduce secondary controls before sacrificing a usable seek rail.
-        for optional in [4, 2, 5, 3] {
+        for optional in [4, 2, 5, 3, 6] {
             let occupied = d.media().map(|i| widths[i]).sum::<f32>();
             if row.w - occupied < 56. {
                 widths[optional] = 0.;
@@ -321,6 +357,33 @@ fn transport(
                         Color::WHITE,
                         0.5,
                     );
+                }
+                6 => {
+                    let hit = ui.interact(owner, slot);
+                    if hit.hovered {
+                        ui.cursor = CursorKind::Hand;
+                        ui.show_tooltip(lang.text("Субтитры", "Captions"), slot);
+                    }
+                    if hit.clicked {
+                        captions.menu(ui, media, id, slot, lang);
+                    }
+                    let k = ui.hover_t(owner, hit.hovered && !hit.down);
+                    let lit = ui.hover_t(id2(owner, 1), cc == Some(true));
+                    let icon = 17. + 2. * k;
+                    ui.icon(
+                        Icon::ICaptions,
+                        slot.center_box(icon, icon),
+                        Color::WHITE.fade(0.72 + 0.28 * lit),
+                    );
+                    if lit > 0.01 {
+                        let line = Rect::new(
+                            slot.center().x - 8. * lit,
+                            slot.bottom() - 5.,
+                            16. * lit,
+                            2.,
+                        );
+                        ui.p.rect(line, 1., Paint::Solid(Color::WHITE.fade(lit)));
+                    }
                 }
                 5 => {
                     let Some(q) = quality else { continue };

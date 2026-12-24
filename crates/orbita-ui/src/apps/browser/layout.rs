@@ -275,10 +275,11 @@ impl Layout {
         forms.interact(ui, scope, doc, self, motion, area, delta, interactive);
         // A transparent document root propagates the body's background to
         // the canvas, including short pages and the margins around the body.
+        let mut tile_budget = 256;
         let canvas = doc.boxes.iter().enumerate().take(2).find_map(|(i, item)| {
             (matches!(doc.tree.nodes[item.node].tag.as_str(), "body" | "html")
-                && item.decor.fill.is_some())
-            .then_some(i)
+                && (item.decor.fill.is_some() || item.decor.image != 0))
+                .then_some(i)
         });
         if let Some(i) = canvas {
             let b = &doc.boxes[i];
@@ -288,6 +289,18 @@ impl Layout {
                 .fill
             {
                 ui.p.rect(area, 0., fill);
+            }
+            if b.decor.image != 0 {
+                resources.draw_background(
+                    ui,
+                    doc,
+                    b.decor.image,
+                    area,
+                    area,
+                    0.,
+                    zoom,
+                    &mut tile_budget,
+                );
             }
         }
         let mut undrawn = resources
@@ -338,6 +351,18 @@ impl Layout {
                 {
                     ui.p.rect(r, radius, paint);
                 }
+                if d.image != 0 && canvas != Some(index) {
+                    resources.draw_background(
+                        ui,
+                        doc,
+                        d.image,
+                        r,
+                        area,
+                        radius,
+                        scale,
+                        &mut tile_budget,
+                    );
+                }
                 if d.border_visible {
                     let [top, right, bottom, left] = geo.border.map(|v| v * transform.scale);
                     let ink = d.border.or(item.ink.color).unwrap_or(t.stroke_subtle);
@@ -361,7 +386,7 @@ impl Layout {
                 // Native controls have their own input handlers. Do not let
                 // them act on a click already targeting a higher layer.
                 let mask = matches!(item.kind, Kind::Field | Kind::Video)
-                    && (item.disabled || (ui.hovering(r) && forms.hover != Some(item.node)));
+                    && (item.disabled || (ui.hovering(r) && forms.pointer_target != Some(item.node)));
                 let held = mask.then(|| ui.hold_input());
                 if matches!(item.kind, Kind::Field) {
                     forms.draw(

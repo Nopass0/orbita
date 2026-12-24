@@ -93,6 +93,7 @@ impl SystemPort for Broker {
     fn http_resource(&mut self, url: &str, page: &str) -> Result<u64, String> {
         assert!(
             page == BASE
+                || page == "https://example.test/trails"
                 || (page == "https://example.test/studio/3"
                     && url == "https://example.test/studio-ended")
                 || (page == "https://example.test/routes/cedar"
@@ -162,6 +163,16 @@ impl SystemPort for Broker {
             });
         }
         let (mime,body)=match url.strip_prefix("https://example.test").unwrap(){
+            "/guides/ui.css"=>return Ok(HttpProgress::Complete {
+                url:"https://example.test/assets/styles/trails.css".into(),status:200,content_type:"text/css".into(),
+                body:include_bytes!("../../../../../scripts/fixtures/web/trails.css").to_vec(),
+            }),
+            "/guides/trails.mjs"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/trails.mjs") as &[u8]),
+            "/guides/data/walks.mjs"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/trails-data.mjs") as &[u8]),
+            "/vendor/lit-html.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/lit-html-3.3.3/lit-html.js") as &[u8]),
+            "/assets/art/ridge.svg"=>("image/svg+xml",include_bytes!("../../../../../scripts/fixtures/web/ridge.svg") as &[u8]),
+            "/assets/art/cove.svg"=>("image/svg+xml",include_bytes!("../../../../../scripts/fixtures/web/cove.svg") as &[u8]),
+            "/guides/visit/ridge"|"/guides/visit/cove"=>("text/plain",b"ack" as &[u8]),
             "/regional.css"=>("text/css; charset=koi8-r",LEGACY_STYLE),
             "/district.css"=>("text/css",b"p{font-family:\xe4\xcf\xce}" as &[u8]),
             "/morning.js"=>("text/javascript",LEGACY_SCRIPT),
@@ -179,8 +190,18 @@ impl SystemPort for Broker {
             }),
             "/storage-home"=>("text/html",b"<script>document.title=[localStorage.mode,sessionStorage.draft].join('/')</script>" as &[u8]),
             "/sound.wav"=>("audio/wav",include_bytes!("../video/fixtures/spiral.wav") as &[u8]),
+            "/ru.vtt"=>("text/vtt; charset=utf-8", "WEBVTT\n\n00:00.000 --> 00:01.550\nРека &amp; песок".as_bytes()),
+            "/en.vtt"=>("text/vtt",b"WEBVTT\n\n00:00.100 --> 00:02.020\nRiver &amp; sand" as &[u8]),
+            "/fail.vtt"=>("text/html",b"WEBVTT\n\n00:00.000 --> 00:02.020\nNot a subtitle" as &[u8]),
+            "/wrong.vtt"=>("text/vtt",b"<script>fetch('/no')</script>" as &[u8]),
+            "/other.vtt"=>return Ok(HttpProgress::Complete {
+                url:"https://away.test/foreign.vtt".into(), status:200, content_type:"text/vtt".into(),
+                body:b"WEBVTT\n\n00:00.000 --> 00:01.000\nForeign".to_vec(),
+            }),
             "/chart.mp4"=>("video/mp4",include_bytes!("../video/fixtures/chart.mp4") as &[u8]),
             "/player.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/player.css") as &[u8]),
+            "/segments.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/segments.js") as &[u8]),
+            "/studio-buffering"=>("text/plain",b"ok" as &[u8]),
             "/player.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/player.js") as &[u8]),
             "/plyr.min.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/plyr-3.8.3/plyr.min.js") as &[u8]),
             "/studio-ready"|"/studio-sound"|"/studio-seek"|"/studio-playing"|"/studio-ended"=>("text/plain",b"ok" as &[u8]),
@@ -1404,20 +1425,75 @@ fn media_and_images_surface_policy_errors_and_reject_synthetic_playback() {
 #[test]
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 fn plyr_controls_drive_native_video_in_both_viewports() {
-    let _slot = JS_SLOT.lock().unwrap();
-    let mut t = start(include_str!(
-        "../../../../../scripts/fixtures/web/player.html"
-    ));
+    plyr_video(None);
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_plyr_controls_follow_separate_audio_video_appends() {
+    plyr_video(Some("paired"));
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_plyr_controls_follow_interleaved_fragments_and_split_headers() {
+    plyr_video(Some("muxed"));
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+fn plyr_video(tracks: Option<&str>) {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut t = if let Some(mode) = tracks {
+        start(
+            &include_str!("../../../../../scripts/fixtures/web/segments.html")
+                .replace("muxed", mode),
+        )
+    } else {
+        start(include_str!(
+            "../../../../../scripts/fixtures/web/player.html"
+        ))
+    };
     let mut sys = Broker::default();
     let mut ui = Ui::new();
     drain(&mut t, &mut sys);
-    assert_eq!(t.session.fault, None);
+    assert_eq!(t.session.fault, None, "{:?}", sys.requests);
     assert_eq!(t.session.errors, 0, "{:?}", sys.requests);
     assert!(
         sys.requests.last().unwrap().ends_with("/studio-ready"),
-        "{:?}",
+        "{} {:?} {:?}",
+        t.document.title,
+        t.resources.failures,
         sys.requests
     );
+    if let Some(mode) = tracks {
+        let first = sys
+            .requests
+            .iter()
+            .position(|url| url.ends_with("/studio-buffering"))
+            .unwrap();
+        let last = sys
+            .requests
+            .iter()
+            .position(|url| {
+                url.ends_with(if mode == "paired" {
+                    "/dash/part-1-3.m4s"
+                } else {
+                    "/hls/part1.m4s"
+                })
+            })
+            .unwrap();
+        assert!(first < last);
+        assert!(
+            sys.requests
+                .iter()
+                .all(|url| url.starts_with("https://example.test/"))
+        );
+        let (_, url, clip) = t.resources.loaded_movie().unwrap();
+        assert!(url.starts_with("blob:https://example.test/"));
+        assert!(clip.has_audio() && !clip.loading());
+        assert_eq!(clip.buffered(), 2.);
+        assert_eq!(clip.duration(), 2.);
+    }
     let (_, _, movie) = t.resources.loaded_movie().unwrap();
     assert!(movie.muted() && !movie.playing());
     assert_eq!(movie.volume(), 75);
@@ -1462,7 +1538,12 @@ fn plyr_controls_drive_native_video_in_both_viewports() {
     assert_eq!(t.document.title, "Film complete");
     assert_eq!(t.session.errors, 0);
     assert_eq!(t.url(), "https://example.test/studio/3");
-    assert_eq!(sys.requests.len(), 9, "{:?}", sys.requests);
+    let expected = match tracks {
+        None => 9,
+        Some("paired") => 17,
+        _ => 13,
+    };
+    assert_eq!(sys.requests.len(), expected, "{:?}", sys.requests);
     assert!(sys.requests.last().unwrap().ends_with("/studio-ended"));
 }
 
@@ -2513,4 +2594,684 @@ fn lit_html_upgrades_template_and_commits_binding_updates_after_native_click() {
             "https://example.test/tide/501"
         );
     }
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_append_events_and_byte_view_are_safe_on_invalid_data() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<video id=v controls></video><script>
+    const clip=document.getElementById("v");
+    const source=new MediaSource();
+    const events=[];
+    const update=s=>{events.push(s);document.title=events.join("/")};
+    if(!MediaSource.isTypeSupported('video/mp4; codecs="vp9"')) update("avc");
+    source.onsourceopen=()=>{
+        update("open");
+        URL.revokeObjectURL(clip.src);
+        let sb=source.addSourceBuffer('video/mp4;codecs="avc1.42E01E"');
+        sb.onupdatestart=()=>update("start");
+        sb.onerror=()=>update("error");
+        sb.onupdateend=()=>update("end");
+        try {sb.appendBuffer(new ArrayBuffer(262145));} catch(e){update(e.name);}
+        const bytes=new Uint8Array(262146);
+        bytes.set([99,0,0,0,8,122,122,122,122,88]);
+        sb.appendBuffer(bytes.subarray(1,262145));
+        try {sb.appendBuffer(new Uint8Array([0]));} catch(e){update(e.name);}
+    };
+    source.onsourceended=()=>update("ended");
+    clip.onerror=()=>update("failed");
+    clip.src=URL.createObjectURL(source);
+    </script>"#,
+    );
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(
+        tab.document.title,
+        "avc/open/QuotaExceededError/InvalidStateError/start/error/end/failed/ended"
+    );
+    assert!(sys.requests.is_empty());
+    assert!(tab.resources.loaded_movie().is_none());
+    assert!(!tab.resources.busy());
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_eviction_seek_and_permission_revocation_follow_native_buffer() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<video id=v></video><script>
+    const video=document.getElementById("v"),source=new MediaSource();
+    const url=URL.createObjectURL(source);
+    let edge="", loads=0;
+    video.onloadstart=()=>{loads++};
+    source.onsourceopen=async()=>{
+      URL.revokeObjectURL(url);
+      source.duration=2;
+      const track=source.addSourceBuffer('video/mp4; codecs="avc1.42e01e, mp4a.40.2"');
+      for(const path of ["init.mp4","part0.m4s","part1.m4s"]) {
+        const bytes=await fetch("/hls/"+path).then(r=>r.arrayBuffer());
+        await new Promise(resolve=>{track.onupdateend=resolve;track.appendBuffer(bytes);});
+      }
+      video.onseeked=()=>{
+        video.onseeked=null;
+        track.onupdateend=()=>{
+          edge=[loads,track.buffered.start(0),video.buffered.start(0),video.seekable.start(0),video.currentTime,video.paused].join("/");
+          document.title="Ready "+edge;
+          source.endOfStream();
+        };
+        track.remove(0,1);
+      };
+      video.currentTime=1.25;
+    };
+    source.onsourceclose=()=>{document.title="Released "+source.sourceBuffers.length+" "+video.readyState;};
+    video.src=url;
+    </script>"#,
+    );
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "Ready 1/1/1/1/1.25/true");
+    let (_, _, clip) = tab.resources.loaded_movie().unwrap();
+    assert_eq!(clip.position(), 1.25);
+    assert!(!clip.playing() && !clip.loading());
+    tab.apply_preferences(profile::Preferences {
+        images: false,
+        ..tab.prefs
+    });
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.document.title, "Released 0 0");
+    assert!(tab.resources.loaded_movie().is_none());
+    assert_eq!(sys.requests.len(), 3);
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_cancel_discards_queued_index_work_and_detaches_blobs() {
+    use super::resources::source::{Action, Command};
+    let mut sys = Broker {
+        busy: 1,
+        ..Default::default()
+    };
+    let mut tab =
+        start("<video src='blob:https://example.test/1234567890abcdef1234567890abcdef'></video>");
+    let key = tab
+        .document
+        .tree
+        .nodes
+        .iter()
+        .find(|n| n.tag == "video")
+        .unwrap()
+        .key;
+    let cmd = |sequence, action| Command {
+        generation: 1,
+        key,
+        sequence,
+        separate: false,
+        duration: None,
+        action,
+    };
+    let r = &mut tab.resources;
+    r.source_command(cmd(1, Action::Open), &tab.document, BASE, tab.prefs);
+    assert_eq!(r.source_reply.take().unwrap()[2], 0);
+    r.source_command(
+        cmd(
+            2,
+            Action::Append(0, include_bytes!("../video/fixtures/hls/init.mp4").to_vec()),
+        ),
+        &tab.document,
+        BASE,
+        tab.prefs,
+    );
+    assert!(r.poll(&mut sys, &mut tab.document, BASE));
+    assert!(r.busy());
+    r.cancel(&mut sys);
+    assert!(r.source_reply.is_none() && !r.busy());
+    assert!(!r.poll(&mut sys, &mut tab.document, BASE));
+    assert_eq!(sys.workers, 0);
+    assert!(r.loaded_movie().is_none() && sys.requests.is_empty());
+}
+
+#[test]
+fn touch_clears_css_hover_when_a_finger_lifts_but_desktop_still_tracks_the_pointer() {
+    let mut sys = Broker::default();
+    for (touch, width) in [(true, 480), (false, 800)] {
+        let mut ui = Ui::new();
+        ui.touch = touch;
+        let mut t = start(
+            "<style>button:hover{color:red}button:active{background:green}</style><button id=route>Cedar</button>",
+        );
+        frame(&mut t, &mut sys, &mut ui, width, None, false);
+        let center = button(&t, &ui, "route").center();
+        frame(&mut t, &mut sys, &mut ui, width, Some(center), false);
+        assert_eq!(t.forms.hover.is_some(), !touch);
+        frame(&mut t, &mut sys, &mut ui, width, Some(center), true);
+        assert!(t.forms.hover.is_some() && t.forms.active.is_some());
+        frame(&mut t, &mut sys, &mut ui, width, Some(center), false);
+        assert_eq!(t.forms.hover.is_some(), !touch);
+        assert_eq!(t.forms.active, None);
+        // Native controls still need the button-up hit after CSS hover ends.
+        assert!(t.forms.pointer_target.is_some());
+    }
+}
+
+#[test]
+fn webvtt_only_for_its_parent_video_under_current_origin_and_resource_permissions() {
+    let mut tab = start(
+        r#"<video id=v>
+        <track src=/ru.vtt kind=subtitles srclang=ru default>
+        <track src=/en.vtt kind=captions srclang=en>
+        <track src=/fail.vtt><track src=/wrong.vtt><track src=/other.vtt>
+        <track src="https://away.test/foreign.vtt">
+        <track src="/never" kind=chapters></video>
+        <track src="/never"><video id=b><track src=/en.vtt></video>"#,
+    );
+    let mut sys = Broker {
+        busy: 2,
+        ..Default::default()
+    };
+    let mut rows = Vec::new();
+    for _ in 0..20 {
+        tab.resources.poll(&mut sys, &mut tab.document, BASE);
+        while tab.resources.has_captions() {
+            rows.push(tab.resources.take_caption().unwrap());
+        }
+    }
+    assert_eq!(sys.requests.len(), 6, "{:?}", sys.requests);
+    assert!(
+        sys.requests
+            .iter()
+            .all(|s| s.starts_with("https://example.test/"))
+    );
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.iter().filter(|r| r.cues.is_none()).count(), 4);
+    assert_eq!(rows.iter().filter(|r| r.selected).count(), 1);
+    assert!(rows.iter().all(|r| !r.selection_only));
+    let ru = rows.iter().find(|r| r.selected).unwrap();
+    assert_eq!(
+        ru.cues.as_ref().unwrap().iter().next(),
+        Some((0, 1550, "Река & песок"))
+    );
+    let en = rows
+        .iter()
+        .find(|r| !r.selected && r.cues.is_some() && r.media == ru.media)
+        .unwrap();
+    assert_eq!(
+        en.cues.as_ref().unwrap().iter().next(),
+        Some((100, 2020, "River & sand"))
+    );
+    let second = rows.iter().find(|r| r.media != ru.media).unwrap();
+    assert!(!tab.resources.select_caption(ru.media, Some(second.track)));
+    assert!(tab.resources.select_caption(ru.media, Some(en.track)));
+    assert!(tab.resources.select_caption(second.media, None));
+    assert_eq!(tab.resources.captions.enabled(ru.media), Some(true));
+    assert_eq!(tab.resources.captions.enabled(second.media), Some(false));
+    tab.resources.scan(&mut tab.document, BASE, tab.prefs);
+    assert!(!tab.resources.busy() && !tab.resources.has_captions());
+    tab.prefs.images = false;
+    tab.resources.restrict(&mut sys, tab.prefs);
+    assert!(tab.resources.captions.enabled(ru.media).is_none());
+    assert!(!tab.resources.select_caption(ru.media, Some(ru.track)));
+}
+
+#[test]
+fn webvtt_cancel_or_replacement_during_worker_backpressure_discards_stale_cues() {
+    for cancel in [true, false] {
+        let mut tab = start("<video><track src=/ru.vtt default></video>");
+        let mut sys = Broker {
+            busy: 10,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            tab.resources.poll(&mut sys, &mut tab.document, BASE);
+        }
+        assert!(tab.resources.busy());
+        assert_eq!(sys.requests, ["https://example.test/ru.vtt"]);
+        if cancel {
+            tab.cancel(&mut sys);
+        } else {
+            let node = tab
+                .document
+                .tree
+                .nodes
+                .iter_mut()
+                .find(|n| n.tag == "track")
+                .unwrap();
+            node.attrs
+                .iter_mut()
+                .find(|(name, _)| name == "src")
+                .unwrap()
+                .1 = "/en.vtt".into();
+            tab.resources.scan(&mut tab.document, BASE, tab.prefs);
+        }
+        sys.busy = 0;
+        for _ in 0..8 {
+            tab.resources.poll(&mut sys, &mut tab.document, BASE);
+        }
+        if !cancel {
+            let reply = tab.resources.take_caption().unwrap();
+            assert_eq!(
+                reply.cues.unwrap().iter().next(),
+                Some((100, 2020, "River & sand"))
+            );
+        }
+        assert!(!tab.resources.has_captions());
+    }
+}
+
+#[test]
+fn webvtt_transport_tap_and_keyboard_switch_language_without_starting_paused_movie() {
+    use crate::input::{Key, KeyEvent, Modifiers};
+    for width in [390, 960] {
+        let mut sys = Broker::default();
+        let mut tab = start(
+            "<video controls id=screen src=/test.mov style='width:336px;height:224px;display:block'><track src=/ru.vtt srclang=ru default><track src=/en.vtt srclang=en></video>",
+        );
+        let mut ui = Ui::new();
+        ui.touch = width == 390;
+        ui.look.animations = false;
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        drain(&mut tab, &mut sys);
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        let area = button(&tab, &ui, "screen");
+        let h = ui.views.browser.media_height;
+        let (media, _, clip) = tab.resources.loaded_movie().unwrap();
+        assert!(clip.has_audio());
+        assert_eq!(tab.resources.captions.enabled(media), Some(true));
+        // 336 − 18 − (3 × 38 + 84 + 65) leaves 55 px, so the
+        // volume rail folds away to keep a usable 56 px seek target.
+        let center = Vec2::new(
+            area.right() - 9. - h.min(40.) * 1.5,
+            area.bottom() - 6. - h * 0.5,
+        );
+        click(&mut tab, &mut sys, &mut ui, width, center);
+        let options = &ui.popup.as_ref().expect("CC button").items;
+        assert_eq!(options.len(), 8);
+        assert_eq!(options[1].label, "Русский");
+        assert!(options[1].checked);
+        assert_eq!(options[2].label, "English");
+        assert!(options[3].separator && options[4].checked);
+        for key in [Key::Down, Key::Enter] {
+            let input = FrameInput {
+                time: ui.now + 0.1,
+                width,
+                height: 750,
+                scale: 1.,
+                keys: vec![KeyEvent {
+                    key,
+                    down: true,
+                    mods: Modifiers::default(),
+                }],
+                ..Default::default()
+            };
+            ui.begin(&input);
+            ui.route_popup_keyboard();
+            ui.end();
+        }
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        let Some((_, _, clip)) = tab.resources.loaded_movie() else {
+            panic!()
+        };
+        assert!(!clip.playing() && clip.muted());
+        click(&mut tab, &mut sys, &mut ui, width, center);
+        let options = &ui.popup.as_ref().expect("second CC menu").items;
+        assert!(!options[1].checked && options[2].checked);
+    }
+}
+
+#[test]
+fn caption_script_toggles_native_menu_and_receives_validated_external_cues() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<button id=toggle>CC</button><video controls id=screen src=/test.mov muted
+           style='width:336px;height:224px;display:block'>
+          <track id=ru src=/ru.vtt srclang=ru default>
+          <track id=en src=/en.vtt srclang=en>
+          <track id=bad src=/fail.vtt srclang=de>
+        </video><script>
+          const [r,e,b]=document.querySelectorAll("track");
+          const v=document.querySelector("video");
+          let loaded=0,failed=0;
+          function render(){
+            if(loaded!==2 || failed!==1) return;
+            const current=Array.from(v.textTracks).find(t=>t.mode==="showing");
+            document.title=(current?current.language+" "+current.cues[0].text:"off")+
+              " "+r.track.activeCues.length+" "+b.readyState;
+          }
+          r.onload=e.onload=()=>{loaded++;render()};
+          b.onerror=()=>{failed++;render()};
+          v.textTracks.onchange=render;
+          document.querySelector("button").onclick=()=>{
+            e.track.mode=e.track.mode==="showing"?"disabled":"showing";
+          };
+        </script>"#,
+    );
+    let mut ui = Ui::new();
+    ui.touch = true;
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "ru Река & песок 1 3");
+    let video = tab
+        .document
+        .tree
+        .nodes
+        .iter()
+        .find(|n| n.tag == "video")
+        .unwrap()
+        .key;
+    for (title, enabled) in [("en River & sand 0 3", true), ("off 0 3", false)] {
+        frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+        let center = button(&tab, &ui, "toggle").center();
+        click(&mut tab, &mut sys, &mut ui, 390, center);
+        drain(&mut tab, &mut sys);
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.document.title, title);
+        assert_eq!(tab.resources.captions.enabled(video), Some(enabled));
+    }
+    assert_eq!(
+        sys.requests
+            .iter()
+            .filter(|url| url.ends_with(".vtt"))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn importmap_base_static_dynamic_and_scoped_aliases_use_normal_module_transport() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"
+        <base href="./scripts/"><base href="/ignored/">
+        <script type=importmap>{"imports":{"lib/":"./","extra":"./bad.mjs","hidden":null}}</script>
+        <script type=IMPORTMAP>{"scopes":{"./":{"extra":"../late.mjs"}}}</script>
+        <script type=importmap src="/never.js">{"imports":{"side":"../side.mjs"}}</script>
+        <script type=importmap>{"imports":{"blocked":"/bad.mjs"},"scopes": [1]}</script>
+        <script type=module>
+          import {stat} from "lib/lib.mjs";
+          const bare=import.meta.resolve, url=bare("extra");
+          for (const key of ["hidden","side","blocked","late","file:///etc/hello"]) {
+              let denied=false;
+              try { bare(key) } catch { denied=true }
+              if(!denied) throw Error("unvalidated import");
+          }
+          if(document.baseURI!==import.meta.url || url!==location.origin+"/late.mjs") throw Error("bad URL");
+          Promise.all([import("extra"),fetch("../api/json").then(r=>r.json())]).then(([m,res])=>{
+            document.title=stat+m.default+" "+res.answer;
+          });
+        </script>
+        <script type=importmap>{"imports":{"late":"/bad.mjs"}}</script>"#,
+    );
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "42:ready 42");
+    assert_eq!(tab.url(), BASE);
+    assert_eq!(
+        sys.requests,
+        [
+            "https://example.test/scripts/lib.mjs",
+            "https://example.test/late.mjs",
+            "https://example.test/api/json",
+        ]
+    );
+}
+
+#[test]
+fn same_origin_base_retargets_images_and_links_without_replacing_document_origin() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"
+      <base href="./scripts/">
+      <a id=read href="lib.mjs">Next page</a>
+      <img src="../mark.png" alt="mark">
+      <button id=change>Move</button>
+      <script>
+        const base=document.querySelector("base"), link=document.querySelector("a");
+        function show(){
+          document.title=link.href+" "+location.pathname+" "+(link.baseURI===base.href);
+        }
+        show();
+        document.querySelector("button").onclick=()=>{
+          base.href="/routes/";
+          show();
+        };
+      </script>"#,
+    );
+    let mut ui = Ui::new();
+    frame(&mut tab, &mut sys, &mut ui, 840, None, false);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(
+        tab.document.title,
+        "https://example.test/scripts/lib.mjs /lesson true"
+    );
+    assert_eq!(sys.requests, ["https://example.test/mark.png"]);
+    frame(&mut tab, &mut sys, &mut ui, 840, None, false);
+    let point = button(&tab, &ui, "change").center();
+    click(&mut tab, &mut sys, &mut ui, 840, point);
+    drain(&mut tab, &mut sys);
+    assert_eq!(
+        tab.document.title,
+        "https://example.test/routes/lib.mjs /lesson true"
+    );
+    let link = tab
+        .document
+        .tree
+        .nodes
+        .iter()
+        .find(|n| n.tag == "a")
+        .unwrap()
+        .key;
+    assert!(tab.default_action(script::DefaultAction::Click(link), &mut sys));
+    assert_eq!(tab.url(), "https://example.test/routes/lib.mjs");
+    tab.cancel(&mut sys);
+}
+#[test]
+fn css_backgrounds_use_one_photo_for_visible_tiles_and_replace_it_on_resize() {
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"
+      <style>
+        body{margin:0}
+        section,aside{height:90px;width:120px;background:#003344 url('/mark.png') center/contain no-repeat}
+        aside{background-image:linear-gradient(black,transparent),url(mark.png);background-size:40px;background-position:0 0;background-repeat:repeat-x}
+        footer{display:none;background:url(/hidden.png)}
+        @media (max-width:500px){section,aside{background-image:url('/phone.png')}}
+      </style>
+      <section></section><aside></aside><footer></footer>"#,
+    );
+    let mut ui = Ui::new();
+    frame(&mut tab, &mut sys, &mut ui, 880, None, false);
+    drain(&mut tab, &mut sys);
+    assert_eq!(sys.requests, ["https://example.test/mark.png"]);
+    assert_eq!(tab.resources.failures, 0);
+    assert!(tab.resources.surfaces.is_empty());
+    assert!(tab.document.sizes.is_empty());
+    frame(&mut tab, &mut sys, &mut ui, 880, None, false);
+    let frames = &ui.p.frame().previews;
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| f.card[2] == 90 && f.card[3] == 90)
+            .count(),
+        1
+    );
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| f.card[2] == 40 && f.card[3] == 40)
+            .count(),
+        3
+    );
+    assert!(frames.windows(2).all(|f| f[0].identity == f[1].identity));
+    ui.touch = true;
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    drain(&mut tab, &mut sys);
+    assert_eq!(
+        sys.requests,
+        [
+            "https://example.test/mark.png",
+            "https://example.test/phone.png"
+        ]
+    );
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    assert!(!ui.p.frame().previews.is_empty());
+    tab.prefs.images = false;
+    tab.resources.restrict(&mut sys, tab.prefs);
+    tab.document.restyle(true);
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    assert!(ui.p.frame().previews.is_empty());
+    assert_eq!(sys.requests.len(), 2);
+}
+
+#[test]
+fn css_backgrounds_limit_foreign_requests_and_cancel_on_changed_styles() {
+    let html = r#"<style>body{background:url(https://icons.example.net/icon.png) top left no-repeat}</style><p>Watch</p>"#;
+    for allowed in [false, true] {
+        let mut sys = Broker::default();
+        let mut tab = secure_page(html, allowed);
+        let mut ui = Ui::new();
+        frame(&mut tab, &mut sys, &mut ui, 740, None, false);
+        drain(&mut tab, &mut sys);
+        assert_eq!(sys.requests.len(), usize::from(allowed));
+        assert!(sys.assets.is_empty());
+        frame(&mut tab, &mut sys, &mut ui, 740, None, false);
+        assert_eq!(!ui.p.frame().previews.is_empty(), allowed);
+        tab.prefs.external = false;
+        tab.resources.restrict(&mut sys, tab.prefs);
+        frame(&mut tab, &mut sys, &mut ui, 740, None, false);
+        assert!(ui.p.frame().previews.is_empty());
+    }
+    let mut tab = start(r#"<style>body{background:url('/mark.png')}</style><p>Idle</p>"#);
+    let mut ui = Ui::new();
+    let mut sys = Broker::default();
+    frame(&mut tab, &mut sys, &mut ui, 740, None, false);
+    assert!(tab.resources.poll(&mut sys, &mut tab.document, BASE));
+    assert_eq!(sys.routes.len(), 1);
+    tab.document
+        .tree
+        .nodes
+        .iter_mut()
+        .find(|n| n.tag == "style")
+        .unwrap()
+        .text = "body{background:red}".into();
+    tab.document.restyle(true);
+    frame(&mut tab, &mut sys, &mut ui, 740, None, false);
+    assert_eq!(sys.cancelled, ["https://example.test/mark.png"]);
+    assert!(!tab.resources.busy());
+}
+
+#[test]
+fn northline_importmap_and_lit_switch_external_css_artwork_at_both_widths() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    for width in [390, 880] {
+        let mut tab = Tab::blank(49);
+        tab.history[0] = "https://example.test/trails".into();
+        tab.prefs.record = false;
+        tab.accept(
+            include_bytes!("../../../../../scripts/fixtures/web/trails.html").to_vec(),
+            "text/html",
+        )
+        .unwrap();
+        let mut ui = Ui::new();
+        ui.touch = width == 390;
+        let mut sys = Broker::default();
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        for (title, trigger, asset) in [
+            ("Pine Ridge", "/guides/visit/ridge", "/assets/art/ridge.svg"),
+            ("Shelter Cove", "/guides/visit/cove", "/assets/art/cove.svg"),
+        ] {
+            drain(&mut tab, &mut sys);
+            frame(&mut tab, &mut sys, &mut ui, width, None, false);
+            drain(&mut tab, &mut sys);
+            frame(&mut tab, &mut sys, &mut ui, width, None, false);
+            assert_eq!(tab.session.fault, None);
+            assert_eq!(tab.session.errors, 0, "{title} {width} {:?}", sys.requests);
+            assert_eq!(
+                tab.document.title,
+                alloc::format!("{title} | Northline Outdoors")
+            );
+            assert!(
+                sys.requests.iter().any(|url| url.ends_with(trigger)),
+                "{:?}",
+                sys.requests
+            );
+            assert!(
+                sys.requests.iter().any(|url| url.ends_with(asset)),
+                "{:?}",
+                sys.requests
+            );
+            assert_eq!(tab.resources.failures, 0);
+            assert_eq!(ui.p.frame().previews.len(), 1);
+            assert!(ui.p.frame().previews[0].card[2] >= 300);
+            if title == "Pine Ridge" {
+                let point = button(&tab, &ui, "switch").center();
+                click(&mut tab, &mut sys, &mut ui, width, point);
+            }
+        }
+        assert_eq!(
+            sys.requests
+                .iter()
+                .filter(|url| url.ends_with("/vendor/lit-html.js"))
+                .count(),
+            1
+        );
+        assert_eq!(sys.requests.len(), 8);
+    }
+}
+#[test]
+fn generated_click_stays_on_host_and_never_becomes_a_dom_node() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"
+      <style>
+        button {display:flex;width:210px;height:52px;padding:0;border:0}
+        button::before {content:"";width:31px;height:30px;background:#336699}
+        button:after {content:attr(data-number);color:#332211}
+        button:hover::after {color:blue}
+      </style>
+      <button id=host data-number='17'>Alerts</button>
+      <script>
+        const host=document.querySelector("button");
+        host.onclick=e=>{
+            if (e.target===host && host.childElementCount===0 && host.textContent==="Alerts" &&
+                host.getBoundingClientRect().width===210) {
+                host.dataset.number="18";document.title="Read";
+            }
+        };
+      </script>"#,
+    );
+    let mut ui = Ui::new();
+    ui.touch = true;
+    frame(&mut tab, &mut sys, &mut ui, 430, None, false);
+    drain(&mut tab, &mut sys);
+    frame(&mut tab, &mut sys, &mut ui, 430, None, false);
+    let b = button(&tab, &ui, "host");
+    assert!(tab.document.spans.iter().any(|s| s.content == "17"));
+    click(
+        &mut tab,
+        &mut sys,
+        &mut ui,
+        430,
+        Vec2::new(b.x + 14., b.y + 14.),
+    );
+    drain(&mut tab, &mut sys);
+    frame(&mut tab, &mut sys, &mut ui, 430, None, false);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "Read");
+    assert!(tab.document.spans.iter().any(|s| s.content == "18"));
 }

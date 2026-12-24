@@ -21,11 +21,15 @@ const SPEED_LABELS: [&str; 5] = ["0.25×", "0.5×", "1×", "1.5×", "2×"];
 const VIDEO: usize = Source::Video as usize;
 const MENU: u64 = 11;
 const RATE: u64 = 12;
+pub(super) const CC: u64 = 13;
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub(super) queue: super::queue::Queue,
     pub(super) cover: bool,
     pub(super) captions_hidden: bool,
+    pub(super) captions_ready: bool,
+    pub(super) captions_requested: Option<Rect>,
     pub(super) info: bool,
     pointer: Option<Vec2>,
     until: f64,
@@ -227,12 +231,40 @@ impl State {
 }
 
 impl Controls {
+    fn menu(
+        d: Design,
+        audio: bool,
+        queued: bool,
+        touch: bool,
+    ) -> impl Iterator<Item = &'static str> {
+        d.menu
+            .iter()
+            .filter(move |_| !audio)
+            .map(|i| sdk::VIDEO_MENU[i])
+            .chain(
+                d.audio_menu
+                    .iter()
+                    .filter(move |_| audio)
+                    .map(|i| sdk::VIDEO_AUDIO_MENU[i]),
+            )
+            .filter(move |&name| (name != "queue" || queued) && (name != "fullscreen" || !touch))
+    }
+
     fn label(&self, p: &Player, state: &State, action: &str) -> (&'static str, Icon, &'static str) {
         use Icon::*;
         let l = state.lang;
         match action {
             "play" if p.playing => (l.text("Пауза", "Pause"), IPause, "Space"),
             "play" if state.audio_only => (l.text("Слушать", "Play"), IPlay, "Space"),
+            "queue" => (l.text("Очередь", "Playback queue"), IList, "Q"),
+            "previous" if self.queue.enabled() => (
+                l.text("Предыдущая запись", "Previous track"),
+                IPrevious,
+                "Ctrl+←",
+            ),
+            "next" if self.queue.enabled() => {
+                (l.text("Следующая запись", "Next track"), INext, "Ctrl+→")
+            }
             "previous" if state.audio_only => {
                 (l.text("Назад на 5 с", "Back 5 s"), IPrevious, "Ctrl+←")
             }
@@ -275,7 +307,7 @@ impl Controls {
         match action {
             "loop" => p.repeat,
             "info" => self.info,
-            "captions" => state.subtitles && !self.captions_hidden,
+            "captions" => state.subtitles && self.captions_ready && !self.captions_hidden,
             "speed" => p.speed != 2,
             "fit" => self.cover,
             _ => false,
@@ -307,6 +339,8 @@ impl Controls {
         let l = state.lang;
         match action {
             "play" => p.toggle(),
+            "queue" if self.queue.enabled() => self.queue.menu(cx.ui, scope, rect, l),
+            "previous" | "next" if self.queue.enabled() => self.queue.skip(p, action == "next"),
             "previous" => p.step(-1),
             "next" => p.step(1),
             "rewind" => p.seek(p.position - 5.),
@@ -314,7 +348,7 @@ impl Controls {
             "loop" => p.repeat = !p.repeat,
             "fit" => self.cover = !self.cover,
             "info" => self.info = !self.info,
-            "captions" => self.captions_hidden = !self.captions_hidden,
+            "captions" => self.captions_requested = Some(rect),
             "mute" => {
                 let level = &mut cx.settings.mixer.levels[VIDEO];
                 *level = if *level & 127 == 0 { 50 } else { *level ^ 128 };
@@ -370,24 +404,23 @@ impl Controls {
                 );
             }
             "menu" => {
-                let list = cx
-                    .ui
-                    .views
-                    .video
-                    .menu
-                    .iter()
-                    .map(|i| {
-                        let name = sdk::VIDEO_MENU[i];
-                        let (caption, icon, hotkey) = self.label(p, state, name);
-                        let mut item = MenuItem::new(caption, Some(icon));
-                        item.checked = self.checked(p, state, name);
-                        item.disabled = !Self::enabled(state, name);
-                        if !cx.ui.touch && !hotkey.is_empty() {
-                            item.kbd = Some(hotkey);
-                        }
-                        item
-                    })
-                    .collect();
+                let list = Self::menu(
+                    cx.ui.views.video,
+                    state.audio_only,
+                    self.queue.enabled(),
+                    cx.ui.touch,
+                )
+                .map(|name| {
+                    let (caption, icon, hotkey) = self.label(p, state, name);
+                    let mut item = MenuItem::new(caption, Some(icon));
+                    item.checked = self.checked(p, state, name);
+                    item.disabled = !Self::enabled(state, name);
+                    if !cx.ui.touch && !hotkey.is_empty() {
+                        item.kbd = Some(hotkey);
+                    }
+                    item
+                })
+                .collect();
                 let w = if cx.ui.touch { 234. } else { 260. };
                 cx.ui.open_keyboard_popup(
                     id2(scope, MENU),
@@ -421,16 +454,25 @@ impl Controls {
         let state = State::new(cx, p, subtitles);
         let slider = id2(scope, 2);
         let dragging = self.scrub.advance(cx.ui, p, body, &bar);
-        p.tick(cx.ui.now, dragging || cx.ui.active == Some(slider));
+        p.tick(
+            cx.ui.now,
+            self.queue.loading() || dragging || cx.ui.active == Some(slider),
+        );
+        if self.queue.enabled() {
+            self.queue.auto(p);
+            if self.queue.pick(cx.ui, scope, p) {
+                self.wake(cx.ui.now);
+            }
+        }
         if dragging {
             self.wake(cx.ui.now);
         }
         if let Some(i) = cx
             .ui
             .take_popup_result(id2(scope, MENU))
-            .and_then(|i| d.menu.iter().nth(i))
+            .and_then(|i| Self::menu(d, state.audio_only, self.queue.enabled(), cx.ui.touch).nth(i))
         {
-            self.action(cx, p, &state, folder, sdk::VIDEO_MENU[i], bar.row);
+            self.action(cx, p, &state, folder, i, bar.row);
         }
         if let Some(i) = cx
             .ui
@@ -446,7 +488,13 @@ impl Controls {
             if input.mods.ctrl {
                 if input.pressed(Key::Char('s')) {
                     cmd = Some("save");
+                } else if self.queue.enabled() && input.pressed(Key::Right) {
+                    cmd = Some("next");
+                } else if self.queue.enabled() && input.pressed(Key::Left) {
+                    cmd = Some("previous");
                 }
+            } else if self.queue.enabled() && input.pressed(Key::Char('q')) {
+                cmd = Some("queue");
             } else {
                 for (key, name) in [
                     ('m', "mute"),
@@ -463,7 +511,12 @@ impl Controls {
                 }
             }
             if let Some(action) = cmd {
-                self.action(cx, p, &state, folder, action, bar.row);
+                if action == "captions" && subtitles && self.captions_ready && !input.mods.shift {
+                    self.captions_hidden = !self.captions_hidden;
+                    self.wake(cx.ui.now);
+                } else {
+                    self.action(cx, p, &state, folder, action, bar.row);
+                }
                 cx.ui.keys_taken = true;
             } else {
                 p.keyboard(cx.ui);
@@ -477,10 +530,12 @@ impl Controls {
         let hover = ui.hovering(bar.rect);
         let busy = ui.active == Some(slider)
             || ui.active == Some(id2(scope, 4))
-            || ui
-                .popup
-                .as_ref()
-                .is_some_and(|v| v.owner == id2(scope, MENU) || v.owner == id2(scope, RATE));
+            || ui.popup.as_ref().is_some_and(|v| {
+                v.owner == id2(scope, MENU)
+                    || v.owner == id2(scope, RATE)
+                    || v.owner == id2(scope, CC)
+                    || v.owner == id2(scope, super::queue::MENU)
+            });
         if self.until == 0. || (!ui.touch && ((moved && ui.hovering(body)) || hover)) || busy {
             self.wake(ui.now);
         }
@@ -682,15 +737,22 @@ impl Controls {
             let left = row.x;
             let center = row.center();
             let (mut start, mut end) = (left, row.right());
+            let queued = self.queue.enabled();
+            let follow = queued && d.queue.iter().len() > 0;
             if bar.phone {
-                let count = d.phone.iter().len();
+                let transport = if follow { d.queue } else { d.phone };
+                let count = transport.iter().len();
                 let space = (body.w - 2. * d.margin).max(168.);
                 let gap = if count > 3 { 6. } else { 20. };
                 let w = d.play_size + (count - 1) as f32 * (d.skip_size + gap);
                 let scale = (space / w).min(1.);
                 let mut x = body.center().x - w * scale / 2.;
-                for i in d.phone.iter() {
-                    let action = sdk::VIDEO_PHONE[i];
+                for i in transport.iter() {
+                    let action = if follow {
+                        sdk::VIDEO_TRANSPORT[i]
+                    } else {
+                        sdk::VIDEO_PHONE[i]
+                    };
                     let size = scale
                         * if action == "play" {
                             d.play_size
@@ -707,12 +769,13 @@ impl Controls {
                     x += size + gap * scale;
                 }
             } else {
-                let count = d.playback.iter().len();
+                let transport = if follow { d.queue } else { d.playback };
+                let count = transport.iter().len();
                 let pitch = 42.0f32.min((row.w - 68.) / count as f32).max(18.);
                 let w = count as f32 * pitch;
                 start = center.x - w / 2.;
                 end = center.x + w / 2.;
-                for (j, i) in d.playback.iter().enumerate() {
+                for (j, i) in transport.iter().enumerate() {
                     let action = sdk::VIDEO_TRANSPORT[i];
                     let side = pitch.min(if action == "play" { 42. } else { 36. });
                     let r = Rect::new(start + j as f32 * pitch, row.y, pitch, row.h)
@@ -725,7 +788,12 @@ impl Controls {
             }
             if bar.header {
                 let y = body.y + d.margin - (1. - bar.opacity) * d.travel;
-                if d.tools.contains(7) {
+                let library = if state.audio_only {
+                    d.audio_tools.contains(0)
+                } else {
+                    d.tools.contains(7)
+                };
+                if library {
                     button(
                         ui,
                         57,
@@ -749,9 +817,27 @@ impl Controls {
             };
             let mut keep = [false; sdk::VIDEO_TOOLS.len()];
             let mut used = 0.;
-            for i in [4, 3, 2, 0, 7, 1, 5, 6] {
-                let action = sdk::VIDEO_TOOLS[i];
-                if !d.tools.contains(i)
+            let priority: &[usize] = if state.audio_only {
+                &[4, 3, 2, 1, 0]
+            } else {
+                &[4, 3, 2, 0, 7, 1, 5, 6]
+            };
+            let tool = |i: usize| {
+                if state.audio_only {
+                    sdk::VIDEO_AUDIO[i]
+                } else {
+                    sdk::VIDEO_TOOLS[i]
+                }
+            };
+            for &i in priority {
+                let action = tool(i);
+                let shown = if state.audio_only {
+                    d.audio_tools.contains(i)
+                } else {
+                    d.tools.contains(i)
+                };
+                if !shown
+                    || (action == "queue" && !queued)
                     || (bar.phone && action == "fullscreen")
                     || (bar.header && matches!(action, "library" | "menu"))
                 {
@@ -769,8 +855,13 @@ impl Controls {
                 }
             }
             let mut x = row.right() - used;
-            for i in d.tools.iter().filter(|&i| keep[i]) {
-                let action = sdk::VIDEO_TOOLS[i];
+            let order = d
+                .tools
+                .iter()
+                .filter(|_| !state.audio_only)
+                .chain(d.audio_tools.iter().filter(|_| state.audio_only));
+            for i in order.filter(|&i| keep[i]) {
+                let action = tool(i);
                 let side = match action {
                     "speed" => 50.,
                     _ if bar.phone => 44.,

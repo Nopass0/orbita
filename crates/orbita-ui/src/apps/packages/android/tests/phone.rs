@@ -191,3 +191,83 @@ fn android_phone_hold_keeps_dex_clipboard_and_message_in_the_foreground() {
     assert_eq!(d.views()[0].text, "В корзине 0\nСумма 0");
     assert_eq!(d.0.ui.clipboard.text(), "Orbita");
 }
+
+#[test]
+fn android_list_keeps_a_header_and_does_not_select_when_scrolling() {
+    let mut guest = Guest::open(
+        "/home/user/Transit.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/transit/Transit.apk"),
+    );
+    for _ in 0..2 {
+        guest.tap(340., 944.);
+        guest.settle();
+    }
+    let first = guest.views()[0].text.clone();
+    guest.tap(170., 190.);
+    assert!(guest.views()[0].text.ends_with("Marina"));
+    for _ in 0..2 {
+        for (y, down) in [
+            (850., true),
+            (620., true),
+            (370., true),
+            (210., true),
+            (210., false),
+        ] {
+            guest.frame(Some(Vec2::new(170., y)), down);
+        }
+        guest.settle();
+    }
+    assert!(guest.views()[0].text.ends_with("Marina"));
+    guest.tap(170., 148.);
+    assert!(guest.views()[0].text.ends_with("Marina"));
+    guest.tap(170., 892.);
+    assert!(guest.views()[0].text.ends_with("Lighthouse"));
+    assert_ne!(guest.views()[0].text, first);
+    assert!(guest.views()[30].checked && !guest.views()[1].checked);
+}
+
+#[test]
+fn android_phone_intent_taps_preserve_the_draft_and_return_on_save() {
+    let mut d = Guest::open(
+        "/home/user/Jot.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/jot/Jot.apk"),
+    );
+    let path = "/home/user/Android/.storage/dev.orbita.jot.prs";
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    assert!(d.views()[1].input.is_some());
+    d.tap(240., 489.);
+    d.settle();
+    d.tap(35., 952.);
+    for (x, y) in [
+        (29., 776.),
+        (76., 776.),
+        (265., 952.),
+        (123., 776.),
+        (170., 776.),
+        (217., 776.),
+    ] {
+        d.tap(x, y);
+    }
+    d.tap(445., 952.);
+    d.settle();
+    assert_eq!(d.views()[1].text, "12 345");
+    for save in [false, true] {
+        d.tap(240., 550.);
+        d.settle();
+        assert_eq!(d.views()[0].text, "12 345");
+        assert!(d.views()[1].text.ends_with('6'));
+        assert!(d.0.sys.read_file(path).is_err());
+        if save {
+            d.tap(240., 550.);
+        } else {
+            d.tap(36., 90.);
+        }
+        d.settle();
+        assert_eq!(d.views()[1].text, "12 345");
+        assert!(d.views()[1].input.is_some());
+    }
+    assert!(d.0.sys.read_file(path).unwrap().ends_with(b"12 345"));
+}

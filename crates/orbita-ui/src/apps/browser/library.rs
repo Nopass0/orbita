@@ -1,5 +1,6 @@
 //! Window library. Removing a row never deletes a downloaded file. The reader
-//! does not pass profile strings to the terminal, package installer or loader.
+//! never passes a raw profile string to the installer. A user click on
+//! an Orbita-generated APK entry reconstructs just its numbered basename.
 use super::{BOOKMARKS, DOWNLOADS, Panel, Tab, TabAction, chrome, location, profile};
 use crate::{
     apps::{AppCx, AppKind, Request},
@@ -257,7 +258,14 @@ impl Tab {
                 cx.notify(Notice::new("Orbita", &error, Status::Warning));
             }
         } else if let Some(path) = open {
-            self.navigate(&path, cx.sys);
+            if downloads
+                && let Some(request) =
+                    super::download::Android::saved(&path).and_then(|entry| entry.request())
+            {
+                cx.requests.push(request);
+            } else {
+                self.navigate(&path, cx.sys);
+            }
         }
     }
 

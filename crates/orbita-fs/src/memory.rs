@@ -663,6 +663,17 @@ impl MemoryVolume {
         Ok(self.node(inode)?.metadata)
     }
 
+    /// Return only a regular file named by one entry. Reject a symbolic
+    /// link in the last component and files shared through hard links.
+    /// Callers confining a path must also check its parent directories.
+    pub fn metadata_single_file(&self, path: &str) -> Result<InodeMetadata, FsError> {
+        let meta = self.stat_path_nofollow(path)?;
+        if !meta.is_file() || self.aliases.get(&meta.inode).is_some_and(|links| !links.is_empty()) {
+            return Err(FsError::PermissionDenied);
+        }
+        Ok(meta)
+    }
+
     /// Replaces the permission bits of a path (session-local metadata).
     pub fn set_permissions_path(
         &mut self,

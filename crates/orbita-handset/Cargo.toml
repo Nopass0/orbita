@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+# Test-only build. Compares the same composed frame in one boot over the
+# standard renderer and private QEMU RAM. Never enabled in release bundles.
+raster-probe = []
+
 [dependencies]
 orbita-video = { path = "../orbita-video" }
 

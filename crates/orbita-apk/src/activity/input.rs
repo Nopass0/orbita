@@ -52,6 +52,9 @@ impl Activity {
     /// Apply an explicit plain-text user edit to a visible, enabled EditText.
     /// Invalid edits do not mutate the activity or run DEX callbacks.
     pub fn replace_text(&mut self, index: usize, text: &str) -> Result<()> {
+        if self.closed {
+            return Err(Bad);
+        }
         let view = self.views.get_mut(index).ok_or(Bad)?;
         let spec = view.input.as_ref().ok_or(Bad)?;
         if !spec.accepts(text) {

@@ -9,9 +9,42 @@ pub(super) struct Symbols {
     pub owner: usize,
     pub fields: Vec<Field>,
     pub bodies: BTreeMap<usize, Body>,
-    pub click: bool,
-    pub change: bool,
-    pub long_click: bool,
+    pub screens: BTreeMap<usize, Handlers>,
+    pub field_owners: Vec<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct Handlers {
+    pub has_click: bool,
+    pub has_change: bool,
+    pub has_long: bool,
+    pub list: bool,
+    pub init: Option<usize>,
+    pub create: Option<usize>,
+    pub click: Option<usize>,
+    pub change: Option<usize>,
+    pub long_click: Option<usize>,
+    pub list_click: Option<usize>,
+}
+
+impl Handlers {
+    pub fn resolve(self) -> Result<Screen> {
+        if self.has_click != self.click.is_some()
+            || self.has_change != self.change.is_some()
+            || self.has_long != self.long_click.is_some()
+        {
+            return Err(Error::Framework);
+        }
+        Ok(Screen {
+            init: self.init.ok_or(Bad)?,
+            create: self.create.ok_or(Error::Launcher)?,
+            click: self.click,
+            change: self.change,
+            long_click: self.long_click,
+            list_click: self.list_click,
+            list_activity: self.list,
+        })
+    }
 }
 
 fn integer(d: &File<'_>, at: &mut usize) -> Result<i32> {
@@ -50,6 +83,7 @@ fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
 pub(super) fn read(
     d: &File<'_>,
     launcher: &str,
+    activities: &[String],
     strings: &[String],
     types: &[&str],
     methods: &[Ref],
@@ -63,10 +97,13 @@ pub(super) fn read(
         owner: usize::MAX,
         fields: Vec::new(),
         bodies: BTreeMap::new(),
-        click: false,
-        change: false,
-        long_click: false,
+        screens: BTreeMap::new(),
+        field_owners: Vec::new(),
     };
+    let declared: BTreeSet<String> = activities
+        .iter()
+        .map(|n| format!("L{};", n.replace('.', "/")))
+        .collect();
     let mut fields = Vec::new();
     for at in d.section(80, 8, 128)? {
         let owner = d.u16(at)?;
@@ -82,42 +119,59 @@ pub(super) fn read(
         let owner = d.word(def)?;
         let name = class(owner)?;
         let parent = class(d.word(def + 8)?)?;
-        let main = name == activity;
+        let entry = name == activity;
+        let screen = entry || declared.contains(name);
         if !owners.insert(name) || d.word(def + 4)? & 0x600 != 0 {
             return Err(Bad);
         }
-        if main {
-            if parent != ACTIVITY {
+        if !entry
+            && (package.is_empty()
+                || name.rsplit_once('/').map(|(p, _)| p) != Some(package)
+                || !name.ends_with(';')
+                || name.starts_with("Landroid/")
+                || name.starts_with("Ljava/"))
+        {
+            return Err(Error::Framework);
+        }
+        if screen {
+            if symbols.screens.len() >= 8 {
+                return Err(Error::Limit);
+            }
+            if !matches!(parent, ACTIVITY | LIST_ACTIVITY) {
                 return Err(Error::Framework);
             }
-            symbols.owner = owner;
-        } else if parent != "Ljava/lang/Object;"
-            || package.is_empty()
-            || name.rsplit_once('/').map(|(p, _)| p) != Some(package)
-            || !name.ends_with(';')
-            || name.starts_with("Landroid/")
-            || name.starts_with("Ljava/")
-        {
+            symbols.screens.insert(
+                owner,
+                Handlers {
+                    list: parent == LIST_ACTIVITY,
+                    ..Default::default()
+                },
+            );
+            if entry {
+                symbols.owner = owner;
+            }
+        } else if parent != "Ljava/lang/Object;" {
             return Err(Error::Framework);
         }
         let interfaces = d.word(def + 12)?;
         if interfaces != 0 {
             d.data(interfaces, 4)?;
             let count = d.word(interfaces)?;
-            if !main || !(1..=3).contains(&count) {
+            let handler = symbols.screens.get_mut(&owner).ok_or(Error::Framework)?;
+            if !(1..=3).contains(&count) {
                 return Err(Error::Framework);
             }
             for i in 0..count {
                 match class(d.u16(interfaces + 4 + 2 * i)?)? {
-                    LISTENER if !symbols.click => symbols.click = true,
-                    CHECKED_LISTENER if !symbols.change => symbols.change = true,
-                    LONG_LISTENER if !symbols.long_click => symbols.long_click = true,
+                    LISTENER if !handler.has_click => handler.has_click = true,
+                    CHECKED_LISTENER if !handler.has_change => handler.has_change = true,
+                    LONG_LISTENER if !handler.has_long => handler.has_long = true,
                     _ => return Err(Error::Framework),
                 }
             }
         }
         let mut at = d.word(def + 24)?;
-        if at == 0 && !main && d.word(def + 28)? == 0 {
+        if at == 0 && !screen && d.word(def + 28)? == 0 {
             continue;
         }
         d.data(at, 1)?;
@@ -131,7 +185,7 @@ pub(super) fn read(
             || instances > fields.len()
             || direct > 128
             || virtuals > 128
-            || (!main && (instances != 0 || virtuals != 0))
+            || (!screen && (instances != 0 || virtuals != 0))
         {
             return Err(Error::Version);
         }
@@ -161,12 +215,16 @@ pub(super) fn read(
                     } else {
                         0
                     }),
+                    (true, STRING_ARRAY) if screen && i >= supplied && access & 0x10 != 0 => {
+                        Field::Strings(None)
+                    }
                     (false, "I" | "Z") => Field::Int,
                     (
                         false,
                         TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | COMPOUND | LAYOUT | SCROLL
                         | VIEW,
                     ) => Field::View,
+                    (false, preferences::STORE) => Field::Preferences,
                     (false, STRING | CHAR_SEQUENCE) => Field::String,
                     _ => return Err(Error::Framework),
                 };
@@ -183,7 +241,7 @@ pub(super) fn read(
                 if method.class != owner
                     || access & 0x520 != 0
                     || code == 0
-                    || (!main && access & 8 == 0 && string(method.name)? != "<init>")
+                    || (!screen && access & 8 == 0 && string(method.name)? != "<init>")
                 {
                     return Err(Error::Framework);
                 }
@@ -201,6 +259,7 @@ pub(super) fn read(
     if symbols.owner == usize::MAX {
         return Err(Error::Launcher);
     }
+    symbols.field_owners = fields.iter().map(|m| m.class).collect();
     symbols.fields = fields
         .into_iter()
         .map(|m| m.kind.ok_or(Error::Framework))

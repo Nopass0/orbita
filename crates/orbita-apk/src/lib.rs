@@ -16,7 +16,7 @@ mod resources;
 pub mod storage;
 mod xml;
 
-pub use activity::{Activity, TextInput, Toast, View, Widget};
+pub use activity::{Activity, Preferences, TextInput, Toast, View, Widget};
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
@@ -27,6 +27,14 @@ pub const MAX_APK: usize = orbita_zip::MAX_ARCHIVE;
 pub const DIRECTORY: &str = "/home/user/Android";
 /// Maximum number of installed packages listed in a profile.
 pub const MAX_INSTALLED: usize = 24;
+
+/// Check the bounded ZIP directory without expanding any entries. This
+/// only chooses a download extension. It does not authenticate a publisher,
+/// validate manifest contents or authorize installation or execution.
+pub fn download_candidate(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
+        && Archive::open(bytes).is_ok_and(|zip| zip.names().any(|n| n == "AndroidManifest.xml"))
+}
 
 /// Desktop operations permitted on one reviewed, immutable snapshot.
 /// None of these operations are accessible to Android bytecode.
@@ -166,12 +174,11 @@ pub fn installed_path(id: &str) -> Option<String> {
 
 /// Literal APK path in the current user's home, before inode-level validation.
 pub fn user_apk(path: &str) -> bool {
-    path.len() <= 1024
-        && path.starts_with("/home/user/")
+    path.starts_with("/home/user/")
         && path
             .rsplit_once('.')
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("apk"))
-        && !path.chars().any(char::is_control)
+        && xml::visible(path, 1024)
         && path.split('/').count() <= 22
         && path[1..]
             .split('/')
@@ -201,6 +208,12 @@ pub struct Info {
     pub target_sdk: Option<u32>,
     /// Qualified main activity class with the LAUNCHER category.
     pub launcher: Option<String>,
+    /// Enabled Activity classes in the same manifest. Non-exported classes
+    /// can be reached only by explicit intents within the originating APK.
+    pub activities: Vec<String>,
+    /// Declarative manifest requirements outside the Activity runtime.
+    /// Each component kind comes from a fixed allowlist of framework names.
+    pub components: Vec<(&'static str, String)>,
     /// Requested permission identifiers. These are informational only.
     pub permissions: Vec<String>,
     /// Number of root classes*.dex entries.
@@ -212,6 +225,16 @@ pub struct Info {
 }
 
 impl Info {
+    /// Inspect only the directory and AndroidManifest.xml of a local APK.
+    /// No package snapshot, signature trust or execution handle is produced.
+    pub fn metadata(bytes: &[u8]) -> Result<Self> {
+        let index = orbita_zip::Index::open(bytes)?;
+        let raw = index
+            .metadata("AndroidManifest.xml")?
+            .ok_or(Error::Manifest)?;
+        Self::entries(&raw, index.names()).map(|(info, _)| info)
+    }
+
     /// Read bounded metadata and, when referenced, a default label resource.
     pub fn inspect(bytes: &[u8]) -> Result<Self> {
         Self::inspect_language(bytes, "")
@@ -245,8 +268,15 @@ impl Info {
         let raw = zip
             .extract("AndroidManifest.xml", 256 * 1024)?
             .ok_or(Error::Manifest)?;
-        let (mut info, label) = manifest::read(&raw)?;
-        for name in zip.names() {
+        Self::entries(&raw, zip.names())
+    }
+
+    fn entries<'a>(
+        raw: &[u8],
+        names: impl Iterator<Item = &'a str>,
+    ) -> Result<(Self, Option<u32>)> {
+        let (mut info, label) = manifest::read(raw)?;
+        for name in names {
             if let Some(index) = name
                 .strip_prefix("classes")
                 .and_then(|s| s.strip_suffix(".dex"))
@@ -286,7 +316,7 @@ impl Info {
         let dex = zip
             .extract("classes.dex", 4 * 1024 * 1024)?
             .ok_or(Error::Multidex)?;
-        dex::Program::parse(&dex, class)
+        dex::Program::parse(&dex, class, &self.activities)
     }
 }
 
@@ -297,6 +327,8 @@ pub struct Package {
     info: Info,
     label: Option<u32>,
     program: Result<dex::Program>,
+    #[cfg(feature = "storage")]
+    fingerprint: Option<[u8; 32]>,
 }
 
 impl Package {
@@ -318,7 +350,14 @@ impl Package {
             p.resources = resources?;
             Ok(p)
         });
+        #[cfg(feature = "storage")]
+        let fingerprint = program.as_ref().ok().filter(|p| p.persistent).map(|_| {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(bytes.as_slice()).into()
+        });
         Ok(Self {
+            #[cfg(feature = "storage")]
+            fingerprint,
             bytes,
             info,
             label,
@@ -358,7 +397,27 @@ impl Package {
     /// Execute a fresh Activity constructor and onCreate after the user
     /// explicitly chooses to launch this package.
     pub fn launch(self) -> Result<Activity> {
-        Activity::new(self.program?)
+        self.launch_with(Preferences::default())
+    }
+
+    /// Whether the verified DEX references SharedPreferences. No data is
+    /// loaded automatically by reviewing, copying or installing an APK.
+    pub fn uses_preferences(&self) -> bool {
+        self.program
+            .as_ref()
+            .is_ok_and(|program| program.persistent)
+    }
+
+    /// Start with the owning profile's private preferences. A populated
+    /// snapshot from another APK cannot be supplied to this application.
+    pub fn launch_with(self, prefs: Preferences) -> Result<Activity> {
+        #[cfg(feature = "storage")]
+        if let Some(bound) = &prefs.binding
+            && !bound.matches(&self)
+        {
+            return Err(Error::Changed);
+        }
+        Activity::new(self.program?, prefs)
     }
 }
 

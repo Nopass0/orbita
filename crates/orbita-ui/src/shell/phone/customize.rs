@@ -472,35 +472,34 @@ fn modes(ui: &mut Ui, look: &mut crate::ui::Look, l: orbita_abi::appearance::Lan
         (1, l.text("Цвет", "Tinted")),
         (2, l.text("Свои", "Custom")),
     ];
-    let current_index = options
+    let mut current_index = options
         .iter()
         .position(|&(mode, _)| mode == current)
         .unwrap_or(0);
-    let selection = ui.anim(
-        id("style-selection"),
-        current_index as f32,
-        ui.controls.duration,
-        Ease::Settle,
-    );
+    let before = current_index;
+    let Some(movement) = ui.selection_motion(
+        id("style-selection"), area, area, options.len(), &mut current_index,
+    ) else { return; };
+    let current = options[current_index].0;
+    if before != current_index {
+        look.icon_style = if current == 0 {
+            [0, 3, 4][look.icon_tone.min(2) as usize]
+        } else {
+            current
+        };
+    }
     for (index, (mode, label)) in options.into_iter().enumerate() {
         let key = id2(id("style-mode"), mode as u64);
         let w = area.w / 4.;
         let r = Rect::new(area.x + index as f32 * w, area.y, w, area.h);
-        let hit = ui.interact(key, r);
-        if hit.clicked {
-            look.icon_style = if mode == 0 {
-                [0, 3, 4][look.icon_tone.min(2) as usize]
-            } else {
-                mode
-            };
-        }
         let k = ui.anim(
             id2(key, 1),
             if mode == current { 1. } else { 0. },
             motion::BASE,
             Ease::Out,
         );
-        let press = ui.hover_t(key, hit.down);
+        let focus = (1. - (movement.target - index as f32).abs()).clamp(0., 1.);
+        let press = focus * movement.pressure;
         let side = (r.h - 40.).min(w - 13.).min(56.) * (0.94 + 0.06 * k - 0.08 * press);
         let tile = r.center_box(side, side).translate(Vec2::new(0., -12.));
         let radius = side * 0.25;
@@ -542,8 +541,11 @@ fn modes(ui: &mut Ui, look: &mut crate::ui::Look, l: orbita_abi::appearance::Lan
     if ui.controls.liquid {
         let w = area.w / options.len() as f32;
         let n = (area.h - 40.).min(w - 13.).min(56.) + 8.;
-        let x = selection.clamp(0., 3.);
-        let stretch = (x - current_index as f32).abs().min(1.) * 9.;
+        let x = movement.position.clamp(0., 3.);
+        // The ring stretches in flight then settles around the chosen sample.
+        let between = (x - crate::math::round(x)).abs() * 2.;
+        let stretch = (x - movement.target).abs().min(1.) * 9.
+            + between * 7. * movement.pressure;
         let ring = area
             .center_box(n + stretch, n)
             .translate(Vec2::new((x - 1.5) * w, -12.));
@@ -554,6 +556,40 @@ fn modes(ui: &mut Ui, look: &mut crate::ui::Look, l: orbita_abi::appearance::Lan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_row_commits_once_on_release_preserves_tone_and_cancels_outside() {
+        for animated in [true, false] {
+            let mut ui = Ui::new();
+            ui.controls.liquid = true;
+            ui.touch = true;
+            ui.look.animations = animated;
+            let mut look = ui.look.clone();
+            look.icon_style = 4;
+            look.icon_tone = 2;
+            for (n, (x, y, down, expected)) in [
+                (60., 80., false, 4), (60., 80., true, 4),
+                (170., 80., true, 4), (265., 80., true, 4),
+                (265., 80., false, 1), (265., 80., true, 1),
+                (350., 80., true, 1), (350., 186., false, 1),
+                (155., 80., true, 1), (155., 80., false, 5),
+                (154., 80., true, 5), (61., 80., false, 4),
+            ].into_iter().enumerate() {
+                ui.begin(&FrameInput {
+                    width: 420, height: 640, scale: 1.,
+                    mouse: Some(Vec2::new(x, y)),
+                    buttons: crate::MouseButtons(down as u8),
+                    time: n as f64 / 60., ..Default::default()
+                });
+                ui.layer(1, ui.screen());
+                modes(&mut ui, &mut look, orbita_abi::appearance::Language::English,
+                    Rect::new(10., 24., 400., 100.));
+                assert_eq!(look.icon_style, expected, "frame {n}");
+                assert_eq!(look.icon_tone, 2);
+                ui.end();
+            }
+        }
+    }
 
     #[test]
     fn live_preview_has_room_for_icons_even_on_compact_phones() {

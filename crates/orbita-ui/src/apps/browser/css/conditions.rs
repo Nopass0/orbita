@@ -213,7 +213,9 @@ fn declaration(property: &str, value: &str) -> bool {
         "pointer-events" => matches!(value, "none" | "auto"),
         "box-sizing" => matches!(value, "border-box" | "content-box"),
         "color" | "background-color" | "border-color" => values::color(value).is_some(),
-        "background" | "background-image" => values::paint(value).is_some(),
+        "background" | "background-image" => {
+            values::paint(value).is_some() || super::background::recognized(value)
+        }
         "opacity" => values::alpha(value).is_some(),
         "width" | "height" | "block-size" | "inline-size" => units.dimension(value).is_some(),
         "min-width" | "min-height" | "max-width" | "max-height" | "top" | "bottom" | "left"
@@ -302,6 +304,8 @@ mod tests {
             "(margin: 0 auto) and (width: min(90vw, 40rem))",
             "(position: sticky) and selector(.card:hover)",
             "selector(&)",
+            "selector(x::before)",
+            "selector(button:after)",
             "not (container-type:size)",
             "((color: teal) or (display:grid)) and (not (display: masonry))",
         ] {
@@ -313,7 +317,8 @@ mod tests {
             "(color: #xyz)",
             "(width: 100fake)",
             "selector(:made-up)",
-            "selector(x::before)",
+            "selector(x::marker)",
+            "selector(x::before::after)",
             "(position: fixed) and",
             "(width:1px) or (color:red) and (display:grid)",
         ] {

@@ -63,6 +63,20 @@ class Bundle(unittest.TestCase):
         with self.assertRaises(ValueError):
             arm.image(self.img)
 
+    def test_raster_measurements_require_a_complete_single_boot(self):
+        summarize = runpy.run_path(str(Path(__file__).with_name("qemu-arm-raster.py")))["summarize"]
+        raw = ("Orbita Phone ARM64 EL1\nARM64 CPUs online=4\n"
+               "ARM64 raster start cpus=4 pixels=499200\nARM64 raster helpers=3 strips=8\n"
+               f"ARM64 raster one us={list(range(24, 0, -1))}\n"
+               f"ARM64 raster parallel us={list(range(2, 50, 2))}\n"
+               "ARM64_RASTER_PASS count=24 warm=4 pixels=499200\n")
+        self.assertEqual(summarize(raw, 4), {"one": (12.5, 23), "parallel": (25, 46)})
+        for bad in (raw * 2, raw + "ARM64 panic", raw.replace("strips=8", "strips=0"),
+                    raw.replace("24, 23", "23"), raw.replace("24, 23", "24, 0"),
+                    raw.replace("499200", "499201"), raw.replace("online=4", "online=3")):
+            with self.assertRaises(ValueError):
+                summarize(bad, 4)
+
     def test_only_accepts_matching_ram_disk_and_guest_profile(self):
         disk = arm.volume(self.state)
         for ram in (384, 1024):

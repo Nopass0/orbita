@@ -1,5 +1,127 @@
 # Галерея Orbita OS
 
+<a id="dec24-install"></a>
+
+## 24 декабря 2026 года · От загрузки до запуска
+
+<a id="dec24-63-lens"></a>
+
+### Значки, стекло и цвет обоев
+
+Домашний экран в гостевой Orbita Phone x86-64. [Сценарий](../scripts/qemu-personalize.py)
+открывает оформление удержанием, включает режим «Стекло» и ведёт
+ползунок от «Авто» к «Тёмным». Белый круг в третьем кадре показывает
+место касания. Пипетка временно убирает сетку с экрана.
+
+| До изменения | Чистое стекло | Перетягивание | Цвет с обоев |
+|---|---|---|---|
+| [![Тёмная тема](media/orbita-dec24-63-lens-home.webp)](media/orbita-dec24-63-lens-home.webp) | [![Прозрачные значки](media/orbita-dec24-63-lens-glass.webp)](media/orbita-dec24-63-lens-glass.webp) | [![Между режимами](media/orbita-dec24-63-lens-tone-contact.webp)](media/orbita-dec24-63-lens-tone-contact.webp) | [![Образец с увеличением](media/orbita-dec24-63-lens-loupe.webp)](media/orbita-dec24-63-lens-loupe.webp) |
+
+Вторая часть проверки меняет тон на 311°, насыщенность на 71%,
+стекло на 68% и масштаб на 86%. Виртуальная машина загружается
+заново с тем же томом. Скрытые подписи и расположение значков
+восстанавливаются. Кнопка `Aa` вновь показывает имена.
+
+| Выбранный цвет | Холодный старт | После нажатия `Aa` |
+|---|---|---|
+| [![Без подписей](media/orbita-dec24-63-lens-selected.webp)](media/orbita-dec24-63-lens-selected.webp) | [![Цвет сохранился](media/orbita-dec24-63-lens-reboot.webp)](media/orbita-dec24-63-lens-reboot.webp) | [![Подписи восстановлены](media/orbita-dec24-63-lens-captions.webp)](media/orbita-dec24-63-lens-captions.webp) |
+
+<a id="dec24-arm64-android-apps"></a>
+
+### Установка APK, сохранение выбора и прокрутка на ARM64
+
+Кадры QMP получены на Orbita Phone ARM64 в QEMU virt, TCG, два Cortex-A72,
+384 МиБ ОЗУ и экран VirtIO 480×1040. Файлы WebP без потерь сверены по
+каждому каналу RGB с исходными PPM. На первом кадре браузер уже записал
+файл под локальным именем и предлагает открыть карточку приложения.
+Для установки и запуска нужны два отдельных подтверждения.
+
+| Загрузка через браузер | Выбор остановки | После перезагрузки | Сторонний список |
+|---|---|---|---|
+| [![Сохранённый APK](media/orbita-dec24-63-apk-download.webp)](media/orbita-dec24-63-apk-download.webp) | [![Маршрут. Выбор Marina](media/orbita-dec24-63-apk-transit.webp)](media/orbita-dec24-63-apk-transit.webp) | [![Восстановленный заголовок](media/orbita-dec24-63-apk-restored.webp)](media/orbita-dec24-63-apk-restored.webp) | [![Последний пункт ListViewDemo](media/orbita-dec24-63-apk-commons.webp)](media/orbita-dec24-63-apk-commons.webp) |
+
+В [сценарии загрузки](../scripts/qemu-apk-web.py) локальный HTTP-сервер отдал
+[Transit.apk](apk-state.md). Код DEX сохранил выбор «№ 1 · Marina».
+После холодного старта без сети приложение прочитало его из SharedPreferences.
+Второй [сценарий](../scripts/qemu-apk-commons.py) использует неизменённые
+[исходники CommonsWare](apk-list.md) под Apache License 2.0. При прокрутке
+заголовок сохранил `lorem`. Касание последней строки заменило его на `purus`.
+Для этой проверки APK собран из исходников на хосте и выполнен только в госте.
+
+| Перед установкой Transit | Готовый APK после установки из браузера |
+| --- | --- |
+| ![Идентификатор, версия и права](media/orbita-dec24-63-apk-install.webp) | ![Hello World Self-Aware и локальное сообщение приложения](media/orbita-dec24-63-apk-web-release.webp) |
+
+В отдельном проходе с `--release` использован готовый APK Hello World
+Self-Aware 1.1.0. На хосте до проверки сверены SHA-256 и подписи v1/v2.
+Внутри гостя подпись не проверяется. Браузер скачал пакет через локальный
+HTTP-сервер. После установки виртуальная машина загружена без сетевого
+адаптера. Проверены байты APK, запуск кода DEX и обработка удержания.
+Текст «copied clipboard» пришёл от приложения. Буфер в этом опыте
+локален для приложения.
+
+<a id="dec24-63-web"></a>
+
+### Браузер на ПК и телефоне
+
+Одна страница Northline загружена с локального сервера по HTTP через e1000.
+При нажатии на кнопку шаблон lit-html 3.3.3 обновляет фон SVG, текст
+и доступное действие. В компактном окне ПК страница использует
+`@media (max-height: 600px)`. [Сценарий](../scripts/qemu-web.py) сравнивает
+также журнал запросов к ресурсам.
+
+| ПК, первая карточка | ПК, Plyr после перемотки |
+|---|---|
+| [![ПК, первая карточка](media/orbita-dec24-63-web-pc.webp)](media/orbita-dec24-63-web-pc.webp) | [![ПК, Plyr после перемотки](media/orbita-dec24-63-player-pc.webp)](media/orbita-dec24-63-player-pc.webp) |
+
+| Pine Ridge | Shelter Cove | Старт ролика | Конец ролика |
+|---|---|---|---|
+| [![Pine Ridge](media/orbita-dec24-63-web-ridge.webp)](media/orbita-dec24-63-web-ridge.webp) | [![Shelter Cove](media/orbita-dec24-63-web-cove.webp)](media/orbita-dec24-63-web-cove.webp) | [![Старт ролика](media/orbita-dec24-63-player-ready.webp)](media/orbita-dec24-63-player-ready.webp) | [![Конец ролика](media/orbita-dec24-63-player-end.webp)](media/orbita-dec24-63-player-end.webp) |
+
+[Страница с Plyr 3.8.3](browser.md#буферизация-через-mediasource)
+подаёт фрагменты H.264 и AAC-LC через два отдельных `SourceBuffer`.
+Тестовая таблица 96×64 позволяет проверить номер кадра и время.
+При переходе к одной секунде виден кадр 6. На телефоне сохранены
+кадры 480×1040 и 1040×480. В альбомном режиме скрипт повернул
+вывод QMP на 90° без изменения размеров содержимого.
+
+[![Позиция плеера в альбомном режиме](media/orbita-dec24-63-player-landscape.webp)](media/orbita-dec24-63-player-landscape.webp)
+
+<a id="dec24-63-media"></a>
+
+### Языки субтитров и очередь аудио
+
+На паузе [плеер](video.md#субтитры-и-языки) меняет реплику без изменения
+кадра. Для этой строки сохранена только область телефона 600×1024
+внутри GOP 1920×1080, начало (660, 28).
+
+| Русский WebVTT | Выбор языка | Английский WebVTT |
+|---|---|---|
+| [![Русский WebVTT](media/orbita-dec24-63-video-paused.webp)](media/orbita-dec24-63-video-paused.webp) | [![Выбор языка](media/orbita-dec24-63-video-languages.webp)](media/orbita-dec24-63-video-languages.webp) | [![Английский WebVTT](media/orbita-dec24-63-video-english.webp)](media/orbita-dec24-63-video-english.webp) |
+
+При переходе между записями меняются подпись, оформление, формат
+и [очередь](audio.md#очередь-воспроизведения). Центр управления
+связан с текущим проигрывателем. На этих кадрах размер экрана
+виртуальной машины 480×1040, батарея и SIM не подключены.
+
+| MP3 | Следующие записи | Opus | Центр управления |
+|---|---|---|---|
+| [![MP3](media/orbita-dec24-63-audio-queue-start.webp)](media/orbita-dec24-63-audio-queue-start.webp) | [![Следующие записи](media/orbita-dec24-63-audio-queue.webp)](media/orbita-dec24-63-audio-queue.webp) | [![Opus](media/orbita-dec24-63-audio-queue-next.webp)](media/orbita-dec24-63-audio-queue-next.webp) | [![Центр управления](media/orbita-dec24-63-audio-controls.webp)](media/orbita-dec24-63-audio-controls.webp) |
+
+<a id="dec24-63-vulkan"></a>
+
+### Двойной щелчок и стекло на ПК
+
+Слева двойной щелчок в точке (60, 90) открыл папку «Проекты»
+в проводнике на программном рендере. Справа показана сетка после
+переключения вида через ползунок. Это кадр вывода QEMU с VirtIO,
+Venus и программным Vulkan Mesa. Во время запуска кэш шейдеров
+Mesa отключён. Разные разрешения принадлежат двум виртуальным машинам.
+
+| Проводник, 1920×1080 | Vulkan, 1280×800 |
+|---|---|
+| [![Проводник, 1920×1080](media/orbita-dec24-63-pc-double.webp)](media/orbita-dec24-63-pc-double.webp) | [![Vulkan, 1280×800](media/orbita-dec24-63-vulkan.webp)](media/orbita-dec24-63-vulkan.webp) |
+
 <a id="dec24-handset-devices"></a>
 
 ## 24 декабря 2026 года · Устройства, пользователи и приложения

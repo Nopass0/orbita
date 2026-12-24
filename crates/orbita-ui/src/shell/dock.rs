@@ -7,7 +7,7 @@ use super::Desktop;
 use crate::{
     anim::Ease,
     apps::{AppKind, draw_app_icon},
-    geom::{Rect, Vec2},
+    geom::Rect,
     gfx::Paint,
     icons::Icon,
     math,
@@ -323,10 +323,8 @@ pub(super) fn draw(d: &mut Desktop) {
         let fit = (skin.dock_fit * d.ui.app_icons.scale.unwrap_or(1.)).min(1.);
         let size = item * fit * (1.0 + skin.dock_zoom.min(gap * 1.3 / item) * m);
         let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - item * (1.-fit) * 0.5 - skin.dock_lift * m, size, size);
-        let press = d.ui.hover_t(id2(key, 2), resp.down);
-        d.ui.p.push_transform(ic.center(), 1.0 - 0.06 * press, Vec2::ZERO);
-        draw_app_icon(&mut d.ui, kind, ic, true);
-        d.ui.p.pop_transform();
+        let face = crate::apps::icon_pack::pressed(&mut d.ui, key, ic, resp.down);
+        draw_app_icon(&mut d.ui, kind, face, true);
         let mut windows = d.windows.iter().rev().filter(|w| w.app.kind() == kind && !w.closing);
         let recent = windows.next().map(|w| w.id);
         let running = recent.into_iter().count() + windows.count();
@@ -382,7 +380,7 @@ mod tests {
     fn frame(d: &mut Desktop, time: f64, at: (f32, f32), buttons: u8) {
         d.frame(&crate::input::FrameInput {
             time, width: 1280, height: 800, scale: 1.0,
-            mouse: Some(Vec2::new(at.0, at.1)),
+            mouse: Some(crate::Vec2::new(at.0, at.1)),
             buttons: crate::input::MouseButtons(buttons),
             ..Default::default()
         });

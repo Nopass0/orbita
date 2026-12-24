@@ -30,6 +30,7 @@ pub(crate) struct Design {
     pub(super) edit_height: f32,
     pub(super) hold_seconds: f64,
     pub(super) toast_height: f32,
+    pub(super) list_row_height: f32,
     pub(super) compact_height: f32,
     pub(super) compact_inset: f32,
     pub(super) compact_gap: f32,
@@ -90,6 +91,11 @@ impl Design {
                 c.count("--android-hold-ms", 360, 900)? as f64 / 1000.
             } else {
                 0.5
+            },
+            list_row_height: if c.has("--android-list-row-height") {
+                c.px("--android-list-row-height", 44, 72)?
+            } else {
+                50.
             },
             toast_height: if c.has("--android-toast-height") {
                 c.px("--android-toast-height", 52, 72)?
@@ -207,7 +213,11 @@ mod tests {
             String::from(HTML.split_once("<nav id=\"android-message\">").unwrap().0) + "</main>";
         assert_eq!(Design::parse(&old, CSS).unwrap().message.iter().count(), 2);
         let height = "--android-edit-height: 50px;";
-        for key in ["--android-hold-ms: 500;", "--android-toast-height: 58px;"] {
+        for key in [
+            "--android-hold-ms: 500;",
+            "--android-toast-height: 58px;",
+            "--android-list-row-height: 50px;",
+        ] {
             let invalid = CSS.replace(key, &key.replace(['5', '8'], "0"));
             assert!(Design::parse(HTML, &invalid).is_err());
         }
@@ -217,6 +227,7 @@ mod tests {
             .collect::<alloc::vec::Vec<_>>()
             .join("\n");
         let parsed = Design::parse(HTML, &legacy).unwrap();
+        assert_eq!(parsed.list_row_height, 50.);
         assert_eq!((parsed.hold_seconds, parsed.toast_height), (0.5, 58.));
         assert_eq!(
             (

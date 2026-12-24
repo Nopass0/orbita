@@ -383,7 +383,9 @@ impl Fonts {
                     last_break = Some(idx);
                 }
                 let w = self.measure(style, &para[line_start..next], 1.0);
-                if w > max_w && next - line_start > 1 {
+                // Byte length is not a character count. Always admit the
+                // first scalar, even when a single glyph exceeds max_w.
+                if w > max_w && idx > line_start {
                     let cut = match last_break {
                         Some(b) if b > line_start => b,
                         _ => idx,
@@ -562,6 +564,19 @@ mod tests {
         let regular = fonts.measure(&text::BODY_MD, "Настройки", 1.0);
         let bold = fonts.measure(&text::BODY_MD.with_face(Face::Sans700), "Настройки", 1.0);
         assert!(bold > regular, "вариативная ось wght должна работать");
+    }
+
+    #[test]
+    fn wrap_makes_progress_for_wide_unicode_on_narrow_surfaces() {
+        let mut fonts = Fonts::new();
+        let s = "Я日🪐üA";
+        let lines = fonts.wrap(&text::BODY_MD, s, 0.);
+        assert_eq!(lines.len(), s.chars().count());
+        for ((a, b), ch) in lines.into_iter().zip(s.chars()) {
+            assert_eq!(&s[a..b], ch.encode_utf8(&mut [0; 4]));
+        }
+        let lines = fonts.wrap(&text::BODY_MD, "Я А\n🪐日", 0.5);
+        assert_eq!(lines, [(0, 2), (3, 5), (6, 10), (10, 13)]);
     }
 
     #[test]

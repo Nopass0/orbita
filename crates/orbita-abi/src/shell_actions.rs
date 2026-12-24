@@ -318,6 +318,15 @@ pub const VIDEO_MENU: [&str; 12] = [
     "folder", "save", "captions", "loop", "fit", "speed", "info", "previous", "next", "mute", "style", "library",
 ];
 
+/// Optional actions for audio windows. Queue controls are only visible
+/// after the user opens one of several recordings in the library.
+pub const VIDEO_AUDIO: [&str; 5] = ["library", "speed", "loop", "queue", "menu"];
+
+/// Menu actions specific to standalone recordings.
+pub const VIDEO_AUDIO_MENU: [&str; 11] = [
+    "library", "folder", "queue", "loop", "speed", "info", "previous", "next", "mute", "fullscreen", "style",
+];
+
 /// Desktop browser navigation and library controls.
 pub const BROWSER_TOOLS: [&str; 14] = [
     "back", "forward", "refresh", "home", "address", "bookmark", "downloads", "menu", "find", "save", "history", "tabs", "bookmarks", "new",
@@ -350,9 +359,13 @@ pub const BROWSER_PREFERENCES: [&str; 8] = [
 
 /// Inline media controls. These commands act on an already decoded source
 /// in the active tab, with no path, shell or network capability.
-pub const BROWSER_MEDIA: [&str; 6] = [
-    "play", "seek", "time", "mute", "volume", "quality",
+pub const BROWSER_MEDIA: [&str; 7] = [
+    "play", "seek", "time", "mute", "volume", "quality", "captions",
 ];
+
+/// Browser-owned information only. Saving and approval remain separate
+/// actions which are unavailable to documents or downloaded bytecode.
+pub const BROWSER_DOWNLOAD: [&str; 2] = ["file", "status"];
 
 /// Registered controls for the terminal-tabs section.
 pub const TERMINAL_TABS: [&str; 3] = [
@@ -524,6 +537,9 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "video-tools" => &VIDEO_TOOLS,
         "video-phone" => &VIDEO_PHONE,
         "video-menu" => &VIDEO_MENU,
+        "video-audio" => &VIDEO_AUDIO,
+        "video-audio-menu" => &VIDEO_AUDIO_MENU,
+        "video-queue" => &VIDEO_TRANSPORT,
         "browser-tools" => &BROWSER_TOOLS,
         "browser-phone" => &BROWSER_PHONE,
         "browser-menu" => &BROWSER_MENU,
@@ -531,6 +547,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "browser-library" => &BROWSER_LIBRARY,
         "browser-preferences" => &BROWSER_PREFERENCES,
         "browser-media" => &BROWSER_MEDIA,
+        "browser-download" => &BROWSER_DOWNLOAD,
         "terminal-tabs" => &TERMINAL_TABS,
         "terminal-menu" => &TERMINAL_MENU,
         "terminal-keys" => &TERMINAL_KEYS,

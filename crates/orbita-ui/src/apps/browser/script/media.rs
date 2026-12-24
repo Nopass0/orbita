@@ -135,11 +135,15 @@ pub(in super::super) struct Control {
     pub volume: Option<u8>,
     pub muted: Option<bool>,
     pub rate: Option<u8>,
+    pub caption: Option<Option<u32>>,
 }
 
 impl Control {
     pub fn apply(self, r: &mut Resources, action: DefaultAction) {
         use super::super::resources::Surface;
+        if let Some(track) = self.caption {
+            r.select_caption(self.key, track);
+        }
         let Some(Surface::Movie(clip)) = r.surfaces.get_mut(&self.key) else {
             if self.state == Playback::Pause {
                 r.start_live(self.key, false);

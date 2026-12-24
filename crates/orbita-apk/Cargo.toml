@@ -16,5 +16,12 @@ orbita-zip = { path = "../orbita-zip" }
 sha1 = { version = "0.10.6", default-features = false, features = ["force-soft"] }
 orbita-fs = { path = "../orbita-fs", optional = true }
 
+# Bind app-local state to the exact code and resources that saved it.
+# Use the same RustCrypto implementation and CPU policy as orbita-ui.
+[target.'cfg(all(target_os = "uefi", not(target_feature = "sse2")))'.dependencies]
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
+[target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
+sha2 = { version = "0.10.9", default-features = false }
+
 [dev-dependencies]
 crc32fast = { version = "1.5", default-features = false }

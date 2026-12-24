@@ -27,6 +27,8 @@ pub(crate) struct Icons {
     night: f32,
     pub(crate) depth: f32,
     pub(crate) parallax: f32,
+    pub(crate) press: f32,
+    pub(crate) custom_glass: f32,
     radius: Option<f32>,
     documents: Vec<Option<Tile>>,
     dark_documents: Vec<Option<Tile>>,
@@ -170,7 +172,7 @@ fn veil(average: f32, depth: f32, night: f32) -> [f32; 2] {
 pub(crate) fn sample(ui: &mut Ui, mode: u8, r: Rect) -> bool {
     if mode == 2 {
         let Some((_, tile)) = ui.app_icons.overrides.first() else { return false; };
-        ui.p.bitmap_card(r,r.w * ui.app_icons.radius.unwrap_or(0.24),ui.theme.accent,|| Some(tile.clone()));
+        custom(ui, r, tile.clone());
         return true;
     }
     if mode != 0 { prepare_etched(&mut ui.app_icons); }
@@ -179,6 +181,27 @@ pub(crate) fn sample(ui: &mut Ui, mode: u8, r: Rect) -> bool {
 
 pub(crate) fn stock(ui: &mut Ui, name: &str, r: Rect) -> bool {
     surface(ui,name,r,None)
+}
+
+/// A short contact compresses a tile. Release returns it to the very same
+/// cell with a damped overshoot. Keep the label and the interaction rect
+/// independent of the visible tile throughout, including on custom icons.
+pub(crate) fn pressed(ui: &mut Ui, key: u64, tile: Rect, held: bool) -> Rect {
+    if !ui.look.animations || ui.app_icons.press <= 0. {
+        return tile;
+    }
+    let pressure = ui.anim(
+        crate::ui::id2(key, 0x1c07),
+        if held { 1. } else { 0. },
+        if held { 0.104 } else { 0.34 },
+        if held { crate::anim::Ease::Out } else { crate::anim::Ease::Settle },
+    ) * ui.app_icons.press;
+    if pressure.abs() < 0.001 { return tile; }
+    let delta = ui.mouse.sub(tile.center());
+    let side = tile.w.min(tile.h);
+    let reach = (1. - delta.length() / side.max(1.)).max(0.);
+    let offset = delta.scale(reach * 0.22 * pressure);
+    tile.inset(side * 0.042 * pressure).translate(offset)
 }
 
 fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
@@ -200,11 +223,11 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
     let clear = if etched.is_some() {
         material.map_or(icons.clear, |v| if matches!(v,1|5) { 1. } else { 0. })
     } else { 0. };
-    let pearl = crate::Color::rgb_hex(0xdaeeff).mix(crate::Color::rgb_hex(0x96b4ec), k);
-    let pool = crate::Color::rgb_hex(0x304c65).mix(crate::Color::rgb_hex(0x0a1638), k);
-    let accent = ui.theme.accent.mix(crate::Color::rgb_hex(0x091229), 0.15 + k * 0.40);
-    let first = a.mix(c, k).with_alpha(1. - depth * (0.028 + 0.105 * k));
-    let last = b.mix(d, k).with_alpha(1. - depth * (0.011 + 0.073 * k));
+    let pearl = crate::Color::rgb_hex(0xe6f6ff).mix(crate::Color::rgb_hex(0xafcfff), k);
+    let pool = crate::Color::rgb_hex(0x1e4e92).mix(crate::Color::rgb_hex(0x030d2e), k);
+    let accent = ui.theme.accent.mix(crate::Color::rgb_hex(0x091229), 0.10 + k * 0.39);
+    let first = a.mix(c, k).with_alpha(1. - depth * (0.043 + 0.14 * k));
+    let last = b.mix(d, k).with_alpha(1. - depth * (0.018 + 0.092 * k));
     let mut pool = pool;
     let average = if clear > 0. && depth > 0. {
         ui.p.frame().bitmap_background.as_ref().map_or(192. - k * 128., |bitmap| {
@@ -212,14 +235,14 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
             // Pass the local hue through the shade on bright wallpaper.
             // This keeps light blue or green fields from going flat grey.
             let sample = bitmap.cover_color(ui.screen(), r.center());
-            pool = pool.mix(sample.mix(crate::Color::BLACK, 0.48), (light / 310.) * (1. - k * 0.61));
+            pool = pool.mix(sample.mix(crate::Color::BLACK, 0.43), (light / 370.) * (1. - k * 0.61));
             light
         })
     } else { 0. };
     let [face, foot] = veil(average, depth, k);
-    let pearl = pool.mix(pearl, depth * (0.82 - (average / 255.) * 0.62));
-    let accent_top = accent.mix(ui.theme.accent, 0.32).with_alpha(1. - 0.50 * depth);
-    let accent_bottom = accent.mix(pool, 0.32).with_alpha(1. - 0.29 * depth);
+    let pearl = pool.mix(pearl, depth * (0.91 - (average / 255.) * 0.51));
+    let accent_top = accent.mix(ui.theme.accent, 0.52).with_alpha(1. - 0.39 * depth);
+    let accent_bottom = accent.mix(pool, 0.22).with_alpha(1. - 0.23 * depth);
     let top = pearl.with_alpha(face).mix(accent_top, tint);
     let bottom = pool.with_alpha(foot).mix(accent_bottom, tint);
     let top = first.mix(top, clear);
@@ -228,9 +251,9 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
     if depth > 0.002 && r.w >= 38. {
         // An outside-only shadow shares the same footprint as the glass.
         // It cannot darken the transparent center of the tile.
-        let dy = r.w * 0.041;
-        let color = crate::Color::rgb_hex(0x020a27).with_alpha(depth * (0.22 + 0.06 * clear));
-        ui.p.shadow(r, radius, crate::gfx::Shadow::new(0., dy, r.w * 0.091, -dy * 0.29, color));
+        let dy = r.w * 0.034;
+        let color = crate::Color::rgb_hex(0x020a27).with_alpha(depth * (0.17 + 0.026 * clear));
+        ui.p.shadow(r, radius, crate::gfx::Shadow::new(0., dy, r.w * 0.10, -dy * 0.24, color));
     }
     // Day/night artwork and the clear symbol are separate foreground
     // layers. Keep them registered during a material change. Painted
@@ -350,12 +373,34 @@ impl Icons {
     }
 }
 
+/// Frame an imported image without painting over its colors. Transparent
+/// pixels let the wallpaper through. An opaque image still leaves a thin
+/// strip of refracting glass. Keep older skins and small favicons pixel-exact.
+fn custom(ui: &mut Ui, r: Rect, tile: Tile) {
+    let icons = &ui.app_icons;
+    let radius = r.w * icons.radius.unwrap_or(0.24);
+    let amount = icons.custom_glass * icons.depth;
+    if amount <= 0.002 || r.w.min(r.h) < 20. {
+        ui.p.bitmap_card(r, radius, ui.theme.accent, || Some(tile));
+        return;
+    }
+    let k = icons.night;
+    let ice = crate::Color::rgb_hex(0xf2fbff).mix(crate::Color::rgb_hex(0x86baff), k);
+    let shadow = crate::Color::rgb_hex(0x1e4e92).mix(crate::Color::rgb_hex(0x030d2e), k);
+    ui.p.lens(r, radius, [
+        ice.with_alpha(amount * (0.31 - 0.14 * k)),
+        shadow.with_alpha(amount * (0.29 + 0.13 * k)),
+    ], amount);
+    let margin = amount * (r.w * 0.037).min(3.5);
+    let drift = if ui.look.animations { amount * icons.parallax * 0.50 } else { 0. };
+    ui.p.glass_symbol(r.inset(margin), (radius - margin).max(0.), ui.theme.accent, drift, || Some(tile));
+}
+
 pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, _icon: Icon) -> bool {
     if ui.look.icon_style == 2
         && let Some((_, tile)) = ui.app_icons.overrides.iter().find(|(kind, _)| *kind == app)
     {
-        let radius = r.w * ui.app_icons.radius.unwrap_or(0.24);
-        ui.p.bitmap_card(r, radius, ui.theme.accent, || Some(tile.clone()));
+        custom(ui, r, tile.clone());
         return true;
     }
     stock(ui, key(app), r)
@@ -380,6 +425,33 @@ mod tests {
         for kind in AppKind::ALL {
             assert!(TILES.iter().any(|(name, ..)| *name == key(kind)));
         }
+    }
+
+    #[test]
+    fn contact_shifts_only_the_picture_and_settles_without_a_permanent_offset() {
+        let tile = Rect::new(12., 32., 80., 80.);
+        let mut ui = Ui::new();
+        ui.app_icons.press = 1.;
+        ui.look.animations = true;
+        ui.mouse = crate::Vec2::new(75., 68.);
+        assert_eq!(pressed(&mut ui, 51, tile, false), tile);
+        ui.now = 0.1;
+        assert_eq!(pressed(&mut ui, 51, tile, true), tile);
+        ui.now = 0.24;
+        let face = pressed(&mut ui, 51, tile, true);
+        assert!(face.center().x > tile.center().x && face.center().y < tile.center().y);
+        assert!(face.w > 72. && face.w < tile.w);
+        assert_eq!(pressed(&mut ui, 52, tile, false), tile);
+        assert_eq!(pressed(&mut ui, 51, tile, false), face);
+        ui.now = 0.38;
+        assert!(pressed(&mut ui, 51, tile, false).w > tile.w);
+        ui.now = 0.6;
+        assert_eq!(pressed(&mut ui, 51, tile, false), tile);
+        ui.look.animations = false;
+        assert_eq!(pressed(&mut ui, 53, tile, true), tile);
+        ui.look.animations = true;
+        ui.app_icons.press = 0.;
+        assert_eq!(pressed(&mut ui, 53, tile, true), tile);
     }
 
     #[test]
@@ -509,6 +581,43 @@ mod tests {
         };
         let mask = paint(&mut ui, 1.);
         assert!(Arc::ptr_eq(&mask, &paint(&mut ui, 2.)));
+    }
+
+    #[test]
+    fn custom_glass_leaves_imported_art_intact_and_respects_motion_and_skin() {
+        let mut ui = Ui::new();
+        ui.look.icon_style = 2;
+        ui.look.animations = true;
+        ui.app_icons.depth = 1.;
+        ui.app_icons.parallax = 1.;
+        let original = decode(GLASS[1]).unwrap();
+        ui.app_icons.overrides.push((AppKind::Browser, original.clone()));
+        let draw = |ui: &mut Ui, sample_only: bool, side: f32| {
+            ui.begin(&crate::FrameInput { width: 320, height: 640, scale: 1., ..Default::default() });
+            ui.p.illumination = Some((crate::Vec2::new(55., 41.), 1.));
+            let r = Rect::new(2., 4., side, side);
+            if sample_only {
+                assert!(sample(ui, 2, r));
+            } else {
+                assert!(paint(ui, AppKind::Browser, r, Icon::IGlobe));
+            }
+            let f = ui.p.end_frame();
+            assert_eq!(f.previews.len(), 1);
+            let tile = &f.previews[0];
+            assert!(Arc::ptr_eq(&tile.image, &original.1));
+            (tile.card, f.instances[tile.position].uv[0], f.instances.len())
+        };
+        let plain = draw(&mut ui, false, 72.);
+        assert_eq!(plain, ([2, 4, 72, 72], 0., 1));
+        ui.app_icons.custom_glass = 0.9;
+        let glass = draw(&mut ui, false, 72.);
+        assert_eq!(glass, draw(&mut ui, true, 72.));
+        assert!(glass.0[2] < 72 && glass.1 > 0. && glass.2 == 2);
+        ui.look.animations = false;
+        assert_eq!(draw(&mut ui, false, 72.), (glass.0, 0., glass.2));
+        assert_eq!(draw(&mut ui, false, 18.), ([2, 4, 18, 18], 0., 1));
+        ui.app_icons.depth = 0.;
+        assert_eq!(draw(&mut ui, false, 72.), plain);
     }
 
     #[test]

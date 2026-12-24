@@ -19,6 +19,12 @@ impl Default for ControlStyle {
     }
 }
 
+pub(crate) struct SelectionMotion {
+    pub position: f32,
+    pub target: f32,
+    pub pressure: f32,
+}
+
 impl Ui {
     fn control_glass(&self) -> f32 {
         self.controls.transmission * self.app_icons.depth
@@ -255,26 +261,25 @@ impl Ui {
         changed
     }
 
-    fn segment_track(
+    /// One pointer owner for the entire row. During a horizontal slide the
+    /// highlight follows at the native input rate. A release outside the
+    /// row leaves the selection intact. Text and icon pickers use this path.
+    pub(crate) fn selection_motion(
         &mut self,
         key: Id,
         r: Rect,
+        inner: Rect,
         count: usize,
         selected: &mut usize,
-    ) -> Option<(Rect, f32, bool)> {
-        if count == 0 || r.w < 9. || r.h < 7. {
+    ) -> Option<SelectionMotion> {
+        if count == 0 || inner.w <= 0. || inner.h <= 0. {
             return None;
         }
-        let t = self.theme;
-        let dark = t.mode == ThemeMode::Dark;
-        let glass = self.control_glass();
         let (resp, delta) = self.contact(key, r);
         let press = self.pressure(key, resp);
-        let inner = r.inset(3.);
         let width = inner.w / count as f32;
         let last = count - 1;
         let index = ((self.mouse.x - inner.x) / width - 0.5).clamp(0., last as f32);
-        let old = *selected;
         if resp.clicked {
             *selected = (index + 0.5) as usize;
         }
@@ -290,6 +295,28 @@ impl Ui {
             if dragging { 0. } else { self.controls.duration },
             Ease::Settle,
         );
+        Some(SelectionMotion { position: pos, target: wanted, pressure: press })
+    }
+
+    fn segment_track(
+        &mut self,
+        key: Id,
+        r: Rect,
+        count: usize,
+        selected: &mut usize,
+    ) -> Option<(Rect, f32, bool)> {
+        if count == 0 || r.w < 9. || r.h < 7. {
+            return None;
+        }
+        let t = self.theme;
+        let dark = t.mode == ThemeMode::Dark;
+        let glass = self.control_glass();
+        let inner = r.inset(3.);
+        let old = *selected;
+        let width = inner.w / count as f32;
+        let last = count - 1;
+        let SelectionMotion { position: pos, target: wanted, pressure: press } =
+            self.selection_motion(key, r, inner, count, selected)?;
         let color = if dark {
             Color::BLACK.fade(0.29)
         } else {

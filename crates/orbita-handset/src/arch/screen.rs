@@ -1,8 +1,12 @@
 //! Persistent BGRA resource and one clipped transfer per changed frame.
-use super::bus::{self, Memory, Port};
+use super::{
+    bus::{self, Memory, Port},
+    smp::Pool,
+    time::Clock,
+};
 use alloc::{vec, vec::Vec};
 use orbita_handset::{
-    panel::Panel,
+    panel::{Bounds, Panel},
     scanout::{Canvas, sink},
 };
 use orbita_ui::{
@@ -16,6 +20,17 @@ use orbita_video::outputs::Layout;
 use virtio_drivers::device::gpu::{Rect, VirtIOGpu};
 
 const ID: u32 = 1;
+
+#[cfg(feature = "raster-probe")]
+mod probe;
+
+struct Bands<'a> {
+    soft: &'a SoftRenderer,
+    p: &'a Painter,
+    dirty: Bounds,
+    regions: &'a [orbita_ui::Rect],
+    stride: usize,
+}
 
 pub struct Screen {
     // Reset the queue before the backing memory can go out of scope.
@@ -107,8 +122,8 @@ impl Screen {
     pub fn draw(
         &mut self,
         p: &Painter,
-        workers: &mut super::smp::Pool,
-        timer: &super::time::Clock,
+        workers: &mut Pool,
+        timer: &Clock,
         mut service: impl FnMut(),
     ) -> virtio_drivers::Result<usize> {
         let logical = self.canvas.logical();
@@ -123,55 +138,18 @@ impl Screen {
         else {
             return Ok(0);
         };
-        // On slow CPUs, a full-screen blur can outlast several device periods.
-        // Present only after all strips of this same scene are complete.
-        let start = dirty.y as usize;
-        let end = (dirty.y + dirty.h) as usize;
-        let cpus = workers.count() as usize;
-        let parallel = cpus > 1 && dirty.w * dirty.h >= 52_000 && dirty.h >= 96;
-        let rows = if parallel {
-            (end - start)
-                .div_ceil(cpus * 4)
-                .next_multiple_of(16)
-                .clamp(16, 96)
-        } else {
-            96
+        let bands = Bands {
+            soft: &self.soft,
+            p,
+            dirty,
+            regions: &regions,
+            stride,
         };
-        let strips = image[start * stride..end * stride]
-            .chunks_mut(rows * stride)
-            .enumerate();
-        let soft = &self.soft;
-        let frame = p.frame();
-        let atlas = &p.fonts.atlas;
-        let compose = |(index, strip): (usize, &mut [u32]), scratch: &mut RasterScratch| {
-            soft.compose_rows(
-                frame,
-                atlas,
-                &regions,
-                start + index * rows,
-                strip,
-                stride,
-                scratch,
-            );
-        };
-        if parallel {
-            // Borrow disjoint output slices. No lock is held while drawing.
-            let queue = spin::Mutex::new(strips);
-            let work = |scratch: &mut RasterScratch| {
-                let next = queue.lock().next();
-                let Some(strip) = next else {
-                    return false;
-                };
-                compose(strip, scratch);
-                true
-            };
-            workers.run(&work, &mut self.scratch, timer, &mut service);
-        } else {
-            for strip in strips {
-                compose(strip, &mut self.scratch);
-                service();
-            }
+        #[cfg(feature = "raster-probe")]
+        if workers.count() > 1 {
+            probe::compare(&bands, workers, timer);
         }
+        bands.compose(image, &mut self.scratch, Some(workers), timer, &mut service);
         let b = self
             .canvas
             .present(&self.rotated, &mut self.pixels, dirty)
@@ -200,5 +178,77 @@ impl Screen {
             );
         }
         Ok((b.w * b.h) as usize)
+    }
+}
+
+impl Bands<'_> {
+    fn compose(
+        &self,
+        image: &mut [u32],
+        scratch: &mut RasterScratch,
+        workers: Option<&mut Pool>,
+        timer: &Clock,
+        mut service: impl FnMut(),
+    ) {
+        // On slow CPUs, a full-screen blur can outlast several device periods.
+        // Present only after all strips of this same scene are complete.
+        let Self {
+            soft,
+            p,
+            dirty,
+            regions,
+            stride,
+        } = *self;
+        let start = dirty.y as usize;
+        let end = (dirty.y + dirty.h) as usize;
+        let cpus = workers.as_deref().map_or(1, Pool::count) as usize;
+        let parallel = cpus > 1 && dirty.w * dirty.h >= 52_000 && dirty.h >= 96;
+        let rows = if parallel {
+            (end - start)
+                .div_ceil(cpus * 4)
+                .next_multiple_of(16)
+                .clamp(16, 96)
+        } else {
+            96
+        };
+        let strips = image[start * stride..end * stride]
+            .chunks_mut(rows * stride)
+            .enumerate();
+        let frame = p.frame();
+        let atlas = &p.fonts.atlas;
+        let compose = |(index, strip): (usize, &mut [u32]), scratch: &mut RasterScratch| {
+            soft.compose_rows(
+                frame,
+                atlas,
+                regions,
+                start + index * rows,
+                strip,
+                stride,
+                scratch,
+            );
+        };
+        if parallel {
+            // Borrow disjoint output slices. No lock is held while drawing.
+            let queue = spin::Mutex::new(strips);
+            let work = |scratch: &mut RasterScratch| {
+                let next = queue.lock().next();
+                let Some(strip) = next else {
+                    return false;
+                };
+                compose(strip, scratch);
+                true
+            };
+            workers.expect("parallel composition requires a pool").run(
+                &work,
+                scratch,
+                timer,
+                &mut service,
+            );
+        } else {
+            for strip in strips {
+                compose(strip, scratch);
+                service();
+            }
+        }
     }
 }

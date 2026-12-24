@@ -129,7 +129,9 @@ done:
     return result;
 }
 
-static JSValue pack64(JSContext *ctx, const uint16_t *s, size_t n) {
+// MediaSource copies a Uint8Array (including its real byteOffset) directly
+// into its bounded JSON envelope. btoa keeps its Latin-1 input contract.
+static JSValue pack64(JSContext *ctx, const uint16_t *s, const uint8_t *bytes, size_t n) {
     static const char alphabet[] =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     size_t needed = ((n + 2) / 3) * 4;
@@ -139,11 +141,12 @@ static JSValue pack64(JSContext *ctx, const uint16_t *s, size_t n) {
     unsigned bits = 0, acc = 0;
     size_t used = 0;
     for (size_t i = 0; i < n; i++) {
-        if (s[i] > 255) {
+        unsigned byte = bytes ? bytes[i] : s[i];
+        if (byte > 255) {
             js_free(ctx, out);
             return JS_NULL;
         }
-        acc = (acc << 8) | s[i];
+        acc = (acc << 8) | byte;
         bits += 8;
         while (bits >= 6) {
             bits -= 6;
@@ -162,6 +165,13 @@ static JSValue web_codec(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     if (argc != 2) return JS_NULL;
     if (JS_ToInt32(ctx, &mode, argv[0])) return JS_EXCEPTION;
     if (mode == 1 || mode == 2) return utf8_string(ctx, argv[1], mode == 2);
+    if (mode == 6) {
+        size_t n;
+        const uint8_t *data = JS_GetUint8Array(ctx, &n, argv[1]);
+        if (!data) return JS_EXCEPTION;
+        if (n > 256u * 1024u) return codec_limit(ctx);
+        return pack64(ctx, NULL, data, n);
+    }
     if (!JS_IsString(argv[1])) return JS_NULL;
     if (mode == 0) return utf8_bytes(ctx, argv[1]);
     if (mode < 3 || mode > 5) return JS_NULL;
@@ -170,7 +180,7 @@ static JSValue web_codec(JSContext *ctx, JSValueConst self, int argc, JSValueCon
     if (!s) return JS_EXCEPTION;
     JSValue result;
     if (n > CODEC_LIMIT) result = codec_limit(ctx);
-    else if (mode == 3) result = pack64(ctx, s, n);
+    else if (mode == 3) result = pack64(ctx, s, NULL, n);
     else result = unpack64(ctx, s, n, mode == 5);
     JS_FreeCStringUTF16(ctx, s);
     return result;

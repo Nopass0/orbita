@@ -1042,10 +1042,8 @@ impl Desktop {
             let destination = tiles::preview(idx, dragging, drop_target);
             let pinned = destination >= grid_items;
             let (view,base) = slot(destination);
-            let k = self.ui.hover_t(key, resp.down);
             let fit = self.ui.app_icons.scale.unwrap_or(1.);
-            let size = (base * fit).min(view.w - 7.).min(view.h - if pinned { 8. } else { 31. }).max(18.)
-                * (1. - 0.09 * k);
+            let size = (base * fit).min(view.w - 7.).min(view.h - if pinned { 8. } else { 31. }).max(18.);
             let offset = if pinned || !show_names { 0. } else { 10. };
             let aim = view.center_box(size, size).translate(Vec2::new(0., -offset));
             if grabbed {
@@ -1064,7 +1062,8 @@ impl Desktop {
             let opacity = preview.opacity(icon.bottom() + if pinned { 0. } else { 28. * labels }, ch);
             if opacity <= 0. { continue; }
             if opacity < 1. { self.ui.p.push_opacity(opacity); }
-            chrome::launch_icon(self, entry, icon);
+            let face = crate::apps::icon_pack::pressed(&mut self.ui, key, icon, resp.down);
+            chrome::launch_icon(self, entry, face);
             if !pinned && labels > 0.002 {
                 if labels < 1. { self.ui.p.push_opacity(labels); }
                 let name = entry.localized(lang, &locale);

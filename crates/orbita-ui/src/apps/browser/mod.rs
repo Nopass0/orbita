@@ -7,6 +7,7 @@ mod css;
 pub(crate) mod design;
 mod document;
 mod dom;
+mod download;
 mod forms;
 mod grid;
 mod history;
@@ -86,6 +87,7 @@ enum Media {
     Html,
     Text,
     Binary,
+    Android(download::Android),
     Preview(resources::Preview),
 }
 
@@ -365,7 +367,9 @@ impl Tab {
             .to_ascii_lowercase();
         let html = content_type == "text/html"
             || (content_type.is_empty() && (path.ends_with(".html") || path.ends_with(".htm")));
-        let kind = if let Some(media) = resources::Preview::detect(&content_type, &path, &bytes) {
+        let kind = if let Some(apk) = download::Android::detect(&content_type, &path, &bytes) {
+            Media::Android(apk)
+        } else if let Some(media) = resources::Preview::detect(&content_type, &path, &bytes) {
             Media::Preview(media)
         } else if html {
             Media::Html
@@ -414,14 +418,14 @@ impl Tab {
                     .preview(media, &self.history[self.current], &source.bytes)?;
             return Ok(());
         }
-        if source.kind == Media::Binary {
+        if matches!(source.kind, Media::Binary | Media::Android(_)) {
             return Err(Problem::Binary);
         }
         let text = source.charset.read(&source.bytes, MAX_DOCUMENT)?;
         self.document = match source.kind {
             Media::Html => Document::html(&text, self.prefs.css)?,
             Media::Text => Document::plain(&text),
-            Media::Binary | Media::Preview(_) => return Err(Problem::Binary),
+            Media::Binary | Media::Android(_) | Media::Preview(_) => return Err(Problem::Binary),
         };
         drop(text);
         self.document.charset = source.charset;
@@ -466,6 +470,9 @@ impl Tab {
                     self.session = Default::default();
                 }
                 let url = &self.history[self.current];
+                if !allowed.images {
+                    self.session.cancel_captions();
+                }
                 self.resources.restrict(sys, allowed);
                 self.resources.scan(&mut self.document, url, self.prefs);
                 self.document.restyle(self.prefs.css);
@@ -522,9 +529,18 @@ impl Tab {
                     }
                     self.forms.replace(&self.document.tree);
                     self.document.title = self.document.tree.title();
-                    self.resources.scan(&mut self.document, url, self.prefs);
+                    let attaching = change
+                        .source
+                        .as_ref()
+                        .and_then(resources::source::Command::binding);
+                    self.resources
+                        .scan_with_source(&mut self.document, url, self.prefs, attaching);
                     self.document.restyle(self.prefs.css);
                     self.layout = Layout::default();
+                }
+                if let Some(command) = change.source {
+                    self.resources
+                        .source_command(command, &self.document, url, self.prefs);
                 }
                 for control in change.media {
                     control.apply(&mut self.resources, action);
@@ -658,17 +674,19 @@ impl Tab {
     }
 
     fn save(&mut self, sys: &mut dyn SystemPort) -> Result<String, String> {
-        let Some(source) = &self.source else {
+        let Some(source) = &mut self.source else {
             return Err(self.language.text("Нет документа", "No document").into());
         };
         let ext = match source.kind {
             Media::Html => "html",
             Media::Text => "txt",
             Media::Binary => "bin",
+            Media::Android(_) => "apk",
             Media::Preview(media) => media.extension,
         };
         // Never use an untrusted URL or response header as a path. A unique
-        // non-executable name also prevents overwriting a previous download.
+        // generated name prevents overwriting a previous download. Saving an
+        // APK only writes its bytes, never opening the installer by itself.
         sys.mkdir(DOWNLOADS)?;
         let entries = sys.list_dir(DOWNLOADS)?;
         let name = (1..=entries.len() + 1)
@@ -677,6 +695,11 @@ impl Tab {
             .ok_or_else(|| String::from("No available file name"))?;
         let path = format!("{DOWNLOADS}/{name}");
         sys.write_file(&path, &source.bytes)?;
+        if let Media::Android(state) = &mut source.kind
+            && let Some(saved) = download::Android::saved(&path)
+        {
+            *state = saved;
+        }
         // A full index or write error must not retract an already saved file.
         match profile::remember(sys, profile::SAVED, &path) {
             Ok(list) => self.downloads = list,

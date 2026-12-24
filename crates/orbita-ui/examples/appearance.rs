@@ -140,7 +140,8 @@ fn main() {
                     _ => { desktop.open(AppKind::Photos, None); }
                 }
             }
-            "audio" | "audio-plain" | "photo-audio" | "photo-playing" | "audio-center" | "settings-mixer" => {
+            "audio" | "audio-plain" | "photo-audio" | "photo-playing" | "audio-center"
+            | "audio-queue" | "audio-queue-menu" | "settings-mixer" => {
                 let tagged = recording::chart();
                 let source = if page == "audio-plain" {
                     &include_bytes!("../src/apps/video/fixtures/chart.mp3")[..]
@@ -160,7 +161,7 @@ fn main() {
                 ] {
                     desktop.sys.write_file(path, bytes).unwrap();
                 }
-                if matches!(page, "photo-audio" | "photo-playing") {
+                if matches!(page, "photo-audio" | "photo-playing" | "audio-queue" | "audio-queue-menu") {
                     if page == "photo-playing" {
                         let active = desktop.open(AppKind::Video, Some(recording));
                         desktop.set_minimized(active, true);
@@ -177,8 +178,8 @@ fn main() {
                 }
             }
             "video" | "video-paused" | "video-info" | "video-fit" | "video-full"
-            | "video-captions" => {
-                if page == "video-captions" {
+            | "video-captions" | "video-vtt" | "video-vtt-menu" => {
+                if matches!(page, "video-captions" | "video-vtt" | "video-vtt-menu") {
                     let path = "/home/user/Spiral.avi";
                     desktop
                         .sys
@@ -191,6 +192,10 @@ fn main() {
                             "1\n00:00:00,000 --> 00:00:04,000\nЦвет и движение\n".as_bytes(),
                         )
                         .unwrap();
+                    if page.starts_with("video-vtt") {
+                        desktop.sys.write_file("/home/user/Spiral.ru.vtt", "WEBVTT\n\npassage-1\n00:00.000 --> 00:04.000\n<i>Медленно</i> меняется свет.\nЦвета становятся ярче.\n".as_bytes()).unwrap();
+                        desktop.sys.write_file("/home/user/Spiral.en.vtt", b"WEBVTT\n\n00:00.000 --> 00:04.000\nThe light changes gradually.\nThe colours brighten.\n").unwrap();
+                    }
                     desktop.open(AppKind::Video, Some(path));
                 } else {
                     desktop.open(AppKind::Video, None);
@@ -447,6 +452,26 @@ fn main() {
                 input.keys.clear();
             }
         }
+        if matches!(page, "audio-queue" | "audio-queue-menu") {
+            // Open the tagged file through Photos so the displayed queue
+            // follows actual selection and filtering in the library.
+            for key in [Key::Home, Key::Right, Key::Right, Key::Right, Key::Right, Key::Enter] {
+                for down in [true, false] {
+                    input.time += 0.025;
+                    input.keys.push(KeyEvent { key, down, mods: input.mods });
+                    desktop.frame_without_cursor(&input);
+                    input.keys.clear();
+                }
+            }
+            for frame in 0..20 {
+                input.time += 0.05;
+                if frame == 12 && page == "audio-queue-menu" {
+                    input.keys.push(KeyEvent { key: Key::Char('q'), down: true, mods: input.mods });
+                }
+                desktop.frame_without_cursor(&input);
+                input.keys.clear();
+            }
+        }
         if page.starts_with("video-") {
             let key = match page {
                 "video-info" => Key::Char('i'),
@@ -462,6 +487,16 @@ fn main() {
             desktop.frame_without_cursor(&input);
             input.keys.clear();
             input.time += 0.5;
+            desktop.frame_without_cursor(&input);
+        }
+        if page == "video-vtt-menu" {
+            input.mods.shift = true;
+            input.keys.push(KeyEvent { key: Key::Char('c'), down: true, mods: input.mods });
+            input.time += 0.05;
+            desktop.frame_without_cursor(&input);
+            input.keys.clear();
+            input.mods.shift = false;
+            input.time += 0.4;
             desktop.frame_without_cursor(&input);
         }
         if phone && page == "pick" {

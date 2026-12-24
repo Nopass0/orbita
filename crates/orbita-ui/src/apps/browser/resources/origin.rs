@@ -23,7 +23,7 @@ impl Destination {
             if !external
                 || !matches!(
                     role,
-                    Role::Script | Role::Sheet | Role::Import | Role::Image
+                    Role::Script | Role::Sheet | Role::Import | Role::Image | Role::Background
                 )
             {
                 return None;

@@ -9,6 +9,11 @@ use Error::Archive as Bad;
 /// Hard upper bound for any borrowed ZIP32 archive.
 pub const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
 
+/// Larger on-disk archives may be indexed for metadata only.
+/// Index never exposes the general-purpose Archive extraction interface.
+pub const MAX_INDEX: usize = 64 * 1024 * 1024;
+const METADATA: usize = 256 * 1024;
+
 /// Bounded archive processing failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -48,10 +53,47 @@ struct Entry<'a> {
 /// Validated ZIP32 directory referencing immutable, untrusted input.
 pub struct Archive<'a>(BTreeMap<&'a str, Entry<'a>>);
 
+/// Read-only directory of a local archive. This has a separate size policy
+/// from executable packages. No member is copied when indexing the file.
+pub struct Index<'a> {
+    archive: Archive<'a>,
+}
+
+impl<'a> Index<'a> {
+    /// Validate the same names, offsets, bounds and headers as Archive.
+    pub fn open(bytes: &'a [u8]) -> Result<Self> {
+        let archive = Archive::checked(bytes, MAX_INDEX, 128 * 1024 * 1024)?;
+        Ok(Self { archive })
+    }
+
+    /// Enumerate validated names without reading any member contents.
+    pub fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.archive.names()
+    }
+
+    /// Read one small metadata entry, checking the compressed size as
+    /// well as the inflated size. No unbounded stream can reach inflate.
+    pub fn metadata(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        if self
+            .archive
+            .0
+            .get(name)
+            .is_some_and(|e| e.packed.len() > METADATA + 4096)
+        {
+            return Err(Error::Limit);
+        }
+        self.archive.extract(name, METADATA)
+    }
+}
+
 impl<'a> Archive<'a> {
     /// Validate local and central headers, file ranges, metadata and names.
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
-        if bytes.len() > MAX_ARCHIVE {
+        Self::checked(bytes, MAX_ARCHIVE, 24 * 1024 * 1024)
+    }
+
+    fn checked(bytes: &'a [u8], file_limit: usize, total_limit: usize) -> Result<Self> {
+        if bytes.len() > file_limit {
             return Err(Error::Limit);
         }
         let last = bytes.len().checked_sub(22).ok_or(Bad)?;
@@ -97,7 +139,7 @@ impl<'a> Archive<'a> {
                 return Err(Bad);
             }
             total = total.checked_add(size).ok_or(Error::Limit)?;
-            if total > 24 * 1024 * 1024 {
+            if total > total_limit {
                 return Err(Error::Limit);
             }
             let name = core::str::from_utf8(entry.get(46..46 + n).ok_or(Bad)?).map_err(|_| Bad)?;

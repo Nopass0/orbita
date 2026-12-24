@@ -519,3 +519,82 @@ fn android_uses_the_restored_language_pack_without_reading_it_from_dex() {
     assert_eq!(activity.views()[0].text, "Wortzähler");
     assert_eq!(activity.views()[4].text, "Zählen");
 }
+
+#[test]
+fn android_intent_back_and_save_keep_parent_scroll_and_cancel_stale_clicks() {
+    let mut d = setup();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut app = Android::default();
+    let file = "/home/user/Jot.apk";
+    let bytes = include_bytes!("../../../../../orbita-apk/tests/jot/Jot.apk");
+    cx.sys.write_file(file, bytes).unwrap();
+    assert!(app.route(file, cx.sys));
+    app.poll(&mut cx);
+    for _ in 0..2 {
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::Confirm);
+    }
+    cx.ui.now += 1.;
+    app.scroll = 15.;
+    app.event(&mut cx, Event::Input(1, "Запись".into()));
+    app.event(&mut cx, Event::Click(2));
+    assert_eq!(app.scroll, 0.);
+    app.event(&mut cx, Event::Click(2));
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    assert_eq!(activity.depth(), 2);
+    assert_eq!(activity.views()[0].text, "Запись");
+    assert!(cx.ui.focus.is_none() && cx.ui.hide_keyboard);
+    app.event(&mut cx, Event::Back);
+    assert_eq!(app.scroll, 15.);
+    let state = "/home/user/Android/.storage/dev.orbita.jot.prs";
+    assert!(cx.sys.read_file(state).is_err());
+    for _ in 0..2 {
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::Click(2));
+    }
+    assert_eq!(app.scroll, 15.);
+    assert!(cx.sys.read_file(state).unwrap().starts_with(b"ORBPREF\x01"));
+    app.event(&mut cx, Event::Back);
+    assert!(matches!(app.page, Page::Catalog(_)));
+}
+
+#[test]
+fn android_view_only_manifest_cannot_be_installed_removed_or_run() {
+    let mut d = setup();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut app = Android::default();
+    let (mut info, size) = cx.sys.android_metadata(SOURCE).unwrap();
+    info.abis.push("arm64-v8a".into());
+    info.components
+        .push(("Service", "dev.orbita.test.Service".into()));
+    app.set(Page::Metadata {
+        info,
+        size,
+        source: SOURCE.into(),
+    });
+    let area = Rect::new(0., 0., 480., 940.);
+    for event in [
+        Event::Confirm,
+        Event::Remove,
+        Event::Click(2),
+        Event::Confirm,
+    ] {
+        cx.ui.begin(&FrameInput {
+            time: cx.ui.now + 1.,
+            width: 480,
+            height: 940,
+            scale: 1.,
+            ..Default::default()
+        });
+        app.ui(&mut cx, area, false);
+        app.event(&mut cx, event);
+        assert!(matches!(app.page, Page::Metadata { .. }));
+    }
+    assert_eq!(cx.sys.read_file(SOURCE).unwrap(), COUNTER);
+    assert!(cx.sys.android_catalog().unwrap().is_empty());
+    assert!(cx.requests.is_empty());
+}

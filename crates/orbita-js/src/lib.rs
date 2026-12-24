@@ -9,6 +9,8 @@
 
 extern crate alloc;
 
+mod imports;
+pub use imports::ImportMap;
 mod limits;
 mod modules;
 mod style;
@@ -93,6 +95,8 @@ struct Host {
     exchange: modules::Exchange,
     style: Option<StyleTest>,
     probes: u16,
+    imports: ImportMap,
+    resolutions: u16,
 }
 
 impl Drop for Host {
@@ -197,6 +201,7 @@ pub struct Realm {
     // Exists only from the browser bootstrap to its first DOM flush.
     // Subresources, timers and subsequent events cannot inherit it.
     startup_credit: Option<u64>,
+    initial_graph: bool,
     script: bool,
     stopped: bool,
 }
@@ -233,6 +238,8 @@ impl Realm {
                 exchange: Default::default(),
                 style: None,
                 probes: 0,
+                imports: Default::default(),
+                resolutions: 0,
             },
         );
         store.limiter(|s| &mut s.limits);
@@ -270,6 +277,7 @@ impl Realm {
             remaining: 0,
             parse_left: 0,
             startup_credit: None,
+            initial_graph: false,
             script: false,
             stopped: false,
         })
@@ -281,6 +289,20 @@ impl Realm {
             .min((n.saturating_sub(4096) as u64).saturating_mul(PARSE_FUEL_PER_BYTE));
         self.parse_left -= extra;
         self.remaining += extra;
+    }
+
+    // A browser module graph can parse templates and mount an entire
+    // component before its initial evaluation yields to a DOM message.
+    // Grant that work once per document, within the existing graph limit.
+    fn allow_module(&mut self, n: usize) {
+        if self.script && self.startup_credit.is_some() && !self.initial_graph {
+            self.initial_graph = true;
+            // Match the existing DOM event allowance for this first mount.
+            let extra = self.parse_left.min(DOM_FUEL - SCRIPT_FUEL);
+            self.parse_left -= extra;
+            self.remaining += extra;
+        }
+        self.allow_source(n);
     }
 
     /// Whether [Self::resume] can continue the current evaluation.
@@ -314,6 +336,7 @@ impl Realm {
             _ => {}
         }
         self.store.data_mut().probes = 512;
+        self.store.data_mut().resolutions = 512;
         self.script = matches!(mode, Mode::Script | Mode::Module);
         // A large external library and its small initializer can be separate
         // scripts. Carry forward only the unspent source allowance within

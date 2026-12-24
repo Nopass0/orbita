@@ -104,6 +104,28 @@ static char *normalize(JSContext *ctx, const char *base, const char *name, void 
     return NULL;
 }
 
+// Capture the referrer at compile time. A detached resolver remains bound
+// to that module, even if script later changes import.meta.url.
+static JSValue meta_resolve(JSContext *ctx, JSValueConst self, int argc,
+                            JSValueConst *argv, int magic, JSValueConst *data) {
+    if (argc < 1) return JS_ThrowTypeError(ctx, "Module specifier required");
+    size_t name_len, base_len;
+    const char *name = JS_ToCStringLen(ctx, &name_len, argv[0]);
+    if (!name) return JS_EXCEPTION;
+    const char *base = JS_ToCStringLen(ctx, &base_len, data[0]);
+    if (!base) {
+        JS_FreeCString(ctx, name);
+        return JS_EXCEPTION;
+    }
+    char url[URL_MAX_BYTES + 1];
+    int n = resolve_module(base, base_len, name, name_len, url, URL_MAX_BYTES);
+    JS_FreeCString(ctx, base);
+    JS_FreeCString(ctx, name);
+    if (n <= 0 || n > URL_MAX_BYTES)
+        return JS_ThrowTypeError(ctx, "Unresolvable module specifier");
+    return JS_NewStringLen(ctx, url, n);
+}
+
 // Compile before evaluating so import.meta.url is visible from the first line.
 // Only the bundled DOM uses QuickJS bytecode. Network modules are UTF-8 text.
 static JSValue compile_module(JSContext *ctx, const char *source, size_t length, const char *url) {
@@ -111,14 +133,26 @@ static JSValue compile_module(JSContext *ctx, const char *source, size_t length,
                             JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(value)) return value;
     JSValue meta = JS_GetImportMeta(ctx, JS_VALUE_GET_PTR(value));
-    if (JS_IsException(meta) ||
-        JS_DefinePropertyValueStr(ctx, meta, "url", JS_NewString(ctx, url), JS_PROP_C_W_E) < 0) {
-        JS_FreeValue(ctx, meta);
+    if (JS_IsException(meta)) {
         JS_FreeValue(ctx, value);
         return JS_EXCEPTION;
     }
+    JSValue referrer = JS_NewString(ctx, url);
+    if (JS_IsException(referrer)) goto fail;
+    JSValue resolver = JS_NewCFunctionData2(ctx, meta_resolve, "resolve", 1, 0, 1, &referrer);
+    if (JS_IsException(resolver) ||
+        JS_DefinePropertyValueStr(ctx, meta, "resolve", resolver, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, referrer);
+        goto fail;
+    }
+    if (JS_DefinePropertyValueStr(ctx, meta, "url", referrer, JS_PROP_C_W_E) < 0)
+        goto fail;
     JS_FreeValue(ctx, meta);
     return value;
+fail:
+    JS_FreeValue(ctx, meta);
+    JS_FreeValue(ctx, value);
+    return JS_EXCEPTION;
 }
 
 static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque) {

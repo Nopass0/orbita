@@ -124,6 +124,28 @@ impl Photos {
         self.browse.recording = state;
     }
 
+    /// Capture audio rows in the current search and sort order. Include
+    /// the active entry even if its position exceeds the queue bound.
+    pub(crate) fn recording_order(&self, path: &str) -> alloc::vec::Vec<alloc::string::String> {
+        use crate::apps::video::queue::LIMIT;
+        if !self.gallery {
+            return alloc::vec::Vec::new();
+        }
+        let rows = || {
+            self.album.grid.iter().filter_map(|&i| {
+                let entry = &self.album.entries[i];
+                (entry.audio() && entry.path.len() <= 1024).then_some(&entry.path)
+            })
+        };
+        let Some(index) = rows().position(|p| p == path) else {
+            return alloc::vec::Vec::new();
+        };
+        let start = index
+            .saturating_sub(LIMIT / 3)
+            .min(rows().count().saturating_sub(LIMIT));
+        rows().skip(start).take(LIMIT).cloned().collect()
+    }
+
     pub(crate) fn contains_recording(&self, path: &str) -> bool {
         self.gallery
             && self.album.scope == super::album::Scope::Audio

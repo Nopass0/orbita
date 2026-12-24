@@ -39,6 +39,9 @@ pub(super) struct Forms {
     pub events: Vec<Event>,
     pub focus: Option<usize>,
     pub hover: Option<usize>,
+    /// Topmost hit for native controls, including the release frame on
+    /// touch screens. CSS :hover only follows a finger while pressed.
+    pub(super) pointer_target: Option<usize>,
     pub active: Option<usize>,
     pub next_focus: Option<u32>,
     pub status: Option<Status>,
@@ -100,6 +103,7 @@ impl Forms {
     pub fn replace(&mut self, tree: &Tree) {
         self.focus = None;
         self.hover = None;
+        self.pointer_target = None;
         self.active = None;
         self.double = None;
         self.controls
@@ -290,7 +294,7 @@ impl Tab {
                         "a" if n.has("href") => {
                             let href = n.get("href").trim();
                             if orbita_web::Address::parse(self.url()).is_some() {
-                                if let Ok(url) = location::follow(self.url(), href)
+                                if let Ok(url) = location::follow(&t.base(self.url()), href)
                                     .and_then(|v| location::with_anchor(v, href))
                                 {
                                     self.navigate(&url, sys);

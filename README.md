@@ -18,7 +18,9 @@
 [Галерея проверок](docs/screenshots.md#dec24-handset) ·
 [Редактирование HTML и CSS из Orbita](docs/ui-customization.md) ·
 [Сервер без графики](docs/server.md) · [Телефон x86-64](docs/vm.md) ·
-[Оформление телефона](docs/screenshots.md#dec24-icon-positions) · [Браузер на двух экранах](docs/screenshots.md#dec24-browser-sites) ·
+[Плеер и веб-страницы](docs/screenshots.md#dec24-63-web) · [Стекло и Vulkan](docs/screenshots.md#dec24-63-vulkan) ·
+[Загрузка APK из браузера](docs/screenshots.md#dec24-install) ·
+[Оформление телефона](docs/screenshots.md#dec24-63-lens) · [Браузер на двух экранах](docs/screenshots.md#dec24-browser-sites) ·
 [Телефон ARM64](docs/arm-phone.md) · [Датчики, камера, вход и запуск APK](docs/screenshots.md#dec24-handset-devices)
 
 Для запуска отдельного ядра на виртуальной плате ARM64 установите

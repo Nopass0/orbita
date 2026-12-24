@@ -28,7 +28,7 @@ function address(href) {
     // Accept only state that can be exchanged as a bounded JSON string.
     // This also disconnects mutable caller data from the saved copy.
     function edit(kind,value,target) {
-        const next=target==null || target===""?current:URL.parse(target,here());
+        const next=target==null || target===""?current:URL.parse(target,doc.baseURI);
         if (!origin || next?.origin!==origin)
             throw new DOMException("Invalid document URL","SecurityError");
         if (next.href.length>2048 || /[\x00-\x1f\x7f]/.test(next.href)) limit();
@@ -56,7 +56,7 @@ function address(href) {
         go:traverse,back:()=>traverse(-1),forward:()=>traverse(1)
     };
     function navigate(value,replace=false) {
-        const url=URL.parse(value,here());
+        const url=URL.parse(value,doc.baseURI);
         if (!current || !url) return;
         const dest=url.href;
         if(url.origin===origin && url.pathname===current.pathname && url.search===current.search &&

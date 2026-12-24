@@ -75,7 +75,7 @@ pub(super) fn sample(
     let shift = curve * (2.2 - 1.2 * curve) * i.extra[2];
     let body = backdrop_color(background(x - nx * shift, y - ny * shift), i.extra[1], 1.);
     let strength = i.params[2];
-    let glass = tint.scale(1. - 0.19 * curve * strength).over(body);
+    let glass = tint.scale(1. - 0.23 * curve * strength).over(body);
     // Light catches two opposing arcs. Its broad reflection follows the
     // local normal while the narrow glint also varies along a flat side.
     let lx = i.grad0[0];
@@ -89,13 +89,20 @@ pub(super) fn sample(
     // A small, sharp reflection runs inside a broader, translucent rim.
     // The longer tail on the illuminated arc is cooler. On the opposite
     // side it picks up a warmer bounce. Keep neutral areas achromatic.
+    // Caustic just inside the outside reflection. As the light swings
+    // around or the user presses, it travels across the curved section.
+    // One background sample still suffices. The flat interior never changes.
+    let offset = curve - (0.49 + 0.10 * spec + 0.08 * i.grad0[2]);
+    let band = (1. - 10.5 * offset * offset).max(0.);
+    let focus = i.grad1[1] * square * band * band;
     let shine = (strength
         * i.grad1[0]
         * (1. + 0.32 * i.grad0[2])
-        * (rim * (0.045 + 0.24 * square + 0.76 * sixth)
-            + curve * (0.014 + 0.083 * square + 0.049 * spec)))
+        * (rim * (0.062 + 0.29 * square + 0.71 * sixth)
+            + curve * (0.009 + 0.056 * square + 0.035 * spec)
+            + focus))
         .min(0.96);
-    let shade = strength * (0.075 * curve * (1. - curve) + 0.093 * rim * (1. - square));
+    let shade = strength * (0.087 * curve * (1. - curve) + 0.076 * rim * (1. - square));
     let gain = 1. - shine - shade;
     Px {
         r: glass.r * gain + shine * (0.958 - 0.042 * spec),
@@ -445,6 +452,36 @@ mod tests {
             0.85,
         );
     }
+    #[test]
+    fn inner_highlight_moves_with_the_light_and_never_reaches_the_flat_center() {
+        let mut p = Painter::new();
+        p.begin_frame(128, 128, 1., Color::BLACK);
+        p.glass_focus = 1.;
+        p.lens(Rect::new(4., 4., 116., 116.), 26., [Color::BLACK; 2], 1.);
+        let mut i = p.end_frame().instances[0];
+        let peak = |i: &Instance| {
+            let mut base = *i;
+            base.grad1[1] = 0.;
+            let mut strongest = (0, 0.);
+            for offset in 0..=55 {
+                let y = 4. + offset as f32;
+                let value = |inst: &Instance| sample(inst, 62., y, tint(inst, y), &source);
+                let delta = value(i).g - value(&base).g;
+                if offset > 13 { assert_eq!(delta, 0.); }
+                if delta > strongest.1 { strongest = (offset, delta); }
+            }
+            strongest
+        };
+        i.grad0[0] = 0.;
+        i.grad0[1] = -1.;
+        let a = peak(&i);
+        i.grad0[1] = 1.;
+        let b = peak(&i);
+        assert!(a.1 > 0.05 && b.1 > 0.05 && a.0 < b.0, "{a:?} {b:?}");
+        i.grad1[0] = 0.;
+        assert_eq!(peak(&i), (0, 0.));
+    }
+
     #[test]
     fn separated_icons_and_their_glyphs_share_one_capture_and_refraction_stays_inside() {
         let mut p = Painter::new();

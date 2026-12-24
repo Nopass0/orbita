@@ -307,7 +307,7 @@ for (const name of ["id","className","name","type","src","srcset","sizes","loadi
         get() {
             const value=this.getAttribute(attr);
             if (value!=null && (name==="src" || name==="href" || name==="action"))
-                return URL.parse(value,doc.baseURI)?.href??value;
+                return URL.parse(value,this.localName==="base"?doc.URL:doc.baseURI)?.href??value;
             return value??"";
         },
         set(v) { this.setAttribute(attr,v); }, configurable:true
@@ -393,7 +393,19 @@ class Document extends Node {
         title.textContent=v;
     }
     get URL() { return this.location.href; }
-    get baseURI() { return this.URL; }
+    get baseURI() {
+        const address=this.URL;
+        if(this._baseVersion===baseVersion && this._baseAddress===address) return this._base;
+        const raw=this.querySelector("base[href]")?.getAttribute("href")?.trim();
+        const next=raw?URL.parse(raw,address):null;
+        this._baseVersion=baseVersion;
+        this._baseAddress=address;
+        if(next && next.origin===this.location.origin) {
+            next.hash="";
+            return this._base=next.href;
+        }
+        return this._base=address;
+    }
     createElement(tag) { return registered(string(tag).toLowerCase()); }
     createTreeWalker(root,show,filter) { return new TreeWalker(root,show,filter); }
     importNode(node,deep=false) { return clone(node,!!deep,false); }

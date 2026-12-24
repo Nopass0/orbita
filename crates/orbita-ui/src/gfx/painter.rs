@@ -192,6 +192,8 @@ pub struct Painter {
     // Normalized key light, relative to the panel's current orientation.
     pub(crate) sky: Option<Vec2>,
     pub(crate) reflection: f32,
+    /// Intensity of light concentrated inside curved edges.
+    pub(crate) glass_focus: f32,
     icon_cache: HashMap<(u16, u16), (u32, u32)>,
     /// Логический размер экрана.
     pub screen: Rect,
@@ -213,6 +215,7 @@ impl Painter {
             illumination: None,
             sky: None,
             reflection: 1.,
+            glass_focus: 0.76,
             icon_cache: HashMap::new(),
             screen: Rect::ZERO,
         }
@@ -666,11 +669,13 @@ impl Painter {
         }
         // A narrow optical rim avoids shading the broad, flat body of a
         // white tile. A pressed surface spreads a little more of the light.
-        let edge = (side * (0.105 + 0.022 * reaction)).clamp(2. * scale, 17. * scale);
-        let bend = (side * 0.27).min(36. * scale) * strength * (1. + 0.24 * reaction);
+        let edge = (side * (0.124 + 0.036 * reaction)).clamp(2. * scale, 19. * scale);
+        let bend = (side * 0.31).min(42. * scale) * strength * (1. + 0.29 * reaction);
         inst.radii = [radius; 4];
         inst.grad0 = [light.x, light.y, reaction, corner];
         inst.grad1[0] = self.reflection;
+        // Taper the secondary reflection before it becomes subpixel.
+        inst.grad1[1] = self.glass_focus * ((edge - 2.) * 0.20).clamp(0., 1.) * 0.19;
         inst.params[1] = 1. / (0.98 * scale).max(1.);
         inst.params[2] = strength;
         inst.params[3] = 12. * scale;

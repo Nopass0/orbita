@@ -4,6 +4,7 @@ use super::*;
 mod choice;
 mod feedback;
 mod layout;
+mod list;
 use crate::ui::TextEdit;
 use orbita_apk::{View, Widget};
 
@@ -179,14 +180,27 @@ pub(super) fn draw(
     let held = overlay
         .filter(|(bounds, _)| bounds.contains(cx.ui.mouse))
         .map(|_| cx.ui.hold_input());
-    let offset = cx.ui.scroll(cx.id("android-content"), area, h, scroll);
+    let header = metrics.header(app, area.h);
+    let (saved, viewport) = area.split_top(header);
+    let offset = cx
+        .ui
+        .scroll(cx.id("android-content"), viewport, h - saved.h, scroll);
     let card = area.center_box((area.w - 14.).clamp(1., 442.), h.min(area.h));
     cx.ui.p.rect(card, s.radius, Paint::Solid(s.sheet(t)));
     cx.ui.push_clip(card, s.radius);
-    let mut y = card.y + metrics.inset + before - offset;
+    let mut y = card.y + metrics.inset + before;
+    if header == 0. {
+        y -= offset;
+    }
+    let mut clip = card;
     let mut event = None;
     let mut first = 0;
     for views in app.rows() {
+        if first == 1 && header > 0. {
+            clip = card.split_top(header).1;
+            cx.ui.push_clip(clip, 0.);
+            y -= offset;
+        }
         let total = metrics.row(views);
         let count = views.len() as f32;
         let usable = (card.w - s.inset * 2. - start - end).max(1.);
@@ -201,7 +215,7 @@ pub(super) fn draw(
                 (width - left - right).max(1.),
                 total - top - bottom,
             );
-            let clipped = row.intersect(&card);
+            let clipped = row.intersect(&clip);
             if clipped.is_empty() {
                 continue;
             }
@@ -212,6 +226,12 @@ pub(super) fn draw(
                 continue;
             }
             let key = id2(id2(cx.id("android-widget"), sequence), v.identity() as u64);
+            if v.kind == Widget::ListRow {
+                if list::draw(cx, row, clipped, v, key) {
+                    event = Some(Event::Click(index));
+                }
+                continue;
+            }
             if matches!(v.kind, Widget::CheckBox | Widget::Switch) {
                 if choice::draw(cx, row, v, key) {
                     event = Some(Event::Click(index));
@@ -283,6 +303,9 @@ pub(super) fn draw(
         }
         first += views.len();
         y += total + metrics.gap;
+    }
+    if header > 0. {
+        cx.ui.pop_clip();
     }
     cx.ui.pop_clip();
     if let Some(snapshot) = held {

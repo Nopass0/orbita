@@ -4,7 +4,7 @@ use super::{
     curve::Curve,
     grid,
     syntax::{arg, split, words},
-    values::{Units, alpha, color, edges, number, paint, ratio, side},
+    values::{Units, alpha, color, edges, number, ratio, side},
 };
 use crate::{
     Color,
@@ -68,6 +68,8 @@ pub(crate) struct Decoration {
     pub position: Placement,
     pub z: Option<i32>,
     pub fill: Option<Paint>,
+    pub image: u16,
+    pub generated: u8,
     pub border: Option<Color>,
     pub border_visible: bool,
     pub radius: f32,
@@ -88,6 +90,7 @@ pub(crate) struct Computed {
     pub layout: Style,
     pub ink: Ink,
     pub decor: Decoration,
+    pub background: super::background::Background,
     pub(super) animation: animation::Specs,
     pub inline: bool,
     pub hidden: bool,
@@ -283,6 +286,7 @@ impl Computed {
             ink,
             decor,
             animation: Default::default(),
+            background: Default::default(),
             inline,
             hidden,
             contents: false,
@@ -296,6 +300,7 @@ impl Computed {
             ink: self.ink,
             decor: self.decor,
             animation: Default::default(),
+            background: Default::default(),
             inline: false,
             hidden: false,
             contents: false,
@@ -445,13 +450,14 @@ impl Computed {
                     text.local_alpha = v;
                 }
             }
-            "background" | "background-color" | "background-image" => {
-                if raw == "none" {
-                    d.fill = None;
-                } else if let Some(fill) = paint(raw) {
-                    d.fill = Some(fill);
-                }
-            }
+            "background"
+            | "background-color"
+            | "background-image"
+            | "background-position"
+            | "background-position-x"
+            | "background-position-y"
+            | "background-repeat"
+            | "background-size" => self.background.apply(key, raw, u, &mut d.fill),
             "box-shadow" => d.shadow = u.shadow(raw),
             "border-radius" => {
                 let value = words(raw).next().unwrap_or("");

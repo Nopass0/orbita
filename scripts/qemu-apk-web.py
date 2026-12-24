@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Download a local APK over HTTP, then review, install and open it.
+
+This uses a new temporary volume and a loopback-only test server. Transit
+is compiled from crates/orbita-apk/tests/transit. The optional pinned third-
+party release is opened only after a cold start without any network device.
+"""
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import runpy
+import tempfile
+import threading
+
+import arm_fixture
+import gui_fixture
+from orbita_disk import create
+
+HERE = Path(__file__).resolve().parent
+release = runpy.run_path(str(HERE / "qemu-apk-release.py"))
+android, tap, arm = release["android"], release["tap"], release["arm"]
+require, fraction = release["require"], release["fraction"]
+fixture = HERE.parent / "crates/orbita-apk/tests/transit/Transit.apk"
+jot = HERE.parent / "crates/orbita-apk/tests/jot/Jot.apk"
+jot_saved = "/home/user/Android/dev.orbita.jot.apk"
+jot_state = "/home/user/Android/.storage/dev.orbita.jot.prs"
+jot_field = (58, 464, 242, 517)
+source = "/home/user/Загрузки/Orbita-1.apk"
+saved = "/home/user/Android/dev.orbita.transit.apk"
+index = "/home/user/.orbita-downloads"
+state = "/home/user/Android/.storage/dev.orbita.transit.prs"
+center = (54, 369, 426, 649)
+title = (40, 128, 395, 159)
+
+
+class Download(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.requests.append(self.path)
+        if self.path != self.server.endpoint:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.android.package-archive")
+        self.send_header("Content-Disposition", 'attachment; filename="../untrusted.apk"')
+        self.send_header("Content-Length", str(len(self.server.body)))
+        self.end_headers()
+        self.wfile.write(self.server.body)
+        self.server.delivered.set()
+
+
+def choice(apk):
+    def name(value):
+        return bytes([len(value)]) + value
+    return (b"ORBPREF\x01" + name(b"dev.orbita.transit") + hashlib.sha256(apk).digest()
+            + b"\x03" + name(b"journey") + name(b"chosen") + b"\x01\x01"
+            + name(b"journey") + name(b"name") + b"\x02\x06\x00Marina"
+            + name(b"journey") + name(b"position") + b"\x00\x00\x00\x00\x00")
+
+
+def note(apk):
+    # One key in the local notes store. No actual personal note is used.
+    return (b"ORBPREF\x01\x0edev.orbita.jot" + hashlib.sha256(apk).digest()
+            + b"\x01\x05notes\x05saved\x02\x06\x0012 345")
+
+
+def jot_exercise(phone, site, read, expect, installed):
+    heading = (68, 73, 311, 101)
+    blank = phone.frame("blank", lambda f: fraction(f, installed, android["SHEET"]) > 0.07
+                        and default_action(f, (70, 530, 405, 570)))
+    tap(phone, 240, 489)
+    phone.frame("keyboard", lambda f: fraction(f, blank, (17, 768, 461, 961)) > 0.18)
+    tap(phone, 35, 952)
+    for x, y in ((29, 776), (76, 776), (265, 952), (123, 776), (170, 776), (217, 776)):
+        tap(phone, x, y)
+    tap(phone, 445, 952, 2)
+    typed = phone.frame("typed", lambda f: fraction(f, blank, jot_field, 35) > 0.012
+                        and default_action(f, (70, 530, 405, 570)))
+    for attempt in range(2):
+        tap(phone, 240, 550, 2)
+        preview = phone.frame(f"preview-{attempt}", lambda f: fraction(f, typed, heading, 35) > 0.025
+                              and android["contrast"](f, (95, 408, 385, 506)) > 150)
+        require(read(jot_state) is None, "preview silently saved a draft")
+        if not attempt:
+            tap(phone, 36, 90, 2)
+            phone.frame("draft", lambda f: fraction(f, typed, jot_field, 35) < 0.008
+                        and fraction(f, preview, heading, 35) > 0.025)
+            require(read(jot_state) is None, "back must not save the draft")
+    tap(phone, 240, 550, 2)
+    expect(jot_state, note(site.body))
+    phone.frame("finished", lambda f: fraction(f, typed, jot_field, 35) < 0.008
+                and fraction(f, preview, heading, 35) > 0.025)
+
+
+def default_action(image, area):
+    # The fresh profile uses a blue accent. Wait until the actual full-size
+    # control appears rather than accepting the launcher zoom animation.
+    x, y, right, bottom = area
+    pixels = 0
+    for row in range(y, bottom, 2):
+        for col in range(x, right, 2):
+            i = 3 * (480 * row + col)
+            red, green, blue = image[i:i + 3]
+            pixels += blue > 170 and blue > green + 40 and blue > red + 65
+    return pixels > 1650
+
+
+def exercise(phone, site, read, expect, key, line, library):
+    saved = site.installed
+    require(read(source) is None and read(saved) is None, "unexpected package on a clean disk")
+    home = phone.frame("home")
+    tap(phone, 74, 337, 2)
+    old = phone.frame("browser", lambda f: fraction(f, home, center, 50) > 0.80)
+    key("ctrl", "l")
+    phone.settle()
+    line(f"http://10.0.2.2:{site.server_port}{site.endpoint}")
+    require(site.delivered.wait(40), "browser never requested the APK")
+    phone.settle(2)
+    card = phone.frame("offer", lambda f: fraction(f, old, center, 34) > 0.07
+                       and default_action(f, (123, 550, 357, 605)))
+    require(read(source) is None and read(index) is None and read(saved) is None,
+            "HTTP response silently persisted or launched a package")
+    tap(phone, 239, 593, 2)
+    expect(source, site.body)
+    expect(index, source.encode())
+    require(read(saved) is None and read("/home/user/untrusted.apk") is None,
+            "explicit Save must not install or trust remote paths")
+    downloaded = phone.frame("saved", lambda f: fraction(f, card, center, 35) > 0.008)
+    if library:
+        key("ctrl", "j")
+        phone.settle(2)
+        phone.frame("downloads", lambda f: fraction(f, downloaded, center, 35) > 0.08)
+        tap(phone, 135, 198, 2)
+    else:
+        tap(phone, 239, 593, 2)
+    before = phone.frame("review", lambda f: fraction(f, downloaded, android["SHEET"]) > 0.07
+                         and default_action(f, (204, 915, 465, 972)))
+    require(read(saved) is None, "review must precede installation")
+    tap(phone, 340, 944, 2)
+    expect(saved, site.body)
+    installed = phone.frame("installed", lambda f: fraction(f, before, android["SHEET"], 35) > 0.022)
+    require(read(source) == read(saved) == site.body, "installed bytes differ")
+    require(site.requests == [site.endpoint], "unexpected additional requests")
+    if site.third_party:
+        require(not release["four_lines"](installed), "release unexpectedly launched")
+        return
+    tap(phone, 340, 944, 2)
+    if site.jot:
+        jot_exercise(phone, site, read, expect, installed)
+        return
+    initial = phone.frame("running", lambda f: fraction(f, installed, android["SHEET"]) > 0.07
+                          and android["contrast"](f, title) > 90)
+    require(read(state) is None, "review or launch wrote preferences before a selection")
+    tap(phone, 166, 190)
+    phone.frame("chosen", lambda f: fraction(f, initial, title, 45) > 0.025)
+    expect(state, choice(site.body))
+    require(site.requests == [site.endpoint], "unexpected additional requests")
+    require(read(source) == read(saved) == site.body, "installed bytes differ")
+
+
+def restore(phone, read, body):
+    require(read(saved) == body and read(state) == choice(body), "saved application lost at boot")
+    reviewed = android["review"](phone, True)
+    tap(phone, 340, 944, 2)
+    before = gui_fixture.gui["read_ppm"](phone.out / "chosen.ppm")[2]
+    empty = gui_fixture.gui["read_ppm"](phone.out / "running.ppm")[2]
+    phone.frame("restored", lambda f: fraction(f, reviewed, android["SHEET"]) > 0.07
+                and fraction(f, before, title, 45) < 0.005 and fraction(f, empty, title, 45) > 0.025)
+    require(read(saved) == body and read(state) == choice(body), "unexpected rewrite during restore")
+
+
+def offline(phone, read, site, arch):
+    if site.third_party:
+        expected = site.body
+        require(read(source) == read(site.installed) == expected, "changed release on disk")
+        android["review"](phone, True)
+        release["interact"](phone)
+        require(read(source) == read(site.installed) == expected, "release changed during execution")
+        require(site.requests == [site.endpoint], "unexpected additional HTTP requests")
+        print(f"{arch}_APK_WEB_RELEASE_PASS")
+    elif site.jot:
+        require(read(jot_saved) == site.body and read(jot_state) == note(site.body),
+                "saved note lost on cold boot")
+        reviewed = android["review"](phone, True)
+        tap(phone, 340, 944, 2)
+        typed = gui_fixture.gui["read_ppm"](phone.out / "typed.ppm")[2]
+        blank = gui_fixture.gui["read_ppm"](phone.out / "blank.ppm")[2]
+        phone.frame("note", lambda f: fraction(f, reviewed, android["SHEET"]) > 0.07
+                    and fraction(f, typed, jot_field, 35) < 0.008
+                    and fraction(f, blank, jot_field, 35) > 0.012)
+        print(f"{arch}_APK_JOT_PASS")
+    else:
+        restore(phone, read, site.body)
+        print(f"{arch}_APK_PREFERENCES_PASS")
+
+
+def check(args, site):
+    if args.arm:
+        with tempfile.TemporaryDirectory(prefix="orbita-android-web-") as tmp:
+            root = Path(tmp)
+            create(root / "phone.img", 32)
+            with arm["boot"](args, root, "android-web", site) as base:
+                guest = arm_fixture.Guest(args, root, base)
+                base.wait_for("ARM64 DHCP bound")
+                guest.phone.settle()
+                exercise(guest.phone, site, guest.read,
+                         lambda path, data: guest.expect(path, lambda got: got == data),
+                         guest.key, guest.line, args.library)
+                text = base.log.read_text(errors="replace")
+                require(text.count("Orbita Phone ARM64 EL1") == 1, "unexpected reboot")
+                require("ARM64 panic" not in text and "ARM64 fault" not in text, "guest error")
+            if args.reboot:
+                (root / "serial.log").write_bytes(b"")
+                with arm["boot"](args, root, "android-reboot") as base:
+                    guest = arm_fixture.Guest(args, root, base)
+                    guest.phone.settle()
+                    offline(guest.phone, guest.read, site, "ARM64")
+                    text = base.log.read_text(errors="replace")
+                    require("virtio-net" not in text and "DHCP bound" not in text, "unexpected NIC")
+                    require("ARM64 panic" not in text and "ARM64 fault" not in text, "guest error")
+        print("ARM64_APK_WEB_PASS")
+    else:
+        def x86(qmp, out, root, verifier):
+            phone = android["Phone"](qmp, out, root)
+            disk = android["Disk"](root, verifier, source=source, example=site.fixture, saved=site.installed)
+            key, line, _, persisted = gui_fixture.actions(qmp, out, root, verifier, "web")
+            exercise(phone, site, disk.read,
+                     lambda path, data: persisted(path.removeprefix("/home/user/"), data),
+                     key, line, args.library)
+            android["check_log"](phone)
+        def reboot(qmp, out, root, verifier):
+            phone = android["Phone"](qmp, out, root)
+            disk = android["Disk"](root, verifier, source=source, example=site.fixture, saved=site.installed)
+            offline(phone, disk.read, site, "X86_64")
+            android["check_log"](phone)
+        gui_fixture.run(args, x86, network=True, portrait=True, cpus=2,
+                        reboot=reboot if args.reboot else None, offline_reboot=True)
+        print("X86_64_APK_WEB_PASS")
+
+
+def run(options, file):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Download) as server:
+        server.fixture = file
+        server.body = file.read_bytes()
+        server.third_party = options.release
+        server.jot = options.jot
+        server.installed = release["SAVED"] if options.release else (jot_saved if options.jot else saved)
+        server.endpoint = "/hello.apk" if options.release else ("/jot.apk" if options.jot else "/transit.apk")
+        server.delivered, server.requests = threading.Event(), []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            check(options, server)
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+if __name__ == "__main__":
+    parser = release["arguments"](__doc__)
+    parser.add_argument("--reboot", action="store_true", help="also verify local state after restart")
+    parser.add_argument("--library", action="store_true",
+                        help="enter package review from the Downloads library")
+    examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--jot", action="store_true",
+                          help="edit a test note, preview it, save it and cold boot")
+    examples.add_argument("--release", action="store_true",
+                        help="review the pinned MIT release, boot offline, then run in QEMU")
+    parser.add_argument("--apk", type=Path, help="verified Hello World Self-Aware v1.1.0 release")
+    parser.add_argument("--apksig", type=Path, help="Android apksig-8.8.2.jar")
+    options = release["parse"](parser)
+    if options.release:
+        if not options.download and (options.apk is None or options.apksig is None):
+            parser.error("supply --apk and --apksig, or explicitly request --download")
+        options.reboot = True
+        with tempfile.TemporaryDirectory(prefix="orbita-http-release-") as folder:
+            release_file = release["fixtures"](options, Path(folder).resolve())
+            if not options.verify_only:
+                run(options, release_file)
+    else:
+        if options.download or options.verify_only or options.apk or options.apksig:
+            parser.error("fixture options require --release")
+        options.reboot |= options.jot
+        run(options, jot if options.jot else fixture)

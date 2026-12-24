@@ -11,6 +11,7 @@ import runpy
 import socket
 import tempfile
 import threading
+import time
 
 from PIL import Image, ImageChops
 
@@ -21,7 +22,31 @@ video = runpy.run_path(str(Path(__file__).with_name("qemu-hls.py")))
 hub = runpy.run_path(str(Path(__file__).with_name("qemu-sensors.py")))
 
 
-def sources():
+class PlayerSite(web["Site"]):
+    def do_GET(self):
+        if not self.server.mse or self.path != "/studio-buffering":
+            super().do_GET()
+            return
+        # The script reports its first playable interval, then waits for
+        # this response before requesting the second group. Keep the
+        # socket live, even while a busy guest presents its first frame.
+        self.server.seen.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", "256")
+        self.end_headers()
+        deadline = time.monotonic() + 100
+        remaining = 256
+        while not self.server.release.wait(0.5):
+            if time.monotonic() >= deadline or remaining <= 1:
+                self.server.expired.set()
+                break
+            self.wfile.write(b".")
+            remaining -= 1
+        self.wfile.write(b"." * remaining)
+
+
+def sources(mse=None):
     fixtures = web["TEST_SITE"]
     paths = {
         "/": ("text/html; charset=utf-8", fixtures / "player.html"),
@@ -30,7 +55,24 @@ def sources():
         "/player.js": ("text/javascript", fixtures / "player.js"),
         "/chart.mp4": ("video/mp4", web["FIXTURES"] / "chart.mp4"),
     }
+    if mse:
+        del paths["/chart.mp4"]
+        paths["/"] = ("text/html; charset=utf-8", fixtures / "segments.html")
+        paths["/segments.js"] = ("text/javascript", fixtures / "segments.js")
+        if mse == "paired":
+            files = ["dash/init-0.m4s", "dash/init-1.m4s", "dash/part-0-1.m4s",
+                     "dash/part-1-1.m4s", "dash/part-1-2.m4s", "dash/part-0-2.m4s",
+                     "dash/part-1-3.m4s"]
+        else:
+            files = ["hls/init.mp4", "hls/part0.m4s", "hls/part1.m4s"]
+        for path in files:
+            mime = "audio/iso.segment" if "-1-" in path or "init-1." in path else "video/iso.segment"
+            paths["/" + path] = (mime, web["FIXTURES"] / path)
     data = {url: (mime, source.read_bytes()) for url, (mime, source) in paths.items()}
+    if mse:
+        mime, html = data["/"]
+        data["/"] = (mime, html.replace(b"muxed", mse.encode()))
+        data["/studio-buffering"] = ("text/plain", b"." * 256)
     for step in ("ready", "sound", "seek", "playing", "ended"):
         data["/studio-" + step] = ("text/plain", b"ack")
     return data
@@ -102,6 +144,25 @@ def exercise(qmp, out, root, reader, server, mobile):
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
     command(base + "/")
+    if server.mse:
+        wait("buffering")
+        try:
+            limit = time.monotonic() + 65
+            while time.monotonic() < limit:
+                pending = shot("buffering")
+                try:
+                    video["verify_frame"](pending, locate(pending), 0)
+                except RuntimeError:
+                    continue
+                tail = "/dash/part-0-2.m4s" if server.mse == "paired" else "/hls/part1.m4s"
+                if server.expired.is_set() or tail in server.seen:
+                    raise RuntimeError("second media group requested before frame zero")
+                print(f"verified {server.mse} MediaSource first frame before final requests", flush=True)
+                break
+            else:
+                raise TimeoutError("MediaSource did not display its first decoded frames")
+        finally:
+            server.release.set()
     wait("ready")
     first = shot("ready")
     video["verify_frame"](first, locate(first), 0)
@@ -143,11 +204,16 @@ def exercise(qmp, out, root, reader, server, mobile):
 def main():
     parser = arguments(__doc__)
     parser.add_argument("--phone", action="store_true", help="tilt a phone through portrait and landscape")
+    parser.add_argument("--mse", choices=("muxed", "paired"),
+                        help="append fMP4 through MediaSource with one or two SourceBuffers")
     args = parser.parse_args()
     audio = ["-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
              "-device", "AC97,audiodev=sink"]
-    with ThreadingHTTPServer(("127.0.0.1", 0), web["Site"]) as server:
-        server.sources, server.seen, server.posts = sources(), [], {}
+    with ThreadingHTTPServer(("127.0.0.1", 0), PlayerSite) as server:
+        server.sources, server.seen, server.posts = sources(args.mse), [], {}
+        server.mse = args.mse
+        server.release = threading.Event()
+        server.expired = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -172,6 +238,7 @@ def main():
                 finally:
                     worker.join(timeout=4)
         finally:
+            server.release.set()
             server.shutdown()
             thread.join(timeout=4)
 

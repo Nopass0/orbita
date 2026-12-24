@@ -334,6 +334,12 @@ impl SystemPort for KernelPort {
         orbita_apk::storage::catalog(unsafe { &*self.k.fs })
     }
 
+    fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
+        // SAFETY: the GUI thread exclusively borrows its volume for this call.
+        // Only owned manifest data and a byte count are returned.
+        orbita_apk::storage::metadata(unsafe { &*self.k.fs }, path)
+    }
+
     fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
         // SAFETY: only the owned snapshot leaves this synchronous call.
         orbita_apk::storage::snapshot(unsafe { &*self.k.fs }, path)
@@ -357,6 +363,24 @@ impl SystemPort for KernelPort {
         }
         // SAFETY: the GUI owns the volume. APK code receives no host references.
         orbita_apk::storage::apply(unsafe { &mut *self.k.fs }, op, package)
+    }
+
+    fn android_preferences(&mut self, package: &orbita_apk::Package)
+        -> Result<orbita_apk::Preferences, orbita_apk::Error>
+    {
+        // SAFETY: the GUI owns this volume throughout the snapshot operation.
+        orbita_apk::storage::preferences(unsafe { &*self.k.fs }, package)
+    }
+
+    fn android_save(&mut self, activity: &mut orbita_apk::Activity)
+        -> Result<(), orbita_apk::Error>
+    {
+        // SAFETY: only the GUI can access the mirror and RAM volume during a frame.
+        if cfg!(feature = "live-usb") || unsafe { (*self.k.disk).is_none() } {
+            return Err(orbita_apk::Error::Storage);
+        }
+        // SAFETY: no DEX runs and no reference escapes the synchronous commit.
+        orbita_apk::storage::save_preferences(unsafe { &mut *self.k.fs }, activity)
     }
 
     fn inspect_package(&self, bytes: &[u8]) -> Result<(String,String),String> {

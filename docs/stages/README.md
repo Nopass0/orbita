@@ -17,4 +17,4 @@
 | H — Безопасность | stage-h-security.md | ⬜ не начат |
 | I — Пакетная экосистема | [stage-i-packages.md](stage-i-packages.md) | 🔄 в работе |
 | J — Реальное железо | [stage-j-hardware.md](stage-j-hardware.md) | 🔄 в работе |
-| K — Тулчейн внутри ОС | stage-k-toolchain.md | ⬜ не начат |
+| K — Тулчейн внутри ОС | [stage-k-toolchain.md](stage-k-toolchain.md) | 🔄 в работе |

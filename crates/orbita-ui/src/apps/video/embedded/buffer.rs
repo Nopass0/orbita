@@ -2,6 +2,7 @@
 //! of segments is being indexed, the active decoder keeps its references,
 //! PCM ring and playback clock. Replacing a future index does not seek the
 //! active movie or restart audio.
+mod media;
 use super::{Embedded, Movie, Player};
 use crate::apps::video::hls::Prefix;
 use alloc::{sync::Arc, vec::Vec};
@@ -246,7 +247,8 @@ impl Embedded {
     }
 
     pub(super) fn jump(&mut self, seconds: f64, resume: bool) {
-        let target = seconds.clamp(0., self.duration());
+        let start = self.buffer.spans.first().map_or(0., |s| s.at);
+        let target = seconds.clamp(start, self.duration());
         self.freeze();
         if target >= self.buffered() && self.loading() {
             // A seek to the right edge of a full live window must free
@@ -271,7 +273,7 @@ impl Embedded {
         let before = self.player.playing;
         let complete = !self.loading()
             && self.buffer.spans.len() <= 1
-            && self.player.movie.duration() == self.buffered();
+            && self.buffer.origin() + self.player.movie.duration() == self.buffered();
         self.player.repeat = self.buffer.repeat && complete;
         let revision = self.player.revision;
         let clock = self.position()

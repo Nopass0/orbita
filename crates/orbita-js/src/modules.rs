@@ -2,7 +2,7 @@
 //! checks live here. The client controls the answer, including the option to
 //! reject every request. There is no OS or network handle in a realm.
 
-use super::{Caller, Error, Host, MESSAGE_BYTES, Realm};
+use super::{Caller, Error, Host, ImportMap, MESSAGE_BYTES, Realm};
 use alloc::string::String;
 use orbita_web::{Address, URL_LIMIT};
 
@@ -19,19 +19,17 @@ fn field(data: &[u8], ptr: i32, len: i32) -> Option<&str> {
     core::str::from_utf8(data.get(ptr as usize..)?.get(..len as usize)?).ok()
 }
 
-fn normalize(data: &[u8], base: i32, size: i32, name: i32, length: i32) -> Option<Address> {
+fn normalize(
+    imports: &ImportMap,
+    data: &[u8],
+    base: i32,
+    size: i32,
+    name: i32,
+    length: i32,
+) -> Option<Address> {
     let base = Address::parse(field(data, base, size)?)?;
     let name = field(data, name, length)?;
-    // Reject bare module names. There is no implicit package search or
-    // filesystem fallback. Import maps are not interpreted here.
-    if !name.starts_with('/')
-        && !name.starts_with("./")
-        && !name.starts_with("../")
-        && Address::parse(name).is_none()
-    {
-        return None;
-    }
-    let url = base.resolve(name)?;
+    let url = imports.resolve(&base, name)?;
     // Normalization performs no I/O. A foreign module still needs the
     // embedder's explicit response after its anonymous CORS checks.
     (base.same_origin(&url) || orbita_web::CorsOrigin::between(&base, &url).is_some())
@@ -50,7 +48,11 @@ pub(super) fn resolve(
     let Some(memory) = c.get_export("memory").and_then(|e| e.into_memory()) else {
         return -1;
     };
-    let Some(url) = normalize(memory.data(&c), base, size, name, length) else {
+    if c.data().resolutions == 0 {
+        return -1;
+    }
+    c.data_mut().resolutions -= 1;
+    let Some(url) = normalize(&c.data().imports, memory.data(&c), base, size, name, length) else {
         return -1;
     };
     let bytes = url.as_str().as_bytes();
@@ -140,6 +142,13 @@ impl Exchange {
 }
 
 impl Realm {
+    /// Configure the declarations visible to static and dynamic imports.
+    /// This is independent of the document's module fetch permissions.
+    pub fn with_imports(mut self, imports: ImportMap) -> Self {
+        self.store.data_mut().imports = imports;
+        self
+    }
+
     /// The pending URL, available only during a module suspension. Check it
     /// against the document origin, including after any redirects.
     pub fn requested_module(&self) -> Option<&str> {
@@ -158,7 +167,7 @@ impl Realm {
         {
             return Err(Error::Input);
         }
-        self.allow_source(text.len());
+        self.allow_module(text.len());
         self.store.data_mut().exchange = Exchange {
             url: None,
             source: Some((final_url, text)),

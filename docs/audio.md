@@ -27,6 +27,41 @@ open video /home/user/Загрузки/example.mp3
 воспроизведение. После закрытия окна или блокировки звук прекращается.
 Восстановление сеанса требует отдельного действия для продолжения.
 
+## Очередь воспроизведения
+
+Откройте запись из медиатеки или нажмите кнопку в конце строки.
+Если на экране несколько записей, плеер сохранит их порядок с учётом
+поиска и сортировки. Кнопка списка или клавиша Q открывает очередь.
+Выберите имя для немедленного запуска. Для паузы после каждой записи
+снимите флажок **Играть по порядку**. При открытии отдельного файла
+из терминала очередь не создаётся.
+
+- **Ctrl + ←** и **Ctrl + →** переходят между записями, сохраняя паузу
+  и скорость. После последней записи вручную можно вернуться к первой.
+- **L** повторяет текущую запись. Повтор имеет приоритет перед очередью.
+- Автоматический переход происходит при естественном окончании записи.
+  После последней записи, перемотки в конец или ошибки чтения плеер
+  останавливается.
+
+[Очередь](../crates/orbita-ui/src/apps/video/queue.rs) хранит до
+96 путей вокруг выбранной записи. Дальнейшие изменения поиска в
+медиатеке не переставляют уже добавленные записи. При переходе к
+следующей записи проверяются и имя, и формат данных. Если рабочее
+ядро занято, плеер показывает индикатор и сохраняет одно задание.
+Следующий выбор отменяет предыдущее ожидание. При блокировке экрана
+ожидающий переход сбрасывается.
+
+```mermaid
+flowchart LR
+    Rows[Отбор и сортировка в медиатеке] --> Queue[Очередь плеера]
+    Queue -->|Выбор или окончание| File[Открыть одну запись]
+    File --> Job[Проверить дорожку на рабочем ядре]
+    Job -->|Готово| Player[Плеер и микшер]
+    Player --> Tags[Обложка и название в шторке]
+    Job -->|Ошибка| Pause[Пауза и уведомление]
+    Job -->|Смена пользователя| Stop[Отмена]
+```
+
 ## Уровни приложений
 
 В настройках звука с AC’97 и VirtIO Sound перечислены шесть каналов.
@@ -225,10 +260,11 @@ flowchart LR
 ## Проверка
 
 ```sh
-cargo test --locked -p orbita-ui --lib -- apps::video::audio shell::sound
+cargo test --locked -p orbita-ui --lib -- apps::video::audio apps::video::queue shell::sound
 cargo build --locked -p orbita-build --example gui_workflow_disk
 python3 scripts/qemu-audio.py --efi "$DESKTOP_EFI" --verifier target/debug/examples/gui_workflow_disk --out target/check-audio
 python3 scripts/qemu-audio.py --phone --cover --flac --library --efi "$PHONE_EFI" --verifier target/debug/examples/gui_workflow_disk --out target/check-phone-audio
+python3 scripts/qemu-audio.py --phone --cover --flac --queue --efi "$PHONE_EFI" --verifier target/debug/examples/gui_workflow_disk --out target/check-phone-queue
 python3 -B scripts/test_orbita_audio.py
 cargo test --locked -p orbita-handset --lib pcm
 cargo run --locked -p orbita-vm -- build-handset

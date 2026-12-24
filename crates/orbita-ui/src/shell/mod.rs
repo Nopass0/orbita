@@ -936,6 +936,9 @@ impl Desktop {
         self.begin_scaled(input);
         self.ui.controls = self.skin.style.controls;
         self.ui.p.reflection = self.skin.style.reflection;
+        self.ui.p.glass_focus = self.skin.style.glass_focus;
+        self.ui.app_icons.press = self.skin.style.icon_press;
+        self.ui.app_icons.custom_glass = self.skin.style.custom_icon_glass;
         self.ui.app_icons.parallax = self.skin.style.icon_parallax;
         self.ui.app_icons.depth = self.skin.style.lens
             * (self.ui.look.glass as f32 / 100.)
@@ -1048,6 +1051,13 @@ impl Desktop {
         for r in reqs {
             match r {
                 Request::PlayRecording(viewer, path) => self.play_recording(viewer, &path),
+                Request::Open(AppKind::Video, Some(path)) => {
+                    let order = self.focused
+                        .map(|w| self.recording_order(w, &path))
+                        .unwrap_or_default();
+                    let target = self.open(AppKind::Video, Some(&path));
+                    self.attach_queue(target, &path, order);
+                }
                 Request::Open(kind, arg) => {
                     self.open(kind, arg.as_deref());
                 }

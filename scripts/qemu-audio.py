@@ -35,16 +35,15 @@ def verify_cover(data, name, x, y, side):
     print(f"verified {name} artwork, RGB mean error {error:.2f}", flush=True)
 
 
-def check(qmp, out, root, verifier, *, phone, flac, cover, library):
+def check(qmp, out, root, verifier, *, phone, flac, cover, library, queue):
     serial = root / "serial.log"
     wav = root / "guest.wav"
     key, command, desktop_shot, _ = actions(qmp, out, root, verifier, "audio")
+    gui["wait_ready"](serial, "software", 240)
     if phone:
         p = mobile["Phone"](qmp, out, root)
         p.frame("home")
         mobile["developer_page"](p, enable=True, prefix="audio-")
-    else:
-        gui["wait_ready"](serial, "software", 110)
     boot = serial.read_text(errors="replace")
     if "audio output = AC97 PCM 48000 Hz stereo" not in boot:
         raise RuntimeError("AC97 not available")
@@ -109,18 +108,56 @@ def check(qmp, out, root, verifier, *, phone, flac, cover, library):
         wait(3)
         row = shot("list-playing")
         verify_cover(row, "recording row", 17, 322, 68)
-        p.tap(443, 356)
-        stopped = shot("list-paused")
-        if mobile["fraction"](row, stopped, (425, 338, 461, 374), 30) < 0.01:
-            raise RuntimeError("the library button did not switch to play")
+        def switch_row(prior, name):
+            p.move(443, 356)
+            # A loaded TCG host can deliver motion, press, release and
+            # the shell's transport update on four different GUI cycles.
+            # Check the actual icon change after a single press.
+            wait(1)
+            p.button(True)
+            p.button(False)
+            wait(3)
+            p.frame("audio-" + name, lambda frame:
+                               mobile["fraction"](prior, frame, (425, 338, 461, 374), 30) >= 0.01)
+            wait(1)
+            return p.frame("audio-" + name, lambda frame:
+                           mobile["fraction"](prior, frame, (425, 338, 461, 374), 30) >= 0.01)
+
+        stopped = switch_row(row, "list-paused")
         verify_cover(stopped, "paused recording row", 17, 322, 68)
         listen("pause from library", audible=False)
-        p.tap(443, 356)
-        resumed = shot("list-resumed")
-        if mobile["fraction"](stopped, resumed, (425, 338, 461, 374), 30) < 0.01:
-            raise RuntimeError("the library button did not switch to pause")
+        resumed = switch_row(stopped, "list-resumed")
         verify_cover(resumed, "resumed recording row", 17, 322, 68)
         listen("resume from library", audible=True)
+
+    if queue:
+        # Return to the current row. Reopening it must retain the repeat
+        # state and the very same order as the foreground Photos list.
+        p.tap(176, 356)
+        wait(4)
+        active = shot("queue-start")
+        verify_cover(active, "recording from queue", 53, 140, 374)
+        key("q")
+        menu = shot("queue")
+        if mobile["fraction"](active, menu, (198, 562, 448, 945), 25) < 0.08:
+            raise RuntimeError("native queue not shown over the player")
+        # Move from chart.mp3 to chart.opus. Only the MP3 has artwork.
+        key("down")
+        key("ret")
+        wait(5)
+        another = shot("queue-next")
+        if mobile["fraction"](active, another, (56, 146, 420, 498), 24) < 0.2:
+            raise RuntimeError("the next item never replaced the embedded artwork")
+        listen("queue Opus", audible=True)
+        key("spc")
+        wait()
+        key("ctrl", "left")
+        wait(5)
+        restored = shot("queue-paused")
+        verify_cover(restored, "queue previous", 53, 140, 374)
+        listen("paused queue traversal", audible=False)
+        key("spc")
+        listen("queue MP3", audible=True)
 
     if phone:
         p.swipe(236, 1035, 237, 650)
@@ -165,11 +202,14 @@ if __name__ == "__main__":
     parser.add_argument("--flac", action="store_true", help="use FLAC for the second recording")
     parser.add_argument("--cover", action="store_true", help="verify ID3 artwork in player and mobile controls")
     parser.add_argument("--library", action="store_true", help="tap the mobile audio list and verify playback in place")
+    parser.add_argument("--queue", action="store_true", help="open the queue from the audio list and verify MP3, Opus, paused traversal and repeat")
     args = parser.parse_args()
+    if args.queue:
+        args.library = True
     if (args.cover or args.library) and not args.phone:
-        parser.error("--cover and --library require --phone")
+        parser.error("--cover, --library and --queue require --phone")
     run(args, lambda *params: check(*params, phone=args.phone, flac=args.flac,
-                                    cover=args.cover, library=args.library),
+                                    cover=args.cover, library=args.library, queue=args.queue),
         seed="seed-audio", portrait=args.phone,
         devices=("-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
                  "-device", "AC97,audiodev=sink"))

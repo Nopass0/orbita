@@ -245,4 +245,50 @@ mod tests {
             .is_none()
         );
     }
+    #[test]
+    fn background_urls_keep_each_import_base_after_redirect_and_skip_ignored_queries() {
+        let mut doc = Document::html(
+            r#"
+          <link rel=stylesheet href="/start.css">
+          <p>Hello</p><section></section><div></div>"#,
+            true,
+        )
+        .unwrap();
+        let mut r = Resources::default();
+        let prefs = Preferences::default();
+        r.scan(&mut doc, PAGE, prefs);
+        let root = r.queue.pop_front().unwrap();
+        send(
+            &mut r,
+            &mut doc,
+            root,
+            "https://example.test/theme/winter/main.css",
+            r#"@import '../parts.css'; section { background: #223344 url('../hero.svg') center/cover no-repeat }
+               @media (max-width:300px) { div { background: url('hidden.png') } }"#,
+        );
+        let imported = r.queue.pop_front().unwrap();
+        assert_eq!(imported.url, "https://example.test/theme/parts.css");
+        send(
+            &mut r,
+            &mut doc,
+            imported,
+            "https://example.test/shared/current/controls.css",
+            r#":root {--icon:url('panel.png')} p {background-image:var(--icon)}"#,
+        );
+        doc.prepare(Viewport::default()).unwrap();
+        r.sync_backgrounds(&mut crate::system::NullSystem, &mut doc, PAGE, prefs);
+        let urls = r
+            .queue
+            .iter()
+            .map(|req| req.url.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            urls,
+            [
+                "https://example.test/shared/current/panel.png",
+                "https://example.test/theme/hero.svg"
+            ]
+        );
+        assert!(!r.blocking());
+    }
 }

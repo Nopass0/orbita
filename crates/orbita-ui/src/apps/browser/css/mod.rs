@@ -2,6 +2,7 @@
 //! styles. The browser profile can turn author styles off at any time.
 //! No rules from these documents enter the trusted Orbita design loader.
 pub(super) mod animation;
+pub(super) mod background;
 mod computed;
 mod conditions;
 mod curve;
@@ -68,10 +69,12 @@ pub(super) struct Sheet {
     defaults: usize,
     layers: layers::Layers,
     expanded: usize,
+    origin: Option<orbita_web::Address>,
+    normalized: usize,
     declarations: Vec<Declaration>,
     blocks: Vec<Block>,
     media: Vec<Condition>,
-    index: BTreeMap<String, Vec<usize>>,
+    index: [BTreeMap<String, Vec<usize>>; 3],
     inline: BTreeMap<usize, usize>,
 }
 
@@ -226,7 +229,12 @@ impl Sheet {
                     None => n.tag == "link",
                 })
                 .map_or(&[][..], |included| included.rules.as_slice());
+            sheet.origin = imports
+                .get(&n.key)
+                .filter(|root| root.inline.is_none())
+                .and_then(|root| orbita_web::Address::parse(&root.base));
             sheet.compile(&uncomment(source), query, nested);
+            sheet.origin = None;
         }
         sheet.layers.finish();
         for (i, n) in tree.nodes.iter().enumerate() {
@@ -284,9 +292,20 @@ impl Sheet {
             self.responsive |= ["vw", "vh", "vmin", "vmax", "auto-fit", "auto-fill"]
                 .iter()
                 .any(|p| value.contains(p));
+            let value =
+                if name == "background" || name == "background-image" || name.starts_with("--") {
+                    let Some(value) =
+                        background::normalize(value, self.origin.as_ref(), &mut self.normalized)
+                    else {
+                        continue;
+                    };
+                    value
+                } else {
+                    value.into()
+                };
             self.declarations.push(Declaration {
                 name,
-                value: value.into(),
+                value,
                 important,
             });
         }
@@ -339,8 +358,8 @@ impl<'a> Cascade<'a> {
     pub fn pop(&mut self, depth: usize) {
         self.vars.truncate(depth);
     }
-    fn gather(&mut self, key: &str) {
-        if let Some(entries) = self.sheet.index.get(key) {
+    fn gather(&mut self, key: &str, generated: usize) {
+        if let Some(entries) = self.sheet.index[generated].get(key) {
             let room = CANDIDATES.saturating_sub(self.candidates.len());
             self.candidates.extend(entries.iter().copied().take(room));
         }
@@ -363,7 +382,21 @@ impl<'a> Cascade<'a> {
 
     /// Resolve origin, importance, layer order, specificity and finally
     /// source order. Do not decode CSS again on a pointer move or resize.
-    pub fn apply(&mut self, t: &Tree, i: usize, mut emit: impl FnMut(&str, &str)) -> usize {
+    pub fn apply(&mut self, t: &Tree, i: usize, emit: impl FnMut(&str, &str)) -> usize {
+        self.matching(t, i, 0, emit)
+    }
+
+    pub fn has_generated(&self, side: usize) -> bool {
+        !self.sheet.index[side].is_empty()
+    }
+
+    pub fn matching(
+        &mut self,
+        t: &Tree,
+        i: usize,
+        generated: usize,
+        mut emit: impl FnMut(&str, &str),
+    ) -> usize {
         let start = self.vars.len();
         if self.budget == 0 {
             return start;
@@ -373,13 +406,13 @@ impl<'a> Cascade<'a> {
         self.candidates.clear();
         if !self.sheet.rules.is_empty() {
             if let Some(id) = n.attr("id").filter(|s| s.len() <= 512) {
-                self.gather(&format!("#{id}"));
+                self.gather(&format!("#{id}"), generated);
             }
             for class in n.classes().take(60).filter(|s| s.len() <= 512) {
-                self.gather(&format!(".{class}"));
+                self.gather(&format!(".{class}"), generated);
             }
-            self.gather(&n.tag);
-            self.gather("*");
+            self.gather(&n.tag, generated);
+            self.gather("*", generated);
             self.candidates.sort_unstable();
             self.candidates.dedup();
             let mut best: Option<(usize, u64)> = None;
@@ -413,7 +446,9 @@ impl<'a> Cascade<'a> {
                 self.include(id, spec);
             }
         }
-        if let Some(&id) = self.sheet.inline.get(&i) {
+        if generated == 0
+            && let Some(&id) = self.sheet.inline.get(&i)
+        {
             self.include(id, INLINE);
         }
         self.declarations.sort_unstable();

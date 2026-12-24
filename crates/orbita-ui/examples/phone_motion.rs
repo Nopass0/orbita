@@ -1,7 +1,8 @@
 //! Record the real phone compositor in a repeatable interaction at 60 Hz.
 //! With --bgra, pipe stdout to a video encoder (480x1040 BGRA rawvideo).
-//! Otherwise, only run the gestures and check state. This uses virtual time,
-//! not a measurement of wall-clock frame rate.
+//! --timings reports measured host work per changed frame, without encoding.
+//! --check exercises input and state only when no pixels/timings are needed.
+//! Gesture positions use virtual time. No refresh-rate claim is made.
 use orbita_mobile::{Access, Battery, Devices, Direction, Radio, Registration, Sim, Source};
 use orbita_ui::{
     Desktop, FrameInput, Vec2,
@@ -11,6 +12,51 @@ use orbita_ui::{
     tokens::ThemeMode,
 };
 use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct Timings {
+    samples: Vec<[Duration; 2]>,
+    stage: &'static str,
+    still: usize,
+}
+
+impl Timings {
+    fn report(&mut self, end: usize) {
+        let count = self.samples.len();
+        if count == 0 {
+            self.still = 0;
+            return;
+        }
+        let first = end - count - self.still;
+        let mut ui = self.samples.iter().map(|[ui, _]| *ui).collect::<Vec<_>>();
+        let mut cpu = self.samples.iter().map(|[_, cpu]| *cpu).collect::<Vec<_>>();
+        let mut total = self
+            .samples
+            .iter()
+            .map(|[ui, cpu]| *ui + *cpu)
+            .collect::<Vec<_>>();
+        let slow = total
+            .iter()
+            .filter(|t| t.as_secs_f64() * FPS as f64 > 1.)
+            .count();
+        let stats = |values: &mut [Duration]| {
+            values.sort_unstable();
+            let ms = |p: usize| values[(count * p).div_ceil(100) - 1].as_secs_f64() * 1000.;
+            format!("{:.3}/{:.3}/{:.3}", ms(50), ms(95), ms(100))
+        };
+        eprintln!(
+            "{} frames={first}..{end} changed={count} still={} over16.67={slow} ms p50/p95/max ui={} raster={} total={}",
+            self.stage,
+            self.still,
+            stats(&mut ui),
+            stats(&mut cpu),
+            stats(&mut total)
+        );
+        self.samples.clear();
+        self.still = 0;
+    }
+}
 
 const W: u32 = 480;
 const H: u32 = 1040;
@@ -25,6 +71,8 @@ struct Recording<W> {
     bgra: Vec<u8>,
     frame: usize,
     write_pixels: bool,
+    timings: Option<Timings>,
+    check_only: bool,
 }
 
 impl<T: Write> Recording<T> {
@@ -76,16 +124,37 @@ impl<T: Write> Recording<T> {
             output,
             frame: 0,
             write_pixels,
+            check_only: !write_pixels && std::env::args().any(|arg| arg == "--check"),
+            timings: std::env::args()
+                .any(|arg| arg == "--timings")
+                .then(|| Timings {
+                    stage: "first-home",
+                    samples: Vec::with_capacity(1024),
+                    ..Default::default()
+                }),
             renderer: SoftRenderer::new(W, H),
             pixels: vec![0; (W * H) as usize],
             bgra: vec![0; (W * H * 4) as usize],
         }
     }
 
+    fn stage(&mut self, next: &'static str) {
+        if let Some(timings) = self.timings.as_mut() {
+            timings.report(self.frame);
+            timings.stage = next;
+        }
+    }
+
     fn advance(&mut self, frames: usize) -> io::Result<()> {
         for _ in 0..frames {
             self.input.time = 9. + self.frame as f64 / FPS as f64;
+            let start = self.timings.as_ref().map(|_| Instant::now());
             self.desktop.frame_without_cursor(&self.input);
+            if self.check_only && self.timings.is_none() {
+                self.frame += 1;
+                continue;
+            }
+            let raster = start.map(|_| Instant::now());
             let painter = &self.desktop.ui.p;
             let changed = self.renderer.render(
                 painter.frame(),
@@ -93,6 +162,14 @@ impl<T: Write> Recording<T> {
                 &mut self.pixels,
                 W as usize,
             );
+            if let (Some(stats), Some(start), Some(raster)) = (&mut self.timings, start, raster) {
+                let done = Instant::now();
+                if changed.is_empty() {
+                    stats.still += 1;
+                } else {
+                    stats.samples.push([raster - start, done - raster]);
+                }
+            }
             if self.write_pixels {
                 if self.frame == 0 || !changed.is_empty() {
                     for (dst, pixel) in self.bgra.chunks_exact_mut(4).zip(&self.pixels) {
@@ -139,6 +216,7 @@ impl<T: Write> Recording<T> {
 fn main() -> io::Result<()> {
     let mut r = Recording::new(io::stdout().lock(), std::env::args().any(|s| s == "--bgra"));
     r.advance(50)?;
+    r.stage("controls-theme");
     r.press(441., 17., 3)?;
     r.slide(386., 820., 32)?;
     r.lift(46)?;
@@ -150,17 +228,30 @@ fn main() -> io::Result<()> {
     r.slide(244., 351., 22)?;
     r.lift(62)?;
     assert!(!r.desktop.center_open);
+    r.stage("style-glass");
     r.press(237., 706., 51)?;
     r.lift(34)?;
-    r.press(188., 670., 7)?;
+    // Slide the selection through the samples without applying intermediate
+    // settings. Lift on Clear, cancel a second drag beyond the selector.
+    let initial = r.desktop.settings.look.icon_style;
+    r.press(88., 670., 7)?;
+    r.slide(188., 670., 21)?;
+    assert_eq!(r.desktop.settings.look.icon_style, initial);
     r.lift(54)?;
     assert_eq!(r.desktop.settings.look.icon_style, 5);
     r.press(88., 760., 4)?;
     r.slide(390., 760., 27)?;
     r.lift(27)?;
-    r.press(296., 670., 7)?;
+    r.press(188., 670., 5)?;
+    r.slide(296., 670., 21)?;
+    r.slide(343., 749., 8)?;
+    r.lift(25)?;
+    assert_eq!(r.desktop.settings.look.icon_style, 5);
+    r.press(188., 670., 5)?;
+    r.slide(296., 670., 20)?;
     r.lift(45)?;
     assert_eq!(r.desktop.settings.look.icon_style, 1);
+    r.stage("wallpaper-picker");
     let old = r.desktop.settings.accent;
     r.press(51., 505., 7)?;
     r.lift(34)?;
@@ -172,13 +263,19 @@ fn main() -> io::Result<()> {
     r.press(195., 773., 5)?;
     r.slide(383., 773., 41)?;
     r.lift(26)?;
+    r.stage("labels");
+    r.press(95., 507., 6)?;
+    r.lift(40)?;
+    assert!(r.desktop.settings.look.hide_phone_labels);
     r.press(428., 507., 5)?;
     r.lift(70)?;
+    r.stage("browser");
     r.press(78., 360., 9)?;
     r.lift(64)?;
     r.press(226., 1028., 5)?;
     r.slide(236., 512., 19)?;
     r.lift(63)?;
+    r.stage("notifications");
     r.press(62., 13., 4)?;
     r.slide(102., 647., 27)?;
     r.lift(39)?;
@@ -187,9 +284,16 @@ fn main() -> io::Result<()> {
     r.slide(239., 377., 23)?;
     r.lift(58)?;
     assert!(!r.desktop.center_open);
+    r.stage("end");
     eprintln!(
-        "{} frames at {} Hz, 480x1040, scale 1, host CPU renderer",
-        r.frame, FPS
+        "{} steps at {} Hz, 480x1040, scale 1, {}",
+        r.frame,
+        FPS,
+        if r.check_only && r.timings.is_none() {
+            "UI state only"
+        } else {
+            "host CPU renderer"
+        }
     );
     Ok(())
 }

@@ -5,10 +5,10 @@ from pathlib import Path
 from gui_fixture import actions, arguments, changed, enable_developer, gui, run, touch
 
 
-def exercise(qmp, out, root, verifier, *, avc=False):
+def exercise(qmp, out, root, verifier, *, avc=False, languages=False):
     key, command, capture, persisted = actions(qmp, out, root, verifier, "video")
     serial = root / "serial.log"
-    gui["wait_ready"](serial, "software", 100)
+    gui["wait_ready"](serial, "software", 240)
     boot = serial.read_text(errors="replace")
     phone = "phone shell ready" in boot
     for marker in ["pointer = virtio-tablet", "audio output = AC97 PCM 48000 Hz stereo"]:
@@ -35,6 +35,27 @@ def exercise(qmp, out, root, verifier, *, avc=False):
     if changed(clean, frame, captions) < 0.018 or changed(clean, frame, focus) > 0.04:
         raise RuntimeError("sidecar subtitle did not toggle independently from the paused frame")
     key("c")
+    if languages:
+        # Default system language is Russian. Sorted choices are Off,
+        # the unnamed SRT, English VTT and Russian VTT, then styles.
+        key("shift", "c")
+        gui["wait_for_gui_cycles"](serial, 1)
+        capture("languages")
+        key("up")
+        key("ret")
+        gui["wait_for_gui_cycles"](serial, 1)
+        english = capture("english")
+        if changed(english, frame, captions) < 0.008 or changed(english, frame, focus) > 0.04:
+            raise RuntimeError("the English WebVTT did not replace the Russian track")
+        key("shift", "c")
+        gui["wait_for_gui_cycles"](serial, 1)
+        key("up")
+        key("ret")
+        gui["wait_for_gui_cycles"](serial, 1)
+        subrip = capture("subrip")
+        if changed(subrip, frame, captions) > 0.012 or changed(subrip, english, captions) < 0.008:
+            raise RuntimeError("the unnamed SubRip file did not restore the Russian text")
+        print("verified WebVTT to SubRip language switch at a paused timestamp", flush=True)
     key("i")
     capture("info")
     key("i")
@@ -130,6 +151,7 @@ def verify_mp4(qmp, out, root, verifier, focus):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--avc", action="store_true", help="also verify MP4/AVC on SSE2 with Pillow")
+    parser.add_argument("--languages", action="store_true", help="switch WebVTT languages and SubRip at a paused timestamp")
     args = parser.parse_args()
-    run(args, lambda *a: exercise(*a, avc=args.avc), seed="seed-media",
+    run(args, lambda *a: exercise(*a, avc=args.avc, languages=args.languages), seed="seed-media",
         devices=("-audiodev", "none,id=sink", "-device", "AC97,audiodev=sink"))

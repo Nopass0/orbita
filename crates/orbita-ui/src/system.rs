@@ -374,6 +374,10 @@ pub trait SystemPort {
     fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)
     }
+    /// Read manifest metadata only, even if the file exceeds installer limits.
+    fn android_metadata(&mut self, _path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
+        Err(orbita_apk::Error::Limit)
+    }
     /// Capture a bounded, immutable source after checking every path component.
     fn android_snapshot(&mut self, _path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)
@@ -386,6 +390,13 @@ pub trait SystemPort {
     }
     /// Apply one reviewed operation in the current user's private home.
     fn android_apply(&mut self, _op: orbita_apk::Operation, _package: &orbita_apk::Package)
+        -> Result<(), orbita_apk::Error> { Err(orbita_apk::Error::Storage) }
+
+    /// Load a preference snapshot for an explicitly approved installation.
+    fn android_preferences(&mut self, _package: &orbita_apk::Package)
+        -> Result<orbita_apk::Preferences, orbita_apk::Error> { Err(orbita_apk::Error::Storage) }
+    /// Commit only an already completed event in the same login session.
+    fn android_save(&mut self, _activity: &mut orbita_apk::Activity)
         -> Result<(), orbita_apk::Error> { Err(orbita_apk::Error::Storage) }
 
     /// Inspect a local package and return its canonical app ID and declared version.
@@ -665,12 +676,23 @@ mod shell_port {
         fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
             orbita_apk::storage::catalog(&self.fs)
         }
+        fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
+            orbita_apk::storage::metadata(&self.fs, path)
+        }
         fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
             orbita_apk::storage::snapshot(&self.fs, path)
         }
         fn android_apply(&mut self, op: orbita_apk::Operation, package: &orbita_apk::Package)
             -> Result<(), orbita_apk::Error> {
             orbita_apk::storage::apply(&mut self.fs, op, package)
+        }
+        fn android_preferences(&mut self, package: &orbita_apk::Package)
+            -> Result<orbita_apk::Preferences, orbita_apk::Error> {
+            orbita_apk::storage::preferences(&self.fs, package)
+        }
+        fn android_save(&mut self, activity: &mut orbita_apk::Activity)
+            -> Result<(), orbita_apk::Error> {
+            orbita_apk::storage::save_preferences(&mut self.fs, activity)
         }
 
         fn account_store(&mut self, _: crate::shell::accounts::Authority) -> crate::shell::accounts::Storage {

@@ -1,5 +1,5 @@
 //! Controls use the desktop's active palette, language and input routing.
-use super::{Error, Player, SPEEDS, VideoApp, controls::Bar};
+use super::{CaptionChoice, Error, Player, SPEEDS, VideoApp, caption_menu, controls::CC};
 use crate::{
     apps::{AppCx, AppKind, Request},
     color::Color,
@@ -7,7 +7,7 @@ use crate::{
     gfx::Paint,
     icons::Icon,
     input::Key,
-    tokens::{TextStyle, text},
+    tokens::text,
     ui::{Ui, id2},
 };
 use alloc::format;
@@ -52,16 +52,56 @@ impl VideoApp {
             if self.demo && player.picture.is_none() && !cx.ui.look.animations {
                 player.playing = false;
             }
-            let subtitles = self.subtitles.available();
+            if player.movie.audio_only.is_none() {
+                self.subtitles.initialize(cx.sys, lang);
+            }
+            let subtitles = player.movie.audio_only.is_none() && self.subtitles.available();
+            let cc = id2(scope, CC);
+            if subtitles
+                && let Some(choice) = cx
+                    .ui
+                    .take_popup_result(cc)
+                    .and_then(|i| CaptionChoice::from_index(i, self.subtitles.len()))
+            {
+                match choice {
+                    CaptionChoice::Off => self.controls.captions_hidden = true,
+                    CaptionChoice::Style(choice) => self.subtitles.style = choice,
+                    CaptionChoice::Language(index) => {
+                        if self.subtitles.choose(cx.sys, index) {
+                            self.controls.captions_hidden = false;
+                        } else {
+                            use crate::shell::{Notice, Status};
+                            cx.notify(
+                                Notice::new(
+                                    lang.text("Субтитры недоступны", "Captions unavailable"),
+                                    lang.text(
+                                        "Проверьте формат и кодировку UTF-8",
+                                        "Check the format and UTF-8 encoding",
+                                    ),
+                                    Status::Warning,
+                                )
+                                .from_app(AppKind::Video),
+                            );
+                        }
+                    }
+                }
+                cx.ui.anims.mark_active();
+            }
+            self.controls.captions_ready = self.subtitles.selected().is_some();
             let bar = self
                 .controls
                 .before(cx, player, subtitles, &self.folder, body);
             player.pipeline.sound = cx.settings.mixer.pcm
                 && player.playing
                 && !player.suspended
+                && !self.controls.queue.loading()
                 && !self.controls.scrub.active
                 && cx.ui.active != Some(id2(scope, 2));
-            let reply = player.service(cx.sys);
+            let reply = if self.controls.queue.loading() {
+                Ok(true)
+            } else {
+                player.service(cx.sys)
+            };
             if matches!(reply, Ok(true)) {
                 cx.ui.anims.mark_active();
             }
@@ -79,13 +119,25 @@ impl VideoApp {
                     player.draw(cx.ui, scope, body, self.controls.cover);
                 }
                 cx.ui.p.fresh_lenses();
-                if player.pipeline.waiting {
+                if player.pipeline.waiting || self.controls.queue.loading() {
                     cx.ui.activity(body.center_box(30., 30.), Color::WHITE);
                 }
-                if !self.controls.captions_hidden {
-                    if let Some(cue) = self.subtitles.at(player.position) {
-                        subtitle(cx.ui, body, &bar, cue);
-                    }
+                if !self.controls.captions_hidden
+                    && let Some(track) = self.subtitles.track()
+                {
+                    let header = if bar.header {
+                        cx.ui.views.video.margin + 55.
+                    } else {
+                        0.
+                    };
+                    let bottom = (body.bottom() - bar.rect.y - 5.).max(0.);
+                    let area = body
+                        .inset_xy(8., 10.)
+                        .split_top(header * bar.opacity)
+                        .1
+                        .split_bottom(bottom * bar.opacity)
+                        .0;
+                    track.paint(cx.ui, area, player.position, self.subtitles.style);
                 }
                 if self.controls.info {
                     let m = &player.movie;
@@ -136,6 +188,21 @@ impl VideoApp {
                 }
                 self.controls
                     .after(cx, player, subtitles, &self.folder, body, bar);
+                if let Some(rect) = self.controls.captions_requested.take() {
+                    let selected = self
+                        .subtitles
+                        .selected()
+                        .filter(|_| !self.controls.captions_hidden);
+                    caption_menu(
+                        cx.ui,
+                        cc,
+                        rect,
+                        self.subtitles.labels(lang),
+                        selected,
+                        self.subtitles.style,
+                        lang,
+                    );
+                }
             }
         }
         let ui = &mut *cx.ui;
@@ -244,28 +311,5 @@ impl Player {
         if self.playing && !self.suspended {
             ui.anims.mark_active();
         }
-    }
-}
-
-fn subtitle(ui: &mut Ui, body: Rect, bar: &Bar, caption: &str) {
-    let size = ui.views.video.font.min((body.h / 9.).max(14.));
-    let style = TextStyle {
-        size,
-        line: size * 1.30,
-        ..text::LABEL_MD
-    };
-    let lines = caption.lines().take(3).count();
-    let bottom = body.bottom() - 18. - (body.bottom() - bar.rect.y - 6.) * bar.opacity;
-    let y = (bottom - lines as f32 * style.line).max(body.y + 6.);
-    for (i, line) in caption.lines().take(3).enumerate() {
-        let width = (ui.p.measure(&style, line) + 20.).min(body.w - 20.);
-        let r = Rect::new(
-            body.center().x - width / 2.,
-            y + i as f32 * style.line,
-            width,
-            style.line,
-        );
-        ui.p.rect(r, 4., Paint::Solid(Color::BLACK.fade(0.77)));
-        ui.p.text_in(r.inset_xy(9., 0.), &style, line, Color::WHITE, 0.5);
     }
 }

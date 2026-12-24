@@ -48,20 +48,24 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
-        _ if action.starts_with("seed-external-apk=") => {
-            // Public test release, verified by qemu-apk-release.py. Copy bytes
+        _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=") => {
+            // Verified by qemu-apk-release.py or qemu-apk-commons.py. Copy
             // only onto a new disposable volume. No APK code runs on the host.
-            let input = std::path::Path::new(action.strip_prefix("seed-external-apk=").unwrap());
+            let (file, sizes) = if action.starts_with("seed-commons-apk=") {
+                ("/home/user/Загрузки/List.apk", 20_480..=40_960)
+            } else {
+                ("/home/user/Загрузки/Hello.apk", 120_512..=120_512)
+            };
+            let input = std::path::Path::new(action.split_once('=').unwrap().1);
             assert!(input.is_absolute() && input.symlink_metadata().unwrap().is_file());
             let mut bytes = Vec::new();
-            File::open(input).unwrap().take(120_513).read_to_end(&mut bytes).unwrap();
-            assert!(bytes.len() == 120_512 && bytes.starts_with(b"PK\x03\x04"));
+            File::open(input).unwrap().take(*sizes.end() as u64 + 1).read_to_end(&mut bytes).unwrap();
+            assert!(sizes.contains(&bytes.len()) && bytes.starts_with(b"PK\x03\x04"));
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             const BLOCKS: u32 = 32 * 2048;
             image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            let file = "/home/user/Загрузки/Hello.apk";
             assert!(fs.write_file(&mut image, file, &bytes));
             assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(bytes.as_slice()));
             image.0.sync_all().unwrap();
@@ -169,6 +173,8 @@ fn main() {
             } else { &[
                 ("light.avi", &include_bytes!("../../orbita-ui/src/apps/video/spiral.avi")[..]),
                 ("light.srt", caption.as_bytes()),
+                ("light.ru.vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\nСвет над водой\n\n00:01.000 --> 00:03.900\nЦвет и движение\n".as_bytes()),
+                ("light.en.vtt", b"WEBVTT\n\n00:00.000 --> 00:01.000\nLight on water\n\n00:01.000 --> 00:03.900\nColour &amp; motion\n"),
                 ("chart.mp4", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.mp4")[..]),
                 ("album/zz.mov", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.mov")[..]),
                 ("album/alpine.png", &include_bytes!("../../../assets/wallpapers/alpine.png")[..]),

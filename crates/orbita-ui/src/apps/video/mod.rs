@@ -9,6 +9,9 @@ pub(in crate::apps) use audio::{layout as channel_layout, sample_rate};
 mod avc;
 mod avi;
 mod captions;
+pub(in crate::apps) use captions::{
+    CaptionChoice, SubtitleStyle, Track as CaptionTrack, caption_menu, language_label,
+};
 mod controls;
 pub(crate) mod dash;
 mod decoded;
@@ -20,6 +23,7 @@ pub(crate) mod hls;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod mp3;
 mod mp4;
+pub(crate) use mp4::media_source::{Append, Fault, MediaSource};
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod opus;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -27,6 +31,7 @@ mod ring;
 mod webm;
 pub use embedded::Embedded;
 mod pcm;
+pub(in crate::apps) mod queue;
 mod scrub;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod ts;
@@ -107,6 +112,7 @@ struct Player {
     playing: bool,
     suspended: bool,
     repeat: bool,
+    finished: bool,
     revision: u64,
 }
 
@@ -122,6 +128,7 @@ impl Player {
             playing: true,
             suspended: false,
             repeat: false,
+            finished: false,
             revision: 0,
         }
     }
@@ -144,11 +151,13 @@ impl Player {
                 self.revision = self.revision.wrapping_add(1);
             } else {
                 self.seek(end);
+                self.finished = true;
             }
         }
     }
 
     fn toggle(&mut self) {
+        self.finished = false;
         if self.position >= self.movie.duration() {
             self.position = 0.;
         }
@@ -156,6 +165,7 @@ impl Player {
     }
 
     fn seek(&mut self, position: f64) {
+        self.finished = false;
         self.position = position.clamp(0., self.movie.duration());
         self.revision = self.revision.wrapping_add(1);
         if self.position >= self.movie.duration() {
@@ -182,7 +192,7 @@ impl Player {
 pub struct VideoApp {
     pub(super) name: String,
     controls: controls::Controls,
-    subtitles: captions::Track,
+    subtitles: captions::Local,
     folder: String,
     demo: bool,
     file_id: Option<u64>,
@@ -300,16 +310,30 @@ impl VideoApp {
         if hidden {
             self.controls.scrub = Default::default();
         }
+        let mut service = false;
+        if let Ok(p) = &mut self.player
+            && p.last != Some(now)
+        {
+            p.tick(now, self.controls.queue.loading());
+            service = true;
+        }
+        match self.progress_queue(sys) {
+            core::task::Poll::Pending => return (true, self.audio.take().map(|_| None)),
+            core::task::Poll::Ready(true) => {
+                service = true;
+                active = true;
+            }
+            core::task::Poll::Ready(false) => {}
+        }
         if let Ok(p) = &mut self.player {
-            if p.last != Some(now) {
-                p.tick(now, false);
+            if service {
                 p.pipeline.sound = pcm && p.playing && !p.suspended;
                 match p.service(sys) {
-                    Ok(pending) => active = pending || p.playing,
+                    Ok(pending) => active |= pending || p.playing,
                     Err(error) => self.player = Err(error),
                 }
             } else {
-                active = p.playing;
+                active |= p.playing;
             }
         }
         (active, self.sound_update(pcm, self.controls.scrub.active))
@@ -346,6 +370,8 @@ impl VideoApp {
         // track means closing the window or crossing a session boundary.
         // Authentication must not restart it without a new user action.
         if hidden && p.movie.audio_only.is_some() {
+            self.controls.queue.cancel();
+            p.finished = false;
             p.playing = false;
         }
         p.suspended = hidden;
@@ -371,9 +397,13 @@ impl VideoApp {
                 player
             }),
             controls: controls::Controls::default(),
-            subtitles: arg
-                .and_then(|path| captions::Track::load(path, sys))
-                .unwrap_or_default(),
+            subtitles: captions::Local::new(
+                arg.filter(|p| {
+                    p.rsplit_once('.')
+                        .is_some_and(|(_, ext)| !audio_extension(ext))
+                }),
+                sys,
+            ),
             demo: arg.is_none(),
             file_id: arg.map(crate::ui::id),
             library_preview: false,

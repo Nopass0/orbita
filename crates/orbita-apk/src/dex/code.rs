@@ -5,6 +5,10 @@ use Error::Dex as Bad;
 use alloc::vec;
 
 pub(super) struct Compiler<'a> {
+    pub owner: usize,
+    pub screens: &'a alloc::collections::BTreeMap<usize, Screen>,
+    pub methods: &'a [Ref],
+    pub field_owners: &'a [usize],
     pub words: &'a [u8],
     pub registers: u8,
     pub outs: u8,
@@ -70,6 +74,13 @@ impl Compiler<'_> {
                     }
                     Op::Label(a()?, name)
                 }
+                0x1c => {
+                    let target = usize::from(take()?);
+                    if !self.screens.contains_key(&target) {
+                        return Err(Error::Framework);
+                    }
+                    Op::Class(a()?, target)
+                }
                 0x1f => {
                     let target = *self.types.get(usize::from(take()?)).ok_or(Bad)?;
                     if matches!(
@@ -89,11 +100,18 @@ impl Compiler<'_> {
                     }
                 }
                 0x22 => {
-                    let class = Node::from_class(self.types.get(usize::from(take()?)).ok_or(Bad)?)?;
-                    if class == Node::Compound {
-                        return Err(Error::Framework);
+                    let ty = *self.types.get(usize::from(take()?)).ok_or(Bad)?;
+                    if ty == intents::INTENT {
+                        Op::NewIntent(a()?)
+                    } else if ty == ADAPTER {
+                        Op::NewAdapter(a()?)
+                    } else {
+                        let class = Node::from_class(ty)?;
+                        if matches!(class, Node::Compound | Node::List) {
+                            return Err(Error::Framework);
+                        }
+                        Op::New(a()?, class)
                     }
-                    Op::New(a()?, class)
                 }
                 0x23 => {
                     if self.types.get(usize::from(take()?)).copied() != Some("[Ljava/lang/Object;")
@@ -101,6 +119,10 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     Op::NewArray(x()?, y()?)
+                }
+                0x46 => {
+                    let pair = take()?;
+                    Op::GetObject(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
                 0x4d => {
                     let pair = take()?;
@@ -110,6 +132,7 @@ impl Compiler<'_> {
                     let field = self.fields.get(usize::from(take()?)).ok_or(Bad)?;
                     match (code, field) {
                         (0x60, Field::Static(n)) => Op::Const(a()?, *n),
+                        (0x62, Field::Strings(Some(slot))) => Op::StaticArray(a()?, *slot),
                         (0x62, Field::Label(s)) => Op::Platform(a()?, s),
                         _ => return Err(Bad),
                     }
@@ -134,7 +157,8 @@ impl Compiler<'_> {
                 0x52 | 0x54 | 0x55 | 0x59 | 0x5b | 0x5c => {
                     let field = take()?;
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
-                    if matches!(ty, Field::Static(_) | Field::Label(_))
+                    if self.field_owners.get(usize::from(field)) != Some(&self.owner)
+                        || matches!(ty, Field::Static(_) | Field::Label(_) | Field::Strings(_))
                         || matches!(code, 0x54 | 0x5b) == (*ty == Field::Int)
                     {
                         return Err(Bad);
@@ -165,9 +189,15 @@ impl Compiler<'_> {
                             returns: true,
                         }
                     } else {
+                        let m = self.methods.get(usize::from(method)).ok_or(Bad)?;
+                        if m.class != self.owner && self.screens.contains_key(&m.class) {
+                            // Enter other Activity classes only through a checked explicit Intent.
+                            return Err(Error::Framework);
+                        }
                         *self.targets.get(usize::from(method)).ok_or(Bad)?
                     };
-                    if argc > 5
+                    if info.call == Call::Initializer
+                        || argc > 5
                         || argc != info.argc
                         || (!array && argc > self.outs)
                         || info.is_static != (array || matches!(code, 0x71 | 0x77))
@@ -248,6 +278,10 @@ mod tests {
             .flat_map(|word| word.to_le_bytes())
             .collect::<Vec<_>>();
         Compiler {
+            owner: 0,
+            screens: &Default::default(),
+            methods: &[],
+            field_owners: &[],
             words: &bytes,
             registers: 4,
             outs: 2,
@@ -273,6 +307,7 @@ mod tests {
             &[0x0213],
             &[0x0412],
             &[0x1a, 0],
+            &[0x1c, 0],
             &[0x6e, 1, 0],
             &[0x0c],
         ] {

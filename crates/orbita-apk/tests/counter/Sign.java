@@ -12,7 +12,11 @@ import java.util.List;
 public final class Sign {
     public static void main(String[] args) throws Exception {
         File output = new File(args[0]);
-        if (args.length == 3) {
+        boolean legacy = args.length == 4 && "--api14".equals(args[3]);
+        if (args.length != 1 && args.length != 3 && !legacy) {
+            throw new IllegalArgumentException("Expected output [temporary-key unsigned-apk [--api14]]");
+        }
+        if (args.length >= 3) {
             char[] password = "temporary-counter".toCharArray();
             KeyStore keys = KeyStore.getInstance("PKCS12");
             try (FileInputStream input = new FileInputStream(args[1])) {
@@ -23,8 +27,8 @@ public final class Sign {
             ApkSigner.SignerConfig signer = new ApkSigner.SignerConfig.Builder(
                     "counter", new KeyConfig.Jca(key), List.of(cert)).build();
             new ApkSigner.Builder(List.of(signer))
-                    .setMinSdkVersion(26)
-                    .setV1SigningEnabled(false)
+                    .setMinSdkVersion(legacy ? 14 : 26)
+                    .setV1SigningEnabled(legacy)
                     .setV2SigningEnabled(true)
                     .setV3SigningEnabled(false)
                     .setV4SigningEnabled(false)
@@ -33,9 +37,10 @@ public final class Sign {
                     .build().sign();
         }
         ApkVerifier.Result result = new ApkVerifier.Builder(output).build().verify();
-        if (!result.isVerified() || !result.isVerifiedUsingV2Scheme()) {
+        if (!result.isVerified() || !result.isVerifiedUsingV2Scheme()
+                || (legacy && !result.isVerifiedUsingV1Scheme())) {
             throw new IllegalStateException("Invalid Android signature " + result.getErrors());
         }
-        System.out.println("Android ApkVerifier v2 OK");
+        System.out.println(legacy ? "Android ApkVerifier v1 + v2 OK" : "Android ApkVerifier v2 OK");
     }
 }

@@ -749,3 +749,71 @@ fn phone_recording_row_routes_a_real_tap_without_leaving_the_library() {
         assert!(d.windows.iter().any(|w| w.id == player && w.minimized));
     }
 }
+
+#[cfg(feature = "system")]
+#[test]
+fn library_queue_uses_the_sorted_selection_and_keyboard_without_duplicate_players() {
+    use crate::{FrameInput, Key, KeyEvent, Modifiers, shell::win_key};
+    for phone in [true, false] {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        if phone { d.enable_phone(); }
+        d.settings = pcm();
+        d.settings.look.animations = false;
+        let paths = ["/home/user/01.wav", "/home/user/02.wav", "/home/user/03.wav"];
+        let wav = include_bytes!("../../apps/video/fixtures/spiral.wav");
+        for path in paths.into_iter().rev() {
+            d.sys.write_file(path, wav).unwrap();
+        }
+        let album = d.open(AppKind::Photos, Some("orbita:photos/audio"));
+        let mut input = FrameInput {
+            width: if phone { 480 } else { 1240 },
+            height: if phone { 1040 } else { 720 },
+            scale: 1.,
+            time: 1.,
+            ..Default::default()
+        };
+        let mut send = |d: &mut Desktop, key: Option<Key>, ctrl| {
+            input.time += 0.01;
+            input.keys.clear();
+            input.mods = Modifiers { ctrl, ..Default::default() };
+            if let Some(key) = key {
+                for down in [true, false] {
+                    input.keys.push(KeyEvent { key, down, mods: input.mods });
+                }
+            }
+            d.frame(&input);
+        };
+        for _ in 0..16 { send(&mut d, None, false); }
+        assert_eq!(d.recording_order(album, paths[0]), paths);
+        for command in [Key::Home, Key::Right, Key::Enter] {
+            send(&mut d, Some(command), false);
+        }
+        for _ in 0..4 { send(&mut d, None, false); }
+        let player = d.library_player(paths[1]).expect("selected the second recording");
+        assert_eq!(d.focused, Some(player));
+        send(&mut d, Some(Key::Char('q')), false);
+        let items = &d.ui.popup.as_ref().expect("playback queue").items;
+        assert_eq!(items.len(), 5);
+        assert_eq!(items[1].label, "02.wav");
+        assert!(items[1].checked && items[3].separator && items[4].checked);
+        for command in [Key::Down, Key::Enter] {
+            send(&mut d, Some(command), false);
+        }
+        send(&mut d, None, false);
+        assert_eq!(d.library_player(paths[2]), Some(player));
+        assert_eq!(d.audio.video.len(), 1);
+        assert_eq!(d.audio.video[0].0, win_key(player, 0));
+        send(&mut d, Some(Key::Space), false);
+        assert!(d.audio.video.is_empty());
+        for (key, index) in [(Key::Right, 0), (Key::Left, 2)] {
+            send(&mut d, Some(key), true);
+            send(&mut d, None, false);
+            assert_eq!(d.library_player(paths[index]), Some(player));
+            assert!(d.audio.video.is_empty());
+        }
+        send(&mut d, Some(Key::Space), false);
+        assert_eq!(d.audio.video.len(), 1);
+        d.close(player);
+        assert!(d.audio.video.is_empty());
+    }
+}

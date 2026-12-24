@@ -131,6 +131,7 @@ class HTMLTemplateElement extends Element {
 function plainElement(tag) {
     switch(tag) {
         case "img":return new HTMLImageElement();
+        case "track":return new HTMLTrackElement();
         case "video":return new HTMLVideoElement();
         case "audio":return new HTMLAudioElement();
         case "template":return new HTMLTemplateElement();

@@ -6,9 +6,13 @@
 #include <stdlib.h>
 
 int main(void) {
-    char input[128 * 1024];
+    // Host-side build input only. Page mailboxes keep their own cap.
+    static char input[256 * 1024 + 2];
     size_t len = fread(input, 1, sizeof(input) - 1, stdin);
-    if (!feof(stdin) || ferror(stdin)) return 1;
+    if (!feof(stdin) || ferror(stdin)) {
+        fprintf(stderr, "Cannot read browser bootstrap (limit 256 KiB)\n");
+        return 1;
+    }
     input[len] = '\0';
     JSRuntime *runtime = JS_NewRuntime();
     if (!runtime) return 1;
@@ -17,7 +21,16 @@ int main(void) {
     JSValue value = JS_Eval(ctx, input, len, "browser.js",
         JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
     size_t size = 0;
-    if (JS_IsException(value)) return 1;
+    if (JS_IsException(value)) {
+        JSValue error = JS_GetException(ctx);
+        const char *detail = JS_ToCString(ctx, error);
+        fprintf(stderr, "Cannot compile browser bootstrap: %s\n", detail ? detail : "unknown error");
+        if (detail) JS_FreeCString(ctx, detail);
+        JS_FreeValue(ctx, error);
+        JS_FreeContext(ctx);
+        JS_FreeRuntime(runtime);
+        return 1;
+    }
     uint8_t *bytes = JS_WriteObject(ctx, &size, value,
         JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_DEBUG | JS_WRITE_OBJ_STRIP_SOURCE);
     if (!bytes || !size || fwrite(bytes, 1, size, stdout) != size) return 1;

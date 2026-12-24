@@ -13,9 +13,17 @@ pub(super) fn read(bytes: &[u8], res: &mut Resources, ids: &BTreeSet<u32>) -> Re
         stack: Vec::new(),
     };
     xml::walk(bytes, &mut tree)?;
+    if let Some(i) = tree.items.iter().position(|item| item.kind == Node::List)
+        && (i + 1 != tree.items.len()
+            || (i > 0 && (tree.items[i].parent != Some(0) || tree.items[0].kind != Node::Column)))
+    {
+        return Err(Bad);
+    }
     if tree.items.is_empty()
         || tree.items.iter().enumerate().any(|(index, item)| {
-            item.kind.container() && !tree.items.iter().any(|child| child.parent == Some(index))
+            item.kind.container()
+                && item.kind != Node::List
+                && !tree.items.iter().any(|child| child.parent == Some(index))
         })
     {
         return Err(Bad);
@@ -36,6 +44,7 @@ impl Visitor for Tree<'_> {
             return Err(Error::Limit);
         }
         let kind = match tag {
+            "ListView" | "android.widget.ListView" => Node::List,
             "ScrollView" | "android.widget.ScrollView" if depth == 0 => Node::Scroll,
             "TextView" | "android.widget.TextView" => Node::Text,
             "CheckBox" | "android.widget.CheckBox" => Node::CheckBox,
@@ -98,6 +107,10 @@ impl Visitor for Tree<'_> {
             return Err(Bad);
         }
         let id = match attrs.0.get("id") {
+            Some(Value::Reference(crate::dex::ANDROID_LIST)) if kind == Node::List => {
+                crate::dex::ANDROID_LIST as i32
+            }
+            _ if kind == Node::List => return Err(Bad),
             Some(Value::Reference(id))
                 if self.ids.contains(id) && self.items.iter().all(|item| item.id != *id as i32) =>
             {

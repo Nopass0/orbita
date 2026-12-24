@@ -44,14 +44,19 @@ pub(super) fn command(
                     );
                 }
             };
-            let info = match inspect {
-                Ok(info) => info,
+            let (info, limited) = match inspect {
+                Ok(info) => (info, false),
+                Err(orbita_apk::Error::Limit) => match storage::metadata(fs, &path) {
+                    Ok((info, _)) => (info, true),
+                    Err(e) => return CommandResult::err(e.describe(false), None),
+                },
                 Err(e) => return CommandResult::err(e.describe(false), None),
             };
             let api = |v: Option<u32>| v.map_or_else(|| String::from("-"), |n| n.to_string());
             let mut lines = vec![
                 format!("{} {} (code {})", info.id, info.version, info.version_code),
                 format!("label {}", info.label),
+                format!("source {path}"),
                 format!(
                     "minSdk {} targetSdk {}",
                     api(info.min_sdk),
@@ -67,12 +72,21 @@ pub(super) fn command(
                         info.abis.join(", ")
                     }
                 ),
-                String::from("signature unverified, no permissions granted"),
+                String::from("signature unverified, code unchecked, no permissions granted"),
             ];
             if info.custom_application {
                 lines.push(String::from(
                     "custom Application requires Android framework",
                 ))
+            }
+            if limited {
+                lines.push(String::from("metadata only, exceeds installer limits"));
+            }
+            for name in info.activities {
+                lines.push(format!("Activity {name}"));
+            }
+            for (kind, name) in info.components {
+                lines.push(format!("{kind} {name}"));
             }
             for name in info.permissions {
                 lines.push(format!("requested {name}"))

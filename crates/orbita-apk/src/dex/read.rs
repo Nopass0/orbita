@@ -1,3 +1,4 @@
+mod arrays;
 mod classes;
 use super::*;
 use Error::Dex as Bad;
@@ -161,7 +162,7 @@ struct Body {
 }
 
 impl Program {
-    pub(crate) fn parse(bytes: &[u8], launcher: &str) -> Result<Self> {
+    pub(crate) fn parse(bytes: &[u8], launcher: &str, activities: &[String]) -> Result<Self> {
         let d = File(bytes);
         d.check()?;
         let mut strings = Vec::new();
@@ -193,6 +194,7 @@ impl Program {
             let result = class(d.word(p + 4)?)?;
             let mut descriptor = String::from("(");
             let mut count = 0;
+            let mut wide = false;
             let start = d.word(p + 8)?;
             if start != 0 {
                 let at = d.data(start, 4)?;
@@ -202,7 +204,8 @@ impl Program {
                 }
                 for i in 0..count {
                     let ty = class(d.u16(at + 4 + i * 2)?)?;
-                    if matches!(ty, "D" | "J" | "V") {
+                    wide |= ty == "J";
+                    if matches!(ty, "D" | "V") {
                         return Err(Error::Version);
                     }
                     descriptor.push_str(ty);
@@ -210,6 +213,14 @@ impl Program {
             }
             descriptor.push(')');
             descriptor.push_str(result);
+            // The only 64-bit value accepted is ListActivity's row ID.
+            // The callback is dispatched by the UI. No wide arithmetic.
+            if wide {
+                if descriptor != LIST_HANDLER {
+                    return Err(Error::Version);
+                }
+                count += 1;
+            }
             if descriptor.len() > 512 {
                 return Err(Error::Limit);
             }
@@ -233,22 +244,20 @@ impl Program {
 
         let classes::Symbols {
             owner,
-            fields,
-            bodies,
-            click: has_click,
-            change: has_change,
-            long_click: has_long,
-        } = classes::read(&d, launcher, &strings, &types, &methods)?;
+            mut fields,
+            mut bodies,
+            mut screens,
+            field_owners,
+        } = classes::read(&d, launcher, activities, &strings, &types, &methods)?;
         let mut targets = Vec::new();
-        let (mut init, mut create, mut click, mut change, mut long_click) =
-            (None, None, None, None, None);
+        let mut clinit = None;
         for (i, m) in methods.iter().enumerate() {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
             let Some(body) = bodies.get(&i) else {
                 targets.push(Target::framework(
                     class(m.class)?,
-                    m.class == owner,
+                    screens.contains_key(&m.class),
                     name,
                     proto,
                 )?);
@@ -256,42 +265,54 @@ impl Program {
             };
             let is_static = body.access & 8 != 0;
             let argc = proto.count + u8::from(!is_static);
-            if argc > 5 || name == "<clinit>" {
+            let handler = screens.get_mut(&m.class);
+            let list_handler = handler.as_ref().is_some_and(|h| h.list)
+                && name == "onListItemClick"
+                && proto.descriptor == LIST_HANDLER;
+            let static_literals = name == "<clinit>";
+            if (argc > 5 && !list_handler)
+                || (static_literals
+                    && (handler.is_none()
+                        || !is_static
+                        || proto.descriptor != "()V"
+                        || clinit.replace(i).is_some()))
+            {
                 return Err(Error::Version);
             }
-            let special = if m.class != owner {
-                None
-            } else {
-                match (name, proto.descriptor.as_str()) {
-                    ("<init>", "()V") => Some(&mut init),
-                    ("onCreate", BUNDLE) => Some(&mut create),
-                    ("onClick", ONE_VIEW) if has_click => Some(&mut click),
-                    ("onCheckedChanged", ONE_CHANGE) if has_change => Some(&mut change),
-                    ("onLongClick", "(Landroid/view/View;)Z") if has_long => Some(&mut long_click),
-                    _ => None,
-                }
-            };
+            let special = handler.and_then(|h| match (name, proto.descriptor.as_str()) {
+                ("<init>", "()V") => Some(&mut h.init),
+                ("onCreate", BUNDLE) => Some(&mut h.create),
+                _ if list_handler => Some(&mut h.list_click),
+                ("onClick", ONE_VIEW) if h.has_click => Some(&mut h.click),
+                ("onCheckedChanged", ONE_CHANGE) if h.has_change => Some(&mut h.change),
+                ("onLongClick", "(Landroid/view/View;)Z") if h.has_long => Some(&mut h.long_click),
+                _ => None,
+            });
             if let Some(role) = special
                 && (is_static || role.replace(i).is_some())
             {
                 return Err(Bad);
             }
             targets.push(Target {
-                call: Call::Local(i),
+                call: if static_literals {
+                    Call::Initializer
+                } else {
+                    Call::Local(i)
+                },
                 argc,
                 is_static,
                 returns: !proto.descriptor.ends_with(")V"),
             });
         }
-        if has_click != click.is_some()
-            || has_change != change.is_some()
-            || has_long != long_click.is_some()
-        {
-            return Err(Error::Framework);
-        }
+        let screens = screens
+            .into_iter()
+            .map(|(id, h)| Ok((id, h.resolve()?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
         let mut total_words = 0usize;
-        for (i, body) in bodies {
+        let mut arrays = Vec::new();
+        let literals = clinit.and_then(|k| bodies.remove_entry(&k));
+        for (i, body) in literals.into_iter().chain(bodies) {
             let p = body.code;
             let registers = d.u16(p)?;
             let params = d.u16(p + 2)?;
@@ -308,7 +329,15 @@ impl Program {
                 return Err(Error::Limit);
             }
             let code = d.at(p + 16, count * 2)?;
+            if clinit == Some(i) {
+                arrays = arrays::decode(code, registers, &types, &strings, &mut fields)?;
+                continue;
+            }
             let ops = code::Compiler {
+                owner: methods[i].class,
+                methods: &methods,
+                field_owners: &field_owners,
+                screens: &screens,
                 words: code,
                 registers: registers as u8,
                 outs: outs as u8,
@@ -325,16 +354,20 @@ impl Program {
                 ops,
             });
         }
+        if fields.contains(&Field::Strings(None)) {
+            return Err(Error::Framework);
+        }
         Ok(Self {
+            arrays,
+            entry: owner,
+            screens,
+            persistent: targets
+                .iter()
+                .any(|t| matches!(t.call, Call::Preferences(_))),
             strings,
             fields,
             methods: compiled,
             resources: Default::default(),
-            init: init.ok_or(Bad)?,
-            create: create.ok_or(Error::Launcher)?,
-            click,
-            change,
-            long_click,
         })
     }
 }

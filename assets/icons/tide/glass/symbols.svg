@@ -5,11 +5,11 @@
   <defs>
     <linearGradient id="silk" x1=".24" y1="0" x2=".4" y2="1">
       <stop stop-color="#fff"/>
-      <stop offset=".38" stop-color="#fcfeff" stop-opacity=".94"/>
-      <stop offset="1" stop-color="#e2eeff" stop-opacity=".79"/>
+      <stop offset=".38" stop-color="#fcfeff" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#daeaff" stop-opacity=".61"/>
     </linearGradient>
     <linearGradient id="ice" x1=".5" y1="0" x2=".35" y2="1">
-      <stop stop-color="#fff" stop-opacity=".88"/>
+      <stop stop-color="#fff" stop-opacity=".92"/>
       <stop offset=".47" stop-color="#e4f3ff" stop-opacity=".56"/>
       <stop offset="1" stop-color="#dbedff" stop-opacity=".26"/>
     </linearGradient>
@@ -36,9 +36,9 @@
       <stop offset="1" stop-color="#f6fcff" stop-opacity=".46"/>
     </radialGradient>
     <filter id="contact" x="-25%" y="-25%" width="150%" height="160%" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="2.1"/>
-      <feOffset dy="2.7"/>
-      <feColorMatrix type="matrix" values="0 0 0 0 .01  0 0 0 0 .047  0 0 0 0 .16  0 0 0 .48 0"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="2.7"/>
+      <feOffset dy="2.2"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 .01  0 0 0 0 .047  0 0 0 0 .21  0 0 0 .26 0"/>
       <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
     <g id="compass-quarter" stroke="#fff" stroke-linecap="round">

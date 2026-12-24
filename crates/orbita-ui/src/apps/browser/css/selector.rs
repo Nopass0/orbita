@@ -49,6 +49,7 @@ pub(super) struct Selector {
     parts: Vec<(Compound, Relation)>,
     pub specificity: u32,
     pub dynamic: bool,
+    pub generated: usize,
 }
 
 struct Compound {
@@ -313,8 +314,38 @@ impl Selector {
             return None;
         }
         let mut parts = Vec::new();
-        let mut remaining = s.trim();
-        let mut specificity = 0;
+        let original = s.trim();
+        let mut generated = 0;
+        let mut target = original;
+        let qualified;
+        for (suffix, side) in [
+            ("::before", 1),
+            ("::after", 2),
+            (":before", 1),
+            (":after", 2),
+        ] {
+            let Some(prefix) = original.strip_suffix(suffix) else {
+                continue;
+            };
+            // A terminal pseudo-element implicitly has a universal host
+            // after a combinator, including descendant whitespace.
+            if prefix.ends_with('\\') {
+                return None;
+            }
+            generated = side;
+            if prefix.is_empty()
+                || prefix.ends_with(char::is_whitespace)
+                || prefix.ends_with(['>', '+', '~'])
+            {
+                qualified = format!("{prefix}*");
+                target = &qualified;
+            } else {
+                target = prefix
+            }
+            break;
+        }
+        let mut remaining = target;
+        let mut specificity = u32::from(generated != 0);
         let mut dynamic = false;
         let mut relation = Relation::Descendant;
         loop {
@@ -346,6 +377,7 @@ impl Selector {
             parts,
             specificity,
             dynamic,
+            generated,
         })
     }
 

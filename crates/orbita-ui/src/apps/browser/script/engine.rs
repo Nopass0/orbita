@@ -38,6 +38,7 @@ struct Step {
 }
 #[derive(Default)]
 pub(super) struct Batch {
+    pub maps: super::imports::Maps,
     queue: VecDeque<Step>,
     slices: u16,
     exceptions: u32,
@@ -85,11 +86,18 @@ pub(super) enum State {
 }
 
 impl Engine {
-    pub fn launch(lease: Lease, seed: [u8; SEED_BYTES], batch: Batch, epoch: u64) -> Work<State> {
+    pub fn launch(
+        lease: Lease,
+        seed: [u8; SEED_BYTES],
+        mut batch: Batch,
+        epoch: u64,
+    ) -> Work<State> {
         Work::new(move |worker| match Realm::new(seed) {
             Ok(realm) => Box::new(Self {
                 _lease: lease,
-                realm: realm.with_styles(super::super::css::probe),
+                realm: realm
+                    .with_imports(core::mem::take(&mut batch.maps).compile())
+                    .with_styles(super::super::css::probe),
                 batch,
             })
             .run(worker, epoch),

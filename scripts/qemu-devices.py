@@ -99,6 +99,9 @@ def verify_devices(phone, station, with_calls):
     phone.swipe(239, 1027, 238, 462)
     phone.settle()
     if with_calls:
+        # Let a complete frame reach scanout before starting a second,
+        # asynchronous interaction with the modem on a busy TCG host.
+        phone.frame("call-home", lambda f: fraction(f, initial, mobile["GRID"]) < 0.035)
         calls(phone, station)
 
 

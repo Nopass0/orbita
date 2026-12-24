@@ -153,7 +153,12 @@ impl Sheet {
                             }
                             if let Some(css) = &rule.source {
                                 next.imports = &rule.nested;
+                                let parent = core::mem::replace(
+                                    &mut self.origin,
+                                    orbita_web::Address::parse(&rule.url),
+                                );
                                 self.group(&super::syntax::uncomment(css), next);
+                                self.origin = parent;
                             }
                         }
                     } else if let Some(paths) = keyword(header, "@layer") {
@@ -234,7 +239,7 @@ impl Sheet {
                 continue;
             };
             self.dynamic |= selector.dynamic;
-            self.index
+            self.index[selector.generated]
                 .entry(selector.bucket())
                 .or_default()
                 .push(self.rules.len());

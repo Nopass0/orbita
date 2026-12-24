@@ -50,7 +50,7 @@ def route_event(step):
     return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
 
 
-def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False):
+def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False):
     server.seen = []
     server.sources = dict(SOURCES)
     server.posts = {}
@@ -63,6 +63,20 @@ def prepare(server, post, app=None, pictures=False, motion=False, suggestions=Fa
     server.channels = []
     server.bootstrap = bootstrap
     server.lit = lit
+    server.trails = trails
+    if trails:
+        server.sources = {
+            "/trails": ("text/html; charset=utf-8", (TEST_SITE / "trails.html").read_bytes()),
+            "/assets/styles/trails.css": ("text/css", (TEST_SITE / "trails.css").read_bytes()),
+            "/guides/trails.mjs": ("text/javascript", (TEST_SITE / "trails.mjs").read_bytes()),
+            "/guides/data/walks.mjs": ("text/javascript", (TEST_SITE / "trails-data.mjs").read_bytes()),
+            "/vendor/lit-html.js": ("text/javascript", (TEST_SITE / "vendor/lit-html-3.3.3/lit-html.js").read_bytes()),
+            "/assets/art/ridge.svg": ("image/svg+xml", (TEST_SITE / "ridge.svg").read_bytes()),
+            "/assets/art/cove.svg": ("image/svg+xml", (TEST_SITE / "cove.svg").read_bytes()),
+            "/guides/visit/ridge": ("text/plain", b"ack"),
+            "/guides/visit/cove": ("text/plain", b"ack"),
+        }
+        return
     if bootstrap:
         server.sources = {
             "/boarding": ("text/html; charset=utf-8", (TEST_SITE / "boarding.html").read_bytes()),
@@ -193,6 +207,12 @@ class Site(BaseHTTPRequestHandler):
 
     def serve(self):
         self.server.seen.append(self.path)
+        if getattr(self.server, "trails", False) and self.path == "/guides/ui.css":
+            self.send_response(302)
+            self.send_header("Location", "/assets/styles/trails.css")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if getattr(self.server, "bootstrap", False) and self.path == "/boarding.css":
             self.send_response(302)
             self.send_header("Location", "/styles/boarding.css")
@@ -321,6 +341,35 @@ def check_connections(qmp, server, key, command, capture, serial, base):
         raise RuntimeError("guest rebooted")
 
 
+def check_trails(tap, server, command, capture, serial, base):
+    """An imported Lit component changes the CSS of the same DOM element."""
+    command(base + "/trails")
+    for name, ink, button in [
+        ("ridge", (74, 82, 107), (20, 102, 93)),
+        ("cove", (49, 143, 153), (36, 83, 154)),
+    ]:
+        wait_for(server, "/guides/visit/" + name, serial, timeout=180)
+        wait_for(server, f"/assets/art/{name}.svg", serial)
+        for attempt in range(5):
+            gui["wait_for_gui_cycles"](serial, 4)
+            screen = capture(name)
+            try:
+                require_area(screen, ink, 1600)
+                require_area(screen, button, 5000)
+                break
+            except RuntimeError:
+                if attempt == 4:
+                    raise
+        if name == "ridge":
+            if "/assets/art/cove.svg" in server.seen:
+                raise RuntimeError("inactive background requested")
+            tap(*button_center(screen, button))
+    expected = [*server.sources, "/guides/ui.css"]
+    if sorted(server.seen) != sorted(expected) or serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError(f"unexpected module or asset requests {server.seen!r}")
+    print("verified scoped import map, prefix, CSS redirect, two SVG backgrounds and Lit click")
+
+
 def check_lit(tap, server, command, capture, serial, base):
     """Observe a binary reading and a retained Lit event binding in the native page."""
     start = len(server.seen)
@@ -386,6 +435,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if server.trails:
+        check_trails(tap, server, command, capture, serial, base)
+        return
     if server.lit and not server.bootstrap:
         check_lit(tap, server, command, capture, serial, base)
         return
@@ -568,6 +620,7 @@ def main():
     scenario.add_argument("--layers", action="store_true", help="check local URL completion with fixed and sticky layers")
     scenario.add_argument("--bootstrap", action="store_true", help="check Bootstrap, CSS imports, support and media tests")
     scenario.add_argument("--lit", action="store_true", help="check autonomous elements and binary responses with Lit")
+    scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
     parser.add_argument("--phone", action="store_true", help="use a dedicated 480x1040 phone scanout")
@@ -581,7 +634,7 @@ def main():
         args.bootstrap = args.lit = True
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit)
+        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails)
         server.brotli = args.brotli
         server.sent_brotli = False
         worker = threading.Thread(target=server.serve_forever, daemon=True)

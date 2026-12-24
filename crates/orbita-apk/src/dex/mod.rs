@@ -1,12 +1,21 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
 mod code;
+mod intents;
+pub(crate) use intents::Navigation;
+mod preferences;
+pub(crate) use preferences::Access;
 mod read;
 
 use super::{Error, Result};
 use alloc::{string::String, vec::Vec};
 
 const CONTEXT: &str = "Landroid/content/Context;";
+const LIST_ACTIVITY: &str = "Landroid/app/ListActivity;";
+const LIST_VIEW: &str = "Landroid/widget/ListView;";
+const ADAPTER: &str = "Landroid/widget/ArrayAdapter;";
+const STRING_ARRAY: &str = "[Ljava/lang/String;";
+const LIST_HANDLER: &str = "(Landroid/widget/ListView;Landroid/view/View;IJ)V";
 const ACTIVITY: &str = "Landroid/app/Activity;";
 const VIEW: &str = "Landroid/view/View;";
 const TEXT: &str = "Landroid/widget/TextView;";
@@ -26,6 +35,7 @@ const LISTENER: &str = "Landroid/view/View$OnClickListener;";
 const STRING: &str = "Ljava/lang/String;";
 const BUNDLE: &str = "(Landroid/os/Bundle;)V";
 const ONE_VIEW: &str = "(Landroid/view/View;)V";
+pub(super) const ANDROID_LIST: u32 = 0x0102_000a;
 pub(super) const MAX_REGISTERS: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,10 +50,11 @@ pub(super) enum Node {
     Column,
     Row,
     Scroll,
+    List,
 }
 impl Node {
     pub(super) fn container(self) -> bool {
-        matches!(self, Self::Column | Self::Row | Self::Scroll)
+        matches!(self, Self::Column | Self::Row | Self::Scroll | Self::List)
     }
     pub(super) fn checkable(self) -> bool {
         matches!(self, Self::CheckBox | Self::Switch)
@@ -58,6 +69,7 @@ impl Node {
             COMPOUND => Ok(Self::Compound),
             LAYOUT => Ok(Self::Column),
             SCROLL => Ok(Self::Scroll),
+            LIST_VIEW => Ok(Self::List),
             _ => Err(Error::Framework),
         }
     }
@@ -67,6 +79,8 @@ impl Node {
 pub(super) enum Field {
     Static(i32),
     Label(&'static str),
+    Strings(Option<u8>),
+    Preferences,
     Int,
     View,
     String,
@@ -75,10 +89,15 @@ pub(super) enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Local(usize),
+    Initializer,
+    Preferences(Access),
+    Navigate(Navigation),
     Construct(Node),
     ObjectInit,
     BaseInit,
     FilledArray,
+    AdapterInit,
+    SetAdapter,
     Format,
     Integer,
     ApplicationContext,
@@ -137,6 +156,11 @@ pub(super) enum Op {
     Const(u8, i32),
     Label(u8, u16),
     Platform(u8, &'static str),
+    NewAdapter(u8),
+    NewIntent(u8),
+    Class(u8, usize),
+    GetObject(u8, u8, u8),
+    StaticArray(u8, u8),
     NewArray(u8, u8),
     PutObject(u8, u8, u8),
     ClipboardCast(u8),
@@ -186,11 +210,22 @@ pub(super) struct Program {
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
+    pub entry: usize,
+    pub screens: alloc::collections::BTreeMap<usize, Screen>,
+    pub arrays: Vec<Vec<u16>>,
+    pub persistent: bool,
+}
+
+/// All handlers belong to exactly one validated Activity definition.
+#[derive(Clone, Copy)]
+pub(super) struct Screen {
     pub init: usize,
     pub create: usize,
     pub click: Option<usize>,
     pub change: Option<usize>,
     pub long_click: Option<usize>,
+    pub list_click: Option<usize>,
+    pub list_activity: bool,
 }
 
 struct Ref {
@@ -215,8 +250,32 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if let Some(op) = intents::resolve(owner, own, name, &p.descriptor) {
+            return Ok(Self {
+                call: Navigate(op),
+                argc: p.count + 1,
+                is_static: false,
+                returns: !p.descriptor.ends_with(")V"),
+            });
+        }
+        if let Some(access) = preferences::resolve(owner, own, name, &p.descriptor) {
+            return Ok(Self {
+                call: Preferences(access),
+                argc: p.count + 1,
+                is_static: false,
+                returns: access != Access::Apply,
+            });
+        }
         let (call, is_static) = match (owner, name, p.descriptor.as_str()) {
-            (ACTIVITY, "<init>", "()V") => (BaseInit, false),
+            (ADAPTER, "<init>", "(Landroid/content/Context;I[Ljava/lang/Object;)V") => {
+                (AdapterInit, false)
+            }
+            (_, "setListAdapter", "(Landroid/widget/ListAdapter;)V")
+                if own || owner == LIST_ACTIVITY =>
+            {
+                (SetAdapter, false)
+            }
+            (ACTIVITY | LIST_ACTIVITY, "<init>", "()V") => (BaseInit, false),
             ("Ljava/lang/Object;", "<init>", "()V") => (ObjectInit, false),
             ("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;") => (Integer, true),
             (_, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;")
@@ -268,7 +327,7 @@ impl Target {
                 "setOnLongClickListener",
                 "(Landroid/view/View$OnLongClickListener;)V",
             ) => (SetLongListener, false),
-            (ACTIVITY, "onCreate", BUNDLE) => (BaseCreate, false),
+            (ACTIVITY | LIST_ACTIVITY, "onCreate", BUNDLE) => (BaseCreate, false),
             (
                 TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | LAYOUT,
                 "<init>",

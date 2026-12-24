@@ -23,6 +23,8 @@ EXAMPLES = {
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
+    "jot": ("Jot", "JotActivity"),
+    "transit": ("Transit", "TransitActivity"),
 }
 
 
@@ -39,6 +41,8 @@ def build(tools, output, verify_only=False, example="counter"):
         link = [tools / "aapt2", "link", "-o", app, "--manifest", source / "AndroidManifest.xml",
                 "-I", tools / "android.jar"]
         classes = [source / f"{name}.java"]
+        if example == "jot":
+            classes.append(source / "PreviewActivity.java")
         if (source / "res").is_dir():
             bundle = root / "compiled.zip"
             run(tools / "aapt2", "compile", "--dir", source / "res", "-o", bundle)
@@ -47,10 +51,10 @@ def build(tools, output, verify_only=False, example="counter"):
         run(*link)
         compiler = (shutil.which("javac"),) if shutil.which("javac") else (
             "java", "-m", "jdk.compiler/com.sun.tools.javac.Main")
-        run(*compiler, "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
+        run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example == "basket"
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot"}
                        else [classes_dir / f"{name}.class"])
         run("java", "-Xmx240m", "-cp", tools / "r8.jar", "com.android.tools.r8.D8",
             "--min-api", "26", "--lib", tools / "android.jar", "--output", root,
@@ -75,6 +79,10 @@ if __name__ == "__main__":
                          help="compile Words with Android EditText")
     samples.add_argument("--basket", action="store_const", dest="example", const="basket",
                          help="compile Basket with helper classes, a scrolling list and long press")
+    samples.add_argument("--transit", action="store_const", dest="example", const="transit",
+                         help="compile Transit with ListActivity and ArrayAdapter")
+    samples.add_argument("--jot", action="store_const", dest="example", const="jot",
+                         help="compile Jot with explicit intents and a second private Activity")
     parser.set_defaults(example="counter")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--verify-only", action="store_true", help="verify an existing --out APK")

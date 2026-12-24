@@ -361,7 +361,7 @@ impl Tab {
         cx.ui.anims.mark_active();
     }
 
-    fn save_notice(&mut self, cx: &mut AppCx) {
+    pub(super) fn save_notice(&mut self, cx: &mut AppCx) {
         let l = self.language;
         let result = self.save(cx.sys);
         cx.notify(match result {
@@ -408,6 +408,13 @@ impl Tab {
             let (spinner, label) = r.split_top(48.);
             self.symbol(ui, spinner.center_box(32., 32.));
             ui.p.text_in(label, &text::BODY_MD, &msg, t.ink_muted, 0.5);
+            return;
+        }
+        if matches!(self.problem, Some(Problem::Binary))
+            && let Some(source) = &self.source
+            && let super::Media::Android(state) = source.kind
+        {
+            self.apk_card(cx, pane, scope, state, source.bytes.len());
             return;
         }
         if let Some(error) = &self.problem {
@@ -507,6 +514,12 @@ impl Tab {
                 return;
             }
         }
+        self.resources.sync_backgrounds(
+            cx.sys,
+            &mut self.document,
+            &self.history[self.current],
+            self.prefs,
+        );
         let changed = self.layout.changed(width, self.prefs.zoom);
         if self
             .layout

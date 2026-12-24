@@ -11,7 +11,9 @@ pub(crate) struct Design {
     pub(super) home: Order<6>,
     pub(super) library: Order<4>,
     preferences: Order<8>,
-    media: Order<6>,
+    media: Order<7>,
+    pub(super) download: Order<2>,
+    pub(super) download_width: f32,
     pub(super) settings_height: f32,
     pub(in crate::apps) media_height: f32,
     pub(super) media_radius: f32,
@@ -88,6 +90,16 @@ impl Design {
             )?,
             preferences: doc.optional_nav("browser-preferences", sdk::BROWSER_PREFERENCES)?,
             media: doc.optional_nav("browser-media", sdk::BROWSER_MEDIA)?,
+            download: doc.nav_or_default(
+                "browser-download",
+                sdk::BROWSER_DOWNLOAD,
+                &sdk::BROWSER_DOWNLOAD,
+            )?,
+            download_width: if s.has("--download-width") {
+                s.px("--download-width", 300, 548)?
+            } else {
+                392.
+            },
             settings_height: if s.has("--settings-height") {
                 s.px("--settings-height", 52, 80)?
             } else {
@@ -213,7 +225,9 @@ mod tests {
         );
         let old = Design::parse(&h, &old_style).unwrap();
         assert!(old.media().eq(0..5) && old.preferences().eq(0..8));
-        let prior = HTML.replace("<button data-action=\"quality\"></button>", "");
+        let prior = HTML
+            .replace("<button data-action=\"captions\"></button>", "")
+            .replace("<button data-action=\"quality\"></button>", "");
         assert!(
             Design::parse(&prior, CSS)
                 .unwrap()
@@ -224,7 +238,7 @@ mod tests {
             Design::parse(HTML, CSS)
                 .unwrap()
                 .media()
-                .eq([0, 1, 2, 5, 4, 3])
+                .eq([0, 1, 2, 6, 5, 4, 3])
         );
         assert_eq!(old.favorites, 0);
         assert_eq!(old.suggestions, 0);

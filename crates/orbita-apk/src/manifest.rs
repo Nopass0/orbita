@@ -12,8 +12,23 @@ struct Context {
     application: bool,
     disabled: bool,
     activity: Option<String>,
+    activity_label: Option<String>,
+    activity_label_id: Option<u32>,
     main: bool,
     launcher: bool,
+}
+
+fn qualified(id: &str, name: &str) -> Result<String> {
+    if !visible(name, 192) || name.contains(['/', ';', '[']) {
+        return Err(Bad);
+    }
+    Ok(if name.starts_with('.') {
+        format!("{id}{name}")
+    } else if !name.contains('.') {
+        format!("{id}.{name}")
+    } else {
+        String::from(name)
+    })
 }
 
 impl Visitor for Context {
@@ -65,21 +80,54 @@ impl Visitor for Context {
                 );
                 info.custom_application = attrs.0.contains_key("name")
                     && attrs.text("name") != Some("android.app.Application");
+                if info.custom_application {
+                    let name = qualified(&info.id, attrs.text("name").ok_or(Bad)?)?;
+                    info.components.push(("Application", name));
+                }
             }
             (_, _, "application") => return Err(Bad),
+            (2, "application", "activity-alias" | "service" | "provider" | "receiver") => {
+                if info.components.len() >= 256 {
+                    return Err(Error::Limit);
+                }
+                let kind = match tag {
+                    "service" => "Service",
+                    "provider" => "Provider",
+                    "receiver" => "Receiver",
+                    _ => "Activity alias",
+                };
+                let name = qualified(&info.id, attrs.text("name").ok_or(Bad)?)?;
+                info.components.push((kind, name));
+            }
             (2, "application", "activity") => {
                 self.activity = None;
-                if self.disabled || !attrs.yes("enabled") || !attrs.yes("exported") {
+                self.activity_label = None;
+                self.activity_label_id = None;
+                if self.disabled || !attrs.yes("enabled") {
                     return Ok(());
                 }
-                let name = attrs.text("name").filter(|n| visible(n, 192)).ok_or(Bad)?;
-                self.activity = Some(if name.starts_with('.') {
-                    format!("{}{name}", info.id)
-                } else if !name.contains('.') {
-                    format!("{}.{name}", info.id)
-                } else {
-                    String::from(name)
-                });
+                let class = qualified(&info.id, attrs.text("name").ok_or(Bad)?)?;
+                if info.activities.len() >= 256 {
+                    return Err(Error::Limit);
+                }
+                if info.activities.contains(&class) {
+                    return Err(Bad);
+                }
+                info.activities.push(class.clone());
+                if !attrs.yes("exported") {
+                    return Ok(());
+                }
+                if self.label.is_none() && info.label == info.id {
+                    if let Some(Value::Reference(id)) = attrs.0.get("label") {
+                        self.activity_label_id = Some(*id);
+                    } else {
+                        self.activity_label = attrs
+                            .text("label")
+                            .filter(|s| visible(s, 96))
+                            .map(String::from);
+                    }
+                }
+                self.activity = Some(class);
             }
             (3, "activity", "intent-filter") => {
                 self.main = false;
@@ -104,6 +152,14 @@ impl Visitor for Context {
             && self.info.launcher.is_none()
         {
             self.info.launcher = self.activity.clone();
+            if self.info.launcher.is_some() {
+                if let Some(id) = self.activity_label_id {
+                    self.label = Some(id);
+                }
+                if let Some(label) = self.activity_label.take() {
+                    self.info.label = label;
+                }
+            }
         }
         if depth == 2 && tag == "activity" {
             self.activity = None

@@ -124,3 +124,31 @@ python3 -B scripts/qemu-apk-release.py --download --verify-only \
 `release.ppm` и `long-press.ppm`. Проверка одного приложения не измеряет
 совместимость с остальными Android-приложениями. Ограничения Telegram
 разобраны [отдельно](telegram-android.md).
+
+## Загрузка готового приложения из браузера
+
+Дополнительный [тест](../scripts/qemu-apk-web.py) поднимает локальный
+HTTP-сервер на `127.0.0.1` и раздаёт только заранее проверенный файл.
+Скачивание на хосте по умолчанию отключено. На первой загрузке
+браузер открывает `http://10.0.2.2:<port>/hello.apk`, а пользователь
+подтверждает сохранение и установку в новый временный профиль.
+Нажатия «Открыть» на этом этапе нет. Второй запуск использует тот же
+том без сетевого устройства. Перед открытием приложения тест проверяет
+исходные и установленные байты повторно.
+
+```sh
+python3 -B scripts/qemu-apk-web.py --release --apk "$APK" --apksig "$SDK/apksig.jar" \
+  --arm --cpus 2 --image "$ARM_IMAGE" --out target/hello-web-arm
+python3 -B scripts/qemu-apk-web.py --release --apk "$APK" --apksig "$SDK/apksig.jar" \
+  --efi "$PHONE_EFI" --out target/hello-web-phone
+```
+
+На ARM64, два Cortex-A72 и 384 МиБ ОЗУ, получены
+`APK_RELEASE_SIGNATURE_V1_V2_PASS` и `ARM64_APK_WEB_RELEASE_PASS`.
+Сверены 120 512 байт, четыре строки после `onCreate`, отсутствие реакции
+на короткое нажатие, появление и исчезновение сообщения после удержания.
+Это вторая проверка того же выпуска 1.1.0. Счётчик различных сторонних
+APK остаётся прежним. Хостовый ApkVerifier не добавляет в гостевую
+систему доверенного издателя.
+
+![Hello World Self-Aware после холодного запуска без сети](media/orbita-dec24-63-apk-web-release.webp)

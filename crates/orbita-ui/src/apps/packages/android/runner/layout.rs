@@ -11,6 +11,7 @@ pub(super) struct Metrics {
     button: f32,
     input: f32,
     toggle: f32,
+    list: f32,
     leading: f32,
 }
 
@@ -32,6 +33,7 @@ impl Metrics {
             key: shrink(s.key_height, s.compact_height),
             button: shrink(s.button, s.compact_height),
             input: shrink(s.edit_height, s.compact_height),
+            list: s.list_row_height,
             toggle: shrink(s.control, s.compact_height),
             leading: shrink(10., s.compact_gap * 0.5),
         }
@@ -59,6 +61,7 @@ impl Metrics {
                     match view.kind {
                         Widget::Text => (text_height(view) + self.leading)
                             .max(if view.long_press { 44. } else { 0. }),
+                        Widget::ListRow => self.list,
                         Widget::Edit => self.input,
                         Widget::CheckBox | Widget::Switch => self.toggle,
                         Widget::Button => {
@@ -69,6 +72,27 @@ impl Metrics {
                 base + f32::from(view.padding[1] + view.padding[3])
             })
             .fold(0., f32::max)
+    }
+
+    // An Android ListView below a single TextView has its own viewport.
+    // Keep the header above the scrolling hit clip. Fall back to whole-page
+    // scrolling if the window cannot fit two rows below it.
+    pub(super) fn header(&self, app: &Activity, available: f32) -> f32 {
+        let [title, first, ..] = app.views() else {
+            return 0.;
+        };
+        if title.kind != Widget::Text || first.kind != Widget::ListRow {
+            return 0.;
+        }
+        let area = self.inset
+            + f32::from(app.insets()[1])
+            + self.row(core::slice::from_ref(title))
+            + self.gap;
+        if available - area >= 2. * self.list {
+            area
+        } else {
+            0.
+        }
     }
 
     fn total(&self, app: &Activity) -> f32 {
@@ -100,6 +124,24 @@ mod tests {
         assert_eq!(target, 0.);
         reveal(&mut target, 302., 44., 28.);
         assert_eq!(target, 302.);
+    }
+
+    #[test]
+    fn android_list_header_stays_visible_only_when_two_rows_fit_below_it() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        let sample = include_bytes!("../../../../../../orbita-apk/tests/transit/Transit.apk");
+        let app = Package::inspect(sample.to_vec()).unwrap().launch().unwrap();
+        for size in [92., 360., 810.] {
+            let (plan, height) = Metrics::fit(design, &app, size);
+            assert!(height > size);
+            assert_eq!(plan.row(&app.views()[1..2]), 50.);
+            let header = plan.header(&app, size);
+            if size < 100. {
+                assert_eq!(header, 0.);
+            } else {
+                assert!(header >= 30. && header < 65.);
+            }
+        }
     }
 
     #[test]

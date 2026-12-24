@@ -30,6 +30,9 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
             }else if(tag==="video" || tag==="audio"){
                 Object.setPrototypeOf(el,tag==="audio"?HTMLAudioElement.prototype:HTMLVideoElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
+            }else if(tag==="track"){
+                Object.setPrototypeOf(el,HTMLTrackElement.prototype);
+                el.namespaceURI="http://www.w3.org/1999/xhtml";
             }else if(tag==="img"){
                 Object.setPrototypeOf(el,HTMLImageElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
@@ -102,7 +105,7 @@ function input([type,key,value,checked,x,y,submitter]) {
     try { prevented=!el.dispatchEvent(event); }
     finally { mediaGesture=false; }
 }
-function cycle(stamp,view,rects,event,reply,media,hidden,storage) {
+function cycle(stamp,view,rects,event,reply,media,hidden,storage,source) {
     now=stamp;
     if (storage) hydrateStorage(storage,true);
     if (typeof hidden==="boolean" && hidden!==doc.hidden) {
@@ -112,6 +115,7 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage) {
     }
     if (view) resize(view,rects);
     if (media) for(const state of media) receiveMedia(state);
+    if (source) sourceReply(source);
     if (event) input(event);
     if (reply) receive(reply);
     if(!hidden) runTimers();
@@ -148,7 +152,9 @@ function flush() {
     const packet=[rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors];
     const scroll=wantsScroll(), watch=scroll || layoutJobs.size>0;
     const media=mediaPacket();
-    if (storeChanges.length) packet.push([watch,nextScroll,media,scroll,storeChanges]);
+    const source=sourcePacket(packet,media);
+    if (source) packet.push([watch,nextScroll,media,scroll,storeChanges,source]);
+    else if (storeChanges.length) packet.push([watch,nextScroll,media,scroll,storeChanges]);
     else if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
     else if (watch || nextScroll!==null) packet.push([watch,nextScroll]);
     const message=stringify(packet);
@@ -168,6 +174,7 @@ function dispatch([action,...args]) {
         case 1: doc.currentScript=handles.get(args[0])||null; return;
         case 2: return ready();
         case 3: return cycle(...args);
+        case 4: return receiveCaption(...args);
         default: throw TypeError("Unknown document message");
     }
 }
