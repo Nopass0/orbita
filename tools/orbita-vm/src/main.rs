@@ -1,11 +1,13 @@
 //! Host planner, bounded image, and explicit QEMU reference launcher.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod kvm_probe;
 mod reference;
 
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--smoke]";
+const USAGE: &str = "orbita-vm probe [kvm]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--smoke]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -65,6 +67,7 @@ fn run_text(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
+        [cmd, backend] if cmd == "probe" && backend == "kvm" => probe_kvm(),
         [cmd, backend, cpus, ram, disk] if cmd == "plan" => {
             let b = match backend.as_str() {
                 "kvm" => CpuBackend::Kvm,
@@ -99,6 +102,18 @@ fn run_text(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+/// Explicitly query Linux x86-64 KVM, distinct from the default hint scan.
+fn probe_kvm() -> Result<(), String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        kvm_probe::run()
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    {
+        Err("KVM probe is available only on Linux x86-64".into())
     }
 }
 
