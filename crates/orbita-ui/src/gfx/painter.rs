@@ -732,6 +732,31 @@ impl Painter {
         self.frame.instances.push(inst);
     }
 
+    /// Keep the specular energy of a small icon spread over a soft shoulder.
+    /// All controls, sheets and the dock underneath keep their own response.
+    /// The same parameters reach the software renderer and the GPU.
+    pub(crate) fn icon_lens(
+        &mut self, rect: Rect, radius: f32, colors: [Color; 2], amount: f32, clear: f32,
+    ) {
+        let start = self.frame.instances.len();
+        self.lens(rect, radius, colors, amount);
+        if amount <= 0.002 || rect.w.min(rect.h) < 20. {
+            return;
+        }
+        let Some(tile) = self.frame.instances.get_mut(start) else { return };
+        let side = tile.rect[2].min(tile.rect[3]);
+        let t = ((side - 20.) / 62.).clamp(0., 1.);
+        let detail = t * t * (3. - 2. * t);
+        let clear = clear.clamp(0., 1.);
+        // A one-pixel white arc dominates the symbol when the icon is viewed
+        // at 24–48 px. Retain the highlight direction and corner caustic but
+        // lower the peak, soften the inner return and narrow the ray offset.
+        tile.grad1[0] *= 0.26 + 0.27 * detail + 0.105 * clear;
+        tile.params[1] *= 0.66 + 0.13 * detail;
+        tile.params[2] *= 0.80 + 0.12 * detail + 0.08 * clear;
+        tile.extra[2] *= 0.54 + 0.22 * detail + 0.24 * clear;
+    }
+
     /// Стеклянная поверхность целиком: тени, размытие, заливка, шум, контур
     /// и световая кромка — в порядке, как их складывает браузер.
     pub fn glass(&mut self, r: Rect, radii: impl Into<Radii>, style: &GlassStyle, shadows: &[Shadow]) {
@@ -1048,6 +1073,37 @@ fn card_inside_rounded_clip(card: Rect, clip: Rect, radius: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_lens_uses_resolution_to_soften_peaks_without_extra_captures() {
+        let mut p = Painter::new();
+        p.begin_frame(480, 300, 1., Color::WHITE);
+        let colors = [Color::rgb_hex(0x31415e), Color::rgb_hex(0x171b22)];
+        let dock = Rect::new(10., 10., 46., 46.);
+        let large = Rect::new(80., 12., 84., 84.);
+        p.reflection = 0.94;
+        p.lens(dock, 10., colors, 0.86);
+        p.icon_lens(dock, 10., colors, 0.86, 0.);
+        p.icon_lens(dock, 10., colors, 0.86, 1.);
+        p.icon_lens(large, 18., colors, 0.86, 0.);
+        p.lens(dock, 10., colors, 0.86);
+        let f = p.end_frame();
+        assert_eq!(f.batches.iter().filter(|b| b.capture != 0).count(), 1);
+        let [base, tile, clear, large, after] = &f.instances[..] else { panic!() };
+        assert_eq!(base.grad1, after.grad1);
+        assert_eq!(base.params, after.params);
+        assert_eq!(base.color1, tile.color1);
+        assert_eq!(base.color2, tile.color2);
+        assert_eq!(base.radii, tile.radii);
+        let peak = |i: &Instance| i.params[2] * i.grad1[0];
+        assert!(peak(tile) > 0. && peak(tile) < peak(clear));
+        assert!(peak(tile) < peak(large) && peak(large) < peak(base));
+        assert!(tile.params[1] < base.params[1]);
+        p.begin_frame(480, 300, 2., Color::BLACK);
+        p.reflection = 0.;
+        p.icon_lens(dock, 10., colors, 1., 1.);
+        assert_eq!(p.end_frame().instances[0].grad1[0], 0.);
+    }
 
     #[test]
     fn foreground_lenses_share_one_fresh_capture_and_empty_layers_cost_nothing() {

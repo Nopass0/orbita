@@ -44,6 +44,22 @@ fn colors(mode: ThemeMode, close: bool, response: Resp) -> (Color, Color) {
     (Color::rgb_hex(bg), Color::rgb_hex(fg))
 }
 
+/// Visual feedback has separate tracks for approach and pressure. The
+/// caller always hit-tests the original rectangle and handles clicks now,
+/// including when a transition is reversed, disabled or still in progress.
+pub(super) struct Motion {
+    pub hover: f32,
+    pub press: f32,
+}
+
+pub(super) fn motion(ui: &mut Ui, key: Id, resp: Resp, selected: bool, duration: f32) -> Motion {
+    let on = selected || resp.hovered || resp.down;
+    let hover = ui.anim(id2(key, 0x40), if on { 1. } else { 0. }, duration, Ease::Out);
+    let contact = if resp.down { (duration * 0.5).min(0.08) } else { duration };
+    let press = ui.anim(id2(key, 0x41), if resp.down { 1. } else { 0. }, contact, Ease::Out);
+    Motion { hover, press }
+}
+
 /// Draws and tracks a minimize, maximize/restore, or close button.
 ///
 /// `ui: &mut Ui` supplies the active theme and input layer; `id: Id` and
@@ -55,15 +71,18 @@ pub(super) fn button(ui: &mut Ui, style: super::design::ControlStyle, id: Id, bo
     let close = glyph == Icon::IClose;
     let (base, ink) = colors(ui.theme.mode, close, Resp { hovered: true, down: false, ..response });
     let (pressed, _) = colors(ui.theme.mode, close, Resp { down: true, ..response });
-    let hover = ui.anim(id2(id, 0x40), if response.hovered || response.down { 1. } else { 0. },
-        style.duration, Ease::Soft);
-    let press = ui.anim(id2(id, 0x41), if response.down { 1. } else { 0. }, style.duration, Ease::Out);
+    let Motion { hover, press } = motion(ui, id, response, false, style.duration);
     let inset = (style.pressed - style.padding) * press;
+    let fill = base.mix(pressed, press);
     if hover > 0.001 {
-        ui.p.rect(bounds.inset(style.padding + inset), style.radius, Paint::Solid(base.mix(pressed, press).fade(hover)));
+        ui.p.rect(bounds.inset(style.padding + inset), style.radius, Paint::Solid(fill.fade(hover)));
     }
-    let glyph_size = 16. - inset;
-    ui.icon(glyph, bounds.center_box(glyph_size, glyph_size), ui.theme.ink_muted.mix(ink, hover));
+    let glyph_size = 16. + hover - inset;
+    let mut ink = ui.theme.ink_muted.mix(ink, hover);
+    if close && hover > 0. && hover < 1. && ui.theme.mode == ThemeMode::Light {
+        ink = crate::tokens::on_surface(ink, ui.theme.surface_base.mix(fill, hover));
+    }
+    ui.icon(glyph, bounds.center_box(glyph_size, glyph_size), ink);
     response
 }
 
@@ -80,10 +99,14 @@ pub(super) fn group(ui: &mut Ui, style: super::design::ControlStyle, base: Id, a
         };
         let resp = if dots {
             let resp = ui.interact(key,r);
-            let k = ui.hover_t(key, resp.hovered || resp.down);
-            let side = if resp.down { 12. } else { 14. + k * 2. };
-            ui.p.rect(r.center_box(side,side),side * 0.5,Paint::Solid(Color::rgb_hex(color)));
-            if k > 0.001 { ui.icon(symbol, r.center_box(11.,11.),Color::BLACK.fade(0.74*k)); }
+            let Motion { hover, press } = motion(ui, key, resp, false, style.duration);
+            let side = 14. + hover * 2. - press * 4.;
+            let fill = Color::rgb_hex(color).mix(Color::BLACK, press * 0.12);
+            ui.p.rect(r.center_box(side, side), side * 0.5, Paint::Solid(fill));
+            if hover > 0.001 {
+                let glyph = 11. - press;
+                ui.icon(symbol, r.center_box(glyph, glyph), Color::BLACK.fade(0.74 * hover));
+            }
             resp
         } else {
             button(ui,style,key,r,symbol)
@@ -160,3 +183,6 @@ mod tests {
         assert!(desktop.windows.iter().all(|w| w.closing));
     }
 }
+
+#[cfg(test)]
+mod placement;

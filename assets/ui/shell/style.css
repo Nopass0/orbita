@@ -1,4 +1,5 @@
 #panel { display: flex; height: 40px; }
+#panel button { transition-duration: 135ms; }
 #panel menu { padding: 10px; min-width: 264px; }
 #panel .activity { display: flex; }
 #panel .volume { display: flex; }

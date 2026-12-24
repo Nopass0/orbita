@@ -202,6 +202,7 @@ pub(super) struct ShellDesign {
     pub drag_gap: f32,
     pub panel: bool,
     pub panel_height: f32,
+    pub panel_duration: f32,
     pub panel_surface: PanelSurface,
     pub title_height: f32,
     pub fullscreen_height: f32,
@@ -434,6 +435,7 @@ impl ShellDesign {
             drag_stack: display(take("#drag .stack", "display").unwrap_or("none"))?,
             drag_gap: px(take("#drag .stack", "gap").unwrap_or("3px"), 0, 6)?,
             panel_height: px(take("#panel", "height")?, 34, 64)?,
+            panel_duration: duration(take("#panel button", "transition-duration").unwrap_or("140ms"))?,
             panel_surface: match take("#panel:fullscreen", "background").unwrap_or("var(--surface-base)") {
                 "var(--surface-base)" => PanelSurface::Base,
                 "var(--surface-raised)" => PanelSurface::Raised,

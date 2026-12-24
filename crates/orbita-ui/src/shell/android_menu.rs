@@ -223,9 +223,9 @@ impl Desktop {
         }
     }
 
-    pub(super) fn draw_menu_icon(&mut self, item: usize, r: Rect) {
+    pub(super) fn draw_menu_icon(&mut self, item: usize, r: Rect, rest: f32) {
         if let Some(native) = chrome::LAUNCH.get(item) {
-            chrome::launch_icon(self, native, r);
+            chrome::launch_icon(self, native, r, rest);
         } else if let Some(entry) = self.android_menu.slot(item).and_then(|s| s.tile.as_ref()) {
             artwork(
                 &mut self.ui,

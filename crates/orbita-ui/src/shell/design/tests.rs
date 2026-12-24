@@ -91,12 +91,17 @@ fn stock_resources_match_registered_actions_and_window_sizes() {
 fn shell_motion_customizes_controls_and_accepts_old_sheets() {
     let d = ShellDesign::bundled();
     assert_eq!((d.window_open, d.window_transition), (0.3, 0.22));
+    assert_eq!(d.panel_duration, 0.135);
+    let no_motion = STYLE.replace("135ms", "0ms");
+    assert_eq!(ShellDesign::parse(LAYOUT, &no_motion).unwrap().panel_duration, 0.);
     assert_eq!((d.indicator, d.active_indicator), (4., 14.));
     assert_eq!((d.controls.padding, d.controls.pressed), (2., 4.));
     let instant = STYLE.replace("300ms", "0ms");
     assert_eq!(ShellDesign::parse(LAYOUT, &instant).unwrap().window_open, 0.);
     for invalid in [
         STYLE.replace("300ms", "1001ms"),
+        STYLE.replace("135ms", "1001ms"),
+        format!("{STYLE}\n#panel button {{ transition-duration: 40ms; }}"),
         STYLE.replace("165ms", "1s"),
         STYLE.replace("padding: 4px", "padding: 1px"),
         STYLE.replace("width: 14px", "width: 3px"),
@@ -106,12 +111,13 @@ fn shell_motion_customizes_controls_and_accepts_old_sheets() {
         assert!(ShellDesign::parse(LAYOUT, &invalid).is_none());
     }
     let legacy = STYLE.lines().filter(|line| !line.contains(".indicator")
-            && !line.contains("button:hover") && !line.contains("header button"))
+            && !line.contains("button:hover") && !line.contains("header button") && !line.contains("#panel button"))
         .collect::<String>()
         .replace(" transition-duration: 165ms;", "")
         .replace(" animation-duration: 300ms; transition-duration: 220ms;", "");
     let d = ShellDesign::parse(LAYOUT, &legacy).unwrap();
     assert_eq!((d.window_open, d.window_transition), (0.42, 0.24));
+    assert_eq!(d.panel_duration, 0.140);
     assert_eq!((d.indicator, d.active_indicator), (4., 4.));
     assert_eq!((d.controls.padding, d.controls.pressed), (1., 1.));
 }

@@ -230,7 +230,7 @@ impl Desktop {
                 }
                 let tile = Rect::new(shown.x + 9., shown.y + 9., 48., 48.);
                 let face = crate::apps::icon_pack::pressed(&mut self.ui, key, tile, resp.down);
-                self.draw_menu_icon(item, face);
+                self.draw_menu_icon(item, face, tile.w);
                 let label = self.ui.p.ellipsize(&text::TITLE_MD,
                     self.android_menu.title(item, lang, &locale), (row.w - 108.).max(0.));
                 self.ui.p.text_in(Rect::new(shown.x+71., shown.y, (row.w-108.).max(0.), shown.h),

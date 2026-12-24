@@ -2,9 +2,7 @@
 use super::{AppKind, Ui};
 use crate::{
     Rect,
-    gfx::{
-        bitmap::{BitmapWallpaper, crc32},
-    },
+    gfx::bitmap::{BitmapWallpaper, IconFilter, crc32},
     icons::Icon,
     system::{SystemPort, parent_path},
 };
@@ -19,6 +17,7 @@ pub(crate) type Tile = (usize, Arc<BitmapWallpaper>);
 #[derive(Default)]
 pub(crate) struct Icons {
     overrides: Vec<(Target, Tile)>,
+    filter: IconFilter,
     stock: Vec<Option<Tile>>,
     dark: Vec<Option<Tile>>,
     etched: Vec<Option<Tile>>,
@@ -177,11 +176,16 @@ pub(crate) fn sample(ui: &mut Ui, mode: u8, r: Rect) -> bool {
         return true;
     }
     if mode != 0 { prepare_etched(&mut ui.app_icons); }
-    surface(ui,"browser",r,Some(mode))
+    surface(ui, "browser", r, Some(mode), None)
 }
 
 pub(crate) fn stock(ui: &mut Ui, name: &str, r: Rect) -> bool {
-    surface(ui,name,r,None)
+    surface(ui, name, r, None, None)
+}
+
+/// Draw an alternate named shortcut, using the unpressed size for filtering.
+pub(crate) fn shortcut(ui: &mut Ui, name: &str, r: Rect, rest: f32) -> bool {
+    surface(ui, name, r, None, Some(rest))
 }
 
 /// A short contact compresses a tile. Release returns it to the very same
@@ -205,20 +209,39 @@ pub(crate) fn pressed(ui: &mut Ui, key: u64, tile: Rect, held: bool) -> Rect {
     tile.inset(side * 0.042 * pressure).translate(offset)
 }
 
-fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
+// Round the extent once in physical pixels, then center it. Rounding the
+// four edges independently made a square become e.g. 58 x 59 during hover.
+fn align(p: &crate::gfx::Painter, r: Rect) -> Rect {
+    let dev = p.map_rect(r);
+    if dev.w < 1. || dev.h < 1. {
+        return r;
+    }
+    let w = crate::math::round(dev.w);
+    let h = crate::math::round(dev.h);
+    let dx = crate::math::round(dev.x + (dev.w - w) * 0.5) - dev.x;
+    let dy = crate::math::round(dev.y + (dev.h - h) * 0.5) - dev.y;
+    let inverse = r.w / dev.w;
+    Rect::new(r.x + dx * inverse, r.y + dy * inverse, w * inverse, h * inverse)
+}
+
+fn surface(
+    ui: &mut Ui, name: &str, r: Rect, material: Option<u8>, sampling_width: Option<f32>,
+) -> bool {
     let Some(index) = TILES.iter().position(|(k, ..)| *k == name) else {
         return false;
     };
-    let icons = &ui.app_icons;
+    let screen = ui.screen();
+    let icons = &mut ui.app_icons;
     let Some(Some(day)) = icons.stock.get(index) else {
         return false;
     };
     let night = icons.dark.get(index).and_then(Option::as_ref).unwrap_or(day);
-    let r = r.snap();
+    let r = align(&ui.p, r);
+    let side = ui.p.map_rect(Rect { w: sampling_width.unwrap_or(r.w), ..r }).w;
     let radius = r.w * icons.radius.unwrap_or(0.24);
     let [a, b, c, d] = colors::field(name).map(crate::Color::rgb_hex);
     let k = icons.night;
-    let depth = if r.w >= 20. { icons.depth } else { 0. };
+    let depth = icons.depth * crate::math::smoothstep(20., 30., r.w);
     let etched = icons.etched.get(index).and_then(Option::as_ref);
     let tint = material.map_or(icons.tint, |v| if v == 1 { 1. } else { 0. });
     let clear = if etched.is_some() {
@@ -232,10 +255,10 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
     let mut pool = pool;
     let average = if clear > 0. && depth > 0. {
         ui.p.frame().bitmap_background.as_ref().map_or(226. - k * 156., |bitmap| {
-            let light = f32::from(bitmap.label_luma(ui.screen(), r).0);
+            let light = f32::from(bitmap.label_luma(screen, r).0);
             // Pass the local hue through the shade on bright wallpaper.
             // This keeps light blue or green fields from going flat grey.
-            let sample = bitmap.cover_color(ui.screen(), r.center());
+            let sample = bitmap.cover_color(screen, r.center());
             pool = pool.mix(sample.mix(crate::Color::BLACK, 0.63), (light / 470.) * (1. - k * 0.61));
             light
         })
@@ -248,12 +271,15 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
     let bottom = pool.with_alpha(foot).mix(accent_bottom, tint);
     let top = first.mix(top, clear);
     let bottom = last.mix(bottom, clear);
-    ui.p.lens(r, radius, [top, bottom], depth);
-    if depth > 0.002 && r.w >= 38. {
+    ui.p.icon_lens(r, radius, [top, bottom], depth, clear);
+    // A small tile moves through 38 px while the dock magnifies. Fade its
+    // outside shadow in gradually instead of switching it on in one frame.
+    let shadow = depth * crate::math::smoothstep(30., 46., r.w);
+    if shadow > 0.002 {
         // An outside-only shadow shares the same footprint as the glass.
         // It cannot darken the transparent center of the tile.
         let dy = r.w * 0.034;
-        let color = crate::Color::rgb_hex(0x020a27).with_alpha(depth * (0.17 + 0.026 * clear));
+        let color = crate::Color::rgb_hex(0x020a27).with_alpha(shadow * (0.17 + 0.026 * clear));
         ui.p.shadow(r, radius, crate::gfx::Shadow::new(0., dy, r.w * 0.10, -dy * 0.24, color));
     }
     // Day/night artwork and the clear symbol are separate foreground
@@ -264,19 +290,41 @@ fn surface(ui: &mut Ui, name: &str, r: Rect, material: Option<u8>) -> bool {
     } else { 0. };
     if clear < 1. {
         if clear > 0. { ui.p.push_opacity(1. - clear); }
-        draw_pair(&mut ui.p, r, radius, ui.theme.accent, [day, night], k, motion);
+        draw_pair(&mut ui.p, &mut icons.filter, side, r, radius, ui.theme.accent, [day, night], k, motion);
         if clear > 0. { ui.p.pop_opacity(); }
     }
     if clear > 0. {
         ui.p.push_opacity(clear);
-        ui.p.glass_symbol(r, radius, ui.theme.accent, motion, || etched.cloned());
+        ui.p.glass_symbol(r, radius, ui.theme.accent, motion, || {
+            etched.map(|tile| sampled_tile(&mut icons.filter, tile, side))
+        });
         ui.p.pop_opacity();
     }
     true
 }
 
+/// A 42 px tile can be a magnified 34 px dock item or a normal 42 px
+/// shortcut. VirGL caches final-size sprites by content key and destination
+/// geometry. Distinguish the reduced sources even at identical destinations.
+fn sampled_tile(filter: &mut IconFilter, tile: &Tile, side: f32) -> Tile {
+    let image = filter.sample(&tile.1, side);
+    let level = if Arc::ptr_eq(&image, &tile.1) {
+        0
+    } else {
+        match image.dimensions().0 {
+            64 => 1,
+            32 => 2,
+            16 => 3,
+            _ => 0,
+        }
+    };
+    (tile.0 ^ (level << (usize::BITS - 2)), image)
+}
+
 fn draw_pair(
     painter: &mut crate::gfx::Painter,
+    filter: &mut IconFilter,
+    side: f32,
     rect: Rect,
     radius: f32,
     fallback: crate::Color,
@@ -285,13 +333,17 @@ fn draw_pair(
     motion: f32,
 ) {
     if k < 1. {
-        painter.glass_symbol(rect, radius, fallback, motion, || Some(day.clone()));
+        painter.glass_symbol(rect, radius, fallback, motion, || {
+            Some(sampled_tile(filter, day, side))
+        });
     }
     if k > 0. {
         if k < 1. {
             painter.push_opacity(k);
         }
-        painter.glass_symbol(rect, radius, fallback, motion, || Some(night.clone()));
+        painter.glass_symbol(rect, radius, fallback, motion, || {
+            Some(sampled_tile(filter, night, side))
+        });
         if k < 1. {
             painter.pop_opacity();
         }
@@ -306,8 +358,10 @@ pub(crate) fn accent(ui: &mut Ui, r: Rect, icon: Icon) {
     let k = ui.app_icons.night;
     let base = t.accent.mix(crate::Color::rgb_hex(0x181A20), k * 0.92);
     let ink = t.on_accent.mix(t.accent_text, k);
-    let depth = if r.w >= 20. { ui.app_icons.depth } else { 0. };
-    ui.lens(r, radius, base.with_alpha(1. - depth * 0.28));
+    let depth = ui.app_icons.depth * crate::math::smoothstep(20., 30., r.w);
+    let fill = base.with_alpha(1. - depth * 0.28);
+    let lit = fill.mix(crate::Color::WHITE.with_alpha(fill.a), 0.09 * depth);
+    ui.p.icon_lens(r, radius, [lit, fill], depth, 0.);
     ui.icon_w(icon, r.inset(r.w * 0.225), ink, 1.12);
 }
 
@@ -377,7 +431,7 @@ impl Icons {
 pub(crate) fn custom(ui: &mut Ui, r: Rect, tile: Tile) {
     let icons = &ui.app_icons;
     let radius = r.w * icons.radius.unwrap_or(0.24);
-    let amount = icons.custom_glass * icons.depth;
+    let amount = icons.custom_glass * icons.depth * crate::math::smoothstep(20., 30., r.w);
     if amount <= 0.002 || r.w.min(r.h) < 20. {
         ui.p.bitmap_card(r, radius, ui.theme.accent, || Some(tile));
         return;
@@ -385,28 +439,90 @@ pub(crate) fn custom(ui: &mut Ui, r: Rect, tile: Tile) {
     let k = icons.night;
     let ice = crate::Color::rgb_hex(0xf2fbff).mix(crate::Color::rgb_hex(0x86baff), k);
     let shadow = crate::Color::rgb_hex(0x1e4e92).mix(crate::Color::rgb_hex(0x030d2e), k);
-    ui.p.lens(r, radius, [
+    ui.p.icon_lens(r, radius, [
         ice.with_alpha(amount * (0.31 - 0.14 * k)),
         shadow.with_alpha(amount * (0.29 + 0.13 * k)),
-    ], amount);
+    ], amount, 1.);
     let margin = amount * (r.w * 0.037).min(3.5);
     let drift = if ui.look.animations { amount * icons.parallax * 0.50 } else { 0. };
     ui.p.glass_symbol(r.inset(margin), (radius - margin).max(0.), ui.theme.accent, drift, || Some(tile));
 }
 
+/// Retain one sampling level through a hover, a press, or a drag. A short
+/// motion may otherwise cross a mip boundary twice in under 200 ms.
+pub(crate) fn animated(ui: &mut Ui, kind: AppKind, r: Rect, reference: f32) {
+    if !paint_at(ui, kind, r, Some(reference)) {
+        accent(ui, r, kind.glyph());
+    }
+}
+
 pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, _icon: Icon) -> bool {
+    paint_at(ui, app, r, None)
+}
+
+fn paint_at(ui: &mut Ui, app: AppKind, r: Rect, reference: Option<f32>) -> bool {
     if ui.look.icon_style == 2
         && let Some(tile) = ui.app_icons.assigned(Target::App(app))
     {
         custom(ui, r, tile.clone());
         return true;
     }
-    stock(ui, key(app), r)
+    surface(ui, key(app), r, None, reference)
 }
 
 #[cfg(all(test, feature = "system"))]
 mod tests {
     use super::*;
+    #[test]
+    fn dock_spring_keeps_square_device_bounds_and_one_filter_level() {
+        let mut ui = Ui::new();
+        ui.app_icons.restore(crate::system::DemoSystem::boxed().as_mut());
+        for (rest, scale, expected) in [(34., 1., 32), (46., 1., 64), (46., 1.5, 64), (46., 2., 128)] {
+            let mut first = None;
+            for step in 0..=16 {
+                ui.begin(&crate::FrameInput {
+                    width: 720, height: 480, scale, ..Default::default()
+                });
+                let side = rest * (1. + step as f32 / 58.);
+                let r = Rect::new(104. - side * 0.5, 116.4 - side, side, side);
+                animated(&mut ui, AppKind::Browser, r, rest);
+                let tile = &ui.p.end_frame().previews[0];
+                let [x, _, w, h] = tile.card;
+                assert_eq!(w, h);
+                assert!((x as f32 + w as f32 / 2. - 104. * scale).abs() <= 0.5);
+                assert_eq!(tile.image.dimensions(), (expected, expected));
+                let stored = first.get_or_insert_with(|| tile.image.clone());
+                assert!(Arc::ptr_eq(stored, &tile.image));
+            }
+        }
+    }
+
+    #[test]
+    fn same_destination_different_mip_levels_get_different_atlas_keys() {
+        let mut ui = Ui::new();
+        ui.app_icons.restore(crate::system::DemoSystem::boxed().as_mut());
+        for style in [0, 4, 5] {
+            ui.look.animations = false;
+            ui.look.icon_style = style;
+            ui.begin(&crate::FrameInput {
+                width: 480, height: 1040, scale: 1., ..Default::default()
+            });
+            prepare(&mut ui, crate::tokens::ThemeMode::Light, 0.24);
+            let r = Rect::new(24., 80., 42., 42.);
+            for side in [34., 42., 34.] {
+                animated(&mut ui, AppKind::Browser, r, side);
+            }
+            let previews = &ui.p.end_frame().previews;
+            assert_eq!(previews[0].card, previews[1].card);
+            assert_eq!(previews[0].radius, previews[1].radius);
+            assert_eq!(previews[0].image.dimensions(), (32, 32));
+            assert_eq!(previews[1].image.dimensions(), (64, 64));
+            assert_ne!(previews[0].identity, previews[1].identity);
+            assert_eq!(previews[0].identity, previews[2].identity);
+            assert!(Arc::ptr_eq(&previews[0].image, &previews[2].image));
+        }
+    }
+
     #[test]
     fn bundled_tiles_are_distinct_and_cover_all_apps() {
         let mut tiles = Icons::default();

@@ -150,7 +150,9 @@ pub(in crate::apps) fn paint(ui: &mut Ui, kind: Kind, name: &str, r: Rect, ink: 
         .get(kind as usize)
         .and_then(Option::as_ref)
         .unwrap_or(tile);
-    draw_pair(&mut ui.p, r, 0., ui.theme.accent, [tile, night], ui.app_icons.night, 0.);
+    let side = ui.p.map_rect(r).w;
+    draw_pair(&mut ui.p, &mut ui.app_icons.filter, side, r, 0., ui.theme.accent,
+        [tile, night], ui.app_icons.night, 0.);
     if kind != Kind::Folder || r.w < 28. {
         return;
     }

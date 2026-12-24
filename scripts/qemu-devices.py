@@ -15,6 +15,12 @@ Phone = mobile["Phone"]
 fraction = mobile["fraction"]
 contrast = mobile["contrast"]
 status = (301, 9, 471, 43)
+# Stock 480×1040 control grid. The airplane tile is the upper left
+# quadrant of the radio group. The compact rails occupy the next row.
+AIRPLANE = (82, 194)
+BRIGHTNESS_RAIL = (314, 544)
+FLIGHT_TILE = (46, 158, 118, 230)
+CELLULAR_TILE = (137, 158, 209, 230)
 
 
 def marker(phone, value, start=0):
@@ -78,22 +84,31 @@ def verify_devices(phone, station, with_calls):
     # The upper grid changes before the trailing edge of the panel arrives.
     # On a busy TCG host the same intermediate frame can last multiple samples.
     def expanded(f):
-        # The bright lower end of the brightness rail is level with the
-        # flight button. A dim overlay on top of the dock is not sufficient.
-        rail = 3 * (781 * 480 + 320)
-        return min(f[rail:rail+3]) > 195 and fraction(f, initial, mobile["GRID"]) > 0.3
+        # Check the lower end of the new short rail and the white airplane
+        # glyph. A dim overlay on top of the grid is not sufficient.
+        x, y = BRIGHTNESS_RAIL
+        rail = 3 * (y * 480 + x)
+        return (min(f[rail:rail+3]) > 195
+                and contrast(f, (61, 172, 104, 215)) > 100
+                and fraction(f, initial, mobile["GRID"]) > 0.3)
     controls = phone.frame("devices", expanded)
     phone.settle()
     start = len(phone.log.read_text(errors="replace"))
-    phone.tap(109, 765)
+    phone.tap(*AIRPLANE)
     marker(phone, "airplane=true", start)
-    plane = phone.frame("flight", lambda f: fraction(f, controls, status) > 0.028)
+    # The status glyph updates before the tile crossfade finishes. Observe
+    # both tiles, otherwise a broken or stale grid could pass the test.
+    plane = phone.frame("flight", lambda f: fraction(f, controls, status) > 0.028
+                        and colors(f, FLIGHT_TILE, 0, 1) > 2800
+                        and colors(f, CELLULAR_TILE, 1, 0) < 120)
     with station.lock:
         assert station.airplane and "AT+CFUN=4" in station.requested
     start = len(phone.log.read_text(errors="replace"))
-    phone.tap(110, 766)
+    phone.tap(*AIRPLANE)
     marker(phone, "mode=4G", start)
-    phone.frame("online", lambda f: fraction(f, plane, status) > 0.028)
+    phone.frame("online", lambda f: fraction(f, plane, status) > 0.028
+                and colors(f, CELLULAR_TILE, 1, 0) > 2800
+                and colors(f, FLIGHT_TILE, 0, 1) < 120)
     with station.lock:
         assert not station.airplane and "AT+CFUN=1" in station.requested
     phone.swipe(239, 1027, 238, 462)

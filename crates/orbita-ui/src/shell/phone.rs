@@ -1081,7 +1081,7 @@ impl Desktop {
                     self.ui.p.rect_ex(outline, (outline.h*0.27).into(),Paint::Solid(t.ink.fade(0.08)),
                         1.5,t.ink.fade(0.42));
                 }
-                held = Some((idx, item, tiles::lift(&mut self.ui,key,aim)));
+                held = Some((idx, item, tiles::lift(&mut self.ui,key,aim), size));
                 continue;
             }
             let mut icon = tiles::settle(&mut self.ui,key,aim,phone.editing);
@@ -1090,7 +1090,7 @@ impl Desktop {
             if opacity <= 0. { continue; }
             if opacity < 1. { self.ui.p.push_opacity(opacity); }
             let face = crate::apps::icon_pack::pressed(&mut self.ui, key, icon, resp.down);
-            self.draw_menu_icon(item, face);
+            self.draw_menu_icon(item, face, size);
             if !pinned && labels > 0.002 {
                 if labels < 1. { self.ui.p.push_opacity(labels); }
                 let name = self.android_menu.title(item, lang, &locale);
@@ -1124,13 +1124,13 @@ impl Desktop {
                 launch = Some((item, face));
             }
         }
-        if let Some((idx, item, icon)) = held {
+        if let Some((idx, item, icon, size)) = held {
             if self.ui.left_released() && let Some(other) = drop_target.filter(|&other| other != idx) {
                 phone.order.swap(idx, other);
                 save = true;
             }
             self.ui.p.shadow(icon,icon.h*0.27,crate::gfx::Shadow::new(0.,7.,19.,1.,Color::hex(0x020c3048)));
-            chrome::launch_icon(self, &chrome::LAUNCH[item], icon);
+            chrome::launch_icon(self, &chrome::LAUNCH[item], icon, size);
         }
         if self.ui.left_released() {
             phone.icon_start = None;

@@ -6,6 +6,8 @@
 use alloc::{sync::Arc, vec::Vec};
 use miniz_oxide::inflate::{core::{DecompressorOxide, decompress, inflate_flags}, TINFLStatus};
 
+mod icons;
+pub(crate) use icons::IconFilter;
 mod palette;
 mod spans;
 pub mod photos;

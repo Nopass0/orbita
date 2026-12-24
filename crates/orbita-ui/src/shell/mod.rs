@@ -1233,13 +1233,13 @@ impl Desktop {
         chrome::desktop_icons(self);
 
         // 3. Окна.
-        self.draw_windows(video);
+        let panel_window = self.draw_windows(video);
 
         // 4. Верхняя панель и док.
         self.dock.load(self.sys.as_mut());
         dock::perform_menu(self);
         if self.design.panel {
-            chrome::topbar(self);
+            chrome::topbar(self, panel_window);
             chrome::calendar(self);
         }
         if self.design.dock && (!self.settings.bottom || !self.design.panel) {
@@ -1676,22 +1676,28 @@ impl Desktop {
         Rect::new(s.x, s.y + if self.settings.bottom { 0. } else { panel }, s.w, s.h - panel)
     }
 
-    fn draw_windows(&mut self, fullscreen: Option<usize>) {
+    /// The title layout decides who draws the controls. Pass the result to
+    /// the bar rather than looking at maximized again after input handling.
+    /// A title click can change that state during the very same frame.
+    fn draw_windows(&mut self, fullscreen: Option<usize>) -> Option<u64> {
+        let mut panel_window = None;
         let n = self.windows.len();
         let mut i = 0;
         while i < n.min(self.windows.len()) {
             if fullscreen == Some(i) { i += 1; continue; }
             let screen = self.ui.monitor_at(self.windows[i].rect.center());
-            let work = if screen == self.ui.primary_screen() { self.work_area() } else { screen };
             let wid = self.windows[i].id;
             let focused = self.focused == Some(wid) && !self.launcher.open;
             let layer = 100 + i as u32;
-            self.draw_window(i, layer, focused, work);
+            self.draw_window(i, layer, focused, screen, &mut panel_window);
             i += 1;
         }
+        panel_window
     }
 
-    fn draw_window(&mut self, idx: usize, layer: u32, focused: bool, work: Rect) {
+    fn draw_window(&mut self, idx: usize, layer: u32, focused: bool, screen: Rect, panel_window: &mut Option<u64>) {
+        let primary = screen == self.ui.primary_screen();
+        let work = if primary { self.work_area() } else { screen };
         let wid = self.windows[idx].id;
         self.windows[idx].fit_media_once(self.design.title_height);
         self.windows[idx].dock_source = None;
@@ -1755,7 +1761,12 @@ impl Desktop {
         let app=&self.windows[idx].app;
         let toolbar=app.title_bar_width()>0. || app.header_tabs(&self.ui,r.w).is_some()
             || matches!(app,App::Files(_) | App::Photos(_));
-        let (attached,bar_height)=self.design.header(maximized && (self.design.workspace || self.windows[idx].owner.is_some()),self.settings.bottom,toolbar);
+        // Only the primary display has a system bar. Opening the launcher
+        // releases keyboard focus but must not move or duplicate the buttons.
+        let (attached, bar_height) = self.design.header(maximized && primary, self.settings.bottom, toolbar);
+        if attached && self.focused == Some(wid) {
+            *panel_window = Some(wid);
+        }
         let radius=if self.design.workspace {self.design.window_radius}else{skin.window_radius};
         let rad = radius * (1.0 - max_t);
         let t = self.ui.theme;

@@ -6,7 +6,7 @@ use core::ops::Range;
 use super::Desktop;
 use crate::{
     anim::Ease,
-    apps::{AppKind, draw_app_icon},
+    apps::AppKind,
     geom::Rect,
     gfx::Paint,
     icons::Icon,
@@ -264,7 +264,8 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
         if resp.hovered { d.ui.cursor = CursorKind::Hand; }
         if resp.clicked { clicked = Some(w.id); }
         if resp.right_clicked { secondary = Some((key, w.id)); }
-        let bg = if resp.hovered { t.accent_soft } else { t.surface_sunken };
+        let m = super::window_controls::motion(&mut d.ui, key, resp, false, d.design.dock_duration);
+        let bg = t.surface_sunken.mix(t.accent_soft, m.hover).mix(t.accent_line, m.press * 0.12);
         d.ui.p.rect(card, radius::SM, Paint::Solid(bg));
         let image = Rect::new(card.x + 4.0, card.y + 4.0, card.w - 8.0, card.h - 29.0);
         let painted = w.dock_source.as_ref().is_some_and(|source| {
@@ -397,6 +398,7 @@ pub(super) fn draw(d: &mut Desktop) {
             d.dock.drag = Some((kind,origin,moved));
         }
     }
+    let fit = (skin.dock_fit * d.ui.app_icons.scale.unwrap_or(1.)).min(1.);
     for (i, &kind) in kinds.iter().enumerate() {
         let cell = Rect::new(r.x + 14.0 + i as f32 * (item + gap), r.y + 10.0, item, item);
         let key = id2(id("dock"), id(kind.key()));
@@ -409,16 +411,28 @@ pub(super) fn draw(d: &mut Desktop) {
         let target = if d.settings.magnify && over && floating.is_none() {
             magnification(dist)
         } else { 0. };
+        let duration = if skin.desktop_flow && !d.design.workspace {
+            skin.desktop_duration * 0.77
+        } else { d.design.dock_duration };
         let m = if skin.desktop_flow {
-            d.ui.anim(id2(key, 1), target, skin.desktop_duration * 0.77, Ease::Settle).clamp(0., 1.044)
+            d.ui.anim(id2(key, 1), target, duration, Ease::Settle).clamp(0., 1.044)
         } else {
-            d.ui.anim(id2(key, 1), target, motion::BASE, Ease::Out)
+            d.ui.anim(id2(key, 1), target, duration, Ease::Out)
         };
-        let fit = (skin.dock_fit * d.ui.app_icons.scale.unwrap_or(1.)).min(1.);
+        // Keep the hit cell fixed, including with magnification turned off.
+        let state = super::window_controls::motion(&mut d.ui, key, resp, false, d.design.dock_duration);
         let size = item * fit * (1.0 + skin.dock_zoom.min(gap * 1.3 / item) * m);
         let ic = Rect::new(cell.center().x - size * 0.5, cell.bottom() - size - item * (1.-fit) * 0.5 - skin.dock_lift * m, size, size);
         let face = crate::apps::icon_pack::pressed(&mut d.ui, key, ic, resp.down);
-        draw_app_icon(&mut d.ui, kind, face, true);
+        if state.hover > 0.001 {
+            // Let only a narrow rim travel with the artwork. Its interaction
+            // cell stays fixed even while the icon moves away from the pointer.
+            let glow = face.inset(-gap.min(10.) * 0.22 * state.hover);
+            let fill = t.accent_soft.mix(t.accent_line, 0.06 + 0.10 * state.press);
+            let opacity = state.hover * (0.46 - 0.24 * m.min(1.));
+            d.ui.p.rect(glow, glow.w * 0.26, Paint::Solid(fill.fade(opacity)));
+        }
+        crate::apps::icon_pack::animated(&mut d.ui, kind, face, item * fit);
         let mut windows = d.windows.iter().rev().filter(|w| w.kind() == kind && !w.closing);
         let recent = windows.next().map(|w| w.id);
         let running = recent.into_iter().count() + windows.count();
@@ -451,7 +465,7 @@ pub(super) fn draw(d: &mut Desktop) {
     if let Some(kind) = floating {
         let center = d.ui.mouse.x.max(r.x+14.+item+gap+item*0.5).min(r.right()-14.-item*0.5);
         let lifted = Rect::new(center - item * 0.55, r.y-7., item * 1.1, item * 1.1);
-        draw_app_icon(&mut d.ui, kind, lifted, true);
+        crate::apps::icon_pack::animated(&mut d.ui, kind, lifted, item * fit);
         d.ui.cursor = CursorKind::Move;
     }
     d.ui.p.pop_opacity();

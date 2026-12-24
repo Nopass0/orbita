@@ -387,9 +387,12 @@ pub fn desktop_icons(d: &mut Desktop) {
 
 fn chip(d: &mut Desktop, key: u64, r: Rect, on: bool) -> crate::ui::Resp {
     let resp = d.ui.interact(key, r);
-    let h = d.ui.hover_t(key, resp.hovered || on);
-    let t = d.ui.theme;
-    d.ui.p.rect(r, radius::SM, Paint::Solid(t.accent_soft.fade(h)));
+    let m = super::window_controls::motion(&mut d.ui, key, resp, on, d.design.panel_duration);
+    if m.hover > 0.001 {
+        let t = d.ui.theme;
+        let tint = t.accent_soft.mix(t.accent_line, m.press * 0.12);
+        d.ui.p.rect(r.inset(1.5 * m.press), radius::SM, Paint::Solid(tint.fade(m.hover)));
+    }
     resp
 }
 
@@ -398,7 +401,7 @@ pub(crate) fn panel_tint(theme: &crate::tokens::Theme) -> Color {
 }
 
 /// Верхняя или нижняя панель оболочки.
-pub fn topbar(d: &mut Desktop) {
+pub fn topbar(d: &mut Desktop, panel_window: Option<u64>) {
     let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     let bottom = d.settings.bottom;
@@ -407,7 +410,8 @@ pub fn topbar(d: &mut Desktop) {
     d.ui.layer(10_000, bar);
     let k = d.ui.anim(id("topbar-in"), 1.0, 0.6, Ease::Soft);
     let fi = d.focused_index();
-    let attached = fi.is_some_and(|i| d.windows[i].maximized);
+    let owner = fi.filter(|&i| panel_window == Some(d.windows[i].id));
+    let attached = owner.is_some();
     let style = GlassStyle {
         blur: if attached { 0. } else { blur::LG * d.ui.look.blur },
         saturate: 1.12,
@@ -423,22 +427,29 @@ pub fn topbar(d: &mut Desktop) {
 
     let cy = bar.center().y - 15.;
     let language = d.settings.language;
+    let mut lx = screen.x + 12.;
     let mut rx = screen.right() - 12.;
-    if let Some(i) = fi.filter(|&i| d.windows[i].maximized) {
+    if let Some(i) = owner {
         let wid = d.windows[i].id;
         let gap = if d.skin.style.dots {25.} else {38.};
-        rx -= d.skin.window.len() as f32 * gap;
+        let width = d.skin.window.len() as f32 * gap;
+        let (slot, separator) = if d.skin.style.left {
+            let x = lx;
+            lx += width + 16.;
+            (x, lx - 8.)
+        } else {
+            rx -= width + 16.;
+            (rx + 16., rx + 8.)
+        };
         if let Some(action) = super::window_controls::group(&mut d.ui, d.design.controls,win_key(wid,20),&d.skin.window,
-            Rect::new(rx,cy,gap,30.),d.skin.style.dots,true) {
+            Rect::new(slot,cy,gap,30.),d.skin.style.dots,true) {
             match action {
                 0 => d.set_minimized(wid,true),
                 1 => d.toggle_maximize(wid),
                 _ => d.close(wid),
             }
         }
-        rx -= 8.;
-        d.ui.p.rect(Rect::new(rx,cy+6.,1.,18.),0.,Paint::Solid(t.stroke_default));
-        rx -= 8.;
+        d.ui.p.rect(Rect::new(separator,cy+6.,1.,18.),0.,Paint::Solid(t.stroke_default));
     }
 
     // Read from the right, leaving the order in layout.html left-to-right.
@@ -447,10 +458,10 @@ pub fn topbar(d: &mut Desktop) {
         let action = d.skin.panel[i];
         if (action==1 && !d.design.show_network) || (action==2 && !d.design.show_volume) {continue;}
         if action >= 5 {
-            super::indicators::tray(d, action, &mut rx, cy, screen.x + 135.);
+            super::indicators::tray(d, action, &mut rx, cy, lx + 123.);
             continue;
         }
-        if rx < screen.x + 82. + tray_w && action != 4 { continue; }
+        if rx < lx + 70. + tray_w { continue; }
         rx -= tray_w;
         let r = Rect::new(rx+2.,cy,tray_w-4.,30.);
         if action == 0 {
@@ -482,7 +493,7 @@ pub fn topbar(d: &mut Desktop) {
             d.ui.p.rect_ex(Rect::new(icon.right()-5.,icon.y-2.,8.,8.),Radii::all(4.),Paint::Solid(t.accent_line),1.,t.surface_base);
         }
     }
-    if d.design.show_activity && d.settings.show_fps && rx > screen.x+340. {
+    if d.design.show_activity && d.settings.show_fps && rx > lx+328. {
         let fps = format!("{:>4.0} FPS",d.stats.fps);
         let w = d.ui.p.measure(&text::MONO_SM,&fps)+24.;
         rx -= w;
@@ -499,7 +510,7 @@ pub fn topbar(d: &mut Desktop) {
     };
     let cw = d.ui.p.measure(&text::LABEL_MD,&clock)+18.;
     let clock_x = if bottom { rx-cw } else { (screen.x+(screen.w-cw)*0.5).min(rx-cw) };
-    if clock_x >= screen.x+115. && (bottom || !d.ui.root_active()) {
+    if clock_x >= lx+103. && (bottom || !d.ui.root_active()) {
         let cr = Rect::new(clock_x,cy,cw,30.);
         if chip(d,id("tb-clock"),cr,d.calendar).clicked {
             d.calendar = rtc.is_some() && !d.calendar;
@@ -525,16 +536,17 @@ pub fn topbar(d: &mut Desktop) {
             crate::apps::draw_app_icon(&mut d.ui,kind,bounds.center_box(side,side),false);
             let recent = d.windows.iter().rev().find(|w| !w.closing && w.app.kind() == kind).map(|w|w.id);
             if recent.is_some() {
-                let w = if active {16.} else {6.};
+                let focus = d.ui.anim(id2(key, 3), if active { 1. } else { 0. }, d.design.panel_duration, Ease::Out);
+                let w = 6. + 10. * focus;
                 d.ui.p.rect(Rect::new(bounds.center().x-w*0.5,bar.bottom()-3.,w,3.),1.5,
-                    Paint::Solid(if active { t.accent_line } else { t.ink_muted }));
+                    Paint::Solid(t.ink_muted.mix(t.accent_line, focus)));
             }
             if resp.hovered { d.ui.show_tooltip(d.ui.locale.clone().app(kind,language),bounds); }
             if resp.clicked { super::dock::open_or_toggle(d,kind); }
             if resp.right_clicked { super::dock::launch_menu(d,kind,recent,key); }
         }
     } else {
-    let mut x = screen.x + 12.;
+    let mut x = lx;
     let logo_r = Rect::new(x, cy, 34., 30.);
     if chip(d, id("tb-logo"), logo_r, d.launcher.open).clicked { d.toggle_launcher(); }
     super::logo::draw(&mut d.ui.p,logo_r.center(),28.,&t,-0.45,0.);
@@ -889,11 +901,11 @@ pub(super) const LAUNCH: [LaunchEntry; 21] = [
     LaunchEntry { title: "Контакты", kind: AppKind::Phone, arg: Some("contacts"), glyph: Icon::IUser },
 ];
 
-pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
+pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect, rest: f32) {
     use crate::apps::icon_pack;
     if e.arg.is_none() {
-        crate::apps::draw_app_icon(&mut d.ui, e.kind, r, false);
-    } else if !icon_pack::stock(&mut d.ui, e.key(), r) {
+        icon_pack::animated(&mut d.ui, e.kind, r, rest);
+    } else if !icon_pack::shortcut(&mut d.ui, e.key(), r, rest) {
         icon_pack::accent(&mut d.ui, r, e.glyph);
     }
 }
@@ -1165,7 +1177,7 @@ pub fn launcher(d: &mut Desktop) {
             let e=&shortcut.action;
             if let Some(tile)=d.design.tile(d.settings.icon_style) {tile.draw(&mut d.ui,e.glyph,face);}
             else {workspace_icon(&mut d.ui,e,face);}
-        } else {d.draw_menu_icon(i,face);}
+        } else {d.draw_menu_icon(i, face, icon);}
         let title=if workspace {d.design.shortcuts[i].localized(language)}
             else {d.android_menu.title(i, language, &locale)};
         let lr = if list { Rect::new(ir.right()+14.,cell.y,cell.w-76.,cell.h) }

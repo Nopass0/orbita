@@ -9,6 +9,8 @@
 //! `ORBITA_PREVIEW_LANDSCAPE=1` also accepts a wide logical phone viewport,
 //! e.g. `1040x480 phone-center`. The QEMU rotation test additionally checks
 //! the actual transformation to and from physical tablet coordinates.
+#[path = "appearance/icons.rs"]
+mod icons;
 #[path = "../../../scripts/fixtures/large_media.rs"]
 mod large_media;
 #[path = "../../../scripts/fixtures/recording.rs"]
@@ -64,6 +66,11 @@ fn main() {
         }
         let mut desktop = Desktop::new(Box::new(system));
         desktop.settings.mode = mode;
+        if let Ok(value) = std::env::var("ORBITA_PREVIEW_ICON_SIZE") {
+            let pct: u8 = value.parse().expect("numeric icon size");
+            assert!((75..=115).contains(&pct), "icon size must be 75 to 115");
+            desktop.settings.look.icon_size = pct;
+        }
         if let Ok(key) = std::env::var("ORBITA_PREVIEW_WALLPAPER") {
             let preset = orbita_ui::shell::Wallpaper::from_key(&key).expect("wallpaper key");
             desktop.restore_wallpaper(preset);
@@ -99,6 +106,10 @@ fn main() {
         let page = state.strip_prefix("phone-").unwrap_or(&state);
         match page {
             "desktop" => {}
+            "dock-icons" | "dock-icons-clear" if !phone => {
+                icons::sweep(&mut desktop, &mut input, &folder, page);
+                continue;
+            }
             "find" | "find-open" | "find-result" | "find-none" | "find-closing" if phone => {}
             "desktop-selected" => {
                 desktop.icons.first_mut().expect("the demo desktop has files").selected = true;

@@ -1,5 +1,43 @@
 # Галерея Orbita OS
 
+## 24 декабря 2026 года · Положение кнопок, иконки и управление связью
+
+### Управление развёрнутым окном
+
+| Дублирование до исправления | Один набор в верхней панели |
+| --- | --- |
+| [![Две группы кнопок](media/orbita-dec24-67-controls-before-max.webp)](media/orbita-dec24-67-controls-before-max.webp) | [![Одна группа кнопок](media/orbita-dec24-67-controls-after-dark-max.webp)](media/orbita-dec24-67-controls-after-dark-max.webp) |
+| [![Наведение на закрытие](media/orbita-dec24-67-controls-after-light-hover.webp)](media/orbita-dec24-67-controls-after-light-hover.webp) | [![Панель внизу](media/orbita-dec24-67-controls-after-dark-bottom.webp)](media/orbita-dec24-67-controls-after-dark-bottom.webp) |
+
+Внизу слева подсветка кнопки закрытия в светлой теме. Справа кнопки
+остаются в окне при нижней панели. Все четыре изображения получены
+на хосте через штатный `SoftRenderer` из
+[примера](../crates/orbita-ui/examples/window_controls.rs) при 1280×800
+и масштабе 100 %. Сравнение исходных PNG и WebP дало 0 отличающихся
+пикселей. Правила размещения и переходов описаны в
+[настройках оболочки](shell-design.md).
+
+### Иконки телефона в двух темах
+
+| Тёмная | Тёмная прозрачная | Светлая | Светлая прозрачная |
+| --- | --- | --- | --- |
+| [![Тёмный экран](media/orbita-dec24-67-dark-phone.webp)](media/orbita-dec24-67-dark-phone.webp) | [![Прозрачные иконки](media/orbita-dec24-67-dark-phone-clear.webp)](media/orbita-dec24-67-dark-phone-clear.webp) | [![Светлый экран](media/orbita-dec24-67-light-phone.webp)](media/orbita-dec24-67-light-phone.webp) | [![Светлые прозрачные иконки](media/orbita-dec24-67-light-phone-clear.webp)](media/orbita-dec24-67-light-phone-clear.webp) |
+
+[Пример appearance](../crates/orbita-ui/examples/appearance.rs) отрисовал
+тот же интерфейс на хосте через `SoftRenderer` при 480×1040 и масштабе 100%.
+Входные данные одинаковы, профили модема и аккумулятора отключены.
+Сохранено без потерь, сравнение WebP с PNG дало ноль расхождений.
+
+### Переключатель авиарежима
+
+| Сеть 4G | Авиарежим |
+| --- | --- |
+| [![Зарегистрирован модем](media/orbita-dec24-67-arm-devices.webp)](media/orbita-dec24-67-arm-devices.webp) | [![Отключена радиосвязь](media/orbita-dec24-67-arm-flight.webp)](media/orbita-dec24-67-arm-flight.webp) |
+
+Оба кадра получены через QMP при проверке модема в QEMU ARM64 на
+образе 66d. Разрешение VirtIO GPU 480×1040, масштаб 100 %, 384 МиБ
+оперативной памяти, один vCPU. WebP сохранены без потери пикселей.
+
 ## 24 декабря 2026 года · Передача файла в приложение
 
 ### Передача PNG с телефона в открытое Android-приложение

@@ -792,7 +792,7 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
         let side = (cell.w.min(cell.h) * 0.75).clamp(36., 68.);
         let icon =
             crate::apps::icon_pack::pressed(&mut d.ui, key, cell.center_box(side, side), hit.down);
-        chrome::launch_icon(d, entry, icon);
+        chrome::launch_icon(d, entry, icon, side);
         animated.end(&mut d.ui);
         if hit.clicked {
             d.center_open = false;
