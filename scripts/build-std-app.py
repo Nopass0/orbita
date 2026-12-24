@@ -126,8 +126,11 @@ def check_layout(image):
 
 def runtime_objects(cache, cc, units, headers):
     """Share immutable C objects between apps, including concurrent packers."""
+    # The linker script puts these objects before __orb_preempt_start. If the
+    # timer thunk itself is preemptible, the kernel rejects its registration.
+    names = [f"{index}-{unit.stem}.orbita-sdk.o" for index, unit in enumerate(units)]
     digest = hashlib.sha256()
-    for arg in cc:
+    for arg in [*cc, *names]:
         digest.update(os.fsencode(arg) + b"\0")
     compiler = Path(cc[0]).stat()
     digest.update(f"{compiler.st_mtime_ns}:{compiler.st_size}".encode())
@@ -135,7 +138,6 @@ def runtime_objects(cache, cc, units, headers):
         digest.update(os.fsencode(item) + b"\0")
         digest.update(hashlib.sha256(item.read_bytes()).digest())
     output = cache / ("runtime-" + digest.hexdigest()[:24])
-    names = [f"{index}-{unit.stem}.o" for index, unit in enumerate(units)]
     if not output.is_dir():
         with tempfile.TemporaryDirectory(dir=cache) as tmp:
             staged = Path(tmp) / "objects"

@@ -14,6 +14,11 @@ SECTIONS {
         *(.text .text.*)
         __orb_preempt_end = .;
     } :code
+    /* The kernel rejects an upcall handler inside its own interruptible
+       range. Reject broken object placement at link time as well. */
+    ASSERT(orb_thread_quantum < __orb_preempt_start &&
+           orb_switch < __orb_preempt_start && thrd_yield < __orb_preempt_start,
+           "timer handler and scheduler must be outside the preemptible range")
     .rodata : { *(.rodata .rodata.*) *(.gcc_except_table*) } :code
     . = ALIGN(0x1000);
     .data : { *(.data .data.*) *(.got .got.*) } :data

@@ -1,7 +1,11 @@
 """Portable tests of the host tool policy used by the Rust std packager."""
 from pathlib import Path
+import platform
 import runpy
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -29,6 +33,36 @@ class ApplicationEnvTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64"
+                         and all(shutil.which(tool) for tool in ("cc", "ld", "nm")),
+                         "requires x86-64 ELF tools")
+    def test_cached_runtime_stays_outside_preemptible_code(self):
+        with tempfile.TemporaryDirectory(prefix="std fixture ") as tmp:
+            root = Path(tmp)
+            cc = [shutil.which("cc"), "-ffreestanding", "-ffunction-sections", "-c"]
+            sdk = root / "runtime.c"
+            sdk.write_text("void orb_thread_quantum(void) {}\n"
+                           "void orb_switch(void) {}\nvoid thrd_yield(void) {}\n")
+            objects = TOOLS["runtime_objects"](root, cc, [sdk], [])
+            self.assertEqual(objects, TOOLS["runtime_objects"](root, cc, [sdk], []))
+            app = root / "app.c"
+            app.write_text("void orb_main(void) {}\n")
+            subprocess.run([*cc, app, "-o", root / "app.o"], check=True)
+            elf = root / "app.elf"
+            link = ["ld", "-T", TOOLS["PORT"] / "app.ld", "-o", elf, root / "app.o"]
+            subprocess.run([*link, *objects], check=True)
+            symbols = {name: int(value, 16) for value, _, name in
+                       (row.split() for row in subprocess.check_output(["nm", elf], text=True).splitlines())}
+            begin, end = symbols["__orb_preempt_start"], symbols["__orb_preempt_end"]
+            self.assertTrue(begin <= symbols["orb_main"] < end)
+            for name in ("orb_thread_quantum", "orb_switch", "thrd_yield"):
+                self.assertLess(symbols[name], begin)
+            legacy = root / "0-runtime.o"
+            shutil.copyfile(objects[0], legacy)
+            rejected = subprocess.run([*link, legacy], capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("timer handler and scheduler", rejected.stderr)
+
     def image(self):
         image = bytearray(192)
         image[:6] = b"\x7fELF\x02\x01"
