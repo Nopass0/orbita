@@ -127,7 +127,9 @@ fn parse(url: &str) -> Result<Target, &'static str> {
         return Err(INVALID_URL);
     }
     let url = Address::parse(url).ok_or(INVALID_URL)?;
-    let address = if url.host() == "localhost" {
+    // RFC 6761 section 6.3. A subdomain of localhost is a loopback origin
+    // just like localhost itself. Never send it to a network resolver.
+    let address = if url.host() == "localhost" || url.host().ends_with(".localhost") {
         Some(Ipv4Address::LOCALHOST)
     } else {
         url.host()
@@ -765,6 +767,22 @@ mod tests {
             }
         }
         panic!("request never completed")
+    }
+
+    #[test]
+    fn localhost_subdomains_are_loopback_without_dns_and_keep_their_origin() {
+        let url = "http://Page.Tools.LocalHost:8080/";
+        let target = parse(url).unwrap();
+        assert_eq!(target.address, Some(Ipv4Address::LOCALHOST));
+        assert_eq!(target.url.host(), "page.tools.localhost");
+        for other in ["http://notlocalhost/", "http://localhost.example/"] {
+            assert_eq!(parse(other).unwrap().address, None);
+        }
+        let mut net = NetworkStack::new();
+        net.http_start(8080, false).unwrap();
+        let ticket = net.fetch_start(url, None).unwrap();
+        assert_eq!(drive(&mut net, ticket).2, b"Orbita OS
+");
     }
 
     #[test]
