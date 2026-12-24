@@ -153,6 +153,31 @@ pub const CALCULATOR_HISTORY: [&str; 4] = [
     "older", "newer", "clear", "close",
 ];
 
+/// Allowed actions for video-sound in the native player.
+pub const VIDEO_SOUND: [&str; 4] = [
+    "mute", "volume", "folder", "captions",
+];
+
+/// Allowed actions for video-transport in the native player.
+pub const VIDEO_TRANSPORT: [&str; 5] = [
+    "previous", "play", "next", "rewind", "forward",
+];
+
+/// Allowed actions for video-tools in the native player.
+pub const VIDEO_TOOLS: [&str; 7] = [
+    "speed", "loop", "captions", "fullscreen", "menu", "save", "fit",
+];
+
+/// Allowed actions for video-phone in the native player.
+pub const VIDEO_PHONE: [&str; 5] = [
+    "rewind", "play", "forward", "previous", "next",
+];
+
+/// Allowed actions for video-menu in the native player.
+pub const VIDEO_MENU: [&str; 11] = [
+    "folder", "save", "captions", "loop", "fit", "speed", "info", "previous", "next", "mute", "style",
+];
+
 /// Desktop browser navigation and library controls.
 pub const BROWSER_TOOLS: [&str; 14] = [
     "back", "forward", "refresh", "home", "address", "bookmark", "downloads", "menu", "find", "save", "history", "tabs", "bookmarks", "new",
@@ -251,6 +276,11 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "calculator-standard" => &CALCULATOR_STANDARD,
         "calculator-science" => &CALCULATOR_SCIENCE,
         "calculator-history" => &CALCULATOR_HISTORY,
+        "video-sound" => &VIDEO_SOUND,
+        "video-transport" => &VIDEO_TRANSPORT,
+        "video-tools" => &VIDEO_TOOLS,
+        "video-phone" => &VIDEO_PHONE,
+        "video-menu" => &VIDEO_MENU,
         "browser-tools" => &BROWSER_TOOLS,
         "browser-phone" => &BROWSER_PHONE,
         "browser-menu" => &BROWSER_MENU,

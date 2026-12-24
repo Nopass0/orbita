@@ -407,7 +407,7 @@ impl Session {
                     "shell edit" => requests.push(Request::ShellDesign(super::ShellDesign::Edit)),
                     "shell reload" => requests.push(Request::ShellDesign(super::ShellDesign::Reload)),
                     "shell reset" => requests.push(Request::ShellDesign(super::ShellDesign::Reset)),
-                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files|calculator|editor|terminal|browser edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
+                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files|calculator|editor|terminal|browser|video edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
                 }
                 return;
             }

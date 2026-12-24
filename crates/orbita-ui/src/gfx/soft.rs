@@ -15,6 +15,7 @@
 extern crate alloc;
 
 mod layers;
+mod media;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -990,8 +991,7 @@ impl SoftRenderer {
         let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
-        for dirty in damage {
-            let d = dirty.intersect(&rows);
+        for (d, stream) in damage.iter().flat_map(|dirty|media::patches(frame, dirty.intersect(&rows))) {
             if d.is_empty() {
                 continue;
             }
@@ -999,7 +999,9 @@ impl SoftRenderer {
             let (x1, y1) = ((d.right() as u32).min(self.width), (d.bottom() as u32).min(self.height));
             let mut first = 0;
             let mut save = None;
-            if let Some(cover) = layers::find(frame, &self.covers, d) {
+            if let Some(position) = stream {
+                first = position;
+            } else if let Some(cover) = layers::find(frame, &self.covers, d) {
                 first = cover.first;
                 if let Some(span) = cover.material(frame, self.background_generation, cached_batch) {
                     if scratch.material.restore(span.key, d, target, stride) {

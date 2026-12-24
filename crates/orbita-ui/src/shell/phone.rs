@@ -193,6 +193,10 @@ impl Desktop {
             phone.recent = false;
             phone.search = false;
         }
+        let cinema = active.is_some_and(|i| matches!(self.windows[i].app, App::Video(_)));
+        if cinema {phone.keyboard=false;}
+        let bar_color = if cinema {Color::BLACK} else {t.surface_base};
+        let bar_ink = if cinema {Color::WHITE} else {t.ink};
         let bottom = Rect::new(0., screen.h - BOTTOM, screen.w, BOTTOM);
         let home = active.is_none() && !phone.recent && !phone.search;
         if !home || gesture.is_some() || self.center_open || self.ui.input.pressed(Key::Escape) {
@@ -203,10 +207,10 @@ impl Desktop {
         let ink = if home {
             chrome::wallpaper_ink(&self.ui, bottom).0
         } else {
-            t.ink
+            bar_ink
         };
         if !home {
-            self.ui.p.rect(bottom, 0., Paint::Solid(t.surface_base));
+            self.ui.p.rect(bottom, 0., Paint::Solid(bar_color));
         }
         let gesture_active = phone.start.is_some_and(|(p, _)| p.y >= bottom.y);
         let pull = self.ui.hover_t(id("phone-pull"), gesture_active);
@@ -215,9 +219,13 @@ impl Desktop {
             4.,
             Paint::Solid(ink),
         );
-        let recent = Rect::new(14., bottom.y, 58., BOTTOM);
-        self.ui
-            .icon(Icon::IRestore, recent.center_box(22., 22.), ink);
+        let recent = if cinema {
+            bottom.center_box(166., BOTTOM)
+        } else {
+            let recent=Rect::new(14., bottom.y, 58., BOTTOM);
+            self.ui.icon(Icon::IRestore, recent.center_box(22., 22.), ink);
+            recent
+        };
         if self.ui.interact(id("phone-recent"), recent).clicked {
             self.focused = None;
             self.center_open = false;
@@ -230,7 +238,7 @@ impl Desktop {
         if home {
             self.ui
                 .icon(Icon::IPalette, right.center_box(23., 23.), ink);
-        } else {
+        } else if !cinema {
             let label = if phone.keyboard {
                 language.text("Скрыть", "Hide")
             } else {
@@ -240,7 +248,7 @@ impl Desktop {
                 .p
                 .text_in(right, &text::LABEL_MD, label, t.accent_text, 0.5);
         }
-        if self.ui.interact(id("phone-keys"), right).clicked {
+        if !cinema && self.ui.interact(id("phone-keys"), right).clicked {
             if home {
                 self.settings.mode = if self.settings.mode == ThemeMode::Dark {
                     ThemeMode::Light
@@ -257,7 +265,7 @@ impl Desktop {
         let h=KEYS.min(area.h*0.48);
         if h<148. { phone.keyboard=false; }
         let visible=self.ui.anim(id("phone-keyboard-height"),if phone.keyboard{1.}else{0.},
-            if home || phone.recent {0.}else{motion::BASE},Ease::Out);
+            if cinema || home || phone.recent {0.}else{motion::BASE},Ease::Out);
         if visible>0.001 && h>=148. {
             let revealed=h*visible;
             area.h-=revealed;
@@ -285,25 +293,29 @@ impl Desktop {
             chrome::wallpaper_label(&mut self.ui, label, &text::TITLE_SM, "Orbita");
             chrome::wallpaper_ink(&self.ui, Rect::new(screen.w - 56., 0., 44., TOP)).0
         } else {
-            self.ui.p.rect(top, 0., Paint::Solid(t.surface_base));
+            self.ui.p.rect(top, 0., Paint::Solid(bar_color));
             self.ui.p.text_in(
                 Rect::new(24., 0., 82., TOP),
                 &text::TITLE_SM,
                 &time,
-                t.ink,
+                bar_ink,
                 0.,
             );
-            let title = active.map_or("Orbita", |index| {
-                self.ui.locale.app(self.windows[index].app.kind(), language)
-            });
+            let filename;
+            let title = if let Some(index) = active {
+                if cinema {
+                    filename = self.windows[index].app.title_in(language);
+                    filename.as_str()
+                } else { self.ui.locale.app(self.windows[index].app.kind(), language) }
+            } else { "Orbita" };
             let title = self
                 .ui
                 .p
                 .ellipsize(&text::TITLE_SM, title, (top.w - 200.).max(20.));
             if !chrome::phone_banner_visible(self) {
-                self.ui.p.text_in(top, &text::TITLE_SM, &title, t.ink, 0.5);
+                self.ui.p.text_in(top, &text::TITLE_SM, &title, bar_ink, 0.5);
             }
-            t.ink
+            bar_ink
         };
         self.ui.icon(
             Icon::IBell,

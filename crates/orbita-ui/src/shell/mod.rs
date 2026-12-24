@@ -881,9 +881,23 @@ impl Desktop {
         }
         self.ui.p.end_cached();
 
-        if self.phone.is_some() {
+        let video=self.focused_index().filter(|&i|{
+            let w=&self.windows[i];
+            !self.launcher.open && self.phone.is_none() && self.ui.fullscreen==Some(win_key(w.id,0))
+                && matches!(w.app, App::Video(_))
+        });
+        if let Some(idx)=video{
+            let w=&mut self.windows[idx];
+            self.ui.layer(100+idx as u32,screen);
+            self.ui.push_clip(screen,0.);
+            w.app.ui(&mut AppCx{ui:&mut self.ui,settings:&mut self.settings,stats:&self.stats,
+                sys:self.sys.as_mut(),requests:&mut self.requests,focused:true,wid:win_key(w.id,0)},screen);
+            self.ui.pop_clip();
+        }else if self.phone.is_some() {
+            self.ui.fullscreen=None;
             self.draw_phone();
         } else {
+        self.ui.fullscreen=None;
         // 2. Рабочий стол (иконки, рамка выделения, контекстное меню).
         self.ui.layer(1, screen);
         self.desktop_files.tick(self.sys.as_mut(),&mut self.ui,&mut self.icons,self.skin.style.desktop_files);
@@ -1106,6 +1120,8 @@ impl Desktop {
                         self.calendar = false;
                     } else if self.center_open {
                         self.center_open = false;
+                    } else if self.ui.fullscreen.take().is_some(){
+                        self.ui.anims.mark_active();
                     } else {
                         return true;
                     }
@@ -1136,8 +1152,15 @@ impl Desktop {
                     self.open(AppKind::Files, None);
                 }
                 Key::F(11) => {
-                    if let Some(f) = self.focused {
-                        self.toggle_maximize(f);
+                    if let Some(i)=self.focused_index(){
+                        let w=&self.windows[i];
+                        if self.phone.is_none() && matches!(w.app,App::Video(_)){
+                            let owner=win_key(w.id,0);
+                            self.ui.fullscreen=(self.ui.fullscreen!=Some(owner)).then_some(owner);
+                            self.ui.anims.mark_active();
+                        }else{
+                            self.toggle_maximize(w.id);
+                        }
                     }
                 }
                 Key::Tab if k.mods.alt || (k.mods.ctrl && !tabbed_app) => {

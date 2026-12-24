@@ -6,6 +6,8 @@
 use alloc::{vec, vec::Vec};
 use miniz_oxide::inflate::{core::{DecompressorOxide, decompress, inflate_flags}, TINFLStatus};
 
+mod spans;
+
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WIDTH: usize = 1920;
@@ -33,6 +35,8 @@ pub struct BitmapWallpaper {
     width: usize,
     height: usize,
     pixels: Vec<u32>,
+    // True only for a decoder that guarantees alpha=255 for every texel.
+    pub(super) opaque: bool,
 }
 
 fn be_u32(b: &[u8]) -> u32 {
@@ -54,7 +58,7 @@ impl BitmapWallpaper {
         let source = Self::picture(bytes)?;
         let mut pixels = vec![0; 96 * 60];
         source.fill_cover(&mut pixels,96,60);
-        Some(Self {width:96,height:60,pixels})
+        Some(Self {width:96,height:60,pixels,opaque:true})
     }
 
     pub(crate) fn picture(bytes: &[u8]) -> Option<Self> {
@@ -69,7 +73,7 @@ impl BitmapWallpaper {
             let (width,height) = (info.width as usize, info.height as usize);
             if width == 0 || height == 0 || rgb.len() != width * height * 3 { return None; }
             let pixels = rgb.chunks_exact(3).map(|p| u32::from_be_bytes([255,p[0],p[1],p[2]])).collect();
-            Self {width,height,pixels}
+            Self {width,height,pixels,opaque:true}
         } else { Self::decode(bytes, true, false).ok()? };
         Some(source)
     }
@@ -192,7 +196,7 @@ impl BitmapWallpaper {
                 0xff00_0000 | (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
             }));
         }
-        Ok(Self { width, height, pixels })
+        Ok(Self { width, height, pixels, opaque: channels==3 || !sprite })
     }
 
     /// Average luminance under a label, in the same centered cover projection as the background.
@@ -268,7 +272,7 @@ impl BitmapWallpaper {
         self.blit_sprite(target, viewport, card, clip, radius)
     }
 
-    /// Draw a HiDPI image tile into an atlas. Accepts up to 1024 × 640 physical
+    /// Draw media or a HiDPI tile into a surface. Accepts up to 8192 × 8192 physical
     /// pixels. The ordinary preview API keeps its smaller allocation limit.
     /// Coordinates, row stride and return value follow [Self::blit_preview].
     pub fn blit_sprite(
@@ -292,8 +296,8 @@ impl BitmapWallpaper {
         if alpha == 0 { return false; }
         let (width, height, stride) = viewport;
         let [x, y, w, h] = card;
-        if !(1..=1024).contains(&w)
-            || !(1..=640).contains(&h) || width > stride
+        if !(1..=8192).contains(&w)
+            || !(1..=8192).contains(&h) || width > stride
             || stride.checked_mul(height).is_none_or(|n| n > target.len())
         {
             return false;
@@ -312,6 +316,28 @@ impl BitmapWallpaper {
         let (w, h) = (w as usize, h as usize);
         let radius = usize::from(radius).min(w / 2).min(h / 2);
         let scale = (w as f32 / self.width as f32).max(h as f32 / self.height as f32);
+        let mut inner=y0..y0;
+        if alpha==256 && self.opaque && ((w,h)==self.dimensions() || x1-x0>=96) {
+            let mut low=y0.max(y+radius as i32);
+            let mut high=y1.min(bottom-radius as i32);
+            if let Some((inst,start))=rounded_clip{
+                // Skip the coverage calculation only for fully covered pixel
+                // centres. The CPU coverage ramp extends half a pixel inwards.
+                let clip=inst.clip;
+                let r=inst.extra[0];
+                if x0 as f32+0.5<clip[0]+1. || x1 as f32-0.5>clip[2]-1. {
+                    high=low;
+                } else {
+                    low=low.max(libm::ceilf(clip[1]+r+1.-start as f32) as i32);
+                    high=high.min(libm::floorf(clip[3]-r-1.-start as f32) as i32);
+                }
+            }
+            if low<high {
+                inner=low..high;
+                self.opaque_rows(target,stride,card,x0..x1,inner.clone(),scale);
+                if inner==(y0..y1) {return true;}
+            }
+        }
         // Small fixed-width cache on the worker stack, scoped to this draw.
         // Each x coordinate has the same mapping on every visible row.
         let mut small = [(0u16,0u16,0u16);384];
@@ -327,8 +353,8 @@ impl BitmapWallpaper {
             let (left,right,weight)=sample_axis((px-x) as usize,w,self.width,scale);
             *cache=(left as u16,right as u16,weight as u16);
         }
-        let mut written = false;
-        for py in y0..y1 {
+        let mut written = !inner.is_empty();
+        for py in (y0..inner.start).chain(inner.end..y1) {
             let local_y = (py - y) as usize;
             let (top, bottom, wy) = sample_axis(local_y, h, self.height, scale);
             let a = &self.pixels[top * self.width..][..self.width];
@@ -480,7 +506,7 @@ pub(crate) fn crc32(bytes: &[u8]) -> u32 {
 mod tests {
     #[test]
     fn preview_partial_blit_matches_full_scaling_and_preserves_stride() {
-        let image = super::BitmapWallpaper { width: 96, height: 60,
+        let image = super::BitmapWallpaper { opaque:true, width: 96, height: 60,
             pixels: (0..96*60).map(|i| 0xff000000 | ((i as u32 * 173239) & 0xffffff)).collect() };
         let mut expected = vec![0; 11*7];
         image.fill_cover(&mut expected, 11, 7);
@@ -515,7 +541,7 @@ mod tests {
     fn rounded_preview_leaves_corners_and_padding_and_matches_split_damage() {
         let fill = 0xffe8e8e8;
         let bg = 0xff101010;
-        let image = BitmapWallpaper { width: 96, height: 60, pixels: vec![fill; 96*60] };
+        let image = BitmapWallpaper { opaque:true, width: 96, height: 60, pixels: vec![fill; 96*60] };
         let mut all = [bg; 10 * 12];
         let mut split = all;
         let card = [1, 1, 8, 8];
@@ -534,7 +560,7 @@ mod tests {
 
     #[test]
     fn cover_matches_bilinear_reference_for_crop_and_scale() {
-        let image = BitmapWallpaper { width: 8, height: 6,
+        let image = BitmapWallpaper { opaque:true, width: 8, height: 6,
             pixels: (0..48).map(|i| 0xff000000 | (i * 173239)).collect() };
         for (w,h) in [(8,6),(8,4),(4,6),(7,6),(8,5),(11,9),(3,2)] {
             let scale = (w as f32 / 8.0).max(h as f32 / 6.0);
@@ -560,7 +586,7 @@ mod tests {
     fn native_wallpaper_timing() {
         extern crate std;
         let (width, height) = (1920, 1080);
-        let image = super::BitmapWallpaper { width, height, pixels:
+        let image = super::BitmapWallpaper { opaque:true, width, height, pixels:
             (0..width*height).map(|i| 0xff000000 | ((i as u32 * 17) & 0xffffff)).collect() };
         let mut pixels = vec![0; width*height];
         let mut times = [0u128; 31];

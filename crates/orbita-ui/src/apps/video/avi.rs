@@ -125,7 +125,7 @@ fn headers(data: &[u8], mut headers: Range<usize>) -> Result<(Video, Option<Pcm>
             return Err(Error::Format);
         }
         let fps = rate as f64 / scale as f64;
-        if width > 1280 || height > 720 || !(1.0..=60.0).contains(&fps) {
+        if width > 1920 || height > 1080 || !(1.0..=60.0).contains(&fps) {
             return Err(Error::Limit);
         }
         video = Some(Video {
@@ -275,8 +275,12 @@ impl Movie {
         ((seconds * self.fps + 1e-8) as usize).min(self.frames.len() - 1)
     }
 
+    pub(super) fn jpeg(&self, index: usize) -> Option<&[u8]> {
+        self.data.get(self.frames.get(index)?.clone())
+    }
+
     pub(super) fn picture(&self, index: usize) -> Result<Picture, Error> {
-        let jpeg = &self.data[self.frames.get(index).ok_or(Error::Frame)?.clone()];
+        let jpeg = self.jpeg(index).ok_or(Error::Frame)?;
         let image = BitmapWallpaper::picture(jpeg).ok_or(Error::Frame)?;
         if image.dimensions() != (self.width, self.height) {
             return Err(Error::Frame);

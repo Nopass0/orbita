@@ -1,16 +1,16 @@
 //! Controls use the desktop's active palette, language and input routing.
-use super::{Error, Player, SPEEDS, VideoApp};
+use super::{Error, Player, SPEEDS, VideoApp, controls::Bar};
 use crate::{
     apps::{AppCx, AppKind, Request},
     color::Color,
-    geom::{Rect, Vec2},
+    geom::Rect,
     gfx::Paint,
     icons::Icon,
     input::Key,
-    tokens::{radius, text},
-    ui::{ButtonKind, ButtonSize, CursorKind, Ui, id2},
+    tokens::{TextStyle, text},
+    ui::{Ui, id2},
 };
-use alloc::{format, string::String};
+use alloc::format;
 use orbita_abi::appearance::Language;
 
 impl Error {
@@ -25,15 +25,10 @@ impl Error {
     }
 }
 
-fn timestamp(seconds: f64) -> String {
-    let secs = seconds as u32;
-    format!("{:02}:{:02}", secs / 60, secs % 60)
-}
-
 impl VideoApp {
     /// Draw one player frame. The desktop can sleep when playback is paused.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
-        if body.w < 194. || body.h < 144. {
+        if body.w < 188. || body.h < 116. {
             if let Ok(player) = &mut self.player {
                 player.last = None;
             }
@@ -47,49 +42,56 @@ impl VideoApp {
         }
         let scope = cx.id("video");
         let lang = cx.settings.language;
-        let ui = &mut *cx.ui;
-        let theme = ui.theme;
-        let (header, area) = body.inset_xy(14., 8.).split_top(36.);
-        let (mut caption, open) = header.split_right(32.);
-        let open = Rect::new(open.x, open.y, 32., 30.);
-        let folder = ui.icon_button(id2(scope, 1), open, Icon::IFolder, false);
-        if folder.hovered {
-            ui.show_tooltip(lang.text("Открыть папку", "Open folder"), open);
-        }
-        if folder.clicked {
-            cx.requests
-                .push(Request::Open(AppKind::Files, Some(self.folder.clone())));
-        }
-        if let Ok(p) = &self.player {
-            let m = &p.movie;
-            let audio = if m.has_audio() && cx.settings.mixer.pcm {
-                "PCM"
-            } else {
-                lang.text("Без звука", "Silent")
-            };
-            let info = if caption.w > 330. {
-                format!(
-                    "{} × {}   ·   {:.1} fps   ·   {audio}",
-                    m.width, m.height, m.fps
-                )
-            } else {
-                String::from(audio)
-            };
-            let length = ui.p.measure(&text::LABEL_SM, &info) + 8.;
-            let (left, right) = caption.split_right(length);
-            caption = left;
-            ui.p.text_in(right, &text::LABEL_SM, &info, theme.ink_muted, 0.);
-        }
-        let name = ui.p.ellipsize(&text::LABEL_MD, &self.name, caption.w - 8.);
-        ui.p.text_in(caption, &text::LABEL_MD, &name, theme.ink, 0.);
         if let Ok(player) = &mut self.player {
-            if self.demo && player.picture.is_none() && !ui.look.animations {
+            if self.demo && player.picture.is_none() && !cx.ui.look.animations {
                 player.playing = false;
             }
-            if let Err(error) = player.ui(ui, scope, lang, area, cx.focused) {
+            let subtitles = self.subtitles.available();
+            let bar = self
+                .controls
+                .before(cx, player, subtitles, &self.folder, body);
+            if let Err(error) = player.decode() {
                 self.player = Err(error);
+            } else {
+                player.draw(cx.ui, scope, body, self.controls.cover);
+                if !self.controls.captions_hidden {
+                    if let Some(cue) = self.subtitles.at(player.position) {
+                        subtitle(cx.ui, body, &bar, cue);
+                    }
+                }
+                if self.controls.info {
+                    let m = &player.movie;
+                    let info = format!(
+                        "{} × {}   ·   {:.1} fps   ·   MJPEG{}",
+                        m.width,
+                        m.height,
+                        m.fps,
+                        if m.has_audio() { " + PCM" } else { "" }
+                    );
+                    let label = &self.name;
+                    let w = cx
+                        .ui
+                        .p
+                        .measure(&text::LABEL_SM, &info)
+                        .max(cx.ui.p.measure(&text::LABEL_MD, label))
+                        + 36.;
+                    let pane = Rect::new(body.x + 14., body.y + 14., w.min(body.w - 28.), 64.);
+                    cx.ui
+                        .p
+                        .rect(pane, 16., Paint::Solid(Color::BLACK.fade(0.76)));
+                    let (title, format) = pane.inset_xy(16., 10.).split_top(24.);
+                    cx.ui
+                        .p
+                        .text_in(title, &text::LABEL_MD, label, Color::WHITE, 0.);
+                    cx.ui
+                        .p
+                        .text_in(format, &text::LABEL_SM, &info, Color::WHITE.fade(0.78), 0.);
+                }
+                self.controls
+                    .after(cx, player, subtitles, &self.folder, body, bar);
             }
         }
+        let ui = &mut *cx.ui;
         // The AC'97 refill loop advances the cursor independently. Replace it
         // only after discontinuities, never on an ordinary display tick.
         let active = self.player.as_ref().ok().filter(|p| {
@@ -109,7 +111,17 @@ impl VideoApp {
             });
         }
         if let Err(error) = &self.player {
-            ui.p.rect(area, radius::MD, Paint::Solid(theme.surface_sunken));
+            let theme = ui.theme;
+            let area = body.inset_xy(12., 6.);
+            let open = Rect::new(area.right() - 36., area.y, 36., 32.);
+            let folder = ui.icon_button(id2(scope, 1), open, Icon::IFolder, false);
+            if folder.hovered {
+                ui.show_tooltip(lang.text("Открыть папку", "Open folder"), open);
+            }
+            if folder.clicked {
+                cx.requests
+                    .push(Request::Open(AppKind::Files, Some(self.folder.clone())));
+            }
             let mut message = area.center_box(area.w, 24.);
             message.y -= 14.;
             ui.p.text_in(
@@ -122,8 +134,8 @@ impl VideoApp {
             message.y += 28.;
             let hint = if area.w >= 272. {
                 lang.text(
-                    "AVI · MJPEG · до 1280×720 и 8 МиБ",
-                    "AVI · MJPEG · up to 1280×720 and 8 MiB",
+                    "AVI · MJPEG · до 1920×1080 и 8 МиБ",
+                    "AVI · MJPEG · up to 1920×1080 and 8 MiB",
                 )
             } else {
                 "AVI · MJPEG"
@@ -134,7 +146,7 @@ impl VideoApp {
 }
 
 impl Player {
-    fn keyboard(&mut self, ui: &mut Ui) {
+    pub(super) fn keyboard(&mut self, ui: &mut Ui) {
         let input = &ui.input;
         if input.pressed(Key::Space) || input.pressed(Key::Enter) {
             self.toggle();
@@ -162,168 +174,54 @@ impl Player {
         ui.anims.mark_active();
     }
 
-    fn ui(
-        &mut self,
-        ui: &mut Ui,
-        scope: u64,
-        lang: Language,
-        area: Rect,
-        focused: bool,
-    ) -> Result<(), Error> {
-        let (screen, controls) = area.split_bottom(76.);
-        let (timeline, row) = controls.split_top(32.);
-        let slider = id2(scope, 2);
-        self.tick(ui.now, ui.active == Some(slider));
-        if focused && ui.popup.is_none() && !ui.keys_taken {
-            self.keyboard(ui);
-        }
-        let click = ui.interact(id2(scope, 3), screen);
-        if click.hovered {
-            ui.cursor = CursorKind::Hand;
-        }
-        if click.clicked {
-            self.toggle();
-            ui.anims.mark_active();
-        }
-        let theme = ui.theme;
-        let (left, rest) = timeline.split_left(52.);
-        let (track, right) = rest.split_right(52.);
-        let mut value = (self.position / self.movie.duration()) as f32;
-        if ui.slider(slider, track.inset_xy(2., 9.), &mut value) {
-            self.seek(f64::from(value) * self.movie.duration());
-            ui.anims.mark_active();
-        }
-        self.buttons(ui, scope, lang, row);
-        ui.p.text_in(
-            left,
-            &text::MONO_SM,
-            &timestamp(self.position),
-            theme.ink,
-            0.,
-        );
-        ui.p.text_in(
-            right,
-            &text::MONO_SM,
-            &timestamp(self.movie.duration()),
-            theme.ink_muted,
-            1.,
-        );
-        self.decode()?;
+    fn draw(&self, ui: &mut Ui, scope: u64, body: Rect, cover: bool) {
+        ui.p.rect(body, 0., Paint::Solid(Color::BLACK));
         if let Some(photo) = &self.picture {
-            ui.p.rect(screen, radius::MD, Paint::Solid(Color::BLACK));
             let (w, h) = (self.movie.width as f32, self.movie.height as f32);
-            // Both preview renderers accept at most 384×240 physical px.
-            let scale = (screen.w / w)
-                .min(screen.h / h)
-                .min(382. / (ui.p.scale * w))
-                .min(238. / (ui.p.scale * h));
-            let card = screen.center_box(w * scale, h * scale);
-            ui.p.bitmap_card(card, radius::SM, Color::BLACK, || {
-                Some((photo.identity, photo.image.clone()))
-            });
+            let scale = if cover {
+                (body.w / w).max(body.h / h)
+            } else {
+                (body.w / w).min(body.h / h)
+            };
+            let scale = scale.min(8192. / (ui.p.scale * w.max(h)));
+            if cover {
+                ui.p.push_clip(body, 0.);
+            }
+            ui.p.media_frame(
+                scope,
+                body.center_box(w * scale, h * scale),
+                photo.identity,
+                &photo.image,
+            );
+            if cover {
+                ui.p.pop_clip();
+            }
         }
         if self.playing && !self.suspended {
             ui.anims.mark_active();
         }
-        Ok(())
     }
+}
 
-    fn buttons(&mut self, ui: &mut Ui, scope: u64, lang: Language, row: Rect) {
-        let center = row.center_box(40., 40.);
-        let left = Rect::new(center.x - 42., center.y + 2., 36., 36.);
-        let right = Rect::new(center.right() + 6., left.y, 36., 36.);
-        for (n, rect, icon, tip, direction) in [
-            (
-                5,
-                left,
-                Icon::IChevL,
-                lang.text("Кадр назад", "Previous frame"),
-                -1,
-            ),
-            (
-                6,
-                right,
-                Icon::IChevR,
-                lang.text("Кадр вперёд", "Next frame"),
-                1,
-            ),
-        ] {
-            let r = ui.icon_button(id2(scope, n), rect, icon, false);
-            if r.hovered {
-                ui.show_tooltip(tip, rect);
-            }
-            if r.clicked {
-                self.step(direction);
-                ui.anims.mark_active();
-            }
-        }
-        if row.w >= 310. {
-            let speed = Rect::new(row.x, row.y + 7., 80., 30.);
-            if let Some(index) = ui.select(
-                id2(scope, 7),
-                speed,
-                &["0.25×", "0.5×", "1×", "1.5×", "2×"],
-                self.speed,
-            ) {
-                self.speed = index;
-            }
-            let repeat = Rect::new(row.right() - 80., speed.y, 80., 30.);
-            let kind = if self.repeat {
-                ButtonKind::Primary
-            } else {
-                ButtonKind::Neutral
-            };
-            if ui
-                .button(
-                    id2(scope, 8),
-                    repeat,
-                    lang.text("Повтор", "Repeat"),
-                    kind,
-                    ButtonSize::Sm,
-                    None,
-                )
-                .clicked
-            {
-                self.repeat = !self.repeat;
-                ui.anims.mark_active();
-            }
-        }
-        let play = id2(scope, 4);
-        let r = ui.interact(play, center);
-        if r.clicked {
-            self.toggle();
-            ui.anims.mark_active();
-        }
-        if r.hovered {
-            ui.cursor = CursorKind::Hand;
-            let label = if self.playing {
-                lang.text("Пауза", "Pause")
-            } else {
-                lang.text("Пуск", "Play")
-            };
-            ui.show_tooltip(label, center);
-        }
-        let t = ui.theme;
-        let h = ui.hover_t(play, r.hovered);
-        let background = if r.down {
-            t.accent_pressed
-        } else {
-            t.accent.mix(t.accent_hover, h)
-        };
-        ui.p.rect(center, 20., Paint::Solid(background));
-        let p = center.center();
-        let fg = Paint::Solid(t.on_accent);
-        if self.playing {
-            for x in [p.x - 6., p.x + 2.] {
-                ui.p.rect(Rect::new(x, p.y - 7., 4., 14.), 1.5, fg);
-            }
-        } else {
-            let pts = [
-                Vec2::new(p.x - 5., p.y - 8.),
-                Vec2::new(p.x + 8., p.y),
-                Vec2::new(p.x - 5., p.y + 8.),
-            ];
-            ui.p.polyline(&pts, true, 0., 1., fg, center);
-        }
+fn subtitle(ui: &mut Ui, body: Rect, bar: &Bar, caption: &str) {
+    let size = ui.views.video.font.min((body.h / 9.).max(14.));
+    let style = TextStyle {
+        size,
+        line: size * 1.30,
+        ..text::LABEL_MD
+    };
+    let lines = caption.lines().take(3).count();
+    let bottom = body.bottom() - 18. - (body.bottom() - bar.rect.y - 6.) * bar.opacity;
+    let y = (bottom - lines as f32 * style.line).max(body.y + 6.);
+    for (i, line) in caption.lines().take(3).enumerate() {
+        let width = (ui.p.measure(&style, line) + 20.).min(body.w - 20.);
+        let r = Rect::new(
+            body.center().x - width / 2.,
+            y + i as f32 * style.line,
+            width,
+            style.line,
+        );
+        ui.p.rect(r, 4., Paint::Solid(Color::BLACK.fade(0.77)));
+        ui.p.text_in(r.inset_xy(9., 0.), &style, line, Color::WHITE, 0.5);
     }
 }

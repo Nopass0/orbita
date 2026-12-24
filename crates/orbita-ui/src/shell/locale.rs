@@ -133,7 +133,7 @@ impl Locale {
 
     pub(crate) fn window(&self, app: &App, lang: Language) -> String {
         match app {
-            App::Terminal(_) | App::Editor(_) | App::Native(_) => app.title_in(lang),
+            App::Terminal(_) | App::Editor(_) | App::Native(_) | App::Video(_) => app.title_in(lang),
             _ => self.app(app.kind(), lang).into(),
         }
     }

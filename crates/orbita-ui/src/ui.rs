@@ -444,6 +444,8 @@ pub struct Ui {
     pub mouse: Vec2,
     pub(crate) locale: crate::shell::locale::Locale,
     pub(crate) views: crate::shell::skin_views::Views,
+    /// One native media window can temporarily occupy the full desktop.
+    pub(crate) fullscreen: Option<u64>,
     pub(crate) settings_design: crate::apps::settings::Design,
     pub(crate) app_icons: crate::apps::icon_pack::Icons,
     /// Single-pointer touch behavior for a tablet-backed phone session.
@@ -480,6 +482,7 @@ pub struct Ui {
     popup_scroll: f32,
     popup_reveal: bool,
     popup_keyboard_row: Option<usize>,
+    popup_pointer: Vec2,
     popup_consumed_until_release: u8,
     /// Клавиши уже обработаны фокусным элементом (не передавать дальше).
     pub keys_taken: bool,
@@ -529,6 +532,7 @@ impl Ui {
             locale: Default::default(),
             app_icons: Default::default(),
             views: Default::default(),
+            fullscreen: None,
             settings_design: Default::default(),
             touch:false, show_keyboard:false, hide_keyboard:false, touch_scroll:None, scroll_grab:None,
             prev_buttons: MouseButtons(0),
@@ -548,6 +552,7 @@ impl Ui {
             popup_result: None,
             popup_extent: None, popup_scroll: 0., popup_reveal: false,
             popup_keyboard_row: None,
+            popup_pointer: Vec2::ZERO,
             popup_consumed_until_release: 0,
             keys_taken: false,
             tooltip: None,
@@ -752,6 +757,7 @@ impl Ui {
     pub fn open_popup(&mut self, owner: Id, at: Vec2, min_w: f32, items: Vec<MenuItem>) {
         let now = self.now;
         self.anims.start(id2(owner, 0x77), 0.0, 1.0, motion::BASE, Ease::Out, now);
+        self.popup_pointer = self.mouse;
         self.popup_extent = None;
         self.popup_scroll = 0.;
         self.popup_reveal = true;
@@ -833,6 +839,7 @@ impl Ui {
         self.input.keys.clear();
         self.input.text.clear();
         self.keys_taken = true;
+        if self.popup_reveal { self.popup_pointer = self.mouse; }
         if completion.is_some() {
             self.popup_result = choice;
             self.popup = None;
@@ -1322,7 +1329,7 @@ impl Ui {
     fn menu_row(&mut self, id: Id, r: Rect, item: &MenuItem, kbd_w: f32, keyboard_focus: bool) -> bool {
         let resp = self.interact(id, r);
         let t = self.theme;
-        let h = if item.disabled { 0.0 } else { self.hover_t(id, resp.hovered || keyboard_focus) };
+        let h = if item.disabled { 0.0 } else { self.hover_t(id, keyboard_focus || (self.popup_keyboard_row.is_none() && resp.hovered)) };
         let bg = if item.danger { t.danger.with_alpha(0.16 * h) } else { t.accent_soft.fade(h) };
         self.p.rect(r, radius::SM, Paint::Solid(bg));
         if item.disabled {
@@ -1390,7 +1397,7 @@ impl Ui {
         if y + h > screen.bottom() - 8.0 {
             y = math::max(8.0, popup.at.y - h - 6.0);
         }
-        let r = Rect::new(x, y, w, h);
+        let r = Rect::new(x.max(8.), y.max(8.), w, h);
         self.layer(LAYER_POPUP, r);
         let k = self.anims.get(id2(popup.owner, 0x77), self.now).unwrap_or(1.0);
         if !self.anims.finished(id2(popup.owner, 0x77), self.now) {
@@ -1413,7 +1420,23 @@ impl Ui {
         let offset = self.scroll(id2(popup.owner, 0x78), viewport, content_h, &mut target);
         self.popup_scroll = target;
         self.push_clip(viewport, 0.);
+        // A menu anchored near an edge can open underneath a stationary
+        // pointer. Never highlight a different action from the Enter target.
+        let moved = core::mem::replace(&mut self.popup_pointer, self.mouse) != self.mouse;
         let mut yy = r.y + 6.0 - offset;
+        if self.popup_keyboard_row.is_some() && (self.left_pressed() || (moved && !self.touch))
+            && self.hovering(viewport) {
+            let mut top = yy;
+            for (i, item) in popup.items.iter().enumerate() {
+                let height = if item.separator { 9. } else { row_h };
+                if top > self.mouse.y { break; }
+                if self.mouse.y < top + height {
+                    if !item.separator && !item.disabled { self.popup_keyboard_row = Some(i); }
+                    break;
+                }
+                top += height;
+            }
+        }
         let mut chosen = None;
         for (i, it) in popup.items.iter().enumerate() {
             if yy > viewport.bottom() { break; }
@@ -1777,6 +1800,28 @@ mod tests {
         sample(100.,80.,true,1.3);
         assert_eq!(sample(180.,82.,true,1.35),(after,false,false));
         assert_eq!(sample(190.,92.,true,1.4),(after,false,false));
+    }
+
+    #[test]
+    fn popup_uses_one_selection_for_pointer_and_keyboard() {
+        let mut ui=Ui::new();
+        let mouse=Vec2::new(46.,106.);
+        let owner=id("media");
+        ui.begin(&frame_input(mouse,0,1.));
+        ui.open_keyboard_popup(owner, Vec2::new(14.,10.),228.,
+            (0..4).map(|_|MenuItem::new("Action",None)).collect());
+        ui.draw_popup();
+        ui.end();
+        for (i,(y,key,row)) in [(106.,None,0),(107.,None,2),(107.,Some(Key::Up),1),(107.,None,1)]
+            .into_iter().enumerate() {
+            let mut f=frame_input(Vec2::new(mouse.x,y),0,2.+i as f64);
+            if let Some(key)=key { f.keys.push(KeyEvent{key,down:true,mods:Modifiers::default()}); }
+            ui.begin(&f);
+            ui.route_popup_keyboard();
+            ui.draw_popup();
+            ui.end();
+            assert_eq!(ui.popup_keyboard_row,Some(row));
+        }
     }
 
     #[test]

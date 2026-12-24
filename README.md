@@ -43,6 +43,8 @@
 | ![Поиск по выводу](docs/media/orbita-dec24-term-output.webp) | ![Меню терминала](docs/media/orbita-dec24-term-options.webp) |
 | **[Браузер](docs/base-apps.md#orbita-browser) · недавние страницы** | **Настройки браузера** |
 | ![Новая вкладка](docs/media/orbita-dec24-browser-recent.webp) | ![Поиск и приватность](docs/media/orbita-dec24-browser-settings.webp) |
+| **[Видео](docs/video.md) · субтитры** | **Сохранение кадра и другие действия** |
+| ![На паузе](docs/media/orbita-dec24-video-paused.webp) | ![Меню плеера](docs/media/orbita-dec24-video-menu.webp) |
 | **Прилив · день** | **Прилив · ночь** |
 | ![Светлые обои](assets/wallpapers/tide-day.jpg) | ![Тёмные обои](assets/wallpapers/tide.jpg) |
 

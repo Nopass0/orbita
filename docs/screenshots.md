@@ -1,5 +1,47 @@
 # Галерея Orbita OS
 
+<a id="dec24-video"></a>
+
+## 24 декабря 2026 года · видео
+
+| Пауза, субтитры, канал громкости | Контекстное меню |
+| --- | --- |
+| ![Кадр](media/orbita-dec24-video-paused.webp) | ![Панель](media/orbita-dec24-video-menu.webp) |
+| **VirGL · исходный кадр окна** | **VirGL · полный экран** |
+| ![Окно](media/orbita-dec24-gl-frame1.webp) | ![F11](media/orbita-dec24-gl-full.webp) |
+
+| Телефон | Сведения | Весь рабочий стол после F11 в GOP |
+| --- | --- | --- |
+| ![Мобильный плеер](media/orbita-dec24-phone-video-first.webp) | ![Данные ролика](media/orbita-dec24-phone-video-info.webp) | ![Полный экран](media/orbita-dec24-video-full.webp) |
+
+QEMU 10.0.13, TCG, q35, 4 vCPU, 768 МиБ, AC’97 с отключённым
+выводом на хост, virtio-tablet, масштаб 100%. На GOP исходный экран
+1920×1080. Из QMP PPM вырезаны окно 832×526 с позиции 516,265 и
+телефон 600×1024 с позиции 660,28. После перемотки на секунду
+проверялась смена изображения. Скрытие субтитров изменило область
+текста при неизменном центре кадра. На компьютере программа проверила
+F11, Esc и открытие меню, на телефоне тап по центральной кнопке.
+В обеих системах после Ctrl+S, Ctrl+→ и ещё одного Ctrl+S прочитаны
+два файла в OrbitaFS. Они совпали с JPEG №12 и №13, считая с нуля.
+Повторное чтение первого файла дало прежние 1236 байт.
+
+```sh
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+cargo kernel --locked
+python3 -B scripts/qemu-media.py --out target/video-desktop
+cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
+python3 -B scripts/qemu-media.py --out target/video-phone \
+  --efi target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi
+```
+
+Для отдельной проверки VirGL запущен такой же диск `seed-media`,
+устройство `-vga none -device virtio-vga-gl -display sdl,gl=on`,
+Xvfb и Mesa llvmpipe 25.0.7. Зафиксированы capset 1 и 2, запись
+`gui first frame on GPU`, открытие `open video /home/user/light.avi`,
+смена кадра и текста, F11 и восстановление окна. В этом режиме QMP
+не предоставляет поверхность. Сохранено содержимое окна вывода SDL
+1280×800 через X11. Замеров производительности физических GPU нет.
+
 <a id="dec24-browser"></a>
 
 ## 24 декабря 2026 года · браузер

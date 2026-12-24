@@ -447,7 +447,7 @@ impl Painter {
         }
         let dev = self.map_rect(r);
         if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
-            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 1024.0 || dev.h > 640.0
+            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 8192.0 || dev.h > 8192.0
         {
             return;
         }
@@ -462,8 +462,19 @@ impl Painter {
         self.frame.instances[position].color0[3] = self.alpha();
         self.frame.previews.push(super::PreviewDraw {
             position, image, card, radius: math::round(radius * self.cur_k()) as u16,
-            identity,
+            identity, stream:None,
         });
+    }
+
+    /// Present a full-resolution media frame. Unlike a card this is one
+    /// frame of a changing stream. Its extent preserves the source aspect.
+    pub(crate) fn media_frame(&mut self, owner:u64, r:Rect, identity:usize,
+        image:&alloc::sync::Arc<super::bitmap::BitmapWallpaper>) {
+        let position=self.frame.instances.len();
+        self.bitmap_card(r,0.,Color::BLACK,||Some((identity,image.clone())));
+        if let Some(p)=self.frame.previews.last_mut().filter(|p|p.position==position){
+            p.stream=Some(owner);
+        }
     }
 
     /// Только рамка (без заливки).

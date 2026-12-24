@@ -5,7 +5,7 @@ mod wave;
 
 use super::{AppKind, Desktop, Notice, Settings, Status};
 use crate::{apps::video::AudioTrack, system::parent_path};
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 use orbita_abi::appearance::Language;
 use wave::Wave;
 
@@ -243,15 +243,18 @@ struct Voice {
 pub struct Audio {
     voices: [Voice; CHANNELS],
     audible: Option<bool>,
-    video: Option<(u64, AudioTrack)>,
+    // One stream per visible player. Only window events grow this list.
+    video: Vec<(u64, AudioTrack)>,
 }
 
 impl Audio {
     pub(super) fn video(&mut self, owner: u64, track: Option<AudioTrack>) {
-        if let Some(track) = track {
-            self.video = Some((owner, track));
-        } else if self.video.as_ref().is_some_and(|v| v.0 == owner) {
-            self.video = None;
+        let index = self.video.iter().position(|&(key, _)| key == owner);
+        match (track, index) {
+            (Some(track), Some(i)) => self.video[i].1 = track,
+            (Some(track), None) => self.video.push((owner, track)),
+            (None, Some(i)) => { self.video.swap_remove(i); }
+            (None, None) => {}
         }
     }
 
@@ -301,7 +304,7 @@ impl Audio {
                 self.cue(source, STARTUP);
             }
         }
-        self.video.is_some()
+        !self.video.is_empty()
             || self
                 .voices
                 .iter()
@@ -319,14 +322,15 @@ impl Audio {
         let mut started = false;
         for pair in out.chunks_exact_mut(2) {
             let mut mix = [0i64; 2];
-            if let Some((_, track)) = &mut self.video {
-                if let Some([l, r]) = track.next_sample() {
-                    let level = gain[Source::Video as usize];
-                    mix = [i64::from(l) * level, i64::from(r) * level];
+            if !self.video.is_empty() {
+                let level = gain[Source::Video as usize];
+                self.video.retain_mut(|(_, track)| {
+                    let Some([l, r]) = track.next_sample() else { return false };
+                    mix[0] += i64::from(l) * level;
+                    mix[1] += i64::from(r) * level;
                     started = true;
-                } else {
-                    self.video = None;
-                }
+                    true
+                });
             }
             for (i, voice) in self.voices.iter_mut().enumerate() {
                 if let Some(clip) = &mut voice.clip {
@@ -364,13 +368,14 @@ impl Desktop {
     /// Reconcile after gestures, app requests and dock transitions. A phone
     /// keeps its windows alive on Home, but only the visible app can play.
     pub(super) fn sync_video_visibility(&mut self) {
+        if !self.settings.mixer.pcm { self.audio.video.clear(); }
         for window in &mut self.windows {
             let super::App::Video(video) = &mut window.app else {
                 continue;
             };
             let hidden = window.minimized
                 || window.closing
-                || (self.phone.is_some() && self.focused != Some(window.id));
+                || ((self.phone.is_some() || self.ui.fullscreen.is_some()) && self.focused != Some(window.id));
             let changed = video.suspend(hidden);
             if hidden {
                 self.audio.video(super::win_key(window.id, 0), None);

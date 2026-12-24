@@ -149,8 +149,12 @@ fn video_obeys_its_own_gain_and_only_the_owning_window_can_stop_it() {
     Desktop::shell_command(&mut settings, "mixer video 25");
     audio.video(1, Some(AudioTrack::test_track()));
     audio.video(2, Some(AudioTrack::test_track()));
-    audio.video(1, None);
     let mut block = [0; 96];
+    assert!(audio.render(&mut settings, &mut block));
+    assert_eq!(block, [512; 96], "two playing windows must be mixed");
+    audio.video(2, Some(AudioTrack::test_track()));
+    assert_eq!(audio.video.len(), 2, "seek replaces its own stream");
+    audio.video(1, None);
     assert!(audio.prepare(&mut settings));
     assert!(audio.render(&mut settings, &mut block));
     assert_eq!(block, [256; 96]);
@@ -348,21 +352,21 @@ fn minimized_and_closed_video_reject_stale_requests_and_restore_only_live_playba
         });
     };
     frame(&mut d, 1.);
-    let initial = d.audio.video.clone().expect("demo audio started");
+    let initial = d.audio.video.first().cloned().expect("demo audio started");
     assert_eq!(initial.0, owner);
     let late = Request::VideoAudio {
         owner,
         track: Some(AudioTrack::test_track()),
     };
     d.set_minimized(id, true);
-    assert!(d.audio.video.is_none());
+    assert!(d.audio.video.is_empty());
     d.requests.push(late.clone());
     frame(&mut d, 1.025);
     frame(&mut d, 15.);
-    assert!(d.audio.video.is_none());
+    assert!(d.audio.video.is_empty());
     d.set_minimized(id, false);
     frame(&mut d, 16.);
-    assert_eq!(d.audio.video, Some(initial));
+    assert_eq!(d.audio.video, [initial]);
     d.frame(&FrameInput {
         width: 1280,
         height: 800,
@@ -375,19 +379,19 @@ fn minimized_and_closed_video_reject_stale_requests_and_restore_only_live_playba
         }],
         ..Default::default()
     });
-    assert!(d.audio.video.is_none());
+    assert!(d.audio.video.is_empty());
     d.set_minimized(id, true);
     frame(&mut d, 18.);
     d.set_minimized(id, false);
     frame(&mut d, 30.);
     assert!(
-        d.audio.video.is_none(),
+        d.audio.video.is_empty(),
         "explicit pause must survive restore"
     );
     d.close(id);
     d.requests.push(late);
     frame(&mut d, 30.01);
-    assert!(d.audio.video.is_none());
+    assert!(d.audio.video.is_empty());
 }
 
 #[cfg(feature = "system")]
@@ -412,16 +416,16 @@ fn phone_swipe_home_and_recents_cancel_audio_without_advancing_the_hidden_movie(
         };
         draw(&mut d, 990., false, 1.);
         draw(&mut d, 990., true, 0.1);
-        assert!(d.audio.video.is_some());
+        assert!(!d.audio.video.is_empty());
         draw(&mut d, 720., false, hold);
         assert!(d.focused.is_none());
-        assert!(d.audio.video.is_none());
+        assert!(d.audio.video.is_empty());
         draw(&mut d, 720., false, 12.);
         d.set_minimized(movie, false);
         draw(&mut d, 720., false, 0.1);
-        assert!(d.audio.video.is_some());
+        assert!(!d.audio.video.is_empty());
         d.open(AppKind::Settings, None);
         draw(&mut d, 720., false, 0.2);
-        assert!(d.audio.video.is_none());
+        assert!(d.audio.video.is_empty());
     }
 }

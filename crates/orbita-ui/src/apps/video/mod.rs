@@ -2,6 +2,9 @@
 //! The reader indexes compressed data once. Repainting a paused window
 //! reuses its bitmap, and slow frames skip directly to the current time.
 mod avi;
+mod captions;
+mod controls;
+pub(crate) mod design;
 mod pcm;
 pub use pcm::AudioTrack;
 mod view;
@@ -106,7 +109,9 @@ impl Player {
 
 /// An independent video player and its current file or playback error.
 pub struct VideoApp {
-    name: String,
+    pub(super) name: String,
+    controls: controls::Controls,
+    subtitles: captions::Track,
     folder: String,
     demo: bool,
     player: Result<Player, Error>,
@@ -141,6 +146,10 @@ impl VideoApp {
                 .map(parent_path)
                 .unwrap_or_else(|| String::from("/home/user")),
             player: Movie::open(arg, sys).map(Player::new),
+            controls: controls::Controls::default(),
+            subtitles: arg
+                .and_then(|path| captions::Track::load(path, sys))
+                .unwrap_or_default(),
             demo: arg.is_none(),
             audio: None,
         }

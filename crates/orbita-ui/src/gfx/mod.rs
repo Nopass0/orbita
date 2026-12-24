@@ -109,6 +109,9 @@ pub struct PreviewDraw {
     pub image: alloc::sync::Arc<bitmap::BitmapWallpaper>,
     /// Source content key.
     pub identity: usize,
+    /// Stable window key for a changing, aspect-preserving media surface.
+    /// Allows GPU renderers to reuse one texture slot across movie frames.
+    pub stream: Option<u64>,
     /// Device x, y, width and height.
     pub card: [i32; 4],
     /// Device corner radius.

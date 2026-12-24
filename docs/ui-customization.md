@@ -24,6 +24,7 @@
 | [Калькулятор](../assets/apps/calculator/v1/) | `calculator.html`, `calculator.css` | `ui calculator reload` | `ui calculator reset` |
 | [Редактор](../assets/apps/editor/v1/) | `editor.html`, `editor.css` | `ui editor reload` | `ui editor reset` |
 | [Терминал](../assets/apps/terminal/v1/) | `terminal.html`, `terminal.css` | `ui terminal reload` | `ui terminal reset` |
+| [Видео](../assets/apps/video/v1/) | `video.html`, `video.css` | `ui video reload` | `ui video reset` |
 | [Браузер](../assets/apps/browser/v1/) | `browser.html`, `browser.css` | `ui browser reload` | `ui browser reset` |
 
 В «Настройки → Оформление → Вид приложения» выберите приложение
@@ -240,3 +241,22 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 Например, добавьте `<button data-action="readme"></button>` в
 `browser-home` для локальной справки. Кнопки с действиями из незнакомой
 секции не применяются. Страница сайта не имеет доступа к этим действиям.
+
+<a id="video"></a>
+
+## Видео
+
+Выберите «… → Дизайн плеера» или выполните `ui video edit`. Штатная
+панель плавает над кадром. В `video.css` значения `--controls: docked`
+и `--timeline: top` прижмут её к нижней границе и перенесут шкалу вверх.
+Для постоянного отображения выберите `--auto-hide: off`, для акцента на
+шкале `--timeline-color: accent`. У `--theme` есть варианты `cinema`
+и `system`, второй использует текущую палитру рабочего стола.
+Мобильный плеер сохраняет тёмный фон, поддерживает `--phone-play-size`,
+`--phone-skip-size`, `--phone-margin` и `--phone-timeline`.
+
+Порядок кнопок задают `video-sound`, `video-transport`, `video-tools`,
+`video-phone` и `video-menu`. Для перехода на пять секунд вместо
+покадровой навигации замените `previous` и `next` в `video-transport`
+на `rewind` и `forward`. В `video-menu` сохраните действие `style` для
+возврата в Редактор. SDK проверяет команды относительно каждой группы.

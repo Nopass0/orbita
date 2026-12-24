@@ -57,7 +57,7 @@ fn malformed_chunk_boundaries_and_limiting_dimensions_are_rejected() {
         (movi + 4, [0xff; 4], Error::Format),
         (movi + 8, [0; 4], Error::Frame),
         (strf + 16, *b"H264", Error::Codec),
-        (strf + 4, 1281u32.to_le_bytes(), Error::Limit),
+        (strf + 4, 1921u32.to_le_bytes(), Error::Limit),
         (strh + 20, [0; 4], Error::Format),
         (strh + 24, 61u32.to_le_bytes(), Error::Limit),
     ] {
@@ -197,7 +197,8 @@ fn real_window_handles_pause_keyboard_seek_drag_and_hidpi() {
         ui.end();
         let cards = &ui.p.frame().previews;
         assert_eq!(cards.len(), 1);
-        assert!(cards[0].card[2] <= 384 && cards[0].card[3] <= 240);
+        assert!(cards[0].card[2] > (384. * scale) as i32);
+        assert!(cards[0].stream.is_some());
         cards[0].identity
     };
     let first = frame(&mut app, 1., None, None, 2.);
@@ -209,7 +210,7 @@ fn real_window_handles_pause_keyboard_seek_drag_and_hidpi() {
     assert_eq!(app.player.as_ref().unwrap().position, 2.);
     frame(&mut app, 4., Some(Key::End), None, 1.);
     assert_eq!(app.player.as_ref().unwrap().position, 4.);
-    frame(&mut app, 5., None, Some(Vec2::new(164., 342.)), 1.);
+    frame(&mut app, 5., None, Some(Vec2::new(174., 371.)), 1.);
     assert_eq!(app.player.as_ref().unwrap().position, 1.);
 }
 
@@ -328,4 +329,100 @@ fn ui_sends_audio_only_on_real_playback_transitions() {
     assert!(run(&mut app, true, None).is_empty());
     assert!(started(run(&mut app, true, Some(Key::Space))));
     assert!(paused(run(&mut app, true, Some(Key::End))));
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn save_frame_never_overwrites_and_opens_the_actual_decoded_file() {
+    let mut sys = crate::system::DemoSystem::boxed();
+    let mut player = Player::new(demo());
+    player.seek(1.5);
+    player.decode().unwrap();
+    let a = controls::save_frame(sys.as_mut(), &player).unwrap();
+    let first = sys.read_file(&a).unwrap();
+    assert_eq!(&first[..], player.movie.jpeg(18).unwrap());
+    sys.mkdir("/home/user/Изображения/Frame-2.jpg").unwrap();
+    player.step(-1);
+    let b = controls::save_frame(sys.as_mut(), &player).unwrap();
+    assert_eq!(b, "/home/user/Изображения/Frame-3.jpg");
+    assert_eq!(sys.read_file(&b).unwrap(), player.movie.jpeg(17).unwrap());
+    assert_eq!(sys.read_file(&a).unwrap(), first);
+    let sidecar = "/home/user/Изображения/Frame-3.SRT";
+    sys.write_file(sidecar, "00:00:00,150 --> 00:00:04,019\n字幕\n".as_bytes())
+        .unwrap();
+    let track = captions::Track::load("/home/user/Изображения/Frame-3.avi", sys.as_mut()).unwrap();
+    assert_eq!(track.at(1.), Some("字幕"));
+}
+
+#[test]
+fn double_tap_and_sound_sliders_only_change_targeted_controls() {
+    use crate::shell::sound::Source;
+    let mut ui = Ui::new();
+    let mut app = VideoApp::new(None, &mut NullSystem);
+    let mut settings = Settings::default();
+    settings.mixer.pcm = true;
+    ui.look.animations = false;
+    let mut input = FrameInput {
+        width: 800,
+        height: 450,
+        time: 1.,
+        scale: 1.,
+        ..Default::default()
+    };
+    let mut point =
+        |app: &mut VideoApp, ui: &mut Ui, settings: &mut Settings, x: f32, y: f32, down: bool| {
+            input.time += 0.05;
+            input.mouse = Some(Vec2::new(x, y));
+            input.buttons = MouseButtons(if down { MouseButtons::LEFT } else { 0 });
+            ui.begin(&input);
+            app.ui(
+                &mut AppCx {
+                    ui,
+                    sys: &mut NullSystem,
+                    settings,
+                    stats: &Stats::default(),
+                    requests: &mut Vec::new(),
+                    focused: true,
+                    wid: 88,
+                },
+                Rect::new(0., 0., 800., 450.),
+            );
+            ui.end();
+        };
+    for down in [false, true, false, true, false] {
+        point(&mut app, &mut ui, &mut settings, 310., 140., down);
+    }
+    assert_eq!(ui.fullscreen, Some(88));
+    assert!(!app.player.as_ref().unwrap().playing);
+    let before = settings.mixer.levels;
+    for down in [true, false] {
+        point(&mut app, &mut ui, &mut settings, 204., 373., down);
+    }
+    let mut expected = before;
+    expected[Source::Video as usize] = 50;
+    assert_eq!(settings.mixer.levels, expected);
+    for down in [true, false] {
+        point(&mut app, &mut ui, &mut settings, 134., 373., down);
+    }
+    expected[Source::Video as usize] |= 128;
+    assert_eq!(settings.mixer.levels, expected);
+    for down in [true, false] {
+        point(&mut app, &mut ui, &mut settings, 134., 373., down);
+    }
+    expected[Source::Video as usize] &= 127;
+    assert_eq!(settings.mixer.levels, expected);
+    ui.touch = true;
+    ui.fullscreen = None;
+    for down in [true, false] {
+        point(&mut app, &mut ui, &mut settings, 400., 225., down);
+    }
+    assert!(
+        app.player.as_ref().unwrap().playing,
+        "phone play must not toggle twice"
+    );
+    for down in [true, false, true, false] {
+        point(&mut app, &mut ui, &mut settings, 120., 90., down);
+    }
+    assert!(app.controls.cover);
+    assert_eq!(ui.fullscreen, None);
 }

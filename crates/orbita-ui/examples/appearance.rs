@@ -52,6 +52,26 @@ fn main() {
         let page = state.strip_prefix("phone-").unwrap_or(&state);
         match page {
             "desktop" | "phone" => {}
+            "video" | "video-paused" | "video-info" | "video-fit" | "video-full"
+            | "video-captions" => {
+                if page == "video-captions" {
+                    let path = "/home/user/Spiral.avi";
+                    desktop
+                        .sys
+                        .write_file(path, include_bytes!("../src/apps/video/spiral.avi"))
+                        .unwrap();
+                    desktop
+                        .sys
+                        .write_file(
+                            "/home/user/Spiral.srt",
+                            "1\n00:00:00,000 --> 00:00:04,000\nЦвет и движение\n".as_bytes(),
+                        )
+                        .unwrap();
+                    desktop.open(AppKind::Video, Some(path));
+                } else {
+                    desktop.open(AppKind::Video, None);
+                }
+            }
             "terminal-tabs" | "terminal-find" => {
                 desktop.open(AppKind::Terminal, None);
             }
@@ -260,6 +280,23 @@ fn main() {
                 input.time += 0.5;
                 desktop.frame_without_cursor(&input);
             }
+        }
+        if page.starts_with("video-") {
+            let key = match page {
+                "video-info" => Key::Char('i'),
+                "video-fit" => Key::Char('z'),
+                "video-full" => Key::F(11),
+                _ => Key::Space,
+            };
+            input.keys.push(KeyEvent {
+                key,
+                down: true,
+                mods: input.mods,
+            });
+            desktop.frame_without_cursor(&input);
+            input.keys.clear();
+            input.time += 0.5;
+            desktop.frame_without_cursor(&input);
         }
         if page.starts_with("browser-") {
             // A keyboard hide request is queued by the app, after the phone

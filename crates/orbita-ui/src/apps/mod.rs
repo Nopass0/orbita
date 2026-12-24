@@ -181,7 +181,7 @@ impl AppKind {
             AppKind::Settings => (900.0, 600.0),
             AppKind::Calculator => (384.0, 566.0),
             AppKind::Browser => (900., 620.),
-            AppKind::Video => (520., 410.),
+            AppKind::Video => (800., 496.),
             AppKind::Packages => (640., 536.),
             AppKind::Native => (360.0, 420.0),
         }
@@ -416,6 +416,7 @@ impl App {
             App::Terminal(t) => t.title(),
             App::Native(view) => view.title.clone(),
             App::Editor(e) => e.title_in(language),
+            App::Video(v) => v.name.clone(),
             _ => String::from(self.kind().title_in(language)),
         }
     }
@@ -441,6 +442,7 @@ impl App {
             App::Calculator(_) => Some((ui.views.calculator.surface.color(ui.theme), 0., 1.)),
             App::Editor(_) => Some((ui.views.editor.surface.color(ui.theme), 0., 1.)),
             App::Browser(_) => Some((ui.views.browser.surface.color(ui.theme), 0., 1.)),
+            App::Video(_) => Some((ui.views.video.surface.color(ui.theme),0.,1.)),
             App::Terminal(_) => Some((ui.views.terminal.surface.color(ui.theme),0.,1.)),
             _ => None,
         }

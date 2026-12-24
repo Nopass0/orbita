@@ -17,6 +17,8 @@
 
 extern crate alloc;
 
+mod media;
+
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -120,6 +122,9 @@ struct Sprites {
     map: HashMap<u64, [u32; 4]>,
     dirty: Option<[u32; 4]>,
     resets: u32,
+    streams: Vec<media::Slot>,
+    stream_count: usize,
+    exhausted: bool,
 }
 
 impl Sprites {
@@ -132,6 +137,9 @@ impl Sprites {
             map: HashMap::new(),
             dirty: None,
             resets: 0,
+            streams: Vec::new(),
+            stream_count: 0,
+            exhausted: false,
         }
     }
 
@@ -148,6 +156,7 @@ impl Sprites {
             }
         }
         if self.next_y + h > SPRITE_ATLAS {
+            self.exhausted = true;
             return None;
         }
         let y = self.next_y;
@@ -158,6 +167,8 @@ impl Sprites {
 
     fn reset(&mut self) {
         self.shelves.clear();
+        self.streams.clear();
+        self.exhausted=false;
         self.next_y = 0;
         self.map.clear();
         self.resets += 1;
@@ -552,14 +563,7 @@ impl GpuRenderer {
         let region = match self.sprites.map.get(&key) {
             Some(r) => *r,
             None => {
-                let pos = match self.sprites.alloc(w, h) {
-                    Some(pos) => pos,
-                    None => {
-                        self.sprites.reset();
-                        self.sprites.mark(0, 0, SPRITE_ATLAS, SPRITE_ATLAS);
-                        self.sprites.alloc(w, h)?
-                    }
-                };
+                let pos = self.sprites.alloc(w,h)?;
                 let len = (w * h) as usize;
                 let mut fallback = Vec::new();
                 let tmp = prepare_sprite_scratch(&mut self.sprites.scratch, &mut fallback, len);
@@ -588,6 +592,7 @@ impl GpuRenderer {
     }
 
     fn preview_sprite(&mut self, inst: &Instance, photo: &orbita_ui::gfx::PreviewDraw) -> Option<Instance> {
+        if media::needs_slot(photo) { return self.media_sprite(inst, photo); }
         let [x,y,width,height] = photo.card;
         if !(1..=1024).contains(&width) || !(1..=640).contains(&height) { return None; }
         let (w,h) = (width as u32,height as u32);
@@ -596,14 +601,7 @@ impl GpuRenderer {
         let region = match self.sprites.map.get(&key) {
             Some(r) => *r,
             None => {
-                let pos = match self.sprites.alloc(w, h) {
-                    Some(pos) => pos,
-                    None => {
-                        self.sprites.reset();
-                        self.sprites.mark(0, 0, SPRITE_ATLAS, SPRITE_ATLAS);
-                        self.sprites.alloc(w, h)?
-                    }
-                };
+                let pos = self.sprites.alloc(w,h)?;
                 let len = (w * h) as usize;
                 let mut fallback = Vec::new();
                 let tmp = prepare_sprite_scratch(&mut self.sprites.scratch, &mut fallback, len);
@@ -674,35 +672,48 @@ impl GpuRenderer {
         let mut insts = core::mem::take(&mut self.insts);
         insts.clear();
         let t_bake = t();
-        self.ranges.clear();
-        for b in &frame.batches {
-            let start = insts.len();
-            if b.cache_key != 0 {
-                let mut img = Instance::default();
-                img.rect = full;
-                img.uv = [0.0, 0.0, 1.0, 1.0];
-                img.color0 = [1.0; 4];
-                img.params[0] = 6.0;
-                img.clip = [0.0, 0.0, self.w as f32, self.h as f32];
-                img.extra[1] = 1.0;
-                insts.push(img);
-            } else {
-                for (i,inst) in frame.instances[b.start as usize..b.end as usize].iter().enumerate() {
-                    if insts.len() >= MAX_INSTANCES {
-                        break;
-                    }
-                    if let Ok(index) = frame.previews.binary_search_by_key(&(b.start as usize+i), |p| p.position) {
-                        insts.push(self.preview_sprite(inst,&frame.previews[index]).unwrap_or(*inst));
-                    } else if inst.params[0] as u32 == Kind::Path as u32 {
-                        if let Some(s) = self.path_to_sprite(inst, frame, atlas) {
-                            insts.push(s);
+        self.sprites.stream_count=frame.previews.iter().filter(|photo|media::needs_slot(photo)).count();
+        // Never invalidate UVs assigned earlier in this pass. If a shelf
+        // overflows, compact the atlas once and rebuild the whole command
+        // list before the first upload. A truly oversized frame uses the
+        // original fallback for any item that did not fit on the second pass.
+        for attempt in 0..2 {
+            self.sprites.exhausted=false;
+            for slot in &mut self.sprites.streams {slot.used=false;}
+            self.ranges.clear();
+            for b in &frame.batches {
+                let start = insts.len();
+                if b.cache_key != 0 {
+                    let mut img = Instance::default();
+                    img.rect = full;
+                    img.uv = [0.0, 0.0, 1.0, 1.0];
+                    img.color0 = [1.0; 4];
+                    img.params[0] = 6.0;
+                    img.clip = [0.0, 0.0, self.w as f32, self.h as f32];
+                    img.extra[1] = 1.0;
+                    insts.push(img);
+                } else {
+                    for (i,inst) in frame.instances[b.start as usize..b.end as usize].iter().enumerate() {
+                        if insts.len() >= MAX_INSTANCES {
+                            break;
                         }
-                    } else {
-                        insts.push(*inst);
+                        if let Ok(index) = frame.previews.binary_search_by_key(&(b.start as usize+i), |p| p.position) {
+                            insts.push(self.preview_sprite(inst,&frame.previews[index]).unwrap_or(*inst));
+                        } else if inst.params[0] as u32 == Kind::Path as u32 {
+                            if let Some(s) = self.path_to_sprite(inst, frame, atlas) {
+                                insts.push(s);
+                            }
+                        } else {
+                            insts.push(*inst);
+                        }
                     }
                 }
+                self.ranges.push((start, insts.len(), b.capture != 0));
             }
-            self.ranges.push((start, insts.len(), b.capture != 0));
+            if !self.sprites.exhausted || attempt==1 {break;}
+            self.sprites.reset();
+            self.sprites.dirty=None;
+            insts.clear();
         }
         self.insts = insts;
         let _ = skip;
@@ -927,7 +938,7 @@ mod tests {
         let mut r = GpuRenderer::new(&mut dev, 640, 400, &d.ui.p.fonts.atlas).unwrap();
         let data = orbita_ui::shell::Wallpaper::ALL.iter().find_map(|w| w.preview_png()).unwrap();
         let mut photo = orbita_ui::gfx::PreviewDraw {
-            position: 0, identity: 99, card: [0,0,64,48], radius: 5,
+            position: 0, identity: 99, stream:None, card: [0,0,64,48], radius: 5,
             image: alloc::sync::Arc::new(orbita_ui::gfx::bitmap::BitmapWallpaper::decode_png(data).unwrap()),
         };
         let first = r.preview_sprite(&Instance::default(), &photo).unwrap();
@@ -938,6 +949,43 @@ mod tests {
         assert_eq!(second.uv, first.uv);
         assert_eq!(second.rect[0],42.);
         assert_eq!(r.stats.baked,1);
+    }
+
+    #[test]
+    fn scaling_a_movie_keeps_one_atlas_slot_and_replicates_the_edge() {
+        let mut dev = Recorder { next: 0, submits: 0, uploads: 0, words: 0, presents: 0 };
+        let d = Desktop::new(orbita_ui::system::DemoSystem::boxed());
+        let mut r = GpuRenderer::new(&mut dev, 640, 400, &d.ui.p.fonts.atlas).unwrap();
+        let data = orbita_ui::shell::Wallpaper::ALL.iter().find_map(|w| w.preview_png()).unwrap();
+        let image=orbita_ui::gfx::bitmap::BitmapWallpaper::decode_png(data).unwrap();
+        let (w,h)=image.dimensions();
+        let mut p=orbita_ui::gfx::PreviewDraw{
+            position:0,identity:123,stream:Some(7),card:[-33,27,1920,1080],radius:0,
+            image:alloc::sync::Arc::new(image),
+        };
+        let first=r.preview_sprite(&Instance::default(),&p).unwrap();
+        assert_eq!(first.rect,[-33.,27.,1920.,1080.]);
+        assert_eq!(r.sprites.dirty.take(),Some([0,0,w as u32+2,h as u32+2]));
+        let stride=SPRITE_ATLAS as usize;
+        let at=|x:usize,y:usize|r.sprites.pixels[y*stride+x];
+        assert_ne!(at(1,1),0);
+        assert_eq!(at(0,0),at(1,1));
+        assert_eq!(at(w+1,h+1),at(w,h));
+        p.card=[3,8,3840,2160];
+        let moved=r.preview_sprite(&Instance::default(),&p).unwrap();
+        assert_eq!(first.uv,moved.uv);
+        assert!(r.sprites.dirty.is_none());
+        for i in 0..100 {
+            r.sprites.streams[0].used=false;
+            p.identity+=1;
+            let frame=r.preview_sprite(&Instance::default(),&p).unwrap();
+            assert_eq!(frame.uv,first.uv,"frame {i}");
+        }
+        assert_eq!(r.sprites.streams.len(),1);
+        assert_eq!(r.sprites.resets,0);
+        p.identity+=1;
+        let independent=r.preview_sprite(&Instance::default(),&p).unwrap();
+        assert_ne!(independent.uv,first.uv);
     }
 
     #[test]

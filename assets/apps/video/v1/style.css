@@ -1,0 +1,22 @@
+:root {
+  --surface-dark: #1C1D20;
+  --surface-light: #EEF1F6;
+  --controls-dark: #18191F;
+  --controls-light: #FFFFFF;
+  --theme: cinema;
+  --controls: floating;
+  --auto-hide: on;
+  --bar-width: 592px;
+  --bar-radius: 22px;
+  --bar-opacity: 85%;
+  --bar-margin: 18px;
+  --icon-size: 19px;
+  --progress-height: 4px;
+  --timeline: bottom;
+  --timeline-color: foreground;
+  --caption-size: 19px;
+  --phone-play-size: 66px;
+  --phone-skip-size: 49px;
+  --phone-margin: 18px;
+  --phone-timeline: bottom;
+}

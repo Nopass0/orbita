@@ -45,6 +45,24 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-media" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let caption = "1\n00:00:00,000 --> 00:00:01,000\nСвет над водой\n\n2\n00:00:01,000 --> 00:00:03,900\nЦвет и движение\n";
+            for (name, data) in [
+                ("light.avi", &include_bytes!("../../orbita-ui/src/apps/video/spiral.avi")[..]),
+                ("light.srt", caption.as_bytes()),
+                ("album/alpine.png", &include_bytes!("../../../assets/wallpapers/alpine.png")[..]),
+                ("album/tide.jpg", &include_bytes!("../../../assets/wallpapers/tide-day.jpg")[..]),
+            ] {
+                let file = format!("/home/user/{name}");
+                assert!(fs.write_file(&mut image, &file, data));
+                assert_eq!(fs.read_file(&mut image, &file).as_deref(), Some(data));
+            }
+            image.0.sync_all().unwrap();
+        }
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
