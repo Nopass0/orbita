@@ -35,19 +35,20 @@ pub(super) enum Guest {
     Phone,
     Virgl,
     Vulkan,
+    Displays(u8),
 }
 
 impl Guest {
     fn kernel_args(self) -> &'static [&'static str] {
         match self {
-            Self::Desktop | Self::Virgl | Self::Vulkan => &["kernel", "--locked"],
+            Self::Desktop | Self::Virgl | Self::Vulkan | Self::Displays(_) => &["kernel", "--locked"],
             Self::Phone => &["kernel", "--locked", "--features", "phone", "--target-dir", PHONE_TARGET],
         }
     }
 
     fn efi(self, root: &Path) -> PathBuf {
         let target = match self {
-            Self::Desktop | Self::Virgl | Self::Vulkan => "target",
+            Self::Desktop | Self::Virgl | Self::Vulkan | Self::Displays(_) => "target",
             Self::Phone => PHONE_TARGET,
         };
         root.join(target).join(EFI)
@@ -56,6 +57,10 @@ impl Guest {
     fn marker(self) -> &'static str {
         match self {
             Self::Desktop => GUI_MARKER,
+            Self::Displays(1) => "Orbita OS: virtio-2d presented 1 heads",
+            Self::Displays(2) => "Orbita OS: virtio-2d presented 2 heads",
+            Self::Displays(3) => "Orbita OS: virtio-2d presented 3 heads",
+            Self::Displays(_) => "Orbita OS: virtio-2d presented 4 heads",
             Self::Phone => PHONE_MARKER,
             Self::Vulkan => boot_log::VULKAN_MARKER,
             Self::Virgl => boot_log::VIRGL_MARKER,
@@ -259,6 +264,7 @@ fn command(
             "-name",
             match guest {
                 Guest::Desktop => "Orbita VM reference (QEMU TCG)",
+                Guest::Displays(_) => "Orbita VM (VirtIO displays)",
                 Guest::Virgl => "Orbita VM (QEMU VirGL)",
                 Guest::Vulkan => "Orbita VM (QEMU Vulkan / Venus)",
                 Guest::Phone => "Orbita Phone (QEMU TCG)",
@@ -285,13 +291,11 @@ fn command(
             "none",
             "-no-reboot",
             "-vga",
-            if matches!(guest, Guest::Vulkan | Guest::Virgl) {
+            if matches!(guest, Guest::Vulkan | Guest::Virgl | Guest::Displays(_)) {
                 "none"
             } else {
                 "std"
             },
-            "-device",
-            "virtio-tablet-pci",
             "-drive",
             "file=disk.img,format=raw,if=none,id=guestdisk",
             "-device",
@@ -309,6 +313,18 @@ fn command(
             "-drive",
             "format=raw,file=fat:rw:esp",
         ]);
+    if let Guest::Displays(count) = guest {
+        child.arg("-device").arg(format!(
+            "virtio-vga,id=video,max_outputs={count},xres=1280,yres=800"
+        ));
+        for n in 0..count {
+            child.arg("-device").arg(format!(
+                "virtio-tablet-pci,display=video,head={n},serial=orbita-panel-{n}"
+            ));
+        }
+    } else {
+        child.args(["-device", "virtio-tablet-pci"]);
+    }
     let gpu = matches!(guest, Guest::Virgl | Guest::Vulkan);
     if guest == Guest::Vulkan {
         child.arg("-object").arg(format!(
@@ -439,6 +455,9 @@ pub(super) fn launch(plan: VmPlan, build_first: bool, guest: Guest, smoke: bool,
         plan.ram_bytes / MIB,
         image.capacity()
     );
+    if let Guest::Displays(count) = guest {
+        println!("profile=desktop scanout=virtio-2d displays={count} input=per-panel");
+    }
     if guest == Guest::Phone {
         println!("profile=phone input=virtio-tablet-pci");
     }
@@ -560,6 +579,27 @@ mod tests {
                     smoke
                 );
             }
+        }
+    }
+
+    #[test]
+    fn display_launch_binds_one_absolute_pointer_per_head() {
+        let root = Path::new("repo");
+        let session = Path::new("session");
+        let plan = VmPlan::new(CpuBackend::Software, 4, 768, 32).unwrap();
+        for count in 1..=4 {
+            let kind = Guest::Displays(count);
+            let c = command(root, session, &session.join(QEMU_TEMP), plan, kind, true, false);
+            let args: Vec<_> = c.get_args().map(|s| s.to_string_lossy()).collect();
+            assert!(args.windows(2).any(|w| w == ["-vga", "none"]));
+            assert_eq!(args.iter().filter(|s| s.starts_with("virtio-tablet-pci")).count(), count as usize);
+            assert!(args.iter().any(|s| s.contains(&format!("max_outputs={count}"))));
+            for n in 0..count {
+                let binding = format!("virtio-tablet-pci,display=video,head={n},serial=orbita-panel-{n}");
+                assert_eq!(args.iter().filter(|s| **s == binding).count(), 1);
+            }
+            assert_eq!(kind.kernel_args(), Guest::Desktop.kernel_args());
+            assert_eq!(kind.efi(root), Guest::Desktop.efi(root));
         }
     }
 

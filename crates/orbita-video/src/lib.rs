@@ -15,6 +15,7 @@ mod font;
 mod framebuffer;
 mod gui;
 mod image;
+pub mod outputs;
 mod primitives;
 mod screen;
 mod surface;

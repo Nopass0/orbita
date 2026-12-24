@@ -14,10 +14,35 @@ pub(crate) fn fits_scale(w: u32, h: u32, percent: u8) -> bool {
             && h.saturating_mul(100) >= 600 * u32::from(percent))
 }
 
+impl Ui {
+    pub(crate) fn fits_all(&self, w: u32, h: u32, percent: u8) -> bool {
+        fits_scale(w, h, percent)
+            && self.displays.active.extended().all(|s| {
+                let r = s.rect();
+                fits_scale(r.width as u32, r.height as u32, percent)
+            })
+    }
+}
+
 impl Desktop {
     pub(super) fn preview_scale(&mut self, percent: u8) {
         let lang = self.settings.language;
-        if self.phone.is_some() || !fits_scale(self.ui.input.width, self.ui.input.height, percent) {
+        if self.ui.displays.previewing() {
+            self.notify(Notice::new(
+                lang.text("Масштаб", "Scale"),
+                lang.text(
+                    "Сначала подтвердите или отмените настройку экранов",
+                    "Keep or revert the display layout first",
+                ),
+                Status::Info,
+            ));
+            return;
+        }
+        if self.phone.is_some()
+            || !self
+                .ui
+                .fits_all(self.ui.input.width, self.ui.input.height, percent)
+        {
             self.notify(Notice::new(
                 lang.text("Масштаб", "Scale"),
                 lang.text(
@@ -38,7 +63,7 @@ impl Desktop {
         if self.scale_trial.as_ref().is_some_and(|trial| {
             input.time >= trial.deadline
                 || input.pressed(Key::Escape)
-                || !fits_scale(input.width, input.height, trial.percent)
+                || !self.ui.fits_all(input.width, input.height, trial.percent)
         }) {
             self.scale_trial = None;
         }
@@ -46,7 +71,10 @@ impl Desktop {
             .scale_trial
             .as_ref()
             .map_or(self.settings.ui_percent, |trial| trial.percent);
-        if percent == 0 || self.phone.is_some() || !fits_scale(input.width, input.height, percent) {
+        if percent == 0
+            || self.phone.is_some()
+            || !self.ui.fits_all(input.width, input.height, percent)
+        {
             self.ui.begin(input);
             return;
         }
@@ -65,7 +93,8 @@ impl Desktop {
         let t = self.ui.theme;
         let lang = self.settings.language;
         let seconds = libm::ceil(trial.deadline - self.ui.now) as u8;
-        let r = Rect::new((self.ui.screen().w - 520.) * 0.5, 54., 520., 68.);
+        let primary = self.ui.primary_screen();
+        let r = self.confirmation_rect().unwrap();
         self.ui.layer(87_000, r);
         self.ui.p.rect_ex(
             r,
@@ -101,8 +130,10 @@ impl Desktop {
         if keep.clicked {
             self.settings.ui_percent = trial.percent;
             self.scale_trial = None;
-            let work = self.work_area();
+            let main = self.work_area();
             for w in &mut self.windows {
+                let display = self.ui.monitor_at(w.rect.center());
+                let work = if display == primary { main } else { display };
                 w.rect.w = w.rect.w.min(work.w);
                 w.rect.h = w.rect.h.min(work.h);
                 w.rect.x = w

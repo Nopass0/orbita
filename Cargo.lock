@@ -1244,6 +1244,7 @@ dependencies = [
  "orbita-calc",
  "orbita-fs",
  "orbita-shell",
+ "orbita-video",
  "orbita-web",
  "png",
  "qoi",

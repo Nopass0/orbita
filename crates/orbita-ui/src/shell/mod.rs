@@ -39,6 +39,7 @@ use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
 mod desktop_files;
+pub(crate) mod monitors;
 pub mod timezone;
 mod dock;
 pub(crate) mod skin;
@@ -57,7 +58,6 @@ mod actions;
 pub(crate) mod locale;
 mod phone;
 mod zoom;
-pub(crate) use zoom::fits_scale;
 pub mod profile;
 mod background;
 pub mod sound;
@@ -555,12 +555,14 @@ impl Desktop {
         self.next_id += 1;
         let app = App::new(kind, arg, self.sys.as_mut());
         let (w, h) = kind.default_size();
-        let screen = if self.ui.screen().w > 0.0 { self.ui.screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
+        let screen = if self.ui.screen().w > 0.0 { self.ui.primary_screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
         let n = self.windows.len() as f32;
         let w = math::min(w, screen.w - 40.0);
         let h = math::min(h, screen.h - TOPBAR_H - 110.0);
         let x = math::max(20.0, (screen.w - w) * 0.5 - 60.0 + n * 32.0);
         let y = math::max(TOPBAR_H + 16.0, (screen.h - h) * 0.5 - 40.0 + n * 28.0);
+        let x = screen.x + x.min((screen.w - w - 8.).max(0.));
+        let y = screen.y + y.min((screen.h - h - 8.).max(0.));
         self.windows.push(Window {
             id,
             app,
@@ -857,6 +859,7 @@ impl Desktop {
             self.focus(r);
         }
         self.begin_scaled(input);
+        self.update_displays();
         self.ui.route_popup_keyboard();
         self.poll_browsers();
         self.poll_background();
@@ -905,25 +908,18 @@ impl Desktop {
             !self.launcher.open && self.phone.is_none() && self.ui.fullscreen==Some(win_key(w.id,0))
                 && matches!(w.app, App::Video(_) | App::Photos(_))
         });
-        if let Some(idx)=video{
-            let w=&mut self.windows[idx];
-            self.ui.layer(100+idx as u32,screen);
-            self.ui.push_clip(screen,0.);
-            w.app.ui(&mut AppCx{ui:&mut self.ui,settings:&mut self.settings,stats:&self.stats,
-                sys:self.sys.as_mut(),requests:&mut self.requests,focused:true,wid:win_key(w.id,0)},screen);
-            self.ui.pop_clip();
-        }else if self.phone.is_some() {
+        if self.phone.is_some() {
             self.ui.fullscreen=None;
             self.draw_phone();
-        } else {
-        self.ui.fullscreen=None;
+        } else if video.is_none() || self.ui.displays.active.extended().count()>1 {
+        if video.is_none() { self.ui.fullscreen=None; }
         // 2. Рабочий стол (иконки, рамка выделения, контекстное меню).
         self.ui.layer(1, screen);
         self.desktop_files.tick(self.sys.as_mut(),&mut self.ui,&mut self.icons,self.skin.style.desktop_files);
         chrome::desktop_icons(self);
 
         // 3. Окна.
-        self.draw_windows();
+        self.draw_windows(video);
 
         // 4. Верхняя панель и док.
         self.dock.load(self.sys.as_mut());
@@ -935,9 +931,19 @@ impl Desktop {
         // 5. Оверлеи.
         chrome::launcher(self);
         }
+        if let Some(idx)=video{
+            let w=&mut self.windows[idx];
+            let screen=self.ui.monitor_at(w.rect.center());
+            self.ui.layer(51_000,screen);
+            self.ui.push_clip(screen,0.);
+            w.app.ui(&mut AppCx{ui:&mut self.ui,settings:&mut self.settings,stats:&self.stats,
+                sys:self.sys.as_mut(),requests:&mut self.requests,focused:true,wid:win_key(w.id,0)},screen);
+            self.ui.pop_clip();
+        }
         chrome::control_center(self);
         chrome::toasts(self);
         self.scale_banner();
+        self.display_banner();
         self.ui.draw_popup();
         self.ui.draw_tooltip();
         if self.phone.is_none() { chrome::intro(self); }
@@ -1007,6 +1013,7 @@ impl Desktop {
                         self.background_error(&error);
                     }
                 }
+                Request::Display(owner,args) => self.display_command(owner,&args),
                 Request::DisplayScale(n) => self.preview_scale(n),
                 Request::RefreshPackages => self.refresh_packages(),
                 Request::Installing(owner, name) => self.track_install(owner, name),
@@ -1211,15 +1218,17 @@ impl Desktop {
 
     /// Прямоугольник рабочей области (под верхней панелью).
     pub fn work_area(&self) -> Rect {
-        let s = self.ui.screen();
-        Rect::new(0.0, if self.settings.bottom { 0. } else { TOPBAR_H }, s.w, s.h - TOPBAR_H)
+        let s = self.ui.primary_screen();
+        Rect::new(s.x, s.y + if self.settings.bottom { 0. } else { TOPBAR_H }, s.w, s.h - TOPBAR_H)
     }
 
-    fn draw_windows(&mut self) {
+    fn draw_windows(&mut self, fullscreen: Option<usize>) {
         let n = self.windows.len();
-        let work = self.work_area();
         let mut i = 0;
         while i < n.min(self.windows.len()) {
+            if fullscreen == Some(i) { i += 1; continue; }
+            let screen = self.ui.monitor_at(self.windows[i].rect.center());
+            let work = if screen == self.ui.primary_screen() { self.work_area() } else { screen };
             let wid = self.windows[i].id;
             let focused = self.focused == Some(wid) && !self.launcher.open;
             let layer = 100 + i as u32;
@@ -1254,7 +1263,8 @@ impl Desktop {
         self.ui.layer(layer, r.inset(-6.0));
 
         // Анимации появления/закрытия/сворачивания: прозрачность и масштаб.
-        let dock_target = Vec2::new(self.ui.screen().w * 0.5, self.ui.screen().h - 30.0);
+        let primary = self.ui.primary_screen();
+        let dock_target = Vec2::new(primary.center().x, primary.bottom() - 30.0);
         let alpha = open_t * (1.0 - min_t);
         let k = (0.965 + 0.035 * open_t) * (1.0 - 0.75 * min_t);
         let offset = Vec2::new(0.0, 14.0 * (1.0 - open_t)).add(dock_target.sub(r.center()).scale(min_t * 0.9));
@@ -1395,7 +1405,11 @@ impl Desktop {
                 self.ui.anims.start(win_key(wid, 2), 0.0, 0.0, 0.0, Ease::Out, now);
             } else {
                 w.rect.x += resp.drag.x;
-                w.rect.y = math::max(TOPBAR_H, w.rect.y + resp.drag.y);
+                w.rect.y += resp.drag.y;
+                let panel = self.ui.monitor_at(self.ui.mouse);
+                let top = if panel == primary && !self.settings.bottom { TOPBAR_H } else { 0. };
+                w.rect.y = w.rect.y.clamp(panel.y + top, (panel.bottom() - 28.).max(panel.y+top));
+                w.rect.x = w.rect.x.clamp(panel.x - w.rect.w + 48., panel.right()-48.);
             }
             self.ui.cursor = CursorKind::Move;
         }

@@ -99,6 +99,12 @@ pub const DESKTOP_OPTIONS: [&str; 7] = [
 /// Groups of display preferences. The actual output information is mandatory.
 pub const DISPLAY_OPTIONS: [&str; 4] = ["monitor", "frequency", "night-light", "scale"];
 
+/// Editable groups inside the monitor panel. Each slider or menu applies
+/// to the selected connector and never supplies a path or command string.
+pub const MONITOR_ACTIONS: [&str; 9] = [
+    "arrange", "identify", "role", "resolution", "zoom", "rotate", "fps-limit", "hdr", "diagnostics",
+];
+
 /// Destinations available in Files. They never accept file paths.
 pub const FILES_PLACES: [&str; 6] = [
     "home", "projects", "downloads", "pictures", "documents", "root",
@@ -297,6 +303,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "appearance" => &APPEARANCE,
         "desktop-options" => &DESKTOP_OPTIONS,
         "display-options" => &DISPLAY_OPTIONS,
+        "monitor-actions" => &MONITOR_ACTIONS,
         "files-places" => &FILES_PLACES,
         "files-tags" => &FILES_TAGS,
         "files-nav" => &FILES_NAV,
@@ -348,6 +355,7 @@ mod tests {
             "appearance",
             "desktop-options",
             "display-options",
+            "monitor-actions",
             "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library",
             "terminal-tabs", "terminal-menu", "terminal-keys",
             "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status",

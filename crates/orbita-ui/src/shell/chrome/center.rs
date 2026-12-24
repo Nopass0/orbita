@@ -19,7 +19,7 @@ struct Panel {
 
 impl Panel {
     fn new(d: &Desktop, content: f32) -> Self {
-        let screen = d.ui.screen();
+        let screen = d.ui.primary_screen();
         let phone = d.ui.touch;
         let gap = if phone { 12. } else { 10. };
         let inset = if phone { 18. } else { 16. };
@@ -47,7 +47,7 @@ impl Panel {
         } else {
             edge + gap
         };
-        let bounds = Rect::new(screen.w - w - 12., top, w, h);
+        let bounds = Rect::new(screen.right() - w - 12., screen.y+top, w, h);
         let card = bounds.inset(inset);
         let heading = Rect::new(card.x, card.y, card.w, head);
         let audio = Rect::new(card.x, heading.bottom() + step * rows, card.w, audio_h);
@@ -412,7 +412,7 @@ pub(super) fn show(d: &mut Desktop) {
         d.notice_drag = None;
         return;
     }
-    let screen = d.ui.screen();
+    let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     let lang = d.settings.language;
     let list_n = d.notices.len();

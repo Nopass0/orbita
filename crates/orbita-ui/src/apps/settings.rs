@@ -5,6 +5,7 @@ extern crate alloc;
 mod sound;
 mod design;
 mod navigation;
+mod monitors;
 mod region;
 mod preferences;
 mod details;
@@ -124,6 +125,7 @@ pub struct SettingsApp {
     locale_id: TextEdit,
     language_choices: alloc::vec::Vec<alloc::string::String>,
     region: region::Picker,
+    monitors: monitors::Panel,
     scroll: f32,
     wallpaper_previews: wallpaper::PreviewCache,
 }
@@ -146,6 +148,7 @@ impl SettingsApp {
             locale_id: TextEdit::default(),
             language_choices: alloc::vec::Vec::new(),
             region: region::Picker::default(),
+            monitors: monitors::Panel::default(),
             scroll: 0.0,
             wallpaper_previews: wallpaper::PreviewCache::default(),
         }
@@ -166,7 +169,8 @@ impl SettingsApp {
         let content_h = match self.section {
             Section::Appearance => appearance::height(cx.ui.settings_design,content.w-10.),
             Section::Desktop | Section::Display => preferences::height(
-                cx.ui.settings_design,content.w-10.,cx.ui.touch,self.section,cx.settings.night_hours.is_some()),
+                cx.ui.settings_design,content.w-10.,cx.ui.touch,self.section,cx.settings.night_hours.is_some(),
+                monitors::Shape::new(cx.ui,&self.monitors)),
             Section::Notifications => 586.,
             Section::Network => 662.,
             Section::Sound => sound::height(content.w - 10., cx.settings.mixer.pcm),

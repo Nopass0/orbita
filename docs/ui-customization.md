@@ -43,6 +43,18 @@
 OrbitaFS. Настройка [нативных окон OV01](desktop-runtime.md) через
 `ui edit` и `ui reload` работает отдельно.
 
+## Карта экранов
+
+В `settings.html` порядок и видимость элементов
+`<nav id="monitor-actions">` задают действия `arrange` (карта, обязательна),
+`identify`, `role`, `resolution`, `zoom`, `rotate`, `fps-limit`, `hdr` и
+`diagnostics`. Если старый шаблон обходится без этого блока, применяется
+штатный порядок. Доступность пунктов зависит от [драйвера](displays.md).
+В `settings.css` можно менять высоту карты `--display-map-height`
+(128–300px), строк `--display-row-height` (48–80px) и толщину рамки
+`--display-bezel` (1–6px). Настройку масштаба всего интерфейса
+`scale` в `display-options` можно расположить отдельно от `zoom`.
+
 <a id="terminal-layout"></a>
 
 ### Вкладки терминала и клавиатура

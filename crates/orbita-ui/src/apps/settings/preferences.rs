@@ -9,7 +9,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 struct Metrics {
-    width: f32,
+    monitor_height: f32,
     control: f32,
     stacked: bool,
     gap: f32,
@@ -19,7 +19,7 @@ struct Metrics {
 impl Metrics {
     fn new(d: Design, width: f32, touch: bool) -> Self {
         Self {
-            width,
+            monitor_height: monitors::Shape::default().total(d, width),
             stacked: width < d.control + 268.,
             control: d.control,
             gap: d.spacing,
@@ -47,13 +47,7 @@ impl Metrics {
                     self.touch
                 }
             }
-            "monitor" => {
-                if self.width < 410. {
-                    254.
-                } else {
-                    222.
-                }
-            }
+            "monitor" => self.monitor_height,
             "frequency" => 72. + line,
             "night-light" => line + 72. + if scheduled { self.touch + 24. } else { 0. },
             "scale" => line + 8.,
@@ -103,8 +97,16 @@ impl Metrics {
     }
 }
 
-pub(super) fn height(d: Design, width: f32, touch: bool, section: Section, scheduled: bool) -> f32 {
-    let m = Metrics::new(d, width, touch);
+pub(super) fn height(
+    d: Design,
+    width: f32,
+    touch: bool,
+    section: Section,
+    scheduled: bool,
+    shape: monitors::Shape,
+) -> f32 {
+    let mut m = Metrics::new(d, width, touch);
+    m.monitor_height = shape.total(d, width);
     match section {
         Section::Desktop => m.total(d.desktop.iter(), false),
         Section::Display => m.total(d.display.iter(), scheduled),
@@ -362,26 +364,39 @@ impl SettingsApp {
                     if let Some(index) = cx.ui.select(id2(key, 1), menu, &names, self.icon_app) {
                         self.icon_app = index;
                     }
-                    let app=AppKind::ALL[self.icon_app];
-                    let library=Rect::new(first.x,first.bottom()+10.,first.w,m.touch);
-                    let current=cx.ui.app_icons.installed(app).map(alloc::string::String::from);
-                    let default=lang.text("Стандартный значок","Default icon");
-                    let label=match current.as_deref() {
-                        None=>default,
-                        Some("")=>lang.text("Свой значок","Custom icon"),
-                        Some(name)=>name,
+                    let app = AppKind::ALL[self.icon_app];
+                    let library = Rect::new(first.x, first.bottom() + 10., first.w, m.touch);
+                    let current = cx
+                        .ui
+                        .app_icons
+                        .installed(app)
+                        .map(alloc::string::String::from);
+                    let default = lang.text("Стандартный значок", "Default icon");
+                    let label = match current.as_deref() {
+                        None => default,
+                        Some("") => lang.text("Свой значок", "Custom icon"),
+                        Some(name) => name,
                     };
-                    if let Some(row)=cx.ui.select_generated(id2(key,4), library, label, false, |ui| {
-                        self.icon_choices=ui.app_icons.names();
-                        core::iter::once(MenuItem::new(default, Some(app.glyph())).checked(current.is_none()))
-                            .chain(self.icon_choices.iter().map(|name| MenuItem::new(name,Some(Icon::IImage))
-                                .image(Some(name)).checked(current.as_ref()==Some(name))))
-                            .collect()
-                    }) {
-                        if row==0 {
-                            cx.requests.push(Request::Icon(app,"default".into()));
-                        } else if let Some(name)=self.icon_choices.get(row-1) {
-                            cx.requests.push(Request::Icon(app,format!("@{name}")));
+                    if let Some(row) =
+                        cx.ui
+                            .select_generated(id2(key, 4), library, label, false, |ui| {
+                                self.icon_choices = ui.app_icons.names();
+                                core::iter::once(
+                                    MenuItem::new(default, Some(app.glyph()))
+                                        .checked(current.is_none()),
+                                )
+                                .chain(self.icon_choices.iter().map(|name| {
+                                    MenuItem::new(name, Some(Icon::IImage))
+                                        .image(Some(name))
+                                        .checked(current.as_ref() == Some(name))
+                                }))
+                                .collect()
+                            })
+                    {
+                        if row == 0 {
+                            cx.requests.push(Request::Icon(app, "default".into()));
+                        } else if let Some(name) = self.icon_choices.get(row - 1) {
+                            cx.requests.push(Request::Icon(app, format!("@{name}")));
                         }
                     }
                     let input = Rect::new(first.x, library.bottom() + 10., first.w - 112., m.touch);
@@ -408,7 +423,8 @@ impl SettingsApp {
                         )
                         .clicked;
                     if submitted || install {
-                        cx.requests.push(Request::InstallIcon(self.icon_path.text.trim().into()));
+                        cx.requests
+                            .push(Request::InstallIcon(self.icon_path.text.trim().into()));
                     }
                 }
                 "interface" => {
@@ -454,111 +470,11 @@ impl SettingsApp {
 }
 
 impl SettingsApp {
-    fn output_summary(&mut self, cx: &mut AppCx, r: Rect) {
-        let t = cx.ui.theme;
-        let l = cx.settings.language;
-        let info = cx.sys.info();
-        let (w, h) = (cx.ui.input.width, cx.ui.input.height);
-        let compact = r.w < 410.;
-        let margin = if compact { 14. } else { 20. };
-        let narrow = (w < h) || cx.ui.touch;
-        let height = if narrow { 82. } else { 65. };
-        let width =
-            (height * w as f32 / (h.max(1) as f32)).clamp(36., (r.w * 0.4).min(146.).max(36.));
-        let frame = Rect::new(r.x + margin, r.y + 18., width, height);
-        let border = if t.mode == ThemeMode::Light {
-            Color::rgb_hex(0x313544)
-        } else {
-            t.stroke_default
-        };
-        cx.ui.p.rect(frame, 7., Paint::Solid(border));
-        let screen = frame.inset(3.);
-        if cx.settings.wallpaper.preview_png().is_some() {
-            cx.ui.p.wallpaper_preview(
-                screen,
-                4.,
-                t.accent,
-                cx.settings.wallpaper,
-                &mut self.wallpaper_previews,
-            );
-        } else {
-            cx.ui
-                .p
-                .rect(screen, 4., Paint::linear(140., t.accent, t.amb_indigo));
-        }
-        let number = screen.center_box(24., 24.);
-        cx.ui
-            .p
-            .rect(number, 12., Paint::Solid(Color::BLACK.percent(0.54)));
-        cx.ui
-            .p
-            .text_in(number, &text::LABEL_MD, "1", Color::WHITE, 0.5);
-        let x = frame.right() + margin;
-        let tw = (r.right() - margin - x).max(1.);
-        let title = if cx.ui.touch {
-            l.text("Экран телефона", "Phone screen")
-        } else {
-            l.text("Основной экран", "Primary display")
-        };
-        cx.ui.p.text_in(
-            Rect::new(x, frame.center().y - 29., tw, 30.),
-            &text::TITLE_SM,
-            title,
-            t.ink,
-            0.,
-        );
-        cx.ui.p.text_in(
-            Rect::new(x, frame.center().y + 4., tw, 22.),
-            &text::MONO_SM,
-            &format!("{w} × {h}"),
-            t.ink_muted,
-            0.,
-        );
-        let seam = frame.bottom() + 17.;
-        divider(cx.ui, r, seam);
-        let hz = format!("{:.0} {}", cx.stats.fps, l.text("обн/с", "updates/s"));
-        let metrics = format!(
-            "CPU {:.1} · {} {:.1} {}",
-            cx.stats.cpu_ms,
-            l.text("рендер", "render"),
-            cx.stats.gpu_ms,
-            l.text("мс", "ms")
-        );
-        let lines = [
-            (l.text("Адаптер", "Adapter"), info.gpu.as_str()),
-            (l.text("Рендер", "Renderer"), info.renderer.as_str()),
-            (hz.as_str(), metrics.as_str()),
-        ];
-        let line_h = (r.bottom() - seam - 14.) / lines.len() as f32;
-        for (index, (label, description)) in lines.into_iter().enumerate() {
-            let y = seam + 6. + index as f32 * line_h;
-            let key_width = if compact { 88. } else { 128. };
-            let value = Rect::new(
-                r.x + margin + key_width,
-                y,
-                r.w - margin * 2. - key_width,
-                line_h,
-            );
-            cx.ui.p.text_in(
-                Rect::new(r.x + margin, y, key_width - 4., line_h),
-                &text::BODY_SM,
-                label,
-                t.ink_muted,
-                0.,
-            );
-            cx.ui
-                .p
-                .text_in(value, &text::MONO_SM, description, t.ink, 1.);
-            if cx.ui.hovering(value) && cx.ui.p.measure(&text::MONO_SM, description) > value.w {
-                cx.ui.show_tooltip(description, value);
-            }
-        }
-    }
-
     pub(super) fn display(&mut self, cx: &mut AppCx, a: Rect) {
         let design = cx.ui.settings_design;
         let lang = cx.settings.language;
-        let m = Metrics::new(design, a.w, cx.ui.touch);
+        let mut m = Metrics::new(design, a.w, cx.ui.touch);
+        m.monitor_height = monitors::Shape::new(cx.ui, &self.monitors).total(design, a.w);
         heading(cx, a, Section::Display);
         let mut top = a.y + 46.;
         for slot in design.display.iter() {
@@ -708,9 +624,7 @@ impl SettingsApp {
                     ];
                     let n = steps
                         .iter()
-                        .take_while(|&&n| {
-                            crate::shell::fits_scale(cx.ui.input.width, cx.ui.input.height, n)
-                        })
+                        .take_while(|&&n| cx.ui.fits_all(cx.ui.input.width, cx.ui.input.height, n))
                         .count();
                     if n > 1 && !cx.ui.touch {
                         let selected = steps[..n]
@@ -762,7 +676,17 @@ mod tests {
                     assert!(m.size(name, scheduled) >= 72.);
                     y += m.size(name, scheduled) + m.gap;
                 }
-                assert_eq!(y, height(d, width, touch, Section::Display, scheduled));
+                assert_eq!(
+                    y,
+                    height(
+                        d,
+                        width,
+                        touch,
+                        Section::Display,
+                        scheduled,
+                        monitors::Shape::default()
+                    )
+                );
             }
             if width < 480. {
                 assert!(m.stacked);

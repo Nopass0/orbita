@@ -343,14 +343,14 @@ impl VirtioPci {
 
     /// Пишет байт конфигурации устройства.
     pub fn set_device_cfg_u8(&self, off: usize, v: u8) {
-        if !self.device.is_null() {
+        if !self.device.is_null() && off < self.device_len as usize {
             unsafe { write_volatile(self.device.add(off), v) }
         }
     }
 
     /// Читает байт конфигурации устройства.
     pub fn device_cfg_u8(&self, off: usize) -> u8 {
-        if self.device.is_null() {
+        if self.device.is_null() || off >= self.device_len as usize {
             return 0;
         }
         unsafe { read_volatile(self.device.add(off)) }
@@ -607,6 +607,9 @@ mod device_config_tests {
         assert_eq!(pci.checked_device_cfg_u32(12), Some(4));
         assert_eq!(pci.checked_device_cfg_u32(1), None, "unaligned read rejected");
         assert_eq!(pci.checked_device_cfg_u32(u32::MAX), None, "overflow rejected");
+        assert_eq!(pci.device_cfg_u8(12), 4);
+        assert_eq!(pci.device_cfg_u8(16), 0);
+        pci.set_device_cfg_u8(16, 9);
         pci.device_len = 15;
         assert_eq!(pci.checked_device_cfg_u32(12), None, "short cap rejected");
         pci.device = core::ptr::null_mut();

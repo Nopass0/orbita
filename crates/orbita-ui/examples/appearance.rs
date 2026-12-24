@@ -39,6 +39,12 @@ fn main() {
             desktop.settings.ui_percent = scale.parse().expect("numeric scale");
             dimensions
         };
+        if state=="settings-monitors" && !phone {
+            use orbita_video::outputs::{Layout,Sink};
+            let monitors=vec![Sink::virtio(0,width,height,None).unwrap(),Sink::virtio(1,1024,768,None).unwrap()];
+            let layout=Layout::initial(&monitors).unwrap();
+            desktop.attach_displays(monitors,layout);
+        }
         desktop.prepare_initial_background();
         let mut input = FrameInput {
             width,
@@ -52,6 +58,7 @@ fn main() {
         let page = state.strip_prefix("phone-").unwrap_or(&state);
         match page {
             "desktop" | "phone" => {}
+            "settings-monitors" => {desktop.open(AppKind::Settings,Some("display"));}
             "photo" | "photo-info" | "photo-zoom" | "photo-full" | "photo-rotate" => {
                 desktop.open(AppKind::Photos, Some("orbita:photos/tide.jpg"));
             }

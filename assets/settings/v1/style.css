@@ -9,4 +9,7 @@
   --control-width: 222px;
   --section-gap: 14px;
   --touch-height: 44px;
+  --display-map-height: 164px;
+  --display-row-height: 54px;
+  --display-bezel: 3px;
 }

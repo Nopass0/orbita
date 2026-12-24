@@ -23,6 +23,25 @@ const REL_WHEEL: u16 = 8;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const CFG_ABS_INFO: u8 = 0x12;
+const CFG_ID_SERIAL: u8 = 2;
+
+fn display_binding(serial:&[u8])->Option<u8>{
+    match serial.strip_prefix(b"orbita-panel-")? {
+        [n @ b'0'..=b'3']=>Some(n-b'0'),
+        _=>None,
+    }
+}
+
+fn read_binding(pci:&VirtioPci)->Option<u8>{
+    pci.set_device_cfg_u8(0,CFG_ID_SERIAL);
+    pci.set_device_cfg_u8(1,0);
+    let size=pci.device_cfg_u8(2) as usize;
+    let mut serial=[0u8;14];
+    if size!=serial.len(){return None}
+    for (i,c) in serial.iter_mut().enumerate(){*c=pci.device_cfg_u8(8+i);}
+    display_binding(&serial)
+}
+
 
 const EVENT_BUFFERS: usize = 64;
 
@@ -45,6 +64,9 @@ pub struct PointerState {
 pub struct VirtioTablet {
     _pci: VirtioPci,
     eventq: Virtqueue,
+    // A configured queue must own its descriptors until device reset.
+    _status: Option<Virtqueue>,
+    panel: Option<u8>,
     buffers: Vec<[u8; 8]>,
     head_to_buf: Vec<u16>,
     max_x: f32,
@@ -59,6 +81,7 @@ impl VirtioTablet {
     pub fn init(dev: &PciDevice) -> Result<VirtioTablet, VirtioError> {
         let mut pci = VirtioPci::probe(dev)?;
         pci.negotiate(0)?;
+        let panel=read_binding(&pci);
         let mut eventq = pci.setup_queue(0, EVENT_BUFFERS as u16)?;
         let _status = pci.setup_queue(1, 8).ok();
         pci.driver_ok();
@@ -66,7 +89,7 @@ impl VirtioTablet {
             pci.set_device_cfg_u8(0, CFG_ABS_INFO);
             pci.set_device_cfg_u8(1, axis);
             // data.abs: min (+8), max (+12)
-            let max = pci.device_cfg_u32(12);
+            let max = pci.checked_device_cfg_u32(12).unwrap_or(0);
             if max == 0 { 32767.0 } else { max as f32 }
         };
         let max_x = axis_max(&pci, 0);
@@ -82,6 +105,8 @@ impl VirtioTablet {
         Ok(VirtioTablet {
             _pci: pci,
             eventq,
+            _status,
+            panel,
             buffers,
             head_to_buf,
             max_x,
@@ -89,6 +114,10 @@ impl VirtioTablet {
             pending: PointerReports::default(),
         })
     }
+
+    /// Optional binding to a virtual monitor explicitly created by the
+    /// Orbita VM launcher. Ordinary tablets address the entire desktop.
+    pub fn panel(&self)->Option<u8> {self.panel}
 
     /// Разбирает пришедшие события и возвращает текущее состояние.
     ///
@@ -233,5 +262,14 @@ mod tests {
         assert_eq!((report.x, report.wheel), (0.75, 3));
         assert_eq!(queue.committed.wheel, 0);
         assert!(queue.reports.is_empty());
+    }
+}
+
+#[test]
+fn only_the_launcher_serial_binds_a_local_pointer() {
+    assert_eq!(display_binding(b"orbita-panel-0"),Some(0));
+    assert_eq!(display_binding(b"orbita-panel-3"),Some(3));
+    for other in ["", "3", "orbita-panel-4", "orbita-panel-00","orbita-panel-1x","vendor-tablet"] {
+        assert_eq!(display_binding(other.as_bytes()),None);
     }
 }

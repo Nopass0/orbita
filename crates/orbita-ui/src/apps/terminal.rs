@@ -342,6 +342,10 @@ impl Session {
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
         match cmd {
+            "display" => {
+                requests.push(Request::Display(self.owner,rest.into()));
+                return;
+            }
             "play" => {
                 if rest.is_empty() {
                     self.lines.push(Line {
@@ -668,6 +672,10 @@ impl Session {
 
     pub(crate) fn install_result(&mut self, text: String, success: bool) {
         self.installing = None;
+        self.command_result(text,success);
+    }
+
+    pub(crate) fn command_result(&mut self,text:String, success:bool) {
         self.lines.push(Line {
             text,
             tone: if success { Tone::Ok } else { Tone::Error },

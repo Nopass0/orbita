@@ -47,6 +47,7 @@ use orbita_net::NetworkStack;
 use orbita_process::ProcessEngine;
 use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
+mod monitors;
 mod raster;
 mod thumbnails;
 mod playback;
@@ -115,6 +116,9 @@ impl SystemPort for KernelPort {
                 .clone()
                 .unwrap_or_else(|| String::from("virtio-gpu"));
             info.renderer = String::from("Vulkan · Venus");
+        } else if self.active_renderer.get() == Renderer::Virtio2d {
+            info.gpu = String::from("virtio-gpu 2D");
+            info.renderer = String::from("CPU · VirtIO");
         } else if self.active_renderer.get() == Renderer::Virgl {
             info.gpu = String::from("virtio-gpu (виртуальный адаптер)");
             info.renderer = String::from("GPU · virgl · OpenGL хоста");
@@ -638,7 +642,7 @@ impl GpuDevice for VirglDevice {
 }
 
 /// Пытается поднять virgl: устройство, контекст, разрешение экрана.
-fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
+fn init_virgl(pci: &PciInventory, software: &mut Option<VirtioGpu>) -> Option<(VirglDevice, u32, u32)> {
     let Some(dev) = pci
         .devices()
         .iter()
@@ -748,8 +752,12 @@ fn init_virgl(pci: &PciInventory) -> Option<(VirglDevice, u32, u32)> {
         }
     }
     if !gpu.virgl {
-        println!("Orbita OS: 2D-only virtio-gpu; using GOP");
-        gpu.shutdown();
+        if cfg!(any(feature = "screenshot-preview", feature = "wallpaper-timing")) {
+            println!("Orbita OS: GOP capture requested");
+            gpu.shutdown();
+        } else {
+            *software = Some(gpu);
+        }
         return None;
     }
     let (w, h) = gpu
@@ -957,7 +965,8 @@ pub(crate) fn run(
         info.height = h;
         origin
     } else { (0,0) };
-    let virgl = if cfg!(feature = "phone") { None } else { init_virgl(pci) };
+    let mut software_device = None;
+    let virgl = if cfg!(feature = "phone") { None } else { init_virgl(pci, &mut software_device) };
     let virgl_size = virgl.as_ref().map(|(_, w, h)| (*w, *h));
     let active_renderer = Rc::new(Cell::new(Renderer::Firmware));
     let vulkan_adapter = virgl.as_ref().and_then(|(dev, _, _)| dev.compositor.adapter.clone());
@@ -1031,12 +1040,14 @@ pub(crate) fn run(
     println!("Orbita OS: keyboard layout startup={} source={}", persisted_layout.layout.label(),
              if restored_layout.is_some() { "disk" } else { "default" });
 
-    let mut tablet = pci
-        .devices()
-        .iter()
-        .find(|d| d.virtio_device_type == Some(VirtioDeviceType::Input))
-        .and_then(|d| VirtioTablet::init(d).ok());
-    println!("Orbita OS: pointer = {}", if tablet.is_some() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" });
+    let mut tablets:Vec<_> = pci.devices().iter()
+        .filter(|d|d.virtio_device_type == Some(VirtioDeviceType::Input))
+        .filter_map(|d|VirtioTablet::init(d).ok())
+        .take(orbita_video::outputs::MAX_HEADS)
+        .collect();
+    let mut active_tablet=0;
+    let panels=tablets.iter().filter_map(VirtioTablet::panel).fold(0u8,|bits,head|bits | (1<<head));
+    println!("Orbita OS: pointer = {} count={} panel_mask={panels:#x}", if !tablets.is_empty() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" },tablets.len());
 
     let mut gpu = match virgl {
         Some((mut dev, w, h)) => match GpuRenderer::new(&mut dev, w, h, &desktop.ui.p.fonts.atlas) {
@@ -1061,8 +1072,15 @@ pub(crate) fn run(
     desktop.enable_screenshot_notice_save(gpu.is_none());
     #[cfg(feature = "screenshot-notice-open-pilot")]
     desktop.enable_screenshot_notice_open(gpu.is_none());
-    let (mut width, mut height) = if gpu.is_some() { virgl_size } else { None }
-        .unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
+    let mut outputs = software_device.and_then(|dev| monitors::Monitors::start(dev, &mut desktop, panels));
+    let (mut width, mut height) = if gpu.is_some() { virgl_size } else {
+        outputs.as_ref().map(monitors::Monitors::dimensions)
+    }.unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
+    if outputs.is_some() {
+        active_renderer.set(Renderer::Virtio2d);
+    } else {
+        desktop.fixed_display(width, height, gpu.is_some());
+    }
     let mut soft = SoftRenderer::new(width, height);
     // Resolve the initial image before the first frame. No intermediate
     // procedural background or duplicate boot-size surface is necessary.
@@ -1153,6 +1171,7 @@ pub(crate) fn run(
             }
             active_renderer.set(Renderer::Firmware);
             (width, height) = (framebuffer.width() as u32, framebuffer.height() as u32);
+            desktop.fixed_display(width, height, false);
             soft = SoftRenderer::new(width, height);
             back = vec![0; width as usize * height as usize];
             pipeline = raster::Pipeline::start(&mut soft, &mut back, width);
@@ -1165,7 +1184,7 @@ pub(crate) fn run(
             println!("Orbita OS: gpu retired reset={reset} fallback=GOP {width}x{height}");
         }
         if logged_first { playback.poll(&mut desktop, (now() * 1000.) as u64); }
-        if let Some((updated, elapsed)) = pipeline.as_mut().and_then(|p| p.present(framebuffer)) {
+        if let Some((updated, elapsed)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut())) {
             if !logged_first {
                 println!("Orbita OS: gui first frame (software) async AP");
                 if cfg!(feature = "phone") { println!("Orbita OS: phone shell ready"); }
@@ -1173,6 +1192,32 @@ pub(crate) fn run(
             }
             gpu_ms = elapsed;
             rendered |= updated;
+        }
+        if let Some(host) = &mut outputs {
+            host.flush(now());
+            if pipeline.as_ref().is_none_or(raster::Pipeline::ready) {
+                let configured = !host.lost() && host.poll(&mut desktop, now());
+                if configured || host.lost() {
+                    (width, height) = if host.lost() {
+                        outputs.take().unwrap().stop();
+                        active_renderer.set(Renderer::Firmware);
+                        let (w, h) = (framebuffer.width() as u32, framebuffer.height() as u32);
+                        desktop.fixed_display(w, h, false);
+                        (w, h)
+                    } else {
+                        host.dimensions()
+                    };
+                    // A change of primary, mirroring or rotation also needs
+                    // a fresh frame when the outer dimensions are unchanged.
+                    drop(pipeline.take());
+                    soft = SoftRenderer::new(width, height);
+                    back.clear();
+                    back.resize(width as usize * height as usize, 0);
+                    pipeline = raster::Pipeline::start(&mut soft, &mut back, width);
+                    pointer = None;
+                    rendered = false;
+                }
+            }
         }
         let download_ready = service_network(
             &k,
@@ -1228,6 +1273,7 @@ pub(crate) fn run(
                                 println!("Orbita OS: display resized to {}x{}", w, h);
                                 width = w;
                                 height = h;
+                                desktop.fixed_display(w, h, true);
                             }
                             Err(e) => {
                                 println!("Orbita OS: resize failed: {e}");
@@ -1242,7 +1288,9 @@ pub(crate) fn run(
         if gpu.as_ref().is_some_and(|(dev, _)| dev.gpu.timed_out()) {
             continue;
         }
-        let scale = ui_scale(width, height);
+        // Do not infer HiDPI from a wide multi-head canvas. Each
+        // software scanout applies its own saved scale after composition.
+        let scale = if outputs.is_some() { 1.0 } else { ui_scale(width, height) };
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
         let layout_shortcut = desktop.settings.layout_shortcut;
         #[cfg(feature = "screenshot-notice-open-pilot")]
@@ -1254,17 +1302,32 @@ pub(crate) fn run(
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
         }
         input.mods = keys.mods.logical();
-        if let Some(t) = tablet.as_mut() {
-            let s = t.poll();
-            // Указатель — в логических пикселях интерфейса.
-            input.mouse = Some(if cfg!(feature = "phone") {
-                Vec2::new((s.x * full.0 as f32 - origin.0 as f32)/scale,
-                          (s.y * full.1 as f32 - origin.1 as f32)/scale)
+        if !tablets.is_empty() {
+            // Consume at most one complete report across all queues in
+            // a frame. An idle device cannot undo a click on another head.
+            let mut state=None;
+            for (i,tablet) in tablets.iter_mut().enumerate() {
+                let report=tablet.poll();
+                if report.moved {
+                    active_tablet=i;
+                    state=Some(report);
+                    break;
+                }
+                if i==active_tablet {state=Some(report);}
+            }
+            let s=state.unwrap();
+            input.mouse = if cfg!(feature = "phone") {
+                Some(Vec2::new((s.x * full.0 as f32 - origin.0 as f32)/scale,
+                          (s.y * full.1 as f32 - origin.1 as f32)/scale))
+            } else if let (Some(id),Some(host))=(tablets[active_tablet].panel(),outputs.as_ref()) {
+                host.project(id,s.x,s.y).map(|p|p.scale(1./scale))
             } else {
-                Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale)
-            });
-            input.buttons = MouseButtons(s.buttons);
-            input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
+                Some(Vec2::new(s.x * width as f32 / scale, s.y * height as f32 / scale))
+            };
+            if input.mouse.is_some() {
+                input.buttons = MouseButtons(s.buttons);
+                input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
+            }
         } else {
             keyboard_pointer.apply(&mut input);
         }
@@ -1417,7 +1480,12 @@ pub(crate) fn run(
                     );
                     (dmg, rebuilt.map(|(key, end_cache)| (key, end_cache, now())))
                 };
-                present_gop(framebuffer, &back, width, &dmg);
+                if let Some(host) = &mut outputs {
+                    host.rows(&back, width, 0, &[], &dmg);
+                    host.flush(now());
+                } else {
+                    present_gop(framebuffer, &back, width, &dmg);
+                }
                 #[cfg(feature = "screenshot-notice-open-pilot")]
                 if let Some(id) = desktop.take_screenshot_notice_open() {
                     if let Some(preview) = desktop.screenshot_preview_for_notice(id) {
@@ -1464,6 +1532,9 @@ pub(crate) fn run(
                 "Orbita OS: gui stats updates_per_s={:.0} ui_ms={:.2} guest_render_ms={:.2}",
                 fps, cpu_ms, gpu_ms
             );
+            if let Some(host) = &mut outputs {
+                host.report();
+            }
             if let Some((dev, r)) = gpu.as_mut() {
                 #[cfg(feature = "gpu-reset-smoke")]
                 if logged_first {

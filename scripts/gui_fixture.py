@@ -92,7 +92,8 @@ def arguments(description):
     return parser
 
 
-def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4):
+def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
+        displays=0, reboot=None):
     out = args.out.resolve()
     out.mkdir(parents=True)
     executable = shutil.which(args.qemu)
@@ -113,7 +114,14 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         command = [str(Path(executable).resolve())]
         if data := os.getenv("QEMU_DATA"):
             command += ["-L", str(Path(data).resolve())]
-        if graphics:
+        if displays:
+            if not 1 <= displays <= 4 or graphics:
+                raise ValueError("invalid display configuration")
+            command += ["-machine", "q35", "-vga", "none", "-device",
+                        f"virtio-vga,id=video,max_outputs={displays},xres=1280,yres=800", "-display", "dbus"]
+            for head in range(displays):
+                command += ["-device", f"virtio-tablet-pci,display=video,head={head},serial=orbita-panel-{head}"]
+        elif graphics:
             command += ["-object", "memory-backend-memfd,id=ram,size=768M,share=on",
                         "-machine", "q35,memory-backend=ram", "-vga", "none",
                         "-device", graphics, "-display", "sdl,gl=on"]
@@ -128,23 +136,28 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "format=raw,file=fat:rw:esp",
             "-fw_cfg", "opt/ovmf/XResolution,string=1920", "-fw_cfg", "opt/ovmf/YResolution,string=1080",
-            "-device", "virtio-tablet-pci", "-device", "virtio-rng-pci",
+            *([] if displays else ["-device", "virtio-tablet-pci"]), "-device", "virtio-rng-pci",
             *(["-netdev", "user,id=net", "-device", "e1000,netdev=net"] if network else ["-nic", "none"]),
             *devices, "-no-reboot",
             "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
         ]
-        with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
-            try:
-                qmp = gui["Qmp"](vm.stdout, vm.stdin)
+        for index, scenario in enumerate([exercise, reboot] if reboot else [exercise]):
+            if index:
+                shutil.copyfile(args.vars, root / "vars.fd")
+                (root / "serial.log").write_bytes(b"")
+            log = out / ("reboot.log" if index else "serial.log")
+            with subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
                 try:
-                    exercise(qmp, out, root, args.verifier.resolve())
-                except Exception:
-                    if vm.poll() is None and not graphics:
-                        qmp.call("screendump", filename=str(out / "failure.ppm"))
-                    raise
-            finally:
-                if vm.poll() is None:
-                    vm.kill()
-                vm.wait(timeout=10)
-                if (root / "serial.log").exists():
-                    shutil.copyfile(root / "serial.log", out / "serial.log")
+                    qmp = gui["Qmp"](vm.stdout, vm.stdin)
+                    try:
+                        scenario(qmp, out, root, args.verifier.resolve())
+                    except Exception:
+                        if vm.poll() is None and not graphics:
+                            qmp.call("screendump", filename=str(out / "failure.ppm"))
+                        raise
+                finally:
+                    if vm.poll() is None:
+                        vm.kill()
+                    vm.wait(timeout=10)
+                    if (root / "serial.log").exists():
+                        shutil.copyfile(root / "serial.log", log)

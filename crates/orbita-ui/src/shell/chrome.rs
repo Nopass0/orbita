@@ -71,7 +71,7 @@ pub(super) fn wallpaper_label(ui: &mut crate::ui::Ui, r: Rect, style: &crate::to
 /// Иконки рабочего стола со скруглённым выделением и рамкой-маркизой.
 pub fn desktop_icons(d: &mut Desktop) {
     let t = d.ui.theme;
-    let screen = d.ui.screen();
+    let screen = d.ui.primary_screen();
     use crate::apps::explorer::{self, actions::{Target,Action,script_command},tags};
     use crate::apps::Request;
     use crate::system::parent_path;
@@ -81,16 +81,16 @@ pub fn desktop_icons(d: &mut Desktop) {
     let width=(size+36.).max(82.);
     let height=size+42.;
     let stride=width+style.desktop_gap;
-    let mut x = if style.desktop_right {screen.w-18.-width} else {18.};
-    let mut y = TOPBAR_H + 16.0;
+    let mut x = screen.x + if style.desktop_right {screen.w-18.-width} else {18.};
+    let mut y = screen.y + TOPBAR_H + 16.0;
     let mut open: Option<(String, bool)> = None;
     let marquee_rect = d.marquee.map(|start| Rect::from_min_max(start, d.ui.mouse));
     for i in 0..d.icons.len() {
-        if y+height > screen.h-80. {
+        if y+height > screen.bottom()-80. {
             x+=if style.desktop_right {-stride} else {stride};
-            y=TOPBAR_H+16.;
+            y=screen.y+TOPBAR_H+16.;
         }
-        if x<0. || x+width>screen.w {break;}
+        if x<screen.x || x+width>screen.right() {break;}
         let r = Rect::new(x, y, width, height);
         let rid = id2(id("dicon"), id(&d.icons[i].path));
         let resp = d.ui.interact(rid, r);
@@ -263,10 +263,10 @@ fn chip(d: &mut Desktop, key: u64, r: Rect, on: bool) -> crate::ui::Resp {
 
 /// Верхняя панель `ob-topbar` (v3): во всю ширину, 40px, плотное стекло.
 pub fn topbar(d: &mut Desktop) {
-    let screen = d.ui.screen();
+    let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     let bottom = d.settings.bottom;
-    let bar = Rect::new(0.0, if bottom { screen.h - TOPBAR_H } else { 0. }, screen.w, TOPBAR_H);
+    let bar = Rect::new(screen.x, if bottom { screen.bottom() - TOPBAR_H } else { screen.y }, screen.w, TOPBAR_H);
     d.ui.layer(10_000, bar);
     let k = d.ui.anim(id("topbar-in"), 1.0, 0.6, Ease::Soft);
     let style = GlassStyle {
@@ -279,12 +279,12 @@ pub fn topbar(d: &mut Desktop) {
     };
     d.ui.p.push_opacity(k);
     d.ui.p.glass(bar, 0.0, &style, &[]);
-    d.ui.p.rect(Rect::new(0.0, if bottom { bar.y } else { TOPBAR_H - 1.0 }, screen.w, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
+    d.ui.p.rect(Rect::new(screen.x, if bottom { bar.y } else { bar.bottom() - 1.0 }, screen.w, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
 
     let cy = bar.y + 5.;
     let fi = d.focused_index();
     let language = d.settings.language;
-    let mut rx = screen.w - 12.;
+    let mut rx = screen.right() - 12.;
     if let Some(i) = fi.filter(|&i| d.windows[i].maximized) {
         let wid = d.windows[i].id;
         let gap = if d.skin.style.dots {25.} else {38.};
@@ -306,7 +306,7 @@ pub fn topbar(d: &mut Desktop) {
     let tray_w = if screen.w < 850. {34.} else {48.};
     for i in (0..d.skin.panel.len()).rev() {
         let action = d.skin.panel[i];
-        if rx < 82. + tray_w && action != 4 { continue; }
+        if rx < screen.x + 82. + tray_w && action != 4 { continue; }
         rx -= tray_w;
         let r = Rect::new(rx+2.,cy,tray_w-4.,30.);
         if action == 0 {
@@ -338,7 +338,7 @@ pub fn topbar(d: &mut Desktop) {
             d.ui.p.rect_ex(Rect::new(icon.right()-5.,icon.y-2.,8.,8.),Radii::all(4.),Paint::Solid(t.accent_line),1.,t.surface_base);
         }
     }
-    if d.settings.show_fps && rx > 340. {
+    if d.settings.show_fps && rx > screen.x+340. {
         let fps = format!("{:>4.0} FPS",d.stats.fps);
         let w = d.ui.p.measure(&text::MONO_SM,&fps)+24.;
         rx -= w;
@@ -354,8 +354,8 @@ pub fn topbar(d: &mut Desktop) {
         _ => clock_text(rtc,d.stats.uptime),
     };
     let cw = d.ui.p.measure(&text::LABEL_MD,&clock)+18.;
-    let clock_x = if bottom { rx-cw } else { ((screen.w-cw)*0.5).min(rx-cw) };
-    if clock_x >= 115. {
+    let clock_x = if bottom { rx-cw } else { (screen.x+(screen.w-cw)*0.5).min(rx-cw) };
+    if clock_x >= screen.x+115. {
         let cr = Rect::new(clock_x,cy,cw,30.);
         if chip(d,id("tb-clock"),cr,d.calendar).clicked {
             d.calendar = rtc.is_some() && !d.calendar;
@@ -367,9 +367,9 @@ pub fn topbar(d: &mut Desktop) {
 
     if bottom {
         let kinds = d.dock.kinds(&d.windows);
-        let step = (rx / kinds.len() as f32).clamp(19.,46.);
+        let step = ((rx-screen.x) / kinds.len() as f32).clamp(19.,46.);
         let width = step * kinds.len() as f32;
-        let start = ((screen.w - width) * 0.5).min(rx-width).max(0.);
+        let start = (screen.x + (screen.w - width) * 0.5).min(rx-width).max(screen.x);
         for (i,kind) in kinds.iter().copied().enumerate() {
             let x = start + step * i as f32;
             if x + step > rx+1. { break; }
@@ -390,7 +390,7 @@ pub fn topbar(d: &mut Desktop) {
             if resp.right_clicked { super::dock::launch_menu(d,kind,recent,key); }
         }
     } else {
-    let mut x = 12.;
+    let mut x = screen.x + 12.;
     let logo_r = Rect::new(x, cy, 34., 30.);
     if chip(d, id("tb-logo"), logo_r, d.launcher.open).clicked { d.toggle_launcher(); }
     super::logo::draw(&mut d.ui.p,logo_r.center(),28.,&t,-0.45,0.);
@@ -432,7 +432,7 @@ pub fn topbar(d: &mut Desktop) {
                     MenuItem::new(language.text("Настройки","Settings"),Some(Icon::ITune)),
                 ]
             };
-            d.ui.open_popup(key, Vec2::new(r.x, TOPBAR_H + 4.0), 256.0, items);
+            d.ui.open_popup(key, Vec2::new(r.x, bar.bottom() + 4.0), 256.0, items);
         }
         if let Some(choice) = d.ui.take_popup_result(key) {
             topbar_menu_action(d, mi, choice, fi.is_some());
@@ -465,7 +465,7 @@ fn layout_switch(d: &mut Desktop, layout_rect: Rect, bar: Rect, bottom: bool) {
         if can_save_layout {
             entries.push(MenuItem::new(language.text("Запомнить раскладку", "Remember layout"), None));
         }
-        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, if bottom { bar.y - 180. } else { TOPBAR_H + 4.0 }), 220.0, entries);
+        d.ui.open_keyboard_popup(layout_id, Vec2::new(layout_rect.x, if bottom { bar.y - 180. } else { bar.bottom() + 4.0 }), 220.0, entries);
     }
     match d.ui.take_popup_result(layout_id) {
         Some(index @ (0 | 1)) => {
@@ -552,8 +552,8 @@ pub(super) fn calendar(d: &mut Desktop) {
     let Some(c) = d.sys.clock() else { return };
     let offset = d.settings.offset_at(c);
     let c = local_time(c, offset);
-    let screen = d.ui.screen();
-    let r = Rect::new(if d.settings.bottom { (screen.w - 322.).max(2.) } else { screen.w*0.5 - 154. }, if d.settings.bottom { screen.h - 354. } else { 50. }, 308., 304.);
+    let screen = d.ui.primary_screen();
+    let r = Rect::new(screen.x+if d.settings.bottom { (screen.w - 322.).max(2.) } else { screen.w*0.5 - 154. }, screen.y+if d.settings.bottom { screen.h - 354. } else { 50. }, 308., 304.);
     if d.ui.left_pressed() && !r.contains(d.ui.mouse) { d.calendar = false; return; }
     d.ui.layer(60000, r);
     let t = d.ui.theme;
@@ -769,7 +769,7 @@ pub fn launcher(d: &mut Desktop) {
     if k < 0.003 {
         return;
     }
-    let screen = d.ui.screen();
+    let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     d.ui.layer(50_000, screen);
     d.ui.p.push_opacity(k);
@@ -796,7 +796,7 @@ pub fn launcher(d: &mut Desktop) {
     let cell_h = if list { 62. } else { icon + 58. };
     let panel_h = max_h.min(150. + rows*cell_h);
     let y = ((screen.h-panel_h)*0.5).min(screen.h-foot-panel_h).max(top);
-    let panel = Rect::new((screen.w-panel_w)*0.5,y,panel_w,panel_h);
+    let panel = Rect::new(screen.x+(screen.w-panel_w)*0.5,screen.y+y,panel_w,panel_h);
     d.ui.p.push_transform(panel.center(), 0.957+0.043*k, Vec2::new(0., 26.*(1.-k)));
     let mut surface = d.ui.menu_style();
     surface.fill = t.surface_base.with_alpha(style.launcher_opacity);
@@ -919,7 +919,7 @@ pub fn launcher(d: &mut Desktop) {
     }
     d.ui.pop_clip();
     if shown == 0 {
-        let r = Rect::new(0.0, gy + 40.0, screen.w, 24.0);
+        let r = Rect::new(screen.x, gy + 40.0, screen.w, 24.0);
         d.ui.p.text_in(r, &text::BODY_LG, language.text("Ничего не найдено", "No results"), t.ink_muted, 0.5);
     }
     d.ui.p.pop_transform();
@@ -1053,6 +1053,16 @@ fn progress_bar(ui: &mut crate::ui::Ui, key: u64, track: Rect, percent: u8, inde
 /// Время жизни тоста, сек.
 const TOAST_LIFE: f64 = 6.0;
 
+pub(super) fn toast_start(d: &Desktop, width: f32) -> f32 {
+    let screen = d.ui.primary_screen();
+    if let Some(r) = d.confirmation_rect()
+        && screen.right() - width - 16. < r.right() + 12.
+    {
+        return r.bottom() + 12.;
+    }
+    screen.y + if d.ui.touch { 58. } else { TOPBAR_H + 12. }
+}
+
 pub(super) const TOAST_LAYER: u32 = 70_000;
 mod phone_alert;
 pub(super) use phone_alert::visible as phone_banner_visible;
@@ -1065,10 +1075,11 @@ pub fn toasts(d: &mut Desktop) {
         d.clear_toasts();
         return;
     }
-    let screen = d.ui.screen();
+    let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     let now = d.ui.now;
-    let mut y = if d.ui.touch { 58. } else { TOPBAR_H + 12.0 };
+    let w = if d.ui.touch { screen.w - 32. } else { d.skin.style.toast_width.min(screen.w-32.) };
+    let mut y = toast_start(d, w);
     let compact=phone_banner_visible(d);
     let mut drawn=false;
     let ids: Vec<u64> = d.toasts.clone();
@@ -1103,9 +1114,9 @@ pub fn toasts(d: &mut Desktop) {
             }
             continue;
         }
-        let w = if d.ui.touch { screen.w - 32. } else { d.skin.style.toast_width.min(screen.w-32.) };
         let h = 72.0;
-        let r = Rect::new(screen.w - w - 16.0, y, w, h);
+        if y + h > screen.bottom() - 8. { continue; }
+        let r = Rect::new(screen.right() - w - 16.0, y, w, h);
         d.ui.layer(TOAST_LAYER, r);
         d.ui.p.push_opacity(a);
         let translation = (1.-enter+leave)*32.;
@@ -1168,7 +1179,7 @@ pub fn intro(d: &mut Desktop) {
         return;
     }
     d.ui.anims.mark_active();
-    let screen = d.ui.screen();
+    let screen = d.ui.primary_screen();
     let th = crate::tokens::DARK;
     // Растворение: 1 → 0 по кривой --ob-ease-soft.
     let fade = if t < INTRO_HOLD { 1.0 } else { 1.0 - crate::anim::Ease::Soft.apply(((t - INTRO_HOLD) / INTRO_FADE) as f32) };

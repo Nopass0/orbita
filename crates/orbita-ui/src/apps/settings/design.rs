@@ -4,7 +4,7 @@
 use super::Section;
 use crate::shell::skin::{LIMIT, number, section, take};
 use alloc::{format, string::String, vec::Vec};
-use orbita_abi::shell_actions::{DESKTOP_OPTIONS, DISPLAY_OPTIONS};
+use orbita_abi::shell_actions::{DESKTOP_OPTIONS, DISPLAY_OPTIONS, MONITOR_ACTIONS};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) enum Part {
@@ -73,6 +73,10 @@ pub(crate) struct Design {
     pub(super) color: bool,
     pub(super) desktop: Blocks<7>,
     pub(super) display: Blocks<4>,
+    pub(super) monitors: Blocks<9>,
+    pub(super) map_height: f32,
+    pub(super) display_row: f32,
+    pub(super) bezel: f32,
     pub(super) control: f32,
     pub(super) spacing: f32,
     pub(super) touch: f32,
@@ -98,6 +102,7 @@ impl Design {
         let items = section(&mut html, "appearance")?;
         let desktop = Blocks::parse(&mut html, "desktop-options", DESKTOP_OPTIONS, "interface")?;
         let display = Blocks::parse(&mut html, "display-options", DISPLAY_OPTIONS, "monitor")?;
+        let monitors = Blocks::parse(&mut html, "monitor-actions", MONITOR_ACTIONS, "arrange")?;
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || nav.len() != Section::ALL.len()
@@ -137,6 +142,10 @@ impl Design {
             color: false,
             desktop,
             display,
+            monitors,
+            map_height: 164.,
+            display_row: 54.,
+            bezel: 3.,
             control: 222.,
             spacing: 14.,
             touch: 44.,
@@ -170,6 +179,9 @@ impl Design {
                 "--control-width" => out.control = px(180, 320)?,
                 "--section-gap" => out.spacing = px(8, 32)?,
                 "--touch-height" => out.touch = px(40, 56)?,
+                "--display-map-height" => out.map_height = px(128, 300)?,
+                "--display-row-height" => out.display_row = px(48, 80)?,
+                "--display-bezel" => out.bezel = px(1, 6)?,
                 "--navigation-icons" => {
                     out.color = match v {
                         "color" => true,
@@ -182,7 +194,17 @@ impl Design {
         }
         if seen
             .iter()
-            .filter(|&&s| !matches!(s, "--control-width" | "--section-gap" | "--touch-height"))
+            .filter(|&&s| {
+                !matches!(
+                    s,
+                    "--control-width"
+                        | "--section-gap"
+                        | "--touch-height"
+                        | "--display-map-height"
+                        | "--display-row-height"
+                        | "--display-bezel"
+                )
+            })
             .count()
             != 7
         {

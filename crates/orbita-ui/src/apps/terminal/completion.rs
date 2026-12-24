@@ -5,7 +5,7 @@ use crate::{input::{FrameInput, Key}, system::{SystemPort, join_path}, ui::TextE
 
 const DESKTOP_COMMANDS: &[&str] = &[
     "accent", "anim", "blur", "edit", "exit", "fps", "layout", "locale", "nano", "notify",
-    "open", "theme", "vim", "vsync", "wallpaper", "cursor", "dnd", "dock", "icon", "icons",
+    "display", "open", "theme", "vim", "vsync", "wallpaper", "cursor", "dnd", "dock", "icon", "icons",
     "alerts", "scale", "launcher", "night", "panel", "play", "rate", "timezone", "ui",
 ];
 const DISPLAY_LIMIT: usize = 12;

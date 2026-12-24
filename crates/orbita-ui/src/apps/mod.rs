@@ -299,6 +299,8 @@ pub enum Request {
     Layout(String),
     /// Edit or switch a session translation catalog.
     Locale(String),
+    /// Run a display command on behalf of a terminal window.
+    Display(Option<u64>, String),
     /// Start a reversible logical scale preview in percent. Zero means automatic.
     DisplayScale(u8),
     /// A package was removed in another window.

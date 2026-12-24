@@ -229,16 +229,24 @@ impl Pipeline {
         Some(Self { idle: Some(work), logged_parallel: false })
     }
 
-    pub(super) fn present(&mut self, fb: &mut super::Framebuffer) -> Option<(bool, f32)> {
+    pub(super) fn ready(&self) -> bool {
+        self.idle.is_some()
+    }
+
+    pub(super) fn present(
+        &mut self,
+        fb: &mut super::Framebuffer,
+        mut displays: Option<&mut super::monitors::Monitors>,
+    ) -> Option<(bool, f32)> {
         let work = DONE.lock().take()?;
-        for band in &work.bands {
-            super::present_rows(
-                fb,
-                &band.pixels,
-                work.scene.frame.width,
-                band.start,
-                &work.scene.damage,
-            );
+        for (i, band) in work.bands.iter().enumerate() {
+            let stride = work.scene.frame.width;
+            if let Some(heads) = displays.as_deref_mut() {
+                let next = work.bands.get(i+1).map_or(&[][..], |b| b.pixels.as_slice());
+                heads.rows(&band.pixels, stride, band.start, next, &work.scene.damage);
+            } else {
+                super::present_rows(fb, &band.pixels, stride, band.start, &work.scene.damage);
+            }
         }
         if !self.logged_parallel && !work.scene.damage.is_empty() {
             let distinct = work.bands.iter().enumerate().filter(|(i, band)|

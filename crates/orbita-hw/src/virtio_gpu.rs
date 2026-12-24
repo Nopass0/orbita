@@ -24,6 +24,8 @@
 
 extern crate alloc;
 
+mod outputs;
+pub use outputs::Scanout;
 pub mod venus;
 
 use alloc::string::String;
@@ -324,23 +326,7 @@ impl VirtioGpu {
 
     /// Разрешения включённых дисплеев.
     pub fn display_info(&mut self) -> Result<Vec<(u32, u32)>, GpuError> {
-        let mut req = Vec::new();
-        hdr(&mut req, CMD_GET_DISPLAY_INFO, 0, 0, 0);
-        let resp = self.call(req, 24 + 16 * 24)?;
-        if Self::resp_type(&resp) != RESP_OK_DISPLAY_INFO {
-            return Err(GpuError::Device(Self::resp_type(&resp)));
-        }
-        let mut out = Vec::new();
-        for i in 0..16 {
-            let o = 24 + i * 24;
-            let w = u32::from_le_bytes(resp[o + 8..o + 12].try_into().unwrap());
-            let h = u32::from_le_bytes(resp[o + 12..o + 16].try_into().unwrap());
-            let enabled = u32::from_le_bytes(resp[o + 16..o + 20].try_into().unwrap());
-            if enabled != 0 && w > 0 && h > 0 {
-                out.push((w, h));
-            }
-        }
-        Ok(out)
+        Ok(self.scanout_info()?.into_iter().map(|s| (s.width, s.height)).collect())
     }
 
     /// Сведения о наборе возможностей (capset) `index`: (id, версия, размер).
@@ -466,9 +452,14 @@ impl VirtioGpu {
 
     /// Показывает обновлённую область ресурса на экране.
     pub fn flush(&mut self, res: u32, w: u32, h: u32) -> Result<(), GpuError> {
+        self.flush_rect(res, 0, 0, w, h)
+    }
+
+    /// Present just the damaged portion of a resource after a transfer.
+    pub fn flush_rect(&mut self, res: u32, x: u32, y: u32, w: u32, h: u32) -> Result<(), GpuError> {
         let mut req = Vec::new();
         hdr(&mut req, CMD_RESOURCE_FLUSH, 0, 0, 0);
-        put(&mut req, &[0, 0, w, h, res, 0]);
+        put(&mut req, &[x, y, w, h, res, 0]);
         self.queue(req)
     }
 

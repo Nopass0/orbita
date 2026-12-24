@@ -209,7 +209,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
     let cell = 152.0_f32.min((screen.w - 24.0).max(32.0) / count as f32);
     let panel_w = cell * count as f32 + 12.0;
     let anchor = dock.x + 14.0 + index as f32 * (item + gap) + item * 0.5;
-    let panel_x = (anchor - panel_w * 0.5).max(4.0).min((screen.w - panel_w - 4.0).max(4.0));
+    let panel_x = (anchor - panel_w * 0.5).max(screen.x+4.).min((screen.right() - panel_w - 4.0).max(screen.x+4.));
     let panel = Rect::new(panel_x, dock.y - 124.0, panel_w, 114.0);
     let bridge = Rect::new(panel.x, panel.y, panel.w, dock.y - panel.y + 3.0);
     let own = Rect::new(anchor - item * 0.5, dock.y, item, dock.h);
@@ -257,7 +257,7 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
 
 /// Draws dock buttons, live indicators and hover cards from the desktop inventory.
 pub(super) fn draw(d: &mut Desktop) {
-    let screen = d.ui.screen();
+    let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     let skin = d.skin.style;
     let kinds = d.dock.kinds(&d.windows);
@@ -268,14 +268,14 @@ pub(super) fn draw(d: &mut Desktop) {
     let w = n * item + (n - 1.0) * gap + 28.0;
     let h = item + 20.0;
     let hide = d.settings.auto_hide && d.focused_index().map(|i| d.windows[i].maximized && !d.windows[i].minimized).unwrap_or(false);
-    let expanded = Rect::new((screen.w - w)*0.5-12., screen.h-h-30., w+24., h+30.);
-    d.dock.revealed = !hide || d.ui.mouse.y > screen.h - 12. ||
+    let expanded = Rect::new(screen.x+(screen.w - w)*0.5-12., screen.bottom()-h-30., w+24., h+30.);
+    d.dock.revealed = !hide || (screen.contains(d.ui.mouse) && d.ui.mouse.y > screen.bottom() - 12.) ||
         (d.dock.revealed && expanded.contains(d.ui.mouse)) || d.dock.hover.is_some()
         || d.dock.menu.is_some() || d.dock.drag.is_some();
     let hidden = d.ui.anim(id("dock-hide"), if d.dock.revealed { 0. } else { 1. }, motion::BASE, Ease::Out);
     let rise = d.ui.anim(id("dock-rise"), 1.0, motion::SLOW, Ease::Out);
-    let y = screen.h - h - 14.0 + (1.0 - rise) * 24.0 + hidden * (h + 30.0);
-    let r = Rect::new((screen.w - w) * 0.5, y, w, h);
+    let y = screen.bottom() - h - 14.0 + (1.0 - rise) * 24.0 + hidden * (h + 30.0);
+    let r = Rect::new(screen.x + (screen.w - w) * 0.5, y, w, h);
     d.ui.layer(LAYER, r.inset(-8.0));
     d.ui.p.push_opacity(rise);
     let mut style = d.ui.glass_style();

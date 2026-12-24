@@ -443,6 +443,7 @@ pub struct Ui {
     /// Указатель (логические px); далеко за экраном, если мыши нет.
     pub mouse: Vec2,
     pub(crate) locale: crate::shell::locale::Locale,
+    pub(crate) displays: crate::shell::monitors::Displays,
     pub(crate) views: crate::shell::skin_views::Views,
     /// One native media window can temporarily occupy the full desktop.
     pub(crate) fullscreen: Option<u64>,
@@ -531,6 +532,7 @@ impl Ui {
             mouse: Vec2::new(-1e6, -1e6),
             locale: Default::default(),
             app_icons: Default::default(),
+            displays: Default::default(),
             views: Default::default(),
             fullscreen: None,
             settings_design: Default::default(),
@@ -567,7 +569,8 @@ impl Ui {
         self.now = input.time;
         self.dt = math::clamp((self.now - prev_time) as f32, 0.0, 0.1);
         self.anims.speed = if self.look.animations { 1.0 } else { 0.0 };
-        self.mouse = input.mouse.unwrap_or(Vec2::new(-1e6, -1e6));
+        self.input.mouse = input.mouse.map(|p| self.constrain_pointer(p,input.scale.max(0.01)));
+        self.mouse = self.input.mouse.unwrap_or(Vec2::new(-1e6, -1e6));
         self.hot = None;
         self.cursor = CursorKind::Arrow;
         self.keys_taken = false;
@@ -1388,7 +1391,7 @@ impl Ui {
         // Move the vector out only for this draw. Cloning it would allocate
         // one String per row on every frame, including invisible rows.
         let Some(popup) = self.popup.take() else { return };
-        let screen = self.screen();
+        let screen = self.monitor_at(popup.at);
         let t = self.theme;
         let row_h = if self.touch { 46. } else { 36. };
         let (label_w, kbd_w, content_h) = *self.popup_extent.get_or_insert_with(|| {
@@ -1419,9 +1422,10 @@ impl Ui {
             x = screen.right() - 8.0 - w;
         }
         if y + h > screen.bottom() - 8.0 {
-            y = math::max(8.0, popup.at.y - h - 6.0);
+            y = math::max(screen.y+8.0, popup.at.y - h - 6.0);
         }
-        let r = Rect::new(x.max(8.), y.max(8.), w, h);
+        let y = y.clamp(screen.y + 8., (screen.bottom() - h - 8.).max(screen.y + 8.));
+        let r = Rect::new(x.max(screen.x + 8.), y, w, h);
         self.layer(LAYER_POPUP, r);
         let k = self.anims.get(id2(popup.owner, 0x77), self.now).unwrap_or(1.0);
         if !self.anims.finished(id2(popup.owner, 0x77), self.now) {
@@ -1619,14 +1623,14 @@ impl Ui {
         if factor<1. {self.anims.mark_active();}
         if factor<=0.{return}
         let t = self.theme;
-        let screen=self.screen();
+        let screen=self.monitor_at(anchor.center());
         let limit=(screen.w-36.).max(1.);
         let txt=self.p.ellipsize(&text::LABEL_SM,txt,limit);
         let w = self.p.measure(&text::LABEL_SM, &txt) + 20.;
-        let x=(anchor.center().x-w*0.5).clamp(8.,(screen.w-w-8.).max(8.));
-        let above=anchor.y>=44.;
+        let x=(anchor.center().x-w*0.5).clamp(screen.x+8.,(screen.right()-w-8.).max(screen.x+8.));
+        let above=anchor.y>=screen.y+44.;
         let y=if above{anchor.y-36.+3.*(1.-factor)}else{anchor.bottom()+10.-3.*(1.-factor)};
-        let r=Rect::new(x,y.clamp(6.,(screen.h-30.).max(6.)),w,24.);
+        let r=Rect::new(x,y.clamp(screen.y+6.,(screen.bottom()-30.).max(screen.y+6.)),w,24.);
         let style = self.menu_style();
         let sh = self.menu_shadow();
         self.p.push_opacity(factor);

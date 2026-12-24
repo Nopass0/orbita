@@ -7,6 +7,7 @@ use orbita_virgl::renderer::compute::{Outcome, Scene, Tiles};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Renderer {
     Firmware,
+    Virtio2d,
     Virgl,
     Vulkan,
 }
