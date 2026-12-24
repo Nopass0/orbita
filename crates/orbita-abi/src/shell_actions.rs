@@ -25,7 +25,7 @@ pub const PANEL: [&str; 7] = ["keyboard", "network", "volume", "desktop", "notif
 pub const PHONE_STATUS: [&str; 4] = ["cellular", "wired", "battery", "controls"];
 
 /// Named destinations are resolved by the shell, including built-in shortcuts.
-pub const DESTINATIONS: [&str; 20] = [
+pub const DESTINATIONS: [&str; 21] = [
     "about",
     "files",
     "terminal",
@@ -46,6 +46,7 @@ pub const DESTINATIONS: [&str; 20] = [
     "security",
     "phone",
     "camera",
+    "contacts",
 ];
 
 /// Dock pins accept only applications and the app picker. There are no
@@ -243,7 +244,7 @@ pub const MONITOR_READINGS: [&str; 10] = [
 ];
 
 /// Views of the system dialer. Opening one never dials a number.
-pub const DIALER_TABS: [&str; 2] = ["history", "keypad"];
+pub const DIALER_TABS: [&str; 3] = ["history", "keypad", "contacts"];
 
 /// Idle keypad controls. The actual call requires a fresh user gesture.
 pub const DIALER_TOOLS: [&str; 3] = ["paste", "dial", "copy"];
@@ -256,6 +257,21 @@ pub const DIALER_LINE: [&str; 3] = ["tones", "hangup", "copy"];
 
 /// Header actions on the recent calls list.
 pub const DIALER_HISTORY: [&str; 2] = ["clear", "style"];
+
+/// Contact list toolbar.
+pub const DIALER_DIRECTORY: [&str; 2] = ["new", "style"];
+
+/// Contact list filters.
+pub const DIALER_FILTER: [&str; 3] = ["all", "favorites", "blocked"];
+
+/// Safe actions on a selected contact. Keypad only fills the number.
+pub const DIALER_PERSON: [&str; 3] = ["keypad", "copy", "favorite"];
+
+/// Contact form actions.
+pub const DIALER_EDIT: [&str; 2] = ["cancel", "save"];
+
+/// Inbound number rules and removal. Both require confirmation.
+pub const DIALER_RULES: [&str; 2] = ["block", "remove"];
 
 /// Keypad, including two keys which send star and hash during a call.
 pub const DIALER_KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "prefix", "0", "erase"];
@@ -344,9 +360,12 @@ pub const BROWSER_PHONE: [&str; 8] = [
 ];
 
 /// Explicit commands in the browser menu.
-pub const BROWSER_MENU: [&str; 17] = [
-    "new", "home", "forward", "bookmark", "bookmarks", "history", "downloads", "save", "copy", "find", "settings", "style", "tabs", "back", "refresh", "private", "extensions",
+pub const BROWSER_MENU: [&str; 18] = [
+    "new", "home", "forward", "bookmark", "bookmarks", "history", "downloads", "save", "copy", "find", "settings", "style", "tabs", "back", "refresh", "private", "extensions", "inspect",
 ];
+
+/// Native browser inspector. A document cannot request these actions.
+pub const BROWSER_INSPECT: [&str; 5] = ["elements", "styles", "console", "network", "performance"];
 
 /// Quick links on a local new tab.
 pub const BROWSER_HOME: [&str; 6] = [
@@ -544,6 +563,11 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "dialer-ring" => &DIALER_RING,
         "dialer-line" => &DIALER_LINE,
         "dialer-history" => &DIALER_HISTORY,
+        "dialer-directory" => &DIALER_DIRECTORY,
+        "dialer-filter" => &DIALER_FILTER,
+        "dialer-person" => &DIALER_PERSON,
+        "dialer-edit" => &DIALER_EDIT,
+        "dialer-rules" => &DIALER_RULES,
         "video-sound" => &VIDEO_SOUND,
         "video-transport" => &VIDEO_TRANSPORT,
         "video-tools" => &VIDEO_TOOLS,
@@ -557,6 +581,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "browser-tools" => &BROWSER_TOOLS,
         "browser-phone" => &BROWSER_PHONE,
         "browser-menu" => &BROWSER_MENU,
+        "browser-inspect" => &BROWSER_INSPECT,
         "browser-home" => &BROWSER_HOME,
         "browser-library" => &BROWSER_LIBRARY,
         "browser-preferences" => &BROWSER_PREFERENCES,
@@ -591,7 +616,7 @@ mod tests {
             "desktop-options",
             "display-options",
             "monitor-actions",
-            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library",
+            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect",
             "terminal-tabs", "terminal-menu", "terminal-keys",
             "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status",
         ]) {
@@ -607,6 +632,9 @@ mod tests {
                 assert!(!allows(slot, key));
             }
         }
+        assert!(allows("browser-menu","inspect"));
+        assert!(allows("browser-inspect","network"));
+        assert!(!allows("browser-inspect","paste"));
         assert!(allows("dock", "launcher"));
         assert!(allows("quick", "quiet"));
         assert!(!allows("quick", "close"));
