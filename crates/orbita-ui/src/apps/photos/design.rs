@@ -13,7 +13,7 @@ pub(crate) struct Design {
     pub(super) menu: Order<15>,
     pub(super) library: Order<11>,
     pub(super) options: Order<11>,
-    pub(super) item: Order<6>,
+    pub(super) item: Order<7>,
     pub(in crate::apps) camera: crate::apps::camera::Design,
     pub(super) sidebar: f32,
     pub(super) floating_tabs: bool,

@@ -383,7 +383,7 @@ impl ExplorerApp {
             self.context = target
                 .and_then(|i| self.entries.get(i))
                 .map_or(Target::Background, |e| {
-                    Target::entry(join_path(&self.path, &e.name), e, cx.sys.nearby().is_some_and(|l| l.status().online))
+                    Target::entry(join_path(&self.path, &e.name), e, cx.sys.nearby().is_some_and(|l| l.status().online), cx.ui.has_file_recipients())
                 });
             cx.ui.open_keyboard_popup(
                 ctx_id,

@@ -48,6 +48,7 @@ pub(super) struct Form {
 enum Choice {
     Global(&'static str),
     Item(&'static str, usize),
+    Share(usize, String),
     Add(String, usize),
     Collect(Option<String>),
     Remove(String),
@@ -95,6 +96,7 @@ impl Photos {
                 }
             }
             "open" => (l.text("Открыть", "Open"), IOpenExternal),
+            "share-app" => (l.text("Передать в приложение…", "Share with app…"), IShare),
             "choose-album" => (l.text("В альбом…", "Add to album…"), IBook),
             _ => {
                 let (caption, icon, _) = self.label(l, op, false);
@@ -289,6 +291,32 @@ impl Photos {
             .open_keyboard_popup(cx.id("media-popup"), pos, w, items);
     }
 
+    pub(super) fn may_offer(&self, cx: &AppCx, index: usize, path: &str) -> bool {
+        cx.ui.has_file_recipients()
+            && self.album.grid.contains(&index)
+            && self
+                .album
+                .entries
+                .get(index)
+                .is_some_and(|e| e.stock.is_none() && e.path == path)
+            && crate::apps::packages::Packages::can_offer_path(path)
+            && cx
+                .ui
+                .views
+                .photos
+                .item
+                .iter()
+                .any(|i| sdk::PHOTOS_ITEM[i] == "share-app")
+    }
+
+    pub(super) fn offer(&self, cx: &mut AppCx, index: usize, path: &str) -> bool {
+        if !self.may_offer(cx, index, path) {
+            return false;
+        }
+        cx.requests.push(Request::ShareWithApp(path.into()));
+        true
+    }
+
     pub(super) fn item_menu(&mut self, cx: &mut AppCx, index: usize, at: Vec2) {
         let d = cx.ui.views.photos;
         if !self.album.grid.contains(&index) || d.item.iter().len() == 0 {
@@ -303,7 +331,14 @@ impl Photos {
             let mut row = MenuItem::new(label, Some(icon));
             row.disabled =
                 matches!(op, "folder" | "copy") && self.album.entries[index].stock.is_some();
-            rows.push((Choice::Item(op, index), row));
+            if op == "share-app" {
+                let path = &self.album.entries[index].path;
+                if self.may_offer(cx, index, path) {
+                    rows.push((Choice::Share(index, path.clone()), row));
+                }
+            } else {
+                rows.push((Choice::Item(op, index), row));
+            }
         }
         self.popup(cx, at, rows);
     }
@@ -381,6 +416,11 @@ impl Photos {
     fn picked(&mut self, cx: &mut AppCx, choice: Choice, area: Rect) {
         match choice {
             Choice::Global(op) => self.library_action(cx, op, area),
+            Choice::Share(index, path) => {
+                // Recheck the identity, filters and recipient after the popup
+                // closes. Albums may have changed while the popup was open.
+                self.offer(cx, index, &path);
+            }
             Choice::Item(op, index) => {
                 if !self.album.grid.contains(&index) {
                     return;

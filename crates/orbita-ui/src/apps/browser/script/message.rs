@@ -208,9 +208,25 @@ impl Change {
             focus,
             errors,
             extra @ ..,
-        ] = list(&json, 10)?
+        ] = list(&json, 11)?
         else {
             return Err(Fault::Message);
+        };
+        let mut scripts = Vec::new();
+        let extra = if let [_, _, started] = extra {
+            for row in list(started, super::MAX_SCRIPTS)? {
+                let [id, timing] = list(row, 2)? else {
+                    return Err(Fault::Message);
+                };
+                let id = key(id)?;
+                if id == 0 || scripts.iter().any(|&(k, _)| k == id) {
+                    return Err(Fault::Message);
+                }
+                scripts.push((id, timing.as_bool().ok_or(Fault::Message)?));
+            }
+            &extra[..2]
+        } else {
+            extra
         };
         let mut notes = Vec::new();
         let extra = if let [state, lines] = extra {
@@ -399,6 +415,7 @@ impl Change {
         };
         Ok(Self {
             notes,
+            scripts,
             source,
             writes,
             watch_geometry,

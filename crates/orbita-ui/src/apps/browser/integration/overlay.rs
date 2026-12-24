@@ -227,3 +227,177 @@ fn pip_keyboard_and_inline_button_return_without_navigating() {
         assert_eq!(d.sys.requests.len(), requests);
     }
 }
+
+#[cfg(feature = "system")]
+mod window {
+    use super::*;
+    use crate::{
+        Desktop,
+        apps::{App, AppKind},
+        input::{Key, KeyEvent, Modifiers},
+        shell::win_key,
+        system::DemoSystem,
+    };
+
+    struct Guest {
+        d: Desktop,
+        w: u64,
+        input: FrameInput,
+    }
+
+    impl Guest {
+        fn new(phone: bool) -> Self {
+            let mut d = Desktop::new(DemoSystem::boxed());
+            d.settings.sounds = false;
+            d.settings.look.animations = false;
+            d.settings.mixer.pcm = true;
+            if phone {
+                d.enable_phone();
+            }
+            let film = "/home/user/Spiral.mov";
+            d.sys.write_file(film, MOV).unwrap();
+            let w = d.open(AppKind::Browser, Some(film));
+            let mut guest = Self {
+                d,
+                w,
+                input: FrameInput {
+                    time: 3.,
+                    width: if phone { 390 } else { 1180 },
+                    height: if phone { 844 } else { 820 },
+                    scale: 1.,
+                    ..Default::default()
+                },
+            };
+            for _ in 0..24 {
+                guest.frame()
+            }
+            guest.input.mods = Modifiers {
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            };
+            guest.input.keys.push(KeyEvent {
+                key: Key::Char('p'),
+                down: true,
+                mods: guest.input.mods,
+            });
+            guest.frame();
+            guest.input.mods = Modifiers::default();
+            guest.input.keys.clear();
+            guest.frame();
+            assert!(!guest.browser().picture_pinned(win_key(w, 0)));
+            guest
+        }
+        fn frame(&mut self) {
+            self.input.time += 1. / 60.;
+            self.d.frame_without_cursor(&self.input);
+        }
+        fn browser(&self) -> &BrowserApp {
+            let App::Browser(app) = &self.d.windows.iter().find(|w| w.id == self.w).unwrap().app
+            else {
+                panic!()
+            };
+            app
+        }
+        fn clip(&self) -> &crate::apps::video::Embedded {
+            self.browser().tabs[0].resources.loaded_movie().unwrap().2
+        }
+        fn rect(&self) -> Rect {
+            self.browser().tabs[0]
+                .resources
+                .pip
+                .expect("attached movie")
+                .bounds
+        }
+        fn click(&mut self, p: Vec2) {
+            self.input.mouse = Some(p);
+            self.frame();
+            self.input.buttons = MouseButtons(MouseButtons::LEFT);
+            self.frame();
+            self.input.buttons = MouseButtons::default();
+            self.frame();
+        }
+        fn pin(&mut self) {
+            let r = self.rect();
+            self.click(Vec2::new(r.center().x, r.y + 24.));
+            self.frame();
+            assert!(self.browser().picture_pinned(win_key(self.w, 0)));
+            assert!(!self.browser().picture_pinned(win_key(self.w + 1, 0)));
+        }
+    }
+
+    #[test]
+    fn pip_native_pin_survives_minimize_and_owns_its_sound_without_focusing_the_page() {
+        for phone in [false, true] {
+            let mut guest = Guest::new(phone);
+            guest.pin();
+            guest.d.set_minimized(guest.w, true);
+            let other = guest.d.open(AppKind::Calculator, None);
+            for _ in 0..5 {
+                guest.frame()
+            }
+            assert_eq!(guest.d.focused, Some(other));
+            let r = guest.rect();
+            guest.click(Vec2::new(r.right() - 24., r.bottom() - 24.));
+            assert!(!guest.clip().muted());
+            guest.click(Vec2::new(r.x + 24., r.bottom() - 24.));
+            // First frame after resume establishes the source clock.
+            // Keep the test well inside the 250 ms fixture.
+            for _ in 0..3 {
+                guest.frame();
+            }
+            assert!(guest.clip().playing());
+            assert!(guest.clip().position() > 0.);
+            assert_eq!(guest.d.focused, Some(other));
+            assert_eq!(guest.d.windows.len(), 2);
+            guest.click(Vec2::new(r.right() - 24., r.y + 24.));
+            guest.frame();
+            assert!(guest.browser().tabs[0].pip_node().is_none());
+            assert_eq!(guest.d.focused, Some(guest.w));
+            assert!(guest.clip().playing());
+            guest.d.set_minimized(guest.w, true);
+            let time = guest.clip().position();
+            for _ in 0..3 {
+                guest.frame()
+            }
+            assert_eq!(guest.clip().position(), time);
+        }
+    }
+
+    #[test]
+    fn pip_global_close_cannot_reopen_browser_or_start_playback_on_resume() {
+        let mut guest = Guest::new(true);
+        guest.pin();
+        guest.d.set_minimized(guest.w, true);
+        guest.frame();
+        let r = guest.rect();
+        guest.click(Vec2::new(r.x + 24., r.bottom() - 24.));
+        guest.click(Vec2::new(r.x + 24., r.y + 24.));
+        guest.frame();
+        assert!(guest.d.focused.is_none());
+        assert!(!guest.clip().playing());
+        assert!(guest.browser().tabs[0].pip_node().is_none());
+        guest.d.set_minimized(guest.w, false);
+        guest.frame();
+        assert!(!guest.clip().playing());
+    }
+}
+
+#[test]
+fn pip_private_tab_cannot_acquire_shell_presentation_and_epoch_change_revokes_it() {
+    let _lock = JS_SLOT.lock().unwrap();
+    let mut d = Driver::new(PAGE, true);
+    d.app.tabs[0].private = true;
+    d.open();
+    let r = d.bounds();
+    let pin = Vec2::new(r.center().x, r.y + 24.);
+    d.click(pin);
+    assert!(!d.app.picture_pinned(12));
+    d.app.tabs[0].private = false;
+    d.click(pin);
+    assert!(d.app.picture_pinned(12));
+    d.app.tabs[0].epoch += 1;
+    assert!(!d.app.picture_pinned(12));
+    d.app.revoke_picture();
+    assert!(d.app.tabs[0].pip_node().is_none());
+}

@@ -52,6 +52,8 @@ impl Desktop {
 
     pub(super) fn enter_protected_screen(&mut self, recording: Option<u64>) {
         self.revoke_sharing();
+        self.app_share = None;
+        self.ui.file_recipients = false;
         self.ui.interrupt_contact();
         self.ui.popup = None;
         self.ui.fullscreen = None;

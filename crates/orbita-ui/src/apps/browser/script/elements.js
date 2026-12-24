@@ -416,7 +416,6 @@ class Document extends Node {
         super("#document",9,0);
         this.readyState="loading";
         this.defaultView=win;
-        this.currentScript=null;
         this.activeElement=null;
         this.visibilityState="visible";
         this.hidden=false;
@@ -448,7 +447,7 @@ class Document extends Node {
         }
         return this._base=address;
     }
-    createElement(tag) { return registered(string(tag).toLowerCase()); }
+    createElement(tag) { return scriptElement(string(tag).toLowerCase()); }
     createTreeWalker(root,show,filter) { return new TreeWalker(root,show,filter); }
     importNode(node,deep=false) { return clone(node,!!deep,false); }
     adoptNode(node) {

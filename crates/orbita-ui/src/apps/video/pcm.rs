@@ -150,6 +150,9 @@ impl Binding {
                 (old != STOPPED).then_some(value.min(100))
             });
     }
+    pub(super) fn owns(&self, track: &AudioTrack) -> bool {
+        self.live() && track.gate.as_ref() == Some(&self.0)
+    }
     pub(super) fn live(&self) -> bool {
         self.0.0.load(Ordering::Acquire) != STOPPED
     }

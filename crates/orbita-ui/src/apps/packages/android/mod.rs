@@ -384,10 +384,15 @@ impl Android {
                     cx.sys.android_apply(Operation::Check, package)?;
                     Default::default()
                 };
-                let Page::Review { package, .. } = core::mem::take(&mut self.page) else {
+                let Page::Review { package, logo, .. } = core::mem::take(&mut self.page) else {
                     return Err(Error::State);
                 };
-                let receiver = drops::Recipient::capture(cx.sys, &path, &package.info().id);
+                let receiver = drops::Recipient::capture(
+                    cx.sys,
+                    &path,
+                    &package.info().id,
+                    logo,
+                );
                 let mut activity = package.launch_with(values)?;
                 if activity.needs_save() {
                     cx.sys.android_save(&mut activity)?;

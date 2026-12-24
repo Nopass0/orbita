@@ -16,6 +16,11 @@ static const uint8_t bootstrap[] = {
 static char message[CAPACITY + 1];
 static JSRuntime *runtime;
 static JSContext *context;
+// This callback belongs to the browser bootstrap in this Wasm heap.
+// Plain script-only realms never install or consult it.
+static JSValue finish_script;
+static int have_browser;
+
 static const char *result;
 static size_t result_len;
 #define URL_MAX_BYTES 2048
@@ -230,7 +235,7 @@ int evaluate(uint32_t length, int mode) {
         value = compile_module(context, message, length, script_url);
         if (!JS_IsException(value)) value = JS_EvalFunction(context, value);
     } else if (mode == 3) {
-        if (length) return -1;
+        if (length || have_browser) return -1;
         return_value = 0;
         JSValue global = JS_GetGlobalObject(context);
         int installed = JS_DefinePropertyValueStr(context, global, "__orbitaURL",
@@ -248,6 +253,19 @@ int evaluate(uint32_t length, int mode) {
         if (installed < 0) return -1;
         value = JS_ReadObject(context, bootstrap, sizeof(bootstrap), JS_READ_OBJ_BYTECODE);
         if (!JS_IsException(value)) value = JS_EvalFunction(context, value);
+        if (!JS_IsException(value)) {
+            JSValue root = JS_GetGlobalObject(context);
+            JSValue bridge = JS_GetPropertyStr(context, root, "__orbita");
+            finish_script = JS_GetPropertyStr(context, bridge, "finishScript");
+            JS_FreeValue(context, bridge);
+            JS_FreeValue(context, root);
+            if (!JS_IsFunction(context, finish_script)) {
+                JS_FreeValue(context, finish_script);
+                JS_FreeValue(context, value);
+                return -1;
+            }
+            have_browser = 1;
+        }
     } else if (mode == 4) {
         JSValue payload = JS_ParseJSON(context, message, length, "event.json");
         if (JS_IsException(payload)) return copy_value(JS_GetException(context), 1);
@@ -261,6 +279,22 @@ int evaluate(uint32_t length, int mode) {
         JS_FreeValue(context, payload);
     } else {
         value = JS_Eval(context, message, length, script_url, JS_EVAL_TYPE_GLOBAL);
+    }
+    if (have_browser && (mode == 0 || mode == 2)) {
+        // End currentScript before running queued promises. A module can
+        // remain pending; its completion promise stays inside this realm.
+        int failed = JS_IsException(value);
+        JSValue exception = failed ? JS_GetException(context) : JS_UNDEFINED;
+        JSValue args[2] = {JS_NewBool(context, failed),
+                           mode == 2 && !failed ? value : JS_UNDEFINED};
+        JSValue done = JS_Call(context, finish_script, JS_UNDEFINED, 2, args);
+        if (JS_IsException(done)) {
+            JS_FreeValue(context, exception);
+            JS_FreeValue(context, value);
+            return copy_value(JS_GetException(context), 1);
+        }
+        JS_FreeValue(context, done);
+        if (failed) return copy_value(exception, 1);
     }
     if (JS_IsException(value)) {
         return copy_value(JS_GetException(context), 1);

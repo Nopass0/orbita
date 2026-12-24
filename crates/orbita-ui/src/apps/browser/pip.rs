@@ -1,5 +1,6 @@
 //! Picture-in-picture belongs to a single visible page. Keep a node id
 //! here, never a second player, a copy of decoded media or a stream handle.
+mod floating;
 use super::{
     BrowserApp, Panel, Tab,
     resources::{Resources, Surface},
@@ -12,6 +13,7 @@ use crate::{
     input::Key,
     ui::{CursorKind, Ui, id2},
 };
+use floating::Owner;
 use orbita_abi::appearance::Language;
 
 #[derive(Clone, Copy)]
@@ -22,6 +24,7 @@ pub(super) struct Overlay {
     bottom: bool,
     large: bool,
     drag: Option<Grab>,
+    pin: Option<Owner>,
     now: f64,
 }
 
@@ -42,6 +45,7 @@ impl Overlay {
             bottom: true,
             large: false,
             drag: None,
+            pin: None,
             now: -1.,
         }
     }
@@ -348,9 +352,9 @@ impl BrowserApp {
         if cx.focused
             && !cx.ui.keys_taken
             && cx.ui.popup.is_none()
-            && cx.ui.input.mods.shift
-            && !cx.ui.input.mods.alt
-            && cx.ui.input.ctrl('p')
+            && cx.ui.input.keys.iter().any(|k| {
+                k.down && k.key == Key::Char('p') && k.mods.ctrl && k.mods.shift && !k.mods.alt
+            })
         {
             let target = if tab.resources.pip.is_some() {
                 None
@@ -363,7 +367,7 @@ impl BrowserApp {
             }
         }
         let mut shield = false;
-        if let Some(mut pip) = tab.resources.pip {
+        if let Some(mut pip) = tab.resources.pip.filter(|p| p.pin.is_none()) {
             if let Some((aspect, pane)) = tab.pip_source(pip.key).zip(Overlay::safe(
                 body,
                 cx.ui.touch,
@@ -402,6 +406,9 @@ impl BrowserApp {
 
     pub(super) fn draw_pip(&mut self, cx: &mut AppCx, body: Rect) {
         let tab = &mut self.tabs[self.active];
+        if tab.resources.pip.is_some_and(|pip| pip.pin.is_some()) {
+            return;
+        }
         let Some(mut overlay) = tab.resources.pip.take() else {
             return;
         };
@@ -418,13 +425,33 @@ impl BrowserApp {
         let Some(Surface::Movie(movie)) = tab.resources.surfaces.get_mut(&overlay.key) else {
             return;
         };
-        if overlay.draw(cx, movie, &tab.resources.captions, tab.language) {
+        let action = overlay.draw(
+            cx,
+            movie,
+            &tab.resources.captions,
+            tab.language,
+            !tab.private,
+        );
+        if action == Action::Pin && !tab.private && cx.focused {
+            overlay.pin = Some(Owner::for_tab(cx.wid, tab));
+            overlay.drag = None;
+        }
+        if matches!(action, Action::Keep | Action::Pin) {
             tab.resources.show_live(overlay.key, true);
             tab.resources.pip = Some(overlay);
-        } else {
+        }
+        if action != Action::Keep {
             cx.ui.anims.mark_active();
         }
     }
+}
+
+#[derive(PartialEq, Eq)]
+enum Action {
+    Keep,
+    Pin,
+    Return,
+    Stop,
 }
 
 impl Overlay {
@@ -435,7 +462,7 @@ impl Overlay {
     fn owns(self, ui: &Ui, owner: u64) -> bool {
         let scope = self.scope(owner);
         ui.active
-            .is_some_and(|a| (0..=4).any(|i| id2(scope, i) == a))
+            .is_some_and(|a| (0..=5).any(|i| id2(scope, i) == a))
     }
 
     fn draw(
@@ -444,7 +471,8 @@ impl Overlay {
         movie: &mut Embedded,
         captions: &super::resources::captions::Captions,
         lang: Language,
-    ) -> bool {
+        can_pin: bool,
+    ) -> Action {
         let area = self.bounds;
         let scope = self.scope(cx.wid);
         let radius = if cx.ui.touch { 18. } else { 15. };
@@ -459,7 +487,7 @@ impl Overlay {
         if !movie.draw_attached(cx, scope, area) {
             cx.ui.pop_clip();
             movie.pause();
-            return false;
+            return Action::Stop;
         }
         let ui = &mut *cx.ui;
         let playing = movie.playing();
@@ -484,7 +512,7 @@ impl Overlay {
             area
         };
         captions.paint(ui, self.key, safe, movie.position());
-        let mut keep = true;
+        let mut action = Action::Keep;
         if show {
             ui.p.push_opacity(alpha);
             ui.p.fresh_lenses();
@@ -497,7 +525,7 @@ impl Overlay {
                 false,
             ) {
                 movie.pause();
-                keep = false;
+                action = Action::Stop;
             }
             if control(
                 ui,
@@ -507,7 +535,22 @@ impl Overlay {
                 lang.text("На страницу", "Return to page"),
                 true,
             ) {
-                keep = false;
+                action = Action::Return;
+            }
+            if can_pin {
+                let pin = top.center_box(controls, controls);
+                let title = if self.pin.is_some() {
+                    lang.text("Только в браузере", "Only inside browser")
+                } else {
+                    lang.text("Поверх окон", "Keep above other windows")
+                };
+                if control(ui, id2(scope, 5), pin, Some(Icon::IPin), title, false) {
+                    action = Action::Pin;
+                }
+                if self.pin.is_some() {
+                    let bar = pin.center_box(10., 2.7).translate(Vec2::new(0., 11.5));
+                    ui.p.rect(bar, 1.35, Paint::Solid(ui.theme.accent));
+                }
             }
             if control(
                 ui,
@@ -586,6 +629,6 @@ impl Overlay {
         }
         ui.pop_clip();
         ui.p.stroke_rect(area, radius, 1., Color::WHITE.fade(0.30));
-        keep
+        action
     }
 }

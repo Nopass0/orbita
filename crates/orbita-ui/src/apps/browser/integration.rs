@@ -3,6 +3,7 @@
 extern crate std;
 mod children;
 mod compat;
+mod late_scripts;
 mod overlay;
 use super::*;
 
@@ -134,6 +135,11 @@ impl SystemPort for Broker {
                 || page.starts_with("https://example.test/catalog?edition=")
                 || (page == "https://example.test/studio/3"
                     && url == "https://example.test/studio-ended")
+                || (page == "https://example.test/routes/ridge"
+                    && matches!(
+                        url,
+                        "https://example.test/arrived" | "https://example.test/pinned"
+                    ))
                 || (page == "https://example.test/routes/cedar"
                     && url == "https://example.test/show/cedar")
                 || (page == "https://example.test/trail" && url == "https://example.test/saved")
@@ -184,6 +190,17 @@ impl SystemPort for Broker {
         self.queue(url)
     }
     fn http_poll(&mut self, ticket: u64) -> Result<HttpProgress, String> {
+        if self
+            .routes
+            .get(&ticket)
+            .is_some_and(|u| u.ends_with("/scripts/slow.js"))
+            && !self.requests.iter().any(|u| u.ends_with("/unlock"))
+        {
+            return Ok(HttpProgress::Receiving {
+                received: 0,
+                total: None,
+            });
+        }
         let url = self.routes.remove(&ticket).expect("duplicate poll");
         if let Some(site) = &self.site {
             let body = site.styles.get(&url).expect("unvalidated request").clone();
@@ -291,6 +308,17 @@ impl SystemPort for Broker {
             });
         }
         let (mime,body)=match url.strip_prefix("https://example.test").unwrap(){
+            "/assets/entry.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/webpack-5.114.3/entry.js") as &[u8]),
+            "/assets/ridge.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/webpack-5.114.3/ridge.js") as &[u8]),
+            "/online"|"/arrived"|"/pinned"|"/failed"=>("text/plain",b"ok" as &[u8]),
+            "/unlock"=>("text/plain",b"ok" as &[u8]),
+            "/scripts/slow.js"=>("application/javascript",br#"window.line+='1';document.title=window.line;"# as &[u8]),
+            "/scripts/second.js"=>("application/javascript",br#"window.line+='2';document.title=window.line;"# as &[u8]),
+            "/scripts/unlock.js"=>("application/javascript",br#"window.line+='a';fetch('/unlock');"# as &[u8]),
+            "/scripts/classic.js"=>("application/javascript",br#"onClassic(document.currentScript);"# as &[u8]),
+            "/scripts/late.mjs"=>("text/javascript",br#"import {value} from './value.mjs'; const q=await fetch('/answer');window.ready=value+(await q.text())+(document.currentScript===null);"# as &[u8]),
+            "/scripts/failure.mjs"=>("text/javascript",br#"throw Error('rejected module');"# as &[u8]),
+            "/scripts/value.mjs"=>("text/javascript",br#"export const value='module:';"# as &[u8]),
             "/air.mjs"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/air.mjs") as &[u8]),
             "/modules/lit-html.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/lit-html-3.3.3/lit-html.js") as &[u8]),
             "/modules/lit-element.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/lit-element-4.2.2/lit-element.js") as &[u8]),

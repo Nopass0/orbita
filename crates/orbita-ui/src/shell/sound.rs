@@ -648,7 +648,7 @@ impl Desktop {
                 if hidden { photos.cancel_contacts(); photos.suspend_camera(); }
             }
             if let super::App::Browser(browser) = &mut window.app {
-                if hidden {
+                if hidden && (window.closing || !browser.keep_picture_only(super::win_key(window.id, 0))) {
                     browser.freeze_media();
                     self.audio.video(super::win_key(window.id, 0), None);
                 }

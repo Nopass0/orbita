@@ -481,6 +481,7 @@ impl Default for PopupSurface {
 pub struct Ui {
     pub(crate) popup_surface: PopupSurface,
     pub(crate) files: crate::shell::transfer::DragState,
+    pub(crate) file_recipients: bool,
     /// Рисовальщик.
     pub p: Painter,
     /// Текущая тема (с учётом акцента).
@@ -586,6 +587,7 @@ impl Ui {
             popup_surface: PopupSurface::default(),
             p: Painter::new(),
             files: Default::default(),
+            file_recipients: false,
             theme: tokens::DARK,
             look: Look::default(),
             anims: Anims::new(),

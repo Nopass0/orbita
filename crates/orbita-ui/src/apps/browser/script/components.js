@@ -130,6 +130,7 @@ class HTMLTemplateElement extends Element {
 
 function plainElement(tag) {
     switch(tag) {
+        case "script":return new HTMLScriptElement();
         case "slot":return new HTMLSlotElement();
         case "img":return new HTMLImageElement();
         case "track":return new HTMLTrackElement();

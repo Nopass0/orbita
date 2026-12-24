@@ -45,9 +45,11 @@ mod center_layout;
 pub(crate) mod developer;
 pub(crate) mod sensors;
 mod desktop_files;
+mod floating;
 pub(crate) mod monitors;
 mod modules;
 mod nearby;
+mod app_share;
 pub mod timezone;
 mod dock;
 pub(crate) mod skin;
@@ -473,6 +475,7 @@ pub struct Desktop {
     pub center_open: bool,
     center_layout: center_layout::CenterLayout,
     sharing: nearby::Sharing,
+    app_share: Option<app_share::Chooser>,
     modules: modules::Modules,
     calendar: bool,
     last_cursor: CursorKind,
@@ -631,6 +634,7 @@ impl Desktop {
             center_open: false,
             center_layout,
             sharing: Default::default(),
+            app_share: None,
             modules: modules::Modules::default(),
             calendar: false, last_cursor: CursorKind::Arrow,
             desktop_files, file_menu: None, file_tags: Default::default(),
@@ -893,7 +897,8 @@ impl Desktop {
         let now = self.ui.now;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             w.minimized = min;
-            let audible = matches!(&w.app, App::Video(video) if video.standalone() && !w.closing);
+            let audible = !w.closing && (matches!(&w.app, App::Video(video) if video.standalone())
+                || matches!(&w.app, App::Browser(b) if b.picture_pinned(win_key(id,0))));
             if let App::Video(video) = &mut w.app {
                 video.suspend((min && !audible) || w.closing);
             }
@@ -1171,10 +1176,11 @@ impl Desktop {
         self.poll_developer(false);
         self.observe_devices(live);
         self.poll_sharing();
+        self.poll_app_share();
         self.follow_rotation(false);
         // Offers are system prompts. An underlying input field, curtain
         // or shortcut must not receive the gesture used to answer.
-        let share_input = (self.sharing.visible() && !self.call_in_foreground())
+        let share_input = ((self.sharing.visible() || self.app_share.is_some()) && !self.call_in_foreground())
             .then(|| self.ui.hold_input());
         self.ui.route_popup_keyboard();
         self.poll_browsers();
@@ -1198,6 +1204,7 @@ impl Desktop {
         let center_editor = (self.center_layout.editor.is_some() && !self.call_in_foreground())
             .then(|| self.ui.hold_input());
         let shield = share_input.is_some() || self.route_panel() || center_editor.is_some();
+        let picture = self.prepare_picture(shield);
         if !shield {
             self.global_shortcuts();
             self.deliver_menu_key();
@@ -1251,6 +1258,7 @@ impl Desktop {
                 sys:self.sys.as_mut(),requests:&mut self.requests,focused:true,wid:win_key(w.id,0)},screen);
             self.ui.pop_clip();
         }
+        if let Some(frame) = picture { self.draw_picture(frame); }
         if self.phone.is_some() {
             self.draw_phone_panel();
             self.phone_handle();
@@ -1271,7 +1279,8 @@ impl Desktop {
         if self.phone.is_none() { chrome::intro(self); }
         if let Some(input) = share_input {
             self.ui.resume_input(input);
-            self.draw_sharing();
+            if self.app_share.is_some() { self.draw_app_share(); }
+            else { self.draw_sharing(); }
         }
         self.follow_wallpaper_mode();
         if self.phone.is_none() { self.finish_file_drag(); }
@@ -1350,6 +1359,7 @@ impl Desktop {
                 Request::Developer(owner,line) => self.developer_command(owner,&line),
                 Request::Devices(owner,line) => self.device_command(owner,&line),
                 Request::Nearby(path) => self.show_sharing(path),
+                Request::ShareWithApp(path) => self.show_app_share(path),
                 Request::Mobile(action) => {
                     if !self.mobile_action(action) {
                         let l = self.settings.language;
@@ -1369,11 +1379,12 @@ impl Desktop {
                 Request::VideoAudio { owner, track } => {
                     let web = track.as_ref().is_some_and(|t| t.from_browser());
                     if self.settings.mixer.pcm && self.windows.iter().any(|w| {
-                        !w.closing && !w.minimized && win_key(w.id, 0) == owner
-                            && ((self.phone.is_none() && self.ui.fullscreen.is_none()) || self.focused == Some(w.id))
-                            && match (&w.app, web) {
-                                (App::Browser(_), true) => true,
-                                (App::Video(video), false) => !video.standalone(),
+                        let visible=!w.minimized &&
+                            ((self.phone.is_none() && self.ui.fullscreen.is_none()) || self.focused == Some(w.id));
+                        !w.closing && win_key(w.id, 0) == owner && match (&w.app, web) {
+                                (App::Browser(browser), true) => visible || track.as_ref().is_some_and(|source|
+                                    browser.picture_sound(owner, source)),
+                                (App::Video(video), false) => visible && !video.standalone(),
                                 _ => false,
                             }
                     }) {

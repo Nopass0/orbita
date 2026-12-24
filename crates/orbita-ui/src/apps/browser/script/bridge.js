@@ -33,6 +33,8 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
             }else if(tag==="track"){
                 Object.setPrototypeOf(el,HTMLTrackElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
+            }else if(tag==="script"){
+                Object.setPrototypeOf(el,HTMLScriptElement.prototype);
             }else if(tag==="style" || tag==="link"){
                 Object.setPrototypeOf(el,tag==="style"?HTMLStyleElement.prototype:HTMLLinkElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
@@ -67,7 +69,7 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
     resize(view,rects);
 }
 function ready() {
-    doc.currentScript=null;
+    activeScript=runningScript=null;
     doc.readyState="interactive";
     doc.dispatchEvent(new Event("readystatechange"));
     doc.dispatchEvent(new Event("DOMContentLoaded",{bubbles:true}));
@@ -153,6 +155,7 @@ function flatten() {
         const tag=n.localName || "#text";
         const terminal=tag==="#text" || raw.has(tag);
         index.set(n._key,n);
+        if(tag==="script") prepareScript(n);
         const data=tag==="#text"?n._raw:tag==="style"?sheetSource(n):terminal?n.textContent:"";
         const row=[n._key,parent,tag,n._attrs?.size?Array.from(n._attrs):[],data];
         const shadow=hasShadow?shadows.get(n):null;
@@ -175,6 +178,8 @@ function flush() {
     else if(edits.size) rows={updates:Array.from(edits,([key,n])=>[
         key,n.nodeType===3?n._raw:Array.from(n._attrs)
     ])};
+    if(!dirty && edits.size) for(const n of edits.values())
+        if(n.localName==="script")prepareScript(n);
     edits.clear();
     incremental=staged;
     const deadlines=Array.from(timers.values(),t=>t.at);
@@ -191,17 +196,24 @@ function flush() {
     else if (storeChanges.length) packet.push([watch,nextScroll,media,scroll,storeChanges]);
     else if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
     else if (watch || nextScroll!==null) packet.push([watch,nextScroll]);
-    let message=stringify(packet);
+    let message=stringify(packet),wroteLog=false;
     if(consoleLines.length) {
         // Defer diagnostics behind large DOM or media replies. Never let
         // them crowd the 512 KiB transport envelope.
         if(message.length<96*1024) {
             message=message.slice(0,-1)+(packet.length===8?",null,":",")+stringify(consoleLines)+"]";
             consoleLines.length=0;
+            wroteLog=true;
         }else if(packet[3]===null || packet[3]>16) {
             packet[3]=16;
             message=stringify(packet);
         }
+    }
+    if(preparedScripts.length) {
+        // Leave the existing state and console fields at fixed indexes.
+        const prefix=wroteLog?",":packet.length===8?",null,[],":",[],";
+        message=message.slice(0,-1)+prefix+stringify(preparedScripts)+"]";
+        preparedScripts.length=0;
     }
     storeChanges.length=storeBytes=0;
     nextScroll=null;
@@ -216,16 +228,17 @@ function flush() {
 function dispatch([action,...args]) {
     switch (action) {
         case 0: return initialize(...args);
-        case 1: doc.currentScript=handles.get(args[0])||null; return;
+        case 1: return beginScript(...args);
         case 2: return ready();
         case 3: return cycle(...args);
         case 4: return receiveCaption(...args);
         case 5: return inspectExpression(...args);
         case 6: return receivePicture(...args);
+        case 7: return fireScript(handles.get(args[0]),false);
         default: throw TypeError("Unknown document message");
     }
 }
 Object.defineProperty(win,"__orbita",{
-    value:Object.freeze({dispatch,flush})
+    value:Object.freeze({dispatch,flush,finishScript})
 });
 })();

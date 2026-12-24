@@ -346,6 +346,9 @@ impl ExplorerApp {
                 Target::File { path, .. } => open_document(path, cx.requests),
                 Target::Background => {}
             },
+            Some(Action::ShareWithApp) => if let Some(path) = target.path() {
+                cx.requests.push(Request::ShareWithApp(path.into()));
+            },
             Some(Action::Share) => if let Some(path) = target.path() {
                 cx.requests.push(Request::Nearby(Some(path.into())));
             },

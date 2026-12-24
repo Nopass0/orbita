@@ -223,7 +223,7 @@ pub fn desktop_icons(d: &mut Desktop) {
             let icon = &d.icons[i];
             let target = Target::entry(icon.path.clone(), &crate::system::DirEntry {
                 name: icon.name.clone(), is_dir:icon.is_dir, size:0,
-            }, d.sys.nearby().is_some_and(|l| l.status().online));
+            }, d.sys.nearby().is_some_and(|l| l.status().online), d.ui.has_file_recipients());
             d.file_tags = tags::Tags::load(&mut *d.sys);
             d.ui.open_popup(menu, d.ui.mouse, 254., target.items_in(&d.file_tags,d.settings.language));
             d.file_menu = Some(target);
@@ -279,6 +279,7 @@ pub fn desktop_icons(d: &mut Desktop) {
                 let directory = matches!(target,Target::Directory(_));
                 match target.choice(index) {
                     Some(Action::Open) => open=Some((path.into(),directory)),
+                    Some(Action::ShareWithApp) => d.requests.push(Request::ShareWithApp(path.into())),
                     Some(Action::Share) => d.requests.push(Request::Nearby(Some(path.into()))),
                     Some(Action::InstallIcon) => d.requests.push(Request::InstallIcon(path.into())),
                     Some(Action::Wallpaper) => d.requests.push(Request::Wallpaper(path.into())),

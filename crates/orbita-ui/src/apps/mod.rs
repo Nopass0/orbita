@@ -299,6 +299,9 @@ pub enum Request {
     /// Open the local sharing sheet with an optional file. Sending always
     /// requires an explicit confirmation in the shell.
     Nearby(Option<String>),
+    /// Ask for an already running recipient. Selection is followed by
+    /// a separate, revocable consent prompt for this exact source.
+    ShareWithApp(String),
     /// Explicitly forget recent calls on this device.
     ClearRecents,
     /// Query or control attached power and cellular devices in the terminal.

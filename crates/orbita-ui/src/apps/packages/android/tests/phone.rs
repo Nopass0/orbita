@@ -366,3 +366,121 @@ fn android_phone_radio_groups_and_toggle_preserve_only_one_selected_item() {
     d.settle();
     assert!(d.views()[4].checked && !d.views()[5].interactive);
 }
+
+fn reader_phone() -> Guest {
+    let mut d = Guest::open(
+        "/home/user/reader.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/reader/Reader.apk"),
+    );
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    assert!(d.0.ui.has_file_recipients());
+    d.0.sys.mkdir("/home/user/share").unwrap();
+    d.0.sys
+        .write_file("/home/user/share/photo.txt", b"local copy")
+        .unwrap();
+    d.0.open(AppKind::Files, Some("/home/user/share"));
+    d.settle();
+    d
+}
+
+fn pick_phone_file(d: &mut Guest) {
+    use crate::input::{Key, KeyEvent};
+    let at = Vec2::new(68., 186.);
+    for down in [false, true, true, true, true, false] {
+        d.frame(Some(at), down);
+    }
+    let popup =
+        d.0.ui
+            .popup
+            .as_ref()
+            .expect("long press must open the file menu");
+    let row = popup
+        .items
+        .iter()
+        .position(|item| item.label == "Передать в приложение…" || item.label == "Share with app…")
+        .expect("no app share command");
+    for step in 0..=row {
+        let mut input = FrameInput {
+            width: 480,
+            height: 1040,
+            time: d.0.ui.now + 0.2,
+            scale: 1.,
+            ..Default::default()
+        };
+        input.keys.push(KeyEvent {
+            key: if step == row { Key::Enter } else { Key::Down },
+            down: true,
+            mods: Default::default(),
+        });
+        d.0.frame(&input);
+    }
+    d.settle();
+}
+
+fn reader_status(d: &Guest, offering: bool, body: &str) {
+    let app =
+        d.0.windows
+            .iter()
+            .find_map(|w| match &w.app {
+                App::Packages(app) => Some(app),
+                _ => None,
+            })
+            .unwrap();
+    assert_eq!(app.android.offer.is_some(), offering);
+    assert_eq!(d.views()[1].text, body);
+}
+
+#[test]
+fn android_phone_share_requires_a_second_tap_after_the_system_picker() {
+    let mut d = reader_phone();
+    let files = d.0.focused.unwrap();
+    pick_phone_file(&mut d);
+    assert_eq!(d.0.focused, Some(files));
+    reader_status(&d, false, "Waiting for one file");
+    d.tap(240., 968.);
+    d.settle();
+    assert_ne!(d.0.focused, Some(files));
+    reader_status(&d, true, "Waiting for one file");
+    d.tap(350., 628.);
+    d.settle();
+    reader_status(&d, false, "local copy");
+    assert_eq!(
+        d.0.sys.read_file("/home/user/share/photo.txt").unwrap(),
+        b"local copy"
+    );
+}
+
+#[test]
+fn android_phone_share_cannot_retarget_after_an_edit_or_a_closed_window() {
+    let mut d = reader_phone();
+    let files = d.0.focused;
+    pick_phone_file(&mut d);
+    d.0.sys
+        .write_file("/home/user/share/photo.txt", b"changed")
+        .unwrap();
+    d.tap(240., 968.);
+    d.settle();
+    assert_eq!(files, d.0.focused);
+    reader_status(&d, false, "Waiting for one file");
+    pick_phone_file(&mut d);
+    let app =
+        d.0.windows
+            .iter()
+            .find(|w| matches!(&w.app, App::Packages(_)))
+            .unwrap()
+            .id;
+    d.0.close(app);
+    d.frame(None, false);
+    assert!(!d.0.ui.has_file_recipients());
+    d.tap(240., 968.);
+    d.settle();
+    assert_eq!(files, d.0.focused);
+    assert!(
+        d.0.windows
+            .iter()
+            .all(|w| !matches!(&w.app, App::Packages(_)))
+    );
+}

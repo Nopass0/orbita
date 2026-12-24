@@ -252,7 +252,7 @@ fn main() {
             "terminal-tabs" | "terminal-find" => {
                 desktop.open(AppKind::Terminal, None);
             }
-            "browser-pip" | "browser-clip" => {
+            "browser-pip" | "browser-clip" | "browser-floating" | "browser-floating-drag" => {
                 let path="/home/user/Spiral.mov";
                 desktop.sys.write_file(path, include_bytes!("../src/apps/video/fixtures/spiral.mov")).unwrap();
                 desktop.open(AppKind::Browser, Some(path));
@@ -701,7 +701,7 @@ fn main() {
                 desktop.frame_without_cursor(&input);
             }
         }
-        if page=="browser-pip" {
+        if matches!(page,"browser-pip"|"browser-floating"|"browser-floating-drag"){
             for frame in 0..18 {
                 input.time+=0.025;
                 if frame==1 {
@@ -711,6 +711,36 @@ fn main() {
                 desktop.frame_without_cursor(&input);
                 input.mods=Modifiers::default();
                 input.keys.clear();
+            }
+        }
+        if page.starts_with("browser-floating") {
+            // A native pin is a second real action, after entering local PiP.
+            let video=|d:&Desktop|d.windows.iter().find_map(|w|match &w.app{
+                orbita_ui::apps::App::Browser(browser)=>browser.picture_bounds(),
+                _=>None
+            }).expect("a decoded video must be attached before the pin click");
+            let area=video(&desktop);
+            for down in [false,true,false] {
+                input.time+=0.05;
+                input.buttons=orbita_ui::input::MouseButtons(u8::from(down));
+                input.mouse=Some(orbita_ui::Vec2::new(area.center().x,area.y+24.));
+                desktop.frame_without_cursor(&input);
+            }
+            input.mouse=None;
+            desktop.open(AppKind::Calculator,None);
+            for _ in 0..25 {
+                input.time+=0.04;
+                desktop.frame_without_cursor(&input);
+            }
+            if page.ends_with("-drag") {
+                let area=video(&desktop);
+                let target=orbita_ui::Vec2::new(width as f32*0.42,height as f32*0.31);
+                for i in 0u32..=18 {
+                    input.time+=1./60.;
+                    input.buttons=orbita_ui::input::MouseButtons(u8::from(i>0));
+                    input.mouse=Some(area.center().lerp(target,i.saturating_sub(1) as f32/17.));
+                    desktop.frame_without_cursor(&input);
+                }
             }
         }
         if page.starts_with("browser-") {

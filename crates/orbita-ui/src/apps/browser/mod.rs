@@ -19,10 +19,10 @@ mod layout;
 mod library;
 mod location;
 mod media;
-mod pip;
 mod motion;
 mod pages;
 mod phone;
+mod pip;
 mod profile;
 mod resources;
 mod script;
@@ -620,6 +620,12 @@ impl Tab {
                     self.document.restyle(self.prefs.css);
                     self.layout = Layout::default();
                 }
+                self.session.prepare_scripts(
+                    &mut self.resources,
+                    &self.document.tree,
+                    url,
+                    change.scripts,
+                );
                 if let Some(command) = change.source {
                     self.resources
                         .source_command(command, &self.document, url, self.prefs);

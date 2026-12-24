@@ -291,8 +291,8 @@ pub const PHOTOS_OPTIONS: [&str; 11] = [
 ];
 
 /// A menu for a single selected item in the library.
-pub const PHOTOS_ITEM: [&str; 6] = [
-    "open", "favorite", "choose-album", "new-album", "folder", "copy",
+pub const PHOTOS_ITEM: [&str; 7] = [
+    "open", "favorite", "choose-album", "new-album", "folder", "copy", "share-app",
 ];
 
 /// Ordered regions in a recording row. Only play toggles in place.

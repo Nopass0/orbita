@@ -7,14 +7,21 @@ use orbita_apk::MAX_DROP_BYTES;
 pub(super) struct Recipient {
     path: String,
     package_id: String,
+    logo: Option<icon_pack::Tile>,
     stamp: FileSnapshot,
 }
 
 impl Recipient {
-    pub(super) fn capture(sys: &dyn SystemPort, path: &str, id: &str) -> Option<Self> {
+    pub(super) fn capture(
+        sys: &dyn SystemPort,
+        path: &str,
+        id: &str,
+        logo: Option<icon_pack::Tile>,
+    ) -> Option<Self> {
         Some(Self {
             path: path.into(),
             package_id: id.into(),
+            logo,
             stamp: sys.share_snapshot(path)?,
         })
     }
@@ -85,6 +92,29 @@ impl Packages {
         self.android.offer.is_none()
             && self.android.receiver.is_some()
             && matches!(&self.android.page, Page::Running { activity, .. } if activity.accepts_drop())
+    }
+
+    /// Keep the icon reviewed by the user. Reuse its existing bitmap.
+    pub(crate) fn share_logo(&self) -> Option<icon_pack::Tile> {
+        self.android.receiver.as_ref()?.logo.clone()
+    }
+
+    /// Borrow identity for the system chooser only. The window ID is also
+    /// required when matching a selection to a still running Activity.
+    pub(crate) fn share_recipient(
+        &self,
+        sys: &dyn SystemPort,
+    ) -> Option<(&str, &str, FileSnapshot, u64)> {
+        let Page::Running { label, .. } = &self.android.page else {
+            return None;
+        };
+        let receiver = self.android.receiver.as_ref()?;
+        (self.accepts_drop() && receiver.current(sys)).then_some((
+            label,
+            &receiver.package_id,
+            receiver.stamp,
+            self.android.sequence,
+        ))
     }
 
     /// Called after release, not during hover. Only read file metadata until

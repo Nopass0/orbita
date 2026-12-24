@@ -63,6 +63,7 @@ impl Viewer {
     fn advance(&mut self) {
         self.input.time += 0.05;
         self.ui.begin(&self.input);
+        self.ui.route_popup_keyboard();
         let r = self.ui.screen();
         self.app.ui(
             &mut AppCx {
@@ -868,5 +869,71 @@ fn desktop_drag_hands_only_one_eligible_photo_to_the_shell_beyond_the_window() {
         assert_eq!(v.app.browse.stack.active(), !transfers);
         assert!(v.requests.iter().all(|r| !matches!(r, Request::Open(..))));
         assert!(v.app.gallery);
+    }
+}
+
+#[test]
+fn one_lifted_photo_offers_only_a_copy_to_active_applications() {
+    use crate::TouchPhase::*;
+    let mut v = Viewer::mixed(true);
+    v.ui.file_recipients = true;
+    let before = v.sys.read_file(SECOND).unwrap();
+    v.contacts(&[(4, Start, 180., 154.)]);
+    v.input.time += 0.55;
+    v.contacts(&[(4, Stationary, 180., 154.)]);
+    assert!(v.app.browse.stack.holding());
+    v.contacts(&[(4, Move, 250., 764.)]);
+    v.contacts(&[(4, End, 250., 764.)]);
+    assert!(
+        v.requests
+            .iter()
+            .any(|r| matches!(r, Request::ShareWithApp(p) if p==SECOND))
+    );
+    assert_eq!(v.sys.read_file(SECOND).unwrap(), before);
+    assert!(!v.app.browse.stack.active());
+    v.requests.clear();
+    v.stack();
+    v.contacts(&[(4, Move, 250., 764.)]);
+    v.contacts(&[(4, End, 250., 764.)]);
+    assert!(
+        v.requests
+            .iter()
+            .all(|r| !matches!(r, Request::ShareWithApp(_)))
+    );
+}
+
+#[test]
+fn per_photo_share_menu_rechecks_its_receivers_before_handoff() {
+    use crate::TouchPhase::*;
+    for (at_open, at_pick) in [(false, false), (true, false), (true, true)] {
+        let mut v = Viewer::mixed(true);
+        v.ui.file_recipients = at_open;
+        v.contacts(&[(4, Start, 180., 154.)]);
+        v.input.time += 0.55;
+        v.contacts(&[(4, Stationary, 180., 154.)]);
+        v.contacts(&[(4, End, 180., 154.)]);
+        let item = v.ui.popup.as_ref().unwrap().items.iter().position(|item| {
+            matches!(
+                item.label.as_str(),
+                "Передать в приложение…" | "Share with app…"
+            )
+        });
+        assert_eq!(item.is_some(), at_open);
+        v.input.touches.clear();
+        v.ui.file_recipients = at_pick;
+        if let Some(i) = item {
+            for _ in 0..i {
+                v.press(Key::Down, false);
+            }
+            v.press(Key::Enter, false);
+            v.advance();
+        }
+        assert_eq!(
+            v.requests
+                .iter()
+                .filter(|r| matches!(r, Request::ShareWithApp(p) if p==SECOND))
+                .count(),
+            usize::from(at_open && at_pick)
+        );
     }
 }

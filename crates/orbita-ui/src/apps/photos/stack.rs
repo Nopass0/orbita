@@ -234,6 +234,7 @@ impl Stack {
 enum Drop {
     Favorites,
     Album,
+    Share,
     Cancel,
 }
 
@@ -255,6 +256,15 @@ impl Photos {
         cx.ui.p.fresh_lenses();
         cx.ui.lens(tray, tray.h * 0.5, t.surface_raised.fade(0.87));
         let (items, cancel) = tray.inset(4.).split_right(43.);
+        // Present the one-copy action only while the system chooser
+        // has a recipient. Multi-item drops remain local to the library.
+        let can_share = matches!(&self.browse.stack.cards[..], [card]
+            if self.may_offer(cx, card.index, &card.path));
+        let (items, share) = items.split_right(if can_share {
+            (items.w * 0.33).clamp(42., 108.)
+        } else {
+            0.
+        });
         let (star, albums) = items.split_left(items.w * 0.5);
         let mut drop = None;
         for (i, (op, icon, title, cell)) in [
@@ -271,10 +281,19 @@ impl Photos {
                 albums,
             ),
             (Drop::Cancel, Icon::IClose, "", cancel),
+            (
+                Drop::Share,
+                Icon::IShare,
+                lang.text("Передать", "Share"),
+                share,
+            ),
         ]
         .into_iter()
         .enumerate()
         {
+            if matches!(op, Drop::Share) && !can_share {
+                continue;
+            }
             let key = id2(scope, i as u64);
             let hit = cx.ui.interact(key, cell);
             let ready = drag && cell.contains(cx.ui.mouse) && cx.ui.hovering(cell);
@@ -314,6 +333,13 @@ impl Photos {
         match drop {
             Some(Drop::Favorites) => self.add_selection(cx, true),
             Some(Drop::Album) => self.add_selection(cx, false),
+            Some(Drop::Share) => {
+                if let [card] = &self.browse.stack.cards[..]
+                    && self.offer(cx, card.index, &card.path)
+                {
+                    self.browse.stack = Default::default();
+                }
+            }
             Some(Drop::Cancel) => self.browse.stack = Default::default(),
             None => {}
         }

@@ -183,6 +183,12 @@ impl Embedded {
         }
     }
 
+    /// Hidden-window mixer requests must originate from this precise
+    /// decoder binding. Replays after a seek or navigation are stale.
+    pub(crate) fn owns_sound(&self, track: &super::AudioTrack) -> bool {
+        self.binding.as_ref().is_some_and(|b| b.owns(track))
+    }
+
     /// Draw in the browser, advancing the codec on a worker when available.
     /// False signals a damaged frame. The mixer receives a revocable audio
     /// cursor only when an explicit action has enabled sound. Call

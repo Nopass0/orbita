@@ -10,6 +10,7 @@ mod live;
 mod origin;
 mod pictures;
 mod responses;
+mod scripts;
 use responses::{Body, Reply};
 mod sheets;
 pub(super) mod source;

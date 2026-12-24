@@ -921,3 +921,54 @@ fn lock_cover_rejects_changed_identity_and_suppresses_inactive_or_private_items(
     );
     r.desktop.close(id);
 }
+
+#[test]
+fn protected_screen_always_drops_the_pinned_browser_and_its_global_grant() {
+    use crate::apps::App;
+    use crate::shell::win_key;
+    let mut r = Rig::new(true);
+    r.create("mira", "123456");
+    r.desktop.settings.look.animations = false;
+    r.desktop.settings.sounds = false;
+    r.action(Action::LockMedia(true));
+    let path = "/home/user/Spiral.mov";
+    r.desktop
+        .sys
+        .write_file(path, include_bytes!("../../apps/video/fixtures/spiral.mov"))
+        .unwrap();
+    let id = r.desktop.open(AppKind::Browser, Some(path));
+    for _ in 0..18 {
+        r.tick();
+    }
+    let read = |r: &Rig| {
+        let App::Browser(app) = &r.desktop.windows.iter().find(|w| w.id == id).unwrap().app else {
+            panic!()
+        };
+        (
+            app.picture_bounds(),
+            app.picture_pinned(win_key(id, 0)),
+        )
+    };
+    r.input.mods = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    r.mod_key(Key::Char('p'), r.input.mods);
+    r.tick();
+    let area = read(&r).0.expect("local mini player");
+    r.click(area.center().x, area.y + 24.);
+    r.tick();
+    assert!(read(&r).1);
+    r.desktop.set_minimized(id, true);
+    r.tick();
+    let area = read(&r).0.unwrap();
+    r.click(area.x + 24., area.bottom() - 24.);
+    assert!(r.desktop.lock_session());
+    r.tick();
+    assert!(r.desktop.sign_in_active());
+    assert_eq!(read(&r), (None, false));
+    r.enter("123456");
+    r.done();
+    assert_eq!(read(&r), (None, false));
+}

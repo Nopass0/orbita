@@ -147,16 +147,22 @@ impl Catalog {
     }
 }
 
-fn artwork(ui: &mut Ui, entry: &AppTile, r: Rect, corners: f32) {
+pub(super) fn artwork(
+    ui: &mut Ui,
+    title: &str,
+    icon: Option<&icon_pack::Tile>,
+    r: Rect,
+    corners: f32,
+) {
     let t = ui.theme;
-    if let Some(tile) = &entry.icon {
+    if let Some(tile) = icon {
         icon_pack::custom(ui, r, tile.clone());
     } else {
         // Use the same radius, glass depth and contrast as imported tiles.
         let base = t.accent.mix(t.surface_raised, 0.74);
         let radius = r.w * corners;
         ui.lens(r, radius, base.with_alpha(0.95));
-        if let Some(first) = entry.title.chars().find(|ch| ch.is_alphanumeric()) {
+        if let Some(first) = title.chars().find(|ch| ch.is_alphanumeric()) {
             let font = tokens::TextStyle {
                 size: r.h * 0.51,
                 line: r.h * 0.65,
@@ -221,7 +227,13 @@ impl Desktop {
         if let Some(native) = chrome::LAUNCH.get(item) {
             chrome::launch_icon(self, native, r);
         } else if let Some(entry) = self.android_menu.slot(item).and_then(|s| s.tile.as_ref()) {
-            artwork(&mut self.ui, entry, r, self.skin.style.icon_radius);
+            artwork(
+                &mut self.ui,
+                &entry.title,
+                entry.icon.as_ref(),
+                r,
+                self.skin.style.icon_radius,
+            );
         }
     }
 

@@ -50,7 +50,7 @@ def route_event(step):
     return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
 
 
-def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False, cache=False, component=False, inspect=False):
+def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False, cache=False, component=False, inspect=False, bundle=False):
     server.seen = []
     server.sources = dict(SOURCES)
     server.posts = {}
@@ -65,6 +65,17 @@ def prepare(server, post, app=None, pictures=False, motion=False, suggestions=Fa
     server.lit = lit
     server.trails = trails
     server.cache = cache
+    server.bundle = bundle
+    if bundle:
+        vendor = TEST_SITE / "vendor/webpack-5.114.3"
+        server.sources = {
+            "/routes": ("text/html", (TEST_SITE / "routes-lazy.html").read_bytes()),
+            "/assets/entry.js": ("text/javascript", (vendor / "entry.js").read_bytes()),
+            "/assets/ridge.js": ("text/javascript", (vendor / "ridge.js").read_bytes()),
+        }
+        for event in ("online", "arrived", "pinned", "failed"):
+            server.sources["/" + event] = ("text/plain", b"ok")
+        return
     server.inspect = inspect
     if inspect:
         server.sources = {
@@ -410,6 +421,29 @@ def check_connections(qmp, server, key, command, capture, serial, base):
         raise RuntimeError("guest rebooted")
 
 
+def check_bundle(tap, server, command, capture, serial, base):
+    """Webpack resolves its script path, injects one chunk and reuses it."""
+    command(base + "/routes")
+    wait_for(server, "/online", serial, timeout=160)
+    gui["wait_for_gui_cycles"](serial, 2)
+    first = capture("bundle-initial")
+    if server.seen != ["/routes", "/assets/entry.js", "/online"]:
+        raise RuntimeError(f"unexpected startup traffic {server.seen!r}")
+    require_area(first, (41, 72, 134), 4200)
+    tap(*button_center(first, (41, 72, 134), covered=True))
+    wait_for(server, "/arrived", serial, timeout=160)
+    gui["wait_for_gui_cycles"](serial, 2)
+    route = capture("bundle-route")
+    require_area(route, (23, 108, 77), 4200)
+    tap(*button_center(route, (23, 108, 77), covered=True))
+    wait_for(server, "/pinned", serial)
+    if server.seen[3:] != ["/assets/ridge.js", "/arrived", "/pinned"]:
+        raise RuntimeError(f"unexpected route traffic {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print("verified Webpack 5 auto public path, click-triggered lazy import, route and module reuse")
+
+
 def check_inspector(tap, key, server, command, capture, serial, base):
     """Exercise the picker, the sandbox console, native resizing and return."""
     command(base + "/inspector")
@@ -635,6 +669,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if server.bundle:
+        check_bundle(tap, server, command, capture, serial, base)
+        return
     if server.inspect:
         check_inspector(tap, key, server, command, capture, serial, base)
         return
@@ -831,6 +868,7 @@ def main():
     scenario.add_argument("--lit", action="store_true", help="check autonomous elements and binary responses with Lit")
     scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
+    scenario.add_argument("--bundle", action="store_true", help="test Webpack dynamic chunk loading")
     scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
     scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
@@ -849,7 +887,7 @@ def main():
         args.bootstrap = args.lit = True
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect)
+        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect, args.bundle)
         server.current_date = args.current_date
         server.phone = args.phone
         server.brotli = args.brotli

@@ -8,16 +8,16 @@ use super::tags::{Tag, Tags};
 pub(crate) enum Target {
     Background,
     Directory(String),
-    File { path: String, script: bool, nearby: bool },
+    File { path: String, script: bool, nearby: bool, apps: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    Open, Run, Wallpaper, InstallIcon, Share, Copy, Delete, Tag(Tag), Separator, NewDir, NewFile, Refresh, Terminal,
+    Open, Run, Wallpaper, InstallIcon, Share, ShareWithApp, Copy, Delete, Tag(Tag), Separator, NewDir, NewFile, Refresh, Terminal,
 }
 
 impl Target {
-    pub(crate) fn entry(path: String, entry: &DirEntry, connected: bool) -> Self {
+    pub(crate) fn entry(path: String, entry: &DirEntry, connected: bool, apps: bool) -> Self {
         if entry.is_dir { Self::Directory(path) }
         else {
             let script = entry.name.rsplit_once('.').is_some_and(|(stem, ext)|
@@ -25,7 +25,8 @@ impl Target {
             // Freeze the menu order for this popup. A disconnect or hotplug
             // cannot change the action behind a row while a finger is down.
             let nearby = connected && crate::system::nearby::source(&path).is_some();
-            Self::File { path, script, nearby }
+            let apps = apps && crate::apps::packages::Packages::can_offer_path(&path);
+            Self::File { path, script, nearby, apps }
         }
     }
 
@@ -41,6 +42,9 @@ impl Target {
         if self.path().is_some_and(|p| p.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("png")))
             && matches!(self, Self::File {..}) {
             actions.push(InstallIcon);
+        }
+        if matches!(self, Self::File { apps: true, .. }) {
+            actions.push(ShareWithApp);
         }
         if matches!(self, Self::File { nearby: true, .. }) {
             actions.push(Share);
@@ -60,6 +64,7 @@ impl Target {
                 MenuItem::new(lang.text("Открыть","Open"),Some(Icon::IFile)).kbd("Enter"),
             Open => MenuItem::new(lang.text("Открыть в редакторе", "Open in Editor"), Some(Icon::ICode)).kbd("Enter"),
             Wallpaper => MenuItem::new(lang.text("Сделать фоном", "Set as wallpaper"), Some(Icon::IPalette)),
+            ShareWithApp => MenuItem::new(lang.text("Передать в приложение…", "Share with app…"), Some(Icon::IArchive)),
             Share => MenuItem::new(lang.text("Передать рядом…", "Share nearby…"), Some(Icon::IShare)),
             InstallIcon => MenuItem::new(lang.text("В коллекцию значков","Add to icon library"),Some(Icon::IPlus)),
             Run => MenuItem::new(lang.text("Запустить скрипт", "Run script"), Some(Icon::ITerminal)),
@@ -106,8 +111,8 @@ mod tests {
     #[test]
     fn menus_distinguish_folders_documents_and_scripts() {
         assert_eq!(Target::Directory("/x".into()).choice(1), Some(Action::Terminal));
-        assert_eq!(Target::File { path: "/x".into(), script: false, nearby: false }.choice(1), Some(Action::Copy));
-        assert_eq!(Target::File { path: "/x.sh".into(), script: true, nearby: false }.choice(1), Some(Action::Run));
+        assert_eq!(Target::File { path: "/x".into(), script: false, nearby: false, apps: false }.choice(1), Some(Action::Copy));
+        assert_eq!(Target::File { path: "/x.sh".into(), script: true, nearby: false, apps: false }.choice(1), Some(Action::Run));
         assert_eq!(script_command("relative.sh"), None);
         assert_eq!(script_command("/a\nb.sh"), None);
     }

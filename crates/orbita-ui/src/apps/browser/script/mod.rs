@@ -3,6 +3,7 @@
 mod captions;
 mod console;
 pub(super) use console::COMMAND;
+mod dynamic;
 mod engine;
 mod imports;
 mod media;
@@ -65,6 +66,7 @@ pub(super) struct Change {
     pub redirect: Option<String>,
     pub popup: Option<String>,
     pub pip: Option<(u32, Option<u32>)>,
+    pub scripts: Vec<(u32, bool)>,
     pub routes: Vec<super::history::Route>,
     pub focus: Option<u32>,
     pub scroll: Option<u32>,
@@ -237,7 +239,11 @@ impl Page<'_> {
             } else {
                 n.text.len()
             };
-            if len == 0 {
+            if len == 0 && !r.scripts.contains_key(&n.key) {
+                if external && count < MAX_SCRIPTS {
+                    batch.script_error(n.key);
+                    count += 1;
+                }
                 continue;
             }
             if count >= MAX_SCRIPTS || len > orbita_js::MESSAGE_BYTES || bytes + len > SCRIPT_BYTES
@@ -253,7 +259,7 @@ impl Page<'_> {
             };
             bytes += len;
             count += 1;
-            batch.setup(format!("[1,{}]", if module { 0 } else { n.key }));
+            batch.begin_script(n.key, module, external);
             batch.script(base, source, module);
         }
         r.scripts.clear();
@@ -288,6 +294,7 @@ pub(super) struct Session {
     work: Option<Work<State>>,
     media: media::Monitor,
     picture: picture::Picture,
+    dynamic: dynamic::Dynamic,
     captions: captions::Transfer,
     events: VecDeque<Event>,
     action: DefaultAction,
@@ -456,6 +463,13 @@ impl Session {
         if let Some(message) = self.console.take(self.now)? {
             let mut batch = Batch::default();
             batch.setup(message);
+            let realm = self.ready.take().ok_or(Fault::Engine)?;
+            self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
+            return Ok(true);
+        }
+        if self.events.is_empty()
+            && let Some(batch) = self.next_script(r, p)
+        {
             let realm = self.ready.take().ok_or(Fault::Engine)?;
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
             return Ok(true);
