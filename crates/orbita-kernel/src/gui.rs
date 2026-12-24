@@ -304,8 +304,8 @@ impl SystemPort for KernelPort {
         let net = unsafe { &mut *self.k.net };
         Ok(match net.fetch_poll(ticket)? {
             FetchProgress::Receiving { received, total } => HttpProgress::Receiving { received, total },
-            FetchProgress::Complete { status, content_type, body } => {
-                HttpProgress::Complete { status, content_type, body }
+            FetchProgress::Complete { url, status, content_type, body } => {
+                HttpProgress::Complete { url, status, content_type, body }
             }
         })
     }
@@ -773,12 +773,12 @@ fn service_network(
     dhcp_logged: &mut bool,
     dhcp6_started: &mut bool,
     dhcp6_logged: &mut bool,
-) {
+) -> bool {
     let (net, nic) = unsafe { (&mut *k.net, &mut *k.nic) };
     let Some(nic) = nic.as_mut() else {
         net.tcp_tick((now_s() * 1000.0) as u64);
         crate::tcp_echo_service(net);
-        return;
+        return net.service_downloads();
     };
     if !*dhcp_started {
         *dhcp_started = net.dhcp_start();
@@ -799,9 +799,11 @@ fn service_network(
     }
     net.tcp_tick((now_s() * 1000.0) as u64);
     crate::tcp_echo_service(net);
+    let completed = net.service_downloads();
     while let Some(frame) = net.take_tx_frame() {
         nic.send(&frame);
     }
+    completed
 }
 
 // ------------------------------------------------------------------ цикл
@@ -1023,7 +1025,7 @@ pub(crate) fn run(
             gpu_ms = elapsed;
             rendered |= updated;
         }
-        service_network(
+        let download_ready = service_network(
             &k,
             &mut dhcp_started,
             &mut dhcp_logged,
@@ -1160,7 +1162,7 @@ pub(crate) fn run(
         let window_changed = crate::abi::sync_window(&mut desktop, completed.is_some());
         let state = (input.mouse, input.buttons.0, width, height);
         let installed = desktop.service_install();
-        let changed = installed || window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
+        let changed = download_ready || installed || window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
             || !input.keys.is_empty() || !input.text.is_empty() || completed.is_some();
         pointer = Some(state);
         if !pacer.due_at(now(), changed, animating, desktop.settings.animation_hz) {

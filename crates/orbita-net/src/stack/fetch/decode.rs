@@ -1,10 +1,11 @@
 //! Incremental HTTP/1.0 and 1.1 response framing for a single GET request.
+use super::encoding::Coding;
 use alloc::{string::String, vec::Vec};
 
 const HEADERS: usize = 16 * 1024;
-const BODY: usize = 256 * 1024;
+const BODY: usize = 2 * 1024 * 1024;
 const INVALID: &str = "Некорректный ответ HTTP";
-const LARGE: &str = "Размер ответа превышает 256 КиБ";
+const LARGE: &str = "Размер ответа превышает 2 МиБ";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Framing {
@@ -25,6 +26,9 @@ pub(super) struct Decoder {
     pub(super) content_type: String,
     pub(super) total: Option<usize>,
     pub(super) body: Vec<u8>,
+    pub(super) encoding: Option<Coding>,
+    pub(super) location: Option<String>,
+    interim: u8,
     framing: Framing,
     line: Vec<u8>,
     trailer_bytes: usize,
@@ -42,7 +46,7 @@ impl Decoder {
             .next()
             .filter(|s| s.len() == 3)
             .and_then(|s| s.parse::<u16>().ok())
-            .filter(|n| (200..600).contains(n))
+            .filter(|n| (200..600).contains(n) || matches!(n, 100 | 102 | 103))
             .ok_or(INVALID)?;
         let mut chunked = false;
         for line in lines {
@@ -63,6 +67,16 @@ impl Decoder {
                     return Err(LARGE);
                 }
                 self.total = Some(n);
+            } else if key.eq_ignore_ascii_case("Location")
+                && matches!(self.status, 301 | 302 | 303 | 307 | 308)
+            {
+                if self.location.is_some()
+                    || value.is_empty()
+                    || value.len() > orbita_web::URL_LIMIT
+                {
+                    return Err(INVALID);
+                }
+                self.location = Some(String::from(value));
             } else if key.eq_ignore_ascii_case("Content-Type") {
                 self.content_type = String::from(value);
             } else if key.eq_ignore_ascii_case("Transfer-Encoding") {
@@ -70,14 +84,27 @@ impl Decoder {
                     return Err("Неподдерживаемая передача HTTP");
                 }
                 chunked = true;
-            } else if key.eq_ignore_ascii_case("Content-Encoding")
-                && !value.eq_ignore_ascii_case("identity")
-            {
-                return Err("Сжатие ответа не поддерживается");
+            } else if key.eq_ignore_ascii_case("Content-Encoding") {
+                if self.encoding.is_some() {
+                    return Err(INVALID);
+                }
+                self.encoding = Some(Coding::parse(value)?);
             }
         }
         if chunked && self.total.is_some() {
             return Err(INVALID);
+        }
+        if self.status < 200 {
+            if self.interim >= 4 || self.total.is_some() || chunked {
+                return Err(INVALID);
+            }
+            self.interim += 1;
+            self.content_type.clear();
+            self.encoding = None;
+            return Ok(());
+        }
+        if matches!(self.status, 204 | 304) {
+            self.encoding = None;
         }
         self.framing = match (self.status, chunked, self.total) {
             (204 | 304, _, _) | (_, _, Some(0)) => Framing::Complete,
@@ -199,11 +226,12 @@ mod tests {
     fn rejects_ambiguous_incomplete_and_oversized_results() {
         for wire in [
             "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nhi",
-            "HTTP/1.1 200 OK\r\nContent-Length: 262145\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2097153\r\n\r\n",
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40001\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200001\r\n",
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
-            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip, deflate\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\n\r\n",
         ] {
             assert!(Decoder::default().feed(wire.as_bytes(), true).is_err());
         }

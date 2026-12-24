@@ -150,6 +150,8 @@ pub enum HttpProgress {
     },
     /// Final status and bounded response body.
     Complete {
+        /// Validated address of the final response after redirects.
+        url: String,
         /// HTTP response status code.
         status: u16,
         /// Media type reported by the peer.

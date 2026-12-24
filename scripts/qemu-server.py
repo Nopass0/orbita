@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the native HTTP service via e1000 and the local COM1 shell, without GOP."""
 import argparse
+import gzip
 import hashlib
 import http.client
 import os
@@ -19,7 +20,7 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").digest()
 
 
-def exercise(vm, port, log, remote, tls_dir, tls_peers):
+def exercise(vm, port, log, remote, tls_dir, peers):
     def receive(marker, timeout=15):
         end = time.monotonic() + timeout
         data = bytearray()
@@ -117,12 +118,38 @@ def exercise(vm, port, log, remote, tls_dir, tls_peers):
         command("fetch save /home/user/remote.txt", b"HTTP saved 11 bytes")
         command("cat /home/user/remote.txt", b"hello-world")
 
+    # Redirect from the first host to a different HTTP port. Use a
+    # well-known host encoder to check the guest's bounded gzip decoder.
+    command("fetch start http://10.0.2.100:81/docs/path", b"download started")
+    for at, expected in ((81, b"/docs/path"), (82, b"/final?x=2")):
+        with peers[at].accept()[0] as peer:
+            peer.settimeout(8)
+            data = bytearray()
+            while b"\r\n\r\n" not in data:
+                piece = peer.recv(2048)
+                assert piece and len(data) < 4096
+                data.extend(piece)
+            assert data.startswith(b"GET " + expected + b" HTTP/1.1\r\nHost: 10.0.2.100:%d\r\n" % at)
+            assert b"Accept-Encoding: gzip, deflate\r\n" in data
+            if at == 81:
+                peer.sendall(b"HTTP/1.1 302 Found\r\nLocation: //10.0.2.100:82/final?x=2#local\r\n"
+                             b"Content-Length: 0\r\n\r\n")
+            else:
+                page = b"Orbita/UEFI" * 5000
+                packed = gzip.compress(page, mtime=0)
+                peer.sendall(b"HTTP/1.1 103 Early Hints\r\nLink: </theme.css>\r\n\r\n"
+                             b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n"
+                             b"Content-Length: %d\r\n\r\n" % len(packed) + packed)
+                command("fetch poll", f"HTTP 200 ready bytes={len(page)}".encode())
+                command("fetch save /home/user/decoded.txt", f"HTTP saved {len(page)} bytes".encode())
+    print("HTTP redirect, 103 Early Hints and gzip passed")
+
     if tls_dir is not None:
         assert b"TLS entropy from" in boot, "Missing firmware or CPU entropy"
         # Only the probe accepts a one-use private root. Require correct
         # name validation even on that build. A failed request is retryable.
         body = b"Orbita checked the name and issuer before sending GET."
-        for identity, address, listener in zip(("wrong", "valid"), (":444", ""), tls_peers, strict=True):
+        for identity, address, listener in (("wrong", ":444", peers[444]), ("valid", "", peers[443])):
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.minimum_version = ssl.TLSVersion.TLSv1_3
             ctx.set_alpn_protocols(["http/1.1"])
@@ -190,15 +217,15 @@ def main():
     route = f"guestfwd=tcp:10.0.2.100:80-tcp:127.0.0.1:{origin_port}"
     # A QEMU guestfwd TCP chardev connects when the VM starts. Allocate
     # one listener per origin, independent of the host's accept order.
-    tls_peers = []
-    if args.tls_dir is not None:
-        for guest_port in (444, 443):
-            peer = socket.socket()
-            peer.bind(("127.0.0.1", 0))
-            peer.listen(1)
-            peer.settimeout(10)
-            tls_peers.append(peer)
-            route += f",guestfwd=tcp:10.0.2.101:{guest_port}-tcp:127.0.0.1:{peer.getsockname()[1]}"
+    peers = {}
+    for guest_port in ([81, 82, 444, 443] if args.tls_dir else [81, 82]):
+        host = "10.0.2.100" if guest_port < 100 else "10.0.2.101"
+        peer = socket.socket()
+        peer.bind(("127.0.0.1", 0))
+        peer.listen(1)
+        peer.settimeout(10)
+        peers[guest_port] = peer
+        route += f",guestfwd=tcp:{host}:{guest_port}-tcp:127.0.0.1:{peer.getsockname()[1]}"
     command = [
         args.qemu, "-machine", "q35", "-accel", "tcg", "-m", "512", "-smp", "1",
         "-display", "none", "-vga", "none", "-no-reboot", "-monitor", "none", "-serial", "stdio",
@@ -216,9 +243,9 @@ def main():
     with remote, serial.open("xb") as log, (state / "qemu.log").open("xb") as err:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err) as vm:
             try:
-                exercise(vm, port, log, remote, args.tls_dir, tls_peers)
+                exercise(vm, port, log, remote, args.tls_dir, peers)
             finally:
-                for listener in tls_peers:
+                for listener in peers.values():
                     listener.close()
                 vm.terminate()
                 try:

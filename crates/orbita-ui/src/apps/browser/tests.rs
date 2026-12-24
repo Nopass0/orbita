@@ -166,6 +166,7 @@ impl SystemPort for Transport {
                 total: None,
             }),
             2 => Ok(HttpProgress::Complete {
+                url: "https://docs.example/guide/index.html".into(),
                 status: 200,
                 content_type: "TEXT/HTML; charset=utf-8".into(),
                 body: b"<title>T</title><p>Hello</p>".to_vec(),
@@ -232,6 +233,12 @@ fn a_request_is_consumed_once_and_never_exposes_partial_data() {
     assert!(app.poll(&mut sys));
     assert!(!app.poll(&mut sys));
     assert_eq!(app.document.title, "T");
+    assert_eq!(app.url(), "https://docs.example/guide/index.html");
+    assert_eq!(app.address.text, app.url());
+    assert_eq!(
+        location::follow(app.url(), "part2").unwrap(),
+        "https://docs.example/guide/part2"
+    );
     assert_eq!(app.source.as_ref().unwrap().kind, Media::Html);
     app.navigate("https://10.0.2.2/", &mut sys);
     assert_eq!(app.problem, None);

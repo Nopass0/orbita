@@ -13,6 +13,7 @@ default = ["system"]
 system = ["dep:orbita-shell", "dep:orbita-fs"]
 
 [dependencies]
+orbita-web = { path = "../orbita-web" }
 zune-jpeg = { version = "0.5.15", default-features = false }
 zune-core = { version = "0.5.4", default-features = false }
 orbita-abi = { path = "../orbita-abi" }

@@ -22,7 +22,7 @@ use orbita_abi::appearance::Language;
 const BOOKMARKS: &str = "/home/user/.orbita-bookmarks";
 const PREFS: &str = "/home/user/.orbita-browser";
 const DOWNLOADS: &str = "/home/user/Загрузки";
-const MAX_DOCUMENT: usize = 256 * 1024;
+const MAX_DOCUMENT: usize = 4 * 1024 * 1024;
 const MAX_ITEMS: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -304,11 +304,25 @@ impl Tab {
                 return true;
             }
             Ok(HttpProgress::Complete {
+                url,
                 status,
                 content_type,
                 body,
-            }) if (200..300).contains(&status) => self.accept(body, &content_type),
-            Ok(HttpProgress::Complete { status, .. }) => Err(Problem::Status(status)),
+            }) => {
+                if orbita_web::Address::parse(&url).is_none() {
+                    Err(Problem::Invalid)
+                } else {
+                    if self.address.text == self.url() {
+                        self.address = TextEdit::new(&url);
+                    }
+                    self.history[self.current] = url;
+                    if (200..300).contains(&status) {
+                        self.accept(body, &content_type)
+                    } else {
+                        Err(Problem::Status(status))
+                    }
+                }
+            }
             Err(error) => Err(Problem::Transport(error)),
         };
         self.pending = None;

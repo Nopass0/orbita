@@ -6,7 +6,8 @@ use alloc::{format, string::String, vec::Vec};
 use super::Problem;
 
 pub(super) const HOME: &str = "orbita:home";
-pub(super) const LIMIT: usize = 1024;
+pub(super) const LIMIT: usize = orbita_web::URL_LIMIT;
+use orbita_web::Address;
 
 fn validate(input: &str) -> Result<(), Problem> {
     if input.is_empty()
@@ -38,33 +39,10 @@ fn normalize(path: &str) -> String {
     result
 }
 
-fn web(scheme: &str, raw: &str) -> Result<String, Problem> {
-    let raw = raw.split('#').next().unwrap_or("");
-    let (server, tail) = raw.split_at(raw.find(['/', '?']).unwrap_or(raw.len()));
-    if server.is_empty()
-        || server.contains('@')
-        || !server.is_ascii()
-        || server.contains(char::is_whitespace)
-    {
-        return Err(Problem::Invalid);
-    }
-    let path = tail.split_once('?').map_or(tail, |(path, _)| path);
-    let mut address = format!("{scheme}://{}", server.to_ascii_lowercase());
-    for byte in normalize(path).bytes().chain(tail[path.len()..].bytes()) {
-        if byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>' | b'"') {
-            address.push(char::from(byte));
-        } else {
-            let hex = b"0123456789ABCDEF";
-            address.push('%');
-            address.push(char::from(hex[(byte >> 4) as usize]));
-            address.push(char::from(hex[(byte & 15) as usize]));
-        }
-        if address.len() > LIMIT {
-            return Err(Problem::Invalid);
-        }
-    }
-    validate(&address)?;
-    Ok(address)
+fn web(raw: &str) -> Result<String, Problem> {
+    Address::parse(raw)
+        .map(Address::into_string)
+        .ok_or(Problem::Invalid)
 }
 
 /// Interpret only an explicit user address or a previously stored address.
@@ -78,29 +56,16 @@ pub(super) fn typed(input: &str) -> Result<String, Problem> {
     if path.starts_with('/') {
         return Ok(normalize(path));
     }
-    if let Some((scheme, raw)) = input.split_once("://") {
-        if scheme.eq_ignore_ascii_case("https") {
-            return web("https", raw);
-        }
-        if scheme.eq_ignore_ascii_case("http") {
-            return web("http", raw);
-        }
-        return Err(Problem::Invalid);
-    }
     let server = input.split(['/', '?', '#']).next().unwrap_or("");
     let host = server.split(':').next().unwrap_or("");
-    if host.eq_ignore_ascii_case("localhost") || host.parse::<core::net::Ipv4Addr>().is_ok() {
-        return web("http", input);
+    if input.starts_with("http://") || input.starts_with("https://") || server.ends_with(':') {
+        return web(input);
     }
-    if host.contains('.')
-        && host.split('.').all(|piece| {
-            !piece.is_empty()
-                && piece
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-    {
-        return web("https", input);
+    if host.eq_ignore_ascii_case("localhost") || host.parse::<core::net::Ipv4Addr>().is_ok() {
+        return web(&format!("http://{input}"));
+    }
+    if host.contains('.') {
+        return web(&format!("https://{input}"));
     }
     Err(Problem::Invalid)
 }
@@ -110,19 +75,17 @@ pub(super) fn typed(input: &str) -> Result<String, Problem> {
 pub(super) fn follow(base: &str, href: &str) -> Result<String, Problem> {
     let href = href.trim();
     validate(href)?;
-    if href
-        .split_once("://")
-        .is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
-    {
-        return typed(href);
+    if let Some(url) = Address::parse(base) {
+        return url
+            .resolve(href)
+            .map(Address::into_string)
+            .ok_or(Problem::Invalid);
     }
     if href.starts_with("//") {
-        let scheme = if base.starts_with("http://") {
-            "http"
-        } else {
-            "https"
-        };
-        return typed(&format!("{scheme}:{href}"));
+        return web(&format!("https:{href}"));
+    }
+    if href.contains("://") {
+        return web(href);
     }
     if href
         .split(['/', '?', '#'])
@@ -136,23 +99,14 @@ pub(super) fn follow(base: &str, href: &str) -> Result<String, Problem> {
     if href.is_empty() {
         return Ok(base.into());
     }
-    let (prefix, path) = if let Some((scheme, raw)) = base
-        .split_once("://")
-        .filter(|(s, _)| matches!(*s, "http" | "https"))
-    {
-        let pos = raw.find('/').ok_or(Problem::Invalid)? + scheme.len() + 3;
-        base.split_at(pos)
-    } else {
-        ("", base)
-    };
-    let path = path.split('?').next().unwrap_or("");
+    let path = base.split('?').next().unwrap_or("");
     let resolved = if href.starts_with('/') {
-        format!("{prefix}{href}")
+        String::from(href)
     } else if href.starts_with('?') {
-        format!("{prefix}{path}{href}")
+        format!("{path}{href}")
     } else {
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        format!("{prefix}{dir}/{href}")
+        format!("{dir}/{href}")
     };
     typed(&resolved)
 }

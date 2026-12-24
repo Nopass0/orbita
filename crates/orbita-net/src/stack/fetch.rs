@@ -1,14 +1,18 @@
 //! Cooperative HTTP GET client. Each poll advances at most one DNS response,
 //! a single TCP write and one bounded read. The kernel drives TCP separately.
 mod decode;
+mod encoding;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod secure;
 use super::{Ipv4Address, NetworkStack, TcpState};
 use alloc::{format, string::String, vec::Vec};
 use core::net::Ipv4Addr;
 use decode::Decoder;
+use encoding::{Coding, Inflating};
+use orbita_web::Address;
 
 const REQUESTS: usize = 4;
+const REDIRECTS: u8 = 6;
 const IDLE_MS: u64 = 15_000;
 const DNS_MS: u64 = 6_000;
 const INVALID_URL: &str = "Некорректный адрес HTTP";
@@ -19,18 +23,20 @@ const NO_ROUTE: &str = "Нет маршрута к серверу";
 pub enum FetchProgress {
     /// DNS, the TCP handshake or body transfer is still in progress.
     Receiving {
-        /// Bytes of decoded response payload already received.
+        /// Response bytes received after transfer framing, before decompression.
         received: usize,
         /// Content-Length if supplied and supported.
         total: Option<usize>,
     },
     /// Completed HTTP message. The ticket has been consumed.
     Complete {
+        /// Canonical final address, used to resolve links after redirects.
+        url: String,
         /// HTTP response status, including 4xx and 5xx.
         status: u16,
         /// Raw Content-Type value or an empty string.
         content_type: String,
-        /// Body with transfer framing removed.
+        /// Body after transfer framing and content decompression.
         body: Vec<u8>,
     },
 }
@@ -40,6 +46,8 @@ pub(super) struct Fetches {
     next: u64,
     clock: Option<fn() -> Option<u64>>,
     jobs: Vec<Job>,
+    serviced: u64,
+    ready: Vec<Ready>,
     shell: Option<(u64, Result<FetchProgress, &'static str>)>,
     tcp: Vec<usize>,
     pub(super) udp: Vec<usize>,
@@ -47,8 +55,18 @@ pub(super) struct Fetches {
 }
 
 #[derive(Debug)]
+struct Ready {
+    ticket: u64,
+    expires: u64,
+    result: Result<FetchProgress, &'static str>,
+}
+
+#[derive(Debug)]
 struct Job {
     ticket: u64,
+    url: Address,
+    dns: Option<(Ipv4Address, u16)>,
+    hops: u8,
     expires: u64,
     endpoint: Endpoint,
     port: u16,
@@ -67,68 +85,49 @@ enum Endpoint {
         question: Vec<u8>,
     },
     Tcp(usize),
+    Decoding(Inflating),
 }
 
-struct Target<'a> {
-    tls: bool,
-    host: &'a str,
-    port: u16,
+struct Target {
+    url: Address,
     address: Option<Ipv4Address>,
     request: Vec<u8>,
 }
 
-fn parse(url: &str) -> Result<Target<'_>, &'static str> {
-    if url.len() > 2048 || !url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
+fn parse(url: &str) -> Result<Target, &'static str> {
+    // Command-line clients supply an explicit URI. The address bar
+    // percent-encodes user-entered spaces before calling the transport.
+    if url.contains(char::is_whitespace) {
         return Err(INVALID_URL);
     }
-    let (scheme, raw) = url.split_once("://").ok_or(INVALID_URL)?;
-    let tls = scheme.eq_ignore_ascii_case("https");
-    if !tls && !scheme.eq_ignore_ascii_case("http") {
-        return Err("Поддерживаются только адреса HTTP и HTTPS");
-    }
-    let raw = raw.split('#').next().unwrap_or("");
-    let (authority, path) = raw.split_at(raw.find(['/', '?']).unwrap_or(raw.len()));
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => (
-            host,
-            port.parse::<u16>()
-                .ok()
-                .filter(|n| *n != 0)
-                .ok_or(INVALID_URL)?,
-        ),
-        Some(_) => return Err(INVALID_URL),
-        None => (authority, if tls { 443 } else { 80 }),
-    };
-    let address = if host.eq_ignore_ascii_case("localhost") {
+    let url = Address::parse(url).ok_or(INVALID_URL)?;
+    let address = if url.host() == "localhost" {
         Some(Ipv4Address::LOCALHOST)
-    } else if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        Some(Ipv4Address(ip.octets()))
     } else {
-        if host.len() > crate::dns::MAX_HOST
-            || host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-            || host.split('.').any(|label| {
-                label.is_empty()
-                    || label.len() > 63
-                    || label.starts_with('-')
-                    || label.ends_with('-')
-                    || !label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        {
-            return Err(INVALID_URL);
-        }
-        None
+        url.host()
+            .parse::<Ipv4Addr>()
+            .ok()
+            .map(|ip| Ipv4Address(ip.octets()))
     };
-    let slash = if path.starts_with('/') { "" } else { "/" };
-    let request = format!("GET {slash}{path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: Orbita/0.1\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").into_bytes();
+    let request = format!("GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Orbita/0.1\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n", url.target(), url.authority()).into_bytes();
     Ok(Target {
-        tls,
-        host,
-        port,
+        url,
         address,
         request,
     })
+}
+
+fn redirect(base: &Address, location: &str, hops: u8) -> Result<Address, &'static str> {
+    let next = base
+        .resolve(location)
+        .ok_or("Недопустимый адрес перенаправления")?;
+    if base.secure() && !next.secure() {
+        return Err("Перенаправление с HTTPS на HTTP заблокировано");
+    }
+    if hops >= REDIRECTS || base == &next {
+        return Err("Слишком много перенаправлений HTTP");
+    }
+    Ok(next)
 }
 
 /// Move the new endpoint to an unused slot owned by the client, if available.
@@ -231,29 +230,41 @@ impl NetworkStack {
         url: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<u64, &'static str> {
-        if self.fetch.jobs.len() >= REQUESTS {
+        if self.fetch.jobs.len() + self.fetch.ready.len() >= REQUESTS {
             return Err("Одновременно доступны четыре загрузки");
         }
+        self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
+        let ticket = self.fetch.next;
+        self.begin_fetch(url, dns, ticket, 0)?;
+        Ok(ticket)
+    }
+
+    fn begin_fetch(
+        &mut self,
+        url: &str,
+        dns: Option<(Ipv4Address, u16)>,
+        ticket: u64,
+        hops: u8,
+    ) -> Result<(), &'static str> {
         let target = parse(url)?;
         #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
-        if target.tls {
+        if target.url.secure() {
             return Err("Для HTTPS выберите сборку Orbita с SSE2");
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-        let tls = if target.tls {
+        let tls = if target.url.secure() {
             Some(alloc::boxed::Box::new(secure::Client::start(
-                target.host,
+                target.url.host(),
                 self.fetch.clock,
             )?))
         } else {
             None
         };
-        self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
-        let ticket = self.fetch.next;
+        let port = target.url.port();
         let endpoint = if let Some(address) = target.address {
-            self.fetch_connect(address, target.port)?
+            self.fetch_connect(address, port)?
         } else {
-            self.fetch_resolve(target.host, dns)?
+            self.fetch_resolve(target.url.host(), dns)?
         };
         let expires = self.tcp_now.saturating_add(if target.address.is_some() {
             IDLE_MS
@@ -264,21 +275,29 @@ impl NetworkStack {
             ticket,
             expires,
             endpoint,
-            port: target.port,
+            port,
+            url: target.url,
+            dns,
+            hops,
             request: target.request,
             sent: 0,
             decoder: Decoder::default(),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
             tls,
         });
-        Ok(ticket)
+        Ok(())
     }
 
     fn advance(&mut self, job: &mut Job) -> Result<bool, &'static str> {
+        if let Endpoint::Decoding(ref mut decoder) = job.endpoint {
+            job.expires = self.tcp_now.saturating_add(IDLE_MS);
+            return decoder.step(&mut job.decoder.body);
+        }
         if self.tcp_now >= job.expires {
-            return Err(match job.endpoint {
-                Endpoint::Dns { .. } => "Истекло время ожидания DNS",
-                Endpoint::Tcp(_) => "Истекло время ожидания HTTP",
+            return Err(if matches!(job.endpoint, Endpoint::Dns { .. }) {
+                "Истекло время ожидания DNS"
+            } else {
+                "Истекло время ожидания HTTP"
             });
         }
         if let Endpoint::Dns {
@@ -366,8 +385,46 @@ impl NetworkStack {
         job.decoder.feed(&buf[..n], self.tcp_eof(id) == Some(true))
     }
 
-    /// Advance one ticket. Success and failure both consume the ticket.
+    /// Perform at most one step for a desktop transfer outside the frame
+    /// loop. Call after processing NIC data and timers. Round-robin by
+    /// ticket, since advancing a job can reorder the job vector. Finished
+    /// results stay bounded by the same four slots as active requests.
+    /// Returns true when the UI has a new result to collect.
+    pub fn service_downloads(&mut self) -> bool {
+        let shell = self.fetch.shell.as_ref().map(|entry| entry.0);
+        let Some(ticket) = self
+            .fetch
+            .jobs
+            .iter()
+            .map(|job| job.ticket)
+            .filter(|id| Some(*id) != shell)
+            .min_by_key(|id| id.wrapping_sub(self.fetch.serviced.wrapping_add(1)))
+        else {
+            return false;
+        };
+        self.fetch.serviced = ticket;
+        let result = self.fetch_poll(ticket);
+        if matches!(result, Ok(FetchProgress::Receiving { .. })) {
+            return false;
+        }
+        self.fetch.ready.push(Ready {
+            ticket,
+            expires: self.tcp_now.saturating_add(60_000),
+            result,
+        });
+        true
+    }
+
+    /// Collect a result or advance one ticket. Success and failure both consume the ticket.
     pub fn fetch_poll(&mut self, ticket: u64) -> Result<FetchProgress, &'static str> {
+        if let Some(pos) = self
+            .fetch
+            .ready
+            .iter()
+            .position(|item| item.ticket == ticket)
+        {
+            return self.fetch.ready.swap_remove(pos).result;
+        }
         if self
             .fetch
             .shell
@@ -386,7 +443,10 @@ impl NetworkStack {
         match self.advance(&mut job) {
             Ok(false) => {
                 let progress = FetchProgress::Receiving {
-                    received: job.decoder.body.len(),
+                    received: match &job.endpoint {
+                        Endpoint::Decoding(stream) => stream.wire_size(),
+                        _ => job.decoder.body.len(),
+                    },
                     total: job.decoder.total,
                 };
                 self.fetch.jobs.push(job);
@@ -399,7 +459,29 @@ impl NetworkStack {
                         .closing
                         .push((id, self.tcp_now.saturating_add(IDLE_MS)));
                 }
+                if let Some(location) = &job.decoder.location {
+                    let next = redirect(&job.url, location, job.hops)?;
+                    self.begin_fetch(next.as_str(), job.dns, ticket, job.hops + 1)?;
+                    return Ok(FetchProgress::Receiving {
+                        received: 0,
+                        total: None,
+                    });
+                }
+                if let Some(coding @ (Coding::Gzip | Coding::Deflate)) = job.decoder.encoding.take()
+                {
+                    let raw = core::mem::take(&mut job.decoder.body);
+                    let received = raw.len();
+                    let total = job.decoder.total;
+                    job.endpoint = Endpoint::Decoding(Inflating::new(raw, coding)?);
+                    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+                    {
+                        job.tls = None;
+                    }
+                    self.fetch.jobs.push(job);
+                    return Ok(FetchProgress::Receiving { received, total });
+                }
                 Ok(FetchProgress::Complete {
+                    url: job.url.into_string(),
                     status: job.decoder.status,
                     content_type: job.decoder.content_type,
                     body: job.decoder.body,
@@ -420,11 +502,21 @@ impl NetworkStack {
             Endpoint::Tcp(id) => {
                 self.tcp_abort(id);
             }
+            Endpoint::Decoding(_) => {}
         }
     }
 
     /// Cancel DNS or TCP and release any partial response. Idempotent.
     pub fn fetch_cancel(&mut self, ticket: u64) {
+        if let Some(pos) = self
+            .fetch
+            .ready
+            .iter()
+            .position(|item| item.ticket == ticket)
+        {
+            self.fetch.ready.swap_remove(pos);
+            return;
+        }
         if self
             .fetch
             .shell
@@ -488,6 +580,7 @@ impl NetworkStack {
             self.fetch.shell = Some((ticket, self.fetch_poll(ticket)));
         }
         // Protect the finite queue even if an owning window disappears.
+        self.fetch.ready.retain(|item| self.tcp_now < item.expires);
         while let Some(pos) = self
             .fetch
             .jobs
@@ -532,6 +625,7 @@ mod tests {
                     status,
                     content_type,
                     body,
+                    ..
                 } => {
                     assert!(net.fetch_poll(ticket).is_err());
                     net.tcp_pump();
@@ -591,14 +685,14 @@ mod tests {
     fn validates_authority_removes_fragment_and_never_falls_back_to_http() {
         let t = parse("http://127.0.0.1:8000?x=a#b").unwrap();
         assert_eq!(t.address, Some(Ipv4Address::LOCALHOST));
-        assert_eq!(t.port, 8000);
+        assert_eq!(t.url.port(), 8000);
         assert!(
             t.request
                 .starts_with(b"GET /?x=a HTTP/1.1\r\nHost: 127.0.0.1:8000\r\n")
         );
         let secure = parse("HTTPS://example.org").unwrap();
-        assert_eq!(secure.port, 443);
-        assert!(secure.tls);
+        assert_eq!(secure.url.port(), 443);
+        assert!(secure.url.secure());
         let mut stack = NetworkStack::new();
         assert!(
             stack
@@ -620,6 +714,182 @@ mod tests {
         ] {
             assert!(parse(url).is_err(), "{url}");
         }
+    }
+
+    fn request(net: &mut NetworkStack, listener: usize, ticket: u64, path: &str) -> usize {
+        net.tcp_pump();
+        let server = net.tcp_accept(listener).unwrap();
+        assert!(matches!(
+            net.fetch_poll(ticket),
+            Ok(FetchProgress::Receiving { .. })
+        ));
+        net.tcp_pump();
+        let wire = String::from_utf8(net.tcp_take_rx(server)).unwrap();
+        assert!(
+            wire.starts_with(&format!("GET {path} HTTP/1.1\r\nHost: localhost:8080\r\n")),
+            "{wire}"
+        );
+        assert!(wire.contains("\r\nAccept-Encoding: gzip, deflate\r\n"));
+        server
+    }
+
+    #[test]
+    fn follow_relative_redirect_then_decompress_response_on_the_same_ticket() {
+        let mut net = NetworkStack::new();
+        let listener = net.tcp_listen(8080);
+        let ticket = net
+            .fetch_start("http://localhost:8080/a/b?q=1", None)
+            .unwrap();
+        let first = request(&mut net, listener, ticket, "/a/b?q=1");
+        assert!(net.tcp_send(
+            first,
+            b"HTTP/1.1 302 Found\r\nLocation: ../home?c=1#section\r\nContent-Length: 0\r\n\r\n"
+        ));
+        net.tcp_pump();
+        assert!(matches!(
+            net.fetch_poll(ticket),
+            Ok(FetchProgress::Receiving {
+                received: 0,
+                total: None
+            })
+        ));
+        let second = request(&mut net, listener, ticket, "/home?c=1");
+        let text = b"data".repeat(18_000);
+        let bin = encoding::tests::packed(&text);
+        let mut response=format!("HTTP/1.1 103 Early Hints\r\nLink: </v1.css>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Encoding: GZip\r\n\r\n",bin.len()).into_bytes();
+        response.extend_from_slice(&bin);
+        assert!(net.tcp_send(second, &response));
+        net.tcp_pump();
+        for _ in 0..5 {
+            let FetchProgress::Receiving { received, total } = net.fetch_poll(ticket).unwrap()
+            else {
+                panic!("exceeded per-poll output budget")
+            };
+            assert_eq!((received, total), (bin.len(), Some(bin.len())));
+        }
+        let FetchProgress::Complete {
+            body, url, status, ..
+        } = net.fetch_poll(ticket).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(body, text);
+        assert_eq!(status, 200);
+        assert_eq!(url, "http://localhost:8080/home?c=1");
+        assert!(net.fetch.jobs.is_empty());
+    }
+
+    #[test]
+    fn redirects_refuse_downgrade_invalid_urls_and_loops() {
+        let base = Address::parse("https://example.org/test").unwrap();
+        for name in [
+            "http://example.org/",
+            "//name:pass@example.org/",
+            "file:///etc/a",
+            "javascript:1",
+            "/test#same",
+            "https://example.org/test",
+        ] {
+            assert!(redirect(&base, name, 0).is_err(), "{name}");
+        }
+        assert!(redirect(&base, "/different", REDIRECTS).is_err());
+        assert_eq!(
+            redirect(&base, "//other.org/path", 1).unwrap().as_str(),
+            "https://other.org/path"
+        );
+        let mut d = Decoder::default();
+        assert!(
+            d.feed(
+                b"HTTP/1.1 301 Moved\r\nLocation: /a\r\nLocation: /b\r\nContent-Length: 0\r\n\r\n",
+                false
+            )
+            .is_err()
+        );
+        let mut d = Decoder::default();
+        for _ in 0..4 {
+            assert_eq!(
+                d.feed(b"HTTP/1.1 103 Early Hints\r\n\r\n", false),
+                Ok(false)
+            );
+        }
+        assert!(d.feed(b"HTTP/1.1 103 Early Hints\r\n\r\n", false).is_err());
+    }
+
+    fn with_slow_frames(background: bool) -> u64 {
+        let mut net = NetworkStack::new();
+        let data = vec![42; 65536];
+        net.http_start(8080, false).unwrap();
+        net.http_publish(&data, false).unwrap();
+        let ticket = net.fetch_start("http://localhost:8080/", None).unwrap();
+        for tick in 1..4000 {
+            net.tcp_pump();
+            net.tcp_tick(tick);
+            let ready = background && net.service_downloads();
+            if ready || tick % 50 == 0 {
+                match net.fetch_poll(ticket).unwrap() {
+                    FetchProgress::Complete { body, .. } => {
+                        assert_eq!(body.len(), data.len());
+                        assert!(body == data);
+                        return tick;
+                    }
+                    FetchProgress::Receiving { .. } => assert!(!ready),
+                }
+            }
+        }
+        panic!("stalled transfer")
+    }
+
+    #[test]
+    fn network_ticks_move_payload_independently_of_slow_frames() {
+        let old = with_slow_frames(false);
+        let new = with_slow_frames(true);
+        #[cfg(test)]
+        {
+            extern crate std;
+            std::println!(
+                "64 KiB loopback, one UI update per 50 network ticks: {old} -> {new} ticks"
+            );
+        }
+        assert!(new * 3 < old, "{new} vs {old}");
+    }
+
+    #[test]
+    fn inactive_windows_share_a_bounded_result_queue_and_can_cancel_ready_data() {
+        let mut net = NetworkStack::new();
+        net.http_start(8080, false).unwrap();
+        let url = "http://localhost:8080/";
+        let ids: Vec<_> = (0..4)
+            .map(|_| net.fetch_start(url, None).unwrap())
+            .collect();
+        let mut completions = 0;
+        for now in 1..80 {
+            net.tcp_pump();
+            net.tcp_tick(now);
+            completions += usize::from(net.service_downloads());
+        }
+        assert_eq!(completions, 4);
+        assert_eq!(net.fetch.ready.len(), 4);
+        assert!(net.fetch_start(url, None).is_err());
+        net.fetch_cancel(ids[0]);
+        assert!(net.fetch_poll(ids[0]).is_err());
+        assert!(matches!(
+            net.fetch_poll(ids[1]),
+            Ok(FetchProgress::Complete { .. })
+        ));
+        assert!(net.fetch_poll(ids[1]).is_err());
+        net.shell_fetch_start(url, None).unwrap();
+        for now in 80..104 {
+            net.tcp_pump();
+            net.tcp_tick(now);
+            assert!(!net.service_downloads());
+        }
+        assert!(matches!(
+            net.shell_fetch_status(),
+            Some(Ok(FetchProgress::Complete { .. }))
+        ));
+        net.tcp_tick(65_000);
+        assert!(net.fetch.ready.is_empty());
+        assert!(net.fetch_poll(ids[2]).is_err());
     }
 
     #[test]
