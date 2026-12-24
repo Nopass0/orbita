@@ -98,6 +98,7 @@ frame_seen=0
 for _ in {1..180}; do
   if ! kill -0 "$pid" 2>/dev/null; then
     cat "$out/qemu.log" >&2
+    python3 "$here/check-kernel-fault-log.py" "$out/serial.log" >&2 || true
     echo "QEMU stopped before the smoke check completed" >&2
     exit 1
   fi
@@ -108,6 +109,7 @@ for _ in {1..180}; do
   sleep .5
 done
 if [[ "$frame_seen" != 1 ]]; then
+  python3 "$here/check-kernel-fault-log.py" "$out/serial.log" >&2 || true
   echo "Timed out waiting for the Orbita software frame" >&2
   exit 1
 fi
