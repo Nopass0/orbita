@@ -4,10 +4,106 @@ use super::*;
 use crate::apps::phone::Record;
 use orbita_mobile::{Devices, Phase};
 
+/// One decision per exact caller identity. The optional owner has to be
+/// resolved before we consult a home mount, including on the lock screen.
+#[derive(Default)]
+pub(super) struct CallFilter {
+    key: Option<(u64, u64, orbita_mobile::Number)>,
+    deny: bool,
+    attempts: u8,
+    retry_at: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Screening {
+    Pass,
+    Silence,
+    Decline,
+}
+
+impl CallFilter {
+    fn inspect(
+        &mut self,
+        next: Devices,
+        ms: u64,
+        bound: bool,
+        blocked: impl FnOnce(orbita_mobile::Number) -> bool,
+    ) -> Screening {
+        use orbita_mobile::Action;
+        let incoming = next.radio.and_then(|r| {
+            let c = r.call?;
+            if !bound || !c.incoming || c.phase != Phase::Incoming || c.connected.is_some() {
+                return None;
+            }
+            Some(((c.sequence, c.began, c.number?), r))
+        });
+        let Some((key, r)) = incoming else {
+            *self = Self::default();
+            return Screening::Pass;
+        };
+        // A RING may be followed by +CLIP, or the radio may advance to a
+        // different call without an idle frame. Never reuse the old decision.
+        if self.key != Some(key) {
+            *self = Self {
+                key: Some(key),
+                deny: blocked(key.2),
+                ..Self::default()
+            };
+        }
+        if !self.deny {
+            return Screening::Pass;
+        }
+        if self.attempts < 3 && ms >= self.retry_at && Action::HangUp.allowed(r) {
+            self.attempts += 1;
+            self.retry_at = ms.saturating_add(1250);
+            Screening::Decline
+        } else {
+            Screening::Silence
+        }
+    }
+}
+
 impl Desktop {
+    /// If the modem cannot decline, the local rule still silences the
+    /// incoming alert. Never fake a modem acknowledgement or affect an
+    /// established call. A newly-authenticated session owns a fresh filter.
+    pub(super) fn screen_call(&mut self, mut next: Devices) -> Devices {
+        let bound = !self.sign_in_active() || self.ui.accounts.current().is_some();
+        let ms = (self.stats.uptime * 1000.) as u64;
+        let decision = self.call_filter.inspect(next, ms, bound, |n| {
+            crate::apps::phone::blocked(self.sys.as_mut(), n)
+        });
+        if decision == Screening::Pass {
+            return next;
+        }
+        if let Some(radio) = next.radio.as_mut() {
+            if decision == Screening::Decline
+                && self.sys.mobile_action(ms, orbita_mobile::Action::HangUp)
+            {
+                radio.busy = true;
+            }
+            if let Some(hidden) = radio.call.take()
+                && let Some(previous) = self.stats.devices.radio.as_mut()
+                && previous.call.is_some_and(|c| {
+                    c.sequence == hidden.sequence
+                        && c.began == hidden.began
+                        && c.incoming
+                        && c.phase == Phase::Incoming
+                })
+            {
+                // The first RING may already have been displayed anonymously.
+                // Do not generate a phantom missed-call badge on +CLIP.
+                previous.call = None;
+            }
+        }
+        next
+    }
+
     pub(super) fn call_in_foreground(&self) -> bool {
         self.stats.devices.radio.is_some_and(|r| r.call.is_some())
-            && self.focused_index().is_some_and(|i| matches!(self.windows[i].app, App::Phone(_)))
+            && self
+                .focused_index()
+                .is_some_and(|i| matches!(self.windows[i].app, App::Phone(_)))
     }
 
     pub(super) fn background_call(&self) -> bool {
@@ -38,7 +134,7 @@ impl Desktop {
                 let lang = self.settings.language;
                 let mut n = Notice::new(
                     lang.text("Пропущенный вызов", "Missed call"),
-                    entry.number(lang),
+                    &crate::apps::phone::display_number(entry.number(lang)),
                     Status::Warning,
                 )
                 .from_app(AppKind::Phone);
@@ -97,6 +193,64 @@ mod tests {
     }
 
     #[test]
+    fn blocking_uses_late_identity_retries_only_this_incoming_call_and_respects_login() {
+        let mut filter = CallFilter::default();
+        let mut a = ring(1);
+        let call = a.radio.as_mut().unwrap().call.as_mut().unwrap();
+        let number = call.number.take().unwrap();
+        assert_eq!(filter.inspect(a, 1, true, |_| panic!()), Screening::Pass);
+        a.radio.as_mut().unwrap().call.as_mut().unwrap().number = Some(number);
+        assert_eq!(filter.inspect(a, 2, false, |_| panic!()), Screening::Pass);
+        a.radio.as_mut().unwrap().busy = true;
+        assert_eq!(
+            filter.inspect(a, 3, true, |n| n == number),
+            Screening::Silence
+        );
+        a.radio.as_mut().unwrap().busy = false;
+        assert_eq!(filter.inspect(a, 4, true, |_| panic!()), Screening::Decline);
+        assert_eq!(
+            filter.inspect(a, 14, true, |_| panic!()),
+            Screening::Silence
+        );
+        for t in [1300, 2600] {
+            assert_eq!(filter.inspect(a, t, true, |_| panic!()), Screening::Decline);
+        }
+        assert_eq!(
+            filter.inspect(a, 4000, true, |_| panic!()),
+            Screening::Silence
+        );
+        assert_eq!(
+            filter.inspect(ring(2), 4001, true, |_| false),
+            Screening::Pass
+        );
+        a.radio.as_mut().unwrap().call.as_mut().unwrap().phase = Phase::Active;
+        assert_eq!(filter.inspect(a, 5000, true, |_| panic!()), Screening::Pass);
+        a.radio.as_mut().unwrap().call.as_mut().unwrap().phase = Phase::Incoming;
+        a.radio.as_mut().unwrap().call.as_mut().unwrap().incoming = false;
+        assert_eq!(filter.inspect(a, 5001, true, |_| panic!()), Screening::Pass);
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn blocked_incoming_never_enters_history_or_leaks_a_missed_notification() {
+        let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+        d.sys
+            .write_file(
+                "/home/user/.orbita-contacts",
+                b"orbita-contacts-v1\n55501\t0\t1\t\n",
+            )
+            .unwrap();
+        let browser = d.open(AppKind::Browser, None);
+        let live = d.screen_call(ring(77));
+        assert!(live.radio.unwrap().call.is_none());
+        d.observe_devices(live);
+        d.observe_devices(Devices::default());
+        assert!(d.stats.recent_calls.is_empty());
+        assert!(d.notices.is_empty());
+        assert_eq!(d.focused, Some(browser));
+    }
+
+    #[test]
     fn only_new_rings_take_focus_and_recents_and_notices_can_be_cleared() {
         let mut d = Desktop::new(crate::system::DemoSystem::boxed());
         let browser = d.open(AppKind::Browser, None);
@@ -132,9 +286,13 @@ mod tests {
         let mut d = Desktop::new(crate::system::DemoSystem::boxed());
         d.enable_phone();
         let input = |time, x, y, held| FrameInput {
-            time, mouse: Some(Vec2::new(x, y)),
+            time,
+            mouse: Some(Vec2::new(x, y)),
             buttons: MouseButtons(if held { MouseButtons::LEFT } else { 0 }),
-            width: 480, height: 1040, scale: 1., ..Default::default()
+            width: 480,
+            height: 1040,
+            scale: 1.,
+            ..Default::default()
         };
         d.ui.begin(&input(1., 411., 13., true));
         assert!(d.route_panel());

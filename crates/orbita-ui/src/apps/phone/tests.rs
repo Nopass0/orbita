@@ -14,6 +14,7 @@ struct Device {
     requests: Vec<Request>,
     stats: Stats,
     settings: Settings,
+    sys: alloc::boxed::Box<dyn crate::system::SystemPort>,
 }
 
 impl Device {
@@ -34,6 +35,7 @@ impl Device {
             requests: Vec::new(),
             stats: Stats::default(),
             settings: Settings::default(),
+            sys: DemoSystem::boxed(),
         };
         d.stats.devices.radio = Some(Radio {
             sim: Sim::Ready,
@@ -52,7 +54,7 @@ impl Device {
         self.app.ui(
             &mut AppCx {
                 ui: &mut self.ui,
-                sys: DemoSystem::boxed().as_mut(),
+                sys: self.sys.as_mut(),
                 stats: &self.stats,
                 settings: &mut self.settings,
                 requests: &mut self.requests,
@@ -174,4 +176,74 @@ fn keypad_never_exceeds_twenty_digits_and_duration_counts_complete_seconds() {
     assert_eq!(app.number, "+12345678901234567890");
     assert_eq!(duration(5), "00:05");
     assert_eq!(duration(3723), "1:02:03");
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn tapping_a_saved_contact_requires_a_separate_explicit_call_and_block_confirmation() {
+    let mut d = Device::new();
+    d.tap(240., 890.);
+    assert!(d.app.people.active);
+    d.tap(394., 50.);
+    d.tap(170., 302.);
+    d.input.text.push_str("Лена");
+    d.frame();
+    d.tap(180., 394.);
+    d.input.text.push_str("+1 (202) 555-0123");
+    d.frame();
+    d.tap(350., 506.);
+    let n = Number::parse("+12025550123").unwrap();
+    assert_eq!(d.app.people.name(n), Some("Лена"));
+    d.tap(381., 611.);
+    d.tap(240., 769.);
+    assert!(!blocked(d.sys.as_mut(), n));
+    d.tap(345., 828.);
+    assert!(blocked(d.sys.as_mut(), n));
+    d.tap(240., 769.);
+    d.tap(115., 828.);
+    assert!(blocked(d.sys.as_mut(), n));
+    d.tap(91., 611.);
+    assert_eq!(d.app.number, n.as_str());
+    assert!(d.requests.is_empty());
+    assert!(!d.app.people.active);
+    d.tap(240., 785.);
+    assert_eq!(d.requests, [Request::Mobile(Action::Dial(n))]);
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn a_number_can_be_blocked_without_saving_a_name_and_unblocked_from_the_list() {
+    let mut d = Device::new();
+    let n = Number::parse("55501").unwrap();
+    d.app.prepare(Some(n.as_str()));
+    d.frame();
+    // Body starts at y=67 with a 161 px footer and 418 px keypad.
+    d.tap(240., 203.);
+    assert!(d.app.people.active);
+    d.tap(240., 769.);
+    d.tap(345., 828.);
+    assert!(blocked(d.sys.as_mut(), n));
+    d.tap(40., 45.);
+    d.tap(401., 165.);
+    d.tap(101., 227.);
+    d.tap(240., 769.);
+    d.tap(345., 828.);
+    assert!(!blocked(d.sys.as_mut(), n));
+    assert!(d.requests.is_empty());
+}
+
+#[test]
+fn explicit_contacts_entry_cannot_dial_the_previously_entered_number() {
+    let mut d = Device::new();
+    d.app.prepare(Some("+12025550123"));
+    d.app.prepare(Some("contacts"));
+    d.key(Key::Enter, false);
+    assert!(d.app.people.active);
+    assert!(d.requests.is_empty());
+    d.app.prepare(Some("history"));
+    assert!(d.app.history);
+    assert!(!d.app.people.active);
+    d.app.prepare(Some("contacts"));
+    assert!(!d.app.history);
+    assert!(d.app.people.active);
 }

@@ -18,12 +18,15 @@
   --column-gap: 27px;
   --letters: on;
   --tabs-position: bottom;
-  --tabs-width: 294px;
+  --tabs-width: 366px;
   --tabs-height: 54px;
   --tabs-radius: 30px;
   --icon-size: 24px;
   --call-button: 83px;
   --avatar-size: 128px;
   --history-height: 76px;
+  --contact-height: 70px;
+  --contact-avatar: 44px;
+  --contact-radius: 19px;
   --inset: 18px;
 }

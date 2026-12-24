@@ -15,7 +15,12 @@ use crate::{
 use alloc::{format, string::String};
 use orbita_abi::appearance::Language;
 use orbita_mobile::{Action, Call, End, Number, Phase, Radio, Tone};
+mod contacts;
 mod controls;
+mod directory;
+mod number;
+pub(crate) use directory::blocked;
+pub(crate) use number::display_number;
 pub(crate) mod design;
 mod history;
 mod keypad;
@@ -57,6 +62,7 @@ impl Record {
 /// One call controller shared across launches of Phone in the current session.
 pub struct PhoneApp {
     number: String,
+    people: contacts::People,
     history: bool,
     scroll: f32,
     confirm: bool,
@@ -74,7 +80,17 @@ impl PhoneApp {
         app
     }
 
+    pub(crate) fn contacts_input(&self) -> bool {
+        self.line.is_none() && self.people.accepts_text()
+    }
+
     pub(crate) fn prepare(&mut self, arg: Option<&str>) {
+        if arg == Some("contacts") {
+            self.people.open();
+            self.history = false;
+        } else if arg.is_some() {
+            self.people.active = false;
+        }
         if arg == Some("history") {
             self.history = true;
             self.scroll = 0.;
@@ -188,6 +204,7 @@ impl PhoneApp {
         let call = r.and_then(|r| r.call);
         let identity = call.map(|c| (c.began, c.sequence));
         if identity != self.line {
+            self.people.invalidate_if_clean();
             if self.line.is_some() && call.is_none() {
                 let l = cx.settings.language;
                 let desc = match r.and_then(|r| r.ended) {
@@ -213,11 +230,14 @@ impl PhoneApp {
         if self.status.is_some_and(|(_, until)| cx.ui.now >= until) {
             self.status = None;
         }
+        self.people.load(cx.sys);
         let area = area.inset_xy(d.inset.min(area.w * 0.07), d.inset.min(area.h * 0.018));
         if let (Some(r), Some(call)) = (r, call) {
             self.call_view(cx, area, r, call);
         } else {
-            self.keyboard(cx, r);
+            if !self.people.active {
+                self.keyboard(cx, r);
+            }
             let h = d.bar.min(area.h * 0.146);
             let (main, bar) = if d.bottom {
                 area.split_bottom(h)
@@ -225,13 +245,20 @@ impl PhoneApp {
                 let (a, b) = area.split_top(h);
                 (b, a)
             };
-            let previous = self.history;
+            let previous = (self.history, self.people.active);
             self.tabs(cx, bar);
-            if self.history != previous {
+            if (self.history, self.people.active) != previous {
                 self.confirm = false;
                 self.erase = None;
             }
-            if self.history {
+            if self.people.active {
+                if let Some(number) = self.people.ui(cx, main) {
+                    self.number = number.as_str().into();
+                    self.history = false;
+                    self.people.active = false;
+                    self.status = None;
+                }
+            } else if self.history {
                 self.recents(cx, main);
             } else {
                 self.keypad(cx, main, r);

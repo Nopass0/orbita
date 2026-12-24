@@ -71,9 +71,19 @@ pub struct Modem {
     state: State,
     cursor: usize,
     next_scan: u64,
-    queued: Option<(Action, u64, u64)>,
+    queued: Option<Queued>,
     last_query: u64,
     quiet_until: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Queued {
+    action: Action,
+    deadline: u64,
+    sequence: u64,
+    // +CLIP may amend a ringing caller without advancing the line
+    // sequence. A pending decline/answer cannot target its replacement.
+    ringing: Option<Call>,
 }
 
 struct Pending {
@@ -132,10 +142,17 @@ impl Modem {
     /// Queue one valid action, or reject it synchronously. It is validated
     /// again against unsolicited state changes before transmission.
     pub fn submit(&mut self, ms: u64, action: Action) -> bool {
-        if !self.devices().radio.is_some_and(|r| action.allowed(r)) {
+        let Some(radio) = self.devices().radio.filter(|r| action.allowed(*r)) else {
             return false;
-        }
-        self.queued = Some((action, ms.saturating_add(TIMEOUT), self.state.sequence));
+        };
+        self.queued = Some(Queued {
+            action,
+            deadline: ms.saturating_add(TIMEOUT),
+            sequence: self.state.sequence,
+            ringing: radio
+                .call
+                .filter(|c| c.incoming && c.phase == Phase::Incoming),
+        });
         true
     }
 
@@ -164,7 +181,7 @@ impl Modem {
             // Drain a possible late terminator before starting another command.
             self.quiet_until = ms.saturating_add(400);
         }
-        if self.queued.is_some_and(|(_, deadline, _)| ms >= deadline) {
+        if self.queued.is_some_and(|queued| ms >= queued.deadline) {
             self.queued = None;
             if let Some(r) = &mut self.state.data.radio {
                 r.ended = Some(End::Timeout)
@@ -178,14 +195,18 @@ impl Modem {
             self.next_scan = ms;
         }
         let radio = self.state.data.radio;
-        let user = self.queued.filter(|(action, _, sequence)| {
-            *sequence == self.state.sequence && radio.is_some_and(|r| action.allowed(r))
+        let user = self.queued.filter(|queued| {
+            queued.sequence == self.state.sequence
+                && radio.is_some_and(|r| {
+                    queued.action.allowed(r)
+                        && queued.ringing.is_none_or(|caller| r.call == Some(caller))
+                })
         });
         if user.is_none() {
             self.queued = None
         }
-        let request = if let Some((action, _, _)) = user {
-            Request::User(action)
+        let request = if let Some(queued) = user {
+            Request::User(queued.action)
         } else if radio.is_some_and(|r| r.call.is_some())
             && ms.saturating_sub(self.last_query) >= 500
         {
@@ -666,6 +687,29 @@ mod tests {
         m.input(36, b"OK\r");
         assert_eq!(m.devices().radio.unwrap().call, None);
         assert_eq!(m.devices().radio.unwrap().ended, Some(End::Local));
+    }
+
+    #[test]
+    fn a_queued_answer_or_decline_is_tied_to_the_same_ringing_identity() {
+        for action in [Action::HangUp, Action::Answer] {
+            for update in [
+                &b"+CLIP: \"+5550200\",145\r\n"[..],
+                &b"+CLCC: 1,1,0,0,0,\"+5550100\",145\r\n"[..],
+            ] {
+                let mut m = link();
+                m.input(1, b"RING\r\n+CLIP: \"+5550100\",145\r\n");
+                let before = m.devices().radio.unwrap().call.unwrap();
+                assert!(m.submit(2, action));
+                m.input(3, update);
+                let after = m.devices().radio.unwrap().call.unwrap();
+                assert_eq!(before.sequence, after.sequence);
+                assert_ne!(before, after);
+                let sent = step(&mut m, 4, true);
+                assert_ne!(sent, "AT+CHUP\r");
+                assert_ne!(sent, "ATA\r");
+                assert!(!m.devices().radio.unwrap().busy);
+            }
+        }
     }
 
     #[test]

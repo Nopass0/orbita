@@ -167,25 +167,47 @@ impl PhoneApp {
         let d = cx.ui.views.phone;
         let l = cx.settings.language;
         let outer = r.center_box(d.tabs_width.min(r.w), r.h);
-        cx.ui.p.rect(outer, d.round, Paint::Solid(d.key.color(t)));
         let area = outer.inset(4.);
-        let slot = |i: usize| {
-            Rect::new(
-                area.x + i as f32 * area.w * 0.5,
-                area.y,
-                area.w * 0.5,
-                area.h,
-            )
+        let slot =
+            |i: usize| Rect::new(area.x + i as f32 * area.w / 3., area.y, area.w / 3., area.h);
+        let tabs = d.tab_order();
+        let selection = if self.people.active {
+            2
+        } else {
+            usize::from(!self.history)
         };
-        let target = d
-            .tabs
-            .iter()
-            .position(|i| i == usize::from(!self.history))
-            .unwrap_or(0);
+        let target = tabs.into_iter().position(|i| i == selection).unwrap_or(0);
+        if cx.ui.look.glass > 0 && d.round >= outer.h * 0.5 && outer.h >= 42. {
+            let entries = tabs.map(|item| {
+                let (label, glyph) = match item {
+                    0 => (l.text("Недавние", "Recents"), Icon::IHistory),
+                    2 => (l.text("Контакты", "Contacts"), Icon::IUser),
+                    _ => (l.text("Клавиши", "Keypad"), Icon::IKeypad),
+                };
+                crate::ui::Segment::new(label, Some(glyph)).with_icon_size(d.icon.min(22.))
+            });
+            if let Some(index) = cx.ui.liquid_segments_over(
+                cx.id("phone-pages"),
+                outer,
+                &entries,
+                target,
+                d.key.color(t).mix(d.tab.color(t), 0.15).with_alpha(0.82),
+            ) {
+                let item = tabs[index];
+                if item == 2 {
+                    self.people.show(cx, None);
+                } else {
+                    self.people.leave(cx);
+                }
+                self.history = item == 0;
+            }
+            return;
+        }
+        cx.ui.p.rect(outer, d.round, Paint::Solid(d.key.color(t)));
         let k = cx
             .ui
             .anim(cx.id("phone-selection"), target as f32, 0.225, Ease::Soft);
-        let selected = slot(0).lerp(&slot(1), k);
+        let selected = slot(0).lerp(&slot(2), k * 0.5);
         cx.ui.p.rect(
             selected,
             (d.round - 4.).max(0.),
@@ -194,10 +216,12 @@ impl PhoneApp {
         cx.ui
             .p
             .stroke_rect(selected, (d.round - 4.).max(0.), 0.8, t.stroke_subtle);
-        for (index, item) in d.tabs.iter().enumerate() {
+        for (index, item) in tabs.into_iter().enumerate() {
             let key = id2(cx.id("dialer-tabs"), item as u64);
             let (glyph, label) = if item == 0 {
                 (Icon::IHistory, l.text("Недавние", "Recents"))
+            } else if item == 2 {
+                (Icon::IUser, l.text("Контакты", "Contacts"))
             } else {
                 (Icon::IKeypad, l.text("Клавиши", "Keypad"))
             };
@@ -221,6 +245,11 @@ impl PhoneApp {
             }
             fit(cx.ui, rest, text::TITLE_SM, label, ink, 0.5);
             if hit.clicked {
+                if item == 2 && !self.people.active {
+                    self.people.show(cx, None);
+                } else if item != 2 {
+                    self.people.leave(cx);
+                }
                 self.history = item == 0;
             }
         }

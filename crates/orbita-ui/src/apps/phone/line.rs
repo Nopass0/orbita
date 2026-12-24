@@ -37,7 +37,13 @@ impl PhoneApp {
             .as_ref()
             .map(Number::as_str)
             .unwrap_or_else(|| l.text("Скрытый номер", "Private number"));
-        let heading = carrier(Some(radio), l);
+        let display = display_number(number);
+        let contact = call.number.and_then(|n| self.people.name(n));
+        let heading = if contact.is_some() {
+            format!("{} · {display}", carrier(Some(radio), l))
+        } else {
+            carrier(Some(radio), l)
+        };
         let status = match call.phase {
             Phase::Incoming => l.text("Входящий вызов", "Incoming call").into(),
             Phase::Dialing => l.text("Набор номера…", "Calling…").into(),
@@ -94,12 +100,16 @@ impl PhoneApp {
                 s * 0.5,
                 Paint::Solid(d.key.color(t).mix(base, 0.115)),
             );
-            cx.ui.icon_w(
-                if ringing { Icon::IUser } else { Icon::IPhone },
-                avatar.center_box(s * 0.5, s * 0.5),
-                base,
-                1.3,
-            );
+            if let Some(name) = contact {
+                contacts::initials(cx.ui, avatar, name, t.ink);
+            } else {
+                cx.ui.icon_w(
+                    if ringing { Icon::IUser } else { Icon::IPhone },
+                    avatar.center_box(s * 0.5, s * 0.5),
+                    base,
+                    1.3,
+                );
+            }
             cx.ui.p.pop_transform();
             cx.ui.p.pop_opacity();
         }
@@ -111,7 +121,14 @@ impl PhoneApp {
             tracking: -0.82,
             ..text::TITLE_LG
         };
-        fit(cx.ui, title, format, number, t.ink, 0.5);
+        fit(
+            cx.ui,
+            title,
+            format,
+            contact.unwrap_or(&display),
+            t.ink,
+            0.5,
+        );
         let caption_h = (name_h * 0.86).min(38.);
         let caption = Rect::new(title.x, title.bottom(), title.w, caption_h);
         fit(

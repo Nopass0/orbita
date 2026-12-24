@@ -102,6 +102,7 @@ impl PhoneApp {
                 }
             }
         }
+        let mut selected = None;
         let recent = &cx.stats.recent_calls;
         list = list.inset_xy(0., 6.);
         let y = cx.ui.scroll(
@@ -117,17 +118,31 @@ impl PhoneApp {
                 continue;
             }
             let key = id2(cx.id("recent-call"), entry.call.sequence);
+            let (body, detail) = row.split_right(42f32.min(row.w * 0.17));
             let (hit, k) = press(
                 cx.ui,
                 key,
-                row,
+                body,
                 entry.call.number.is_some() && !self.confirm,
             );
             let danger = entry.missed();
             let tone = if danger { t.danger } else { t.ink };
             let bg = if danger { t.danger } else { t.accent_text };
             cx.ui.p.rect(row, 16., Paint::Solid(t.accent_soft.fade(k)));
-            let (avatar, right) = row.split_left(59.);
+            if let Some(number) = entry.call.number
+                && icon(
+                    cx.ui,
+                    id2(key, 742),
+                    detail,
+                    Icon::IInfo,
+                    l.text("Контакт и блокировка", "Contact and blocking"),
+                    !self.confirm,
+                    None,
+                )
+            {
+                selected = Some(number);
+            }
+            let (avatar, right) = body.split_left(59f32.min(body.w * 0.21));
             let badge = avatar.center_box(44., 44.);
             cx.ui.p.rect(badge, 22., Paint::Solid(bg.fade(0.12)));
             cx.ui.icon(
@@ -135,7 +150,13 @@ impl PhoneApp {
                 badge.center_box(21., 21.),
                 bg,
             );
-            let (details, meta) = right.split_right(if list.w > 330. { 96. } else { 64. });
+            let (details, meta) = right.split_right(if entry.clock.is_none() {
+                0.
+            } else if list.w > 390. {
+                77.
+            } else {
+                55.
+            });
             let (title, desc) = details.inset_xy(3., (d.row - 46.) / 2.).split_top(25.);
             let direction = if entry.missed() {
                 l.text("Пропущенный", "Missed")
@@ -150,9 +171,13 @@ impl PhoneApp {
                 Some(secs) => format!("{direction} · {}", duration(secs)),
                 None => direction.into(),
             };
-            cx.ui
-                .p
-                .text_in(title, &text::TITLE_MD, entry.number(l), tone, 0.);
+            let number = display_number(entry.number(l));
+            let name = entry
+                .call
+                .number
+                .and_then(|n| self.people.name(n))
+                .unwrap_or(&number);
+            fit(cx.ui, title, text::TITLE_MD, name, tone, 0.);
             fit(cx.ui, desc, text::BODY_MD, &label, t.ink_muted, 0.);
             if let Some(clock) = entry.clock {
                 let (time, date) = meta.inset_xy(5., (d.row - 46.) / 2.).split_top(25.);
@@ -185,5 +210,8 @@ impl PhoneApp {
             }
         }
         cx.ui.pop_clip();
+        if let Some(number) = selected {
+            self.people.show(cx, Some(number));
+        }
     }
 }

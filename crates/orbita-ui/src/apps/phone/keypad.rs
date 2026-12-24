@@ -197,9 +197,38 @@ impl PhoneApp {
                 tracking: -0.95,
                 ..text::BODY_LG
             };
-            fit(cx.ui, line, style, &self.number, t.ink, 0.5);
+            fit(
+                cx.ui,
+                line,
+                style,
+                &display_number(&self.number),
+                t.ink,
+                0.5,
+            );
         }
-        if caption_h > 0. {
+        if caption_h > 0.
+            && self.status.is_none()
+            && !radio.is_some_and(|r| r.busy)
+            && let Some(number) = Number::parse(&self.number)
+        {
+            let button = Rect::new(value.x, line.bottom(), value.w, caption_h);
+            let name = self
+                .people
+                .name(number)
+                .unwrap_or_else(|| l.text("Сохранить или заблокировать", "Save or block number"));
+            let (hit, k) = press(cx.ui, cx.id("dialer-person-button"), button, true);
+            fit(
+                cx.ui,
+                button,
+                text::TITLE_SM,
+                name,
+                t.accent_text.fade(1. - k * 0.35),
+                0.5,
+            );
+            if hit.clicked {
+                self.people.show(cx, Some(number));
+            }
+        } else if caption_h > 0. {
             let tint = if self.status.is_some() {
                 t.accent_text
             } else {

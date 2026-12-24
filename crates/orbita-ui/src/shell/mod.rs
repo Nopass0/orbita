@@ -467,6 +467,7 @@ pub struct Desktop {
     pub launcher: LauncherState,
     android_menu: android_menu::Catalog,
     phone: Option<phone::Phone>,
+    call_filter: calls::CallFilter,
     scale_trial: Option<zoom::Trial>,
     /// Центр управления открыт.
     pub center_open: bool,
@@ -624,6 +625,7 @@ impl Desktop {
             design,
             focused: None,
             phone: None, scale_trial: None,
+            call_filter: calls::CallFilter::default(),
             android_menu: android_menu::Catalog::default(),
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default(), selected: 0, navigated: false, scroll: 0., query: String::new() },
             center_open: false,
@@ -1148,6 +1150,7 @@ impl Desktop {
         crate::apps::icon_pack::prepare(&mut self.ui, self.settings.mode, self.skin.style.icon_radius);
         self.update_displays();
         let live = self.sys.devices((self.stats.uptime * 1000.) as u64);
+        let live = self.screen_call(live);
         self.sense(live);
         if self.account_gate() {
             self.follow_rotation(true);
