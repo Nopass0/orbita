@@ -31,7 +31,7 @@ impl Tag {
         Self::Media,
     ];
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Work => "work",
             Self::Archive => "archive",
@@ -87,13 +87,27 @@ pub(super) const ICONS: &[(&str, Icon, &str, &str)] = &[
 pub(crate) struct Tags {
     entries: [BTreeSet<String>; Tag::ALL.len()],
     icons: [Option<usize>; Tag::ALL.len()],
+    custom: [Option<String>; Tag::ALL.len()],
     invalid: bool,
 }
 
 impl Tags {
+    pub(crate) fn load(sys: &mut dyn crate::system::SystemPort) -> Self {
+        match sys.read_optional(FILE, MAX_BYTES) {
+            Ok(None) => Self::default(),
+            Ok(Some(bytes)) => Self::decode(&bytes),
+            Err(_) => Self {
+                invalid: true,
+                ..Self::default()
+            },
+        }
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Self {
         let mut tags = Self::default();
-        let Some(text) = (bytes.len() <= MAX_BYTES).then(|| core::str::from_utf8(bytes).ok()).flatten()
+        let Some(text) = (bytes.len() <= MAX_BYTES)
+            .then(|| core::str::from_utf8(bytes).ok())
+            .flatten()
         else {
             tags.invalid = true;
             return tags;
@@ -107,11 +121,24 @@ impl Tags {
     }
 
     fn record(&mut self, record: &str) -> bool {
-        let Some((key, value)) = record.split_once('\t') else { return false };
-        let Some(tag) = Tag::ALL.iter().position(|tag| tag.key() == key) else { return false };
+        let Some((key, value)) = record.split_once('\t') else {
+            return false;
+        };
+        let Some(tag) = Tag::ALL.iter().position(|tag| tag.key() == key) else {
+            return false;
+        };
         if let Some(icon) = value.strip_prefix("icon=") {
-            let Some(i) = ICONS.iter().position(|choice| choice.0 == icon) else { return false };
+            let Some(i) = ICONS.iter().position(|choice| choice.0 == icon) else {
+                return false;
+            };
             self.icons[tag] = Some(i);
+            self.custom[tag] = None;
+        } else if let Some(name) = value.strip_prefix("custom=") {
+            if !crate::apps::icon_pack::library::valid_name(name) {
+                return false;
+            }
+            self.icons[tag] = None;
+            self.custom[tag] = Some(name.into());
         } else if valid(value) {
             self.entries[tag].insert(value.into());
         } else {
@@ -128,14 +155,69 @@ impl Tags {
         self.entries[tag as usize].contains(path)
     }
 
+    pub(super) fn custom(&self, tag: Tag) -> Option<&str> {
+        self.custom[tag as usize].as_deref()
+    }
+
+    pub(super) fn paint(
+        &self,
+        ui: &mut crate::ui::Ui,
+        tag: Tag,
+        area: crate::Rect,
+        color: crate::Color,
+    ) {
+        if let Some(key) = self.custom(tag)
+            && crate::apps::icon_pack::library::draw(ui, key, area)
+        {
+            return;
+        }
+        ui.icon(self.icon(tag), area, color);
+    }
+
+    pub(super) fn custom_serialized(mut self, tag: Tag, name: &str) -> Option<String> {
+        if !crate::apps::icon_pack::library::valid_name(name) {
+            return None;
+        }
+        self.icons[tag as usize] = None;
+        self.custom[tag as usize] = Some(name.into());
+        self.serialize()
+    }
+
     pub(super) fn icon(&self, tag: Tag) -> Icon {
         ICONS[self.icons[tag as usize].unwrap_or(tag as usize)].1
     }
 
     pub(super) fn icon_serialized(mut self, tag: Tag, index: usize) -> Option<String> {
         ICONS.get(index)?;
+        self.custom[tag as usize] = None;
         self.icons[tag as usize] = (index != tag as usize).then_some(index);
         self.serialize()
+    }
+
+    pub(crate) fn assign(
+        sys: &mut dyn crate::system::SystemPort,
+        ui: &crate::ui::Ui,
+        key: &str,
+        icon: &str,
+    ) -> Result<Self, String> {
+        let tag = Tag::ALL
+            .into_iter()
+            .find(|tag| tag.key() == key)
+            .ok_or("Неизвестная метка")?;
+        let tags = Tags::load(sys);
+        let text = if let Some(name) = icon.strip_prefix('@') {
+            ui.app_icons.lookup(name).ok_or("Значок не установлен")?;
+            tags.custom_serialized(tag, name)
+        } else {
+            let index = ICONS
+                .iter()
+                .position(|item| item.0 == icon)
+                .ok_or("Неизвестный значок")?;
+            tags.icon_serialized(tag, index)
+        }
+        .ok_or("Проверьте файл меток")?;
+        sys.write_file(FILE, text.as_bytes())?;
+        Ok(Tags::decode(text.as_bytes()))
     }
 
     pub(crate) fn toggle_serialized(mut self, tag: Tag, path: &str) -> Option<String> {
@@ -156,7 +238,15 @@ impl Tags {
         let mut out = String::new();
         for tag in Tag::ALL {
             let key = tag.key();
-            if let Some(icon) = self.icons[tag as usize] {
+            if let Some(name) = self.custom(tag) {
+                if key.len() + name.len() + 9 > MAX_BYTES - out.len() {
+                    return None;
+                }
+                out.push_str(key);
+                out.push_str("\tcustom=");
+                out.push_str(name);
+                out.push('\n');
+            } else if let Some(icon) = self.icons[tag as usize] {
                 let glyph = ICONS[icon].0;
                 if key.len() + glyph.len() + 7 > MAX_BYTES - out.len() {
                     return None;
@@ -195,7 +285,11 @@ mod tests {
         assert!(tags.has(Tag::Work, path));
         assert!(!tags.has(Tag::Archive, path));
         assert_eq!(tags.toggle_serialized(Tag::Work, path).as_deref(), Some(""));
-        assert!(Tags::default().toggle_serialized(Tag::Archive, "/a\nb").is_none());
+        assert!(
+            Tags::default()
+                .toggle_serialized(Tag::Archive, "/a\nb")
+                .is_none()
+        );
     }
 
     #[test]
@@ -215,17 +309,74 @@ mod tests {
             assert_eq!(tags.icon(tag), Icon::IDownload);
         }
         let restored = tags.icon_serialized(Tag::Archive, 1).unwrap();
-        assert_eq!(Tags::decode(restored.as_bytes()).icon(Tag::Archive), Icon::IArchive);
+        assert_eq!(
+            Tags::decode(restored.as_bytes()).icon(Tag::Archive),
+            Icon::IArchive
+        );
         assert!(!restored.contains("archive\ticon="));
     }
 
     #[test]
-    fn invalid_or_oversized_metadata_cannot_be_rewritten() {
-        for invalid in ["archive\ticon=unknown", "invalid", "work\trelative", &"a".repeat(MAX_BYTES + 1)] {
-            assert!(Tags::decode(invalid.as_bytes()).toggle_serialized(Tag::Work, "/ok").is_none());
-            assert!(Tags::decode(invalid.as_bytes()).icon_serialized(Tag::Code, 2).is_none());
+    fn custom_icon_survives_path_edits_and_unknown_library_entries_fall_back() {
+        let s = Tags::decode(b"work\t/custom\n")
+            .custom_serialized(Tag::Work, "Лес 2")
+            .unwrap();
+        let tags = Tags::decode(s.as_bytes());
+        assert!(tags.has(Tag::Work, "/custom"));
+        assert_eq!(tags.custom(Tag::Work), Some("Лес 2"));
+        assert_eq!(tags.icon(Tag::Work), Icon::IFolder);
+        let text = tags.toggle_serialized(Tag::Media, "/movie").unwrap();
+        let tags = Tags::decode(text.as_bytes());
+        assert_eq!(tags.custom(Tag::Work), Some("Лес 2"));
+        let text = tags.icon_serialized(Tag::Work, 2).unwrap();
+        assert!(!text.contains("custom="));
+        assert!(text.contains("media\t/movie"));
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn unreadable_or_unrecognized_tag_store_cannot_be_overwritten() {
+        let mut port = crate::system::DemoSystem::boxed();
+        let sys = port.as_mut();
+        let ui = crate::ui::Ui::new();
+        for bytes in [b"work\tcustom=..\n".to_vec(), alloc::vec![b'A';MAX_BYTES+1]] {
+            sys.write_file(FILE, &bytes).unwrap();
+            assert!(Tags::assign(sys, &ui, "work", "star").is_err());
+            assert_eq!(sys.read_file(FILE).unwrap(), bytes);
         }
-        assert!(Tags::default().icon_serialized(Tag::Code, ICONS.len()).is_none());
-        assert!(Tags::default().toggle_serialized(Tag::Work, &"/".repeat(MAX_BYTES)).is_none());
+        sys.remove(FILE).unwrap();
+        sys.mkdir(FILE).unwrap();
+        assert!(Tags::load(sys).toggle_serialized(Tag::Work, "/x").is_none());
+    }
+
+    #[test]
+    fn invalid_or_oversized_metadata_cannot_be_rewritten() {
+        for invalid in [
+            "archive\ticon=unknown",
+            "invalid",
+            "work\trelative",
+            &"a".repeat(MAX_BYTES + 1),
+        ] {
+            assert!(
+                Tags::decode(invalid.as_bytes())
+                    .toggle_serialized(Tag::Work, "/ok")
+                    .is_none()
+            );
+            assert!(
+                Tags::decode(invalid.as_bytes())
+                    .icon_serialized(Tag::Code, 2)
+                    .is_none()
+            );
+        }
+        assert!(
+            Tags::default()
+                .icon_serialized(Tag::Code, ICONS.len())
+                .is_none()
+        );
+        assert!(
+            Tags::default()
+                .toggle_serialized(Tag::Work, &"/".repeat(MAX_BYTES))
+                .is_none()
+        );
     }
 }

@@ -149,6 +149,10 @@ impl TerminalApp {
     /// updating desktop `settings` and queuing desktop `requests`. Returns
     /// `()`; records a prompt line and trims the output on every exit path.
     pub fn run(&mut self, line: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>) {
+        self.submit(line,cx_sys,settings,requests,None)
+    }
+
+    pub(crate) fn submit(&mut self, line: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>, icons:Option<&super::icon_pack::Icons>) {
         self.lines.push(Line { text: String::from(line), tone: Tone::Prompt, cwd: self.cwd.clone() });
         let trimmed = line.trim();
         self.history.submit(trimmed);
@@ -156,7 +160,7 @@ impl TerminalApp {
         self.search_enter_held = false;
         self.output_selection = None;
         self.follow = true;
-        self.run_command(trimmed, cx_sys, settings, requests);
+        self.run_command(trimmed, cx_sys, settings, requests,icons);
         self.trim_scrollback();
     }
 
@@ -171,7 +175,7 @@ impl TerminalApp {
 
     /// Processes an already trimmed command through desktop commands or the
     /// interpreter. Returns `()` and appends any output to this terminal.
-    fn run_command(&mut self, trimmed: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>) {
+    fn run_command(&mut self, trimmed: &str, cx_sys: &mut dyn SystemPort, settings: &mut crate::shell::Settings, requests: &mut Vec<Request>, icons: Option<&super::icon_pack::Icons>) {
         if trimmed.is_empty() {
             return;
         }
@@ -227,6 +231,10 @@ impl TerminalApp {
                 return;
             }
             "ui" => {
+                if let Some(request) = crate::shell::skin_views::Views::command(rest) {
+                    requests.push(request);
+                    return;
+                }
                 match rest {
                     "edit" | "reload" => requests.push(Request::ViewDesign { edit: rest == "edit" }),
                     "settings edit" => requests.push(Request::SettingsDesign(super::ShellDesign::Edit)),
@@ -235,18 +243,42 @@ impl TerminalApp {
                     "shell edit" => requests.push(Request::ShellDesign(super::ShellDesign::Edit)),
                     "shell reload" => requests.push(Request::ShellDesign(super::ShellDesign::Reload)),
                     "shell reset" => requests.push(Request::ShellDesign(super::ShellDesign::Reset)),
-                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
+                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
                 }
                 return;
             }
             "icon" => {
+                if let Some(path)=rest.strip_prefix("add ") {
+                    requests.push(Request::InstallIcon(path.trim().into()));
+                    return;
+                }
+                if let Some((key,icon))=rest.strip_prefix("tag ").and_then(|r|r.split_once(' ')) {
+                    requests.push(Request::TagIcon(key.into(),icon.trim().into()));
+                    return;
+                }
+                if rest=="list" {
+                    let names = if let Some(icons) = icons {
+                        icons.names()
+                    } else {
+                        let mut icons = super::icon_pack::Icons::default();
+                        icons.load_library(cx_sys);
+                        icons.names()
+                    };
+                    for name in &names {
+                        self.lines.push(Line{text:format!("@{name}"),tone:Tone::Normal,cwd:String::new()});
+                    }
+                    if names.is_empty() {
+                        self.lines.push(Line{text:"icon add /home/user/icon.png".into(),tone:Tone::Dim,cwd:String::new()});
+                    }
+                    return;
+                }
                 if let Some((name, path)) = rest.split_once(' ') {
                     if let Some(kind) = AppKind::from_key(name) {
                         requests.push(Request::Icon(kind, path.trim().into()));
                         return;
                     }
                 }
-                self.lines.push(Line { text: "icon <app> /home/user/file.png".into(), tone: Tone::Error, cwd: String::new() });
+                self.lines.push(Line { text: "icon add /home/user/file.png | icon list | icon <app> default|@name|/path | icon tag work star|@name".into(), tone: Tone::Error, cwd: String::new() });
                 return;
             }
             "locale" => {
@@ -472,7 +504,7 @@ impl TerminalApp {
                 }
                 if let Some(line) = self.edit_frame(&edit_input, &mut cx.ui.clipboard) {
                     let (sys, settings, reqs) = (&mut *cx.sys, &mut *cx.settings, &mut *cx.requests);
-                    self.run(&line, sys, settings, reqs);
+                    self.submit(&line, sys, settings, reqs, Some(&cx.ui.app_icons));
                 } else if tab {
                     self.complete_prompt(cx.sys);
                 }
@@ -872,12 +904,15 @@ mod tests {
             ("ui settings edit", Request::SettingsDesign(Edit)),
             ("ui settings reload", Request::SettingsDesign(Reload)),
             ("ui settings reset", Request::SettingsDesign(Reset)),
+            ("ui files edit", Request::AppDesign(AppKind::Files, Edit)),
+            ("ui files reload", Request::AppDesign(AppKind::Files, Reload)),
+            ("ui files reset", Request::AppDesign(AppKind::Files, Reset)),
         ] {
             term.run(cmd, &mut sys, &mut settings, &mut requests);
             assert_eq!(requests, [request], "{cmd}");
             requests.clear();
         }
-        for cmd in ["ui reset", "ui shell edit extra", "ui settings exec"] {
+        for cmd in ["ui reset", "ui shell edit extra", "ui settings exec", "ui files /tmp", "ui files edit extra", "ui ../files edit"] {
             term.run(cmd, &mut sys, &mut settings, &mut requests);
             assert!(requests.is_empty());
         }

@@ -15,6 +15,32 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Content identifier and immutable 96×60 BGRA image shared by preview clients.
+pub type Thumbnail = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
+
+/// Decode a small JPEG or PNG snapshot outside the UI event loop.
+pub fn decode_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
+    if bytes.len() > 1024*1024 { return None; }
+    let image = crate::gfx::bitmap::BitmapWallpaper::thumbnail(bytes)?;
+    Some((crate::gfx::bitmap::crc32(bytes) as usize, alloc::sync::Arc::new(image)))
+}
+
+/// A single in-flight decode. Dropping a ticket discards the result.
+pub trait ThumbnailTicket {
+    /// Return a ready preview or a permanent decode failure, without waiting.
+    fn poll(&mut self) -> core::task::Poll<Option<Thumbnail>>;
+}
+
+/// One bounded request. Busy workers never cause a synchronous retry on the UI thread.
+pub enum ThumbnailRequest {
+    /// No worker is currently available. Retry from an idle frame.
+    Busy,
+    /// The port took ownership of a bounded snapshot.
+    Pending(Box<dyn ThumbnailTicket>),
+    /// Finished, including a negative cache entry for an invalid or missing file.
+    Ready(Option<Thumbnail>),
+}
+
 /// Запись каталога для проводника.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirEntry {
@@ -199,10 +225,25 @@ pub trait SystemPort {
     }
     /// Текущий каталог shell'а (для приглашения).
     fn cwd(&self) -> String;
+    /// Monotonic RAM invalidation token. No file reads occur when unchanged.
+    fn fs_revision(&self) -> Option<u64> { None }
+    /// Stable RAM inode and content generation for a previously listed file.
+    fn file_stamp(&self, _path:&str) -> Option<(u64,u64)> { None }
+    /// Prepare a card for a visible file. Small or single-threaded ports
+    /// decode at most one card per idle tick.
+    fn thumbnail(&mut self, path:&str) -> ThumbnailRequest {
+        ThumbnailRequest::Ready(self.read_limited(path,1024*1024).as_deref().and_then(decode_thumbnail))
+    }
     /// Содержимое каталога.
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String>;
     /// Прочитать файл целиком.
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String>;
+    /// Read regular-file metadata and bytes for a read-modify-write operation.
+    /// Only a positively missing file is represented by `Ok(None)`. Ports that
+    /// cannot distinguish absence and failure conservatively return an error.
+    fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        self.read_limited(path,limit).map(Some).ok_or_else(|| String::from("Cannot read file"))
+    }
     /// Read a small resource by exact path, including private dotfiles.
     /// Volume ports check metadata before copying the bytes.
     fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
@@ -412,6 +453,11 @@ mod shell_port {
             String::from(self.env.cwd())
         }
 
+        fn fs_revision(&self) -> Option<u64> { Some(self.fs.revision()) }
+        fn file_stamp(&self,path:&str) -> Option<(u64,u64)> {
+            let meta=self.fs.stat_path_nofollow(path).ok()?;
+            Some((meta.inode.0,meta.generation))
+        }
         fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
             let listing = self.fs.list_path(path).map_err(|e| alloc::format!("{e:?}"))?;
             let mut v: Vec<DirEntry> = listing
@@ -430,6 +476,14 @@ mod shell_port {
 
         fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
             self.fs.read_file_path(path).map_err(|e| alloc::format!("{e:?}"))
+        }
+
+        fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+            match self.fs.stat_path_nofollow(path) {
+                Err(orbita_fs::FsError::NotFound) => Ok(None),
+                Ok(meta) if meta.is_file() && meta.size_bytes <= limit as u64 => self.read_file(path).map(Some),
+                _ => Err(String::from("Cannot safely update file")),
+            }
         }
 
         fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
@@ -479,7 +533,7 @@ mod shell_port {
         ] {
             fs.create_dir_all(d)?;
         }
-        for (path, content) in crate::shell::SHELL_RESOURCES {
+        for (path, content) in crate::shell::SHELL_RESOURCES.into_iter().chain(crate::shell::APP_RESOURCES.iter().copied()) {
             if let Some((dir,_)) = path.rsplit_once('/') { fs.create_dir_all(dir)?; }
             fs.create_file_path(path, content.as_bytes())?;
         }
@@ -572,7 +626,7 @@ impl SystemPort for NullSystem {
 #[test]
 fn shell_and_settings_templates_do_not_interrupt_demo_home_setup() {
     let mut sys=DemoSystem::boxed();
-    for (path, content) in crate::shell::SHELL_RESOURCES {
+    for (path, content) in crate::shell::SHELL_RESOURCES.into_iter().chain(crate::shell::APP_RESOURCES.iter().copied()) {
         assert_eq!(sys.read_file(path).unwrap(),content.as_bytes());
     }
     assert!(sys.read_file("/home/user/readme.md").unwrap().starts_with(b"# Orbita"));

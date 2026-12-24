@@ -13,7 +13,7 @@ pub(crate) enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    Open, Run, Wallpaper, Copy, Delete, Tag(Tag), Separator, NewDir, NewFile, Refresh, Terminal,
+    Open, Run, Wallpaper, InstallIcon, Copy, Delete, Tag(Tag), Separator, NewDir, NewFile, Refresh, Terminal,
 }
 
 impl Target {
@@ -35,16 +35,16 @@ impl Target {
             Self::File { path, .. } if super::image_path(path) => alloc::vec![Open, Wallpaper, Copy],
             Self::File { .. } => alloc::vec![Open, Copy],
         };
+        if self.path().is_some_and(|p| p.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("png")))
+            && matches!(self, Self::File {..}) {
+            actions.push(InstallIcon);
+        }
         actions.extend(super::tags::Tag::ALL.map(Tag));
         actions.extend([Separator, Delete]);
         actions
     }
 
-    pub(crate) fn items(&self, tags: &Tags) -> Vec<MenuItem> {
-        self.items_in(tags, orbita_abi::appearance::Language::Russian)
-    }
-
-    pub(super) fn items_in(&self, tags: &Tags, lang: orbita_abi::appearance::Language) -> Vec<MenuItem> {
+    pub(crate) fn items_in(&self, tags: &Tags, lang: orbita_abi::appearance::Language) -> Vec<MenuItem> {
         use Action::*;
         self.actions().iter().map(|a| match a {
             Open if matches!(self, Self::Directory(_)) => MenuItem::new(lang.text("Открыть папку", "Open folder"), Some(Icon::IFolder)).kbd("Enter"),
@@ -54,9 +54,10 @@ impl Target {
                 MenuItem::new(lang.text("Открыть","Open"),Some(Icon::IFile)).kbd("Enter"),
             Open => MenuItem::new(lang.text("Открыть в редакторе", "Open in Editor"), Some(Icon::ICode)).kbd("Enter"),
             Wallpaper => MenuItem::new(lang.text("Сделать фоном", "Set as wallpaper"), Some(Icon::IPalette)),
+            InstallIcon => MenuItem::new(lang.text("В коллекцию значков","Add to icon library"),Some(Icon::IPlus)),
             Run => MenuItem::new(lang.text("Запустить скрипт", "Run script"), Some(Icon::ITerminal)),
             Copy => MenuItem::new(lang.text("Копировать путь", "Copy path"), Some(Icon::ICopy)),
-            Tag(tag) => MenuItem::new(tag.title(lang), Some(tags.icon(*tag)))
+            Tag(tag) => MenuItem::new(tag.title(lang), Some(tags.icon(*tag))).image(tags.custom(*tag))
                 .checked(self.path().is_some_and(|path| tags.has(*tag, path))),
             Delete => MenuItem::new(lang.text("Удалить", "Delete"), Some(Icon::ITrash)).kbd("Del").danger(),
             Separator => MenuItem::sep(),

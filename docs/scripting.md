@@ -281,6 +281,9 @@ done
 | `dock 48`, `dock zoom`, `dock always` | Размер значков 32…64, увеличение при наведении `zoom` или `fixed`, скрытие `auto` или `always` |
 | `icons default`, `icons accent`, `icons custom` | Встроенный, акцентный или пользовательский набор |
 | `icon editor /home/user/icon.png` | Загрузить значок приложения PNG до 256×256 и 256 КиБ |
+| `icon add /home/user/Alpine.png`, `icon list` | Установить PNG в коллекцию и вывести доступные имена |
+| `icon calculator @Alpine`, `icon calculator default` | Применить копию значка из коллекции или вернуть значок приложения по умолчанию |
+| `icon tag work @Alpine`, `icon tag work star` | Выбрать картинку или встроенную звезду для тега «Рабочие». [Справочник имён](explorer.md) |
 | `dnd on`, `dnd off` | Включить и выключить режим «Не беспокоить» |
 | `alerts browser off` | Отключить оповещения от приложения. Поддержаны `files`, `terminal`, `editor`, `browser`, `video` и переключатели `on`, `off` |
 | `open browser`, `open video`, `open packages` | Открыть окно, необязательный аргумент задаёт адрес или путь к файлу |
@@ -289,6 +292,7 @@ done
 | `ui edit`, `ui reload` | Правка и повторная загрузка ресурсов запущенного приложения, которое поддерживает смену дизайна |
 | `ui shell edit`, `ui shell reload`, `ui shell reset` | Открыть HTML и CSS оболочки, применить черновики или вернуть штатное оформление |
 | `ui settings edit`, `ui settings reload`, `ui settings reset` | Те же операции с отдельным [оформлением Настроек](ui-customization.md) |
+| `ui files edit`, `ui files reload`, `ui files reset` | Изменить разметку и стили Проводника, применить или вернуть встроенную версию |
 | `locale import /home/user/Downloads/my.orblang` | Проверить пакет, установить под тегом из заголовка и включить. Уже существующий файл не перезаписывается |
 | `locale help`, `layout help` | [Отдельные каталоги перевода и раскладки](localization-packs.md) |
 | `panel bottom` / `panel dock` | Нижняя полоса или верхняя панель с доком |

@@ -39,7 +39,7 @@ impl Metrics {
             "dock" => line + 136.,
             "pointer" => line * 2. + 8.,
             "sounds" => 72.,
-            "icons" => line + 2. * self.touch + 38.,
+            "icons" => line + 3. * self.touch + 48.,
             "interface" => {
                 if self.stacked {
                     self.touch * 2. + 10.
@@ -362,7 +362,29 @@ impl SettingsApp {
                     if let Some(index) = cx.ui.select(id2(key, 1), menu, &names, self.icon_app) {
                         self.icon_app = index;
                     }
-                    let input = Rect::new(first.x, first.bottom() + 10., first.w - 112., m.touch);
+                    let app=AppKind::ALL[self.icon_app];
+                    let library=Rect::new(first.x,first.bottom()+10.,first.w,m.touch);
+                    let current=cx.ui.app_icons.installed(app).map(alloc::string::String::from);
+                    let default=lang.text("Стандартный значок","Default icon");
+                    let label=match current.as_deref() {
+                        None=>default,
+                        Some("")=>lang.text("Свой значок","Custom icon"),
+                        Some(name)=>name,
+                    };
+                    if let Some(row)=cx.ui.select_generated(id2(key,4), library, label, false, |ui| {
+                        self.icon_choices=ui.app_icons.names();
+                        core::iter::once(MenuItem::new(default, Some(app.glyph())).checked(current.is_none()))
+                            .chain(self.icon_choices.iter().map(|name| MenuItem::new(name,Some(Icon::IImage))
+                                .image(Some(name)).checked(current.as_ref()==Some(name))))
+                            .collect()
+                    }) {
+                        if row==0 {
+                            cx.requests.push(Request::Icon(app,"default".into()));
+                        } else if let Some(name)=self.icon_choices.get(row-1) {
+                            cx.requests.push(Request::Icon(app,format!("@{name}")));
+                        }
+                    }
+                    let input = Rect::new(first.x, library.bottom() + 10., first.w - 112., m.touch);
                     let set = Rect::new(input.right() + 8., input.y, 104., input.h);
                     let submitted = cx
                         .ui
@@ -379,17 +401,14 @@ impl SettingsApp {
                         .button(
                             id2(key, 3),
                             set,
-                            lang.text("Применить", "Apply"),
+                            lang.text("Добавить", "Add icon"),
                             ButtonKind::Primary,
                             ButtonSize::Md,
                             None,
                         )
                         .clicked;
                     if submitted || install {
-                        cx.requests.push(Request::Icon(
-                            AppKind::ALL[self.icon_app],
-                            self.icon_path.text.trim().into(),
-                        ));
+                        cx.requests.push(Request::InstallIcon(self.icon_path.text.trim().into()));
                     }
                 }
                 "interface" => {
@@ -648,7 +667,7 @@ impl SettingsApp {
                                 rect,
                                 &label,
                                 false,
-                                || {
+                                |_| {
                                     (0..48)
                                         .map(|j| {
                                             let mins = j * 30;

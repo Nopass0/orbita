@@ -1,8 +1,10 @@
 //! Work on visible rows first. A failed decode is also a cache entry so a
 //! damaged file cannot trigger another read every frame.
 
-use super::{AppCx, ExplorerApp, Thumb, join_path, thumbnail};
+use super::{AppCx, ExplorerApp, Thumb, join_path};
 use crate::geom::Rect;
+use crate::system::{SystemPort, ThumbnailRequest, ThumbnailTicket};
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use core::ops::Range;
 
@@ -11,11 +13,55 @@ const MAX_CARDS: usize = 32;
 const MAX_FILE: u64 = 1024 * 1024;
 
 #[derive(Default)]
-pub(super) struct Previews(BTreeMap<usize, Option<Thumb>>);
+pub(crate) struct Previews {
+    cards: BTreeMap<usize, Option<Thumb>>,
+    ticket: Option<(usize, Box<dyn ThumbnailTicket>)>,
+}
 
 impl Previews {
-    pub(super) fn get(&self, index: usize) -> Option<&Thumb> {
-        self.0.get(&index)?.as_ref()
+    pub(super) fn reorder(&mut self, dest: &[usize]) {
+        self.ticket = self
+            .ticket
+            .take()
+            .and_then(|(index, ticket)| Some((*dest.get(index)?, ticket)));
+        self.cards = core::mem::take(&mut self.cards)
+            .into_iter()
+            .filter_map(|(old, thumb)| dest.get(old).map(|&new| (new, thumb)))
+            .collect();
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<&Thumb> {
+        self.cards.get(&index)?.as_ref()
+    }
+
+    pub(crate) fn needs(&self, index: usize) -> bool {
+        self.cards.len() < MAX_CARDS && !self.cards.contains_key(&index)
+    }
+
+    pub(crate) fn awaiting(&mut self, ui: &mut crate::ui::Ui) -> bool {
+        if let Some((index, ticket)) = &mut self.ticket {
+            if let core::task::Poll::Ready(thumb) = ticket.poll() {
+                self.cards.insert(*index, thumb);
+                self.ticket = None;
+            } else {
+                ui.anims.mark_active();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn prepare(&mut self, sys: &mut dyn SystemPort, index: usize, path: &str) {
+        if self.ticket.is_some() || !self.needs(index) {
+            return;
+        }
+        match sys.thumbnail(path) {
+            ThumbnailRequest::Busy => {}
+            ThumbnailRequest::Ready(result) => {
+                self.cards.insert(index, result);
+            }
+            ThumbnailRequest::Pending(ticket) => self.ticket = Some((index, ticket)),
+        }
     }
 }
 
@@ -44,16 +90,26 @@ impl ExplorerApp {
         let content = self.entries.len().div_ceil(columns) as f32 * pitch;
         let off = cx.ui.scroll(id, area, content, &mut self.scroll);
         let cells = visible(self.entries.len(), columns, pitch, area.h, off);
-        let cache = &mut self.thumbnails.0;
-        let wanted = self.selected.filter(|i| cells.contains(i)).into_iter().chain(cells.clone()).find(|i| {
-            let e = &self.entries[*i];
-            !e.is_dir
-                && e.size <= MAX_FILE
-                && !cache.contains_key(i)
-                && e.name.rsplit_once('.').is_some_and(|(_, ext)| {
-                    ["png", "jpg", "jpeg"].iter().any(|suffix| ext.eq_ignore_ascii_case(suffix))
-                })
-        });
+        if self.thumbnails.awaiting(cx.ui) {
+            return (off, cells);
+        }
+        let cache = &mut self.thumbnails.cards;
+        let wanted = self
+            .selected
+            .filter(|i| cells.contains(i))
+            .into_iter()
+            .chain(cells.clone())
+            .find(|i| {
+                let e = &self.entries[*i];
+                !e.is_dir
+                    && e.size <= MAX_FILE
+                    && !cache.contains_key(i)
+                    && e.name.rsplit_once('.').is_some_and(|(_, ext)| {
+                        ["png", "jpg", "jpeg"]
+                            .iter()
+                            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+                    })
+            });
         if let Some(index) = wanted {
             // A viewport bigger than the cache must converge. Do not cycle
             // through visible cards while the user is idle.
@@ -75,7 +131,7 @@ impl ExplorerApp {
                 && cx.ui.popup.is_none()
             {
                 let path = join_path(&self.path, &self.entries[index].name);
-                cache.insert(index, thumbnail(cx.sys, &path));
+                self.thumbnails.prepare(cx.sys, index, &path);
             }
         }
         (off, cells)
@@ -85,6 +141,30 @@ impl ExplorerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_card_follows_its_original_file_across_sort() {
+        struct Ticket(usize);
+        impl ThumbnailTicket for Ticket {
+            fn poll(&mut self) -> core::task::Poll<Option<Thumb>> {
+                self.0 += 1;
+                if self.0 == 1 {
+                    return core::task::Poll::Pending;
+                }
+                core::task::Poll::Ready(crate::system::decode_thumbnail(include_bytes!(
+                    "../../../../../assets/wallpapers/previews/alpine.png"
+                )))
+            }
+        }
+        let mut previews = Previews::default();
+        previews.ticket = Some((0, Box::new(Ticket(0))));
+        let mut ui = crate::ui::Ui::new();
+        assert!(previews.awaiting(&mut ui));
+        previews.reorder(&[2, 0, 1]);
+        assert!(!previews.awaiting(&mut ui));
+        assert!(previews.get(2).is_some());
+        assert!(previews.needs(0));
+    }
 
     #[test]
     fn a_partial_row_includes_only_its_real_cells() {

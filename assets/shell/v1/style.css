@@ -14,7 +14,7 @@
   --launcher-columns: 6;
   --launcher-icon: 66px;
   --launcher-radius: 32px;
-  --launcher-opacity: 91%;
+  --launcher-opacity: 96%;
 
   --phone-columns: 4;
   --phone-icon: 88px;
@@ -24,4 +24,9 @@
   --center-radius: 28px;
   --center-opacity: 92%;
   --toast-width: 364px;
+
+  --desktop-icon: 56px;
+  --desktop-gap: 8px;
+  --desktop-side: left;
+  --desktop-files: all;
 }

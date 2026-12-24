@@ -4,7 +4,7 @@
 //! and the guest's temporary `/apps` staging. Callers must supply a trusted
 //! system volume and validate an ORBEXEC image before executing it.
 
-use super::{BLOCK_PAYLOAD, INODE_KIND_FILE, Inode, OrbitaDiskFs, SECTOR, SectorDevice, bit_set, set_bit};
+use super::{BLOCK_PAYLOAD, INODE_KIND_FILE, Inode, OrbitaDiskFs, SECTOR, SectorDevice};
 use alloc::{format, string::String, vec::Vec};
 
 /// Managed directory on the persistent system volume, not a package search path.
@@ -140,24 +140,11 @@ impl<'a, D: SectorDevice> ManualPackageStore<'a, D> {
             return Err(Error::InvalidLength);
         }
         let chain = self.fs.read_exact_chain(self.device, previous).ok_or(Error::InvalidRecord)?;
-        self.fs.inodes[slot] = Inode::empty();
-        if !self.fs.flush_inode(self.device, slot) {
-            self.fs.inodes[slot] = previous;
-            return Err(Error::Storage);
+        match self.fs.unlink_checked(self.device, slot, &chain) {
+            None => Err(Error::Storage),
+            Some(true) => Ok(Removal::Removed),
+            Some(false) => Ok(Removal::RemovedReclaimDeferred),
         }
-        self.fs.free_blocks(&chain);
-        if self.fs.flush_bitmap(self.device) {
-            return Ok(Removal::Removed);
-        }
-        // An unsuccessful metadata flush may have written only a prefix.
-        // Do not reuse any of these sectors in this mounted instance.
-        for block in chain {
-            if bit_set(&self.fs.bitmap, block as usize) {
-                set_bit(&mut self.fs.bitmap, block as usize, false);
-                self.fs.free_count -= 1;
-            }
-        }
-        Ok(Removal::RemovedReclaimDeferred)
     }
 
     /// Read the exact stored bytes, validating file kind, length and chain.
@@ -341,7 +328,7 @@ mod tests {
         let before = store.fs.free_bytes();
         store.begin_install(name, vec![1; 2048]).unwrap();
         assert_eq!(store.poll_install(2), Ok(Progress::Writing(33)));
-        store.device.fail_write = Some(store.fs.pending_install.as_ref().unwrap().chain[1]);
+        store.device.fail_write = Some(store.fs.pending_install.as_ref().unwrap().edit.chain[1]);
         assert_eq!(store.poll_install(1), Err(Error::Storage));
         assert_eq!(store.fs.free_bytes(), before);
         assert_eq!(store.load(name).unwrap().unwrap(), b"old");

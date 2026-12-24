@@ -318,6 +318,8 @@ pub struct MenuItem {
     pub label: String,
     /// Иконка слева.
     pub icon: Option<Icon>,
+    /// Optional name in the user's installed icon library.
+    pub image: Option<String>,
     /// Горячая клавиша справа (моноширинно).
     pub kbd: Option<&'static str>,
     /// Деструктивное действие (красный).
@@ -336,12 +338,19 @@ impl MenuItem {
         MenuItem {
             label: String::from(label),
             icon,
+            image: None,
             kbd: None,
             danger: false,
             disabled: false,
             checked: false,
             separator: false,
         }
+    }
+
+    /// Prefer a named icon, retaining the vector fallback if unavailable.
+    pub fn image(mut self, name: Option<&str>) -> MenuItem {
+        self.image=name.map(String::from);
+        self
     }
 
     /// Разделитель.
@@ -434,6 +443,7 @@ pub struct Ui {
     /// Указатель (логические px); далеко за экраном, если мыши нет.
     pub mouse: Vec2,
     pub(crate) locale: crate::shell::locale::Locale,
+    pub(crate) views: crate::shell::skin_views::Views,
     pub(crate) settings_design: crate::apps::settings::Design,
     pub(crate) app_icons: crate::apps::icon_pack::Icons,
     /// Single-pointer touch behavior for a tablet-backed phone session.
@@ -491,6 +501,7 @@ impl Ui {
             mouse: Vec2::new(-1e6, -1e6),
             locale: Default::default(),
             app_icons: Default::default(),
+            views: Default::default(),
             settings_design: Default::default(),
             touch:false, touch_scroll:None, scroll_grab:None,
             prev_buttons: MouseButtons(0),
@@ -1216,7 +1227,7 @@ impl Ui {
     /// Возвращает: `Some(i)` — в этом кадре выбран вариант `i`.
     pub fn select(&mut self, id: Id, r: Rect, options: &[&str], selected: usize) -> Option<usize> {
         let label = options.get(selected).copied().unwrap_or("");
-        self.select_generated(id, r, label, false, || {
+        self.select_generated(id, r, label, false, |_| {
             options.iter().enumerate().map(|(i, o)| MenuItem::new(o, None).checked(i == selected)).collect()
         })
     }
@@ -1224,7 +1235,7 @@ impl Ui {
     /// Materialize an expensive menu only when it is explicitly opened.
     pub(crate) fn select_generated(
         &mut self, id: Id, r: Rect, label: &str, open_requested: bool,
-        build: impl FnOnce() -> Vec<MenuItem>,
+        build: impl FnOnce(&Ui) -> Vec<MenuItem>,
     ) -> Option<usize> {
         let resp = self.interact(id, r);
         let open = self.popup_open_for(id);
@@ -1234,7 +1245,7 @@ impl Ui {
         self.p.text_in(Rect::new(r.x + 12.0, r.y, r.w - 40.0, r.h), &text::BODY_MD, label, t.ink, 0.0);
         self.icon(Icon::IChevD, Rect::new(r.right() - 28.0, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
         if resp.clicked || open_requested {
-            let items = build();
+            let items = build(self);
             if !items.is_empty() {
                 self.open_keyboard_popup(id, Vec2::new(r.x, r.bottom() + 6.0), r.w, items);
             }
@@ -1282,6 +1293,9 @@ impl Ui {
         if item.checked {
             self.icon(Icon::ICheck, Rect::new(x, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), t.accent_text);
             x += 28.0;
+        } else if item.image.as_deref().is_some_and(|name|
+            crate::apps::icon_pack::library::draw(self,name,Rect::new(x, r.center().y-10.,20.,20.))) {
+            x += 30.;
         } else if let Some(i) = item.icon {
             self.icon(i, Rect::new(x, r.y + (r.h - 18.0) * 0.5, 18.0, 18.0), ic);
             x += 30.0;
@@ -1741,7 +1755,7 @@ mod tests {
         let owner = id("large-picker");
         let rect = Rect::new(12., 8., 160., 36.);
         ui.begin(&frame_input(mouse, 0, 1.));
-        ui.select_generated(owner, rect, "", true, || {
+        ui.select_generated(owner, rect, "", true, |_| {
             let mut items: Vec<_> = (0..420).map(|_| MenuItem::new("Region", None)).collect();
             items[419].disabled = true;
             items[408] = MenuItem::sep();
@@ -1756,7 +1770,7 @@ mod tests {
             input.keys.push(KeyEvent {key,down:true,mods:Modifiers::default()});
             ui.begin(&input);
             ui.route_popup_keyboard();
-            ui.select_generated(owner, rect, "", false, || panic!("rebuilt closed picker"));
+            ui.select_generated(owner, rect, "", false, |_| panic!("rebuilt closed picker"));
             ui.draw_popup();
             assert_eq!(ui.popup_keyboard_row,Some(expected));
             assert_eq!(ui.popup.as_ref().unwrap().items.as_ptr(), allocation);

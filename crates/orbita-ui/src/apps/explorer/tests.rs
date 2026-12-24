@@ -46,6 +46,9 @@ mod frames {
             if image_path(path) { self.image_reads.set(self.image_reads.get() + 1); }
             self.inner.read_file(path)
         }
+        fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+            self.inner.read_optional(path, limit)
+        }
         fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> { self.inner.write_file(path, data) }
         fn remove(&mut self, path: &str) -> Result<(), String> { self.inner.remove(path) }
         fn mkdir(&mut self, path: &str) -> Result<(), String> { self.inner.mkdir(path) }
@@ -103,8 +106,28 @@ mod frames {
                 ui: &mut self.ui, sys: self.sys.as_mut(), settings: &mut Settings::default(),
                 stats: &Stats::default(), requests: &mut requests, focused, wid: 1,
             };
-            self.app.title_bar(&mut cx, Rect::new(180.0, 12.0, 460.0, 38.0));
+            let toolbar_width = cx.ui.views.files.bar;
+            self.app.title_bar(&mut cx, Rect::new(180.0, 12.0, toolbar_width, 38.0));
             self.app.ui(&mut cx, Rect::new(25.0, 60.0, 860.0, 512.0));
+            self.ui.end();
+            requests
+        }
+
+        fn phone(&mut self, x:f32,y:f32,down:bool,elapsed:f64) -> Vec<Request> {
+            self.ui.touch = true;
+            self.ui.begin(&FrameInput {
+                width:360,height:800,scale:1.,time:self.ui.now+elapsed,
+                mouse:Some(Vec2::new(x,y)),buttons:crate::MouseButtons(if down {1} else {0}),
+                ..Default::default()
+            });
+            self.ui.layer(1,self.ui.screen());
+            let mut requests=Vec::new();
+            let mut cx=AppCx{
+                ui:&mut self.ui,sys:self.sys.as_mut(),settings:&mut Settings::default(),
+                stats:&Stats::default(),requests:&mut requests,focused:true,wid:1,
+            };
+            self.app.title_bar(&mut cx,Rect::new(12.,54.,336.,42.));
+            self.app.ui(&mut cx,Rect::new(0.,100.,360.,650.));
             self.ui.end();
             requests
         }
@@ -112,6 +135,77 @@ mod frames {
         fn replace(&mut self, text: &str) -> Vec<Request> {
             self.frame(&[(Key::Char('l'), true)], "", true);
             self.frame(&[(Key::Enter, false)], text, true)
+        }
+    }
+
+    #[test]
+    fn phone_tap_opens_on_release_hold_opens_a_menu_and_pan_cancels_tap() {
+        let mut h=Harness::new();
+        let root=h.app.path.clone();
+        let first=join_path(&root,&h.app.entries[0].name);
+        h.phone(68.,169.,false,1.);
+        h.phone(68.,169.,true,0.1);
+        assert_eq!(h.app.path,root);
+        h.phone(68.,169.,false,0.1);
+        assert_eq!(h.app.path,first);
+        h.app.previous(false,h.sys.as_mut());
+        h.phone(68.,169.,true,0.8);
+        h.phone(68.,169.,true,0.52);
+        assert!(h.ui.popup.is_some());
+        h.phone(68.,169.,false,0.1);
+        assert_eq!(h.app.path,root);
+        assert_eq!(h.app.context.path(),Some(first.as_str()));
+        let mut h=Harness::new();
+        for i in 0..48 {h.sys.write_file(&format!("{root}/entry-{i}.txt"),b"").unwrap();}
+        h.app.reload(h.sys.as_mut());
+        h.phone(68.,169.,false,1.);
+        h.phone(68.,169.,true,0.1);
+        h.phone(68.,132.,true,0.08);
+        h.phone(68.,116.,false,0.08);
+        assert!(h.app.scroll>30.);
+        assert_eq!(h.app.path,root);
+        assert!(h.ui.popup.is_none());
+        assert!(h.app.selected.is_none());
+    }
+
+    #[test]
+    fn phone_places_button_uses_full_width_then_returns_to_files() {
+        let mut h=Harness::new();
+        h.phone(35.,72.,false,1.);
+        h.phone(35.,72.,true,0.1);
+        h.phone(35.,72.,false,0.1);
+        assert!(h.app.browsing);
+        h.phone(285.,153.,true,0.1);
+        h.phone(285.,153.,false,0.1);
+        assert!(!h.app.browsing);
+        assert_eq!(h.app.path,"/home/user");
+    }
+
+    #[test]
+    fn sorting_preserves_multiple_selection_anchor_and_thumbnail_without_io() {
+        let mut h=Harness::new();
+        let raw=include_bytes!("../../../../../assets/wallpapers/previews/alpine.png");
+        h.sys.write_file("/home/user/a.png",raw).unwrap();
+        h.app.reload(h.sys.as_mut());
+        h.frame(&[],"",true);
+        let photo=h.app.entries.iter().position(|e|e.name=="a.png").unwrap();
+        let document=h.app.entries.iter().position(|e|e.name=="файл.txt").unwrap();
+        assert!(h.app.thumbnails.get(photo).is_some());
+        h.app.pick(document,false,false);
+        h.app.pick(photo,true,false);
+        let calls=h.calls.get();
+        for order in [tools::Sort::Kind,tools::Sort::Size,tools::Sort::Name] {
+            for descending in [true,false] {
+                h.app.rearrange(order,descending);
+                let active=h.app.selected.unwrap();
+                assert_eq!(h.app.entries[active].name,"a.png");
+                assert_eq!(h.app.anchor,Some(active));
+                assert_eq!(h.app.picked.len(),2);
+                assert!(h.app.thumbnails.get(active).is_some());
+                h.frame(&[],"",true);
+                assert_eq!(h.calls.get(),calls);
+                assert_eq!(h.image_reads.get(),1);
+            }
         }
     }
 

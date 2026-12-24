@@ -117,7 +117,7 @@ impl Picker {
         let current = title(selected, lang, instant, fixed);
         if let Some(index) =
             cx.ui
-                .select_generated(cx.id("region"), control, &current, find.clicked, || {
+                .select_generated(cx.id("region"), control, &current, find.clicked, |_| {
                     self.build(lang, instant, selected, fixed)
                 })
         {
@@ -183,7 +183,7 @@ impl SettingsApp {
         let active = current.as_deref();
         if let Some(row) =
             cx.ui
-                .select_generated(key, choice, active.unwrap_or(builtin), false, || {
+                .select_generated(key, choice, active.unwrap_or(builtin), false, |_| {
                     self.language_choices = crate::shell::locale::available(sys);
                     core::iter::once(MenuItem::new(builtin, None).checked(active.is_none()))
                         .chain(self.language_choices.iter().map(|tag| {

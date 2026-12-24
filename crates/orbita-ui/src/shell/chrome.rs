@@ -76,14 +76,23 @@ pub fn desktop_icons(d: &mut Desktop) {
     use crate::apps::Request;
     use crate::system::parent_path;
     let menu = id("desktop-file");
-    let mut x = 18.;
+    let style=d.skin.style;
+    let size=style.desktop_icon;
+    let width=(size+36.).max(82.);
+    let height=size+42.;
+    let stride=width+style.desktop_gap;
+    let mut x = if style.desktop_right {screen.w-18.-width} else {18.};
     let mut y = TOPBAR_H + 16.0;
     let mut open: Option<(String, bool)> = None;
     let marquee_rect = d.marquee.map(|start| Rect::from_min_max(start, d.ui.mouse));
     for i in 0..d.icons.len() {
-        if y+98. > screen.h-80. { x+=100.; y=TOPBAR_H+16.; }
-        let r = Rect::new(x, y, 92.0, 98.0);
-        let rid = id2(id("dicon"), i as u64);
+        if y+height > screen.h-80. {
+            x+=if style.desktop_right {-stride} else {stride};
+            y=TOPBAR_H+16.;
+        }
+        if x<0. || x+width>screen.w {break;}
+        let r = Rect::new(x, y, width, height);
+        let rid = id2(id("dicon"), id(&d.icons[i].path));
         let resp = d.ui.interact(rid, r);
         if let Some(m) = marquee_rect {
             d.icons[i].selected = !m.intersect(&r).is_empty();
@@ -101,8 +110,8 @@ pub fn desktop_icons(d: &mut Desktop) {
             let target = Target::entry(icon.path.clone(), &crate::system::DirEntry {
                 name: icon.name.clone(), is_dir:icon.is_dir, size:0,
             });
-            d.file_tags = tags::Tags::decode(&d.sys.read_file(tags::FILE).unwrap_or_default());
-            d.ui.open_popup(menu, d.ui.mouse, 254., target.items(&d.file_tags));
+            d.file_tags = tags::Tags::load(&mut *d.sys);
+            d.ui.open_popup(menu, d.ui.mouse, 254., target.items_in(&d.file_tags,d.settings.language));
             d.file_menu = Some(target);
         }
         let sel = d.icons[i].selected;
@@ -116,12 +125,15 @@ pub fn desktop_icons(d: &mut Desktop) {
         } else if h > 0.01 {
             d.ui.p.rect(r, radius::XL, Paint::Solid(t.glass_fill_strong.percent(0.7).fade(h)));
         }
-        let icon_r = Rect::new(r.x + 18.0, r.y + 10.0, 56.0, 56.0);
-        if let Some((_,photo)) = d.photos.iter().find(|(p,_)| *p == d.icons[i].path) {
+        let icon_r = Rect::new(r.center().x-size*0.5, r.y + 10.0, size, size);
+        if let Some(photo) = d.desktop_files.previews.get(i) {
             d.ui.p.bitmap_card(icon_r,10.,t.surface_sunken,||Some(photo.clone()));
-        } else { d.ui.icon(d.icons[i].icon, icon_r, t.ink); }
-        let name = d.ui.p.ellipsize(&text::LABEL_13, &d.icons[i].name, 88.);
-        let nw = math::min(d.ui.p.measure(&text::LABEL_13, &name) + 14.0, 98.0);
+        } else {
+            let file=&d.icons[i];
+            crate::apps::icon_pack::documents::file(&mut d.ui,&file.name,file.is_dir,icon_r,t.ink);
+        }
+        let name = d.ui.p.ellipsize(&text::LABEL_13, &d.icons[i].name, width-4.);
+        let nw = math::min(d.ui.p.measure(&text::LABEL_13, &name) + 14.0, width+6.);
         let nr = Rect::new(r.center().x - nw * 0.5, icon_r.bottom() + 4.0, nw, 20.0);
         if s > 0.5 {
             d.ui.p.rect(nr, 6., Paint::Solid(t.accent));
@@ -129,7 +141,7 @@ pub fn desktop_icons(d: &mut Desktop) {
         } else {
             wallpaper_label(&mut d.ui, nr, &text::LABEL_13, &name);
         }
-        y += 104.0;
+        y += height+style.desktop_gap-2.;
     }
     if let Some(index) = d.ui.take_popup_result(menu) {
         if let Some(target) = d.file_menu.take() {
@@ -137,6 +149,7 @@ pub fn desktop_icons(d: &mut Desktop) {
                 let directory = matches!(target,Target::Directory(_));
                 match target.choice(index) {
                     Some(Action::Open) => open=Some((path.into(),directory)),
+                    Some(Action::InstallIcon) => d.requests.push(Request::InstallIcon(path.into())),
                     Some(Action::Wallpaper) => d.requests.push(Request::Wallpaper(path.into())),
                     Some(Action::Terminal) => { d.open(AppKind::Terminal,Some(path)); }
                     Some(Action::Copy) => { let _ = d.ui.clipboard.set_text(path); }
@@ -144,14 +157,18 @@ pub fn desktop_icons(d: &mut Desktop) {
                         d.requests.push(Request::RunInTerminal {cwd:parent_path(path),line});
                     }
                     Some(Action::Tag(tag)) => {
-                        if let Some(text) = core::mem::take(&mut d.file_tags).toggle_serialized(tag,path) {
+                        if let Some(text) = tags::Tags::load(&mut *d.sys).toggle_serialized(tag,path) {
                             if let Err(e) = d.sys.write_file(tags::FILE,text.as_bytes()) {
                                 d.notify(Notice::new("Метки",&e,Status::Danger));
+                            } else {
+                                d.requests.push(Request::RefreshTags);
                             }
+                        } else {
+                            d.notify(Notice::new("Метки","Проверьте файл меток и путь",Status::Danger));
                         }
                     }
                     Some(Action::Delete) => match d.sys.remove(path) {
-                        Ok(()) => d.icons.retain(|i| i.path != path),
+                        Ok(()) => d.desktop_files.refresh(&mut *d.sys,&mut d.icons,style.desktop_files),
                         Err(e) => d.notify(Notice::new("Удаление",&e,Status::Danger)),
                     },
                     _ => {}
@@ -162,12 +179,8 @@ pub fn desktop_icons(d: &mut Desktop) {
     if let Some((path, is_dir)) = open {
         if is_dir {
             d.open(AppKind::Files, Some(&path));
-        } else if explorer::wave_path(&path) {
-            d.requests.push(Request::Play(super::sound::Source::Files, Some(path)));
-        } else if explorer::image_path(&path) {
-            explorer::launch_image(d.sys.as_mut(),&path,&mut d.requests);
         } else {
-            d.open(AppKind::Editor, Some(&path));
+            explorer::open_document(&mut *d.sys,path,&mut d.requests);
         }
     }
 
@@ -193,13 +206,15 @@ pub fn desktop_icons(d: &mut Desktop) {
         }
     }
     if resp.right_clicked && !d.ui.popup_open_for(menu) {
+        let l=d.settings.language;
         let items = alloc::vec![
-            MenuItem::new("Открыть терминал", Some(Icon::ITerminal)).kbd("Ctrl Alt T"),
-            MenuItem::new("Открыть проводник", Some(Icon::IFolder)),
-            MenuItem::new("Новая папка", Some(Icon::IPlus)),
+            MenuItem::new(l.text("Открыть терминал","Open Terminal"), Some(Icon::ITerminal)).kbd("Ctrl Alt T"),
+            MenuItem::new(l.text("Папка рабочего стола","Desktop folder"), Some(Icon::IFolder)),
+            MenuItem::new(l.text("Новая папка","New folder"), Some(Icon::IPlus)),
             MenuItem::sep(),
-            MenuItem::new("Обои и оформление", Some(Icon::IPalette)),
-            MenuItem::new("Сменить тему", Some(Icon::IDisplay)),
+            MenuItem::new(l.text("Обои и оформление","Wallpaper and style"), Some(Icon::IPalette)),
+            MenuItem::new(l.text("Сменить тему","Switch theme"), Some(Icon::IDisplay)),
+            MenuItem::new(l.text("Изменить макет","Edit layout"), Some(Icon::IPencil)),
         ];
         let m = d.ui.mouse;
         d.ui.open_popup(bg, m, 240.0, items);
@@ -210,22 +225,21 @@ pub fn desktop_icons(d: &mut Desktop) {
                 d.open(AppKind::Terminal, None);
             }
             1 => {
-                d.open(AppKind::Files, None);
-            }
-            2 => {
-                let mut n = 1;
-                let path = loop {
-                    let p = format!("/home/user/Новая папка {n}");
-                    if d.sys.list_dir(&p).is_err() {
-                        break p;
-                    }
-                    n += 1;
-                };
-                match d.sys.mkdir(&path) {
-                    Ok(()) => d.notify(Notice::new("Папка создана", &path, Status::Success)),
-                    Err(e) => d.notify(Notice::new("Ошибка", &e, Status::Danger)),
+                let path=super::desktop_files::FOLDER;
+                if let Err(e)=d.sys.mkdir(path) {
+                    d.notify(Notice::new("Ошибка",&e,Status::Danger));
+                } else {
+                    d.open(AppKind::Files, Some(path));
                 }
             }
+            2 => {
+                let lang=d.settings.language;
+                match d.desktop_files.create_folder(&mut *d.sys,lang.text("Новая папка","New folder")) {
+                    Ok(path) => d.notify(Notice::new(lang.text("Папка создана","Folder created"), &path, Status::Success)),
+                    Err(e) => d.notify(Notice::new(lang.text("Ошибка","Error"), &e, Status::Danger)),
+                }
+            }
+            6 => d.requests.push(Request::ShellDesign(crate::apps::ShellDesign::Edit)),
             4 => {
                 d.open(AppKind::Settings, Some("appearance"));
             }

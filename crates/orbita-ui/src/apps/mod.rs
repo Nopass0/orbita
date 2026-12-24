@@ -28,6 +28,7 @@ pub(crate) mod icon_pack;
 pub mod calculator;
 pub mod editor;
 pub mod explorer;
+mod layout;
 pub mod monitor;
 pub mod native;
 pub mod settings;
@@ -264,10 +265,18 @@ pub enum Request {
     ShellDesign(ShellDesign),
     /// Edit, reload or reset the settings navigation and appearance resources.
     SettingsDesign(ShellDesign),
+    /// Edit the independent design resources for a registered built-in application.
+    AppDesign(AppKind, ShellDesign),
     /// A successful local text editor save, never a network download.
     Saved(String),
     /// Set one application icon using an explicit local file.
     Icon(AppKind, String),
+    /// Import a local PNG under its filename for application and tag menus.
+    InstallIcon(String),
+    /// Set the icon of a stable tag key from the stock set or the user's library.
+    TagIcon(String, String),
+    /// Invalidate cached tag sets in other file windows after a local update.
+    RefreshTags,
     /// Load a bounded PNG or JPEG from a literal user path.
     Wallpaper(String),
     /// Manage keyboard mappings for this desktop session.
@@ -415,11 +424,23 @@ impl App {
         }
     }
 
-    /// The terminal uses its own background hue. Opacity belongs to the shell.
+    /// A solid title bar and content surface. The optional second value
+    /// limits backdrop sampling to the navigation rail.
+    pub(crate) fn material(&self, ui: &Ui, width: f32) -> Option<(Color, f32, f32)> {
+        match self {
+            App::Files(_) => {
+                let d = ui.views.files;
+                Some((d.surface.color(ui.theme), d.side(width, ui.touch, false), d.opacity))
+            }
+            _ => None,
+        }
+    }
+
+    /// Base surface of the application, also used by the phone shell.
     pub fn tinted_bg(&self, ui: &Ui) -> Option<Color> {
         match self {
             App::Terminal(_) => Some(ui.theme.term_bg),
-            _ => None,
+            _ => self.material(ui, ui.screen().w).map(|s| s.0),
         }
     }
 
@@ -433,7 +454,7 @@ impl App {
     /// Ширина, которую приложение занимает в строке заголовка.
     pub fn title_bar_width(&self) -> f32 {
         match self {
-            App::Files(_) => 460.0,
+            App::Files(_) => 524.0,
             _ => 0.0,
         }
     }

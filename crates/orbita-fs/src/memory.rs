@@ -1,6 +1,5 @@
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::{
@@ -150,6 +149,9 @@ impl AccessRequest {
 /// This backend is intentionally simple: it provides a real mutable namespace
 /// and file contents without pretending to be a durable disk implementation.
 pub struct MemoryVolume {
+    // Distinguish RAM instances even when a fresh mount reuses the same VolumeId.
+    instance: usize,
+    revision: u64,
     volume: VolumeId,
     geometry: BlockDeviceGeometry,
     layout: FsLayout,
@@ -215,6 +217,12 @@ impl MemoryVolume {
                 free_space_root: 3,
                 features_crc: capabilities.features.len() as u32,
             },
+            instance: {
+                use core::sync::atomic::{AtomicUsize, Ordering};
+                static NEXT: AtomicUsize = AtomicUsize::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
+            revision: 0,
             next_inode: 2,
             next_handle: 1,
             nodes,
@@ -454,15 +462,8 @@ impl MemoryVolume {
         if !metadata.is_file() {
             return Err(FsError::IsDirectory);
         }
-        let mut data = vec![0; metadata.size_bytes as usize];
-        let file = OpenFileHandle {
-            handle: FileHandle(self.handle_for_inode(inode)),
-            inode,
-            metadata,
-            options: FileOpenOptions::read_only(),
-        };
-        let _ = self.read_file(file.handle, 0, &mut data)?;
-        Ok(data)
+        // Path reads require neither a persistent handle nor a preliminary zero fill.
+        Ok(self.regular_file_range(inode, 0, usize::MAX)?.to_vec())
     }
 
     /// List a directory by inode. Path-based callers must not pass the inode
@@ -1112,7 +1113,17 @@ impl MemoryVolume {
     }
 
     fn node_mut(&mut self, inode: InodeId) -> Result<&mut MemoryNode, FsError> {
-        self.nodes.get_mut(&inode).ok_or(FsError::NotFound)
+        let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
+        self.revision = self.revision.wrapping_add(1);
+        Ok(node)
+    }
+
+    /// A cheap invalidation token for this RAM instance. It changes on any
+    /// potential namespace or inode mutation, including descriptor writes.
+    pub fn revision(&self) -> u64 { self.revision }
+
+    pub(crate) fn mirror_stamp(&self) -> (usize, u64) {
+        (self.instance, self.revision)
     }
 
     fn handle_for_inode(&mut self, inode: InodeId) -> FsObjectHandle {
@@ -1146,6 +1157,7 @@ impl MemoryVolume {
 
     fn update_file_blocks(node: &mut MemoryNode, block_size: BlockSize) {
         if let MemoryNodeData::File(data) = &node.data {
+            node.metadata.generation = node.metadata.generation.wrapping_add(1);
             node.metadata.size_bytes = data.len() as u64;
             let bytes = data.len() as u64;
             node.metadata.blocks = if bytes == 0 {
@@ -1543,6 +1555,17 @@ impl FilesystemVolume for MemoryVolume {
         let moved_inode = self.lookup_child(old_parent_inode, old_name)?.ok_or(FsError::NotFound)?;
         if self.lookup_child(new_parent_inode, new_name)?.is_some() {
             return Err(FsError::AlreadyExists);
+        }
+        // Detaching first would make the entire source subtree disappear.
+        // Check before touching either parent, including a symlink destination.
+        if self.node(moved_inode)?.metadata.is_directory() {
+            let mut ancestor = Some(new_parent_inode);
+            let mut remaining = self.nodes.len();
+            while let Some(inode) = ancestor {
+                if inode == moved_inode { return Err(FsError::InvalidPath); }
+                remaining = remaining.checked_sub(1).ok_or(FsError::Corrupted)?;
+                ancestor = self.node(inode)?.parent;
+            }
         }
 
         {

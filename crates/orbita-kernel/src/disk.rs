@@ -86,87 +86,28 @@ fn generic_sync_path(path: &str) -> bool {
         && path != orbita_abi::keyboard_layout::preference::InstalledPreference::PATH
 }
 
-/// Recursively collects files under `path` on the persistent volume.
-pub(crate) fn collect_disk_files(
-    fs: &OrbitaDiskFs,
-    disk: &mut AhciSectorDisk,
-    path: &str,
-    out: &mut Vec<(String, Vec<u8>)>,
-) {
-    let Some(entries) = fs.list_dir(path) else { return };
-    let base = if path == "/" { String::new() } else { String::from(path) };
-    for name in entries {
-        let child = format!("{}/{}", base, name);
-        if !generic_sync_path(&child) { continue; }
-        if fs.is_dir(&child) {
-            collect_disk_files(fs, disk, &child, out);
-        } else if let Some(bytes) = fs.read_file(disk, &child) {
-            out.push((child.clone(), bytes));
-        }
-    }
-}
-
-/// Loads the whole persistent volume into the RAM volume so `ls`, `cat`
-/// etc. operate on the real on-disk state.
+/// Restore files and directories once. Only successful imports become
+/// eligible for deletion when the user edits the workspace.
 pub(crate) fn load_persistent_into_ram(
-    fs: &OrbitaDiskFs,
-    disk: &mut AhciSectorDisk,
-    ram: &mut MemoryVolume,
-) {
-    let mut files = Vec::new();
-    collect_disk_files(fs, disk, "/", &mut files);
-    for (path, bytes) in files {
-        // OrbitaDiskFs creates file parents on write; the RAM volume doesn't.
-        // Restore them in order before restoring each persisted file.
-        if let Some((parent, _)) = path.rsplit_once('/') {
-            if !parent.is_empty() && ram.create_dir_all(parent).is_err() {
-                continue;
-            }
-        }
-        let _ = ram.create_file_path(path.as_str(), &bytes);
-    }
-}
-
-/// Recursively collects files under a RAM-volume directory.
-pub(crate) fn collect_ram_files(
-    ram: &mut MemoryVolume,
-    path: &str,
-    out: &mut Vec<(String, Vec<u8>)>,
-) {
-    let Ok(listing) = ram.list_path(path) else { return };
-    let base = if path == "/" { String::new() } else { String::from(path) };
-    for entry in listing.entries {
-        let child = format!("{}/{}", base, entry.name);
-        if !generic_sync_path(&child) { continue; }
-        if let Ok(bytes) = ram.read_file_path(child.as_str()) {
-            out.push((child.clone(), bytes));
-        }
-        collect_ram_files(ram, &child, out);
-    }
-}
-
-/// Persists changed RAM files back to OrbitaFS. Returns the number of
-/// files written.
-pub(crate) fn sync_ram_to_disk(
     fs: &mut OrbitaDiskFs,
     disk: &mut AhciSectorDisk,
     ram: &mut MemoryVolume,
+) {
+    let report = fs.restore_mirror(disk, ram, SYNCED_TREES, generic_sync_path);
+    orbita_std::println!("Orbita OS: vfs restored {} entries, {} skipped", report.saved, report.failed);
+}
+
+/// Drain one batch for the text console or serial server.
+pub(crate) fn sync_ram_to_disk(
+    fs: &mut OrbitaDiskFs,
+    disk: &mut AhciSectorDisk,
+    ram: &MemoryVolume,
 ) -> usize {
-    let mut written = 0usize;
-    for tree in SYNCED_TREES {
-        let mut files = Vec::new();
-        collect_ram_files(ram, tree, &mut files);
-        for (path, bytes) in files {
-            let unchanged = fs
-                .read_file(disk, path.as_str())
-                .map(|old| old == bytes)
-                .unwrap_or(false);
-            if !unchanged && fs.write_file(disk, path.as_str(), &bytes) {
-                written += 1;
-            }
-        }
+    let result = fs.flush_mirror(disk, ram);
+    if result.failed > 0 {
+        orbita_std::println!("Orbita OS: vfs sync deferred {} entries",result.failed);
     }
-    written
+    result.saved + result.removed
 }
 
 /// Mounts (or formats on first boot) OrbitaFS on the persistent disk that

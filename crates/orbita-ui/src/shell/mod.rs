@@ -38,9 +38,12 @@ use crate::tokens::{self, AccentChoice, ThemeMode, motion, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
+mod desktop_files;
 pub mod timezone;
 mod dock;
 pub(crate) mod skin;
+pub(crate) mod skin_views;
+pub use skin_views::APP_RESOURCES;
 
 /// Read-only sources of the bundled shell design, installed in the system volume.
 pub const SHELL_RESOURCES: [(&str, &str); 4] = [
@@ -355,7 +358,7 @@ pub struct Desktop {
     pub center_open: bool,
     calendar: bool,
     last_cursor: CursorKind,
-    photos: Vec<(String,crate::apps::explorer::Thumb)>,
+    desktop_files: desktop_files::Directory,
     file_menu: Option<crate::apps::explorer::actions::Target>,
     file_tags: crate::apps::explorer::tags::Tags,
     /// Все уведомления (центр управления).
@@ -449,30 +452,16 @@ impl Desktop {
 
     /// Создаёт рабочий стол поверх порта системы.
     pub fn new(mut sys: Box<dyn SystemPort>) -> Desktop {
-        let mut icons = alloc::vec![
-            DesktopIcon { name: String::from("Проекты"), path: String::from("/home/user/Проекты"), icon: Icon::FiFolder, is_dir: true, selected: false },
-            DesktopIcon { name: String::from("Документы"), path: String::from("/home/user/Документы"), icon: Icon::FiFolder, is_dir: true, selected: false },
-            DesktopIcon { name: String::from("readme.md"), path: String::from("/home/user/readme.md"), icon: Icon::FiDoc, is_dir: false, selected: false },
-            DesktopIcon { name: String::from("hello.sh"), path: String::from("/home/user/hello.sh"), icon: Icon::FiCode, is_dir: false, selected: false },
-            DesktopIcon { name: String::from("Загрузки"), path: String::from("/home/user/Загрузки"), icon: Icon::FiFolder, is_dir: true, selected: false },
-        ];
-        let mut photos = Vec::new();
-        for e in sys.list_dir("/home/user").unwrap_or_default().into_iter()
-            .filter(|e| !e.is_dir && crate::apps::explorer::image_path(&e.name)).take(8) {
-            let path = crate::system::join_path("/home/user",&e.name);
-            if e.size <= 1024*1024 {
-                if let Some(thumb) = crate::apps::explorer::thumbnail(sys.as_mut(),&path) {
-                    photos.push((path.clone(),thumb));
-                }
-            }
-            icons.push(DesktopIcon {name:e.name,path,icon:Icon::FiImg,is_dir:false,selected:false});
-        }
         let mut ui = Ui::new();
         ui.app_icons.restore(sys.as_mut());
+        ui.views.restore(sys.as_mut());
         ui.locale.restore(sys.as_mut());
         ui.settings_design = skin::SETTINGS.load(sys.as_mut()).unwrap_or(ui.settings_design);
         let skin = skin::Skin::load(sys.as_mut());
         let dock = dock::Dock::from_skin(&skin.dock);
+        let mut desktop_files=desktop_files::Directory::default();
+        let mut icons=Vec::new();
+        desktop_files.refresh(sys.as_mut(),&mut icons,skin.style.desktop_files);
         Desktop {
             ui,
             sys,
@@ -493,7 +482,7 @@ impl Desktop {
             launcher: LauncherState { open: false, search: crate::ui::TextEdit::default(), selected: 0, navigated: false, scroll: 0., query: String::new() },
             center_open: false,
             calendar: false, last_cursor: CursorKind::Arrow,
-            photos, file_menu: None, file_tags: Default::default(),
+            desktop_files, file_menu: None, file_tags: Default::default(),
             notices: Vec::new(),
             toasts: Vec::new(),
             install: None, notice_scroll: 0., notice_drag: None, last_warmth:45, night_override: None,
@@ -852,6 +841,7 @@ impl Desktop {
         } else {
         // 2. Рабочий стол (иконки, рамка выделения, контекстное меню).
         self.ui.layer(1, screen);
+        self.desktop_files.tick(self.sys.as_mut(),&mut self.ui,&mut self.icons,self.skin.style.desktop_files);
         chrome::desktop_icons(self);
 
         // 3. Окна.
@@ -887,7 +877,7 @@ impl Desktop {
                     if let Some(Window { app: App::Terminal(term), .. }) =
                         self.windows.iter_mut().find(|w| w.id == id)
                     {
-                        term.run(&line, self.sys.as_mut(), &mut self.settings, &mut self.requests);
+                        term.submit(&line, self.sys.as_mut(), &mut self.settings, &mut self.requests, Some(&self.ui.app_icons));
                     }
                 }
                 Request::CloseSelf => {
@@ -896,14 +886,33 @@ impl Desktop {
                     }
                 }
                 Request::ShellDesign(action) => self.shell_design(action),
+                Request::AppDesign(kind, action) => self.app_design(kind, action),
                 Request::SettingsDesign(action) => self.settings_design(action),
                 Request::Saved(path) => self.reload_saved(&path),
                 Request::ViewDesign { edit } => self.design_action(edit),
+                Request::InstallIcon(path) => {
+                    let l=self.settings.language;
+                    match self.ui.app_icons.import(self.sys.as_mut(), &path) {
+                        Ok(name)=>self.notify(Notice::new(l.text("Добавлено в коллекцию","Added to library"),&name,Status::Success)),
+                        Err(e)=>self.notify(Notice::new(l.text("Значки","Icons"),&e,Status::Danger)),
+                    }
+                }
+                Request::TagIcon(key,icon) => {
+                    match crate::apps::explorer::tags::Tags::assign(self.sys.as_mut(), &self.ui, &key,&icon) {
+                        Ok(_)=>self.refresh_tags(),
+                        Err(e)=>self.notify(Notice::new("Значки",&e,Status::Danger)),
+                    }
+                }
+                Request::RefreshTags => self.refresh_tags(),
                 Request::Icon(kind, path) => {
                     match self.ui.app_icons.install(self.sys.as_mut(), kind, &path) {
                         Ok(()) => {
-                            self.settings.look.icon_style = 2;
-                            self.notify(Notice::new("Значок установлен", kind.title(), Status::Success));
+                            let l=self.settings.language;
+                            let message=if path=="default" {l.text("Значок сброшен","Icon restored")} else {
+                                self.settings.look.icon_style=2;
+                                l.text("Значок установлен","Icon installed")
+                            };
+                            self.notify(Notice::new(message, kind.title_in(l), Status::Success));
                         }
                         Err(error) => self.notify(Notice::new("Значки", &error, Status::Danger)),
                     }
@@ -992,6 +1001,12 @@ impl Desktop {
                 self.notify(Notice::new(title, current, Status::Success));
             }
             Err(error) => self.notify(Notice::new(title, &error, Status::Danger)),
+        }
+    }
+
+    fn refresh_tags(&mut self) {
+        for window in &mut self.windows {
+            if let App::Files(files)=&mut window.app {files.refresh_tags(self.sys.as_mut());}
         }
     }
 
@@ -1138,7 +1153,31 @@ impl Desktop {
         style.fill = background.with_alpha(skin.window_opacity);
         style.saturate = 1.04 + 0.12 * fa;
         let shadow = Shadow { color: shadow.color.fade(0.55 + 0.45 * fa), ..shadow };
-        if max_t < 0.999 {
+        if let Some((paper, sidebar, tint)) = self.windows[idx].app.material(&self.ui, r.w) {
+            if max_t < 0.999 {
+                self.ui.p.shadow(r, rad, shadow);
+            }
+            if sidebar > 0. {
+                // Avoid capturing the file grid and title bar in the blurred
+                // pass. Keep subpixel edges clipped by the window itself.
+                self.ui.push_clip(r, rad);
+                let (header, body) = r.split_top(WINDOW_BAR_H);
+                let (nav, content) = body.split_left(sidebar);
+                let mut rail = style;
+                rail.fill = t.surface_base.with_alpha(tint);
+                rail.border = Color::TRANSPARENT;
+                rail.highlight = Color::TRANSPARENT;
+                self.ui.p.glass(nav, 0., &rail, &[]);
+                self.ui.p.rect(header, 0., Paint::Solid(paper));
+                self.ui.p.rect(content, 0., Paint::Solid(paper));
+                self.ui.pop_clip();
+            } else {
+                self.ui.p.rect(r, rad, Paint::Solid(paper));
+            }
+            if max_t < 0.999 {
+                self.ui.p.stroke_rect(r, rad, 1., style.border);
+            }
+        } else if max_t < 0.999 {
             self.ui.p.glass(r, rad, &style, &[shadow]);
         } else {
             style.border = Color::TRANSPARENT;
@@ -1153,7 +1192,7 @@ impl Desktop {
         let kind = self.windows[idx].app.kind();
         let base = win_key(wid, 10);
         let gap = if skin.dots { 25. } else { 38. };
-        let ctrl_w = if max_t < 0.5 { gap * self.skin.window.len() as f32 + 10. } else { 0. };
+        let ctrl_w = gap * self.skin.window.len() as f32 + 10.;
         let start = if skin.left { bar.x + ctrl_w } else { bar.x };
         let cx = if skin.left { bar.right() - 8. } else { bar.right() - ctrl_w };
         let mut tx = start + 16.;
@@ -1171,7 +1210,7 @@ impl Desktop {
         self.ui.p.text_in(Rect::new(tx, bar.y, tw + 4., bar.h), &text::TITLE_SM, &title, title_color, 0.0);
 
         // Use the same action identities across layouts and window states.
-        if max_t < 0.5 {
+        {
             let x = if skin.left { bar.x + 10. } else { cx };
             if let Some(action) = window_controls::group(&mut self.ui, base, &self.skin.window,
                 Rect::new(x, bar.center().y - 15., gap, 30.), skin.dots, maximized) {
@@ -1184,10 +1223,13 @@ impl Desktop {
         }
 
         // Содержимое строки заголовка от приложения (адресная строка).
-        let extra_w = self.windows[idx].app.title_bar_width();
+        let extra_w = if kind == AppKind::Files { self.ui.views.files.bar } else { self.windows[idx].app.title_bar_width() };
         let extra = if extra_w > 0.0 {
             let x0 = tx + tw + 20.0;
-            let w = math::min(extra_w, cx - 12.0 - x0);
+            let w = if kind == AppKind::Files && self.ui.views.files.compact(body.w, self.ui.touch) {
+                // Leave the drag area intact. Files draws its compact row below the title.
+                0.
+            } else { math::min(extra_w, cx - 12.0 - x0) };
             Some(Rect::new(x0, bar.y + 6.0, math::max(0.0, w), bar.h - 12.0))
         } else {
             None

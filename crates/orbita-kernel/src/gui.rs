@@ -45,6 +45,7 @@ use orbita_process::ProcessEngine;
 use orbita_shell::{ShellEnvironment, ShellOutput, ShellRuntime};
 use orbita_std::println;
 mod raster;
+mod thumbnails;
 mod playback;
 use orbita_ui::gfx::soft::SoftRenderer;
 use orbita_ui::input::keyboard_pointer::KeyboardPointer;
@@ -56,7 +57,7 @@ use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
 use orbita_virgl::{GpuDevice, GpuRenderer, ResourceDesc};
 
-use crate::disk::{AhciSectorDisk, KEYBOARD_LAYOUT_PATH, sync_ram_to_disk};
+use crate::disk::{AhciSectorDisk, KEYBOARD_LAYOUT_PATH};
 use crate::hosts::KernelShellHost;
 use orbita_fs::diskfs::OrbitaDiskFs;
 
@@ -225,6 +226,17 @@ impl SystemPort for KernelPort {
         unsafe { String::from((*self.k.env).cwd()) }
     }
 
+    fn fs_revision(&self) -> Option<u64> { Some(unsafe { (*self.k.fs).revision() }) }
+
+    fn file_stamp(&self,path:&str) -> Option<(u64,u64)> {
+        let meta=unsafe { (*self.k.fs).stat_path_nofollow(path).ok()? };
+        Some((meta.inode.0,meta.generation))
+    }
+
+    fn thumbnail(&mut self, path:&str) -> orbita_ui::system::ThumbnailRequest {
+        thumbnails::schedule(|| self.read_limited(path,1024*1024))
+    }
+
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
         let fs = unsafe { &mut *self.k.fs };
         let listing = fs.list_path(path).map_err(|e| format!("{e:?}"))?;
@@ -240,6 +252,14 @@ impl SystemPort for KernelPort {
 
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
         unsafe { (*self.k.fs).read_file_path(path).map_err(|e| format!("{e:?}")) }
+    }
+
+    fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        match unsafe { &*self.k.fs }.stat_path_nofollow(path) {
+            Err(orbita_fs::FsError::NotFound) => Ok(None),
+            Ok(meta) if meta.is_file() && meta.size_bytes <= limit as u64 => self.read_file(path).map(Some),
+            _ => Err(String::from("Cannot safely update file")),
+        }
     }
 
     fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
@@ -332,7 +352,7 @@ impl SystemPort for KernelPort {
 /// папке лежит скрытый `.keep`. Существующие файлы не перезаписываются,
 /// поэтому изменения пользователя переживают перезагрузку.
 fn seed_home(fs: &mut MemoryVolume) {
-    for (path, content) in orbita_ui::shell::SHELL_RESOURCES {
+    for (path, content) in orbita_ui::shell::SHELL_RESOURCES.into_iter().chain(orbita_ui::shell::APP_RESOURCES.iter().copied()) {
         if let Some((folder, _)) = path.rsplit_once('/') {
             let _ = fs.create_dir_all(folder);
         }
@@ -340,13 +360,14 @@ fn seed_home(fs: &mut MemoryVolume) {
             let _ = fs.create_file_path(path, content.as_bytes());
         }
     }
+    // The system templates always follow the current image. The sample
+    // files belong to the user and must stay deleted after the first login.
+    const SEEDED:&str="/home/user/.orbita-home-v1";
+    if fs.stat_path_nofollow(SEEDED).is_ok() { return; }
+    let mut ready = true;
     for d in ["Проекты", "Документы", "Загрузки", "Изображения", "Рабочий стол"] {
         let dir = format!("/home/user/{d}");
-        let _ = fs.create_dir_all(&dir);
-        let keep = format!("{dir}/.keep");
-        if fs.read_file_path(&keep).is_err() {
-            let _ = fs.create_file_path(&keep, b"");
-        }
+        ready &= fs.create_dir_all(&dir).is_ok();
     }
     let files: [(&str, &[u8]); 4] = [
         ("/home/user/Alpine.png", include_bytes!("../../../assets/wallpapers/previews/alpine.png")),
@@ -363,10 +384,11 @@ for i in 1 2 3; do echo \"step $i\"; done
 ".as_bytes()),
     ];
     for (path, data) in files {
-        if fs.read_file_path(path).is_err() {
-            let _ = fs.create_file_path(path, data);
+        if fs.stat_path_nofollow(path).is_err() {
+            ready &= fs.create_file_path(path, data).is_ok();
         }
     }
+    if ready { let _ = fs.create_file_path(SEEDED,b"1"); }
 }
 
 // ------------------------------------------------------------------ RTC
@@ -937,6 +959,10 @@ pub(crate) fn run(
     let mut cpu_ms = 0.0f32;
     let mut gpu_ms = 0.0f32;
     let mut last_sync = now();
+    let mut next_writeback = last_sync + 0.50;
+    let mut changed = 0usize;
+    let mut deferred = 0usize;
+    let mut notified_deferred = false;
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
     let mut dhcp6_started = false;
@@ -1003,6 +1029,41 @@ pub(crate) fn run(
             &mut dhcp6_started,
             &mut dhcp6_logged,
         );
+
+        // AP rendering uses its own immutable scene. Only the event loop
+        // touches the RAM namespace and the mounted disk between input polls.
+        if !cfg!(feature = "live-usb") && now() >= next_writeback {
+            next_writeback = now() + 0.50;
+            // SAFETY: no shell, UI, or package store holds either borrow here.
+            if let Some((fs, disk, _)) = unsafe { (*k.disk).as_mut() } {
+                let report = fs.poll_mirror(disk, unsafe { &*k.fs }, 8);
+                changed += report.saved + report.removed;
+                deferred += report.failed;
+                if report.pending {
+                    next_writeback = 0.0;
+                } else {
+                    if changed != 0 {
+                        println!("Orbita OS: vfs sync wrote {changed} file(s) to disk");
+                    }
+                    if deferred != 0 {
+                        next_writeback = now() + 5.0;
+                        println!("Orbita OS: vfs sync deferred {deferred} entries");
+                        if !notified_deferred {
+                            use orbita_ui::shell::{Notice, Status};
+                            let lang = desktop.settings.language;
+                            desktop.notify(Notice::new(
+                                lang.text("Не все изменения сохранены", "Some changes could not be saved"),
+                                lang.text("Проверьте место на диске и длину имён. Повторю запись.", "Check free space and file names. Retrying."),
+                                Status::Danger,
+                            ));
+                        }
+                    }
+                    notified_deferred = deferred != 0;
+                    changed = 0;
+                    deferred = 0;
+                }
+            }
+        }
 
         // Окно QEMU сменило размер — подстраиваем разрешение (любой экран).
         if now() - last_display_check > 0.25 {
@@ -1232,7 +1293,7 @@ pub(crate) fn run(
             frames_in_window = 0;
             window_start = t2;
         }
-        // Изменённые файлы — на диск раз в 5 секунд.
+        // Сводка рендера и небольшие записи профиля раз в пять секунд.
         if t2 - last_sync > 5.0 {
             last_sync = t2;
             println!(
@@ -1293,10 +1354,6 @@ pub(crate) fn run(
                         } else {
                             println!("Orbita OS: keyboard choice save failed");
                         }
-                    }
-                    let n = sync_ram_to_disk(diskfs, disk, &mut *k.fs);
-                    if n > 0 {
-                        println!("Orbita OS: vfs sync wrote {n} file(s) to disk");
                     }
                 }
             }

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="paper" x2=".19" y2="1"><stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#ECF3FF"/></linearGradient>
+    <linearGradient id="fold" x2=".5" y2="1"><stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#A9BADD"/></linearGradient>
+  </defs>
+  <path d="M23 28Q23 17 35 17H74L105 46V109Q105 120 94 120H34Q23 120 23 109Z" fill="#081C40" opacity=".16"/>
+  <path d="M23 22Q23 11 35 11H74L105 40V105Q105 116 94 116H34Q23 116 23 105Z" fill="url(#paper)" stroke="#A9BADD" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M25 66V24Q25 13 36 13H70" stroke="#FFF" fill="none" opacity=".6" stroke-width="2"/>
+  <path d="M72 12L103 42V49H85Q72 49 72 36Z" fill="#132654" opacity=".19"/>
+  <path d="M73 11L105 41H84Q73 41 73 30Z" fill="url(#fold)"/>
+  <path d="M39 36H59M39 54H88M39 68H89M39 82H89M39 96H69" stroke="#4D76B0" stroke-width="5" stroke-linecap="round"/>
+</svg>

@@ -7,7 +7,7 @@ use orbita_abi::shell_actions as actions;
 
 pub(super) const HTML: &str = include_str!("../../../../assets/shell/v1/layout.html");
 pub(super) const CSS: &str = include_str!("../../../../assets/shell/v1/style.css");
-const DIR: &str = "/home/user/Interface";
+pub(super) const DIR: &str = "/home/user/Interface";
 const LAYOUT: &str = "/home/user/Interface/layout.html";
 const STYLE: &str = "/home/user/Interface/style.css";
 const APPLIED: &str = "/home/user/Interface/.active-v1";
@@ -19,13 +19,13 @@ type Parser<T> = fn(&str, &str) -> Result<T, String>;
 /// A document pair and a typed, bounded parser. Each component gets a
 /// separate last-known-good snapshot so broken edits remain recoverable.
 pub(super) struct Files<T> {
-    dir: &'static str,
-    layout: &'static str,
-    style: &'static str,
-    applied: &'static str,
+    pub(super) dir: &'static str,
+    pub(super) layout: &'static str,
+    pub(super) style: &'static str,
+    pub(super) applied: &'static str,
     pub(super) html: &'static str,
     pub(super) css: &'static str,
-    parse: Parser<T>,
+    pub(super) parse: Parser<T>,
 }
 
 const SHELL: Files<Skin> = Files {
@@ -59,6 +59,10 @@ pub(super) struct Style {
     pub window_opacity: f32,
     pub dots: bool,
     pub left: bool,
+    pub desktop_icon: f32,
+    pub desktop_gap: f32,
+    pub desktop_right: bool,
+    pub desktop_files: DesktopFiles,
     pub launcher_width: f32,
     pub launcher_columns: usize,
     pub launcher_icon: f32,
@@ -71,6 +75,14 @@ pub(super) struct Style {
     pub center_radius: f32,
     pub center_opacity: f32,
     pub toast_width: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum DesktopFiles {
+    #[default]
+    All,
+    Folder,
+    Hidden,
 }
 
 #[derive(Debug, PartialEq)]
@@ -102,7 +114,9 @@ impl Style {
             .and_then(|s| s.strip_prefix('{'))
             .and_then(|s| s.strip_suffix('}'))
             .ok_or("style.css — :root { … }")?;
-        let mut out = Self::default();
+        // v1 snapshots written before desktop file preferences stay usable.
+        let mut out = Self {desktop_icon:56.,desktop_gap:8.,..Self::default()};
+        let mut optional = 0usize;
         let mut seen = Vec::new();
         for declaration in body.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             let (key, raw) = declaration
@@ -122,6 +136,21 @@ impl Style {
             };
             let count = |lo, hi| number(raw, "", lo, hi).map(usize::from).ok_or_else(error);
             match key {
+                "--desktop-icon" => { out.desktop_icon=px(32,96)?; optional+=1; }
+                "--desktop-gap" => { out.desktop_gap=px(2,36)?; optional+=1; }
+                "--desktop-side" => {
+                    out.desktop_right=match raw {"left"=>false,"right"=>true,_=>return Err(error())};
+                    optional+=1;
+                }
+                "--desktop-files" => {
+                    out.desktop_files=match raw {
+                        "all"=>DesktopFiles::All,
+                        "folder"=>DesktopFiles::Folder,
+                        "hidden"=>DesktopFiles::Hidden,
+                        _=>return Err(error())
+                    };
+                    optional+=1;
+                }
                 "--dock-radius" => out.dock_radius = px(0, 48)?,
                 "--dock-gap" => out.dock_gap = px(2, 30)?,
                 "--dock-zoom" => out.dock_zoom = pc(0, 50)?,
@@ -158,7 +187,7 @@ impl Style {
                 _ => return Err(error()),
             }
         }
-        if seen.len() != 21 {
+        if seen.len() != 21 + optional {
             return Err("style.css — incomplete v1".into());
         }
         Ok(out)
@@ -301,7 +330,7 @@ impl<T> Files<T> {
         self.decode(&sys.read_limited(self.applied, 2 * LIMIT + 6)?)
     }
 
-    fn export(&self, sys: &mut dyn SystemPort) -> Result<(), String> {
+    pub(super) fn export(&self, sys: &mut dyn SystemPort) -> Result<(), String> {
         sys.mkdir(self.dir)?;
         let files = sys.list_dir(self.dir)?;
         for (path, content) in [(self.layout, self.html), (self.style, self.css)] {
@@ -315,7 +344,7 @@ impl<T> Files<T> {
         Ok(())
     }
 
-    fn apply(&self, sys: &mut dyn SystemPort, reset: bool) -> Result<T, String> {
+    pub(super) fn apply(&self, sys: &mut dyn SystemPort, reset: bool) -> Result<T, String> {
         if reset {
             let original = (self.parse)(self.html, self.css)?;
             sys.mkdir(self.dir)?;
@@ -365,6 +394,8 @@ impl Desktop {
             self.shell_design(ShellDesign::Reload);
         } else if path == SETTINGS.layout || path == SETTINGS.style {
             self.settings_design(ShellDesign::Reload);
+        } else {
+            self.reload_app_file(path);
         }
     }
 
@@ -402,7 +433,7 @@ impl Desktop {
         );
     }
 
-    fn report_design(&mut self, title: &str, action: ShellDesign, result: Result<(), String>) {
+    pub(super) fn report_design(&mut self, title: &str, action: ShellDesign, result: Result<(), String>) {
         let lang = self.settings.language;
         match result {
             Ok(()) if action != ShellDesign::Edit => self.notify(Notice::new(
@@ -424,6 +455,22 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::system::ShellPort;
+
+    #[test]
+    fn desktop_styles_are_additive_and_cannot_replace_required_properties(){
+        let legacy=CSS.lines().filter(|s|!s.contains("--desktop-")).collect::<alloc::vec::Vec<_>>().join("\n");
+        let stock=Style::parse(CSS).unwrap();
+        assert_eq!(Style::parse(&legacy).unwrap(),stock);
+        let custom=CSS.replace("desktop-icon: 56px","desktop-icon: 64px")
+            .replace("desktop-side: left","desktop-side: right")
+            .replace("desktop-files: all","desktop-files: folder");
+        let style=Style::parse(&custom).unwrap();
+        assert!(style.desktop_right);
+        assert_eq!(style.desktop_icon,64.);
+        assert_eq!(style.desktop_files,DesktopFiles::Folder);
+        assert!(Style::parse(&CSS.replace("--dock-gap: 14px;", "")).is_err());
+        assert!(Style::parse(&CSS.replace("desktop-icon: 56px","desktop-icon: 2px")).is_err());
+    }
 
     #[test]
     fn sdk_registry_and_installed_skin_match() {

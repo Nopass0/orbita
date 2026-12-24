@@ -26,7 +26,8 @@ pub enum PngError {
     Data,
 }
 
-/// Decoded opaque BGRA surface, bounded to 1920 × 1080 pixels.
+/// Decoded BGRA surface, bounded to 1920 × 1080 pixels. Wallpapers are
+/// opaque. Transparent icon pixels are stored with premultiplied alpha.
 #[derive(Debug)]
 pub struct BitmapWallpaper {
     width: usize,
@@ -45,7 +46,7 @@ impl BitmapWallpaper {
     /// Files up to 8 MiB, 1–1920 pixels wide, and 1–1080 high are accepted.
     /// Trailing bytes, corrupt chunks and extra inflated data are rejected.
     pub fn decode_png(png: &[u8]) -> Result<Self, PngError> {
-        Self::decode(png, false)
+        Self::decode(png, false, false)
     }
 
     /// Decode a bounded image for file listings and reduce it to a fixed card.
@@ -69,11 +70,18 @@ impl BitmapWallpaper {
             if width == 0 || height == 0 || rgb.len() != width * height * 3 { return None; }
             let pixels = rgb.chunks_exact(3).map(|p| u32::from_be_bytes([255,p[0],p[1],p[2]])).collect();
             Self {width,height,pixels}
-        } else { Self::decode(bytes, true).ok()? };
+        } else { Self::decode(bytes, true, false).ok()? };
         Some(source)
     }
 
-    fn decode(png: &[u8], allow_alpha: bool) -> Result<Self, PngError> {
+    /// Preserve PNG transparency for the desktop, user icons and file view.
+    /// Premultiplication precedes bilinear resampling, so fully transparent
+    /// edge pixels never introduce black or colored outlines.
+    pub(crate) fn icon(png: &[u8]) -> Option<Self> {
+        Self::decode(png, true, true).ok()
+    }
+
+    fn decode(png: &[u8], allow_alpha: bool, sprite: bool) -> Result<Self, PngError> {
         let mut channels = 3;
         if png.len() > MAX_PNG_BYTES {
             return Err(PngError::Limit);
@@ -174,6 +182,10 @@ impl BitmapWallpaper {
             pixels.extend(row.chunks_exact(channels).map(|rgb| {
                 if channels == 4 {
                     let a = u32::from(rgb[3]);
+                    if sprite {
+                        let premul = |v:u8| ((u32::from(v) * a + 127) / 255) as u8;
+                        return u32::from_be_bytes([rgb[3],premul(rgb[0]),premul(rgb[1]),premul(rgb[2])]);
+                    }
                     let blend = |v:u8| ((u32::from(v) * a + 40 * (255 - a)) / 255) as u8;
                     return u32::from_be_bytes([255,blend(rgb[0]),blend(rgb[1]),blend(rgb[2])]);
                 }
@@ -333,14 +345,8 @@ impl BitmapWallpaper {
                 let (left,right,wx)=(left as usize,right as usize,wx as u32);
                 let photo = interpolate(interpolate(a[left], a[right], wx), interpolate(b[left], b[right], wx), wy);
                 let destination = &mut target[row + px as usize];
-                *destination = if weight == 256 {
-                    photo
-                } else {
-                    // VirGL bakes into a transparent atlas. Keep the edge premultiplied.
-                    let dest_a = *destination >> 24;
-                    let a = dest_a + (((255 - dest_a) * weight + 128) >> 8);
-                    (a << 24) | (interpolate(*destination, photo, weight) & 0xffffff)
-                };
+                let source = if photo >> 24 == 255 { photo } else { over(photo, *destination) };
+                *destination = if weight == 256 { source } else { interpolate(*destination,source,weight) };
                 written = true;
             }
         }
@@ -417,14 +423,26 @@ fn sample_axis(p: usize, dest: usize, src: usize, scale: f32) -> (usize, usize, 
     (left, (left + 1).min(src - 1), ((c - left as f32) * 256.0) as u32)
 }
 
-/// Mixes three channels independently with an integer weight in 0..256.
+/// Mix premultiplied RGBA in pairs. Weights total 256 so each intermediate
+/// fits in its own 16-bit lane, including rounding.
+#[inline]
 fn interpolate(a: u32, b: u32, weight: u32) -> u32 {
-    // With weights totalling 256 each channel fits in its own 16-bit lane,
-    // including the rounding bias. Blend red and blue in one multiply-add.
-    let inv = 256 - weight;
-    let rb = (((a & 0xff00ff) * inv + (b & 0xff00ff) * weight + 0x800080) >> 8) & 0xff00ff;
-    let g = (((a & 0xff00) * inv + (b & 0xff00) * weight + 0x8000) >> 8) & 0xff00;
-    0xff00_0000 | rb | g
+    let pair = |x:u32, y:u32| {
+        (((x & 0xff00ff) * (256-weight) + (y & 0xff00ff)*weight + 0x800080) >> 8) & 0xff00ff
+    };
+    pair(a,b) | (pair(a>>8,b>>8)<<8)
+}
+
+/// Source-over, with either transparent atlas pixels or composed BGRA as
+/// the destination. Input channels never exceed their respective alpha.
+#[inline]
+fn over(source:u32, dest:u32) -> u32 {
+    let inv=255-(source>>24);
+    let lane=|v:u32| {
+        let t=(v & 0xff00ff)*inv + 0x800080;
+        ((t+((t>>8)&0xff00ff))>>8)&0xff00ff
+    };
+    source + (lane(dest) | (lane(dest>>8)<<8))
 }
 
 /// Selects the closest of the three preceding samples for PNG filter 4.
@@ -579,6 +597,40 @@ mod tests {
         chunk(&mut out, b"IDAT", &data[half..]);
         chunk(&mut out, b"IEND", &[]);
         out
+    }
+
+    #[test]
+    fn rgba_import_blends_scaled_edges_without_leaking_the_hidden_matte() {
+        let mut png=b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut png, b"IHDR", &[0,0,0,2,0,0,0,1,8,6,0,0,0]);
+        let bytes=miniz_oxide::deflate::compress_to_vec_zlib(&[0,255,0,0,0,0,255,0,255],4);
+        chunk(&mut png,b"IDAT",&bytes);
+        chunk(&mut png,b"IEND",&[]);
+        let icon=BitmapWallpaper::icon(&png).unwrap();
+        assert_eq!(icon.pixels,[0,0xff00ff00]);
+        assert!(BitmapWallpaper::decode_png(&png).is_err());
+        let mut panel=[0xff0000ff;3];
+        let mut atlas=[0u32;3];
+        for dest in [&mut panel,&mut atlas] {
+            assert!(icon.blit_sprite(dest,(3,1,3),[0,0,3,1],[0,0,3,1],0));
+        }
+        assert_eq!(panel,[0xff0000ff,0xff00807f,0xff00ff00]);
+        assert_eq!(atlas,[0,0x80008000,0xff00ff00]);
+        assert_eq!(over(atlas[1],0xff0000ff),panel[1]);
+        assert!(icon.blit_faded_preview(&mut panel,(3,1,3),[0,0,3,1],[1,0,2,1],0,0.5,None));
+        assert_eq!(panel,[0xff0000ff,0xff00a05f,0xff00ff00]);
+    }
+
+    #[test]
+    fn packed_source_over_agrees_with_scalar_reference_in_all_alpha_pairs() {
+        for a in 0..=255u32 {
+            let source=u32::from_be_bytes([a as u8,0,(a/2) as u8,a as u8]);
+            for b in 0..=255u32 {
+                let dest=u32::from_be_bytes([b as u8,b as u8,(b/3) as u8,0]);
+                let expected=source+u32::from_be_bytes(dest.to_be_bytes().map(|v|((u32::from(v)*(255-a)+127)/255) as u8));
+                assert_eq!(over(source,dest),expected);
+            }
+        }
     }
 
     #[test]

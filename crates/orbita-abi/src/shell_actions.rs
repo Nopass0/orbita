@@ -98,6 +98,31 @@ pub const DESKTOP_OPTIONS: [&str; 7] = [
 /// Groups of display preferences. The actual output information is mandatory.
 pub const DISPLAY_OPTIONS: [&str; 4] = ["monitor", "frequency", "night-light", "scale"];
 
+/// Destinations available in Files. They never accept file paths.
+pub const FILES_PLACES: [&str; 6] = [
+    "home", "projects", "downloads", "pictures", "documents", "root",
+];
+
+/// Stable identifiers for the tags in the Files sidebar.
+pub const FILES_TAGS: [&str; 8] = [
+    "work", "archive", "favorite", "urgent", "personal", "design", "code", "media",
+];
+
+/// Sections of the Files navigation sidebar.
+pub const FILES_NAV: [&str; 3] = [
+    "places", "tags", "storage",
+];
+
+/// Commands available in the Files toolbar.
+pub const FILES_TOOLS: [&str; 8] = [
+    "back", "forward", "location", "search", "grid", "list", "parent", "sort",
+];
+
+/// Commands for the compact Files toolbar and phone.
+pub const FILES_PHONE: [&str; 5] = [
+    "places", "back", "location", "search", "options",
+];
+
 /// Whether `name` is a valid binding for `slot`.
 ///
 /// ```
@@ -116,6 +141,11 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "appearance" => &APPEARANCE,
         "desktop-options" => &DESKTOP_OPTIONS,
         "display-options" => &DISPLAY_OPTIONS,
+        "files-places" => &FILES_PLACES,
+        "files-tags" => &FILES_TAGS,
+        "files-nav" => &FILES_NAV,
+        "files-tools" => &FILES_TOOLS,
+        "files-phone" => &FILES_PHONE,
         _ => return false,
     };
     actions.contains(&name)

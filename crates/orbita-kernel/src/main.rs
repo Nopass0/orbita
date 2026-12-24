@@ -1260,26 +1260,22 @@ fn kernel_main(
                             Some(RedrawScope::Chrome) => RedrawScope::Chrome,
                             _ => RedrawScope::Full,
                         });
-                        // Live config sync: if the user rewrote
-                        // /etc/orbita.conf in the shell, persist it to the
-                        // real disk and re-apply the settings now.
+                        // One writer per path. Reapply the live configuration
+                        // only after the disk contains the requested bytes.
                         if let Some((diskfs, disk, persisted)) = persistent_fs.as_mut() {
-                            if let Ok(bytes) = shell_fs.read_file_path("/etc/orbita.conf") {
-                                let text = String::from_utf8_lossy(&bytes).into_owned();
-                                if text != *persisted {
-                                    if diskfs.write_file(disk, ORBITA_CONF, text.as_bytes()) {
-                                        apply_orbita_conf(&text, &mut console, &mut shell_fs);
-                                        *persisted = text;
-                                        println!("Orbita OS: /etc/orbita.conf saved to disk, hostname={}", console.hostname);
-                                    }
-                                }
-                            }
-                        }
-                        // Full VFS sync: persist every changed user file.
-                        if let Some((diskfs, disk, _)) = persistent_fs.as_mut() {
-                            let written = sync_ram_to_disk(diskfs, disk, &mut shell_fs);
+                            let written = sync_ram_to_disk(diskfs, disk, &shell_fs);
                             if written > 0 {
                                 println!("Orbita OS: vfs sync wrote {written} file(s) to disk");
+                            }
+                            if let Ok(bytes) = shell_fs.read_file_path(ORBITA_CONF) {
+                                let text = String::from_utf8_lossy(&bytes).into_owned();
+                                if text != *persisted
+                                    && diskfs.read_file(disk, ORBITA_CONF).as_deref() == Some(bytes.as_slice())
+                                {
+                                    apply_orbita_conf(&text, &mut console, &mut shell_fs);
+                                    *persisted = text;
+                                    println!("Orbita OS: /etc/orbita.conf saved to disk, hostname={}", console.hostname);
+                                }
                             }
                         }
                     }
@@ -1346,6 +1342,13 @@ impl orbita_fs::diskfs::SectorDevice for AhciSectorDisk {
 
     fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
         self.inner.write_sectors(lba as u64, 1, data)
+    }
+
+    fn write_sectors(&mut self, lba: u32, data: &[u8]) -> bool {
+        if !data.len().is_multiple_of(512) { return false; }
+        data.chunks(8 * 512).enumerate().all(|(i, chunk)| {
+            self.inner.write_sectors(lba as u64 + i as u64 * 8, (chunk.len() / 512) as u16, chunk)
+        })
     }
 
     /// Пакетное чтение: до 8 секторов одной командой AHCI.

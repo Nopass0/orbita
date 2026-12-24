@@ -15,6 +15,8 @@
 //! The on-disk format is versioned: `ORBFS1`.
 
 pub mod manual_packages;
+mod edit;
+pub mod mirror;
 
 use alloc::string::String;
 use alloc::vec;
@@ -89,6 +91,12 @@ impl Inode {
         }
     }
 
+    fn matches_name(&self, name: &str) -> bool {
+        let len = name.len();
+        len <= self.name.len() && (len == self.name.len() || self.name[len] == 0)
+            && &self.name[..len] == name.as_bytes() && !name.contains('\0')
+    }
+
     fn name_text(&self) -> String {
         let len = self.name.iter().position(|&b| b == 0).unwrap_or(self.name.len());
         String::from_utf8_lossy(&self.name[..len]).into_owned()
@@ -100,6 +108,17 @@ impl Inode {
 pub trait SectorDevice {
     fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool;
     fn write_sector(&mut self, lba: u32, data: &[u8; SECTOR]) -> bool;
+
+    /// Write complete sectors, allowing DMA devices to combine consecutive blocks.
+    /// An error can leave a written prefix. Only unpublished data uses this path.
+    fn write_sectors(&mut self, lba: u32, data: &[u8]) -> bool {
+        if !data.len().is_multiple_of(SECTOR) { return false; }
+        for (i, sector) in data.chunks_exact(SECTOR).enumerate() {
+            let Some(block) = u32::try_from(i).ok().and_then(|n| lba.checked_add(n)) else { return false };
+            if !self.write_sector(block, sector.try_into().unwrap()) { return false; }
+        }
+        true
+    }
 
     /// Читает подряд `out.len() / 512` секторов. Устройства с пакетным
     /// вводом-выводом (AHCI) переопределяют — монтирование большого тома
@@ -125,6 +144,8 @@ pub struct OrbitaDiskFs {
     /// Sector index of the bitmap.
     bitmap_sector: u32,
     inodes: Vec<Inode>,
+    // Slot incarnation within this mount, including deletion and reuse.
+    versions: Vec<u64>,
     bitmap: Vec<u8>,
     /// Копия битовой карты в том виде, как она лежит на диске: при
     /// сохранении пишутся только изменившиеся секторы.
@@ -133,6 +154,7 @@ pub struct OrbitaDiskFs {
     free_count: u32,
     alloc_cursor: usize,
     pending_install: Option<manual_packages::Install>,
+    mirror: Option<alloc::boxed::Box<mirror::Mirror>>,
 }
 
 /// Iterates little-endian bitmap words, masking bits outside `range`.
@@ -286,10 +308,12 @@ impl OrbitaDiskFs {
             data_start_block: sb.data_start_block,
             inode_table_sector: sb.inode_table_sector,
             bitmap_sector: sb.bitmap_sector,
+            versions: vec![0; inodes.len()],
             inodes,
             free_count,
             alloc_cursor: sb.data_start_block as usize,
             pending_install: None,
+            mirror: None,
             bitmap_disk: bitmap.clone(),
             bitmap,
         })
@@ -354,6 +378,12 @@ impl OrbitaDiskFs {
         limit: usize,
     ) -> Result<Vec<u8>, ReadFileError> {
         let inode = self.find_inode(name).ok_or(ReadFileError::NotFound)?;
+        self.read_inode_checked(device, inode, limit)
+    }
+
+    fn read_inode_checked<D: SectorDevice>(
+        &self, device: &mut D, inode: &Inode, limit: usize,
+    ) -> Result<Vec<u8>, ReadFileError> {
         if inode.kind != INODE_KIND_FILE {
             return Err(ReadFileError::NotAFile);
         }
@@ -364,17 +394,23 @@ impl OrbitaDiskFs {
         let mut remaining = inode.size as usize;
         let mut block = inode.first_block;
         let mut sector = [0u8; SECTOR];
+        if remaining.div_ceil(BLOCK_PAYLOAD) > (self.total_blocks - self.data_start_block) as usize {
+            return Err(ReadFileError::Incomplete);
+        }
+        out.try_reserve_exact(remaining).map_err(|_| ReadFileError::TooLarge)?;
         while block != 0 && remaining > 0 {
-            if !device.read_sector(block, &mut sector) {
+            if block < self.data_start_block || block >= self.total_blocks
+                || bit_set(&self.bitmap, block as usize) || !device.read_sector(block, &mut sector) {
                 return Err(ReadFileError::Incomplete);
             }
-            let next = u64::from_le_bytes(sector[..8].try_into().map_err(|_| ReadFileError::Incomplete)?) as u32;
+            let next = u32::try_from(u64::from_le_bytes(sector[..8].try_into().unwrap()))
+                .map_err(|_| ReadFileError::Incomplete)?;
             let take = remaining.min(BLOCK_PAYLOAD);
             out.extend_from_slice(&sector[8..8 + take]);
             remaining -= take;
             block = next;
         }
-        if remaining == 0 { Ok(out) } else { Err(ReadFileError::Incomplete) }
+        if remaining == 0 && block == 0 { Ok(out) } else { Err(ReadFileError::Incomplete) }
     }
 
     /// Writes a file (creating or replacing; parent directories are
@@ -426,23 +462,35 @@ impl OrbitaDiskFs {
             _ => return false,
         };
 
-        for index in 0..chain.len() {
-            if !Self::write_payload(device, &chain, index, data) {
+        let mut index = 0;
+        while index < chain.len() {
+            let Some(n) = Self::write_run(device, &chain, index, data, 8) else {
                 self.free_blocks(&chain);
                 return false;
-            }
+            };
+            index += n;
         }
         self.commit_replacement(device, slot, parent, name, data.len(), &chain, &old_chain)
     }
 
-    fn write_payload<D: SectorDevice>(device: &mut D, chain: &[u32], index: usize, data: &[u8]) -> bool {
-        let mut sector = [0u8; SECTOR];
-        let next = chain.get(index + 1).copied().unwrap_or(0);
-        sector[..8].copy_from_slice(&(next as u64).to_le_bytes());
-        let start = index * BLOCK_PAYLOAD;
-        let end = (start + BLOCK_PAYLOAD).min(data.len());
-        sector[8..8 + (end - start)].copy_from_slice(&data[start..end]);
-        device.write_sector(chain[index], &sector)
+    // Do not coalesce past a non-contiguous allocation or the caller's slice.
+    fn write_run<D: SectorDevice>(
+        device: &mut D, chain: &[u32], index: usize, data: &[u8], budget: usize,
+    ) -> Option<usize> {
+        let mut bytes = [0u8; 8 * SECTOR];
+        let mut count = 0;
+        let first = *chain.get(index)?;
+        for i in index..(index + budget.min(8)).min(chain.len()) {
+            if first.checked_add(count as u32) != Some(chain[i]) { break; }
+            let sector = &mut bytes[count * SECTOR..(count + 1) * SECTOR];
+            let next = chain.get(i + 1).copied().unwrap_or(0);
+            sector[..8].copy_from_slice(&(next as u64).to_le_bytes());
+            let start = i * BLOCK_PAYLOAD;
+            let end = (start + BLOCK_PAYLOAD).min(data.len());
+            sector[8..8 + (end - start)].copy_from_slice(&data[start..end]);
+            count += 1;
+        }
+        (count != 0 && device.write_sectors(first, &bytes[..count * SECTOR])).then_some(count)
     }
 
     /// Both paths publish only after every replacement data sector succeeded.
@@ -521,23 +569,37 @@ impl OrbitaDiskFs {
         {
             return false; // directory not empty
         }
-        let mut block = inode.first_block;
-        let mut sector = [0u8; SECTOR];
-        let mut freed = Vec::new();
-        while block != 0 && freed.len() < self.total_blocks as usize {
-            if !device.read_sector(block, &mut sector) {
-                break;
-            }
-            let next = u64::from_le_bytes(sector[..8].try_into().unwrap_or([0; 8])) as u32;
-            freed.push(block);
-            if next == block {
-                break; // defensive: corrupted chain
-            }
-            block = next;
+        if inode.kind != INODE_KIND_FILE
+            && (inode.kind != INODE_KIND_DIR || inode.size != 0 || inode.first_block != 0)
+        {
+            return false;
         }
-        self.free_blocks(&freed);
+        let Some(chain) = self.read_exact_chain(device, inode) else { return false };
+        self.unlink_checked(device, slot, &chain).is_some()
+    }
+
+    /// Only free a verified chain after the inode was unpublished. None means
+    /// publication failed; Some(false) means the reclaim was deferred.
+    fn unlink_checked<D: SectorDevice>(&mut self, device: &mut D, slot: usize, chain: &[u32]) -> Option<bool> {
+        let previous = self.inodes[slot];
         self.inodes[slot] = Inode::empty();
-        self.flush_bitmap(device) && self.flush_inode(device, slot)
+        if !self.flush_inode(device, slot) {
+            self.inodes[slot] = previous;
+            return None;
+        }
+        self.free_blocks(chain);
+        if self.flush_bitmap(device) {
+            return Some(true);
+        }
+        // A partial bitmap flush may already be on disk. Quarantine the
+        // sectors in this mount rather than returning them to the allocator.
+        for &block in chain {
+            if bit_set(&self.bitmap, block as usize) {
+                set_bit(&mut self.bitmap, block as usize, false);
+                self.free_count -= 1;
+            }
+        }
+        Some(false)
     }
 
     pub fn total_blocks(&self) -> u32 {
@@ -563,17 +625,14 @@ impl OrbitaDiskFs {
             return Some(0);
         }
         self.inodes.iter().position(|i| {
-            i.valid != 0 && i.parent == parent && i.name_text() == name
+            i.valid != 0 && i.parent == parent && i.matches_name(name)
         })
     }
 
     /// Resolves a path to an inode index.
     fn resolve_index(&self, path: &str) -> Option<usize> {
-        if Self::split_path(path).is_empty() {
-            return Some(0); // root
-        }
         let mut current = 0usize;
-        for component in Self::split_path(path) {
+        for component in path.split('/').filter(|s| !s.is_empty()) {
             if self.inodes[current].kind != INODE_KIND_DIR {
                 return None;
             }
@@ -758,7 +817,7 @@ impl OrbitaDiskFs {
         true
     }
 
-    fn flush_inode<D: SectorDevice>(&self, device: &mut D, slot: usize) -> bool {
+    fn flush_inode<D: SectorDevice>(&mut self, device: &mut D, slot: usize) -> bool {
         let sector_index = slot / INODES_PER_SECTOR;
         let offset_in_sector = slot % INODES_PER_SECTOR;
         let mut chunk = [0u8; SECTOR];
@@ -769,7 +828,11 @@ impl OrbitaDiskFs {
         let bytes = encode_inode(&self.inodes[slot]);
         chunk[offset_in_sector * INODE_SIZE..(offset_in_sector + 1) * INODE_SIZE]
             .copy_from_slice(&bytes);
-        device.write_sector(self.inode_table_sector + sector_index as u32, &chunk)
+        if !device.write_sector(self.inode_table_sector + sector_index as u32, &chunk) {
+            return false;
+        }
+        self.versions[slot] = self.versions[slot].wrapping_add(1);
+        true
     }
 }
 

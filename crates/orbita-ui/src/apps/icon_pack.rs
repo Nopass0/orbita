@@ -11,41 +11,110 @@ use crate::{
 };
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 
+pub(crate) mod documents;
+pub(crate) mod library;
 const MAX_BYTES: usize = 256 * 1024;
 type Tile = (usize, Arc<BitmapWallpaper>);
 #[derive(Default)]
-pub(crate) struct Icons(Vec<(AppKind, Tile)>, Vec<Option<Tile>>);
+pub(crate) struct Icons {
+    overrides: Vec<(AppKind, Tile)>,
+    stock: Vec<Option<Tile>>,
+    documents: Vec<Option<Tile>>,
+    library: alloc::collections::BTreeMap<String, Tile>,
+}
 
 // Arc-backed, immutable pixels are shared by the dock, phone and launcher.
 // This table is also the allow-list for the declarative shell layout.
 const TILES: [(&str, &[u8]); 18] = [
-    ("appearance", include_bytes!("../../../../assets/icons/tide/ui/appearance.png")),
-    ("browser", include_bytes!("../../../../assets/icons/tide/ui/browser.png")),
-    ("calculator", include_bytes!("../../../../assets/icons/tide/ui/calculator.png")),
-    ("desktop", include_bytes!("../../../../assets/icons/tide/ui/desktop.png")),
-    ("display", include_bytes!("../../../../assets/icons/tide/ui/display.png")),
-    ("downloads", include_bytes!("../../../../assets/icons/tide/ui/downloads.png")),
-    ("editor", include_bytes!("../../../../assets/icons/tide/ui/editor.png")),
-    ("files", include_bytes!("../../../../assets/icons/tide/ui/files.png")),
-    ("monitor", include_bytes!("../../../../assets/icons/tide/ui/monitor.png")),
-    ("network", include_bytes!("../../../../assets/icons/tide/ui/network.png")),
-    ("orbita", include_bytes!("../../../../assets/icons/tide/ui/orbita.png")),
-    ("packages", include_bytes!("../../../../assets/icons/tide/ui/packages.png")),
-    ("photos", include_bytes!("../../../../assets/icons/tide/ui/photos.png")),
-    ("security", include_bytes!("../../../../assets/icons/tide/ui/security.png")),
-    ("settings", include_bytes!("../../../../assets/icons/tide/ui/settings.png")),
-    ("sound", include_bytes!("../../../../assets/icons/tide/ui/sound.png")),
-    ("terminal", include_bytes!("../../../../assets/icons/tide/ui/terminal.png")),
-    ("video", include_bytes!("../../../../assets/icons/tide/ui/video.png")),
+    (
+        "appearance",
+        include_bytes!("../../../../assets/icons/tide/ui/appearance.png"),
+    ),
+    (
+        "browser",
+        include_bytes!("../../../../assets/icons/tide/ui/browser.png"),
+    ),
+    (
+        "calculator",
+        include_bytes!("../../../../assets/icons/tide/ui/calculator.png"),
+    ),
+    (
+        "desktop",
+        include_bytes!("../../../../assets/icons/tide/ui/desktop.png"),
+    ),
+    (
+        "display",
+        include_bytes!("../../../../assets/icons/tide/ui/display.png"),
+    ),
+    (
+        "downloads",
+        include_bytes!("../../../../assets/icons/tide/ui/downloads.png"),
+    ),
+    (
+        "editor",
+        include_bytes!("../../../../assets/icons/tide/ui/editor.png"),
+    ),
+    (
+        "files",
+        include_bytes!("../../../../assets/icons/tide/ui/files.png"),
+    ),
+    (
+        "monitor",
+        include_bytes!("../../../../assets/icons/tide/ui/monitor.png"),
+    ),
+    (
+        "network",
+        include_bytes!("../../../../assets/icons/tide/ui/network.png"),
+    ),
+    (
+        "orbita",
+        include_bytes!("../../../../assets/icons/tide/ui/orbita.png"),
+    ),
+    (
+        "packages",
+        include_bytes!("../../../../assets/icons/tide/ui/packages.png"),
+    ),
+    (
+        "photos",
+        include_bytes!("../../../../assets/icons/tide/ui/photos.png"),
+    ),
+    (
+        "security",
+        include_bytes!("../../../../assets/icons/tide/ui/security.png"),
+    ),
+    (
+        "settings",
+        include_bytes!("../../../../assets/icons/tide/ui/settings.png"),
+    ),
+    (
+        "sound",
+        include_bytes!("../../../../assets/icons/tide/ui/sound.png"),
+    ),
+    (
+        "terminal",
+        include_bytes!("../../../../assets/icons/tide/ui/terminal.png"),
+    ),
+    (
+        "video",
+        include_bytes!("../../../../assets/icons/tide/ui/video.png"),
+    ),
 ];
 
 fn key(kind: AppKind) -> &'static str {
-    if matches!(kind, AppKind::About | AppKind::Native) { "orbita" } else { kind.key() }
+    if matches!(kind, AppKind::About | AppKind::Native) {
+        "orbita"
+    } else {
+        kind.key()
+    }
 }
 
 pub(crate) fn stock(ui: &mut Ui, name: &str, r: Rect) -> bool {
-    let Some(index) = TILES.iter().position(|(k,_)| *k == name) else { return false };
-    let Some(Some(tile)) = ui.app_icons.1.get(index) else { return false };
+    let Some(index) = TILES.iter().position(|(k, _)| *k == name) else {
+        return false;
+    };
+    let Some(Some(tile)) = ui.app_icons.stock.get(index) else {
+        return false;
+    };
     draw(&mut ui.p, r, tile.clone());
     true
 }
@@ -53,7 +122,17 @@ pub(crate) fn stock(ui: &mut Ui, name: &str, r: Rect) -> bool {
 fn draw(p: &mut crate::gfx::Painter, r: Rect, source: Tile) {
     let radius = r.w * 0.235;
     if r.w >= 32. {
-        p.shadow(r, radius, crate::gfx::Shadow::new(0., r.w * 0.058, r.w * 0.105, 0., crate::Color::hex(0x0510294C)));
+        p.shadow(
+            r,
+            radius,
+            crate::gfx::Shadow::new(
+                0.,
+                r.w * 0.058,
+                r.w * 0.105,
+                0.,
+                crate::Color::hex(0x0510294C),
+            ),
+        );
     }
     p.bitmap_card(r, radius, crate::Color::rgb_hex(0x467BEC), || Some(source));
     if r.w >= 24. {
@@ -75,22 +154,24 @@ fn decode(raw: &[u8]) -> Option<Tile> {
             return None;
         }
     }
-    Some((
-        crc32(raw) as usize,
-        Arc::new(BitmapWallpaper::picture(raw)?),
-    ))
+    Some((crc32(raw) as usize, Arc::new(BitmapWallpaper::icon(raw)?)))
 }
 
 impl Icons {
     pub(crate) fn restore(&mut self, sys: &mut dyn SystemPort) {
-        self.0.clear();
-        if self.1.is_empty() {
-            self.1.extend(TILES.iter().map(|(_, png)| decode(png)));
+        self.overrides.clear();
+        self.load_library(sys);
+        if self.documents.is_empty() {
+            self.documents
+                .extend(documents::ART.iter().map(|p| decode(p)));
+        }
+        if self.stock.is_empty() {
+            self.stock.extend(TILES.iter().map(|(_, png)| decode(png)));
         }
         for kind in AppKind::ALL {
-            if let Ok(raw) = sys.read_file(&destination(kind)) {
+            if let Some(raw) = sys.read_limited(&destination(kind), MAX_BYTES) {
                 if let Some(tile) = decode(&raw) {
-                    self.0.push((kind, tile));
+                    self.overrides.push((kind, tile));
                 }
             }
         }
@@ -102,22 +183,21 @@ impl Icons {
         kind: AppKind,
         path: &str,
     ) -> Result<(), String> {
-        let invalid = "Нужен PNG до 256×256 и 256 КиБ в домашней папке";
-        if !path.starts_with("/home/user/")
-            || path.split('/').any(|p| p == "..")
-            || !sys.list_dir(&parent_path(path))?.iter().any(|e| {
-                !e.is_dir
-                    && e.size <= MAX_BYTES as u64
-                    && Some(e.name.as_str()) == path.rsplit('/').next()
-            })
-        {
-            return Err(invalid.into());
+        if path == "default" {
+            if self.overrides.iter().any(|(app, _)| *app == kind) {
+                sys.remove(&destination(kind))?;
+                self.overrides.retain(|(app, _)| *app != kind);
+            }
+            return Ok(());
         }
-        let raw = sys.read_file(path)?;
-        let tile = decode(&raw).ok_or_else(|| String::from(invalid))?;
+        let (raw, tile) = if let Some(name) = path.strip_prefix('@') {
+            self.resolve(sys, name)?
+        } else {
+            library::read(sys, path)?
+        };
         sys.write_file(&destination(kind), &raw)?;
-        self.0.retain(|(app, _)| *app != kind);
-        self.0.push((kind, tile));
+        self.overrides.retain(|(app, _)| *app != kind);
+        self.overrides.push((kind, tile));
         Ok(())
     }
 }
@@ -137,12 +217,15 @@ pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, icon: Icon) -> bool {
         }
         _ => {
             if ui.look.icon_style == 2 {
-                if let Some((_,source)) = ui.app_icons.0.iter().find(|(kind,_)| *kind == app) {
-                    draw(&mut ui.p, r, source.clone());
+                if let Some((_, source)) =
+                    ui.app_icons.overrides.iter().find(|(kind, _)| *kind == app)
+                {
+                    let source = source.clone();
+                    ui.p.bitmap_card(r, 0., theme.accent, || Some(source));
                     return true;
                 }
             }
-            return stock(ui, key(app), r)
+            return stock(ui, key(app), r);
         }
     }
     true
@@ -156,9 +239,9 @@ mod tests {
         let mut tiles = Icons::default();
         tiles.restore(crate::system::DemoSystem::boxed().as_mut());
         let mut ids = Vec::new();
-        for tile in &tiles.1 {
+        for tile in &tiles.stock {
             let (id, bitmap) = tile.as_ref().unwrap();
-            assert!(bitmap.dimensions() == (128,128) && !ids.contains(id));
+            assert!(bitmap.dimensions() == (128, 128) && !ids.contains(id));
             ids.push(*id);
         }
         for kind in AppKind::ALL {
@@ -178,8 +261,8 @@ mod tests {
         assert!(icons.install(sys.as_mut(), AppKind::Files, path).is_err());
         let mut next = Icons::default();
         next.restore(sys.as_mut());
-        assert_eq!(next.0.len(), 1);
-        assert_eq!(next.0[0].0, AppKind::Files);
-        assert_eq!(next.0[0].1.0, crc32(png) as usize);
+        assert_eq!(next.overrides.len(), 1);
+        assert_eq!(next.overrides[0].0, AppKind::Files);
+        assert_eq!(next.overrides[0].1.0, crc32(png) as usize);
     }
 }
