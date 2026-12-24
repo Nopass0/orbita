@@ -170,6 +170,7 @@ impl State {
                 child.size = item.size;
                 child.color = item.color;
                 child.centered = item.centered;
+                child.right_aligned = item.right_aligned;
                 child.padding = item.padding;
             }
             if picker.width != 0 {

@@ -9,6 +9,16 @@ mod meter;
 use crate::ui::TextEdit;
 use orbita_apk::{View, Widget};
 
+// Android ems describe text capacity. The XML margin is external to that
+// width. Subtracting it twice used to turn a two-digit slider value into
+// an ellipsis while the actual DEX callback kept advancing the progress.
+fn em_width(ems: u8, size: f32, padding: [u16; 4], cell_limit: f32) -> f32 {
+    if ems == 0 {
+        return 0.;
+    }
+    (f32::from(ems) * size + f32::from(padding[0]) + f32::from(padding[2])).min(cell_limit)
+}
+
 #[derive(Default)]
 pub(super) struct Editors {
     feedback: feedback::Feedback,
@@ -224,7 +234,12 @@ pub(super) fn draw(
             .min(usable / (count * 4.));
         let available = (usable - gap * (count - 1.)).max(1.);
         let fixed = |v: &View| {
-            (f32::from(v.ems()) * v.text_sp.unwrap_or(16.)).min(available / (count * 1.15))
+            em_width(
+                v.ems(),
+                v.text_sp.unwrap_or(16.),
+                v.padding,
+                available / (count * 1.15),
+            )
         };
         let reserved = views.iter().map(fixed).sum::<f32>();
         let weighted = (count - views.iter().filter(|v| v.ems() != 0).count() as f32).max(1.);
@@ -335,11 +350,22 @@ pub(super) fn draw(
             });
             let line = line_height(v);
             let mut baseline = row.center().y - text_height(v) * 0.5;
-            let align = if v.centered { 0.5 } else { 0. };
+            let align = if v.centered {
+                0.5
+            } else if v.right_aligned {
+                1.
+            } else {
+                0.
+            };
+            let text_width = if v.ems() > 0 {
+                row.w
+            } else {
+                (row.w - 10.).max(1.)
+            };
             for part in v.text.split('\n') {
                 let bounds = Rect::new(row.x, baseline, row.w, line);
                 if !bounds.intersect(&card).is_empty() {
-                    let label = cx.ui.p.ellipsize(&style, part, (row.w - 10.).max(1.));
+                    let label = cx.ui.p.ellipsize(&style, part, text_width);
                     cx.ui.p.text_in(bounds, &style, &label, ink, align);
                 }
                 baseline += line * v.spacing;
@@ -366,4 +392,12 @@ pub(super) fn draw(
         cx.ui.pop_clip();
     }
     event
+}
+
+#[test]
+fn android_short_label_preserves_digit_capacity_before_clamping_to_the_card() {
+    assert_eq!(em_width(2, 22., [0, 0, 10, 0], 165.), 54.);
+    assert_eq!(em_width(2, 22., [4, 0, 14, 0], 165.), 62.);
+    assert_eq!(em_width(0, 22., [8; 4], 165.), 0.);
+    assert_eq!(em_width(10, 42., [8; 4], 95.), 95.);
 }

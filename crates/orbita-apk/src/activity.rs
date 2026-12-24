@@ -12,6 +12,8 @@ use alloc::{
     vec::Vec,
 };
 
+mod drops;
+pub use drops::MAX_DROP_BYTES;
 mod input;
 mod intents;
 mod list;
@@ -21,6 +23,7 @@ mod picker_tests;
 mod platform;
 pub(crate) mod preferences;
 mod radio;
+mod strings;
 mod watchers;
 pub use input::TextInput;
 pub use platform::Toast;
@@ -86,6 +89,8 @@ pub struct View {
     pub color: Option<u32>,
     /// Requested horizontal alignment.
     pub centered: bool,
+    /// Align text to the right edge of the content area, inside margins.
+    pub right_aligned: bool,
     /// Android left, top, right and bottom padding, in logical pixels.
     pub padding: [u16; 4],
     object: usize,
@@ -208,12 +213,8 @@ impl Activity {
         {
             state.run(p, frame, &mut budget)?;
         }
-        if state.object(target)?.listener {
-            let frame = Frame::new(
-                p,
-                state.screen.click.ok_or(Bad)?,
-                &[Value::This, Value::Object(target)],
-            )?;
+        if let Some(handler) = state.object(target)?.listener {
+            let frame = Frame::new(p, handler, &[Value::This, Value::Object(target)])?;
             state.run(p, frame, &mut budget)?;
         }
         self.publish(state)
@@ -221,10 +222,13 @@ impl Activity {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 enum Value {
     This,
     Class(usize),
     Intent(u8),
+    Builder(u8),
+    Transfer(drops::Ref),
     CurrentIntent,
     Int(i32),
     Object(usize),
@@ -303,14 +307,16 @@ struct Object {
     item_listener: bool,
     expanded: bool,
     filtered: bool,
-    listener: bool,
+    listener: Option<usize>,
     long_listener: bool,
+    drag_listener: bool,
     change_listener: bool,
     checked: bool,
     broadcasting: bool,
     enabled: bool,
     padding: [u16; 4],
     centered: bool,
+    right_aligned: bool,
     size: Option<f32>,
     spacing: f32,
     color: Option<u32>,
@@ -335,14 +341,16 @@ impl Object {
             item_listener: false,
             expanded: false,
             filtered: false,
-            listener: false,
+            listener: None,
             long_listener: false,
+            drag_listener: false,
             change_listener: false,
             checked: false,
             broadcasting: false,
             enabled: true,
             padding: [0; 4],
             centered: kind == Node::Button,
+            right_aligned: false,
             size: None,
             spacing: 1.,
             color: None,
@@ -376,6 +384,8 @@ struct Budget {
     watching: bool,
     editors: Vec<preferences::Editor>,
     intents: Vec<Option<intents::Intent>>,
+    builders: Vec<Option<Vec<u16>>>,
+    transfer: Option<drops::Grant>,
     clips: Vec<Value>,
     live: [bool; input::SLOTS],
 }
@@ -389,6 +399,8 @@ impl Budget {
             watching: false,
             editors: Vec::new(),
             intents: Vec::new(),
+            builders: Vec::new(),
+            transfer: None,
             clips: Vec::new(),
             live: state.live_inputs()?,
         })
@@ -533,9 +545,7 @@ impl State {
                 } else if o.kind == Node::Spinner {
                     !o.children.is_empty()
                 } else {
-                    o.kind == Node::Seek
-                        || o.kind.checkable()
-                        || o.listener && self.screen.click.is_some()
+                    o.kind == Node::Seek || o.kind.checkable() || o.listener.is_some()
                 };
                 views.push(View {
                     kind,
@@ -554,6 +564,7 @@ impl State {
                     spacing: o.spacing,
                     color: o.color,
                     centered: o.centered,
+                    right_aligned: o.right_aligned,
                     padding: o.padding,
                     object,
                     columns: children.len() as u8,
@@ -576,6 +587,14 @@ impl State {
         for item in layout {
             let mut o = Object::new(item.kind);
             o.id = item.id;
+            if let Some(name) = item.click.as_deref() {
+                o.listener = Some(
+                    *p.xml_clicks
+                        .get(&self.screen.init)
+                        .and_then(|m| m.get(name))
+                        .ok_or(Error::Resources)?,
+                );
+            }
             o.ready = true;
             o.enabled = item.enabled;
             o.checked = item.checked;
@@ -593,6 +612,7 @@ impl State {
             o.spacing = item.spacing;
             o.color = item.color;
             o.centered = item.centered;
+            o.right_aligned = item.right_aligned;
             o.padding = item.padding;
             let next = self.objects.len();
             if let Some(parent) = item.parent {
@@ -813,6 +833,13 @@ impl State {
                         o.text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
                     }
                     SetOrientation if kind == Node::Column && arg(1)?.int()? == 1 => {}
+                    SetDragListener if matches!(kind, Node::Text | Node::Button | Node::Edit) => {
+                        o.drag_listener = match arg(1)? {
+                            Value::This if self.screen.drag.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
                     SetLongListener if matches!(kind, Node::Text | Node::Button) => {
                         o.long_listener = match arg(1)? {
                             Value::This if self.screen.long_click.is_some() => true,
@@ -824,8 +851,8 @@ impl State {
                         if matches!(kind, Node::Text | Node::Button) || kind.checkable() =>
                     {
                         o.listener = match arg(1)? {
-                            Value::This if self.screen.click.is_some() => true,
-                            Value::Int(0) => false,
+                            Value::This => Some(self.screen.click.ok_or(Bad)?),
+                            Value::Int(0) => None,
                             _ => return Err(Bad),
                         }
                     }
@@ -858,7 +885,11 @@ impl State {
                             o.padding[i] = arg(i + 1)?.int()?.clamp(0, 40) as u16
                         }
                     }
-                    SetGravity if !kind.container() => o.centered = arg(1)?.int()? & 7 == 1,
+                    SetGravity if !kind.container() => {
+                        let gravity = arg(1)?.int()? & 7;
+                        o.centered = gravity == 1;
+                        o.right_aligned = gravity == 5;
+                    }
                     SetSize if !kind.container() => {
                         let size = f32::from_bits(arg(1)?.int()? as u32);
                         if !size.is_finite() {
@@ -901,6 +932,7 @@ impl State {
                     }
                 }
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
+                Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
                 Op::NewIntent(dst) => frame.put(dst, budget.allocate_intent()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
@@ -1043,6 +1075,24 @@ impl State {
                     {
                         return Err(Error::Framework);
                     }
+                    // An external drop never triggers navigation, storage,
+                    // clipboard writes or implicit delegation to another listener.
+                    if budget.transfer.is_some()
+                        && matches!(
+                            target,
+                            Call::Preferences(_)
+                                | Call::Navigate(_)
+                                | Call::SetDragListener
+                                | Call::CopyText
+                                | Call::SetClip
+                                | Call::NewClip
+                                | Call::Inflate
+                                | Call::SetContent
+                                | Call::AddView
+                        )
+                    {
+                        return Err(Error::Framework);
+                    }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
                         Call::FilledArray
@@ -1059,6 +1109,14 @@ impl State {
                         | Call::Integer
                         | Call::ObjectInit => {
                             frame.result = self.platform(p, target, params, budget)?;
+                            None
+                        }
+                        Call::Drop(op) => {
+                            frame.result = self.drop_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Strings(op) => {
+                            frame.result = self.text_operation(p, op, params, budget)?;
                             None
                         }
                         Call::Navigate(op) => {

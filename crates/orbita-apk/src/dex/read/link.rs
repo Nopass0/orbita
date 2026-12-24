@@ -4,7 +4,7 @@
 use super::*;
 use alloc::collections::BTreeSet;
 
-pub(super) const SECTIONS: [(usize, usize, usize); 6] = [
+pub(crate) const SECTIONS: [(usize, usize, usize); 6] = [
     (56, 4, 2048),
     (64, 4, 512),
     (72, 12, 512),

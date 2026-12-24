@@ -1,5 +1,6 @@
 //! Inflation schema for text, controls and equal-weight LinearLayout rows. Layout XML
-//! can never install a listener, instantiate code or access shell actions.
+//! can reference a checked local Activity method for a gesture. It cannot
+//! construct code, use reflection or access any shell actions.
 use super::*;
 use xml::{Attrs, Value, Visitor};
 
@@ -138,6 +139,8 @@ impl Visitor for Tree<'_> {
                     *name,
                     "textAppearance" | "textColor" | "lineSpacingMultiplier" | "ems"
                 ))
+                && !(*name == "onClick"
+                    && (matches!(kind, Node::Button | Node::Text) || kind.checkable()))
                 && !(row && *name == "layout_marginRight")
                 && !(kind.meter() && matches!(*name, "max" | "progress" | "indeterminate"))
                 && !(kind == Node::RadioGroup && *name == "checkedButton")
@@ -160,6 +163,13 @@ impl Visitor for Tree<'_> {
         }) {
             return Err(Bad);
         }
+        let click = match attrs.0.get("onClick") {
+            None => None,
+            Some(Value::String(name)) if crate::dex::callback_name(name) => {
+                Some(String::from(*name))
+            }
+            _ => return Err(Bad),
+        };
         let id = match attrs.0.get("id") {
             Some(Value::Reference(crate::dex::ANDROID_LIST)) if kind == Node::List => {
                 crate::dex::ANDROID_LIST as i32
@@ -271,6 +281,7 @@ impl Visitor for Tree<'_> {
         let color = match attrs.0.get("textColor") {
             None => None,
             Some(Value::Reference(id)) => Some(*self.res.colors.get(id).ok_or(Bad)?),
+            Some(Value::Color(argb)) => Some(*argb),
             _ => return Err(Bad),
         };
         let spacing = match attrs.0.get("lineSpacingMultiplier") {
@@ -298,14 +309,14 @@ impl Visitor for Tree<'_> {
         {
             return Err(Bad);
         }
-        let centered = attrs
-            .number("gravity")
-            .map_or(kind == Node::Button, |g| g & 7 == 1);
+        let gravity = attrs.number("gravity").map(|g| g & 7);
+        let centered = gravity.map_or(kind == Node::Button, |g| g == 1);
         self.stack.push(self.items.len());
         self.items.push(Item {
             kind,
             parent,
             id,
+            click,
             text,
             hint,
             max_units,
@@ -314,6 +325,7 @@ impl Visitor for Tree<'_> {
             spacing,
             color,
             centered,
+            right_aligned: gravity == Some(5),
             enabled: attrs.yes("enabled"),
             checked: match attrs.0.get("checked") {
                 None => false,

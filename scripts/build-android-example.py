@@ -27,11 +27,14 @@ EXAMPLES = {
     "picker": ("Picker", "PickerActivity"),
     "levels": ("Levels", "LevelsActivity"),
     "survey": ("Survey", "SurveyActivity"),
+    "fares": ("Fares", "FaresActivity"),
+    "split": ("Split", "SplitActivity"),
+    "reader": ("Reader", "ReaderActivity"),
     "transit": ("Transit", "TransitActivity"),
 }
 
 
-def build(tools, output, verify_only=False, example="counter", multidex=False):
+def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False):
     signer = ("java", "-Xmx128m", "-cp", tools / "apksig.jar", SRC / "Sign.java", output)
     if verify_only:
         run(*signer)
@@ -41,11 +44,24 @@ def build(tools, output, verify_only=False, example="counter", multidex=False):
         app, keys = root / "unsigned.apk", root / "test.p12"
         source = SRC.parent / example
         name = EXAMPLES[example][1]
-        link = [tools / "aapt2", "link", "-o", app, "--manifest", source / "AndroidManifest.xml",
+        manifest = source / ("AliasManifest.xml" if alias else "AndroidManifest.xml")
+        link = [tools / "aapt2", "link", "-o", app, "--manifest", manifest,
                 "-I", tools / "android.jar"]
         classes = [source / f"{name}.java"]
+        if example == "fares":
+            classes.append(source / "CostActivity.java")
         if example == "jot":
             classes.append(source / "PreviewActivity.java")
+        if alias:
+            # Same Counter class. Only an enabled alias declares the
+            # launcher. Reuse the project's own file artwork as its icon.
+            icon = SRC / "alias.png"
+            image = root / "res/drawable-xhdpi/launcher.png"
+            image.parent.mkdir(parents=True)
+            shutil.copyfile(icon, image)
+            bundle = root / "compiled.zip"
+            run(tools / "aapt2", "compile", "--dir", root / "res", "-o", bundle)
+            link.append(bundle)
         if (source / "res").is_dir():
             bundle = root / "compiled.zip"
             run(tools / "aapt2", "compile", "--dir", source / "res", "-o", bundle)
@@ -57,7 +73,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False):
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot","fares"}
                        else [classes_dir / f"{name}.class"])
         secondary = {"jot": "PreviewActivity", "basket": "Price"}.get(example)
         # Both APKs share the very same sources and Android resources as
@@ -105,19 +121,31 @@ if __name__ == "__main__":
                          help="compile Levels with SeekBar callbacks and a progress bar")
     samples.add_argument("--picker", action="store_const", dest="example", const="picker",
                          help="compile Places with auto-completion, a spinner and a grid")
+    samples.add_argument("--fares", action="store_const", dest="example", const="fares",
+                         help="compile Fare estimate with XML onClick handlers on two screens")
+    samples.add_argument("--split", action="store_const", dest="example", const="split",
+                         help="compile a bill splitter using StringBuilder and integer parsing")
+    samples.add_argument("--reader", action="store_const", dest="example", const="reader",
+                         help="compile the DragEvent plain-text receiver")
+    samples.add_argument("--alias", action="store_true",
+                         help="use an exported activity alias and PNG icon for Counter")
     parser.set_defaults(example="counter")
     parser.add_argument("--multidex", action="store_true",
                         help="put the second Activity or static helper in classes2.dex")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--verify-only", action="store_true", help="verify an existing --out APK")
     args = parser.parse_args()
+    if args.alias and args.example != "counter":
+        parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in {"jot", "basket"}:
         parser.error("--multidex requires --jot or --basket")
     if args.out is None:
         suffix = "-split.apk" if args.multidex else ".apk"
+        if args.alias:
+            suffix = "-alias.apk"
         args.out = Path("target") / (EXAMPLES[args.example][0] + suffix)
     if not args.verify_only:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         if args.out.exists():
             parser.error("choose a fresh --out file to preserve the previous test package")
-    build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex)
+    build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex, args.alias)

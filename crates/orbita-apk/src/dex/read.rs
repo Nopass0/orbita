@@ -4,6 +4,7 @@ mod link;
 use super::*;
 use Error::Dex as Bad;
 use alloc::{collections::BTreeMap, format};
+pub(crate) use link::SECTIONS;
 use sha1::{Digest, Sha1};
 
 struct File<'a>(&'a [u8]);
@@ -116,10 +117,7 @@ impl<'a> File<'a> {
         {
             return Err(Bad);
         }
-        if !matches!(
-            &bytes[4..8],
-            b"035\0" | b"037\0" | b"038\0" | b"039\0" | b"040\0"
-        ) {
+        if !supported_version(&bytes[4..8]) {
             return Err(Error::Version);
         }
         // These two Android file-format checks detect corruption. Publisher
@@ -187,6 +185,7 @@ impl Program {
             arrays: Vec::new(),
             entry: usize::MAX,
             screens: BTreeMap::new(),
+            xml_clicks: BTreeMap::new(),
             persistent: false,
             strings: Vec::new(),
             fields: Vec::new(),
@@ -231,7 +230,7 @@ impl<'a> Tables<'a> {
         let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
         let mut types = Vec::new();
         let mut indices = Vec::new();
-        for p in d.section(64, 4, 512)? {
+        for p in d.section(64, 4, SECTIONS[1].2)? {
             let index = d.word(p)?;
             let descriptor = string(index)?;
             if descriptor.is_empty()
@@ -245,7 +244,7 @@ impl<'a> Tables<'a> {
         }
         let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let mut protos = Vec::new();
-        for p in d.section(72, 12, 512)? {
+        for p in d.section(72, 12, SECTIONS[2].2)? {
             string(d.word(p)?)?;
             let result = class(d.word(p + 4)?)?;
             let mut descriptor = String::from("(");
@@ -286,7 +285,7 @@ impl<'a> Tables<'a> {
             });
         }
         let mut methods = Vec::new();
-        for p in d.section(88, 8, 512)? {
+        for p in d.section(88, 8, SECTIONS[4].2)? {
             let m = Ref {
                 class: d.u16(p)?,
                 name: d.word(p + 4)?,
@@ -376,6 +375,20 @@ impl<'a> Tables<'a> {
             };
             let is_static = body.access & 8 != 0;
             let argc = proto.count + u8::from(!is_static);
+            // XML cannot name private, static, synthetic or framework
+            // methods. Resolve only public void callbacks in this Activity
+            // that accept precisely one android.view.View parameter.
+            if body.access & (0x1000 | 0x40 | 15) == 1
+                && proto.descriptor == ONE_VIEW
+                && callback_name(name)
+                && let Some(screen) = screens.get_mut(&m.class)
+                && screen
+                    .xml_clicks
+                    .insert(name.into(), method_base + i)
+                    .is_some()
+            {
+                return Err(Bad);
+            }
             let handler = screens.get_mut(&m.class);
             let list_handler = handler.as_ref().is_some_and(|h| h.list)
                 && name == "onListItemClick"
@@ -415,6 +428,9 @@ impl<'a> Tables<'a> {
                 }
                 ("onClick", ONE_VIEW) if h.has_click => Some(&mut h.click),
                 ("onCheckedChanged", ONE_CHANGE) if h.has_change => Some(&mut h.change),
+                ("onDrag", "(Landroid/view/View;Landroid/view/DragEvent;)Z") if h.has_drag => {
+                    Some(&mut h.drag)
+                }
                 ("onLongClick", "(Landroid/view/View;)Z") if h.has_long => Some(&mut h.long_click),
                 _ => None,
             });
@@ -436,7 +452,14 @@ impl<'a> Tables<'a> {
         }
         let screens = screens
             .into_iter()
-            .map(|(id, h)| Ok((screen_ids[&id], h.resolve()?)))
+            .map(|(id, mut h)| {
+                let clicks = core::mem::take(&mut h.xml_clicks);
+                let screen = h.resolve()?;
+                if !clicks.is_empty() && out.xml_clicks.insert(screen.init, clicks).is_some() {
+                    return Err(Bad);
+                }
+                Ok((screen_ids[&id], screen))
+            })
             .collect::<Result<BTreeMap<_, _>>>()?;
         let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
         let mut arrays = Vec::new();

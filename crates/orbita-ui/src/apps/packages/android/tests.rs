@@ -1,4 +1,5 @@
 use super::*;
+mod drops;
 mod phone;
 use crate::{FrameInput, apps::App, shell::Desktop, system::DemoSystem};
 
@@ -597,4 +598,69 @@ fn android_view_only_manifest_cannot_be_installed_removed_or_run() {
     assert_eq!(cx.sys.read_file(SOURCE).unwrap(), COUNTER);
     assert!(cx.sys.android_catalog().unwrap().is_empty());
     assert!(cx.requests.is_empty());
+}
+
+#[test]
+fn android_exported_alias_reuses_a_single_review_icon_and_rechecks_the_selected_snapshot() {
+    let mut d = setup();
+    let alias = include_bytes!("../../../../../orbita-apk/tests/counter/Counter-alias.apk");
+    d.sys.write_file(SOURCE, alias).unwrap();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut app = Android::default();
+    assert!(app.route(SOURCE, cx.sys));
+    app.poll(&mut cx);
+    let Page::Review {
+        package,
+        logo: Some(tile),
+        source,
+        ..
+    } = &app.page
+    else {
+        panic!()
+    };
+    assert_eq!(package.info().label, "Clicks");
+    assert_eq!(
+        package.info().launcher_alias.as_deref(),
+        Some("dev.orbita.counter.Launcher")
+    );
+    assert_eq!(source, SOURCE);
+    let bitmap = Arc::clone(&tile.1);
+    for time in [1., 2., 3.] {
+        cx.ui.begin(&FrameInput {
+            time,
+            width: 480,
+            height: 940,
+            scale: 1.,
+            ..Default::default()
+        });
+        app.ui(&mut cx, Rect::new(0., 0., 480., 940.), false);
+        let Page::Review {
+            logo: Some(current),
+            ..
+        } = &app.page
+        else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(&bitmap, &current.1));
+    }
+    assert!(cx.sys.android_catalog().unwrap().is_empty());
+    cx.ui.now += 1.;
+    app.event(&mut cx, Event::Confirm);
+    let path = installed_path(ID).unwrap();
+    let Page::Review {
+        source,
+        logo: Some(current),
+        installed: true,
+        ..
+    } = &app.page
+    else {
+        panic!()
+    };
+    assert_eq!(source, &path);
+    assert!(Arc::ptr_eq(&bitmap, &current.1));
+    cx.sys.write_file(&path, COUNTER).unwrap();
+    cx.ui.now += 1.;
+    app.event(&mut cx, Event::Confirm);
+    assert!(matches!(app.page, Page::Failed(Error::Changed)));
 }

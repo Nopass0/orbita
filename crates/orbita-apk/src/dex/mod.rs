@@ -1,11 +1,20 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
 mod code;
+mod drops;
+pub(crate) use drops::DropOp;
 mod intents;
 pub(crate) use intents::Navigation;
 mod preferences;
 pub(crate) use preferences::Access;
 mod read;
+pub(crate) use read::SECTIONS;
+mod strings;
+pub(crate) use strings::StringOp;
+
+pub(crate) fn supported_version(bytes: &[u8]) -> bool {
+    matches!(bytes, b"035\0" | b"037\0" | b"038\0" | b"039\0" | b"040\0")
+}
 
 use super::{Error, Result};
 use alloc::{string::String, vec::Vec};
@@ -48,6 +57,7 @@ const CHECKED_LISTENER: &str = "Landroid/widget/CompoundButton$OnCheckedChangeLi
 const ONE_CHANGE: &str = "(Landroid/widget/CompoundButton;Z)V";
 const SCROLL: &str = "Landroid/widget/ScrollView;";
 const LAYOUT: &str = "Landroid/widget/LinearLayout;";
+const DRAG_LISTENER: &str = "Landroid/view/View$OnDragListener;";
 const LONG_LISTENER: &str = "Landroid/view/View$OnLongClickListener;";
 const LISTENER: &str = "Landroid/view/View$OnClickListener;";
 const STRING: &str = "Ljava/lang/String;";
@@ -125,6 +135,7 @@ impl Node {
 pub(super) enum Field {
     Static(i32),
     Label(&'static str),
+    Literal(u16),
     Strings(Option<u8>),
     Preferences,
     Int,
@@ -138,6 +149,7 @@ pub(super) enum Call {
     Initializer,
     Preferences(Access),
     Navigate(Navigation),
+    Strings(StringOp),
     Construct(Node),
     ObjectInit,
     BaseInit,
@@ -161,6 +173,8 @@ pub(super) enum Call {
     MakeToast,
     ShowToast,
     SetLongListener,
+    SetDragListener,
+    Drop(DropOp),
     BaseCreate,
     SetContent,
     Inflate,
@@ -219,6 +233,7 @@ pub(super) enum Op {
     Platform(u8, &'static str),
     NewAdapter(u8),
     NewIntent(u8),
+    NewBuilder(u8),
     Class(u8, usize),
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
@@ -266,12 +281,24 @@ pub(super) struct Method {
     pub ops: Vec<Op>,
 }
 
+/// Only a single, short Java identifier can name a local XML callback.
+pub(crate) fn callback_name(name: &str) -> bool {
+    let mut chars = name.bytes();
+    let first = |c: u8| c.is_ascii_alphabetic() || matches!(c, b'_' | b'$');
+    name.len() <= 96
+        && chars.next().is_some_and(first)
+        && chars.all(|c| first(c) || c.is_ascii_digit())
+}
+
 pub(super) struct Program {
     pub strings: Vec<String>,
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
     pub entry: usize,
+    // Keyed by the unique constructor index of the owning Activity.
+    pub xml_clicks:
+        alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<String, usize>>,
     pub screens: alloc::collections::BTreeMap<usize, Screen>,
     pub arrays: Vec<Vec<u16>>,
     pub persistent: bool,
@@ -285,6 +312,7 @@ pub(super) struct Screen {
     pub click: Option<usize>,
     pub change: Option<usize>,
     pub long_click: Option<usize>,
+    pub drag: Option<usize>,
     pub list_click: Option<usize>,
     pub watcher: Option<[usize; 3]>,
     pub seek: Option<[usize; 3]>,
@@ -316,6 +344,22 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if let Some(op) = drops::resolve(owner, name, &p.descriptor) {
+            return Ok(Self {
+                call: Drop(op),
+                argc: p.count + 1,
+                is_static: false,
+                returns: !p.descriptor.ends_with(")V"),
+            });
+        }
+        if let Some((op, is_static)) = strings::resolve(owner, name, &p.descriptor) {
+            return Ok(Self {
+                call: Strings(op),
+                argc: p.count + u8::from(!is_static),
+                is_static,
+                returns: !p.descriptor.ends_with(")V"),
+            });
+        }
         if let Some(op) = intents::resolve(owner, own, name, &p.descriptor) {
             return Ok(Self {
                 call: Navigate(op),
@@ -411,6 +455,11 @@ impl Target {
                 "setOnLongClickListener",
                 "(Landroid/view/View$OnLongClickListener;)V",
             ) => (SetLongListener, false),
+            (
+                TEXT | EDIT | BUTTON | VIEW,
+                "setOnDragListener",
+                "(Landroid/view/View$OnDragListener;)V",
+            ) => (SetDragListener, false),
             (ACTIVITY | LIST_ACTIVITY, "onCreate", BUNDLE) => (BaseCreate, false),
             (
                 TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | SEEK | LAYOUT,

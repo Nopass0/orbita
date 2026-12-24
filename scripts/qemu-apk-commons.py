@@ -55,10 +55,15 @@ TITLE, BODY = (40, 128, 210, 156), (44, 168, 424, 912)
 
 
 def build(args, work, *, files=FILES, url=ROOT, resources=None):
-    # Only one pinned, local, non-generated application source file.
-    entry, = (Path(name) for name in files if name.startswith("java/") and name.endswith(".java"))
-    package = entry.parent.relative_to("java")
-    compiled = work / package / entry.with_suffix(".class").name
+    # Inputs are source files and resources from the pinned project only.
+    # No Gradle scripts, annotation processors or downloaded classes.
+    entries = sorted(Path(name) for name in files
+                     if name.startswith("java/") and name.endswith(".java"))
+    if not 1 <= len(entries) <= 2 or any(path.parent != entries[0].parent for path in entries):
+        raise ValueError("one or two source files in one application package required")
+    package = entries[0].parent.relative_to("java")
+    compiled = [work / package / path.with_suffix(".class").name for path in entries]
+
     def run(*command):
         subprocess.run(command, cwd=work, check=True, timeout=150)
 
@@ -89,11 +94,11 @@ def build(args, work, *, files=FILES, url=ROOT, resources=None):
     javac = (shutil.which("javac"),) if shutil.which("javac") else (
         "java", "-m", "jdk.compiler/com.sun.tools.javac.Main")
     run(*javac, "-proc:none", "-g:none", "-source", "8", "-target", "8", "-Xlint:-options",
-        "-cp", sdk, "-d", work, work / entry,
+        "-cp", sdk, "-d", work, *(work / entry for entry in entries),
         work / package / "R.java")
     run("java", "-XX:ActiveProcessorCount=1", "-Xmx192m", "-cp", work / "r8.jar",
         "com.android.tools.r8.D8", "--min-api", "14", "--lib", sdk, "--output", work,
-        compiled)
+        *compiled)
     with zipfile.ZipFile(app, "a") as archive:
         archive.writestr(zipfile.ZipInfo("classes.dex"), (work / "classes.dex").read_bytes(),
                          compress_type=zipfile.ZIP_DEFLATED)

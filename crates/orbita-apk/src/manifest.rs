@@ -1,8 +1,10 @@
 //! Android binary XML. Only explicit Android attributes and a MAIN/LAUNCHER
-//! pair nested under the same activity and intent-filter select an entry.
+//! pair inside a single Activity or eligible alias select an entry.
+#[cfg(test)]
+mod tests;
 use super::xml::{self, Attrs, Value, Visitor, visible};
 use super::{Error, Error::Manifest as Bad, Info, Result, segment};
-use alloc::{format, string::String};
+use alloc::{collections::BTreeSet, format, string::String};
 
 #[derive(Default)]
 struct Context {
@@ -11,6 +13,10 @@ struct Context {
     manifest: bool,
     application: bool,
     disabled: bool,
+    protected: bool,
+    declared: BTreeSet<String>,
+    exported: BTreeSet<String>,
+    alias: Option<String>,
     activity: Option<String>,
     activity_label: Option<String>,
     activity_label_id: Option<u32>,
@@ -70,6 +76,7 @@ impl Visitor for Context {
             (1, "manifest", "application") if !self.application => {
                 self.application = true;
                 self.disabled = !attrs.yes("enabled");
+                self.protected = attrs.0.contains_key("permission");
                 if let Some(Value::Reference(id)) = attrs.0.get("icon") {
                     info.icon = Some(*id);
                 }
@@ -90,39 +97,70 @@ impl Visitor for Context {
                 }
             }
             (_, _, "application") => return Err(Bad),
-            (2, "application", "activity-alias" | "service" | "provider" | "receiver") => {
+            (2, "application", "service" | "provider" | "receiver") => {
                 if info.components.len() >= 256 {
                     return Err(Error::Limit);
                 }
                 let kind = match tag {
                     "service" => "Service",
                     "provider" => "Provider",
-                    "receiver" => "Receiver",
-                    _ => "Activity alias",
+                    _ => "Receiver",
                 };
                 let name = qualified(&info.id, attrs.text("name").ok_or(Bad)?)?;
                 info.components.push((kind, name));
             }
-            (2, "application", "activity") => {
+            (2, "application", "activity" | "activity-alias") => {
                 self.activity = None;
+                self.alias = None;
                 self.activity_label = None;
                 self.activity_label_id = None;
                 self.activity_icon = None;
+                let class = qualified(&info.id, attrs.text("name").ok_or(Bad)?)?;
+                if self.declared.len() >= 512 {
+                    return Err(Error::Limit);
+                }
+                if !self.declared.insert(class.clone()) {
+                    return Err(Bad);
+                }
+                let alias = tag == "activity-alias";
+                if alias {
+                    if info.components.len() >= 256 {
+                        return Err(Error::Limit);
+                    }
+                    info.components.push(("Activity alias", class.clone()));
+                }
                 if self.disabled || !attrs.yes("enabled") {
                     return Ok(());
                 }
-                let class = qualified(&info.id, attrs.text("name").ok_or(Bad)?)?;
-                if info.activities.len() >= 256 {
-                    return Err(Error::Limit);
-                }
-                if info.activities.contains(&class) {
-                    return Err(Bad);
-                }
-                info.activities.push(class.clone());
-                if !attrs.yes("exported") {
-                    return Ok(());
-                }
-                if self.label.is_none() && info.label == info.id {
+                let can_launch =
+                    !self.protected && !attrs.0.contains_key("permission") && attrs.yes("exported");
+                let class = if alias {
+                    if !can_launch || !attrs.0.contains_key("exported") {
+                        return Ok(());
+                    }
+                    let target = qualified(&info.id, attrs.text("targetActivity").ok_or(Bad)?)?;
+                    // No cross-package lookup, name fallback, recursion or
+                    // forward resolution. Private, disabled and protected
+                    // targets remain unavailable through an alias.
+                    if !self.exported.contains(&target) {
+                        return Ok(());
+                    }
+                    self.alias = Some(class);
+                    target
+                } else {
+                    if info.activities.len() >= 256 {
+                        return Err(Error::Limit);
+                    }
+                    info.activities.push(class.clone());
+                    if !can_launch {
+                        return Ok(());
+                    }
+                    if attrs.0.contains_key("exported") {
+                        self.exported.insert(class.clone());
+                    }
+                    class
+                };
+                if alias || (self.label.is_none() && info.label == info.id) {
                     if let Some(Value::Reference(id)) = attrs.0.get("label") {
                         self.activity_label_id = Some(*id);
                     } else {
@@ -137,7 +175,7 @@ impl Visitor for Context {
                 }
                 self.activity = Some(class);
             }
-            (3, "activity", "intent-filter") => {
+            (3, "activity" | "activity-alias", "intent-filter") => {
                 self.main = false;
                 self.launcher = false;
             }
@@ -161,6 +199,7 @@ impl Visitor for Context {
         {
             self.info.launcher = self.activity.clone();
             if self.info.launcher.is_some() {
+                self.info.launcher_alias = self.alias.take();
                 if let Some(id) = self.activity_icon {
                     self.info.icon = Some(id);
                 }
@@ -168,11 +207,13 @@ impl Visitor for Context {
                     self.label = Some(id);
                 }
                 if let Some(label) = self.activity_label.take() {
+                    self.label = None;
                     self.info.label = label;
                 }
             }
         }
-        if depth == 2 && tag == "activity" {
+        if depth == 2 && matches!(tag, "activity" | "activity-alias") {
+            self.alias = None;
             self.activity = None
         }
     }

@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     Color, Vec2,
-    apps::{AppKind, ShellDesign},
+    apps::{AppKind, ShellDesign, icon_pack},
     system::{ThumbnailRequest, ThumbnailTicket},
     tokens::TextStyle,
     ui::Ui,
@@ -13,6 +13,7 @@ use core::task::Poll;
 use orbita_abi::appearance::Language;
 use orbita_apk::{Activity, Error, Operation, Package, installed_path, user_apk};
 
+mod drops;
 mod runner;
 #[cfg(all(test, feature = "system"))]
 mod tests;
@@ -53,6 +54,8 @@ enum Page {
     },
     Review {
         package: Package,
+        source: String,
+        logo: Option<icon_pack::Tile>,
         installed: bool,
         deleting: bool,
     },
@@ -75,6 +78,8 @@ pub(super) struct Android {
     sequence: u64,
     selected: Option<usize>,
     offsets: Vec<f32>,
+    receiver: Option<drops::Recipient>,
+    offer: Option<drops::Offer>,
 }
 
 pub(super) enum Frame {
@@ -126,6 +131,8 @@ impl Job {
 
 impl Android {
     fn set(&mut self, page: Page) {
+        self.receiver = None;
+        self.offer = None;
         self.page = page;
         self.entered = None;
         self.scroll = 0.;
@@ -306,8 +313,13 @@ impl Android {
                 if (in_library || job.remove) && !installed {
                     Page::Failed(Error::Changed)
                 } else {
+                    // Decode at most once per reviewed snapshot, never on
+                    // every scroll frame or on a transition to deletion.
+                    let logo = package.icon().and_then(icon_pack::decode);
                     Page::Review {
                         package,
+                        source: job.path.clone(),
+                        logo,
                         installed,
                         deleting: job.remove,
                     }
@@ -322,18 +334,24 @@ impl Android {
         let lang = cx.settings.language;
         let Page::Review {
             package,
+            source,
             installed,
             deleting,
+            ..
         } = &mut self.page
         else {
             return Err(Error::State);
         };
+        if !*deleting {
+            package.compatible()?;
+        }
         let path = installed_path(&package.info().id).ok_or(Error::Storage)?;
         let name = package.info().label.clone();
         match (*installed, *deleting) {
             (false, false) => {
                 cx.sys.android_apply(Operation::Install, package)?;
                 *installed = true;
+                source.clone_from(&path);
                 self.sequence = self.sequence.wrapping_add(1);
                 self.scroll = 0.;
                 self.armed_at = cx.ui.now + 0.55;
@@ -369,6 +387,7 @@ impl Android {
                 let Page::Review { package, .. } = core::mem::take(&mut self.page) else {
                     return Err(Error::State);
                 };
+                let receiver = drops::Recipient::capture(cx.sys, &path, &package.info().id);
                 let mut activity = package.launch_with(values)?;
                 if activity.needs_save() {
                     cx.sys.android_save(&mut activity)?;
@@ -378,6 +397,7 @@ impl Android {
                     activity,
                     editors: runner::Editors::default(),
                 });
+                self.receiver = receiver;
                 self.armed_at = cx.ui.now + 0.35;
             }
             _ => return Err(Error::State),
@@ -542,6 +562,10 @@ impl Android {
     }
 
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
+        if self.offer.is_some() {
+            self.share_ui(cx, body);
+            return Frame::Rendered;
+        }
         let was_visible = !matches!(self.page, Page::Hidden);
         let tab = match self.page {
             Page::Catalog(_) => 1,
@@ -633,6 +657,8 @@ impl Android {
                 }),
             Page::Review {
                 package,
+                source,
+                logo,
                 installed,
                 deleting,
             } => view::review(
@@ -640,6 +666,8 @@ impl Android {
                 main,
                 view::Sheet::Package {
                     package,
+                    source,
+                    logo: logo.as_ref(),
                     installed: *installed,
                     deleting: *deleting,
                 },

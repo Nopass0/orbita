@@ -50,6 +50,20 @@ struct Entry<'a> {
     deflated: bool,
 }
 
+/// Maximum number of decoded bytes for a header preview.
+pub const HEADER_BYTES: usize = 112;
+
+/// Untrusted preview of a member in a validated ZIP directory. This does
+/// not verify a member's CRC, authenticity or executable compatibility.
+/// Preview bytes must never be used to authorize or launch a program.
+pub struct Header {
+    /// Uncompressed length as declared in the ZIP directory.
+    pub declared: usize,
+    /// At most `HEADER_BYTES` bytes from the start of a member. `None` if
+    /// decoding would exceed the separate, fixed header input budget.
+    pub prefix: Option<Vec<u8>>,
+}
+
 /// Validated ZIP32 directory referencing immutable, untrusted input.
 pub struct Archive<'a>(BTreeMap<&'a str, Entry<'a>>);
 
@@ -69,6 +83,12 @@ impl<'a> Index<'a> {
     /// Enumerate validated names without reading any member contents.
     pub fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.archive.names()
+    }
+
+    /// Inspect an unverified header for diagnostics only. At most 4096
+    /// bytes of compressed input and 112 bytes of output are processed.
+    pub fn header(&self, name: &str) -> Option<Header> {
+        self.archive.header(name)
     }
 
     /// Read one small metadata entry, checking the compressed size as
@@ -209,6 +229,38 @@ impl<'a> Archive<'a> {
         self.0.keys().copied()
     }
 
+    /// Show a small, unverified prefix for diagnostics. Unlike extract,
+    /// this never expands a full large entry, verifies CRC or permits a
+    /// caller to choose the offset or amount of data processed.
+    pub fn header(&self, name: &str) -> Option<Header> {
+        let e = self.0.get(name)?;
+        let n = e.size.min(HEADER_BYTES);
+        let prefix = if n == 0 {
+            Some(Vec::new())
+        } else if e.deflated {
+            // Bound both dimensions: even a stream with long empty block
+            // runs cannot spend an unbounded amount of work per preview.
+            let input = &e.packed[..e.packed.len().min(4096)];
+            let mut out = alloc::vec![0; n];
+            let (status, read, written) = decompress(
+                &mut DecompressorOxide::new(),
+                input,
+                &mut out,
+                0,
+                TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+            );
+            let complete = e.size == n && status == TINFLStatus::Done && read == e.packed.len();
+            let partial = e.size > n && status == TINFLStatus::HasMoreOutput;
+            (written == n && (complete || partial)).then_some(out)
+        } else {
+            e.packed.get(..n).map(<[u8]>::to_vec)
+        };
+        Some(Header {
+            declared: e.size,
+            prefix,
+        })
+    }
+
     /// Check a single entry's length and CRC and decompress up to `limit` bytes.
     pub fn extract(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         let Some(e) = self.0.get(name) else {
@@ -244,6 +296,51 @@ impl<'a> Archive<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headers_only_consume_the_prefix_even_when_the_payload_is_compressed() {
+        let bytes: Vec<u8> = (0..9000).map(|i| (i % 251) as u8).collect();
+        let packed = miniz_oxide::deflate::compress_to_vec(&bytes, 6);
+        for deflated in [false, true] {
+            let mut entries = BTreeMap::new();
+            entries.insert(
+                "a",
+                Entry {
+                    packed: if deflated { &packed } else { &bytes },
+                    size: bytes.len(),
+                    crc: 0, // intentionally unverified
+                    deflated,
+                },
+            );
+            let zip = Archive(entries);
+            let summary = zip.header("a").unwrap();
+            assert_eq!(summary.declared, bytes.len());
+            assert_eq!(summary.prefix.as_deref(), Some(&bytes[..HEADER_BYTES]));
+            assert!(zip.header("b").is_none());
+            assert_eq!(zip.extract("a", bytes.len()), Err(Error::Integrity));
+        }
+    }
+
+    #[test]
+    fn empty_or_unreadable_streams_never_supply_truncated_header_data() {
+        let mut entries = BTreeMap::new();
+        for (name, size, packed) in [("bad", 512, &[0, 1][..]), ("small", 0, &[][..])] {
+            entries.insert(
+                name,
+                Entry {
+                    packed,
+                    size,
+                    crc: 0,
+                    deflated: true,
+                },
+            );
+        }
+        let zip = Index {
+            archive: Archive(entries),
+        };
+        assert!(zip.header("bad").unwrap().prefix.is_none());
+        assert_eq!(zip.header("small").unwrap().prefix, Some(Vec::new()));
+    }
 
     // A self-contained ZIP32 file with one stored, zero-length member.
     fn archive(name: &str) -> Vec<u8> {

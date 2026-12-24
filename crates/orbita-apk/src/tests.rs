@@ -1,7 +1,11 @@
 use super::*;
+mod aliases;
 mod basket;
+mod callbacks;
+mod headers;
 mod locale;
 mod multidex;
+mod split;
 
 const COUNTER: &[u8] = include_bytes!("../tests/counter/Counter.apk");
 

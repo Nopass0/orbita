@@ -22,6 +22,7 @@ android, tap, arm = release["android"], release["tap"], release["arm"]
 require, fraction = release["require"], release["fraction"]
 fixture = HERE.parent / "crates/orbita-apk/tests/transit/Transit.apk"
 jot = HERE.parent / "crates/orbita-apk/tests/jot/Jot.apk"
+alias = android["EXAMPLE"].with_name("Counter-alias.apk")
 jot_saved = "/home/user/Android/dev.orbita.jot.apk"
 jot_state = "/home/user/Android/.storage/dev.orbita.jot.prs"
 jot_field = (58, 464, 242, 517)
@@ -151,6 +152,16 @@ def exercise(phone, site, read, expect, key, line, library):
         require(not release["four_lines"](installed), "release unexpectedly launched")
         return
     tap(phone, 340, 944, 2)
+    if site.alias:
+        number = android["COUNTER"]
+        first = phone.frame("alias-20", lambda f: fraction(f, installed, android["SHEET"]) > 0.07
+                            and android["contrast"](f, number, 45) > 90)
+        tap(phone, 237, 552)
+        plus = phone.frame("alias-27", lambda f: fraction(first, f, number, 45) > 0.028)
+        tap(phone, 238, 616)
+        phone.frame("alias-24", lambda f: fraction(plus, f, number, 45) > 0.026
+                    and fraction(first, f, number, 45) > 0.024)
+        return
     if site.jot:
         jot_exercise(phone, site, read, expect, installed)
         return
@@ -198,6 +209,18 @@ def offline(phone, read, site, arch):
         require(read(source) == read(site.installed) == expected, "release changed during execution")
         require(site.requests == [site.endpoint], "unexpected additional HTTP requests")
         print(f"{arch}_APK_WEB_RELEASE_PASS")
+    elif site.alias:
+        require(read(source) == read(site.installed) == site.body, "alias package changed at boot")
+        reviewed = open_review(phone, site)
+        initial = gui_fixture.gui["read_ppm"](phone.out / "alias-20.ppm")[2]
+        plus = gui_fixture.gui["read_ppm"](phone.out / "alias-27.ppm")[2]
+        number = android["COUNTER"]
+        tap(phone, 340, 944, 2)
+        phone.frame("alias-reopened", lambda f: fraction(f, reviewed, android["SHEET"]) > 0.07
+                    and fraction(f, initial, number, 40) < 0.01
+                    and fraction(f, plus, number, 45) > 0.025)
+        require(read(site.installed) == site.body, "alias replaced the executable")
+        print(f"{arch}_APK_ALIAS_PASS")
     elif site.jot:
         require(read(jot_saved) == site.body and read(jot_state) == note(site.body),
                 "saved note lost on cold boot")
@@ -266,9 +289,16 @@ def run(options, file):
         server.body = file.read_bytes()
         server.third_party = options.release
         server.jot = options.jot
+        server.alias = options.alias
         server.home_icon = options.home_icon
-        server.installed = release["SAVED"] if options.release else (jot_saved if options.jot else saved)
-        server.endpoint = "/hello.apk" if options.release else ("/jot.apk" if options.jot else "/transit.apk")
+        if options.alias:
+            server.installed, server.endpoint = android["SAVED"], "/clicks.apk"
+        elif options.release:
+            server.installed, server.endpoint = release["SAVED"], "/hello.apk"
+        elif options.jot:
+            server.installed, server.endpoint = jot_saved, "/jot.apk"
+        else:
+            server.installed, server.endpoint = saved, "/transit.apk"
         server.delivered, server.requests = threading.Event(), []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -289,6 +319,8 @@ if __name__ == "__main__":
     parser.add_argument("--library", action="store_true",
                         help="enter package review from the Downloads library")
     examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--alias", action="store_true",
+                          help="install an APK with an enabled launcher alias and test its real DEX class")
     examples.add_argument("--jot", action="store_true",
                           help="edit a test note, preview it, save it and cold boot")
     examples.add_argument("--release", action="store_true",
@@ -311,7 +343,8 @@ if __name__ == "__main__":
     else:
         if options.download or options.verify_only or options.apk or options.apksig:
             parser.error("fixture options require --release")
+        options.home_icon |= options.alias
         options.reboot |= options.jot or options.home_icon
-        run(options, jot if options.jot else fixture)
+        run(options, alias if options.alias else (jot if options.jot else fixture))
         if options.multidex:
             print("ARM64_APK_MULTIDEX_PASS" if options.arm else "X86_64_APK_MULTIDEX_PASS")

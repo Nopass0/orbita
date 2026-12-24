@@ -18,6 +18,20 @@ contrast, SOURCE = commons["contrast"], commons["SOURCE"]
 # The four density variants of ic_launcher.png are common to these projects.
 IMAGES = {p: v for p, v in commons["FILES"].items() if p.startswith("res/drawable-")}
 PROJECTS = {
+    "Extras": {
+        "AndroidManifest.xml": (880,
+            "ef867b6f0f5f3d13a6786e8a790edc65591106fe3bb10ad88a6ad18f63a178cc"),
+        "java/com/commonsware/android/extra/ExtrasDemoActivity.java": (1251,
+            "7654a8c2e23e89736750616f134b5554894e7628751f21815a5b9f7f8625f63f"),
+        "java/com/commonsware/android/extra/OtherActivity.java": (1190,
+            "016a1918dd6aca2ee04de59f6527808ea886401b62b01c59b9e87cc98bd32ab2"),
+        "res/layout/main.xml": (413,
+            "7412b6c4601f6d47088540bedd1ebcc6624848bf79ee85ca153dc64ff5b31b7e"),
+        "res/layout/other.xml": (408,
+            "a92fbdd2a9b9c5e6be6f5faeca631d0f408aa233b31454b38f0b6fad08693920"),
+        "res/values/strings.xml": (230,
+            "ba879bef0d0735f9ca77c0227bfa64c2d3ff9092ac28304ae42f62027109da39"),
+    },
     "ToggleButton": {
         "java/com/commonsware/android/toggle/ToggleButtonDemo.java": (970,
             "276af3ab83f446d9f282693100ba854a7cace571b23b918a15b85132dbaff7f6"),
@@ -92,6 +106,7 @@ PROJECTS = {
     },
 }
 PACKAGES = {
+    "Extras": "extra",
     "ToggleButton": "toggle",
     "RadioButton": "basic",
     "SeekBar": "wc.seekbar",
@@ -205,7 +220,35 @@ def toggle(phone, initial):
                 and fraction(f, initial, control, 42) < 0.02)
 
 
+def extras(phone, initial):
+    # The first view declares android:onClick in XML. That method creates
+    # the Intent, passes a string and starts the APK's other real Activity.
+    center = (47, 485, 431, 571)
+
+    def text_pixels(frame):
+        # The second screen has an explicit red foreground. Count color
+        # contrast across all RGB channels, including legibility adjustments.
+        n = 0
+        for y in range(501, 555):
+            start = 3 * (480 * y + 38)
+            for x in range(9, 292):
+                i = start + x * 3
+                n += sum(abs(frame[i + c] - frame[start + c]) for c in range(3)) > 150
+        return n
+
+    require(contrast(initial, center) > 110, "initial action has no text")
+    tap(phone, 217, 529, 2)
+    child = phone.frame("other", lambda f: fraction(f, initial, center, 30) > 0.06
+                        and text_pixels(f) > 120)
+    tap(phone, 36, 90, 2)
+    first = phone.frame("returned", lambda f: fraction(f, initial, center, 35) < 0.01)
+    tap(phone, 265, 529, 2)
+    phone.frame("again", lambda f: fraction(f, first, center, 30) > 0.06
+                and fraction(f, child, center, 35) < 0.01)
+
+
 SCENARIOS = {
+    "Extras": extras,
     "RadioButton": radio, "ToggleButton": toggle,
     "AutoComplete": auto_complete, "Checklist": checklist, "Grid": grid,
     "Spinner": spinner, "SeekBar": seekbar,
@@ -246,7 +289,7 @@ if __name__ == "__main__":
         parser.error("use either --source or --download")
     with tempfile.TemporaryDirectory(prefix="orbita-adapters-") as tmp:
         folder = Path(tmp).resolve()
-        group = {"SeekBar": "WidgetCatalog", "RadioButton": "Basic",
+        group = {"Extras": "Activities", "SeekBar": "WidgetCatalog", "RadioButton": "Basic",
                  "ToggleButton": "Basic"}.get(args.demo, "Selection")
         url = commons["ROOT"].replace("/Selection/List/", f"/{group}/{args.demo}/")
         apk = commons["build"](args, folder, files={**PROJECTS[args.demo], **IMAGES},

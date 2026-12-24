@@ -242,3 +242,19 @@ done
 | DEX RadioButtonDemo | `4cb13efdfd47d633aeabe2c60afb08538ebf2dd3b4984c0bdcb327ebcc5a9b3a` |
 | DEX ToggleButtonDemo | `2909f0995ce375f8826827801370386dae2f578d1bdad28eed412a42b2238db4` |
 | [Собственное приложение Опрос](../crates/orbita-apk/tests/survey/Survey.apk) | `d17f95aad62321be1772cca13eff50eb0c77318445d070e46c9509f8d31382f4` |
+
+
+### Проверка выбора и перемещения
+
+В QEMU virt на ARM64 с двумя Cortex-A72 и 384 МиБ проверены три
+неизменённых примера CommonsWare. Для каждого использовались отдельный
+чистый том и запуск без сетевой карты. На сборке 64a в RadioButtonDemo
+выбраны сначала Rock, затем Paper. Повторное нажатие сохранило выбор.
+В ToggleButtonDemo проверено переключение в обе стороны. В SeekBarDemo
+на 65p проверены выбор середины, перемещение к максимуму и минимуму.
+Поле `ems` резервирует место под цифры отдельно от отступов, поэтому
+число 50 сохраняет оба знака.
+
+| RadioButton | ToggleButton | SeekBar |
+|---|---|---|
+| ![Выбран Paper](media/orbita-dec24-65-apk-radio.webp) | ![Включённый переключатель](media/orbita-dec24-65-apk-toggle.webp) | ![Значение 50 в SeekBarDemo](media/orbita-dec24-65-apk-seek.webp) |

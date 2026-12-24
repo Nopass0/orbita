@@ -10,13 +10,15 @@ extern crate alloc;
 
 mod activity;
 mod dex;
+mod headers;
 mod manifest;
 mod resources;
 #[cfg(feature = "storage")]
 pub mod storage;
 mod xml;
 
-pub use activity::{Activity, Preferences, TextInput, Toast, View, Widget};
+pub use activity::{Activity, MAX_DROP_BYTES, Preferences, TextInput, Toast, View, Widget};
+pub use headers::Diagnostic;
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
@@ -216,6 +218,9 @@ pub struct Info {
     pub target_sdk: Option<u32>,
     /// Qualified main activity class with the LAUNCHER category.
     pub launcher: Option<String>,
+    /// Enabled, exported alias selecting the launcher class, if any.
+    /// Only the resolved, previously declared real class enters DEX.
+    pub launcher_alias: Option<String>,
     /// Enabled Activity classes in the same manifest. Non-exported classes
     /// can be reached only by explicit intents within the originating APK.
     pub activities: Vec<String>,
@@ -233,17 +238,32 @@ pub struct Info {
     pub abis: Vec<String>,
     /// A nonstandard Application subclass needs an Android lifecycle.
     pub custom_application: bool,
+    /// Bounded, unverified headers and known profile limits. Display only.
+    /// The launcher never relies on these rows to make trust decisions.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl Info {
-    /// Inspect only the directory and AndroidManifest.xml of a local APK.
+    /// Read an isolated binary AndroidManifest.xml, as emitted by AAPT2.
+    /// This never inspects an APK or exposes a handle for installation.
+    /// Icons and translated labels requiring resources.arsc are unresolved.
+    pub fn manifest(data: &[u8]) -> Result<Self> {
+        if data.len() > 256 * 1024 {
+            return Err(Error::Limit);
+        }
+        manifest::read(data).map(|(info, _)| info)
+    }
+
+    /// Inspect the local directory, AndroidManifest.xml and bounded headers.
     /// No package snapshot, signature trust or execution handle is produced.
     pub fn metadata(bytes: &[u8]) -> Result<Self> {
         let index = orbita_zip::Index::open(bytes)?;
         let raw = index
             .metadata("AndroidManifest.xml")?
             .ok_or(Error::Manifest)?;
-        Self::entries(&raw, index.names()).map(|(info, _)| info)
+        let (mut info, _) = Self::entries(&raw, index.names())?;
+        info.diagnostics = headers::inspect(&info, index.names(), |name| index.header(name));
+        Ok(info)
     }
 
     /// Read bounded metadata and, when referenced, a default label resource.
@@ -262,6 +282,7 @@ impl Info {
             res.select_language(language);
             info.resolve_label(id, &res);
         }
+        info.diagnostics = headers::inspect(&info, zip.names(), |name| zip.header(name));
         Ok(info)
     }
 
@@ -288,15 +309,10 @@ impl Info {
     ) -> Result<(Self, Option<u32>)> {
         let (mut info, label) = manifest::read(raw)?;
         for name in names {
-            if let Some(index) = name
-                .strip_prefix("classes")
-                .and_then(|s| s.strip_suffix(".dex"))
-                && index.bytes().all(|b| b.is_ascii_digit())
-            {
+            if headers::is_dex(name) {
                 info.dex_files += 1;
             }
-            if let Some((abi, library)) = name.strip_prefix("lib/").and_then(|s| s.split_once('/'))
-                && library.ends_with(".so")
+            if let Some(abi) = headers::library_abi(name)
                 && !info.abis.iter().any(|s| s == abi)
             {
                 if info.abis.len() >= 16
@@ -390,6 +406,7 @@ pub struct Package {
     bytes: Arc<Vec<u8>>,
     info: Info,
     label: Option<u32>,
+    png: Option<Vec<u8>>,
     program: Result<dex::Program>,
     #[cfg(feature = "storage")]
     fingerprint: Option<[u8; 32]>,
@@ -406,7 +423,12 @@ impl Package {
     pub fn inspect_snapshot(bytes: Arc<Vec<u8>>) -> Result<Self> {
         let zip = Archive::open(&bytes)?;
         let (mut info, label) = Info::read(&zip)?;
-        let resources = resources::Resources::read(&zip, &info.id);
+        info.diagnostics = headers::inspect(&info, zip.names(), |name| zip.header(name));
+        let (resources, png) = match resources::Resources::read_with_icon(&zip, &info.id, info.icon)
+        {
+            Ok((res, png)) => (Ok(res), png),
+            Err(error) => (Err(error), None),
+        };
         if let (Some(id), Ok(res)) = (label, &resources) {
             info.resolve_label(id, res);
         }
@@ -425,6 +447,7 @@ impl Package {
             bytes,
             info,
             label,
+            png,
             program,
         })
     }
@@ -445,6 +468,13 @@ impl Package {
     /// Metadata read from this candidate's manifest and ZIP directory.
     pub fn info(&self) -> &Info {
         &self.info
+    }
+
+    /// Optional untrusted icon PNG from the same archive, at most 160 KiB.
+    /// The UI must check decoded dimensions separately and retain its own
+    /// native warning, action buttons, and application identity.
+    pub fn icon(&self) -> Option<&[u8]> {
+        self.png.as_deref()
     }
 
     /// Size of this precise snapshot.

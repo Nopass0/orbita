@@ -16,12 +16,15 @@ pub(super) struct Symbols {
 #[derive(Default)]
 pub(super) struct Handlers {
     pub has_click: bool,
+    pub xml_clicks: BTreeMap<String, usize>,
     pub has_change: bool,
     pub has_seek: bool,
     pub has_radio: bool,
     pub radio: Option<usize>,
     pub seek: [Option<usize>; 3],
     pub has_long: bool,
+    pub has_drag: bool,
+    pub drag: Option<usize>,
     pub has_watcher: bool,
     pub has_selected: bool,
     pub has_item: bool,
@@ -42,6 +45,7 @@ impl Handlers {
     pub fn resolve(self) -> Result<Screen> {
         if self.has_click != self.click.is_some()
             || self.has_change != self.change.is_some()
+            || self.has_drag != self.drag.is_some()
             || self.has_long != self.long_click.is_some()
             || self.has_item != self.item_click.is_some()
             || self.has_selected != self.selected.is_some()
@@ -58,6 +62,7 @@ impl Handlers {
             click: self.click,
             change: self.change,
             long_click: self.long_click,
+            drag: self.drag,
             list_click: self.list_click,
             list_activity: self.list,
             radio: self.radio,
@@ -91,6 +96,24 @@ fn integer(d: &File<'_>, at: &mut usize) -> Result<i32> {
     *at += n;
     let shift = (4 - n) * 8;
     Ok(i32::from_le_bytes(bytes) << shift >> shift)
+}
+
+// A final String field can hold a DEX string pool index. No static
+// initializer, object construction or lookup in a host class is required.
+fn literal(d: &File<'_>, at: &mut usize, count: usize) -> Result<u16> {
+    let tag = d.at(*at, 1)?[0];
+    let n = usize::from(tag >> 5) + 1;
+    if tag & 31 != 0x17 || n > 4 {
+        return Err(Error::Version);
+    }
+    let mut bytes = [0u8; 4];
+    bytes[..n].copy_from_slice(d.at(*at + 1, n)?);
+    let index = u32::from_le_bytes(bytes) as usize;
+    if index >= count {
+        return Err(Bad);
+    }
+    *at += 1 + n;
+    u16::try_from(index).map_err(|_| Bad)
 }
 
 struct Member<'a> {
@@ -200,6 +223,7 @@ pub(super) fn read(
                     ITEM_CLICK if !handler.has_item => handler.has_item = true,
                     LISTENER if !handler.has_click => handler.has_click = true,
                     CHECKED_LISTENER if !handler.has_change => handler.has_change = true,
+                    DRAG_LISTENER if !handler.has_drag => handler.has_drag = true,
                     LONG_LISTENER if !handler.has_long => handler.has_long = true,
                     _ => return Err(Error::Framework),
                 }
@@ -250,6 +274,9 @@ pub(super) fn read(
                     } else {
                         0
                     }),
+                    (true, STRING) if i < supplied && access & 0x10 != 0 => {
+                        Field::Literal(literal(d, &mut values, strings.len())?)
+                    }
                     (true, STRING_ARRAY) if screen && i >= supplied && access & 0x10 != 0 => {
                         Field::Strings(None)
                     }
@@ -321,5 +348,25 @@ mod tests {
         }
         assert!(integer(&File(&[132, 0, 0, 0, 0, 0]), &mut 0).is_err());
         assert!(integer(&File(&[23, 0]), &mut 0).is_err());
+    }
+
+    #[test]
+    fn encoded_string_fields_only_reference_the_current_dex_pool() {
+        let read = |data: &[u8], len| {
+            let mut at = 0;
+            let id = literal(&File(data), &mut at, len)?;
+            Ok::<_, Error>((id, at))
+        };
+        assert_eq!(read(&[0x17, 0x80], 129), Ok((128, 2)));
+        assert_eq!(read(&[0x37, 0x01, 0x02], 514), Ok((513, 3)));
+        for data in [
+            &[0x37, 3][..],
+            &[0x17, 9],
+            &[0x04, 1],
+            &[0x97, 1, 0, 0, 0, 0],
+            &[0x77, 255, 255, 255, 255],
+        ] {
+            assert!(read(data, 9).is_err());
+        }
     }
 }
