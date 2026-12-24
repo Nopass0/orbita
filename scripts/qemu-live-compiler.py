@@ -131,7 +131,7 @@ def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_
             assert restored and int(restored[1]) > large_mib * 1024 * 1024
             print(restored[0], flush=True)
     keys("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(1)
     q.call("screendump", filename=str((out / "terminal.ppm").resolve()))
     time.sleep(1)

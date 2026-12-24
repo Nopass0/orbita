@@ -56,7 +56,7 @@ def exercise(q, log, out, hub, dma32, same_poll):
         assert marker in boot, [s for s in boot.splitlines() if "usb:" in s or "pointer =" in s]
     key("ctrl", "alt", "t")
     wait("usb: Keyboard first input")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     before = capture("terminal")
     # Relative pointer begins at (960,540), the title bar is at y=270..316.
     for y in (-85, -85, -77):
@@ -111,7 +111,7 @@ def exercise(q, log, out, hub, dma32, same_poll):
     move(45, 0)
     wait("usb: Mouse first input", offset)
     key("ctrl", "w")
-    result = wait("desktop job terminal exit=0")
+    result = wait("desktop: builtin terminal closed window=")
     assert result.count("UEFI entry reached") == 1
     for forbidden in ("panic", "exit=139", "completion timeout", "interrupt endpoint stopped"):
         assert forbidden not in result.lower(), forbidden

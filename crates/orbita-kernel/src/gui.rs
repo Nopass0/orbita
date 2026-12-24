@@ -241,6 +241,11 @@ impl SystemPort for KernelPort {
         self.devices.submit(ms, action)
     }
 
+    fn terminal_window(&mut self, id: u64, attached: bool) {
+        let state = if attached { "opened" } else { "closed" };
+        raster::log_desktop(format_args!("desktop: builtin terminal {state} window={id}"));
+    }
+
     fn start_window(&mut self, name: &str, arg: Option<&str>, reserved: u64) -> Option<Result<u32, String>> {
         // Take literal arguments to the loader. A path containing spaces or
         // shell punctuation must never be evaluated as a command line.

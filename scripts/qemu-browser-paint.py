@@ -94,7 +94,7 @@ def exercise(qmp, server, args):
 
     wait("gui timings backend=gop")
     press("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(.6)
     for c in f"bg browser http://10.0.2.2:{server.server_port}/":
         press(*ui["KEYS"].get(c, ("shift", "semicolon") if c == ":" else (c,)))

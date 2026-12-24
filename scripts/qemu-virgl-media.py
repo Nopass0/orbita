@@ -95,7 +95,7 @@ def exercise(qmp, server, serial, *, pointer=False, pointer_only=False):
         if pointer_only:
             return
     keys("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(1)
     command = f"bg browser --servo-live-fixture http://10.0.2.2:{server.server_port}/servo.html"
     for char in command:

@@ -110,7 +110,7 @@ class TimingReports(unittest.TestCase):
         for screen in [qmp["Viewport"](), qmp["Viewport"](3440, 1440, 1.5)]:
             positions = {}
             for i, (name, (w, h)) in enumerate(qmp["WORKSPACES"].items()):
-                initial, target, anchor = screen.workspace(i, name)
+                initial, target, anchor = screen.workspace(i + int(name == "terminal"), name)
                 x, y = target
                 positions[name] = target
                 self.assertLessEqual(screen.physical(x + w), screen.width)

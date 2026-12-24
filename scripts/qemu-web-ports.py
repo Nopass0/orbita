@@ -38,7 +38,7 @@ def exercise(qmp, serial, out, catalog, sources=False):
 
     wait("gui timings backend=gop")
     keys("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(1)
     if sources:
         assert command("ports source all", True).count("verified 4 files") == 5

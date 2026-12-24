@@ -98,13 +98,16 @@ def exercise(qmp, serial, out):
     move(1480, 852)
     # The shortcut opens the built-in console. Launch the package from it,
     # verify the PID and window, then dismiss just the original console.
+    opening = len(log)
     keys("ctrl", "alt", "t")
-    time.sleep(.9)
+    builtin = expect(opening, r"desktop: builtin terminal opened window=(\d+)\b",
+                     "built-in launch console").group(1)
     launch("terminal", "bg terminal")
     keys("alt", "tab")
     time.sleep(.4)
     keys("alt", "f4")
-    time.sleep(.8)
+    expect(opening, rf"desktop: builtin terminal closed window={builtin}\b",
+           "dismissed built-in launch console")
     path = "/home/user/ws" + secrets.token_hex(4) + ".txt"
     print("guest test file", path, flush=True)
     type_text(f"write {path} seed")

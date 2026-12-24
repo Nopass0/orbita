@@ -452,7 +452,7 @@ def exercise(qmp, server, serial, out):
 
     wait("gui timings backend=gop")
     keys("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(.7)
     enter(f"bg browser http://10.0.2.2:{server.server_port}/")
     wait("desktop: workspace browser pid=")

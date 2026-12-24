@@ -81,7 +81,7 @@ def exercise(qmp, serial, out, sites, capture, summary):
 
     wait("gui timings backend=gop")
     keys("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(1)
     failures = []
     for site in sites:

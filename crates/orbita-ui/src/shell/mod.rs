@@ -808,6 +808,9 @@ impl Desktop {
         let now = self.ui.now;
         self.ui.anims.start(win_key(id, 1), 0.0, 1.0, self.design.window_open, Ease::Out, now);
         self.focus(id);
+        if owner.is_none() && kind == AppKind::Terminal {
+            self.sys.terminal_window(id, true);
+        }
         id
     }
 
@@ -1416,6 +1419,9 @@ impl Desktop {
             let saving = w.app.photos().is_some_and(|p| p.saving());
             let keep = saving || !(w.closing && anims.finished(win_key(w.id, 1), now));
             if !keep {
+                if w.owner.is_none() && matches!(w.app, App::Terminal(_)) {
+                    self.sys.terminal_window(w.id, false);
+                }
                 gone.push(w.id);
             }
             keep

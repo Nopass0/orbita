@@ -542,6 +542,8 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             offset = len(read_serial(serial))
             if name == "terminal":
                 keys("ctrl", "alt", "t")
+                wait("desktop: builtin terminal opened window=", offset)
+                command("bg terminal")
             else:
                 focus_terminal()
                 command("bg " + name + (" appearance" if name == "preferences" else ""))
@@ -551,7 +553,14 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             if name == "images":
                 wait("desktop: media image 1280x720", offset)
             time.sleep(.7)
-            initial, target, anchor = screen.workspace(i, name)
+            if name == "terminal":
+                # The package was opened above the launch console. Close
+                # only that first window and retain the package's own PID.
+                keys("alt", "tab")
+                time.sleep(.4)
+                keys("alt", "f4")
+                wait("desktop: builtin terminal closed window=", offset)
+            initial, target, anchor = screen.workspace(i + int(name == "terminal"), name)
             positions[name] = target
             place(initial, target, anchor)
             print("mounted", name, identities[name], flush=True)
@@ -638,7 +647,9 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
             if workspaces:
                 focus_terminal()
             else:
+                builtin = len(read_serial(serial))
                 keys("ctrl", "alt", "t")
+                wait("desktop: builtin terminal opened window=", builtin)
             time.sleep(.9)
             if wallpaper:
                 history = {}
@@ -668,7 +679,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
                 click(positions["preferences"][0] + 96, positions["preferences"][1] + 22)
             else:
                 keys("ctrl", "w")
-                wait("desktop job terminal exit=0")
+                wait("desktop: builtin terminal closed window=", builtin)
             time.sleep(.7)
             assert "desktop job cpu-probe exit=" not in log
         # Start on a fresh reporting interval so launcher, boot and arranging
@@ -898,7 +909,7 @@ def exercise(qmp, serial, out, boot=None, smp=False, measure=False, load=False,
     wait("desktop job settings exit=0", offset)
     wait("desktop: label updated updates ", offset)
     keys("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=", offset)
+    wait("desktop: builtin terminal opened window=", offset)
     time.sleep(.6)
     # Move the terminal out of the calculator's bounds. Five native
     # windows remain, so this is the sixth cascading window.
