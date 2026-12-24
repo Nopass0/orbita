@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod cors_tests;
 mod cache;
+mod client;
 mod decode;
 mod encoding;
 mod request;
@@ -19,7 +20,7 @@ use alloc::format;
 use core::net::Ipv4Addr;
 use decode::Decoder;
 use encoding::{Coding, Inflating};
-use orbita_web::{Address, Post};
+use orbita_web::{Address, BrowserClient, BrowserRequest, Post};
 use request::Wire;
 use scope::Scope;
 
@@ -70,6 +71,7 @@ pub(super) struct Fetches {
     closing: Vec<(usize, u64)>,
     idle: Vec<persistent::Idle>,
     cache: cache::Cache,
+    grants: client::Grants,
 }
 
 #[derive(Debug)]
@@ -247,7 +249,7 @@ impl NetworkStack {
         url: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<u64, &'static str> {
-        self.fetch_with_scope(url, dns, Scope::Navigation, None)
+        self.fetch_typed(url, dns, BrowserRequest::Navigate, None)
     }
 
     /// Fetch a resource on behalf of an untrusted page. Check the request
@@ -259,7 +261,7 @@ impl NetworkStack {
         document: &str,
         dns: Option<(Ipv4Address, u16)>,
     ) -> Result<u64, &'static str> {
-        self.confined_request(url,document,dns,None)
+        self.fetch_typed(url, dns, BrowserRequest::Resource(document), None)
     }
 
     /// Submit data to the origin of a web document. Credentials and header
@@ -272,21 +274,7 @@ impl NetworkStack {
         dns:Option<(Ipv4Address,u16)>,
         body:Post,
     )->Result<u64,&'static str>{
-        self.confined_request(url,document,dns,Some(body))
-    }
-
-    fn confined_request(
-        &mut self,
-        url:&str,
-        document:&str,
-        dns:Option<(Ipv4Address,u16)>,
-        post:Option<Post>,
-    )->Result<u64,&'static str>{
-        let owner = Address::parse(document).ok_or(INVALID_URL)?;
-        if !owner.same_origin(&Address::parse(url).ok_or(INVALID_URL)?) {
-            return Err("Загрузка ресурса с другого источника заблокирована");
-        }
-        self.fetch_with_scope(url, dns, Scope::SameOrigin,post)
+        self.fetch_typed(url, dns, BrowserRequest::Post(document, body), None)
     }
 
     fn fetch_with_scope(
@@ -295,6 +283,7 @@ impl NetworkStack {
         dns: Option<(Ipv4Address, u16)>,
         scope: Scope,
         post:Option<Post>,
+        client: Option<BrowserClient>,
     ) -> Result<u64, &'static str> {
         if self.fetch.jobs.len() + self.fetch.ready.len() >= REQUESTS {
             return Err("Одновременно доступны четыре загрузки");
@@ -302,7 +291,7 @@ impl NetworkStack {
         self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
         let ticket = self.fetch.next;
         let mutating = post.is_some();
-        self.begin_fetch(url, dns, ticket, 0, scope, post)?;
+        self.begin_fetch(url, dns, ticket, 0, scope, post, client)?;
         if mutating {
             self.invalidate_representations();
         }
@@ -317,6 +306,7 @@ impl NetworkStack {
         hops: u8,
         scope: Scope,
         post:Option<Post>,
+        client: Option<BrowserClient>,
     ) -> Result<(), &'static str> {
         let target = parse(url)?;
         #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
@@ -324,10 +314,11 @@ impl NetworkStack {
             return Err("Для HTTPS выберите сборку Orbita с SSE2");
         }
         let group = scope.group().filter(|_| hops == 0 && post.is_none());
+        let identity = self.fetch.grants.identity(&target.url, &scope, client);
         let permit = self.cache_permit(group);
         if permit.is_some()
             && let Some(group) = group
-            && self.cached_asset(group, dns, &target.url, ticket)
+            && self.cached_asset(group, dns, &target.url, ticket, identity)
         {
             return Ok(());
         }
@@ -338,7 +329,7 @@ impl NetworkStack {
                 expires: self.tcp_now.saturating_add(IDLE_MS),
                 endpoint: Endpoint::Tcp(idle.id),
                 port: target.url.port(),
-                request: Wire::asset(&target.url),
+                request: Wire::encode(&target.url, None, "keep-alive", None, None, identity),
                 url: target.url,
                 scope,
                 dns,
@@ -360,17 +351,11 @@ impl NetworkStack {
         } else {
             None
         };
-        let request=if let Some(range)=scope.range() {
-            if post.is_some() { return Err(scope::DENIED); }
-            Wire::range(&target.url,range,scope.cors())
-        } else if let Some(origin)=scope.cors(){
-            if post.is_some() { return Err(scope::DENIED); }
-            Wire::anonymous(&target.url,origin)
-        } else if group.is_some() {
-            Wire::asset(&target.url)
-        } else {
-            Wire::new(&target.url,post)
-        };
+        if post.is_some() && (scope.range().is_some() || scope.cors().is_some()) {
+            return Err(scope::DENIED);
+        }
+        let connection = if group.is_some() { "keep-alive" } else { "close" };
+        let request = Wire::encode(&target.url, post, connection, scope.cors(), scope.range(), identity);
         let mut decoder=Decoder::with_origin(scope.cors().cloned());
         decoder.range=scope.range();
         let port = target.url.port();
@@ -590,7 +575,8 @@ impl NetworkStack {
                         return Err("Перенаправление ресурса на другой источник заблокировано");
                     }
                     let post=if !get && matches!(job.decoder.status,307|308){job.request.post.take()}else{None};
-                    self.begin_fetch(next.as_str(),job.dns,ticket,job.hops+1,job.scope,post)?;
+                    let client = job.request.identity.map(|id| id.client);
+                    self.begin_fetch(next.as_str(),job.dns,ticket,job.hops+1,job.scope,post,client)?;
                     return Ok(FetchProgress::Receiving {
                         received: 0,
                         total: None,
@@ -609,6 +595,7 @@ impl NetworkStack {
                     self.fetch.jobs.push(job);
                     return Ok(FetchProgress::Receiving { received, total });
                 }
+                self.learn_hints(&job);
                 self.remember_asset(&job);
                 Ok(FetchProgress::Complete {
                     url: job.url.into_string(),

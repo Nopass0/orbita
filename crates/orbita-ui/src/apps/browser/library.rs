@@ -301,6 +301,14 @@ impl Tab {
                 4 => (l.text("Быстрые ссылки", "Quick links"), Icon::IGrid),
                 5 => ("JavaScript", Icon::ICode),
                 6 => (l.text("Фото и видео", "Images and video"), Icon::IImage),
+                8 => (
+                    l.text("Страна в языке сайта", "Region in site language"),
+                    Icon::IGlobe,
+                ),
+                9 => (
+                    l.text("Тема для сайтов HTTPS", "HTTPS theme hints"),
+                    Icon::IPalette,
+                ),
                 _ => (
                     l.text("Внешние ресурсы", "External resources"),
                     Icon::IGlobe,
@@ -359,6 +367,8 @@ impl Tab {
                         4 => &mut p.shortcuts,
                         5 => &mut p.scripts,
                         6 => &mut p.images,
+                        8 => &mut p.regional,
+                        9 => &mut p.hints,
                         _ => &mut p.external,
                     };
                     ui.toggle(id, value.center_box(44., 26.), value_ref);

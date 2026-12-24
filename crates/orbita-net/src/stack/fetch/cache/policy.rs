@@ -4,6 +4,9 @@
 use super::date;
 
 const MAX_RESIDENCE_MS: u64 = 300_000;
+// Whole-second RTC and HTTP clocks can round on opposite edges.
+// A larger disagreement is treated as an untrustworthy clock.
+const MAX_FUTURE_SKEW: u64 = 2;
 
 #[derive(Default, Debug)]
 pub(in crate::stack::fetch) struct Policy {
@@ -71,7 +74,7 @@ impl Policy {
             self.age = number(value);
             self.denied = self.age.is_none();
         } else if key.eq_ignore_ascii_case("vary") {
-            // All three fields are fixed in Wire::asset. For any other
+            // All three fields are part of the private lookup key. For other
             // Vary, including '*', do not retain even a private copy.
             self.denied = !value.split(',').map(trim).all(|name| {
                 ["accept", "accept-encoding", "user-agent"]
@@ -125,7 +128,13 @@ impl Policy {
             return None;
         }
         let delay = now_ms.checked_sub(start_ms)?;
-        let apparent = utc.checked_sub(self.date?)?.checked_mul(1000)?;
+        let sent = self.date?;
+        if sent.saturating_sub(utc) > MAX_FUTURE_SKEW {
+            return None;
+        }
+        // apparent_age = max(0, response_time - date_value). A slightly
+        // fast origin can never subtract from Age or the response delay.
+        let apparent = utc.saturating_sub(sent).checked_mul(1000)?;
         let corrected = self
             .age
             .unwrap_or(0)
@@ -160,7 +169,9 @@ mod tests {
         assert_eq!(p.fresh_ms(50, 1300, UTC), Some(53750));
         assert_eq!(p.fresh_ms(50, 1300, UTC + 15), Some(44000));
         assert!(p.fresh_ms(50, 1300, UTC + 60).is_none());
-        assert!(p.fresh_ms(50, 1300, UTC - 1).is_none());
+        assert_eq!(p.fresh_ms(50, 1300, UTC - 1), Some(53750));
+        assert_eq!(p.fresh_ms(50, 1300, UTC - 2), Some(53750));
+        assert!(p.fresh_ms(50, 1300, UTC - 3).is_none());
         assert!(p.fresh_ms(50, 30, UTC).is_none());
         assert!(p.fresh_ms(50, u64::MAX, UTC).is_none());
         assert_eq!(

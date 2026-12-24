@@ -359,8 +359,51 @@ class FormData extends URLSearchParams {
         }
     }
 }
+// One navigator per global. A resize or language change updates its backing
+// state, not the identity observed by libraries that cache navigator.
+let languages, handset=false;
+const brands=Object.freeze([Object.freeze({brand:"Orbita",version:"1"})]);
+const hints=Object.freeze({
+    brands,
+    get mobile(){return handset;},
+    platform:"Orbita",
+    toJSON(){return {brands,mobile:handset,platform:"Orbita"};},
+    // No device model, architecture, build id or hardware identifiers.
+    async getHighEntropyValues(keys) {
+        if (!Array.isArray(keys)) throw new TypeError("Expected hints");
+        return this.toJSON();
+    }
+});
+function setClient(view) {
+    const first=!languages;
+    const lang=view[5] || "en", region=view[11];
+    const primary=region ? lang+"-"+region : lang;
+    handset=!!view[3];
+    const changed=first || languages[0]!==primary;
+    if (changed) {
+        languages=Object.freeze(region?[primary,lang]:[lang]);
+    }
+    if (first) {
+        const secure=win.location.protocol==="https:";
+        const navigator={
+            get userAgent(){return "Mozilla/5.0 (Orbita"+(handset?"; Mobile":"")+") Orbita/1.0";},
+            get appVersion(){return this.userAgent.slice(8);},
+            get language(){return languages[0];},
+            get languages(){return languages;},
+            get maxTouchPoints(){return handset?5:0;},
+            platform:"Orbita",appCodeName:"Mozilla",appName:"Netscape",product:"Gecko",
+            vendor:"Orbita",cookieEnabled:false,hardwareConcurrency:1,
+            javaEnabled(){return false;}
+        };
+        if(secure) Object.defineProperty(navigator,"userAgentData",{value:hints,enumerable:true});
+        Object.defineProperties(win,{
+            navigator:{value:navigator,enumerable:true},
+            isSecureContext:{value:secure,enumerable:true}
+        });
+    } else if(changed) win.dispatchEvent(new Event("languagechange"));
+}
 function resize(view, rects) {
-    const change=env.length && env.slice(0,7).some((n,i)=>n!==view[i]);
+    const change=env.length && env.slice(0,7).some((n,i)=>i!==5 && n!==view[i]);
     const scrolled=env.length && (env[7]||0)!==(view[7]||0);
     win.scrollX=win.pageXOffset=0;
     win.scrollY=win.pageYOffset=view[7]||0;
@@ -384,9 +427,8 @@ function resize(view, rects) {
     win.outerWidth=view[0]; win.outerHeight=view[1];
     if (!win.screen || change) {
         win.screen={width:view[0],height:view[1],availWidth:view[0],availHeight:view[1]};
-        win.navigator={userAgent:"Mozilla/5.0 (Orbita) Orbita/1.0",language:view[5],languages:[view[5]],
-            platform:"Orbita",maxTouchPoints:view[3]?5:0};
     }
+    setClient(view);
     scheduleLayout(!rects && scrolled);
     if (scrolled) doc.dispatchEvent(new Event("scroll",{bubbles:true}));
     if (change) {

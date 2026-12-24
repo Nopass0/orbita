@@ -74,6 +74,10 @@ pub(super) enum DefaultAction {
     #[default]
     None,
     Click(u32),
+    Keyboard {
+        target: u32,
+        kind: super::forms::KeyboardAction,
+    },
     Submit {
         form: u32,
         submitter: u32,
@@ -87,6 +91,7 @@ pub(super) struct Event {
     pub value: Option<String>,
     pub checked: Option<bool>,
     pub position: [i32; 2],
+    pub stroke: Option<(String, String, u16, bool, bool, bool)>,
     pub action: DefaultAction,
 }
 
@@ -96,6 +101,7 @@ pub(super) struct Page<'a> {
     pub layout: &'a Layout,
     pub url: &'a str,
     pub lang: Language,
+    pub region: &'static str,
     pub scroll: f32,
     pub zoom: u16,
 }
@@ -114,6 +120,7 @@ type View = (
     u32,
     u32,
     bool,
+    &'static str,
 );
 // Sparse supplementary tables: ordinary flow boxes do not need any
 // scrolling constraints or layer metadata.
@@ -140,6 +147,7 @@ impl Page<'_> {
             self.doc.geometry_revision,
             (self.layout.height * 100. / f32::from(self.zoom)) as u32,
             cfg!(any(not(target_os = "uefi"), target_feature = "sse2")),
+            self.region,
         )
     }
     fn rects(&self) -> Rectangles {
@@ -462,6 +470,7 @@ impl Session {
                     e.position[0],
                     e.position[1],
                     btn,
+                    e.stroke,
                 )
             });
         let reply = r.replies.pop_front().map(|m| {

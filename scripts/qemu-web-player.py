@@ -84,7 +84,9 @@ def sources(mse=None):
         del paths["/chart.mp4"]
         paths["/"] = ("text/html; charset=utf-8", fixtures / "segments.html")
         paths["/segments.js"] = ("text/javascript", fixtures / "segments.js")
-        if mse == "paired":
+        if mse in ("webm", "webm-paired"):
+            files = []
+        elif mse == "paired":
             files = ["dash/init-0.m4s", "dash/init-1.m4s", "dash/part-0-1.m4s",
                      "dash/part-1-1.m4s", "dash/part-1-2.m4s", "dash/part-0-2.m4s",
                      "dash/part-1-3.m4s"]
@@ -96,7 +98,26 @@ def sources(mse=None):
     data = {url: (mime, source.read_bytes()) for url, (mime, source) in paths.items()}
     if mse:
         mime, html = data["/"]
-        if mse == "ranged":
+        if mse == "webm-paired":
+            video["movie_site"]("vp9", "webm")
+            for kind, codec, edge in (("video", "vp9", 4915), ("audio", "opus", 6610)):
+                clip = (web["FIXTURES"] / "webm" / f"paired-{codec}.webm").read_bytes()
+                if not clip.startswith(bytes.fromhex("1f43b675"), edge):
+                    raise RuntimeError("Expected a second WebM Cluster at the known offset")
+                data[f"/webm/{kind}-1"] = (kind + "/webm", clip[:edge])
+                data[f"/webm/{kind}-2"] = (kind + "/webm", clip[edge:])
+        elif mse == "webm":
+            # Use independently decoded VP9 references from the entire
+            # recording while the guest receives one Cluster at a time.
+            clip = video["movie_site"]("vp9", "webm")["/v/chart-vp9.webm"][1]
+            cluster = bytes.fromhex("1f43b675")
+            first, second = 598, 11138
+            if not all(clip.startswith(cluster, i) for i in (first, second)):
+                raise RuntimeError("WebM test recording no longer has the expected Clusters")
+            data["/webm/init"] = ("video/webm", clip[:first])
+            data["/webm/cluster-1"] = ("video/webm", clip[first:second])
+            data["/webm/cluster-2"] = ("video/webm", clip[second:])
+        elif mse == "ranged":
             # MP4 explicitly allows a free box between initialization and
             # media. It spans the first 32 KiB pull boundary.
             pad = (40960).to_bytes(4, "big") + b"free" + bytes(40960 - 8)
@@ -188,9 +209,15 @@ def exercise(qmp, out, root, reader, server, mobile):
                     video["verify_frame"](pending, locate(pending), 0)
                 except RuntimeError:
                     continue
-                tail = "/dash/part-0-2.m4s" if server.mse == "paired" else "/hls/part1.m4s"
+                tail = {"paired": "/dash/part-0-2.m4s", "webm": "/webm/cluster-2"}.get(
+                    server.mse, "/hls/part1.m4s"
+                )
                 if server.mse == "ranged" and server.seen.count("/reel.mp4") != 1:
                     raise RuntimeError("expected one verified interval before presenting the film")
+                if server.mse == "webm-paired" and any(
+                    path in server.seen for path in ["/webm/audio-2", "/webm/video-2"]
+                ):
+                    raise RuntimeError("Requested a second Cluster before presenting the first frame")
                 if server.expired.is_set() or tail in server.seen:
                     raise RuntimeError("second media group requested before frame zero")
                 print(f"verified {server.mse} MediaSource first frame before final requests", flush=True)
@@ -222,7 +249,7 @@ def exercise(qmp, out, root, reader, server, mobile):
     video["verify_frame"](last, locate(last), 11)
     windows = video["audio_windows"](wav, start)
     if windows < 3:
-        raise RuntimeError(f"missing AAC samples in AC97 capture ({windows} audible windows)")
+        raise RuntimeError(f"missing decoded samples in AC97 capture ({windows} audible windows)")
     if mobile:
         hub["tilt"](phone, "portrait", 0)
         wide = False
@@ -243,8 +270,8 @@ def exercise(qmp, out, root, reader, server, mobile):
 def main():
     parser = arguments(__doc__)
     parser.add_argument("--phone", action="store_true", help="tilt a phone through portrait and landscape")
-    parser.add_argument("--mse", choices=("muxed", "paired", "ranged"),
-                        help="append fMP4 through MediaSource with one or two SourceBuffers")
+    parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "webm", "webm-paired"),
+                        help="append fMP4 or WebM through MediaSource with one or two SourceBuffers")
     args = parser.parse_args()
     audio = ["-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
              "-device", "AC97,audiodev=sink"]

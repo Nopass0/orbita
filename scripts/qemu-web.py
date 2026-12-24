@@ -50,7 +50,7 @@ def route_event(step):
     return f"/event?step={step}&path=%2F" + ("guide" if step % 2 else "walk")
 
 
-def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False, cache=False):
+def prepare(server, post, app=None, pictures=False, motion=False, suggestions=False, layers=False, persistent=False, bootstrap=False, lit=False, trails=False, cache=False, component=False):
     server.seen = []
     server.sources = dict(SOURCES)
     server.posts = {}
@@ -65,6 +65,22 @@ def prepare(server, post, app=None, pictures=False, motion=False, suggestions=Fa
     server.lit = lit
     server.trails = trails
     server.cache = cache
+    server.component = component
+    if component:
+        server.client_errors = []
+        vendor = TEST_SITE / "vendor"
+        modules = {
+            "/air.mjs": TEST_SITE / "air.mjs",
+            "/modules/lit-html.js": vendor / "lit-html-3.3.3/lit-html.js",
+            "/modules/lit-element.js": vendor / "lit-element-4.2.2/lit-element.js",
+            "/modules/reactive-element.js": vendor / "reactive-element-2.1.2/reactive-element.js",
+            "/modules/css-tag.js": vendor / "reactive-element-2.1.2/css-tag.js",
+        }
+        server.sources = {name: ("text/javascript", path.read_bytes()) for name, path in modules.items()}
+        server.sources["/air"] = ("text/html", (TEST_SITE / "air.html").read_bytes())
+        for state in ("day-c", "click", "dusk-c", "dusk-f", "sea"):
+            server.sources["/observed/" + state] = ("text/plain", b"ok")
+        return
     if cache:
         server.sources = {
             "/notes/ridge.svg": ("image/svg+xml", (TEST_SITE / "ridge.svg").read_bytes()),
@@ -196,7 +212,7 @@ class Site(BaseHTTPRequestHandler):
         # earlier. Resolve host and guest clocks independently. A one-second
         # RTC rounding difference must not turn this fixture into future data.
         if (timestamp is None and getattr(self.server, "cache", False)
-                and self.path.startswith("/notes/")):
+                and not self.server.current_date and self.path.startswith("/notes/")):
             timestamp = time.time() - 30
         return super().date_time_string(timestamp)
 
@@ -226,6 +242,14 @@ class Site(BaseHTTPRequestHandler):
         self.serve()
 
     def serve(self):
+        if getattr(self.server, "component", False):
+            mobile = "; Mobile" if self.server.phone else ""
+            expected = f"Mozilla/5.0 (Orbita{mobile}) Orbita/1.0"
+            if (self.headers.get_all("User-Agent") != [expected]
+                    or self.headers.get_all("Accept-Language") not in (["ru"], ["en"])
+                    or any(name.lower().startswith("sec-ch-") for name in self.headers)
+                    or "Cookie" in self.headers or "Authorization" in self.headers):
+                self.server.client_errors.append(self.path)
         self.server.seen.append(self.path)
         if getattr(self.server, "cache", False) and self.path in ("/catalog1", "/catalog2"):
             # The shared keyboard helper types letters, digits and path
@@ -264,7 +288,8 @@ class Site(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "private, no-store, max-age=300")
             else:
                 self.send_header("Cache-Control", "public, max-age=300")
-                self.send_header("Age", "300" if self.path.endswith("/expired.svg") else "30")
+                fresh = "1" if self.server.current_date else "30"
+                self.send_header("Age", "300" if self.path.endswith("/expired.svg") else fresh)
         if compressed:
             self.send_header("Content-Encoding", "br")
             body = (TEST_SITE / "pier.mjs.br").read_bytes()
@@ -374,6 +399,52 @@ def check_connections(qmp, server, key, command, capture, serial, base):
         raise RuntimeError("closing a tab repeated an earlier request")
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("guest rebooted")
+
+
+def check_component(tap, key, server, command, capture, serial, base):
+    """LitElement renders an isolated shadow tree with an assigned location."""
+    command(base + "/air")
+    sent = time.monotonic()
+    for state, ink in [("day-c", (21, 99, 148)), ("dusk-c", (85, 65, 136)), ("dusk-f", (85, 65, 136))]:
+        wait_for(server, "/observed/" + state, serial, timeout=220)
+        print(f"action through guest HTTP acknowledgement {state}: {time.monotonic() - sent:.2f}s", flush=True)
+        for attempt in range(4):
+            gui["wait_for_gui_cycles"](serial, 3)
+            frame = capture(state)
+            try:
+                require_area(frame, ink, 6200)
+                require_area(frame, (183, 218, 218), 1150)
+                break
+            except RuntimeError:
+                if attempt == 3:
+                    raise
+        if state == "day-c":
+            control = button_center(frame, ink, covered=True)
+            sent = time.monotonic()
+            tap(*control)
+            wait_for(server, "/observed/click", serial)
+        elif state == "dusk-c":
+            control = button_center(frame, (183, 218, 218))
+            sent = time.monotonic()
+            tap(*control)
+        else:
+            x, y = button_center(frame, (214, 212, 245))
+            tap(x + 125, y)
+            gui["wait_for_gui_cycles"](serial, 2)
+            sent = time.monotonic()
+            for letter in "sea":
+                key(letter)
+            wait_for(server, "/observed/sea", serial)
+            print(f"three keys through guest HTTP acknowledgement: {time.monotonic() - sent:.2f}s", flush=True)
+            capture("typing")
+    if server.client_errors:
+        raise RuntimeError(f"bad browser request metadata on {server.client_errors!r}")
+    print("verified desktop/phone User-Agent, language and private HTTP headers")
+    if sorted(server.seen) != sorted(server.sources):
+        raise RuntimeError(f"unexpected component traffic {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print("verified LitElement, slot, scoped styles, retargeted click and native checkbox and keyboard input")
 
 
 def check_cache(server, key, command, capture, serial, base):
@@ -496,6 +567,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if server.component:
+        check_component(tap, key, server, command, capture, serial, base)
+        return
     if server.cache:
         check_cache(server, key, command, capture, serial, base)
         return
@@ -686,20 +760,26 @@ def main():
     scenario.add_argument("--lit", action="store_true", help="check autonomous elements and binary responses with Lit")
     scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
+    scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
     scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
     parser.add_argument("--phone", action="store_true", help="use a dedicated 480x1040 phone scanout")
+    parser.add_argument("--current-date", action="store_true", help="test --cache with the server clock and Age 1")
     parser.add_argument("--brotli", action="store_true", help="send the Lit app module compressed with Brotli")
     args = parser.parse_args()
     if not args.verifier.is_file():
         parser.error("build gui_workflow_disk or provide --verifier")
+    if args.current_date and not args.cache:
+        parser.error("--current-date requires --cache")
     if args.brotli and not (args.sites or args.lit):
         parser.error("--brotli requires --sites or --lit")
     if args.sites:
         args.bootstrap = args.lit = True
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache)
+        prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component)
+        server.current_date = args.current_date
+        server.phone = args.phone
         server.brotli = args.brotli
         server.sent_brotli = False
         worker = threading.Thread(target=server.serve_forever, daemon=True)

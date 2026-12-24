@@ -1,6 +1,7 @@
 //! Run the real browser and QuickJS against an in-memory HTTP(S) transport.
 //! Network policy and UI tests use the production broker and AP queue paths.
 extern crate std;
+mod compat;
 use super::*;
 
 // Keep these JS-heavy scenarios serial so concurrent workspace tests
@@ -55,6 +56,8 @@ struct Broker {
     routes: BTreeMap<u64, String>,
     requests: Vec<String>,
     assets: Vec<(u64, String)>,
+    clients: Vec<orbita_web::BrowserClient>,
+    site: Option<compat::StaticSite>,
     released: Vec<u64>,
     cancelled: Vec<String>,
     posts: Vec<orbita_web::Post>,
@@ -88,6 +91,34 @@ impl SystemPort for Broker {
         task(true);
         ThumbnailRequest::Ready(Some(()))
     }
+    fn http_browser(
+        &mut self,
+        url: &str,
+        client: orbita_web::BrowserClient,
+        request: orbita_web::BrowserRequest<'_>,
+    ) -> Result<u64, String> {
+        use orbita_web::BrowserRequest as Request;
+        if let Some(site) = &mut self.site {
+            if site.allowed(url, request) {
+                return self.queue(url);
+            }
+            site.denied += 1;
+            return Err("outside static set".into());
+        }
+        self.clients.push(client);
+        assert_ne!(client.document, 0);
+        match request {
+            Request::Navigate => self.http_start(url),
+            Request::Resource(page) => self.http_resource(url, page),
+            Request::Post(page, body) => self.http_post(url, page, body),
+            Request::Asset(page, group) => {
+                assert_eq!(group, client.document);
+                self.http_asset(url, page, group)
+            }
+            Request::Anonymous(page) => self.http_anonymous(url, page),
+            Request::Range(page, range, cors) => self.http_range(url, page, range, cors),
+        }
+    }
     fn http_start(&mut self, url: &str) -> Result<u64, String> {
         self.queue(url)
     }
@@ -95,6 +126,7 @@ impl SystemPort for Broker {
         assert!(
             page == BASE
                 || page == "https://example.test/trails"
+                || page == "https://example.test/air"
                 || page.starts_with("https://example.test/catalog?edition=")
                 || (page == "https://example.test/studio/3"
                     && url == "https://example.test/studio-ended")
@@ -149,6 +181,17 @@ impl SystemPort for Broker {
     }
     fn http_poll(&mut self, ticket: u64) -> Result<HttpProgress, String> {
         let url = self.routes.remove(&ticket).expect("duplicate poll");
+        if let Some(site) = &self.site {
+            let body = site.styles.get(&url).expect("unvalidated request").clone();
+            return Ok(HttpProgress::Complete {
+                url,
+                status: 200,
+                content_type: "text/css".into(),
+                wire_length: Some(body.len()),
+                content_range: None,
+                body,
+            });
+        }
         if let Some((range, anonymous)) = self.ranges.remove(&ticket) {
             if url.ends_with("/reel.mp4") {
                 assert!(!anonymous);
@@ -244,6 +287,12 @@ impl SystemPort for Broker {
             });
         }
         let (mime,body)=match url.strip_prefix("https://example.test").unwrap(){
+            "/air.mjs"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/air.mjs") as &[u8]),
+            "/modules/lit-html.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/lit-html-3.3.3/lit-html.js") as &[u8]),
+            "/modules/lit-element.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/lit-element-4.2.2/lit-element.js") as &[u8]),
+            "/modules/reactive-element.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/reactive-element-2.1.2/reactive-element.js") as &[u8]),
+            "/modules/css-tag.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/reactive-element-2.1.2/css-tag.js") as &[u8]),
+            "/observed/day-c"|"/observed/click"|"/observed/dusk-c"|"/observed/dusk-f"|"/observed/sea"=>("text/plain",b"ok" as &[u8]),
             "/guides/ui.css"=>return Ok(HttpProgress::Complete {
                 wire_length: None,
                 content_range: None,
@@ -292,6 +341,7 @@ impl SystemPort for Broker {
             "/segments.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/segments.js") as &[u8]),
             "/studio-buffering"=>("text/plain",b"ok" as &[u8]),
             "/player.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/player.js") as &[u8]),
+            "/emotion.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/emotion-css-11.13.5/emotion-css.umd.min.js") as &[u8]),
             "/plyr.min.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/plyr-3.8.3/plyr.min.js") as &[u8]),
             "/studio-ready"|"/studio-sound"|"/studio-seek"|"/studio-playing"|"/studio-ended"=>("text/plain",b"ok" as &[u8]),
             "/motion.css"=>("text/css",include_bytes!("../../../../../scripts/fixtures/web/motion.css") as &[u8]),
@@ -346,11 +396,19 @@ impl SystemPort for Broker {
             "/dash/part-1-2.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/part-1-2.m4s") as &[u8]),
             "/dash/part-1-3.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/part-1-3.m4s") as &[u8]),
             "/hls/chart.m3u8"=>("application/vnd.apple.mpegurl",include_bytes!("../video/fixtures/hls/chart.m3u8") as &[u8]),
+            "/webm/video-1"=>("video/webm",&include_bytes!("../video/fixtures/webm/paired-vp9.webm")[..4915]),
+            "/webm/video-2"=>("video/webm",&include_bytes!("../video/fixtures/webm/paired-vp9.webm")[4915..]),
+            "/webm/audio-1"=>("audio/webm",&include_bytes!("../video/fixtures/webm/paired-opus.webm")[..6610]),
+            "/webm/audio-2"=>("audio/webm",&include_bytes!("../video/fixtures/webm/paired-opus.webm")[6610..]),
+            "/webm/init"=>("video/webm",&include_bytes!("../video/fixtures/chart-vp9.webm")[..598]),
+            "/webm/cluster-1"=>("video/webm",&include_bytes!("../video/fixtures/chart-vp9.webm")[598..11138]),
+            "/webm/cluster-2"=>("video/webm",&include_bytes!("../video/fixtures/chart-vp9.webm")[11138..]),
             "/hls/init.mp4"=>("video/mp4",include_bytes!("../video/fixtures/hls/init.mp4") as &[u8]),
             "/hls/part0.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/hls/part0.m4s") as &[u8]),
             "/hls/part1.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/hls/part1.m4s") as &[u8]),
             "/temperature"=>("application/json",br#"{"readings":[1,2,3]}"# as &[u8]),
             "/answer"=>("text/plain","ok".as_bytes()),
+            "/search?station=SEA&mode=Marine&level=16"=>("text/html","<title>Station</title>".as_bytes()),
             "/submit?query=north+%26+south"=>("text/html","<title>Saved</title>".as_bytes()),
             "/other"=>return Ok(HttpProgress::Complete{wire_length: None, content_range: None, url:"https://other.test/bad.js".into(),
                 status:200,content_type:"text/javascript".into(),body:b"document.title='bad'".to_vec()}),
@@ -451,7 +509,20 @@ fn frame(
     mouse: Option<Vec2>,
     button: bool,
 ) {
+    frame_with_text(tab, sys, ui, width, mouse, button, "");
+}
+
+fn frame_with_text(
+    tab: &mut Tab,
+    sys: &mut Broker,
+    ui: &mut Ui,
+    width: u32,
+    mouse: Option<Vec2>,
+    button: bool,
+    text: &str,
+) {
     let input = FrameInput {
+        text: text.into(),
         time: ui.now + 0.1,
         width,
         height: 750,
@@ -1559,6 +1630,18 @@ fn media_source_plyr_controls_follow_two_ranges_from_one_movie() {
 }
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_plyr_controls_follow_split_webm_clusters() {
+    plyr_video(Some("webm"));
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
+fn media_source_plyr_keeps_separate_vp9_and_opus_tracks_synchronized() {
+    plyr_video(Some("webm-paired"));
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 fn plyr_video(tracks: Option<&str>) {
     let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut t = if let Some(mode) = tracks {
@@ -1605,11 +1688,21 @@ fn plyr_video(tracks: Option<&str>) {
                 url.ends_with(match mode {
                     "paired" => "/dash/part-1-3.m4s",
                     "ranged" => "/reel.mp4",
+                    "webm" => "/webm/cluster-2",
+                    "webm-paired" => "/webm/video-2",
                     _ => "/hls/part1.m4s",
                 })
             })
             .unwrap();
         assert!(first < last);
+        if mode == "webm-paired" {
+            for track in ["video", "audio"] {
+                let early = alloc::format!("/webm/{track}-1");
+                let late = alloc::format!("/webm/{track}-2");
+                assert!(sys.requests[..first].iter().any(|u| u.ends_with(&early)));
+                assert!(sys.requests[first + 1..].iter().any(|u| u.ends_with(&late)));
+            }
+        }
         if mode == "ranged" {
             assert_eq!(
                 sys.requests[..first]
@@ -1686,6 +1779,7 @@ fn plyr_video(tracks: Option<&str>) {
         None => 9,
         Some("paired") => 17,
         Some("ranged") => 12,
+        Some("webm-paired") => 14,
         _ => 13,
     };
     assert_eq!(sys.requests.len(), expected, "{:?}", sys.requests);
@@ -2839,7 +2933,7 @@ fn media_source_eviction_seek_and_permission_revocation_follow_native_buffer() {
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
 fn media_source_cancel_discards_queued_index_work_and_detaches_blobs() {
-    use super::resources::source::{Action, Command};
+    use super::resources::source::{Action, Command, Tracks};
     let mut sys = Broker {
         busy: 1,
         ..Default::default()
@@ -2858,7 +2952,7 @@ fn media_source_cancel_discards_queued_index_work_and_detaches_blobs() {
         generation: 1,
         key,
         sequence,
-        separate: false,
+        tracks: Tracks::Mp4,
         duration: None,
         action,
     };
@@ -3580,7 +3674,7 @@ fn range_foreign_uses_only_public_https_cors_and_never_exposes_private_metadata(
 }
 
 #[test]
-fn media_codec_hints_match_direct_file_profiles_without_granting_mse_or_dash() {
+fn media_codec_hints_distinguish_direct_files_webm_source_and_dash() {
     let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut tab = start(
         r#"<title>Waiting</title><video id=clip></video>
@@ -3609,8 +3703,13 @@ fn media_codec_hints_match_direct_file_profiles_without_granting_mse_or_dash() {
             'video/webm; codecs="av01.0.00M.08,opus"',
             'video/mp4; codecs="vp09.00.10.08,mp4a.40.2"'
         ];
-        const mse=good.filter(s=>MediaSource.isTypeSupported(s));
-        document.title=[good.every(ok),!bad.some(ok),mse.length,accelerated.every(ok)].join("/");
+        const mse=s=>MediaSource.isTypeSupported(s);
+        const allowed=good.filter(mse);
+        const denied=['audio/webm; codecs=vorbis','video/webm; codecs=opus','video/webm; codecs="vp9,vp9"',
+                     'video/webm; codecs="avc1.64000a"','video/webm; codecs="vp8,mp4a.40.2"'];
+        document.title=[good.every(ok),!bad.some(ok),allowed.length,accelerated.every(ok),
+                        allowed.every(s=>s.startsWith("video/webm")),!denied.some(mse),
+                        mse(accelerated[0]),mse("video/webm") && mse("audio/webm") && mse('audio/webm; codecs="opus"')].join("/");
     });
     </script>"#,
     );
@@ -3619,9 +3718,9 @@ fn media_codec_hints_match_direct_file_profiles_without_granting_mse_or_dash() {
     assert_eq!(
         tab.document.title,
         if cfg!(any(not(target_os = "uefi"), target_feature = "sse2")) {
-            "true/true/0/true"
+            "true/true/2/true/true/true/true/true"
         } else {
-            "true/true/0/false"
+            "true/true/2/false/true/true/false/false"
         }
     );
 }
@@ -3685,4 +3784,32 @@ fn catalog_image_decodes_preserve_each_request_and_isolate_tabs() {
         tab.cancel(&mut sys);
         assert_eq!(sys.released.last(), Some(&id));
     }
+}
+
+mod cssom;
+mod keyboard;
+mod palette;
+mod shadow;
+
+#[test]
+fn shell_launch_uses_mobile_locale_for_first_request_and_does_not_retain_cross_document_hints() {
+    let mut sys = Broker::default();
+    let mut settings = Settings::default();
+    settings.language = Language::English;
+    settings.region = crate::shell::timezone::Region::find("Australia/Sydney");
+    let mut app = BrowserApp::launch(Some(BASE), &mut sys, &settings, true);
+    let first = sys.clients[0];
+    assert!(first.mobile && first.english && first.allow_hints);
+    assert_eq!(first.region(), "");
+    let t = &mut app.tabs[0];
+    t.prefs.regional = true;
+    t.prefs.hints = false;
+    let later = t.identity();
+    assert_eq!(later.region(), "AU");
+    assert!(!later.allow_hints);
+    assert_eq!(later.document, first.document);
+    t.navigate("https://different.example/", &mut sys);
+    assert_ne!(sys.clients[1].document, first.document);
+    assert_eq!(sys.released, [first.document]);
+    app.cancel(&mut sys);
 }

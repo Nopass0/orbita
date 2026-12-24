@@ -43,6 +43,10 @@ const DOM_FUEL: u64 = 2_048_000_000;
 // opcode runs. Allow a size-dependent extension, shared by all imports
 // inside the 1,024-slice page batch. In particular a large module graph
 // does not receive a fresh allowance on any suspension or nested import.
+// The first 4 KiB of the entire source graph fit the base script allowance.
+// Small imported modules still cost parsing work. Charging this threshold
+// once per file penalised split libraries relative to the same bundle.
+const BASE_SOURCE_BYTES: usize = 4096;
 const PARSE_FUEL_PER_BYTE: u64 = 18_000;
 const COMPILED_FUEL: u64 = 4_096_000_000;
 
@@ -198,6 +202,7 @@ pub struct Realm {
     pending: Option<Pending>,
     remaining: u64,
     parse_left: u64,
+    base_bytes: usize,
     // Exists only from the browser bootstrap to its first DOM flush.
     // Subresources, timers and subsequent events cannot inherit it.
     startup_credit: Option<u64>,
@@ -276,6 +281,7 @@ impl Realm {
             pending: None,
             remaining: 0,
             parse_left: 0,
+            base_bytes: BASE_SOURCE_BYTES,
             startup_credit: None,
             initial_graph: false,
             script: false,
@@ -284,9 +290,11 @@ impl Realm {
     }
 
     fn allow_source(&mut self, n: usize) {
+        let base = self.base_bytes.min(n);
+        self.base_bytes -= base;
         let extra = self
             .parse_left
-            .min((n.saturating_sub(4096) as u64).saturating_mul(PARSE_FUEL_PER_BYTE));
+            .min(((n - base) as u64).saturating_mul(PARSE_FUEL_PER_BYTE));
         self.parse_left -= extra;
         self.remaining += extra;
     }
@@ -353,6 +361,7 @@ impl Realm {
             self.remaining = DOM_FUEL;
             self.parse_left = 0;
         }
+        self.base_bytes = BASE_SOURCE_BYTES;
         self.allow_source(text.len());
         self.step(Some((text.len() as i32, mode as i32)), unix_ms)
     }

@@ -112,7 +112,7 @@ impl Live {
         &mut self,
         sys: &mut dyn SystemPort,
         page: &str,
-        group: u64,
+        client: orbita_web::BrowserClient,
         now: u64,
         budget: &mut Quota,
         room: bool,
@@ -181,7 +181,13 @@ impl Live {
             return Some(Step::Idle);
         }
         let url = same_origin(page, url)?;
-        let id = sys.http_asset(&url, page, group).ok()?;
+        let id = sys
+            .http_browser(
+                &url,
+                client,
+                orbita_web::BrowserRequest::Asset(page, client.document),
+            )
+            .ok()?;
         self.ticket = Some(Transfer { id, url, kind });
         Some(Step::Active)
     }
@@ -303,7 +309,7 @@ impl Resources {
             live.stop(sys);
             return false;
         }
-        let group = self.asset_group();
+        let client = self.identity();
         let current = match self.surfaces.get_mut(&key) {
             Some(Surface::Movie(m)) => Some(m),
             _ => None,
@@ -315,7 +321,7 @@ impl Resources {
             return false;
         }
         let room = current.is_none_or(|m| m.live_room());
-        let result = live.tick(sys, page, group, self.now, &mut self.live.quota, room);
+        let result = live.tick(sys, page, client, self.now, &mut self.live.quota, room);
         let mut closed = false;
         let mut failed = false;
         match result {

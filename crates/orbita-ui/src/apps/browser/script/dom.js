@@ -5,7 +5,7 @@
 const win = globalThis;
 let doc, nextKey = 1, dirty = false, errors = 0;
 const fields = new Map();
-let baseVersion=0;
+let baseVersion=0, hasShadow=false;
 // Small changes to connected text and attributes can be sent without
 // serializing the entire document. Structural edits retain the full path.
 let incremental=false, staged=false;
@@ -49,6 +49,7 @@ class Event {
     constructor(type, init = {}) {
         this.type = string(type);
         this.bubbles = !!init.bubbles;
+        this.composed = !!init.composed;
         this.cancelable = !!init.cancelable;
         this.defaultPrevented = false;
         this.timeStamp = now;
@@ -60,7 +61,7 @@ class Event {
     preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
     stopPropagation() { this.cancelBubble = true; }
     stopImmediatePropagation() { this.stopPropagation(); this.immediate = true; }
-    composedPath() { return (this.path || []).slice(); }
+    composedPath() { return route(this); }
     initEvent(name, bubbles, cancelable) {
         this.type = string(name); this.bubbles = !!bubbles; this.cancelable = !!cancelable;
     }
@@ -73,13 +74,25 @@ class CustomEvent extends Event {
         this.detail=detail;
     }
 }
+class FocusEvent extends Event {
+    constructor(type,options={}) {
+        super(type,options);
+        this.relatedTarget=options.relatedTarget || null;
+    }
+}
 class KeyboardEvent extends Event {
     constructor(type,options={}) {
         super(type,options);
         this.key=string(options.key||"");
         this.code=string(options.code||"");
         this.keyCode=this.which=Number(options.keyCode)||0;
+        this.location=Number(options.location)||0;
+        this.isComposing=!!options.isComposing;
         for(const k of ["shiftKey","altKey","ctrlKey","metaKey","repeat"]) this[k]=!!options[k];
+    }
+    getModifierState(key) {
+        return key==="Shift" ? this.shiftKey : key==="Control" ? this.ctrlKey :
+            key==="Alt" ? this.altKey : key==="Meta" ? this.metaKey : false;
     }
 }
 class MouseEvent extends Event {
@@ -111,11 +124,13 @@ class EventTarget {
         this._listeners.set(name, a.filter(e => e.fn !== listener || e.capture !== capture));
     }
     dispatchEvent(ev) {
+        if(eventRoutes.has(ev)) throw new DOMException("Event in progress","InvalidStateError");
+        if(hasShadow && this instanceof Node) return dispatchComposed(this,ev);
         ev.target = this;
         const path = [this];
         for (let node = this.parentNode; node; node = node.parentNode) path.push(node);
         if (path.at(-1) === doc) path.push(win);
-        ev.path = path;
+        eventRoutes.set(ev,path);
         for (let i = path.length - 1; i > 0 && !ev.cancelBubble; --i)
             notify(path[i], ev, true, 1);
         if (!ev.cancelBubble) {
@@ -124,6 +139,7 @@ class EventTarget {
         }
         if (ev.bubbles) for (let i=1; i<path.length && !ev.cancelBubble; ++i)
             notify(path[i], ev, false, 3);
+        eventRoutes.delete(ev);
         ev.currentTarget = null; ev.eventPhase = 0;
         return !ev.defaultPrevented;
     }
@@ -214,7 +230,7 @@ function compound(token) {
         } else {
             const condition={
                 checked:el=>el.checked || el.selected, disabled:el=>el.disabled,
-                enabled:el=>!el.disabled, root:el=>el===doc.documentElement, focus:el=>el===doc.activeElement,
+                enabled:el=>!el.disabled, root:el=>el===doc.documentElement, focus:el=>el===focusedNode || el===doc.activeElement,
                 "first-child":el=>!el.previousElementSibling, "last-child":el=>!el.nextElementSibling,
                 "only-child":el=>!el.nextElementSibling && !el.previousElementSibling,
                 empty:el=>!el._raw && !el.childNodes.some(n=>n.nodeType===1 || n.nodeType===3 && n._raw)
@@ -286,7 +302,8 @@ function converted(values) {
     return fragment;
 }
 function detached(target,node) {
-    if (!(node instanceof Node) || node.contains(target)) throw Error("HierarchyRequestError");
+    if (!(node instanceof Node) || (hasShadow?roots.has(node)||inclusiveContains(node,target):node.contains(target)))
+        throw new DOMException("Invalid insertion","HierarchyRequestError");
     if (node.nodeType!==11) { node.remove(); return [node]; }
     const items=node.childNodes.slice();
     node.childNodes.length=0;
@@ -309,6 +326,7 @@ function changedChildren(target,added,removed,prev,next) {
     } else if(!incremental || handles.get(target._key)===target || target.isConnected) {
         dirty=true;
     }
+    if (hasShadow) invalidateSlots(target);
     if (target._tracks && (target.localName==="video" || target.localName==="audio"))
         captionChildren(target,true);
     if (mutationJobs.size && (added.length || removed.length))
@@ -351,8 +369,16 @@ class Node extends EventTarget {
     get nextElementSibling() {
         let n=this.nextSibling; while (n && n.nodeType !== 1) n=n.nextSibling; return n;
     }
-    get isConnected() { return doc.contains(this); }
-    getRootNode() { let n=this; while (n.parentNode) n=n.parentNode; return n; }
+    get isConnected() { return hasShadow?inclusiveContains(doc,this):doc.contains(this); }
+    getRootNode(options) {
+        let n=this;
+        const composed=hasShadow && !!options?.composed;
+        for(;;) {
+            const parent=composed?inclusiveParent(n):n.parentNode;
+            if(!parent) return n;
+            n=parent;
+        }
+    }
     contains(node) {
         for (let n=node;n;n=n.parentNode) if (n === this) return true;
         return false;

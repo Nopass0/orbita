@@ -240,6 +240,8 @@ impl Sheet {
             };
             self.dynamic |= selector.dynamic;
             self.index[selector.generated]
+                .entry(self.scope)
+                .or_default()
                 .entry(selector.bucket())
                 .or_default()
                 .push(self.rules.len());

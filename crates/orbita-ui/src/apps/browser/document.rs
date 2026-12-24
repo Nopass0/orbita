@@ -53,6 +53,7 @@ pub(super) struct Document {
     pub boxes: Vec<Element>,
     pub backgrounds: super::css::background::Registry,
     pub view: Viewport,
+    pub theme_color: Option<crate::Color>,
     pub geometry_revision: u32,
     pub animations: BTreeMap<(u32, u8), Vec<super::css::animation::Track>>,
     sheet: Sheet,
@@ -121,6 +122,16 @@ impl Document {
         if self.tree.nodes.is_empty() {
             return Ok(false);
         }
+        if self.stale
+            || old.width != next.width
+            || old.height != next.height
+            || old.dark != next.dark
+            || old.ratio != next.ratio
+            || old.coarse != next.coarse
+            || old.reduced_motion != next.reduced_motion
+        {
+            self.theme_color = super::phone::hint(&self.tree, next);
+        }
         if !self.stale
             && !(self.sheet.responsive
                 && (old.width != next.width
@@ -130,7 +141,8 @@ impl Document {
                     || old.coarse != next.coarse
                     || old.reduced_motion != next.reduced_motion))
             && !(self.sheet.dynamic
-                && (old.hover, old.focus, old.active) != (next.hover, next.focus, next.active))
+                && (old.hover, old.focus, old.focus_visible, old.active)
+                    != (next.hover, next.focus, next.focus_visible, next.active))
         {
             return Ok(false);
         }

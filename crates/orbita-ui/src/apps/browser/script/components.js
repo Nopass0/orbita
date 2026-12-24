@@ -130,10 +130,13 @@ class HTMLTemplateElement extends Element {
 
 function plainElement(tag) {
     switch(tag) {
+        case "slot":return new HTMLSlotElement();
         case "img":return new HTMLImageElement();
         case "track":return new HTMLTrackElement();
         case "video":return new HTMLVideoElement();
         case "audio":return new HTMLAudioElement();
+        case "style":return new HTMLStyleElement();
+        case "link":return new HTMLLinkElement();
         case "template":return new HTMLTemplateElement();
         case "iframe":return new HTMLIFrameElement();
         default:return new Element(tag);
@@ -207,7 +210,7 @@ function connection(node,connected) {
 function reactions(nodes,connected) {
     for(const root of nodes) {
         if(root.nodeType!==1) continue;
-        const subtree=[root,...descendants(root)];
+        const subtree=hasShadow?Array.from(withShadow(root)):[root,...descendants(root)];
         for(const n of subtree) if(n.nodeType===1) connection(n,connected);
     }
 }
@@ -242,8 +245,8 @@ class CustomElementRegistry {
     upgrade(root) {
         if(!(root instanceof Node)) throw TypeError("Expected a node");
         const candidates=[];
-        if(root.nodeType===1) candidates.push(root);
-        for(const n of descendants(root)) if(n.nodeType===1 && definitions.has(n.localName)) candidates.push(n);
+        if(!hasShadow && root.nodeType===1) candidates.push(root);
+        for(const n of hasShadow?withShadow(root):descendants(root)) if(n.nodeType===1 && definitions.has(n.localName)) candidates.push(n);
         for(const n of candidates) upgrade(n);
     }
     get(name){return definitions.get(string(name))?.ctor;}

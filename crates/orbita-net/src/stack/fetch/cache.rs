@@ -42,6 +42,7 @@ fn static_type(value: &str) -> bool {
 
 struct Entry {
     group: u64,
+    identity: Option<super::client::Identity>,
     dns: Dns,
     url: Address,
     received: u64,
@@ -111,11 +112,12 @@ impl Cache {
         url: &Address,
         now: u64,
         clock: Clock,
+        identity: Option<super::client::Identity>,
     ) -> Option<FetchProgress> {
         let index = self
             .entries
             .iter()
-            .position(|e| e.matches(group, dns, url))?;
+            .position(|e| e.matches(group, dns, url) && e.identity == identity)?;
         let item = self.entries.remove(index);
         if !item.fresh(now, clock) {
             return None;
@@ -160,6 +162,7 @@ impl Cache {
         }
         self.entries.push(Entry {
             group,
+            identity: job.request.identity,
             dns: job.dns,
             url: job.url.clone(),
             received: now,
@@ -190,11 +193,12 @@ impl NetworkStack {
         dns: Dns,
         url: &Address,
         ticket: u64,
+        identity: Option<super::client::Identity>,
     ) -> bool {
-        let Some(result) = self
-            .fetch
-            .cache
-            .lookup(group, dns, url, self.tcp_now, self.fetch.clock)
+        let Some(result) =
+            self.fetch
+                .cache
+                .lookup(group, dns, url, self.tcp_now, self.fetch.clock, identity)
         else {
             return false;
         };

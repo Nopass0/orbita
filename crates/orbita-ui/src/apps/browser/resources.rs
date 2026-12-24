@@ -286,6 +286,7 @@ struct Decode {
 #[derive(Default)]
 pub(super) struct Resources {
     group: u64,
+    pub(super) client: orbita_web::BrowserClient,
     pub(super) now: u64,
     queue: VecDeque<Request>,
     loading: Vec<Loading>,
@@ -391,7 +392,7 @@ fn candidate<'a>(
     let role = match n.tag.as_str() {
         "link"
             if p.css
-                && !n.has("disabled")
+                && n.css_enabled()
                 && n.get("rel")
                     .split_ascii_whitespace()
                     .any(|s| s.eq_ignore_ascii_case("stylesheet")) =>
@@ -628,7 +629,7 @@ impl Resources {
                 && match &items.inline {
                     Some(source) => doc.tree.index(key).is_some_and(|i| {
                         let n = &doc.tree.nodes[i];
-                        n.tag == "style" && !n.has("disabled") && n.text == *source
+                        n.tag == "style" && n.css_enabled() && n.text == *source
                     }),
                     None => doc.styles.contains_key(&key),
                 }
@@ -637,7 +638,7 @@ impl Resources {
             let node = &doc.tree.nodes[i];
             if prefs.css
                 && node.tag == "style"
-                && !node.has("disabled")
+                && node.css_enabled()
                 && !doc.imports.contains_key(&node.key)
                 && let Some(items) = self.css_root(page, &node.text, true, doc.charset)
             {
@@ -1196,6 +1197,12 @@ impl Resources {
         self.failed(req);
     }
 
+    pub(super) fn identity(&mut self) -> orbita_web::BrowserClient {
+        let mut identity = self.client;
+        identity.document = self.asset_group();
+        identity
+    }
+
     fn asset_group(&mut self) -> u64 {
         // Independent of element keys, URLs, and tab slots. Never
         // allow a stale socket to migrate to a later document.
@@ -1343,24 +1350,39 @@ impl Resources {
                 }
                 continue;
             }
+            let client = self.identity();
             let result = match (request.body.take(), request.range) {
-                (Some(post), None) if request.role == Role::Fetch && !request.anonymous => {
-                    sys.http_post(&request.url, page, post)
-                }
+                (Some(post), None) if request.role == Role::Fetch && !request.anonymous => sys
+                    .http_browser(
+                        &request.url,
+                        client,
+                        orbita_web::BrowserRequest::Post(page, post),
+                    ),
                 (None, Some(range))
                     if request.role == Role::Fetch && (!request.anonymous || self.external) =>
                 {
-                    sys.http_range(&request.url, page, range, request.anonymous)
+                    sys.http_browser(
+                        &request.url,
+                        client,
+                        orbita_web::BrowserRequest::Range(page, range, request.anonymous),
+                    )
                 }
-                (None, None) if request.anonymous && self.external => {
-                    sys.http_anonymous(&request.url, page)
-                }
-                (None, None) if !request.anonymous && request.role == Role::Fetch => {
-                    sys.http_resource(&request.url, page)
-                }
-                (None, None) if !request.anonymous => {
-                    sys.http_asset(&request.url, page, self.asset_group())
-                }
+                (None, None) if request.anonymous && self.external => sys.http_browser(
+                    &request.url,
+                    client,
+                    orbita_web::BrowserRequest::Anonymous(page),
+                ),
+                (None, None) if !request.anonymous && request.role == Role::Fetch => sys
+                    .http_browser(
+                        &request.url,
+                        client,
+                        orbita_web::BrowserRequest::Resource(page),
+                    ),
+                (None, None) if !request.anonymous => sys.http_browser(
+                    &request.url,
+                    client,
+                    orbita_web::BrowserRequest::Asset(page, client.document),
+                ),
                 _ => {
                     self.failed(request);
                     continue;

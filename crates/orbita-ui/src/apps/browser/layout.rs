@@ -258,8 +258,11 @@ impl Layout {
         area: Rect,
         offset: f32,
         found: Option<usize>,
-    ) {
+    ) -> Option<(crate::Color, crate::Color)> {
         let ui = &mut *cx.ui;
+        let mut edges = ui
+            .touch
+            .then(|| super::phone::Edges::new(area, ui.views.browser.paper.color(ui.theme)));
         let t = ui.theme;
         let delta = Vec2::new(area.x, area.y - offset);
         if self.boxes.is_empty() {
@@ -275,7 +278,7 @@ impl Layout {
                     self.run(ui, doc, i, r, found, motion, None, 1.);
                 }
             }
-            return;
+            return None;
         }
         let zoom = self.zoom as f32 / 100.;
         motion.prepare(
@@ -299,6 +302,9 @@ impl Layout {
                 .fill
             {
                 ui.p.rect(area, 0., fill);
+                if let Some(edges) = &mut edges {
+                    edges.cover(area, None, fill, 1.);
+                }
             }
             if b.decor.image != 0 {
                 resources.draw_background(
@@ -327,13 +333,13 @@ impl Layout {
             if r.inset(-12.).intersect(&area).is_empty() {
                 continue;
             }
-            if let Some(clip) = geo.clip {
-                ui.push_clip(
-                    self.project(motion, geo.clip_parent, offset)
-                        .apply(clip)
-                        .translate(delta),
-                    0.,
-                );
+            let clip = geo.clip.map(|clip| {
+                self.project(motion, geo.clip_parent, offset)
+                    .apply(clip)
+                    .translate(delta)
+            });
+            if let Some(clip) = clip {
+                ui.push_clip(clip, 0.);
             }
             let (d, opacity) = motion.paint(
                 index,
@@ -360,6 +366,11 @@ impl Layout {
                     && canvas != Some(index)
                 {
                     ui.p.rect(r, radius, paint);
+                    if matches!(item.kind, Kind::Box)
+                        && let Some(edges) = &mut edges
+                    {
+                        edges.cover(r, clip, paint, opacity);
+                    }
                 }
                 if d.image != 0 && canvas != Some(index) {
                     resources.draw_background(
@@ -454,11 +465,13 @@ impl Layout {
                 ui.pop_clip();
             }
         }
+        forms.ring(cx.ui, self, motion, offset, delta);
         // Hidden, removed from layout or outside the viewport. In all three
         // cases release its native audio cursor, even in a skipped band.
         if undrawn.is_some() {
             resources.freeze();
         }
+        edges.map(|c| c.finish(doc.theme_color))
     }
 
     fn run(

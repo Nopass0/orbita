@@ -32,25 +32,46 @@ class DOMTokenList {
     }
     toString() { return this.value; }
 }
+function cssName(name) {
+    name=string(name).trim();
+    return name.startsWith("--")?name:name.toLowerCase();
+}
 class CSSStyleDeclaration {
     constructor(el) { this.el=el; }
     get cssText() { return this.el.getAttribute("style") || ""; }
     set cssText(value) { this.el.setAttribute("style",value); }
     entries() {
         const entries=new Map();
-        for (const p of this.cssText.split(";")) {
-            const i=p.indexOf(":");
-            if (i>0) entries.set(p.slice(0,i).trim(),p.slice(i+1).trim());
+        const text=this.cssText;
+        const parts=/["'(){}\\/]/.test(text)?cssPieces(text):text.split(";");
+        for (const part of parts) {
+            const i=part.indexOf(":");
+            if(i<=0) continue;
+            const name=cssName(part.slice(0,i)), value=part.slice(i+1).trim();
+            if(!name || !value) continue;
+            if(/!\s*important\s*$/i.test(entries.get(name)||"") && !/!\s*important\s*$/i.test(value)) continue;
+            entries.set(name,value);
         }
         return entries;
     }
     item(i) { return Array.from(this.entries().keys())[i] || ""; }
     get length() { return this.entries().size; }
-    getPropertyValue(k) { return this.entries().get(k) || ""; }
+    [Symbol.iterator](){return this.entries().keys();}
+    getPropertyValue(k) { return (this.entries().get(cssName(k))||"").replace(/\s*!\s*important\s*$/i,""); }
+    getPropertyPriority(k) { return /!\s*important\s*$/i.test(this.entries().get(cssName(k))||"")?"important":""; }
     setProperty(k,v,priority="") {
         const entries=this.entries();
-        if (v == null || v === "") entries.delete(k);
-        else entries.set(k,string(v) + (priority === "important" ? " !important" : ""));
+        k=cssName(k);
+        priority=string(priority).toLowerCase();
+        if(!k || /[:;{}\s]/.test(k)) return;
+        if(v == null || v === "") entries.delete(k);
+        else {
+            if(priority && priority!=="important") return;
+            const value=string(v);
+            try { if(/[;"'(){}\\\/\[\]]/.test(value) && cssPieces(value,false,true).length!==1) return; }
+            catch {return;}
+            entries.set(k,value + (priority==="important" ? " !important" : ""));
+        }
         this.cssText=Array.from(entries,([a,b])=>a+": "+b+";").join(" ");
     }
     removeProperty(k) { const old=this.getPropertyValue(k); this.setProperty(k,""); return old; }
@@ -72,10 +93,14 @@ class ComputedStyle extends CSSStyleDeclaration {
     set cssText(_) { throw new DOMException("Computed style is read-only","NoModificationAllowedError"); }
 }
 const styleProxy = {
-    get(o,k) { return k in o || typeof k !== "string" ? o[k] : o.getPropertyValue(dashed(k)); },
+    get(o,k) {
+        if(k in o || typeof k!=="string")return o[k];
+        if(/^(?:0|[1-9]\d*)$/.test(k))return o.item(+k)||undefined;
+        return o.getPropertyValue(k==="cssFloat"?"float":dashed(k));
+    },
     set(o,k,v) {
         if (k in o) o[k]=v;
-        else o.setProperty(dashed(k),v);
+        else o.setProperty(k==="cssFloat"?"float":dashed(k),v);
         return true;
     }
 };
@@ -168,7 +193,11 @@ class Element extends Node {
     setAttribute(k,v) {
         k=string(k).toLowerCase(); v=string(v);
         const old=this._attrs.get(k);
-        if (old!==v) { this._attrs.set(k,v); mark(this); }
+        if (old!==v) {
+            this._attrs.set(k,v);
+            mark(this);
+            if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
+        }
         mutation("attributes",this,k,old);
         if(definitions.size) attributeReaction(this,k,old,v);
     }
@@ -180,6 +209,7 @@ class Element extends Node {
         const old=this._attrs.get(k);
         if (this._attrs.delete(k)) {
             mark(this);
+            if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
             mutation("attributes",this,k,old);
             if(definitions.size) attributeReaction(this,k,old,null);
         }
@@ -222,18 +252,30 @@ class Element extends Node {
     insertAdjacentText(where,s) { this.insertAdjacentElement(where,new Text(s)); }
     insertAdjacentHTML(where,markup) { this.insertAdjacentElement(where,parseFragment(markup)); }
     focus() {
-        if (doc.activeElement === this) return;
-        doc.activeElement?.blur();
-        doc.activeElement=this; focus=this._key;
-        this.dispatchEvent(new Event("focus"));
+        if (focusedNode===this) return;
+        const shadow=hasShadow?shadows.get(this):null;
+        if(shadow?.delegatesFocus) {
+            const first=shadow.querySelector('input:enabled,button:enabled,textarea:enabled,select:enabled,[tabindex]');
+            if(first) return first.focus();
+        }
+        focusedNode?.blur();
+        focusedNode=this;
+        doc.activeElement=hasShadow?retarget(this,doc):this;
+        focus=this._key;
+        this.dispatchEvent(new FocusEvent("focus",{composed:true}));
+        if(focusedNode===this) this.dispatchEvent(new FocusEvent("focusin",{composed:true,bubbles:true}));
     }
     blur() {
-        if (doc.activeElement !== this) return;
-        doc.activeElement=null; focus=0;
-        this.dispatchEvent(new Event("blur"));
+        if (focusedNode!==this) {
+            if(doc.activeElement===this) focusedNode?.blur();
+            return;
+        }
+        doc.activeElement=focusedNode=null; focus=0;
+        this.dispatchEvent(new FocusEvent("blur",{composed:true}));
+        this.dispatchEvent(new FocusEvent("focusout",{composed:true,bubbles:true}));
     }
     click() {
-        if (!this.disabled) this.dispatchEvent(new MouseEvent("click",{cancelable:true,bubbles:true}));
+        if (!this.disabled) this.dispatchEvent(new MouseEvent("click",{composed:true,cancelable:true,bubbles:true}));
     }
     get defaultValue() {
         if (this.localName === "textarea") return this.textContent;
@@ -301,7 +343,7 @@ class Element extends Node {
     get offsetWidth() { return this.clientWidth; }
     get offsetHeight() { return this.clientHeight; }
 }
-for (const name of ["id","className","name","type","src","srcset","sizes","loading","href","title","alt","target","rel","placeholder","action","method","htmlFor"]) {
+for (const name of ["id","className","name","slot","type","src","srcset","sizes","loading","href","title","alt","target","rel","placeholder","action","method","htmlFor"]) {
     const attr=({className:"class",htmlFor:"for"})[name] || name;
     Object.defineProperty(Element.prototype,name,{
         get() {
@@ -410,7 +452,7 @@ class Document extends Node {
     createTreeWalker(root,show,filter) { return new TreeWalker(root,show,filter); }
     importNode(node,deep=false) { return clone(node,!!deep,false); }
     adoptNode(node) {
-        if(!(node instanceof Node) || node.nodeType===9) throw new DOMException("Cannot adopt node","NotSupportedError");
+        if(!(node instanceof Node) || node.nodeType===9 || roots.has(node)) throw new DOMException("Cannot adopt node","NotSupportedError");
         node.remove();
         return node;
     }
@@ -432,7 +474,10 @@ class Document extends Node {
             const k=stack[i],el=handles.get(k);
             if(!el || levels.get(k)?.[3]) continue;
             const r=el.getBoundingClientRect();
-            if (x>=r.left && x<r.right && y>=r.top && y<r.bottom) result.push(el);
+            if(x>=r.left && x<r.right && y>=r.top && y<r.bottom) {
+                const hit=hasShadow?retarget(el,this):el;
+                if(!hasShadow || !result.includes(hit)) result.push(hit);
+            }
         }
         return result;
     }
@@ -445,6 +490,6 @@ Object.assign(win, {
     window:win, self:win, top:win, parent:win,
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
     Text, Comment, Document, DocumentFragment,
-    Event, NodeList, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
+    Event, NodeList, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });

@@ -115,3 +115,42 @@ fn forms_use_the_first_base_except_for_empty_actions_and_reject_foreign_authorit
         );
     }
 }
+
+#[test]
+fn composed_slot_controls_still_submit_only_in_their_own_tree() {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(
+        r#"[
+            [1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],
+            [4,3,"form",[["action","/public"]],""],
+            [5,4,"x-panel",[],"",1],
+            [6,5,"form",[["action","/internal"]],""],
+            [7,6,"slot",[],""],
+            [8,7,"input",[["name","outer"],["value","one"]],"",2],
+            [9,6,"input",[["name","inner"],["value","two"]],""],
+            [10,6,"button",[["formaction","/internal-action"]],""]
+        ]"#,
+    )
+    .unwrap();
+    let tree = Tree::replace(&rows).unwrap();
+    let f = Forms::default();
+    let base = "https://site.example/";
+    let submit = |form, button| {
+        f.destination(&tree, tree.index(form).unwrap(), button, base)
+            .unwrap()
+            .0
+    };
+    assert_eq!(
+        ancestor(&tree, tree.index(8).unwrap(), "form"),
+        tree.index(4)
+    );
+    assert_eq!(
+        ancestor(&tree, tree.index(9).unwrap(), "form"),
+        tree.index(6)
+    );
+    assert_eq!(submit(4, 10), "https://site.example/public?outer=one");
+    assert_eq!(submit(6, 0), "https://site.example/internal?inner=two");
+    assert_eq!(
+        submit(6, 10),
+        "https://site.example/internal-action?inner=two"
+    );
+}

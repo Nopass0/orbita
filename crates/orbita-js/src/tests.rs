@@ -372,3 +372,25 @@ fn component_mount_allowance_is_shared_by_the_entire_initial_graph() {
     realm.allow_module(100);
     assert_eq!(realm.remaining, 13);
 }
+
+#[test]
+fn a_split_initial_graph_and_a_bundle_share_one_source_threshold_and_cap() {
+    let mut realm = Realm::new([0x4c; SEED_BYTES]).unwrap();
+    let mut charge = |parts: &[usize]| {
+        realm.remaining = SCRIPT_FUEL;
+        realm.parse_left = COMPILED_FUEL - SCRIPT_FUEL;
+        realm.base_bytes = BASE_SOURCE_BYTES;
+        realm.startup_credit = Some(0);
+        realm.script = true;
+        realm.initial_graph = false;
+        for &bytes in parts {
+            realm.allow_module(bytes);
+        }
+        assert_eq!(realm.remaining + realm.parse_left, COMPILED_FUEL);
+        realm.remaining
+    };
+    assert_eq!(charge(&[2048; 2]), DOM_FUEL);
+    assert_eq!(charge(&[2048; 8]), charge(&[16384]));
+    assert_eq!(charge(&[2048; 8]), DOM_FUEL + 12288 * PARSE_FUEL_PER_BYTE);
+    assert_eq!(charge(&[MESSAGE_BYTES; 32]), COMPILED_FUEL);
+}

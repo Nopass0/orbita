@@ -183,8 +183,14 @@ fn only_fresh_clocked_responses_can_be_reused() {
     assert!(net.fetch.cache.entries.is_empty());
     net.set_fetch_clock(|| Some(NOW));
     fill(&mut net, listener, 1, "current");
+    // Moving backwards must discard the older entry. A new response
+    // may have a Date one second ahead of the coarsely rounded RTC.
     net.set_fetch_clock(|| Some(NOW - 1));
     fill(&mut net, listener, 1, "backwards");
+    let id = net.fetch_asset(CSS, PAGE, None, 1).unwrap();
+    assert_eq!(collect(&mut net, id), b"backwards");
+    net.set_fetch_clock(|| Some(NOW - 3));
+    fill(&mut net, listener, 1, "untrusted");
     assert!(net.fetch.cache.entries.is_empty());
 }
 
@@ -262,11 +268,27 @@ fn memory_caps_evict_least_recently_used_and_skip_dynamic_or_oversized_payloads(
         cache.insert((i + 1) as u64, &job, 0, Some(|| Some(NOW)));
     }
     assert_eq!(cache.entries.len(), ENTRIES);
-    assert!(cache.lookup(1, None, &url, 0, Some(|| Some(NOW))).is_none());
-    assert!(cache.lookup(2, None, &url, 0, Some(|| Some(NOW))).is_some());
+    assert!(
+        cache
+            .lookup(1, None, &url, 0, Some(|| Some(NOW)), None)
+            .is_none()
+    );
+    assert!(
+        cache
+            .lookup(2, None, &url, 0, Some(|| Some(NOW)), None)
+            .is_some()
+    );
     cache.insert(150, &job, 0, Some(|| Some(NOW)));
-    assert!(cache.lookup(3, None, &url, 0, Some(|| Some(NOW))).is_none());
-    assert!(cache.lookup(2, None, &url, 0, Some(|| Some(NOW))).is_some());
+    assert!(
+        cache
+            .lookup(3, None, &url, 0, Some(|| Some(NOW)), None)
+            .is_none()
+    );
+    assert!(
+        cache
+            .lookup(2, None, &url, 0, Some(|| Some(NOW)), None)
+            .is_some()
+    );
     job.decoder.body = vec![0x31; ENTRY];
     for i in 200..216 {
         cache.insert(i, &job, 0, Some(|| Some(NOW)));
@@ -276,7 +298,7 @@ fn memory_caps_evict_least_recently_used_and_skip_dynamic_or_oversized_payloads(
     cache.insert(220, &job, 0, Some(|| Some(NOW)));
     assert!(
         cache
-            .lookup(220, None, &url, 0, Some(|| Some(NOW)))
+            .lookup(220, None, &url, 0, Some(|| Some(NOW)), None)
             .is_none()
     );
     for ty in [
@@ -289,4 +311,39 @@ fn memory_caps_evict_least_recently_used_and_skip_dynamic_or_oversized_payloads(
     ] {
         assert!(!static_type(ty));
     }
+}
+
+#[test]
+fn a_browser_asset_checks_the_exact_profile_in_addition_to_origin_and_group() {
+    use orbita_web::{BrowserClient, BrowserRequest};
+    let (mut net, listener) = net();
+    let mut c = BrowserClient::default().with_region("RU");
+    c.document = 19;
+    let asset = |net: &mut NetworkStack, c: BrowserClient| {
+        net.fetch_browser(CSS, c, BrowserRequest::Asset(PAGE, 19), None)
+            .unwrap()
+    };
+    let first = asset(&mut net, c);
+    let peer = accept(&mut net, listener, first);
+    assert_eq!(
+        send(&mut net, peer, first, "Vary: User-Agent\r\n", "desktop"),
+        b"desktop"
+    );
+    let hit = asset(&mut net, c);
+    assert!(net.fetch.jobs.is_empty());
+    assert_eq!(collect(&mut net, hit), b"desktop");
+    let mut phone = c;
+    phone.mobile = true;
+    let request = asset(&mut net, phone);
+    let peer = accept(&mut net, listener, request);
+    assert_eq!(
+        send(&mut net, peer, request, "Vary: User-Agent\r\n", "mobile"),
+        b"mobile"
+    );
+    let private = asset(&mut net, phone.with_region(""));
+    let peer = accept(&mut net, listener, private);
+    assert_eq!(
+        send(&mut net, peer, private, "", "region-off"),
+        b"region-off"
+    );
 }

@@ -34,6 +34,7 @@ impl Tab {
     /// Render the navigation bar, selected panel and any live transfer.
     /// Network progress is driven separately by [`Self::poll`].
     pub(super) fn content(&mut self, cx: &mut AppCx, body: Rect) {
+        self.device = super::client::Device::read(cx.settings, cx.ui.touch);
         self.session.now = (cx.ui.now * 1000.) as u64;
         if self.session.timed() {
             cx.ui.anims.mark_active();
@@ -134,7 +135,11 @@ impl Tab {
             reload = input.ctrl('r') || input.pressed(Key::F(5));
             back = input.mods.alt && input.pressed(Key::Left);
             next = input.mods.alt && input.pressed(Key::Right);
-            if ui.focus != Some(address) && ui.focus != Some(search) && ui.focus != Some(home) {
+            if ui.focus != Some(address)
+                && ui.focus != Some(search)
+                && ui.focus != Some(home)
+                && !self.forms.field_handles_arrows(&self.document.tree)
+            {
                 let target = if panel == Panel::Page {
                     &mut self.scroll
                 } else {
@@ -497,6 +502,7 @@ impl Tab {
             reduced_motion: !ui.look.animations,
             hover: self.forms.hover,
             focus: self.forms.focus,
+            focus_visible: self.forms.focus_visible(&self.document.tree),
             active: self.forms.active,
         };
         self.resources.viewport(
@@ -573,6 +579,21 @@ impl Tab {
                 1.,
             );
         }
+        let owns_keys =
+            cx.focused && self.find.is_none() && !self.session.hidden && ui.popup.is_none();
+        let held = ui.keys_taken;
+        ui.keys_taken |= !owns_keys;
+        self.forms.keyboard(
+            ui,
+            scope,
+            &self.document,
+            &self.layout,
+            &mut self.scroll,
+            viewport,
+            owns_keys,
+            self.session.enabled,
+            changed,
+        );
         let offset = ui.scroll(
             id2(scope, 1),
             viewport,
@@ -581,7 +602,7 @@ impl Tab {
         );
         self.visible_scroll = offset;
         ui.push_clip(viewport.inset_xy(-8., 0.), 0.);
-        self.layout.draw(
+        let colors = self.layout.draw(
             cx,
             scope,
             &self.document,
@@ -593,6 +614,13 @@ impl Tab {
             offset,
             selected,
         );
+        if self.colors != colors {
+            self.colors = colors;
+            cx.ui.anims.mark_active();
+        }
+        if !owns_keys {
+            cx.ui.keys_taken = held;
+        }
         self.forms.message(cx.ui, viewport, lang);
         cx.ui.pop_clip();
         self.dispatch(cx.sys);

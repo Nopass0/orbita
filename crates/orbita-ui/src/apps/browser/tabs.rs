@@ -37,8 +37,23 @@ pub struct BrowserApp {
 impl BrowserApp {
     /// Open the home page, a literal file path or an HTTP URL.
     pub fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
+        Self::with_tab(Tab::new(arg, sys))
+    }
+
+    /// Launch with trusted device preferences before the first HTTP request.
+    pub(crate) fn launch(
+        arg: Option<&str>,
+        sys: &mut dyn SystemPort,
+        settings: &crate::shell::Settings,
+        phone: bool,
+    ) -> Self {
+        let device = super::client::Device::read(settings, phone);
+        Self::with_tab(Tab::launch(arg, sys, settings.language, device))
+    }
+
+    fn with_tab(tab: Tab) -> Self {
         Self {
-            tabs: vec![Tab::new(arg, sys)],
+            tabs: vec![tab],
             active: 0,
             in_header: false,
             overview: false,
@@ -49,6 +64,19 @@ impl BrowserApp {
             scroll: 0.,
             closed: Vec::new(),
         }
+    }
+
+    /// Top and bottom colors beneath the phone status and gesture areas.
+    /// The caller owns all indicators and contrast in those areas.
+    pub fn phone_colors(&self, ui: &Ui) -> (crate::Color, crate::Color) {
+        let d = ui.views.browser;
+        let t = ui.theme;
+        if !self.overview
+            && let Some(tab) = self.tabs.get(self.active)
+        {
+            return tab.phone_colors(ui);
+        }
+        (d.surface.color(t).mix(t.amb_blue, 0.13), d.bar.color(t))
     }
 
     pub(crate) fn multiple_tabs(&self) -> bool {
@@ -180,6 +208,7 @@ impl BrowserApp {
         let mut tab = Tab::blank(slot);
         tab.stores.share_window(&self.tabs[self.active].stores);
         tab.language = self.tabs[self.active].language;
+        tab.device = self.tabs[self.active].device;
         self.tabs.push(tab);
         self.select(self.tabs.len() - 1);
         true
@@ -435,6 +464,13 @@ impl BrowserApp {
     /// Paint only the selected page. All hardware shortcuts work on phone too.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         self.hidden = false;
+        let device = super::client::Device::read(cx.settings, cx.ui.touch);
+        for tab in &mut self.tabs {
+            tab.device = device;
+            if tab.url() != super::location::HELP {
+                tab.language = cx.settings.language;
+            }
+        }
         let header = core::mem::take(&mut self.in_header);
         let count = self.tabs.len();
         if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {

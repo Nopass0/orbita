@@ -30,3 +30,4 @@ textarea { min-height: 84px; }
 input[type=checkbox], input[type=radio] { width: 22px; height: 22px; padding: 0; min-height: 22px; }
 input[type=radio] { border-radius: 50%; }
 label { cursor: pointer; }
+slot { display: contents; }

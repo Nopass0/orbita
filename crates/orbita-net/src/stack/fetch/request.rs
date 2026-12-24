@@ -7,31 +7,37 @@ use zeroize::Zeroizing;
 pub(super) struct Wire {
     bytes: Zeroizing<Vec<u8>>,
     pub post: Option<Post>,
+    pub identity: Option<super::client::Identity>,
 }
 
 impl Wire {
+    #[cfg(test)]
     pub fn anonymous(url: &Address, origin: &CorsOrigin) -> Self {
-        Self::encode(url, None, "close", Some(origin), None)
+        Self::encode(url, None, "close", Some(origin), None, None)
     }
 
+    #[cfg(test)]
     pub(super) fn range(url: &Address, range: ByteRange, origin: Option<&CorsOrigin>) -> Self {
-        Self::encode(url, None, "close", origin, Some(range))
+        Self::encode(url, None, "close", origin, Some(range), None)
     }
 
+    #[cfg(test)]
     pub fn new(url: &Address, post: Option<Post>) -> Self {
-        Self::encode(url, post, "close", None, None)
+        Self::encode(url, post, "close", None, None, None)
     }
 
+    #[cfg(test)]
     pub(super) fn asset(url: &Address) -> Self {
-        Self::encode(url, None, "keep-alive", None, None)
+        Self::encode(url, None, "keep-alive", None, None, None)
     }
 
-    fn encode(
+    pub(super) fn encode(
         url: &Address,
         post: Option<Post>,
         connection: &'static str,
         origin: Option<&CorsOrigin>,
         range: Option<ByteRange>,
+        identity: Option<super::client::Identity>,
     ) -> Self {
         let method = if post.is_some() { "POST" } else { "GET" };
         let coding = if range.is_some() {
@@ -39,10 +45,24 @@ impl Wire {
         } else {
             "gzip, deflate, br"
         };
-        let mut bytes=Zeroizing::new(format!(
-            "{method} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Orbita/0.1\r\nAccept: */*\r\nAccept-Encoding: {coding}\r\nConnection: {connection}\r\n",
-            url.target(),url.authority()
-        ).into_bytes());
+        let mut bytes = Zeroizing::new(
+            format!(
+                "{method} {} HTTP/1.1\r\nHost: {}\r\n",
+                url.target(),
+                url.authority()
+            )
+            .into_bytes(),
+        );
+        if let Some(identity) = identity {
+            identity.append(&mut bytes, url.secure());
+        } else {
+            bytes.extend_from_slice(b"User-Agent: Orbita/0.1\r\n");
+        }
+        bytes.extend_from_slice(b"Accept: */*\r\nAccept-Encoding: ");
+        bytes.extend_from_slice(coding.as_bytes());
+        bytes.extend_from_slice(b"\r\nConnection: ");
+        bytes.extend_from_slice(connection.as_bytes());
+        bytes.extend_from_slice(b"\r\n");
         if let Some(origin) = origin {
             bytes.extend_from_slice(b"Origin: ");
             bytes.extend_from_slice(origin.as_str().as_bytes());
@@ -65,7 +85,11 @@ impl Wire {
         } else {
             bytes.extend_from_slice(b"\r\n");
         }
-        Self { bytes, post }
+        Self {
+            bytes,
+            post,
+            identity,
+        }
     }
 }
 

@@ -33,6 +33,12 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
             }else if(tag==="track"){
                 Object.setPrototypeOf(el,HTMLTrackElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
+            }else if(tag==="style" || tag==="link"){
+                Object.setPrototypeOf(el,tag==="style"?HTMLStyleElement.prototype:HTMLLinkElement.prototype);
+                el.namespaceURI="http://www.w3.org/1999/xhtml";
+            }else if(tag==="slot"){
+                Object.setPrototypeOf(el,HTMLSlotElement.prototype);
+                el.namespaceURI="http://www.w3.org/1999/xhtml";
             }else if(tag==="img"){
                 Object.setPrototypeOf(el,HTMLImageElement.prototype);
                 el.namespaceURI="http://www.w3.org/1999/xhtml";
@@ -69,13 +75,23 @@ function ready() {
     doc.dispatchEvent(new Event("readystatechange"));
     win.dispatchEvent(new Event("load"));
 }
-function input([type,key,value,checked,x,y,submitter]) {
+function input([type,key,value,checked,x,y,submitter,stroke]) {
     if(type==="navigation") {
         receiveRoute(value);
         return;
     }
     const el=handles.get(key);
     if (!el) { prevented=true; return; }
+    if (stroke && (type==="keydown" || type==="keyup")) {
+        const [keyName,code,keyCode,shiftKey,repeat,cancelable]=stroke;
+        const event=new KeyboardEvent(type,{key:keyName,code,keyCode,shiftKey,repeat,cancelable,
+            bubbles:true,composed:true});
+        event.isTrusted=true;
+        // Activation is granted on a subsequent native click only after
+        // the page has accepted this physical key. Scripts cannot create it.
+        prevented=!el.dispatchEvent(event);
+        return;
+    }
     if (type==="mediaerror") {
         receiveMedia([key,value,0,0,0,0,0,32,0]);
         return;
@@ -97,7 +113,7 @@ function input([type,key,value,checked,x,y,submitter]) {
         return;
     }
     const pointer=type==="click" || type==="dblclick";
-    const options={bubbles:true,cancelable:pointer || type==="submit",clientX:x,clientY:y,detail:type==="dblclick"?2:1};
+    const options={bubbles:true,composed:pointer||type==="input",cancelable:pointer || type==="submit",clientX:x,clientY:y,detail:type==="dblclick"?2:1};
     const event=pointer?new MouseEvent(type,options):new Event(type,options);
     if (submitter) event.submitter=handles.get(submitter);
     event.isTrusted=true;
@@ -125,15 +141,27 @@ function flatten() {
     const index=new Map([[0,doc]]);
     const stack=[[doc.documentElement,0]];
     while (stack.length) {
-        const [n,parent]=stack.pop();
+        const [n,parent,projected,sheetOwner]=stack.pop();
+        if(sheetOwner) {
+            appendSheets(sheetOwner,parent,rows);
+            continue;
+        }
         if (!n || n.nodeType===8) continue;
         const tag=n.localName || "#text";
         const terminal=tag==="#text" || raw.has(tag);
         index.set(n._key,n);
-        const data=tag==="#text"?n._raw:terminal?n.textContent:"";
-        rows.push([n._key,parent,tag,n._attrs?.size?Array.from(n._attrs):[],data]);
-        if (!terminal && !empty.has(tag)) for (let i=n.childNodes.length-1;i>=0;--i)
-            stack.push([n.childNodes[i],n._key]);
+        const data=tag==="#text"?n._raw:tag==="style"?sheetSource(n):terminal?n.textContent:"";
+        const row=[n._key,parent,tag,n._attrs?.size?Array.from(n._attrs):[],data];
+        const shadow=hasShadow?shadows.get(n):null;
+        if(shadow || projected) row.push((shadow?1:0)|(projected?2:0));
+        rows.push(row);
+        if (terminal || empty.has(tag)) continue;
+        if(hasAdopted && (n===doc.head || shadow))
+            stack.push([null,n._key,false,shadow||doc]);
+        const slots=hasShadow && n instanceof HTMLSlotElement?assignedList(n):null;
+        const children=slots?.length?slots:shadow?.childNodes||n.childNodes;
+        for (let i=children.length-1;i>=0;--i)
+            stack.push([children[i],n._key,!!slots?.length]);
     }
     handles=index;
     return rows;

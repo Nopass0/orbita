@@ -5,7 +5,7 @@ use super::{
     syntax::{boundary, split, unquote},
 };
 use crate::apps::browser::dom::Tree;
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 
 const MAX_PARTS: usize = 16;
 const MAX_TESTS: usize = 18;
@@ -41,6 +41,8 @@ enum Test {
     Hover,
     Active,
     Focus,
+    FocusVisible,
+    FocusWithin,
     Nth(i32, i32),
     Group(Vec<Compound>, bool),
 }
@@ -50,6 +52,8 @@ pub(super) struct Selector {
     pub specificity: u32,
     pub dynamic: bool,
     pub generated: usize,
+    host: bool,
+    slotted: Option<Box<Compound>>,
 }
 
 struct Compound {
@@ -195,9 +199,13 @@ impl Compound {
                             dynamic = true;
                             Test::Active
                         }
-                        "focus" | "focus-visible" | "focus-within" => {
+                        key @ ("focus" | "focus-visible" | "focus-within") => {
                             dynamic = true;
-                            Test::Focus
+                            match key {
+                                "focus-visible" => Test::FocusVisible,
+                                "focus-within" => Test::FocusWithin,
+                                _ => Test::Focus,
+                            }
                         }
                         "nth-child" => {
                             s = s.strip_prefix('(')?;
@@ -291,7 +299,20 @@ impl Compound {
             Test::Checked => n.has("checked") || n.has("selected"),
             Test::Hover => within(view.hover),
             Test::Active => within(view.active),
-            Test::Focus => within(view.focus),
+            Test::FocusWithin => within(view.focus),
+            Test::Focus | Test::FocusVisible => {
+                let mut target = view.focus.filter(|&j| j < t.nodes.len());
+                while let Some(j) = target
+                    && t.nodes[j].scope != n.scope
+                {
+                    if t.nodes[j].scope == 0 {
+                        target = None;
+                        break;
+                    }
+                    target = Some(usize::from(t.nodes[j].scope));
+                }
+                target == Some(i) && (!matches!(test, Test::FocusVisible) || view.focus_visible)
+            }
             Test::Nth(a, b) => {
                 let delta = n.position as i64 - i64::from(*b);
                 let a = i64::from(*a);
@@ -344,9 +365,28 @@ impl Selector {
             }
             break;
         }
-        let mut remaining = target;
         let mut specificity = u32::from(generated != 0);
         let mut dynamic = false;
+        let mut host = false;
+        let slot_prefix;
+        let slotted = if let Some((prefix, raw)) = target.rsplit_once("::slotted(") {
+            let qualifier = Compound::parse(raw.strip_suffix(')')?.trim(), 0)?;
+            specificity += 1 + qualifier.specificity;
+            dynamic |= qualifier.dynamic;
+            target = if prefix.is_empty()
+                || prefix.ends_with(char::is_whitespace)
+                || prefix.ends_with(['>', '+', '~'])
+            {
+                slot_prefix = format!("{prefix}*");
+                &slot_prefix
+            } else {
+                prefix
+            };
+            Some(Box::new(qualifier))
+        } else {
+            None
+        };
+        let mut remaining = target;
         let mut relation = Relation::Descendant;
         loop {
             if parts.len() >= MAX_PARTS {
@@ -355,7 +395,31 @@ impl Selector {
             let end = boundary(remaining, |b| {
                 b.is_ascii_whitespace() || matches!(b, b'>' | b'+' | b'~')
             });
-            let part = Compound::parse(&remaining[..end], 0)?;
+            let token = &remaining[..end];
+            let part = if let Some(rest) = token.strip_prefix(":host") {
+                if !parts.is_empty() {
+                    return None;
+                }
+                host = true;
+                specificity += 1 << 10;
+                if rest.is_empty() {
+                    Compound::parse("*", 0)?
+                } else if let Some(mut argument) = rest.strip_prefix('(') {
+                    let filter = balanced(&mut argument, b')')?.trim();
+                    if filter.is_empty()
+                        || !argument.is_empty() && !argument.starts_with(['.', '#', '[', ':'])
+                    {
+                        return None;
+                    }
+                    Compound::parse(&format!("{filter}{argument}"), 0)?
+                } else if rest.starts_with(['.', '#', '[', ':']) {
+                    Compound::parse(rest, 0)?
+                } else {
+                    return None;
+                }
+            } else {
+                Compound::parse(token, 0)?
+            };
             specificity += part.specificity;
             dynamic |= part.dynamic;
             parts.push((part, relation));
@@ -378,13 +442,19 @@ impl Selector {
             specificity,
             dynamic,
             generated,
+            host,
+            slotted,
         })
     }
 
     pub fn bucket(&self) -> String {
         let mut class = None;
         let mut tag = None;
-        for test in &self.parts.last().unwrap().0.tests {
+        let subject = self
+            .slotted
+            .as_deref()
+            .unwrap_or(&self.parts.last().unwrap().0);
+        for test in &subject.tests {
             match test {
                 Test::Id(id) => return format!("#{id}"),
                 Test::Class(k) => class = Some(k),
@@ -399,12 +469,48 @@ impl Selector {
         }
     }
 
+    #[cfg(test)]
     pub fn matches(&self, t: &Tree, i: usize, view: Viewport) -> bool {
-        let mut steps = MATCH_STEPS;
-        self.ancestor(t, i, self.parts.len() - 1, view, &mut steps)
+        self.scoped(t, i, view, 0)
     }
 
-    fn ancestor(&self, t: &Tree, i: usize, part: usize, view: Viewport, steps: &mut usize) -> bool {
+    /// Ordinary selectors remain within a logical tree. Only an explicit
+    /// :host can test the host at its outer edge, and only ::slotted()
+    /// can target a projected node from inside.
+    pub fn scoped(&self, t: &Tree, i: usize, view: Viewport, scope: u16) -> bool {
+        let mut steps = MATCH_STEPS;
+        let anchor = if let Some(filter) = &self.slotted {
+            let n = &t.nodes[i];
+            if !n.assigned
+                || scope == 0
+                || t.nodes[n.parent].scope != scope
+                || !filter.matches(t, i, view)
+            {
+                return false;
+            }
+            n.parent
+        } else {
+            i
+        };
+        self.ancestor(t, anchor, self.parts.len() - 1, view, scope, &mut steps)
+    }
+
+    fn ancestor(
+        &self,
+        t: &Tree,
+        i: usize,
+        part: usize,
+        view: Viewport,
+        scope: u16,
+        steps: &mut usize,
+    ) -> bool {
+        if part == 0 && self.host {
+            if scope == 0 || usize::from(scope) != i {
+                return false;
+            }
+        } else if t.nodes[i].scope != scope {
+            return false;
+        }
         if *steps == 0 {
             return false;
         }
@@ -417,13 +523,13 @@ impl Selector {
             return true;
         }
         let mut j = i;
-        let mut next = |v| self.ancestor(t, v, part - 1, view, steps);
+        let mut next = |v| self.ancestor(t, v, part - 1, view, scope, steps);
         match relation {
-            Relation::Child => i > 0 && next(t.nodes[i].parent),
+            Relation::Child => i > 0 && next(t.selector_parent(i)),
             Relation::Next => t.nodes[i].previous.is_some_and(next),
             Relation::Descendant => {
-                while j > 0 {
-                    j = t.nodes[j].parent;
+                while j > 0 && j != usize::from(scope) {
+                    j = t.selector_parent(j);
                     if next(j) {
                         return true;
                     }

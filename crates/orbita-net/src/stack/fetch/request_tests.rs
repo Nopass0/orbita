@@ -178,3 +178,68 @@ fn user_navigation_and_request_privileges_cannot_be_combined_for_range() {
     assert!(net.fetch_poll(ticket).is_err());
     assert!(net.fetch.jobs.is_empty());
 }
+
+#[test]
+fn browser_device_and_locale_stay_per_request_across_redirects_and_generic_clients() {
+    let mut net = NetworkStack::new();
+    let listener = net.tcp_listen(8080);
+    let mut client = BrowserClient::default().with_region("NZ");
+    client.document = 11;
+    client.english = true;
+    client.mobile = true;
+    client.allow_hints = true;
+    let phone = net
+        .fetch_browser(PAGE, client, BrowserRequest::Navigate, None)
+        .unwrap();
+    let check = |text: &str| {
+        assert!(text.contains("\r\nUser-Agent: Mozilla/5.0 (Orbita; Mobile) Orbita/1.0\r\n"));
+        assert!(text.contains("\r\nAccept-Language: en-NZ,en;q=0.9\r\n"));
+        assert!(
+            !text.contains("Sec-CH-")
+                && !text.contains("Cookie")
+                && !text.contains("Authorization")
+        );
+    };
+    let (server, data) = read(&mut net, listener, phone);
+    check(&data);
+    let desktop = net
+        .fetch_browser(
+            PAGE,
+            BrowserClient::default(),
+            BrowserRequest::Navigate,
+            None,
+        )
+        .unwrap();
+    let (_, data) = read(&mut net, listener, desktop);
+    assert!(data.contains("\r\nUser-Agent: Mozilla/5.0 (Orbita) Orbita/1.0\r\n"));
+    assert!(data.contains("\r\nAccept-Language: ru\r\n"));
+    assert!(!data.contains("NZ"));
+    net.fetch_cancel(desktop);
+    let generic = net.fetch_start(PAGE, None).unwrap();
+    let (_, data) = read(&mut net, listener, generic);
+    assert!(data.contains("\r\nUser-Agent: Orbita/0.1\r\n"));
+    assert!(!data.contains("Accept-Language"));
+    net.fetch_cancel(generic);
+    reroute(&mut net, server, 302, "/more");
+    assert!(matches!(
+        net.fetch_poll(phone),
+        Ok(FetchProgress::Receiving { .. })
+    ));
+    let (_, data) = read(&mut net, listener, phone);
+    check(&data);
+    net.fetch_cancel(phone);
+    assert!(
+        net.fetch_browser(PAGE, client, BrowserRequest::Asset(PAGE, 12), None)
+            .is_err()
+    );
+    assert!(
+        net.fetch_browser(
+            PAGE,
+            client,
+            BrowserRequest::Resource("https://elsewhere.example/"),
+            None
+        )
+        .is_err()
+    );
+    assert!(net.fetch.jobs.is_empty());
+}

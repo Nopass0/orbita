@@ -25,6 +25,7 @@ enum Framing {
 pub(super) struct Decoder {
     pub(super) status: u16,
     pub(super) policy: super::cache::Policy,
+    pub(super) hints: super::client::Hints,
     pub(super) content_type: String,
     pub(super) total: Option<usize>,
     pub(super) body: Vec<u8>,
@@ -99,6 +100,9 @@ impl Decoder {
             }
             if self.status == 200 {
                 self.policy.observe(key, value);
+                if key.eq_ignore_ascii_case("Accept-CH") {
+                    self.hints.observe(value);
+                }
             }
             let value = value.trim();
             if key.eq_ignore_ascii_case("Connection") {
