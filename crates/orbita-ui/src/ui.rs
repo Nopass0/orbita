@@ -461,6 +461,9 @@ pub struct Ui {
     /// Открытое всплывающее меню.
     pub popup: Option<Popup>,
     popup_result: Option<(Id, usize)>,
+    // Menus are immutable snapshots. Measure and retain their geometry only
+    // for their lifetime, even for a scrollable list of several hundred items.
+    popup_extent: Option<(f32, f32, f32)>,
     popup_scroll: f32,
     popup_reveal: bool,
     popup_keyboard_row: Option<usize>,
@@ -505,7 +508,7 @@ impl Ui {
             clipboard: Clipboard::default(),
             popup: None,
             popup_result: None,
-            popup_scroll: 0., popup_reveal: false,
+            popup_extent: None, popup_scroll: 0., popup_reveal: false,
             popup_keyboard_row: None,
             popup_consumed_until_release: 0,
             keys_taken: false,
@@ -708,6 +711,7 @@ impl Ui {
     pub fn open_popup(&mut self, owner: Id, at: Vec2, min_w: f32, items: Vec<MenuItem>) {
         let now = self.now;
         self.anims.start(id2(owner, 0x77), 0.0, 1.0, motion::BASE, Ease::Out, now);
+        self.popup_extent = None;
         self.popup_scroll = 0.;
         self.popup_reveal = true;
         self.anims.remove(id2(id2(owner, 0x78), 0x5c));
@@ -750,6 +754,27 @@ impl Ui {
                         if ev.key == Key::Down { (row + step) % n } else { (row + n - step) % n }
                     }).find(|&idx| !popup.items[idx].disabled && !popup.items[idx].separator);
                     if let Some(next) = next { row = next; self.popup_reveal = true; }
+                }
+                Key::Home | Key::End | Key::PageUp | Key::PageDown => {
+                    let eligible = |i: usize| !popup.items[i].disabled && !popup.items[i].separator;
+                    let end = popup.items.len().saturating_sub(1);
+                    let step = if self.touch { 8 } else { 10 };
+                    let start = match ev.key {
+                        Key::Home => 0,
+                        Key::End => end,
+                        Key::PageUp => row.saturating_sub(step),
+                        _ => (row + step).min(end),
+                    };
+                    let forward = matches!(ev.key, Key::Home | Key::PageUp);
+                    let next = if forward {
+                        (start..=row).find(|&i| eligible(i))
+                    } else {
+                        (row..=start).rev().find(|&i| eligible(i))
+                    };
+                    if let Some(next) = next {
+                        row = next;
+                        self.popup_reveal = true;
+                    }
                 }
                 Key::Enter | Key::Escape => {
                     if ev.key == Key::Enter { choice = Some((popup.owner, row)); }
@@ -1089,6 +1114,8 @@ impl Ui {
         let erase = Rect::new(r.right()-r.h,r.y,r.h,r.h);
         let field = if clear { Rect { w:r.w-r.h, ..r } } else { r };
         let mut resp = self.interact(id, field);
+        // A pointer release completes selection. Only Enter submits a text field.
+        resp.clicked = false;
         let clear_id = id2(id,0xc3);
         let clear_resp = if clear {self.interact(clear_id,erase)} else {Resp::default()};
         if resp.hovered {
@@ -1188,21 +1215,29 @@ impl Ui {
     ///
     /// Возвращает: `Some(i)` — в этом кадре выбран вариант `i`.
     pub fn select(&mut self, id: Id, r: Rect, options: &[&str], selected: usize) -> Option<usize> {
+        let label = options.get(selected).copied().unwrap_or("");
+        self.select_generated(id, r, label, false, || {
+            options.iter().enumerate().map(|(i, o)| MenuItem::new(o, None).checked(i == selected)).collect()
+        })
+    }
+
+    /// Materialize an expensive menu only when it is explicitly opened.
+    pub(crate) fn select_generated(
+        &mut self, id: Id, r: Rect, label: &str, open_requested: bool,
+        build: impl FnOnce() -> Vec<MenuItem>,
+    ) -> Option<usize> {
         let resp = self.interact(id, r);
         let open = self.popup_open_for(id);
         let h = self.hover_t(id, resp.hovered || open);
         let t = self.theme;
         self.p.rect(r, radius::MD, Paint::Solid(t.stroke_subtle.mix(t.stroke_default, h)));
-        let label = options.get(selected).copied().unwrap_or("");
         self.p.text_in(Rect::new(r.x + 12.0, r.y, r.w - 40.0, r.h), &text::BODY_MD, label, t.ink, 0.0);
         self.icon(Icon::IChevD, Rect::new(r.right() - 28.0, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), t.ink_muted);
-        if resp.clicked {
-            let items = options
-                .iter()
-                .enumerate()
-                .map(|(i, o)| MenuItem::new(o, None).checked(i == selected))
-                .collect();
-            self.open_keyboard_popup(id, Vec2::new(r.x, r.bottom() + 6.0), r.w, items);
+        if resp.clicked || open_requested {
+            let items = build();
+            if !items.is_empty() {
+                self.open_keyboard_popup(id, Vec2::new(r.x, r.bottom() + 6.0), r.w, items);
+            }
         }
         self.take_popup_result(id)
     }
@@ -1264,26 +1299,32 @@ impl Ui {
 
     /// Рисует открытое меню (вызывается оболочкой поверх всего).
     pub fn draw_popup(&mut self) {
-        let Some(popup) = self.popup.clone() else { return };
+        // Move the vector out only for this draw. Cloning it would allocate
+        // one String per row on every frame, including invisible rows.
+        let Some(popup) = self.popup.take() else { return };
         let screen = self.screen();
         let t = self.theme;
-        let st_kbd = tokens::TextStyle { face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0 };
-        let mut label_w: f32 = 0.0;
-        let mut kbd_w: f32 = 0.0;
-        let mut h: f32 = 12.0;
-        for it in &popup.items {
-            if it.separator {
-                h += 9.0;
-                continue;
+        let row_h = if self.touch { 46. } else { 36. };
+        let (label_w, kbd_w, content_h) = *self.popup_extent.get_or_insert_with(|| {
+            let st_kbd = tokens::TextStyle {
+                face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0,
+            };
+            let (mut label, mut kbd, mut height) = (0_f32, 0_f32, 0_f32);
+            for item in &popup.items {
+                if item.separator {
+                    height += 9.;
+                    continue;
+                }
+                height += row_h;
+                let extra = if item.icon.is_some() || item.checked { 30. } else { 0. };
+                label = label.max(self.p.measure(&text::BODY_MD, &item.label) + extra);
+                if let Some(key) = item.kbd {
+                    kbd = kbd.max(self.p.measure(&st_kbd, key));
+                }
             }
-            h += 36.0;
-            let extra = if it.icon.is_some() || it.checked { 30.0 } else { 0.0 };
-            label_w = math::max(label_w, self.p.measure(&text::BODY_MD, &it.label) + extra);
-            if let Some(k) = it.kbd {
-                kbd_w = math::max(kbd_w, self.p.measure(&st_kbd, k));
-            }
-        }
-        let content_h = h - 12.;
+            (label, kbd, height)
+        });
+        let mut h = content_h + 12.;
         h = h.min(408.).min((screen.h - 16.).max(12.));
         let w = math::max(popup.min_w, math::max(220.0, label_w + kbd_w + 60.0)).min((screen.w-16.).max(0.));
         let mut x = popup.at.x;
@@ -1310,8 +1351,8 @@ impl Ui {
         let mut target = self.popup_scroll;
         if core::mem::take(&mut self.popup_reveal) {
             if let Some(index) = self.popup_keyboard_row {
-                let top: f32 = popup.items[..index].iter().map(|it| if it.separator { 9. } else { 36. }).sum();
-                target = target.min(top).max(top + 36. - viewport.h);
+                let top: f32 = popup.items[..index].iter().map(|it| if it.separator { 9. } else { row_h }).sum();
+                target = target.min(top).max(top + row_h - viewport.h);
             }
         }
         let offset = self.scroll(id2(popup.owner, 0x78), viewport, content_h, &mut target);
@@ -1321,8 +1362,8 @@ impl Ui {
         let mut chosen = None;
         for (i, it) in popup.items.iter().enumerate() {
             if yy > viewport.bottom() { break; }
-            if yy + 36. < viewport.y {
-                yy += if it.separator { 9. } else { 36. };
+            if yy + row_h < viewport.y {
+                yy += if it.separator { 9. } else { row_h };
                 continue;
             }
             if it.separator {
@@ -1330,11 +1371,11 @@ impl Ui {
                 yy += 9.0;
                 continue;
             }
-            let row = Rect::new(r.x + 6.0, yy + 1.0, r.w - 12.0, 34.0);
+            let row = Rect::new(r.x + 6.0, yy + 1.0, r.w - if content_h > viewport.h { 22. } else { 12. }, row_h - 2.);
             if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row == Some(i)) {
                 chosen = Some(i);
             }
-            yy += 36.0;
+            yy += row_h;
         }
         self.pop_clip();
         self.p.pop_transform();
@@ -1350,6 +1391,8 @@ impl Ui {
         } else if self.input.pressed(Key::Escape) {
             self.popup = None;
             self.keys_taken = true;
+        } else {
+            self.popup = Some(popup);
         }
     }
 
@@ -1597,6 +1640,30 @@ mod tests {
     }
 
     #[test]
+    fn search_accepts_typing_after_pointer_release_and_submits_only_on_enter() {
+        for touch in [false, true] {
+            let mut ui = Ui::new();
+            ui.touch = touch;
+            let mut value = TextEdit::default();
+            for (index, buttons) in [0, MouseButtons::LEFT, 0, 0, 0].into_iter().enumerate() {
+                let mut input = frame_input(Vec2::new(96., 40.), buttons, 1. + index as f64 * 0.1);
+                if index == 3 {
+                    input.text.push_str("tokyo");
+                } else if index == 4 {
+                    input.keys.push(KeyEvent { key: Key::Enter, down: true, mods: Modifiers::default() });
+                }
+                ui.begin(&input);
+                ui.layer(1, ui.screen());
+                let submitted = ui.text_field(id("city"), Rect::new(20., 20., 210., 40.),
+                    &mut value, "", Some(Icon::ISearch)).clicked;
+                assert_eq!(submitted, index == 4);
+                ui.end();
+            }
+            assert_eq!(value.text, "tokyo");
+        }
+    }
+
+    #[test]
     fn first_click_uses_the_visible_text_before_focus_scrolls_it() {
         let mut ui = Ui::new();
         let mut value = TextEdit::new("A long line of text in a narrow field");
@@ -1664,6 +1731,37 @@ mod tests {
         ui.draw_popup();
         assert_eq!(ui.popup_keyboard_row, Some(0));
         assert_eq!(ui.popup_scroll, 0.);
+    }
+
+    #[test]
+    fn large_picker_reuses_its_items_and_supports_paging_around_disabled_rows() {
+        let mut ui = Ui::new();
+        ui.look.animations = false;
+        let mouse = Vec2::new(100., 110.);
+        let owner = id("large-picker");
+        let rect = Rect::new(12., 8., 160., 36.);
+        ui.begin(&frame_input(mouse, 0, 1.));
+        ui.select_generated(owner, rect, "", true, || {
+            let mut items: Vec<_> = (0..420).map(|_| MenuItem::new("Region", None)).collect();
+            items[419].disabled = true;
+            items[408] = MenuItem::sep();
+            items
+        });
+        let allocation = ui.popup.as_ref().unwrap().items.as_ptr();
+        ui.draw_popup();
+        assert!(ui.popup_extent.is_some());
+        ui.end();
+        for (i, (key, expected)) in [(Key::End,418),(Key::PageUp,409),(Key::Home,0),(Key::PageDown,10)].into_iter().enumerate() {
+            let mut input = frame_input(mouse,0,i as f64+2.);
+            input.keys.push(KeyEvent {key,down:true,mods:Modifiers::default()});
+            ui.begin(&input);
+            ui.route_popup_keyboard();
+            ui.select_generated(owner, rect, "", false, || panic!("rebuilt closed picker"));
+            ui.draw_popup();
+            assert_eq!(ui.popup_keyboard_row,Some(expected));
+            assert_eq!(ui.popup.as_ref().unwrap().items.as_ptr(), allocation);
+            ui.end();
+        }
     }
 
     #[test]

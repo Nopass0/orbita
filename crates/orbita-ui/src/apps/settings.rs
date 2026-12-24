@@ -5,6 +5,9 @@ extern crate alloc;
 mod sound;
 mod design;
 mod navigation;
+mod region;
+mod preferences;
+mod details;
 mod appearance;
 pub(crate) use design::Design;
 
@@ -114,6 +117,11 @@ pub struct SettingsApp {
     result:usize,
     nav_scroll:f32,
     layout_id: TextEdit,
+    icon_app: usize,
+    icon_path: TextEdit,
+    locale_id: TextEdit,
+    language_choices: alloc::vec::Vec<alloc::string::String>,
+    region: region::Picker,
     scroll: f32,
     wallpaper_previews: wallpaper::PreviewCache,
 }
@@ -131,6 +139,10 @@ impl SettingsApp {
             result:0,
             nav_scroll:0.,
             layout_id: TextEdit::default(),
+            icon_app:0, icon_path:TextEdit::default(),
+            locale_id: TextEdit::default(),
+            language_choices: alloc::vec::Vec::new(),
+            region: region::Picker::default(),
             scroll: 0.0,
             wallpaper_previews: wallpaper::PreviewCache::default(),
         }
@@ -150,11 +162,12 @@ impl SettingsApp {
         if k<1. {cx.ui.anims.mark_active();}
         let content_h = match self.section {
             Section::Appearance => appearance::height(cx.ui.settings_design,content.w-10.),
-            Section::Display => 740.0,
+            Section::Desktop | Section::Display => preferences::height(
+                cx.ui.settings_design,content.w-10.,cx.ui.touch,self.section,cx.settings.night_hours.is_some()),
             Section::Notifications => 586.,
-            Section::Desktop => 752.,
+            Section::Network => 662.,
             Section::Sound => sound::height(content.w - 10., cx.settings.mixer.pcm),
-            Section::Language => if content.w - 10. < 480. { 628. } else { 548. },
+            Section::Language => if content.w - 10. < 480. { 924. } else { 790. },
             _ => 520.0,
         };
         let sid = cx.id(self.section.key());
@@ -185,7 +198,7 @@ impl SettingsApp {
         let narrow = a.w < 480.;
         let g = Rect::new(a.x, a.y + 46.0, a.w, if narrow { 108. } else { 72. });
         group(&mut cx.ui, g);
-        row_label(&mut cx.ui, g, g.y + 4.0,
+        row_label(&mut cx.ui, Rect {w: if narrow {g.w} else {g.w-244.}, ..g}, g.y + 4.0,
                   language.text("Язык интерфейса", "Interface language"),
                   Some(language.text("Переводится не весь интерфейс", "Some screens are not translated yet")));
         let mut selected = usize::from(language == Language::English);
@@ -201,26 +214,19 @@ impl SettingsApp {
         let g = Rect::new(a.x, g.bottom() + 12., a.w, 108.0);
         group(&mut cx.ui, g);
         row_label(&mut cx.ui, g, g.y + 4.0,
-                  language.text("Переключение раскладки", "Switch keyboard layout"), None);
+                  language.text("Смена раскладки", "Switch keyboard layout"), None);
         let mut selected = shortcuts.iter().position(|&preset| preset == cx.settings.layout_shortcut).unwrap_or(0);
         let selector = Rect::new(g.x + 14.0, g.y + 56.0, g.w - 28.0, 36.0);
-        if cx.ui.segmented(cx.id("layout-shortcut"), selector,
-            &["Alt+Shift", "Ctrl+Shift+Space", language.text("Выкл.", "Off")], &mut selected)
-        {
+        let labels = ["Alt+Shift", "Ctrl+Shift+Space", language.text("Выкл.", "Off")];
+        if a.w < 430. {
+            if let Some(index) = cx.ui.select(cx.id("layout-shortcut"), selector, &labels, selected) {
+                cx.settings.layout_shortcut = shortcuts[index];
+            }
+        } else if cx.ui.segmented(cx.id("layout-shortcut"), selector, &labels, &mut selected) {
             cx.settings.layout_shortcut = shortcuts[selected];
         }
         let zone = Rect::new(a.x, g.bottom()+12., a.w, 114.);
-        group(cx.ui, zone);
-        cx.ui.p.text_in(Rect::new(zone.x + 16., zone.y + 1., zone.w - 32., 64.), &text::LABEL_MD,
-            language.text("Регион · фиксированное смещение UTC", "Region · fixed UTC offset"), t.ink, 0.);
-        let selected = REGIONS.iter().position(|&(minutes, _)| minutes == cx.settings.utc_offset);
-        let mut names = REGIONS.map(|(_, name)| name).to_vec();
-        let custom = format!("UTC {:+} min", cx.settings.utc_offset);
-        if selected.is_none() { names.push(&custom); }
-        let control = Rect::new(zone.x + 14., zone.y + 58., zone.w - 28., 36.);
-        if let Some(index) = cx.ui.select(cx.id("region"), control, &names, selected.unwrap_or(REGIONS.len())) {
-            if let Some(&(offset, _)) = REGIONS.get(index) { cx.settings.utc_offset = offset; }
-        }
+        self.region.show(cx, zone);
 
         let pack = Rect::new(a.x, zone.bottom() + 12., a.w, if narrow { 204. } else { 160. });
         group(cx.ui, pack);
@@ -256,241 +262,10 @@ impl SettingsApp {
                 }
             }
         }
+        let locales=Rect::new(a.x,pack.bottom()+12.,a.w,if narrow {260.} else {210.});
+        self.language_pack(cx,locales,narrow);
     }
 
-    fn desktop(&self, cx: &mut AppCx, a: Rect) {
-        let language = cx.settings.language;
-        let ink = cx.ui.theme.ink;
-        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, cx.ui.locale.section("desktop", Section::Desktop.title(cx.settings.language)), ink);
-        let g = Rect::new(a.x, a.y + 46., a.w, 9. * 64. + 8.);
-        group(cx.ui, g);
-        let labels = [
-            language.text("Панель", "Panel"),
-            language.text("Меню приложений", "Launcher"),
-            language.text("Размер значков", "Dock icons"),
-            language.text("Увеличивать при наведении", "Magnify on hover"),
-            language.text("Скрывать док при развороте окна", "Hide dock for maximized windows"),
-            language.text("Размер курсора", "Pointer size"),
-            language.text("Цвет курсора", "Pointer color"),
-            language.text("Системные звуки", "System sounds"),
-            language.text("Значки приложений", "App icons"),
-        ];
-        for (i, label) in labels.iter().enumerate() {
-            let y = g.y + 4. + i as f32 * 64.;
-            if i != 0 { divider(cx.ui, g, y); }
-            let key = id2(cx.id("desktop-pref"), i as u64);
-            let segment = Rect::new(g.right() - 238., y + 14., 222., 36.);
-            let switch = Rect::new(g.right() - 60., y + 19., 44., 26.);
-            let value = match i {
-                2 => Some(format!("{} px", cx.settings.dock_size)),
-                5 => Some(format!("{} px", cx.settings.cursor_size as u8)),
-                7 => Some(cx.settings.mixer.device(language).into()),
-                _ => None,
-            };
-            row_label(cx.ui, g, y, label, value.as_deref());
-            match i {
-                8 => {
-                    let mut selected = cx.settings.look.icon_style as usize;
-                    let options = [language.text("Цвет", "Color"),language.text("Акцент", "Accent"),language.text("Свои", "Custom")];
-                    if cx.ui.segmented(key, segment, &options, &mut selected) {
-                        cx.settings.look.icon_style = selected as u8;
-                    }
-                    cx.ui.p.text_in(Rect::new(g.x+16.,g.bottom()+10.,g.w-32.,24.), &text::MONO_SM,
-                        "icon editor /home/user/editor.png", cx.ui.theme.ink_muted,0.);
-                }
-                0 | 1 | 6 => {
-                    let (current, options) = match i {
-                        0 => (&mut cx.settings.bottom, [language.text("Док", "Dock"), language.text("Снизу", "Taskbar")]),
-                        1 => (&mut cx.settings.list_launcher, [language.text("Сетка", "Grid"), language.text("Список", "List")]),
-                        _ => (&mut cx.settings.look.accent_cursor, [language.text("Обычный", "Default"), language.text("Акцент", "Accent")]),
-                    };
-                    let mut index = *current as usize;
-                    if cx.ui.segmented(key, segment, &options, &mut index) { *current = index == 1; }
-                }
-                2 | 5 => {
-                    let (min, size) = if i == 2 { (32., f32::from(cx.settings.dock_size)) } else { (16., cx.settings.cursor_size) };
-                    let mut fraction = (size - min) / (64. - min);
-                    if cx.ui.slider(key, segment.center_box(214.,20.), &mut fraction) {
-                        let pixels = libm::roundf(min + (64. - min) * fraction);
-                        if i == 2 { cx.settings.dock_size = pixels as u8; } else { cx.settings.cursor_size = pixels; }
-                    }
-                }
-                7 if !cx.settings.mixer.pcm => {
-                    let mut on = cx.settings.output_enabled();
-                    if cx.ui.toggle(key, switch, &mut on).clicked { cx.settings.set_output_enabled(on); }
-                }
-                _ => {
-                    let value = match i {
-                        3 => &mut cx.settings.magnify,
-                        4 => &mut cx.settings.auto_hide,
-                        _ => &mut cx.settings.sounds,
-                    };
-                    cx.ui.toggle(key, switch, value);
-                }
-            }
-        }
-        let gap = 10.;
-        let width = (g.w - gap) * 0.5;
-        for (i, (label, action)) in [
-            (language.text("Править HTML и CSS", "Edit HTML and CSS"),super::ShellDesign::Edit),
-            (language.text("Вернуть стандартный вид","Use default layout"),super::ShellDesign::Reset),
-        ].into_iter().enumerate() {
-            let rect = Rect::new(g.x + i as f32 * (width + gap), g.bottom()+48., width, 40.);
-            if cx.ui.button(id2(cx.id("shell-design"),i as u64),rect,label,ButtonKind::Neutral,ButtonSize::Md,None).clicked {
-                cx.requests.push(Request::ShellDesign(action));
-            }
-        }
-    }
-
-    fn display(&mut self, cx: &mut AppCx, a: Rect) {
-        let t = cx.ui.theme;
-        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, cx.ui.locale.section("display", Section::Display.title(cx.settings.language)), t.ink);
-        let attn = Rect::new(a.x, a.y + 46.0, a.w, 112.0);
-        let fps = format!("{:.0} обн/с", cx.stats.fps);
-        let sub = format!("Кадр: CPU {:.2} мс · рендер {:.2} мс · {} примитивов", cx.stats.cpu_ms, cx.stats.gpu_ms, cx.stats.instances);
-        attention(&mut cx.ui, attn, &fps, &sub);
-        let g = Rect::new(a.x, attn.bottom() + 16.0, a.w, 2.0 * 64.0 + 8.0);
-        group(&mut cx.ui, g);
-        let mut ry = g.y + 4.0;
-        row_label(&mut cx.ui, g, ry, "Показывать обновления", Some("Счётчик кадров на стороне гостя"));
-        let mut on = cx.settings.show_fps;
-        cx.ui.toggle(cx.id("fps"), Rect::new(g.right() - 60.0, ry + 19.0, 44.0, 26.0), &mut on);
-        cx.settings.show_fps = on;
-        ry += 64.0;
-        divider(&mut cx.ui, g, ry);
-        let lang = cx.settings.language;
-        row_label(cx.ui, g, ry, lang.text("Частота анимаций", "Animation rate"), Some(lang.text("Ввод без ограничения", "Input stays immediate")));
-        let rates = [30, 60, 90, 120];
-        let mut selected = rates.iter().position(|&hz| hz == cx.settings.animation_hz).unwrap_or(1);
-        if cx.ui.segmented(cx.id("rate"), Rect::new(g.right()-256., ry+14., 240., 36.), &["30", "60", "90", "120"], &mut selected) {
-            cx.settings.animation_hz = rates[selected];
-        }
-        let info = cx.sys.info();
-        let screen = cx.ui.screen();
-        let scale = cx.ui.p.scale;
-        let g2 = Rect::new(a.x, g.bottom() + 16.0, a.w, 4.0 * 48.0 + 8.0);
-        group(&mut cx.ui, g2);
-        let rows = [
-            ("Разрешение", format!("{}×{} (×{:.2})", (screen.w * scale) as u32, (screen.h * scale) as u32, scale)),
-            ("Видеоадаптер", info.gpu.clone()),
-            ("Рендерер", info.renderer.clone()),
-            ("Платформа", info.machine.clone()),
-        ];
-        for (i, (k, v)) in rows.iter().enumerate() {
-            let y = g2.y + 4.0 + i as f32 * 48.0;
-            if i > 0 {
-                cx.ui.p.rect(Rect::new(g2.x + 16.0, y, g2.w - 32.0, 1.0), 0.0, Paint::Solid(t.stroke_subtle));
-            }
-            cx.ui.p.text_in(Rect::new(g2.x + 16.0, y, 200.0, 48.0), &text::BODY_MD, k, t.ink, 0.0);
-            cx.ui.p.text_in(Rect::new(g2.x + 220.0, y, g2.w - 236.0, 48.0), &text::MONO_SM, v, t.ink_muted, 1.0);
-        }
-        let night = Rect::new(g.x, g2.bottom()+16., g.w, 72.);
-        group(cx.ui, night);
-        let mut level = cx.settings.warmth as f32 / 100.;
-        row_label(cx.ui, night, night.y+4., lang.text("Ночной свет", "Night light"), Some(&format!("{}%", cx.settings.warmth)));
-        if cx.ui.slider(cx.id("warmth"), Rect::new(g.right()-238., night.y+26., 222., 20.), &mut level) {
-            cx.settings.warmth = libm::roundf(level * 100.) as u8;
-        }
-        let panel = Rect::new(g.x,night.bottom()+12.,g.w,72.);
-        group(cx.ui,panel);
-        let label = lang.text("Масштаб интерфейса", "UI scale");
-        let current = format!("{:.0}%", scale*100.);
-        row_label(cx.ui,panel,panel.y+4.,label,Some(&current));
-        let steps = [0,100,125,150,175,200];
-        let choices = [lang.text("Авто","Auto"),"100%","125%","150%","175%","200%"];
-        let n = steps.iter().take_while(|&&n| crate::shell::fits_scale(cx.ui.input.width,cx.ui.input.height,n)).count();
-        if n > 1 {
-            let selected = steps[..n].iter().position(|&n| n == cx.settings.ui_percent).unwrap_or(0);
-            if let Some(i) = cx.ui.select(cx.id("scale"),Rect::new(g.right()-158.,panel.y+18.,142.,36.),&choices[..n],selected) {
-                cx.requests.push(Request::DisplayScale(steps[i]));
-            }
-        }
-    }
-
-    fn network(&mut self, cx: &mut AppCx, a: Rect) {
-        let t = cx.ui.theme;
-        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, cx.ui.locale.section("network", Section::Network.title(cx.settings.language)), t.ink);
-        let g = Rect::new(a.x, a.y + 46.0, a.w, 3.0 * 64.0 + 8.0);
-        group(&mut cx.ui, g);
-        let mut ry = g.y + 4.0;
-        let lang = cx.settings.language;
-        row_label(cx.ui, g, ry, lang.text("Сетевой интерфейс", "Network interface"), Some(&cx.sys.network()));
-        for label in [WIFI_LABEL, "Bluetooth"] {
-            ry += 64.;
-            divider(cx.ui, g, ry);
-            row_label(cx.ui, g, ry, label, Some(lang.text("Драйвер не подключён", "No driver attached")));
-        }
-    }
-
-    fn notifications(&mut self, cx: &mut AppCx, a: Rect) {
-        let t = cx.ui.theme;
-        let lang = cx.settings.language;
-        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, lang.text("Уведомления", "Notifications"), t.ink);
-        let g = Rect::new(a.x, a.y + 46., a.w, 136.);
-        group(cx.ui, g);
-        let mut ry = g.y+4.;
-        row_label(cx.ui, g, ry, lang.text("Не беспокоить", "Do not disturb"),
-            Some(lang.text("Уведомления остаются в истории", "Keep messages in history")));
-        cx.ui.toggle(cx.id("dnd"), Rect::new(g.right()-60.,ry+19.,44.,26.),&mut cx.settings.dnd);
-        ry+=64.;
-        divider(cx.ui,g,ry);
-        row_label(cx.ui,g,ry,lang.text("Проверить уведомления","Test notifications"),None);
-        let title=lang.text("Показать","Preview");
-        if cx.ui.button(cx.id("notify"),Rect::new(g.right()-130.,ry+14.,114.,36.),title,ButtonKind::Neutral,ButtonSize::Md,None).clicked {
-            cx.notify(Notice::new(lang.text("Тест уведомлений", "Notification test"),
-                lang.text("Сообщение появилось в центре управления", "Message added to control center"),Status::Info));
-        }
-        cx.ui.p.text(Vec2::new(a.x+4.,g.bottom()+22.), &text::TITLE_SM,lang.text("Баннеры и звуки приложений", "App banners and sounds"),t.ink);
-        let list = Rect::new(a.x,g.bottom()+58.,a.w,328.);
-        group(cx.ui,list);
-        for (i,source) in crate::shell::sound::Source::ALL.iter().skip(1).enumerate(){
-            let y=list.y+4.+i as f32*64.;
-            if i>0 {divider(cx.ui,list,y);}
-            row_label(cx.ui,list,y,source.title(lang),None);
-            let mask=1u8<<i;
-            let mut on=cx.settings.quiet_apps & mask == 0;
-            cx.ui.toggle(id2(cx.id("alert"),i as u64),Rect::new(list.right()-60.,y+19.,44.,26.), &mut on);
-            if on {cx.settings.quiet_apps &= !mask;} else {cx.settings.quiet_apps |= mask;}
-        }
-    }
-
-    fn security(&mut self, cx: &mut AppCx, a: Rect) {
-        let t = cx.ui.theme;
-        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, cx.ui.locale.section("security", Section::Security.title(cx.settings.language)), t.ink);
-        attention(&mut cx.ui, Rect::new(a.x, a.y + 46.0, a.w, 104.0), "Безопасность приложений", "Перед запуском проверяйте источник пакета");
-        let g = Rect::new(a.x, a.y + 166.0, a.w, 3.0 * 64.0 + 8.0);
-        group(&mut cx.ui, g);
-        let rows = [
-            ("Изоляция приложений", "Приложения работают в ring 3", Status::Success, "ok"),
-            ("Обновления", "Установка из каталога /pkg", Status::Info, "Вручную"),
-            ("Подпись пакетов", "Ещё не реализовано", Status::Danger, "error"),
-        ];
-        for (i, (title, sub, st, word)) in rows.iter().enumerate() {
-            let ry = g.y + 4.0 + i as f32 * 64.0;
-            if i > 0 {
-                divider(&mut cx.ui, g, ry);
-            }
-            row_label(&mut cx.ui, g, ry, title, Some(sub));
-            status_word(&mut cx.ui, Rect::new(g.right() - 220.0, ry, 204.0, 64.0), *st, word);
-        }
-    }
-
-    fn account(&mut self, cx: &mut AppCx, a: Rect) {
-        let t = cx.ui.theme;
-        cx.ui.p.text(Vec2::new(a.x, a.y), &text::TITLE_LG, cx.ui.locale.section("account", Section::Account.title(cx.settings.language)), t.ink);
-        let g = Rect::new(a.x, a.y + 46.0, a.w, 96.0);
-        group(&mut cx.ui, g);
-        let av = Rect::new(g.x + 20.0, g.y + 20.0, 56.0, 56.0);
-        cx.ui.p.rect(av, 28.0, Paint::linear(145.0, t.amb_cyan, t.amb_indigo));
-        cx.ui.p.text_in(av, &text::TITLE_MD, "ОР", Color::WHITE, 0.5);
-        cx.ui.p.text(Vec2::new(av.right() + 16.0, g.y + 26.0), &text::TITLE_MD, "Пользователь Orbita", t.ink);
-        cx.ui.p.text(Vec2::new(av.right() + 16.0, g.y + 52.0), &text::MONO_SM, "orbita@node · /home/user", t.ink_muted);
-        let label = cx.settings.language.text("Открыть домашнюю папку", "Open home folder");
-        if cx.ui.button(cx.id("home"), Rect::new(g.x, g.bottom()+16., g.w, 36.), label,
-            ButtonKind::Neutral, ButtonSize::Md, Some(Icon::IHome)).clicked {
-            cx.requests.push(super::Request::Open(super::AppKind::Files, Some("/home/user".into())));
-        }
-    }
 }
 
 /// Карточка группы строк (`ob-pane`).
@@ -510,11 +285,11 @@ pub fn row_label(ui: &mut Ui, g: Rect, y: f32, title: &str, sub: Option<&str>) {
     let t = ui.theme;
     match sub {
         Some(s) => {
-            ui.p.text(Vec2::new(g.x + 16.0, y + 12.0), &text::LABEL_MD, title, t.ink);
-            ui.p.text(Vec2::new(g.x + 16.0, y + 33.0), &text::BODY_SM, s, t.ink_muted);
+            ui.p.text_in(Rect::new(g.x+16.,y+10.,g.w-32.,22.),&text::LABEL_MD,title,t.ink,0.);
+            ui.p.text_in(Rect::new(g.x+16.,y+32.,g.w-32.,22.),&text::BODY_SM,s,t.ink_muted,0.);
         }
         None => {
-            ui.p.text_in(Rect::new(g.x + 16.0, y, g.w * 0.5, 64.0), &text::LABEL_MD, title, t.ink, 0.0);
+            ui.p.text_in(Rect::new(g.x + 16.0, y, g.w - 32., 64.0), &text::LABEL_MD, title, t.ink, 0.0);
         }
     }
 }
@@ -602,18 +377,3 @@ mod wifi_label_tests {
         assert!(WIFI_LABEL.chars().all(|ch| font.glyph_id(ch).0 != 0));
     }
 }
-
-// These are fixed offsets from the guest RTC. No automatic DST changes.
-const REGIONS: [(i16, &str); 32] = [
-    (-720, "UTC−12 · Бейкер"), (-660, "UTC−11 · Паго-Паго"), (-600, "UTC−10 · Гонолулу"),
-    (-540, "UTC−09 · Анкоридж"), (-480, "UTC−08 · Лос-Анджелес"), (-420, "UTC−07 · Финикс"),
-    (-360, "UTC−06 · Мехико"), (-300, "UTC−05 · Нью-Йорк"), (-240, "UTC−04 · Каракас"),
-    (-180, "UTC−03 · Сан-Паулу"), (-120, "UTC−02 · Норонья"), (-60, "UTC−01 · Кабо-Верде"),
-    (0, "UTC · Рейкьявик"), (60, "UTC+01 · Берлин"), (120, "UTC+02 · Калининград"),
-    (180, "UTC+03 · Москва"), (210, "UTC+03:30 · Тегеран"), (240, "UTC+04 · Самара"),
-    (300, "UTC+05 · Екатеринбург"), (330, "UTC+05:30 · Дели"), (345, "UTC+05:45 · Катманду"),
-    (360, "UTC+06 · Омск"), (390, "UTC+06:30 · Янгон"), (420, "UTC+07 · Новосибирск"),
-    (480, "UTC+08 · Иркутск"), (540, "UTC+09 · Якутск"), (570, "UTC+09:30 · Дарвин"),
-    (600, "UTC+10 · Владивосток"), (660, "UTC+11 · Магадан"), (720, "UTC+12 · Петропавловск-Камчатский"),
-    (780, "UTC+13 · Апиа"), (840, "UTC+14 · Киритимати"),
-];

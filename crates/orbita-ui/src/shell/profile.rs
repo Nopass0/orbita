@@ -1,5 +1,8 @@
 //! Validated desktop preferences independent from the language and layout records.
-use super::{Desktop, Settings};
+use super::{
+    Desktop, Settings,
+    timezone::{NightHours, Region},
+};
 use crate::{
     anim::Ease,
     gfx::bitmap::{BitmapWallpaper, crc32},
@@ -8,16 +11,16 @@ use crate::{
 };
 use alloc::{string::String, sync::Arc};
 
-/// Exact size of the current record including its checksum. Older v1
-/// records (24 bytes) remain readable and default to unity channel gain.
-pub const SIZE: usize = 28;
+/// Desktop profile v3, including a 32-byte IANA name and local night-light times.
+/// The v1 and v2 readers keep manual offsets and existing mixer values.
+pub const SIZE: usize = 64;
 const BACKGROUND_PATH: &str = "/home/user/.orbita-background";
 
 /// Save compact preferences. The existing theme, layout and preset keep their records.
 pub fn encode(settings: &Settings) -> [u8; SIZE] {
     let s = settings;
     let mut bytes = [0; SIZE];
-    bytes[..5].copy_from_slice(b"OBDP\x02");
+    bytes[..5].copy_from_slice(b"OBDP\x03");
     bytes[5] = s.accent.index() as u8;
     bytes[6] = libm::roundf(s.cursor_size) as u8;
     bytes[7] = libm::roundf(s.look.blur * 100.) as u8;
@@ -52,8 +55,16 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
         .position(|v| *v == s.ui_percent)
         .unwrap_or(0);
     bytes[23] = u8::from(s.mixer.muted) | ((scale as u8) << 1);
-    let checksum = crc32(&bytes[..24]);
-    bytes[24..].copy_from_slice(&checksum.to_le_bytes());
+    if let Some(zone) = s.region {
+        let name = zone.name().as_bytes();
+        bytes[24..24 + name.len()].copy_from_slice(name);
+    }
+    if let Some(hours) = s.night_hours {
+        bytes[56..58].copy_from_slice(&hours.start().to_le_bytes());
+        bytes[58..60].copy_from_slice(&hours.end().to_le_bytes());
+    }
+    let checksum = crc32(&bytes[..SIZE - 4]);
+    bytes[SIZE - 4..].copy_from_slice(&checksum.to_le_bytes());
     bytes
 }
 
@@ -61,9 +72,11 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
 pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     let (levels, muted) = match b.len() {
         24 if b.starts_with(b"OBDP\x01") && b[17..20] == [0; 3] => ([100; 6], false),
-        SIZE if b.starts_with(b"OBDP\x02")
-            && b[23] >> 1 <= 5
-            && b[17..23].iter().all(|v| v & 127 <= 100) =>
+        28 | SIZE
+            if ((b.len() == 28 && b.starts_with(b"OBDP\x02"))
+                || (b.len() == SIZE && b.starts_with(b"OBDP\x03")))
+                && b[23] >> 1 <= 5
+                && b[17..23].iter().all(|v| v & 127 <= 100) =>
         {
             let mut levels = [0; 6];
             levels.copy_from_slice(&b[17..23]);
@@ -89,6 +102,31 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     if !(-720..=840).contains(&offset) {
         return false;
     }
+    let mut region = None;
+    let mut hours = None;
+    if b.len() == SIZE {
+        let Ok(name) = core::str::from_utf8(&b[24..56]) else {
+            return false;
+        };
+        let name = name.trim_end_matches('\0');
+        if !name.is_empty() {
+            let Some(zone) = Region::find(name) else {
+                return false;
+            };
+            region = Some(zone);
+        }
+        if b[56..60] != [0; 4] {
+            hours = NightHours::new(
+                u16::from_le_bytes([b[56], b[57]]),
+                u16::from_le_bytes([b[58], b[59]]),
+            );
+            if hours.is_none() {
+                return false;
+            }
+        }
+    }
+    s.region = region;
+    s.night_hours = hours;
     s.accent = AccentChoice::from_index(b[5] as usize);
     s.look.icon_style = b[16];
     s.quiet_apps = b[15] >> 3;
@@ -100,7 +138,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     s.volume = b[11] as f32 / 100.;
     s.mixer.levels = levels;
     s.mixer.muted = muted;
-    s.ui_percent = if b.len() == SIZE {
+    s.ui_percent = if b.len() >= 28 {
         [0, 100, 125, 150, 175, 200][usize::from(b[23] >> 1)]
     } else {
         0
@@ -216,6 +254,8 @@ mod tests {
         old.ui_percent = 125;
         old.quiet_apps = 0b10001;
         old.utc_offset = 345;
+        old.region = Region::find("America/Argentina/Buenos_Aires");
+        old.night_hours = NightHours::new(1200, 455);
         old.dnd = true;
         old.magnify = false;
         old.animation_hz = 120;

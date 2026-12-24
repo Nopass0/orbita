@@ -332,7 +332,7 @@ pub fn topbar(d: &mut Desktop) {
         if chip(d,id("tb-fps"),r,false).clicked { d.open(AppKind::Monitor,None); }
         d.ui.p.text_in(r,&text::MONO_SM,&fps,t.accent_text,0.5);
     }
-    let rtc = d.sys.clock().map(|c| local_time(c,d.settings.utc_offset));
+    let rtc = d.sys.clock().map(|c| d.settings.local_clock(c));
     let clock = match rtc {
         Some(c) if bottom || screen.w < 870. => format!("{:02}:{:02}",c.hour,c.minute),
         Some(c) if language == orbita_abi::appearance::Language::English =>
@@ -474,7 +474,7 @@ fn layout_switch(d: &mut Desktop, layout_rect: Rect, bar: Rect, bottom: bool) {
     d.ui.p.text_in(layout_rect, &text::LABEL_MD, label, t.ink, 0.5);
 }
 
-fn month_days(year: i32, month: u8) -> u8 {
+pub(super) fn month_days(year: i32, month: u8) -> u8 {
     match month {
         2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
         2 => 28, 4 | 6 | 9 | 11 => 30, _ => 31,
@@ -529,7 +529,8 @@ fn timezone_rolls_date_and_weekday() {
 pub(super) fn calendar(d: &mut Desktop) {
     if !d.calendar { return; }
     let Some(c) = d.sys.clock() else { return };
-    let c = local_time(c, d.settings.utc_offset);
+    let offset = d.settings.offset_at(c);
+    let c = local_time(c, offset);
     let screen = d.ui.screen();
     let r = Rect::new(if d.settings.bottom { (screen.w - 322.).max(2.) } else { screen.w*0.5 - 154. }, if d.settings.bottom { screen.h - 354. } else { 50. }, 308., 304.);
     if d.ui.left_pressed() && !r.contains(d.ui.mouse) { d.calendar = false; return; }
@@ -538,7 +539,6 @@ pub(super) fn calendar(d: &mut Desktop) {
     let style = d.ui.menu_style();
     let shadows = d.ui.menu_shadow();
     d.ui.p.glass(r, 20., &style, &shadows);
-    let offset = d.settings.utc_offset;
     let title = format!("{:02}:{:02}:{:02}   UTC{}{:02}:{:02}", c.hour, c.minute, c.second,
         if offset < 0 { "−" } else { "+" }, offset.abs()/60, offset.abs()%60);
     d.ui.p.text_in(Rect::new(r.x,r.y+10.,r.w,32.),&text::TITLE_SM,&title,t.ink,0.5);

@@ -254,6 +254,7 @@ impl TerminalApp {
                     for command in [
                         "locale new de-DE   ·   locale edit de-DE",
                         "locale load de-DE  ·   locale use builtin",
+                        "locale import /home/user/de-DE.orblang",
                     ] {
                         self.lines.push(Line { text: command.into(), tone: Tone::Dim, cwd: String::new() });
                     }

@@ -84,6 +84,20 @@ pub const SETTINGS: [&str; 10] = [
 /// Independently moveable parts of the personalization panel.
 pub const APPEARANCE: [&str; 5] = ["theme", "accent", "wallpaper", "effects", "interface"];
 
+/// Groups of desktop preferences. Interface editing must remain accessible.
+pub const DESKTOP_OPTIONS: [&str; 7] = [
+    "panel",
+    "launcher",
+    "dock",
+    "pointer",
+    "icons",
+    "sounds",
+    "interface",
+];
+
+/// Groups of display preferences. The actual output information is mandatory.
+pub const DISPLAY_OPTIONS: [&str; 4] = ["monitor", "frequency", "night-light", "scale"];
+
 /// Whether `name` is a valid binding for `slot`.
 ///
 /// ```
@@ -100,6 +114,8 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "quick" => &QUICK,
         "settings-nav" => &SETTINGS,
         "appearance" => &APPEARANCE,
+        "desktop-options" => &DESKTOP_OPTIONS,
+        "display-options" => &DISPLAY_OPTIONS,
         _ => return false,
     };
     actions.contains(&name)
@@ -111,7 +127,12 @@ mod tests {
 
     #[test]
     fn slots_cannot_gain_arbitrary_actions() {
-        for slot in SLOTS.into_iter().chain(["settings-nav", "appearance"]) {
+        for slot in SLOTS.into_iter().chain([
+            "settings-nav",
+            "appearance",
+            "desktop-options",
+            "display-options",
+        ]) {
             for key in [
                 "",
                 "launch",

@@ -76,6 +76,7 @@ pub(crate) struct KernelRefs {
 /// [`SystemPort`] ядра: shell, файлы, сеть, часы RTC.
 struct KernelPort {
     k: KernelRefs,
+    clock: orbita_ui::system::DisplayClock,
     runtime: ShellRuntime,
     info: SysInfo,
     // Only the render loop can publish a successfully initialized backend.
@@ -266,7 +267,7 @@ impl SystemPort for KernelPort {
     }
 
     fn clock(&self) -> Option<WallClock> {
-        Some(read_rtc())
+        Some(self.clock.sample(now_s(), read_rtc))
     }
 
     fn http_start(&mut self, url: &str) -> Result<u64, String> {
@@ -292,6 +293,24 @@ impl SystemPort for KernelPort {
     fn http_cancel(&mut self, ticket: u64) {
         // SAFETY: same GUI ownership contract as http_poll.
         unsafe { (&mut *self.k.net).fetch_cancel(ticket); }
+    }
+
+    fn ethernet(&self) -> Option<orbita_ui::system::EthernetInfo> {
+        // SAFETY: the stack is owned by the GUI loop. This returns only a copy.
+        let net = unsafe { &*self.k.net };
+        let iface = net.interfaces.iter().find(|i| i.kind == orbita_net::InterfaceKind::Ethernet)?;
+        let ipv6 = iface.ipv6_global.map(|(ip, prefix)| format!("{ip}/{prefix}"))
+            .or_else(|| iface.link_local.map(|ip| format!("{ip}/64")));
+        Some(orbita_ui::system::EthernetInfo {
+            device: iface.name.clone(),
+            up: iface.up,
+            mac: iface.mac.text(),
+            address: (iface.address.0 != [0;4]).then(|| format!("{}/{}", iface.address.text(),iface.prefix)),
+            gateway: iface.gateway.map(|ip|ip.text()),
+            dns: iface.ipv4_dns.map(|ip|ip.text()),
+            dhcp: net.dhcp_bound,
+            ipv6,
+        })
     }
 
     fn network(&self) -> String {
@@ -809,7 +828,7 @@ pub(crate) fn run(
         renderer: String::from("программный (CPU)"),
         hostname: String::from("orbita"),
     };
-    let port = KernelPort { k, runtime: ShellRuntime::new(), info, virgl_active: virgl_active.clone() };
+    let port = KernelPort { k, clock: Default::default(), runtime: ShellRuntime::new(), info, virgl_active: virgl_active.clone() };
     unsafe {
         seed_home(&mut *k.fs);
         let env = &mut *k.env;

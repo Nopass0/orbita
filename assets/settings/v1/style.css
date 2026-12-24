@@ -6,4 +6,7 @@
   --wallpaper-columns: 5;
   --wallpaper-gap: 12px;
   --navigation-icons: color;
+  --control-width: 222px;
+  --section-gap: 14px;
+  --touch-height: 44px;
 }

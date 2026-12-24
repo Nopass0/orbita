@@ -94,14 +94,7 @@ fn action(d: &mut Desktop, item: usize) {
     match item {
         0 => settings(d, "network"),
         1 => d.settings.dnd = !d.settings.dnd,
-        2 => {
-            if d.settings.warmth > 0 {
-                d.last_warmth = d.settings.warmth;
-                d.settings.warmth = 0;
-            } else {
-                d.settings.warmth = d.last_warmth;
-            }
-        }
+        2 => d.toggle_night_light(),
         3 => {
             d.settings.mode = if d.settings.mode == ThemeMode::Dark {
                 ThemeMode::Light
@@ -147,7 +140,7 @@ fn quick_actions(d: &mut Desktop, p: &Panel) {
         }
     };
     let dark = d.settings.mode == ThemeMode::Dark;
-    let warmth = d.settings.warmth;
+    let warmth = d.effective_warmth();
     let strength = format!("{warmth}%");
     let settings_label = l.text("Настройки", "Settings");
     let controls = [

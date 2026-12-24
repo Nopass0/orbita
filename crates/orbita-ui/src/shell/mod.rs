@@ -38,6 +38,7 @@ use crate::tokens::{self, AccentChoice, ThemeMode, motion, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
+pub mod timezone;
 mod dock;
 pub(crate) mod skin;
 
@@ -115,8 +116,12 @@ pub struct Settings {
     pub cursor_size: f32,
     /// Play system feedback sounds.
     pub sounds: bool,
-    /// Displayed UTC offset of the local RTC in minutes.
+    /// Fixed UTC offset in minutes, also used when a location has no data.
     pub utc_offset: i16,
+    /// Automatic adjustment by IANA location, or a fixed offset when absent.
+    pub region: Option<timezone::Region>,
+    /// Local daily filter interval. None keeps manual control.
+    pub night_hours: Option<timezone::NightHours>,
     /// Animation rate in frames per second. Input is delivered immediately.
     pub animation_hz: u8,
     /// Night light warmth in percent, zero disables the filter.
@@ -146,7 +151,7 @@ impl Default for Settings {
             dnd: false, quiet_apps: 0, ui_percent: 0,
             volume: 0.62,
             mixer: sound::Mixer::default(),
-            bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0,
+            bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0, region: None, night_hours: None,
             animation_hz: 60, warmth: 0, dock_size: 54, magnify: true, auto_hide: true, custom_wallpaper: false,
         }
     }
@@ -361,6 +366,7 @@ pub struct Desktop {
     notice_scroll: f32,
     notice_drag: Option<(u64, Vec2)>,
     last_warmth: u8,
+    night_override: Option<(timezone::NightHours, bool)>,
     next_notice: u64,
     screenshot_notice_save: bool,
     pending_screenshot_save: Option<u64>,
@@ -463,6 +469,7 @@ impl Desktop {
         }
         let mut ui = Ui::new();
         ui.app_icons.restore(sys.as_mut());
+        ui.locale.restore(sys.as_mut());
         ui.settings_design = skin::SETTINGS.load(sys.as_mut()).unwrap_or(ui.settings_design);
         let skin = skin::Skin::load(sys.as_mut());
         let dock = dock::Dock::from_skin(&skin.dock);
@@ -489,7 +496,7 @@ impl Desktop {
             photos, file_menu: None, file_tags: Default::default(),
             notices: Vec::new(),
             toasts: Vec::new(),
-            install: None, notice_scroll: 0., notice_drag: None, last_warmth:45,
+            install: None, notice_scroll: 0., notice_drag: None, last_warmth:45, night_override: None,
             next_notice: 1,
             screenshot_notice_save: false,
             pending_screenshot_save: None,
@@ -567,6 +574,15 @@ impl Desktop {
         id
     }
 
+    /// A control id belongs to its window. An immediate click can focus a
+    /// field in the new window before its deferred raise on the next frame.
+    fn set_active_window(&mut self, target: Option<u64>) {
+        if self.focused != target {
+            self.ui.focus = None;
+            self.focused = target;
+        }
+    }
+
     /// Переводит фокус на окно и поднимает его наверх.
     pub fn focus(&mut self, id: u64) {
         if let Some(i) = self.windows.iter().position(|w| w.id == id) {
@@ -574,7 +590,7 @@ impl Desktop {
             self.windows.push(w);
             // Explicit focus/open supersedes a queued raise from the caller.
             self.raise = None;
-            self.focused = Some(id);
+            self.set_active_window(Some(id));
         }
     }
 
@@ -599,7 +615,7 @@ impl Desktop {
             }
         }
         if self.focused == Some(id) {
-            self.focused = self.windows.iter().rev().find(|w| !w.closing && !w.minimized && w.id != id).map(|w| w.id);
+            self.set_active_window(self.windows.iter().rev().find(|w| !w.closing && !w.minimized && w.id != id).map(|w| w.id));
         }
     }
 
@@ -616,7 +632,7 @@ impl Desktop {
         }
         if min {
             if self.focused == Some(id) {
-                self.focused = self.windows.iter().rev().find(|w| !w.minimized && !w.closing && w.id != id).map(|w| w.id);
+                self.set_active_window(self.windows.iter().rev().find(|w| !w.minimized && !w.closing && w.id != id).map(|w| w.id));
             }
         } else {
             self.focus(id);
@@ -940,7 +956,8 @@ impl Desktop {
             }
         }
 
-        let warmth = self.ui.anim(id("night-light"), f32::from(self.settings.warmth) / 100., motion::SLOW, Ease::Soft);
+        let target = f32::from(self.effective_warmth()) / 100.;
+        let warmth = self.ui.anim(id("night-light"), target, motion::SLOW, Ease::Soft);
         if warmth > 0.001 {
             self.ui.p.rect(screen, 0., Paint::Solid(Color::rgb_hex(0xff8a30).with_alpha(warmth * 0.28)));
         }
@@ -1011,6 +1028,11 @@ impl Desktop {
                             _ => None,
                         });
                     self.open(AppKind::Terminal, cwd.as_deref());
+                }
+                Key::F(4) if k.mods.alt && !k.mods.ctrl && !k.mods.logo => {
+                    if let Some(f) = self.focused {
+                        self.close(f);
+                    }
                 }
                 Key::Char('w') if k.mods.ctrl && !tabbed_app => {
                     if let Some(f) = self.focused {
@@ -1250,19 +1272,27 @@ impl Desktop {
         let first = requests.len();
         {
             let Desktop { ui, sys, settings, stats, windows, .. } = self;
+            // Background controls can be visible during a focus change, a
+            // minimize animation, or a modal layer. Never feed them text.
+            let active = focused && self_focus_ok(windows, idx);
+            let keys_taken = ui.keys_taken;
+            ui.keys_taken |= !active;
             let mut cx = AppCx {
                 ui,
                 sys: sys.as_mut(),
                 settings,
                 stats,
                 requests: &mut requests,
-                focused: focused && self_focus_ok(windows, idx),
+                focused: active,
                 wid: win_key(wid, 0),
             };
             if let Some(e) = extra {
                 windows[idx].app.title_bar(&mut cx, e);
             }
             windows[idx].app.ui(&mut cx, body);
+            if !active {
+                ui.keys_taken = keys_taken;
+            }
         }
         for request in &mut requests[first..] {
             if let Request::Notify(notice) = request {
@@ -1281,7 +1311,7 @@ impl Desktop {
     fn focus_pending(&mut self, id: u64) {
         // Фокус меняем сразу, а порядок окон — в начале следующего кадра
         // (чтобы не переставлять массив во время его обхода).
-        self.focused = Some(id);
+        self.set_active_window(Some(id));
         self.raise = Some(id);
     }
 
@@ -1326,10 +1356,7 @@ impl Desktop {
                 }
                 format!("dock {}px · auto={} zoom={}", settings.dock_size, settings.auto_hide, settings.magnify)
             }
-            "night" => {
-                if let Ok(v @ 0..=100) = arg.parse() { settings.warmth = v; }
-                format!("night {}%", settings.warmth)
-            }
+            "night" => timezone::night_command(settings, arg, parts),
             "rate" => {
                 if let Ok(v @ (30 | 60 | 90 | 120)) = arg.parse() { settings.animation_hz = v; }
                 format!("{} Hz", settings.animation_hz)
@@ -1358,10 +1385,7 @@ impl Desktop {
                 sound::command(settings, arg, value)
             }
             "sound" => { settings.sounds = arg != "off"; format!("sound {arg}") }
-            "timezone" => {
-                if let Ok(n @ -720..=840) = arg.parse() { settings.utc_offset = n; }
-                format!("UTC offset {} min", settings.utc_offset)
-            }
+            "timezone" => timezone::zone_command(settings, arg, parts.next().is_some()),
             "cursor" => {
                 match arg {
                     "white" | "accent" => settings.look.accent_cursor = arg == "accent",
@@ -1683,6 +1707,51 @@ mod focus_tests {
         assert_eq!(desktop.toasts.len(), initial_toasts + 1);
         assert_eq!(desktop.toasts.last(), Some(&visible.id));
         assert_eq!(desktop.notices.get(1).unwrap().id, silent_id);
+    }
+
+    #[test]
+    fn typing_after_a_terminal_shortcut_leaves_background_city_search_alone() {
+        use crate::input::{KeyEvent, Modifiers};
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.settings.look.animations = false;
+        let settings = desktop.open(AppKind::Settings, Some("language"));
+        let mut frame = FrameInput { width: 1280, height: 800, scale: 1., time: 1., ..Default::default() };
+        desktop.frame(&frame);
+        let field = id2(win_key(settings, 0), id("city-name"));
+        desktop.ui.focus = Some(field);
+        let mods = Modifiers { ctrl: true, alt: true, ..Default::default() };
+        frame.keys.push(KeyEvent { key: Key::Char('t'), down: true, mods });
+        frame.time += 1.;
+        desktop.frame(&frame);
+        let term = desktop.focused.unwrap();
+        assert_ne!(term, settings);
+        assert_eq!(desktop.ui.focus, None);
+        // Even a stale field id in an obscured window must be unable to
+        // consume text intended for the terminal.
+        desktop.ui.focus = Some(field);
+        frame.keys.clear();
+        frame.text = "night 21".into();
+        frame.time += 1.;
+        desktop.frame(&frame);
+        frame.text.clear();
+        frame.keys.push(KeyEvent { key: Key::Enter, down: true, mods: Modifiers::default() });
+        frame.time += 1.;
+        desktop.frame(&frame);
+        assert_eq!(desktop.settings.warmth, 21);
+        assert!(desktop.ui.popup.is_none());
+        frame.keys[0] = KeyEvent { key: Key::F(4), down: true, mods: Modifiers { alt: true, ..Default::default() } };
+        frame.time += 1.;
+        desktop.frame(&frame);
+        assert_eq!(desktop.focused, Some(settings));
+        assert_eq!(desktop.ui.focus, None);
+        desktop.focus_pending(settings);
+        desktop.ui.focus = Some(field);
+        frame.time += 1.;
+        frame.keys.clear();
+        desktop.frame(&frame);
+        assert_eq!(desktop.ui.focus, Some(field));
+        desktop.set_minimized(settings, true);
+        assert_eq!(desktop.ui.focus, None);
     }
 
     #[test]

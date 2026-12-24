@@ -4,6 +4,7 @@
 use super::Section;
 use crate::shell::skin::{LIMIT, number, section, take};
 use alloc::{format, string::String, vec::Vec};
+use orbita_abi::shell_actions::{DESKTOP_OPTIONS, DISPLAY_OPTIONS};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(super) enum Part {
@@ -13,6 +14,49 @@ pub(super) enum Part {
     Wallpaper,
     Effects,
     Interface,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Blocks<const N: usize> {
+    items: [&'static str; N],
+    count: usize,
+}
+
+impl<const N: usize> Blocks<N> {
+    fn parse(
+        doc: &mut &str,
+        slot: &str,
+        names: [&'static str; N],
+        required: &str,
+    ) -> Result<Self, String> {
+        // Keep settings documents exported before the section was introduced valid.
+        if !doc
+            .trim_start()
+            .starts_with(&format!("<nav id=\"{slot}\">"))
+        {
+            return Ok(Self {
+                items: names,
+                count: N,
+            });
+        }
+        let rows = section(doc, slot)?;
+        if !rows.contains(&required) || rows.len() > N {
+            return Err(format!("settings.html — {required}"));
+        }
+        let mut items = names;
+        let count = rows.len();
+        for (slot, item) in items.iter_mut().zip(rows) {
+            *slot = names
+                .into_iter()
+                .find(|s| *s == item)
+                .ok_or("settings.html")?;
+        }
+        Ok(Self { items, count })
+    }
+
+    pub(super) fn iter(self) -> impl ExactSizeIterator<Item = &'static str> {
+        self.items.into_iter().take(self.count)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,6 +71,11 @@ pub(crate) struct Design {
     pub(super) columns: usize,
     pub(super) gap: f32,
     pub(super) color: bool,
+    pub(super) desktop: Blocks<7>,
+    pub(super) display: Blocks<4>,
+    pub(super) control: f32,
+    pub(super) spacing: f32,
+    pub(super) touch: f32,
 }
 
 impl Default for Design {
@@ -47,6 +96,8 @@ impl Design {
         take(&mut html, "<main data-version=\"1\">")?;
         let nav = section(&mut html, "settings-nav")?;
         let items = section(&mut html, "appearance")?;
+        let desktop = Blocks::parse(&mut html, "desktop-options", DESKTOP_OPTIONS, "interface")?;
+        let display = Blocks::parse(&mut html, "display-options", DISPLAY_OPTIONS, "monitor")?;
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || nav.len() != Section::ALL.len()
@@ -84,6 +135,11 @@ impl Design {
             columns: 0,
             gap: 0.,
             color: false,
+            desktop,
+            display,
+            control: 222.,
+            spacing: 14.,
+            touch: 44.,
         };
         let body = css
             .trim()
@@ -111,6 +167,9 @@ impl Design {
                     out.columns = number(v, "", 2, 8).ok_or_else(bad)? as usize
                 }
                 "--wallpaper-gap" => out.gap = px(8, 24)?,
+                "--control-width" => out.control = px(180, 320)?,
+                "--section-gap" => out.spacing = px(8, 32)?,
+                "--touch-height" => out.touch = px(40, 56)?,
                 "--navigation-icons" => {
                     out.color = match v {
                         "color" => true,
@@ -121,7 +180,12 @@ impl Design {
                 _ => return Err(bad()),
             }
         }
-        if seen.len() != 7 {
+        if seen
+            .iter()
+            .filter(|&&s| !matches!(s, "--control-width" | "--section-gap" | "--touch-height"))
+            .count()
+            != 7
+        {
             return Err("settings.css — v1".into());
         }
         Ok(out)
@@ -131,6 +195,31 @@ impl Design {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preference_blocks_accept_existing_layouts_and_require_recovery_controls() {
+        let html = include_str!("../../../../../assets/settings/v1/layout.html");
+        let css = include_str!("../../../../../assets/settings/v1/style.css");
+        let old = format!(
+            "{}</main>",
+            html.split("<nav id=\"desktop-options\">").next().unwrap()
+        );
+        let old_css = format!("{}}}", css.split("--control-width").next().unwrap());
+        let old_design = Design::parse(&old, &old_css).unwrap();
+        assert_eq!(old_design, Design::parse(html, css).unwrap());
+        let modified = html
+            .replace("<button data-action=\"frequency\"></button>", "")
+            .replace("launcher", "swap")
+            .replace("panel", "launcher")
+            .replace("swap", "panel");
+        let new = Design::parse(&modified, &css.replace("222px", "260px")).unwrap();
+        assert_eq!(new.control, 260.);
+        assert_eq!(new.desktop.iter().next(), Some("launcher"));
+        assert_eq!(new.display.iter().len(), 3);
+        assert!(Design::parse(&html.replace("monitor", "frequency"), css).is_err());
+        assert!(Design::parse(&html.replace("pointer", "shell"), css).is_err());
+        assert!(Design::parse(html, &css.replace("44px", "12px")).is_err());
+    }
 
     #[test]
     fn settings_contract_checks_resources_reordering_omissions_and_limits() {

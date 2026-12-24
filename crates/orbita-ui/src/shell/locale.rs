@@ -9,7 +9,9 @@ use orbita_abi::{
 
 const DIR: &str = "/home/user/Locales";
 const MAX_BYTES: usize = 8192;
-const HELP: &str = "locale new|edit|load de-DE · locale use builtin";
+const ACTIVE: &str = "/home/user/Locales/.active-v1";
+const HELP: &str =
+    "locale new|edit|load de-DE · locale import /home/user/de-DE.orblang · locale use builtin";
 
 // One sorted allowlist for the generated template and the runtime index.
 // Keys after app. and settings. match AppKind::key and Section::key.
@@ -41,6 +43,24 @@ const LABELS: &[(&str, &str)] = &[
     ("settings.security", "Security"),
     ("settings.sound", "Sound"),
 ];
+
+pub(crate) fn available(sys: &mut dyn SystemPort) -> Vec<String> {
+    let mut tags: Vec<String> = sys
+        .list_dir(DIR)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| !entry.is_dir && entry.size <= MAX_BYTES as u64)
+        .filter_map(|entry| {
+            entry
+                .name
+                .strip_suffix(".orblang")
+                .filter(|tag| valid_tag(tag))
+                .map(String::from)
+        })
+        .collect();
+    tags.sort_unstable();
+    tags
+}
 
 struct Pack {
     tag: String,
@@ -118,10 +138,75 @@ impl Locale {
         }
     }
 
+    pub(crate) fn active_tag(&self) -> Option<&str> {
+        self.0.as_deref().map(|p| p.tag.as_str())
+    }
+
+    fn read_pack(bytes: &[u8]) -> Result<Pack, String> {
+        let text = core::str::from_utf8(bytes).map_err(|_| "UTF-8")?;
+        let tag = text
+            .lines()
+            .nth(1)
+            .filter(|tag| valid_tag(tag))
+            .ok_or("Проверьте языковой тег")?;
+        Pack::parse(bytes, tag, format!("{DIR}/{tag}.orblang"))
+    }
+
+    pub(super) fn restore(&mut self, sys: &mut dyn SystemPort) {
+        let Some(record) = sys.read_limited(ACTIVE, MAX_BYTES + 4) else {
+            return;
+        };
+        let Some((bytes, checksum)) = record.split_at_checked(record.len().saturating_sub(4))
+        else {
+            return;
+        };
+        if checksum == crate::gfx::bitmap::crc32(bytes).to_le_bytes()
+            && let Ok(pack) = Self::read_pack(bytes)
+        {
+            self.0 = Some(Rc::new(pack));
+        }
+    }
+
+    fn activate(
+        &mut self,
+        mut source: Vec<u8>,
+        pack: Pack,
+        sys: &mut dyn SystemPort,
+    ) -> Result<Option<String>, String> {
+        source.extend_from_slice(&crate::gfx::bitmap::crc32(&source).to_le_bytes());
+        sys.write_file(ACTIVE, &source)?;
+        self.0 = Some(Rc::new(pack));
+        Ok(None)
+    }
+
     fn command(&mut self, args: &str, sys: &mut dyn SystemPort) -> Result<Option<String>, String> {
         let (action, tag) = args.trim().split_once(char::is_whitespace).ok_or(HELP)?;
         let tag = tag.trim();
+        if action == "import" {
+            if !tag.starts_with('/')
+                || !tag.ends_with(".orblang")
+                || tag.split('/').any(|part| matches!(part, "." | ".."))
+            {
+                return Err("Укажите полный путь к .orblang".into());
+            }
+            let bytes = sys
+                .read_limited(tag, MAX_BYTES)
+                .ok_or("Нужен файл до 8 КиБ")?;
+            let pack = Self::read_pack(&bytes)?;
+            sys.mkdir(DIR)?;
+            if tag != pack.path {
+                let name = format!("{}.orblang", pack.tag);
+                if sys.list_dir(DIR)?.iter().any(|entry| entry.name == name) {
+                    return Err(format!("Уже установлен пакет {}", pack.tag));
+                }
+                sys.write_file(&pack.path, &bytes)?;
+            }
+            return self.activate(bytes, pack, sys);
+        }
         if action == "use" && tag == "builtin" {
+            if self.0.is_some() {
+                sys.write_file(ACTIVE, b"default")?;
+            }
             self.0 = None;
             return Ok(None);
         }
@@ -159,8 +244,8 @@ impl Locale {
         if bytes.len() != entry.size as usize {
             return Err("Файл изменился, повторите загрузку".into());
         }
-        self.0 = Some(Rc::new(Pack::parse(&bytes, tag, path)?));
-        Ok(None)
+        let pack = Pack::parse(&bytes, tag, path)?;
+        self.activate(bytes, pack, sys)
     }
 }
 
@@ -283,6 +368,43 @@ mod tests {
         );
         assert_eq!(d.settings.language, lang);
         assert_eq!(d.settings.keyboard_layout, physical);
+    }
+
+    #[test]
+    fn importing_by_path_keeps_the_last_good_catalog_across_restarts() {
+        let mut sys = ShellPort::demo("test", "test");
+        let mut locale = Locale::default();
+        let input = "/home/user/My pack.orblang";
+        let cmd = format!("import {input}");
+        let source = b"orbita-language-v1\nes-MX\napp.files=Archivos\n";
+        sys.write_file(input, source).unwrap();
+        assert!(locale.command(&cmd, &mut sys).unwrap().is_none());
+        assert_eq!(locale.active_tag(), Some("es-MX"));
+        assert_eq!(available(&mut sys), ["es-MX"]);
+        let path = "/home/user/Locales/es-MX.orblang";
+        assert_eq!(sys.read_file(path).unwrap(), source);
+        sys.write_file(input, b"orbita-language-v1\nes-MX\napp.files=Otro\n")
+            .unwrap();
+        assert!(locale.command(&cmd, &mut sys).is_err());
+        assert_eq!(sys.read_file(path).unwrap(), source);
+        sys.write_file(path, b"bad").unwrap();
+        assert!(locale.command("load es-MX", &mut sys).is_err());
+        let mut reboot = Locale::default();
+        reboot.restore(&mut sys);
+        assert_eq!(reboot.app(AppKind::Files, Language::Russian), "Archivos");
+        reboot.command("use builtin", &mut sys).unwrap();
+        let mut fresh = Locale::default();
+        fresh.restore(&mut sys);
+        assert!(fresh.0.is_none());
+        sys.write_file(input, b"orbita-language-v1\n../../escape\napp.files=No\n")
+            .unwrap();
+        assert!(fresh.command(&cmd, &mut sys).is_err());
+        assert!(
+            fresh
+                .command("import /home/user/../bad.orblang", &mut sys)
+                .is_err()
+        );
+        assert!(fresh.0.is_none());
     }
 
     #[test]

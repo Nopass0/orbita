@@ -383,7 +383,7 @@ impl Desktop {
         let rtc = self
             .sys
             .clock()
-            .map(|c| chrome::local_time(c, self.settings.utc_offset));
+            .map(|c| self.settings.local_clock(c));
         let time = rtc
             .map(|c| format!("{:02}:{:02}", c.hour, c.minute))
             .unwrap_or_else(|| {

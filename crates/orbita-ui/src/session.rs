@@ -90,13 +90,17 @@ pub fn restore(d: &mut Desktop, text: &str) {
             "fps" => s.show_fps = v == "1",
             "vsync" => s.vsync = v == "1",
             "dnd" => s.dnd = v == "1",
-            "profile" if v.len() == profile::SIZE * 2 && v.is_ascii() => {
+            "profile" if matches!(v.len(), 48 | 56) || v.len() == profile::SIZE * 2 => {
+                if !v.is_ascii() { continue; }
                 let mut bytes = [0; profile::SIZE];
-                for (i, byte) in bytes.iter_mut().enumerate() {
-                    let Ok(n) = u8::from_str_radix(&v[2*i..2*i+2],16) else { break };
+                let section = &mut bytes[..v.len()/2];
+                if section.iter_mut().enumerate().all(|(i, byte)| {
+                    let Ok(n) = u8::from_str_radix(&v[2*i..2*i+2],16) else { return false; };
                     *byte = n;
+                    true
+                }) {
+                    profile::restore(s,section);
                 }
-                profile::restore(s,&bytes);
             }
             "win" => {
                 let f: alloc::vec::Vec<&str> = v.split('|').collect();

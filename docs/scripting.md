@@ -275,7 +275,9 @@ done
 | --- | --- |
 | `open settings desktop` | Раздел параметров оболочки. Доступны также `sound`, `language`, `display`, `notifications`, `appearance` |
 | `scale 125`, `scale auto` | Примерить масштаб с откатом через 15 секунд. Значения 100, 125, 150, 175 и 200 доступны при достаточном размере экрана |
-| `night 35`, `rate 60` | Теплота 0…100 и частота обновления анимаций 30, 60, 90 или 120 Гц |
+| `night 35`, `night manual` | Задать теплоту 0…100 или вернуться к ручному управлению с сохранением интенсивности |
+| `night schedule 21:30 06:15` | Включить ежедневное расписание по местному времени с точностью до минуты. При нулевой теплоте устанавливает 45% |
+| `rate 60` | Частота обновления анимаций 30, 60, 90 или 120 Гц |
 | `dock 48`, `dock zoom`, `dock always` | Размер значков 32…64, увеличение при наведении `zoom` или `fixed`, скрытие `auto` или `always` |
 | `icons default`, `icons accent`, `icons custom` | Встроенный, акцентный или пользовательский набор |
 | `icon editor /home/user/icon.png` | Загрузить значок приложения PNG до 256×256 и 256 КиБ |
@@ -287,6 +289,7 @@ done
 | `ui edit`, `ui reload` | Правка и повторная загрузка ресурсов запущенного приложения, которое поддерживает смену дизайна |
 | `ui shell edit`, `ui shell reload`, `ui shell reset` | Открыть HTML и CSS оболочки, применить черновики или вернуть штатное оформление |
 | `ui settings edit`, `ui settings reload`, `ui settings reset` | Те же операции с отдельным [оформлением Настроек](ui-customization.md) |
+| `locale import /home/user/Downloads/my.orblang` | Проверить пакет, установить под тегом из заголовка и включить. Уже существующий файл не перезаписывается |
 | `locale help`, `layout help` | [Отдельные каталоги перевода и раскладки](localization-packs.md) |
 | `panel bottom` / `panel dock` | Нижняя полоса или верхняя панель с доком |
 | `launcher list` / `launcher grid` | Список или сетка, открыть через Ctrl+Space |
@@ -295,7 +298,8 @@ done
 | `open settings sound` | Открыть [микшер](drivers/ac97.md) или настройки динамика ПК |
 | `mixer`, `mixer master 65`, `mixer video mute` | Выход, общая громкость или канал. Каналы `system`, `files`, `terminal`, `editor`, `browser`, `video` принимают 0…100, `mute`, `unmute`, `test` при наличии PCM |
 | `play запись 1.wav`, `play stop` | Воспроизвести локальный WAV через канал терминала или остановить его. Остаток строки читается как имя файла без кавычек |
-| `timezone 300` | Смещение от UTC в минутах от −720 до 840. Пример для Екатеринбурга |
+| `timezone Europe/Moscow`, `timezone Asia/Tokyo` | Выбрать регион из [списка IANA](../assets/timezones/cities.tsv) с учётом сезонного времени |
+| `timezone UTC`, `timezone 300` | Вернуться к UTC или установить фиксированное смещение в минутах от −720 до 840 |
 | `wallpaper`, `wallpaper alpine` | Следующая заставка или выбор по ключу |
 | `bg images '/home/user/Alpine.png'` | Открыть файл в отдельном просмотрщике |
 | `bg settings`, `bg calculator`, `bg monitor`, `bg files`, `bg about` | Запустить пакет через очередь рабочего стола |

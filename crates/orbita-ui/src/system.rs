@@ -75,6 +75,43 @@ pub struct WallClock {
     pub month: u8,
 }
 
+/// Short-lived display clock for a single UI loop. Independent of the platform
+/// timestamps used by networking, file operations and the native application ABI.
+#[derive(Default)]
+pub struct DisplayClock(core::cell::Cell<Option<(f64, WallClock)>>);
+
+impl DisplayClock {
+    /// Share a single RTC read between the panel, calendar and appearance
+    /// controls for up to 100 ms. A backward or invalid timer bypasses caching.
+    pub fn sample(&self, now: f64, read: impl FnOnce() -> WallClock) -> WallClock {
+        if now > 0.0 && now.is_finite() {
+            if let Some((start, value)) = self.0.get() && (0.0..0.1).contains(&(now - start)) {
+                return value;
+            }
+            let value=read();
+            self.0.set(Some((now,value)));
+            value
+        } else {
+            self.0.set(None);
+            read()
+        }
+    }
+}
+
+#[test]
+fn display_clock_coalesces_rtc_reads_and_invalidates_on_timer_reset() {
+    let c=DisplayClock::default();
+    let a=WallClock {second:16,..WallClock::default()};
+    let b=WallClock {second:17,..a};
+    assert_eq!(c.sample(12.,||a),a);
+    assert_eq!(c.sample(12.05,||panic!("redundant RTC port reads")),a);
+    assert_eq!(c.sample(12.11,||b),b);
+    assert_eq!(c.sample(9.,||a),a);
+    assert_eq!(c.sample(0.,||b),b);
+    assert_eq!(c.sample(0.,||a),a);
+    assert_eq!(c.sample(f64::NAN,||b),b);
+}
+
 /// Bounded response from the cooperative HTTP transport.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HttpProgress {
@@ -96,10 +133,34 @@ pub enum HttpProgress {
     },
 }
 
+/// Snapshot from the active network interface. Optional fields are absent
+/// until configured by the driver, DHCP or a router advertisement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EthernetInfo {
+    /// Device name from the interface registry.
+    pub device: String,
+    /// Driver link status.
+    pub up: bool,
+    /// Link-layer address.
+    pub mac: String,
+    /// IPv4 address including the prefix length, when assigned.
+    pub address: Option<String>,
+    /// IPv4 default gateway, when present.
+    pub gateway: Option<String>,
+    /// IPv4 DNS server.
+    pub dns: Option<String>,
+    /// Globally configured IPv6 address or the link-local one.
+    pub ipv6: Option<String>,
+    /// Whether the DHCPv4 lease is bound.
+    pub dhcp: bool,
+}
+
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
     /// Сведения о системе.
     fn info(&self) -> SysInfo;
+    /// Return a connected or disconnected interface only if the platform reports one.
+    fn ethernet(&self) -> Option<EthernetInfo> { None }
     /// Queue one GET without blocking the frame loop.
     fn http_start(&mut self, _url: &str) -> Result<u64, String> {
         Err(String::from("HTTP unavailable"))

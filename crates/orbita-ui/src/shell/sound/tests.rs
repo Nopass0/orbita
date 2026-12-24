@@ -118,7 +118,15 @@ fn v1_defaults_to_unity_and_v2_restores_gains_without_forging_hardware() {
     assert_eq!(restored.mixer.levels, s.mixer.levels);
     assert!(!restored.mixer.pcm);
     assert!(restored.mixer.muted);
-    let mut bad = record;
+    let mut v2 = [0; 28];
+    v2[..24].copy_from_slice(&record[..24]);
+    v2[4] = 2;
+    let check = crc32(&v2[..24]);
+    v2[24..].copy_from_slice(&check.to_le_bytes());
+    assert!(profile::restore(&mut restored, &v2));
+    assert_eq!(restored.mixer.levels, s.mixer.levels);
+    assert!(restored.mixer.muted);
+    let mut bad = v2;
     bad[18] = 129 + 100;
     let checksum = crc32(&bad[..24]);
     bad[24..].copy_from_slice(&checksum.to_le_bytes());
