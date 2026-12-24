@@ -1469,6 +1469,11 @@ impl super::NetworkStack {
         }) else {
             return false;
         };
+        if self.http_owns_udp(UDP6 | index)
+            && (self.v6.udp[index].rx.len() >= 4 || length - UDP_HEADER_LEN > 1472)
+        {
+            return false;
+        }
         self.v6.udp[index].rx.push(Udp6Datagram {
             source,
             source_port,

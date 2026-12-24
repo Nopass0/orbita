@@ -10,14 +10,13 @@ mod tests;
 
 pub(super) use policy::Policy;
 
-use super::{Address, FetchProgress, Ipv4Address, Job, NetworkStack, Ready};
+use super::{Address, FetchDns as Dns, FetchProgress, Job, NetworkStack, Ready};
 use alloc::{string::String, vec::Vec};
 
 const ENTRIES: usize = 24;
 const BYTES: usize = 2 * 1024 * 1024;
 const ENTRY: usize = 256 * 1024;
 
-type Dns = Option<(Ipv4Address, u16)>;
 type Clock = Option<fn() -> Option<u64>>;
 
 fn static_type(value: &str) -> bool {

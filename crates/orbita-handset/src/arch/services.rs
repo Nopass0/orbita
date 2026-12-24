@@ -7,6 +7,7 @@ use super::{
     storage::Storage,
 };
 use alloc::{format, string::String, sync::Arc, vec::Vec};
+use orbita_net::resolver::FetchDns;
 use orbita_ui::system::{
     DirEntry, EthernetInfo, ExecOutput, HttpPost, HttpProgress, ShellPort, SysInfo, SystemPort,
     WallClock,
@@ -37,7 +38,18 @@ impl Services {
     fn online(&mut self) -> Result<&mut Link, String> {
         self.net
             .as_mut()
-            .ok_or_else(|| String::from("VirtIO network unavailable"))
+            .ok_or_else(|| String::from("Нет сетевого адаптера. Подключите сеть и повторите попытку"))
+    }
+
+    fn online_dns(&mut self) -> Result<(&mut Link, FetchDns), String> {
+        let path = "/etc/resolv.conf";
+        let fs = &mut self.local.fs;
+        let dns = fs.stat_path(path).ok()
+            .filter(|entry| entry.size_bytes <= FetchDns::MAX_FILE_BYTES as u64)
+            .and_then(|_| fs.read_file_path(path).ok())
+            .map(|bytes| FetchDns::from_resolv_conf(&bytes))
+            .unwrap_or_default();
+        Ok((self.online()?, dns))
     }
 }
 
@@ -120,28 +132,28 @@ impl SystemPort for Services {
         client: orbita_ui::system::HttpClient,
         request: orbita_ui::system::HttpRequest<'_>,
     ) -> Result<u64, String> {
-        self.online()?
-            .stack
-            .fetch_browser(url, client, request, None)
+        let (link, dns) = self.online_dns()?;
+        link.stack
+            .fetch_browser(url, client, request, dns)
             .map_err(String::from)
     }
 
     fn http_start(&mut self, url: &str) -> Result<u64, String> {
-        self.online()?
-            .stack
-            .fetch_start(url, None)
+        let (link, dns) = self.online_dns()?;
+        link.stack
+            .fetch_start(url, dns)
             .map_err(String::from)
     }
     fn http_resource(&mut self, url: &str, doc: &str) -> Result<u64, String> {
-        self.online()?
-            .stack
-            .fetch_resource(url, doc, None)
+        let (link, dns) = self.online_dns()?;
+        link.stack
+            .fetch_resource(url, doc, dns)
             .map_err(String::from)
     }
     fn http_asset(&mut self, url: &str, doc: &str, group: u64) -> Result<u64, String> {
-        self.online()?
-            .stack
-            .fetch_asset(url, doc, None, group)
+        let (link, dns) = self.online_dns()?;
+        link.stack
+            .fetch_asset(url, doc, dns, group)
             .map_err(String::from)
     }
     fn http_close_assets(&mut self, group: u64) {
@@ -150,9 +162,9 @@ impl SystemPort for Services {
         }
     }
     fn http_anonymous(&mut self, url: &str, doc: &str) -> Result<u64, String> {
-        self.online()?
-            .stack
-            .fetch_anonymous(url, doc, None)
+        let (link, dns) = self.online_dns()?;
+        link.stack
+            .fetch_anonymous(url, doc, dns)
             .map_err(String::from)
     }
     fn http_range(
@@ -162,15 +174,15 @@ impl SystemPort for Services {
         range: orbita_ui::system::HttpRange,
         anonymous: bool,
     ) -> Result<u64, String> {
-        self.online()?
-            .stack
-            .fetch_range(url, doc, None, range, anonymous)
+        let (link, dns) = self.online_dns()?;
+        link.stack
+            .fetch_range(url, doc, dns, range, anonymous)
             .map_err(String::from)
     }
     fn http_post(&mut self, url: &str, doc: &str, body: HttpPost) -> Result<u64, String> {
-        self.online()?
-            .stack
-            .fetch_post(url, doc, None, body)
+        let (link, dns) = self.online_dns()?;
+        link.stack
+            .fetch_post(url, doc, dns, body)
             .map_err(String::from)
     }
     fn http_poll(&mut self, id: u64) -> Result<HttpProgress, String> {

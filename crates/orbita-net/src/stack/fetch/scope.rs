@@ -1,6 +1,6 @@
 //! Transport policies are selected once, before DNS. A redirect cannot
 //! promote a subresource into navigation or a credential-bearing request.
-use super::{Address, Ipv4Address, NetworkStack};
+use super::{Address, FetchDns, Ipv4Address, NetworkStack};
 use orbita_web::{BrowserClient, BrowserRequest, ByteRange, CorsOrigin};
 
 #[derive(Debug)]
@@ -40,6 +40,40 @@ impl Scope {
     pub(super) fn allows_redirect(&self, from: &Address, to: &Address) -> bool {
         matches!(self, Self::Navigation) || from.same_origin(to)
     }
+    pub(super) fn destination_ip(
+        &self,
+        stack: &NetworkStack,
+        address: core::net::IpAddr,
+    ) -> Result<(), &'static str> {
+        use core::net::IpAddr;
+        let ip = match address.to_canonical() {
+            IpAddr::V4(ip) => return self.destination(stack, Ipv4Address(ip.octets())),
+            IpAddr::V6(ip) => ip,
+        };
+        if self.cors().is_none() {
+            return Ok(());
+        }
+        // Only globally routable unicast for an anonymous cross-origin
+        // request. Also exclude transition protocols, documentation space,
+        // the connected prefix, router and recursive resolvers.
+        let [first, second, ..] = ip.segments();
+        let global = (0x2000..0x4000).contains(&first)
+            && !matches!((first, second),
+                (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0xfff));
+        let local = stack.interfaces.iter().any(|nic| {
+            nic.link_local == Some(ip)
+                || nic.ipv6_router == Some(ip)
+                || nic.ipv6_dns.contains(&ip)
+                || nic.ipv6_global.is_some_and(|(address, prefix)| {
+                    prefix > 0 && (address.to_bits() ^ ip.to_bits()).leading_zeros() >= u32::from(prefix)
+                })
+        });
+        if stack.isolated_link || local || !global {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
+
     pub(super) fn destination(
         &self,
         stack: &NetworkStack,
@@ -88,7 +122,7 @@ impl NetworkStack {
         &mut self,
         url: &str,
         document: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: impl Into<FetchDns>,
         range: ByteRange,
         anonymous: bool,
     ) -> Result<u64, &'static str> {
@@ -107,7 +141,7 @@ impl NetworkStack {
         &mut self,
         url: &str,
         document: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: impl Into<FetchDns>,
     ) -> Result<u64, &'static str> {
         self.fetch_typed(url, dns, BrowserRequest::Anonymous(document), None)
     }
@@ -119,7 +153,7 @@ impl NetworkStack {
         url: &str,
         client: BrowserClient,
         request: BrowserRequest<'_>,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: impl Into<FetchDns>,
     ) -> Result<u64, &'static str> {
         self.fetch_typed(url, dns, request, Some(client))
     }
@@ -127,7 +161,7 @@ impl NetworkStack {
     pub(super) fn fetch_typed(
         &mut self,
         url: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: impl Into<FetchDns>,
         request: BrowserRequest<'_>,
         client: Option<BrowserClient>,
     ) -> Result<u64, &'static str> {
@@ -181,6 +215,6 @@ impl NetworkStack {
                 Scope::Range(range, origin)
             }
         };
-        self.fetch_with_scope(url, dns, scope, post, client)
+        self.fetch_with_scope(url, dns.into(), scope, post, client)
     }
 }

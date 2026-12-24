@@ -1,5 +1,6 @@
 use super::super::{Decoder, Endpoint, Post, Scope, Wire};
 use super::*;
+use crate::Ipv4Address;
 use alloc::{format, vec};
 use orbita_web::ByteRange;
 
@@ -252,7 +253,7 @@ fn memory_caps_evict_least_recently_used_and_skip_dynamic_or_oversized_payloads(
         permit: Some(Permit { epoch: 0, start: 0 }),
         url: url.clone(),
         scope: Scope::Asset(1),
-        dns: None,
+        dns: Dns::default(),
         hops: 0,
         expires: 0,
         endpoint: Endpoint::Tcp(0),
@@ -270,23 +271,23 @@ fn memory_caps_evict_least_recently_used_and_skip_dynamic_or_oversized_payloads(
     assert_eq!(cache.entries.len(), ENTRIES);
     assert!(
         cache
-            .lookup(1, None, &url, 0, Some(|| Some(NOW)), None)
+            .lookup(1, Dns::default(), &url, 0, Some(|| Some(NOW)), None)
             .is_none()
     );
     assert!(
         cache
-            .lookup(2, None, &url, 0, Some(|| Some(NOW)), None)
+            .lookup(2, Dns::default(), &url, 0, Some(|| Some(NOW)), None)
             .is_some()
     );
     cache.insert(150, &job, 0, Some(|| Some(NOW)));
     assert!(
         cache
-            .lookup(3, None, &url, 0, Some(|| Some(NOW)), None)
+            .lookup(3, Dns::default(), &url, 0, Some(|| Some(NOW)), None)
             .is_none()
     );
     assert!(
         cache
-            .lookup(2, None, &url, 0, Some(|| Some(NOW)), None)
+            .lookup(2, Dns::default(), &url, 0, Some(|| Some(NOW)), None)
             .is_some()
     );
     job.decoder.body = vec![0x31; ENTRY];
@@ -298,7 +299,7 @@ fn memory_caps_evict_least_recently_used_and_skip_dynamic_or_oversized_payloads(
     cache.insert(220, &job, 0, Some(|| Some(NOW)));
     assert!(
         cache
-            .lookup(220, None, &url, 0, Some(|| Some(NOW)), None)
+            .lookup(220, Dns::default(), &url, 0, Some(|| Some(NOW)), None)
             .is_none()
     );
     for ty in [

@@ -7,14 +7,15 @@ use orbita_process::{ProcessEngine, ProcessHost};
 use orbita_shell::{ManualRemoval, ShellRuntime};
 use orbita_std::{format, println, String, Vec};
 
-/// Resolve a configured IPv4 name server once per download. Without a
-/// usable entry the stack chooses the DHCP option or gateway.
-pub(crate) fn fetch_dns(fs: &mut orbita_fs::MemoryVolume) -> Option<(Ipv4Address, u16)> {
+/// Snapshot manual IPv4 and IPv6 servers once per download. A nonempty
+/// profile stays exclusive across redirects and connection reuse.
+pub(crate) fn fetch_dns(fs: &mut orbita_fs::MemoryVolume) -> orbita_net::resolver::FetchDns {
+    use orbita_net::resolver::FetchDns;
     let path = "/etc/resolv.conf";
-    fs.stat_path(path).ok().filter(|m| m.size_bytes <= 4096)
+    fs.stat_path(path).ok().filter(|m| m.size_bytes <= FetchDns::MAX_FILE_BYTES as u64)
         .and_then(|_| fs.read_file_path(path).ok())
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|s| orbita_net::resolver::parse_resolv_conf(&s).first().copied())
+        .map(|bytes| FetchDns::from_resolv_conf(&bytes))
+        .unwrap_or_default()
 }
 
 /// The kernel side of the process API: the shell process consumes stdin

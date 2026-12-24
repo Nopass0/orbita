@@ -17,6 +17,66 @@ pub enum NameServer {
     V6(Ipv6Addr, u16),
 }
 
+/// Small, immutable set of name servers selected for one HTTP ticket.
+/// A nonempty profile is exclusive. Automatic lookup uses the current
+/// DHCP or router advertisement when no manual server is configured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FetchDns {
+    servers: [Option<NameServer>; Self::MAX_SERVERS],
+}
+
+impl FetchDns {
+    pub(crate) const MAX_SERVERS: usize = 3;
+
+    /// Maximum /etc/resolv.conf size read synchronously by the browser.
+    pub const MAX_FILE_BYTES: usize = 4096;
+
+    /// Read up to three distinct IPv4 or IPv6 name servers in file order.
+    /// Hostnames entered as browser URLs never gain a search-domain suffix.
+    /// This runs on the UI path, without allocating a new ResolverConfig.
+    pub fn from_resolv_conf(bytes: &[u8]) -> Self {
+        let mut profile = Self::default();
+        if bytes.len() > Self::MAX_FILE_BYTES {
+            return profile;
+        }
+        let Ok(text) = core::str::from_utf8(bytes) else {
+            return profile;
+        };
+        let mut used = 0;
+        for line in text.lines() {
+            let mut fields = line.split(['#', ';']).next().unwrap_or("").split_whitespace();
+            if fields.next() != Some("nameserver") {
+                continue;
+            }
+            let Some(endpoint) = fields.next().and_then(parse_nameserver) else {
+                continue;
+            };
+            if !profile.servers.contains(&Some(endpoint)) {
+                profile.servers[used] = Some(endpoint);
+                used += 1;
+                if used == Self::MAX_SERVERS {
+                    break;
+                }
+            }
+        }
+        profile
+    }
+
+    /// Configured servers, in the order attempted. An empty iterator
+    /// selects the active network's automatic DNS settings.
+    pub fn servers(&self) -> impl Iterator<Item = NameServer> + '_ {
+        self.servers.iter().copied().flatten()
+    }
+}
+
+impl From<Option<(Ipv4Address, u16)>> for FetchDns {
+    fn from(endpoint: Option<(Ipv4Address, u16)>) -> Self {
+        let mut profile = Self::default();
+        profile.servers[0] = endpoint.map(|(address, port)| NameServer::V4(address, port));
+        profile
+    }
+}
+
 /// Time budget for one DNS server and transport. A stream shares this budget
 /// across its handshake, write and read. UDP can resend once after one second.
 /// The caller supplies milliseconds from the same monotonic clock on each poll.

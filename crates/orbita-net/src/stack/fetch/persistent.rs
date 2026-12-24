@@ -5,7 +5,7 @@
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 use super::secure;
-use super::{Address, Endpoint, IDLE_MS, Ipv4Address, Job, NetworkStack, Scope, TcpState, parse};
+use super::{Address, Endpoint, FetchDns, IDLE_MS, Job, NetworkStack, Scope, TcpState, parse};
 
 const KEEP_MS: u64 = 5_000;
 const CONNECTIONS: usize = 4;
@@ -16,7 +16,7 @@ pub(super) struct Idle {
     pub(super) id: usize,
     group: u64,
     origin: Address,
-    dns: Option<(Ipv4Address, u16)>,
+    dns: FetchDns,
     expires: u64,
     pub(super) count: u8,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -31,7 +31,7 @@ impl NetworkStack {
         &mut self,
         url: &str,
         document: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: impl Into<FetchDns>,
         group: u64,
     ) -> Result<u64, &'static str> {
         self.fetch_typed(
@@ -115,7 +115,7 @@ impl NetworkStack {
         &mut self,
         url: &Address,
         group: u64,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: FetchDns,
     ) -> Option<Idle> {
         self.reap_idle();
         if url.secure() && self.fetch.clock.and_then(|read| read()).is_none() {
@@ -212,7 +212,7 @@ impl NetworkStack {
         } else {
             self.fetch_resolve(job.url.host(), job.dns)?
         };
-        let timeout = if matches!(job.endpoint, Endpoint::Dns { .. }) {
+        let timeout = if matches!(job.endpoint, Endpoint::Dns(_)) {
             super::DNS_MS
         } else {
             IDLE_MS

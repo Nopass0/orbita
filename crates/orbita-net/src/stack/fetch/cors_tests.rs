@@ -212,3 +212,26 @@ fn range_cors_filters_only_exposed_metadata_and_keeps_wire_anonymous() {
     assert!(decoder.feed(no_permission, true).is_err());
     assert!(decoder.body.is_empty());
 }
+
+#[test]
+fn ipv6_anonymous_resources_follow_interface_restrictions_including_mapped_ipv4() {
+    use core::net::IpAddr;
+    let mut net = NetworkStack::new();
+    let scope = Scope::Anonymous(origin());
+    let mut manual = super::super::NetworkInterface::loopback();
+    manual.ipv6_global=Some(("2606:4700:1::4".parse().unwrap(),64));
+    manual.ipv6_router=Some("2606:4700:2::1".parse().unwrap());
+    manual.ipv6_dns.push("2606:4700:3::1".parse().unwrap());
+    net.interfaces.push(manual);
+    for address in [
+        "::","::1","fe80::1","fc00::1","fec0::2","ff02::1","2001:db8::1",
+        "::ffff:127.0.0.1","::ffff:192.168.1.1","2002::","3fff:1::42",
+        "2606:4700:1::a","2606:4700:2::1","2606:4700:3::1",
+    ] {
+        assert!(scope.destination_ip(&net,address.parse::<IpAddr>().unwrap()).is_err(),"{address}");
+    }
+    let public="2606:4700:4::1".parse::<IpAddr>().unwrap();
+    assert!(scope.destination_ip(&net,public).is_ok());
+    net.isolated_link=true;
+    assert!(scope.destination_ip(&net,public).is_err());
+}

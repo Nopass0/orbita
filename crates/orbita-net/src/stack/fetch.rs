@@ -7,6 +7,7 @@ mod client;
 mod decode;
 mod encoding;
 mod request;
+mod resolve;
 mod persistent;
 mod scope;
 #[cfg(test)]
@@ -17,7 +18,8 @@ use super::{Ipv4Address, NetworkStack, TcpState};
 use alloc::{string::String, vec::Vec};
 #[cfg(test)]
 use alloc::format;
-use core::net::Ipv4Addr;
+use core::net::{IpAddr, Ipv4Addr};
+use crate::resolver::FetchDns;
 use decode::Decoder;
 use encoding::{Coding, Inflating};
 use orbita_web::{Address, BrowserClient, BrowserRequest, Post};
@@ -68,6 +70,8 @@ pub(super) struct Fetches {
     shell: Option<(u64, Result<FetchProgress, &'static str>)>,
     tcp: Vec<usize>,
     pub(super) udp: Vec<usize>,
+    udp6: Vec<usize>,
+    dns_id: u16,
     closing: Vec<(usize, u64)>,
     idle: Vec<persistent::Idle>,
     cache: cache::Cache,
@@ -88,7 +92,7 @@ struct Job {
     permit: Option<cache::Permit>,
     url: Address,
     scope: Scope,
-    dns: Option<(Ipv4Address, u16)>,
+    dns: FetchDns,
     hops: u8,
     expires: u64,
     endpoint: Endpoint,
@@ -103,11 +107,7 @@ struct Job {
 
 #[derive(Debug)]
 enum Endpoint {
-    Dns {
-        udp: usize,
-        id: u16,
-        question: Vec<u8>,
-    },
+    Dns(alloc::boxed::Box<resolve::Lookup>),
     Tcp(usize),
     Decoding(Inflating),
 }
@@ -169,11 +169,19 @@ impl NetworkStack {
 
     /// Returns true for DNS endpoints reserved by the HTTP client.
     pub fn http_owns_udp(&self, id: usize) -> bool {
-        self.fetch.udp.contains(&id)
+        if id & super::v6::UDP6 != 0 {
+            self.fetch.udp6.contains(&(id & !super::v6::UDP6))
+        } else {
+            self.fetch.udp.contains(&id)
+        }
     }
 
     fn fetch_connect(&mut self, address: Ipv4Address, port: u16) -> Result<Endpoint, &'static str> {
-        if address == Ipv4Address::ZERO || address.is_multicast() || address.is_broadcast() {
+        self.fetch_socket(IpAddr::V4(Ipv4Addr::from(address.0)), port).map(Endpoint::Tcp)
+    }
+
+    fn fetch_socket(&mut self, address: IpAddr, port: u16) -> Result<usize, &'static str> {
+        if address.is_unspecified() || address.is_multicast() || address == IpAddr::V4(Ipv4Addr::BROADCAST) {
             return Err(INVALID_URL);
         }
         let free = self.fetch.tcp.iter().copied().find(|id| {
@@ -182,58 +190,24 @@ impl NetworkStack {
                     .fetch
                     .jobs
                     .iter()
-                    .any(|j| matches!(j.endpoint, Endpoint::Tcp(sock) if sock == *id))
+                    .any(|j| match &j.endpoint {
+                        Endpoint::Tcp(sock) => sock == id,
+                        Endpoint::Dns(lookup) => lookup.owns_stream(*id),
+                        Endpoint::Decoding(_) => false,
+                    })
                 && !self.fetch.closing.iter().any(|(sock, _)| *sock == *id)
                 && !self.fetch.idle.iter().any(|conn| conn.id == *id)
         });
         if self.fetch.tcp.len() >= 32 && free.is_none() {
             return Err("Ожидание закрытия соединений HTTP");
         }
-        self.tcp_connect(address, port).ok_or(NO_ROUTE)?;
+        match address {
+            IpAddr::V4(ip) => self.tcp_connect(Ipv4Address(ip.octets()), port),
+            IpAddr::V6(ip) => self.tcp6_connect(resolve::source6(self, ip)?, ip, port),
+        }.ok_or(NO_ROUTE)?;
         let id = reserve(&mut self.tcp, &mut self.fetch.tcp, free);
         self.tcp_nodelay(id, true);
-        Ok(Endpoint::Tcp(id))
-    }
-
-    fn fetch_resolve(
-        &mut self,
-        host: &str,
-        dns: Option<(Ipv4Address, u16)>,
-    ) -> Result<Endpoint, &'static str> {
-        let (ip, port) = dns
-            .or_else(|| {
-                self.interfaces
-                    .iter()
-                    .filter(|i| i.up)
-                    .find_map(|i| i.ipv4_dns.first().copied().or(i.gateway))
-                    .map(|ip| (ip, 53))
-            })
-            .ok_or("Нет DNS-сервера")?;
-        let local = self.route(ip).ok_or(NO_ROUTE)?.0.address;
-        let id = (self.fetch.next ^ self.tcp_now.rotate_left(7)) as u16;
-        let mut packet = [0; 512];
-        let n = crate::dns::build_query(id, host, &mut packet).ok_or(INVALID_URL)?;
-        let source = 49152 + id % 16384;
-        let _ = (0..32)
-            .find_map(|offset| self.udp_bind(local, 49152 + source.wrapping_add(offset) % 16384))
-            .ok_or("Нет свободного порта DNS")?;
-        let free = self
-            .fetch
-            .udp
-            .iter()
-            .copied()
-            .find(|id| !self.udp[*id].open);
-        let udp = reserve(&mut self.udp, &mut self.fetch.udp, free);
-        if !self.udp_connect(udp, ip, port) || !self.udp_send_to(udp, ip, port, &packet[..n]) {
-            self.udp_close(udp);
-            return Err("Ошибка отправки запроса DNS");
-        }
-        // Match the encoded QNAME, QTYPE and QCLASS, excluding the EDNS OPT RR.
-        Ok(Endpoint::Dns {
-            udp,
-            id,
-            question: packet[12..12 + host.len() + 6].to_vec(),
-        })
+        Ok(id)
     }
 
     /// Supply wall-clock time as Unix seconds in UTC. If the clock is
@@ -242,12 +216,12 @@ impl NetworkStack {
         self.fetch.clock = Some(clock);
     }
 
-    /// Start an HTTP or HTTPS GET. An optional IPv4 DNS server takes precedence
-    /// over the DHCP option 6 address. Numeric addresses bypass DNS.
+    /// Start an HTTP or HTTPS GET. An explicit IPv4 server or [FetchDns]
+    /// profile takes precedence over DHCP. Numeric addresses bypass DNS.
     pub fn fetch_start(
         &mut self,
         url: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: impl Into<FetchDns>,
     ) -> Result<u64, &'static str> {
         self.fetch_typed(url, dns, BrowserRequest::Navigate, None)
     }
@@ -259,7 +233,7 @@ impl NetworkStack {
         &mut self,
         url: &str,
         document: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: impl Into<FetchDns>,
     ) -> Result<u64, &'static str> {
         self.fetch_typed(url, dns, BrowserRequest::Resource(document), None)
     }
@@ -271,7 +245,7 @@ impl NetworkStack {
         &mut self,
         url:&str,
         document:&str,
-        dns:Option<(Ipv4Address,u16)>,
+        dns: impl Into<FetchDns>,
         body:Post,
     )->Result<u64,&'static str>{
         self.fetch_typed(url, dns, BrowserRequest::Post(document, body), None)
@@ -280,7 +254,7 @@ impl NetworkStack {
     fn fetch_with_scope(
         &mut self,
         url: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: FetchDns,
         scope: Scope,
         post:Option<Post>,
         client: Option<BrowserClient>,
@@ -301,7 +275,7 @@ impl NetworkStack {
     fn begin_fetch(
         &mut self,
         url: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: FetchDns,
         ticket: u64,
         hops: u8,
         scope: Scope,
@@ -396,38 +370,18 @@ impl NetworkStack {
             return decoder.step(&mut job.decoder.body);
         }
         if self.tcp_now >= job.expires {
-            return Err(if matches!(job.endpoint, Endpoint::Dns { .. }) {
+            return Err(if matches!(job.endpoint, Endpoint::Dns(_)) {
                 "Истекло время ожидания DNS"
             } else {
                 "Истекло время ожидания HTTP"
             });
         }
-        if let Endpoint::Dns {
-            udp,
-            id,
-            ref question,
-        } = job.endpoint
-        {
-            let mut data = [0; 1472];
-            let Some((n, _, _)) = self.udp_recv(udp, &mut data) else {
+        if let Endpoint::Dns(lookup) = &mut job.endpoint {
+            let Some(address) = lookup.advance(self)? else {
                 return Ok(false);
             };
-            let reply = &data[..n];
-            if n < 12
-                || reply[..2] != id.to_be_bytes()
-                || reply[4..6] != [0, 1]
-                || !reply[12..].starts_with(question)
-                || reply[2] & 0x80 == 0
-            {
-                return Ok(false);
-            }
-            if reply[2] & 0x02 != 0 {
-                return Err("Ответ DNS обрезан");
-            }
-            let addr = crate::dns::parse_response(id, reply).ok_or("DNS не вернул адрес IPv4")?;
-            self.udp_close(udp);
-            job.scope.destination(self,addr)?;
-            job.endpoint = self.fetch_connect(addr, job.port)?;
+            job.scope.destination_ip(self, address)?;
+            job.endpoint = Endpoint::Tcp(self.fetch_socket(address, job.port)?);
             job.expires = self.tcp_now.saturating_add(IDLE_MS);
         }
         let Endpoint::Tcp(id) = job.endpoint else {
@@ -615,9 +569,7 @@ impl NetworkStack {
 
     fn cancel_job(&mut self, job: Job) {
         match job.endpoint {
-            Endpoint::Dns { udp, .. } => {
-                self.udp_close(udp);
-            }
+            Endpoint::Dns(mut lookup) => lookup.close(self),
             Endpoint::Tcp(id) => {
                 self.tcp_abort(id);
             }
@@ -655,7 +607,7 @@ impl NetworkStack {
     pub fn shell_fetch_start(
         &mut self,
         url: &str,
-        dns: Option<(Ipv4Address, u16)>,
+        dns: impl Into<FetchDns>,
     ) -> Result<(), &'static str> {
         // Preserve active work and completed files until saved or cancelled.
         // A terminal error has no payload and can be retried immediately.
