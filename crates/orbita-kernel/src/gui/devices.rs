@@ -7,6 +7,8 @@ use orbita_mobile::{Action, Battery, Devices, Modem};
 pub(super) struct PlatformDevices {
     serial: Option<Serial>,
     camera: camera::State,
+    sharing: Option<Port>,
+    link: orbita_mobile::nearby::Link,
     boot: Option<Battery>,
     sensors: (Option<Port>, orbita_mobile::sensors::Hub),
     attached: Option<(Port, Modem)>,
@@ -18,6 +20,8 @@ impl PlatformDevices {
         Self {
             serial,
             camera: camera::State::default(),
+            sharing: None,
+            link: Default::default(),
             boot,
             sensors: Default::default(),
             attached: None,
@@ -25,10 +29,32 @@ impl PlatformDevices {
         }
     }
 
+    pub(super) fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> {
+        self.serial.as_ref()?;
+        Some(&mut self.link)
+    }
+
+    /// Keep the named file stream moving even when the UI presents only
+    /// idle clock frames. Never consume pending modem or camera payload.
+    pub(super) fn service_link(&mut self, ms: u64) {
+        let Some(bus) = &mut self.serial else { return; };
+        bus.poll();
+        let sharing = bus.port(Service::Nearby);
+        if self.sharing != sharing {
+            self.sharing = sharing;
+            self.link.transport_changed(sharing.is_some());
+            orbita_std::println!("Orbita OS: nearby attached={}", sharing.is_some());
+        }
+        if let Some(port) = sharing {
+            bus.read(port, |bytes| self.link.input(bytes));
+            self.link.poll(ms, |bytes| bus.try_send(port, bytes));
+        }
+    }
+
     pub(super) fn poll(&mut self, ms: u64) -> Devices {
+        self.service_link(ms);
         let mut data = Devices::default();
         if let Some(bus) = &mut self.serial {
-            bus.poll();
             self.camera.poll(bus, ms);
             let current = bus
                 .port(Service::SimulatedModem)
@@ -85,5 +111,34 @@ impl PlatformDevices {
 
     pub(super) fn submit(&mut self, ms: u64, action: Action) -> bool {
         self.attached.as_mut().is_some_and(|(_, m)| m.submit(ms, action))
+    }
+}
+
+/// Keep packet processing independent of painting. GUI time on x86 starts
+/// at the first frame, while the outer loop reads an absolute TSC clock.
+#[derive(Default)]
+pub(super) struct LinkClock {
+    origin: f64,
+    next_io: f64,
+    next_progress: f64,
+    revision: u64,
+    pub(super) dirty: bool,
+}
+
+impl LinkClock {
+    pub(super) fn service(&mut self, desktop: &mut orbita_ui::Desktop, now: f64) {
+        if now < self.next_io { return; }
+        self.next_io = now + 0.002;
+        desktop.sys.service_io(((now - self.origin) * 1000.) as u64);
+        if now >= self.next_progress {
+            self.next_progress = now + 0.060;
+            self.dirty |= desktop.sys.nearby().is_some_and(|link| link.revision() != self.revision);
+        }
+    }
+
+    pub(super) fn presented(&mut self, desktop: &mut orbita_ui::Desktop, frame_time: f64) {
+        self.origin = frame_time - desktop.stats.uptime;
+        self.revision = desktop.sys.nearby().map_or(0, |link| link.revision());
+        self.dirty = false;
     }
 }

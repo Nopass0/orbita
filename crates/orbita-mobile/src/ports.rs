@@ -20,6 +20,8 @@ pub enum Service {
     Sensors,
     /// Virtual camera input.
     Camera,
+    /// A local VM-to-VM transfer link with explicit receiver consent.
+    Nearby,
 }
 
 fn identify(bytes: &[u8]) -> Option<Service> {
@@ -28,6 +30,7 @@ fn identify(bytes: &[u8]) -> Option<Service> {
         b"org.orbita.modem.at.v1" => Some(Service::Modem),
         b"org.orbita.sensors.v1" => Some(Service::Sensors),
         b"org.orbita.camera.v1" => Some(Service::Camera),
+        b"org.orbita.nearby.v1" => Some(Service::Nearby),
         _ => None,
     }
 }
@@ -251,6 +254,9 @@ mod tests {
         assert_eq!(queues(0), (0, 1));
         assert_eq!(queues(1), (4, 5));
         assert_eq!(queues(3), (8, 9));
+        assert_eq!(queues(4), (10, 11));
+        assert_eq!(identify(b"org.orbita.nearby.v1"), Some(Service::Nearby));
+        assert_eq!(identify(b"org.orbita.nearby.v1.test"), None);
         let event = Message {
             port: 258,
             event: PORT_READY,

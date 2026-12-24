@@ -1,8 +1,8 @@
-//! One VirtIO MMIO console with three independently enumerated streams.
+//! One VirtIO MMIO console with up to four independently enumerated streams.
 //! Never send requests to the boot console or to a port identified only by
 //! its position. Each queue is polled, so a stalled peer cannot stall input.
 use super::bus::{Memory, Port, sync};
-use alloc::{boxed::Box, collections::VecDeque};
+use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use orbita_mobile::ports::{Message, Service, State, queues};
 use virtio_drivers::{
     Error, Result,
@@ -11,8 +11,8 @@ use virtio_drivers::{
 };
 
 const DEPTH: usize = 16;
-const CHANNELS: usize = 3;
-const SEND: usize = 256;
+const CHANNELS: usize = 4;
+const SEND: usize = orbita_mobile::nearby::MAX_FRAME;
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,7 +122,7 @@ pub struct Bus {
     // is deallocated. No queues are advertised as ready before finish_init.
     port: Port,
     control: Pipe<128>,
-    channels: [Channel; CHANNELS],
+    channels: Vec<Channel>,
     replies: VecDeque<Message>,
     failed: bool,
 }
@@ -135,16 +135,21 @@ impl Bus {
         let required = Features::VERSION_1 | Features::MULTIPORT;
         if port.begin_init(required) != required
             || !port.get_status().contains(DeviceStatus::FEATURES_OK)
-            || port.read_config_space::<u32>(4)? < 4
         {
             return Err(Error::Unsupported);
         }
+        let advertised = port.read_config_space::<u32>(4)? as usize;
+        // The advertised total includes the reserved port zero. Original
+        // three-service setups must not touch queues 10/11 unless offered.
+        if advertised < 4 {
+            return Err(Error::Unsupported);
+        }
+        let count = (advertised - 1).min(CHANNELS);
         let control = Pipe::new(&mut port, (2, 3))?;
-        let channels = [
-            Channel::new(&mut port, 1)?,
-            Channel::new(&mut port, 2)?,
-            Channel::new(&mut port, 3)?,
-        ];
+        let mut channels = Vec::with_capacity(count);
+        for index in 1..=count {
+            channels.push(Channel::new(&mut port, index as u8)?);
+        }
         let mut bus = Self {
             port,
             control,

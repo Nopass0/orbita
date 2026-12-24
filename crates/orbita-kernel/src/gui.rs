@@ -193,6 +193,21 @@ impl SystemPort for KernelPort {
         }
     }
 
+    fn service_io(&mut self, ms: u64) {
+        self.devices.service_link(ms);
+    }
+
+    fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> {
+        self.devices.nearby()
+    }
+
+    fn store_nearby_copy(&mut self, name: &str, bytes: &[u8]) -> Result<String, String> {
+        // SAFETY: the GUI event loop exclusively owns this guest volume
+        // while executing the synchronous receipt callback.
+        let fs = unsafe { &mut *self.k.fs };
+        orbita_ui::system::nearby::store_copy(fs, name, bytes)
+    }
+
     fn devices(&mut self, ms: u64) -> orbita_mobile::Devices {
         self.devices.poll(ms)
     }
@@ -1345,6 +1360,7 @@ pub(crate) fn run(
     let mut pipeline = raster::Pipeline::start(&mut soft, &mut back,width);
     let mut rendered = false;
     let mut playback = playback::Output::new(output, &mut desktop);
+    let mut link_clock = devices::LinkClock::default();
     #[cfg(feature = "desktop-job-smoke")]
     {
         let result = desktop.sys.exec("bg /apps/orbit-note.orbpkg");
@@ -1411,7 +1427,11 @@ pub(crate) fn run(
             desktop.enable_screenshot_notice_open(true);
             println!("Orbita OS: gpu retired reset={reset} fallback=GOP {width}x{height}");
         }
-        if logged_first { playback.poll(&mut desktop, (now() * 1000.) as u64); }
+        if logged_first {
+            let stamp = now();
+            playback.poll(&mut desktop, (stamp * 1000.) as u64);
+            link_clock.service(&mut desktop, stamp);
+        }
         if let Some((updated, elapsed)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut())) {
             if !logged_first {
                 println!("Orbita OS: gui first frame (software) async AP");
@@ -1614,7 +1634,7 @@ pub(crate) fn run(
         let changed = download_ready || installed || window_changed || pointer != Some(state) || budget != 64 || input.wheel.y != 0.0
             || !input.keys.is_empty() || !input.text.is_empty() || completed.is_some();
         pointer = Some(state);
-        if !pacer.due_at(now(), changed, animating, desktop.settings.animation_hz) {
+        if !pacer.due_at(now(), changed, animating || link_clock.dirty, desktop.settings.animation_hz) {
             core::hint::spin_loop();
             continue;
         }
@@ -1633,6 +1653,7 @@ pub(crate) fn run(
         }
         let protected = desktop.sign_in_active();
         desktop.frame(&input);
+        link_clock.presented(&mut desktop, input.time);
         if protected || desktop.sign_in_active() { input.clear_sign_in_input(); }
         animating = desktop.animating();
         #[cfg(feature = "screenshot-notice-pilot")]

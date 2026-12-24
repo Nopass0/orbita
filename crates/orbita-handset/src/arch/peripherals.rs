@@ -1,4 +1,4 @@
-//! The MMIO queues carry separate modem, sensor and camera sessions.
+//! The MMIO queues carry separate modem, sensor, camera and nearby sessions.
 //! Only the named emulated modem accepts actions. The camera remains idle
 //! until a foreground view requests a frame.
 use super::{
@@ -17,6 +17,8 @@ pub struct Peripherals {
     modem: Option<Session>,
     sensors: Option<Session>,
     camera: Option<Session>,
+    sharing: Option<Session>,
+    pub(super) nearby: orbita_mobile::nearby::Link,
     state: Modem,
     hub: Hub,
     receiver: Receiver,
@@ -41,6 +43,8 @@ impl Peripherals {
             modem: None,
             sensors: None,
             camera: None,
+            sharing: None,
+            nearby: Default::default(),
             state: Modem::new(true),
             hub: Hub::default(),
             receiver: Receiver::default(),
@@ -53,6 +57,12 @@ impl Peripherals {
 
     fn update(&mut self) {
         self.bus.poll();
+        let sharing = self.bus.session(Service::Nearby);
+        if self.sharing != sharing {
+            self.sharing = sharing;
+            self.nearby.transport_changed(sharing.is_some());
+            log!("ARM64 nearby attached={}", sharing.is_some());
+        }
         let modem = self.bus.session(Service::SimulatedModem);
         if self.modem != modem {
             self.modem = modem;
@@ -78,6 +88,10 @@ impl Peripherals {
     pub fn poll(&mut self, ms: u64, deliver: bool) -> Devices {
         self.now = ms;
         self.update();
+        if let Some(port) = self.sharing {
+            self.bus.read(port, |bytes| self.nearby.input(bytes));
+            self.nearby.poll(ms, |bytes| self.bus.write(port, bytes));
+        }
         let mut response = false;
         if let Some(modem) = self.modem {
             self.bus.read(modem, |bytes| {

@@ -13,9 +13,9 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 const MULTIPORT: u64 = 1 << 1;
 const DEPTH: usize = 16;
-const DATA: usize = 2048;
+const DATA: usize = orbita_mobile::nearby::MAX_FRAME;
 const CONTROL: usize = 128;
-const MAX_PORTS: usize = 4;
+const MAX_PORTS: usize = 5;
 pub use orbita_mobile::ports::Service;
 use orbita_mobile::ports::{Message, State, queues};
 
@@ -141,7 +141,7 @@ impl Port {
     }
 }
 
-/// Poll-driven controller with at most four ports. Does no blocking sends.
+/// Poll-driven controller with at most four named data ports plus port zero. Does no blocking sends.
 pub struct Serial {
     pci: VirtioPci,
     rings: Option<Box<Rings>>,

@@ -70,6 +70,12 @@ impl SystemPort for Services {
     fn service_io(&mut self, ms: u64) {
         self.pump(ms, false);
     }
+    fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> {
+        self.peripherals.as_mut().map(|board| &mut board.nearby)
+    }
+    fn store_nearby_copy(&mut self, name: &str, bytes: &[u8]) -> Result<String, String> {
+        self.local.store_nearby_copy(name, bytes)
+    }
     fn devices(&mut self, ms: u64) -> orbita_mobile::Devices {
         // Start queued password work only after the pending frame was
         // presented. A raster or idle callback must remain nonblocking.
