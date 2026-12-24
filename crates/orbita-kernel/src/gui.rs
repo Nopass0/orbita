@@ -1347,6 +1347,20 @@ fn service_network(
     completed
 }
 
+/// Report source selection without consuming an extra USB report at startup.
+fn report_pointer(direct: bool, tablets: usize, panels: u8, mice: usize) {
+    let (source, count) = if direct {
+        ("Orbita VM", 1)
+    } else if tablets > 0 {
+        ("virtio-tablet", tablets)
+    } else if mice > 0 {
+        ("USB HID mouse", mice)
+    } else {
+        ("keyboard fallback (Ctrl+Alt)", 0)
+    };
+    println!("Orbita OS: pointer = {source} count={count} panel_mask={panels:#x} usb_mice={mice}");
+}
+
 // ------------------------------------------------------------------ цикл
 
 /// Запускает графический рабочий стол. Не возвращается.
@@ -1490,7 +1504,10 @@ pub(crate) fn run(
     #[cfg(feature = "live-usb")]
     let mut usb_cursor: Option<Vec2> = None;
     let panels=tablets.iter().filter_map(VirtioTablet::panel).fold(0u8,|bits,head|bits | (1<<head));
-    println!("Orbita OS: pointer = {} count={} panel_mask={panels:#x}", if direct { "Orbita VM" } else if !tablets.is_empty() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" },tablets.len());
+    #[cfg(not(feature = "live-usb"))]
+    report_pointer(direct, tablets.len(), panels, 0);
+    #[cfg(feature = "live-usb")]
+    let mut reported_mice = None;
 
     let mut gpu = match virgl {
         Some((mut dev, w, h)) => match GpuRenderer::new(&mut dev, w, h, &desktop.ui.p.fonts.atlas) {
@@ -1809,7 +1826,21 @@ pub(crate) fn run(
             true
         });
         #[cfg(feature = "live-usb")]
-        let usb = crate::usb::poll(input.time);
+        let usb = {
+            let usb = crate::usb::poll(input.time);
+            if reported_mice != Some(usb.mice) {
+                // Keep the final drag position across both directions of a
+                // handoff. A second mouse shares the existing USB cursor.
+                if !direct && tablets.is_empty()
+                    && reported_mice.is_some_and(|n| (n == 0) != (usb.mice == 0))
+                {
+                    keyboard_pointer.exchange_position(&mut usb_cursor);
+                }
+                report_pointer(direct, tablets.len(), panels, usb.mice);
+                reported_mice = Some(usb.mice);
+            }
+            usb
+        };
         #[cfg(feature = "live-usb")]
         for &sc in &usb.keys {
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
@@ -1869,12 +1900,12 @@ pub(crate) fn run(
             }
         } else {
             #[cfg(feature = "live-usb")]
-            if !usb.mouse { keyboard_pointer.apply(&mut input); }
+            if usb.mice == 0 { keyboard_pointer.apply(&mut input); }
             #[cfg(not(feature = "live-usb"))]
             keyboard_pointer.apply(&mut input);
         }
         #[cfg(feature = "live-usb")]
-        if usb.mouse {
+        if usb.mice > 0 {
             let w = width as f32 / scale;
             let h = height as f32 / scale;
             if tablets.is_empty() || usb.dx != 0 || usb.dy != 0 || usb.buttons != 0 || usb.wheel != 0 {

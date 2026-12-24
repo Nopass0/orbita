@@ -499,7 +499,7 @@ impl Device {
                 pipe.repeat = Some((id, time + 0.035));
             }
             if pipe.driver == Driver::Mouse {
-                input.mouse = true;
+                input.mice += 1;
                 input.buttons |= pipe.buttons;
             }
         }
