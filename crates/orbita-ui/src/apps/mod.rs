@@ -237,6 +237,8 @@ pub enum Request {
     AppDesign(AppKind, ShellDesign),
     /// A successful local text editor save, never a network download.
     Saved(String),
+    /// Show notifications, quick settings, or return to the foreground app.
+    Center(Option<bool>),
     /// Set one application icon using an explicit local file.
     Icon(AppKind, String),
     /// Import a local PNG under its filename for application and tag menus.

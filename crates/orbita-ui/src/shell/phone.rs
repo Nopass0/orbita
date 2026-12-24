@@ -48,16 +48,18 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
 pub(super) struct Phone {
     pointer: Option<Vec2>,
     start: Option<(Vec2, f64)>,
-    pressed_toast: bool,
+    pub(super) panel: pull::Pull,
     recent: bool,
     search: bool,
     query: crate::ui::TextEdit,
     query_scroll: f32,
+    control_scroll: f32,
+    dismissing: Option<(u64, f32, f64)>,
     order: Vec<usize>,
     editing: bool,
     icon_start: Option<(usize, Vec2, f64)>,
     task_start: Option<(u64, Vec2)>,
-    origin: Option<Vec2>,
+    motion: transition::Motion,
     scroll: f32,
     keyboard: bool,
     symbols: bool,
@@ -72,7 +74,6 @@ pub(super) struct Phone {
 #[derive(PartialEq, Debug)]
 enum Gesture {
     Home,
-    Center,
     Recent,
 }
 
@@ -98,7 +99,6 @@ impl Phone {
     fn gesture(&mut self, ui: &Ui) -> Option<Gesture> {
         let screen = ui.screen();
         if ui.left_pressed() {
-            self.pressed_toast = ui.hover_layer() == chrome::TOAST_LAYER;
             self.start = screen.contains(ui.mouse).then_some((ui.mouse, ui.now));
         }
         if !ui.left_released() {
@@ -108,11 +108,6 @@ impl Phone {
         let dy = ui.mouse.y - start.y;
         let dx = (ui.mouse.x - start.x).abs();
         let tap = dx < 12. && dy.abs() < 12.;
-        // A status banner owns its tap. Swiping from it still pulls down
-        // the center, even if that banner disappears during the gesture.
-        if start.y < TOP && ((tap && !self.pressed_toast) || (dy > 48. && dy > dx)) {
-            return Some(Gesture::Center);
-        }
         if start.y >= screen.h - BOTTOM {
             if -dy > 54. && -dy > dx {
                 return Some(if ui.now - time > 0.65 {
@@ -135,7 +130,10 @@ impl Phone {
 }
 
 mod keyboard;
+pub(super) mod pull;
+mod panels;
 mod widgets;
+mod transition;
 
 impl Desktop {
     /// Use the single-app portrait shell with a touch keyboard and edge gestures.
@@ -146,6 +144,45 @@ impl Desktop {
         self.phone = Some(phone);
         self.ui.touch = true;
         self.welcomed = true;
+    }
+
+    /// Show a system panel over the foreground app. The desktop has one
+    /// combined center. On a phone the right sheet contains quick controls.
+    pub fn show_center(&mut self, controls: bool) {
+        if let Some(phone) = &mut self.phone {
+            let page = if controls {
+                pull::Page::Controls
+            } else {
+                pull::Page::Notices
+            };
+            phone.panel.select(page, self.ui.now, self.ui.look.animations);
+        }
+        self.center_open = true;
+        self.launcher.open = false;
+        self.calendar = false;
+        self.ui.popup = None;
+        self.ui.anims.mark_active();
+    }
+
+    pub(super) fn route_panel(&mut self) -> bool {
+        let Some(phone) = &mut self.phone else {
+            return false;
+        };
+        let held = phone.panel.blocks();
+        phone
+            .panel
+            .update(&mut self.ui, &mut self.center_open, self.skin.style);
+        if phone.panel.blocks() {
+            phone.start = None;
+            phone.icon_start = None;
+            phone.task_start = None;
+            phone.editing = false;
+            self.ui.popup = None;
+            if !held {
+                self.ui.active = None;
+            }
+        }
+        held || phone.panel.blocks()
     }
 
     pub(super) fn phone_pointer(&mut self) {
@@ -199,6 +236,41 @@ impl Desktop {
         );
     }
 
+    fn phone_status(
+        &mut self,
+        time: &str,
+        top: Rect,
+        home: bool,
+        bar_ink: Color,
+        bar_color: Color,
+        title: Option<&str>,
+    ) {
+        let time_rect = Rect::new(16., 0., 66., TOP);
+        let right_rect = Rect::new(top.w - 84., 0., 72., TOP);
+        let top_ink = if home {
+            chrome::wallpaper_label(&mut self.ui, time_rect, &text::TITLE_MD, time);
+            chrome::wallpaper_ink(&self.ui, right_rect).0
+        } else {
+            self.ui.p.rect(top, 0., Paint::Solid(bar_color));
+            self.ui.p.text_in(time_rect, &text::TITLE_MD, time, bar_ink, 0.5);
+            if let Some(title) = title {
+                self.ui.p.text_in(top, &text::TITLE_SM, title, bar_ink, 0.5);
+            }
+            bar_ink
+        };
+        if self.sys.wired_link() {
+            self.ui
+                .icon(Icon::IGlobe, Rect::new(top.w - 65., 16., 18., 18.), top_ink);
+        }
+        self.ui
+            .icon_w(Icon::ITune, Rect::new(top.w - 39., 14., 22., 22.), top_ink, 1.18);
+        if !self.notices.is_empty() {
+            self.ui
+                .p
+                .rect(Rect::new(77., 21., 7., 7.), 3.5, Paint::Solid(top_ink));
+        }
+    }
+
     pub(super) fn draw_phone(&mut self) {
         let mut phone = self.phone.take().unwrap_or_default();
         let screen = self.ui.screen();
@@ -219,10 +291,15 @@ impl Desktop {
             phone.keyboard = false;
         }
         match gesture {
-            Some(Gesture::Center) => {
-                self.center_open = !self.center_open;
-            }
             Some(Gesture::Home | Gesture::Recent) => {
+                if gesture == Some(Gesture::Home)
+                    && self.ui.look.animations
+                    && let Some(id) = self.focused
+                {
+                    phone.motion.returning(id, self.ui.now);
+                } else {
+                    phone.motion.cancel();
+                }
                 phone.keyboard = false;
                 self.center_open = false;
                 phone.search = false;
@@ -339,14 +416,7 @@ impl Desktop {
                     self.stats.uptime as u64 / 60 % 60
                 )
             });
-        let time_rect = Rect::new(16., 0., 66., TOP);
-        let right_rect = Rect::new(top.w - 84., 0., 72., TOP);
-        let top_ink = if home {
-            chrome::wallpaper_label(&mut self.ui, time_rect, &text::TITLE_MD, &time);
-            chrome::wallpaper_ink(&self.ui, right_rect).0
-        } else {
-            self.ui.p.rect(top, 0., Paint::Solid(bar_color));
-            self.ui.p.text_in(time_rect, &text::TITLE_MD, &time, bar_ink, 0.5);
+        let label = if !home && !phone.panel.visible() && !chrome::phone_banner_visible(self) {
             let filename;
             let title = if let Some(index) = active {
                 if matches!(&self.windows[index].app,App::Photos(p) if !p.in_library()) {
@@ -362,26 +432,15 @@ impl Desktop {
             } else {
                 language.text("Приложения", "Apps")
             };
-            let title = self
-                .ui
-                .p
-                .ellipsize(&text::TITLE_SM, title, (top.w - 180.).max(20.));
-            if !chrome::phone_banner_visible(self) {
-                self.ui.p.text_in(top, &text::TITLE_SM, &title, bar_ink, 0.5);
-            }
-            bar_ink
+            Some(
+                self.ui
+                    .p
+                    .ellipsize(&text::TITLE_SM, title, (top.w - 180.).max(20.)),
+            )
+        } else {
+            None
         };
-        if self.sys.wired_link() {
-            self.ui
-                .icon(Icon::IGlobe, Rect::new(top.w - 65., 16., 18., 18.), top_ink);
-        }
-        self.ui
-            .icon_w(Icon::ITune, Rect::new(top.w - 39., 14., 22., 22.), top_ink, 1.18);
-        if !self.notices.is_empty() {
-            self.ui
-                .p
-                .rect(Rect::new(77., 21., 7., 7.), 3.5, Paint::Solid(top_ink));
-        }
+        self.phone_status(&time, top, home, bar_ink, bar_color, label.as_deref());
         // A soft-key press is on a different layer from the focused text field.
         // Preserve that field just as a physical keyboard would.
         let keyboard_focus = (self.ui.left_pressed() && self.ui.mouse.y >= area.bottom())
@@ -389,66 +448,42 @@ impl Desktop {
             .flatten();
         self.ui.push_clip(area, 0.);
         self.ui.layer(100, area);
-        if let Some(idx) = self.focused.and(active) {
-            let window = &mut self.windows[idx];
-            let k = self
-                .ui
-                .anims
-                .get(win_key(window.id, 1), self.ui.now)
-                .unwrap_or(1.);
-            if k < 1. {
-                self.ui.anims.mark_active();
-            }
-            let origin = phone.origin.unwrap_or(area.center());
-            let launch = if self.ui.look.animations { k } else { 1. };
-            let pull = phone
+        if let Some(idx) = active {
+            let drag = phone
                 .start
-                .filter(|(start, _)| start.y >= screen.h - BOTTOM)
+                .filter(|(start, _)| start.y >= bottom.y)
                 .map_or(0., |(start, _)| {
-                    ((start.y - self.ui.mouse.y) / screen.h).clamp(0., 0.45)
+                    ((start.y - self.ui.mouse.y) / (screen.h * 0.36)).clamp(0., 1.)
                 });
-            if launch >= 1. {
-                phone.origin = None;
+            let pose = phone
+                .motion
+                .entering(&mut self.ui, area, self.windows[idx].id, drag);
+            let grid = pose.grid_visibility();
+            if grid > 0.001 {
+                let held = self.ui.hold_input();
+                let full = Rect::new(0., TOP, area.w, bottom.y - TOP);
+                self.ui.p.push_opacity(grid);
+                self.ui
+                    .p
+                    .push_transform(full.center(), 1. + 0.045 * (1. - grid), Vec2::ZERO);
+                self.phone_home(&mut phone, &time, rtc, full);
+                self.ui.p.pop_transform();
+                self.ui.p.pop_opacity();
+                self.ui.resume_input(held);
             }
-            self.ui.p.push_opacity(launch);
-            self.ui.p.push_transform(
-                area.center(),
-                (0.88 + 0.12 * launch) * (1. - pull * 0.3),
-                origin
-                    .sub(area.center())
-                    .scale((1. - launch) * 0.5)
-                    .add(Vec2::new(0., -pull * 44.)),
-            );
-            self.ui.p.rect(
-                area,
-                0.,
-                Paint::Solid(window.app.tinted_bg(&self.ui).unwrap_or(t.surface_base)),
-            );
-            let mut cx = AppCx {
-                ui: &mut self.ui,
-                sys: self.sys.as_mut(),
-                settings: &mut self.settings,
-                stats: &self.stats,
-                requests: &mut self.requests,
-                focused: !self.center_open,
-                wid: win_key(window.id, 0),
-            };
-            if window.app.title_bar_width() > 0. {
-                window
-                    .app
-                    .title_bar(&mut cx, Rect::new(12., area.y + 4., area.w - 24., 42.));
-                area.y += 50.;
-                area.h -= 50.;
-            }
-            window.app.ui(&mut cx, area);
-            cx.ui.p.pop_transform();
-            cx.ui.p.pop_opacity();
+            self.phone_window(idx, area, pose, true);
         } else if phone.search {
             self.phone_search(&mut phone, area);
         } else if phone.recent {
             self.phone_recents(&mut phone, area);
         } else {
             self.phone_home(&mut phone, &time, rtc, area);
+            if self.focused.is_none()
+                && let Some((wid, pose)) = phone.motion.leaving(&mut self.ui, area)
+                && let Some(idx) = self.windows.iter().position(|w| w.id == wid && !w.closing)
+            {
+                self.phone_window(idx, area, pose, false);
+            }
         }
         self.ui.pop_clip();
         if self.ui.hide_keyboard && phone.keyboard {
@@ -464,11 +499,51 @@ impl Desktop {
         self.phone = Some(phone);
     }
 
+    fn phone_window(&mut self, idx: usize, mut area: Rect, pose: transition::Pose, front: bool) {
+        let held = (!front || pose.scale < 0.80).then(|| self.ui.hold_input());
+        let t = self.ui.theme;
+        let window = &mut self.windows[idx];
+        self.ui.p.push_opacity(pose.opacity);
+        self.ui.p.push_transform(area.center(), pose.scale, pose.offset);
+        self.ui.p.push_clip(area, pose.corner);
+        self.ui.p.rect(
+            area,
+            0.,
+            Paint::Solid(window.app.tinted_bg(&self.ui).unwrap_or(t.surface_base)),
+        );
+        let mut cx = AppCx {
+            ui: &mut self.ui,
+            sys: self.sys.as_mut(),
+            settings: &mut self.settings,
+            stats: &self.stats,
+            requests: &mut self.requests,
+            focused: front && !self.center_open,
+            wid: win_key(window.id, 0),
+        };
+        if window.app.title_bar_width() > 0. {
+            window
+                .app
+                .title_bar(&mut cx, Rect::new(12., area.y + 4., area.w - 24., 42.));
+            area.y += 50.;
+            area.h -= 50.;
+        }
+        window.app.ui(&mut cx, area);
+        cx.ui.p.pop_clip();
+        cx.ui.p.pop_transform();
+        cx.ui.p.pop_opacity();
+        if let Some(held) = held {
+            self.ui.resume_input(held);
+        }
+        if !front {
+            self.ui.show_keyboard = false;
+            self.ui.hide_keyboard = false;
+        }
+    }
+
     fn phone_open(&mut self, phone: &mut Phone, item: usize, from: Vec2) {
         let entry = &chrome::LAUNCH[item];
         phone.search = false;
         phone.keyboard = false;
-        phone.origin = Some(from);
         phone.icon_start = None;
         self.ui.focus = None;
         let current = self
@@ -485,16 +560,14 @@ impl Desktop {
             .map(|w| w.id);
         if let Some(wid) = current {
             self.set_minimized(wid, false);
-            self.ui.anims.start(
-                win_key(wid, 1),
-                0.,
-                1.,
-                motion::WINDOW,
-                Ease::Out,
-                self.ui.now,
-            );
+            self.ui
+                .anims
+                .start(win_key(wid, 1), 0., 1., motion::WINDOW, Ease::Out, self.ui.now);
         } else {
             self.open(entry.kind, entry.arg);
+        }
+        if let Some(id) = self.focused {
+            phone.motion.launched(id, from);
         }
     }
 
@@ -722,7 +795,7 @@ impl Desktop {
         let head = (r.h * skin.widget_height)
             .min(available * 0.42)
             .min((available - rows * 68.).max(0.));
-        self.phone_widgets(Rect::new(r.x, r.y, r.w, head), time, rtc, phone.editing);
+        self.phone_widgets(phone, Rect::new(r.x, r.y, r.w, head), time, rtc);
         let cw = (r.w - 2. * margin) / columns as f32;
         let ch = ((search.y - r.y - head - 14.) / rows).clamp(24., (r.h * skin.phone_row_height).max(24.));
         let side = skin.phone_icon.min(cw - 15.).min(ch - 40.).max(22.);
@@ -949,6 +1022,8 @@ impl Desktop {
                 self.close(id);
             } else {
                 self.set_minimized(id, false);
+                phone.motion.launched(id, self.ui.mouse);
+                self.ui.anims.start(win_key(id, 1), 0., 1., motion::WINDOW, Ease::Out, self.ui.now);
             }
         }
         if self.windows.iter().all(|w| w.closing) {

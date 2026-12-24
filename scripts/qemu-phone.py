@@ -139,12 +139,16 @@ def exercise(qmp, out, serial):
     capture("typed", lambda data: difference(keyboard, data, (148, 147, 258, 168)) > 0.06)
     touch(556, 937)
     result = capture("command", echoed)
-    touch(280, 15, 300)
+    touch(524, 15, 340)
     # Wait beyond the slide-in. The first visible tint can exceed the area's
     # difference threshold well before controls reach their final opacity.
     gui["wait_for_gui_cycles"](serial, count=2)
     capture("center", lambda data: difference(result, data, (260, 90, 560, 275)) > 0.45)
 
+    # An upward edge swipe first dismisses the sheet. It must not
+    # navigate home or lose the terminal's on-screen keyboard.
+    touch(300, 1000, -385)
+    capture("center-dismissed", lambda data: difference(result, data, (12, 705, 588, 952)) < 0.04)
     # Home, then a long press. Move the browser into the first dock slot.
     # Require two independent changes and check that a third tile stays put.
     touch(300, 1000, -205)

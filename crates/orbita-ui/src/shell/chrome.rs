@@ -916,7 +916,7 @@ pub fn launcher(d: &mut Desktop) {
 // ------------------------------------------------------------------ центр управления
 
 /// Actions belong to this notice only and are inactive while the center fades away.
-fn screenshot_notice_actions(d: &Desktop, notice_id: u64) -> (bool, bool) {
+pub(super) fn screenshot_notice_actions(d: &Desktop, notice_id: u64) -> (bool, bool) {
     (d.center_open && d.screenshot_notice_open && d.screenshot_preview_for_notice(notice_id).is_some(),
      d.center_open && d.screenshot_notice_save && d.screenshot_png_for_notice(notice_id).is_some())
 }
@@ -929,7 +929,7 @@ pub fn control_center(d: &mut Desktop) {
     center::show(d);
 }
 
-mod center;
+pub(super) mod center;
 
 /// Notification geometry shared by painting and pointer targets.
 struct NoticeRow {
@@ -990,7 +990,7 @@ mod notice_row_tests {
     }
 }
 
-fn ago_text(dt: f64,lang:orbita_abi::appearance::Language) -> String {
+pub(super) fn ago_text(dt: f64,lang:orbita_abi::appearance::Language) -> String {
     let s = dt as u64;
     if s < 60 {
         String::from(lang.text("сейчас","now"))
@@ -1003,7 +1003,7 @@ fn ago_text(dt: f64,lang:orbita_abi::appearance::Language) -> String {
 
 // ------------------------------------------------------------------ тосты
 
-fn progress_bar(ui: &mut crate::ui::Ui, key: u64, track: Rect, percent: u8, indeterminate: bool) {
+pub(super) fn progress_bar(ui: &mut crate::ui::Ui, key: u64, track: Rect, percent: u8, indeterminate: bool) {
     let bar = if indeterminate {
         if ui.look.animations { ui.anims.mark_active(); }
         let phase = if ui.look.animations { ((ui.now % 1.6) as f32 / 0.8 - 1.).abs() } else { 0.5 };
@@ -1119,7 +1119,7 @@ pub fn toasts(d: &mut Desktop) {
 }
 
 fn activate_toast(d: &mut Desktop,n:&Notice){
-    if n.progress.is_some() || n.capture.is_some() { d.center_open = true; }
+    if n.progress.is_some() || n.capture.is_some() { d.show_center(false); }
     else if let Some(path)=&n.file { d.open_file(path); }
     else if let Some(sender)=n.sender {center::focus_sender(d,sender);}
 }

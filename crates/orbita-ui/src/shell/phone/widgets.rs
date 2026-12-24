@@ -208,7 +208,7 @@ fn digital(ui: &mut Ui, r: Rect, time: &str, day: &str) {
 }
 
 impl Desktop {
-    pub(super) fn phone_widgets(&mut self, r: Rect, time: &str, rtc: Option<WallClock>, editing: bool) {
+    pub(super) fn phone_widgets(&mut self, phone: &mut Phone, r: Rect, time: &str, rtc: Option<WallClock>) {
         if r.h < 52. {
             return;
         }
@@ -248,11 +248,13 @@ impl Desktop {
                 _ => {}
             }
             self.ui.p.pop_transform();
-            if hit.clicked && !editing {
+            if hit.clicked && !phone.editing {
                 if action == 0 {
-                    self.open(AppKind::Settings, Some("language"));
+                    let wid = self.open(AppKind::Settings, Some("language"));
+                    phone.motion.launched(wid, tile.center());
                 } else {
-                    self.center_open = true;
+                    phone.panel.select(pull::Page::Notices, self.ui.now, self.ui.look.animations);
+                    self.show_center(false);
                 }
             }
         }

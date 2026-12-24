@@ -49,6 +49,7 @@ impl Metrics {
             }
             "monitor" => self.monitor_height,
             "frequency" => 72. + line,
+            "brightness" => line + 8.,
             "night-light" => line + 72. + if scheduled { self.touch + 24. } else { 0. },
             "scale" => line + 8.,
             _ => unreachable!(),
@@ -488,6 +489,11 @@ impl SettingsApp {
             group(cx.ui, g);
             match slot {
                 "monitor" => self.output_summary(cx, g),
+                "brightness" => {
+                    let level = format!("{}%", cx.settings.brightness);
+                    let control = m.row(cx.ui, g, y, lang.text("Яркость изображения", "Image brightness"), Some(&level));
+                    cx.settings.brightness = percent_slider(cx.ui, key, control, cx.settings.brightness, 0, 100);
+                }
                 "frequency" => {
                     toggle(
                         cx.ui,

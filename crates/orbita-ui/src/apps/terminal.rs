@@ -342,6 +342,19 @@ impl Session {
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
         match cmd {
+            "center" => {
+                let page = match rest {
+                    "notifications" | "" => Some(false),
+                    "controls" => Some(true),
+                    "close" => None,
+                    _ => {
+                        self.command_result("center notifications|controls|close".into(), false);
+                        return;
+                    }
+                };
+                requests.push(Request::Center(page));
+                return;
+            }
             "display" => {
                 requests.push(Request::Display(self.owner,rest.into()));
                 return;
@@ -964,6 +977,10 @@ mod tests {
         let mut settings = Settings::default();
         let mut requests = Vec::new();
         for (cmd, request) in [
+            ("center", Request::Center(Some(false))),
+            ("center controls", Request::Center(Some(true))),
+            ("center notifications", Request::Center(Some(false))),
+            ("center close", Request::Center(None)),
             ("ui edit", Request::ViewDesign { edit: true }),
             ("ui reload", Request::ViewDesign { edit: false }),
             ("ui shell edit", Request::ShellDesign(Edit)),

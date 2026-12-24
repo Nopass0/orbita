@@ -90,7 +90,7 @@ pub fn restore(d: &mut Desktop, text: &str) {
             "fps" => s.show_fps = v == "1",
             "vsync" => s.vsync = v == "1",
             "dnd" => s.dnd = v == "1",
-            "profile" if matches!(v.len(), 48 | 56) || v.len() == profile::SIZE * 2 => {
+            "profile" if matches!(v.len(), 48 | 56 | 128) || v.len() == profile::SIZE * 2 => {
                 if !v.is_ascii() { continue; }
                 let mut bytes = [0; profile::SIZE];
                 let section = &mut bytes[..v.len()/2];

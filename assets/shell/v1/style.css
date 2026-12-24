@@ -25,6 +25,11 @@
   --phone-widget-opacity: 88%;
   --phone-label-size: 14px;
   --phone-row-height: 16%;
+  --phone-panel-split: 50%;
+  --phone-panel-duration: 320ms;
+  --phone-panel-radius: 32px;
+  --phone-panel-gap: 14px;
+  --phone-panel-opacity: 88%;
   --phone-columns: 4;
   --phone-icon: 88px;
   --phone-dock-radius: 46px;

@@ -424,6 +424,20 @@ struct TouchScroll {
     claimed: bool,
 }
 
+/// Full input capture for a modal layer over a still visible, live app.
+/// Move the key queue and text rather than cloning them on every frame.
+pub(crate) struct HeldInput {
+    input: FrameInput,
+    prev: MouseButtons,
+    pointer: Vec2,
+    hover: u32,
+    active: Option<Id>,
+    focus: Option<Id>,
+    scroll: Option<TouchScroll>,
+    grab: Option<(Id, f32)>,
+    taken: bool,
+}
+
 /// Контекст интерфейса на кадр.
 pub struct Ui {
     /// Рисовальщик.
@@ -615,6 +629,46 @@ impl Ui {
             self.active = None;
         }
         self.prev_buttons = self.input.buttons;
+    }
+
+    /// Shield one or more background surfaces, including controls which
+    /// consume raw pointer/keyboard state instead of calling interact().
+    pub(crate) fn hold_input(&mut self) -> HeldInput {
+        let empty = FrameInput {
+            width: self.input.width,
+            height: self.input.height,
+            scale: self.input.scale,
+            time: self.input.time,
+            fps: self.input.fps,
+            cpu_ms: self.input.cpu_ms,
+            gpu_ms: self.input.gpu_ms,
+            ..Default::default()
+        };
+        HeldInput {
+            input: core::mem::replace(&mut self.input, empty),
+            prev: core::mem::take(&mut self.prev_buttons),
+            pointer: core::mem::replace(&mut self.mouse, Vec2::new(-1e6, -1e6)),
+            hover: core::mem::replace(&mut self.hover_layer, u32::MAX),
+            active: self.active.take(),
+            focus: self.focus,
+            scroll: self.touch_scroll.take(),
+            grab: self.scroll_grab.take(),
+            taken: core::mem::replace(&mut self.keys_taken, true),
+        }
+    }
+
+    /// Restore the captured frame before dispatching input to the modal layer.
+    pub(crate) fn resume_input(&mut self, held: HeldInput) {
+        self.input = held.input;
+        self.prev_buttons = held.prev;
+        self.mouse = held.pointer;
+        self.hover_layer = held.hover;
+        self.active = held.active;
+        self.focus = held.focus;
+        self.touch_scroll = held.scroll;
+        self.scroll_grab = held.grab;
+        self.keys_taken = held.taken;
+        self.tooltip = None;
     }
 
     /// Левая кнопка нажата в этом кадре.

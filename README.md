@@ -58,6 +58,13 @@
 | --- | --- | --- |
 | ![Виджеты](docs/media/orbita-dec24-portrait-home.webp) | ![Светлый вариант](docs/media/orbita-dec24-portrait-home-light.webp) | ![Браузер](docs/media/orbita-dec24-portrait-browser.webp) |
 
+[Уведомления и быстрые настройки](docs/vm.md#уведомления-и-центр-управления)
+открываются взмахом от левого или правого края строки состояния.
+
+| Действия с файлом | Быстрые настройки | Центр в светлой теме |
+| --- | --- | --- |
+| ![Уведомления](docs/media/orbita-dec24-panel-alerts.webp) | ![Регуляторы](docs/media/orbita-dec24-panel-controls.webp) | ![Светлый вариант](docs/media/orbita-dec24-panel-controls-light.webp) |
+
 [Условия съёмки и проверки касаний](docs/screenshots.md#dec24-portrait).
 QEMU/TCG, x86-64, программный растр при 100%. На ПК вывод через UEFI GOP,
 телефон использует отдельный экран VirtIO 2D 480×1040 и один

@@ -1,0 +1,518 @@
+//! Two large controls above a column of switches and finger-sized faders.
+use super::*;
+
+struct Grid {
+    upper: Rect,
+    switches: Rect,
+    levels: Rect,
+    buttons: Rect,
+    shortcuts: Rect,
+    gap: f32,
+}
+
+impl Grid {
+    fn new(r: Rect, gap: f32, count: usize, buttons: usize) -> Self {
+        let gap = gap.min((r.h * 0.021).max(5.));
+        let bottom = (r.h * 0.16).clamp(56., 112.).min(r.h * 0.15);
+        let head = if r.h < 440. {
+            r.h * 0.18
+        } else {
+            (r.h * 0.235).clamp(76., 190.)
+        };
+        let pad = ((r.h - 420.) * 0.10).clamp(0., 44.);
+        let middle = (r.h - head - bottom - 3. * gap - pad).max(44.);
+        let upper = Rect::new(r.x, r.y + gap * 0.5, r.w, head);
+        let w = (r.w - gap) * if count > 2 { 0.515 } else { 0.0 };
+        let switches = Rect::new(r.x, upper.bottom() + gap, w, middle);
+        let x = if count > 2 { switches.right() + gap } else { r.x };
+        let slots = buttons.div_ceil(2) as f32;
+        let button_spacing = gap * 0.70;
+        let buttons_h = if middle < 162. || slots < 1. {
+            0.
+        } else {
+            let cell = ((r.right() - x + button_spacing) / 2.)
+                .min(middle * 0.235)
+                .min(110.);
+            (cell.max(44.) * slots).min(middle - 78.)
+        };
+        let levels = Rect::new(x, switches.y, r.right() - x, middle - buttons_h);
+        let buttons = Rect::new(x, levels.bottom(), levels.w, buttons_h);
+        let shortcuts = Rect::new(r.x, switches.bottom() + gap * 1.5, r.w, bottom);
+        Self {
+            upper,
+            switches,
+            levels,
+            buttons,
+            shortcuts,
+            gap,
+        }
+    }
+    fn cell(r: Rect, gap: f32, count: usize, i: usize) -> Rect {
+        let span = (r.w + gap) / count as f32;
+        Rect::new(r.x + span * i as f32, r.y, span - gap, r.h)
+    }
+}
+
+fn toggle(d: &mut Desktop, action: usize, rect: Rect, large: bool) {
+    let t = d.ui.theme;
+    let lang = d.settings.language;
+    let muted = !d.settings.output_enabled();
+    let night = d.effective_warmth() > 0;
+    let linked = d.sys.wired_link();
+    let dark = d.settings.mode == ThemeMode::Dark;
+    let on = lang.text("Вкл.", "On");
+    let off = lang.text("Выкл.", "Off");
+    let (icon, title, sub, enabled, color) = match action {
+        0 => (
+            Icon::IGlobe,
+            lang.text("Сеть", "Network"),
+            if linked {
+                "Ethernet"
+            } else {
+                lang.text("Нет сети", "Offline")
+            },
+            linked,
+            0x167af9,
+        ),
+        1 => (
+            if muted { Icon::IMute } else { Icon::IVolume },
+            lang.text("Звук", "Sound"),
+            d.settings.mixer.device(lang),
+            !muted,
+            0xe94878,
+        ),
+        2 => (
+            Icon::IContrast,
+            lang.text("Тема", "Theme"),
+            if dark {
+                lang.text("Тёмная", "Dark")
+            } else {
+                lang.text("Светлая", "Light")
+            },
+            dark,
+            0x4167ed,
+        ),
+        3 => (
+            Icon::IFocus,
+            lang.text("Не беспокоить", "Focus"),
+            if d.settings.dnd { on } else { off },
+            d.settings.dnd,
+            0x8862e8,
+        ),
+        4 => (
+            Icon::IMoon,
+            lang.text("Ночной свет", "Night Light"),
+            if night { on } else { off },
+            night,
+            0xef8417,
+        ),
+        5 => (
+            Icon::IMotion,
+            lang.text("Анимации", "Motion"),
+            if d.settings.look.animations { on } else { off },
+            d.settings.look.animations,
+            0x109b8d,
+        ),
+        6 => (
+            Icon::IDisplay,
+            lang.text("Экран", "Display"),
+            lang.text("Настройки", "Settings"),
+            true,
+            0x138adc,
+        ),
+        7 => (
+            Icon::IMute,
+            lang.text("Без звука", "Mute"),
+            if muted { on } else { off },
+            muted,
+            0xe05251,
+        ),
+        _ => return,
+    };
+    let key = id2(id("controls-toggle"), action as u64);
+    let ui = &mut d.ui;
+    let response = ui.interact(key, rect);
+    let press = ui.hover_t(key, response.down);
+    let k = ui.anim(
+        id2(key, 1),
+        if enabled { 1. } else { 0. },
+        motion::BASE,
+        Ease::Soft,
+    );
+    let radius = d.skin.style.phone_panel_radius;
+    let tint = Color::rgb_hex(color);
+    ui.p.push_transform(rect.center(), 1. - 0.045 * press, Vec2::ZERO);
+    card(ui, rect, radius, press, 0.);
+    let vertical = large && rect.h >= 116.;
+    let margin = if large && rect.w >= 170. {
+        19.
+    } else if rect.h >= 68. {
+        12.
+    } else {
+        7.
+    };
+    let side = if vertical {
+        (rect.h * 0.32).clamp(36., 56.)
+    } else {
+        (rect.h - 14.).clamp(28., if rect.w >= 184. { 45. } else { 35. })
+    };
+    let badge = Rect::new(
+        rect.x + margin,
+        if vertical {
+            rect.y + margin
+        } else {
+            rect.center().y - side / 2.
+        },
+        side,
+        side,
+    );
+    ui.p.rect(badge, side / 2., Paint::Solid(t.ink.fade(0.09).mix(tint, k)));
+    let size = side * 0.56;
+    ui.icon_w(
+        icon,
+        badge.center_box(size, size),
+        t.ink_muted.mix(Color::WHITE, k),
+        1.16,
+    );
+    let x = if vertical {
+        badge.x
+    } else {
+        badge.right() + if rect.w < 160. { 7. } else { 12. }
+    };
+    let room = (rect.right() - x - 8.).max(8.);
+    let primary = if vertical {
+        text::TITLE_MD
+    } else if room < 100. {
+        text::LABEL_13
+    } else {
+        text::TITLE_SM
+    };
+    let secondary = if room < 110. {
+        text::LABEL_SM
+    } else {
+        text::BODY_MD
+    };
+    let stacked = vertical || rect.h >= 53.;
+    let y = if vertical {
+        rect.bottom() - 56.
+    } else if stacked {
+        rect.center().y - 19.
+    } else {
+        rect.center().y - 10.
+    };
+    let short = match action {
+        3 if ui.p.measure(&primary, title) > room => lang.text("Фокус", "Focus"),
+        4 if room < 87. => lang.text("Ночь", "Night"),
+        5 if room < 73. => lang.text("Эффекты", "Motion"),
+        _ => title,
+    };
+    caption(ui, Rect::new(x, y, room, 21.), short, &primary, t.ink, 0.);
+    if stacked {
+        caption(
+            ui,
+            Rect::new(x, y + 21., room, 18.),
+            sub,
+            &secondary,
+            t.ink_muted,
+            0.,
+        );
+    }
+    if vertical && matches!(action, 0 | 1 | 6) {
+        ui.icon(
+            Icon::IChevR,
+            Rect::new(rect.right() - margin - 18., badge.center().y - 9., 18., 18.),
+            t.ink_muted,
+        );
+    }
+    ui.p.pop_transform();
+    if response.clicked {
+        match action {
+            0 | 1 | 6 => {
+                let page = match action {
+                    0 => "network",
+                    1 => "sound",
+                    _ => "display",
+                };
+                d.center_open = false;
+                d.open(AppKind::Settings, Some(page));
+            }
+            2 => d.settings.mode = if dark { ThemeMode::Light } else { ThemeMode::Dark },
+            3 => d.settings.dnd = !d.settings.dnd,
+            4 => d.toggle_night_light(),
+            5 => d.settings.look.animations = !d.settings.look.animations,
+            7 => d.settings.set_output_enabled(muted),
+            _ => {}
+        }
+    }
+}
+
+fn auxiliary(d: &mut Desktop, r: Rect, gap: f32) {
+    if r.h < 1. {
+        return;
+    }
+    let n = d.skin.phone_buttons.len();
+    let cols = if r.w >= n as f32 * 58. && r.h < 135. {
+        n
+    } else {
+        n.min(2)
+    };
+    let lines = n.div_ceil(cols);
+    let side = (r.h / lines as f32).min(r.w / cols as f32).min(102.);
+    let glyph_size = (side * 0.34).clamp(19., 32.);
+    for i in 0..n {
+        let badge = d.skin.phone_buttons[i];
+        let h = r.h / lines as f32;
+        let line = Rect::new(r.x, r.y + (i / cols) as f32 * h, r.w, h);
+        let cell = Grid::cell(line, gap * 0.55, cols, i % cols);
+        let key = id2(id("phone-aux"), badge as u64);
+        let hit = d.ui.interact(key, cell);
+        let press = d.ui.hover_t(key, hit.down);
+        let t = d.ui.theme;
+        let muted = !d.settings.output_enabled();
+        let active = badge == 2 && muted;
+        let k = d.ui.anim(
+            id2(key, 1),
+            if active { 1. } else { 0. },
+            motion::BASE,
+            Ease::Soft,
+        );
+        let (glyph, enabled) = match badge {
+            0 => (Icon::IBell, true),
+            1 => (Icon::IDisplay, true),
+            2 => (Icon::IMute, true),
+            3 => (Icon::IClock, true),
+            4 => (Icon::IRestore, d.windows.iter().any(|w| !w.closing)),
+            _ => (Icon::ISearch, true),
+        };
+        let diameter = (side - gap * 0.78).clamp(35., 88.) * (1. - 0.08 * press);
+        let circle = cell
+            .center_box(diameter, diameter)
+            .translate(Vec2::new(0., gap * 0.27));
+        let bg = t
+            .surface_overlay
+            .with_alpha(0.86)
+            .mix(t.danger, k)
+            .mix(t.ink, press * 0.1);
+        d.ui.p.rect(circle, diameter / 2., Paint::Solid(bg));
+        let ink = if enabled {
+            t.ink.mix(Color::WHITE, k)
+        } else {
+            t.ink_faint
+        };
+        d.ui.icon_w(glyph, circle.center_box(glyph_size, glyph_size), ink, 1.21);
+        if badge == 0 && !d.notices.is_empty() {
+            let point = circle
+                .center()
+                .add(Vec2::new(glyph_size * 0.33, -glyph_size * 0.32));
+            d.ui.p.rect(
+                Rect::new(point.x - 4., point.y - 4., 9., 9.),
+                4.5,
+                Paint::Solid(t.danger),
+            );
+        }
+        if enabled && hit.clicked {
+            match badge {
+                0 => d.show_center(false),
+                1 | 3 => {
+                    d.center_open = false;
+                    d.open(
+                        AppKind::Settings,
+                        Some(if badge == 1 { "display" } else { "language" }),
+                    );
+                }
+                2 => d.settings.set_output_enabled(muted),
+                4 => {
+                    d.center_open = false;
+                    d.focused = None;
+                    d.ui.focus = None;
+                    let phone = d.phone.as_mut().unwrap();
+                    phone.recent = true;
+                    phone.keyboard = false;
+                    phone.search = false;
+                }
+                _ => d.toggle_launcher(),
+            }
+        }
+    }
+}
+
+fn level(d: &mut Desktop, r: Rect, volume: bool) {
+    let lang = d.settings.language;
+    let t = d.ui.theme;
+    let key = id2(id("phone-level"), volume as u64);
+    let slider = !volume || d.settings.mixer.pcm;
+    let hit = d.ui.interact(key, r);
+    if slider && (hit.down || hit.clicked) {
+        let v = ((r.bottom() - d.ui.mouse.y) / r.h).clamp(0., 1.);
+        if volume {
+            d.settings.volume = v;
+            d.settings.mixer.muted = false;
+        } else {
+            d.settings.brightness = libm::roundf(v * 100.) as u8;
+        }
+    }
+    if !slider && hit.clicked {
+        d.settings.set_output_enabled(!d.settings.output_enabled());
+    }
+    let sound = d.settings.output_enabled();
+    let value = if volume {
+        if !sound {
+            0.
+        } else if slider {
+            d.settings.volume
+        } else {
+            1.
+        }
+    } else {
+        f32::from(d.settings.brightness.min(100)) / 100.
+    };
+    let v = d.ui.anim(
+        id2(key, 2),
+        value,
+        if hit.down { 0. } else { motion::FAST },
+        Ease::Out,
+    );
+    let icon = if !volume {
+        Icon::ISun
+    } else if !sound {
+        Icon::IMute
+    } else {
+        Icon::IVolume
+    };
+    let label = if slider {
+        format!("{:.0}%", value * 100.)
+    } else if sound {
+        String::from(lang.text("Вкл.", "On"))
+    } else {
+        String::from(lang.text("Выкл.", "Off"))
+    };
+    let ui = &mut d.ui;
+    let press = ui.hover_t(key, hit.down);
+    let rail = r.inset_xy((r.w * 0.085).max(2.), 0.);
+    let radius = (rail.w / 2.)
+        .min(d.skin.style.phone_panel_radius + 14.)
+        .min(r.h / 2.);
+    let base = Color::rgb_hex(0x18203a).with_alpha(if t.mode == ThemeMode::Dark { 0.82 } else { 0.45 });
+    let bright = Color::rgb_hex(0xfcfdff);
+    let dark = Color::rgb_hex(0x192339);
+    let glyph = if !volume { Color::rgb_hex(0xe78a14) } else { dark };
+    ui.p.push_transform(rail.center(), 1. + 0.035 * press, Vec2::ZERO);
+    ui.p.rect(rail, radius, Paint::Solid(base));
+    let size = (rail.w * 0.42).clamp(19., 34.);
+    let mark = Rect::new(
+        rail.center().x - size / 2.,
+        rail.bottom() - size - rail.w * 0.28,
+        size,
+        size,
+    );
+    let text_rect = Rect::new(rail.x, rail.y + rail.w * 0.29, rail.w, 24.);
+    let font = if rail.w >= 68. {
+        text::TITLE_SM
+    } else {
+        text::LABEL_SM
+    };
+    ui.icon_w(icon, mark, bright, 1.13);
+    ui.p.text_in(text_rect, &font, &label, bright, 0.5);
+    if v > 0.001 {
+        // Paint the same foreground through the moving clip so the value and
+        // icon always retain contrast, including at partially filled levels.
+        ui.p.push_clip(
+            Rect::new(rail.x, rail.bottom() - rail.h * v, rail.w, rail.h * v),
+            0.,
+        );
+        ui.p.rect(rail, radius, Paint::Solid(bright));
+        ui.icon_w(icon, mark, glyph, 1.13);
+        ui.p.text_in(text_rect, &font, &label, dark, 0.5);
+        ui.p.pop_clip();
+    }
+    ui.p.pop_transform();
+}
+
+pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32) {
+    let count = d.skin.controls.len();
+    let g = Grid::new(area, gap, count, d.skin.phone_buttons.len());
+    for i in 0..count.min(2) {
+        toggle(
+            d,
+            d.skin.controls[i],
+            Grid::cell(g.upper, g.gap, count.min(2), i),
+            true,
+        );
+    }
+    if count > 2 {
+        let count = count - 2;
+        let rows = count as f32;
+        let spacing = g.gap.min((g.switches.h / rows * 0.15).max(5.));
+        let row_height = (((g.switches.h + spacing) / rows) - spacing).clamp(44., 108.);
+        let step = row_height + spacing;
+        let content = rows * step - spacing;
+        let scroll = if content > g.switches.h {
+            let scroll = &mut d.phone.as_mut().unwrap().control_scroll;
+            d.ui.scroll(id("control-list"), g.switches, content, scroll)
+        } else {
+            0.
+        };
+        d.ui.push_clip(g.switches, 0.);
+        for i in 0..count {
+            let rect = Rect::new(
+                g.switches.x,
+                g.switches.y + i as f32 * step - scroll,
+                g.switches.w,
+                row_height,
+            );
+            if !g.switches.intersect(&rect).is_empty() {
+                toggle(d, d.skin.controls[i + 2], rect, false);
+            }
+        }
+        d.ui.pop_clip();
+    }
+    for i in 0..d.skin.levels.len() {
+        let r = Grid::cell(g.levels, g.gap * 0.55, d.skin.levels.len(), i);
+        let rail = r.center_box(r.w.min(114.), r.h);
+        level(d, rail, d.skin.levels[i] == 1);
+    }
+    auxiliary(d, g.buttons, g.gap);
+    for i in 0..d.skin.shortcuts.len() {
+        let item = d.skin.shortcuts[i];
+        let entry = &chrome::LAUNCH[item];
+        let key = id2(id("phone-shortcut"), item as u64);
+        let cell = Grid::cell(g.shortcuts, g.gap * 0.55, d.skin.shortcuts.len(), i);
+        let hit = d.ui.interact(key, cell);
+        let pressed = d.ui.hover_t(key, hit.down);
+        let side = (cell.w.min(cell.h) * 0.75).clamp(36., 68.) * (1. - 0.09 * pressed);
+        let icon = cell.center_box(side, side);
+        chrome::launch_icon(d, entry, icon);
+        if hit.clicked {
+            d.center_open = false;
+            let mut phone = d.phone.take().unwrap();
+            d.phone_open(&mut phone, item, icon.center());
+            d.phone = Some(phone);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compact_controls_have_independent_sliders_and_shortcuts() {
+        for (w, h) in [
+            (280., 316.),
+            (320., 385.),
+            (360., 576.),
+            (480., 848.),
+            (600., 900.),
+        ] {
+            for count in 1..=8 {
+                let g = Grid::new(Rect::new(0., 0., w, h), 14., count, 4);
+                assert!(g.upper.bottom() < g.levels.y);
+                assert!(g.buttons.bottom() < g.shortcuts.y);
+                assert!((g.levels.bottom() - g.buttons.y).abs() < 0.1);
+                assert!(g.shortcuts.bottom() <= h + 0.01);
+                let left = Grid::cell(g.levels, g.gap, 2, 0);
+                let right = Grid::cell(g.levels, g.gap, 2, 1);
+                assert!(left.right() < right.x && left.w > 44. && left.h > 68.);
+            }
+        }
+    }
+}

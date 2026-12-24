@@ -9,15 +9,15 @@ use crate::{
     tokens::{AccentChoice, Theme, motion},
 };
 
-/// Desktop profile v3, including a 32-byte IANA name and local night-light times.
-/// The v1 and v2 readers keep manual offsets and existing mixer values.
-pub const SIZE: usize = 64;
+/// Desktop profile v4 adds a software image level. Older profile sizes
+/// preserve their mixer, scale and time zone, at full brightness.
+pub const SIZE: usize = 68;
 
 /// Save compact preferences. The existing theme, layout and preset keep their records.
 pub fn encode(settings: &Settings) -> [u8; SIZE] {
     let s = settings;
     let mut bytes = [0; SIZE];
-    bytes[..5].copy_from_slice(b"OBDP\x03");
+    bytes[..5].copy_from_slice(b"OBDP\x04");
     bytes[5] = s.accent.index() as u8;
     bytes[6] = libm::roundf(s.cursor_size) as u8;
     bytes[7] = libm::roundf(s.look.blur * 100.) as u8;
@@ -60,6 +60,7 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
         bytes[56..58].copy_from_slice(&hours.start().to_le_bytes());
         bytes[58..60].copy_from_slice(&hours.end().to_le_bytes());
     }
+    bytes[60] = s.brightness;
     let checksum = crc32(&bytes[..SIZE - 4]);
     bytes[SIZE - 4..].copy_from_slice(&checksum.to_le_bytes());
     bytes
@@ -69,9 +70,10 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
 pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     let (levels, muted) = match b.len() {
         24 if b.starts_with(b"OBDP\x01") && b[17..20] == [0; 3] => ([100; 6], false),
-        28 | SIZE
+        28 | 64 | SIZE
             if ((b.len() == 28 && b.starts_with(b"OBDP\x02"))
-                || (b.len() == SIZE && b.starts_with(b"OBDP\x03")))
+                || (b.len() == 64 && b.starts_with(b"OBDP\x03"))
+                || (b.len() == SIZE && b.starts_with(b"OBDP\x04") && b[60] <= 100 && b[61..64] == [0;3]))
                 && b[23] >> 1 <= 5
                 && b[17..23].iter().all(|v| v & 127 <= 100) =>
         {
@@ -101,7 +103,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     }
     let mut region = None;
     let mut hours = None;
-    if b.len() == SIZE {
+    if b.len() >= 64 {
         let Ok(name) = core::str::from_utf8(&b[24..56]) else {
             return false;
         };
@@ -122,6 +124,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
             }
         }
     }
+    s.brightness = if b.len() == SIZE { b[60] } else { 100 };
     s.region = region;
     s.night_hours = hours;
     s.accent = AccentChoice::from_index(b[5] as usize);
@@ -186,9 +189,38 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
     #[cfg(feature="system")]
     use crate::shell::Desktop;
     use crate::tokens::{DARK, LIGHT};
+
+    #[test]
+    fn brightness_uses_validated_v4_and_v3_keeps_its_region() {
+        let mut saved = Settings::default();
+        saved.region = Region::find("Europe/Riga");
+        for arg in ["0","42","100","19"] {
+            crate::shell::Desktop::shell_command(&mut saved, &format!("brightness {arg}"));
+            assert_eq!(saved.brightness, arg.parse::<u8>().unwrap());
+        }
+        for invalid in ["101","-1","87 1","other"] {
+            crate::shell::Desktop::shell_command(&mut saved, &format!("brightness {invalid}"));
+            assert_eq!(saved.brightness, 19);
+        }
+        let mut out = Settings::default();
+        assert!(restore(&mut out, &encode(&saved)));
+        assert_eq!(out.brightness, 19);
+        let mut v3 = [0; 64];
+        v3[..60].copy_from_slice(&encode(&saved)[..60]);
+        v3[4] = 3;
+        let checksum = crc32(&v3[..60]);
+        v3[60..].copy_from_slice(&checksum.to_le_bytes());
+        assert!(restore(&mut out, &v3));
+        assert_eq!(out.brightness,100);
+        assert_eq!(out.region, saved.region);
+        saved.brightness=101;
+        assert!(!restore(&mut out, &encode(&saved)));
+        assert_eq!(out.brightness,100);
+    }
 
     #[test]
     fn icon_mode_round_trip_and_unknown_values() {

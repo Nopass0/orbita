@@ -62,6 +62,18 @@ pub const DOCK: [&str; 11] = [
 /// clock occupies the whole row on legacy layouts.
 pub const PHONE_WIDGETS: [&str; 3] = ["clock", "calendar", "digital"];
 
+/// Buttons in the phone Control Center. Reordering or hiding one cannot
+/// grant actions outside this list.
+pub const PHONE_CONTROLS: [&str; 8] = [
+    "network", "sound", "theme", "quiet", "night-light", "animations", "display", "mute",
+];
+
+/// Round buttons under the phone level controls.
+pub const PHONE_BUTTONS: [&str; 6] = ["notifications", "display", "mute", "clock", "recent", "search"];
+
+/// Continuous level controls offered by the phone compositor.
+pub const PHONE_LEVELS: [&str; 2] = ["brightness", "volume"];
+
 /// Allowed quick settings in the control center.
 pub const QUICK: [&str; 6] = [
     "network",
@@ -101,7 +113,7 @@ pub const DESKTOP_OPTIONS: [&str; 7] = [
 ];
 
 /// Groups of display preferences. The actual output information is mandatory.
-pub const DISPLAY_OPTIONS: [&str; 4] = ["monitor", "frequency", "night-light", "scale"];
+pub const DISPLAY_OPTIONS: [&str; 5] = ["monitor", "frequency", "night-light", "scale", "brightness"];
 
 /// Editable groups inside the monitor panel. Each slider or menu applies
 /// to the selected connector and never supplies a path or command string.
@@ -304,6 +316,10 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "panel" => &PANEL,
         "quick" => &QUICK,
         "phone-widgets" => &PHONE_WIDGETS,
+        "phone-controls" => &PHONE_CONTROLS,
+        "phone-levels" => &PHONE_LEVELS,
+        "phone-buttons" => &PHONE_BUTTONS,
+        "phone-shortcuts" => &DESTINATIONS,
         "settings-nav" => &SETTINGS,
         "appearance" => &APPEARANCE,
         "desktop-options" => &DESKTOP_OPTIONS,

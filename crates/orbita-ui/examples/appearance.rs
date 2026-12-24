@@ -102,7 +102,16 @@ fn main() {
                 desktop.settings.list_launcher = page == "list";
                 desktop.toggle_launcher();
             }
-            "center" => desktop.center_open = true,
+            "center" => desktop.show_center(true),
+            "notifications" => {
+                use orbita_ui::shell::{Notice,Status};
+                desktop.notify(Notice::new("Браузер", "Загрузка Alpine.png завершена", Status::Success)
+                    .with_file("/home/user/Alpine.png"));
+                desktop.notify(Notice::new("Файл сохранён", "readme.md", Status::Success)
+                    .with_file("/home/user/readme.md"));
+                desktop.show_center(false);
+            }
+            "notifications-empty" => desktop.show_center(false),
             "editor-text" | "editor-find" | "editor-replace" | "editor-code" => {
                 desktop.open(AppKind::Editor, Some("/home/user/readme.md"));
                 let path = "/home/user/Заметки.txt";

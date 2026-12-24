@@ -1,0 +1,236 @@
+use super::*;
+use crate::{input::MouseButtons, system::DemoSystem};
+
+fn phone(animate: bool) -> Desktop {
+    let mut d = Desktop::new(DemoSystem::boxed());
+    d.enable_phone();
+    d.settings.look.animations = animate;
+    step(&mut d, 240., 505., false, 0.1);
+    d
+}
+
+fn step(d: &mut Desktop, x: f32, y: f32, down: bool, dt: f64) {
+    d.frame(&FrameInput {
+        width: 480,
+        height: 1040,
+        scale: 1.,
+        mouse: Some(Vec2::new(x, y)),
+        time: d.ui.now + dt,
+        buttons: MouseButtons(if down { MouseButtons::LEFT } else { 0 }),
+        ..Default::default()
+    });
+}
+fn tap(d: &mut Desktop, x: f32, y: f32) {
+    for down in [false, true, false] {
+        step(d, x, y, down, 0.1);
+    }
+}
+fn progress(d: &Desktop) -> f32 {
+    d.phone.as_ref().unwrap().panel.progress
+}
+fn page(d: &Desktop) -> Page {
+    d.phone.as_ref().unwrap().panel.page
+}
+
+#[test]
+fn pull_follows_the_pointer_then_settles_and_reverses_without_a_jump() {
+    let mut d = phone(true);
+    step(&mut d, 42., 10., true, 0.1);
+    step(&mut d, 44., 322., true, 0.09);
+    assert_eq!(page(&d), Page::Notices);
+    assert!((progress(&d) - 0.3).abs() < 0.001);
+    let finger = progress(&d);
+    step(&mut d, 44., 322., false, 0.02);
+    assert_eq!(finger, progress(&d));
+    assert!(d.center_open);
+    step(&mut d, 44., 322., false, 0.04);
+    assert!(progress(&d) > finger && progress(&d) < 1.);
+    step(&mut d, 44., 322., false, 0.5);
+    assert_eq!(progress(&d), 1.);
+    step(&mut d, 249., 1019., true, 0.01);
+    step(&mut d, 249., 707., true, 0.09);
+    assert!((progress(&d) - 0.7).abs() < 0.001);
+    step(&mut d, 249., 707., false, 0.01);
+    assert!(!d.center_open);
+    assert!((progress(&d) - 0.7).abs() < 0.001);
+    step(&mut d, 249., 707., false, 0.5);
+    assert_eq!(progress(&d), 0.);
+}
+
+#[test]
+fn grabbing_a_moving_sheet_stops_it_until_the_finger_moves_or_releases() {
+    let mut d = phone(true);
+    tap(&mut d, 425., 18.);
+    step(&mut d, 144., 220., true, 0.05);
+    let stopped = progress(&d);
+    assert!(stopped > 0.1 && stopped < 0.999);
+    step(&mut d, 144., 220., true, 0.5);
+    assert_eq!(progress(&d), stopped);
+    step(&mut d, 144., 116., true, 0.07);
+    assert!((progress(&d) - stopped + 0.1).abs() < 0.0001);
+    step(&mut d, 144., 116., false, 0.02);
+    assert!(!d.center_open);
+    step(&mut d, 144., 116., false, 0.5);
+    assert_eq!(progress(&d), 0.);
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn calendar_opens_notifications_after_visiting_controls() {
+    let mut sys = crate::system::ShellPort::demo("test", "cpu");
+    sys.set_clock(|| {
+        Some(crate::system::WallClock {
+            year: 2026,
+            month: 12,
+            day: 24,
+            weekday: 3,
+            hour: 9,
+            minute: 41,
+            second: 22,
+        })
+    });
+    let mut d = Desktop::new(Box::new(sys));
+    d.settings.look.animations = false;
+    d.enable_phone();
+    tap(&mut d, 425., 18.);
+    assert_eq!(page(&d), Page::Controls);
+    tap(&mut d, 425., 18.);
+    assert!(!d.center_open);
+    tap(&mut d, 336., 153.);
+    assert_eq!(page(&d), Page::Notices);
+    assert!(d.center_open);
+}
+
+#[test]
+fn edge_ownership_distinguishes_short_pulls_flicks_taps_and_interior_scroll() {
+    let mut d = phone(false);
+    step(&mut d, 451., 12., true, 0.1);
+    step(&mut d, 454., 80., false, 0.6);
+    assert!(!d.center_open && progress(&d) == 0.);
+    step(&mut d, 451., 12., true, 0.1);
+    step(&mut d, 454., 80., false, 0.05);
+    assert!(d.center_open && progress(&d) == 1.);
+    assert_eq!(page(&d), Page::Controls);
+    tap(&mut d, 26., 23.);
+    assert!(d.center_open);
+    assert_eq!(page(&d), Page::Notices);
+    tap(&mut d, 26., 23.);
+    assert!(!d.center_open && progress(&d) == 0.);
+    step(&mut d, 225., 73., true, 0.1);
+    step(&mut d, 225., 470., false, 0.1);
+    assert!(!d.center_open);
+    assert!(d.windows.is_empty());
+}
+
+#[test]
+fn panel_routes_only_to_its_own_controls_and_preserves_the_app_and_keyboard() {
+    let mut d = phone(false);
+    let wid = d.open(AppKind::Terminal, None);
+    tap(&mut d, 438., 1014.);
+    assert!(d.phone.as_ref().unwrap().keyboard);
+    tap(&mut d, 453., 22.);
+    d.frame(&FrameInput {
+        width: 480,
+        height: 1040,
+        scale: 1.,
+        time: d.ui.now + 0.2,
+        text: "must not reach the terminal".into(),
+        ..Default::default()
+    });
+    let App::Terminal(term) = &d.windows[0].app else {
+        panic!()
+    };
+    assert!(term.input.text.is_empty());
+    assert_eq!(d.focused, Some(wid));
+    assert!(d.phone.as_ref().unwrap().keyboard);
+    tap(&mut d, 110., 390.);
+    assert_eq!(d.settings.mode, ThemeMode::Light);
+    tap(&mut d, 112., 505.);
+    assert!(d.settings.dnd);
+    step(&mut d, 240., 1025., true, 0.1);
+    step(&mut d, 240., 800., false, 0.1);
+    assert_eq!(d.focused, Some(wid));
+    assert!(d.phone.as_ref().unwrap().keyboard);
+    assert!(!d.center_open);
+}
+
+#[test]
+fn brightness_commands_validate_a_single_percentage_before_applying_it() {
+    let mut s = Settings::default();
+    for level in [0, 44, 100] {
+        Desktop::shell_command(&mut s, &format!("brightness {level}")).unwrap();
+        assert_eq!(s.brightness, level);
+        assert_eq!(
+            Desktop::shell_command(&mut s, "brightness").unwrap()[0],
+            format!("brightness {level}%")
+        );
+    }
+    for bad in ["-1", "101", "2000", "1 2", "dark"] {
+        Desktop::shell_command(&mut s, &format!("brightness {bad}")).unwrap();
+        assert_eq!(s.brightness, 100);
+    }
+}
+
+#[test]
+fn level_controls_follow_the_finger_and_respect_the_audio_device() {
+    let mut d = phone(false);
+    d.show_center(true);
+    step(&mut d, 295., 361., false, 0.1);
+    step(&mut d, 295., 361., true, 0.1);
+    assert!(d.settings.brightness > 85);
+    step(&mut d, 295., 519., true, 0.05);
+    assert!((20..46).contains(&d.settings.brightness));
+    step(&mut d, 295., 699., true, 0.05);
+    step(&mut d, 295., 699., false, 0.05);
+    assert_eq!(d.settings.brightness, 0);
+    assert!(d.center_open);
+    let old = d.settings.output_enabled();
+    tap(&mut d, 419., 388.);
+    assert_eq!(d.settings.output_enabled(), !old);
+    d.settings.mixer.pcm = true;
+    tap(&mut d, 411., 479.);
+    assert!((0.32..0.64).contains(&d.settings.volume));
+    assert!(!d.settings.mixer.muted);
+    let volume = d.settings.volume;
+    d.skin.levels.swap(0, 1);
+    tap(&mut d, 415., 368.);
+    assert!(d.settings.brightness > 75 && d.settings.volume == volume);
+}
+
+#[test]
+fn notification_text_never_becomes_an_action_and_clear_preserves_live_work() {
+    let mut d = phone(false);
+    let mut live = Notice::new("Transfer", "active", Status::Info);
+    live.progress = Some(45);
+    d.notify(live);
+    d.notify(Notice::new("Saved", "/home/user/probe.txt", Status::Success));
+    d.show_center(false);
+    tap(&mut d, 180., 234.);
+    assert!(d.windows.is_empty() && d.center_open);
+    assert_eq!(d.notices.len(), 1);
+    d.notify(Notice::new("Finished", "done", Status::Info));
+    tap(&mut d, 352., 155.);
+    assert_eq!(d.notices.len(), 1);
+    assert_eq!(d.notices[0].progress, Some(45));
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn history_buttons_only_resolve_the_selected_trusted_path() {
+    for reveal in [true, false] {
+        let mut d = phone(false);
+        let path = "/home/user/probe.txt";
+        d.sys.write_file(path, b"probe").unwrap();
+        d.notify(Notice::new("Saved", "probe", Status::Success).with_file(path));
+        d.show_center(false);
+        tap(&mut d, if reveal { 328. } else { 120. }, 294.);
+        assert!(!d.center_open);
+        let app = &d.windows.last().unwrap().app;
+        if reveal {
+            let App::Files(files) = app else { panic!() };
+            assert_eq!(files.path, "/home/user");
+        } else {
+            assert_eq!(app.session_arg().as_deref(), Some(path));
+        }
+    }
+}

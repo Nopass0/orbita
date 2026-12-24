@@ -72,7 +72,7 @@ pub(crate) struct Design {
     pub(super) gap: f32,
     pub(super) color: bool,
     pub(super) desktop: Blocks<7>,
-    pub(super) display: Blocks<4>,
+    pub(super) display: Blocks<5>,
     pub(super) monitors: Blocks<9>,
     pub(super) map_height: f32,
     pub(super) display_row: f32,
@@ -237,7 +237,7 @@ mod tests {
         let new = Design::parse(&modified, &css.replace("222px", "260px")).unwrap();
         assert_eq!(new.control, 260.);
         assert_eq!(new.desktop.iter().next(), Some("launcher"));
-        assert_eq!(new.display.iter().len(), 3);
+        assert_eq!(new.display.iter().len(), DISPLAY_OPTIONS.len() - 1);
         assert!(Design::parse(&html.replace("monitor", "frequency"), css).is_err());
         assert!(Design::parse(&html.replace("pointer", "shell"), css).is_err());
         assert!(Design::parse(html, &css.replace("44px", "12px")).is_err());

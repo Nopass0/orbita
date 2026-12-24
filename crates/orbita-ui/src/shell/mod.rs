@@ -130,6 +130,8 @@ pub struct Settings {
     pub animation_hz: u8,
     /// Night light warmth in percent, zero disables the filter.
     pub warmth: u8,
+    /// Software output level, 0..=100. The minimum remains readable.
+    pub brightness: u8,
     /// Logical dock tile size in pixels.
     pub dock_size: u8,
     /// Magnify neighboring dock items on hover.
@@ -156,7 +158,7 @@ impl Default for Settings {
             volume: 0.62,
             mixer: sound::Mixer::default(),
             bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0, region: None, night_hours: None,
-            animation_hz: 60, warmth: 0, dock_size: 54, magnify: true, auto_hide: true, custom_wallpaper: false,
+            animation_hz: 60, warmth: 0, brightness: 100, dock_size: 54, magnify: true, auto_hide: true, custom_wallpaper: false,
         }
     }
 }
@@ -878,8 +880,11 @@ impl Desktop {
             ));
         }
 
-        self.global_shortcuts();
-        self.deliver_menu_key();
+        let shield = self.route_panel();
+        if !shield {
+            self.global_shortcuts();
+            self.deliver_menu_key();
+        }
 
         // 1. Обои — статичный кэшируемый пакет.
         // Rebuild a procedural background at most once per theme change.
@@ -911,7 +916,11 @@ impl Desktop {
         });
         if self.phone.is_some() {
             self.ui.fullscreen=None;
+            let held = shield.then(|| self.ui.hold_input());
             self.draw_phone();
+            if let Some(input) = held {
+                self.ui.resume_input(input);
+            }
         } else if video.is_none() || self.ui.displays.active.extended().count()>1 {
         if video.is_none() { self.ui.fullscreen=None; }
         // 2. Рабочий стол (иконки, рамка выделения, контекстное меню).
@@ -941,8 +950,14 @@ impl Desktop {
                 sys:self.sys.as_mut(),requests:&mut self.requests,focused:true,wid:win_key(w.id,0)},screen);
             self.ui.pop_clip();
         }
-        chrome::control_center(self);
-        chrome::toasts(self);
+        if self.phone.is_some() {
+            self.draw_phone_panel();
+        } else {
+            chrome::control_center(self);
+        }
+        if !(shield && !self.center_open && self.phone.as_ref().is_some_and(|p|p.panel.visible())) {
+            chrome::toasts(self);
+        }
         self.scale_banner();
         self.display_banner();
         self.ui.draw_popup();
@@ -1014,6 +1029,8 @@ impl Desktop {
                         self.background_error(&error);
                     }
                 }
+                Request::Center(Some(controls)) => self.show_center(controls),
+                Request::Center(None) => self.center_open = false,
                 Request::Display(owner,args) => self.display_command(owner,&args),
                 Request::DisplayScale(n) => self.preview_scale(n),
                 Request::RefreshPackages => self.refresh_packages(),
@@ -1060,6 +1077,12 @@ impl Desktop {
         let warmth = self.ui.anim(id("night-light"), target, motion::SLOW, Ease::Soft);
         if warmth > 0.001 {
             self.ui.p.rect(screen, 0., Paint::Solid(Color::rgb_hex(0xff8a30).with_alpha(warmth * 0.28)));
+        }
+
+        let dim = (100 - self.settings.brightness.min(100)) as f32 * 0.0078;
+        let dim = self.ui.anim(id("screen-dim"), dim, motion::FAST, Ease::Out);
+        if dim > 0.0005 {
+            self.ui.p.rect(screen, 0., Paint::Solid(Color::BLACK.with_alpha(dim)));
         }
 
         // 8. Курсор — последним, поверх всего.
@@ -1550,6 +1573,15 @@ impl Desktop {
                     _ => if let Ok(n @ 32..=64) = arg.parse() { settings.dock_size = n; },
                 }
                 format!("dock {}px · auto={} zoom={}", settings.dock_size, settings.auto_hide, settings.magnify)
+            }
+            "brightness" => {
+                if !arg.is_empty() {
+                    let Some(n) = arg.parse::<u8>().ok().filter(|&n| n <= 100 && parts.next().is_none()) else {
+                        return Some(alloc::vec!["brightness [0..100]".into()]);
+                    };
+                    settings.brightness = n;
+                }
+                format!("brightness {}%", settings.brightness)
             }
             "night" => timezone::night_command(settings, arg, parts),
             "rate" => {

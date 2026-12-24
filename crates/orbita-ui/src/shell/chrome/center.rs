@@ -386,7 +386,24 @@ fn history_heading(d: &mut Desktop, r: Rect) {
     }
 }
 
-pub(super) fn focus_sender(d: &mut Desktop, kind: AppKind) {
+pub(in crate::shell) fn open_notice_file(d: &mut Desktop, path: String, reveal: bool) {
+    d.center_open = false;
+    if reveal {
+        let parent = crate::system::parent_path(&path);
+        let id = d.open(AppKind::Files, Some(&parent));
+        if let Some(crate::shell::Window {
+            app: crate::apps::App::Files(files),
+            ..
+        }) = d.windows.iter_mut().find(|w| w.id == id)
+        {
+            files.reveal(&path);
+        }
+    } else {
+        d.open_file(&path);
+    }
+}
+
+pub(in crate::shell) fn focus_sender(d: &mut Desktop, kind: AppKind) {
     if let Some(wid) = d
         .windows
         .iter()
@@ -653,20 +670,7 @@ pub(super) fn show(d: &mut Desktop) {
         d.cancel_transfer(transfer);
     }
     if let Some((path, reveal)) = file_action {
-        d.center_open = false;
-        if reveal {
-            let parent = crate::system::parent_path(&path);
-            let id = d.open(AppKind::Files, Some(&parent));
-            if let Some(crate::shell::Window {
-                app: crate::apps::App::Files(files),
-                ..
-            }) = d.windows.iter_mut().find(|w| w.id == id)
-            {
-                files.reveal(&path);
-            }
-        } else {
-            d.open_file(&path);
-        }
+        open_notice_file(d, path, reveal);
     }
     if let Some(i) = dismiss {
         d.notices.remove(i);
@@ -732,17 +736,24 @@ mod tests {
     fn tiles_use_registry_order_keep_night_strength_and_link_to_settings() {
         for phone in [true, false] {
             let mut d = setup(phone);
-            d.skin.quick.swap(2, 1);
             d.settings.warmth = 73;
-            let p = Panel::new(&d, 0.);
-            let light = p.tile(1, 4).center();
+            let (light,quiet,network) = if phone {
+                d.skin.controls=alloc::vec![0,4,3,2];
+                d.show_center(true);
+                step(&mut d, 0., 0., false);
+                (Vec2::new(467.,230.),Vec2::new(111.,380.),Vec2::new(135.,240.))
+            } else {
+                d.skin.quick.swap(2, 1);
+                let p = Panel::new(&d, 0.);
+                (p.tile(1,4).center(),p.tile(2,4).center(),p.tile(0,4).center())
+            };
             tap(&mut d, light);
             assert_eq!(d.settings.warmth, 0);
             tap(&mut d, light);
             assert_eq!(d.settings.warmth, 73);
-            tap(&mut d, p.tile(2, 4).center());
+            tap(&mut d, quiet);
             assert!(d.settings.dnd);
-            tap(&mut d, p.tile(0, 4).center());
+            tap(&mut d, network);
             assert!(!d.center_open);
             assert_eq!(
                 d.windows.last().unwrap().app.session_arg().as_deref(),
@@ -758,8 +769,7 @@ mod tests {
         job.progress = Some(47);
         d.notify(job);
         d.notify(Notice::new("test", "done", Status::Success).from_app(AppKind::Browser));
-        let p = Panel::new(&d, 144.);
-        let y = p.history.y + 31.;
+        let y = 234.; // First card in the phone notification sheet.
         for _ in 0..2 {
             step(&mut d, 100., y, false);
             step(&mut d, 100., y, true);
@@ -772,7 +782,7 @@ mod tests {
         d.notify(Notice::new("test", "new", Status::Success));
         tap(
             &mut d,
-            Vec2::new(p.notifications.right() - 35., p.notifications.center().y),
+            Vec2::new(477.,158.),
         );
         assert_eq!(d.notices.len(), 1);
         assert_eq!(d.notices[0].progress, Some(47));

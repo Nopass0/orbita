@@ -70,6 +70,11 @@ pub(super) struct Style {
     pub launcher_opacity: f32,
     pub icon_radius: f32,
     pub phone_pointer: PhonePointer,
+    pub panel_split: f32,
+    pub panel_duration: f32,
+    pub phone_panel_radius: f32,
+    pub phone_panel_gap: f32,
+    pub phone_panel_opacity: f32,
     pub indicator_height: f32,
     pub indicator_width: f32,
     pub widget_height: f32,
@@ -117,6 +122,10 @@ pub(super) struct Skin {
     pub phone_dock: Vec<usize>,
     pub quick: Vec<usize>,
     pub widgets: Vec<usize>,
+    pub controls: Vec<usize>,
+    pub phone_buttons: Vec<usize>,
+    pub levels: Vec<usize>,
+    pub shortcuts: Vec<usize>,
 }
 
 pub(crate) fn number(value: &str, unit: &str, lo: u16, hi: u16) -> Option<u16> {
@@ -139,6 +148,11 @@ impl Style {
         // v1 snapshots written before desktop file preferences stay usable.
         let mut out = Self {
             icon_radius: 0.24,
+            panel_split: 0.50,
+            panel_duration: 0.32,
+            phone_panel_radius: 32.,
+            phone_panel_gap: 14.,
+            phone_panel_opacity: 0.88,
             indicator_height: 3.,
             indicator_width: 0.34,
             widget_height: 0.24,
@@ -226,6 +240,14 @@ impl Style {
                 }
                 "--phone-indicator-height" => { out.indicator_height = px(2, 8)?; optional += 1; }
                 "--phone-indicator-width" => { out.indicator_width = pc(20, 52)?; optional += 1; }
+                "--phone-panel-split" => { out.panel_split = pc(25, 75)?; optional += 1; }
+                "--phone-panel-duration" => {
+                    out.panel_duration = f32::from(number(raw, "ms", 0, 650).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
+                "--phone-panel-gap" => { out.phone_panel_gap = px(6, 22)?; optional += 1; }
+                "--phone-panel-radius" => { out.phone_panel_radius = px(0, 54)?; optional += 1; }
+                "--phone-panel-opacity" => { out.phone_panel_opacity = pc(64, 100)?; optional += 1; }
                 "--phone-widget-height" => { out.widget_height = pc(0, 36)?; optional += 1; }
                 "--phone-widget-radius" => { out.widget_radius = px(0, 72)?; optional += 1; }
                 "--phone-widget-opacity" => { out.widget_opacity = pc(50, 100)?; optional += 1; }
@@ -320,12 +342,35 @@ impl Skin {
             // Preserve the single large clock in earlier user layouts.
             indices(&["digital"], &actions::PHONE_WIDGETS)?
         };
+        let controls = if html.trim_start().starts_with("<nav id=\"phone-controls\">") {
+            indices(&section(&mut html, "phone-controls")?, &actions::PHONE_CONTROLS)?
+        } else {
+            // Existing layouts control both surfaces through quick.
+            indices(&quick, &actions::PHONE_CONTROLS)?
+        };
+        let levels = if html.trim_start().starts_with("<nav id=\"phone-levels\">") {
+            indices(&section(&mut html, "phone-levels")?, &actions::PHONE_LEVELS)?
+        } else {
+            indices(&actions::PHONE_LEVELS, &actions::PHONE_LEVELS)?
+        };
+        let phone_buttons = if html.trim_start().starts_with("<nav id=\"phone-buttons\">") {
+            indices(&section(&mut html, "phone-buttons")?, &actions::PHONE_BUTTONS)?
+        } else {
+            indices(&["notifications","display","mute","search"], &actions::PHONE_BUTTONS)?
+        };
+        let shortcuts = if html.trim_start().starts_with("<nav id=\"phone-shortcuts\">") {
+            section(&mut html, "phone-shortcuts")?
+        } else {
+            alloc::vec!["browser", "calculator", "downloads", "settings"]
+        };
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || dock.first() != Some(&"launcher")
             || !window.contains(&"close")
             || !launcher.contains(&"settings")
             || !panel.contains(&"notifications")
+            || phone_buttons.len() > 4
+            || shortcuts.len() > 5
             || phone_dock.len() > 5
             || phone.iter().any(|k| phone_dock.contains(k))
             || !phone.iter().chain(&phone_dock).any(|k| *k == "settings")
@@ -362,6 +407,10 @@ impl Skin {
             window: indices(&window, &actions::WINDOW)?,
             quick: indices(&quick, &actions::QUICK)?,
             widgets,
+            controls,
+            phone_buttons,
+            levels,
+            shortcuts: apps(&shortcuts)?,
         })
     }
 
@@ -607,7 +656,18 @@ mod tests {
         assert_eq!(s.quick, [0, 1, 2, 3]);
         assert_eq!(s.style.center_width, 416.);
         assert!(Skin::parse(&HTML.replace("quiet", "exec"), CSS).is_err());
-        assert!(Skin::parse(&HTML.replace("quiet", "sound"), CSS).is_ok());
+        assert!(Skin::parse(&HTML.replacen("quiet", "sound", 1), CSS).is_ok());
+        // The phone already contains sound, a second binding is ambiguous.
+        assert!(Skin::parse(&HTML.replace("quiet", "sound"), CSS).is_err());
+        assert_eq!(s.controls, [0,1,2,3,4,5]);
+        assert_eq!(s.levels,[0,1]);
+        assert_eq!(s.shortcuts.len(),4);
+        assert!(Style::parse(&CSS.replace("320ms","950ms")).is_err());
+        assert!(Style::parse(&CSS.replace("split: 50%", "split: 0%")).is_err());
+        assert!(Skin::parse(&HTML.replace("brightness", "run"), CSS).is_err());
+        let legacy = format!("{}</main>", HTML.split("<nav id=\"phone-controls\">").next().unwrap());
+        let previous = Skin::parse(&legacy, CSS).unwrap();
+        assert_eq!(previous.controls, [0,3,4,2]);
         assert_eq!(s.style.dock_gap, 14.);
         assert!(
             Skin::parse(

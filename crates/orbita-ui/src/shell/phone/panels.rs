@@ -1,0 +1,166 @@
+//! Phone sheets share the desktop settings and notification actions.
+//! The hit layer becomes interactive only when its coordinates are stable.
+use super::{pull::Page, *};
+
+mod controls;
+mod history;
+
+const PANEL_LAYER: u32 = 60_000;
+
+impl Desktop {
+    pub(in crate::shell) fn draw_phone_panel(&mut self) {
+        let Some(panel) = self.phone.as_ref().map(|p| &p.panel) else {
+            return;
+        };
+        if !panel.visible() {
+            self.notice_drag = None;
+            return;
+        }
+        let k = panel.progress;
+        let page = panel.page;
+        let switching = panel.switch;
+        let inert = panel.switching();
+        let screen = self.ui.screen();
+        self.ui.layer(PANEL_LAYER, screen);
+        let held = inert.then(|| self.ui.hold_input());
+        let t = self.ui.theme;
+        let l = self.settings.language;
+        let style = self.skin.style;
+        let now = self.sys.clock().map(|c| self.settings.local_clock(c));
+        let time = now
+            .map(|c| format!("{:02}:{:02}", c.hour, c.minute))
+            .unwrap_or_else(|| {
+                format!(
+                    "{:02}:{:02}",
+                    self.stats.uptime as u64 / 3600,
+                    self.stats.uptime as u64 / 60 % 60
+                )
+            });
+        let gap = style.phone_panel_gap.min(screen.w * 0.045);
+        let inset = (screen.w * 0.048).clamp(14., 32.);
+        let tint = if t.mode == ThemeMode::Dark { 0.12 } else { 0.085 };
+        let bg = t.surface_base.mix(t.accent, tint);
+        let shift = -screen.h * (1. - k);
+        let reveal = Rect::new(0., 0., screen.w, screen.h * k);
+        // One backdrop shared across the entire grid. Cap material clipping
+        // to the part already uncovered, including the bottom corners.
+        let mut material = self.ui.glass_style();
+        material.highlight = Color::TRANSPARENT;
+        material.border = Color::TRANSPARENT;
+        material.fill = bg.with_alpha(style.phone_panel_opacity);
+        material.noise = 0.;
+        let radius = style.phone_panel_radius * ((1. - k) * 7.).min(1.);
+        self.ui
+            .p
+            .rect(screen, 0., Paint::Solid(Color::BLACK.fade(0.24 * k)));
+        self.ui
+            .p
+            .glass(reveal, crate::geom::Radii::bottom(radius), &material, &[]);
+        self.ui
+            .push_clip(Rect::new(0., TOP, screen.w, (reveal.h - TOP).max(0.)), 0.);
+        self.ui.p.push_transform(Vec2::ZERO, 1., Vec2::new(0., shift));
+        self.ui.p.push_opacity((k * 2.).min(1.));
+        let body = Rect::new(
+            inset,
+            TOP,
+            screen.w - 2. * inset,
+            (screen.h - TOP - BOTTOM).max(60.),
+        );
+        let header_h = (body.h * 0.105).clamp(54., 80.);
+        let (header, area) = body.split_top(header_h);
+        let close = Rect::new(header.right() - 46., header.center().y - 23., 46., 46.);
+        if round(&mut self.ui, id("pane-dismiss"), close, Icon::IClose) {
+            self.center_open = false;
+        }
+        let label = if page == Page::Notices {
+            l.text("Уведомления", "Notifications")
+        } else {
+            self.ui
+                .locale
+                .get("center.title", l.text("Центр управления", "Control Center"))
+        };
+        let font = tokens::TextStyle {
+            size: if screen.w < 390. { 21. } else { 27. },
+            line: 34.,
+            tracking: -0.65,
+            ..text::TITLE_LG
+        };
+        let label = self.ui.p.ellipsize(&font, label, header.w - 55.);
+        self.ui.p.text_in(header, &font, &label, t.ink, 0.);
+        // Ease the new page into place if the opposite side of the status
+        // bar is tapped while the shade is already open.
+        self.ui.p.push_transform(
+            area.center(),
+            0.985 + 0.015 * switching,
+            Vec2::new(
+                (1. - switching) * if page == Page::Notices { -54. } else { 54. },
+                0.,
+            ),
+        );
+        self.ui.p.push_opacity(0.45 + 0.55 * switching);
+        match page {
+            Page::Notices => history::show(self, area, gap, now),
+            Page::Controls => controls::show(self, area, gap),
+        }
+        self.ui.p.pop_opacity();
+        self.ui.p.pop_transform();
+        let bottom = Rect::new(0., screen.h - BOTTOM, screen.w, BOTTOM);
+        let indicator = bottom
+            .center_box(
+                (screen.w * style.indicator_width).clamp(88., 166.),
+                style.indicator_height,
+            )
+            .translate(Vec2::new(0., 11.));
+        self.ui
+            .p
+            .rect(indicator, style.indicator_height / 2., Paint::Solid(t.ink));
+        self.ui.p.pop_opacity();
+        self.ui.p.pop_transform();
+        self.ui.pop_clip();
+        if k > 0.001 {
+            let status = Rect::new(0., 0., screen.w, TOP);
+            self.phone_status(
+                &time,
+                status,
+                false,
+                t.ink,
+                if reveal.h < TOP { bg } else { Color::TRANSPARENT },
+                None,
+            );
+        }
+        if let Some(input) = held {
+            self.ui.resume_input(input);
+        }
+        if !self.center_open && k > 0. && !inert {
+            self.ui.anims.mark_active();
+        }
+    }
+}
+
+fn round(ui: &mut Ui, key: u64, r: Rect, glyph: Icon) -> bool {
+    let t = ui.theme;
+    let resp = ui.interact(key, r);
+    let k = ui.hover_t(key, resp.down);
+    let bg = t.surface_overlay.mix(t.accent_soft, k).with_alpha(0.8);
+    let hit = r.inset(2. + 2. * k);
+    ui.p.rect(hit, hit.h / 2., Paint::Solid(bg));
+    ui.icon_w(glyph, hit.center_box(21., 21.), t.ink, 1.14);
+    resp.clicked
+}
+
+fn caption(ui: &mut Ui, bounds: Rect, label: &str, style: &tokens::TextStyle, color: Color, align: f32) {
+    let value = ui.p.ellipsize(style, label, bounds.w.max(0.));
+    ui.p.text_in(bounds, style, &value, color, align);
+}
+
+fn card(ui: &mut Ui, rect: Rect, radius: f32, pressed: f32, active: f32) {
+    let t = ui.theme;
+    let base = t.surface_overlay.with_alpha(0.85);
+    let fill = base
+        .mix(t.accent_soft.with_alpha(0.98), active)
+        .mix(t.ink, 0.085 * pressed);
+    ui.p.rect(rect, radius.min(rect.h / 2.), Paint::Solid(fill));
+}
+
+#[cfg(test)]
+mod tests;
