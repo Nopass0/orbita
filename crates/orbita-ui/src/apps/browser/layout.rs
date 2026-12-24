@@ -322,7 +322,8 @@ impl Layout {
         let mut undrawn = resources
             .loaded_movie()
             .map(|(key, _, _)| key)
-            .or_else(|| resources.live_key());
+            .or_else(|| resources.live_key())
+            .filter(|&key| !resources.in_pip(key));
         for index in self.candidates(offset - 12., offset + area.h + 12., motion.displaced()) {
             let item = &doc.boxes[index];
             let geo = &self.boxes[index];
@@ -446,6 +447,7 @@ impl Layout {
                         d.cover,
                         !interactive || doc.tree.nodes[item.node].has("controls"),
                         doc.tree.nodes[item.node].has("loop"),
+                        doc.tree.nodes[item.node].tag == "video" && !doc.tree.nodes[item.node].has("disablepictureinpicture"),
                     );
                 }
                 if let Some(held) = held {

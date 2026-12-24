@@ -414,25 +414,32 @@ def check_inspector(tap, key, server, command, capture, serial, base):
     """Exercise the picker, the sandbox console, native resizing and return."""
     command(base + "/inspector")
     wait_for(server, "/mounted", serial, timeout=150)
-    gui["wait_for_gui_cycles"](serial, 3)
+    gui["wait_for_gui_cycles"](serial, 2)
     ready = capture("article")
     require_area(ready, (48, 90, 145), 4200)
     key("ctrl", "shift", "c")
-    gui["wait_for_gui_cycles"](serial, 6)
+    gui["wait_for_gui_cycles"](serial, 2)
     frame = capture("inspect")
-    tap(*button_center(frame, (48, 90, 145), covered=True))
-    gui["wait_for_gui_cycles"](serial, 5)
+    # A stationary desktop pointer can pick the body after bringing up
+    # the inspector. Its 19% accent wash covers the underlying button,
+    # while touch normally preserves the original unhighlighted color.
+    try:
+        point = button_center(frame, (48, 90, 145), covered=True)
+    except RuntimeError:
+        point = button_center(frame, (46, 92, 161), covered=True)
+    tap(*point)
+    gui["wait_for_gui_cycles"](serial, 2)
     capture("elements")
     if "/clicked" in server.seen:
         raise RuntimeError("inspection clicked through to the site")
     key("ctrl", "shift", "j")
-    gui["wait_for_gui_cycles"](serial, 5)
+    gui["wait_for_gui_cycles"](serial, 2)
     command("probe")
     wait_for(server, "/inspected", serial, timeout=130)
-    gui["wait_for_gui_cycles"](serial, 5)
+    gui["wait_for_gui_cycles"](serial, 2)
     capture("console")
     key("f12")
-    gui["wait_for_gui_cycles"](serial, 4)
+    gui["wait_for_gui_cycles"](serial, 2)
     page = capture("saved")
     require_area(page, (18, 116, 92), 4200)
     tap(*button_center(page, (18, 116, 92), covered=True))

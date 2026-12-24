@@ -19,6 +19,7 @@ mod layout;
 mod library;
 mod location;
 mod media;
+mod pip;
 mod motion;
 mod pages;
 mod phone;
@@ -157,6 +158,7 @@ struct Tab {
     inspector: Option<alloc::boxed::Box<inspect::Inspector>>,
     visited: Vec<String>,
     outgoing: Option<TabAction>,
+    child: Option<tabs::links::Child>,
 }
 
 fn bookmarks(sys: &mut dyn SystemPort) -> Vec<String> {
@@ -219,6 +221,7 @@ impl Tab {
             inspector: None,
             visited: Vec::new(),
             outgoing: None,
+            child: None,
         }
     }
 
@@ -279,6 +282,7 @@ impl Tab {
 
     fn prepare_target(&mut self, sys: &mut dyn SystemPort) {
         self.manager = None;
+        self.child = None;
         if let Some(tools) = self.inspector.as_mut() {
             tools.navigation();
         }
@@ -581,6 +585,10 @@ impl Tab {
             }
             return work;
         }
+        if self.session.enabled {
+            let pip = self.pip_node();
+            self.session.pip_state(pip);
+        }
         let page = script::Page {
             stores: &mut self.stores,
             doc: &self.document,
@@ -633,6 +641,18 @@ impl Tab {
                     // Only the document's own vertical viewport is affected.
                     // The native scroll widget applies the current content bound.
                     self.scroll = y as f32 * f32::from(self.prefs.zoom) / 100.;
+                }
+                if let Some((token, target)) = change.pip {
+                    let allowed = !self.session.hidden
+                        && self.panel == Panel::Page
+                        && (target.is_none() || matches!(action, script::DefaultAction::Click(_)));
+                    let accepted = allowed && self.request_pip(target);
+                    self.session.pip_result(token, accepted);
+                }
+                if let Some(popup) = change.popup
+                    && self.popup(action, &popup)
+                {
+                    return true;
                 }
                 if let Some(go) = change.redirect
                     && self.redirects < 4

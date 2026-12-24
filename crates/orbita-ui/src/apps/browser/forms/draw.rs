@@ -131,8 +131,45 @@ impl Forms {
                 ..Default::default()
             });
         }
+        use super::super::tabs::links::Gesture;
+        let middle = ui.input.buttons.has(MouseButtons::MIDDLE);
+        let released = if self.middle_down && !middle {
+            self.middle.take()
+        } else {
+            None
+        };
+        let pressed = middle && !self.middle_down;
+        self.middle_down = middle;
+        if pressed {
+            self.middle = None;
+        }
         if let Some(hit) = hovered {
             let n = &doc.tree.nodes[hit.target];
+            let is_link = || {
+                super::ancestor(&doc.tree, hit.target, "a")
+                    .is_some_and(|i| doc.tree.nodes[i].has("href"))
+            };
+            if pressed && !ui.touch && !hit.field && is_link() {
+                self.middle = Some(n.key);
+            }
+            if !ui.touch && released == Some(n.key) && is_link() && !ui.panning() {
+                let gesture = if ui.input.mods.shift {
+                    Gesture::MiddleShift
+                } else {
+                    Gesture::Middle
+                };
+                let scale = 100. / layout.zoom() as f32;
+                self.events.push(Event {
+                    kind: "auxclick",
+                    target: n.key,
+                    action: DefaultAction::Link(n.key, gesture),
+                    position: [
+                        ((ui.mouse.x - area.x) * scale) as i32,
+                        ((ui.mouse.y - area.y) * scale) as i32,
+                    ],
+                    ..Default::default()
+                });
+            }
             // An absolute tablet retains its final position after a tap.
             // Keep hit testing for release and click, but never leave
             // :hover painted over an unrelated page under a lifted finger.
@@ -159,10 +196,23 @@ impl Forms {
                         ((ui.mouse.x - area.x) * scale) as i32,
                         ((ui.mouse.y - area.y) * scale) as i32,
                     ];
+                    let mods = ui.input.mods;
+                    let action = if (mods.ctrl || mods.shift) && is_link() {
+                        DefaultAction::Link(
+                            n.key,
+                            match (mods.ctrl, mods.shift) {
+                                (true, true) => Gesture::ControlShift,
+                                (true, _) => Gesture::Control,
+                                _ => Gesture::Shift,
+                            },
+                        )
+                    } else {
+                        DefaultAction::Click(n.key)
+                    };
                     self.events.push(Event {
                         kind: "click",
                         target: n.key,
-                        action: DefaultAction::Click(n.key),
+                        action,
                         position,
                         ..Default::default()
                     });

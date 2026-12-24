@@ -849,3 +849,24 @@ fn stack_album_commit_is_all_or_nothing_and_keeps_files_unmodified() {
     assert_eq!(*items, collections::Collections::load(v.sys.as_mut()));
     assert_eq!(v.sys.read_file(FIRST).unwrap(), RAW);
 }
+
+#[test]
+fn desktop_drag_hands_only_one_eligible_photo_to_the_shell_beyond_the_window() {
+    for (source, extra, transfers) in [(0, false, false), (1, true, false), (1, false, true)] {
+        let mut v = Viewer::mixed(false);
+        let x = (source as f32 + 0.5) * 800. / v.app.browse.columns as f32;
+        if extra {
+            v.press(Key::Home, false);
+            v.press(Key::Space, true);
+        }
+        v.pointer(x, 115., true);
+        v.pointer(x + 19., 125., true);
+        assert!(v.app.browse.stack.holding());
+        assert!(!v.ui.files.active());
+        v.pointer(840., 136., true);
+        assert_eq!(v.ui.files.active(), transfers);
+        assert_eq!(v.app.browse.stack.active(), !transfers);
+        assert!(v.requests.iter().all(|r| !matches!(r, Request::Open(..))));
+        assert!(v.app.gallery);
+    }
+}

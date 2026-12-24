@@ -289,3 +289,68 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
     if(!paused && el.paused) el._event("pause");
     if(!ended && el.ended) el._event("ended");
 }
+
+// Picture-in-picture is a native surface for one video, not another
+// browsing context. A request is pending until the host acknowledges the
+// real clicked element. Neither video pixels nor system handles cross JS.
+let picturePending=null,pictureWrite=null,pictureOwner=null,pictureWindow=null,pictureToken=0;
+class PictureInPictureWindow extends EventTarget {
+    constructor(w,h) { super();this._width=w;this._height=h; }
+    get width(){return this._width}
+    get height(){return this._height}
+}
+class PictureInPictureEvent extends Event {
+    constructor(type,init={}){super(type,init);this.pictureInPictureWindow=init.pictureInPictureWindow}
+}
+function pictureRequest(el) {
+    const denied=message=>Promise.reject(new DOMException(message,"InvalidStateError"));
+    if(picturePending || doc.hidden) return denied("Picture-in-picture unavailable");
+    if(el) {
+        if(!(el instanceof HTMLVideoElement) || el.disablePictureInPicture ||
+            !el.videoWidth || handles.get(el._key)!==el)
+            return denied("No active video");
+        if(el===pictureOwner) return Promise.resolve(pictureWindow);
+        if(!mediaGesture || childURL)
+            return Promise.reject(new DOMException("Click required","NotAllowedError"));
+    } else if(!pictureOwner) return denied("No active picture-in-picture window");
+    const token=pictureToken=pictureToken%2147483647+1;
+    pictureWrite=[token,el?el._key:0];
+    return new Promise((resolve,reject)=>{picturePending={token,el,resolve,reject}});
+}
+Object.defineProperties(HTMLVideoElement.prototype,{
+    requestPictureInPicture:{value:function(){return pictureRequest(this)},configurable:true,writable:true},
+    disablePictureInPicture:{get(){return this.hasAttribute("disablepictureinpicture")},
+        set(value){this.toggleAttribute("disablepictureinpicture",!!value)},configurable:true}
+});
+Object.defineProperties(Document.prototype,{
+    pictureInPictureEnabled:{get(){return true},configurable:true},
+    pictureInPictureElement:{get(){return this===doc?pictureOwner:null},configurable:true},
+    exitPictureInPicture:{value:function(){return pictureRequest(null)},configurable:true,writable:true}
+});
+Object.assign(win,{PictureInPictureEvent,PictureInPictureWindow});
+function receivePicture(key,w,h,token,ok) {
+    const video=handles.get(key);
+    const next=video instanceof HTMLVideoElement ? video : null;
+    const completing=picturePending && picturePending.token===token ? picturePending : null;
+    if(completing) picturePending=null;
+    if(pictureOwner!==next){
+        if(pictureOwner){
+            const old=pictureOwner,window=pictureWindow;
+            pictureOwner=pictureWindow=null;
+            window._width=window._height=0;
+            old.dispatchEvent(new PictureInPictureEvent("leavepictureinpicture",{pictureInPictureWindow:window}));
+        }
+        if(next){
+            pictureOwner=next;
+            pictureWindow=new PictureInPictureWindow(w,h);
+            next.dispatchEvent(new PictureInPictureEvent("enterpictureinpicture",{pictureInPictureWindow:pictureWindow}));
+        }
+    }else if(next && (pictureWindow.width!==w || pictureWindow.height!==h)){
+        pictureWindow._width=w;pictureWindow._height=h;
+        pictureWindow.dispatchEvent(new Event("resize"));
+    }
+    if(completing){
+        if(ok && completing.el===pictureOwner) completing.resolve(pictureWindow||undefined);
+        else completing.reject(new DOMException("Picture-in-picture request was interrupted","AbortError"));
+    }
+}

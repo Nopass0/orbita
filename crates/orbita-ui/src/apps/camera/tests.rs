@@ -529,3 +529,67 @@ fn landscape_capture_modes_and_mirrored_handedness_share_the_same_result() {
         assert!(preview.card[2] < expanded[2] && preview.card[3] < expanded[3]);
     }
 }
+
+#[test]
+fn screen_archive_holds_ticks_and_replays_with_the_same_movie_reader() {
+    use super::recording::MjpegArchive;
+    let shot = jpeg();
+    let mut archive = MjpegArchive::new(17., 1. / 15., 60, (192, 108), &shot).unwrap();
+    assert_eq!(archive.frames(), 1);
+    archive.hold(17.3);
+    assert_eq!(archive.frames(), 5);
+    archive.hold(17.2);
+    assert_eq!(archive.frames(), 5);
+    archive.tick(18., (192, 108), &shot);
+    assert_eq!(archive.frames(), 16);
+    assert_eq!(archive.seconds(), 1);
+    assert!(archive.fill() > 0. && archive.fill() < 0.1);
+    assert!(!archive.stopped());
+    let data = archive.finish();
+    assert_eq!(data_size(&data), 16);
+    // One encoded sample, then fifteen empty chunks and a compact index.
+    assert_eq!(
+        data.len(),
+        224 + 16 * (8 + 16) + 8 + shot.len() + (shot.len() & 1)
+    );
+    let mut player = crate::apps::video::Embedded::parse(data).unwrap();
+    assert_eq!(player.size(), (192, 108));
+    assert!(!player.has_audio());
+    assert!((player.duration() - 16. / 15.).abs() < 0.001);
+    let mut ui = Ui::new();
+    ui.begin(&FrameInput {
+        width: 320,
+        height: 180,
+        scale: 1.,
+        ..Default::default()
+    });
+    let rect = ui.screen();
+    assert!(player.draw(&mut ui, 47, rect));
+    ui.end();
+}
+
+#[test]
+fn screen_archive_limits_complete_an_old_recording_on_resolution_change() {
+    use super::recording::MjpegArchive;
+    let shot = jpeg();
+    for size in [(0, 108), (usize::MAX, 1), (1440, 1600), (1920, 1081)] {
+        assert!(MjpegArchive::new(0., 0.1, 4, size, &shot).is_none());
+    }
+    let size = (192, 108);
+    assert!(MjpegArchive::new(f64::NAN, 0.1, 5, size, &shot).is_none());
+    assert!(MjpegArchive::new(2., 0., 5, size, &shot).is_none());
+    assert!(MjpegArchive::new(2., 0.2, 5, size, b"").is_none());
+    let mut too_big = alloc::vec![0xff;1024*1024+1];
+    too_big[1] = 0xd8;
+    assert!(MjpegArchive::new(2., 0.2, 5, size, &too_big).is_none());
+    let mut a = MjpegArchive::new(2., 0.2, 5, size, &shot).unwrap();
+    a.tick(2.2, (108, 192), &shot);
+    assert!(a.stopped());
+    a.hold(99999.);
+    assert_eq!(data_size(&a.finish()), 1);
+    let mut b = MjpegArchive::new(2., 0.2, 5, size, &shot).unwrap();
+    b.hold(1e100);
+    assert_eq!(b.frames(), 25);
+    assert!(b.stopped());
+    assert_eq!(data_size(&b.finish()), 25);
+}

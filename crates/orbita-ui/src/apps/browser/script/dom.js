@@ -100,6 +100,7 @@ class MouseEvent extends Event {
         super(type, init);
         this.clientX = this.x = init.clientX || 0;
         this.clientY = this.y = init.clientY || 0;
+        for (const k of ["shiftKey","altKey","ctrlKey","metaKey"]) this[k]=!!init[k];
         this.button = init.button || 0;
         this.buttons = init.buttons || 0;
     }

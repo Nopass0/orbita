@@ -7,6 +7,7 @@ mod engine;
 mod imports;
 mod media;
 mod message;
+mod picture;
 mod storage;
 pub(super) use storage::Stores;
 #[cfg(test)]
@@ -62,6 +63,8 @@ pub(super) struct Change {
     pub delay: Option<u32>,
     pub prevented: bool,
     pub redirect: Option<String>,
+    pub popup: Option<String>,
+    pub pip: Option<(u32, Option<u32>)>,
     pub routes: Vec<super::history::Route>,
     pub focus: Option<u32>,
     pub scroll: Option<u32>,
@@ -77,6 +80,7 @@ pub(super) enum DefaultAction {
     #[default]
     None,
     Click(u32),
+    Link(u32, super::tabs::links::Gesture),
     Keyboard {
         target: u32,
         kind: super::forms::KeyboardAction,
@@ -283,6 +287,7 @@ pub(super) struct Session {
     ready: Option<Box<Engine>>,
     work: Option<Work<State>>,
     media: media::Monitor,
+    picture: picture::Picture,
     captions: captions::Transfer,
     events: VecDeque<Event>,
     action: DefaultAction,
@@ -441,6 +446,13 @@ impl Session {
         if self.hidden {
             return Ok(false);
         }
+        if let Some(message) = self.picture.next() {
+            let mut batch = Batch::default();
+            batch.setup(message);
+            let realm = self.ready.take().ok_or(Fault::Engine)?;
+            self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
+            return Ok(true);
+        }
         if let Some(message) = self.console.take(self.now)? {
             let mut batch = Batch::default();
             batch.setup(message);
@@ -511,6 +523,10 @@ impl Session {
                     e.position[1],
                     btn,
                     e.stroke,
+                    match e.action {
+                        DefaultAction::Link(_, mode) => mode as u8,
+                        _ => 0,
+                    },
                 )
             });
         let reply = r.replies.pop_front().map(|m| {

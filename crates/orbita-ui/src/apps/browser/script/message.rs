@@ -346,10 +346,29 @@ impl Change {
             });
         }
         let mut routes = Vec::new();
+        let mut popup = None;
+        let mut pip = None;
         let go = if go.is_array() {
-            let [ops, redirect] = list(go, 2)? else {
+            let [ops, redirect, child @ ..] = list(go, 4)? else {
                 return Err(Fault::Message);
             };
+            match child {
+                [] => {}
+                [url] => {
+                    popup = Some(text(url, LIMIT)?);
+                }
+                [blank, request] if blank.is_null() => {
+                    let [token, id] = list(request, 2)? else {
+                        return Err(Fault::Message);
+                    };
+                    let (token, id) = (key(token)?, key(id)?);
+                    if token == 0 || token > i32::MAX as u32 {
+                        return Err(Fault::Message);
+                    }
+                    pip = Some((token, (id != 0).then_some(id)));
+                }
+                _ => return Err(Fault::Message),
+            }
             for row in list(ops, 16)? {
                 let route = match list(row, 3)? {
                     [op, n] if key(op)? == 3 => Route::Traverse(
@@ -396,6 +415,8 @@ impl Change {
             } else {
                 Some(key(delay)?.max(4))
             },
+            popup,
+            pip,
             prevented: prevented.as_bool().ok_or(Fault::Message)?,
             redirect: if go.is_null() {
                 None

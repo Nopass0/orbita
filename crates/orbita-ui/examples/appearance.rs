@@ -252,6 +252,11 @@ fn main() {
             "terminal-tabs" | "terminal-find" => {
                 desktop.open(AppKind::Terminal, None);
             }
+            "browser-pip" | "browser-clip" => {
+                let path="/home/user/Spiral.mov";
+                desktop.sys.write_file(path, include_bytes!("../src/apps/video/fixtures/spiral.mov")).unwrap();
+                desktop.open(AppKind::Browser, Some(path));
+            }
             "browser-tabs" | "browser-settings" | "browser-history" | "browser-downloads"
             | "browser-overview" | "browser-help" | "browser-recent" => {
                 desktop.open(AppKind::Browser, Some("orbita:help"));
@@ -694,6 +699,18 @@ fn main() {
                 input.mouse = Some(orbita_ui::Vec2::new(x,y));
                 input.buttons = orbita_ui::input::MouseButtons(if down { 1 } else { 0 });
                 desktop.frame_without_cursor(&input);
+            }
+        }
+        if page=="browser-pip" {
+            for frame in 0..18 {
+                input.time+=0.025;
+                if frame==1 {
+                    input.mods=Modifiers {ctrl:true,shift:true,..Default::default()};
+                    input.keys.push(KeyEvent {key:Key::Char('p'),down:true,mods:input.mods});
+                }
+                desktop.frame_without_cursor(&input);
+                input.mods=Modifiers::default();
+                input.keys.clear();
             }
         }
         if page.starts_with("browser-") {

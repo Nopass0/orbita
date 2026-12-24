@@ -75,7 +75,7 @@ function ready() {
     doc.dispatchEvent(new Event("readystatechange"));
     win.dispatchEvent(new Event("load"));
 }
-function input([type,key,value,checked,x,y,submitter,stroke]) {
+function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
     if(type==="navigation") {
         receiveRoute(value);
         return;
@@ -112,12 +112,15 @@ function input([type,key,value,checked,x,y,submitter,stroke]) {
         el[type]();
         return;
     }
-    const pointer=type==="click" || type==="dblclick";
+    const pointer=type==="click" || type==="dblclick" || type==="auxclick";
     const options={bubbles:true,composed:pointer||type==="input",cancelable:pointer || type==="submit",clientX:x,clientY:y,detail:type==="dblclick"?2:1};
+    options.ctrlKey=gesture===1 || gesture===2;
+    options.shiftKey=gesture===2 || gesture===3 || gesture===5;
+    options.button=gesture>=4?1:0;
     const event=pointer?new MouseEvent(type,options):new Event(type,options);
     if (submitter) event.submitter=handles.get(submitter);
     event.isTrusted=true;
-    mediaGesture=type==="click";
+    mediaGesture=type==="click" && gesture===0;
     try { prevented=!el.dispatchEvent(event); }
     finally { mediaGesture=false; }
 }
@@ -176,7 +179,10 @@ function flush() {
     incremental=staged;
     const deadlines=Array.from(timers.values(),t=>t.at);
     const delay=deadlines.length ? Math.max(0,Math.ceil(Math.min(...deadlines)-now)) : null;
-    const destination=routes.length?[routes,nextLocation]:nextLocation;
+    const destination=pictureWrite?[routes,nextLocation,null,pictureWrite]:
+        childURL?[routes,nextLocation,childURL]:
+        routes.length?[routes,nextLocation]:nextLocation;
+    pictureWrite=childURL=null;
     const packet=[rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors];
     const scroll=wantsScroll(), watch=scroll || layoutJobs.size>0;
     const media=mediaPacket();
@@ -215,6 +221,7 @@ function dispatch([action,...args]) {
         case 3: return cycle(...args);
         case 4: return receiveCaption(...args);
         case 5: return inspectExpression(...args);
+        case 6: return receivePicture(...args);
         default: throw TypeError("Unknown document message");
     }
 }

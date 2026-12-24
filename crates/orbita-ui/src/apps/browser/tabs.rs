@@ -16,6 +16,7 @@ use crate::{
 use alloc::{vec, vec::Vec};
 
 mod gesture;
+pub(super) mod links;
 mod sdk;
 
 const MAX_TABS: usize = 24;
@@ -93,6 +94,7 @@ impl BrowserApp {
     /// window is hidden. No rendering context is needed for this.
     pub(crate) fn freeze_media(&mut self) {
         self.hidden = true;
+        self.close_pip();
         for tab in &mut self.tabs {
             tab.resources.freeze();
         }
@@ -177,8 +179,10 @@ impl BrowserApp {
         if index == self.active {
             return;
         }
+        self.close_pip();
         let old = &mut self.tabs[self.active];
         old.resources.freeze();
+        old.child = None;
         old.suggestions = Default::default();
         self.active = index;
         let key = Some(self.tabs[index].slot);
@@ -245,8 +249,15 @@ impl BrowserApp {
     }
 
     fn add_kind(&mut self, private: bool) -> bool {
-        if self.tabs.len() >= MAX_TABS {
+        let Some(index) = self.push_tab(private) else {
             return false;
+        };
+        self.select(index);
+        true
+    }
+    fn push_tab(&mut self, private: bool) -> Option<usize> {
+        if self.tabs.len() >= MAX_TABS {
+            return None;
         }
         // Distinct IDs prevent an old field, double click, animation or
         // scroll target from attaching to a newly opened page.
@@ -269,8 +280,7 @@ impl BrowserApp {
         tab.language = self.tabs[self.active].language;
         tab.device = self.tabs[self.active].device;
         self.tabs.push(tab);
-        self.select(self.tabs.len() - 1);
-        true
+        Some(self.tabs.len() - 1)
     }
 
     pub(in crate::apps) fn header_width(&self, ui: &Ui, room: f32) -> Option<f32> {
@@ -631,7 +641,8 @@ impl BrowserApp {
                             Key::Char('t') => Some(TabAction::New),
                             Key::Char('w') => Some(TabAction::Close(self.active)),
                             Key::Char('a') if event.mods.shift => Some(TabAction::Overview),
-                            Key::Char(x @ '1'..='9') => {
+                            Key::Char('9') => Some(TabAction::Show(count - 1)),
+                            Key::Char(x @ '1'..='8') => {
                                 Some(TabAction::Show((x as usize - '1' as usize).min(count - 1)))
                             }
                             Key::Tab if count > 1 => Some(TabAction::Show(
@@ -664,7 +675,7 @@ impl BrowserApp {
         let index = self.active;
         let prev = self.tabs[index].prefs;
         let old_styles = self.tabs[index].extensions.clone();
-        self.tabs[index].ui(cx, area);
+        self.page_with_pip(cx,area);
         if !old_styles.same(&self.tabs[index].extensions) && !self.tabs[index].private {
             let styles = self.tabs[index].extensions.clone();
             if old_styles != styles {
@@ -691,7 +702,10 @@ impl BrowserApp {
             }
         }
         if let Some(cmd) = self.tabs[index].outgoing.take() {
+            self.tabs[index].child = None;
             self.action(cx, cmd);
+        } else {
+            self.follow_child(cx);
         }
     }
 }

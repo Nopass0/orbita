@@ -15,6 +15,7 @@ use orbita_abi::appearance::Language;
 
 impl Resources {
     pub fn freeze(&mut self) {
+        self.pip = None;
         self.hide_live();
         for surface in self.surfaces.values_mut() {
             if let Surface::Movie(movie) = surface {
@@ -33,9 +34,28 @@ impl Resources {
         cover: bool,
         controls: bool,
         looping: bool,
+        allow_pip: bool,
     ) {
+        if self.in_pip(key) {
+            if let Some(Surface::Movie(movie)) = self.surfaces.get_mut(&key) {
+                movie.set_loop(looping);
+                if !area.is_empty() {
+                    self.placeholder(
+                        cx.ui,
+                        area,
+                        radius,
+                        id2(id2(scope, 0x706970), key as u64),
+                        controls,
+                        cx.settings.language,
+                    )
+                }
+            }
+            return;
+        }
         if area.is_empty() {
-            self.freeze();
+            if let Some(Surface::Movie(movie)) = self.surfaces.get_mut(&key) {
+                movie.freeze();
+            }
             return;
         }
         let ui = &mut *cx.ui;
@@ -114,6 +134,11 @@ impl Resources {
             ui.pop_clip();
             return;
         }
+        let offer = allow_pip
+            && controls
+            && area.w >= 156.
+            && area.h >= 104.
+            && matches!(self.surfaces.get(&key),Some(Surface::Movie(m)) if !m.audio_only());
         let quality = self.quality(key, id);
         if let Some(poster) = self.posters.get_mut(&key)
             && self
@@ -128,10 +153,21 @@ impl Resources {
                 movie.freeze();
                 movie.set_loop(looping);
                 if controls {
-                    if let Some((q, slot)) =
-                        transport(ui, id, area, movie, quality, lang, &self.captions, key)
-                    {
+                    if let Some((q, slot)) = transport(
+                        ui,
+                        id,
+                        area,
+                        movie,
+                        quality,
+                        lang,
+                        &self.captions,
+                        key,
+                        offer,
+                    ) {
                         self.quality_menu(ui, key, q, slot, lang);
+                    }
+                    if offer {
+                        self.pip_entry(ui, key, id, area, lang);
                     }
                 }
             }
@@ -171,10 +207,21 @@ impl Resources {
                         );
                     }
                     if controls {
-                        if let Some((q, slot)) =
-                            transport(cx.ui, id, area, clip, quality, lang, &self.captions, key)
-                        {
+                        if let Some((q, slot)) = transport(
+                            cx.ui,
+                            id,
+                            area,
+                            clip,
+                            quality,
+                            lang,
+                            &self.captions,
+                            key,
+                            offer,
+                        ) {
                             self.quality_menu(cx.ui, key, q, slot, lang);
+                        }
+                        if offer {
+                            self.pip_entry(cx.ui, key, id, area, lang);
                         }
                     } else if clip.playing() {
                         cx.ui.anims.mark_active();
@@ -212,6 +259,7 @@ fn transport(
     lang: Language,
     captions: &Captions,
     media: u32,
+    offer: bool,
 ) -> Option<(Quality, Rect)> {
     let mut choose = None;
     let duration = movie.duration();
@@ -463,7 +511,12 @@ fn transport(
     } else {
         area
     };
-    let click = ui.interact(id2(id, 3), region);
+    let click = if offer && Rect::new(area.right() - 49., area.y + 3., 46., 46.).contains(ui.mouse)
+    {
+        Default::default()
+    } else {
+        ui.interact(id2(id, 3), region)
+    };
     if click.hovered {
         ui.cursor = CursorKind::Hand;
     }

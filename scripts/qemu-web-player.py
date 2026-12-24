@@ -71,7 +71,7 @@ class PlayerSite(web["Site"]):
         self.wfile.write(b"." * remaining)
 
 
-def sources(mse=None):
+def sources(mse=None, pip=False):
     fixtures = web["TEST_SITE"]
     paths = {
         "/": ("text/html; charset=utf-8", fixtures / "player.html"),
@@ -128,6 +128,11 @@ def sources(mse=None):
             html = html.replace(b'data-tracks=', attrs + b' data-tracks=')
         data["/"] = (mime, html.replace(b"muxed", mse.encode()))
         data["/studio-buffering"] = ("text/plain", b"." * 256)
+    if pip:
+        mime, script = data["/player.js"]
+        data["/player.js"] = (mime, script + b"\n" + (fixtures / "picture.js").read_bytes())
+        for state in ("floating", "inline"):
+            data["/studio-" + state] = ("text/plain", b"ack")
     for step in ("ready", "sound", "seek", "playing", "ended"):
         data["/studio-" + step] = ("text/plain", b"ack")
     return data
@@ -152,6 +157,25 @@ def locate(frame):
     if not .6 < scale < 1.2 or not 285 < right-left < 550:
         raise RuntimeError(f"invalid frame bounds {left, top, right, bottom}")
     return ((left+right)/2 - 176*scale, top+6 - 8*scale, scale)
+
+
+def check_overlay(before, after):
+    """The FFmpeg chart should leave its original viewport and remain visible."""
+    x, y, scale = locate(before)
+    box = tuple(map(round, (x-8, y-8, x+352*scale+8, y+232*scale+8)))
+    difference = ImageChops.difference(before, after).convert("L")
+    if difference.crop(box).point(lambda n: 255 if n >= 35 else 0).histogram()[255] < 2500:
+        raise RuntimeError("the inline video still occupies its placeholder")
+    difference.paste(0, box)
+    low = difference.point(lambda n: 255 if n >= 20 else 0)
+    r, g, b = after.split()
+    bright = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    dark = ImageChops.darker(ImageChops.darker(r, g), b)
+    color = ImageChops.subtract(bright, dark).point(lambda v: 255 if v >= 120 else 0)
+    count = ImageChops.darker(low, color).histogram()[255]
+    if count < 1700:
+        raise RuntimeError(f"missing floating test chart ({count} new colored pixels)")
+    print(f"verified floating chart outside original bounds ({count} colored pixels)", flush=True)
 
 
 def exercise(qmp, out, root, reader, server, mobile):
@@ -229,6 +253,16 @@ def exercise(qmp, out, root, reader, server, mobile):
     wait("ready")
     first = shot("ready")
     video["verify_frame"](first, locate(first), 0)
+    if server.pip:
+        press(first, (52, 89, 140))
+        wait("floating")
+        gui["wait_for_gui_cycles"](serial, 7)
+        overlay = shot("floating")
+        check_overlay(first, overlay)
+        key("esc")
+        wait("inline")
+        first = shot("restored-inline")
+        video["verify_frame"](first, locate(first), 0)
     press(first, (101, 73, 149))
     wait("sound")
     if mobile:
@@ -270,13 +304,16 @@ def exercise(qmp, out, root, reader, server, mobile):
 def main():
     parser = arguments(__doc__)
     parser.add_argument("--phone", action="store_true", help="tilt a phone through portrait and landscape")
+    parser.add_argument("--pip", action="store_true",
+                        help="verify the embedded picture detaches before normal playback")
     parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "webm", "webm-paired"),
                         help="append fMP4 or WebM through MediaSource with one or two SourceBuffers")
     args = parser.parse_args()
     audio = ["-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
              "-device", "AC97,audiodev=sink"]
     with ThreadingHTTPServer(("127.0.0.1", 0), PlayerSite) as server:
-        server.sources, server.seen, server.posts = sources(args.mse), [], {}
+        server.sources, server.seen, server.posts = sources(args.mse, args.pip), [], {}
+        server.pip = args.pip
         server.mse = args.mse
         server.release = threading.Event()
         server.expired = threading.Event()

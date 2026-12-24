@@ -1,7 +1,7 @@
 //! Demand-driven virtual viewfinder shared by desktop and phone Photos.
 mod controls;
 mod design;
-mod recording;
+pub(crate) mod recording;
 use recording::Recording;
 #[cfg(all(test, feature = "system"))]
 mod tests;

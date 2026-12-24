@@ -34,7 +34,7 @@ pub mod sdk_explorer;
 pub mod sdk_settings;
 /// Performance report using the same design as the SDK application.
 pub mod sdk_monitor;
-mod camera;
+pub(crate) mod camera;
 mod program;
 pub(crate) mod icon_pack;
 pub use icon_pack::documents::Kind as FileKind;

@@ -299,6 +299,7 @@ struct Decode {
 
 #[derive(Default)]
 pub(super) struct Resources {
+    pub(super) pip: Option<super::pip::Overlay>,
     pub network: super::inspect::Network,
     group: u64,
     pub(super) client: orbita_web::BrowserClient,
@@ -633,6 +634,10 @@ impl Resources {
                 };
                 self.seen.contains_key(&(role, key))
             });
+            if self.pip.is_some_and(|overlay| !self.seen.contains_key(&(Role::Movie, overlay.key))) {
+                // A new URL reusing the same DOM node needs its own activation.
+                self.pip = None;
+            }
             doc.styles
                 .retain(|&key, _| self.seen.contains_key(&(Role::Sheet, key)));
             doc.sizes.retain(|&key, _| {
@@ -872,6 +877,7 @@ impl Resources {
     }
 
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
+        self.freeze();
         self.captions = Default::default();
         self.drop_source(false);
         self.close_live(sys);

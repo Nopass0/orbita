@@ -1,6 +1,21 @@
 // Each active document has its own session history. The native tab owns
 // the entries and enforces the origin and traversal boundary again. State
 // remains serialized in memory and is never placed in the visit index.
+// No child window handle or cross-realm references are passed to the
+// opener. An actual host click is independently checked on the Rust side.
+let childURL=null;
+Object.assign(win,{
+    opener:null,
+    open(raw="",target="_blank") {
+        if(!mediaGesture || childURL || pictureWrite || !raw) return null;
+        const url=URL.parse(string(raw),doc.baseURI);
+        if(!url || !/^https?:$/.test(url.protocol) || url.href.length>2048) return null;
+        if(["_self","_parent","_top"].includes(string(target).toLowerCase())){
+            win.location.assign(url.href);
+        }else if(url.origin===win.location.origin) childURL=url.href;
+        return null;
+    }
+});
 const routes=[];
 let receiveRoute;
 class PopStateEvent extends Event {

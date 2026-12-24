@@ -167,6 +167,31 @@ impl Stack {
         ui.cursor = CursorKind::Move;
     }
 
+    /// Only a single desktop tile can leave this library. The shell
+    /// revalidates the source, receiver, file and permission at release.
+    pub fn external(&mut self, cx: &mut AppCx, album: &Album, body: Rect) {
+        if cx.ui.touch || !cx.focused || body.inset(-3.).contains(cx.ui.mouse) {
+            return;
+        }
+        let [card] = self.cards.as_slice() else {
+            return;
+        };
+        let Some(drag) = &self.drag else { return };
+        if drag.index == card.index
+            && drag.primary.is_none()
+            && album.grid.contains(&card.index)
+            && album
+                .entries
+                .get(card.index)
+                .is_some_and(|entry| entry.path == card.path)
+            && cx
+                .ui
+                .arm_media_share(drag.start, cx.wid, &card.path, Icon::IImage)
+        {
+            *self = Self::default();
+        }
+    }
+
     pub fn tile(&mut self, ui: &mut Ui, album: &Album, index: usize, area: Rect) {
         let Some(primary) = self.drag.as_ref().and_then(|d| d.primary) else {
             return;

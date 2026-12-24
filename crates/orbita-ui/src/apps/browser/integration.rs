@@ -1,7 +1,9 @@
 //! Run the real browser and QuickJS against an in-memory HTTP(S) transport.
 //! Network policy and UI tests use the production broker and AP queue paths.
 extern crate std;
+mod children;
 mod compat;
+mod overlay;
 use super::*;
 
 // Keep these JS-heavy scenarios serial so concurrent workspace tests

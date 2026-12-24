@@ -44,6 +44,7 @@ impl Photos {
         } else {
             self.media_tiles(cx, viewport, compact);
         }
+        self.browse.stack.external(cx, &self.album, body);
         if self.browse.stack.active() {
             self.stack_bar(cx, tabs, body);
         } else if !tabs.is_empty() {

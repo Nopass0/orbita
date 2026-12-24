@@ -50,6 +50,8 @@ pub(super) struct Forms {
     pub status: Option<Status>,
     changed: Option<u32>,
     double: Option<u32>,
+    middle: Option<u32>,
+    middle_down: bool,
 }
 
 fn value(s: &str) -> String {
@@ -296,7 +298,7 @@ impl Tab {
                     self.forms.accepted(t, target, kind);
                 }
             }
-            DefaultAction::Click(key) => {
+            DefaultAction::Click(key) | DefaultAction::Link(key, _) => {
                 let Some(mut i) = t.index(key) else {
                     return false;
                 };
@@ -312,6 +314,20 @@ impl Tab {
                                 if let Ok(url) = location::follow(&t.base(self.url()), href)
                                     .and_then(|v| location::with_anchor(v, href))
                                 {
+                                    let destination = match action {
+                                        DefaultAction::Link(_, mode) => Some(mode.destination()),
+                                        _ if n
+                                            .get("target")
+                                            .trim()
+                                            .eq_ignore_ascii_case("_blank") =>
+                                        {
+                                            Some(super::tabs::links::Destination::Foreground)
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(destination) = destination {
+                                        return self.child(url, destination);
+                                    }
                                     self.navigate(&url, sys);
                                     return true;
                                 }
@@ -336,6 +352,7 @@ impl Tab {
                             }
                             break;
                         }
+                        _ if matches!(action, DefaultAction::Link(_, _)) => {}
                         "button" | "input" => {
                             let kind = n.get("type").to_ascii_lowercase();
                             if kind == "submit" || (n.tag == "button" && kind.is_empty()) {

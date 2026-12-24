@@ -1,4 +1,4 @@
-//! One-stream MJPEG AVI. Keep the camera's exact JPEG and represent skipped
+//! One-stream MJPEG AVI. Keep each camera or screen JPEG and represent skipped
 //! ticks with an empty dc chunk (AVI "drop frame"). No image re-encoding,
 //! time spent waiting for an AP or camera input never shortens the clip.
 use super::{Exposure, Thumbnail};
@@ -10,6 +10,48 @@ const HEADER: usize = 224;
 const MOVI: usize = HEADER - 4;
 
 pub(super) struct Recording {
+    archive: MjpegArchive,
+    poster: Thumbnail,
+}
+
+impl Recording {
+    pub(super) fn new(start: f64, interval: f64, seconds: usize, frame: &Exposure) -> Option<Self> {
+        Some(Self {
+            archive: MjpegArchive::new(
+                start,
+                interval,
+                seconds,
+                frame.bitmap.1.dimensions(),
+                &frame.jpeg,
+            )?,
+            poster: frame.bitmap.1.library_card(frame.bitmap.0),
+        })
+    }
+    pub(super) fn tick(&mut self, now: f64, frame: &Exposure) {
+        self.archive
+            .tick(now, frame.bitmap.1.dimensions(), &frame.jpeg)
+    }
+    pub(super) fn finish(self) -> (Thumbnail, Vec<u8>) {
+        (self.poster, self.archive.finish())
+    }
+}
+
+impl core::ops::Deref for Recording {
+    type Target = MjpegArchive;
+    fn deref(&self) -> &MjpegArchive {
+        &self.archive
+    }
+}
+impl core::ops::DerefMut for Recording {
+    fn deref_mut(&mut self) -> &mut MjpegArchive {
+        &mut self.archive
+    }
+}
+
+/// Single-track, constant-rate Motion JPEG writer. Source frames must be
+/// pre-encoded JPEG. All clock arguments use monotonic seconds. A stopped
+/// archive still has a complete timeline and can be finalized normally.
+pub(crate) struct MjpegArchive {
     data: Vec<u8>,
     fps: usize,
     max_frames: usize,
@@ -18,7 +60,6 @@ pub(super) struct Recording {
     largest: usize,
     last: Range<usize>,
     start: f64,
-    pub(super) poster: Thumbnail,
     pub(super) stopped: bool,
 }
 
@@ -26,11 +67,31 @@ fn word(data: &mut [u8], index: usize, value: usize) {
     data[index..index + 4].copy_from_slice(&(value as u32).to_le_bytes());
 }
 
-impl Recording {
-    pub(super) fn new(start: f64, interval: f64, seconds: usize, frame: &Exposure) -> Option<Self> {
+impl MjpegArchive {
+    fn sample_ok(bytes: &[u8]) -> bool {
+        bytes.len() <= 1024 * 1024 && bytes.starts_with(&[0xff, 0xd8])
+    }
+
+    pub(crate) fn new(
+        start: f64,
+        interval: f64,
+        seconds: usize,
+        size: (usize, usize),
+        jpeg: &[u8],
+    ) -> Option<Self> {
+        if !start.is_finite()
+            || !interval.is_finite()
+            || interval <= 0.
+            || !(1..=1920).contains(&size.0)
+            || !(1..=1920).contains(&size.1)
+            || size.0 * size.1 > 1920 * 1080
+            || !Self::sample_ok(jpeg)
+        {
+            return None;
+        }
         let fps = (libm::round(1. / interval) as usize).clamp(1, 30);
         let mut data = Vec::new();
-        data.try_reserve(HEADER + frame.jpeg.len()).ok()?;
+        data.try_reserve_exact(HEADER + jpeg.len() + 33).ok()?;
         data.resize(HEADER, 0);
         let mut clip = Self {
             data,
@@ -40,18 +101,25 @@ impl Recording {
             largest: 0,
             last: 0..0,
             start,
-            size: frame.bitmap.1.dimensions(),
-            poster: frame.bitmap.1.library_card(frame.bitmap.0),
+            size,
             stopped: false,
         };
-        clip.append(&frame.jpeg).then_some(clip)
+        clip.append(jpeg).then_some(clip)
     }
 
-    pub(super) fn seconds(&self) -> usize {
-        self.frames.saturating_sub(1) / self.fps
+    /// Timeline slots, including repeats. Count unique JPEGs separately.
+    pub(crate) fn frames(&self) -> usize {
+        self.frames
+    }
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped
     }
 
-    pub(super) fn fill(&self) -> f32 {
+    pub(crate) fn seconds(&self) -> usize {
+        self.frames().saturating_sub(1) / self.fps
+    }
+
+    pub(crate) fn fill(&self) -> f32 {
         (self.data.len() as f32 / MAX_FILE as f32).max(self.frames as f32 / self.max_frames as f32)
     }
 
@@ -85,40 +153,75 @@ impl Recording {
         true
     }
 
-    pub(super) fn tick(&mut self, now: f64, frame: &Exposure) {
-        if self.stopped {
+    /// Extend the final frame to this instant, without decoding, encoding
+    /// or copying it. A late JPEG may still replace the last empty slot.
+    pub(crate) fn hold(&mut self, now: f64) {
+        if self.stopped() {
             return;
         }
-        if frame.bitmap.1.dimensions() != self.size || !now.is_finite() {
+        if !now.is_finite() {
             self.stopped = true;
             return;
         }
-        let tick = ((now - self.start) * self.fps as f64) as usize;
-        // An AP may finish just after a tick has re-used the old image.
-        // Replace only that final empty chunk, never a real JPEG or a tick
-        // that has already passed. No access unit gets counted twice.
-        if tick == self.frames - 1
-            && self.data.len() >= self.last.end + 8
-            && self.data[self.last.clone()] != frame.jpeg[..]
-        {
+        if now < self.start {
+            return;
+        }
+        let tick = self.slot(now);
+        while self.frames <= tick {
+            if !self.append(&[]) {
+                self.stopped = true;
+                break;
+            }
+        }
+    }
+
+    fn slot(&self, now: f64) -> usize {
+        // Arithmetic around an exact tick can lose a few ulps, e.g.
+        // 3.3 - 3.0. Accept less than a nanosecond of round-off.
+        ((now - self.start) * self.fps as f64 + 1e-8) as usize
+    }
+
+    pub(crate) fn tick(&mut self, now: f64, size: (usize, usize), jpeg: &[u8]) {
+        if self.stopped() || now < self.start {
+            return;
+        }
+        if self.size != size || !now.is_finite() || !Self::sample_ok(jpeg) {
+            self.stopped = true;
+            return;
+        }
+        let tick = self.slot(now);
+        if tick < self.frames - 1 {
+            return;
+        }
+        if self.data[self.last.clone()] == *jpeg {
+            return self.hold(now);
+        }
+        // Replace only the current empty slot. Earlier real frames and
+        // previously elapsed holds never change, even after long AP work.
+        if tick == self.frames - 1 {
+            if self.data.len() < self.last.end + 8 {
+                return;
+            }
             self.data.truncate(self.data.len() - 8);
             self.frames -= 1;
-            if !self.append(&frame.jpeg) {
+            if !self.append(jpeg) {
                 self.append(&[]);
                 self.stopped = true;
             }
             return;
         }
-        while self.frames <= tick {
-            let hold = self.frames < tick || self.data[self.last.clone()] == frame.jpeg[..];
-            if !self.append(if hold { &[] } else { &frame.jpeg }) {
+        while self.frames < tick {
+            if !self.append(&[]) {
                 self.stopped = true;
                 return;
             }
         }
+        if !self.append(jpeg) {
+            self.stopped = true
+        }
     }
 
-    pub(super) fn finish(mut self) -> (Thumbnail, Vec<u8>) {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         let d = &mut self.data;
         let (w, h) = self.size;
         // RIFF AVI + main header + stream header + BITMAPINFOHEADER.
@@ -184,6 +287,6 @@ impl Recording {
         }
         let size = d.len() - 8;
         word(d, 4, size);
-        (self.poster, self.data)
+        self.data
     }
 }
