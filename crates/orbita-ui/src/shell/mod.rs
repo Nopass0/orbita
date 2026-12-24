@@ -59,6 +59,7 @@ mod phone;
 mod zoom;
 pub(crate) use zoom::fits_scale;
 pub mod profile;
+mod background;
 pub mod sound;
 mod window_controls;
 pub mod logo;
@@ -344,7 +345,8 @@ pub struct Desktop {
     wallpaper_mode: ThemeMode,
     defer_wallpaper: bool,
     bitmap_wallpaper: wallpaper::BitmapCache,
-    custom: Option<profile::Background>,
+    custom: Option<background::Background>,
+    background: Option<background::Job>,
     palette: profile::Palette,
     /// Verified custom choices for this boot only; separate from saved settings.
     pub session_keyboard_layout: crate::input::session_layouts::SessionLayouts,
@@ -481,7 +483,7 @@ impl Desktop {
             wallpaper_mode: ThemeMode::Dark,
             defer_wallpaper: false,
             bitmap_wallpaper: wallpaper::BitmapCache::default(),
-            custom: None, palette: profile::Palette::default(),
+            custom: None, background: None, palette: profile::Palette::default(),
             session_keyboard_layout: crate::input::session_layouts::SessionLayouts::default(),
             installed_layout_persistence: false,
             wanted_installed_preference: None,
@@ -519,6 +521,20 @@ impl Desktop {
     /// Принимает: вид приложения и аргумент (путь/раздел).
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
+        if kind == AppKind::Photos {
+            // Reuse the album and release the previous full-size image.
+            for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
+                if let App::Photos(photos) = &mut w.app {
+                    if arg.is_some() && photos.saving() { continue; }
+                    if arg.is_some() {
+                        *photos = crate::apps::photos::Photos::new(arg, self.sys.as_mut());
+                    }
+                    let id = w.id;
+                    self.set_minimized(id, false);
+                    return id;
+                }
+            }
+        }
         if let (AppKind::Editor, Some(path)) = (kind, arg) {
             for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
                 if let App::Editor(editor) = &mut w.app {
@@ -843,6 +859,8 @@ impl Desktop {
         self.begin_scaled(input);
         self.ui.route_popup_keyboard();
         self.poll_browsers();
+        self.poll_background();
+        self.poll_photo_exports();
         let screen = self.ui.screen();
 
         if !self.welcomed {
@@ -885,7 +903,7 @@ impl Desktop {
         let video=self.focused_index().filter(|&i|{
             let w=&self.windows[i];
             !self.launcher.open && self.phone.is_none() && self.ui.fullscreen==Some(win_key(w.id,0))
-                && matches!(w.app, App::Video(_))
+                && matches!(w.app, App::Video(_) | App::Photos(_))
         });
         if let Some(idx)=video{
             let w=&mut self.windows[idx];
@@ -985,9 +1003,8 @@ impl Desktop {
                 Request::Locale(args) => self.apply_locale_command(&args),
                 Request::Layout(args) => self.apply_layout_command(&args),
                 Request::Wallpaper(path) => {
-                    match self.choose_background(&path) {
-                        Ok(()) => self.notify(Notice::new("Фон рабочего стола", &path, Status::Success)),
-                        Err(err) => self.notify(Notice::new("Обои", &err, Status::Danger)),
+                    if let Err(error) = self.choose_background(&path) {
+                        self.background_error(&error);
                     }
                 }
                 Request::DisplayScale(n) => self.preview_scale(n),
@@ -1018,7 +1035,8 @@ impl Desktop {
         let anims = &self.ui.anims;
         let mut gone = Vec::new();
         self.windows.retain(|w| {
-            let keep = !(w.closing && anims.finished(win_key(w.id, 1), now));
+            let saving = matches!(&w.app, App::Photos(p) if p.saving());
+            let keep = saving || !(w.closing && anims.finished(win_key(w.id, 1), now));
             if !keep {
                 gone.push(w.id);
             }
@@ -1155,7 +1173,7 @@ impl Desktop {
                 Key::F(11) => {
                     if let Some(i)=self.focused_index(){
                         let w=&self.windows[i];
-                        if self.phone.is_none() && matches!(w.app,App::Video(_)){
+                        if self.phone.is_none() && matches!(w.app, App::Video(_) | App::Photos(_)){
                             let owner=win_key(w.id,0);
                             self.ui.fullscreen=(self.ui.fullscreen!=Some(owner)).then_some(owner);
                             self.ui.anims.mark_active();
@@ -1215,6 +1233,7 @@ impl Desktop {
         self.windows[idx].dock_source = None;
         let now = self.ui.now;
         let open_t = self.ui.anims.get(win_key(wid, 1), now).unwrap_or(1.0);
+        if open_t <= 0.001 && self.windows[idx].closing { return; }
         if !self.ui.anims.finished(win_key(wid, 1), now) {
             self.ui.anims.mark_active();
         }
@@ -1331,7 +1350,11 @@ impl Desktop {
         }
 
         // Содержимое строки заголовка от приложения (адресная строка).
-        let extra_w = if kind == AppKind::Files { self.ui.views.files.bar } else { self.windows[idx].app.title_bar_width() };
+        let extra_w = match kind {
+            AppKind::Files => self.ui.views.files.bar,
+            AppKind::Photos if matches!(&self.windows[idx].app,App::Photos(p) if !p.in_library()) => self.ui.views.photos.bar,
+            _ => self.windows[idx].app.title_bar_width(),
+        };
         let extra = if let Some(width) = tabs {
             Some(Rect::new(tx,bar.y+7.,width,bar.h-7.))
         } else if extra_w > 0.0 {

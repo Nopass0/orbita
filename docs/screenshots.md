@@ -1,5 +1,44 @@
 # Галерея Orbita OS
 
+<a id="dec24-photos"></a>
+
+## 24 декабря 2026 года · Фото
+
+| Галерея после экспорта | Просмотр |
+| --- | --- |
+| ![Галерея](media/orbita-dec24-photos-library.webp) | ![Пейзаж](media/orbita-dec24-photos-lake.webp) |
+| **Увеличение двойным щелчком** | **Сведения и гистограмма** |
+| ![Деталь](media/orbita-dec24-photos-detail.webp) | ![Данные](media/orbita-dec24-photos-info.webp) |
+
+| Телефон | Сведения | Поворот | Галерея |
+| --- | --- | --- | --- |
+| ![Снимок](media/orbita-dec24-phone-photos-lake.webp) | ![Сведения](media/orbita-dec24-phone-photos-info.webp) | ![Поворот](media/orbita-dec24-phone-photos-portrait.webp) | ![Новая копия](media/orbita-dec24-phone-photos-library.webp) |
+
+QEMU 10.0.13, TCG, q35, 768 МиБ, Software/GOP 1920×1080, масштаб 100%.
+Из кадров QMP взяты окно 914×624 от точки 474,219 и телефон 600×1024
+от точки 660,28. Снимки сделаны при 4 vCPU. Повторная проверка на
+1 vCPU использовала синхронный режим. На компьютере открытие файла
+двойным кликом по значку проверено отдельно от просмотра папки `album`.
+В обоих профилях проверены двойное нажатие, возврат к исходному виду,
+переход к следующему снимку, изменение размера при открытии сведений
+и запись избранного. Образец `alpine.png` сохранил 1 221 157 исходных
+байт. У повёрнутой копии 720×1280 совпали все 921 600 пикселей RGB.
+
+Тест использует Pillow, `target/orbita-pkg.img` и временный диск.
+Команды запуска из корня проекта
+
+```sh
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+cargo kernel --locked
+python3 -B scripts/qemu-photos.py --out target/photos-desktop
+python3 -B scripts/qemu-photos.py --out target/photos-single --single
+cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
+python3 -B scripts/qemu-photos.py --out target/photos-phone \
+  --efi target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi
+```
+
+[Управление и форматы](photos.md) · [Параметры оформления](ui-customization.md#photos)
+
 <a id="dec24-vulkan"></a>
 
 ## 24 декабря 2026 года · Vulkan в госте

@@ -287,8 +287,10 @@ done
 | `dnd on`, `dnd off` | Включить и выключить режим «Не беспокоить» |
 | `alerts browser off` | Отключить оповещения от приложения. Поддержаны `files`, `terminal`, `editor`, `browser`, `video` и переключатели `on`, `off` |
 | `open browser`, `open video`, `open packages` | Открыть окно, необязательный аргумент задаёт адрес или путь к файлу |
+| `open photos`, `open photos /home/user/Alpine.png` | Открыть [медиатеку, папку или снимок](photos.md) в штатном окне |
+| `ui photos edit`, `ui photos reload`, `ui photos reset` | Настроить ленту и панели просмотра, перечитать или вернуть встроенный дизайн |
 | `pkg install images` | Установить один пакет с индикатором. Ctrl+C отменяет задание в исходном терминале |
-| `wallpaper /home/user/Alpine.png` | Выбрать локальное изображение PNG или JPEG |
+| `wallpaper /home/user/Alpine.png` | Установить [изображение](photos.md) из домашней папки в качестве обоев, до 8 МиБ |
 | `ui edit`, `ui reload` | Правка и повторная загрузка ресурсов запущенного приложения, которое поддерживает смену дизайна |
 | `ui browser edit`, `ui browser reload`, `ui browser reset` | Открыть HTML и CSS браузера, применить изменения или вернуть исходные настройки оформления |
 | `ui shell edit`, `ui shell reload`, `ui shell reset` | Открыть HTML и CSS оболочки, применить черновики или вернуть штатное оформление |

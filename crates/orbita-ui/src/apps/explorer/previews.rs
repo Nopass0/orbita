@@ -10,7 +10,7 @@ use core::ops::Range;
 
 // At most 32 BGRA thumbnails of 96×60 pixels, i.e. 720 KiB of pixel storage.
 const MAX_CARDS: usize = 32;
-const MAX_FILE: u64 = 1024 * 1024;
+const MAX_FILE: u64 = crate::gfx::bitmap::photos::MAX_FILE as u64;
 
 #[derive(Default)]
 pub(crate) struct Previews {
@@ -104,11 +104,7 @@ impl ExplorerApp {
                 !e.is_dir
                     && e.size <= MAX_FILE
                     && !cache.contains_key(i)
-                    && e.name.rsplit_once('.').is_some_and(|(_, ext)| {
-                        ["png", "jpg", "jpeg"]
-                            .iter()
-                            .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-                    })
+                    && super::image_path(&e.name)
             });
         if let Some(index) = wanted {
             // A viewport bigger than the cache must converge. Do not cycle

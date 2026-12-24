@@ -156,14 +156,18 @@ impl Wallpaper {
     /// Returns original bundled PNG bytes, or None for all other choices.
     /// Bundled full-resolution source for background decoding.
     pub fn png(self) -> Option<&'static [u8]> {
-        const ALPINE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/alpine.png"));
+        // A named array keeps one address across codegen units. Taking the
+        // constant by value from both the kernel and the desktop can emit
+        // another 1.2 MiB blob in the EFI's read-only data.
+        static ALPINE: [u8; include_bytes!("../../../../assets/wallpapers/alpine.png").len()] =
+            *include_bytes!("../../../../assets/wallpapers/alpine.png");
         const RAINFOREST: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rainforest.png"));
         const RICE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/rice-terraces.png"));
         const CASTLE: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/pixel-castle.png"));
         const CLOUD: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/cloud-castle.png"));
         const GLACIER_ARC: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/wallpapers/glacier-arc.png"));
         match self {
-            Self::Alpine => Some(ALPINE),
+            Self::Alpine => Some(&ALPINE),
             Self::Rainforest => Some(RAINFOREST),
             Self::RiceTerraces => Some(RICE),
             Self::PixelCastle => Some(CASTLE),

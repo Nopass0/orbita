@@ -23,6 +23,7 @@ const LABELS: &[(&str, &str)] = &[
     ("app.files", "Files"),
     ("app.monitor", "Monitor"),
     ("app.packages", "Packages"),
+    ("app.photos", "Photos"),
     ("app.settings", "Settings"),
     ("app.terminal", "Terminal"),
     ("app.video", "Video"),
@@ -124,7 +125,12 @@ impl Locale {
     }
 
     pub(crate) fn app(&self, kind: AppKind, lang: Language) -> &str {
-        self.named("app", kind.key(), kind.title_in(lang))
+        let fallback = if kind == AppKind::Photos {
+            self.get("launcher.photos", kind.title_in(lang))
+        } else {
+            kind.title_in(lang)
+        };
+        self.named("app", kind.key(), fallback)
     }
 
     pub(crate) fn section<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
@@ -133,7 +139,7 @@ impl Locale {
 
     pub(crate) fn window(&self, app: &App, lang: Language) -> String {
         match app {
-            App::Terminal(_) | App::Editor(_) | App::Native(_) | App::Video(_) => app.title_in(lang),
+            App::Terminal(_) | App::Editor(_) | App::Native(_) | App::Video(_) | App::Photos(_) => app.title_in(lang),
             _ => self.app(app.kind(), lang).into(),
         }
     }

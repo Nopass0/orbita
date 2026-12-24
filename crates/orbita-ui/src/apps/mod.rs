@@ -35,6 +35,7 @@ pub mod native;
 pub mod settings;
 pub mod terminal;
 pub mod video;
+pub mod photos;
 pub mod packages;
 
 /// Вид приложения.
@@ -60,14 +61,16 @@ pub enum AppKind {
     Video,
     /// Manage and inspect native bundles.
     Packages,
+    /// Album, full-size still images and slideshows.
+    Photos,
     /// A live view supplied by a native process.
     Native,
 }
 
 impl AppKind {
     /// Все приложения для поиска и восстановления сессии.
-    pub const ALL: [AppKind; 10] =
-        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Browser, AppKind::Video, AppKind::Packages];
+    pub const ALL: [AppKind; 11] =
+        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Browser, AppKind::Video, AppKind::Packages, AppKind::Photos];
 
     /// Постоянные кнопки дока в их обычном порядке.
     pub const DOCK: [AppKind; 8] =
@@ -89,6 +92,7 @@ impl AppKind {
             AppKind::Calculator => "Калькулятор",
             AppKind::Browser => "Браузер",
             AppKind::Video => "Видео",
+            AppKind::Photos => "Фото",
             AppKind::Packages => "Приложения",
             AppKind::Native => "Приложение",
         }
@@ -108,6 +112,7 @@ impl AppKind {
             Self::Calculator => "Calculator",
             Self::Browser => "Browser",
             Self::Video => "Video",
+            Self::Photos => "Photos",
             Self::Packages => "Packages",
             Self::Native => "Application",
         }
@@ -125,6 +130,7 @@ impl AppKind {
             AppKind::Calculator => Icon::IPlus,
             AppKind::Browser => Icon::IGlobe,
             AppKind::Video => Icon::IDisplay,
+            AppKind::Photos => Icon::IImage,
             AppKind::Packages => Icon::IArchive,
             AppKind::Native => Icon::IOrbit,
         }
@@ -142,6 +148,7 @@ impl AppKind {
             AppKind::Calculator => "calculator",
             AppKind::Browser => "browser",
             AppKind::Video => "video",
+            AppKind::Photos => "photos",
             AppKind::Packages => "packages",
             AppKind::Native => "native",
         }
@@ -149,6 +156,7 @@ impl AppKind {
 
     /// Local file associations never execute code implicitly.
     pub fn document(path: &str) -> Self {
+        if explorer::image_path(path) { return Self::Photos; }
         match path.rsplit_once('.').map(|(_,ext)| ext) {
             Some(ext) if ["orbpkg", "orbexec", "bin", "exe", "msi", "apk", "deb", "appimage"].iter()
                 .any(|s| ext.eq_ignore_ascii_case(s)) => Self::Packages,
@@ -182,6 +190,7 @@ impl AppKind {
             AppKind::Calculator => (384.0, 566.0),
             AppKind::Browser => (900., 620.),
             AppKind::Video => (800., 496.),
+            AppKind::Photos => (892., 604.),
             AppKind::Packages => (640., 536.),
             AppKind::Native => (360.0, 420.0),
         }
@@ -216,6 +225,7 @@ pub fn draw_app_icon(ui: &mut Ui, kind: AppKind, r: Rect, dock: bool) {
         AppKind::Settings => Paint::linear(145.0, Color::rgb_hex(0x6b7385), Color::rgb_hex(0x2c303b)),
         AppKind::Packages => Paint::linear(145., t.amb_teal, t.accent_deep),
         AppKind::Video => Paint::linear(145., t.amb_rose, t.amb_indigo),
+        AppKind::Photos => Paint::linear(145., t.amb_amber, t.amb_indigo),
         AppKind::Browser => Paint::linear(145., t.amb_teal, t.amb_indigo),
         AppKind::Native | AppKind::Calculator => Paint::linear(145.0, t.amb_amber, t.amb_rose),
     };
@@ -283,7 +293,7 @@ pub enum Request {
         /// Also clear per-tab navigation and reopen-closed lists.
         forgotten:bool
     },
-    /// Load a bounded PNG or JPEG from a literal user path.
+    /// Load a bounded local picture as a wallpaper, preserving its EXIF orientation.
     Wallpaper(String),
     /// Manage keyboard mappings for this desktop session.
     Layout(String),
@@ -362,6 +372,8 @@ pub enum App {
     Browser(browser::BrowserApp),
     /// Local motion JPEG player.
     Video(video::VideoApp),
+    /// Local still image collection.
+    Photos(photos::Photos),
     /// Package catalog and local installation review.
     Packages(packages::Packages),
     /// An external application window.
@@ -383,6 +395,7 @@ impl App {
             AppKind::Calculator => App::Calculator(calculator::CalculatorApp::default()),
             AppKind::Packages => App::Packages(packages::Packages::new(arg, sys)),
             AppKind::Video => App::Video(video::VideoApp::new(arg, sys)),
+            AppKind::Photos => App::Photos(photos::Photos::new(arg, sys)),
             AppKind::Browser => App::Browser(browser::BrowserApp::new(arg, sys)),
             AppKind::Native => App::Native(native::NativeView::default()),
         }
@@ -400,6 +413,7 @@ impl App {
             App::Calculator(_) => AppKind::Calculator,
             App::Browser(_) => AppKind::Browser,
             App::Video(_) => AppKind::Video,
+            App::Photos(_) => AppKind::Photos,
             App::Packages(_) => AppKind::Packages,
             App::Native(_) => AppKind::Native,
         }
@@ -417,6 +431,7 @@ impl App {
             App::Native(view) => view.title.clone(),
             App::Editor(e) => e.title_in(language),
             App::Video(v) => v.name.clone(),
+            App::Photos(p) => p.title(language),
             _ => String::from(self.kind().title_in(language)),
         }
     }
@@ -425,6 +440,7 @@ impl App {
     pub fn session_arg(&self) -> Option<String> {
         match self {
             App::Files(e) => Some(e.path.clone()),
+            App::Photos(p) => p.selected_path(),
             App::Editor(e) => e.path.clone(),
             App::Settings(s) => Some(String::from(s.section_key())),
             _ => None,
@@ -443,6 +459,7 @@ impl App {
             App::Editor(_) => Some((ui.views.editor.surface.color(ui.theme), 0., 1.)),
             App::Browser(_) => Some((ui.views.browser.surface.color(ui.theme), 0., 1.)),
             App::Video(_) => Some((ui.views.video.surface.color(ui.theme),0.,1.)),
+            App::Photos(_) => Some((ui.views.photos.surface.color(ui.theme), 0., 1.)),
             App::Terminal(_) => Some((ui.views.terminal.surface.color(ui.theme),0.,1.)),
             _ => None,
         }
@@ -469,6 +486,7 @@ impl App {
     pub fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
         match self {
             App::Files(e) => e.title_bar(cx, area),
+            App::Photos(p) => p.title_bar(cx, area),
             App::Editor(e) => e.title_bar(cx, area),
             App::Terminal(t) => t.title_bar(cx, area),
             App::Browser(b) => b.title_bar(cx, area),
@@ -496,6 +514,7 @@ impl App {
             App::Calculator(a) => a.ui(cx, body),
             App::Browser(a) => a.ui(cx, body),
             App::Video(a) => a.ui(cx, body),
+            App::Photos(p) => p.ui(cx, body),
             App::Packages(a) => a.ui(cx, body),
             App::Native(a) => a.draw(cx, body),
         }

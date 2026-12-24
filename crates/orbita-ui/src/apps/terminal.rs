@@ -373,7 +373,7 @@ impl Session {
                         self.lines.push(Line { text: format!("ok: открыто «{}»", k.title()), tone: Tone::Ok, cwd: String::new() });
                     }
                     None => self.lines.push(Line {
-                        text: String::from("error: неизвестное приложение (files, terminal, editor, monitor, settings, calculator, browser, video, packages, about)"),
+                        text: String::from("error: неизвестное приложение (files, terminal, editor, monitor, settings, calculator, browser, video, photos, packages, about)"),
                         tone: Tone::Error,
                         cwd: String::new(),
                     }),
@@ -407,7 +407,7 @@ impl Session {
                     "shell edit" => requests.push(Request::ShellDesign(super::ShellDesign::Edit)),
                     "shell reload" => requests.push(Request::ShellDesign(super::ShellDesign::Reload)),
                     "shell reset" => requests.push(Request::ShellDesign(super::ShellDesign::Reset)),
-                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files|calculator|editor|terminal|browser|video edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
+                    _ => self.lines.push(Line { text: "ui edit | ui reload | ui shell|settings|files|calculator|editor|terminal|browser|video|photos edit|reload|reset".into(), tone: Tone::Error, cwd: String::new() }),
                 }
                 return;
             }

@@ -32,7 +32,7 @@ impl Default for Preferences {
 
 impl Preferences {
     pub fn read(sys: &mut dyn SystemPort) -> Self {
-        let Ok(bytes) = sys.read_file(PREFS) else {
+        let Some(bytes) = sys.read_limited(PREFS, 6) else {
             return Self::default();
         };
         match bytes[..] {
@@ -113,14 +113,15 @@ impl Preferences {
 }
 
 pub(super) fn entries(sys: &mut dyn SystemPort, path: &str) -> Vec<String> {
-    let mut result = Vec::new();
-    let Ok(bytes) = sys.read_file(path) else {
-        return result;
+    let Some(bytes) = sys.read_limited(path, MAX_ITEMS * (location::LIMIT + 1)) else {
+        return Vec::new();
     };
-    if bytes.len() > MAX_ITEMS * (location::LIMIT + 1) {
-        return result;
-    }
-    if let Ok(text) = core::str::from_utf8(&bytes) {
+    parse_entries(&bytes, path)
+}
+
+fn parse_entries(bytes: &[u8], path: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    if let Ok(text) = core::str::from_utf8(bytes) {
         for raw in text.lines().take(MAX_ITEMS) {
             let Ok(url) = location::typed(raw) else {
                 continue;
@@ -235,6 +236,7 @@ pub(super) fn short_title(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "system")]
     use crate::system::DemoSystem;
     use alloc::format;
 
@@ -263,6 +265,23 @@ mod tests {
         assert_eq!(p.submission("текст"), "текст");
     }
 
+    #[test]
+    fn profiles_without_storage_are_read_only_and_start_with_defaults() {
+        let mut sys = crate::system::NullSystem;
+        let mut tab = Tab::new(None, &mut sys);
+        let original = tab.prefs;
+        assert_eq!(original, Preferences::default());
+        let new = Preferences {
+            engine: 2,
+            ..original
+        };
+        assert!(tab.save_preferences(&mut sys, new).is_err());
+        assert_eq!(tab.prefs, original);
+        assert!(tab.downloads.is_empty());
+        assert!(remember(&mut sys, SAVED, "/home/user/x").is_err());
+    }
+
+    #[cfg(feature = "system")]
     #[test]
     fn settings_migrate_and_visit_index_survives_restart_clear_and_opt_out() {
         let mut sys = DemoSystem::boxed();
@@ -294,13 +313,11 @@ mod tests {
 
     #[test]
     fn stale_or_tampered_entry_does_not_escape_the_downloads_directory() {
-        let mut sys = DemoSystem::boxed();
-        sys.write_file(
-            SAVED,
-            format!("{DOWNLOADS}/a.txt\n{DOWNLOADS}/../x\nhttps://a.example/\n{DOWNLOADS}/a.txt")
-                .as_bytes(),
-        )
-        .unwrap();
-        assert_eq!(entries(sys.as_mut(), SAVED), [format!("{DOWNLOADS}/a.txt")]);
+        let raw =
+            format!("{DOWNLOADS}/a.txt\n{DOWNLOADS}/../x\nhttps://a.example/\n{DOWNLOADS}/a.txt");
+        assert_eq!(
+            parse_entries(raw.as_bytes(), SAVED),
+            [format!("{DOWNLOADS}/a.txt")]
+        );
     }
 }

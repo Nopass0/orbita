@@ -223,7 +223,7 @@ impl ExplorerApp {
         if e.is_dir {
             self.go(&full, cx.sys);
         } else {
-            open_document(cx.sys, full, cx.requests);
+            open_document(full, cx.requests);
         }
     }
 
@@ -320,7 +320,7 @@ impl ExplorerApp {
         match target.choice(choice) {
             Some(Action::Open) => match target {
                 Target::Directory(path) => self.go(&path, cx.sys),
-                Target::File { path, .. } => open_document(cx.sys,path,cx.requests),
+                Target::File { path, .. } => open_document(path, cx.requests),
                 Target::Background => {}
             },
             Some(Action::InstallIcon) => if let Some(path) = target.path() {
@@ -414,20 +414,10 @@ fn draw_file(ui: &mut crate::ui::Ui, e: &DirEntry, r: Rect, ink: crate::Color, t
 
 // One dispatcher for desktop icons, keyboard, pointer, and touch. Packages
 // still go through review and shell scripts open as text unless explicitly run.
-pub(crate) fn open_document(sys:&mut dyn SystemPort,path:String,requests:&mut Vec<Request>) {
+pub(crate) fn open_document(path: String, requests: &mut Vec<Request>) {
     if wave_path(&path) {
         requests.push(Request::Play(crate::shell::sound::Source::Files, Some(path)));
-    } else if image_path(&path) {
-        launch_image(sys, &path, requests);
     } else {
         requests.push(Request::Open(AppKind::document(&path),Some(path)));
-    }
-}
-
-pub(crate) fn launch_image(sys: &mut dyn SystemPort, path: &str, requests: &mut Vec<Request>) {
-    let Some(command) = script_command(path) else { return };
-    let output = sys.exec(&format!("bg images {}", &command[3..]));
-    if output.status != 0 {
-        requests.push(Request::Notify(Notice::new("Изображения", &output.lines.join(" "), Status::Warning)));
     }
 }

@@ -126,6 +126,12 @@ impl<'a> Style<'a> {
             .ok_or_else(|| format!("style.css — {key} ({lo}–{hi}px)"))
     }
 
+    pub fn seconds(&mut self, key: &str, lo: u16, hi: u16) -> Result<f64, String> {
+        number(self.value(key)?, "s", lo, hi)
+            .map(f64::from)
+            .ok_or_else(|| format!("style.css — {key} ({lo}–{hi}s)"))
+    }
+
     pub fn percent(&mut self, key: &str, lo: u16, hi: u16) -> Result<f32, String> {
         number(self.value(key)?, "%", lo, hi)
             .map(|v| f32::from(v) / 100.)

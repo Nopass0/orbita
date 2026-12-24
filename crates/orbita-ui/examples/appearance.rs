@@ -52,6 +52,12 @@ fn main() {
         let page = state.strip_prefix("phone-").unwrap_or(&state);
         match page {
             "desktop" | "phone" => {}
+            "photo" | "photo-info" | "photo-zoom" | "photo-full" | "photo-rotate" => {
+                desktop.open(AppKind::Photos, Some("orbita:photos/tide.jpg"));
+            }
+            "photo-grid" => {
+                desktop.open(AppKind::Photos, None);
+            }
             "video" | "video-paused" | "video-info" | "video-fit" | "video-full"
             | "video-captions" => {
                 if page == "video-captions" {
@@ -279,6 +285,23 @@ fn main() {
                 input.keys.clear();
                 input.time += 0.5;
                 desktop.frame_without_cursor(&input);
+            }
+        }
+        if page.starts_with("photo") {
+            let shortcut = match page {
+                "photo-info" => Some(Key::Char('i')),
+                "photo-zoom" => Some(Key::Char('=')),
+                "photo-full" => Some(Key::F(11)),
+                "photo-rotate" => Some(Key::Char('r')),
+                _ => None,
+            };
+            for i in 0..20 {
+                input.time += 0.1;
+                if let (0, Some(key)) = (i, shortcut) {
+                    input.keys.push(KeyEvent { key, down: true, mods: input.mods });
+                }
+                desktop.frame_without_cursor(&input);
+                input.keys.clear();
             }
         }
         if page.starts_with("video-") {

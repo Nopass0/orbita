@@ -39,7 +39,7 @@ impl Directory {
             .collect();
         let mut add = |sys: &dyn SystemPort, dir: &str, e: &DirEntry| {
             let path = join_path(dir, &e.name);
-            if !e.is_dir && e.size <= 1024 * 1024 && image_path(&e.name) && photos.len() < 32 {
+            if !e.is_dir && e.size <= crate::gfx::bitmap::photos::MAX_FILE as u64 && image_path(&e.name) && photos.len() < 32 {
                 photos.push(Photo {
                     index: next.len(),
                     stamp: sys.file_stamp(&path),

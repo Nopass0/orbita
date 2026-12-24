@@ -180,7 +180,7 @@ pub fn desktop_icons(d: &mut Desktop) {
         if is_dir {
             d.open(AppKind::Files, Some(&path));
         } else {
-            explorer::open_document(&mut *d.sys,path,&mut d.requests);
+            explorer::open_document(path, &mut d.requests);
         }
     }
 
@@ -673,7 +673,6 @@ pub(super) struct LaunchEntry {
 impl LaunchEntry {
     pub(super) fn key(&self) -> &'static str {
         match self.arg {
-            Some("/home/user/Изображения") => "photos",
             Some("/home/user/Загрузки") => "downloads",
             Some(section) => section,
             None => self.kind.key(),
@@ -683,7 +682,6 @@ impl LaunchEntry {
     /// Localize a launcher shortcut without changing its stable destination.
     pub(super) fn localized<'a>(&self, language: orbita_abi::appearance::Language, locale: &'a super::locale::Locale) -> &'a str {
         let english = match self.arg {
-            Some("/home/user/Изображения") => "Photos",
             Some("/home/user/Загрузки") => "Downloads",
             Some("network") => "Network",
             Some("desktop") => "Desktop",
@@ -695,7 +693,6 @@ impl LaunchEntry {
         };
         let base = language.text(self.title, english);
         match self.arg {
-            Some("/home/user/Изображения") => locale.get("launcher.photos", base),
             Some("/home/user/Загрузки") => locale.get("launcher.downloads", base),
             Some(section) => locale.section(section, base),
             None => locale.app(self.kind, language),
@@ -712,7 +709,7 @@ pub(super) const LAUNCH: [LaunchEntry; 18] = [
     LaunchEntry { title: "Редактор", kind: AppKind::Editor, arg: None, glyph: Icon::ICode, style: 5 },
     LaunchEntry { title: "Калькулятор", kind: AppKind::Calculator, arg: None, glyph: Icon::IPlus, style: 6 },
     LaunchEntry { title: "Браузер", kind: AppKind::Browser, arg: None, glyph: Icon::IGlobe, style: 3 },
-    LaunchEntry { title: "Фото", kind: AppKind::Files, arg: Some("/home/user/Изображения"), glyph: Icon::IImage, style: 6 },
+    LaunchEntry { title: "Фото", kind: AppKind::Photos, arg: None, glyph: Icon::IImage, style: 6 },
     LaunchEntry { title: "Видео", kind: AppKind::Video, arg: None, glyph: Icon::IDisplay, style: 6 },
     LaunchEntry { title: "Приложения", kind: AppKind::Packages, arg: None, glyph: Icon::IArchive, style: 3 },
     LaunchEntry { title: "Загрузки", kind: AppKind::Files, arg: Some("/home/user/Загрузки"), glyph: Icon::IDownload, style: 1 },
@@ -940,7 +937,6 @@ pub fn launcher(d: &mut Desktop) {
             (AppKind::Monitor,None) => Some("monitor"),
             (AppKind::Calculator,None) => Some("calculator"),
             // The full settings surface exposes more options than the standalone package.
-            (AppKind::Files,Some("/home/user/Изображения")) => Some("images"),
             _ => None,
         };
         if let Some(name) = package {

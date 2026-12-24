@@ -13,6 +13,33 @@ from orbita_disk import create
 gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
 
 
+def changed(a, b, area):
+    x0, y0, x1, y1 = area
+    count = total = 0
+    for y in range(y0, y1, 2):
+        for x in range(x0, x1, 2):
+            i = (y * 1920 + x) * 3
+            count += sum(abs(a[2][i + j] - b[2][i + j]) for j in range(3)) >= 52
+            total += 1
+    return count / total
+
+
+def move_pointer(qmp, x, y):
+    qmp.call("input-send-event", events=[
+        dict(type="abs", data=dict(axis=axis, value=round(v * 32767 / limit)))
+        for axis, v, limit in (("x", x, 1920), ("y", y, 1080))
+    ])
+    time.sleep(0.15)
+
+
+def touch(qmp, x, y, *, twice=False):
+    move_pointer(qmp, x, y)
+    for down in [True, False] * (2 if twice else 1):
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+        if not twice:
+            time.sleep(0.18)
+
+
 def actions(qmp, out, root, verifier, prefix):
     serial = root / "serial.log"
     def key(*codes):
@@ -65,7 +92,7 @@ def arguments(description):
     return parser
 
 
-def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None):
+def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4):
     out = args.out.resolve()
     out.mkdir(parents=True)
     executable = shutil.which(args.qemu)
@@ -93,7 +120,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None):
         else:
             command += ["-machine", "q35", "-vga", "std", "-display", "none"]
         command += [
-            "-accel", "tcg", "-cpu", "qemu64", "-smp", "4", "-m", "768",
+            "-accel", "tcg", "-cpu", "qemu64", "-smp", str(cpus), "-m", "768",
             "-drive", "file=disk.img,format=raw,if=none,id=orbitadisk",
             "-device", "ich9-ahci,id=orbita_ahci", "-device", "ide-hd,drive=orbitadisk,bus=orbita_ahci.0",
             "-drive", "file=packages.img,format=raw,if=none,id=pkg",

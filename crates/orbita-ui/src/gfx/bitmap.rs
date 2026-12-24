@@ -7,6 +7,7 @@ use alloc::{vec, vec::Vec};
 use miniz_oxide::inflate::{core::{DecompressorOxide, decompress, inflate_flags}, TINFLStatus};
 
 mod spans;
+pub mod photos;
 
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
@@ -28,7 +29,7 @@ pub enum PngError {
     Data,
 }
 
-/// Decoded BGRA surface, bounded to 1920 × 1080 pixels. Wallpapers are
+/// Decoded BGRA surface. Wallpaper resources are limited to 1920×1080. They are
 /// opaque. Transparent icon pixels are stored with premultiplied alpha.
 #[derive(Debug)]
 pub struct BitmapWallpaper {
@@ -51,14 +52,6 @@ impl BitmapWallpaper {
     /// Trailing bytes, corrupt chunks and extra inflated data are rejected.
     pub fn decode_png(png: &[u8]) -> Result<Self, PngError> {
         Self::decode(png, false, false)
-    }
-
-    /// Decode a bounded image for file listings and reduce it to a fixed card.
-    pub(crate) fn thumbnail(bytes: &[u8]) -> Option<Self> {
-        let source = Self::picture(bytes)?;
-        let mut pixels = vec![0; 96 * 60];
-        source.fill_cover(&mut pixels,96,60);
-        Some(Self {width:96,height:60,pixels,opaque:true})
     }
 
     pub(crate) fn picture(bytes: &[u8]) -> Option<Self> {

@@ -1,31 +1,8 @@
 #!/usr/bin/env python3
 """Test native media playback on an isolated desktop or phone with no host sound output."""
 from pathlib import Path
-import time
 
-from gui_fixture import actions, arguments, gui, run
-
-
-def changed(a, b, area):
-    x0, y0, x1, y1 = area
-    count = total = 0
-    for y in range(y0, y1, 2):
-        for x in range(x0, x1, 2):
-            i = (y * 1920 + x) * 3
-            count += sum(abs(a[2][i + j] - b[2][i + j]) for j in range(3)) >= 52
-            total += 1
-    return count / total
-
-
-def touch(qmp, x, y):
-    qmp.call("input-send-event", events=[
-        dict(type="abs", data=dict(axis=axis, value=round(v * 32767 / limit)))
-        for axis, v, limit in (("x", x, 1920), ("y", y, 1080))
-    ])
-    time.sleep(0.15)
-    for down in [True, False]:
-        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
-        time.sleep(0.18)
+from gui_fixture import actions, arguments, changed, gui, run, touch
 
 
 def exercise(qmp, out, root, verifier):

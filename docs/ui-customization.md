@@ -24,6 +24,7 @@
 | [Калькулятор](../assets/apps/calculator/v1/) | `calculator.html`, `calculator.css` | `ui calculator reload` | `ui calculator reset` |
 | [Редактор](../assets/apps/editor/v1/) | `editor.html`, `editor.css` | `ui editor reload` | `ui editor reset` |
 | [Терминал](../assets/apps/terminal/v1/) | `terminal.html`, `terminal.css` | `ui terminal reload` | `ui terminal reset` |
+| [Фото](../assets/apps/photos/v1/) | `photos.html`, `photos.css` | `ui photos reload` | `ui photos reset` |
 | [Видео](../assets/apps/video/v1/) | `video.html`, `video.css` | `ui video reload` | `ui video reset` |
 | [Браузер](../assets/apps/browser/v1/) | `browser.html`, `browser.css` | `ui browser reload` | `ui browser reset` |
 
@@ -241,6 +242,26 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 Например, добавьте `<button data-action="readme"></button>` в
 `browser-home` для локальной справки. Кнопки с действиями из незнакомой
 секции не применяются. Страница сайта не имеет доступа к этим действиям.
+
+<a id="photos"></a>
+
+## Фото
+
+Выполните `ui photos edit`. Для компьютера используйте `photos-tools`
+и `photos-status`, для телефона — `photos-top` и `photos-phone`.
+Галерея `photos-library` и меню `photos-menu` общие. В верхней панели
+на телефоне обязательны действия `gallery` и `menu`, в панели компьютера —
+`menu`. В меню оставьте действие `style`, в галерее — `all`.
+
+В `photos.css` можно установить `--strip-placement: docked`, чтобы лента
+не перекрывала снимки, или `--filmstrip: off`, чтобы запускать просмотр
+без ленты. `--slide-duration: 7s` задаёт семь секунд на показ одного
+снимка, допустимый диапазон от 1 до 60 секунд. `--phone-theme: system`
+переключает чёрный холст на палитру системы. После сохранения в
+Редакторе окно использует проверенную пару файлов. Порядок уже открытого
+меню остаётся прежним до его закрытия.
+
+[Управление, форматы и сохранение копий](photos.md)
 
 <a id="video"></a>
 

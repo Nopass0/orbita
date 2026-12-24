@@ -244,7 +244,16 @@ impl SystemPort for KernelPort {
     }
 
     fn thumbnail(&mut self, path:&str) -> orbita_ui::system::ThumbnailRequest {
-        thumbnails::schedule(|| self.read_limited(path,1024*1024))
+        let name = String::from(path);
+        thumbnails::schedule("thumbnail",
+            || self.read_limited(path, orbita_ui::gfx::bitmap::photos::MAX_FILE),
+            move |bytes| orbita_ui::system::decode_file_thumbnail(&name, &bytes))
+    }
+
+    fn photo(&mut self, task: orbita_ui::gfx::bitmap::photos::Task)
+        -> orbita_ui::system::ThumbnailRequest<orbita_ui::gfx::bitmap::photos::Output>
+    {
+        thumbnails::schedule("photo", || task.snapshot(self), |work| work.run())
     }
 
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
@@ -380,7 +389,7 @@ fn seed_home(fs: &mut MemoryVolume) {
         ready &= fs.create_dir_all(&dir).is_ok();
     }
     let files: [(&str, &[u8]); 4] = [
-        ("/home/user/Alpine.png", include_bytes!("../../../assets/wallpapers/previews/alpine.png")),
+        ("/home/user/Alpine.png", orbita_ui::shell::Wallpaper::Alpine.source().expect("bundled Alpine image")),
         ("/home/user/readme.md", "# Orbita OS
 
 Добро пожаловать. Файлы в /home сохраняются на диск.

@@ -108,6 +108,7 @@ app_views! {
     terminal => (Terminal, apps::terminal::design::Design),
     browser => (Browser, apps::browser::design::Design),
     video => (Video, apps::video::design::Design),
+    photos => (Photos, apps::photos::design::Design),
 }
 
 #[cfg(all(test, feature = "system"))]

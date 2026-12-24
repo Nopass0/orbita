@@ -1,20 +1,17 @@
 //! Validated desktop preferences independent from the language and layout records.
 use super::{
-    Desktop, Settings,
+    Settings,
     timezone::{NightHours, Region},
 };
 use crate::{
     anim::Ease,
-    gfx::bitmap::{BitmapWallpaper, crc32},
-    system::parent_path,
+    gfx::bitmap::crc32,
     tokens::{AccentChoice, Theme, motion},
 };
-use alloc::{string::String, sync::Arc};
 
 /// Desktop profile v3, including a 32-byte IANA name and local night-light times.
 /// The v1 and v2 readers keep manual offsets and existing mixer values.
 pub const SIZE: usize = 64;
-const BACKGROUND_PATH: &str = "/home/user/.orbita-background";
 
 /// Save compact preferences. The existing theme, layout and preset keep their records.
 pub fn encode(settings: &Settings) -> [u8; SIZE] {
@@ -159,62 +156,6 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     true
 }
 
-pub(super) struct Background {
-    pub(super) key: u32,
-    pub(super) image: Arc<BitmapWallpaper>,
-}
-
-impl Desktop {
-    fn load_background(&mut self, path: &str) -> Result<Background, String> {
-        let invalid = "Выберите PNG или JPEG в домашней папке, до 1920×1080 и 8 МиБ";
-        if !path.starts_with("/home/user/")
-            || path.len() > 1024
-            || path.chars().any(char::is_control)
-            || path
-                .split('/')
-                .skip(1)
-                .any(|part| matches!(part, "" | "." | ".."))
-        {
-            return Err(invalid.into());
-        }
-        let name = path.rsplit('/').next().unwrap_or("");
-        if !self
-            .sys
-            .list_dir(&parent_path(path))?
-            .iter()
-            .any(|e| !e.is_dir && e.name == name && e.size <= 8 * 1024 * 1024)
-        {
-            return Err(invalid.into());
-        }
-        let bytes = self.sys.read_file(path)?;
-        let image = BitmapWallpaper::picture(&bytes).ok_or_else(|| String::from(invalid))?;
-        Ok(Background {
-            key: crc32(&bytes),
-            image: Arc::new(image),
-        })
-    }
-
-    /// Reopen an explicit choice at login, falling back to the preset if missing.
-    pub fn restore_background(&mut self) {
-        if self.settings.custom_wallpaper {
-            self.custom = self
-                .sys
-                .read_file(BACKGROUND_PATH)
-                .ok()
-                .and_then(|raw| self.load_background(core::str::from_utf8(&raw).ok()?).ok());
-            self.settings.custom_wallpaper = self.custom.is_some();
-        }
-    }
-
-    pub(super) fn choose_background(&mut self, path: &str) -> Result<(), String> {
-        let image = self.load_background(path)?;
-        self.sys.write_file(BACKGROUND_PATH, path.as_bytes())?;
-        self.custom = Some(image);
-        self.settings.custom_wallpaper = true;
-        Ok(())
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Palette {
     endpoints: Option<(Theme, Theme)>,
@@ -245,6 +186,8 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature="system")]
+    use crate::shell::Desktop;
     use crate::tokens::{DARK, LIGHT};
 
     #[test]

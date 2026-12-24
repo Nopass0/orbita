@@ -23,7 +23,7 @@
 18 значков приложений, девять видов значков файлов и настраиваемый центр управления. Можно поменять
 порядок приложений, стиль кнопок окон и вид Настроек прямо в Редакторе.
 Выберите «Вид → Править HTML и CSS» в Проводнике, Калькуляторе, Редакторе,
-Терминале, Браузере или Настройках. Для оболочки выполните `ui shell edit`. Сохраните
+Терминале, Браузере, «Фото», «Видео» или Настройках. Для оболочки выполните `ui shell edit`. Сохраните
 через Ctrl+S, чтобы увидеть результат в открытом окне.
 
 ![Меню приложений, QEMU Software/GOP, 1920×1080, 100%](docs/media/orbita-dec24-launcher.webp)
@@ -45,6 +45,8 @@
 | ![Новая вкладка](docs/media/orbita-dec24-browser-recent.webp) | ![Поиск и приватность](docs/media/orbita-dec24-browser-settings.webp) |
 | **[Видео](docs/video.md) · субтитры** | **Сохранение кадра и другие действия** |
 | ![На паузе](docs/media/orbita-dec24-video-paused.webp) | ![Меню плеера](docs/media/orbita-dec24-video-menu.webp) |
+| **[Фото](docs/photos.md) · лента снимков** | **Сведения о снимке** |
+| ![Галерея](docs/media/orbita-dec24-photos-lake.webp) | ![Гистограмма](docs/media/orbita-dec24-photos-info.webp) |
 | **Прилив · день** | **Прилив · ночь** |
 | ![Светлые обои](assets/wallpapers/tide-day.jpg) | ![Тёмные обои](assets/wallpapers/tide.jpg) |
 

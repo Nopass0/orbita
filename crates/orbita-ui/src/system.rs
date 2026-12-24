@@ -18,27 +18,32 @@ use alloc::vec::Vec;
 /// Content identifier and immutable 96×60 BGRA image shared by preview clients.
 pub type Thumbnail = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
 
-/// Decode a small JPEG or PNG snapshot outside the UI event loop.
+/// Decode a bounded image with the same orientation and colors as Photos.
+/// For files without a format signature use [decode_file_thumbnail].
 pub fn decode_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
-    if bytes.len() > 1024*1024 { return None; }
-    let image = crate::gfx::bitmap::BitmapWallpaper::thumbnail(bytes)?;
-    Some((crate::gfx::bitmap::crc32(bytes) as usize, alloc::sync::Arc::new(image)))
+    decode_file_thumbnail("", bytes)
+}
+
+/// Decode a local file preview. The extension is consulted only for TGA.
+pub fn decode_file_thumbnail(path: &str, bytes: &[u8]) -> Option<Thumbnail> {
+    let tga = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tga"));
+    crate::gfx::bitmap::photos::decode_card(bytes, tga)
 }
 
 /// A single in-flight decode. Dropping a ticket discards the result.
-pub trait ThumbnailTicket {
+pub trait ThumbnailTicket<T = Thumbnail> {
     /// Return a ready preview or a permanent decode failure, without waiting.
-    fn poll(&mut self) -> core::task::Poll<Option<Thumbnail>>;
+    fn poll(&mut self) -> core::task::Poll<Option<T>>;
 }
 
 /// One bounded request. Busy workers never cause a synchronous retry on the UI thread.
-pub enum ThumbnailRequest {
+pub enum ThumbnailRequest<T = Thumbnail> {
     /// No worker is currently available. Retry from an idle frame.
     Busy,
     /// The port took ownership of a bounded snapshot.
-    Pending(Box<dyn ThumbnailTicket>),
+    Pending(Box<dyn ThumbnailTicket<T>>),
     /// Finished, including a negative cache entry for an invalid or missing file.
-    Ready(Option<Thumbnail>),
+    Ready(Option<T>),
 }
 
 /// Запись каталога для проводника.
@@ -234,7 +239,15 @@ pub trait SystemPort {
     /// Prepare a card for a visible file. Small or single-threaded ports
     /// decode at most one card per idle tick.
     fn thumbnail(&mut self, path:&str) -> ThumbnailRequest {
-        ThumbnailRequest::Ready(self.read_limited(path,1024*1024).as_deref().and_then(decode_thumbnail))
+        let bytes = self.read_limited(path, crate::gfx::bitmap::photos::MAX_FILE);
+        ThumbnailRequest::Ready(bytes.as_deref().and_then(|b|decode_file_thumbnail(path,b)))
+    }
+    /// Load, rotate or encode an image outside the rendering loop when
+    /// worker cores are available. On small ports the operation is immediate.
+    fn photo(&mut self, task: crate::gfx::bitmap::photos::Task)
+        -> ThumbnailRequest<crate::gfx::bitmap::photos::Output>
+    {
+        ThumbnailRequest::Ready(task.snapshot(self).and_then(|work| work.run()))
     }
     /// Содержимое каталога.
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String>;
@@ -555,7 +568,7 @@ mod shell_port {
             b"fn main() {\n    println!(\"hello, orbita\");\n}\n",
         )?;
         fs.create_file_path("/home/user/Проекты/orbita/Cargo.toml", b"[package]\nname = \"orbita\"\n")?;
-        fs.create_file_path("/home/user/Изображения/wallpaper.png", &[0u8; 2048])?;
+        fs.create_file_path("/home/user/Изображения/wallpaper.png", include_bytes!("../../../assets/wallpapers/rainforest.png"))?;
         fs.create_file_path("/home/user/Загрузки/backup.zip", &[0u8; 8192])?;
         fs.create_file_path(
             "/home/user/hello.sh",

@@ -467,6 +467,7 @@ pub(super) fn show(d: &mut Desktop) {
     let mut focus = None;
     let mut file_action = None;
     let mut cancel_transfer = None;
+    let mut cancel_background = false;
     let offset =
         d.ui.scroll(id("center-scroll"), viewport, total, &mut d.notice_scroll);
     let mut y = viewport.y - offset;
@@ -604,6 +605,8 @@ pub(super) fn show(d: &mut Desktop) {
                     cancel_transfer = Some(transfer);
                 } else if let Some(job) = d.install.as_mut().filter(|job| job.notice == n.id) {
                     job.cancel = true;
+                } else if d.background.as_ref().is_some_and(|job| job.notice == Some(n.id)) {
+                    cancel_background = true;
                 } else {
                     d.pending_screenshot_save = Some(n.id);
                 }
@@ -645,6 +648,7 @@ pub(super) fn show(d: &mut Desktop) {
         y += 72.0 + extra;
     }
     d.ui.pop_clip();
+    if cancel_background { d.cancel_background(); }
     if let Some(transfer) = cancel_transfer {
         d.cancel_transfer(transfer);
     }

@@ -13,6 +13,11 @@ default = ["system"]
 system = ["dep:orbita-shell", "dep:orbita-fs"]
 
 [dependencies]
+ai-gif = { version = "=0.14.1", default-features = false }
+ai-png = { version = "=0.18.1", default-features = false }
+ai-image-webp = { version = "=0.2.4", default-features = false }
+no_std_io = { version = "0.6", default-features = false, features = ["alloc"] }
+qoi = { version = "0.4.1", default-features = false, features = ["alloc"] }
 orbita-web = { path = "../orbita-web" }
 zune-jpeg = { version = "0.5.15", default-features = false }
 zune-core = { version = "0.5.4", default-features = false }

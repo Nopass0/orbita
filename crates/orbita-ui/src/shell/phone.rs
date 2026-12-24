@@ -193,7 +193,11 @@ impl Desktop {
             phone.recent = false;
             phone.search = false;
         }
-        let cinema = active.is_some_and(|i| matches!(self.windows[i].app, App::Video(_)));
+        let cinema = active.is_some_and(|i| match &self.windows[i].app {
+            App::Video(_) => true,
+            App::Photos(p) => self.ui.views.photos.cinema && !p.in_library(),
+            _ => false,
+        });
         if cinema {phone.keyboard=false;}
         let bar_color = if cinema {Color::BLACK} else {t.surface_base};
         let bar_ink = if cinema {Color::WHITE} else {t.ink};
@@ -303,7 +307,10 @@ impl Desktop {
             );
             let filename;
             let title = if let Some(index) = active {
-                if cinema {
+                if matches!(&self.windows[index].app,App::Photos(p) if !p.in_library()) {
+                    // The photo header already shows the file name.
+                    ""
+                } else if cinema {
                     filename = self.windows[index].app.title_in(language);
                     filename.as_str()
                 } else { self.ui.locale.app(self.windows[index].app.kind(), language) }

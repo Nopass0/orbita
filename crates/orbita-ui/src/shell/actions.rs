@@ -75,8 +75,6 @@ impl Desktop {
     pub(super) fn open_file(&mut self, path: &str) {
         if crate::apps::explorer::wave_path(path) {
             self.play(sound::Source::Browser, Some(path.into()));
-        } else if crate::apps::explorer::image_path(path) {
-            crate::apps::explorer::launch_image(self.sys.as_mut(), path, &mut self.requests);
         } else {
             self.open(AppKind::document(path), Some(path));
         }
@@ -93,6 +91,25 @@ impl Desktop {
         {
             if browser.cancel_ticket(target.1,self.sys.as_mut()) {
                 self.ui.anims.mark_active();
+            }
+        }
+    }
+
+    /// An accepted export must outlive minimization, closing the window
+    /// or switching to a different foreground app on the phone.
+    pub(super) fn poll_photo_exports(&mut self) {
+        for w in &mut self.windows {
+            let App::Photos(photos) = &mut w.app else { continue };
+            if photos.saving() {
+                photos.service(&mut AppCx {
+                    ui: &mut self.ui,
+                    sys: self.sys.as_mut(),
+                    settings: &mut self.settings,
+                    stats: &self.stats,
+                    requests: &mut self.requests,
+                    focused: false,
+                    wid: win_key(w.id, 0),
+                });
             }
         }
     }

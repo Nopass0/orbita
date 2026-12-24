@@ -1,29 +1,21 @@
-//! At most one immutable file snapshot in flight for all desktop clients.
-//! Workers cannot reach the RAM volume, a window, or the system port.
-use alloc::{
-    boxed::Box,
-    sync::{Arc, Weak},
-    vec::Vec,
-};
+//! One immutable file snapshot in flight for all desktop clients.
+//! AP workers cannot reach the RAM volume, a window, or the system port.
+use alloc::{boxed::Box, sync::Arc};
 use core::task::Poll;
 use orbita_arch_x86_64::smp_ap;
-use orbita_ui::system::{Thumbnail, ThumbnailRequest, ThumbnailTicket, decode_thumbnail};
+use orbita_ui::system::{ThumbnailRequest, ThumbnailTicket};
 use spin::Mutex;
 
-type ResultSlot = Mutex<Poll<Option<Thumbnail>>>;
-struct Ticket(Arc<ResultSlot>);
-impl ThumbnailTicket for Ticket {
-    fn poll(&mut self) -> Poll<Option<Thumbnail>> {
+struct Ticket<T>(Arc<Mutex<Poll<Option<T>>>>);
+impl<T> ThumbnailTicket<T> for Ticket<T> {
+    fn poll(&mut self) -> Poll<Option<T>> {
         core::mem::replace(&mut *self.0.lock(), Poll::Pending)
     }
 }
-struct Work {
-    bytes: Vec<u8>,
-    reply: Weak<ResultSlot>,
-}
+
 enum State {
     Idle,
-    Queued(Work),
+    Queued(Box<dyn FnOnce() + Send>),
     Busy,
 }
 static WORK: Mutex<State> = Mutex::new(State::Idle);
@@ -32,43 +24,46 @@ fn decode() {
     let State::Queued(job) = core::mem::replace(&mut *WORK.lock(), State::Busy) else {
         return;
     };
-    if job.reply.strong_count() != 0 {
-        let image = decode_thumbnail(&job.bytes);
-        if let Some(reply) = job.reply.upgrade() {
-            *reply.lock() = Poll::Ready(image);
-        }
-    }
+    job();
     *WORK.lock() = State::Idle;
 }
 
-pub(super) fn schedule(read: impl FnOnce() -> Option<Vec<u8>>) -> ThumbnailRequest {
+pub(super) fn schedule<T: Send + 'static, S: Send + 'static>(
+    kind: &'static str,
+    read: impl FnOnce() -> Option<S>,
+    run: impl FnOnce(S) -> Option<T> + Send + 'static,
+) -> ThumbnailRequest<T> {
     let workers = smp_ap::online_workers() as usize;
     if workers == 0 {
-        return ThumbnailRequest::Ready(read().as_deref().and_then(decode_thumbnail));
+        return ThumbnailRequest::Ready(read().and_then(run));
     }
-    // There is a single producer (the BSP). Do not hold the lock over a
-    // filesystem read, a decoder, a queue submission or a dropped snapshot.
+    // Only the BSP can enqueue. Drop the lock before touching the file.
     if !matches!(*WORK.lock(), State::Idle) {
         return ThumbnailRequest::Busy;
     }
-    let Some(bytes) = read() else {
+    let Some(snapshot) = read() else {
         return ThumbnailRequest::Ready(None);
     };
     let reply = Arc::new(Mutex::new(Poll::Pending));
-    *WORK.lock() = State::Queued(Work {
-        bytes,
-        reply: Arc::downgrade(&reply),
-    });
+    let weak = Arc::downgrade(&reply);
+    *WORK.lock() = State::Queued(Box::new(move || {
+        if weak.strong_count() != 0 {
+            let output = run(snapshot);
+            if let Some(slot) = weak.upgrade() {
+                *slot.lock() = Poll::Ready(output);
+            }
+        }
+    }));
     if !smp_ap::submit_to(workers - 1, decode) {
-        *WORK.lock() = State::Idle;
+        let unused = core::mem::replace(&mut *WORK.lock(), State::Idle);
+        drop(unused);
         return ThumbnailRequest::Busy;
     }
-    static REPORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    if !REPORTED.swap(true, core::sync::atomic::Ordering::Relaxed) {
-        orbita_std::println!(
-            "Orbita OS: thumbnail offloaded to AP worker {}",
-            workers - 1
-        );
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static REPORTED: AtomicU8 = AtomicU8::new(0);
+    let mask = if kind == "photo" { 2 } else { 1 };
+    if REPORTED.fetch_or(mask, Ordering::Relaxed) & mask == 0 {
+        orbita_std::println!("Orbita OS: {kind} offloaded to AP worker {}", workers - 1);
     }
     ThumbnailRequest::Pending(Box::new(Ticket(reply)))
 }

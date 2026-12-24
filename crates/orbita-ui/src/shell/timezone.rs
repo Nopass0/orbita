@@ -277,6 +277,7 @@ pub(super) fn zone_command(s: &mut Settings, arg: &str, extra: bool) -> String {
 mod tests {
     use super::*;
     use crate::shell::profile;
+    #[cfg(feature = "system")]
     use alloc::vec::Vec;
 
     fn at(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> WallClock {

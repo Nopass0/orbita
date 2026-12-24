@@ -44,7 +44,7 @@ pub const DESTINATIONS: [&str; 18] = [
 
 /// Dock pins accept only applications and the app picker. There are no
 /// untyped paths or command strings in the action vocabulary.
-pub const DOCK: [&str; 10] = [
+pub const DOCK: [&str; 11] = [
     "launcher",
     "files",
     "terminal",
@@ -55,6 +55,7 @@ pub const DOCK: [&str; 10] = [
     "browser",
     "video",
     "packages",
+    "photos",
 ];
 
 /// Allowed quick settings in the control center.
@@ -151,6 +152,36 @@ pub const CALCULATOR_SCIENCE: [&str; 40] = [
 /// History actions for previously completed calculations.
 pub const CALCULATOR_HISTORY: [&str; 4] = [
     "older", "newer", "clear", "close",
+];
+
+/// Registered controls for the photos-tools section of Photos.
+pub const PHOTOS_TOOLS: [&str; 12] = [
+    "gallery", "previous", "next", "favorite", "rotate", "play", "info", "menu", "save", "fit", "folder", "fullscreen",
+];
+
+/// Registered controls for the photos-status section of Photos.
+pub const PHOTOS_STATUS: [&str; 9] = [
+    "strip", "fit", "smaller", "scale", "larger", "fullscreen", "info", "actual", "rotate",
+];
+
+/// Registered controls for the photos-top section of Photos.
+pub const PHOTOS_TOP: [&str; 6] = [
+    "gallery", "title", "menu", "info", "favorite", "fit",
+];
+
+/// Registered controls for the photos-phone section of Photos.
+pub const PHOTOS_PHONE: [&str; 10] = [
+    "save", "favorite", "info", "rotate", "play", "previous", "next", "folder", "fit", "menu",
+];
+
+/// Registered controls for the photos-menu section of Photos.
+pub const PHOTOS_MENU: [&str; 15] = [
+    "save", "rotate", "left", "actual", "fit", "favorite", "info", "play", "strip", "folder", "copy", "wallpaper", "refresh", "style", "fullscreen",
+];
+
+/// Registered controls for the photos-library section of Photos.
+pub const PHOTOS_LIBRARY: [&str; 5] = [
+    "all", "starred", "folder", "refresh", "style",
 ];
 
 /// Allowed actions for video-sound in the native player.
@@ -276,6 +307,12 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "calculator-standard" => &CALCULATOR_STANDARD,
         "calculator-science" => &CALCULATOR_SCIENCE,
         "calculator-history" => &CALCULATOR_HISTORY,
+        "photos-tools" => &PHOTOS_TOOLS,
+        "photos-status" => &PHOTOS_STATUS,
+        "photos-top" => &PHOTOS_TOP,
+        "photos-phone" => &PHOTOS_PHONE,
+        "photos-menu" => &PHOTOS_MENU,
+        "photos-library" => &PHOTOS_LIBRARY,
         "video-sound" => &VIDEO_SOUND,
         "video-transport" => &VIDEO_TRANSPORT,
         "video-tools" => &VIDEO_TOOLS,

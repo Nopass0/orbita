@@ -76,6 +76,7 @@
 <symbol id="i-open-external" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6-9 9M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/></symbol>
 <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 14V3m-4 4 4-4 4 4M7 10H5.5A1.5 1.5 0 0 0 4 11.5v8A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5v-8a1.5 1.5 0 0 0-1.5-1.5H17"/></symbol>
 <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20C8 16.6 3 13 3 8.7 3 3.3 9 2 12 6c3-4 9-2.7 9 2.7 0 4.3-5 7.9-9 11.3z"/></symbol>
+<symbol id="i-heart-solid" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 20C8 16.6 3 13 3 8.7 3 3.3 9 2 12 6c3-4 9-2.7 9 2.7 0 4.3-5 7.9-9 11.3z"/></symbol>
 <symbol id="i-pin" viewBox="0 0 24 24"><path d="M8 3h8m-7 0v6l-3 3v2h12v-2l-3-3V3m-3 11v7"/></symbol>
 <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4c4-3 9 3 15 0v10c-5.5 3-11-3-15 0"/></symbol>
 <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2"/><path d="M12 16.5V11h-1.5m1.5-3.7v.1" stroke-width="2.1"/></symbol>
@@ -94,4 +95,6 @@
 <symbol id="i-zoom-in" viewBox="0 0 24 24"><path d="M16.5 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0ZM15 15l6 6M7 10.5h6M10 7.5v6"/></symbol>
 <symbol id="i-zoom-out" viewBox="0 0 24 24"><path d="M16.5 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0ZM15 15l6 6M7 10.5h6"/></symbol>
 <symbol id="i-captions" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 11h3m3 0h6M6 15h6m3 0h3"/></symbol>
+<symbol id="i-filmstrip" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M7 5v14M17 5v14M2 10h5m-5 4h5m10-4h5m-5 4h5"/></symbol>
+<symbol id="i-rotate-left" viewBox="0 0 24 24"><path d="M18 8a8 8 0 1 0 1 8M18 3v5h5M15 9H9v6h6z"/></symbol>
 </svg>

@@ -1,0 +1,29 @@
+:root {
+  --surface-dark: #1B1C1F;
+  --surface-light: #F3F4F6;
+  --canvas-dark: #101114;
+  --canvas-light: #E7E9ED;
+  --floating-dark: #24252A;
+  --floating-light: #FFFFFF;
+  --toolbar-width: 336px;
+  --toolbar-button: 36px;
+  --icon-size: 18px;
+  --control-radius: 9px;
+  --status-height: 40px;
+  --filmstrip: on;
+  --strip-placement: overlay;
+  --strip-height: 54px;
+  --strip-radius: 16px;
+  --strip-opacity: 88%;
+  --strip-gap: 4px;
+  --thumbnail-radius: 6px;
+  --image-margin: 0px;
+  --info-width: 252px;
+  --phone-theme: cinema;
+  --phone-target: 48px;
+  --phone-margin: 14px;
+  --phone-strip: 34px;
+  --gallery-thumb: 172px;
+  --gallery-gap: 12px;
+  --slide-duration: 4s;
+}

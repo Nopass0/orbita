@@ -730,6 +730,30 @@ impl Ui {
         resp
     }
 
+    /// An eight-dot activity indicator shared by media and browser tabs.
+    /// Reduced motion uses a static ring and does not request redraws.
+    pub(crate) fn activity(&mut self, r: Rect, ink: crate::color::Color) {
+        let phase = if self.look.animations {
+            self.anims.mark_active();
+            (self.now * 10.) as usize
+        } else {
+            0
+        };
+        let center = r.center();
+        for n in 0..8 {
+            let a = (n as f32) * core::f32::consts::FRAC_PI_4;
+            let x = center.x + libm::cosf(a) * r.w * 0.38;
+            let y = center.y + libm::sinf(a) * r.h * 0.38;
+            let size = r.w * 0.18;
+            let weight = ((n + 8 - (phase % 8)) % 8) as f32;
+            self.p.rect(
+                Rect::new(x - size / 2., y - size / 2., size, size),
+                size / 2.,
+                Paint::Solid(ink.fade(0.18 + weight * 0.115)),
+            );
+        }
+    }
+
     /// Плавное значение 0/1 для hover/active (переход 140 мс).
     pub fn hover_t(&mut self, id: Id, on: bool) -> f32 {
         let now = self.now;

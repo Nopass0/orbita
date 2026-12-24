@@ -25,25 +25,7 @@ impl Tab {
     pub(super) fn symbol(&self, ui: &mut Ui, r: Rect) {
         let t = ui.theme;
         if self.pending.is_some() {
-            let phase = if ui.look.animations {
-                ui.anims.mark_active();
-                (ui.now * 10.) as usize
-            } else {
-                0
-            };
-            let center = r.center();
-            for n in 0..8 {
-                let a = (n as f32) * core::f32::consts::FRAC_PI_4;
-                let x = center.x + libm::cosf(a) * r.w * 0.38;
-                let y = center.y + libm::sinf(a) * r.h * 0.38;
-                let size = r.w * 0.18;
-                let weight = ((n + 8 - (phase % 8)) % 8) as f32;
-                ui.p.rect(
-                    Rect::new(x - size / 2., y - size / 2., size, size),
-                    size / 2.,
-                    Paint::Solid(t.accent_text.fade(0.18 + weight * 0.115)),
-                );
-            }
+            ui.activity(r, t.accent_text);
         } else if self.url() == location::HOME {
             draw_app_icon(ui, AppKind::Browser, r, false);
         } else {
