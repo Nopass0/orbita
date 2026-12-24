@@ -29,10 +29,20 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
     if bytes.len() > 768 {
         return None;
     }
-    let keys = core::str::from_utf8(bytes)
-        .ok()?
-        .strip_prefix(&profile_header(skin))?;
-    let allowed = defaults(skin);
+    let text = core::str::from_utf8(bytes).ok()?;
+    let mut allowed = defaults(skin);
+    let mut extra = None;
+    let header = profile_header(skin);
+    let keys = if let Some(keys) = text.strip_prefix(&header) {
+        keys
+    } else {
+        // Migrate only the exact previous layout with one new Phone pin at
+        // the beginning of the dock. Validate the old permutation first.
+        let &pin = skin.phone_dock.first()?;
+        if chrome::LAUNCH[pin].kind != AppKind::Phone { return None; }
+        extra = Some(allowed.remove(skin.phone.len()));
+        text.strip_prefix(&header.replacen("phone ", "", 1))?
+    };
     let mut order = Vec::with_capacity(allowed.len());
     for key in keys.split_ascii_whitespace() {
         let &index = allowed.iter().find(|&&i| chrome::LAUNCH[i].key() == key)?;
@@ -41,7 +51,9 @@ fn decode_home(skin: &skin::Skin, bytes: &[u8]) -> Option<Vec<usize>> {
         }
         order.push(index);
     }
-    (order.len() == allowed.len()).then_some(order)
+    if order.len() != allowed.len() { return None; }
+    if let Some(pin) = extra { order.insert(skin.phone.len(), pin); }
+    Some(order)
 }
 
 #[derive(Default)]
@@ -165,13 +177,18 @@ impl Desktop {
     }
 
     pub(super) fn route_panel(&mut self) -> bool {
+        let call = self.background_call();
         let Some(phone) = &mut self.phone else {
             return false;
         };
         let held = phone.panel.blocks();
         phone
             .panel
-            .update(&mut self.ui, &mut self.center_open, self.skin.style);
+            .update(&mut self.ui, &mut self.center_open, self.skin.style, call);
+        if phone.panel.take_clock_tap() && call {
+            self.open(AppKind::Phone,None);
+            return true;
+        }
         if phone.panel.blocks() {
             phone.start = None;
             phone.icon_start = None;
@@ -265,8 +282,15 @@ impl Desktop {
             }
             bar_ink
         };
+        if self.background_call() {
+            let pill = Rect::new(8., 10., 76., TOP - 20.);
+            self.ui.p.rect(pill, pill.h * 0.5, Paint::Solid(Color::rgb_hex(0x087F45)));
+            let (icon,label) = pill.inset_xy(5.,0.).split_left(18.);
+            self.ui.icon(Icon::IPhone,icon.center_box(15.,15.),Color::WHITE);
+            self.ui.p.text_in(label,&text::TITLE_SM,time,Color::WHITE,0.5);
+        }
         strip.draw(self,top,top_ink);
-        if !self.notices.is_empty() {
+        if !self.background_call() && !self.notices.is_empty() {
             self.ui
                 .p
                 .rect(Rect::new(77., 21., 7., 7.), 3.5, Paint::Solid(top_ink));
@@ -330,10 +354,13 @@ impl Desktop {
             App::Photos(p) => self.ui.views.photos.cinema && !p.in_library(),
             _ => false,
         });
-        if cinema {
+        let dialer = active.is_some_and(|i| matches!(self.windows[i].app, App::Phone(_)));
+        if cinema || dialer {
             phone.keyboard = false;
         }
-        let bar_color = if cinema { Color::BLACK } else { t.surface_base };
+        let bar_color = if cinema { Color::BLACK } else {
+            active.and_then(|i| self.windows[i].app.tinted_bg(&self.ui)).unwrap_or(t.surface_base)
+        };
         let bar_ink = if cinema { Color::WHITE } else { t.ink };
         let bottom = Rect::new(0., screen.h - BOTTOM, screen.w, BOTTOM);
         let home = active.is_none() && !phone.recent && !phone.search;
@@ -363,7 +390,7 @@ impl Desktop {
 
         // Keep the home strip quiet. The whole strip still catches upward
         // swipes and a long hold on the handle opens the task switcher.
-        if !home && !cinema && (active.is_some() || phone.search) {
+        if !home && !cinema && !dialer && (active.is_some() || phone.search) {
             let right = Rect::new(screen.w - 78., bottom.y, 74., BOTTOM);
             if phone.keyboard {
                 self.ui
@@ -1166,6 +1193,19 @@ mod tests {
         input(&mut d, (400., 177.), true, 0.1);
         input(&mut d, (494., 177.), false, 0.1);
         assert!(d.windows.iter().all(|w| w.id != wid || w.closing));
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn previous_dock_keeps_user_permutation_on_phone_upgrade() {
+        let d=Desktop::new(crate::system::DemoSystem::boxed());
+        let legacy = b"orbita-home-v1 8\nbrowser photos video editor calculator downloads monitor terminal files packages settings about \nfiles photos video editor calculator downloads monitor terminal browser packages settings about\n";
+        let mut expected=defaults(&d.skin);
+        expected.swap(0,9);
+        assert_eq!(decode_home(&d.skin,legacy),Some(expected));
+        assert!(decode_home(&d.skin,&[legacy.as_slice(),b"phone"].concat()).is_none());
+        let corrupt=core::str::from_utf8(legacy).unwrap().replace("files photos","about photos");
+        assert!(decode_home(&d.skin,corrupt.as_bytes()).is_none());
     }
 
     #[cfg(feature = "system")]

@@ -1,5 +1,26 @@
 # Галерея Orbita OS
 
+<a id="dec24-line"></a>
+
+## 24 декабря 2026 года · Управление звонками
+
+| Входящий | Принят | Домой | Цифры | Журнал |
+| --- | --- | --- | --- | --- |
+| ![Кнопки ответа](media/orbita-dec24-line-incoming.webp) | ![Таймер](media/orbita-dec24-line-answer.webp) | ![Зелёные часы](media/orbita-dec24-line-on-call-home.webp) | ![Тональный набор](media/orbita-dec24-line-keypad.webp) | ![Пропущенный](media/orbita-dec24-line-missed.webp) |
+
+| Проверка номера перед вызовом | Повторный вызов |
+| --- | --- |
+| ![Номер](media/orbita-dec24-line-review.webp) | ![Состояние линии](media/orbita-dec24-line-outgoing.webp) |
+
+![Телефон на ПК без модема](media/orbita-dec24-line-phone-pc.webp)
+
+QEMU 10.0.13, TCG, q35, 4 vCPU x86-64, масштаб 100%, программный
+растр, полный кадр QMP в WebP. На телефоне VirtIO 2D 480×1040 и
+`scripts/qemu-devices.py --calls`. Скрипт проверяет смену цвета и
+положения кнопок, локальные AT-команды, ответы модема и отсутствие
+номеров в журнале загрузки. На ПК GOP 1920×1080, команда `open phone`
+без модема. [Как повторить проверку](mobile-devices.md).
+
 <a id="dec24-devices"></a>
 
 ## 24 декабря 2026 года · Показания устройств

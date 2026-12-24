@@ -280,6 +280,10 @@ impl Station {
                 self.line = None;
                 String::new()
             }
+            tone if self.line.is_some_and(|c| c.phase == Phase::Active)
+                && tone.strip_prefix("AT+VTS=").is_some_and(|v| {
+                    v.len() == 1 && v.chars().next().and_then(orbita_mobile::Tone::new).is_some()
+                }) => String::new(),
             "ATA" if self.line.is_some_and(|c| c.phase == Phase::Incoming) => {
                 self.line.as_mut().unwrap().phase = Phase::Active;
                 String::new()

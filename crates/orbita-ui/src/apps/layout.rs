@@ -153,6 +153,15 @@ impl<'a> Style<'a> {
         Ok(Color::rgb_hex(rgb))
     }
 
+    // Only for glyphs and other accents whose foreground is chosen at
+    // paint time. Text-bearing surfaces keep the tighter bounds below.
+    pub(super) fn accent_pair(&mut self, dark: &str, light: &str) -> Result<Surface, String> {
+        Ok(Surface {
+            dark: self.shade(dark, 0, 255)?,
+            light: self.shade(light, 0, 255)?,
+        })
+    }
+
     pub fn surface(&mut self) -> Result<Surface, String> {
         self.pair("--surface-dark", "--surface-light")
     }

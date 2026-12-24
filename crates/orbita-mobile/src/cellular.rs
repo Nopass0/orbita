@@ -149,6 +149,8 @@ pub struct Call {
     pub phase: Phase,
     /// Local monotonic milliseconds at the start of the attempt.
     pub began: u64,
+    /// Session-local sequence number, also distinguishes calls in one batch.
+    pub sequence: u64,
     /// Local monotonic milliseconds when connected, never when merely ringing.
     pub connected: Option<u64>,
 }
@@ -230,6 +232,29 @@ impl Radio {
     }
 }
 
+/// A single character accepted by the in-call DTMF command. Never contains
+/// a separator, quoting character or a command suffix.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Tone(u8);
+
+impl Tone {
+    /// Accept exactly one of the twelve buttons on a telephone keypad.
+    pub fn new(key: char) -> Option<Self> {
+        matches!(key, '0'..='9' | '*' | '#').then_some(Self(key as u8))
+    }
+
+    /// Return the validated symbol for use in AT+VTS.
+    pub fn symbol(self) -> char {
+        self.0 as char
+    }
+}
+
+impl core::fmt::Debug for Tone {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Tone(..)")
+    }
+}
+
 /// The only commands that can be issued from system UI or scripting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -237,6 +262,8 @@ pub enum Action {
     Dial(Number),
     /// Answer a ringing call.
     Answer,
+    /// Signal a single keypad symbol on a connected line.
+    Tone(Tone),
     /// Reject or end a call.
     HangUp,
     /// Change RF mode. Does not disconnect a wired interface.
@@ -251,8 +278,11 @@ impl Action {
         }
         match self {
             Self::Dial(_) => radio.online() && radio.call.is_none(),
+            Self::Tone(_) => radio.call.is_some_and(|c| c.phase == Phase::Active),
             Self::HangUp => radio.call.is_some(),
-            Self::Answer => radio.call.is_some_and(|c| c.phase == Phase::Incoming) && !radio.airplane,
+            Self::Answer => {
+                radio.call.is_some_and(|c| c.phase == Phase::Incoming) && !radio.airplane
+            }
             Self::Airplane(value) => radio.call.is_none() && value != radio.airplane,
         }
     }
@@ -284,7 +314,14 @@ mod tests {
     }
     #[test]
     fn access_technology_and_strength_are_never_guessed_from_ip() {
-        for (code, g) in [(0, "2G"), (6, "3G"), (7, "4G"), (11, "5G"), (13, "5G"), (23, "")] {
+        for (code, g) in [
+            (0, "2G"),
+            (6, "3G"),
+            (7, "4G"),
+            (11, "5G"),
+            (13, "5G"),
+            (23, ""),
+        ] {
             assert_eq!(Access::from_code(code).label(), g);
         }
         let mut radio = Radio {

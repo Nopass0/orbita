@@ -8,7 +8,7 @@
 use crate::icons::{IconColor, IconDef, IconLayer, IconPaint, LayerMode, Tok};
 
 /// Все точки всех иконок (x, y в единицах viewBox соответствующей иконки).
-pub static ICON_POINTS: [[f32; 2]; 5790] = [
+pub static ICON_POINTS: [[f32; 2]; 5904] = [
     [7.000, 4.000], [7.000, 25.000], [12.600, 19.800], [16.000, 27.400], [19.600, 25.800], [16.200, 18.400],
     [24.000, 18.000], [7.000, 4.000], [7.000, 4.000], [7.000, 25.000], [12.600, 19.800], [16.000, 27.400],
     [19.600, 25.800], [16.200, 18.400], [24.000, 18.000], [7.000, 4.000], [7.000, 4.000], [7.000, 25.000],
@@ -974,6 +974,25 @@ pub static ICON_POINTS: [[f32; 2]; 5790] = [
     [10.581, 10.427], [9.875, 10.517], [9.176, 10.643], [8.483, 10.804], [7.800, 11.000], [7.800, 13.400],
     [7.748, 13.916], [7.592, 14.344], [7.332, 14.684], [6.968, 14.936], [6.500, 15.100], [2.000, 16.000],
     [1.542, 15.758], [1.167, 15.433], [0.875, 15.025], [0.667, 14.533], [0.542, 13.958], [0.500, 13.300],
+    [2.000, 11.000], [7.400, 5.200], [7.862, 4.763], [8.350, 4.450], [8.863, 4.263], [9.400, 4.200],
+    [20.000, 4.200], [20.618, 4.298], [21.176, 4.582], [21.618, 5.024], [21.902, 5.582], [22.000, 6.200],
+    [22.000, 17.800], [21.902, 18.418], [21.618, 18.976], [21.176, 19.418], [20.618, 19.702], [20.000, 19.800],
+    [9.400, 19.800], [8.863, 19.738], [8.350, 19.550], [7.863, 19.238], [7.400, 18.800], [2.000, 13.000],
+    [1.712, 12.600], [1.568, 12.200], [1.568, 11.800], [1.712, 11.400], [2.000, 11.000], [11.200, 9.000],
+    [17.200, 15.000], [17.200, 9.000], [11.200, 15.000], [9.800, 2.600], [14.200, 2.600], [14.889, 2.737],
+    [15.473, 3.127], [15.863, 3.711], [16.000, 4.400], [16.000, 5.200], [15.863, 5.889], [15.473, 6.473],
+    [14.889, 6.863], [14.200, 7.000], [9.800, 7.000], [9.111, 6.863], [8.527, 6.473], [8.137, 5.889],
+    [8.000, 5.200], [8.000, 4.400], [8.137, 3.711], [8.527, 3.127], [9.111, 2.737], [9.800, 2.600],
+    [16.000, 4.500], [17.700, 4.500], [18.239, 4.539], [18.706, 4.656], [19.102, 4.852], [19.425, 5.125],
+    [19.677, 5.477], [19.856, 5.906], [19.964, 6.414], [20.000, 7.000], [20.000, 19.000], [19.963, 19.562],
+    [19.850, 20.050], [19.663, 20.462], [19.400, 20.800], [19.062, 21.062], [18.650, 21.250], [18.163, 21.362],
+    [17.600, 21.400], [6.400, 21.400], [5.838, 21.363], [5.350, 21.250], [4.938, 21.062], [4.600, 20.800],
+    [4.338, 20.462], [4.150, 20.050], [4.037, 19.562], [4.000, 19.000], [4.000, 7.000], [4.036, 6.414],
+    [4.144, 5.906], [4.323, 5.477], [4.575, 5.125], [4.898, 4.852], [5.294, 4.656], [5.761, 4.539],
+    [6.300, 4.500], [8.000, 4.500], [8.000, 12.000], [16.000, 12.000], [8.000, 16.000], [13.000, 16.000],
+    [5.000, 5.000], [5.010, 5.000], [12.000, 5.000], [12.010, 5.000], [19.000, 5.000], [19.010, 5.000],
+    [5.000, 12.000], [5.010, 12.000], [12.000, 12.000], [12.010, 12.000], [19.000, 12.000], [19.010, 12.000],
+    [5.000, 19.000], [5.010, 19.000], [12.000, 19.000], [12.010, 19.000], [19.000, 19.000], [19.010, 19.000],
 ];
 
 /// Идентификаторы иконок (имена совпадают с символами дизайн-системы).
@@ -1199,11 +1218,17 @@ pub enum Icon {
     IPhone,
     /// Символ `i-hangup` дизайн-системы.
     IHangup,
+    /// Символ `i-erase` дизайн-системы.
+    IErase,
+    /// Символ `i-paste` дизайн-системы.
+    IPaste,
+    /// Символ `i-keypad` дизайн-системы.
+    IKeypad,
 }
 
 impl Icon {
     /// Все иконки в порядке объявления.
-    pub const ALL: [Icon; 110] = [Icon::CArrow, Icon::CArrowA, Icon::CBusy, Icon::CBusyA, Icon::CCross, Icon::CCrossA, Icon::CHand, Icon::CHandA, Icon::CMove, Icon::CMoveA, Icon::CNo, Icon::CNoA, Icon::CRsz, Icon::CRszA, Icon::CText, Icon::CTextA, Icon::FiCode, Icon::FiDoc, Icon::FiFolder, Icon::FiImg, Icon::FiZip, Icon::IArchive, Icon::IBattery, Icon::IBell, Icon::ICheck, Icon::IChevD, Icon::IChevL, Icon::IChevR, Icon::IChevU, Icon::IClock, Icon::IClose, Icon::ICode, Icon::ICopy, Icon::IDisplay, Icon::IDownload, Icon::IDrive, Icon::IFile, Icon::IFolder, Icon::IGlobe, Icon::IGrid, Icon::IHome, Icon::IImage, Icon::ILink, Icon::IList, Icon::ILock, Icon::IMax, Icon::IMinus, Icon::IOrbit, Icon::IPalette, Icon::IPencil, Icon::IPlus, Icon::IRestore, Icon::IScissors, Icon::ISearch, Icon::IStar, Icon::ITerminal, Icon::ITrash, Icon::ITune, Icon::IUser, Icon::IVolume, Icon::IWifi, Icon::Logo, Icon::IBack, Icon::IForward, Icon::IRefresh, Icon::IMore, Icon::ITabs, Icon::IBookmark, Icon::IBook, Icon::IHistory, Icon::ICompass, Icon::IStarSolid, Icon::IEye, Icon::IShield, Icon::IOpenExternal, Icon::IShare, Icon::IHeart, Icon::IHeartSolid, Icon::IPin, Icon::IFlag, Icon::IInfo, Icon::IPlay, Icon::IPause, Icon::IPrevious, Icon::INext, Icon::IRepeat, Icon::IFullscreen, Icon::ICollapse, Icon::IMute, Icon::IFit, Icon::IRotate, Icon::ISpeed, Icon::ICamera, Icon::IZoomIn, Icon::IZoomOut, Icon::ICaptions, Icon::IFilmstrip, Icon::IRotateLeft, Icon::ISun, Icon::IMoon, Icon::IFocus, Icon::IContrast, Icon::IMotion, Icon::ICalendar, Icon::IBolt, Icon::IPlane, Icon::ISimMissing, Icon::ISignal, Icon::IPhone, Icon::IHangup];
+    pub const ALL: [Icon; 113] = [Icon::CArrow, Icon::CArrowA, Icon::CBusy, Icon::CBusyA, Icon::CCross, Icon::CCrossA, Icon::CHand, Icon::CHandA, Icon::CMove, Icon::CMoveA, Icon::CNo, Icon::CNoA, Icon::CRsz, Icon::CRszA, Icon::CText, Icon::CTextA, Icon::FiCode, Icon::FiDoc, Icon::FiFolder, Icon::FiImg, Icon::FiZip, Icon::IArchive, Icon::IBattery, Icon::IBell, Icon::ICheck, Icon::IChevD, Icon::IChevL, Icon::IChevR, Icon::IChevU, Icon::IClock, Icon::IClose, Icon::ICode, Icon::ICopy, Icon::IDisplay, Icon::IDownload, Icon::IDrive, Icon::IFile, Icon::IFolder, Icon::IGlobe, Icon::IGrid, Icon::IHome, Icon::IImage, Icon::ILink, Icon::IList, Icon::ILock, Icon::IMax, Icon::IMinus, Icon::IOrbit, Icon::IPalette, Icon::IPencil, Icon::IPlus, Icon::IRestore, Icon::IScissors, Icon::ISearch, Icon::IStar, Icon::ITerminal, Icon::ITrash, Icon::ITune, Icon::IUser, Icon::IVolume, Icon::IWifi, Icon::Logo, Icon::IBack, Icon::IForward, Icon::IRefresh, Icon::IMore, Icon::ITabs, Icon::IBookmark, Icon::IBook, Icon::IHistory, Icon::ICompass, Icon::IStarSolid, Icon::IEye, Icon::IShield, Icon::IOpenExternal, Icon::IShare, Icon::IHeart, Icon::IHeartSolid, Icon::IPin, Icon::IFlag, Icon::IInfo, Icon::IPlay, Icon::IPause, Icon::IPrevious, Icon::INext, Icon::IRepeat, Icon::IFullscreen, Icon::ICollapse, Icon::IMute, Icon::IFit, Icon::IRotate, Icon::ISpeed, Icon::ICamera, Icon::IZoomIn, Icon::IZoomOut, Icon::ICaptions, Icon::IFilmstrip, Icon::IRotateLeft, Icon::ISun, Icon::IMoon, Icon::IFocus, Icon::IContrast, Icon::IMotion, Icon::ICalendar, Icon::IBolt, Icon::IPlane, Icon::ISimMissing, Icon::ISignal, Icon::IPhone, Icon::IHangup, Icon::IErase, Icon::IPaste, Icon::IKeypad];
 
     /// Описание геометрии иконки.
     pub fn def(self) -> &'static IconDef {
@@ -1212,7 +1237,7 @@ impl Icon {
 }
 
 /// Таблица геометрии, индекс = `Icon as usize`.
-pub static ICON_DEFS: [IconDef; 110] = [
+pub static ICON_DEFS: [IconDef; 113] = [
     IconDef { name: "c-arrow", view: 32.0, layers: &[
         IconLayer { mode: LayerMode::Fill, paint: IconPaint::Solid(IconColor::Token(Tok::CursorFill)), opacity: 1.000, width: 0.000, contours: &[(0, 8)] },
         IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Token(Tok::CursorOutline)), opacity: 1.000, width: 1.500, contours: &[(8, 16)] },
@@ -1624,5 +1649,15 @@ pub static ICON_DEFS: [IconDef; 110] = [
     ] },
     IconDef { name: "i-hangup", view: 24.0, layers: &[
         IconLayer { mode: LayerMode::Fill, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 0.000, contours: &[(5699, 5790)] },
+    ] },
+    IconDef { name: "i-erase", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 1.750, contours: &[(5790, 5819), (5819, 5821), (5821, 5823)] },
+    ] },
+    IconDef { name: "i-paste", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 1.750, contours: &[(5823, 5844)] },
+        IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 1.750, contours: &[(5844, 5882), (5882, 5884), (5884, 5886)] },
+    ] },
+    IconDef { name: "i-keypad", view: 24.0, layers: &[
+        IconLayer { mode: LayerMode::Stroke, paint: IconPaint::Solid(IconColor::Current), opacity: 1.000, width: 3.700, contours: &[(5886, 5888), (5888, 5890), (5890, 5892), (5892, 5894), (5894, 5896), (5896, 5898), (5898, 5900), (5900, 5902), (5902, 5904)] },
     ] },
 ];

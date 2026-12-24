@@ -35,6 +35,10 @@ impl Item {
     fn draw(self, ui: &mut Ui, rect: Rect, ink: Color, compact: bool, l: orbita_abi::appearance::Language) {
         match self {
             Self::Power(b) => battery(ui, rect, b, ink),
+            Self::Cellular(r) if r.call.is_some() && !ui.touch => {
+                ui.p.rect(rect.inset_xy(0.,3.), 12., Paint::Solid(ui.theme.success.fade(0.22)));
+                ui.icon(Icon::IPhone, rect.center_box(19.,19.), ui.theme.success);
+            }
             Self::Cellular(r) => cellular(ui, rect, r, ink, compact, l),
             Self::Wired => ui.icon(Icon::IGlobe, rect.center_box(18., 18.), ink),
             Self::Controls => ui.icon_w(Icon::ITune, rect.center_box(22., 22.), ink, 1.18),
@@ -310,6 +314,10 @@ pub(super) fn tray(d: &mut Desktop, action: usize, rx: &mut f32, cy: f32, min_x:
     if hit.clicked {
         d.calendar = false;
         d.center_open = false;
+        if matches!(item, Item::Cellular(r) if r.call.is_some()) {
+            d.open(AppKind::Phone, None);
+            return;
+        }
         d.open(
             AppKind::Settings,
             Some(if action == 5 { "network" } else { "display" }),
@@ -409,7 +417,9 @@ impl Desktop {
             _ => {
                 let op = match words.as_slice() {
                     ["airplane", value @ ("on" | "off")] => Some(Action::Airplane(*value == "on")),
-                    ["call", "dial", n] => Number::parse(n).map(Action::Dial),
+                    ["call", "dial", parts @ ..] if !parts.is_empty() =>
+                        Number::parse(&parts.join(" ")).map(Action::Dial),
+                    ["call", "tone", key] if key.len() == 1 => key.chars().next().and_then(orbita_mobile::Tone::new).map(Action::Tone),
                     ["call", "answer"] => Some(Action::Answer),
                     ["call", "hangup"] => Some(Action::HangUp),
                     _ => None,
@@ -418,7 +428,7 @@ impl Desktop {
                     Some(action) if self.mobile_action(action) => Ok("queued".into()),
                     Some(_) => Err("modem unavailable, busy or incompatible call state"),
                     None => {
-                        Err("battery | sim | airplane [on|off] | call [status|dial NUMBER|answer|hangup]")
+                        Err("battery | sim | airplane [on|off] | call [status|dial NUMBER|answer|tone KEY|hangup]")
                     }
                 }
             }

@@ -404,7 +404,9 @@ pub(in crate::shell) fn open_notice_file(d: &mut Desktop, path: String, reveal: 
 }
 
 pub(in crate::shell) fn focus_sender(d: &mut Desktop, kind: AppKind) {
-    if let Some(wid) = d
+    if kind == AppKind::Phone {
+        d.open(kind, Some("history"));
+    } else if let Some(wid) = d
         .windows
         .iter()
         .rev()

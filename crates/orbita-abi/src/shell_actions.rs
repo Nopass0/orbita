@@ -25,7 +25,7 @@ pub const PANEL: [&str; 7] = ["keyboard", "network", "volume", "desktop", "notif
 pub const PHONE_STATUS: [&str; 4] = ["cellular", "wired", "battery", "controls"];
 
 /// Named destinations are resolved by the shell, including built-in shortcuts.
-pub const DESTINATIONS: [&str; 18] = [
+pub const DESTINATIONS: [&str; 19] = [
     "about",
     "files",
     "terminal",
@@ -44,11 +44,12 @@ pub const DESTINATIONS: [&str; 18] = [
     "desktop",
     "sound",
     "security",
+    "phone",
 ];
 
 /// Dock pins accept only applications and the app picker. There are no
 /// untyped paths or command strings in the action vocabulary.
-pub const DOCK: [&str; 11] = [
+pub const DOCK: [&str; 12] = [
     "launcher",
     "files",
     "terminal",
@@ -60,6 +61,7 @@ pub const DOCK: [&str; 11] = [
     "video",
     "packages",
     "photos",
+    "phone",
 ];
 
 /// Optional home screen widgets, ordered left to right. The digital
@@ -208,6 +210,27 @@ pub const PHOTOS_MENU: [&str; 15] = [
     "save", "rotate", "left", "actual", "fit", "favorite", "info", "play", "strip", "folder", "copy", "wallpaper", "refresh", "style", "fullscreen",
 ];
 
+/// Views of the system dialer. Opening one never dials a number.
+pub const DIALER_TABS: [&str; 2] = ["history", "keypad"];
+
+/// Idle keypad controls. The actual call requires a fresh user gesture.
+pub const DIALER_TOOLS: [&str; 3] = ["paste", "dial", "copy"];
+
+/// Buttons presented when a new call arrives.
+pub const DIALER_RING: [&str; 2] = ["decline", "answer"];
+
+/// Actions on a connected phone call.
+pub const DIALER_LINE: [&str; 3] = ["tones", "hangup", "copy"];
+
+/// Header actions on the recent calls list.
+pub const DIALER_HISTORY: [&str; 2] = ["clear", "style"];
+
+/// Keypad, including two keys which send star and hash during a call.
+pub const DIALER_KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "prefix", "0", "erase"];
+
+/// Shortcuts shown above the number field.
+pub const DIALER_HEADER: [&str; 2] = ["network", "style"];
+
 /// Registered controls for the photos-library section of Photos.
 pub const PHOTOS_LIBRARY: [&str; 5] = [
     "all", "starred", "folder", "refresh", "style",
@@ -350,6 +373,13 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "photos-phone" => &PHOTOS_PHONE,
         "photos-menu" => &PHOTOS_MENU,
         "photos-library" => &PHOTOS_LIBRARY,
+        "dialer-tabs" => &DIALER_TABS,
+        "dialer-tools" => &DIALER_TOOLS,
+        "dialer-header" => &DIALER_HEADER,
+        "dialer-keys" => &DIALER_KEYS,
+        "dialer-ring" => &DIALER_RING,
+        "dialer-line" => &DIALER_LINE,
+        "dialer-history" => &DIALER_HISTORY,
         "video-sound" => &VIDEO_SOUND,
         "video-transport" => &VIDEO_TRANSPORT,
         "video-tools" => &VIDEO_TOOLS,

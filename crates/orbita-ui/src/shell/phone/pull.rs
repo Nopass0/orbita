@@ -31,6 +31,7 @@ pub(in crate::shell) struct Pull {
     motion: Tween,
     change: Tween,
     contact: Option<Contact>,
+    clock_tap: bool,
 }
 
 impl Default for Pull {
@@ -42,6 +43,7 @@ impl Default for Pull {
             motion: Tween::fixed(0.),
             change: Tween::fixed(1.),
             contact: None,
+            clock_tap: false,
         }
     }
 }
@@ -49,6 +51,10 @@ impl Default for Pull {
 impl Pull {
     pub(in crate::shell) fn visible(&self) -> bool {
         self.progress > 0.0001 || self.motion.to > 0.
+    }
+
+    pub(super) fn take_clock_tap(&mut self) -> bool {
+        core::mem::take(&mut self.clock_tap)
     }
 
     pub(super) fn switching(&self) -> bool {
@@ -99,7 +105,7 @@ impl Pull {
 
     /// Resolve externally opened panels and direct manipulation in one
     /// place. In particular, a release event may contain the entire drag.
-    pub(super) fn update(&mut self, ui: &mut Ui, open: &mut bool, style: skin::Style) {
+    pub(super) fn update(&mut self, ui: &mut Ui, open: &mut bool, style: skin::Style, call: bool) {
         let screen = ui.screen();
         let now = ui.now;
         let duration = style.panel_duration;
@@ -190,6 +196,9 @@ impl Pull {
                         } else {
                             self.progress >= 0.22
                         }
+                    } else if tap && c.top && c.at.x < 87. && call && !c.was_open && !c.banner {
+                        self.clock_tap = true;
+                        false
                     } else if tap && c.top && !c.banner {
                         let show = !c.was_open || c.page != self.page;
                         self.select(c.page, now, ui.look.animations);

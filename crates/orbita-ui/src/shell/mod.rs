@@ -38,6 +38,7 @@ use crate::tokens::{self, AccentChoice, ThemeMode, motion, text};
 use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod chrome;
+mod calls;
 mod desktop_files;
 pub(crate) mod monitors;
 pub mod timezone;
@@ -268,6 +269,8 @@ impl Notice {
 pub struct Stats {
     /// Last validated power, SIM, registration and call telemetry.
     pub devices: orbita_mobile::Devices,
+    /// Up to 32 recent attempts on the primary line, cleared on logout.
+    pub recent_calls: Vec<crate::apps::phone::Record>,
     /// Текущая частота обновлений в госте (сообщает платформа).
     pub fps: f32,
     /// CPU-время кадра, мс.
@@ -288,7 +291,7 @@ pub struct Stats {
 
 impl Default for Stats {
     fn default() -> Stats {
-        Stats { devices: Default::default(), fps: 0.0, cpu_ms: 0.0, gpu_ms: 0.0, history: [0.0; 240], head: 0, instances: 0, batches: 0, uptime: 0.0 }
+        Stats { recent_calls: Vec::new(), devices: Default::default(), fps: 0.0, cpu_ms: 0.0, gpu_ms: 0.0, history: [0.0; 240], head: 0, instances: 0, batches: 0, uptime: 0.0 }
     }
 }
 
@@ -526,6 +529,16 @@ impl Desktop {
     /// Принимает: вид приложения и аргумент (путь/раздел).
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
+        if kind == AppKind::Phone {
+            for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
+                if let App::Phone(app) = &mut w.app {
+                    app.prepare(arg);
+                    let id = w.id;
+                    self.set_minimized(id, false);
+                    return id;
+                }
+            }
+        }
         if kind == AppKind::Photos {
             // Reuse the album and release the previous full-size image.
             for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
@@ -853,7 +866,6 @@ impl Desktop {
             self.start_time = Some(input.time);
         }
         self.stats.uptime = input.time - self.start_time.unwrap_or(0.0);
-        self.stats.devices = self.sys.devices((self.stats.uptime * 1000.) as u64);
         if input.fps > 0.0 {
             self.stats.fps = input.fps;
             self.stats.history[self.stats.head] = input.fps;
@@ -867,6 +879,8 @@ impl Desktop {
         self.begin_scaled(input);
         crate::apps::icon_pack::prepare(&mut self.ui, self.settings.mode, self.skin.style.icon_radius);
         self.update_displays();
+        let live = self.sys.devices((self.stats.uptime * 1000.) as u64);
+        self.observe_devices(live);
         self.ui.route_popup_keyboard();
         self.poll_browsers();
         self.poll_background();
@@ -1036,7 +1050,17 @@ impl Desktop {
                 Request::Center(Some(controls)) => self.show_center(controls),
                 Request::Center(None) => self.center_open = false,
                 Request::Devices(owner,line) => self.device_command(owner,&line),
-                Request::Mobile(action) => { self.mobile_action(action); },
+                Request::Mobile(action) => {
+                    if !self.mobile_action(action) {
+                        let l = self.settings.language;
+                        self.notify(Notice::new(
+                            l.text("Устройство занято", "Device busy"),
+                            l.text("Проверьте состояние сотовой связи", "Check the cellular connection"),
+                            Status::Warning,
+                        ));
+                    }
+                },
+                Request::ClearRecents => self.clear_recents(),
                 Request::Display(owner,args) => self.display_command(owner,&args),
                 Request::DisplayScale(n) => self.preview_scale(n),
                 Request::RefreshPackages => self.refresh_packages(),

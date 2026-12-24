@@ -47,7 +47,14 @@ impl Request {
             Self::Signal => b"AT+CSQ\r",
             Self::Identify => b"AT+CLIP=1\r",
             Self::Calls => b"AT+CLCC\r",
-            Self::User(Action::Dial(number)) => return tx(format!("ATD{};\r", number.as_str()).as_bytes()),
+            Self::User(Action::Dial(number)) => {
+                return tx(format!("ATD{};\r", number.as_str()).as_bytes());
+            }
+            Self::User(Action::Tone(key)) => {
+                let mut frame = *b"AT+VTS=0\r";
+                frame[7] = key.symbol() as u8;
+                return tx(&frame);
+            }
             Self::User(Action::Answer) => b"ATA\r",
             Self::User(Action::HangUp) => b"AT+CHUP\r",
             Self::User(Action::Airplane(true)) => b"AT+CFUN=4\r",
@@ -64,7 +71,7 @@ pub struct Modem {
     state: State,
     cursor: usize,
     next_scan: u64,
-    queued: Option<(Action, u64)>,
+    queued: Option<(Action, u64, u64)>,
     last_query: u64,
     quiet_until: u64,
 }
@@ -88,6 +95,7 @@ struct State {
     circuit: Registration,
     packet: Registration,
     urgent_scan: bool,
+    sequence: u64,
 }
 
 impl Modem {
@@ -127,7 +135,7 @@ impl Modem {
         if !self.devices().radio.is_some_and(|r| action.allowed(r)) {
             return false;
         }
-        self.queued = Some((action, ms.saturating_add(TIMEOUT)));
+        self.queued = Some((action, ms.saturating_add(TIMEOUT), self.state.sequence));
         true
     }
 
@@ -145,13 +153,18 @@ impl Modem {
     /// Returning false from the callback applies backpressure without losing it.
     pub fn poll(&mut self, ms: u64, send: impl FnOnce(&[u8]) -> bool) {
         self.state.expire(ms);
-        if self.state.pending.as_ref().is_some_and(|p| ms >= p.deadline) {
+        if self
+            .state
+            .pending
+            .as_ref()
+            .is_some_and(|p| ms >= p.deadline)
+        {
             self.state.finish(ms, Err(End::Timeout));
             self.lines = Lines::default();
             // Drain a possible late terminator before starting another command.
             self.quiet_until = ms.saturating_add(400);
         }
-        if self.queued.is_some_and(|(_, deadline)| ms >= deadline) {
+        if self.queued.is_some_and(|(_, deadline, _)| ms >= deadline) {
             self.queued = None;
             if let Some(r) = &mut self.state.data.radio {
                 r.ended = Some(End::Timeout)
@@ -165,15 +178,17 @@ impl Modem {
             self.next_scan = ms;
         }
         let radio = self.state.data.radio;
-        let user = self
-            .queued
-            .filter(|(action, _)| radio.is_some_and(|r| action.allowed(r)));
+        let user = self.queued.filter(|(action, _, sequence)| {
+            *sequence == self.state.sequence && radio.is_some_and(|r| action.allowed(r))
+        });
         if user.is_none() {
             self.queued = None
         }
-        let request = if let Some((action, _)) = user {
+        let request = if let Some((action, _, _)) = user {
             Request::User(action)
-        } else if radio.is_some_and(|r| r.call.is_some()) && ms.saturating_sub(self.last_query) >= 500 {
+        } else if radio.is_some_and(|r| r.call.is_some())
+            && ms.saturating_sub(self.last_query) >= 500
+        {
             Request::Calls
         } else {
             if ms < self.next_scan {
@@ -294,7 +309,9 @@ impl State {
     }
 
     fn airplane(&mut self, enabled: bool) {
-        let Some(r) = &mut self.data.radio else { return };
+        let Some(r) = &mut self.data.radio else {
+            return;
+        };
         r.airplane = enabled;
         if enabled {
             self.offline();
@@ -322,11 +339,17 @@ impl State {
         };
         if let Some(previous) = r.call {
             // Do not overwrite the active voice call with a second line.
-            if previous.incoming != incoming || (phase == Phase::Incoming && previous.connected.is_some()) {
+            if previous.incoming != incoming
+                || (phase == Phase::Incoming && previous.connected.is_some())
+            {
                 return;
             }
         }
+        if r.call.is_none() {
+            self.sequence = self.sequence.wrapping_add(1);
+        }
         let c = r.call.get_or_insert(Call {
+            sequence: self.sequence,
             phase,
             incoming,
             number,
@@ -412,15 +435,23 @@ impl State {
             }
             "+CPIN" => match value {
                 "READY" => self.sim(ms, Sim::Ready),
-                "SIM PIN" | "SIM PUK" | "SIM PIN2" | "SIM PUK2" | "PH-SIM PIN" => self.sim(ms, Sim::Locked),
+                "SIM PIN" | "SIM PUK" | "SIM PIN2" | "SIM PUK2" | "PH-SIM PIN" => {
+                    self.sim(ms, Sim::Locked)
+                }
                 "NOT INSERTED" | "NOT READY" | "SIM NOT INSERTED" => self.sim(ms, Sim::Absent),
                 _ => self.sim(ms, Sim::Unknown),
             },
             "+CME ERROR" => {
-                if self.pending.as_ref().is_some_and(|p| p.request == Request::Sim) {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.request == Request::Sim)
+                {
                     match value {
                         "10" | "SIM not inserted" => self.sim(ms, Sim::Absent),
-                        "11" | "12" | "SIM PIN required" | "SIM PUK required" => self.sim(ms, Sim::Locked),
+                        "11" | "12" | "SIM PIN required" | "SIM PUK required" => {
+                            self.sim(ms, Sim::Locked)
+                        }
                         _ => {}
                     }
                 }
@@ -445,11 +476,12 @@ impl State {
                     } else {
                         self.circuit = state;
                     }
-                    r.registration = if self.packet.registered() || self.circuit == Registration::Offline {
-                        self.packet
-                    } else {
-                        self.circuit
-                    };
+                    r.registration =
+                        if self.packet.registered() || self.circuit == Registration::Offline {
+                            self.packet
+                        } else {
+                            self.circuit
+                        };
                     if !r.registration.registered() {
                         r.dbm = None;
                         r.access = Access::Unknown;
@@ -468,7 +500,9 @@ impl State {
                 let Some((prefix, tech)) = value.rsplit_once(',') else {
                     return;
                 };
-                let Some((_, name)) = prefix.split_once(',').and_then(|(_, tail)| tail.split_once(','))
+                let Some((_, name)) = prefix
+                    .split_once(',')
+                    .and_then(|(_, tail)| tail.split_once(','))
                 else {
                     return;
                 };
@@ -492,7 +526,11 @@ impl State {
                 if !r.call.is_some_and(|c| c.phase == Phase::Incoming) {
                     return;
                 }
-                let number = value.split(',').next().and_then(quoted).and_then(Number::parse);
+                let number = value
+                    .split(',')
+                    .next()
+                    .and_then(quoted)
+                    .and_then(Number::parse);
                 self.call(ms, Phase::Incoming, true, number);
             }
             "+CLCC" => {
@@ -628,6 +666,39 @@ mod tests {
         m.input(36, b"OK\r");
         assert_eq!(m.devices().radio.unwrap().call, None);
         assert_eq!(m.devices().radio.unwrap().ended, Some(End::Local));
+    }
+
+    #[test]
+    fn tones_require_an_active_line_and_use_one_validated_character() {
+        for c in [';', '\r', 'd', '+', 'A', '１'] {
+            assert!(Tone::new(c).is_none());
+        }
+        let mut m = link();
+        let tone = Action::Tone(Tone::new('#').unwrap());
+        assert!(!m.submit(1, tone));
+        m.input(2, b"RING\r\n");
+        assert!(!m.submit(3, tone));
+        assert!(m.submit(4, Action::Answer));
+        assert_eq!(step(&mut m, 5, true), "ATA\r");
+        m.input(6, b"OK\r\n");
+        assert!(m.submit(7, tone));
+        assert_eq!(step(&mut m, 8, true), "AT+VTS=#\r");
+        m.input(9, b"OK\r\n");
+        assert_eq!(m.devices().radio.unwrap().call.unwrap().connected, Some(6));
+    }
+
+    #[test]
+    fn an_answer_for_a_departed_caller_cannot_answer_the_next_one() {
+        let mut m = link();
+        m.input(1, b"RING\r");
+        assert!(m.submit(1, Action::Answer));
+        m.input(1, b"NO CARRIER\rRING\r");
+        assert_ne!(step(&mut m, 2, true), "ATA\r");
+        assert!(!m.devices().radio.unwrap().busy);
+        assert_eq!(
+            m.devices().radio.unwrap().call.unwrap().phase,
+            Phase::Incoming
+        );
     }
 
     #[test]

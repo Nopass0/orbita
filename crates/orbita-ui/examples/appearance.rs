@@ -62,7 +62,9 @@ fn main() {
         desktop.frame_without_cursor(&input);
         let page = state.strip_prefix("phone-").unwrap_or(&state);
         match page {
-            "desktop" | "phone" => {}
+            "desktop" => {}
+            "phone" if state == "phone" => {}
+            "phone" | "dialer" => { desktop.open(AppKind::Phone, None); }
             "settings-monitors" => {desktop.open(AppKind::Settings,Some("display"));}
             "photo" | "photo-info" | "photo-zoom" | "photo-full" | "photo-rotate" => {
                 desktop.open(AppKind::Photos, Some("orbita:photos/tide.jpg"));

@@ -23,6 +23,7 @@ const LABELS: &[(&str, &str)] = &[
     ("app.files", "Files"),
     ("app.monitor", "Monitor"),
     ("app.packages", "Packages"),
+    ("app.phone", "Phone"),
     ("app.photos", "Photos"),
     ("app.settings", "Settings"),
     ("app.terminal", "Terminal"),

@@ -6,7 +6,9 @@ extern crate alloc;
 mod power;
 pub use power::{Battery, Direction, Source};
 mod cellular;
-pub use cellular::{Access, Action, Call, End, Number, Operator, Phase, Radio, Registration, Sim};
+pub use cellular::{
+    Access, Action, Call, End, Number, Operator, Phase, Radio, Registration, Sim, Tone,
+};
 
 /// Live device state, excluding any fabricated fallback values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

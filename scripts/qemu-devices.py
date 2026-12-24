@@ -95,7 +95,88 @@ def calls(phone):
         station.send(station.dial_in("5550100"))
     marker(phone, "call=Some(Incoming)", start)
     phone.settle()
-    phone.frame("incoming")
+    incoming = phone.frame("incoming", lambda f: colors(f, (97, 795, 389, 914), 0, 1) > 3200
+                           and colors(f, (97, 795, 389, 914), 1, 0) > 3200)
+    phone.tap(336, 851)
+    marker(phone, "call=Some(Active)", start)
+    phone.settle()
+    hangup = (193, 808, 287, 900)
+    answer = phone.frame("answer", lambda f: colors(f, hangup, 0, 1) > 3200
+                         and fraction(f, incoming, (90, 800, 393, 909)) > 0.28)
+    with station.lock:
+        assert station.phase == 0 and station.incoming and "ATA" in station.requested
+    phone.swipe(246, 1028, 244, 605)
+    phone.settle()
+    phone.frame("on-call-home", lambda f: fraction(f, answer, mobile["GRID"]) > 0.65
+                and colors(f, mobile["CLOCK"], 1, 0) > 570)
+    phone.tap(40, 25)
+    phone.settle()
+    phone.frame("resumed", lambda f: colors(f, hangup, 0, 1) > 3200
+                and fraction(f, answer, mobile["GRID"]) < 0.02)
+    phone.tap(100, 850)
+    phone.settle()
+    phone.frame("keypad", lambda f: fraction(f, answer, (66, 338, 410, 757)) > 0.25)
+    phone.tap(239, 494)
+    until = time.monotonic() + 12
+    while time.monotonic() < until:
+        with station.lock:
+            if "AT+VTS" in station.requested:
+                break
+        time.sleep(0.10)
+    else:
+        raise AssertionError("in-call keyboard failed")
+    phone.settle()
+    start = len(phone.log.read_text(errors="replace"))
+    phone.tap(240, 851)
+    marker(phone, "call=None", start)
+    phone.settle()
+    idle = phone.frame("dialer", lambda f: colors(f, hangup, 0, 1) < 80
+                       and fraction(f, answer, (66, 338, 410, 757)) > 0.25)
+    with station.lock:
+        assert station.phase is None and "AT+CHUP" in station.requested
+    phone.tap(164, 943)
+    phone.settle()
+    history = phone.frame("history", lambda f: fraction(f, idle, (66, 338, 410, 757)) > 0.25
+                          and contrast(f, (44, 132, 413, 206)) > 215)
+    phone.tap(175, 164)
+    phone.settle()
+    phone.frame("review", lambda f: fraction(f, idle, (55, 167, 416, 261), 30) > 0.044)
+    with station.lock:
+        assert station.phase is None and "ATD" not in station.requested
+    start = len(phone.log.read_text(errors="replace"))
+    phone.tap(241, 843)
+    for step in ("Dialing", "Alerting", "Active"):
+        marker(phone, f"call=Some({step})", start)
+    phone.settle()
+    phone.frame("outgoing", lambda f: colors(f, hangup, 0, 1) > 3200)
+    with station.lock:
+        assert station.phase == 0 and not station.incoming and station.peer == "5550100"
+    start = len(phone.log.read_text(errors="replace"))
+    phone.tap(239, 850)
+    marker(phone, "call=None", start)
+    phone.settle()
+    with station.lock:
+        station.send(station.dial_in("5550123"))
+    marker(phone, "call=Some(Incoming)", start)
+    phone.settle()
+    start = len(phone.log.read_text(errors="replace"))
+    with station.lock:
+        station.phase = station.peer = None
+        station.send(["NO CARRIER"])
+    marker(phone, "call=None", start)
+    phone.settle()
+    phone.tap(160, 943)
+    phone.settle()
+    phone.frame("missed", lambda f: fraction(f, history, (36, 132, 390, 379), 25) > 0.03
+                and colors(f, (29, 145, 300, 203), 0, 1) > 180)
+    if "5550100" in phone.log.read_text(errors="replace") or "5550123" in phone.log.read_text(errors="replace"):
+        raise AssertionError("private numbers in serial output")
+
+
+def colors(frame, bounds, first, second):
+    x0, y0, x1, y1 = bounds
+    return sum(frame[i + first] - frame[i + second] > 70
+               for y in range(y0, y1) for i in range(3 * (480 * y + x0), 3 * (480 * y + x1), 3))
 
 
 if __name__ == "__main__":

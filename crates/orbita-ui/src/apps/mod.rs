@@ -35,6 +35,8 @@ pub mod settings;
 pub mod terminal;
 pub mod video;
 pub mod photos;
+/// Cellular call control and the in-memory list of recent calls.
+pub mod phone;
 pub mod packages;
 
 /// Вид приложения.
@@ -64,12 +66,14 @@ pub enum AppKind {
     Photos,
     /// A live view supplied by a native process.
     Native,
+    /// Native dial pad and cellular call controls.
+    Phone,
 }
 
 impl AppKind {
     /// Все приложения для поиска и восстановления сессии.
-    pub const ALL: [AppKind; 11] =
-        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Browser, AppKind::Video, AppKind::Packages, AppKind::Photos];
+    pub const ALL: [AppKind; 12] =
+        [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Browser, AppKind::Video, AppKind::Packages, AppKind::Photos, AppKind::Phone];
 
     /// Постоянные кнопки дока в их обычном порядке.
     pub const DOCK: [AppKind; 8] =
@@ -92,6 +96,7 @@ impl AppKind {
             AppKind::Browser => "Браузер",
             AppKind::Video => "Видео",
             AppKind::Photos => "Фото",
+            AppKind::Phone => "Телефон",
             AppKind::Packages => "Приложения",
             AppKind::Native => "Приложение",
         }
@@ -112,6 +117,7 @@ impl AppKind {
             Self::Browser => "Browser",
             Self::Video => "Video",
             Self::Photos => "Photos",
+            Self::Phone => "Phone",
             Self::Packages => "Packages",
             Self::Native => "Application",
         }
@@ -130,6 +136,7 @@ impl AppKind {
             AppKind::Browser => Icon::IGlobe,
             AppKind::Video => Icon::IDisplay,
             AppKind::Photos => Icon::IImage,
+            AppKind::Phone => Icon::IPhone,
             AppKind::Packages => Icon::IArchive,
             AppKind::Native => Icon::IOrbit,
         }
@@ -148,6 +155,7 @@ impl AppKind {
             AppKind::Browser => "browser",
             AppKind::Video => "video",
             AppKind::Photos => "photos",
+            AppKind::Phone => "phone",
             AppKind::Packages => "packages",
             AppKind::Native => "native",
         }
@@ -190,6 +198,7 @@ impl AppKind {
             AppKind::Browser => (900., 620.),
             AppKind::Video => (800., 496.),
             AppKind::Photos => (892., 604.),
+            AppKind::Phone => (396., 710.),
             AppKind::Packages => (640., 536.),
             AppKind::Native => (360.0, 420.0),
         }
@@ -241,6 +250,8 @@ pub enum Request {
     Center(Option<bool>),
     /// Queue a typed mobile control action from Settings or Phone.
     Mobile(orbita_mobile::Action),
+    /// Explicitly forget recent calls on this device.
+    ClearRecents,
     /// Query or control attached power and cellular devices in the terminal.
     Devices(Option<u64>, String),
     /// Set one application icon using an explicit local file.
@@ -339,6 +350,8 @@ pub enum App {
     Video(video::VideoApp),
     /// Local still image collection.
     Photos(photos::Photos),
+    /// Dial pad and current call.
+    Phone(phone::PhoneApp),
     /// Package catalog and local installation review.
     Packages(packages::Packages),
     /// An external application window.
@@ -361,6 +374,7 @@ impl App {
             AppKind::Packages => App::Packages(packages::Packages::new(arg, sys)),
             AppKind::Video => App::Video(video::VideoApp::new(arg, sys)),
             AppKind::Photos => App::Photos(photos::Photos::new(arg, sys)),
+            AppKind::Phone => App::Phone(phone::PhoneApp::new(arg)),
             AppKind::Browser => App::Browser(browser::BrowserApp::new(arg, sys)),
             AppKind::Native => App::Native(native::NativeView::default()),
         }
@@ -379,6 +393,7 @@ impl App {
             App::Browser(_) => AppKind::Browser,
             App::Video(_) => AppKind::Video,
             App::Photos(_) => AppKind::Photos,
+            App::Phone(_) => AppKind::Phone,
             App::Packages(_) => AppKind::Packages,
             App::Native(_) => AppKind::Native,
         }
@@ -425,6 +440,7 @@ impl App {
             App::Browser(_) => Some((ui.views.browser.surface.color(ui.theme), 0., 1.)),
             App::Video(_) => Some((ui.views.video.surface.color(ui.theme),0.,1.)),
             App::Photos(_) => Some((ui.views.photos.surface.color(ui.theme), 0., 1.)),
+            App::Phone(_) => Some((ui.views.phone.surface.color(ui.theme), 0., 1.)),
             App::Terminal(_) => Some((ui.views.terminal.surface.color(ui.theme),0.,1.)),
             _ => None,
         }
@@ -480,6 +496,7 @@ impl App {
             App::Browser(a) => a.ui(cx, body),
             App::Video(a) => a.ui(cx, body),
             App::Photos(p) => p.ui(cx, body),
+            App::Phone(p) => p.ui(cx, body),
             App::Packages(a) => a.ui(cx, body),
             App::Native(a) => a.draw(cx, body),
         }

@@ -1,0 +1,29 @@
+:root {
+  --surface-dark: #101114;
+  --surface-light: #FFFFFF;
+  --key-dark: #282A2F;
+  --key-light: #EDEEF2;
+  --accept-dark: #18BA59;
+  --accept-light: #10B653;
+  --decline-dark: #FD4748;
+  --decline-light: #ED3736;
+  --tab-dark: #303134;
+  --tab-light: #FFFFFF;
+  --key-size: 94px;
+  --key-radius: 50%;
+  --number-size: 43px;
+  --digit-size: 40px;
+  --letter-size: 12px;
+  --row-gap: 14px;
+  --column-gap: 27px;
+  --letters: on;
+  --tabs-position: bottom;
+  --tabs-width: 294px;
+  --tabs-height: 54px;
+  --tabs-radius: 30px;
+  --icon-size: 24px;
+  --call-button: 83px;
+  --avatar-size: 128px;
+  --history-height: 76px;
+  --inset: 18px;
+}

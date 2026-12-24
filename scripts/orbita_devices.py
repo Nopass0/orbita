@@ -100,6 +100,8 @@ class Modem:
             return [status, "OK"]
         if cmd in ("AT+CFUN=4", "AT+CFUN=1") and self.phase is None:
             self.airplane = cmd.endswith("4")
+        elif self.phase == 0 and cmd.startswith("AT+VTS=") and len(cmd) == 8 and cmd[7] in "0123456789*#":
+            return ["OK"]
         elif cmd == "ATA" and self.phase == 4:
             self.phase = 0
         elif cmd in ("ATH", "AT+CHUP") and self.phase is not None:
@@ -129,7 +131,7 @@ class Modem:
                     with self.lock:
                         # Record only command families, never numbers.
                         if len(self.requested) < 32:
-                            self.requested.add("ATD" if key.startswith("ATD") else key[:24])
+                            self.requested.add("ATD" if key.startswith("ATD") else "AT+VTS" if key.startswith("AT+VTS=") else key[:24])
                         self.send(self.response(key))
                     command.clear()
             elif len(command) <= 96:

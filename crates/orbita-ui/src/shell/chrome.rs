@@ -703,7 +703,7 @@ impl LaunchEntry {
     }
 }
 
-pub(super) const LAUNCH: [LaunchEntry; 18] = [
+pub(super) const LAUNCH: [LaunchEntry; 19] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal },
@@ -722,6 +722,7 @@ pub(super) const LAUNCH: [LaunchEntry; 18] = [
     LaunchEntry { title: "Рабочий стол", kind: AppKind::Settings, arg: Some("desktop"), glyph: Icon::IGrid },
     LaunchEntry { title: "Звук", kind: AppKind::Settings, arg: Some("sound"), glyph: Icon::IVolume },
     LaunchEntry { title: "Защита", kind: AppKind::Settings, arg: Some("security"), glyph: Icon::ILock },
+    LaunchEntry { title: "Телефон", kind: AppKind::Phone, arg: None, glyph: Icon::IPhone },
 ];
 
 pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect) {
