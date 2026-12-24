@@ -314,8 +314,8 @@ pub const VIDEO_PHONE: [&str; 5] = [
 ];
 
 /// Allowed actions for video-menu in the native player.
-pub const VIDEO_MENU: [&str; 12] = [
-    "folder", "save", "captions", "loop", "fit", "speed", "info", "previous", "next", "mute", "style", "library",
+pub const VIDEO_MENU: [&str; 13] = [
+    "folder", "save", "captions", "loop", "fit", "speed", "info", "previous", "next", "mute", "style", "library", "ambient",
 ];
 
 /// Optional actions for audio windows. Queue controls are only visible
@@ -324,6 +324,9 @@ pub const VIDEO_AUDIO: [&str; 5] = ["library", "speed", "loop", "queue", "menu"]
 
 /// Suspend or cancel a local file import. Required in a custom loading row.
 pub const VIDEO_OPENING: [&str; 2] = ["pause", "cancel"];
+
+/// Mobile queue heading. File changes remain separate from queue edits.
+pub const VIDEO_QUEUE_SHEET: [&str; 3] = ["play", "edit", "close"];
 
 /// Menu actions specific to standalone recordings.
 pub const VIDEO_AUDIO_MENU: [&str; 11] = [
@@ -356,8 +359,9 @@ pub const BROWSER_LIBRARY: [&str; 4] = [
 ];
 
 /// Optional rows in the browser preferences panel.
-pub const BROWSER_PREFERENCES: [&str; 8] = [
+pub const BROWSER_PREFERENCES: [&str; 10] = [
     "engine", "zoom", "styles", "history", "links", "scripts", "media", "external",
+    "region", "hints",
 ];
 
 /// Inline media controls. These commands act on an already decoded source
@@ -549,6 +553,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "video-audio-menu" => &VIDEO_AUDIO_MENU,
         "video-queue" => &VIDEO_TRANSPORT,
         "video-opening" => &VIDEO_OPENING,
+        "video-queue-sheet" => &VIDEO_QUEUE_SHEET,
         "browser-tools" => &BROWSER_TOOLS,
         "browser-phone" => &BROWSER_PHONE,
         "browser-menu" => &BROWSER_MENU,

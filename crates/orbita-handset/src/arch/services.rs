@@ -108,6 +108,18 @@ impl SystemPort for Services {
             .and_then(Link::iface)
             .is_some_and(|i| i.up)
     }
+    fn http_browser(
+        &mut self,
+        url: &str,
+        client: orbita_ui::system::HttpClient,
+        request: orbita_ui::system::HttpRequest<'_>,
+    ) -> Result<u64, String> {
+        self.online()?
+            .stack
+            .fetch_browser(url, client, request, None)
+            .map_err(String::from)
+    }
+
     fn http_start(&mut self, url: &str) -> Result<u64, String> {
         self.online()?
             .stack
@@ -184,6 +196,9 @@ impl SystemPort for Services {
     }
     fn file_snapshot(&self, path: &str) -> Option<orbita_ui::system::FileSnapshot> {
         self.local.file_snapshot(path)
+    }
+    fn share_snapshot(&self, path: &str) -> Option<orbita_ui::system::FileSnapshot> {
+        self.local.share_snapshot(path)
     }
     fn copy_file_chunk(
         &self,

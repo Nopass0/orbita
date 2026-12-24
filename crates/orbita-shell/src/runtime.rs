@@ -421,7 +421,7 @@ impl ShellRuntime {
             "module" if args.first().is_some_and(|verb| verb == "eval") => {
                 extensions::evaluate(fs, &args[1..])
             }
-            "ui" | "module" | "developer" | "center" | "icons" | "glass" | "sensors" => {
+            "ui" | "module" | "developer" | "center" | "icon" | "icons" | "glass" | "sensors" => {
                 actions::command(env, name.word.as_str(), &args)
             }
             "whoami" | "id" | "lock" | "su" | "passwd" | "account" => {
@@ -1163,7 +1163,7 @@ fn command_path_dispatch(
 pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "id", "whoami", "lock", "su", "passwd", "account", "android", "java", "compat",
-        "ui", "icons", "glass", "center", "developer", "sensors", "module",
+        "ui", "icon", "icons", "glass", "center", "developer", "sensors", "module",
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "apps",
         "services", "svcrun", "events", "desktop", "launch", "toolchains", "netcfg", "ping", "server", "fetch",

@@ -62,6 +62,7 @@ pub(super) fn schedule<T: Send + 'static, S: Send + 'static>(
     use core::sync::atomic::{AtomicU16, Ordering};
     static REPORTED: AtomicU16 = AtomicU16::new(0);
     let mask = match kind {
+        "module" => 512,
         "java review" => 256,
         "compat" => 128,
         "java" => 64,

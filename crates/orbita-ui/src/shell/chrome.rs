@@ -147,15 +147,26 @@ pub fn desktop_icons(d: &mut Desktop) {
         let sel = d.icons[i].selected;
         let h = d.ui.hover_t(rid, resp.hovered);
         let s = d.ui.anim(id2(rid, 1), if sel { 1.0 } else { 0.0 }, motion::FAST, Ease::Soft);
-        if s > 0.01 {
-            // `.ob-dicon.is-selected`: тонированное стекло, акцентная рамка.
-            d.ui.p.shadow(r, radius::XL, Shadow::new(0.0, 8.0, 24.0, -8.0, Color::hex(0x00000066).fade(s)));
-            d.ui.p.backdrop(r, radius::XL, blur::MD * d.ui.look.blur, 1.4);
-            d.ui.p.rect_ex(r, Radii::all(radius::XL), Paint::Solid(t.glass_fill_accent.fade(s)), 1.5, t.accent_line.fade(s));
-        } else if h > 0.01 {
-            d.ui.p.rect(r, radius::XL, Paint::Solid(t.glass_fill_strong.percent(0.7).fade(h)));
+        // Use the same thin refracting rim as the dock. Keep the layout,
+        // the marquee and the double-click target anchored to the cell.
+        let k = s + h * (1. - s) * 0.44;
+        if k > 0.01 {
+            let corner = radius::XL;
+            let card = r.inset((1. - k) * 1.8);
+            if s > 0.01 {
+                d.ui.p.shadow(card, corner, Shadow::new(0., 6., 18., -7., Color::hex(0x00081c4a).fade(s)));
+            }
+            let depth = d.ui.app_icons.depth * k;
+            let fill = t.glass_fill_strong.mix(t.glass_fill_accent, s).fade(k);
+            let light = Color::WHITE.with_alpha(fill.a);
+            d.ui.p.lens(card, corner, [fill.mix(light, 0.15 * depth), fill], depth);
+            if s > 0.01 {
+                d.ui.p.rect_ex(card, Radii::all(corner), Paint::Solid(Color::TRANSPARENT), 1., t.accent_line.fade(s));
+            }
         }
-        let icon_r = Rect::new(r.center().x-size*0.5, r.y + 10.0, size, size);
+        let original = Rect::new(r.center().x-size*0.5, r.y + 10.0, size, size);
+        let raised = original.inset(-0.022 * size * h);
+        let icon_r = crate::apps::icon_pack::pressed(&mut d.ui, rid, raised, resp.down);
         if let Some(photo) = d.desktop_files.previews.get(i) {
             d.ui.p.bitmap_card(icon_r,10.,t.surface_sunken,||Some(photo.clone()));
         } else {
@@ -164,12 +175,15 @@ pub fn desktop_icons(d: &mut Desktop) {
         }
         let name = d.ui.p.ellipsize(&text::LABEL_13, &d.icons[i].name, width-4.);
         let nw = math::min(d.ui.p.measure(&text::LABEL_13, &name) + 14.0, width+6.);
-        let nr = Rect::new(r.center().x - nw * 0.5, icon_r.bottom() + 4.0, nw, 20.0);
-        if s > 0.5 {
-            d.ui.p.rect(nr, 6., Paint::Solid(t.accent));
-            d.ui.p.text_in(nr, &text::LABEL_13, &name, t.on_accent, 0.5);
-        } else {
+        let nr = Rect::new(r.center().x - nw * 0.5, original.bottom() + 4.0, nw, 20.0);
+        if s < 0.999 {
+            d.ui.p.push_opacity(1. - s);
             wallpaper_label(&mut d.ui, nr, &text::LABEL_13, &name);
+            d.ui.p.pop_opacity();
+        }
+        if s > 0.001 {
+            d.ui.p.rect(nr, 6., Paint::Solid(t.accent.fade(s)));
+            d.ui.p.text_in(nr, &text::LABEL_13, &name, t.on_accent.fade(s), 0.5);
         }
         y += height+style.desktop_gap-2.;
     }

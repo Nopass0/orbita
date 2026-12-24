@@ -19,7 +19,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 /// A bounded request body with a validated HTTP Content-Type.
-pub use orbita_web::{ByteRange as HttpRange, Post as HttpPost};
+pub use orbita_web::{BrowserClient as HttpClient, BrowserRequest as HttpRequest, ByteRange as HttpRange, Post as HttpPost};
 
 /// Content identifier and immutable 96×60 BGRA image shared by preview clients.
 pub type Thumbnail = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
@@ -309,6 +309,18 @@ pub trait SystemPort {
     fn ethernet(&self) -> Option<EthernetInfo> { None }
     /// Low-cost link indicator. No address formatting on each status update.
     fn wired_link(&self) -> bool { self.ethernet().is_some_and(|i| i.up) }
+    /// Start a browser request with native device and language preferences.
+    /// Ports without metadata support retain the original transport checks.
+    fn http_browser(&mut self, url: &str, _client: HttpClient, request: HttpRequest<'_>) -> Result<u64, String> {
+        match request {
+            HttpRequest::Navigate => self.http_start(url),
+            HttpRequest::Resource(page) => self.http_resource(url, page),
+            HttpRequest::Asset(page, group) => self.http_asset(url, page, group),
+            HttpRequest::Post(page, body) => self.http_post(url, page, body),
+            HttpRequest::Range(page, range, anonymous) => self.http_range(url, page, range, anonymous),
+            HttpRequest::Anonymous(page) => self.http_anonymous(url, page),
+        }
+    }
     /// Queue one GET without blocking the frame loop.
     fn http_start(&mut self, _url: &str) -> Result<u64, String> {
         Err(String::from("HTTP unavailable"))
@@ -462,6 +474,9 @@ pub trait SystemPort {
     /// A port implementing bounded reads checks this identity before
     /// every copy. Simpler ports keep the legacy whole-file fallback.
     fn file_snapshot(&self, _path: &str) -> Option<FileSnapshot> { None }
+    /// Identity for a user-approved transfer. Reject links at every component,
+    /// hard links and non-canonical paths. Never fall back to raw file reads.
+    fn share_snapshot(&self, _path: &str) -> Option<FileSnapshot> { None }
     /// Append at most maximum bytes from the original file at dest.len().
     /// A replaced file must return false without appending any data.
     fn copy_file_chunk(&self, _path: &str, _snapshot: FileSnapshot,
@@ -791,6 +806,9 @@ mod shell_port {
         }
         fn file_snapshot(&self, path: &str) -> Option<FileSnapshot> {
             FileSnapshot::select(&self.fs, path)
+        }
+        fn share_snapshot(&self, path: &str) -> Option<FileSnapshot> {
+            FileSnapshot::share(&self.fs, path)
         }
         fn copy_file_chunk(&self, path: &str, snapshot: FileSnapshot,
             dest: &mut Vec<u8>, maximum: usize) -> bool {

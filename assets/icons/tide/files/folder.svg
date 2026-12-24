@@ -1,5 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <path d="M7 35q0-13 13-13h24q7 0 11 5l7 6h46q13 0 13 13v45H7Z" fill="#70C6FF" data-night="#71D2FF"/>
-  <rect x="14" y="40" width="100" height="40" rx="6" fill="#DCF1FF" data-night="#D8F2FF"/>
-  <path d="M7 55q0-7 8-7h98q8 0 8 7v40q0 13-13 13H20Q7 108 7 95Z" fill="#1685F7" data-night="#238EFE"/>
+  <defs>
+    <linearGradient id="tab" x1="0" x2="0.22" y1="0" y2="1">
+      <stop offset="0.0" stop-color="#4AAAF7" data-night="#8DE4FF" />
+      <stop offset="0.5" stop-color="#1675DA" data-night="#2F9DF1" />
+      <stop offset="1.0" stop-color="#2877C2" data-night="#0960BE" />
+    </linearGradient>
+    <linearGradient id="page" x1="0" x2="0.22" y1="0" y2="1">
+      <stop offset="0.0" stop-color="#FEFFFF" data-night="#F9FEFF" />
+      <stop offset="1.0" stop-color="#B3D9FF" data-night="#8BC1F5" />
+    </linearGradient>
+    <linearGradient id="front" x1="0" x2="0.22" y1="0" y2="1">
+      <stop offset="0.0" stop-color="#B3E9FF" data-night="#85DCFF" />
+      <stop offset="0.5" stop-color="#58BEFE" data-night="#31ACFC" />
+      <stop offset="1.0" stop-color="#2091FB" data-night="#0B6EE6" />
+    </linearGradient>
+    <linearGradient id="rim" x1="0" x2="0.22" y1="0" y2="1">
+      <stop offset="0.0" stop-color="#F5FEFF" data-night="#D8F7FF" />
+      <stop offset="0.5" stop-color="#8DCFFF" data-night="#7ECEFF" />
+      <stop offset="1.0" stop-color="#1F74D8" data-night="#075AB5" />
+    </linearGradient>
+  </defs>
+  <path fill="#093872" opacity=".18" d="M7 78h114v20q0 14-14 14H21Q7 112 7 98Z"/>
+  <path fill="url(#tab)" d="M6 34Q6 20 20 20h22c7 0 8 1 13 6l5 5q3 3 9 3h39q14 0 14 14v47q0 14-14 14H20Q6 109 6 95Z"/>
+  <path d="M8 37Q8 22 21 22h20q8 0 12 5l6 6q3 3 9 3h40q12 0 12 12" fill="none" stroke="#E3FBFF" stroke-width="2" opacity=".48"/>
+  <rect x="14" y="37.5" width="100" height="55" rx="8" fill="url(#page)"/>
+  <rect x="11" y="42" width="106" height="55" rx="8" fill="#F9FEFF" data-night="#D2EDFF"/>
+  <path fill="#28669D" opacity=".28" d="M6 49q5-4 14-4h88q10 0 14 4v36H6Z"/>
+  <path fill="url(#front)" stroke="url(#rim)" stroke-width="2" d="M5 59q-.5-12 12-12h94q12.5 0 12 12l-2.5 37q-.7 13-14 13h-85q-13.3 0-14-13Z"/>
+  <path fill="none" stroke="#F3FCFF" stroke-linecap="round" stroke-width="1.8" opacity=".54" d="M7 66l-.4-7Q6 48.5 18 48.5h92q12 0 11.4 10.5"/>
+  <path fill="none" stroke="#F5FCFF" stroke-width="1.5" opacity=".33" d="M13 103q3 4.5 11 4.5h82q10 0 12-7"/>
 </svg>

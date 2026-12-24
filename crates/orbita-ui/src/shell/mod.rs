@@ -625,7 +625,11 @@ impl Desktop {
     fn open_window(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let app = App::new(kind, arg, self.sys.as_mut());
+        let app = if kind == AppKind::Browser {
+            App::Browser(crate::apps::browser::BrowserApp::launch(arg, self.sys.as_mut(), &self.settings, self.phone.is_some()))
+        } else {
+            App::new(kind, arg, self.sys.as_mut())
+        };
         let (w, h) = kind.default_size();
         let screen = if self.ui.screen().w > 0.0 { self.ui.primary_screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
         let n = self.windows.len() as f32;
@@ -1069,7 +1073,7 @@ impl Desktop {
                 Request::PlayRecording(viewer, path) => self.play_recording(viewer, &path),
                 Request::Open(AppKind::Video, Some(path)) => {
                     let order = self.focused
-                        .map(|w| self.recording_order(w, &path))
+                        .map(|w| self.library_queue(w, &path))
                         .unwrap_or_default();
                     let target = self.open(AppKind::Video, Some(&path));
                     self.attach_queue(target, &path, order);
@@ -1115,19 +1119,8 @@ impl Desktop {
                         if let App::Browser(b)=&mut w.app {b.sync_profile(self.sys.as_mut(),forgotten);}
                     }
                 }
-                Request::Icon(kind, path) => {
-                    match self.ui.app_icons.install(self.sys.as_mut(), kind, &path) {
-                        Ok(()) => {
-                            let l=self.settings.language;
-                            let message=if path=="default" {l.text("Значок сброшен","Icon restored")} else {
-                                self.settings.look.icon_style=2;
-                                l.text("Значок установлен","Icon installed")
-                            };
-                            self.notify(Notice::new(message, kind.title_in(l), Status::Success));
-                        }
-                        Err(error) => self.notify(Notice::new("Значки", &error, Status::Danger)),
-                    }
-                }
+                Request::Icon(app, path) => self.assign_icon(app.into(), &path),
+                Request::FileIcon(kind, path) => self.assign_icon(crate::apps::icon_pack::Target::File(kind), &path),
                 Request::Locale(args) => self.apply_locale_command(&args),
                 Request::Layout(args) => self.apply_layout_command(&args),
                 Request::Wallpaper(path) => {
@@ -1277,6 +1270,24 @@ impl Desktop {
         self.stats.instances = f.instances.len();
         self.stats.batches = f.batches.iter().filter(|b| b.capture != 0).count();
         self.ui.p.frame()
+    }
+
+    fn assign_icon(&mut self, target: crate::apps::icon_pack::Target, path: &str) {
+        let l = self.settings.language;
+        match self.ui.app_icons.install(self.sys.as_mut(), target, path) {
+            Ok(()) => {
+                let message = if path == "default" {
+                    l.text("Значок сброшен", "Icon restored")
+                } else {
+                    if matches!(target, crate::apps::icon_pack::Target::App(_)) {
+                        self.settings.look.icon_style = 2;
+                    }
+                    l.text("Значок установлен", "Icon installed")
+                };
+                self.notify(Notice::new(message, target.title(l), Status::Success));
+            }
+            Err(error) => self.notify(Notice::new(l.text("Значки", "Icons"), &error, Status::Danger)),
+        }
     }
 
     fn apply_layout_command(&mut self, args: &str) {

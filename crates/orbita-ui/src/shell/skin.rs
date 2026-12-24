@@ -89,6 +89,7 @@ pub(super) struct Style {
     pub customize_radius: f32,
     pub customize_opacity: f32,
     pub customize_duration: f32,
+    pub search_duration: f32,
     pub launch_duration: f32,
     pub return_duration: f32,
     pub wall_duration: f32,
@@ -217,6 +218,7 @@ impl Style {
             customize_radius: 42.,
             customize_opacity: 0.64,
             customize_duration: 0.32,
+            search_duration: 0.32,
             launch_duration: 0.42,
             return_duration: 0.32,
             wall_duration: 0.32,
@@ -355,6 +357,10 @@ impl Style {
                 "--phone-dock-opacity" => { out.phone_dock_opacity = Some(pc(8, 100)?); optional += 1; }
                 "--phone-customize-radius" => { out.customize_radius = px(0, 62)?; optional += 1; }
                 "--phone-customize-opacity" => { out.customize_opacity = pc(40, 100)?; optional += 1; }
+                "--phone-search-duration" => {
+                    out.search_duration = f32::from(number(raw, "ms", 0, 650).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
                 "--phone-launch-duration" => {
                     out.launch_duration = f32::from(number(raw, "ms", 0, 750).ok_or_else(error)?) / 1000.;
                     optional += 1;
@@ -903,6 +909,16 @@ mod tests {
         for invalid in ["-1ms", "751ms", "1s", "100%"] {
             assert!(Style::parse(&CSS.replace("410ms", invalid)).is_err());
         }
+    }
+
+    #[test]
+    fn search_morph_respects_speed_limits_and_existing_layouts() {
+        let line = "  --phone-search-duration: 340ms;";
+        assert!(CSS.contains(line));
+        assert_eq!(Style::parse(CSS).unwrap().search_duration, 0.34);
+        assert_eq!(Style::parse(&CSS.replace(line,"")).unwrap().search_duration, 0.32);
+        assert_eq!(Style::parse(&CSS.replace("search-duration: 340ms", "search-duration: 0ms")).unwrap().search_duration, 0.);
+        assert!(Style::parse(&CSS.replace("search-duration: 340ms", "search-duration: 651ms")).is_err());
     }
 
     #[test]

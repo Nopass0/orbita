@@ -6,6 +6,7 @@
 use alloc::{vec, vec::Vec};
 use miniz_oxide::inflate::{core::{DecompressorOxide, decompress, inflate_flags}, TINFLStatus};
 
+mod palette;
 mod spans;
 pub mod photos;
 pub mod svg;
@@ -81,6 +82,7 @@ impl BitmapWallpaper {
 
     fn decode(png: &[u8], allow_alpha: bool, sprite: bool) -> Result<Self, PngError> {
         let mut channels = 3;
+        let mut indexed = None;
         if png.len() > MAX_PNG_BYTES {
             return Err(PngError::Limit);
         }
@@ -118,6 +120,10 @@ impl BitmapWallpaper {
                         return Err(PngError::Limit);
                     }
                     if allow_alpha && body[8..] == [8, 6, 0, 0, 0] { channels = 4; }
+                    else if sprite && body[9..] == [3, 0, 0, 0] {
+                        indexed = Some(palette::Palette::new(body[8], width, height)?);
+                        channels = 1;
+                    }
                     else if body[8..] != [8, 2, 0, 0, 0] {
                         return Err(PngError::Unsupported);
                     }
@@ -137,6 +143,12 @@ impl BitmapWallpaper {
                     end = true;
                     break;
                 }
+                b"PLTE" if !idat_seen && indexed.is_some() => {
+                    indexed.as_mut().ok_or(PngError::Format)?.colors(body)?;
+                }
+                b"tRNS" if !idat_seen && indexed.is_some() => {
+                    indexed.as_mut().ok_or(PngError::Format)?.transparency(body)?;
+                }
                 b"PLTE" if !idat_seen && !body.is_empty() && body.len() <= 768 && body.len() % 3 == 0 => {}
                 b"tRNS" | b"acTL" | b"fcTL" | b"fdAT" => return Err(PngError::Unsupported),
                 _ if kind[0] & 32 != 0 && kind.iter().all(u8::is_ascii_alphabetic) => {}
@@ -147,7 +159,7 @@ impl BitmapWallpaper {
             return Err(PngError::Format);
         }
         let (width, height) = dims.ok_or(PngError::Format)?;
-        let stride = 1 + width * channels;
+        let stride = 1 + indexed.as_ref().map_or(width * channels, |p| p.stride(width));
         let mut scanlines = vec![0; stride * height];
         let mut state = alloc::boxed::Box::<DecompressorOxide>::default();
         let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
@@ -176,6 +188,10 @@ impl BitmapWallpaper {
                     3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
                     _ => paeth(left, up, corner),
                 });
+            }
+            if let Some(palette) = &indexed {
+                palette.unpack(row, width, &mut pixels)?;
+                continue;
             }
             pixels.extend(row.chunks_exact(channels).map(|rgb| {
                 if channels == 4 {

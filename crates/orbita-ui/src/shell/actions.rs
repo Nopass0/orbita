@@ -11,6 +11,26 @@ impl Desktop {
             let rest = args.join(" ");
             match name.as_str() {
                 "android" => self.android_action(&args),
+                "icon" => {
+                    // Resolve the target with the same allowlists as Settings.
+                    // No arguments are interpreted as shell code here.
+                    let request = match args.as_slice() {
+                        [key, path] if key == "add" => Some(Request::InstallIcon(path.clone())),
+                        [scope, key, name] if scope == "tag" => Some(Request::TagIcon(key.clone(), name.clone())),
+                        [scope, key, path] if scope == "file" => crate::apps::FileKind::from_key(key)
+                            .map(|kind| Request::FileIcon(kind, path.clone())),
+                        [key, path] => AppKind::from_key(key).map(|app| Request::Icon(app, path.clone())),
+                        _ => None,
+                    };
+                    if let Some(request) = request {
+                        self.requests.push(request);
+                    } else {
+                        let l = self.settings.language;
+                        self.notify(Notice::new(l.text("Значки", "Icons"),
+                            l.text("Неизвестный тип или приложение", "Unknown file type or app"),
+                            Status::Warning));
+                    }
+                }
                 "module" => self.module_command(None, &rest),
                 "compat" => {
                     if let [path] = &args[..] && orbita_compat::user_path(path) {
@@ -280,4 +300,29 @@ fn script_changes_appearance_and_enters_developer_mode_without_opening_usb() {
     assert!(desk.ui.developer.enabled && !desk.ui.developer.session);
     assert_ne!(desk.sys.exec("ui developer usb on").status, 0);
     assert!(desk.sys.ui_action().is_none());
+}
+
+#[cfg(all(test, feature = "system"))]
+#[test]
+fn icon_script_keeps_quoted_names_and_does_not_cross_application_or_type_targets() {
+    use crate::apps::{FileKind, icon_pack::Target};
+    let mut desk = Desktop::new(crate::system::DemoSystem::boxed());
+    let path = "/home/user/Cold water.png";
+    desk.sys.write_file(path, include_bytes!("../../../../assets/icons/tide/files/ui/image.png")).unwrap();
+    let initial_style = desk.settings.look.icon_style;
+    let result = desk.sys.exec(
+        "icon add '/home/user/Cold water.png' && ui icon file folder '@Cold water'"
+    );
+    assert_eq!(result.status, 0, "{:?}", result.lines);
+    let input = crate::FrameInput { width: 1280, height: 800, time: 1., scale: 1., ..Default::default() };
+    desk.frame_without_cursor(&input);
+    let folder = Target::File(FileKind::Folder);
+    assert_eq!(desk.ui.app_icons.installed(folder), Some("Cold water"));
+    assert_eq!(desk.ui.app_icons.installed(AppKind::Files), None);
+    assert_eq!(desk.settings.look.icon_style, initial_style);
+    assert_ne!(desk.sys.exec("icon file ../folder default").status, 0);
+    assert_ne!(desk.sys.exec("icon file folder @Cold water").status, 0);
+    assert_eq!(desk.sys.exec("icon file folder default").status, 0);
+    desk.frame_without_cursor(&crate::FrameInput {time: 2., ..input});
+    assert_eq!(desk.ui.app_icons.installed(folder), None);
 }

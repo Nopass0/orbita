@@ -18,6 +18,7 @@ mod home;
 
 mod layers;
 mod media;
+mod gradient;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -1936,7 +1937,7 @@ fn draw_rect_core(inst: &Instance, core: Rect, target: &mut (impl Destination + 
         } else {
             blend_solid_rows(src, core, target, stride);
         }
-    } else {
+    } else if !gradient::fill(inst, core, target, stride) {
         for y in y0..y1 {
             let py = y as f32 + 0.5;
             for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {

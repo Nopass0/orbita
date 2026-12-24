@@ -1334,6 +1334,12 @@ impl Ui {
         self.field_content(id,r,edit,placeholder,None,false,None)
     }
 
+    /// Inline search with the same caret, selection and clear target as
+    /// a framed field. The calling surface supplies the dynamic glass.
+    pub(crate) fn inline_search(&mut self, id: Id, r: Rect, edit: &mut TextEdit, placeholder: &str) -> Resp {
+        self.field_content(id, r, edit, placeholder, Some(Icon::ISearch), false, None)
+    }
+
     fn field_content(&mut self, id: Id, r: Rect, edit:&mut TextEdit, placeholder:&str, icon:Option<Icon>, framed:bool,
         filter:Option<&mut filtered_field::Filter<'_>>) -> Resp {
         let search = icon == Some(Icon::ISearch);
@@ -1695,6 +1701,11 @@ impl Ui {
         if !touching && glide { self.anims.mark_active(); }
         if touching || glide { self.touch_scroll=Some(s); }
         true
+    }
+
+    /// An old offset cannot be interpolated into unrelated search results.
+    pub(crate) fn reset_scroll(&mut self, id: Id) {
+        self.anims.remove(id2(id, 0x5c));
     }
 
     /// Вертикальная прокрутка: обрабатывает колесо над `viewport` и

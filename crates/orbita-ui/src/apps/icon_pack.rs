@@ -13,11 +13,12 @@ use alloc::{format, string::String, sync::Arc, vec::Vec};
 mod colors;
 pub(crate) mod documents;
 pub(crate) mod library;
+pub(crate) use library::Target;
 const MAX_BYTES: usize = 256 * 1024;
 pub(crate) type Tile = (usize, Arc<BitmapWallpaper>);
 #[derive(Default)]
 pub(crate) struct Icons {
-    overrides: Vec<(AppKind, Tile)>,
+    overrides: Vec<(Target, Tile)>,
     stock: Vec<Option<Tile>>,
     dark: Vec<Option<Tile>>,
     etched: Vec<Option<Tile>>,
@@ -171,7 +172,7 @@ fn veil(average: f32, depth: f32, night: f32) -> [f32; 2] {
 /// application icon is decoded and the home screen keeps its live state.
 pub(crate) fn sample(ui: &mut Ui, mode: u8, r: Rect) -> bool {
     if mode == 2 {
-        let Some((_, tile)) = ui.app_icons.overrides.first() else { return false; };
+        let Some((_, tile)) = ui.app_icons.overrides.iter().find(|(key, _)| matches!(key, Target::App(_))) else { return false; };
         custom(ui, r, tile.clone());
         return true;
     }
@@ -310,10 +311,6 @@ pub(crate) fn accent(ui: &mut Ui, r: Rect, icon: Icon) {
     ui.icon_w(icon, r.inset(r.w * 0.225), ink, 1.12);
 }
 
-fn destination(app: AppKind) -> String {
-    format!("/home/user/.orbita-icon-{}.png", app.key())
-}
-
 pub(crate) fn decode(raw: &[u8]) -> Option<Tile> {
     if raw.len() > MAX_BYTES || !raw.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
@@ -339,8 +336,8 @@ impl Icons {
             self.stock.extend(TILES.iter().map(|(_, day, _)| decode(day)));
             self.dark.extend(TILES.iter().map(|(_, _, night)| decode(night)));
         }
-        for kind in AppKind::ALL {
-            if let Some(raw) = sys.read_limited(&destination(kind), MAX_BYTES) {
+        for kind in Target::all() {
+            if let Some(raw) = sys.read_limited(&kind.destination(), MAX_BYTES) {
                 if let Some(tile) = decode(&raw) {
                     self.overrides.push((kind, tile));
                 }
@@ -351,12 +348,13 @@ impl Icons {
     pub(crate) fn install(
         &mut self,
         sys: &mut dyn SystemPort,
-        kind: AppKind,
+        target: impl Into<Target>,
         path: &str,
     ) -> Result<(), String> {
+        let kind = target.into();
         if path == "default" {
             if self.overrides.iter().any(|(app, _)| *app == kind) {
-                sys.remove(&destination(kind))?;
+                sys.remove(&kind.destination())?;
                 self.overrides.retain(|(app, _)| *app != kind);
             }
             return Ok(());
@@ -366,7 +364,7 @@ impl Icons {
         } else {
             library::read(sys, path)?
         };
-        sys.write_file(&destination(kind), &raw)?;
+        sys.write_file(&kind.destination(), &raw)?;
         self.overrides.retain(|(app, _)| *app != kind);
         self.overrides.push((kind, tile));
         Ok(())
@@ -398,7 +396,7 @@ pub(crate) fn custom(ui: &mut Ui, r: Rect, tile: Tile) {
 
 pub(crate) fn paint(ui: &mut Ui, app: AppKind, r: Rect, _icon: Icon) -> bool {
     if ui.look.icon_style == 2
-        && let Some((_, tile)) = ui.app_icons.overrides.iter().find(|(kind, _)| *kind == app)
+        && let Some(tile) = ui.app_icons.assigned(Target::App(app))
     {
         custom(ui, r, tile.clone());
         return true;
@@ -591,7 +589,7 @@ mod tests {
         ui.app_icons.depth = 1.;
         ui.app_icons.parallax = 1.;
         let original = decode(GLASS[1]).unwrap();
-        ui.app_icons.overrides.push((AppKind::Browser, original.clone()));
+        ui.app_icons.overrides.push((Target::App(AppKind::Browser), original.clone()));
         let draw = |ui: &mut Ui, sample_only: bool, side: f32| {
             ui.begin(&crate::FrameInput { width: 320, height: 640, scale: 1., ..Default::default() });
             ui.p.illumination = Some((crate::Vec2::new(55., 41.), 1.));
@@ -633,7 +631,7 @@ mod tests {
         let mut next = Icons::default();
         next.restore(sys.as_mut());
         assert_eq!(next.overrides.len(), 1);
-        assert_eq!(next.overrides[0].0, AppKind::Files);
+        assert_eq!(next.overrides[0].0, Target::App(AppKind::Files));
         assert_eq!(next.overrides[0].1.0, crc32(png) as usize);
     }
 }

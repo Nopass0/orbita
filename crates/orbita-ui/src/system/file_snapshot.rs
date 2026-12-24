@@ -37,6 +37,14 @@ impl FileSnapshot {
         })
     }
 
+    /// Select a literal path for an explicit, read-only external transfer.
+    /// This reads only metadata. An alias in any component invalidates the offer.
+    #[cfg(feature = "system")]
+    pub fn share(fs: &orbita_fs::MemoryVolume, path: &str) -> Option<Self> {
+        let meta = fs.metadata_literal_file(path).ok()?;
+        Some(Self::new(meta.inode.0, meta.generation, meta.size_bytes))
+    }
+
     /// Append the next bounded range. On a renamed, removed or modified
     /// file the destination is unchanged. No file handle is kept open.
     #[cfg(feature = "system")]
@@ -99,4 +107,33 @@ impl FileSnapshot {
             Err(ReadFault::Changed)
         }
     }
+}
+
+#[cfg(all(test, feature = "system"))]
+#[test]
+fn android_sharing_refuses_parent_links_final_links_and_two_names() {
+    use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+    let block = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block,
+        4096,
+        FsCapabilities {
+            block_size: block,
+            features: &[],
+        },
+    );
+    fs.create_dir_all("/home/user/notes").unwrap();
+    let path = "/home/user/notes/mine.txt";
+    fs.replace_file_path(path, b"data").unwrap();
+    assert_eq!(FileSnapshot::share(&fs, path).unwrap().size(), 4);
+    fs.create_symlink_path("/home/user/alias", "/home/user/notes")
+        .unwrap();
+    assert!(FileSnapshot::share(&fs, "/home/user/alias/mine.txt").is_none());
+    fs.create_symlink_path("/home/user/alias.txt", path)
+        .unwrap();
+    assert!(FileSnapshot::share(&fs, "/home/user/alias.txt").is_none());
+    fs.create_hard_link_path(path, "/home/user/second.txt")
+        .unwrap();
+    assert!(FileSnapshot::share(&fs, path).is_none());
 }

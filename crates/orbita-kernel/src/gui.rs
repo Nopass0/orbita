@@ -473,6 +473,11 @@ impl SystemPort for KernelPort {
         orbita_ui::system::FileSnapshot::select(unsafe { &*self.k.fs }, path)
     }
 
+    fn share_snapshot(&self, path: &str) -> Option<orbita_ui::system::FileSnapshot> {
+        // SAFETY: the UI owner reads metadata synchronously. No volume reference escapes.
+        orbita_ui::system::FileSnapshot::share(unsafe { &*self.k.fs }, path)
+    }
+
     fn copy_file_chunk(&self, path: &str, snapshot: orbita_ui::system::FileSnapshot,
         dest: &mut Vec<u8>, maximum: usize) -> bool {
         // SAFETY: the GUI copies a bounded slice into a separate owned buffer.
@@ -555,6 +560,18 @@ impl SystemPort for KernelPort {
 
     fn clock(&self) -> Option<WallClock> {
         Some(self.clock.sample(now_s(), read_rtc))
+    }
+
+    fn http_browser(
+        &mut self,
+        url: &str,
+        client: orbita_ui::system::HttpClient,
+        request: orbita_ui::system::HttpRequest<'_>,
+    ) -> Result<u64, String> {
+        // SAFETY: same single-owner GUI network and volume access as http_start.
+        let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
+        net.fetch_browser(url, client, request, crate::hosts::fetch_dns(fs))
+            .map_err(String::from)
     }
 
     fn http_start(&mut self, url: &str) -> Result<u64, String> {

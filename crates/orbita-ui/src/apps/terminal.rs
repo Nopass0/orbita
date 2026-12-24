@@ -494,6 +494,32 @@ impl Session {
                 return;
             }
             "icon" => {
+                if let Some(spec) = rest.strip_prefix("file ") {
+                    use super::FileKind;
+                    if spec == "list" {
+                        for &kind in FileKind::ALL {
+                            self.lines.push(Line {
+                                text: kind.key().into(),
+                                tone: Tone::Normal,
+                                cwd: String::new(),
+                            });
+                        }
+                        return;
+                    }
+                    if let Some((name, path)) = spec.split_once(' ')
+                        && let Some(kind) = FileKind::from_key(name)
+                        && !path.trim().is_empty()
+                    {
+                        requests.push(Request::FileIcon(kind, path.trim().into()));
+                        return;
+                    }
+                    self.lines.push(Line {
+                        text: "icon file list | icon file <type> default|@name|/path".into(),
+                        tone: Tone::Error,
+                        cwd: String::new(),
+                    });
+                    return;
+                }
                 if let Some(path) = rest.strip_prefix("add ") {
                     requests.push(Request::InstallIcon(path.trim().into()));
                     return;
@@ -533,7 +559,7 @@ impl Session {
                         return;
                     }
                 }
-                self.lines.push(Line { text: "icon add /home/user/file.png | icon list | icon <app> default|@name|/path | icon tag work star|@name".into(), tone: Tone::Error, cwd: String::new() });
+                self.lines.push(Line { text: "icon add /home/user/file.png | icon list | icon <app> default|@name|/path | icon tag work star|@name | icon file list".into(), tone: Tone::Error, cwd: String::new() });
                 return;
             }
             "locale" => {
@@ -1019,6 +1045,24 @@ mod tests {
             Some(Request::Open(AppKind::Calculator, _))
         ));
         assert!(term.lines.last().unwrap().text.contains("открыто"));
+    }
+
+    #[test]
+    fn file_icons_accept_only_the_listed_keys_and_keep_spaces_in_names() {
+        use crate::apps::FileKind;
+        let mut sys = ShellPort::demo("test", "gpu");
+        let mut term = TerminalApp::new(&mut sys);
+        let mut settings = Settings::default();
+        let mut requests = Vec::new();
+        for input in ["icon file list", "icon file ../../folder default", "icon file folder",
+                      "icon file folder @Sea glass", "icon file pdf default"] {
+            term.run(input, &mut sys, &mut settings, &mut requests);
+        }
+        assert!(term.lines.iter().any(|line| line.text == "wasm"));
+        assert_eq!(requests, [
+            Request::FileIcon(FileKind::Folder, "@Sea glass".into()),
+            Request::FileIcon(FileKind::Pdf, "default".into()),
+        ]);
     }
 
     #[test]

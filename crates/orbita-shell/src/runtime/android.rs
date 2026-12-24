@@ -74,6 +74,9 @@ pub(super) fn command(
                 ),
                 String::from("signature unverified, code unchecked, no permissions granted"),
             ];
+            if let Some(alias) = info.launcher_alias.as_deref() {
+                lines.push(format!("launcher alias {alias}"));
+            }
             if info.custom_application {
                 lines.push(String::from(
                     "custom Application requires Android framework",
@@ -81,6 +84,10 @@ pub(super) fn command(
             }
             if limited {
                 lines.push(String::from("metadata only, exceeds installer limits"));
+            }
+            if !info.diagnostics.is_empty() {
+                lines.push(String::from("unverified header previews"));
+                lines.extend(info.diagnostics.iter().map(|row| row.text(false)));
             }
             for name in info.activities {
                 lines.push(format!("Activity {name}"));
@@ -135,6 +142,7 @@ mod tests {
         let (s, text) = run(&mut env, &mut fs, "android inspect Counter.apk");
         assert_eq!(s, 0);
         assert!(text.contains("dev.orbita.counter 1.0") && text.contains("signature unverified"));
+        assert!(text.contains("unverified header previews") && text.contains("classes.dex"));
         fs.replace_file_path(
             "/home/user/Words.apk",
             include_bytes!("../../../orbita-apk/tests/words/Words.apk"),

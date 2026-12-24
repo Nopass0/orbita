@@ -257,7 +257,7 @@ impl ExplorerApp {
                         t.accent_line.fade(s * 0.82),
                     );
                 }
-                let side = (r.h - 54.).min(r.w - 18.) * (1. + h * 0.06 - t_press * 0.08);
+                let side = (r.h - 54.).min(r.w - 18.) * (1. + h * 0.042);
                 let zone = r.split_bottom(46.).0;
                 let icon = zone.center_box(
                     if thumb.is_some() {
@@ -267,6 +267,7 @@ impl ExplorerApp {
                     },
                     side,
                 );
+                let icon = crate::apps::icon_pack::pressed(cx.ui, id, icon, resp.down && resp.hovered);
                 draw_file(cx.ui, e, icon, t.ink, thumb);
                 if self.tags.any() {
                     let path = join_path(&self.path, &e.name);

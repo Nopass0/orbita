@@ -260,6 +260,23 @@ impl<T: Write> Recording<T> {
 fn main() -> io::Result<()> {
     let mut r = Recording::new(io::stdout().lock(), std::env::args().any(|s| s == "--bgra"));
     r.advance(50)?;
+    r.stage("find-open");
+    r.press(240., 845., 6)?;
+    r.lift(45)?;
+    r.stage("find-query");
+    // Feed the localized keyboard text through the same editor as a
+    // hardware keyboard, then close search with the circular control.
+    for c in "бра".chars() {
+        r.input.text.push(c);
+        r.advance(1)?;
+        r.input.text.clear();
+        r.advance(10)?;
+    }
+    r.advance(26)?;
+    r.stage("find-close");
+    r.press(438., 704., 6)?;
+    r.lift(43)?;
+    assert!(r.desktop.windows.is_empty());
     r.stage("controls-theme");
     r.press(441., 17., 3)?;
     r.slide(386., 820., 32)?;

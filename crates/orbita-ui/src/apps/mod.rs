@@ -27,6 +27,7 @@ pub mod browser;
 mod camera;
 mod program;
 pub(crate) mod icon_pack;
+pub use icon_pack::documents::Kind as FileKind;
 pub mod calculator;
 pub mod editor;
 pub mod explorer;
@@ -267,6 +268,8 @@ pub enum Request {
     Devices(Option<u64>, String),
     /// Set one application icon using an explicit local file.
     Icon(AppKind, String),
+    /// Assign a local file or library PNG to a file type or to folders.
+    FileIcon(FileKind, String),
     /// Import a local PNG under its filename for application and tag menus.
     InstallIcon(String),
     /// Set the icon of a stable tag key from the stock set or the user's library.
