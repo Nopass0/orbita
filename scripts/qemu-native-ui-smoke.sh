@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Boot a feature-built kernel in a fresh QEMU guest and run one native UI smoke.
-# Usage: qemu-native-ui-smoke.sh APP KERNEL_EFI PACKAGE_IMG QEMU OVMF_CODE OVMF_VARS OUTPUT_DIR
+# Usage: qemu-native-ui-smoke.sh APP KERNEL_EFI PACKAGE_IMG QEMU OVMF_CODE OVMF_VARS NEW_OUTPUT_DIR
 set -euo pipefail
 
 if [[ $# != 7 ]]; then
-  echo "Usage: $0 APP KERNEL_EFI PACKAGE_IMG QEMU OVMF_CODE OVMF_VARS OUTPUT_DIR" >&2
+  echo "Usage: $0 APP KERNEL_EFI PACKAGE_IMG QEMU OVMF_CODE OVMF_VARS NEW_OUTPUT_DIR" >&2
   exit 2
 fi
 
@@ -27,8 +27,13 @@ case "$app" in
   *) echo "Unsupported native app: $app" >&2; exit 2 ;;
 esac
 
-rm -rf "$out"
-mkdir -p "$out/esp/EFI/BOOT"
+# Every run owns a new directory; do not discard an older run or the user's files.
+mkdir -p -- "$(dirname -- "$out")"
+if ! mkdir -- "$out"; then
+  echo "Cannot create a fresh output directory: $out" >&2
+  exit 2
+fi
+mkdir -p -- "$out/esp/EFI/BOOT"
 cp "$efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$out/esp/startup.nsh"
 cp "$vars" "$out/vars.fd"
