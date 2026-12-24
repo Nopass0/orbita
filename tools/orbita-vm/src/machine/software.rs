@@ -13,7 +13,11 @@ fn output(cpu: &mut Unicorn<State>, port: u16, size: usize, value: u32) -> Resul
     let len = w * h * 4;
     let mut low = std::mem::take(&mut cpu.get_data_mut().buffer);
     if size == 4 {
-        if port == WRITE {
+        if port == NET_TX {
+            if let Some(range) = net::tx_range(value) {
+                cpu.mem_read(NET_TX_BUFFER, &mut low[range])?;
+            }
+        } else if port == WRITE {
             cpu.mem_read(BOUNCE, &mut low[BOUNCE as usize..BOUNCE as usize + 512])?;
         } else if matches!(port, PRESENT | TRIANGLE) && value == 1 {
             cpu.mem_read(FRAME, &mut low[FRAME as usize..FRAME as usize + len])?;
@@ -29,7 +33,12 @@ fn output(cpu: &mut Unicorn<State>, port: u16, size: usize, value: u32) -> Resul
         .devices
         .output(port, size, value, &mut low)?;
     if size == 4 {
-        if port == READ && cpu.get_data().devices.status {
+        if port == NET_RX {
+            let range = cpu.get_data().devices.net.received();
+            if !range.is_empty() {
+                cpu.mem_write(NET_RX_BUFFER, &low[range])?;
+            }
+        } else if port == READ && cpu.get_data().devices.status {
             cpu.mem_write(BOUNCE, &low[BOUNCE as usize..BOUNCE as usize + 512])?;
         } else if port == TRIANGLE && value == 1 {
             cpu.mem_write(
@@ -60,6 +69,9 @@ pub(super) fn run(image: &Image, devices: Devices) -> Result<(), Error> {
     cpu.mem_map(0xfee0_0000, 4096, Prot::READ | Prot::WRITE)?;
     cpu.mem_map(0xfec0_0000, 4096, Prot::READ | Prot::WRITE)?;
     cpu.mem_write(ADAPTER_NAME, &label)?;
+    let seed = entropy::fresh()?;
+    cpu.mem_write(SEED_BUFFER, &*seed)?;
+    drop(seed);
     cpu.reg_write(RegisterX86::RSP, STACK_TOP - 40)?;
     cpu.reg_write(RegisterX86::RCX, COOKIE)?;
     cpu.reg_write(RegisterX86::CR4, 0x600)?;

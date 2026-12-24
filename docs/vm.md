@@ -43,7 +43,7 @@ libclang-dev, build-essential, cmake, pkg-config и Vulkan ICD видеокар�
 
 ```sh
 cargo kernel --locked
-cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal
+cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal --network
 ```
 
 Для рабочего стола замени `--features machine` на `--features window`,
@@ -51,7 +51,7 @@ cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_
 
 ```sh
 cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
-cargo run --locked --release -p orbita-vm --features window -- boot target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-phone-5g.img --window --phone
+cargo run --locked --release -p orbita-vm --features window -- boot target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-phone-5g.img --window --phone --network
 ```
 
 ### Окно и управление
@@ -79,9 +79,55 @@ OrbitaFS, а ядро читается заново из текущей сбор
 Загрузчик PE, память, протокол ввода-вывода, PCI, диск, часы и отправка
 кадров принадлежат Orbita VM. Процесс `qemu-system-*` и OVMF
 для этого пути не требуются. Настольный UI пока растеризуется в госте,
-Vulkan выводит его и исполняет тест гостевой геометрии. Эта конфигурация
-изолирована от сети. Используй только собственную доверенную сборку ядра.
-Для эталонного стенда QEMU есть отдельная команда `dmx vm-run`.
+Vulkan выводит его и исполняет тест гостевой геометрии. Используй только
+собственную доверенную сборку ядра. Для эталонного стенда QEMU есть
+отдельная команда `dmx vm-run`.
+
+### Сеть и HTTPS при прямом запуске
+
+У команд `dmx vm`, `dmx vm-phone` и `dmx runvm`, включая варианты `-soft`,
+включён [виртуальный Ethernet](drivers/ethernet.md#сетевая-карта-orbita-vm).
+В прямой команде `orbita-vm boot` убери `--network`, чтобы совсем
+отключить сетевой адаптер. Диск гостя останется тем же.
+
+| Узел | Адрес | Назначение |
+| --- | --- | --- |
+| Гость | `10.0.2.15/24` | Один адрес по DHCP |
+| Шлюз VM | `10.0.2.2` | Исходящие IPv4 TCP и UDP |
+| DNS | `10.0.2.3` | Запросы A и AAAA через системный резолвер хоста |
+
+Сетевой поток VM работает с ограниченными очередями. Отдельные рабочие
+потоки обрабатывают запросы DNS и установку соединений. Шлюз не публикует
+гостевые сервисы на хосте. Подключения к частным адресам, loopback и
+link-local по умолчанию запрещены. Возможность получить запись AAAA
+не даёт гостю маршрута IPv6 через этот шлюз. Для локального теста
+`--network --host-loopback` разрешает доступ через `10.0.2.2` к сервисам
+`127.0.0.1` хоста. Это касается всех портов, поэтому используй такой
+запуск только с доверенным образом. Тестовое имя `host.orbita.test`
+в этом режиме указывает на шлюз.
+
+При каждой загрузке Windows или Linux выдаёт через `getrandom` новые
+32 байта. Ядро забирает их с зарезервированной страницы, очищает её
+и инициализирует `ChaCha20Rng` для TLS, JavaScript и локальных учётных
+записей. При недоступности защищённого источника VM сообщает об ошибке.
+Текущие часы, имя машины и счётчик загрузок для этого не используются.
+
+```sh
+cargo test --locked -p orbita-vm --features net-test --bin orbita-vm machine::net::
+python scripts/vm_smoke.py
+python scripts/vm-https.py
+```
+
+Оба скрипта загружают ядро через `target/release/orbita-vm`. Для них нужны
+драйвер Vulkan и собранная VM с `--features machine`. Для второго также
+нужен OpenSSL. Выбрать другой исполняемый файл можно через `--vm`, например
+после сборки с `--features software` и `--accel=software`.
+[Проверка HTTP](../scripts/vm_smoke.py) читает временный диск после
+сохранения ответа. [Проверка HTTPS](../scripts/vm-https.py) отдельно
+собирает диагностическую EFI с временным центром сертификации, требует
+отказа при чужом имени, а затем проверяет TLS 1.3, HTTP/1.1 и точное
+содержимое файла. Этот образ ограничен адресами локального стенда.
+Обычное ядро использует штатные доверенные корни.
 
 ## Две архитектуры телефона
 
@@ -250,7 +296,8 @@ PATH (или обычная установка Windows), `QEMU_BIN` задаёт
 Загрузочные файлы, прошивка и пакеты копируются во временную сессию.
 Гость получает новый том OrbitaFS указанного размера. Физические устройства
 хоста и прежний диск `dm alias run` не подключаются. Для получения случайных
-данных прошивкой доступен `virtio-rng-pci`. У `dmx vm-run` сеть включена.
+данных доступны UEFI RNG, RDSEED и RDRAND. Если эти источники недоступны,
+ядро после выхода из прошивки пробует `virtio-rng-pci`. У `dmx vm-run` сеть включена.
 У `dmx vm-offline` и при прямом вызове Cargo без `--network` сеть отключена.
 Для доступа в сеть добавь `--network`. QEMU подключит один виртуальный e1000
 с NAT и DHCP без проброса портов. Из гостя могут быть доступны локальные

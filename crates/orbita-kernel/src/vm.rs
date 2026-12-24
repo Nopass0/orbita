@@ -24,6 +24,8 @@ extern "efiapi" fn orbita_vm_boot_v1(cookie: u64) -> ! {
     ACTIVE.store(true, Ordering::Relaxed);
     orbita_platform::init_early_console();
     orbita_platform::log_line("Orbita OS: native VM direct entry");
+    #[cfg(target_os = "uefi")]
+    crate::entropy::initialize_vm();
     let (width, height) = dimensions(input(DISPLAY));
     let info = FramebufferInfo {
         base: FRAME as *mut u8,

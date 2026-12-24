@@ -1,9 +1,11 @@
-//! Userspace Orbita machine. Unicorn supplies the x86 CPU only. All guest
+//! Userspace Orbita machine. KVM, WHP or Unicorn supplies the CPU. Guest
 //! devices, address space, disk access and display submissions live here.
 use crate::scanout::Scanout;
+mod entropy;
 mod image;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod kvm;
+mod net;
 #[cfg(feature = "software")]
 mod software;
 #[cfg(any(test, all(target_os = "windows", target_arch = "x86_64")))]
@@ -102,6 +104,7 @@ struct Devices {
     closing: Option<Instant>,
     gpu: Scanout,
     disk: DiskImage,
+    net: net::Adapter,
     input: Receiver<u8>,
     config: u32,
     cmos: u8,
@@ -124,15 +127,16 @@ fn save_ppm(path: &Path, (w, h): (u32, u32), pixels: &[u8]) -> Result<(), Error>
     Ok(())
 }
 
-fn pci_read(address: u32) -> u32 {
+fn pci_read(address: u32, network: bool) -> u32 {
     if address & 0x8000_0000 == 0 {
         return u32::MAX;
     }
     let slot = (address & 0x00ff_ff00) >> 8;
     let (device, class) = match slot {
-        0 => (1, 0x060000),  // host bridge
-        8 => (2, 0x038000),  // paravirtual display
-        16 => (3, 0x018000), // paravirtual block
+        0 => (1, 0x060000),             // host bridge
+        8 => (2, 0x038000),             // paravirtual display
+        16 => (3, 0x018000),            // paravirtual block
+        24 if network => (4, 0x020000), // paravirtual Ethernet
         _ => return u32::MAX,
     };
     match address & 0xfc {
@@ -186,11 +190,13 @@ impl Devices {
                 Accel::Whp => CPU_WHP,
                 _ => 0,
             },
+            NET_STATUS | NET_TX | NET_RX if size == 4 => d.net.read(port),
+            BOOT_ENTROPY if size == 4 => SEED_SIZE as u32,
             DISPLAY if size == 4 => d.display,
             EVENT if size == 4 => d.event(),
             CONSOLE if size == 4 && d.closing.is_some() => 256,
             CONSOLE if size == 4 && d.display != 0 => u32::MAX,
-            0xcfc..=0xcff => pci_read(d.config) >> ((port - 0xcfc) * 8),
+            0xcfc..=0xcff => pci_read(d.config, d.net.is_present()) >> ((port - 0xcfc) * 8),
             0x3fd => 0x60, // UART transmitter idle
             0x61 => {
                 if d.pit_start.elapsed() >= Duration::from_millis(50) {
@@ -240,6 +246,7 @@ impl Devices {
             }
             0x70 => self.cmos = (value & 0x7f) as u8,
             0x61 if value & 1 != 0 => self.pit_start = Instant::now(),
+            NET_TX | NET_RX if size == 4 => self.net.write(port, value, low),
             READ | WRITE if size == 4 => {
                 let offset = u64::from(value) * 512;
                 self.status = false;
@@ -305,6 +312,8 @@ pub(super) struct Options {
     accel: Option<Accel>,
     frame: Option<PathBuf>,
     require_gpu: bool,
+    network: bool,
+    host_loopback: bool,
     terminal: bool,
 }
 impl Options {
@@ -318,6 +327,8 @@ impl Options {
                 }
                 "--require-gpu" if !options.require_gpu => options.require_gpu = true,
                 "--terminal" if !options.terminal => options.terminal = true,
+                "--network" if !options.network => options.network = true,
+                "--host-loopback" if !options.host_loopback => options.host_loopback = true,
                 "--window" if !options.window => options.window = true,
                 "--phone" if !options.phone => options.phone = true,
                 arg if arg.starts_with("--accel=") && options.accel.is_none() => {
@@ -334,6 +345,9 @@ impl Options {
         }
         if options.window && options.terminal {
             return Err("use either --window or --terminal".into());
+        }
+        if options.host_loopback && !options.network {
+            return Err("--host-loopback needs --network".into());
         }
         if options.phone && !options.window {
             return Err("native --phone requires --window".into());
@@ -378,7 +392,17 @@ pub(super) fn boot(kernel: &Path, disk: &Path, options: Options) -> Result<(), E
     let (width, height) = dimensions(display);
     let (w, h) = (width as u32, height as u32);
     let gpu = Scanout::new(options.require_gpu, w, h)?;
+    let net = net::Adapter::new(options.network, options.host_loopback)?;
+    if options.network {
+        eprintln!("Orbita VM: private Ethernet, DHCP 10.0.2.15, DNS 10.0.2.3");
+        if options.host_loopback {
+            eprintln!(
+                "Orbita VM: --host-loopback allows guest access to host services on 127.0.0.1"
+            );
+        }
+    }
     let devices = Devices {
+        net,
         display,
         accel,
         #[cfg(feature = "window")]
@@ -461,9 +485,15 @@ mod tests {
             "--phone",
             "--terminal --window",
             "--window --window",
+            "--network --network",
+            "--host-loopback",
+            "--network --host-loopback --host-loopback",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+        assert!(!parse("").unwrap().network);
+        assert!(!parse("--network").unwrap().host_loopback);
+        assert!(parse("--host-loopback --network").unwrap().host_loopback);
         assert_eq!(
             parse("--accel=software").unwrap().accel,
             Some(Accel::Software)
@@ -488,11 +518,15 @@ mod tests {
 
     #[test]
     fn pci_namespace_is_local_and_absent_functions_read_as_ones() {
-        assert_eq!(pci_read(0), u32::MAX);
-        assert_eq!(pci_read(0x8000_0800), 0x0002_fffe);
-        assert_eq!(pci_read(0x8000_0808), 0x0380_0000);
-        assert_eq!(pci_read(0x8000_1008), 0x0180_0000);
-        assert_eq!(pci_read(0x8000_0900), u32::MAX);
-        assert_eq!(pci_read(0x8001_0000), u32::MAX);
+        assert_eq!(pci_read(0x8000_1800, false), u32::MAX);
+        assert_eq!(pci_read(0x8000_1800, true), 0x0004_fffe);
+        assert_eq!(pci_read(0x8000_1808, true), 0x0200_0000);
+        assert_eq!(pci_read(0x8000_1900, true), u32::MAX);
+        assert_eq!(pci_read(0, false), u32::MAX);
+        assert_eq!(pci_read(0x8000_0800, false), 0x0002_fffe);
+        assert_eq!(pci_read(0x8000_0808, false), 0x0380_0000);
+        assert_eq!(pci_read(0x8000_1008, false), 0x0180_0000);
+        assert_eq!(pci_read(0x8000_0900, false), u32::MAX);
+        assert_eq!(pci_read(0x8001_0000, false), u32::MAX);
     }
 }

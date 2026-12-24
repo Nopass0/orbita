@@ -4,6 +4,7 @@
 //! the corresponding device acknowledges a reset. All polling paths bound
 //! work per call and pass borrowed packet bytes directly to the IP stack.
 
+mod orbita_vm;
 mod rtl8139;
 #[cfg(feature = "experimental-rtl816x")]
 mod rtl816x;
@@ -16,6 +17,7 @@ use core::mem::ManuallyDrop;
 
 use crate::pci::{PciAddress, PciBarKind, read_config_u32, read_device, write_config_u32};
 use crate::{E1000, E1000Stats};
+pub use orbita_vm::VmNetworkIo;
 use rtl8139::Rtl8139;
 use virtio_net::VirtioNet;
 
@@ -29,6 +31,8 @@ const LINK_INTERVAL_MS: u64 = 250;
 /// Supported PCI Ethernet programming interfaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Model {
+    /// Direct-boot virtual Ethernet, outside the hardware probe allowlist.
+    OrbitaVm,
     /// Intel 82540EM / 82545EM.
     E1000,
     /// Intel 82574L in legacy descriptor mode.
@@ -64,6 +68,7 @@ impl Model {
     /// Stable name used in boot diagnostics and live device inventory.
     pub const fn label(self) -> &'static str {
         match self {
+            Self::OrbitaVm => "orbita-vm",
             Self::E1000 => "e1000",
             Self::E1000e => "e1000e",
             Self::VirtioNet => "virtio-net",
@@ -81,6 +86,7 @@ pub(crate) fn valid_mac(mac: [u8; 6]) -> bool {
 }
 
 enum Controller {
+    OrbitaVm(Box<orbita_vm::Nic>),
     Intel(Box<E1000>),
     Virtio(Box<VirtioNet>),
     Realtek(Box<Rtl8139>),
@@ -91,6 +97,7 @@ enum Controller {
 impl Controller {
     fn send(&mut self, frame: &[u8]) -> bool {
         match self {
+            Self::OrbitaVm(nic) => nic.send(frame),
             Self::Intel(nic) => nic.send(frame),
             Self::Virtio(nic) => nic.send(frame),
             Self::Realtek(nic) => nic.send(frame),
@@ -101,6 +108,7 @@ impl Controller {
 
     fn link(&self) -> (bool, u16) {
         match self {
+            Self::OrbitaVm(nic) => (nic.link_up(), 0),
             Self::Intel(nic) => {
                 let speed = nic.speed_mbps() as u16;
                 (speed != 0, speed)
@@ -238,6 +246,7 @@ impl NetworkDevice {
             return Err("rtl816x: failed to mask PCI DMA");
         }
         let controller = (|| match model {
+            Model::OrbitaVm => Err("orbita-vm: direct boot required"),
             Model::E1000 | Model::E1000e => {
                 E1000::probe_model(mmio(0, 0x5500)?, model == Model::E1000e)
                     .map(|nic| Controller::Intel(Box::new(nic)))
@@ -288,6 +297,7 @@ impl NetworkDevice {
     /// MAC address configured on the active controller.
     pub fn mac(&self) -> [u8; 6] {
         match &*self.controller {
+            Controller::OrbitaVm(nic) => nic.mac,
             Controller::Intel(nic) => nic.mac(),
             Controller::Virtio(nic) => nic.mac,
             Controller::Realtek(nic) => nic.mac,
@@ -330,20 +340,26 @@ impl NetworkDevice {
         None
     }
 
-    /// Final descriptor check before sleeping on a verified Intel RX IRQ.
+    /// Final descriptor or virtual queue check before an idle wait.
     pub fn rx_pending(&self) -> bool {
-        matches!(&*self.controller, Controller::Intel(nic) if nic.rx_pending())
+        match &*self.controller {
+            Controller::OrbitaVm(nic) => nic.rx_pending(),
+            Controller::Intel(nic) => nic.rx_pending(),
+            _ => false,
+        }
     }
 
     /// Dispatch a bounded receive batch and retry previously blocked transmissions.
     pub fn drain_rx_with(&mut self, consume: impl FnMut(&[u8])) {
         if !self.tx.0.is_empty() {
             match &mut *self.controller {
+                Controller::OrbitaVm(nic) => nic.send_burst(|send| self.tx.flush(send)),
                 Controller::Intel(nic) => nic.send_burst(|send| self.tx.flush(send)),
                 nic => self.tx.flush(|frame| nic.send(frame)),
             }
         }
         match &mut *self.controller {
+            Controller::OrbitaVm(nic) => nic.drain(consume),
             Controller::Intel(nic) => nic.drain_rx_with(consume),
             Controller::Virtio(nic) => nic.drain(consume),
             Controller::Realtek(nic) => nic.drain(consume),
@@ -354,7 +370,13 @@ impl NetworkDevice {
 
     /// Queue a frame without spinning. A small FIFO absorbs short DMA stalls.
     pub fn send(&mut self, packet: &[u8]) -> bool {
-        self.link_up() && self.tx.submit(packet, |frame| self.controller.send(frame))
+        if !self.link_up() {
+            return false;
+        }
+        match &mut *self.controller {
+            Controller::OrbitaVm(nic) => nic.send_burst(|send| self.tx.submit(packet, send)),
+            nic => self.tx.submit(packet, |frame| nic.send(frame)),
+        }
     }
 
     /// Drain a FIFO of complete Ethernet frames while the link is up.
@@ -375,6 +397,7 @@ impl NetworkDevice {
             return;
         }
         match &mut *self.controller {
+            Controller::OrbitaVm(nic) => nic.send_burst(|send| self.tx.drain(frames, send, recycle)),
             Controller::Intel(nic) => nic.send_burst(|send| self.tx.drain(frames, send, recycle)),
             nic => self.tx.drain(frames, |frame| nic.send(frame), recycle),
         }
@@ -383,6 +406,7 @@ impl NetworkDevice {
     /// Hardware packet, byte, drop and backpressure counters.
     pub fn stats(&self) -> E1000Stats {
         match &*self.controller {
+            Controller::OrbitaVm(nic) => nic.stats,
             Controller::Intel(nic) => nic.stats(),
             Controller::Virtio(nic) => nic.stats,
             Controller::Realtek(nic) => nic.stats,
@@ -395,6 +419,7 @@ impl NetworkDevice {
 impl Drop for NetworkDevice {
     fn drop(&mut self) {
         let stopped = match &mut *self.controller {
+            Controller::OrbitaVm(_) => true, // No DMA and no outstanding host references.
             Controller::Intel(nic) => nic.reset().is_ok(),
             Controller::Virtio(nic) => nic.stop(),
             Controller::Realtek(nic) => nic.stop(),

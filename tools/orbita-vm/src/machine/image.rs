@@ -115,6 +115,9 @@ impl Image {
             return Err("incorrect guest RAM size".into());
         }
         tables(low);
+        let seed = super::entropy::fresh()?;
+        low[SEED_BUFFER as usize..SEED_BUFFER as usize + SEED_SIZE].copy_from_slice(&*seed);
+        drop(seed);
         low[ADAPTER_NAME as usize..ADAPTER_NAME as usize + 256]
             .copy_from_slice(&devices.adapter_name());
         for segment in &self.segments {

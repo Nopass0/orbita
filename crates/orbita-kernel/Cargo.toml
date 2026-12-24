@@ -10,6 +10,8 @@ server = []
 phone = ["usb-debug"]
 usb-debug = ["xhci-firmware-probe"]
 gpu-reset-smoke = []
+# Diagnostic firmware boot that requires the PCI entropy source.
+virtio-rng-probe = []
 virgl-readback-smoke = ["orbita-hw/virgl-readback-smoke"]
 experimental-rtl816x = ["orbita-hw/experimental-rtl816x"]
 desktop-job-smoke = []

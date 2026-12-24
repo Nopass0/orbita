@@ -7,6 +7,9 @@ authors.workspace = true
 description = "Orbita VM direct x86-64, Vulkan display, disks and QEMU reference launcher"
 
 [dependencies]
+getrandom = { version = "0.2.17", optional = true }
+zeroize = { version = "1.8", default-features = false, optional = true }
+smoltcp = { version = "0.12.0", default-features = false, features = ["std", "medium-ip", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-tcp"], optional = true }
 orbita-mobile = { path = "../../crates/orbita-mobile" }
 orbita-fs = { path = "../../crates/orbita-fs" }
 orbita-proto = { path = "../../crates/orbita-proto", optional = true }
@@ -19,6 +22,11 @@ winit = { version = "0.30", optional = true, default-features = false, features 
 # Only the explicit software profile needs a native C toolchain.
 unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_x86"], optional = true }
 
+# Only host tests driving the real x86 guest stack need these crates.
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+orbita-hw = { path = "../../crates/orbita-hw", optional = true }
+orbita-net = { path = "../../crates/orbita-net", optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
@@ -27,7 +35,8 @@ kvm-bindings = { version = "0.14.2", optional = true }
 kvm-ioctls = { version = "0.25.1", optional = true }
 
 [features]
-machine = ["dep:object", "dep:time", "dep:wgpu", "dep:pollster", "dep:orbita-proto", "dep:libc", "dep:kvm-bindings", "dep:kvm-ioctls"]
+machine = ["dep:getrandom", "dep:zeroize", "dep:smoltcp", "dep:object", "dep:time", "dep:wgpu", "dep:pollster", "dep:orbita-proto", "dep:libc", "dep:kvm-bindings", "dep:kvm-ioctls"]
 window = ["machine", "dep:winit"]
+net-test = ["machine", "dep:orbita-hw", "dep:orbita-net"]
 
 software = ["machine", "dep:unicorn-engine"]

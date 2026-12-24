@@ -74,7 +74,7 @@ def commands(profile):
     run = ["cargo", "run", "--locked", "--release", "-p", "orbita-vm",
            "--features", features, "--", "boot",
            f"{target}/x86_64-orbita-uefi/release/orbita-kernel.efi", disk,
-           "--accel=software", "--window" if gui else "--terminal"]
+           "--accel=software", "--network", "--window" if gui else "--terminal"]
     if phone:
         run += ["--phone"]
     return build, run

@@ -7,10 +7,12 @@
 //!   including the optional read-only FAT volume mounted at `/pkg`
 //! - [`Ps2KeyboardDriver`] — legacy input device (i8042)
 //! - [`AudioDriver`] — stereo audio for Intel 8086:2415
-//! - [`EthernetDriver`] — Intel, virtio-net and Realtek Ethernet controllers
+//! - [`EthernetDriver`] — Intel, virtio-net, Realtek and direct Orbita VM Ethernet
 //!
 //! Future drivers (virtio-gpu presentation, NVMe)
 //! register the same way; see `docs/drivers.md`.
+
+mod orbita_vm;
 
 use orbita_std::Vec;
 use orbita_drivers::{BindReport, DeviceClass, DeviceProbe, DriverManager};
@@ -216,27 +218,37 @@ impl orbita_drivers::DriverTrait for EthernetDriver {
     }
 
     fn probe(&self, device: &DeviceProbe) -> bool {
-        device.is_pci_class(2, 0)
-            && Model::from_pci(device.vendor_id, device.device_id).is_some()
-            && !self.nic.as_ref().is_some_and(NetworkDevice::link_up)
+        if !device.is_pci_class(2, 0) || self.nic.as_ref().is_some_and(NetworkDevice::link_up) {
+            return false;
+        }
+        if crate::vm::active() {
+            orbita_vm::matches(device)
+        } else {
+            Model::from_pci(device.vendor_id, device.device_id).is_some()
+        }
     }
 
     fn attach(&mut self, device: &DeviceProbe) -> Result<(), &'static str> {
-        let address = orbita_hw::PciAddress {
-            segment: 0,
-            bus: device.bus,
-            device: device.device,
-            function: device.function,
-        };
-        let id = (device.vendor_id, device.device_id);
-        let dma32 = if Model::from_pci(id.0, id.1) == Some(Model::Rtl8139) {
-            self.dma32.take()
+        let nic = if crate::vm::active() {
+            // SAFETY: only the direct-boot BSP binds this device.
+            unsafe { orbita_vm::attach(device)? }
         } else {
-            None
+            let address = orbita_hw::PciAddress {
+                segment: 0,
+                bus: device.bus,
+                device: device.device,
+                function: device.function,
+            };
+            let id = (device.vendor_id, device.device_id);
+            let dma32 = if Model::from_pci(id.0, id.1) == Some(Model::Rtl8139) {
+                self.dma32.take()
+            } else {
+                None
+            };
+            // SAFETY: the BSP owns PCI configuration access and this function.
+            // Boot mappings and the DMA heap are identity-mapped.
+            unsafe { NetworkDevice::probe(address, id, dma32)? }
         };
-        // SAFETY: the BSP owns PCI configuration access and this function.
-        // Boot mappings and the DMA heap are identity-mapped.
-        let nic = unsafe { NetworkDevice::probe(address, id, dma32)? };
         platform::log_line_fmt(format_args!(
             "Orbita OS: {} up at {} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} link={}",
             nic.label(), device.location(),

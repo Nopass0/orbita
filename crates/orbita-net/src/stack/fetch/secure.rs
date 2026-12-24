@@ -86,7 +86,9 @@ impl Client {
         // knows the one-use CA. It cannot contact any other HTTPS origin.
         #[cfg(all(target_os = "uefi", feature = "https-probe"))]
         let roots = {
-            if host != "10.0.2.101" {
+            // The reference QEMU Ethernet peer and the explicit direct-VM
+            // loopback fixture are the only permitted test identities.
+            if !matches!(host, "10.0.2.101" | "host.orbita.test") {
                 return Err("Изолированный тест HTTPS");
             }
             let mut store = RootCertStore::empty();
