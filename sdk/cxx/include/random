@@ -2,6 +2,8 @@
 #define ORBITA_CXX_RANDOM
 
 #include <stdint.h>
+#include <sys/random.h>
+#include <exception>
 #include <math.h>
 #include <type_traits>
 #include <initializer_list>
@@ -338,68 +340,30 @@ private:
     double probability_;
 };
 
-extern "C" uint64_t orb_std_millis(void);
-
 class random_device {
 public:
     typedef unsigned int result_type;
 
-    random_device() : state_(seed()) {}
-    random_device(const char *) : state_(seed()) {}
+    random_device() = default;
+    explicit random_device(const char *) {}
+    random_device(const random_device &) = delete;
+    random_device &operator=(const random_device &) = delete;
 
-    static constexpr result_type min() { return 0; }
-    static constexpr result_type max() { return 0xffffffffu; }
-    double entropy() const { return hardware() ? 32.0 : 0.0; }
+    static constexpr result_type min() noexcept { return 0; }
+    static constexpr result_type max() noexcept { return 0xffffffffu; }
+
+    double entropy() const noexcept {
+        unsigned char probe;
+        return ::getentropy(&probe, sizeof probe) == 0 ? 32.0 : 0.0;
+    }
 
     result_type operator()() {
-        unsigned int value = 0;
-        if (hardware() && rdrand(value)) return value;
-        state_ ^= state_ << 13;
-        state_ ^= state_ >> 17;
-        state_ ^= state_ << 5;
-        return state_;
+        result_type value;
+        // The SDK is built without exceptions. Fail explicitly rather
+        // than returning a predictable value after a provider error.
+        if (::getentropy(&value, sizeof value) != 0) std::terminate();
+        return value;
     }
-
-private:
-#if defined(__x86_64__) || defined(__i386__)
-    static bool rdrand(unsigned int &value) {
-        unsigned char ok = 0;
-        unsigned int sample = 0;
-        __asm__ volatile("rdrand %0; setc %1" : "=r"(sample), "=qm"(ok) : : "cc");
-        if (!ok) return false;
-        value = sample;
-        return true;
-    }
-
-    static bool hardware() {
-        static const bool supported = detect();
-        return supported;
-    }
-
-    static bool detect() {
-        unsigned int eax = 1;
-        unsigned int ebx = 0;
-        unsigned int ecx = 0;
-        unsigned int edx = 0;
-        __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
-        return (ecx & (1u << 30)) != 0;
-    }
-#else
-    static bool rdrand(unsigned int &) { return false; }
-    static bool hardware() { return false; }
-#endif
-
-    static result_type seed() {
-        const uint64_t value = orb_std_millis();
-        unsigned int hardware_value = 0;
-        const uint64_t mixed = hardware() && rdrand(hardware_value)
-                                   ? value ^ hardware_value
-                                   : value;
-        return static_cast<result_type>(mixed ^ (mixed >> 32)
-                                        ^ 0x9e3779b9u);
-    }
-
-    result_type state_;
 };
 
 template <class RealType = double>

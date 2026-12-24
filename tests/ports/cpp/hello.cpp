@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../rand-probe.h"
+#include "../entropy-probe.h"
 #include "../time-probe.h"
 #include "../time-monotonic-probe.h"
 #include "../int-arithmetic-probe.h"
@@ -172,6 +173,12 @@ extern "C" int orb_app_main(void) {
     errno = EDOM;
     if (!rand_probe() || errno != EDOM ||
         orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
+
+    static const char entropy_ready[] = "cpp-sdk entropy: guarded getrandom and getentropy passed";
+    static const char entropy_missing[] = "cpp-sdk entropy: kernel source unavailable";
+    const int entropy = entropy_probe();
+    if (entropy < 0 || (entropy ? orb_stdout_ascii(entropy_ready, sizeof entropy_ready - 1)
+                               : orb_stdout_ascii(entropy_missing, sizeof entropy_missing - 1))) return 87;
 
     static const char delimiter_ok[] = "cpp-sdk string: bounded delimiter copy and untouched tail";
     errno = EDOM;

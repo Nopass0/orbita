@@ -171,6 +171,12 @@ flags+=(-Dtolower=orb_test_tolower -Dtoupper=orb_test_toupper
   "$root/tests/ports/rand-host.c" "$out/assert-reference.o" "$out/random.o" -o "$out/check-rand"
 "$out/check-rand"
 
+# Private names keep the fake kernel replies out of the host libc and ASan.
+"$cc" "${string_flags[@]}" -std=c11 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/c/include" -Dgetrandom=orb_test_getrandom -Dgetentropy=orb_test_getentropy \
+  "$root/sdk/c/entropy.c" "$root/tests/ports/entropy-host.c" -o "$out/check-entropy"
+"$out/check-entropy"
+
 # Compare only the strftime contract. The adjacent strptime documentation
 # has its own independent directive set.
 LC_ALL=C sed -n '/Format the Orbita C-locale subset into out/,/^size_t strftime/p' "$root/sdk/c/include/time.h" \
