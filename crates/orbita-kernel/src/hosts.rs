@@ -1,6 +1,6 @@
 //! Kernel-side host adapters bridging shell/process contracts to kernel services.
 
-use crate::disk::AhciSectorDisk;
+use crate::disk::SystemDisk;
 use orbita_fs::diskfs::{OrbitaDiskFs, manual_packages::{ManualPackageStore, PackageName, Removal, MAX_IMAGE_BYTES}};
 use orbita_net::{Ipv4Address, NetworkStack, StackEvent};
 use orbita_process::{ProcessEngine, ProcessHost};
@@ -48,10 +48,14 @@ pub(crate) struct KernelShellHost<'a> {
     pub(crate) process_engine: &'a mut Option<ProcessEngine>,
     pub(crate) net_stack: &'a mut NetworkStack,
     pub(crate) live_nic: &'a mut Option<orbita_hw::network::NetworkDevice>,
-    pub(crate) system_disk: Option<(&'a mut OrbitaDiskFs, &'a mut AhciSectorDisk)>,
+    pub(crate) system_disk: Option<(&'a mut OrbitaDiskFs, &'a mut SystemDisk)>,
 }
 
 impl orbita_shell::ShellHost for KernelShellHost<'_> {
+    fn vm_gpu_test(&mut self) -> Result<String, String> {
+        crate::vm::triangle_test()
+    }
+
     fn preference(&mut self, key: &str, value: Option<&str>) -> Result<String, &'static str> {
         self.preferences.as_deref_mut().ok_or("desktop session unavailable")?.preference(key, value)
     }
@@ -223,7 +227,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
 
 impl KernelShellHost<'_> {
     /// Lend only the protected system volume, never the delivery image.
-    fn package_store(&mut self) -> Option<ManualPackageStore<'_, AhciSectorDisk>> {
+    fn package_store(&mut self) -> Option<ManualPackageStore<'_, SystemDisk>> {
         if cfg!(feature = "live-usb") { return None; }
         self.system_disk.as_mut().map(|(fs, disk)| ManualPackageStore::new(&mut **fs, &mut **disk))
     }
@@ -246,6 +250,9 @@ impl KernelShellHost<'_> {
         &mut self, fs: &mut orbita_fs::MemoryVolume, binary: &orbita_process::OrbExec, manual: bool,
         env: &orbita_shell::ShellEnvironment, args: &[String],
     ) -> Result<(i32, String), String> {
+        if crate::vm::active() && !crate::paging_setup::app_region_is_user() {
+            return Err(String::from("run: this VM profile does not provide isolated processes"));
+        }
         let net_info = self.net_stack.summary();
         // `run` executes as a ring-3 user process when the app region is
         // USER-mapped (post stage-A switch); falls back to ring 0.

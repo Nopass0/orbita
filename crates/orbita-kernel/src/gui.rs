@@ -68,7 +68,7 @@ use orbita_ui::{Desktop, Vec2};
 use orbita_video::Framebuffer;
 use orbita_virgl::{GpuDevice, GpuRenderer, ResourceDesc};
 
-use crate::disk::{AhciSectorDisk, KEYBOARD_LAYOUT_PATH};
+use crate::disk::{SystemDisk, KEYBOARD_LAYOUT_PATH};
 use crate::hosts::KernelShellHost;
 use orbita_fs::diskfs::OrbitaDiskFs;
 
@@ -82,7 +82,7 @@ pub(crate) struct KernelRefs {
     pub procs: *mut Option<ProcessEngine>,
     pub net: *mut NetworkStack,
     pub nic: *mut Option<orbita_hw::network::NetworkDevice>,
-    pub disk: *mut Option<(OrbitaDiskFs, AhciSectorDisk, String)>,
+    pub disk: *mut Option<(OrbitaDiskFs, SystemDisk, String)>,
 }
 
 /// [`SystemPort`] ядра: shell, файлы, сеть, часы RTC.
@@ -1549,6 +1549,7 @@ pub(crate) fn run(
     let mut dhcp6_started = false;
     let mut dhcp6_logged = false;
     let mut logged_first = false;
+    let mut vm_line = Vec::new();
     let mut last_display_check = now();
     let mut pacer = orbita_ui::anim::FramePacer::default();
     let mut standby = raster::IdleWallpaper::default();
@@ -2086,6 +2087,14 @@ pub(crate) fn run(
                 !dmg.is_empty()
             }
         };
+        if crate::vm::active() && logged_first {
+            if updated {
+                core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
+                crate::vm::output(orbita_proto::vm::PRESENT, 1);
+            }
+            let locked = desktop.sign_in_active();
+            vm_console(&k, desktop.sys.as_mut(), &mut vm_line, locked);
+        }
         let t2 = now();
         if pipeline.is_none() && updated { timings.presented(stamp, t2); }
         let committed_wallpaper = desktop.committed_wallpaper();
@@ -2230,3 +2239,53 @@ fn present_gop_rows(fb: &mut Framebuffer, back: &[u32], width: u32, first: usize
 // Keep the boot path allocation-free. Only the BSP owns the framebuffer.
 mod launch;
 pub(crate) use launch::splash_begin;
+
+/// Poll the VM console after desktop initialization. Commands use the desktop's shell
+/// and filesystem. EOF arrives as a graceful shutdown request from the machine.
+fn vm_console(k: &KernelRefs, sys: &mut dyn SystemPort, line: &mut Vec<u8>, locked: bool) {
+    use orbita_proto::vm::{CONSOLE, EXIT};
+    static READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if !locked && !READY.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        let fs = unsafe { &mut *k.fs };
+        let disk = unsafe { &mut *k.disk };
+        let capacity = crate::vm::input(orbita_proto::vm::SECTORS);
+        let last = capacity.checked_sub(1).is_some_and(|lba| {
+            use orbita_fs::diskfs::SectorDevice;
+            disk.as_mut().is_some_and(|(_, d, _)| d.read_sector(lba, &mut [0; 512]))
+        });
+        let report = format!("{}\nVulkan host adapter={}\nguest disk sectors={} bytes={} last_sector_read={}\nPCI assignment=none",
+            crate::vm::cpu_report(), crate::vm::adapter(), capacity, u64::from(capacity)*512, last);
+        let _ = fs.replace_file_path("/proc/vm.txt", report.as_bytes());
+        for command in ["cat /proc/pci.txt", "cat /proc/vm.txt", "vmgpu"] {
+            println!("orbita$ {command}");
+            for row in sys.exec(command).lines { println!("{row}"); }
+        }
+        orbita_platform::log("orbita$ ");
+    }
+    if locked { line.clear(); }
+    // Keep feeding frames even when a script continuously writes to stdin.
+    for _ in 0..512 {
+        let byte = crate::vm::input(CONSOLE);
+        if locked && byte < 256 { continue; }
+        match byte {
+            u32::MAX => return,
+            10 | 256 => {
+                let command = core::str::from_utf8(line).unwrap_or("");
+                if !command.trim().is_empty() {
+                    for row in sys.exec(command).lines { println!("{row}"); }
+                }
+                line.clear();
+                // Inputs are line-buffered by the host terminal. EOF flushes disk
+                // state even when the last input line had no newline.
+                if let Some((fs, disk, _)) = unsafe { &mut *k.disk } {
+                    crate::disk::sync_ram_to_disk(fs, disk, unsafe { &mut *k.fs });
+                }
+                if byte == 256 { crate::vm::output(EXIT, 0); }
+                orbita_platform::log("orbita$ ");
+            }
+            13 => {}
+            byte if byte < 256 && line.len() < 4096 => line.push(byte as u8),
+            _ => {}
+        }
+    }
+}

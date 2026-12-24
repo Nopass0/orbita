@@ -1,4 +1,4 @@
-//! Host planner, bounded image, and explicit QEMU reference launcher.
+//! Orbita VM direct boot, host planner, disk tools and QEMU reference profiles.
 
 mod audio;
 mod camera;
@@ -7,11 +7,15 @@ mod sensors;
 mod devices;
 mod reference;
 mod pair;
+#[cfg(feature = "machine")]
+mod machine;
+#[cfg(feature = "machine")]
+mod scanout;
 
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm probe\norbita-vm pair <init|show|run|status|event|scenario|usb|connect|disconnect|qmp|stats|start|stop> <dir> [...]\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
+const USAGE: &str = "orbita-vm boot <kernel.efi> <disk.img> [--terminal] [--frame new.ppm] [--require-gpu] (feature machine)\norbita-vm probe\norbita-vm pair <init|show|run|status|event|scenario|usb|connect|disconnect|qmp|stats|start|stop> <dir> [...]\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -21,6 +25,20 @@ const USAGE: &str = "orbita-vm probe\norbita-vm pair <init|show|run|status|event
 /// diagnostic; does not unwind on arguments that are not Unicode.
 /// Example: `run(vec!["probe".into()])` reports hints without starting a guest.
 fn run(args: Vec<OsString>) -> Result<(), String> {
+    if let [cmd, kernel, disk, rest @ ..] = args.as_slice()
+        && cmd == "boot"
+    {
+        #[cfg(feature = "machine")]
+        {
+            let options=machine::Options::parse(rest)?;
+            return machine::boot(Path::new(kernel),Path::new(disk),options).map_err(|e|format!("Orbita VM: {e}"));
+        }
+        #[cfg(not(feature = "machine"))]
+        {
+            let _=(kernel,disk,rest);
+            return Err("direct boot needs --features machine, use dm alias runvm".into());
+        }
+    }
     if let [cmd, rest @ ..] = args.as_slice()
         && cmd == "pair"
     {
@@ -101,7 +119,7 @@ fn run_text(args: &[String]) -> Result<(), String> {
                 h.kvm_node_visible, h.drm_render_node_visible, h.vfio_node_visible
             );
             println!(
-                "Reference QEMU/TCG supports --displays=1..4 (VirtIO), --virgl and --vulkan (Venus). Native VMM and PCI passthrough are unavailable."
+                "Reference QEMU/TCG supports --displays=1..4 (VirtIO), --virgl and --vulkan (Venus). Native KVM/WHP and PCI passthrough are unavailable."
             );
             Ok(())
         }
@@ -180,6 +198,23 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{launch_flags, reference::Guest};
+
+    #[test]
+    fn manager_keeps_direct_boot_separate_from_the_qemu_reference() {
+        let yaml = include_str!("../../../dm.yaml").split_once("\naliases:\n").unwrap().1;
+        let cmd = |name:&str| {
+            let prefix=format!("  {name}: ");
+            let mut aliases=yaml.lines().filter_map(|line|line.strip_prefix(&prefix));
+            let value=aliases.next().unwrap().trim_matches('"');
+            assert!(aliases.next().is_none());
+            value
+        };
+        let terminal=cmd("runvm");
+        assert!(terminal.starts_with("cargo kernel --locked && cargo run --locked --release -p orbita-vm"));
+        assert!(terminal.contains("-- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal"));
+        assert!(!terminal.contains("qemu"));
+        assert!(cmd("vm-run").contains("build-run qemu"));
+    }
 
     #[test]
     fn virtual_screens_are_bounded_exclusive_and_reusable_with_network() {

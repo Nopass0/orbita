@@ -55,6 +55,11 @@ fn compile_compositor(out: &std::path::Path, path: &str, name: &str) {
 }
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("uefi")
+        && env::var_os("CARGO_FEATURE_LIVE_USB").is_none()
+    {
+        println!("cargo:rustc-link-arg=/export:orbita_vm_boot_v1");
+    }
     // Keep the PE and CodeView directory timestamps independent of host time.
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("uefi") {
         println!("cargo:rustc-link-arg=/timestamp:0");

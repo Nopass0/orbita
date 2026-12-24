@@ -1,6 +1,6 @@
 //! Local serial shell and cooperative network pump for the headless image.
 //! There is no network command channel. All HTTP binds are explicit.
-use crate::disk::{AhciSectorDisk, sync_ram_to_disk};
+use crate::disk::{SystemDisk, sync_ram_to_disk};
 use crate::hosts::KernelShellHost;
 use alloc::string::String;
 use orbita_fs::{MemoryVolume, diskfs::OrbitaDiskFs};
@@ -50,7 +50,7 @@ pub(crate) fn run(
     procs: &mut Option<ProcessEngine>,
     net: &mut NetworkStack,
     nic: &mut Option<orbita_hw::network::NetworkDevice>,
-    disk: &mut Option<(OrbitaDiskFs, AhciSectorDisk, String)>,
+    disk: &mut Option<(OrbitaDiskFs, SystemDisk, String)>,
 ) -> ! {
     let runtime = ShellRuntime::new();
     env.set_var("TERM", "vt100");

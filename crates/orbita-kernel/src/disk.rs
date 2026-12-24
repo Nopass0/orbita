@@ -17,9 +17,10 @@ use orbita_hw::{
 use orbita_std::String;
 use crate::config::*;
 
-/// Bridges the AHCI driver into the OrbitaFS sector contract.
-pub(crate) struct AhciSectorDisk {
-    pub(crate) inner: AhciDisk,
+/// Selected at boot. Only the direct VM entry can attach the virtual volume.
+pub(crate) enum SystemDisk {
+    Ahci(AhciDisk),
+    OrbitaVm,
 }
 
 /// Creates the standard system tree on a fresh volume.
@@ -94,7 +95,7 @@ pub(crate) fn generic_sync_path(path: &str) -> bool {
 /// eligible for deletion when the user edits the workspace.
 pub(crate) fn load_persistent_into_ram(
     fs: &mut OrbitaDiskFs,
-    disk: &mut AhciSectorDisk,
+    disk: &mut SystemDisk,
     ram: &mut MemoryVolume,
 ) {
     let report = fs.restore_mirror(disk, ram, SYNCED_TREES, generic_sync_path);
@@ -104,7 +105,7 @@ pub(crate) fn load_persistent_into_ram(
 /// Drain one batch for the text console or serial server.
 pub(crate) fn sync_ram_to_disk(
     fs: &mut OrbitaDiskFs,
-    disk: &mut AhciSectorDisk,
+    disk: &mut SystemDisk,
     ram: &MemoryVolume,
 ) -> usize {
     let result = fs.flush_mirror(disk, ram);
@@ -117,14 +118,14 @@ pub(crate) fn sync_ram_to_disk(
 /// Mounts a previously provisioned OrbitaFS disk. The AHCI port alone is
 /// never permission to initialize a disk, including on the first boot.
 pub(crate) fn init_persistent_disk(
-    mut device: AhciSectorDisk,
-) -> Option<(OrbitaDiskFs, AhciSectorDisk, u32)> {
+    mut device: SystemDisk,
+) -> Option<(OrbitaDiskFs, SystemDisk, u32)> {
     // A live boot must never initialize a persistent volume, even if a
     // future caller accidentally provides a physical storage handle.
     if cfg!(feature = "live-usb") {
         return None;
     }
-    let sectors = device.inner.sector_count();
+    let sectors = device.sectors();
 
     let mut fs = match OrbitaDiskFs::mount_for_device(&mut device, sectors) {
         Ok(fs) => fs,
@@ -220,5 +221,64 @@ impl BlockDevice for BootstrapRamDisk {
     fn flush(&mut self) -> Result<(), BlockDeviceError> {
         self.stats.flush_ops += 1;
         Ok(())
+    }
+}
+
+impl SystemDisk {
+    pub(crate) fn sectors(&self) -> u64 {
+        match self {
+            Self::Ahci(disk) => disk.sector_count(),
+            Self::OrbitaVm => u64::from(crate::vm::input(orbita_proto::vm::SECTORS)),
+        }
+    }
+    pub(crate) fn medium(&self) -> String {
+        match self {
+            Self::Ahci(disk) => disk.storage_kind().label(),
+            Self::OrbitaVm => String::from("orbita-vm-block"),
+        }
+    }
+}
+impl orbita_fs::diskfs::SectorDevice for SystemDisk {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
+        match self { Self::Ahci(d) => d.read_sectors(lba as u64, 1, out), Self::OrbitaVm => crate::vm::transfer(lba, out, false) }
+    }
+
+    fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
+        match self { Self::Ahci(d) => d.write_sectors(lba as u64, 1, data), Self::OrbitaVm => crate::vm::transfer(lba, &mut { *data }, true) }
+    }
+
+    fn write_sectors(&mut self, lba: u32, data: &[u8]) -> bool {
+        if !data.len().is_multiple_of(512) { return false; }
+        match self {
+            Self::Ahci(inner) => data.chunks(8 * 512).enumerate().all(|(i, chunk)| {
+                inner.write_sectors(lba as u64 + i as u64 * 8, (chunk.len() / 512) as u16, chunk)
+            }),
+            Self::OrbitaVm => data.chunks_exact(512).enumerate().all(|(i, sector)| {
+                u32::try_from(i).ok().and_then(|delta| lba.checked_add(delta))
+                    .is_some_and(|n| self.write_sector(n, sector.try_into().unwrap()))
+            }),
+        }
+    }
+
+    /// Retain AHCI's bounded multi-sector path. The virtual disk uses its
+    /// own 512-byte mailbox regardless of the host block size.
+    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+        let Self::Ahci(inner) = self else {
+            return out.len() % 512 == 0 && out.chunks_exact_mut(512).enumerate().all(|(i, sector)| {
+                u32::try_from(i).ok().and_then(|delta| lba.checked_add(delta)).is_some_and(|n| self.read_sector(n, sector.try_into().unwrap()))
+            });
+        };
+        let mut at = 0usize;
+        while at < out.len() {
+            let n = ((out.len() - at) / 512).min(orbita_hw::AhciDisk::READ_SECTORS);
+            if n == 0 {
+                break;
+            }
+            if !inner.read_sectors(lba as u64 + (at / 512) as u64, n as u16, &mut out[at..at + n * 512]) {
+                return false;
+            }
+            at += n * 512;
+        }
+        true
     }
 }

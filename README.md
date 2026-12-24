@@ -17,6 +17,12 @@
 [Состояние libc, libm и Rust std](#libc-libm-и-rust-std) ·
 [Дорожная карта](docs/roadmap.md) · [История изменений](CHANGELOG.md)
 
+## Прямой запуск в Orbita VM
+
+`dmx runvm` (или `dm alias runvm`) собирает свежее ядро и запускает
+терминал гостя с постоянным диском 5 ГиБ. [Зависимости, команды Cargo
+и проверка](docs/vm.md). `dmx vm-run` запускает отдельный стенд QEMU.
+
 ## Рабочий стол, телефон и сервер в QEMU
 
 [Модули и горячая замена](docs/modules.md) · [Сборка в телефоне](docs/screenshots.md#dec24-modules) ·

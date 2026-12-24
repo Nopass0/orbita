@@ -19,7 +19,7 @@ use orbita_hw::network::{DMA32_BYTES, Model, NetworkDevice};
 use orbita_platform as platform;
 
 #[cfg(not(feature = "live-usb"))]
-use crate::disk::AhciSectorDisk;
+use crate::disk::SystemDisk;
 #[cfg(not(feature = "live-usb"))]
 use orbita_drivers::block::ahci_abar;
 #[cfg(not(feature = "live-usb"))]
@@ -76,8 +76,8 @@ pub(crate) use audio::AudioDriver;
 /// disk, port 1 the firmware ESP (FAT delivery channel for `/pkg`).
 #[cfg(not(feature = "live-usb"))]
 pub(crate) struct AhciStorageDriver {
-    disk: Option<AhciSectorDisk>,
-    esp_disk: Option<AhciSectorDisk>,
+    disk: Option<SystemDisk>,
+    esp_disk: Option<SystemDisk>,
     bound_at: Option<String>,
 }
 
@@ -92,12 +92,12 @@ impl AhciStorageDriver {
     }
 
     /// Take the bound OrbitaFS disk (used by the filesystem layer).
-    pub(crate) fn take_disk(&mut self) -> Option<AhciSectorDisk> {
+    pub(crate) fn take_disk(&mut self) -> Option<SystemDisk> {
         self.disk.take()
     }
 
     /// Take the bound ESP FAT disk (mounted read-only as `/pkg`).
-    pub(crate) fn take_esp_disk(&mut self) -> Option<AhciSectorDisk> {
+    pub(crate) fn take_esp_disk(&mut self) -> Option<SystemDisk> {
         self.esp_disk.take()
     }
 
@@ -145,13 +145,13 @@ impl orbita_drivers::DriverTrait for AhciStorageDriver {
         let disk = AhciDisk::probe(abar, 0)
             .map_err(|_| "ahci: port 0 probe failed")?
             .ok_or("ahci: port 0 has no disk")?;
-        self.disk = Some(AhciSectorDisk { inner: disk });
+        self.disk = Some(SystemDisk::Ahci(disk));
 
         // Port 1: the firmware ESP FAT drive (optional — the QEMU config
         // attaches it as bus 1 on the same controller).
         match AhciDisk::probe(abar, 1) {
             Ok(Some(esp)) => {
-                self.esp_disk = Some(AhciSectorDisk { inner: esp });
+                self.esp_disk = Some(SystemDisk::Ahci(esp));
                 platform::log_line("Orbita OS: ahci esp disk found on port 1");
             }
             _ => {

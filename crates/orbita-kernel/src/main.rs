@@ -48,6 +48,7 @@ mod net_irq;
 mod server;
 mod appearance;
 mod boot;
+mod vm;
 mod console;
 mod config;
 #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
@@ -692,14 +693,19 @@ fn kernel_main(
     if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 49); }
     let mut console = BootConsole::new();
 
-    let mut persistent_fs: Option<(OrbitaDiskFs, AhciSectorDisk, String)> = None;
+    let mut persistent_fs: Option<(OrbitaDiskFs, SystemDisk, String)> = None;
     #[cfg(feature = "live-usb")]
-    let orbita_disk: Option<AhciSectorDisk> = None;
+    let orbita_disk: Option<SystemDisk> = None;
     #[cfg(not(feature = "live-usb"))]
     let orbita_disk = driver_manager
         .by_name_any("ahci-storage")
         .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
         .and_then(|driver| driver.take_disk());
+    let orbita_disk = if vm::active() && !LIVE_USB {
+        Some(SystemDisk::OrbitaVm)
+    } else {
+        orbita_disk
+    };
     // Standard VM images use the second AHCI disk as the ESP transport.
     // The live image instead uses read-only bytes compiled into the EFI app.
     #[cfg(not(feature = "live-usb"))]
@@ -933,7 +939,7 @@ fn kernel_main(
             {
                 appearance::publish(value);
             }
-            let kind = disk.inner.storage_kind().label();
+            let kind = disk.medium();
             println!(
                 "Orbita OS: orbitafs medium={} capacity={} used={} ({}.{:02}%) boots={boots} files={} dirs={}",
                 kind,
@@ -1439,39 +1445,6 @@ fn kernel_main(
             frame_counter = frame_counter.wrapping_add(1);
         }
         core::hint::spin_loop();
-    }
-}
-
-impl orbita_fs::diskfs::SectorDevice for AhciSectorDisk {
-    fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
-        self.inner.read_sectors(lba as u64, 1, out)
-    }
-
-    fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
-        self.inner.write_sectors(lba as u64, 1, data)
-    }
-
-    fn write_sectors(&mut self, lba: u32, data: &[u8]) -> bool {
-        if !data.len().is_multiple_of(512) { return false; }
-        data.chunks(8 * 512).enumerate().all(|(i, chunk)| {
-            self.inner.write_sectors(lba as u64 + i as u64 * 8, (chunk.len() / 512) as u16, chunk)
-        })
-    }
-
-    /// Пакетное чтение: до 8 секторов одной командой AHCI.
-    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
-        let mut at = 0usize;
-        while at < out.len() {
-            let n = ((out.len() - at) / 512).min(orbita_hw::AhciDisk::READ_SECTORS);
-            if n == 0 {
-                break;
-            }
-            if !self.inner.read_sectors(lba as u64 + (at / 512) as u64, n as u16, &mut out[at..at + n * 512]) {
-                return false;
-            }
-            at += n * 512;
-        }
-        true
     }
 }
 
