@@ -1,5 +1,22 @@
 # Галерея Orbita OS
 
+<a id="direct-vm-modes"></a>
+
+## 24 декабря 2026 года · Заголовок и разрешение Orbita VM
+
+| Исходное окно 1288×840 | Наведение на закрытие |
+| --- | --- |
+| [![Рабочий стол 1280×800](media/orbita-dec24-67-vm-native.webp)](media/orbita-dec24-67-vm-native.webp) | [![Подсветка закрытия](media/orbita-dec24-67-vm-hover.webp)](media/orbita-dec24-67-vm-hover.webp) |
+| [![Развёрнуто, гость 1920×1044](media/orbita-dec24-67-vm-maximized.webp)](media/orbita-dec24-67-vm-maximized.webp) | [![Полный экран 1920×1080](media/orbita-dec24-67-vm-fullscreen.webp)](media/orbita-dec24-67-vm-fullscreen.webp) |
+
+[Перетаскивание за угол](media/orbita-dec24-67-vm-corner.webp) уменьшило
+клиентскую область до 1190×723. В тесте проверены сообщение ядра, размеры
+новой текстуры и надпись в заголовке. В полном экране отрисовывается
+только рабочий стол. В [сценарии X11](../scripts/vm-window.py) на Linux
+использованы Xvfb, xfwm4, программный x86-64 и wgpu/Vulkan на Mesa
+lavapipe, монитор 1920×1080, масштаб 100 %. Снимки окна в WebP
+совпадают с RGB оригиналов. Быстродействие физического GPU не измерялось.
+
 ## 24 декабря 2026 года · Загрузка сайта и диагностика DNS
 
 ### Браузер и сеть в QEMU

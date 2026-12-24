@@ -144,6 +144,16 @@ impl Desktop {
         } else {
             ("UEFI GOP", Driver::Firmware)
         };
+        self.single_display(label,driver,width,height);
+    }
+
+    /// Direct VM modes follow the host window. Do not expose a list of
+    /// firmware resolutions or a disconnected VirtIO monitor.
+    pub fn vm_display(&mut self,width:u32,height:u32) {
+        self.single_display("Orbita VM", Driver::Firmware, width,height);
+    }
+
+    fn single_display(&mut self,label:&str,driver:Driver,width:u32,height:u32) {
         let sinks = alloc::vec![Sink::fixed(label, driver, width, height)];
         if let Ok(layout) = Layout::initial(&sinks) {
             self.attach_displays(sinks, layout)

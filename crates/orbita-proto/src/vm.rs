@@ -51,6 +51,58 @@ pub const BOOT_ENTROPY: u16 = 0x54c;
 pub const SEED_BUFFER: u64 = 0xe000;
 pub const SEED_SIZE: usize = 32;
 
+/// A resize event proposes dimensions. Commit only that proposal, then
+/// read back the active mode. Older VMs retain the launch profile.
+pub const RESIZE_COMMIT: u16 = 0x550;
+/// The first 32 MiB are reserved on both sides of the boot protocol. Keep
+/// scanout and optional triangle readback disjoint, including after resize.
+pub const MAX_DISPLAY_PIXELS: usize = 2 * 1024 * 1024;
+pub const WIDE_RESULT_FRAME: u64 = 0x0180_0000;
+const _: () = {
+    assert!(FRAME + 4 * MAX_DISPLAY_PIXELS as u64 <= WIDE_RESULT_FRAME);
+    assert!(WIDE_RESULT_FRAME + 4 * MAX_DISPLAY_PIXELS as u64 <= 0x0200_0000);
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopMode {
+    width: u16,
+    height: u16,
+}
+
+impl DesktopMode {
+    pub const fn new(w: u32, h: u32) -> Option<Self> {
+        // Pointer samples have eleven bits per coordinate. A short host
+        // window can still show the complete desktop with fit-to-window.
+        if w < 800 || h < 540 || w > 2048 || h > 2048 || w * h > MAX_DISPLAY_PIXELS as u32 {
+            return None;
+        }
+        Some(Self {
+            width: w as u16,
+            height: h as u16,
+        })
+    }
+
+    pub const fn decode(value: u32) -> Option<Self> {
+        Self::new(value >> 16, value & 0xffff)
+    }
+
+    pub const fn encode(self) -> u32 {
+        ((self.width as u32) << 16) | self.height as u32
+    }
+
+    pub const fn size(self) -> (usize, usize) {
+        (self.width as usize, self.height as usize)
+    }
+}
+
+pub const fn result_frame(width: usize, height: usize) -> u64 {
+    if width * height <= ((RESULT_FRAME - FRAME) / 4) as usize {
+        RESULT_FRAME
+    } else {
+        WIDE_RESULT_FRAME
+    }
+}
+
 pub const DESKTOP: u32 = 1;
 pub const PHONE: u32 = 2;
 
@@ -78,6 +130,7 @@ pub enum Sample {
         down: bool,
     },
     Close,
+    Resize(DesktopMode),
 }
 impl Sample {
     pub fn encode(self) -> u32 {
@@ -105,6 +158,9 @@ impl Sample {
                     | (u32::from(down) << 8)
             }
             Self::Close => 3 << 30,
+            Self::Resize(mode) => {
+                (3 << 30) | (u32::from(mode.width) << 12) | u32::from(mode.height)
+            }
         }
     }
     pub fn decode(word: u32) -> Option<Self> {
@@ -121,6 +177,9 @@ impl Sample {
                 down: word & 256 != 0,
             }),
             3 if word == 3 << 30 => Some(Self::Close),
+            3 if word & 0x3f00_0000 == 0 => {
+                DesktopMode::new((word >> 12) & 0xfff, word & 0xfff).map(Self::Resize)
+            }
             _ => None,
         }
     }
@@ -129,6 +188,44 @@ impl Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_requests_are_bounded_and_cannot_overlap_readback_or_heap() {
+        for (w, h) in [
+            (800, 540),
+            (1280, 800),
+            (1440, 867),
+            (1920, 1080),
+            (2048, 1024),
+            (1024, 2048),
+        ] {
+            let mode = DesktopMode::new(w, h).unwrap();
+            assert_eq!(DesktopMode::decode(mode.encode()), Some(mode));
+            let event = Sample::Resize(mode);
+            assert_eq!(Sample::decode(event.encode()), Some(event));
+            assert!(Sample::decode(event.encode() | 0x0100_0000).is_none());
+            let (x, y) = mode.size();
+            let len = (x * y * 4) as u64;
+            let result = result_frame(x, y);
+            assert!(FRAME + len <= result);
+            assert!(result + len <= 0x0200_0000);
+        }
+        for (w, h) in [
+            (0, 0),
+            (799, 720),
+            (800, 539),
+            (2048, 1025),
+            (2049, 768),
+            (1024, 2049),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(DesktopMode::new(w, h).is_none());
+        }
+        for profile in [0, PHONE, DESKTOP] {
+            let (w, h) = dimensions(profile);
+            assert_eq!(result_frame(w, h), RESULT_FRAME);
+        }
+    }
     #[test]
     fn every_display_fits_the_mailbox_pair() {
         for mode in [0, PHONE, DESKTOP, u32::MAX] {

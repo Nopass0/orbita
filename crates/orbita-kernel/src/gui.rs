@@ -1380,17 +1380,21 @@ pub(crate) fn run(
         origin
     } else { (0,0) };
     let mut software_device = None;
-    let virgl = init_virgl(pci, &mut software_device);
+    let direct = crate::vm::active();
+    let virgl = if direct {
+        println!("Orbita OS: native VM Vulkan scanout {}", crate::vm::adapter());
+        None
+    } else { init_virgl(pci, &mut software_device) };
     let virgl_size = virgl.as_ref().map(|(_, w, h)| (*w, *h));
     let active_renderer = Rc::new(Cell::new(Renderer::Firmware));
     let vulkan_adapter = virgl.as_ref().and_then(|(dev, _, _)| dev.compositor.adapter.clone());
     let info = SysInfo {
         os: String::from("Orbita OS 0.1.0"),
-        machine: String::from("x86_64 UEFI"),
+        machine: String::from(if direct { "x86_64 Orbita VM" } else { "x86_64 UEFI" }),
         cpus,
         memory,
-        gpu: String::from("UEFI GOP"),
-        renderer: String::from("программный (CPU)"),
+        gpu: String::from(if direct {crate::vm::adapter()} else {"UEFI GOP"}),
+        renderer: String::from(if direct {"CPU · Vulkan scanout"} else {"программный (CPU)"}),
         hostname: String::from("orbita"),
     };
     let port = KernelPort { k, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
@@ -1477,7 +1481,7 @@ pub(crate) fn run(
     #[cfg(feature = "live-usb")]
     let mut usb_cursor: Option<Vec2> = None;
     let panels=tablets.iter().filter_map(VirtioTablet::panel).fold(0u8,|bits,head|bits | (1<<head));
-    println!("Orbita OS: pointer = {} count={} panel_mask={panels:#x}", if !tablets.is_empty() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" },tablets.len());
+    println!("Orbita OS: pointer = {} count={} panel_mask={panels:#x}", if direct { "Orbita VM" } else if !tablets.is_empty() { "virtio-tablet" } else { "PS/2 keyboard fallback (Ctrl+Alt)" },tablets.len());
 
     let mut gpu = match virgl {
         Some((mut dev, w, h)) => match GpuRenderer::new(&mut dev, w, h, &desktop.ui.p.fonts.atlas) {
@@ -1508,6 +1512,8 @@ pub(crate) fn run(
     }.unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
     if outputs.is_some() {
         active_renderer.set(Renderer::Virtio2d);
+    } else if direct {
+        desktop.vm_display(width,height);
     } else {
         desktop.fixed_display(width, height, gpu.is_some());
     }
@@ -1515,7 +1521,7 @@ pub(crate) fn run(
     // Resolve the initial image before the first frame. No intermediate
     // procedural background or duplicate boot-size surface is necessary.
     desktop.prepare_initial_background();
-    let mut pipeline = if gpu.is_none() {
+    let mut pipeline = if gpu.is_none() && !direct {
         raster::Pipeline::start(&mut soft, width as usize, height as usize, &desktop)
     } else {
         None
@@ -1748,13 +1754,6 @@ pub(crate) fn run(
         if gpu.as_ref().is_some_and(|(dev, _)| dev.gpu.timed_out()) {
             continue;
         }
-        // Do not infer HiDPI from a wide multi-head canvas. Each
-        // software scanout applies its own saved scale after composition.
-        let scale = if outputs.is_some() { 1.0 } else { ui_scale(width, height) };
-        let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
-        let layout_shortcut = desktop.settings.layout_shortcut;
-        #[cfg(feature = "screenshot-notice-open-pilot")]
-        let layout_shortcut = if viewer.active() { LayoutShortcut::Disabled } else { layout_shortcut };
         // The host reports ordered transitions. Consume at most one pointer
         // transition per frame, rather than collapsing a tap into its release.
         let vm_event = if crate::vm::active() {
@@ -1764,6 +1763,28 @@ pub(crate) fn run(
             }
             orbita_proto::vm::Sample::decode(crate::vm::input(orbita_proto::vm::EVENT))
         } else { None };
+        if let Some(orbita_proto::vm::Sample::Resize(mode)) = vm_event
+            && !cfg!(feature = "phone") && gpu.is_none() && outputs.is_none() && pipeline.is_none()
+            && crate::vm::resize(mode, &mut framebuffer.info, &mut back)
+        {
+            (width,height)=(framebuffer.width() as u32,framebuffer.height() as u32);
+            // A new renderer starts with an empty damage history. No old
+            // frame or clipped cursor is reused with the new row pitch.
+            soft=SoftRenderer::new(width,height);
+            desktop.vm_display(width,height);
+            pointer=None;
+            vm_pointer=None;
+            rendered=false;
+            pacer.invalidate();
+            println!("Orbita OS: native VM display resized to {width}x{height}");
+        }
+        // Do not infer HiDPI from a wide multi-head canvas. Each
+        // software scanout applies its own saved scale after composition.
+        let scale = if outputs.is_some() { 1.0 } else { ui_scale(width, height) };
+        let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
+        let layout_shortcut = desktop.settings.layout_shortcut;
+        #[cfg(feature = "screenshot-notice-open-pilot")]
+        let layout_shortcut = if viewer.active() { LayoutShortcut::Disabled } else { layout_shortcut };
         let mut keyboard_input = pacer.poll_keyboard(input.time, || {
             let Some(sc) = poll_ps2_data() else { return false };
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);

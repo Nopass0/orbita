@@ -9,7 +9,7 @@ struct State {
 }
 
 fn output(cpu: &mut Unicorn<State>, port: u16, size: usize, value: u32) -> Result<(), Error> {
-    let (w, h) = dimensions(cpu.get_data().devices.display);
+    let (w, h) = cpu.get_data().devices.gpu.size();
     let len = w * h * 4;
     let mut low = std::mem::take(&mut cpu.get_data_mut().buffer);
     if size == 4 {
@@ -20,6 +20,11 @@ fn output(cpu: &mut Unicorn<State>, port: u16, size: usize, value: u32) -> Resul
         } else if port == WRITE {
             cpu.mem_read(BOUNCE, &mut low[BOUNCE as usize..BOUNCE as usize + 512])?;
         } else if matches!(port, PRESENT | TRIANGLE) && value == 1 {
+            let result = result_frame(w, h);
+            let required = result as usize + len;
+            if low.len() < required {
+                low.resize(required, 0);
+            }
             cpu.mem_read(FRAME, &mut low[FRAME as usize..FRAME as usize + len])?;
             if port == TRIANGLE {
                 cpu.mem_read(
@@ -41,10 +46,8 @@ fn output(cpu: &mut Unicorn<State>, port: u16, size: usize, value: u32) -> Resul
         } else if port == READ && cpu.get_data().devices.status {
             cpu.mem_write(BOUNCE, &low[BOUNCE as usize..BOUNCE as usize + 512])?;
         } else if port == TRIANGLE && value == 1 {
-            cpu.mem_write(
-                RESULT_FRAME,
-                &low[RESULT_FRAME as usize..RESULT_FRAME as usize + len],
-            )?;
+            let result = result_frame(w, h);
+            cpu.mem_write(result, &low[result as usize..result as usize + len])?;
         }
     }
     cpu.get_data_mut().buffer = low;

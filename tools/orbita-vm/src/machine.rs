@@ -101,6 +101,10 @@ struct Devices {
     display: u32,
     #[cfg(feature = "window")]
     port: Option<window::Port>,
+    #[cfg(feature = "window")]
+    offered: Option<DesktopMode>,
+    #[cfg(feature = "window")]
+    resized: bool,
     closing: Option<Instant>,
     gpu: Scanout,
     disk: DiskImage,
@@ -164,6 +168,12 @@ impl Devices {
             if sample == Sample::Close {
                 self.closing.get_or_insert_with(Instant::now);
             }
+            if let Sample::Resize(mode) = sample {
+                if self.display != DESKTOP || mode.size() == self.gpu.size() {
+                    return 0;
+                }
+                self.offered = Some(mode);
+            }
             return sample.encode();
         }
         0
@@ -193,6 +203,10 @@ impl Devices {
             NET_STATUS | NET_TX | NET_RX if size == 4 => d.net.read(port),
             BOOT_ENTROPY if size == 4 => SEED_SIZE as u32,
             DISPLAY if size == 4 => d.display,
+            RESIZE_COMMIT if size == 4 && d.display == DESKTOP => {
+                let (w, h) = d.gpu.size();
+                DesktopMode::new(w as u32, h as u32).map_or(0, DesktopMode::encode)
+            }
             EVENT if size == 4 => d.event(),
             CONSOLE if size == 4 && d.closing.is_some() => 256,
             CONSOLE if size == 4 && d.display != 0 => u32::MAX,
@@ -260,8 +274,17 @@ impl Devices {
                     self.status = true;
                 }
             }
+            #[cfg(feature = "window")]
+            RESIZE_COMMIT if size == 4 && self.display == DESKTOP => {
+                if let Some(mode) = self.offered.take()
+                    && mode.encode() == value
+                {
+                    self.gpu.resize(mode);
+                    self.resized = true;
+                }
+            }
             PRESENT | TRIANGLE if size == 4 && value == 1 => {
-                let (w, h) = dimensions(self.display);
+                let (w, h) = self.gpu.size();
                 let pixels = &low[FRAME as usize..FRAME as usize + w * h * 4];
                 let triangle = (port == TRIANGLE).then(|| {
                     low[VERTICES as usize..VERTICES as usize + 36]
@@ -275,8 +298,8 @@ impl Devices {
                 )?;
                 if let Some(image) = rendered {
                     if port == TRIANGLE {
-                        low[RESULT_FRAME as usize..RESULT_FRAME as usize + image.len()]
-                            .copy_from_slice(&image);
+                        let result = result_frame(w, h) as usize;
+                        low[result..result + image.len()].copy_from_slice(&image);
                     } else if let Some(path) = self.frame_path.take() {
                         save_ppm(&path, (w as u32, h as u32), &image)?;
                     }
@@ -285,6 +308,10 @@ impl Devices {
                     self.frames += 1;
                     #[cfg(feature = "window")]
                     if let Some(port) = &self.port {
+                        if std::mem::take(&mut self.resized) {
+                            port.replace(self.gpu.surface_texture());
+                            eprintln!("Orbita VM: guest frame {w}x{h} after resize");
+                        }
                         port.presented();
                     }
                     if self.frames == 1 {
@@ -407,6 +434,10 @@ pub(super) fn boot(kernel: &Path, disk: &Path, options: Options) -> Result<(), E
         accel,
         #[cfg(feature = "window")]
         port: None,
+        #[cfg(feature = "window")]
+        offered: None,
+        #[cfg(feature = "window")]
+        resized: false,
         closing: None,
         gpu,
         disk: DiskImage::open_volume(disk, CAPACITY)?,
