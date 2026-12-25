@@ -18,6 +18,7 @@ float orb_test_ldexpf(float, int);
 double orb_test_scalbn(double, int);
 float orb_test_scalbnf(float, int);
 double orb_test_scalbln(double, long);
+float orb_test_scalblnf(float, long);
 double orb_test_modf(double, double *);
 float orb_test_modff(float, float *);
 double orb_test_logb(double);
@@ -251,7 +252,47 @@ static void compare_erf(double input) {
     }
 }
 
+/* Float-only range errors can be lost when a double intermediate is
+ * representable but the rounded float overflows or underflows to zero. */
+static void compare_float_scaling_range(void) {
+    const float finite[] = { FLT_MAX, -FLT_MAX, FLT_TRUE_MIN, -FLT_TRUE_MIN };
+    const int exponents[] = { 1, 1, -1, -1 };
+    for (size_t i = 0; i < sizeof finite / sizeof *finite; ++i) {
+        const float input = finite[i];
+        const int n = exponents[i];
+        const float want = ldexpf(input, n);
+        error_slot = 0;
+        const float got = orb_test_ldexpf(input, n);
+        assert(got == want && !!signbit(got) == !!signbit(want));
+        if (error_slot != ERANGE) {
+            fprintf(stderr, "ldexpf(%a, %d): float range error expected\n", (double)input, n);
+            assert(0);
+        }
+        error_slot = 0;
+        const float scalbn_got = orb_test_scalbnf(input, n);
+        assert(scalbn_got == want && !!signbit(scalbn_got) == !!signbit(want) && error_slot == ERANGE);
+        error_slot = 0;
+        const float scalbln_got = orb_test_scalblnf(input, n);
+        assert(scalbln_got == want && !!signbit(scalbln_got) == !!signbit(want) && error_slot == ERANGE);
+        comparisons += 3;
+    }
+    /* Successful, exactly representable and non-finite inputs leave errno
+     * untouched. Existing finite subnormal semantics are preserved. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        const float tiny = sign * FLT_TRUE_MIN;
+        error_slot = EDOM;
+        float got = orb_test_ldexpf(sign * FLT_MIN, -(FLT_MANT_DIG - 1));
+        assert(got == tiny && !!signbit(got) == !!signbit(tiny) && error_slot == EDOM);
+        float zero = copysignf(0.0f, (float)sign);
+        assert(!!signbit(orb_test_scalbnf(zero, INT_MAX)) == !!signbit(zero) && error_slot == EDOM);
+        assert(orb_test_scalblnf(sign * INFINITY, LONG_MIN) == sign * INFINITY && error_slot == EDOM);
+        assert(isnan(orb_test_ldexpf(NAN, INT_MAX)) && error_slot == EDOM);
+        comparisons += 4;
+    }
+}
+
 int main(void) {
+    compare_float_scaling_range();
     static const double interesting[] = {
         0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5,
         3.0, -3.0, 7.5, -7.5, 0.25, -0.25, 10.0, -10.0, 100.0,

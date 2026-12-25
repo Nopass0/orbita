@@ -123,8 +123,22 @@ double ldexp(double value, int exponent) {
     return value;
 }
 
+/* The double core can succeed even when the final float is out of
+ * range. Preserve the rounded result (including signed zero), and
+ * report the range loss in the float API too. Exactly representable
+ * subnormals and zero/non-finite inputs keep their existing behavior. */
+static float scaled_float(float input, double scaled) {
+    const float result = (float)scaled;
+    if (isfinite(input) && input != 0.0f
+        && (scaled > (double)FLT_MAX || scaled < -(double)FLT_MAX
+            || result == 0.0f)) {
+        errno = ERANGE;
+    }
+    return result;
+}
+
 float ldexpf(float value, int exponent) {
-    return (float)ldexp((double)value, exponent);
+    return scaled_float(value, ldexp((double)value, exponent));
 }
 
 double scalbn(double value, int exponent) {
@@ -143,7 +157,7 @@ double scalbln(double value, long exponent) {
 }
 
 float scalblnf(float value, long exponent) {
-    return (float)scalbln((double)value, exponent);
+    return scaled_float(value, scalbln((double)value, exponent));
 }
 
 double modf(double value, double *integral) {
