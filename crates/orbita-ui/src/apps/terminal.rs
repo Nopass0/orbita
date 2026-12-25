@@ -518,6 +518,10 @@ impl Session {
                 }
                 return;
             }
+            // These documented resource commands belong to the runtime
+            // (the /system/ui and /home/user/ui trees), not the independent
+            // Interface skin commands using the reversed word order.
+            "ui" if matches!(rest, "path shell" | "edit shell" | "reset shell") => {}
             "ui" => {
                 if let Some(request) = crate::shell::skin_views::Views::command(rest) {
                     requests.push(request);
@@ -1233,6 +1237,32 @@ mod tests {
             term.run(cmd, &mut sys, &mut settings, &mut requests);
             assert!(requests.is_empty());
         }
+    }
+
+    #[test]
+    fn desktop_design_resource_commands_reach_the_real_shell_runtime() {
+        let mut sys = ShellPort::demo("test", "gpu");
+        let mut term = TerminalApp::new(&mut sys);
+        let mut settings = Settings::default();
+        let mut requests = Vec::new();
+        const STOCK: &str = "/system/ui/shell";
+        const USER: &str = "/home/user/ui/shell";
+        sys.mkdir(STOCK).unwrap();
+        sys.write_file(&format!("{STOCK}/layout.html"), b"<main>stock</main>").unwrap();
+        sys.write_file(&format!("{STOCK}/style.css"), b"#panel { display: flex; }").unwrap();
+
+        term.run("ui path shell", &mut sys, &mut settings, &mut requests);
+        assert!(term.lines.iter().any(|line| line.text == STOCK));
+        assert!(term.lines.iter().any(|line| line.text == USER));
+        term.run("ui edit shell", &mut sys, &mut settings, &mut requests);
+        assert_eq!(sys.read_file(&format!("{USER}/.source")).unwrap(), b"user");
+        assert_eq!(sys.read_file(&format!("{USER}/style.css")).unwrap(), b"#panel { display: flex; }");
+        sys.write_file(&format!("{USER}/style.css"), b"#panel { display: none; }").unwrap();
+        term.run("ui reset shell", &mut sys, &mut settings, &mut requests);
+        assert_eq!(sys.read_file(&format!("{USER}/.source")).unwrap(), b"system");
+        assert_eq!(sys.read_file(&format!("{USER}/style.css")).unwrap(), b"#panel { display: none; }");
+        assert_eq!(sys.read_file(&format!("{STOCK}/style.css")).unwrap(), b"#panel { display: flex; }");
+        assert!(requests.is_empty());
     }
 
     #[test]
