@@ -8,8 +8,7 @@ use super::{
 };
 use alloc::{vec, vec::Vec};
 use orbita_hw::{
-    usb_config::configuration_header,
-    usb_control::{DataStage, SetupPacket},
+    usb_control::{ConfigurationRead, DataStage, SetupPacket},
     usb_hid::{BootKeyboard, Transition},
     xhci::bulk::{Stage, Step, Write},
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
@@ -345,19 +344,16 @@ impl Device {
         let mut selected = None;
         for i in 0..desc[17].min(8) {
             let bytes = self.request(host, SetupPacket::read_configuration_header(i))?;
-            let header =
-                configuration_header(&bytes).map_err(|_| "invalid configuration header")?;
-            let data = self.request(host, SetupPacket::read_configuration(i, header))?;
-            if data[..9] != bytes {
-                return Err("configuration changed");
-            }
+            let read = ConfigurationRead::new(i, &bytes).map_err(|_| "invalid configuration header")?;
+            let data = self.request(host, read.request())?;
+            let value = read.validate(&data).map_err(|_| "configuration changed")?;
             let mut candidates = interfaces(&data).ok_or("malformed configuration")?;
             // A disk behind a hub must never match an EFI root-port binding.
             if self.parent.is_some() {
                 candidates.retain(|f| matches!(f.driver, Driver::Keyboard | Driver::Mouse));
             }
             if !candidates.is_empty() {
-                selected = Some((header.configuration_value(), candidates));
+                selected = Some((value, candidates));
                 break;
             }
         }
