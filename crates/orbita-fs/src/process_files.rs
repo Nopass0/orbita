@@ -1,6 +1,7 @@
 //! Bounded, session-scoped regular-file cursors over the live in-memory volume.
 
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use crate::{FsError, InodeId, InodeMetadata, InodePermissions, MemoryVolume};
 
@@ -52,7 +53,8 @@ pub enum ReadDescriptorError {
 
 /// One active execution session's descriptors and a non-reused token source.
 ///
-/// Fork clones the slots and shares cursors. The BSP serializes I/O.
+/// Fork clones the slots and shares cursors. A worker can borrow the
+/// versions reachable by the current process for one scheduling quantum.
 #[derive(Clone)]
 pub struct ProcessFiles {
     entries: [Option<Entry>; READ_DESCRIPTOR_LIMIT],
@@ -60,7 +62,133 @@ pub struct ProcessFiles {
     next: u64,
 }
 
+struct Grant {
+    token: u64,
+    position: Arc<AtomicU64>,
+    version: Arc<Vec<u8>>,
+    access: Access,
+}
+
+/// One worker's immutable file versions, limited to open descriptors.
+/// No path lookup, namespace, permissions or mutable volume references
+/// are passed across cores. Refresh before each user-mode dispatch.
+#[derive(Default)]
+pub struct WorkerFiles {
+    grants: [Option<Grant>; READ_DESCRIPTOR_LIMIT],
+    count: usize,
+}
+
+/// Private candidate produced by a worker. The owning process must call
+/// [`ProcessFiles::commit`] before acknowledging a successful write.
+pub struct PreparedWrite {
+    token: u64,
+    position: Arc<AtomicU64>,
+    offset: u64,
+    old: Arc<Vec<u8>>,
+    new: Arc<Vec<u8>>,
+    length: usize,
+}
+
+impl WorkerFiles {
+    /// Release pins before serial dispatch or before parking a process.
+    pub fn clear(&mut self) {
+        for slot in &mut self.grants[..self.count] {
+            *slot = None;
+        }
+        self.count = 0;
+    }
+
+    /// Pin only versions already opened by the kernel on this job's behalf.
+    pub fn refresh(&mut self, files: &ProcessFiles, volume: &MemoryVolume) {
+        self.clear();
+        for entry in files.entries.iter().flatten() {
+            let Some(d) = &files.descriptions[entry.description] else { continue };
+            let Ok(version) = volume.version(d.inode) else { continue };
+            self.grants[self.count] = Some(Grant {
+                token: entry.token,
+                position: d.offset.clone(),
+                version: version.clone(),
+                access: d.access,
+            });
+            self.count += 1;
+        }
+    }
+
+    fn grant(&self, token: u64) -> Option<&Grant> {
+        self.grants[..self.count].iter().flatten().find(|g| g.token == token)
+    }
+
+    /// Reserve a range of the shared cursor, including correct EOF handling.
+    /// A missing grant falls through to the ordinary descriptor dispatcher.
+    pub fn read(&self, token: u64, capacity: usize) -> Option<&[u8]> {
+        let g = self.grant(token)?;
+        if !matches!(g.access, Access::Read | Access::ReadWrite) { return None; }
+        let old = g.position.try_update(Ordering::AcqRel, Ordering::Acquire, |offset| {
+            let count = (g.version.len() as u64).saturating_sub(offset).min(capacity as u64);
+            Some(offset + count)
+        }).ok()?;
+        let begin = old.min(g.version.len() as u64) as usize;
+        let data = &g.version[begin..];
+        Some(&data[..capacity.min(data.len())])
+    }
+
+    /// Reposition a readable descriptor, preserving its cursor on failure.
+    pub fn seek(&self, token: u64, delta: i64, origin: u64) -> Option<u64> {
+        let g = self.grant(token)?;
+        if !matches!(g.access, Access::Read | Access::ReadWrite) { return None; }
+        let next = |offset| {
+            let base = match origin {
+                0 => 0,
+                1 => offset,
+                2 => g.version.len() as u64,
+                _ => return None,
+            };
+            base.checked_add_signed(delta).filter(|v| *v <= i64::MAX as u64)
+        };
+        next(g.position.try_update(Ordering::AcqRel, Ordering::Acquire, next).ok()?)
+    }
+
+    /// Build new or substantially overwritten files on a worker. For small
+    /// patches to large files prefer the original in-place path. Extra
+    /// copying is bounded by the size of this write, even on long streams.
+    pub fn prepare(&self, token: u64, bytes: &[u8]) -> Option<PreparedWrite> {
+        let g = self.grant(token)?;
+        if g.access == Access::Read || bytes.is_empty() || g.version.len() > bytes.len() {
+            return None;
+        }
+        let offset = g.position.load(Ordering::Acquire);
+        let begin = if g.access == Access::Append { g.version.len() } else { offset.try_into().ok()? };
+        let end = begin.checked_add(bytes.len())?;
+        let prefix = g.version.get(..begin)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(end).ok()?;
+        data.extend_from_slice(prefix);
+        data.extend_from_slice(bytes);
+        Some(PreparedWrite {
+            token, position: g.position.clone(), offset, old: g.version.clone(),
+            new: Arc::new(data), length: bytes.len(),
+        })
+    }
+}
+
 impl ProcessFiles {
+    /// Publish a worker's complete replacement with a short metadata update.
+    /// Any intervening write, truncate, unlink or cursor movement cancels
+    /// this candidate. Retry against current state through normal write().
+    pub fn commit(&mut self, volume: &mut MemoryVolume, write: PreparedWrite) -> Option<usize> {
+        let (_, index) = self.locate(write.token).ok()?;
+        let desc = self.descriptions[index].as_ref()?;
+        if desc.access == Access::Read || !Arc::ptr_eq(&desc.offset, &write.position)
+            || desc.offset.load(Ordering::Acquire) != write.offset
+            || !Arc::ptr_eq(volume.version(desc.inode).ok()?, &write.old) {
+            return None;
+        }
+        let next = write.new.len() as u64;
+        volume.publish(desc.inode, write.new).ok()?;
+        self.set_offset(index, next);
+        Some(write.length)
+    }
+
     /// Start with all slots free and the first positive token unused.
     pub const fn new() -> Self {
         Self {
@@ -95,6 +223,16 @@ impl ProcessFiles {
     ) -> Result<u64, ReadDescriptorError> {
         let (slot, description) = self.free_slots()?;
         let inode = volume.replace_regular_file(path, &[]).map_err(ReadDescriptorError::Filesystem)?;
+        Ok(self.install(slot, description, inode, Access::Write))
+    }
+
+    /// Create a new file and write-only descriptor in one volume operation.
+    /// Existing directory entries and links are never replaced or followed.
+    pub fn create_new(
+        &mut self, volume: &mut MemoryVolume, path: &str,
+    ) -> Result<u64, ReadDescriptorError> {
+        let (slot, description) = self.free_slots()?;
+        let inode = volume.create_regular_exclusive(path).map_err(ReadDescriptorError::Filesystem)?;
         Ok(self.install(slot, description, inode, Access::Write))
     }
 
@@ -413,6 +551,68 @@ impl Default for ProcessFiles {
 mod tests {
     use super::*;
     use crate::{BlockSize, FsCapabilities, VolumeId};
+
+    #[test]
+    fn exclusive_create_preserves_existing_files_and_dangling_links() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        let mut fds = ProcessFiles::new();
+        let token = fds.create_new(&mut volume, "/new").unwrap();
+        assert_eq!(fds.write(&mut volume, token, b"first"), Ok(5));
+        volume.create_symlink_path("/link", "/new").unwrap();
+        volume.create_symlink_path("/dangling", "/missing").unwrap();
+        for path in ["/new", "/link", "/dangling"] {
+            assert_eq!(fds.create_new(&mut volume, path),
+                       Err(ReadDescriptorError::Filesystem(crate::FsError::AlreadyExists)));
+        }
+        assert_eq!(volume.read_file_path("/new").unwrap(), b"first");
+        assert_eq!(volume.try_exists("/missing"), Ok(false));
+    }
+
+    #[test]
+    fn workers_pin_only_open_versions_and_share_dup_cursor() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        volume.replace_file_path("/source", b"abc").unwrap();
+        let mut files = ProcessFiles::new();
+        let fd = files.open(&volume, "/source").unwrap();
+        let dup = files.dup(fd, 0).unwrap();
+        let mut worker = WorkerFiles::default();
+        worker.refresh(&files, &volume);
+        assert!(worker.prepare(fd, b"cannot write").is_none());
+        volume.write_regular_file(volume.resolve_regular_file("/source").unwrap(), 0, b"xyz").unwrap();
+        assert_eq!(worker.read(fd, 1), Some(&b"a"[..]));
+        assert_eq!(worker.read(dup, 2), Some(&b"bc"[..]));
+        assert_eq!(worker.seek(fd, -4, 1), None);
+        assert_eq!(worker.read(fd, 1), Some(&b""[..]));
+        worker.refresh(&files, &volume);
+        assert_eq!(worker.seek(fd, -2, 2), Some(1));
+        assert_eq!(worker.read(dup, usize::MAX), Some(&b"yz"[..]));
+        volume.remove_path("/source").unwrap();
+        worker.refresh(&files, &volume);
+        assert!(worker.read(fd, 1).is_none());
+    }
+
+    #[test]
+    fn competing_append_retries_without_clobbering_or_double_advance() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        volume.replace_file_path("/log", b"a").unwrap();
+        let mut files = ProcessFiles::new();
+        let a = files.open_append(&volume, "/log").unwrap();
+        let b = files.open_append(&volume, "/log").unwrap();
+        let mut worker = WorkerFiles::default();
+        worker.refresh(&files, &volume);
+        assert!(worker.read(b, 1).is_none());
+        let x = worker.prepare(a, b"bc").unwrap();
+        let y = worker.prepare(b, b"de").unwrap();
+        worker.clear();
+        assert_eq!(files.commit(&mut volume, x), Some(2));
+        assert_eq!(files.commit(&mut volume, y), None);
+        assert_eq!(files.write(&mut volume, b, b"de"), Ok(2));
+        let fd = files.open(&volume, "/log").unwrap();
+        assert_eq!(files.read(&volume, fd, 9).unwrap(), b"abcde");
+    }
 
     #[test]
     fn exec_retains_shared_offset_and_independent_descriptor_flags() {

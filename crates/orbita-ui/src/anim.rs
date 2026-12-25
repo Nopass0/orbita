@@ -118,6 +118,9 @@ pub enum Ease {
     Out,
     /// `--ob-ease-soft` — мягкий ease-in-out для цвета.
     Soft,
+    /// Damped displacement for a control that has just been released.
+    /// Geometry can travel slightly past its target. Use Soft for colors.
+    Settle,
 }
 
 impl Ease {
@@ -133,6 +136,14 @@ impl Ease {
             Ease::Linear => math::clamp(t, 0.0, 1.0),
             Ease::Out => out_curve().eval(t),
             Ease::Soft => soft_curve().eval(t),
+            Ease::Settle => {
+                let t = t.clamp(0., 1.);
+                if t == 1. { return 1.; }
+                // Step response of a damped oscillator, evaluated from elapsed
+                // time rather than accumulating error between steps at 30/120 Hz.
+                let a = t * 8.;
+                1. - libm::expf(-a) * (libm::cosf(a) + libm::sinf(a))
+            }
         }
     }
 }
@@ -292,6 +303,20 @@ impl Anims {
     pub fn to(&mut self, key: u64, target: f32, duration: f32, ease: Ease, now: f64) -> f32 {
         let dur = duration * self.speed;
         let tr = self.tracks.entry(key).or_insert_with(|| Tween::fixed(target));
+        // Turning motion off must also settle an already running transition
+        // whose target did not change.
+        if dur <= 0.0 {
+            *tr = Tween::fixed(target);
+            return target;
+        }
+        // Hover, focus, visibility and window progress use a unit interval.
+        // A reversal should traverse only the distance already covered. A
+        // short easing tail keeps rapid direction changes continuous.
+        let dur = if (target == 0. || target == 1.) && target != tr.to && !tr.done(now)
+            && (0.0..=1.0).contains(&tr.from) && (0.0..=1.0).contains(&tr.to)
+        {
+            dur * math::abs(tr.value(now) - target).max(0.2)
+        } else { dur };
         tr.retarget(target, now, dur, ease);
         if !tr.done(now) {
             self.active = true;
@@ -306,17 +331,17 @@ impl Anims {
             key,
             Tween { from, to, start: now, duration: duration * self.speed, ease },
         );
-        self.active = true;
+        self.active |= duration * self.speed > 0.0 && from != to;
     }
 
     /// Текущее значение без изменения цели (`None`, если ключа нет).
     pub fn get(&self, key: u64, now: f64) -> Option<f32> {
-        self.tracks.get(&key).map(|t| t.value(now))
+        self.tracks.get(&key).map(|t| if self.speed <= 0. { t.to } else { t.value(now) })
     }
 
     /// Завершён ли переход ключа (отсутствующий считается завершённым).
     pub fn finished(&self, key: u64, now: f64) -> bool {
-        self.tracks.get(&key).map(|t| t.done(now)).unwrap_or(true)
+        self.speed <= 0. || self.tracks.get(&key).map(|t| t.done(now)).unwrap_or(true)
     }
 
     /// Удаляет анимацию.
@@ -371,6 +396,22 @@ mod tests {
         a.to(7, 0.0, 1.0, Ease::Out, 0.0);
         assert_eq!(a.to(7, 1.0, 1.0, Ease::Out, 0.01), 1.0);
     }
+
+    #[test]
+    fn partially_completed_hover_reverses_without_a_full_duration_tail() {
+        let mut a = Anims::new();
+        a.start(1, 0., 1., 1., Ease::Linear, 0.);
+        assert_eq!(a.to(1, 0., 1., Ease::Linear, 0.25), 0.25);
+        assert_eq!(a.to(1, 0., 1., Ease::Linear, 0.375), 0.125);
+        assert!(a.finished(1, 0.5));
+        a.start(2, 0., 1., 1., Ease::Soft, 1.);
+        a.speed = 0.;
+        assert_eq!(a.get(2, 1.01), Some(1.));
+        assert!(a.finished(2, 1.01));
+        assert_eq!(a.to(2, 1., 1., Ease::Soft, 1.01), 1.);
+        a.speed = 1.;
+        assert_eq!(a.get(2, 1.02), Some(1.));
+    }
 }
 
 
@@ -380,15 +421,60 @@ mod tests {
 pub struct FramePacer {
     last: Option<f64>,
     active_until: f64,
+    last_keyboard: Option<f64>,
 }
 
 impl FramePacer {
+    /// Drain at most 64 keyboard bytes per turn. An empty controller needs
+    /// at most 4,000 status port reads per second, even if the application
+    /// and compositor queues are polled more often. A full batch requests
+    /// an immediate follow-up. Return true if any scan code was consumed.
+    pub fn poll_keyboard(&mut self, now: f64, mut read: impl FnMut() -> bool) -> bool {
+        if let Some(last) = self.last_keyboard
+            && now >= last && now - last < 0.00025
+        {
+            return false;
+        }
+        for i in 0..64 {
+            if !read() {
+                self.last_keyboard = (now.is_finite() && now > 0.).then_some(now);
+                return i != 0;
+            }
+        }
+        self.last_keyboard = None;
+        true
+    }
+
+    /// Background projections can start after the recent-input cadence
+    /// settles. Real input always bypasses this gate and the animation timer.
+    pub fn quiet(&self, now: f64) -> bool {
+        now >= self.active_until
+    }
+
+    /// Render once on the next poll when a change arrived during recording.
+    /// This does not invent input, alter keyboard polling or extend the
+    /// high-frequency animation period.
+    pub fn invalidate(&mut self) {
+        self.last = None;
+    }
+
     /// Decide whether to compose at monotonic time in seconds.
     pub fn due(&mut self, now: f64, input: bool, animating: bool) -> bool {
+        self.due_at(now, input, animating, 60)
+    }
+
+    /// Choose the active animation cadence without throttling input or idle sleep.
+    pub fn due_at(&mut self, now: f64, input: bool, animating: bool, hz: u8) -> bool {
         if input { self.active_until = now + 0.3; }
-        let period = if animating || now < self.active_until { 1.0 / 60.0 } else { 0.125 };
-        if !input && self.last.is_some_and(|last| now >= last && now - last < period) {
-            return false;
+        let period = if animating || now < self.active_until { 1.0 / f64::from(hz.clamp(30, 120)) } else { 0.125 };
+        if !input && let Some(last) = self.last && now >= last {
+            if now - last < period { return false; }
+            // Preserve the cadence after a slightly late wakeup. Once a
+            // whole frame was missed, skip it instead of issuing a burst.
+            if animating && now - last < 1.5 * period {
+                self.last = Some(last + period);
+                return true;
+            }
         }
         self.last = Some(now);
         true
@@ -398,6 +484,81 @@ impl FramePacer {
 #[cfg(test)]
 mod pacing_tests {
     use super::FramePacer;
+
+    #[test]
+    fn configured_rate_limits_motion_but_never_delays_input() {
+        let mut clock = FramePacer::default();
+        assert!(clock.due_at(1.0, false, true, 30));
+        assert!(!clock.due_at(1.02, false, true, 30));
+        assert!(clock.due_at(1.02, false, true, 120));
+        assert!(clock.due_at(1.021, true, true, 30));
+    }
+
+    #[test]
+    fn changes_during_recording_skip_one_wait_and_preserve_idle_cadence() {
+        let mut p = FramePacer::default();
+        assert!(p.due(1., true, false));
+        assert!(!p.due(1.001, false, true));
+        p.invalidate();
+        assert!(p.due(1.001, false, true));
+        assert!(!p.due(1.002, false, true));
+        assert!(p.quiet(1.31));
+        p.invalidate();
+        assert!(p.due(1.31, false, false));
+        assert!(p.quiet(1.31));
+        assert!(!p.due(1.4, false, false));
+        assert!(p.due(1.44, false, false));
+    }
+
+    #[test]
+    fn idle_keyboard_polling_is_bounded_and_a_backlog_never_waits() {
+        let mut p = FramePacer::default();
+        let mut polls = 0;
+        for i in 0..1000 {
+            assert!(!p.poll_keyboard(1. + i as f64 / 1_000_000., || { polls += 1; false }));
+        }
+        assert_eq!(polls, 4);
+        let mut waiting = 67;
+        let mut read = || {
+            if waiting == 0 { return false; }
+            waiting -= 1;
+            true
+        };
+        assert!(p.poll_keyboard(1.1, &mut read));
+        assert!(p.poll_keyboard(1.1, &mut read));
+        assert_eq!(waiting, 0);
+        assert!(!p.poll_keyboard(1.10001, || panic!("empty batch was polled early")));
+        for now in [0.9, 0., 0., f64::NAN, 0.9] {
+            let mut called = false;
+            assert!(!p.poll_keyboard(now, || { called = true; false }));
+            assert!(called);
+        }
+    }
+
+    #[test]
+    fn only_speculative_work_waits_for_a_quiet_desktop() {
+        let mut clock = FramePacer::default();
+        for n in 0..180 {
+            let now = 1. + n as f64 / 180.;
+            assert!(clock.due(now, true, true));
+            assert!(!clock.quiet(now));
+        }
+        assert!(!clock.quiet(2.29));
+        assert!(clock.quiet(2.31));
+        assert!(clock.due(2.31, true, false));
+        assert!(!clock.quiet(2.32));
+    }
+
+    #[test]
+    fn animation_keeps_cadence_after_jitter_but_skips_missed_frames() {
+        let mut p = FramePacer::default();
+        assert!(p.due(0., false, true));
+        assert!(p.due(0.021, false, true));
+        assert!(p.due(0.034, false, true));
+        assert!(p.due(1.01, false, true));
+        assert!(!p.due(1.011, false, true));
+        assert!(p.due(1.012, true, true));
+    }
 
     #[test]
     fn idle_frames_skip_work_but_input_and_animation_do_not_wait_for_heartbeat() {

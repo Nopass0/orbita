@@ -5,6 +5,25 @@
 /// WGSL kernel for updating a rectangular part of a cached composition.
 pub const COMPOSE_WGSL: &str = include_str!("compose.wgsl");
 
+/// Source-over for two straight RGBA8 pixels. The CPU reference rounds
+/// once per channel and canonicalizes a fully transparent result to black.
+pub fn compose_pixel(background: [u8; 4], foreground: [u8; 4]) -> [u8; 4] {
+    let alpha = u32::from(foreground[3]);
+    let a = alpha * 255;
+    let b = u32::from(background[3]) * (255 - alpha);
+    let total = a + b;
+    if total == 0 {
+        return [0; 4];
+    }
+    let mut result = [0; 4];
+    for i in 0..3 {
+        result[i] = ((u32::from(foreground[i]) * a + u32::from(background[i]) * b + total / 2)
+            / total) as u8;
+    }
+    result[3] = ((total + 127) / 255) as u8;
+    result
+}
+
 /// A bounded 2D compute dispatch over equally sized, tightly packed layers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Composition {
@@ -60,6 +79,33 @@ impl Composition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn straight_alpha_includes_both_layer_coverages() {
+        assert_eq!(compose_pixel([204, 12, 65, 0], [8, 128, 199, 0]), [0; 4]);
+        assert_eq!(
+            compose_pixel([204, 12, 65, 0], [8, 128, 199, 1]),
+            [8, 128, 199, 1]
+        );
+        assert_eq!(
+            compose_pixel([0, 0, 255, 128], [255, 0, 0, 128]),
+            [170, 0, 85, 192]
+        );
+        assert_eq!(
+            compose_pixel([0, 0, 255, 255], [255, 0, 0, 128]),
+            [128, 0, 127, 255]
+        );
+        for a in 0..=255 {
+            for b in 0..=255 {
+                let mixed = compose_pixel([45, 159, 180, a], [45, 159, 180, b]);
+                let alpha = 255. - ((255 - a) as f64 / 255.) * (255 - b) as f64;
+                assert_eq!(mixed[3], (alpha + 0.5) as u8);
+                if a != 0 || b != 0 {
+                    assert_eq!(&mixed[..3], &[45, 159, 180]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn partial_workgroup_at_bottom_edge() {
         let job = Composition::new([1920, 1080], [1903, 1079], [17, 1]).unwrap();

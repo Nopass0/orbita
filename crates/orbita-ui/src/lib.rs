@@ -56,8 +56,9 @@ pub mod shell;
 pub mod system;
 pub mod tokens;
 pub mod ui;
+pub mod view_updates;
 
 pub use color::Color;
 pub use geom::{Radii, Rect, Vec2};
-pub use input::{FrameInput, Key, KeyEvent, Modifiers, MouseButtons};
+pub use input::{FrameInput, Key, KeyEvent, MAX_TOUCHES, Modifiers, MouseButtons, Touch, TouchPhase};
 pub use shell::Desktop;

@@ -29,10 +29,7 @@ pub struct EdidTiming {
 
 /// Checks the 8-byte EDID header (`00 FF FF FF FF FF FF 00`).
 fn header_valid(data: &[u8]) -> bool {
-    data.len() >= 8
-        && data[0] == 0x00
-        && data[1..7].iter().all(|&b| b == 0xFF)
-        && data[7] == 0x00
+    data.len() >= 8 && data[0] == 0x00 && data[1..7].iter().all(|&b| b == 0xFF) && data[7] == 0x00
 }
 
 /// Checks the EDID checksum (sum of all 128 bytes mod 256 == 0).
@@ -94,7 +91,10 @@ fn parse_timing(d: &[u8]) -> Option<EdidTiming> {
     let htotal = hactive + hblank;
     let vtotal = vactive + vblank;
     let refresh_hz = if htotal != 0 && vtotal != 0 {
-        ((pixel_clock_khz * 1000) / (htotal as u32 * vtotal as u32)).clamp(1, 255) as u8
+        {
+            let total = u32::from(htotal) * u32::from(vtotal);
+            ((pixel_clock_khz * 1000 + total / 2) / total).clamp(1, 255) as u8
+        }
     } else {
         60
     };
@@ -110,6 +110,124 @@ fn parse_timing(d: &[u8]) -> Option<EdidTiming> {
 /// Formats the three-letter manufacturer id as text (e.g. "BNQ").
 pub fn manufacturer_text(id: &[u8; 3]) -> String {
     id.iter().map(|&c| c as char).collect()
+}
+
+/// Sink metadata read from checksum-verified EDID base and CTA blocks.
+/// HDR transfer functions here describe the monitor, not the driver's
+/// ability to transmit ten-bit color or set metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Optional display product name descriptor (ASCII).
+    pub name: String,
+    /// Supported detailed timings and common CTA video formats.
+    pub modes: alloc::vec::Vec<crate::ModeInfo>,
+    /// SMPTE ST 2084 (PQ) with static metadata type 1.
+    pub hdr10: bool,
+    /// Hybrid log-gamma transfer function.
+    pub hlg: bool,
+}
+
+impl Capabilities {
+    fn add(&mut self, w: u32, h: u32, hz: u8) {
+        let mode = crate::ModeInfo::new(w, h, hz);
+        if w > 0 && h > 0 && hz > 0 && !self.modes.contains(&mode) {
+            self.modes.push(mode);
+        }
+    }
+
+    fn descriptor(&mut self, d: &[u8]) {
+        if let Some(t) = parse_timing(d) {
+            // Omit interlaced modes. No presenter can currently scan fields.
+            if d[17] & 0x80 == 0 {
+                self.add(t.width as u32, t.height as u32, t.refresh_hz);
+            }
+        } else if d[..5] == [0, 0, 0, 0xfc, 0] && self.name.is_empty() {
+            let label = &d[5..];
+            let end = label
+                .iter()
+                .position(|&b| b == b'\n' || b == 0)
+                .unwrap_or(label.len());
+            if label[..end]
+                .iter()
+                .all(|b| b.is_ascii_graphic() || *b == b' ')
+            {
+                self.name = core::str::from_utf8(&label[..end])
+                    .unwrap_or_default()
+                    .trim()
+                    .into();
+            }
+        }
+    }
+
+    fn cta(&mut self, block: &[u8]) {
+        let end = block[2] as usize;
+        if !(4..=127).contains(&end) {
+            return;
+        }
+        let mut i = 4;
+        while i < end {
+            let tag = block[i] >> 5;
+            let len = usize::from(block[i] & 31);
+            i += 1;
+            if i + len > end {
+                break;
+            }
+            let payload = &block[i..i + len];
+            match (tag, payload) {
+                (7, [6, eotf, metadata, ..]) => {
+                    self.hdr10 |= eotf & 4 != 0 && metadata & 1 != 0;
+                    self.hlg |= eotf & 8 != 0;
+                }
+                (2, video) => {
+                    for &vic in video {
+                        if vic >= 193 {
+                            continue;
+                        }
+                        let (w, h, hz) = match vic & 127 {
+                            1 => (640, 480, 60),
+                            2 | 3 => (720, 480, 60),
+                            4 => (1280, 720, 60),
+                            16 => (1920, 1080, 60),
+                            19 => (1280, 720, 50),
+                            31 => (1920, 1080, 50),
+                            32..=34 => (1920, 1080, [24, 25, 30][(vic & 127) as usize - 32]),
+                            63 => (1920, 1080, 120),
+                            64 => (1920, 1080, 100),
+                            93..=97 => {
+                                (3840, 2160, [24, 25, 30, 50, 60][(vic & 127) as usize - 93])
+                            }
+                            98..=102 => {
+                                (4096, 2160, [24, 25, 30, 50, 60][(vic & 127) as usize - 98])
+                            }
+                            _ => continue,
+                        };
+                        self.add(w, h, hz);
+                    }
+                }
+                _ => {}
+            }
+            i += len;
+        }
+        for d in block[end..127].chunks_exact(18) {
+            self.descriptor(d);
+        }
+    }
+}
+
+/// Parse the base block and any complete, valid CTA-861 extensions.
+/// A bad extension cannot enable HDR or supply modes.
+pub fn capabilities(data: &[u8]) -> Option<Capabilities> {
+    parse(data)?;
+    let mut caps = Capabilities::default();
+    for d in data[54..126].chunks_exact(18) {
+        caps.descriptor(d);
+    }
+    for block in data[128..].chunks_exact(128).take(data[126] as usize) {
+        if block[0] == 0x02 && block[1] >= 3 && checksum_valid(block) {
+            caps.cta(block);
+        }
+    }
+    Some(caps)
 }
 
 #[cfg(test)]
@@ -144,6 +262,40 @@ mod tests {
         let sum: u8 = d[..127].iter().fold(0u8, |a, b| a.wrapping_add(*b));
         d[127] = sum.wrapping_neg();
         d
+    }
+
+    #[test]
+    fn cta_hdr_and_modes_require_an_intact_extension() {
+        fn finish(b: &mut [u8]) {
+            b[127] = b[..127].iter().fold(0u8, |a, b| a.wrapping_sub(*b));
+        }
+        let mut d = sample_edid();
+        d[72..86].copy_from_slice(b"\0\0\0\xfc\0Studio 1\n");
+        d[126] = 1;
+        finish(&mut d);
+        d.resize(256, 0);
+        let ext = &mut d[128..];
+        ext[..12].copy_from_slice(&[2, 3, 12, 0, 0x43, 0x90, 97, 0x90, 0xe3, 6, 12, 1]);
+        finish(ext);
+        let caps = capabilities(&d).unwrap();
+        assert_eq!(caps.name, "Studio 1");
+        assert!(caps.hlg && caps.hdr10);
+        assert_eq!(
+            caps.modes[1..],
+            [
+                crate::ModeInfo::new(1920, 1080, 60),
+                crate::ModeInfo::new(3840, 2160, 60)
+            ]
+        );
+        d[141] ^= 1;
+        assert!(!capabilities(&d).unwrap().hdr10);
+        assert_eq!(capabilities(&d[..255]).unwrap().modes.len(), 1);
+        d[130] = 10;
+        finish(&mut d[128..]);
+        assert!(!capabilities(&d).unwrap().hdr10);
+        for i in 0..256 {
+            let _ = capabilities(&d[..i]);
+        }
     }
 
     #[test]

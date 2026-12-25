@@ -1,7 +1,7 @@
 //! Transitional Orbita SDK adapter until native processes receive argv/stdin.
 
 use calculator::{
-    CalcError, Decimal,
+    CalcError, Mode, Number,
     editor::{EXPRESSION_CAPACITY, EditError, Editor},
 };
 use std::{fs::File, io::{ErrorKind, Read}};
@@ -31,25 +31,36 @@ impl InputError {
                 CalcError::UnclosedGroup => "missing closing parenthesis",
                 CalcError::GroupDepth => "too many nested parentheses",
                 CalcError::DivisionByZero => "division by zero",
+                CalcError::Domain => "out of domain",
                 CalcError::Overflow => "precision overflow",
             }, 1),
         }
     }
 }
 
-/// Evaluate at most 128 expression bytes, excluding one optional UTF-8 BOM.
-fn calculate(bytes: &[u8]) -> Result<Decimal, InputError> {
+/// Evaluate at most 128 expression bytes, excluding an optional UTF-8 BOM and mode prefix.
+fn calculate(bytes: &[u8]) -> Result<Number, InputError> {
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+    // Keep existing decimal scripts exact. Like a BOM, the explicit mode
+    // prefix is transport metadata outside the 128-byte expression limit.
+    let (mode, bytes) = if let Some(rest) = bytes.strip_prefix(b"deg:") {
+        (Mode::Degrees, rest)
+    } else if let Some(rest) = bytes.strip_prefix(b"rad:") {
+        (Mode::Radians, rest)
+    } else {
+        (Mode::Decimal, bytes)
+    };
     if bytes.len() > EXPRESSION_CAPACITY {
         return Err(InputError::TooLong);
     }
     let input = std::str::from_utf8(bytes).map_err(|_| InputError::InvalidUtf8)?;
     let mut editor = Editor::new();
+    editor.set_mode(mode);
     editor.append(input).map_err(|error| match error {
         EditError::UnsupportedInput => InputError::Unsupported,
         EditError::Full => InputError::TooLong,
     })?;
-    editor.submit_decimal().map_err(InputError::Calculation)
+    editor.submit_value().map_err(InputError::Calculation)
 }
 
 /// Reads one bounded expression and returns a process status, or `None`
@@ -60,8 +71,8 @@ fn calculate(bytes: &[u8]) -> Result<Decimal, InputError> {
 pub(super) fn from_file() -> Option<i32> {
     let mut bytes = Vec::new();
     // The extra byte distinguishes a complete maximum-length file from
-    // a longer file; the three BOM bytes do not consume expression capacity.
-    let bound = (EXPRESSION_CAPACITY + UTF8_BOM.len() + 1) as u64;
+    // a longer file. Allow for the optional BOM and four-byte mode prefix.
+    let bound = (EXPRESSION_CAPACITY + UTF8_BOM.len() + 4 + 1) as u64;
     match File::open(PATH).and_then(|file| file.take(bound).read_to_end(&mut bytes)) {
         Err(e) if e.kind() == ErrorKind::NotFound => return None,
         Err(_) => { println!("calculator: cannot read the input file"); return Some(2); }
@@ -85,6 +96,14 @@ mod tests {
         assert_eq!(calculate(b"1+\xef\xbb\xbf2"), Err(InputError::Unsupported));
         assert_eq!(calculate(b"\xef\xbb\xbf\xef\xbb\xbf2"), Err(InputError::Unsupported));
         assert_eq!(calculate(b"\xef\xbb2"), Err(InputError::InvalidUtf8));
+    }
+
+    #[test]
+    fn explicit_modes_work_in_file_input() {
+        assert_eq!(calculate(b"deg:sin(30) + sqrt(9)\n").unwrap().to_string(), "3.5");
+        assert_eq!(calculate(b"rad:cos(pi)").unwrap().to_string(), "-1");
+        assert_eq!(calculate(b"deg:log(0)"), Err(InputError::Calculation(CalcError::Domain)));
+        assert_eq!(calculate(b"sin(30)"), Err(InputError::Unsupported));
     }
 
     #[test]

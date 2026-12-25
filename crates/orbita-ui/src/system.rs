@@ -11,9 +11,61 @@
 
 extern crate alloc;
 
+mod file_snapshot;
+pub mod nearby;
+pub use file_snapshot::FileSnapshot;
+pub(crate) use file_snapshot::ReadFault;
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+/// A bounded request body with a validated HTTP Content-Type.
+pub use orbita_web::{BrowserClient as HttpClient, BrowserRequest as HttpRequest, ByteRange as HttpRange, Post as HttpPost};
+
+/// Content identifier and immutable 96×60 BGRA image shared by preview clients.
+pub type Thumbnail = (usize, alloc::sync::Arc<crate::gfx::bitmap::BitmapWallpaper>);
+
+/// Decode a bounded image with the same orientation and colors as Photos.
+/// For files without a format signature use [decode_file_thumbnail].
+pub fn decode_thumbnail(bytes: &[u8]) -> Option<Thumbnail> {
+    decode_file_thumbnail("", bytes)
+}
+
+/// Decode a local file preview. The extension is consulted only for TGA.
+pub fn decode_file_thumbnail(path: &str, bytes: &[u8]) -> Option<Thumbnail> {
+    let tga = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tga"));
+    crate::gfx::bitmap::photos::decode_card(bytes, tga)
+}
+
+/// A single in-flight decode. Dropping a ticket discards the result.
+pub trait ThumbnailTicket<T = Thumbnail> {
+    /// Return a ready preview or a permanent decode failure, without waiting.
+    fn poll(&mut self) -> core::task::Poll<Option<T>>;
+}
+
+/// One bounded request. Busy workers never cause a synchronous retry on the UI thread.
+pub enum ThumbnailRequest<T = Thumbnail> {
+    /// No worker is currently available. Retry from an idle frame.
+    Busy,
+    /// The port took ownership of a bounded snapshot.
+    Pending(Box<dyn ThumbnailTicket<T>>),
+    /// Finished, including a negative cache entry for an invalid or missing file.
+    Ready(Option<T>),
+}
+
+/// Poll one slice on machines that have no dedicated extension worker.
+/// Dropping this ticket immediately cancels any future execution.
+pub fn cooperative_module(task: orbita_modules::Task)
+    -> ThumbnailRequest<Result<orbita_modules::Candidate, orbita_modules::Error>>
+{
+    struct Ticket(orbita_modules::Job);
+    impl ThumbnailTicket<Result<orbita_modules::Candidate, orbita_modules::Error>> for Ticket {
+        fn poll(&mut self) -> core::task::Poll<Option<Result<orbita_modules::Candidate, orbita_modules::Error>>> {
+            self.0.step().map(Some)
+        }
+    }
+    ThumbnailRequest::Pending(Box::new(Ticket(task.begin())))
+}
 
 /// Запись каталога для проводника.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,10 +127,264 @@ pub struct WallClock {
     pub month: u8,
 }
 
+/// Short-lived display clock for a single UI loop. Independent of the platform
+/// timestamps used by networking, file operations and the native application ABI.
+#[derive(Default)]
+pub struct DisplayClock(core::cell::Cell<Option<(f64, WallClock)>>);
+
+impl DisplayClock {
+    /// Share a single RTC read between the panel, calendar and appearance
+    /// controls for up to 100 ms. A backward or invalid timer bypasses caching.
+    pub fn sample(&self, now: f64, read: impl FnOnce() -> WallClock) -> WallClock {
+        if now > 0.0 && now.is_finite() {
+            if let Some((start, value)) = self.0.get() && (0.0..0.1).contains(&(now - start)) {
+                return value;
+            }
+            let value=read();
+            self.0.set(Some((now,value)));
+            value
+        } else {
+            self.0.set(None);
+            read()
+        }
+    }
+}
+
+#[test]
+fn display_clock_coalesces_rtc_reads_and_invalidates_on_timer_reset() {
+    let c=DisplayClock::default();
+    let a=WallClock {second:16,..WallClock::default()};
+    let b=WallClock {second:17,..a};
+    assert_eq!(c.sample(12.,||a),a);
+    assert_eq!(c.sample(12.05,||panic!("redundant RTC port reads")),a);
+    assert_eq!(c.sample(12.11,||b),b);
+    assert_eq!(c.sample(9.,||a),a);
+    assert_eq!(c.sample(0.,||b),b);
+    assert_eq!(c.sample(0.,||a),a);
+    assert_eq!(c.sample(f64::NAN,||b),b);
+}
+
+/// Bounded response from the cooperative HTTP transport.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HttpProgress {
+    /// Payload bytes seen so far. A missing length is not zero.
+    Receiving {
+        /// Number of payload bytes received.
+        received: usize,
+        /// Declared payload length, when known.
+        total: Option<usize>,
+    },
+    /// Final status and bounded response body.
+    Complete {
+        /// Validated address of the final response after redirects.
+        url: String,
+        /// HTTP response status code.
+        status: u16,
+        /// Media type reported by the peer.
+        content_type: String,
+        /// Declared Content-Length before decoding, when present.
+        wire_length: Option<usize>,
+        /// Validated Content-Range, subject to CORS exposure rules.
+        content_range: Option<orbita_web::ContentRange>,
+        /// Received body without the HTTP headers.
+        body: Vec<u8>,
+    },
+}
+
+/// Snapshot from the active network interface. Optional fields are absent
+/// until configured by the driver, DHCP or a router advertisement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EthernetInfo {
+    /// Device name from the interface registry.
+    pub device: String,
+    /// Driver link status.
+    pub up: bool,
+    /// Link-layer address.
+    pub mac: String,
+    /// IPv4 address including the prefix length, when assigned.
+    pub address: Option<String>,
+    /// IPv4 default gateway, when present.
+    pub gateway: Option<String>,
+    /// IPv4 DNS server.
+    pub dns: Option<String>,
+    /// Globally configured IPv6 address or the link-local one.
+    pub ipv6: Option<String>,
+    /// Whether the DHCPv4 lease is bound.
+    pub dhcp: bool,
+}
+
+/// No user text, titles, paths, account identifiers or addresses cross
+/// the developer USB interface. Times are monotonic, in microseconds.
+#[derive(Debug, Clone, Copy)]
+pub struct DebugSample {
+    /// Elapsed milliseconds since the session began.
+    pub ms: u64,
+    /// Observed frame rate, rounded to whole frames per second.
+    pub fps: u16,
+    /// UI work during the last measured frame.
+    pub ui_us: u32,
+    /// Time spent rendering the last measured frame.
+    pub render_us: u32,
+}
+
+/// Session state reported by the dedicated USB serial driver.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum DebugUsb {
+    /// No compatible controller has been bound.
+    #[default]
+    Missing,
+    /// Available but not started.
+    Off,
+    /// Enumeration or endpoint setup in progress.
+    Connecting,
+    /// Transmitting. The counter counts completed reports.
+    Online(u64),
+    /// No device or cable was detected.
+    Disconnected,
+    /// The host port refused access to this session.
+    Denied,
+    /// Timeout, incompatible adapter or transfer error.
+    Failed,
+}
+
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
+    /// Read the disk-owned account record once when the desktop starts.
+    fn account_store(&mut self, _: crate::shell::accounts::Authority)
+        -> crate::shell::accounts::Storage {
+        crate::shell::accounts::Storage::Unavailable
+    }
+    /// Publish one complete, validated account record. A failed write must
+    /// not silently fall back to a volatile login.
+    fn account_commit(&mut self, _: crate::shell::accounts::Authority, _bytes: &[u8]) -> bool { false }
+    /// Reflect a verified identity in the VFS, shell and process loader.
+    fn account_identity(&mut self, _: crate::shell::accounts::Authority,
+        _change: crate::shell::accounts::Identity<'_>) -> bool { false }
+    /// Is it safe to release this user's handle and process state?
+    fn account_switch_allowed(&self) -> bool { true }
+    /// Take one validated interactive account action from the shell.
+    fn account_request(&mut self) -> Option<String> { None }
+    /// Dequeue a graphical shell action after normal script evaluation.
+    fn ui_action(&mut self) -> Option<(String, Vec<String>)> { None }
+    /// Schedule immutable extension work. The worker never accesses the
+    /// volume. The GUI publishes the result after rechecking both files.
+    fn module_task(&mut self, task: orbita_modules::Task)
+        -> ThumbnailRequest<Result<orbita_modules::Candidate, orbita_modules::Error>>
+    {
+        cooperative_module(task)
+    }
+    /// Run a single bounded credential job. Ports with worker support should
+    /// queue the immutable task and return a ticket instead of blocking.
+    fn account_job(&mut self, task: crate::shell::accounts::Task)
+        -> ThumbnailRequest<crate::shell::accounts::Answer> {
+        ThumbnailRequest::Ready(task.run())
+    }
+
+    /// Fill the entire slice from the platform's secure entropy source.
+    /// On failure discard the output. There is no clock-based fallback.
+    fn random_bytes(&self, _bytes: &mut [u8]) -> bool { false }
+
+    /// Poll the diagnostic endpoint, or revoke the session with None.
+    /// The default port has no USB transport.
+    fn debug_usb(&mut self, _sample: Option<DebugSample>) -> DebugUsb { DebugUsb::Missing }
+
+    /// Service queues during rasterization and idle time. Never consume
+    /// transient input owed to the next call to `devices`.
+    fn service_io(&mut self, _ms: u64) {}
+
+    /// Guest-local VM transfer channel. Absent on machines without the bus.
+    fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> { None }
+    /// Save one accepted copy under Downloads without following or replacing aliases.
+    fn store_nearby_copy(&mut self, _name: &str, _bytes: &[u8]) -> Result<String, String> {
+        Err(String::from("Sharing storage unavailable"))
+    }
+
+    /// Advance the nonblocking device controller at a monotonic timestamp.
+    /// Missing capabilities are absent even on the portrait desktop.
+    fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { Default::default() }
+    /// Request one image for a visible camera view. A platform without
+    /// a named camera source reports it as unavailable.
+    fn camera_frame(&mut self, _owner: u64) -> orbita_mobile::camera::Capture {
+        orbita_mobile::camera::Capture::Offline
+    }
+
+    /// Observe a built-in terminal attaching to or leaving the desktop.
+    /// The id is a window handle, without a process id or command text.
+    fn terminal_window(&mut self, _id: u64, _attached: bool) {}
+
+    /// Enqueue a typed modem action. A false result leaves the current state unchanged.
+    fn mobile_action(&mut self, _ms: u64, _action: orbita_mobile::Action) -> bool { false }
+    /// Launch a registered package directly with at most one literal argument.
+    /// Kernel desktops return the new PID or a launch error. Hosts without
+    /// a process loader return None to support the in-memory UI emulator.
+    /// The reserved ID ties early exit and cancellation to the initiating window.
+    fn start_window(&mut self, _name: &str, _arg: Option<&str>, _reserved: u64) -> Option<Result<u32, String>> { None }
+
     /// Сведения о системе.
     fn info(&self) -> SysInfo;
+    /// Return a connected or disconnected interface only if the platform reports one.
+    fn ethernet(&self) -> Option<EthernetInfo> { None }
+    /// Low-cost link indicator. No address formatting on each status update.
+    fn wired_link(&self) -> bool { self.ethernet().is_some_and(|i| i.up) }
+    /// Start a browser request with native device and language preferences.
+    /// Ports without metadata support retain the original transport checks.
+    fn http_browser(&mut self, url: &str, _client: HttpClient, request: HttpRequest<'_>) -> Result<u64, String> {
+        match request {
+            HttpRequest::Navigate => self.http_start(url),
+            HttpRequest::Resource(page) => self.http_resource(url, page),
+            HttpRequest::Asset(page, group) => self.http_asset(url, page, group),
+            HttpRequest::Post(page, body) => self.http_post(url, page, body),
+            HttpRequest::Range(page, range, anonymous) => self.http_range(url, page, range, anonymous),
+            HttpRequest::Anonymous(page) => self.http_anonymous(url, page),
+        }
+    }
+    /// Queue one GET without blocking the frame loop.
+    fn http_start(&mut self, _url: &str) -> Result<u64, String> {
+        Err(String::from("HTTP unavailable"))
+    }
+    /// Fetch a document subresource. The port must enforce the origin on
+    /// requests and redirects. Ports with only unrestricted GETs refuse it.
+    fn http_resource(&mut self, _url: &str, _document: &str) -> Result<u64, String> {
+        Err(String::from("HTTP subresources unavailable"))
+    }
+    /// Request a same-origin page asset. The browser supplies a distinct
+    /// nonzero connection group for every document. Without pooling this
+    /// is exactly the ordinary, origin-confined resource operation.
+    fn http_asset(&mut self, url: &str, document: &str, _group: u64) -> Result<u64, String> {
+        self.http_resource(url, document)
+    }
+    /// Release idle sockets after the owning document has closed.
+    fn http_close_assets(&mut self, _group: u64) {}
+
+    /// Anonymous GET of a cross-origin HTTPS resource. Implementations must
+    /// check public addressing, TLS, every redirect and final CORS permission.
+    /// Never fall back to navigation or an ordinary unrestricted request.
+    fn http_anonymous(&mut self, _url: &str, _document: &str) -> Result<u64, String> {
+        Err(String::from("Anonymous HTTPS unavailable"))
+    }
+    /// A single GET interval. Anonymous requests require the same TLS,
+    /// public address and CORS checks as http_anonymous.
+    fn http_range(&mut self, _url: &str, _document: &str, _range: HttpRange, _anonymous: bool) -> Result<u64, String> {
+        Err(String::from("HTTP byte ranges unavailable"))
+    }
+    /// Submit a body to the exact protocol, host and port of a document.
+    /// Never downgrade this operation to an ordinary navigation or command.
+    fn http_post(&mut self, _url: &str, _document: &str, _body: HttpPost) -> Result<u64, String> {
+        Err(String::from("HTTP POST unavailable"))
+    }
+    /// Run a private, bounded browser computation. The callback receives
+    /// true on an application processor, false when sharing the UI thread.
+    /// A busy worker leaves the data in the browser for a later attempt.
+    fn web_job(&mut self, run: Box<dyn FnOnce(bool) + Send>) -> ThumbnailRequest<()> {
+        run(false);
+        ThumbnailRequest::Ready(Some(()))
+    }
+    /// Advance a request. Completion and failure both consume the ticket.
+    fn http_poll(&mut self, _ticket: u64) -> Result<HttpProgress, String> {
+        Err(String::from("HTTP unavailable"))
+    }
+    /// Release a pending request on navigation or window close.
+    fn http_cancel(&mut self, _ticket: u64) {}
     /// Выполнить строку shell'а.
     fn exec(&mut self, line: &str) -> ExecOutput;
     /// Execute `line` in the absolute working directory `cwd` of one window.
@@ -87,16 +393,167 @@ pub trait SystemPort {
     /// `cd`), and the system's default directory is unchanged. Output and
     /// exit status are returned even for a failed command.
     fn exec_at(&mut self, cwd: &mut String, line: &str) -> ExecOutput;
+    /// Start only plain, interactive installs. Return None to run the shell
+    /// normally (including scripts, compounds and volatile volumes).
+    fn begin_install(&mut self, _line: &str) -> Option<Result<String, String>> { None }
+    /// Capture a class or JAR by its literal path without constructing a command.
+    fn java_snapshot(&mut self, _format: orbita_jvm::Format, _path: &str) -> Result<orbita_jvm::Task, orbita_jvm::Error> {
+        Err(orbita_jvm::Error::Storage)
+    }
+    /// Inspect class metadata and static links without executing bytecode.
+    fn java_review(&mut self, task: orbita_jvm::Task)
+        -> ThumbnailRequest<Result<orbita_jvm::Info, orbita_jvm::Error>>
+    {
+        ThumbnailRequest::Ready(Some(task.inspect()))
+    }
+    /// Snapshot a plain, interactive Java command. Complex lines stay with
+    /// the normal shell for expansion, pipelines and redirection.
+    fn java_task(&mut self, _cwd: &str, _line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> { None }
+    /// Schedule bounded bytecode execution without exposing host capabilities.
+    fn java_run(&mut self, task: orbita_jvm::Task)
+        -> ThumbnailRequest<Result<orbita_jvm::Output, orbita_jvm::Error>>
+    {
+        ThumbnailRequest::Ready(Some(task.run_inline()))
+    }
+    /// Capture a local ELF or EXE for interactive review. No code runs.
+    fn compat_snapshot(&mut self, _path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
+        Err(orbita_compat::Error::Storage)
+    }
+    /// Recognize a standalone, explicitly requested console invocation.
+    fn compat_task(&mut self, _cwd: &str, _line: &str) -> Option<Result<orbita_compat::Invocation, orbita_compat::Error>> { None }
+    /// Persist a transcript to an explicitly selected, revalidated target.
+    fn compat_save(&mut self, _target: orbita_compat::Destination, _text: &str) -> Result<(), orbita_compat::Error> {
+        Err(orbita_compat::Error::Storage)
+    }
+    /// Schedule one confirmed text-only program in private virtual memory.
+    fn compat_run(&mut self, task: orbita_compat::Task)
+        -> ThumbnailRequest<Result<orbita_compat::Output, orbita_compat::Error>>
+    {
+        ThumbnailRequest::Ready(Some(task.run_inline()))
+    }
+    /// Commit the terminal exit status after a foreground program ends.
+    fn program_status(&mut self, _status: u32) {}
+    /// Read the APK filenames in this user's private application directory.
+    fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+        Err(orbita_apk::Error::Storage)
+    }
+    /// Menu label and optional raster icon. Only installed IDs in this
+    /// profile are eligible. This never opens the application.
+    fn android_shortcut(&mut self, _id: &str, _tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
+        Err(orbita_apk::Error::Storage)
+    }
+    /// Read manifest metadata only, even if the file exceeds installer limits.
+    fn android_metadata(&mut self, _path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
+        Err(orbita_apk::Error::Limit)
+    }
+    /// Capture a bounded, immutable source after checking every path component.
+    fn android_snapshot(&mut self, _path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
+        Err(orbita_apk::Error::Storage)
+    }
+    /// Parse one immutable APK without launching it or accessing the system.
+    fn android_review(&mut self, source: alloc::sync::Arc<Vec<u8>>)
+        -> ThumbnailRequest<Result<orbita_apk::Package, orbita_apk::Error>>
+    {
+        ThumbnailRequest::Ready(Some(orbita_apk::Package::inspect_snapshot(source)))
+    }
+    /// Apply one reviewed operation in the current user's private home.
+    fn android_apply(&mut self, _op: orbita_apk::Operation, _package: &orbita_apk::Package)
+        -> Result<(), orbita_apk::Error> { Err(orbita_apk::Error::Storage) }
+
+    /// Load a preference snapshot for an explicitly approved installation.
+    fn android_preferences(&mut self, _package: &orbita_apk::Package)
+        -> Result<orbita_apk::Preferences, orbita_apk::Error> { Err(orbita_apk::Error::Storage) }
+    /// Commit only an already completed event in the same login session.
+    fn android_save(&mut self, _activity: &mut orbita_apk::Activity)
+        -> Result<(), orbita_apk::Error> { Err(orbita_apk::Error::Storage) }
+
+    /// Inspect a local package and return its canonical app ID and declared version.
+    /// No program is executed. The host must validate again on installation.
+    fn inspect_package(&self, _bytes: &[u8]) -> Result<(String, String), String> {
+        Err(String::from("ORBEXEC unavailable"))
+    }
+    /// Transfer the same reviewed snapshot into the cooperative installation queue.
+    fn install_file(&mut self, _bytes: Vec<u8>) -> Result<String, String> {
+        Err(String::from("Persistent installation unavailable"))
+    }
+    /// Explicitly installed apps, distinct from bundled packages.
+    fn installed_apps(&mut self) -> Option<Vec<String>> { None }
+    /// Advance one bounded slice. Values below 100 indicate work remaining.
+    fn poll_install(&mut self, _cancel: bool) -> Result<u8, String> {
+        Err(String::from("install unavailable"))
+    }
+
+    /// Run a command attached to the current graphical session. Backends
+    /// without preference services still execute ordinary shell commands.
+    fn exec_session(&mut self, cwd: &mut String, line: &str, _settings: &mut crate::shell::Settings) -> ExecOutput {
+        self.exec_at(cwd, line)
+    }
     /// Текущий каталог shell'а (для приглашения).
     fn cwd(&self) -> String;
+    /// Monotonic RAM invalidation token. No file reads occur when unchanged.
+    fn fs_revision(&self) -> Option<u64> { None }
+    /// Stable RAM inode and content generation for a previously listed file.
+    fn file_stamp(&self, _path:&str) -> Option<(u64,u64)> { None }
+    /// A port implementing bounded reads checks this identity before
+    /// every copy. Simpler ports keep the legacy whole-file fallback.
+    fn file_snapshot(&self, _path: &str) -> Option<FileSnapshot> { None }
+    /// Identity for a user-approved transfer. Reject links at every component,
+    /// hard links and non-canonical paths. Never fall back to raw file reads.
+    fn share_snapshot(&self, _path: &str) -> Option<FileSnapshot> { None }
+    /// Append at most maximum bytes from the original file at dest.len().
+    /// A replaced file must return false without appending any data.
+    fn copy_file_chunk(&self, _path: &str, _snapshot: FileSnapshot,
+        _dest: &mut Vec<u8>, _maximum: usize) -> bool { false }
+    /// Prepare a card for a visible file. Small or single-threaded ports
+    /// decode at most one card per idle tick.
+    fn thumbnail(&mut self, path:&str) -> ThumbnailRequest {
+        let bytes = self.read_limited(path, crate::gfx::bitmap::photos::MAX_FILE);
+        ThumbnailRequest::Ready(bytes.as_deref().and_then(|b|decode_file_thumbnail(path,b)))
+    }
+    /// Load, rotate or encode an image outside the rendering loop when
+    /// worker cores are available. On small ports the operation is immediate.
+    fn photo(&mut self, task: crate::gfx::bitmap::photos::Task)
+        -> ThumbnailRequest<crate::gfx::bitmap::photos::Output>
+    {
+        ThumbnailRequest::Ready(task.snapshot(self).and_then(|work| work.run()))
+    }
+    /// Submit an already copied file. Busy leaves it available for retry.
+    fn photo_work(&mut self, job: &mut Option<crate::gfx::bitmap::photos::Work>)
+        -> ThumbnailRequest<crate::gfx::bitmap::photos::Output>
+    {
+        ThumbnailRequest::Ready(job.take().and_then(|work| work.run()))
+    }
+    /// Advance one video work item. A busy scheduler can leave the input
+    /// intact for retry. On a single CPU, decode just one bounded slice.
+    fn video(&mut self, job: &mut Option<crate::apps::video::DecodeJob>)
+        -> ThumbnailRequest<crate::apps::video::DecodeReply>
+    {
+        ThumbnailRequest::Ready(job.take().map(|work| work.run()))
+    }
     /// Содержимое каталога.
     fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String>;
     /// Прочитать файл целиком.
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String>;
+    /// Read regular-file metadata and bytes for a read-modify-write operation.
+    /// Volume ports require an absolute path without aliases.
+    /// Only a positively missing file is represented by `Ok(None)`. Ports that
+    /// cannot distinguish absence and failure conservatively return an error.
+    fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        self.read_limited(path,limit).map(Some).ok_or_else(|| String::from("Cannot read file"))
+    }
+    /// Read a small resource by exact path, including private dotfiles.
+    /// Volume ports check metadata before copying the bytes.
+    fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        self.read_file(path).ok().filter(|raw| raw.len() <= limit)
+    }
     /// Записать файл целиком (создаёт при необходимости).
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
     /// Удалить файл или пустой каталог.
     fn remove(&mut self, path: &str) -> Result<(), String>;
+    /// Move an existing entry, rejecting an existing destination.
+    fn rename(&mut self, _old: &str, _new: &str) -> Result<(), String> {
+        Err(String::from("rename unavailable"))
+    }
     /// Создать каталог (с родителями).
     fn mkdir(&mut self, path: &str) -> Result<(), String>;
     /// Занято / всего байт на томе.
@@ -105,6 +562,9 @@ pub trait SystemPort {
     fn clock(&self) -> Option<WallClock>;
     /// Строка состояния сети («e1000 · 10.0.2.15», «нет сети»).
     fn network(&self) -> String;
+    /// Administrative state of the active Ethernet interface, if available.
+    /// Reading the snapshot does not send a packet or wait for link training.
+    fn ethernet_up(&self) -> Option<bool> { None }
 }
 
 /// Объединяет путь каталога и имя.
@@ -191,6 +651,9 @@ mod shell_port {
         host: Box<dyn ShellHost>,
         info: SysInfo,
         clock: Option<fn() -> Option<WallClock>>,
+        devices: orbita_mobile::Devices,
+        camera: Option<Vec<u8>>,
+        nearby: Option<orbita_mobile::nearby::Link>,
         network: String,
     }
 
@@ -225,7 +688,7 @@ mod shell_port {
                 String::from("auto"),
                 info.cpus,
             ));
-            ShellPort { fs, env, runtime: ShellRuntime::new(), host, info, clock, network: String::from("нет сети") }
+            ShellPort { fs, env, runtime: ShellRuntime::new(), host, info, clock, devices: Default::default(), camera: None, nearby: None, network: String::from("нет сети") }
         }
 
         /// Порт для эмулятора и тестов: засеянный том, хост без ядра.
@@ -244,19 +707,42 @@ mod shell_port {
                 131_072,
                 FsCapabilities { block_size: BlockSize(4096), features: &[] },
             );
-            let _ = seed_demo_volume(&mut fs);
+            seed_demo_volume(&mut fs).expect("the demo volume must contain all bundled resources");
             let info = SysInfo {
                 os: String::from("Orbita OS 0.1.0"),
                 machine: String::from(machine),
                 cpus: 1,
                 memory: String::from("—"),
                 gpu: String::from(gpu),
-                renderer: String::from("GPU"),
+                renderer: String::from(if gpu=="Software" {"CPU"} else {"GPU"}),
                 hostname: String::from("orbita"),
             };
             let mut port = ShellPort::new(fs, Box::new(NoopShellHost), info, None);
             port.env.set_cwd("/home/user");
             port
+        }
+
+        /// Attach a device snapshot for the host preview or a scripted test.
+        /// Real devices are supplied by the kernel port.
+        pub fn set_devices(&mut self, devices: orbita_mobile::Devices) {
+            self.devices = devices;
+        }
+
+        /// Attach an explicit test transport. No automatic peer is supplied.
+        pub fn attach_nearby(&mut self) -> &mut orbita_mobile::nearby::Link {
+            let link = self.nearby.get_or_insert_with(Default::default);
+            link.transport_changed(true);
+            link
+        }
+
+        /// Supply a still JPEG as an explicit virtual input in a preview
+        /// or test. Passing None simulates unplugging the source.
+        pub fn set_camera_input(&mut self, jpeg: Option<Vec<u8>>) -> bool {
+            if jpeg.as_ref().is_some_and(|b| b.len() > orbita_mobile::camera::FRAME_LIMIT) {
+                return false;
+            }
+            self.camera = jpeg;
+            true
         }
 
         /// Обновляет сведения о системе (например, GPU после старта рендерера).
@@ -276,6 +762,64 @@ mod shell_port {
     }
 
     impl SystemPort for ShellPort {
+        fn java_snapshot(&mut self, format: orbita_jvm::Format, path: &str) -> Result<orbita_jvm::Task, orbita_jvm::Error> {
+            orbita_jvm::storage::snapshot(&self.fs, format, path, &[])
+        }
+        fn java_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> {
+            orbita_shell::interactive_java(&self.fs, cwd, line)
+        }
+        fn compat_snapshot(&mut self, path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
+            orbita_compat::storage::snapshot(&self.fs, path, &[])
+        }
+        fn compat_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_compat::Invocation, orbita_compat::Error>> {
+            orbita_shell::interactive_compat_job(&self.fs, cwd, line)
+        }
+        fn compat_save(&mut self, target: orbita_compat::Destination, text: &str) -> Result<(), orbita_compat::Error> {
+            target.commit(&mut self.fs, text)
+        }
+        fn program_status(&mut self, status: u32) { self.env.set_last_status(status); }
+
+        fn android_catalog(&mut self) -> Result<Vec<String>, orbita_apk::Error> {
+            orbita_apk::storage::catalog(&self.fs)
+        }
+        fn android_shortcut(&mut self, id: &str, tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
+            orbita_apk::storage::shortcut(&self.fs, id, tag)
+        }
+        fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
+            orbita_apk::storage::metadata(&self.fs, path)
+        }
+        fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
+            orbita_apk::storage::snapshot(&self.fs, path)
+        }
+        fn android_apply(&mut self, op: orbita_apk::Operation, package: &orbita_apk::Package)
+            -> Result<(), orbita_apk::Error> {
+            orbita_apk::storage::apply(&mut self.fs, op, package)
+        }
+        fn android_preferences(&mut self, package: &orbita_apk::Package)
+            -> Result<orbita_apk::Preferences, orbita_apk::Error> {
+            orbita_apk::storage::preferences(&self.fs, package)
+        }
+        fn android_save(&mut self, activity: &mut orbita_apk::Activity)
+            -> Result<(), orbita_apk::Error> {
+            orbita_apk::storage::save_preferences(&mut self.fs, activity)
+        }
+
+        fn account_store(&mut self, _: crate::shell::accounts::Authority) -> crate::shell::accounts::Storage {
+            self.env.enable_account_controls();
+            crate::shell::accounts::Storage::Unavailable
+        }
+        fn account_request(&mut self) -> Option<String> { self.env.take_account_request() }
+        fn ui_action(&mut self) -> Option<(String, Vec<String>)> { self.env.take_ui_action() }
+
+        fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> { self.nearby.as_mut() }
+        fn store_nearby_copy(&mut self, name: &str, bytes: &[u8]) -> Result<String, String> {
+            super::nearby::store_copy(&mut self.fs, name, bytes)
+        }
+        fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { self.devices }
+        fn camera_frame(&mut self, _owner: u64) -> orbita_mobile::camera::Capture {
+            use orbita_mobile::camera::Capture;
+            self.camera.clone().map_or(Capture::Offline, Capture::Jpeg)
+        }
         fn info(&self) -> SysInfo {
             self.info.clone()
         }
@@ -297,6 +841,21 @@ mod shell_port {
             String::from(self.env.cwd())
         }
 
+        fn fs_revision(&self) -> Option<u64> { Some(self.fs.revision()) }
+        fn file_stamp(&self,path:&str) -> Option<(u64,u64)> {
+            let meta=self.fs.stat_path_nofollow(path).ok()?;
+            Some((meta.inode.0,meta.generation))
+        }
+        fn file_snapshot(&self, path: &str) -> Option<FileSnapshot> {
+            FileSnapshot::select(&self.fs, path)
+        }
+        fn share_snapshot(&self, path: &str) -> Option<FileSnapshot> {
+            FileSnapshot::share(&self.fs, path)
+        }
+        fn copy_file_chunk(&self, path: &str, snapshot: FileSnapshot,
+            dest: &mut Vec<u8>, maximum: usize) -> bool {
+            snapshot.append(&self.fs, path, dest, maximum)
+        }
         fn list_dir(&mut self, path: &str) -> Result<Vec<DirEntry>, String> {
             let listing = self.fs.list_path(path).map_err(|e| alloc::format!("{e:?}"))?;
             let mut v: Vec<DirEntry> = listing
@@ -317,12 +876,30 @@ mod shell_port {
             self.fs.read_file_path(path).map_err(|e| alloc::format!("{e:?}"))
         }
 
+        fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+            match self.fs.metadata_literal_file(path) {
+                Err(orbita_fs::FsError::NotFound) => Ok(None),
+                Ok(meta) if meta.is_file() && meta.size_bytes <= limit as u64 => self.read_file(path).map(Some),
+                _ => Err(String::from("Cannot safely update file")),
+            }
+        }
+
+        fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
+            let meta = self.fs.stat_path(path).ok()?;
+            if meta.is_directory() || meta.size_bytes > limit as u64 { return None; }
+            self.read_file(path).ok()
+        }
+
         fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
             self.fs.replace_file_path(path, data).map_err(|e| alloc::format!("{e:?}"))
         }
 
         fn remove(&mut self, path: &str) -> Result<(), String> {
             self.fs.remove_path(path).map_err(|e| alloc::format!("{e:?}"))
+        }
+
+        fn rename(&mut self, old: &str, new: &str) -> Result<(), String> {
+            self.fs.rename_path(old, new).map_err(|e| alloc::format!("{e:?}"))
         }
 
         fn mkdir(&mut self, path: &str) -> Result<(), String> {
@@ -358,6 +935,10 @@ mod shell_port {
         ] {
             fs.create_dir_all(d)?;
         }
+        for (path, content) in crate::shell::SHELL_RESOURCES.into_iter().chain(crate::shell::APP_RESOURCES.iter().copied()) {
+            if let Some((dir,_)) = path.rsplit_once('/') { fs.create_dir_all(dir)?; }
+            fs.create_file_path(path, content.as_bytes())?;
+        }
         fs.create_file_path("/etc/motd", "Добро пожаловать в Orbita OS.\n".as_bytes())?;
         fs.create_file_path("/etc/hostname", b"orbita\n")?;
         fs.create_file_path(
@@ -374,7 +955,7 @@ mod shell_port {
             b"fn main() {\n    println!(\"hello, orbita\");\n}\n",
         )?;
         fs.create_file_path("/home/user/Проекты/orbita/Cargo.toml", b"[package]\nname = \"orbita\"\n")?;
-        fs.create_file_path("/home/user/Изображения/wallpaper.png", &[0u8; 2048])?;
+        fs.create_file_path("/home/user/Изображения/wallpaper.png", include_bytes!("../../../assets/wallpapers/rainforest.png"))?;
         fs.create_file_path("/home/user/Загрузки/backup.zip", &[0u8; 8192])?;
         fs.create_file_path(
             "/home/user/hello.sh",
@@ -441,4 +1022,14 @@ impl SystemPort for NullSystem {
     fn network(&self) -> String {
         String::from("нет сети")
     }
+}
+
+#[cfg(all(feature="system",test))]
+#[test]
+fn shell_and_settings_templates_do_not_interrupt_demo_home_setup() {
+    let mut sys=DemoSystem::boxed();
+    for (path, content) in crate::shell::SHELL_RESOURCES.into_iter().chain(crate::shell::APP_RESOURCES.iter().copied()) {
+        assert_eq!(sys.read_file(path).unwrap(),content.as_bytes());
+    }
+    assert!(sys.read_file("/home/user/readme.md").unwrap().starts_with(b"# Orbita"));
 }

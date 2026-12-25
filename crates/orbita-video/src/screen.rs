@@ -10,6 +10,44 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Rank a directly writable firmware mode for the software compositor.
+///
+/// Keep the firmware's active high-resolution mode when the **allocated**
+/// heap can accommodate the raster caches. Full HD remains the default
+/// on smaller machines. Among other safe modes prefer 16:9, then the
+/// firmware aspect ratio. If every mode exceeds the budget, prefer the
+/// smallest one to keep the console usable. Larger keys rank higher.
+pub fn boot_mode_key(
+    candidate: (usize, usize),
+    current: (usize, usize),
+    heap_bytes: usize,
+) -> impl Ord {
+    let (w, h) = candidate;
+    let area = w.saturating_mul(h);
+    // Allow for present and alternate scenes, scratch surfaces, wallpaper
+    // caches and working space. Do not select a new high resolution just
+    // because the firmware listed it among the available modes.
+    let budget = heap_bytes / 48;
+    let fits = w > 0 && h > 0 && area <= budget;
+    let current_high = w >= 1920 && h >= 1080 && candidate == current;
+    (
+        w > 0 && h > 0,
+        fits,
+        fits && current_high,
+        fits && candidate == (1920, 1080),
+        fits && w as u128 * 9 == h as u128 * 16,
+        fits && w as u128 * current.1 as u128 == h as u128 * current.0 as u128,
+        if !fits {
+            usize::MAX - area
+        } else if w == h {
+            0
+        } else {
+            area
+        },
+        w,
+    )
+}
+
 /// Physical connector a monitor is attached through.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum Connector {
@@ -154,6 +192,35 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
     use crate::edid;
+
+    #[test]
+    fn high_resolution_needs_an_active_firmware_mode_and_room_for_caches() {
+        let full_hd = (1920, 1080);
+        let ultrawide = (3440, 1440);
+        let uhd = (3840, 2160);
+        let choose = |current, mib: usize| {
+            [full_hd, ultrawide, uhd, (1600, 900)]
+                .into_iter()
+                .max_by_key(|&mode| boot_mode_key(mode, current, mib << 20))
+                .unwrap()
+        };
+        assert_eq!(choose(ultrawide, 256), ultrawide);
+        assert_eq!(choose(ultrawide, 128), full_hd);
+        assert_eq!(choose(uhd, 256), full_hd);
+        assert_eq!(choose(uhd, 512), uhd);
+        assert_eq!(choose((1600, 900), 512), full_hd);
+        assert_eq!(choose((800, 600), 512), full_hd);
+    }
+
+    #[test]
+    fn fallback_takes_a_smaller_safe_mode_before_an_oversized_one() {
+        let key = |mode| boot_mode_key(mode, (4096, 2160), 128 << 20);
+        assert!(key((1600, 900)) > key((4096, 2160)));
+        assert!(key((2560, 1440)) > key((4096, 2160)));
+        assert!(key((2560, 1440)) > key((0, 0)));
+        assert!(key((1600, 900)) > key((usize::MAX, usize::MAX)));
+        assert!(key((1600, 900)) > key((1024, 768)));
+    }
 
     fn sample_edid_bytes() -> Vec<u8> {
         let mut d = vec![0u8; 128];

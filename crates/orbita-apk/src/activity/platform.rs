@@ -1,0 +1,309 @@
+//! Small app-local Android services. Neither UI events nor DEX objects
+//! carry a reference to a system service. No host clipboard is accessible.
+use super::*;
+
+const ARRAY_COUNT: usize = 32;
+const ARGUMENTS: usize = 16;
+const OUTPUT_BYTES: usize = 1024;
+
+/// A foreground notification rendered inside the Activity's bounds.
+/// Its plain text is untrusted. It has no associated action.
+#[derive(Clone)]
+pub struct Toast {
+    /// Text of a resource from the current application's snapshot.
+    pub text: String,
+    /// Whether Android's LENGTH_LONG was requested.
+    pub long: bool,
+}
+
+impl Activity {
+    /// Consume the latest message once. The caller chooses when to hide it.
+    pub fn take_toast(&mut self) -> Option<Toast> {
+        self.state.toast.take()
+    }
+
+    /// Dispatch a long press to a checked visible widget. The boolean
+    /// result tells the UI whether the listener consumed the normal click.
+    pub fn long_click(&mut self, index: usize) -> Result<bool> {
+        if self.closed {
+            return Err(Bad);
+        }
+        let view = self.views.get(index).filter(|v| v.long_press).ok_or(Bad)?;
+        let mut state = self.state.clone();
+        let p = &self.program;
+        let frame = Frame::new(
+            p,
+            state.screen.long_click.ok_or(Bad)?,
+            &[Value::This, Value::Object(view.object)],
+        )?;
+        let mut budget = Budget::new(&state)?;
+        let result = state.run(p, frame, &mut budget)?.ok_or(Bad)?.int()?;
+        if !matches!(result, 0 | 1) {
+            return Err(Bad);
+        }
+        self.publish(state)?;
+        Ok(result != 0)
+    }
+}
+
+impl Budget {
+    pub(super) fn array(&mut self, count: i32) -> Result<Value> {
+        let count = usize::try_from(count).map_err(|_| Bad)?;
+        if self.arrays.len() >= ARRAY_COUNT || count > ARGUMENTS {
+            return Err(Error::Budget);
+        }
+        let index = self.arrays.len() as u8;
+        self.arrays.push(vec![Value::Int(0); count]);
+        Ok(Value::Array(index))
+    }
+
+    pub(super) fn store(&mut self, array: Value, index: i32, value: Value) -> Result<()> {
+        let Value::Array(key) = array else {
+            return Err(Bad);
+        };
+        if !value.matches(Field::String) && !matches!(value, Value::Integer(_)) {
+            return Err(Bad);
+        }
+        let n = usize::try_from(index).map_err(|_| Bad)?;
+        *self
+            .arrays
+            .get_mut(usize::from(key))
+            .and_then(|a| a.get_mut(n))
+            .ok_or(Bad)? = value;
+        Ok(())
+    }
+
+    pub(super) fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.text_bytes = self.text_bytes.checked_sub(bytes).ok_or(Error::Budget)?;
+        Ok(())
+    }
+}
+
+/// Parse Java's literal, ordered and numbered string/integer placeholders.
+/// Widths, flags and arbitrary formatting instructions are not delegated
+/// to a language runtime or interpreted as memory references.
+fn formatted(
+    template: &str,
+    args: &[Value],
+    render: impl Fn(Value, char) -> Result<String>,
+) -> Result<String> {
+    let mut out = String::new();
+    let mut chars = template.chars().peekable();
+    let mut implicit = 0;
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+        } else if chars.peek() == Some(&'%') {
+            chars.next();
+            out.push('%');
+        } else {
+            let mut which = 0usize;
+            while let Some(digit) = chars.peek().and_then(|ch| ch.to_digit(10)) {
+                chars.next();
+                which = which * 10 + digit as usize;
+                if !(1..=ARGUMENTS).contains(&which) {
+                    return Err(Bad);
+                }
+            }
+            let index = if which == 0 {
+                implicit += 1;
+                implicit - 1
+            } else if chars.next() == Some('$') {
+                which - 1
+            } else {
+                return Err(Bad);
+            };
+            let specifier = chars.next().filter(|c| matches!(c, 'd' | 's')).ok_or(Bad)?;
+            let text = render(*args.get(index).ok_or(Bad)?, specifier)?;
+            out.push_str(&text);
+        }
+        if out.len() > OUTPUT_BYTES {
+            return Err(Error::Budget);
+        }
+    }
+    Ok(out)
+}
+
+impl State {
+    pub(super) fn platform(
+        &mut self,
+        p: &Program,
+        call: Call,
+        args: &[Value],
+        b: &mut Budget,
+    ) -> Result<Option<Value>> {
+        use Call::*;
+        use Value::This;
+        let value = match (call, args) {
+            (FilledArray, cells) => {
+                let array = b.array(cells.len() as i32)?;
+                for (index, cell) in cells.iter().enumerate() {
+                    b.store(array, index as i32, *cell)?;
+                }
+                array
+            }
+            (Integer, [Value::Int(i)]) => Value::Integer(*i),
+            (ApplicationContext, [This]) => This,
+            (Resolver, [This]) => Value::Resolver,
+            (SecureSetting, [Value::Resolver, key]) => {
+                let key = key.string_ref(p, self)?;
+                b.charge(key.len())?;
+                // No secure settings are published by the isolated profile.
+                if key != "android_id" {
+                    return Err(Error::Framework);
+                }
+                Value::Int(0)
+            }
+            (GetService, [This, key]) => {
+                let key = key.string_ref(p, self)?;
+                b.charge(key.len())?;
+                if key != "clipboard" {
+                    return Err(Error::Framework);
+                }
+                Value::Clipboard
+            }
+            (NewClip, [label, text]) => {
+                if b.clips.len() >= ARRAY_COUNT {
+                    return Err(Error::Budget);
+                }
+                if *label != Value::Int(0) {
+                    label.snapshot(self)?;
+                }
+                let slot = b.clips.len() as u8;
+                b.clips.push(text.snapshot(self)?);
+                Value::Clip(slot)
+            }
+            (CopyText, [Value::Clipboard, v]) | (SetClip, [Value::Clipboard, v]) => {
+                let text = match (call, v) {
+                    (SetClip, Value::Clip(index)) => {
+                        *b.clips.get(usize::from(*index)).ok_or(Bad)?
+                    }
+                    (CopyText, value) => value.snapshot(self)?,
+                    _ => return Err(Bad),
+                };
+                let text = text.string_ref(p, self)?;
+                b.charge(text.len())?;
+                self.private_clip = Some(text.into_owned());
+                return Ok(None);
+            }
+            (MakeToast, [This, Value::Int(id), Value::Int(duration @ (0 | 1))]) => {
+                Value::Toast(p.resources.reference(*id as u32)?, *duration == 1)
+            }
+            (ShowToast, [Value::Toast(id, long)]) => {
+                let text = p.resources.text(*id)?;
+                b.charge(text.len())?;
+                if !crate::xml::visible(text, 160) || !input::valid(text, 128) {
+                    return Err(Bad);
+                }
+                self.toast = Some(Toast {
+                    text: String::from(text),
+                    long: *long,
+                });
+                return Ok(None);
+            }
+            (Format, [This, Value::Int(id), Value::Array(slot)]) => {
+                let raw = p.resources.text(p.resources.reference(*id as u32)?)?;
+                b.charge(raw.len())?;
+                let values = b.arrays.get(usize::from(*slot)).ok_or(Bad)?;
+                let result = formatted(raw, values, |value, specifier| match (specifier, value) {
+                    (_, Value::Integer(n)) => Ok(n.to_string()),
+                    (_, Value::Int(0)) => Ok(String::from("null")),
+                    ('s', value) => value.text(p, self),
+                    _ => Err(Bad),
+                })?;
+                b.charge(result.len())?;
+                self.keep_text(&result, &mut b.live)?
+            }
+            // Helper constructors can be present in the DEX. The subset
+            // neither constructs helper instances nor executes Object.init.
+            _ => return Err(Error::Framework),
+        };
+        Ok(Some(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_fields_distinguish_numbered_and_implicit_indexes_and_cap_output() {
+        let args = &[Value::Integer(6), Value::Integer(-23)];
+        let render = |v, _| match v {
+            Value::Integer(i) => Ok(i.to_string()),
+            _ => Err(Bad),
+        };
+        assert_eq!(
+            formatted("%2$d %% %d %1$s %d", args, render).unwrap(),
+            "-23 % 6 6 -23"
+        );
+        for text in ["%", "%3$s", "%999$s", "%0$s", "%26d", "%n", "%1$", "%1$u"] {
+            assert!(formatted(text, args, render).is_err());
+        }
+        assert_eq!(
+            formatted("%1$s%1$s", args, |_, _| Ok("a".repeat(513))),
+            Err(Error::Budget)
+        );
+    }
+
+    fn basket() -> Activity {
+        let bytes = include_bytes!("../../tests/basket/Basket.apk");
+        crate::Package::inspect(bytes.to_vec())
+            .unwrap()
+            .launch()
+            .unwrap()
+    }
+
+    #[test]
+    fn android_private_clipboard_and_toast_require_a_successful_long_press() {
+        let mut app = basket();
+        let mut second = basket();
+        app.click(3).unwrap();
+        assert!(app.long_click(0).unwrap());
+        assert_eq!(
+            app.state.private_clip.as_deref(),
+            Some("В корзине 1\nСумма 2")
+        );
+        assert!(app.take_toast().is_some());
+        assert!(second.state.private_clip.is_none() && second.take_toast().is_none());
+
+        // The listener copies new text and posts a toast but fails to return
+        // a valid boolean. Neither side effect can escape the failed event.
+        app.click(3).unwrap();
+        let method = app.state.screen.long_click.unwrap();
+        let ops = &mut app.program.methods[method].as_mut().unwrap().ops;
+        assert!(matches!(ops.last(), Some(Op::Return(Some(_)))));
+        *ops.last_mut().unwrap() = Op::Return(None);
+        assert_eq!(app.long_click(0), Err(Bad));
+        assert!(app.take_toast().is_none());
+        assert_eq!(
+            app.state.private_clip.as_deref(),
+            Some("В корзине 1\nСумма 2")
+        );
+        assert_eq!(app.views()[0].text, "В корзине 2\nСумма 4");
+    }
+
+    #[test]
+    fn android_format_arrays_are_typed_and_local_to_one_event() {
+        let app = basket();
+        let mut b = Budget::new(&app.state).unwrap();
+        assert!(b.array(-1).is_err());
+        assert!(matches!(b.array(17), Err(Error::Budget)));
+        let a = b.array(16).unwrap();
+        assert!(b.store(a, -1, Value::Empty).is_err());
+        assert!(b.store(a, 16, Value::Empty).is_err());
+        assert!(b.store(a, 0, Value::Clipboard).is_err());
+        assert!(b.store(a, 0, a).is_err());
+        b.store(a, 15, Value::Integer(-5)).unwrap();
+        for _ in 1..ARRAY_COUNT {
+            b.array(0).unwrap();
+        }
+        assert!(matches!(b.array(1), Err(Error::Budget)));
+        assert!(
+            Budget::new(&app.state)
+                .unwrap()
+                .store(a, 0, Value::Empty)
+                .is_err()
+        );
+    }
+}

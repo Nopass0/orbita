@@ -1,0 +1,21 @@
+The Orbita WAT compiler is built from the adjacent MIT-licensed Rust
+wrapper, Cargo.lock and the project's pinned Rust toolchain. The bundled
+watc.wasm.zlib is a zlib-compressed WebAssembly executable.
+
+Third-party sources linked from crates.io, unchanged
+  wat 1.228.0, wast 228.0.0, wasm-encoder 0.228.0
+    https://github.com/bytecodealliance/wasm-tools
+  bumpalo 3.20.4  https://github.com/fitzgen/bumpalo
+  leb128fmt 0.1.0  https://crates.io/crates/leb128fmt
+  unicode-width 0.2.3  https://github.com/unicode-rs/unicode-width
+These dependencies are used under the Apache License, Version 2.0.
+See LICENSE-Apache-2.0. See LICENSE-Unicode-3.0 for the Unicode data.
+
+  memchr 2.8.4  https://github.com/BurntSushi/memchr
+See LICENSE-memchr for the MIT license and copyright notice.
+
+The compiler includes statically linked parts of Rust's standard library
+and compiler builtins (https://github.com/rust-lang/rust). See the Rust
+distribution's library copyright notices and the adjacent LICENSE files
+for Apache 2.0 and the LLVM exception. See LICENSE-compiler-rt for LLVM
+builtins. The exact Rust revision is pinned in rust-toolchain.toml.

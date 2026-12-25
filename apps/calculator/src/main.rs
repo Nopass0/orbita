@@ -46,6 +46,12 @@ fn smoke() -> i32 {
             } else {
                 return 1;
             }
+            match calculator::Mode::Degrees.evaluate("sin(30)+sqrt(9)") {
+                Ok(value) if value.to_string() == "3.5" => {
+                    println!("calculator scientific smoke: sin(30)+sqrt(9) = 3.5 DEG");
+                }
+                _ => return 1,
+            }
             if !session_smoke::check() {
                 println!("calculator session smoke: failed");
                 return 1;

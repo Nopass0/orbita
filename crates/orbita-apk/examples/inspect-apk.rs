@@ -1,0 +1,81 @@
+//! Local static report of the manifest and limited header previews.
+//! No DEX program or shared library is loaded for execution.
+use orbita_apk::Info;
+use std::{fs::File, io::Read, path::PathBuf};
+
+fn main() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    let usage = "usage: inspect-apk path/to/file.apk | --manifest AndroidManifest.xml";
+    let first = args.next().ok_or(usage)?;
+    let manifest = first == "--manifest";
+    let path = PathBuf::from(if manifest {
+        args.next().ok_or(usage)?
+    } else {
+        first
+    });
+    if args.next().is_some() {
+        return Err(usage.into());
+    }
+    let file = File::open(&path).map_err(|e| e.to_string())?;
+    let stat = file.metadata().map_err(|e| e.to_string())?;
+    let limit = if manifest {
+        256 * 1024
+    } else {
+        orbita_zip::MAX_INDEX
+    };
+    if !stat.is_file() || stat.len() > limit as u64 {
+        return Err(if manifest {
+            "select a binary AndroidManifest.xml of at most 256 KiB"
+        } else {
+            "select a local APK of at most 64 MiB"
+        }
+        .into());
+    }
+    let mut data = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 != stat.len() {
+        return Err("the source changed during reading".into());
+    }
+    let info = if manifest {
+        Info::manifest(&data)
+    } else {
+        Info::metadata(&data)
+    }
+    .map_err(|e| e.describe(false))?;
+    println!("Source {path:?}");
+    if manifest {
+        println!("Manifest only. APK unavailable. No permissions granted.");
+    } else {
+        println!("Manifest and headers. Code and signature unverified. No permissions granted.");
+    }
+    println!(
+        "{} {} ({}) · {} bytes",
+        info.id,
+        info.version,
+        info.version_code,
+        data.len()
+    );
+    println!("minSdk {:?} targetSdk {:?}", info.min_sdk, info.target_sdk);
+    if !manifest {
+        println!("DEX {} · ABI {}", info.dex_files, info.abis.join(", "));
+    }
+    println!("Launcher {}", info.launcher.as_deref().unwrap_or("-"));
+    if let Some(alias) = info.launcher_alias.as_deref() {
+        println!("Launcher alias {alias}");
+    }
+    for row in &info.diagnostics {
+        println!("{}", row.text(false));
+    }
+    for name in info.activities {
+        println!("Activity {name}");
+    }
+    for (kind, name) in info.components {
+        println!("{kind} {name}");
+    }
+    for name in info.permissions {
+        println!("Requested {name}");
+    }
+    Ok(())
+}

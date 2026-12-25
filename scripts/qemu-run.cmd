@@ -1,22 +1,7 @@
 @echo off
-rem Запуск Orbita OS в QEMU (dm start / dm alias run / вручную).
-rem
-rem Сначала пересобирает образ (если не задано ORBITA_SKIP_BUILD=1), затем
-rem загружает ядро в QEMU:
-rem   * CPU: 4 ядра, WHPX (аппаратная виртуализация Windows) без автоматического перехода на TCG;
-rem   * память: 4 ГБ;
-rem   * GPU: virtio-vga-gl + virgl — интерфейс рисует РЕАЛЬНАЯ видеокарта
-rem     хоста; окно GTK+OpenGL, размер окна = разрешение ОС (меняется на лету);
-rem   * мышь: virtio-tablet (без захвата курсора);
-rem   * диск: target\orbita-disk.img, 10 ГБ (OrbitaFS, изменения сохраняются).
-rem
-rem Переменные окружения:
-rem   ORBITA_DISPLAY  — дисплей QEMU (по умолчанию gtk,gl=on,show-menubar=off)
-rem   ORBITA_ACCEL    — ускоритель (по умолчанию whpx,kernel-irqchip=off)
-rem   ORBITA_RES      — начальное разрешение (по умолчанию 1600x900)
-rem   ORBITA_MEM      — память (по умолчанию 4G)
-rem   ORBITA_CPUS     — ядра (по умолчанию 4)
-rem   ORBITA_QEMU_EXTRA — дополнительные аргументы QEMU
+rem Build all packages and the UEFI kernel once, then boot QEMU.
+rem ORBITA_DISK may point to an existing test disk.
+rem ORBITA_CPU=max enables RDRAND for TLS in the browser.
 setlocal
 cd /d "%~dp0.." || exit /b 1
 
@@ -24,21 +9,31 @@ if not "%ORBITA_SKIP_BUILD%"=="1" (
   call dm build || exit /b 1
 )
 
-rem Диск 10 ГБ (разреженный файл). Метка .10g — образ уже нужного размера;
-rem старый маленький образ сохраняется рядом как orbita-disk.img.old.
-if not exist target\orbita-disk.10g (
-  if exist target\orbita-disk.img move /y target\orbita-disk.img target\orbita-disk.img.old >nul
-  fsutil file createnew target\orbita-disk.img 10737418240 >nul || exit /b 1
-  fsutil sparse setflag target\orbita-disk.img >nul 2>nul
-  echo 10 GiB> target\orbita-disk.10g
+if not exist target\orbita-pkg.img exit /b 1
+if not exist target\orbita-esp\EFI\BOOT\BOOTX64.EFI exit /b 1
+rem Создать только новый образ OrbitaFS. Существующий диск не переименовывать.
+if not defined ORBITA_DISK if not exist target\orbita-disk.img (
+  cargo run --locked --release -p orbita-vm -- new-orbitafs target\orbita-disk.img 10240 || exit /b 1
 )
+if not defined ORBITA_DISK set "ORBITA_DISK=target\orbita-disk.img"
+if not exist "%ORBITA_DISK%" exit /b 1
 
 set "QEMU=qemu-system-x86_64"
 where %QEMU% >nul 2>nul || set "QEMU=C:\Program Files\qemu\qemu-system-x86_64.exe"
 if "%ORBITA_DISPLAY%"=="" set "ORBITA_DISPLAY=gtk,gl=on,show-menubar=off"
-if "%ORBITA_ACCEL%"=="" set "ORBITA_ACCEL=whpx,kernel-irqchip=off"
-if "%ORBITA_RES%"=="" set "ORBITA_RES=1600x900"
-if "%ORBITA_MEM%"=="" set "ORBITA_MEM=4G"
+rem Explicit accelerators remain strict. Auto prefers WHPX when compiled in.
+if /i "%ORBITA_ACCEL%"=="auto" set "ORBITA_ACCEL="
+set "ACCEL_ARGS=-accel tcg"
+if defined ORBITA_ACCEL (
+  set "ACCEL_ARGS=-accel %ORBITA_ACCEL%"
+) else (
+  "%QEMU%" -accel help 2>nul | findstr /i /x "whpx" >nul
+  if not errorlevel 1 set "ACCEL_ARGS=-accel whpx,kernel-irqchip=off -accel tcg"
+)
+if not defined ORBITA_RES set "ORBITA_RES=1280x720"
+python scripts\stage-esp.py --qemu-mode || exit /b 1
+echo QEMU %ACCEL_ARGS%
+if "%ORBITA_MEM%"=="" set "ORBITA_MEM=2G"
 if "%ORBITA_CPUS%"=="" set "ORBITA_CPUS=4"
 for /f "tokens=1,2 delims=x" %%a in ("%ORBITA_RES%") do (
   set "RES_X=%%a"
@@ -46,11 +41,14 @@ for /f "tokens=1,2 delims=x" %%a in ("%ORBITA_RES%") do (
 )
 
 if "%ORBITA_AUDIO%"=="" set "ORBITA_AUDIO=dsound"
-"%QEMU%" -name "Orbita OS" -machine q35,pcspk-audiodev=chord -audiodev %ORBITA_AUDIO%,id=chord -accel %ORBITA_ACCEL% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
+if not defined ORBITA_CPU set "ORBITA_CPU=max"
+set "GRAPHICS=-vga none -device virtio-vga-gl,xres=%RES_X%,yres=%RES_Y%"
+if /i "%ORBITA_DISPLAY%"=="none" set "GRAPHICS=-vga none -device VGA,vgamem_mb=64,xres=%RES_X%,yres=%RES_Y% -fw_cfg opt/ovmf/XResolution,string=%RES_X% -fw_cfg opt/ovmf/YResolution,string=%RES_Y%"
+"%QEMU%" -name "Orbita OS" -machine q35,pcspk-audiodev=chord -audiodev %ORBITA_AUDIO%,id=chord %ACCEL_ARGS% -cpu %ORBITA_CPU% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
   -rtc base=utc ^
-  -vga none -device virtio-vga-gl,xres=%RES_X%,yres=%RES_Y% -display %ORBITA_DISPLAY% ^
-  -device virtio-tablet-pci ^
-  -drive file=target/orbita-disk.img,format=raw,if=none,id=orbitadisk ^
+  %GRAPHICS% -display %ORBITA_DISPLAY% ^
+  -device virtio-tablet-pci -device AC97,audiodev=chord ^
+  -drive "file=%ORBITA_DISK%,format=raw,if=none,id=orbitadisk" ^
   -device ich9-ahci,id=orbita_ahci ^
   -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0 ^
   -drive format=raw,if=none,id=orbitapkg,file=target/orbita-pkg.img ^
@@ -59,6 +57,6 @@ if "%ORBITA_AUDIO%"=="" set "ORBITA_AUDIO=dsound"
   -drive if=pflash,format=raw,file=target/qemu-firmware/edk2-vars.fd ^
   -drive format=raw,file=fat:rw:target/orbita-esp ^
   -netdev user,id=orbitanet ^
-  -device e1000,netdev=orbitanet ^
+  -device e1000,netdev=orbitanet -device virtio-rng-pci ^
   -serial stdio %ORBITA_QEMU_EXTRA%
 exit /b %ERRORLEVEL%

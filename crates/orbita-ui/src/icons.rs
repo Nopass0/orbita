@@ -141,6 +141,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rounded_arrow_variants_share_geometry_and_a_tip_at_the_hotspot() {
+        let points = |icon: Icon| {
+            let (a, b) = icon.def().layers[0].contours[0];
+            &ICON_POINTS[a..b]
+        };
+        let white = points(Icon::CArrow);
+        assert_eq!(white, points(Icon::CArrowA));
+        assert!(white.len() > 20);
+        assert!(white.iter().any(|[x, y]| (x - 7.).abs() < 0.5 && (y - 4.).abs() < 0.5));
+    }
+
+    #[test]
     fn all_icons_have_geometry() {
         for icon in Icon::ALL {
             let def = icon.def();

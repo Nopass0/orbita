@@ -18,7 +18,9 @@ impl History {
     /// exits navigation. Returns `()`. Consecutive duplicates share one slot.
     pub(super) fn record(&mut self, entry: &Editor) {
         self.detach();
-        if self.entries.back().is_some_and(|last| last.expression() == entry.expression()) {
+        if self.entries.back().is_some_and(|last| {
+            last.mode() == entry.mode() && last.expression() == entry.expression()
+        }) {
             return;
         }
         if self.entries.len() == LIMIT {

@@ -1,0 +1,21 @@
+:root {
+  --surface-dark: #1A1C22;
+  --surface-light: #E8EDF4;
+  --paper-dark: #101319;
+  --paper-light: #FCFDFE;
+  --tabs: header;
+  --phone-action-glass: 90%;
+  --tab-width: 184px;
+  --tab-radius: 9px;
+  --phone-tab-height: 46px;
+  --inset: 18px;
+  --phone-inset: 13px;
+  --font-size: 14px;
+  --phone-font-size: 14px;
+  --line-height: 148%;
+  --cursor: bar;
+  --cursor-blink: show;
+  --phone-keys: show;
+  --phone-key-height: 44px;
+  --command-marks: show;
+}

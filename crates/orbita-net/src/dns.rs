@@ -313,7 +313,7 @@ fn parse_edns_options(data: &[u8]) -> Option<Vec<EdnsOption>> {
     Some(options)
 }
 
-fn parse_soa_minimum(packet: &[u8], start: usize, length: usize) -> Option<u32> {
+pub(crate) fn parse_soa_minimum(packet: &[u8], start: usize, length: usize) -> Option<u32> {
     let end = start.checked_add(length)?;
     if end > packet.len() {
         return None;

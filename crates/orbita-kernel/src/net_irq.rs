@@ -2,37 +2,45 @@
 use crate::{gui, println};
 use core::sync::atomic::{AtomicU32, Ordering};
 use orbita_arch_x86_64::{cpu, user_timer};
-use orbita_hw::{E1000, IoApicInfo, PciInventory, RX_IRQ};
+use orbita_hw::{IoApicInfo, PciInventory, RX_IRQ, network::NetworkDevice};
 use orbita_net::{Ipv4Address, NetworkStack};
 
 static TICKS_MS: AtomicU32 = AtomicU32::new(0);
+
+/// The tested Intel INTx route on a Q35 root bus.
+pub(crate) fn q35_e1000(pci: &PciInventory, nic: &NetworkDevice) -> bool {
+    nic.pci_id() == (0x8086, 0x100e)
+        && nic.address().bus == 0
+        && orbita_hw::read_config_u32(nic.address(), 0x2c) == 0x1100_1af4
+        && pci.devices().iter().any(|d| d.vendor_device_id() == (0x8086, 0x29c0))
+}
+
+/// Poll carrier from the BSP's normal service loop and while in socket syscalls.
+pub(crate) fn poll_link(nic: &mut NetworkDevice, stack: &mut NetworkStack, now_ms: u64) {
+    if let Some(up) = nic.poll_link(now_ms) {
+        stack.ethernet_carrier(up);
+        println!("Orbita OS: ethernet carrier={} link={} speed_mbps={}",
+            nic.label(), up, nic.speed_mbps());
+    }
+}
 
 pub(crate) fn init(
     pci: &PciInventory,
     io: IoApicInfo,
     bsp: u8,
-    nic: &mut E1000,
+    nic: &mut NetworkDevice,
     stack: &mut NetworkStack,
 ) {
-    if !pci
-        .devices()
-        .iter()
-        .any(|d| d.vendor_device_id() == (0x8086, 0x29c0))
-    {
+    if !q35_e1000(pci, nic) || !nic.link_up() {
         return;
     }
-    let Some(dev) = pci
-        .devices()
-        .iter()
-        .find(|d| d.vendor_device_id() == (0x8086, 0x100e))
-    else {
-        return;
-    };
-    let pin = orbita_hw::read_config_u8(dev.address, 0x3d);
-    if dev.address.bus != 0 || dev.address.device >= 25 || pin != 1 {
+    let address = nic.address();
+    let Some(nic) = nic.interrupt_controller() else { return };
+    let pin = orbita_hw::read_config_u8(address, 0x3d);
+    if address.device >= 25 || pin != 1 {
         return;
     }
-    let gsi = 20 + dev.address.device % 4;
+    let gsi = 20 + address.device % 4;
     // SAFETY: BSP boot, GDT/IDT and both APICs installed, IF clear. The
     // identity-mapped NIC lives until shutdown. No user timer is active.
     unsafe {
@@ -111,9 +119,9 @@ pub(crate) fn wait(stack: &mut NetworkStack, until: u64, check_only: bool) -> i6
     if check_only {
         return 0;
     }
-    let ticks = deadline.map_or(0, |end| {
-        (end - now).saturating_mul(rate as u64).min(u32::MAX as u64) as u32
-    });
+    // RX interrupts alone cannot wake us when the cable is removed.
+    let delay = deadline.map_or(250, |end| (end - now).min(250));
+    let ticks = delay.saturating_mul(rate as u64).min(u32::MAX as u64) as u32;
     // SAFETY: live BSP NIC and xAPIC, gate masks IF. IRQ entry only accesses
     // ICR and the cause latch. A packet arriving after DD is tested is
     // delivered immediately after STI/HLT. No Rust callback runs in IRQ context.
@@ -130,4 +138,17 @@ pub(crate) fn wait(stack: &mut NetworkStack, until: u64, check_only: bool) -> i6
         }
     }
     1
+}
+
+/// Idle for at most a millisecond when COM1 must be polled. Only use HLT
+/// after the boot probe has proven the BSP timer and NIC interrupt path.
+pub(crate) fn idle_serial(nic: Option<&NetworkDevice>) {
+    let rate = TICKS_MS.load(Ordering::Acquire);
+    if rate != 0 && nic.is_some_and(|n| !n.rx_pending()) {
+        // SAFETY: called on the BSP with IF clear and the same installed
+        // IRQ gates as wait(). The LAPIC deadline also wakes for UART input.
+        unsafe { user_timer::sleep_irq(rate); }
+    } else {
+        core::hint::spin_loop();
+    }
 }

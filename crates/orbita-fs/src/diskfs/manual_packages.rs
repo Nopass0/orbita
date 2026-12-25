@@ -4,13 +4,14 @@
 //! and the guest's temporary `/apps` staging. Callers must supply a trusted
 //! system volume and validate an ORBEXEC image before executing it.
 
-use super::{BLOCK_PAYLOAD, INODE_KIND_FILE, Inode, OrbitaDiskFs, SECTOR, SectorDevice, bit_set, set_bit};
+use super::{BLOCK_PAYLOAD, INODE_KIND_FILE, Inode, OrbitaDiskFs, SECTOR, SectorDevice};
 use alloc::{format, string::String, vec::Vec};
 
 /// Managed directory on the persistent system volume, not a package search path.
 pub const DIRECTORY: &str = "/var/lib/orbita/pkg/manual";
-/// Size limit for one image. Reject before traversing its disk chain.
-pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Bound a package before walking its disk chain. Allow a 14 MiB Rust std
+/// image plus file headers, alignment and the ORBEXEC manifest.
+pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// OrbitaFS stores 56 bytes per path component, of which 8 are `.orbexec`.
 const MAX_NAME_BYTES: usize = 48;
 
@@ -52,7 +53,13 @@ pub enum Error {
     InvalidRecord,
     /// A read failed or OrbitaFS could not commit the replacement.
     Storage,
+    /// Another cooperative installation owns this volume.
+    Busy,
 }
+
+mod install;
+pub(super) use install::Install;
+pub use install::Progress;
 
 /// Result of removing one authoritative package entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +93,7 @@ impl<'a, D: SectorDevice> ManualPackageStore<'a, D> {
     /// this is not a guarantee against a power loss during a metadata write.
     /// The bytes are storage only: the caller must validate their executable format.
     pub fn save(&mut self, name: PackageName<'_>, bytes: &[u8]) -> Result<(), Error> {
+        if self.fs.pending_install.is_some() { return Err(Error::Busy); }
         if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return Err(Error::InvalidLength);
         }
@@ -123,6 +131,7 @@ impl<'a, D: SectorDevice> ManualPackageStore<'a, D> {
     /// A bitmap flush failure after commit may leak reserved sectors, but
     /// cannot re-publish the inode. This is not a power-loss journal.
     pub fn remove(&mut self, name: PackageName<'_>) -> Result<Removal, Error> {
+        if self.fs.pending_install.is_some() { return Err(Error::Busy); }
         let Some(slot) = self.fs.resolve_index(&name.path()) else { return Ok(Removal::Absent) };
         let previous = self.fs.inodes[slot];
         if previous.kind != INODE_KIND_FILE {
@@ -132,24 +141,11 @@ impl<'a, D: SectorDevice> ManualPackageStore<'a, D> {
             return Err(Error::InvalidLength);
         }
         let chain = self.fs.read_exact_chain(self.device, previous).ok_or(Error::InvalidRecord)?;
-        self.fs.inodes[slot] = Inode::empty();
-        if !self.fs.flush_inode(self.device, slot) {
-            self.fs.inodes[slot] = previous;
-            return Err(Error::Storage);
+        match self.fs.unlink_checked(self.device, slot, &chain) {
+            None => Err(Error::Storage),
+            Some(true) => Ok(Removal::Removed),
+            Some(false) => Ok(Removal::RemovedReclaimDeferred),
         }
-        self.fs.free_blocks(&chain);
-        if self.fs.flush_bitmap(self.device) {
-            return Ok(Removal::Removed);
-        }
-        // An unsuccessful metadata flush may have written only a prefix.
-        // Do not reuse any of these sectors in this mounted instance.
-        for block in chain {
-            if bit_set(&self.fs.bitmap, block as usize) {
-                set_bit(&mut self.fs.bitmap, block as usize, false);
-                self.fs.free_count -= 1;
-            }
-        }
-        Ok(Removal::RemovedReclaimDeferred)
     }
 
     /// Read the exact stored bytes, validating file kind, length and chain.
@@ -210,6 +206,133 @@ mod tests {
         OrbitaDiskFs::format(&mut disk, 1024).unwrap();
         let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
         (disk, fs)
+    }
+
+    #[test]
+    fn cooperative_install_preserves_old_image_until_commit_and_survives_remount() {
+        let (mut disk, mut fs) = volume();
+        let name = PackageName::parse("demo").unwrap();
+        let new = vec![3; BLOCK_PAYLOAD * 4 + 19];
+        let old = vec![7; BLOCK_PAYLOAD * 2];
+        let mut store = ManualPackageStore::new(&mut fs, &mut disk);
+        store.save(name, &old).unwrap();
+        store.begin_install(name, new.clone()).unwrap();
+        assert_eq!(store.begin_install(name, vec![2]), Err(Error::Busy));
+        assert_eq!(store.remove(name), Err(Error::Busy));
+        for i in 1..7 {
+            assert_eq!(store.poll_install(1), Ok(Progress::Writing(((i * 100) / 7) as u8)));
+            assert_eq!(store.load(name), Ok(Some(old.clone())));
+        }
+        assert_eq!(store.poll_install(1), Ok(Progress::Installed));
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(ManualPackageStore::new(&mut fs, &mut disk).load(name), Ok(Some(new)));
+    }
+
+    #[test]
+    fn failed_parent_publication_retries_the_directory_before_committing_children() {
+        let (mut disk, mut fs) = volume();
+        let key = PackageName::parse("first").unwrap();
+        disk.fail_write = Some(fs.inode_table_sector);
+        let mut store = ManualPackageStore::new(&mut fs, &mut disk);
+        assert_eq!(store.begin_install(key, vec![1]), Err(Error::Storage));
+        assert!(!store.fs.is_dir("/var"));
+        assert!(store.fs.pending_install.is_none());
+        store.device.fail_write = None;
+        store.begin_install(key, vec![2]).unwrap();
+        assert_eq!(store.poll_install(1), Ok(Progress::Installed));
+        let mut cold = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(ManualPackageStore::new(&mut cold, &mut disk).load(key), Ok(Some(vec![2])));
+    }
+
+    #[test]
+    fn generic_mutations_cannot_replace_a_partly_validated_chain() {
+        let (mut disk, mut fs) = volume();
+        let key = PackageName::parse("demo").unwrap();
+        let alias = "var//lib/orbita/pkg/manual//demo.orbexec/";
+        let other = format!("{DIRECTORY}/other.orbexec");
+        let old = vec![1; BLOCK_PAYLOAD * 3];
+        let new = vec![2; BLOCK_PAYLOAD * 2];
+        let mut store = ManualPackageStore::new(&mut fs, &mut disk);
+        store.save(key, &old).unwrap();
+        store.begin_install(key, new.clone()).unwrap();
+        assert_eq!(store.poll_install(1), Ok(Progress::Writing(20)));
+        assert!(!store.fs.delete_file(store.device, alias));
+        assert!(!store.fs.write_file(store.device, alias, b"foreign"));
+        let truncated = format!("{DIRECTORY}/demo.orbexec\0suffix");
+        assert!(!store.fs.write_file(store.device, &truncated, b"alias"));
+        assert!(!store.fs.create_dir(store.device, &truncated));
+        assert!(store.fs.write_file(store.device, &other, b"sibling"));
+        assert_eq!(store.poll_install(3), Ok(Progress::Writing(80)));
+        assert!(!store.fs.delete_file(store.device, &key.path()));
+        assert!(store.fs.write_file(store.device, "/demo.orbexec", b"unrelated"));
+        assert_eq!(store.load(key), Ok(Some(old)));
+        assert_eq!(store.poll_install(1), Ok(Progress::Installed));
+        let mut cold = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(ManualPackageStore::new(&mut cold, &mut disk).load(key), Ok(Some(new)));
+        assert_eq!(cold.read_file(&mut disk, &other).unwrap(), b"sibling");
+        assert_eq!(cold.read_file(&mut disk, "/demo.orbexec").unwrap(), b"unrelated");
+        assert!(cold.write_file(&mut disk, alias, b"after commit"));
+    }
+
+    #[test]
+    fn unpublished_entry_and_parent_are_reserved_until_cancellation() {
+        let (mut disk, mut fs) = volume();
+        let key = PackageName::parse("abcdefghijklmnopqrstuvwxyz0123456789012345678901").unwrap();
+        let path = key.path();
+        let mut store = ManualPackageStore::new(&mut fs, &mut disk);
+        store.begin_install(key, vec![1; 1000]).unwrap();
+        assert_eq!(store.poll_install(1), Ok(Progress::Writing(50)));
+        assert!(!store.fs.delete_file(store.device, DIRECTORY));
+        assert!(!store.fs.write_file(store.device, &path, b"collision"));
+        assert!(!store.fs.create_dir(store.device, &path));
+        assert!(!store.fs.create_dir(store.device, &format!("{path}suffix/subdir")));
+        assert!(!store.fs.write_file(store.device, &format!("{path}/entry"), b"child"));
+        assert!(store.cancel_install());
+        assert!(store.fs.delete_file(store.device, DIRECTORY));
+        assert!(store.fs.write_file(store.device, &path, b"after cancel"));
+    }
+
+    #[test]
+    fn unknown_inode_kinds_cannot_supply_an_old_chain() {
+        let (mut disk, mut fs) = volume();
+        let key = PackageName::parse("other").unwrap();
+        let mut store = ManualPackageStore::new(&mut fs, &mut disk);
+        store.save(key, b"old").unwrap();
+        let slot = store.fs.resolve_index(&key.path()).unwrap();
+        store.fs.inodes[slot].kind = 2;
+        assert_eq!(store.begin_install(key, vec![3]), Err(Error::InvalidRecord));
+        assert!(store.fs.pending_install.is_none());
+    }
+
+    #[test]
+    fn cancel_after_interleaved_file_write_reclaims_only_reservations() {
+        let (mut disk, mut fs) = volume();
+        let name = PackageName::parse("cancel").unwrap();
+        let mut store = ManualPackageStore::new(&mut fs, &mut disk);
+        store.begin_install(name, vec![0xaa; 3000]).unwrap();
+        let before = store.fs.free_bytes();
+        assert!(matches!(store.poll_install(2), Ok(Progress::Writing(_))));
+        assert!(store.fs.write_file(store.device, "/note", b"abc"));
+        assert!(store.cancel_install());
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(fs.free_bytes(), before - SECTOR as u64);
+        assert_eq!(fs.read_file(&mut disk, "/note").unwrap(), b"abc");
+        assert_eq!(ManualPackageStore::new(&mut fs, &mut disk).load(name), Ok(None));
+    }
+
+    #[test]
+    fn failed_cooperative_write_never_publishes_a_partial_package() {
+        let (mut disk, mut fs) = volume();
+        let name = PackageName::parse("broken").unwrap();
+        let mut store = ManualPackageStore::new(&mut fs, &mut disk);
+        store.save(name, b"old").unwrap();
+        let before = store.fs.free_bytes();
+        store.begin_install(name, vec![1; 2048]).unwrap();
+        assert_eq!(store.poll_install(2), Ok(Progress::Writing(33)));
+        store.device.fail_write = Some(store.fs.pending_install.as_ref().unwrap().edit.chain[1]);
+        assert_eq!(store.poll_install(1), Err(Error::Storage));
+        assert_eq!(store.fs.free_bytes(), before);
+        assert_eq!(store.load(name).unwrap().unwrap(), b"old");
     }
 
     #[test]

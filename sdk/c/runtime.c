@@ -47,6 +47,19 @@ static uint64_t orb_call(uint64_t op, uint64_t first, uint64_t second,
     return result;
 }
 
+/* Zero and small values are errors, including responses from older kernels. */
+uintptr_t orb_heap_request_pages(size_t bytes) {
+    uintptr_t result = orb_call(181, bytes, 0, 0, 0);
+    const uintptr_t base = UINT64_C(64) << 39;
+    return result >= base && result < base + (UINT64_C(1) << 39)
+           && !(result & 4095) ? result : 0;
+}
+
+/* A binary may supply its own allocator page budget. The default alias
+ * calls the validated gate directly, with no per-allocation branch. */
+uintptr_t orb_heap_grow(size_t bytes)
+    __attribute__((weak, alias("orb_heap_request_pages")));
+
 uint64_t orb_start_section(unsigned section, char *out, size_t size) {
     return orb_call(47, section, (uintptr_t)out, size, 0);
 }
@@ -854,6 +867,14 @@ int64_t orb_fd_create(const char *path, size_t len) {
     return -ORB_FS_IO_ERROR;
 }
 
+int64_t orb_fd_create_new(const char *path, size_t len) {
+    if (!orb_fd_write_available()) return -ORB_FS_UNSUPPORTED;
+    if (path == NULL || len == 0 || len > 4096) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t token = (int64_t)orb_call(ORB_FD_CREATE, (uintptr_t)path, len, 1, 0);
+    if (token > 0 || (token < 0 && token >= -ORB_FS_ALREADY_EXISTS)) return token;
+    return -ORB_FS_IO_ERROR;
+}
+
 /* Append an existing file only; never create or truncate by implication. */
 int64_t orb_std_fd_append(const void *path, size_t len) {
     if (orb_call(ORB_FD_APPEND_CAPS, 0, 0, 0, 0) != ORB_FD_APPEND_V1) return -ORB_FS_UNSUPPORTED;
@@ -1116,4 +1137,9 @@ int64_t orb_socket6_join_multicast(uint64_t id, const void *group) {
 int64_t orb_socket6_leave_multicast(uint64_t id, const void *group) {
     if (group == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(128, id, (uintptr_t)group, 0, 0);
+}
+
+/* Preserve the entire versioned reply, including unexpected legacy codes. */
+uint64_t orb_c_random_request(void *output, size_t length, uint64_t version) {
+    return orb_call(185, (uintptr_t)output, length, version, 0);
 }

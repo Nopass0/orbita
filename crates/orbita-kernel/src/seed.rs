@@ -137,7 +137,7 @@ pub(crate) fn sync_runtime_state(
     pointer: &DesktopPointerState,
     frame_counter: u32,
     runtime_events: &RuntimeEventBuffer,
-    net_live: Option<(u64, u64, u64, u64, usize)>,
+    net_live: Option<(&'static str, u64, u64, u64, u64, usize)>,
 ) -> Result<(), orbita_fs::FsError> {
     let timer_ticks = TIMER_IRQ_COUNT.load(Ordering::Relaxed);
     let keyboard_irqs = KEYBOARD_IRQ_COUNT.load(Ordering::Relaxed);
@@ -187,8 +187,8 @@ pub(crate) fn sync_runtime_state(
     let manifest = runtime_services_manifest(&runtime);
     fs.create_file_path("/run/services/status.toml", manifest.as_bytes())?;
     let network_status = match net_live {
-        Some((rx_frames, rx_bytes, tx_frames, tx_bytes, arp_entries)) => format!(
-            "stack=live-e1000\nrx_frames={}\nrx_bytes={}\ntx_frames={}\ntx_bytes={}\narp_entries={}\nhealth=healthy\n",
+        Some((driver, rx_frames, rx_bytes, tx_frames, tx_bytes, arp_entries)) => format!(
+            "stack=live-{driver}\nrx_frames={}\nrx_bytes={}\ntx_frames={}\ntx_bytes={}\narp_entries={}\nhealth=healthy\n",
             rx_frames, rx_bytes, tx_frames, tx_bytes, arp_entries
         ),
         None => format!(

@@ -1,0 +1,200 @@
+//! Continuous density adjustment for short windows and the phone keyboard.
+//! Preserve Android padding and native hit areas. Anything taller scrolls.
+use super::*;
+use crate::apps::packages::design::Design;
+
+#[derive(Clone, Copy)]
+pub(super) struct Metrics {
+    pub gap: f32,
+    pub inset: f32,
+    key: f32,
+    button: f32,
+    input: f32,
+    toggle: f32,
+    list: f32,
+    leading: f32,
+}
+
+/// Minimize travel while maintaining a little context above/below the field.
+/// Ui::scroll supplies the content clamp and the animation.
+pub(super) fn reveal(target: &mut f32, top: f32, height: f32, viewport: f32) {
+    let margin = ((viewport - height) * 0.5).clamp(0., 8.);
+    let upper = (top - margin).max(0.);
+    let lower = top + height + margin - viewport;
+    *target = (*target).max(lower).min(upper);
+}
+
+impl Metrics {
+    fn from_style(s: Design, amount: f32) -> Self {
+        let shrink = |regular: f32, compact: f32| regular - (regular - compact).max(0.) * amount;
+        Self {
+            gap: shrink(s.gap, s.compact_gap),
+            inset: shrink(s.inset, s.compact_inset),
+            key: shrink(s.key_height, s.compact_height),
+            button: shrink(s.button, s.compact_height),
+            input: shrink(s.edit_height, s.compact_height),
+            list: s.list_row_height,
+            toggle: shrink(s.control, s.compact_height),
+            leading: shrink(10., s.compact_gap * 0.5),
+        }
+    }
+
+    pub(super) fn fit(s: Design, app: &Activity, available: f32) -> (Self, f32) {
+        let full = Self::from_style(s, 0.);
+        let h = full.total(app);
+        if h <= available {
+            return (full, h);
+        }
+        let small = Self::from_style(s, 1.);
+        let min = small.total(app);
+        if min >= available {
+            return (small, min);
+        }
+        let target = Self::from_style(s, ((h - available) / (h - min)).clamp(0., 1.));
+        (target, target.total(app))
+    }
+
+    pub(super) fn row(&self, row: &[View]) -> f32 {
+        row.iter()
+            .map(|view| {
+                let base =
+                    match view.kind {
+                        Widget::Text => (text_height(view) + self.leading)
+                            .max(if view.long_press { 44. } else { 0. }),
+                        Widget::ListRow | Widget::ChoiceRow | Widget::GridCell => self.list,
+                        Widget::Spinner => self.input,
+                        Widget::SeekBar => self.toggle.max(44.),
+                        Widget::ProgressBar => self.toggle * 0.5,
+                        Widget::Edit => self.input,
+                        Widget::CheckBox
+                        | Widget::Switch
+                        | Widget::RadioButton
+                        | Widget::ToggleButton => self.toggle,
+                        Widget::Button => {
+                            let h = if row.len() > 1 { self.key } else { self.button };
+                            h.max(line_height(view) + 8.)
+                        }
+                    };
+                base + f32::from(view.padding[1] + view.padding[3])
+            })
+            .fold(0., f32::max)
+    }
+
+    // Retain the label and current editor/selector above their scrolling
+    // choices. If two actual touch targets won't fit below, scroll as a whole.
+    pub(super) fn frozen_rows(app: &Activity) -> usize {
+        let n = app
+            .views()
+            .iter()
+            .position(|v| {
+                matches!(
+                    v.kind,
+                    Widget::ListRow | Widget::ChoiceRow | Widget::GridCell
+                )
+            })
+            .unwrap_or(0);
+        if n > 4
+            || !app.views()[..n]
+                .iter()
+                .all(|v| matches!(v.kind, Widget::Text | Widget::Edit | Widget::Spinner))
+        {
+            return 0;
+        }
+        n
+    }
+
+    pub(super) fn header(&self, app: &Activity, available: f32) -> f32 {
+        let rows = Self::frozen_rows(app);
+        if rows == 0 {
+            return 0.;
+        }
+        let area = self.inset
+            + f32::from(app.insets()[1])
+            + app.views()[..rows]
+                .iter()
+                .map(|v| self.row(core::slice::from_ref(v)) + self.gap)
+                .sum::<f32>();
+        if available - area >= 2. * self.list {
+            area
+        } else {
+            0.
+        }
+    }
+
+    fn total(&self, app: &Activity) -> f32 {
+        let [_, top, _, bottom] = app.insets();
+        app.rows().map(|row| self.row(row) + self.gap).sum::<f32>()
+            + 2. * self.inset
+            + f32::from(top + bottom)
+            - self.gap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const HTML: &str = include_str!("../../../../../../../assets/apps/packages/v1/layout.html");
+    const CSS: &str = include_str!("../../../../../../../assets/apps/packages/v1/style.css");
+
+    #[test]
+    fn android_keyboard_reveals_a_low_field_but_keeps_manual_scroll_when_visible() {
+        let mut target = 0.;
+        reveal(&mut target, 302., 44., 470.);
+        assert_eq!(target, 0.);
+        reveal(&mut target, 302., 44., 180.);
+        assert_eq!(target, 174.);
+        target += 40.;
+        reveal(&mut target, 302., 44., 180.);
+        assert_eq!(target, 214.);
+        reveal(&mut target, 4., 44., 180.);
+        assert_eq!(target, 0.);
+        reveal(&mut target, 302., 44., 28.);
+        assert_eq!(target, 302.);
+    }
+
+    #[test]
+    fn android_list_header_stays_visible_only_when_two_rows_fit_below_it() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        let sample = include_bytes!("../../../../../../orbita-apk/tests/transit/Transit.apk");
+        let app = Package::inspect(sample.to_vec()).unwrap().launch().unwrap();
+        for size in [92., 360., 810.] {
+            let (plan, height) = Metrics::fit(design, &app, size);
+            assert!(height > size);
+            assert_eq!(plan.row(&app.views()[1..2]), 50.);
+            let header = plan.header(&app, size);
+            if size < 100. {
+                assert_eq!(header, 0.);
+            } else {
+                assert!(header >= 30. && header < 65.);
+            }
+        }
+    }
+
+    #[test]
+    fn android_rows_fit_the_normal_desktop_without_shrinking_button_hit_areas() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        let samples: [&[u8]; 2] = [
+            include_bytes!("../../../../../../orbita-apk/tests/calculator/Integer.apk"),
+            include_bytes!("../../../../../../orbita-apk/tests/words/Words.apk"),
+        ];
+        for sample in samples {
+            let app = Package::inspect(sample.to_vec()).unwrap().launch().unwrap();
+            let mut previous = 0.;
+            for available in [200., 358., 390., 420., 540., 802.] {
+                let (plan, height) = Metrics::fit(design, &app, available);
+                if available >= 358. {
+                    assert!(height <= available + 0.01, "{height} > {available}");
+                } else {
+                    assert!(height > available);
+                }
+                assert!(height + 0.01 >= previous);
+                previous = height;
+                for row in app.rows() {
+                    if row.iter().any(|v| v.interactive || v.input.is_some()) {
+                        assert!(plan.row(row) >= 44.);
+                    }
+                }
+            }
+        }
+    }
+}

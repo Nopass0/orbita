@@ -20,10 +20,13 @@
 //! Формат [`Instance`] — `#[repr(C)]`, это и есть граница между горячо
 //! перезагружаемой DLL оболочки и хостом эмулятора.
 
+pub mod bands;
 pub mod bitmap;
+pub mod dissolve;
 pub mod painter;
 pub mod soft;
 pub mod text;
+pub mod timing;
 
 mod thumbnail;
 
@@ -67,6 +70,8 @@ pub struct Instance {
     pub border: [f32; 4],
     /// `[kind, ширина рамки, сила шума, aux]`; aux: σ тени / ширина
     /// обводки пути / сила размытия стекла (px).
+    /// For refractive backdrops, y is the inverse highlight width, z the
+    /// lens strength and colors 1 and 2 the top and bottom tints.
     pub params: [f32; 4],
     /// Градиент: `[тип (0 нет,1 линейный,2 радиальный), x0, y0, позиция средней точки]`.
     pub grad0: [f32; 4],
@@ -75,9 +80,13 @@ pub struct Instance {
     /// Прямоугольник отсечения `[x0, y0, x1, y1]`.
     pub clip: [f32; 4],
     /// `[радиус отсечения, насыщенность стекла, мягкость края пути, 0]`.
+    /// For a lens, z and w are its displacement in physical pixels
+    /// and the inverse width of the curved edge.
     pub extra: [f32; 4],
     /// Глиф: uv в атласе `[u0, v0, u1, v1]`; тень: исходная фигура
     /// `[x, y, w, h]`; путь: преобразование `[ox, oy, масштаб, режим]`.
+    /// У однотонной подложки PreviewDraw первые два значения задают
+    /// сдвиг прозрачного символа в физических пикселях внутри маски.
     pub uv: [f32; 4],
     /// Путь: `[первый сегмент, число сегментов, 0, 0]`.
     pub seg: [f32; 4],
@@ -109,6 +118,9 @@ pub struct PreviewDraw {
     pub image: alloc::sync::Arc<bitmap::BitmapWallpaper>,
     /// Source content key.
     pub identity: usize,
+    /// Stable window key for a changing, aspect-preserving media surface.
+    /// Allows GPU renderers to reuse one texture slot across movie frames.
+    pub stream: Option<u64>,
     /// Device x, y, width and height.
     pub card: [i32; 4],
     /// Device corner radius.
@@ -116,8 +128,10 @@ pub struct PreviewDraw {
 }
 
 /// Готовый кадр.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Frame {
+    /// Command range of the frontmost complete window, before overlays.
+    pub foreground: Option<core::ops::Range<usize>>,
     /// Размер цели в физических пикселях.
     pub width: u32,
     /// Высота цели в физических пикселях.
@@ -126,6 +140,14 @@ pub struct Frame {
     pub clear: [f32; 4],
     /// Bitmap for the first static wallpaper batch; shared without pixel copies.
     pub bitmap_background: Option<alloc::sync::Arc<bitmap::BitmapWallpaper>>,
+    /// Fraction of a wallpaper fade (0..256). None presents the new image directly.
+    pub background_fraction: Option<u16>,
+    /// Do not reuse a previous desktop's image while a new user is signing in.
+    pub fresh_background: bool,
+    /// Exclusive end of the phone home screen when covered by a pull-down.
+    /// Only the launcher may mark this boundary. Never include an application,
+    /// a notification, an account or a lock surface.
+    pub home_end: Option<usize>,
     /// Ordered bitmap replacements for dynamic instances.
     pub previews: alloc::vec::Vec<PreviewDraw>,
     /// Все примитивы кадра в порядке отрисовки.
@@ -134,6 +156,33 @@ pub struct Frame {
     pub batches: alloc::vec::Vec<Batch>,
     /// Отрезки векторных путей `[x0, y0, x1, y1]` в единицах иконки.
     pub segments: alloc::vec::Vec<[f32; 4]>,
+}
+
+impl Clone for Frame {
+    fn clone(&self) -> Self {
+        let mut copy = Self::default();
+        copy.clone_from(self);
+        copy
+    }
+
+    // The AP snapshot is refreshed on the input thread. Retain its vectors
+    // across frames, including after a shorter display list or a closed menu.
+    fn clone_from(&mut self, source: &Self) {
+        let Self { width, height, clear, bitmap_background, previews, instances, batches, segments, foreground,
+            background_fraction, fresh_background, home_end } = source;
+        self.foreground.clone_from(foreground);
+        self.background_fraction = *background_fraction;
+        self.fresh_background = *fresh_background;
+        self.home_end = *home_end;
+        self.width = *width;
+        self.height = *height;
+        self.clear = *clear;
+        self.bitmap_background.clone_from(bitmap_background);
+        self.previews.clone_from(previews);
+        self.instances.clone_from(instances);
+        self.batches.clone_from(batches);
+        self.segments.clone_from(segments);
+    }
 }
 
 impl Frame {
@@ -148,10 +197,56 @@ impl Frame {
         self.height = height;
         self.clear = clear;
         self.bitmap_background = None;
+        self.background_fraction = None;
+        self.fresh_background = false;
+        self.home_end = None;
+        self.foreground = None;
         self.instances.clear();
         self.previews.clear();
         self.batches.clear();
         self.segments.clear();
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn raster_snapshot_preserves_and_resets_transition_and_cache_boundaries() {
+        let mut frame = Frame::new(128, 96);
+        frame.instances.resize(8, Instance::default());
+        frame.home_end = Some(2);
+        frame.foreground = Some(2..6);
+        frame.fresh_background = true;
+        frame.background_fraction = Some(57);
+        let mut snapshot = frame.clone();
+        assert_eq!(snapshot.home_end, Some(2));
+        assert_eq!(snapshot.foreground, Some(2..6));
+        assert_eq!(snapshot.background_fraction, Some(57));
+        assert!(snapshot.fresh_background);
+        frame.reset(64, 64, [0.; 4]);
+        snapshot.clone_from(&frame);
+        assert!(snapshot.foreground.is_none());
+        assert!(snapshot.home_end.is_none());
+        assert!(snapshot.background_fraction.is_none());
+        assert!(!snapshot.fresh_background);
+    }
+
+    #[test]
+    fn raster_snapshot_reuses_existing_command_buffers() {
+        let mut frame = Frame::new(120, 96);
+        frame.instances.resize(100, Instance::default());
+        frame.batches.push(Batch::default());
+        frame.segments.push([0.0; 4]);
+        let mut snapshot = frame.clone();
+        let ptrs = (snapshot.instances.as_ptr(), snapshot.batches.as_ptr(), snapshot.segments.as_ptr());
+        frame.instances.pop();
+        frame.segments[0][0] = 8.0;
+        snapshot.clone_from(&frame);
+        assert_eq!(snapshot.instances.len(), 99);
+        assert_eq!(snapshot.segments[0][0], 8.0);
+        assert_eq!(ptrs, (snapshot.instances.as_ptr(), snapshot.batches.as_ptr(), snapshot.segments.as_ptr()));
     }
 }
 

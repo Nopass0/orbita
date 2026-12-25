@@ -1,0 +1,246 @@
+use super::*;
+
+#[test]
+fn webpack_lazy_route_uses_real_public_path_chunk_cache_and_history() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    for width in [390, 1024] {
+        let mut sys = Broker::default();
+        let mut ui = Ui::new();
+        ui.touch = width == 390;
+        ui.look.animations = false;
+        let mut t = start(include_str!(
+            "../../../../../../scripts/fixtures/web/routes-lazy.html"
+        ));
+        frame(&mut t, &mut sys, &mut ui, width, None, false);
+        drain(&mut t, &mut sys);
+        assert_eq!(
+            sys.requests,
+            [
+                "https://example.test/assets/entry.js",
+                "https://example.test/online"
+            ],
+            "{:?} {}",
+            t.session.fault,
+            t.session.errors
+        );
+        frame(&mut t, &mut sys, &mut ui, width, None, false);
+        let point = button(&t, &ui, "show").center();
+        click(&mut t, &mut sys, &mut ui, width, point);
+        drain(&mut t, &mut sys);
+        assert_eq!(
+            &sys.requests[2..],
+            [
+                "https://example.test/assets/ridge.js",
+                "https://example.test/arrived"
+            ],
+            "{:?} {}",
+            t.session.fault,
+            t.session.errors
+        );
+        assert_eq!(t.document.title, "Cedar ridge");
+        assert_eq!(t.url(), "https://example.test/routes/ridge");
+        frame(&mut t, &mut sys, &mut ui, width, None, false);
+        let point = button(&t, &ui, "show").center();
+        click(&mut t, &mut sys, &mut ui, width, point);
+        drain(&mut t, &mut sys);
+        assert_eq!(&sys.requests[4..], ["https://example.test/pinned"]);
+        assert_eq!(t.session.errors, 0);
+    }
+}
+
+#[test]
+fn late_classic_script_is_current_only_during_execution_and_runs_at_most_once() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut t = start(
+        r#"
+      <script>
+        const current=document.currentScript;
+        let events=[];
+        window.onClassic=el=>{
+          if(el===script)events.push(el.src.split('/').pop());
+          Promise.resolve().then(()=>events.push(document.currentScript===null?'job':'stale'));
+        }
+        const script=document.createElement('script');
+        script.async=false;
+        script.src='./scripts/classic.js';
+        script.onload=()=>{
+           if(document.currentScript===null)events.push('load');
+           document.title=events.join(' ');
+           script.remove();
+           document.head.appendChild(script);
+        };
+        document.head.appendChild(script);
+        if(current instanceof HTMLScriptElement && current.async===false)events.push('initial');
+        Promise.resolve().then(()=>events.push(document.currentScript===null?'queued':'stale'));
+      </script>"#,
+    );
+    drain(&mut t, &mut sys);
+    assert_eq!(
+        t.document.title, "initial queued classic.js job load",
+        "{:?} {}",
+        t.session.fault, t.session.errors
+    );
+    assert_eq!(sys.requests, ["https://example.test/scripts/classic.js"]);
+}
+
+#[test]
+fn late_module_uses_its_final_base_and_waits_for_async_evaluation() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut t = start(
+        r#"
+      <script>
+        const script=document.createElement('script');
+        script.type='module';
+        script.src='./scripts/late.mjs';
+        script.onload=()=>document.title=String(globalThis.ready);
+        script.onerror=()=>document.title='load failure';
+        document.head.appendChild(script);
+      </script>"#,
+    );
+    drain(&mut t, &mut sys);
+    assert_eq!(
+        sys.requests,
+        [
+            "https://example.test/scripts/late.mjs",
+            "https://example.test/scripts/value.mjs",
+            "https://example.test/answer"
+        ]
+    );
+    assert_eq!(
+        t.document.title, "module:oktrue",
+        "{:?} {}",
+        t.session.fault, t.session.errors
+    );
+}
+
+#[test]
+fn late_scripts_reject_errors_credentials_redirect_bad_mime_and_inert_markup() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut t = start(
+        r#"
+      <section id='entry'></section>
+      <script>
+        let failed=0;
+        const pane=document.getElementById('entry');
+        pane.innerHTML='<script src="/forbidden"><'+'/script>';
+        const template=document.createElement('template');
+        template.innerHTML='<script src="/forbidden"><'+'/script>';
+        pane.append(template.content.cloneNode(true));
+        for(const src of ['/answer','/other','https://auth@elsewhere.test/path','file:///docs/key',
+                           'https://elsewhere.test/other','/scripts/failure.mjs']){
+            const script=document.createElement('script');
+            script.type='module';
+            script.src=src;
+            script.addEventListener('error',()=>document.title='failed '+(++failed));
+            script.onload=()=>fetch('/forbidden');
+            document.head.appendChild(script);
+        }
+      </script>"#,
+    );
+    drain(&mut t, &mut sys);
+    assert_eq!(
+        t.document.title, "failed 6",
+        "{:?} {}",
+        t.session.fault, t.session.errors
+    );
+    assert_eq!(sys.requests.len(), 3);
+    assert!(
+        sys.requests
+            .iter()
+            .all(|s| s.starts_with("https://example.test/"))
+    );
+}
+
+#[test]
+fn late_script_requests_are_owned_by_the_originating_tab_and_cancel_on_navigation() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let create = || {
+        start(
+            r#"<script>
+      function onClassic(el){document.title='ran '+el.id;}
+      const script=document.createElement('script');
+      script.id='active';
+      document.head.appendChild(script);
+      Promise.resolve().then(()=>script.setAttribute('src','/scripts/classic.js'));
+    </script>"#,
+        )
+    };
+    let mut first = create();
+    let mut second = create();
+    for _ in 0..256 {
+        first.poll(&mut sys);
+        if !sys.routes.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(sys.routes.len(), 1);
+    first.navigate("orbita:home", &mut sys);
+    assert!(sys.routes.is_empty());
+    assert_eq!(sys.cancelled, ["https://example.test/scripts/classic.js"]);
+    drain(&mut second, &mut sys);
+    assert_eq!(second.document.title, "ran active");
+    assert_ne!(first.document.title, "ran active");
+    assert_eq!(sys.requests.len(), 2);
+}
+
+#[test]
+fn ordered_chunks_wait_for_their_predecessor_without_blocking_async_chunks() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut t = start(
+        r#"<script>
+      window.line='';
+      for(const path of ['slow','second','unlock']){
+        const script=document.createElement('script');
+        script.src='/scripts/'+path+'.js';
+        script.async=path==='unlock';
+        document.head.appendChild(script);
+      }
+    </script>"#,
+    );
+    let mut sys = Broker::default();
+    drain(&mut t, &mut sys);
+    assert_eq!(sys.requests.len(), 4);
+    assert_eq!(
+        t.document.title, "a12",
+        "{:?} {}",
+        t.session.fault, t.session.errors
+    );
+}
+
+#[test]
+fn dynamic_modules_require_real_permission_integrity_and_credential_free_transport() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    for (allow, mode, integrity_source, requested, runs) in [
+        (true, "anonymous", EXTERNAL_SCRIPT, true, true),
+        (false, "anonymous", EXTERNAL_SCRIPT, false, false),
+        (true, "use-credentials", EXTERNAL_SCRIPT, false, false),
+        (true, "anonymous", EXTERNAL_STYLE, true, false),
+    ] {
+        let mut sys = Broker::default();
+        let markup = alloc::format!(
+            r#"<script>
+            const el=document.createElement('script');
+            el.type='module';el.crossOrigin='{mode}';el.integrity='{}';
+            el.src='https://static.example.net/app.mjs';
+            el.onerror=()=>document.title='blocked';
+            document.head.appendChild(el);
+        </script>"#,
+            integrity(integrity_source)
+        );
+        let mut tab = secure_page(&markup, allow);
+        drain(&mut tab, &mut sys);
+        assert_eq!(!sys.requests.is_empty(), requested);
+        assert_eq!(
+            tab.document.title,
+            if runs { "Coast sunny" } else { "blocked" },
+            "{:?} {}",
+            tab.session.fault,
+            tab.session.errors
+        );
+        assert_eq!(tab.resources.foreign_scripts, runs);
+    }
+}

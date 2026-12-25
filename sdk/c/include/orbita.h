@@ -34,7 +34,8 @@ enum orb_fs_status {
     ORB_SOCKET_TIMEOUT = 10,
     ORB_SOCKET_RESET = 11,
     ORB_FS_PERMISSION_DENIED = 12,
-    ORB_FS_INTERRUPTED = 13
+    ORB_FS_INTERRUPTED = 13,
+    ORB_FS_ALREADY_EXISTS = 14
 };
 
 /* Read one whole file without allocating. path must name a UTF-8 path and be
@@ -96,7 +97,9 @@ int orb_fd_close(uint64_t token);
  * file with an empty one or creates it under an existing directory. */
 int orb_fd_write_available(void);
 int64_t orb_fd_create(const char *path, size_t len);
-/* Internal write-token adapters used by open(2); they do not create. */
+/* Exclusive creation. Existing entries, including symlinks, are preserved. */
+int64_t orb_fd_create_new(const char *path, size_t len);
+/* Internal write-token adapters used by open(2). */
 int64_t orb_std_fd_create(const void *path, size_t len);
 int64_t orb_std_fd_append(const void *path, size_t len);
 /* Write up to 64 KiB at the sequential cursor. Returns committed bytes

@@ -1,4 +1,6 @@
-//! Firmware-independent, immutable package transport for RAM-only live boot.
+//! Firmware-independent package transport. Writable user state is isolated.
+
+pub(crate) mod session;
 
 use orbita_fs::diskfs::SectorDevice;
 

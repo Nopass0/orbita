@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <base href="/guides/">
+  <title>Northline Outdoors</title>
+  <link rel="stylesheet" href="ui.css">
+  <script type="importmap">
+    {
+      "imports": {"lit": "/unscoped.mjs", "routes/": "./data/"},
+      "scopes": {"./": {"lit": "/vendor/lit-html.js"}}
+    }
+  </script>
+</head>
+<body>
+  <main>
+    <header><strong>Northline</strong> Outdoors</header>
+    <div id="board"></div>
+  </main>
+  <script type="module" src="trails.mjs"></script>
+</body>
+</html>

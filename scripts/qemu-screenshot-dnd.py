@@ -45,7 +45,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         h["wait_ready"](serial, "software", 90)
         assert "pointer = virtio-tablet" in log()
         if a.assert_live_readonly:
-            assert "live USB (RAM-only; storage drivers disabled, changes are not saved)" in log()
+            assert "live USB (internal storage disabled; verified USB profile only)" in log()
 
         def step():
             if a.save_verifier or a.assert_live_readonly or a.assert_preview:
@@ -133,8 +133,8 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         assert quiet_delta < .01, quiet_delta
         click(1888, 21)
         quiet_history = shot("quiet-history")
-        assert delta(roi(center_dnd, 1590, 260, 290, 67),
-                     roi(quiet_history, 1590, 260, 290, 67)) > .04, "no history change"
+        assert delta(roi(center_dnd, 1590, 344, 290, 67),
+                     roi(quiet_history, 1590, 344, 290, 67)) > .04, "no history change"
         click(1822, 130) # disable DND
         click(1100, 250)
         move(455, 368)
@@ -151,7 +151,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             "require_manual_history_check":True,
         }
         paired_actions = bool(a.assert_preview and a.save_verifier)
-        action_y = 338 if paired_actions else 285
+        action_y = 422 if paired_actions else 369
         if a.assert_preview:
             click(1888, 21)
             # With both pilots, Open is the left action and Save the right.
@@ -234,7 +234,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
                 click(1888, 21)
             shot("save-action")
             # The second row refers to the replaced clipboard entry.
-            click(1868, 389 if paired_actions else 357)
+            click(1868, 473 if paired_actions else 441)
             assert marker not in log(), "old notice saved another capture"
             previous = h["disk_sync_count"](serial)
             click(1868, action_y)
@@ -249,12 +249,12 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             before = shot("live-history")
             # The same coordinate activates Save in the ordinary pilot. In
             # Live USB it is part of the ordinary dismissible notice row.
-            click(1868, 285)
+            click(1868, 369)
             after = shot("live-dismissed")
             # Both screenshot notices have the same first-row text. Check
             # the second row, which becomes the older welcome notification.
-            assert delta(roi(before, 1594, 344, 171, 42),
-                         roi(after, 1594, 344, 171, 42)) > .08, "live notice stayed in place"
+            assert delta(roi(before, 1594, 428, 171, 42),
+                         roi(after, 1594, 428, 171, 42)) > .08, "live notice stayed in place"
             assert not any(marker in log() for marker in (
                 "screenshot notice saved", "screenshot notice save rejected",
                 "driver ahci-storage bound", "vfs sync wrote", "orbitafs medium=",

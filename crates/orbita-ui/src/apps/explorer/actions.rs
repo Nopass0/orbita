@@ -8,51 +8,75 @@ use super::tags::{Tag, Tags};
 pub(crate) enum Target {
     Background,
     Directory(String),
-    File { path: String, script: bool },
+    File { path: String, script: bool, nearby: bool, apps: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    Open, Run, Copy, Delete, Tag(Tag), Separator, NewDir, NewFile, Refresh, Terminal,
+    Open, Run, Wallpaper, InstallIcon, Share, ShareWithApp, Copy, Delete, Tag(Tag), Separator, NewDir, NewFile, Refresh, Terminal,
 }
 
 impl Target {
-    pub(crate) fn entry(path: String, entry: &DirEntry) -> Self {
+    pub(crate) fn entry(path: String, entry: &DirEntry, connected: bool, apps: bool) -> Self {
         if entry.is_dir { Self::Directory(path) }
         else {
             let script = entry.name.rsplit_once('.').is_some_and(|(stem, ext)|
                 !stem.is_empty() && ext.eq_ignore_ascii_case("sh"));
-            Self::File { path, script }
+            // Freeze the menu order for this popup. A disconnect or hotplug
+            // cannot change the action behind a row while a finger is down.
+            let nearby = connected && crate::system::nearby::source(&path).is_some();
+            let apps = apps && crate::apps::packages::Packages::can_offer_path(&path);
+            Self::File { path, script, nearby, apps }
         }
     }
 
-    fn actions(&self) -> &[Action] {
+    fn actions(&self) -> Vec<Action> {
         use Action::*;
-        use super::tags::Tag::{Work, Archive};
-        match self {
-            Self::Background => &[NewDir, NewFile, Refresh, Terminal],
-            Self::Directory(_) => &[Open, Terminal, Copy, Tag(Work), Tag(Archive), Separator, Delete],
-            Self::File { script: true, .. } => &[Open, Run, Copy, Tag(Work), Tag(Archive), Separator, Delete],
-            Self::File { script: false, .. } => &[Open, Copy, Tag(Work), Tag(Archive), Separator, Delete],
+        let mut actions = match self {
+            Self::Background => return alloc::vec![NewDir, NewFile, Refresh, Terminal],
+            Self::Directory(_) => alloc::vec![Open, Terminal, Copy],
+            Self::File { script: true, .. } => alloc::vec![Open, Run, Copy],
+            Self::File { path, .. } if super::image_path(path) => alloc::vec![Open, Wallpaper, Copy],
+            Self::File { .. } => alloc::vec![Open, Copy],
+        };
+        if self.path().is_some_and(|p| p.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("png")))
+            && matches!(self, Self::File {..}) {
+            actions.push(InstallIcon);
         }
+        if matches!(self, Self::File { apps: true, .. }) {
+            actions.push(ShareWithApp);
+        }
+        if matches!(self, Self::File { nearby: true, .. }) {
+            actions.push(Share);
+        }
+        actions.extend(super::tags::Tag::ALL.map(Tag));
+        actions.extend([Separator, Delete]);
+        actions
     }
 
-    pub(crate) fn items(&self, tags: &Tags) -> Vec<MenuItem> {
+    pub(crate) fn items_in(&self, tags: &Tags, lang: orbita_abi::appearance::Language) -> Vec<MenuItem> {
         use Action::*;
         self.actions().iter().map(|a| match a {
-            Open if matches!(self, Self::Directory(_)) => MenuItem::new("Открыть папку", Some(Icon::IFolder)).kbd("Enter"),
-            Open if self.path().is_some_and(super::image_path) => MenuItem::new("Открыть в Изображениях", Some(Icon::IImage)),
-            Open => MenuItem::new("Открыть в редакторе", Some(Icon::ICode)).kbd("Enter"),
-            Run => MenuItem::new("Запустить скрипт", Some(Icon::ITerminal)),
-            Copy => MenuItem::new("Копировать путь", Some(Icon::ICopy)),
-            Tag(tag) => MenuItem::new(tag.title(), None)
+            Open if matches!(self, Self::Directory(_)) => MenuItem::new(lang.text("Открыть папку", "Open folder"), Some(Icon::IFolder)).kbd("Enter"),
+            Open if self.path().is_some_and(super::wave_path) => MenuItem::new(lang.text("Воспроизвести", "Play"), Some(Icon::IVolume)),
+            Open if self.path().is_some_and(super::image_path) => MenuItem::new(lang.text("Открыть в Изображениях", "Open in Photos"), Some(Icon::IImage)),
+            Open if self.path().is_some_and(|p| super::AppKind::document(p) != super::AppKind::Editor) =>
+                MenuItem::new(lang.text("Открыть","Open"),Some(Icon::IFile)).kbd("Enter"),
+            Open => MenuItem::new(lang.text("Открыть в редакторе", "Open in Editor"), Some(Icon::ICode)).kbd("Enter"),
+            Wallpaper => MenuItem::new(lang.text("Сделать фоном", "Set as wallpaper"), Some(Icon::IPalette)),
+            ShareWithApp => MenuItem::new(lang.text("Передать в приложение…", "Share with app…"), Some(Icon::IArchive)),
+            Share => MenuItem::new(lang.text("Передать рядом…", "Share nearby…"), Some(Icon::IShare)),
+            InstallIcon => MenuItem::new(lang.text("В коллекцию значков","Add to icon library"),Some(Icon::IPlus)),
+            Run => MenuItem::new(lang.text("Запустить скрипт", "Run script"), Some(Icon::ITerminal)),
+            Copy => MenuItem::new(lang.text("Копировать путь", "Copy path"), Some(Icon::ICopy)),
+            Tag(tag) => MenuItem::new(tag.title(lang), Some(tags.icon(*tag))).image(tags.custom(*tag))
                 .checked(self.path().is_some_and(|path| tags.has(*tag, path))),
-            Delete => MenuItem::new("Удалить", Some(Icon::ITrash)).kbd("Del").danger(),
+            Delete => MenuItem::new(lang.text("Удалить", "Delete"), Some(Icon::ITrash)).kbd("Del").danger(),
             Separator => MenuItem::sep(),
-            NewDir => MenuItem::new("Новая папка", Some(Icon::IPlus)),
-            NewFile => MenuItem::new("Новый файл", Some(Icon::IFile)),
-            Refresh => MenuItem::new("Обновить", Some(Icon::IRestore)),
-            Terminal => MenuItem::new("Открыть терминал здесь", Some(Icon::ITerminal)),
+            NewDir => MenuItem::new(lang.text("Новая папка", "New folder"), Some(Icon::IPlus)),
+            NewFile => MenuItem::new(lang.text("Новый файл", "New file"), Some(Icon::IFile)),
+            Refresh => MenuItem::new(lang.text("Обновить", "Refresh"), Some(Icon::IRestore)),
+            Terminal => MenuItem::new(lang.text("Открыть терминал здесь", "Open terminal here"), Some(Icon::ITerminal)),
         }).collect()
     }
 
@@ -87,8 +111,8 @@ mod tests {
     #[test]
     fn menus_distinguish_folders_documents_and_scripts() {
         assert_eq!(Target::Directory("/x".into()).choice(1), Some(Action::Terminal));
-        assert_eq!(Target::File { path: "/x".into(), script: false }.choice(1), Some(Action::Copy));
-        assert_eq!(Target::File { path: "/x.sh".into(), script: true }.choice(1), Some(Action::Run));
+        assert_eq!(Target::File { path: "/x".into(), script: false, nearby: false, apps: false }.choice(1), Some(Action::Copy));
+        assert_eq!(Target::File { path: "/x.sh".into(), script: true, nearby: false, apps: false }.choice(1), Some(Action::Run));
         assert_eq!(script_command("relative.sh"), None);
         assert_eq!(script_command("/a\nb.sh"), None);
     }
