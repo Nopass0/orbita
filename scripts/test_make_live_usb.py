@@ -36,6 +36,43 @@ class LiveImageTests(unittest.TestCase):
         f.flush()
         return self.enterContext(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ))
 
+    def test_strict_ram_only_image_has_no_profile_and_rejects_wrong_loader(self):
+        source = sample_efi()
+        source[300:300 + len(live.LIVE_MARKER)] = bytes(len(live.LIVE_MARKER))
+        source[300:300 + len(live.RAM_ONLY_MARKER)] = live.RAM_ONLY_MARKER
+        with self.assertRaises(ValueError):
+            live.verify_loader(source)
+        with self.assertRaises(ValueError):
+            live.verify_loader(sample_efi(), ram_only=True)
+        ambiguous = source.copy()
+        ambiguous[600:600+len(live.LIVE_MARKER)] = live.LIVE_MARKER
+        for ram_only in (False, True):
+            with self.assertRaises(ValueError):
+                live.verify_loader(ambiguous, ram_only=ram_only)
+        with self.assertRaises(ValueError):
+            live.Layout(4, ram_only=True)
+        volume = live.Layout(0, ram_only=True)
+        with tempfile.TemporaryFile() as f:
+            live.write_image(f, source, 0, ram_only=True)
+            self.assertEqual(f.tell() <= volume.disk_sectors * 512, True)
+            f.seek(0, 2)
+            self.assertEqual(f.tell(), volume.disk_sectors * 512)
+            f.seek((live.ESP_START + volume.data) * 512)
+            root = f.read(512)
+            self.assertEqual(root[32:43], b"EFI        ")
+            self.assertEqual(root[64:75], b"README  TXT")
+            self.assertEqual(root[96:128], bytes(32))
+            self.assertNotIn(b"ORBITA  DAT", root)
+            f.seek((live.ESP_START + volume.data + 3) * 512)
+            self.assertEqual(f.read(len(live.RAM_ONLY_README)), live.RAM_ONLY_README)
+            f.seek((live.ESP_START + volume.data + 4) * 512)
+            self.assertEqual(f.read(len(source)), source)
+            f.seek((live.ESP_START + live.RESERVED) * 512)
+            fat = f.read(volume.fat_sectors * 512)
+            last_loader = 5 + (len(source) + 511) // 512
+            self.assertEqual(struct.unpack_from("<I", fat, last_loader*4)[0], live.EOC)
+            self.assertEqual(struct.unpack_from("<I", fat, (last_loader+1)*4)[0], 0)
+
     def test_profile_sizes_keep_fat_coverage_and_old_geometry(self):
         for mib in (4, 31, 127, 128, 129, 255, 256, 512, 1024):
             v = live.Layout(mib)
