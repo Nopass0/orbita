@@ -2,6 +2,8 @@
 #define ORBITA_MATH_EXTRA_PROBE_H
 #include <math.h>
 #include <float.h>
+#include <errno.h>
+#include <limits.h>
 #include <string.h>
 
 /* Verify the decomposition, rounding, Gamma and error-function additions in
@@ -16,6 +18,21 @@ static int math_extra_probe(void) {
         || ldexp(1.0, 1024) != INFINITY || !signbit(ldexp(-1.0, -1074))) return 2;
     if (scalbn(3.0, 4) != 48.0 || scalbln(3.0, -2) != 0.75) return 2;
     if (frexpf(8.0f, &exponent) != 0.5f || exponent != 4) return 2;
+    /* Force the library call and distinguish float-only overflow and
+     * underflow from the double intermediate's representable result. */
+    volatile float hi = FLT_MAX, lo = -FLT_TRUE_MIN;
+    errno = 0;
+    if (ldexpf(hi, 1) != INFINITY || errno != ERANGE) return 13;
+    errno = 0;
+    const float z = scalbnf(lo, -1);
+    if (z != 0.0f || !signbit(z) || errno != ERANGE) return 13;
+    errno = 0;
+    if (scalblnf(-hi, 1L) != -INFINITY || errno != ERANGE) return 13;
+    errno = EDOM;
+    if (scalblnf(-0.0f, LONG_MAX) != 0.0f || errno != EDOM) return 13;
+    const float sub = ldexpf(FLT_MIN, -(FLT_MANT_DIG - 1));
+    if (sub != FLT_TRUE_MIN || errno != EDOM) return 13;
+
 
     double whole = 0.0;
     if (modf(3.75, &whole) != 0.75 || whole != 3.0) return 3;
