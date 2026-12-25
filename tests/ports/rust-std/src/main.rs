@@ -20,6 +20,7 @@ mod sync_probe;
 mod thread_probe;
 mod time_probe;
 mod unicode_probe;
+mod write_only_probe;
 mod write_probe;
 
 use std::collections::HashMap;
@@ -74,6 +75,7 @@ fn main() -> io::Result<()> {
     bytes_probe::verify()?;
     buffered_probe::verify()?;
     replace_probe::verify()?;
+    write_only_probe::verify("/home/upstream-std-write-existing.bin")?;
     write_probe::verify()?;
     fs_ext_probe::verify()?;
     copy_probe::verify()?;

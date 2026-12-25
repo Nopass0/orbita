@@ -292,7 +292,7 @@ new file mode 100644
 index 0000000..8a985fb
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,429 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -308,6 +308,7 @@ index 0000000..8a985fb
 +
 +unsafe extern "C" {
 +    fn orb_fd_open_read(path: *const u8, len: usize) -> i64;
++    fn orb_fd_open_write(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_create(path: *const u8, len: usize) -> i64;
 +    fn orb_fd_create_new(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_append(path: *const u8, len: usize) -> i64;
@@ -435,7 +436,7 @@ index 0000000..8a985fb
 +            (false, true, false, true, false, true) =>
 +                unsafe { orb_std_fd_create(name.as_ptr(), name.len()) },
 +            (false, true, false, false, false, false) =>
-+                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
++                unsafe { orb_fd_open_write(name.as_ptr(), name.len()) },
 +            (false, _, true, false, false, false) =>
 +                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
 +            (false, _, true, true, false, false) =>
