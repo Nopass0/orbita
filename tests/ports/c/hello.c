@@ -211,6 +211,9 @@ int orb_app_main(void) {
     static const char clock_resolution_ok[] = "c-sdk time: clock_getres verified";
     if (!clock_resolution_probe() ||
         orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
+    static const char timespec_resolution_ok[] = "c-sdk time: timespec_getres verified";
+    if (!wall_resolution_probe() ||
+        orb_stdout_ascii(timespec_resolution_ok, sizeof timespec_resolution_ok - 1) != 0) return 153;
     static const char unistd_sleep_ok[] = "c-sdk unistd: sleep confirmed by monotonic ticks";
     struct timespec sleep_before, sleep_after;
     errno = EDOM;

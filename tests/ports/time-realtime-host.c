@@ -70,5 +70,21 @@ int main(void) {
         out.tv_sec != 0 || out.tv_nsec != 1000000L ||
         clock_getres(CLOCK_MONOTONIC, NULL) != 0 || errno != EDOM ||
         availability_checks != 4 || calls != 11 || monotonic_calls != 1) return 15;
+    out = (struct timespec){-9, 321};
+    if (timespec_getres(&out, 0) != 0 || errno != EINVAL ||
+        out.tv_sec != -9 || out.tv_nsec != 321 ||
+        timespec_getres(NULL, -1) != 0 || errno != EINVAL ||
+        availability_checks != 4) return 16;
+    realtime_available = 0;
+    if (timespec_getres(&out, TIME_UTC) != 0 || errno != ENOSYS ||
+        out.tv_sec != -9 || out.tv_nsec != 321 ||
+        timespec_getres(NULL, TIME_UTC) != 0 || errno != ENOSYS ||
+        availability_checks != 6) return 17;
+    realtime_available = 1;
+    errno = EDOM;
+    if (timespec_getres(&out, TIME_UTC) != TIME_UTC || errno != EDOM ||
+        out.tv_sec != 1 || out.tv_nsec != 0 ||
+        timespec_getres(NULL, TIME_UTC) != TIME_UTC || errno != EDOM ||
+        availability_checks != 8 || calls != 11 || monotonic_calls != 1) return 18;
     return 0;
 }

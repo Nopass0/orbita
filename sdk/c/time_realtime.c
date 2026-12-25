@@ -47,3 +47,11 @@ int timespec_get(struct timespec *out, int base) {
     *out = result;
     return TIME_UTC;
 }
+
+int timespec_getres(struct timespec *out, int base) {
+    if (base != TIME_UTC) {
+        errno = EINVAL;
+        return 0;
+    }
+    return clock_getres(CLOCK_REALTIME, out) == 0 ? TIME_UTC : 0;
+}
