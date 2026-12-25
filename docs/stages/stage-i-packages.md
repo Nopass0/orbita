@@ -1757,7 +1757,14 @@ Unicode, выбор локали и остальные функции POSIX не
   normal/bernoulli/discrete, `random_device`, execution policy.
 
 
-- 2026-12-12: C SDK `time()` и `timespec_get(TIME_UTC)` над проверяемым `TIME_UNIX`; это не `CLOCK_REALTIME` и не полный POSIX. Контракт и тесты: [C SDK](../ports-c.md#локальное-время-и-ctime).
+- 2026-12-12: сначала C SDK добавил `time()` и `timespec_get(TIME_UTC)`
+  поверх `TIME_UNIX` ([#393](https://github.com/Nopass0/orbita/pull/393)).
+  Затем тот же секундный RTC подключили к `CLOCK_REALTIME`
+  ([#397](https://github.com/Nopass0/orbita/pull/397)) и добавили
+  `clock_getres` ([#400](https://github.com/Nopass0/orbita/pull/400)).
+  Это поднабор POSIX; см. [контракт C SDK](../ports-c.md#локальное-время-и-ctime).
+- 2026-12-25: C23 `timespec_getres(TIME_UTC)` сообщает тот же шаг RTC без
+  чтения часов ([#405](https://github.com/Nopass0/orbita/pull/405)).
 
 
 ## 2026-12-13 — C++ mt19937, seed_seq и распределения
