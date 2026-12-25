@@ -5,7 +5,7 @@
 
 use core::num::NonZeroU8;
 
-use crate::usb_config::{CONFIG_HEADER_LEN, ConfigurationHeader};
+use crate::usb_config::{CONFIG_HEADER_LEN, ConfigError, ConfigurationHeader, configuration_header};
 
 /// The data stage expected by one of the supported control requests.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +19,41 @@ pub enum DataStage {
 /// Exactly eight USB setup bytes, with all 16-bit fields little-endian.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SetupPacket([u8; 8]);
+
+/// Binds the validated nine-byte response to its descriptor ordinal and second read.
+/// The transport still owns request completion and parsing the descriptor list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConfigurationRead {
+    index: u8,
+    prefix: [u8; CONFIG_HEADER_LEN],
+    header: ConfigurationHeader,
+}
+
+impl ConfigurationRead {
+    /// Accept exactly one complete header, at the ordinal used for its request.
+    pub fn new(index: u8, bytes: &[u8]) -> Result<Self, ConfigError> {
+        let prefix = bytes.try_into().map_err(|_| ConfigError::Header)?;
+        let header = configuration_header(bytes)?;
+        Ok(Self { index, prefix, header })
+    }
+
+    /// Generate the second request using the bound ordinal and validated length.
+    pub const fn request(self) -> SetupPacket {
+        SetupPacket::read_configuration(self.index, self.header)
+    }
+
+    /// Return the selection value only after the full response preserves its header and length.
+    /// The caller must still validate the complete descriptor list before configuring the device.
+    pub fn validate(self, bytes: &[u8]) -> Result<NonZeroU8, ConfigError> {
+        if bytes.len() != usize::from(self.header.total_length()) {
+            return Err(ConfigError::TotalLength);
+        }
+        if !bytes.starts_with(&self.prefix) {
+            return Err(ConfigError::Header);
+        }
+        Ok(self.header.configuration_value())
+    }
+}
 
 impl SetupPacket {
     /// Encodes `kind: u8`, `request: u8`, `value: u16`, `index: u16`
@@ -106,7 +141,7 @@ impl SetupPacket {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usb_config::{ConfigError, configuration_header, select_boot_keyboard};
+    use crate::usb_config::select_boot_keyboard;
 
     #[test]
     fn hub_class_requests_address_the_hub_or_the_downstream_port() {
@@ -128,6 +163,37 @@ mod tests {
         assert_eq!(set.data_stage(), DataStage::None);
         assert_eq!(SetupPacket::set_boot_protocol(4).to_bytes(), [0x21, 11, 0, 0, 4, 0, 0, 0]);
         assert_eq!(SetupPacket::set_boot_protocol(4).data_stage(), DataStage::None);
+    }
+
+    #[test]
+    fn binds_configuration_ordinal_header_length_and_value() {
+        let keyboard = [9, 2, 25, 0, 1, 7, 0, 128, 50,
+            9, 4, 0, 0, 1, 3, 1, 1, 0, 7, 5, 129, 3, 8, 0, 10];
+        let plan = ConfigurationRead::new(2, &keyboard[..9]).unwrap();
+        assert_eq!(plan.request().to_bytes(), [0x80, 6, 2, 2, 0, 0, 25, 0]);
+        let value = plan.validate(&keyboard).unwrap();
+        assert_eq!(SetupPacket::set_configuration(value).to_bytes(), [0, 9, 7, 0, 0, 0, 0, 0]);
+        assert_eq!(select_boot_keyboard(&keyboard).unwrap().unwrap().configuration_value, value.get());
+        let functions = crate::xhci::interfaces(&keyboard).unwrap();
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].driver, crate::xhci::Driver::Keyboard);
+        assert_eq!(plan.validate(&keyboard[..24]), Err(ConfigError::TotalLength));
+        assert_eq!(ConfigurationRead::new(2, &keyboard[..8]), Err(ConfigError::Header));
+        assert_eq!(ConfigurationRead::new(2, &keyboard), Err(ConfigError::Header));
+        let mouse = [9, 2, 25, 0, 1, 7, 0, 128, 50,
+            9, 4, 0, 0, 1, 3, 1, 2, 0, 7, 5, 129, 3, 8, 0, 10];
+        assert_eq!(plan.validate(&mouse), Ok(value));
+        assert_eq!(select_boot_keyboard(&mouse), Ok(None));
+        let functions = crate::xhci::interfaces(&mouse).unwrap();
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].driver, crate::xhci::Driver::Mouse);
+        // The first nine bytes are bound, including ordinary power metadata.
+        let mut changed = keyboard;
+        changed[8] = 25;
+        assert_eq!(plan.validate(&changed), Err(ConfigError::Header));
+        let mut longer = alloc::vec::Vec::from(keyboard);
+        longer.push(0);
+        assert_eq!(plan.validate(&longer), Err(ConfigError::TotalLength));
     }
 
     #[test]
