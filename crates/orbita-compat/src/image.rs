@@ -1,0 +1,319 @@
+//! Read-only object metadata. No page mappings, relocations into host
+//! memory, self-modifying code or native entry points are provided.
+use super::{Error, Info, MAX_FILE, MAX_IMAGE, Platform, Result, memory::IMAGE_END, platform::Api};
+use Error::{Format as Bad, Layout as Invalid};
+use alloc::vec::Vec;
+use object::{
+    LittleEndian as LE, elf, pe,
+    read::{
+        elf::FileHeader,
+        pe::{ImageNtHeaders, ImageOptionalHeader, Import, PeFile64},
+    },
+};
+
+pub(super) struct Segment<'a> {
+    pub base: u64,
+    pub size: usize,
+    pub data: &'a [u8],
+    pub write: bool,
+    pub execute: bool,
+}
+
+impl Segment<'_> {
+    fn end(&self) -> u64 {
+        self.base + self.size as u64
+    }
+}
+
+pub(super) struct Plan<'a> {
+    pub platform: Platform,
+    pub entry: u64,
+    pub regions: Vec<Segment<'a>>,
+    pub imports: Vec<(u64, Api)>,
+    total: usize,
+}
+
+impl<'a> Plan<'a> {
+    pub fn read(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.len() > MAX_FILE {
+            return Err(Error::Limit);
+        }
+        let plan = if bytes.starts_with(b"\x7fELF") {
+            Self::linux(bytes)?
+        } else if bytes.starts_with(b"MZ") {
+            Self::windows(bytes)?
+        } else {
+            return Err(Bad);
+        };
+        if !plan
+            .regions
+            .iter()
+            .any(|s| s.execute && (s.base..s.base + s.data.len() as u64).contains(&plan.entry))
+        {
+            return Err(Invalid);
+        }
+        Ok(plan)
+    }
+    fn new(platform: Platform, entry: u64) -> Self {
+        Self {
+            platform,
+            entry,
+            regions: Vec::new(),
+            imports: Vec::new(),
+            total: 0,
+        }
+    }
+    pub fn info(&self, size: usize) -> Info {
+        let crt = self
+            .imports
+            .iter()
+            .any(|(_, a)| matches!(a, Api::Runtime(_)));
+        let shell = self.imports.iter().any(|(_, a)| matches!(a, Api::ArgvW));
+        let kernel = self
+            .imports
+            .iter()
+            .any(|(_, a)| !matches!(a, Api::Runtime(_) | Api::ArgvW));
+        Info {
+            interface: match (crt, kernel, shell) {
+                (false, false, false) => "Linux",
+                (true, false, false) => "MSVCRT",
+                (false, true, false) => "KERNEL32",
+                (true, true, false) => "KERNEL32 · MSVCRT",
+                (false, false, true) => "SHELL32",
+                (false, true, true) => "KERNEL32 · SHELL32",
+                (true, false, true) => "MSVCRT · SHELL32",
+                (true, true, true) => "KERNEL32 · MSVCRT · SHELL32",
+            },
+            platform: self.platform,
+            size,
+            mapped: self.total,
+            regions: self.regions.len(),
+            imports: self.imports.iter().map(|(_, api)| api.name()).collect(),
+        }
+    }
+    fn add(
+        &mut self,
+        base: u64,
+        count: u64,
+        data: &'a [u8],
+        write: bool,
+        execute: bool,
+    ) -> Result<()> {
+        if count > (MAX_IMAGE - self.total) as u64 || self.regions.len() >= 48 {
+            return Err(Error::Limit);
+        }
+        let end = base.checked_add(count).ok_or(Invalid)?;
+        if base < 4096
+            || end > IMAGE_END
+            || count == 0
+            || data.len() as u64 > count
+            || write && execute
+            || self.regions.iter().any(|r| base < r.end() && r.base < end)
+        {
+            return Err(Invalid);
+        }
+        self.total += count as usize;
+        self.regions.push(Segment {
+            base,
+            size: count as usize,
+            data,
+            write,
+            execute,
+        });
+        Ok(())
+    }
+
+    fn linux(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.len() < 64 {
+            return Err(Bad);
+        }
+        if bytes[4] != 2 || bytes[5] != 1 || !matches!(bytes[7], 0 | 3) {
+            return Err(Error::Architecture);
+        }
+        let header = elf::FileHeader64::<LE>::parse(bytes).map_err(|_| Bad)?;
+        if header.e_machine.get(LE) != elf::EM_X86_64 {
+            return Err(Error::Architecture);
+        }
+        if header.e_type.get(LE) == elf::ET_DYN {
+            return Err(Error::Dynamic);
+        }
+        if header.e_type.get(LE) != elf::ET_EXEC
+            || header.e_ehsize.get(LE) != 64
+            || header.e_version.get(LE) != 1
+            || !(1..=64).contains(&header.e_phnum.get(LE))
+        {
+            return Err(Bad);
+        }
+        let mut plan = Self::new(Platform::Linux, header.e_entry.get(LE));
+        for segment in header.program_headers(LE, bytes).map_err(|_| Bad)? {
+            let flags = segment.p_flags.get(LE);
+            let executable = flags.contains(elf::PF_X);
+            match segment.p_type.get(LE) {
+                elf::PT_LOAD => {}
+                elf::PT_GNU_STACK if executable => return Err(Invalid),
+                elf::PT_NULL
+                | elf::PT_PHDR
+                | elf::PT_NOTE
+                | elf::PT_GNU_STACK
+                | elf::PT_GNU_EH_FRAME
+                | elf::PT_GNU_RELRO
+                | elf::PT_GNU_PROPERTY => continue,
+                _ => return Err(Error::Dynamic),
+            }
+            let address = segment.p_vaddr.get(LE);
+            let offset = segment.p_offset.get(LE);
+            let align = segment.p_align.get(LE);
+            let count = segment.p_filesz.get(LE);
+            let end = offset.checked_add(count).ok_or(Bad)?;
+            if !flags.contains(elf::PF_R)
+                || align > 1 && (!align.is_power_of_two() || address % align != offset % align)
+            {
+                return Err(Invalid);
+            }
+            let data = bytes
+                .get(
+                    usize::try_from(offset).map_err(|_| Bad)?
+                        ..usize::try_from(end).map_err(|_| Bad)?,
+                )
+                .ok_or(Bad)?;
+            plan.add(
+                address,
+                segment.p_memsz.get(LE),
+                data,
+                flags.contains(elf::PF_W),
+                executable,
+            )?;
+        }
+        Ok(plan)
+    }
+
+    fn windows(bytes: &'a [u8]) -> Result<Self> {
+        let pe = PeFile64::parse(bytes).map_err(|_| Bad)?;
+        let header = pe.nt_headers().file_header();
+        let flags = header.characteristics.get(LE);
+        let opt = pe.nt_headers().optional_header();
+        if header.machine.get(LE) != pe::IMAGE_FILE_MACHINE_AMD64 {
+            return Err(Error::Architecture);
+        }
+        if flags.contains(pe::IMAGE_FILE_DLL)
+            || !flags.contains(pe::IMAGE_FILE_EXECUTABLE_IMAGE)
+            || opt.subsystem() != pe::IMAGE_SUBSYSTEM_WINDOWS_CUI
+            || [
+                pe::IMAGE_DIRECTORY_ENTRY_TLS,
+                pe::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT,
+                pe::IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT,
+                pe::IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR,
+            ]
+            .into_iter()
+            .any(|id| pe.data_directory(id).is_some())
+        {
+            return Err(Error::Subsystem);
+        }
+        let base = opt.image_base();
+        let size = u64::from(opt.size_of_image());
+        if !(1..=47).contains(&header.number_of_sections.get(LE)) || size > MAX_IMAGE as u64 {
+            return Err(Error::Limit);
+        }
+        if base < 65536 || base % 65536 != 0 || base.checked_add(size).is_none_or(|v| v > IMAGE_END)
+        {
+            return Err(Invalid);
+        }
+        let headers = opt.size_of_headers() as usize;
+        let align = opt.section_alignment();
+        if headers == 0 || headers as u64 > size || !align.is_power_of_two() {
+            return Err(Invalid);
+        }
+        let mut plan = Self::new(
+            Platform::Windows,
+            base + u64::from(opt.address_of_entry_point()),
+        );
+        plan.add(
+            base,
+            headers as u64,
+            bytes.get(..headers).ok_or(Bad)?,
+            false,
+            false,
+        )?;
+        for section in pe.section_table().iter() {
+            let attr = section.characteristics.get(LE);
+            let rva = section.virtual_address.get(LE);
+            let length = u64::from(section.virtual_size.get(LE));
+            let file_start = section.pointer_to_raw_data.get(LE) as usize;
+            let file_size = section.size_of_raw_data.get(LE) as usize;
+            if file_size > 0
+                && (file_start < headers
+                    || file_start
+                        .checked_add(file_size)
+                        .is_none_or(|v| v > bytes.len()))
+            {
+                return Err(Invalid);
+            }
+            if rva % align != 0
+                || u64::from(rva) + length > size
+                || !attr.contains(pe::IMAGE_SCN_MEM_READ)
+            {
+                return Err(Invalid);
+            }
+            let data = section.pe_data(bytes).map_err(|_| Bad)?;
+            plan.add(
+                base + u64::from(rva),
+                length,
+                data,
+                attr.contains(pe::IMAGE_SCN_MEM_WRITE),
+                attr.contains(pe::IMAGE_SCN_MEM_EXECUTE),
+            )?;
+        }
+
+        // Import slots are virtual addresses in the target's data sections.
+        // They only select predefined Rust operations. No DLL is looked up,
+        // no instruction is patched and no target pointer is dereferenced.
+        let table = pe.import_table().map_err(|_| Bad)?.ok_or(Error::Import)?;
+        let mut modules = table.descriptors().map_err(|_| Bad)?;
+        let mut count = 0;
+        while let Some(desc) = modules.next().map_err(|_| Bad)? {
+            count += 1;
+            if count > 8 {
+                return Err(Error::Limit);
+            }
+            let dll = table.name(desc.name.get(LE)).map_err(|_| Bad)?;
+            if !dll.eq_ignore_ascii_case(b"kernel32.dll")
+                && !dll.eq_ignore_ascii_case(b"shell32.dll")
+                && !dll.eq_ignore_ascii_case(b"msvcrt.dll")
+            {
+                return Err(Error::Import);
+            }
+            let first = desc.first_thunk.get(LE);
+            let lookup = desc.original_first_thunk.get(LE);
+            if first == 0 || first % 8 != 0 {
+                return Err(Invalid);
+            }
+            let mut refs = table
+                .thunks(if lookup == 0 { first } else { lookup })
+                .map_err(|_| Bad)?;
+            let mut slot = base + u64::from(first);
+            while let Some(raw) = refs.next::<pe::ImageNtHeaders64>().map_err(|_| Bad)? {
+                if plan.imports.len() >= 32 {
+                    return Err(Error::Limit);
+                }
+                let Import::Name(_, name) =
+                    table.import::<pe::ImageNtHeaders64>(raw).map_err(|_| Bad)?
+                else {
+                    return Err(Error::Import);
+                };
+                let api = Api::parse(dll, name)?;
+                if !plan.regions.iter().skip(1).any(|r| {
+                    !r.execute && slot >= r.base && slot + 8 <= r.base + r.data.len() as u64
+                }) || plan.imports.iter().any(|&(v, _)| v == slot)
+                {
+                    return Err(Invalid);
+                }
+                plan.imports.push((slot, api));
+                slot += 8;
+            }
+        }
+        if plan.imports.is_empty() {
+            return Err(Error::Import);
+        }
+        Ok(plan)
+    }
+}

@@ -74,6 +74,22 @@ pub struct InterruptBootstrap {
     pub keyboard_route: IoApicRoute,
 }
 
+impl InterruptBootstrap {
+    /// No APIC or I/O APIC register pages exist on a polled direct-boot VM.
+    /// Avoid both IA32_APIC_BASE and the legacy I/O APIC version probe.
+    pub fn polled(keyboard_vector: u8) -> Self {
+        let local_apic = LocalApicInfo {
+            present: false,
+            x2apic: false,
+            enabled: false,
+            bootstrap_processor: true,
+            physical_base: 0,
+        };
+        let io_apic = IoApicInfo { physical_base: 0, gsi_base: 0, max_redirection_entries: 0 };
+        setup_interrupts(local_apic, io_apic, keyboard_vector)
+    }
+}
+
 pub fn probe_local_apic() -> LocalApicInfo {
     let cpuid = __cpuid(1);
     let present = (cpuid.edx & (1 << 9)) != 0;
@@ -110,7 +126,10 @@ pub fn probe_io_apic() -> IoApicInfo {
 }
 
 pub fn bootstrap_interrupts(local_apic: LocalApicInfo, keyboard_vector: u8) -> InterruptBootstrap {
-    let io_apic = probe_io_apic();
+    setup_interrupts(local_apic, probe_io_apic(), keyboard_vector)
+}
+
+fn setup_interrupts(local_apic: LocalApicInfo, io_apic: IoApicInfo, keyboard_vector: u8) -> InterruptBootstrap {
     let keyboard_route = IoApicRoute {
         line: InterruptLine(1),
         vector: keyboard_vector,
@@ -132,6 +151,30 @@ pub fn bootstrap_interrupts(local_apic: LocalApicInfo, keyboard_vector: u8) -> I
         io_apic,
         keyboard_route,
     }
+}
+
+/// Install the dedicated PCI INTx route while the device is masked.
+///
+/// # Safety
+/// The caller owns this redirection entry and the IOAPIC selector on the BSP.
+pub unsafe fn route_net_irq(io: IoApicInfo, gsi: u8, destination: u8, masked: bool) -> bool {
+    if io.gsi_base != 0 || gsi > io.max_redirection_entries || gsi < 16 {
+        return false;
+    }
+    let index = 0x10 + u32::from(gsi) * 2;
+    unsafe {
+        ioapic_write(io.physical_base, index, 1 << 16);
+        ioapic_write_redirection(io.physical_base, IoApicRoute {
+            line: InterruptLine(gsi),
+            vector: crate::irq::NET_VECTOR,
+            destination_apic_id: destination,
+            delivery_mode: InterruptDeliveryMode::Fixed,
+            masked,
+            active_low: true,
+            level_triggered: true,
+        });
+    }
+    true
 }
 
 unsafe fn ioapic_select(base: u64, register: u32) {

@@ -1,0 +1,230 @@
+#ifndef ORBITA_CXX_OSTREAM
+#define ORBITA_CXX_OSTREAM
+
+#include <ios>
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <type_traits>
+
+namespace std {
+
+class ostream : public ios {
+public:
+    virtual ~ostream() {}
+    ostream &put(char value) {
+        emit(&value, 1);
+        return *this;
+    }
+    ostream &write(const char *data, size_t length) {
+        if (data != nullptr && length != 0) emit(data, length);
+        return *this;
+    }
+    virtual ostream &flush() { return *this; }
+
+    template <class Type>
+    typename enable_if<is_integral<Type>::value
+                       && !is_same<typename remove_cv<Type>::type, char>::value
+                       && !is_same<typename remove_cv<Type>::type, bool>::value,
+                       ostream &>::type
+    operator<<(Type value) {
+        format_integer(value);
+        return *this;
+    }
+    ostream &operator<<(char value) { return put(value); }
+    ostream &operator<<(const char *text) {
+        write_padded(text, text ? strlen(text) : 0);
+        return *this;
+    }
+    ostream &operator<<(const string &text) { write_padded(text.data(), text.size()); return *this; }
+    ostream &operator<<(float value) { return operator<<(static_cast<double>(value)); }
+    ostream &operator<<(double value) { format_double(value); return *this; }
+    ostream &operator<<(long double value) { format_long_double(value); return *this; }
+    ostream &operator<<(ostream &(*manipulator)(ostream &)) { return manipulator(*this); }
+
+protected:
+    virtual void emit(const char *data, size_t length) = 0;
+
+private:
+    template <class Type>
+    void format_integer(Type value) {
+        typedef typename remove_cv<Type>::type Plain;
+        bool negative = false;
+        unsigned long long magnitude;
+        if constexpr (is_signed<Plain>::value) {
+            const long long signed_value = static_cast<long long>(value);
+            negative = signed_value < 0;
+            magnitude = negative
+                ? static_cast<unsigned long long>(-(signed_value + 1)) + 1
+                : static_cast<unsigned long long>(signed_value);
+        } else {
+            magnitude = static_cast<unsigned long long>(value);
+        }
+        const int base = (flags() & hex) ? 16 : ((flags() & oct) ? 8 : 10);
+        const bool upper = (flags() & uppercase) != 0;
+        char digits[80];
+        size_t position = sizeof digits;
+        if (magnitude == 0) {
+            digits[--position] = '0';
+        } else {
+            while (magnitude != 0) {
+                const unsigned digit = static_cast<unsigned>(magnitude % base);
+                digits[--position] = static_cast<char>(digit < 10 ? '0' + digit
+                    : (upper ? 'A' : 'a') + digit - 10);
+                magnitude /= base;
+            }
+        }
+        char prefix[3];
+        size_t prefix_length = 0;
+        if ((flags() & showbase) && base == 16) {
+            prefix[prefix_length++] = '0';
+            prefix[prefix_length++] = upper ? 'X' : 'x';
+        } else if ((flags() & showbase) && base == 8) {
+            prefix[prefix_length++] = '0';
+        }
+        if (negative) prefix[prefix_length++] = '-';
+        else if ((flags() & showpos) && base == 10) prefix[prefix_length++] = '+';
+
+        char grouped[160];
+        const size_t digit_length = sizeof digits - position;
+        size_t grouped_length = 0;
+        if (base == 10) {
+            grouped_length = group_digits(digits + position, digit_length,
+                                          grouped, sizeof grouped);
+        }
+        const char *output_digits = grouped_length != 0 ? grouped : digits + position;
+        if (grouped_length == 0) grouped_length = digit_length;
+
+        const size_t text_length = prefix_length + grouped_length;
+        const int padding = width() > 0 && static_cast<size_t>(width()) > text_length
+            ? width() - static_cast<int>(text_length) : 0;
+        const bool pad_left = (flags() & left) != 0;
+        if (!pad_left) for (int i = 0; i < padding; ++i) emit_fill();
+        if (prefix_length != 0) emit(prefix, prefix_length);
+        emit(output_digits, grouped_length);
+        if (pad_left) for (int i = 0; i < padding; ++i) emit_fill();
+        width(0);
+    }
+
+    size_t group_digits(const char *digits, size_t length,
+                        char *out, size_t capacity) {
+        const locale numeric_locale = getloc();
+        const numpunct<char> &punct = use_facet<numpunct<char>>(numeric_locale);
+        const string grouping = punct.grouping();
+        const char separator = punct.thousands_sep();
+        if (grouping.empty() || separator == 0) {
+            if (length > capacity) return 0;
+            for (size_t i = 0; i < length; ++i) out[i] = digits[i];
+            return length;
+        }
+        char reversed[160];
+        size_t written = 0;
+        size_t group_index = 0;
+        int group_left = static_cast<unsigned char>(grouping[0]);
+        for (size_t index = length; index > 0; --index) {
+            reversed[written++] = digits[index - 1];
+            if (group_left > 0) --group_left;
+            if (index > 1 && group_left == 0) {
+                reversed[written++] = separator;
+                if (group_index + 1 < grouping.size()) ++group_index;
+                group_left = static_cast<unsigned char>(grouping[group_index]);
+            }
+        }
+        if (written > capacity) return 0;
+        for (size_t i = 0; i < written; ++i) out[i] = reversed[written - 1 - i];
+        return written;
+    }
+
+    void format_double(double value) {
+        char buffer[128];
+        const int precision_value = precision();
+        const char *format = (flags() & fixed) ? "%.*f"
+            : ((flags() & scientific) ? "%.*e" : "%.*g");
+        const int length = snprintf(buffer, sizeof buffer, format, precision_value, value);
+        if (length > 0) {
+            const char decimal = use_facet<numpunct<char>>(getloc()).decimal_point();
+            char formatted[256];
+            size_t written = 0;
+            const char *cursor = buffer;
+            if (*cursor == '-' || *cursor == '+') formatted[written++] = *cursor++;
+            const char *integer_start = cursor;
+            while (*cursor >= '0' && *cursor <= '9') ++cursor;
+            const size_t integer_length =
+                static_cast<size_t>(cursor - integer_start);
+            char grouped[160];
+            const size_t grouped_length =
+                group_digits(integer_start, integer_length, grouped, sizeof grouped);
+            if (grouped_length != 0) {
+                for (size_t i = 0; i < grouped_length; ++i)
+                    formatted[written++] = grouped[i];
+            } else {
+                for (size_t i = 0; i < integer_length; ++i)
+                    formatted[written++] = integer_start[i];
+            }
+            for (; *cursor != '\0'; ++cursor)
+                formatted[written++] = (*cursor == '.') ? decimal : *cursor;
+            write_padded(formatted, written);
+        }
+    }
+
+    void format_long_double(long double value) {
+        char buffer[256];
+        const int precision_value = precision();
+        const char *format = (flags() & fixed) ? "%.*Lf"
+            : ((flags() & scientific) ? "%.*Le" : "%.*Lg");
+        const int length = snprintf(buffer, sizeof buffer, format, precision_value, value);
+        if (length > 0) {
+            const char decimal = use_facet<numpunct<char>>(getloc()).decimal_point();
+            char formatted[320];
+            size_t written = 0;
+            const char *cursor = buffer;
+            if (*cursor == '-' || *cursor == '+') formatted[written++] = *cursor++;
+            const char *integer_start = cursor;
+            while (*cursor >= '0' && *cursor <= '9') ++cursor;
+            const size_t integer_length =
+                static_cast<size_t>(cursor - integer_start);
+            char grouped[256];
+            const size_t grouped_length =
+                group_digits(integer_start, integer_length, grouped, sizeof grouped);
+            if (grouped_length != 0) {
+                for (size_t i = 0; i < grouped_length; ++i)
+                    formatted[written++] = grouped[i];
+            } else {
+                for (size_t i = 0; i < integer_length; ++i)
+                    formatted[written++] = integer_start[i];
+            }
+            for (; *cursor != '\0'; ++cursor)
+                formatted[written++] = (*cursor == '.') ? decimal : *cursor;
+            write_padded(formatted, written);
+        }
+    }
+
+    void write_padded(const char *data, size_t length) {
+        const int padding = width() > 0 && static_cast<size_t>(width()) > length
+            ? width() - static_cast<int>(length) : 0;
+        const bool pad_left = (flags() & left) != 0;
+        if (!pad_left) for (int i = 0; i < padding; ++i) emit_fill();
+        if (data != nullptr && length != 0) emit(data, length);
+        if (pad_left) for (int i = 0; i < padding; ++i) emit_fill();
+        width(0);
+    }
+
+    void emit_fill() {
+        const char value = fill();
+        emit(&value, 1);
+    }
+};
+
+inline ostream &endl(ostream &stream) { stream.put('\n'); return stream.flush(); }
+inline ostream &flush(ostream &stream) { return stream.flush(); }
+inline ostream &hex(ostream &stream) { stream.setf(ostream::hex, ostream::basefield); return stream; }
+inline ostream &dec(ostream &stream) { stream.setf(ostream::dec, ostream::basefield); return stream; }
+inline ostream &oct(ostream &stream) { stream.setf(ostream::oct, ostream::basefield); return stream; }
+inline ostream &showbase(ostream &stream) { stream.setf(ostream::showbase); return stream; }
+inline ostream &noshowbase(ostream &stream) { stream.unsetf(ostream::showbase); return stream; }
+inline ostream &fixed(ostream &stream) { stream.setf(ostream::fixed, ostream::floatfield); return stream; }
+inline ostream &scientific(ostream &stream) { stream.setf(ostream::scientific, ostream::floatfield); return stream; }
+
+} // namespace std
+
+#endif

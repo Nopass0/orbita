@@ -1,0 +1,183 @@
+#ifndef ORBITA_CXX_FSTREAM
+#define ORBITA_CXX_FSTREAM
+
+#include <ios>
+#include <istream>
+#include <ostream>
+#include <stdio.h>
+#include <string>
+
+namespace std {
+namespace orbita_detail {
+
+/// Map the iostream open-mode bits onto the C SDK's supported fopen modes.
+///
+/// The C surface supports `rb`, `wb` and `ab`; a combined `in | out` request
+/// asks for `r+b`, which the guest C SDK reports as unsupported. Callers can
+/// inspect `is_open()` after `open`.
+inline const char *file_stream_mode(ios_base::openmode mode) {
+    if ((mode & ios_base::in) != 0 && (mode & ios_base::out) != 0) return "r+b";
+    if ((mode & ios_base::app) != 0) return "ab";
+    if ((mode & ios_base::out) != 0) return "wb";
+    if ((mode & ios_base::in) != 0) return "rb";
+    return "";
+}
+
+} // namespace orbita_detail
+
+/// Input file stream over the C `FILE *` layer.
+class ifstream : public istream {
+public:
+    ifstream() : file_(nullptr) {}
+    explicit ifstream(const char *path, ios_base::openmode mode = ios_base::in)
+        : file_(nullptr) { open(path, mode); }
+    explicit ifstream(const string &path, ios_base::openmode mode = ios_base::in)
+        : file_(nullptr) { open(path.c_str(), mode); }
+    ~ifstream() override { close(); }
+
+    void open(const char *path, ios_base::openmode mode = ios_base::in) {
+        close();
+        if (path != nullptr && *path != '\0')
+            file_ = fopen(path, orbita_detail::file_stream_mode(mode));
+    }
+    void open(const string &path, ios_base::openmode mode = ios_base::in) {
+        open(path.c_str(), mode);
+    }
+    void close() {
+        if (file_ != nullptr) {
+            fclose(file_);
+            file_ = nullptr;
+        }
+    }
+    bool is_open() const { return file_ != nullptr; }
+    bool fail() const { return file_ == nullptr || istream::fail(); }
+    explicit operator bool() const { return !fail(); }
+
+    bool seekg(long offset, ios_base::seekdir origin) {
+        return file_ != nullptr && fseek(file_, offset, origin) == 0;
+    }
+    long tellg() { return file_ != nullptr ? ftell(file_) : -1L; }
+
+protected:
+    int underflow() override {
+        if (file_ == nullptr) return -1;
+        return fgetc(file_);
+    }
+
+private:
+    FILE *file_;
+};
+
+/// Output file stream over the C `FILE *` layer.
+class ofstream : public ostream {
+public:
+    ofstream() : file_(nullptr) {}
+    explicit ofstream(const char *path,
+                      ios_base::openmode mode = ios_base::out | ios_base::trunc)
+        : file_(nullptr) { open(path, mode); }
+    explicit ofstream(const string &path,
+                      ios_base::openmode mode = ios_base::out | ios_base::trunc)
+        : file_(nullptr) { open(path.c_str(), mode); }
+    ~ofstream() override { close(); }
+
+    void open(const char *path,
+              ios_base::openmode mode = ios_base::out | ios_base::trunc) {
+        close();
+        if (path != nullptr && *path != '\0')
+            file_ = fopen(path, orbita_detail::file_stream_mode(
+                static_cast<ios_base::openmode>(mode | ios_base::out)));
+    }
+    void open(const string &path,
+              ios_base::openmode mode = ios_base::out | ios_base::trunc) {
+        open(path.c_str(), mode);
+    }
+    void close() {
+        if (file_ != nullptr) {
+            fclose(file_);
+            file_ = nullptr;
+        }
+    }
+    bool is_open() const { return file_ != nullptr; }
+    bool fail() const { return file_ == nullptr; }
+    explicit operator bool() const { return !fail(); }
+
+    bool seekp(long offset, ios_base::seekdir origin) {
+        return file_ != nullptr && fseek(file_, offset, origin) == 0;
+    }
+    long tellp() { return file_ != nullptr ? ftell(file_) : -1L; }
+    ostream &flush() override {
+        if (file_ != nullptr) fflush(file_);
+        return *this;
+    }
+
+protected:
+    void emit(const char *data, size_t length) override {
+        if (file_ != nullptr && data != nullptr && length != 0)
+            fwrite(data, 1, length, file_);
+    }
+
+private:
+    FILE *file_;
+};
+
+/// Combined input/output file stream. The C SDK cannot open one handle for
+/// both directions; use `in` or `out` modes in the guest.
+class fstream : public ostream, public istream {
+public:
+    fstream() : file_(nullptr) {}
+    explicit fstream(const char *path,
+                     ios_base::openmode mode = ios_base::in | ios_base::out)
+        : file_(nullptr) { open(path, mode); }
+    explicit fstream(const string &path,
+                     ios_base::openmode mode = ios_base::in | ios_base::out)
+        : file_(nullptr) { open(path.c_str(), mode); }
+    ~fstream() override { close(); }
+
+    void open(const char *path,
+              ios_base::openmode mode = ios_base::in | ios_base::out) {
+        close();
+        if (path != nullptr && *path != '\0')
+            file_ = fopen(path, orbita_detail::file_stream_mode(mode));
+    }
+    void open(const string &path,
+              ios_base::openmode mode = ios_base::in | ios_base::out) {
+        open(path.c_str(), mode);
+    }
+    void close() {
+        if (file_ != nullptr) {
+            fclose(file_);
+            file_ = nullptr;
+        }
+    }
+    bool is_open() const { return file_ != nullptr; }
+    bool fail() const { return file_ == nullptr || istream::fail(); }
+    explicit operator bool() const { return !fail(); }
+
+    bool seekg(long offset, ios_base::seekdir origin) {
+        return file_ != nullptr && fseek(file_, offset, origin) == 0;
+    }
+    long tellg() { return file_ != nullptr ? ftell(file_) : -1L; }
+    bool seekp(long offset, ios_base::seekdir origin) { return seekg(offset, origin); }
+    long tellp() { return tellg(); }
+    ostream &flush() override {
+        if (file_ != nullptr) fflush(file_);
+        return *this;
+    }
+
+protected:
+    int underflow() override {
+        if (file_ == nullptr) return -1;
+        return fgetc(file_);
+    }
+    void emit(const char *data, size_t length) override {
+        if (file_ != nullptr && data != nullptr && length != 0)
+            fwrite(data, 1, length, file_);
+    }
+
+private:
+    FILE *file_;
+};
+
+} // namespace std
+
+#endif

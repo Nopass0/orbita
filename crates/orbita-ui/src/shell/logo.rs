@@ -1,29 +1,41 @@
-//! Логотип Orbita OS: планета с орбитой и спутником.
+//! A single flat vector mark shared by the desktop and early UEFI boot.
 //!
-//! Рисуется векторно (а не иконкой), поэтому остаётся чётким на любом
-//! размере и умеет анимироваться: спутник летит по орбите — это и есть
-//! индикатор загрузки. Геометрия повторяет символ `logo` дизайн-системы:
-//! орбита — эллипс 13.5×5.2 (в единицах viewBox 32), наклон −28°,
-//! планета радиусом 6.4.
-
-extern crate alloc;
-
-use alloc::vec::Vec;
+//! The boot planet is painted separately so it can orbit without re-rasterizing
+//! the mark. The shell uses the same coordinates through the first-frame fade.
 
 use crate::color::Color;
 use crate::geom::{Rect, Vec2};
 use crate::gfx::{Paint, Painter};
+use crate::icons::Icon;
 use crate::math;
 use crate::tokens::Theme;
 
-/// Наклон орбиты (радианы), как в символе `logo`: −28°.
-const TILT: f32 = -28.0 * core::f32::consts::PI / 180.0;
+/// The early boot sprite is centred on the framebuffer in physical pixels.
+pub const TILE: usize = 216;
+/// Side of the square containing the static mark, in pixels at 100% scale.
+pub const SIZE: f32 = 128.;
+/// Opaque ground behind the startup animation.
+pub const GROUND: Color = Color::rgb_hex(0x0c1220);
+/// Orbiting planet, drawn separately from the solid logo.
+pub const PLANET: Color = Color::rgb_hex(0xaff5ff);
+/// Start and handover angle of the orbit.
+pub const START: f32 = -0.45;
 
-/// Рисует логотип.
-///
-/// Принимает: рисовальщик, центр, размер (сторона квадрата, px), тему,
-/// угол спутника на орбите (радианы; для статичного логотипа — `-0.45`, как
-/// в макете) и силу свечения (0 — без свечения).
+/// Position and projected radius of the planet relative to the logo centre.
+pub fn planet(size: f32, angle: f32) -> (Vec2, f32) {
+    let (s, c) = (math::sin(angle), math::cos(angle));
+    let x = size * 0.68 * c;
+    let y = size * 0.48 * s;
+    let offset = Vec2::new(0.883 * x + 0.469 * y, -0.469 * x + 0.883 * y);
+    (offset, size * (0.048 + 0.011 * s))
+}
+
+/// A completed sequence lands at exactly the same phase as the desktop.
+pub fn progress_angle(percent: usize) -> f32 {
+    START + core::f32::consts::TAU * (percent.min(100) as f32 / 100.)
+}
+
+/// Draw the shared SVG mark. A positive satellite opacity adds the boot planet.
 ///
 /// ```
 /// use orbita_ui::{gfx::Painter, Color, Vec2, tokens::DARK};
@@ -32,73 +44,58 @@ const TILT: f32 = -28.0 * core::f32::consts::PI / 180.0;
 /// orbita_ui::shell::logo::draw(&mut p, Vec2::new(100.0, 100.0), 96.0, &DARK, 0.0, 1.0);
 /// assert!(p.end_frame().instances.len() >= 5);
 /// ```
-pub fn draw(p: &mut Painter, c: Vec2, size: f32, t: &Theme, sat_angle: f32, glow: f32) {
-    let k = size / 32.0;
-    let (st, ct) = (math::sin(TILT), math::cos(TILT));
-    // Точка орбиты в координатах экрана.
-    let orbit = |a: f32| -> Vec2 {
-        let x = 13.5 * math::cos(a);
-        let y = 5.2 * math::sin(a);
-        Vec2::new(c.x + (x * ct - y * st) * k, c.y + (x * st + y * ct) * k)
-    };
-    let arc = |from: f32, to: f32| -> Vec<Vec2> {
-        (0..=40).map(|i| orbit(from + (to - from) * i as f32 / 40.0)).collect()
-    };
-    let bounds = Rect::new(c.x - 13.5 * k, c.y - 13.5 * k, 27.0 * k, 27.0 * k);
-    let ring = Paint::linear(135.0, t.amb_cyan, t.amb_blue);
-    let ring_back = Paint::linear(135.0, t.amb_cyan.percent(0.5), t.amb_blue.percent(0.5));
-
-    // Свечение планеты.
-    if glow > 0.0 {
-        let g = 30.0 * k;
+pub fn draw(p: &mut Painter, c: Vec2, size: f32, t: &Theme, angle: f32, opacity: f32) {
+    let square =
+        |c: Vec2, radius: f32| Rect::new(c.x - radius, c.y - radius, radius * 2., radius * 2.);
+    p.icon(Icon::Logo, square(c, size * 0.5), t.ink, t, 1.0);
+    if opacity > 0. {
+        let (offset, radius) = planet(size, angle);
         p.rect(
-            Rect::new(c.x - g, c.y - g, g * 2.0, g * 2.0),
-            0.0,
-            Paint::blob(0.5, 0.5, 0.5, 0.5, t.amb_blue.percent(0.45 * glow), 1.0),
+            square(c.add(offset), radius),
+            radius,
+            Paint::Solid(PLANET.percent(opacity)),
         );
     }
-    // Спутник за планетой рисуется до неё.
-    let sat = orbit(sat_angle);
-    let behind = math::sin(sat_angle) < 0.0;
-    let sat_r = 2.3 * k;
-    let draw_sat = |p: &mut Painter| {
-        if glow > 0.0 {
-            let g = sat_r * 3.5;
-            p.rect(Rect::new(sat.x - g, sat.y - g, g * 2.0, g * 2.0), 0.0, Paint::blob(0.5, 0.5, 0.5, 0.5, t.amb_cyan.percent(0.55 * glow), 1.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projected_planet_stays_inside_the_baked_frame_and_rejoins_the_intro() {
+        let mut previous = None;
+        for i in 0..=100 {
+            let (p, radius) = planet(SIZE, progress_angle(i));
+            assert!(p.x.abs().max(p.y.abs()) + radius + 1. < TILE as f32 * 0.5);
+            assert!(p.length() > SIZE * 0.45);
+            if let Some(old) = previous {
+                assert!((3.5..6.).contains(&p.sub(old).length()));
+            }
+            previous = Some(p);
         }
-        p.rect(Rect::new(sat.x - sat_r, sat.y - sat_r, sat_r * 2.0, sat_r * 2.0), sat_r, Paint::Radial {
-            cx: 0.35,
-            cy: 0.3,
-            rx: 0.9,
-            ry: 0.9,
-            c0: Color::WHITE,
-            c1: Color::rgb_hex(0xe8f6ff),
-            c2: t.amb_cyan.mix(Color::WHITE, 0.4),
-            mid: 0.4,
-            end: 1.0,
-        });
-    };
-    // Задняя половина орбиты (верхняя дуга символа, 50%).
-    p.polyline(&arc(core::f32::consts::PI, 2.0 * core::f32::consts::PI), false, 2.2 * k, 0.0, ring_back, bounds);
-    if behind {
-        draw_sat(p);
+        assert!(previous.unwrap().sub(planet(SIZE, START).0).length() < 0.001);
+        assert_eq!(progress_angle(200), progress_angle(100));
     }
-    // Планета: радиальный градиент белый → голубой → акцент.
-    let pr = 6.4 * k;
-    p.rect(Rect::new(c.x - pr, c.y - pr, pr * 2.0, pr * 2.0), pr, Paint::Radial {
-        cx: 0.35,
-        cy: 0.3,
-        rx: 0.8,
-        ry: 0.8,
-        c0: Color::WHITE,
-        c1: t.amb_cyan,
-        c2: t.accent,
-        mid: 0.35,
-        end: 1.0,
-    });
-    // Передняя половина орбиты.
-    p.polyline(&arc(0.0, core::f32::consts::PI), false, 2.2 * k, 0.0, ring, bounds);
-    if !behind {
-        draw_sat(p);
+
+    #[test]
+    fn panel_uses_the_same_flat_mark_without_the_moving_planet() {
+        let mut painter = Painter::new();
+        painter.begin_frame(32, 32, 1., Color::BLACK);
+        draw(
+            &mut painter,
+            Vec2::new(16., 16.),
+            28.,
+            &crate::tokens::DARK,
+            START,
+            0.,
+        );
+        assert_eq!(
+            painter.end_frame().instances.len(),
+            Icon::Logo.def().layers.len()
+        );
+        for layer in Icon::Logo.def().layers {
+            assert!(matches!(layer.paint, crate::icons::IconPaint::Solid(_)));
+        }
     }
 }

@@ -10,7 +10,9 @@ extern crate alloc;
 pub mod contract;
 pub mod priority;
 pub mod round_robin;
+pub mod smp;
 
 pub use contract::{ScheduleDecision, Scheduler};
 pub use priority::PriorityClass;
 pub use round_robin::RoundRobinScheduler;
+pub use smp::SmpScheduler;

@@ -1,0 +1,4 @@
+<resources>
+    <string name="title">Places</string>
+    <string name="query">Type a place name</string>
+</resources>

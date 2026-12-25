@@ -10,22 +10,90 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  c-adapters:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python scripts/check-c-adapters.py
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Check native process and TCP contracts
+        run: python scripts/check-native-std.py
+
   host-tests:
     name: Host tests (workspace)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
       - name: Run host tests
         run: cargo test --workspace --exclude orbita-kernel
+      - name: Test standalone desktop applications and bundle packaging
+        run: |
+          cargo test --locked --manifest-path apps/calculator/Cargo.toml
+          cargo test --locked --manifest-path apps/images/Cargo.toml
+          python3 scripts/test_package_uefi.py
+          python3 scripts/test_arm_bundle.py
+          python3 scripts/test_orbita_audio.py
+          python3 scripts/test_orbita_camera.py
+          python3 scripts/test_orbita_sensors.py
+      - name: Exercise upstream library workload on the host
+        run: cargo test --locked --manifest-path tests/ports/rust-std/Cargo.toml --bin std-libraries
+
+  handset:
+    name: ARM64 phone (QEMU virt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+          components: rust-src
+      - name: Build the freestanding AArch64 Image
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo run --locked -p orbita-vm -- build-handset
+      - name: Check serial, display, input, memory, disk and the local HTTP fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm python3-pil ffmpeg
+          python3 -B scripts/qemu-arm-phone.py --network --ram 384 --calls
+      - name: Exercise named ARM64 peripheral ports and read back the captured files
+        run: |
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          /usr/bin/python3 -B scripts/qemu-arm-devices.py --cpus 2 --ram 384 --out target/arm-peripherals
+          if qemu-system-aarch64 -device help | grep -F 'virtio-sound-device' >/dev/null; then
+            /usr/bin/python3 -B scripts/qemu-arm-audio.py --disconnected \
+              --verifier target/release/examples/gui_workflow_disk
+          else
+            echo "::notice::QEMU on this runner has no MMIO sound device"
+          fi
+      - name: Check the extracted ARM64 bundle with and without peripherals
+        run: |
+          python3 -B scripts/package-arm.py --out dist/Orbita-Phone-ARM64.zip
+          python3 -m zipfile -e dist/Orbita-Phone-ARM64.zip target/arm64-zip
+          python3 -B target/arm64-zip/run.py --smoke --battery none --sim off
+          python3 -B target/arm64-zip/run.py --smoke --cpus 4 --camera --sensors --sim 5g --battery 49+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-phone-arm64
+          path: dist/Orbita-Phone-ARM64.zip
 
   kernel-build:
     name: Kernel (x86_64-orbita-uefi)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-03
           targets: x86_64-unknown-uefi
           components: rust-src
       - name: Build kernel (release, warnings denied)
@@ -42,17 +110,80 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-03
           targets: x86_64-unknown-none
+          components: rust-src
       - name: Check SDK against the application target
         run: cargo check -p orbita-sdk --target x86_64-unknown-none
       - name: Test calculator arithmetic
         run: |
           cargo test --manifest-path apps/calculator/Cargo.toml --lib --locked
           cargo test --manifest-path apps/calculator/Cargo.toml --doc --locked
+      - name: Test native Rust std application packages
+        run: |
+          cargo test --manifest-path apps/calculator/Cargo.toml --bin calculator --locked
+          for demo in about monitor files settings; do
+            cargo test --manifest-path "examples/sdk-demos/$demo/Cargo.toml" --locked
+          done
+          for app in images video terminal editor explorer preferences browser cc elf; do
+            cargo test --manifest-path "apps/$app/Cargo.toml" --locked
+          done
+      - name: Check port package fixtures
+        run: |
+          python3 -B -m unittest discover -s scripts -p 'test_elf_fixture.py'
+          python3 -B -m unittest discover -s scripts -p 'test_build_budget.py'
       - name: Compare SDK string operations with host reference
         run: bash scripts/check-c-sdk-string.sh
+      - name: Compare SDK math core with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math.sh
+      - name: Compare SDK decomposition, gamma and error functions with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-extra.sh
+      - name: Bound SDK transcendental functions against host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-transcendental.sh
+      - name: Bound SDK long double math against host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-math-long-double.sh
+      - name: Bound SDK complex core against independent formulas
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-complex.sh
+      - name: Test C SDK cooperative threads
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-threads.sh
+      - name: Test pthread cancellation and timed waits
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-pthread.sh
+      - name: Test POSIX-style descriptor adapters
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-unistd.sh
+      - name: Test process cwd and POSIX directory helpers
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-cwd.sh
+      - name: Test POSIX open, fcntl and poll
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-open.sh
+      - name: Test the freestanding C++ STL subset
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-cxx-stl.sh
+      - name: Test directory streams
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-dirent.sh
+      - name: Test C SDK file metadata adapters
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stat.sh
+      - name: Test C SDK rename and remove
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-path-stdio.sh
+      - name: Test C SDK RTC wall clock
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-realtime.sh
+      - name: Test C11 atomics header
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-atomics.sh
+      - name: Test UTF-16/32 conversions
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-uchar.sh
+      - name: Compare SDK scanf subset with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-scanf.sh
+      - name: Compare SDK floating conversions with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-strtod.sh
+      - name: Test C SDK wide character I/O
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-wchar-io.sh
+      - name: Compare SDK wide formatting with host reference
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-wchar-format.sh
+      - name: Test C SDK setjmp and signal table
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-setjmp.sh
+      - name: Test C SDK streams and bounded formatting
+        run: ORBITA_TEST_SANITIZERS=1 bash scripts/check-c-sdk-stdio.sh
+      - name: Verify C exit-handler invariants on the host
+        run: bash scripts/check-c-exit-handlers.sh
       - name: Cross-build and validate trusted C and C++ port fixtures
         run: |
           cargo run --release --locked -p orbita-build -- pack-port tests/ports/c/hello.orbport
@@ -65,17 +196,147 @@ jobs:
         with:
           name: orbita-pkg-image
           path: target/orbita-pkg.img
+      - name: Package the native C and C++ guest fixtures
+        run: cargo run --release --locked -p orbita-build -- pack-all --mixed-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-mixed-smoke-image
+          path: target/orbita-mixed-smoke-pkg.img
+      - name: Package the ring-3 C and C++ termination fixtures
+        run: cargo run --release --locked -p orbita-build -- pack-all --exit-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-c-exit-image
+          path: target/orbita-exit-smoke-pkg.img
+      - name: Package the upstream Rust std guest fixture
+        run: cargo run --release --locked -p orbita-build -- pack-all --std-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-std-smoke-image
+          path: target/orbita-std-smoke-pkg.img
 
   docs:
     name: rust-doc (no warnings)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
       - name: Build docs, warnings denied
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --no-deps --workspace --exclude orbita-kernel
+
+  native-ui-smoke:
+    name: Native UI QEMU smoke (Rust std packages)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi
+          components: rust-src
+      - name: Install QEMU + OVMF
+        timeout-minutes: 8
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends qemu-system-x86 ovmf
+          qemu-system-x86_64 --version
+      - name: Pack Rust std packages
+        run: cargo run --release --locked -p orbita-build -- pack-all --ui-smoke
+      - name: Boot and drive each native window
+        run: |
+          set -e
+          OVMF_CODE=""
+          for f in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd; do
+            [ -f "$f" ] && OVMF_CODE="$f" && break
+          done
+          OVMF_VARS=""
+          for f in /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/ovmf/OVMF_VARS.fd; do
+            [ -f "$f" ] && OVMF_VARS="$f" && break
+          done
+          [ -n "$OVMF_CODE" ] || { echo "OVMF code firmware not found"; exit 1; }
+          OVMF_VARS="${OVMF_VARS:-$OVMF_CODE}"
+          if [ -c /dev/kvm ] && [ ! -w /dev/kvm ]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          QEMU=$(command -v qemu-system-x86_64)
+          for app in calculator about monitor files settings images; do
+            echo "::group::native UI: $app"
+            RUSTFLAGS="-D warnings" cargo kernel --features "desktop-${app}-smoke"
+            bash scripts/qemu-native-ui-smoke.sh "$app" \
+              target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+              target/orbita-ui-smoke-pkg.img "$QEMU" "$OVMF_CODE" "$OVMF_VARS" \
+              "target/native-ui-$app"
+            echo "::endgroup::"
+          done
+          RUSTFLAGS="-D warnings" cargo kernel --locked
+          for scenario in media-ui workspaces; do
+            bash scripts/qemu-native-ui-smoke.sh "$scenario" \
+              target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+              target/orbita-ui-smoke-pkg.img "$QEMU" "$OVMF_CODE" "$OVMF_VARS" \
+              "target/native-ui-$scenario"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-ui-proof
+          path: |
+            target/native-ui-*/serial.log
+            target/native-ui-*/*-result.json
+            target/native-ui-*/*.ppm
+
+  qemu-profiles:
+    name: QEMU server, phone and portable bundle
+    runs-on: ubuntu-24.04
+    needs: [kernel-build, apps-build]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-kernel-efi
+          path: kernel
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-pkg-image
+          path: packages
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi
+          components: rust-src
+      - name: Install QEMU and OVMF
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Build profiles and assemble the archive
+        env:
+          RUSTFLAGS: -D warnings
+        run: |
+          cargo kernel --locked --features phone --target-dir target/orbita-vm-phone
+          cargo kernel --locked --features server --target-dir target/orbita-vm-server
+          python3 scripts/package-uefi.py --out dist/Orbita-UEFI-x86_64.zip \
+            --desktop kernel/orbita-kernel.efi --packages packages/orbita-pkg.img \
+            --phone target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi \
+            --server target/orbita-vm-server/x86_64-orbita-uefi/release/orbita-kernel.efi
+      - name: Test the unpacked guest images
+        run: |
+          python3 -m zipfile -e dist/Orbita-UEFI-x86_64.zip target/bundle
+          python3 target/bundle/run.py desktop --resolution 1280x720 --smoke
+          python3 scripts/qemu-server.py --efi target/bundle/server/EFI/BOOT/BOOTX64.EFI \
+            --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd \
+            --out target/server-check
+          python3 scripts/qemu-phone.py --efi target/bundle/phone/EFI/BOOT/BOOTX64.EFI --out target/phone-check
+          python3 scripts/qemu-mobile.py --efi target/bundle/phone/EFI/BOOT/BOOTX64.EFI \
+            --pkg target/bundle/orbita-pkg.img --out target/mobile-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbita-uefi-x86_64
+          path: dist/Orbita-UEFI-x86_64.zip
+          compression-level: 0
 
   qemu-smoke:
     name: QEMU boot and desktop workflow
@@ -103,7 +364,7 @@ jobs:
           mkdir -p target/orbita-esp/EFI/BOOT target/qemu-firmware
           cp kernel/orbita-kernel.efi target/orbita-esp/EFI/BOOT/BOOTX64.EFI
           printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > target/orbita-esp/startup.nsh
-          truncate -s 16M target/orbita-disk.img
+          python3 -B scripts/orbita_disk.py target/orbita-disk.img 16
           # The pkg delivery image downloads into the repo root — move it to
           # the path the QEMU command expects.
           mv -v orbita-pkg.img target/orbita-pkg.img
@@ -121,6 +382,39 @@ jobs:
           if [ -n "$OVMF_VARS" ]; then cp "$OVMF_VARS" target/qemu-firmware/edk2-vars.fd; else cp "$OVMF_CODE" target/qemu-firmware/edk2-vars.fd; fi
           cp target/qemu-firmware/edk2-vars.fd target/qemu-firmware/gui-vars.fd
           ls -la target/qemu-firmware target/*.img
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-std-smoke-image
+          path: std-input
+      - name: Enable hardware virtualization for the std smoke
+        run: |
+          test -c /dev/kvm
+          if [ ! -w /dev/kvm ]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+      - name: Verify upstream Rust std and libraries in ring 3
+        run: |
+          bash scripts/qemu-upstream-std-smoke.sh kernel/orbita-kernel.efi \
+            std-input/orbita-std-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+            target/qemu-firmware/gui-vars.fd target/std-smoke-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-mixed-smoke-image
+          path: mixed-input
+      - name: Verify native C and C++ stream positioning in ring 3
+        run: |
+          ORBITA_FD_WITH_RUST=1 bash scripts/qemu-fd-smoke.sh kernel/orbita-kernel.efi \
+            mixed-input/orbita-mixed-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+            target/qemu-firmware/gui-vars.fd target/mixed-smoke-proof
+      - uses: actions/download-artifact@v4
+        with:
+          name: orbita-c-exit-image
+          path: exit-input
+      - name: Verify C and C++ normal exit and fast exit in two fresh guests
+        run: |
+          for attempt in first second; do
+            bash scripts/qemu-c-exit-smoke.sh kernel/orbita-kernel.efi \
+              exit-input/orbita-exit-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
+              target/qemu-firmware/gui-vars.fd "target/c-exit-proof-$attempt"
+          done
       - name: Boot and capture serial
         run: |
           timeout 90 qemu-system-x86_64 -machine q35 -m 512M -smp 4 \
@@ -132,7 +426,7 @@ jobs:
             -drive if=pflash,format=raw,readonly=on,file=target/qemu-firmware/edk2-x86_64-code.fd \
             -drive if=pflash,format=raw,file=target/qemu-firmware/edk2-vars.fd \
             -drive format=raw,file=fat:rw:target/orbita-esp \
-            -netdev user,id=orbitanet -device e1000,netdev=orbitanet \
+            -netdev user,id=orbitanet -device e1000,netdev=orbitanet -device virtio-rng-pci \
             -display none -serial file:smoke.log || true
           # QEMU must have produced a serial log — otherwise the boot never ran.
           [ -s smoke.log ] || { echo "smoke.log missing/empty — QEMU failed to boot"; cat smoke.log 2>/dev/null || true; exit 1; }
@@ -143,7 +437,7 @@ jobs:
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
-          check "pkg delivery staged 4"
+          check "pkg delivery staged 13"
           check "hello from a native rust app"
           check "read back: written by native app hello"
           check "== orbita sysinfo =="
@@ -151,9 +445,10 @@ jobs:
           check "autorun sysinfo exit=0"
           check "calculator smoke: 42 - 2 * 3 + 4 = 40; divide-by-zero handled"
           check "calculator editor smoke: append, backspace, submit and clear ok"
-          check "autorun calculator exit=0"
           check "paging: cr3 switched"
           check "paging: hi-half alias ok"
+          check "smp AP bring-up started_cpus=4 firmware_aps=3"
+          check "smp parallel self-test workers=3 completed=2 foreign_cpus=2 checksum_ok=true"
           check "gdt installed"
           check "ring3: user address space ready"
           check "ring3: roundtrip ok=true"
@@ -171,7 +466,25 @@ jobs:
           check "dhcp bound ok"
           check "autorun3 hello exit=0 ring3"
           check "autorun3 sysinfo exit=0 ring3"
+          check "language catalog SDK: de-DE UTF-8, missing key and malformed input verified"
           check "autorun3 calculator exit=0 ring3"
+          check "calculator decimal smoke: 0.3; 0.333333333333333333333333"
+          # Calculator may exit before SysInfo. Gate each marker on its own exit.
+          awk '
+            /ring3: fault-kill ok=true/ { ring3 = 1 }
+            ring3 && !sysinfo && /keyboard layout SDK: two independent maps and reserved key rejection verified/ { layouts++ }
+            ring3 && /autorun3 sysinfo exit=0 ring3/ { sysinfo = 1 }
+            ring3 && !exited && /calculator session smoke: exact decimal copy payload and history draft/ { count++ }
+            ring3 && !exited && /calculator controls smoke: registered actions and owned copy/ { controls++ }
+            ring3 && !exited && /calculator view smoke: reflow, verified hit and exact 0\.3/ { views++ }
+            ring3 && /autorun3 calculator exit=0 ring3/ { exited = 1 }
+            END {
+              if (!exited || !sysinfo || layouts != 1 || count != 1 || controls != 1 || views != 1) {
+                printf "unexpected ring-3 markers: sysinfo=%d layouts=%d calculator=%d session=%d controls=%d views=%d\n", sysinfo, layouts, exited, count, controls, views
+                exit 1
+              }
+            }
+          ' smoke.log
           check "serde postcard smoke: owned unicode round-trip and input validation passed"
           check "autorun3 serde-smoke exit=0 ring3"
           check "fault-kill ok=true"
@@ -179,31 +492,63 @@ jobs:
           if [ "$BOOTS" -ne 1 ]; then echo "BOOT CYCLES: $BOOTS (expected 1)"; exit 1; fi
           if grep -aq "panic" smoke.log; then echo "PANIC FOUND"; exit 1; fi
           echo "SMOKE PASSED"
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Verify cold boots and refuse unrecognized or damaged volumes
+        run: |
+          cargo build --release --locked -p orbita-vm
+          ORBITA_VM_BIN=target/release/orbita-vm python3 -B scripts/test_orbita_disk.py
+          python3 -B scripts/qemu-volume-guard.py --efi kernel/orbita-kernel.efi \
+            --code target/qemu-firmware/edk2-x86_64-code.fd \
+            --vars target/qemu-firmware/gui-vars.fd --out target/volume-guard
       - name: Check nested files, scripts, terminal history and calculator clipboard
         env:
           ORBITA_GUI_CALCULATOR: "1"
           ORBITA_GUI_TERMINAL: "1"
+          ORBITA_GUI_EDITOR: "1"
         run: |
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
           bash scripts/qemu-workspace.sh target/orbita-esp target/orbita-pkg.img \
             target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/gui-vars.fd \
             target/gui-workflow
+      - name: Verify isolated VM addresses and default DHCP behavior
+        run: |
+          cargo build --release --locked -p orbita-build --example vm_link_role_disk
+          python3 scripts/qemu-vm-static-link.py \
+            --qemu "$(command -v qemu-system-x86_64)" \
+            --efi target/orbita-esp/EFI/BOOT/BOOTX64.EFI \
+            --ovmf-code target/qemu-firmware/edk2-x86_64-code.fd \
+            --ovmf-vars target/qemu-firmware/gui-vars.fd \
+            --seed target/release/examples/vm_link_role_disk --out target/vm-static-link
+      - name: Verify desktop appearance in the SDK and after restart
+        run: |
+          bash scripts/qemu-appearance.sh kernel/orbita-kernel.efi target/orbita-pkg.img \
+            target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/gui-vars.fd \
+            target/appearance-proof
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-log
           path: |
             smoke.log
+            target/std-smoke-proof/serial.log
             target/gui-workflow/serial.log
             target/gui-workflow/workspace-editor.ppm
             target/gui-workflow/workspace-script.ppm
             target/gui-workflow/workspace-terminal-history.ppm
             target/gui-workflow/workspace-terminal-search.ppm
             target/gui-workflow/workspace-terminal-tab.ppm
+            target/gui-workflow/workspace-output-search.ppm
             target/gui-workflow/workspace-calculator.ppm
             target/gui-workflow/workspace-calculator-history.ppm
             target/gui-workflow/workspace-result.json
+            target/vm-static-link/*/serial.log
+            target/vm-static-link/*/link.pcap
+            target/appearance-proof/first.log
+            target/appearance-proof/second.log
+            target/appearance-proof/first/result.json
+            target/appearance-proof/first/appearance-settings-en.ppm
 
   live-usb:
     name: QEMU live USB (no internal writes)
@@ -211,8 +556,9 @@ jobs:
     needs: [apps-build]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: nightly-2026-12-03
           targets: x86_64-unknown-uefi
           components: rust-src
       - uses: actions/download-artifact@v4
@@ -225,17 +571,15 @@ jobs:
         run: |
           python3 -B -m unittest discover -s scripts -p 'test_make_live_usb.py'
           ORBITA_LIVE_PACKAGES="$PWD/live-input/orbita-pkg.img" cargo kernel --locked --features live-usb
-          mkdir live-output
-          python3 -B scripts/make-live-usb.py \
-            --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi \
-            --output live-output/Orbita-Live-x86_64.img | tee live-output/SHA256SUMS
+          python3 -B -c "import runpy, pathlib; runpy.run_path('scripts/build-live.py')['publish'](pathlib.Path('target/x86_64-orbita-uefi/release/orbita-kernel.efi'), pathlib.Path('live-output'))"
+          (cd live-output && sha256sum -c SHA256SUMS)
       - name: Install QEMU + OVMF
         timeout-minutes: 8
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends qemu-system-x86 ovmf
           qemu-system-x86_64 --version
-      - name: Boot as USB, run calculator and check internal disk hashes
+      - name: Boot as USB, check disk hashes and profile, hotplug HID devices
         run: |
           set -e
           for base in /usr/share/OVMF/OVMF /usr/share/edk2/ovmf/OVMF; do
@@ -244,6 +588,9 @@ jobs:
               vars="${base}_VARS${suffix}.fd"
               if [ -f "$code" ] && [ -f "$vars" ]; then
                 bash scripts/qemu-live-usb.sh live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/proof
+                python3 -B scripts/qemu-live-compiler.py live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/portable --persistent
+                timeout 300 python3 -B scripts/qemu-usb-hid.py live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/hid --same-poll
+                timeout 300 python3 -B scripts/qemu-usb-hid.py live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/hid-hub --hub --same-poll
                 exit
               fi
             done
@@ -256,6 +603,10 @@ jobs:
           path: |
             live-output/Orbita-Live-x86_64.img
             live-output/SHA256SUMS
+            live-output/BOOTX64.EFI
+            live-output/BOOTX64.sha256
+            live-output/Orbita-USB.ps1
+            live-output/live-usb.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -266,3 +617,9 @@ jobs:
             live-output/proof/gui/result.json
             live-output/proof/gui/live-calculator.ppm
             live-output/proof/gui/live-native-files.ppm
+            live-output/portable/serial.log
+            live-output/portable/restart/serial.log
+            live-output/portable/restart/compiler.ppm
+            live-output/hid/serial.log
+            live-output/hid/*.ppm
+            live-output/hid-hub/serial.log

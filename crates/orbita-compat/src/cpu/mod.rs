@@ -1,0 +1,433 @@
+//! Closed interpreter for integer console code. Decoding uses iced-x86
+//! without any assembler or encoder. Unsupported operations stop the task.
+mod arithmetic;
+mod registers;
+mod vector;
+
+use super::{
+    Cancellation, Error, Output, Platform, Result,
+    image::Plan,
+    memory::Memory,
+    platform::{Api, Console, Reply},
+};
+use Error::Instruction as Unsupported;
+use alloc::{string::String, vec::Vec};
+use iced_x86::{
+    Code, Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register,
+};
+use registers::{AX, BP, CX, DI, DX, Flags, Part, SI, SP, signed};
+
+struct Cpu {
+    regs: [u64; 16],
+    xmm: [[u8; 16]; 16],
+    ip: u64,
+    flags: Flags,
+    platform: Platform,
+    imports: Vec<(u64, Api)>,
+    mem: Memory,
+    console: Console,
+}
+
+impl Cpu {
+    fn new(plan: Plan<'_>, argv: &[String]) -> Result<Self> {
+        let mut mem = Memory::new(&plan)?;
+        let mut regs = [0u64; 16];
+        let mut console = Console::default();
+        match plan.platform {
+            Platform::Linux => regs[SP] = mem.linux(plan.entry, argv)?,
+            Platform::Windows => {
+                (regs[SP], console.narrow, console.unicode) = mem.windows(argv)?;
+                if plan.imports.iter().any(|(_, a)| matches!(a, Api::ArgvW)) {
+                    console.prepare_argv(argv);
+                }
+                if plan
+                    .imports
+                    .iter()
+                    .any(|(_, a)| matches!(a, Api::Runtime(_)))
+                {
+                    console.prepare_crt(&mut mem, argv)?;
+                }
+            }
+        }
+        Ok(Self {
+            regs,
+            xmm: [[0; 16]; 16],
+            ip: plan.entry,
+            platform: plan.platform,
+            imports: plan.imports,
+            flags: Flags::default(),
+            mem,
+            console,
+        })
+    }
+
+    fn addr(&self, i: &Instruction) -> Result<u64> {
+        if i.is_ip_rel_memory_operand() {
+            return Ok(i.ip_rel_memory_address());
+        }
+        let value = |reg: Register| -> Result<u64> {
+            if reg == Register::None {
+                return Ok(0);
+            }
+            let part = Part::get(reg)?;
+            if part.width != 8 {
+                return Err(Unsupported);
+            }
+            Ok(part.read(&self.regs))
+        };
+        let base = value(i.memory_base())?;
+        let index = value(i.memory_index())?.wrapping_mul(u64::from(i.memory_index_scale()));
+        Ok(base
+            .wrapping_add(index)
+            .wrapping_add(i.memory_displacement64()))
+    }
+
+    fn width(i: &Instruction, n: u32) -> Result<usize> {
+        if n >= i.op_count() {
+            return Err(Unsupported);
+        }
+        match i.op_kind(n) {
+            OpKind::Register => Ok(Part::get(i.op_register(n))?.width),
+            OpKind::Memory => match i.memory_size() {
+                MemorySize::UInt8 | MemorySize::Int8 => Ok(1),
+                MemorySize::UInt16 | MemorySize::Int16 => Ok(2),
+                MemorySize::UInt32 | MemorySize::Int32 => Ok(4),
+                MemorySize::UInt64 | MemorySize::Int64 | MemorySize::QwordOffset => Ok(8),
+                _ => Err(Unsupported),
+            },
+            OpKind::Immediate8to64
+            | OpKind::Immediate32to64
+            | OpKind::Immediate64
+            | OpKind::NearBranch64 => Ok(8),
+            _ => Err(Unsupported),
+        }
+    }
+
+    fn read(&self, i: &Instruction, n: u32) -> Result<u64> {
+        if n >= i.op_count() {
+            return Err(Unsupported);
+        }
+        match i.op_kind(n) {
+            OpKind::Register => Ok(Part::get(i.op_register(n))?.read(&self.regs)),
+            OpKind::Memory => self.mem.number(self.addr(i)?, Self::width(i, n)?),
+            OpKind::NearBranch64 => Ok(i.near_branch_target()),
+            _ => i.try_immediate(n).map_err(|_| Unsupported),
+        }
+    }
+    fn write(&mut self, i: &Instruction, value: u64) -> Result<()> {
+        match i.op0_kind() {
+            OpKind::Register => {
+                Part::get(i.op0_register())?.write(&mut self.regs, value);
+                Ok(())
+            }
+            OpKind::Memory => self.mem.store(self.addr(i)?, Self::width(i, 0)?, value),
+            _ => Err(Unsupported),
+        }
+    }
+    fn push(&mut self, value: u64) -> Result<()> {
+        self.mem.push(&mut self.regs[SP], value)
+    }
+    fn pop(&mut self) -> Result<u64> {
+        self.mem.pop(&mut self.regs[SP])
+    }
+
+    fn transfer(&mut self, i: &Instruction, is_call: bool) -> Result<Option<u32>> {
+        if Self::width(i, 0)? != 8 {
+            return Err(Unsupported);
+        }
+        let to = self.read(i, 0)?;
+        // A register or IAT slot contains an opaque per-image index.
+        // An unknown token is never dispatched to a native function.
+        if self.platform == Platform::Windows {
+            if let Some(&(_, api)) =
+                super::memory::import_index(to).and_then(|index| self.imports.get(index))
+            {
+                if is_call {
+                    self.push(self.ip)?
+                }
+                let args = [self.regs[CX], self.regs[DX], self.regs[8], self.regs[9]];
+                return match self
+                    .console
+                    .windows(&mut self.mem, api, args, self.regs[SP])?
+                {
+                    Reply::Exit(code) => Ok(Some(code)),
+                    Reply::Value(v) => {
+                        self.regs[AX] = v;
+                        self.ip = self.pop()?;
+                        Ok(None)
+                    }
+                };
+            }
+        }
+        if is_call {
+            self.push(self.ip)?
+        }
+        self.ip = to;
+        Ok(None)
+    }
+
+    // REP work consumes another execution step every 32 bytes. String
+    // operations only advance forward, and never use native addresses.
+    fn bytes(&mut self, i: &Instruction) -> Result<()> {
+        if i.op0_kind() != OpKind::MemoryESRDI {
+            return Err(Unsupported);
+        }
+        let (copy, width) = match i.code() {
+            Code::Movsb_m8_m8 => (true, 1),
+            Code::Movsw_m16_m16 => (true, 2),
+            Code::Movsd_m32_m32 => (true, 4),
+            Code::Movsq_m64_m64 => (true, 8),
+            Code::Stosb_m8_AL => (false, 1),
+            Code::Stosw_m16_AX => (false, 2),
+            Code::Stosd_m32_EAX => (false, 4),
+            Code::Stosq_m64_RAX => (false, 8),
+            _ => return Err(Unsupported),
+        };
+        if copy && i.op1_kind() != OpKind::MemorySegRSI {
+            return Err(Unsupported);
+        }
+        let repeat = i.has_rep_prefix();
+        let count = if repeat {
+            self.regs[CX].min(32 / width as u64)
+        } else {
+            1
+        };
+        for _ in 0..count {
+            let next = if copy {
+                let v = self.mem.number(self.regs[SI], width)?;
+                self.regs[SI] = self.regs[SI].wrapping_add(width as u64);
+                v
+            } else {
+                self.regs[AX]
+            };
+            self.mem.store(self.regs[DI], width, next)?;
+            self.regs[DI] = self.regs[DI].wrapping_add(width as u64);
+        }
+        if repeat {
+            self.regs[CX] -= count;
+            if self.regs[CX] != 0 {
+                self.ip = i.ip()
+            }
+        }
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result<Option<u32>> {
+        let i = {
+            let data = self.mem.fetch(self.ip)?;
+            let mut decoder = Decoder::try_with_ip(64, data, self.ip, DecoderOptions::NONE)
+                .map_err(|_| Unsupported)?;
+            decoder.decode()
+        };
+        let code = i.code() as u16;
+        self.instruction(i).map_err(|err| match err {
+            Unsupported => Error::InstructionCode(code),
+            Error::Service if self.platform == Platform::Linux => {
+                u16::try_from(self.regs[AX]).map_or(err, Error::LinuxService)
+            }
+            _ => err,
+        })
+    }
+
+    fn instruction(&mut self, i: Instruction) -> Result<Option<u32>> {
+        use Mnemonic::*;
+        self.ip = i.next_ip();
+        let op = i.mnemonic();
+        if matches!(op, Nop | Endbr64) {
+            return Ok(None);
+        }
+        if i.is_invalid() || i.has_segment_prefix() || i.has_lock_prefix() || i.has_repne_prefix() {
+            return Err(Unsupported);
+        }
+        if matches!(
+            i.code(),
+            Code::Movsb_m8_m8
+                | Code::Stosb_m8_AL
+                | Code::Movsw_m16_m16
+                | Code::Stosw_m16_AX
+                | Code::Movsd_m32_m32
+                | Code::Stosd_m32_EAX
+                | Code::Movsq_m64_m64
+                | Code::Stosq_m64_RAX
+        ) {
+            self.bytes(&i)?;
+            return Ok(None);
+        }
+        if i.has_rep_prefix() {
+            return Err(Unsupported);
+        }
+        match op {
+            Cld => {}
+            Movaps | Movups | Xorps => self.vector(&i)?,
+            Cdqe => self.regs[AX] = signed(self.regs[AX], 4),
+            Cdq => self.regs[DX] = u64::from(((self.regs[AX] as i32) >> 31) as u32),
+            Cqo => self.regs[DX] = ((self.regs[AX] as i64) >> 63) as u64,
+            Mul | Imul => self.product(&i)?,
+            Div | Idiv => self.quotient(&i)?,
+            Xchg if i.op0_kind() == OpKind::Register && i.op1_kind() == OpKind::Register => {
+                let left = Part::get(i.op0_register())?;
+                let right = Part::get(i.op1_register())?;
+                let a = left.read(&self.regs);
+                let b = right.read(&self.regs);
+                left.write(&mut self.regs, b);
+                right.write(&mut self.regs, a);
+            }
+            Bt if i.op0_kind() == OpKind::Register => {
+                let index = self.read(&i, 1)? % (Self::width(&i, 0)? as u64 * 8);
+                self.flags.bit_test(self.read(&i, 0)?, index);
+            }
+            Bsr => {
+                let v = self.read(&i, 1)?;
+                if let Some(index) = self.flags.scan_reverse(v) {
+                    self.write(&i, index)?
+                }
+            }
+            Mov | Movzx => self.write(&i, self.read(&i, 1)?)?,
+            Movsx | Movsxd => self.write(&i, signed(self.read(&i, 1)?, Self::width(&i, 1)?))?,
+            Lea => self.write(&i, self.addr(&i)?)?,
+            Add | Sub | Sbb | Xor | Or | And | Test | Cmp | Inc | Dec | Neg => {
+                let width = Self::width(&i, 0)?;
+                let left = self.read(&i, 0)?;
+                let (a, b) = match op {
+                    Inc | Dec => (left, 1),
+                    Neg => (0, left),
+                    _ => (left, self.read(&i, 1)?),
+                };
+                let out = self.flags.calculate(op, a, b, width)?;
+                if !matches!(op, Test | Cmp) {
+                    self.write(&i, out)?
+                }
+            }
+            Shl | Shr | Sar => {
+                let width = Self::width(&i, 0)?;
+                let value = self.read(&i, 0)?;
+                let shift = self.read(&i, 1)?;
+                let out = self.flags.shift(op, value, shift, width)?;
+                self.write(&i, out)?;
+            }
+            Not => self.write(&i, !self.read(&i, 0)?)?,
+            Push if Self::width(&i, 0)? == 8 => self.push(self.read(&i, 0)?)?,
+            Pop if Self::width(&i, 0)? == 8 => {
+                let v = self.pop()?;
+                self.write(&i, v)?
+            }
+            Leave if i.code() == Code::Leaveq => {
+                self.regs[SP] = self.regs[BP];
+                self.regs[BP] = self.pop()?;
+            }
+            Ret if i.code() == Code::Retnq => self.ip = self.pop()?,
+            Call | Jmp => return self.transfer(&i, op == Call),
+            Jrcxz => {
+                if self.regs[CX] == 0 {
+                    self.ip = i.near_branch_target()
+                }
+            }
+            Ja | Jae | Jb | Jbe | Je | Jne | Jl | Jle | Jg | Jge | Jo | Jno | Js | Jns | Jp
+            | Jnp => {
+                if self.flags.condition(op)? {
+                    self.ip = i.near_branch_target()
+                }
+            }
+            Cmova | Cmovae | Cmovb | Cmovbe | Cmove | Cmovne | Cmovl | Cmovle | Cmovg | Cmovge
+            | Cmovo | Cmovno | Cmovs | Cmovns | Cmovp | Cmovnp => {
+                let v = self.read(&i, 1)?;
+                if self.flags.condition(op)? {
+                    self.write(&i, v)?
+                } else if Self::width(&i, 0)? == 4 {
+                    // Even a false CMOVcc clears the upper 32 bits.
+                    self.write(&i, self.read(&i, 0)?)?
+                }
+            }
+            Seta | Setae | Setb | Setbe | Sete | Setne | Setl | Setle | Setg | Setge | Seto
+            | Setno | Sets | Setns | Setp | Setnp => {
+                self.write(&i, u64::from(self.flags.condition(op)?))?
+            }
+            Syscall if self.platform == Platform::Linux => {
+                let reply = self.console.linux(
+                    &mut self.mem,
+                    self.regs[AX],
+                    [
+                        self.regs[DI],
+                        self.regs[SI],
+                        self.regs[DX],
+                        self.regs[10],
+                        self.regs[8],
+                        self.regs[9],
+                    ],
+                )?;
+                match reply {
+                    Reply::Exit(code) => return Ok(Some(code)),
+                    Reply::Value(v) => {
+                        self.regs[AX] = v;
+                        self.regs[CX] = self.ip;
+                        self.regs[11] = 0;
+                    }
+                }
+            }
+            _ => return Err(Unsupported),
+        }
+        Ok(None)
+    }
+}
+
+pub(super) fn run(
+    plan: Plan<'_>,
+    argv: &[String],
+    stdin: Option<alloc::sync::Arc<Vec<u8>>>,
+    signal: &Cancellation,
+    budget: u32,
+) -> Result<Output> {
+    let mut cpu = Cpu::new(plan, argv)?;
+    cpu.console.stdin = stdin;
+    for step in 0..budget {
+        if step & 63 == 0 {
+            signal.check()?
+        }
+        if let Some(code) = cpu.step()? {
+            signal.check()?;
+            return cpu.console.finish(code, step + 1);
+        }
+    }
+    Err(Error::Budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repeated_stores_and_copies_are_sliced_and_target_only_private_memory() {
+        let bytes = include_bytes!("../../tests/examples/hello.elf");
+        let mut cpu = Cpu::new(Plan::read(bytes).unwrap(), &[]).unwrap();
+        let base = cpu.mem.allocate(1024).unwrap();
+        let mut ins = Instruction::default();
+        ins.set_code(Code::Stosb_m8_AL);
+        ins.set_op0_kind(OpKind::MemoryESRDI);
+        ins.set_has_rep_prefix(true);
+        cpu.regs[AX] = b'A' as u64;
+        cpu.regs[DI] = base;
+        cpu.regs[CX] = 37;
+        cpu.bytes(&ins).unwrap();
+        assert_eq!(cpu.regs[CX], 5);
+        assert_eq!(cpu.mem.read(base, 32).unwrap(), &[b'A'; 32]);
+        assert_eq!(cpu.mem.number(base + 32, 1).unwrap(), 0);
+        cpu.bytes(&ins).unwrap();
+        assert_eq!(cpu.regs[CX], 0);
+        ins.set_code(Code::Movsb_m8_m8);
+        ins.set_op1_kind(OpKind::MemorySegRSI);
+        cpu.regs[SI] = base;
+        cpu.regs[CX] = 4;
+        cpu.bytes(&ins).unwrap();
+        assert_eq!(cpu.mem.read(base + 37, 4).unwrap(), b"AAAA");
+        cpu.regs[CX] = 1;
+        ins.set_code(Code::Stosd_m32_EAX);
+        cpu.regs[AX] = 0x1_2a2b_2c2d;
+        cpu.regs[CX] = 9;
+        cpu.regs[DI] = base + 80;
+        cpu.bytes(&ins).unwrap();
+        assert_eq!(cpu.regs[CX], 1);
+        assert_eq!(cpu.regs[DI], base + 112);
+        assert_eq!(cpu.mem.number(base + 108, 4).unwrap(), 0x2a2b2c2d);
+        cpu.regs[DI] = u64::MAX;
+        assert_eq!(cpu.bytes(&ins), Err(Error::Address));
+    }
+}

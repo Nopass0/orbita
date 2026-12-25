@@ -1,0 +1,65 @@
+#ifndef ORBITA_CXX_SSTREAM
+#define ORBITA_CXX_SSTREAM
+
+#include <istream>
+#include <ostream>
+#include <string>
+
+namespace std {
+
+class ostringstream : public ostream {
+public:
+    ostringstream() : buffer_() {}
+    explicit ostringstream(const string &initial) : buffer_(initial) {}
+    string str() const { return buffer_; }
+    void str(const string &value) { buffer_ = value; }
+    void clear() { buffer_.clear(); }
+
+protected:
+    void emit(const char *data, size_t length) override { buffer_.append(data, length); }
+
+private:
+    string buffer_;
+};
+
+class istringstream : public istream {
+public:
+    istringstream() : buffer_(), position_(0) {}
+    explicit istringstream(const string &initial) : buffer_(initial), position_(0) {}
+    string str() const { return buffer_; }
+    void str(const string &value) { buffer_ = value; position_ = 0; }
+
+protected:
+    int underflow() override {
+        if (position_ >= buffer_.size()) return -1;
+        return static_cast<unsigned char>(buffer_[position_++]);
+    }
+
+private:
+    string buffer_;
+    size_t position_;
+};
+
+class stringstream : public ostream, public istream {
+public:
+    stringstream() : buffer_(), position_(0) {}
+    explicit stringstream(const string &initial) : buffer_(initial), position_(0) {}
+    string str() const { return buffer_; }
+    void str(const string &value) { buffer_ = value; position_ = 0; }
+    void clear() { buffer_.clear(); position_ = 0; }
+
+protected:
+    void emit(const char *data, size_t length) override { buffer_.append(data, length); }
+    int underflow() override {
+        if (position_ >= buffer_.size()) return -1;
+        return static_cast<unsigned char>(buffer_[position_++]);
+    }
+
+private:
+    string buffer_;
+    size_t position_;
+};
+
+} // namespace std
+
+#endif

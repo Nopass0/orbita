@@ -8,8 +8,36 @@ use std::process::Command;
 /// Package-name bound shared by the artifact filename and manifest.
 const MAX_NAME_BYTES: usize = 32;
 
+/// Target the guest baseline, regardless of the host compiler's defaults.
+/// Some Linux toolchains default to x86-64-v3; the current QEMU profile
+/// and Orbita's syscall context do not support AVX.
+const X86_64_BASELINE: [&str; 5] = ["-m64", "-march=x86-64", "-mtune=generic", "-mno-avx", "-mno-red-zone"];
+
 /// Shared sources linked by both freestanding frontends.
-const SDK_UNITS: [&str; 3] = ["runtime", "string", "ctype"];
+const SDK_UNITS: &str = include_str!("../../../sdk/c/sources.txt");
+
+/// Add C-family process termination without changing the Rust std CRT inputs.
+fn c_units() -> impl Iterator<Item = &'static str> {
+    SDK_UNITS.lines().chain(["exit_handlers.c"])
+}
+
+/// Produces separate page-aligned RX and RW load segments for C/C++.
+/// The C error slot needs writable BSS. Keep the shared Rust script unchanged;
+/// this describes ELF permissions only, not kernel mapping enforcement.
+fn linker_script() -> String {
+    // The in-guest driver links against this exact script as well.
+    include_str!("../../../sdk/c/app.ld").to_owned()
+}
+
+/// Remove Windows' verbatim prefix so C/C++ drivers and their `#include`
+/// resolution see ordinary absolute paths.
+fn plain_absolute(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => PathBuf::from(rest),
+        None => path,
+    }
+}
 
 /// Returns whether `name` is a bounded ASCII package identifier. The
 /// first character must be lowercase; later characters may also be digits,
@@ -37,19 +65,19 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
             "expected a regular .c source file",
         ));
     }
-    let source = source.canonicalize()?;
+    let source = plain_absolute(source.canonicalize()?);
     let sdk = root.join("sdk/c");
     let out_dir = root.join("target/orbita-build/c");
     fs::create_dir_all(&out_dir)?;
     let output = out_dir.join(format!("{name}.elf"));
     let link = out_dir.join("app.ld");
-    fs::write(&link, super::linker_script())?;
+    fs::write(&link, linker_script())?;
 
     let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+        .args(X86_64_BASELINE)
         .args([
-            "-m64",
-            "-mno-red-zone",
             "-std=c11",
+            "-DORBITA_C_START_ATEXIT",
             "-O2",
             "-ffreestanding",
             "-fno-stack-protector",
@@ -70,7 +98,7 @@ pub(super) fn build(root: &Path, name: &str, source: &Path) -> io::Result<PathBu
         .arg("-T")
         .arg("-Xlinker")
         .arg(&link)
-        .args(SDK_UNITS.map(|unit| sdk.join(format!("{unit}.c"))))
+        .args(c_units().map(|unit| sdk.join(unit)))
         .arg(source)
         .arg("-o")
         .arg(&output)
@@ -95,32 +123,53 @@ pub(super) fn build_cpp(root: &Path, name: &str, source: &Path) -> io::Result<Pa
     if !valid_name(name) || !matches!(ext, Some("cc" | "cpp" | "cxx")) || !source.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid C++ package name or source"));
     }
-    let source = source.canonicalize()?;
+    let source = plain_absolute(source.canonicalize()?);
     let sdk = root.join("sdk/c");
+    let cxx = root.join("sdk/cxx/include");
     let out_dir = root.join("target/orbita-build/cpp");
     fs::create_dir_all(&out_dir)?;
     let output = out_dir.join(format!("{name}.elf"));
     let link = out_dir.join(format!("{name}.ld"));
-    fs::write(&link, super::linker_script())?;
+    fs::write(&link, linker_script())?;
     let common = [
-        "-m64", "-mno-red-zone", "-O2", "-ffreestanding", "-fno-stack-protector",
+        "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-asynchronous-unwind-tables", "-fno-pic", "-fno-pie", "-Wall", "-Wextra", "-Werror",
     ];
-    let mut objects = Vec::with_capacity(SDK_UNITS.len());
-    for unit in SDK_UNITS {
+    let mut objects = Vec::new();
+    let runtime = root.join("sdk/cxx/src/new.cc");
+    if runtime.is_file() {
+        let object = out_dir.join(format!("{name}-new.o"));
+        let status = Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
+            .args(X86_64_BASELINE).args(common).args([
+                "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
+                "-fno-threadsafe-statics", "-c", "-I",
+            ])
+            .arg(&cxx)
+            .arg("-I").arg(sdk.join("include"))
+            .arg(&runtime).arg("-o").arg(&object).status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!("C++ runtime compilation failed: {status}")));
+        }
+        objects.push(object);
+    }
+    for unit in c_units() {
         let object = out_dir.join(format!("{name}-{unit}.o"));
         let status = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
-            .args(common).args(["-std=c11", "-c", "-I"]).arg(sdk.join("include"))
-            .arg(sdk.join(format!("{unit}.c"))).arg("-o").arg(&object).status()?;
+            .args(X86_64_BASELINE).args(common).args(["-std=c11", "-DORBITA_C_START_ATEXIT", "-c", "-I"]).arg(sdk.join("include"))
+            .arg(sdk.join(unit)).arg("-o").arg(&object).status()?;
         if !status.success() {
-            return Err(io::Error::other(format!("C SDK {unit}.c compilation failed: {status}")));
+            return Err(io::Error::other(format!("C SDK {unit} compilation failed: {status}")));
         }
         objects.push(object);
     }
     let status = Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
+        .args(X86_64_BASELINE)
         .args(common)
         .args(["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-use-cxa-atexit",
-            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none", "-I"])
+            "-fno-threadsafe-statics", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
+            "-I"])
+        .arg(&cxx)
+        .arg("-I")
         .arg(sdk.join("include"))
         .args(["-Xlinker", "-T", "-Xlinker"]).arg(&link)
         .args(objects).arg(source).arg("-o").arg(&output).status()?;
@@ -151,5 +200,15 @@ mod tests {
             assert!(!valid_name(name), "{name:?}");
         }
         assert!(!valid_name(&"x".repeat(33)));
+    }
+
+    #[test]
+    fn verbatim_windows_prefix_is_removed_for_c_drivers() {
+        assert_eq!(
+            plain_absolute(PathBuf::from(r"\\?\C:\work\hello.c")),
+            PathBuf::from(r"C:\work\hello.c")
+        );
+        assert_eq!(plain_absolute(PathBuf::from(r"C:\work\hello.c")), PathBuf::from(r"C:\work\hello.c"));
+        assert_eq!(plain_absolute(PathBuf::from("/work/hello.c")), PathBuf::from("/work/hello.c"));
     }
 }

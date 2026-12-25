@@ -1,0 +1,383 @@
+#!/usr/bin/env python3
+"""Play a real film using unmodified Plyr over the browser's HTML media API.
+
+On the phone, use a 480x1040 scanout. Unmute in portrait, tilt the handset,
+seek and play with the rotated controls, then restore the upright display.
+All HTTP and PCM remain on the private test machine.
+"""
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+import runpy
+import socket
+import tempfile
+import threading
+import time
+
+from PIL import Image, ImageChops
+
+from gui_fixture import actions, arguments, gui, run, touch
+
+web = runpy.run_path(str(Path(__file__).with_name("qemu-web.py")))
+video = runpy.run_path(str(Path(__file__).with_name("qemu-hls.py")))
+hub = runpy.run_path(str(Path(__file__).with_name("qemu-sensors.py")))
+
+
+class PlayerSite(web["Site"]):
+    def interval(self):
+        # A single movie object, loaded in two requests by the page.
+        # The first request must complete without revealing the last group.
+        mime, data = self.server.sources[self.path]
+        edge = len(data) - (web["FIXTURES"] / "hls" / "part1.m4s").stat().st_size
+        index = self.server.seen.count(self.path)
+        allowed = [f"bytes=0-{edge - 1}", f"bytes={edge}-"]
+        if (index > 1 or self.headers.get_all("Range") != [allowed[index]]
+                or self.headers.get("Accept-Encoding") != "identity"
+                or any(name in self.headers for name in ("Cookie", "Authorization", "Referer"))
+                or (index and not self.server.release.is_set())):
+            return self.send_error(400)
+        start, stop = (0, edge) if index == 0 else (edge, len(data))
+        self.server.seen.append(self.path)
+        self.send_response(206)
+        self.send_header("Content-Type", mime)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Range", f"bytes {start}-{stop - 1}/{len(data)}")
+        self.send_header("Content-Length", str(stop - start))
+        self.end_headers()
+        self.wfile.write(data[start:stop])
+        print(f"sent verified interval {allowed[index]}", flush=True)
+
+    def do_GET(self):
+        if self.server.mse == "ranged" and self.path == "/reel.mp4":
+            return self.interval()
+        if not self.server.mse or self.path != "/studio-buffering":
+            super().do_GET()
+            return
+        # The script reports its first playable interval, then waits for
+        # this response before requesting the second group. Keep the
+        # socket live, even while a busy guest presents its first frame.
+        self.server.seen.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", "256")
+        self.end_headers()
+        deadline = time.monotonic() + 100
+        remaining = 256
+        while not self.server.release.wait(0.5):
+            if time.monotonic() >= deadline or remaining <= 1:
+                self.server.expired.set()
+                break
+            self.wfile.write(b".")
+            remaining -= 1
+        self.wfile.write(b"." * remaining)
+
+
+def sources(mse=None, pip=False, frames=False, preserve_pitch=True):
+    fixtures = web["TEST_SITE"]
+    paths = {
+        "/": ("text/html; charset=utf-8", fixtures / "player.html"),
+        "/player.css": ("text/css", fixtures / "player.css"),
+        "/plyr.min.js": ("text/javascript", fixtures / "vendor/plyr-3.8.3/plyr.min.js"),
+        "/player.js": ("text/javascript", fixtures / "player.js"),
+        "/chart.mp4": ("video/mp4", web["FIXTURES"] / "chart.mp4"),
+    }
+    if mse:
+        del paths["/chart.mp4"]
+        paths["/"] = ("text/html; charset=utf-8", fixtures / "segments.html")
+        paths["/segments.js"] = ("text/javascript", fixtures / "segments.js")
+        if mse in ("webm", "webm-paired"):
+            files = []
+        elif mse == "paired":
+            files = ["dash/init-0.m4s", "dash/init-1.m4s", "dash/part-0-1.m4s",
+                     "dash/part-1-1.m4s", "dash/part-1-2.m4s", "dash/part-0-2.m4s",
+                     "dash/part-1-3.m4s"]
+        else:
+            files = ["hls/init.mp4", "hls/part0.m4s", "hls/part1.m4s"]
+        for path in files:
+            mime = "audio/iso.segment" if "-1-" in path or "init-1." in path else "video/iso.segment"
+            paths["/" + path] = (mime, web["FIXTURES"] / path)
+    data = {url: (mime, source.read_bytes()) for url, (mime, source) in paths.items()}
+    if mse:
+        mime, html = data["/"]
+        if mse == "webm-paired":
+            video["movie_site"]("vp9", "webm")
+            for kind, codec, edge in (("video", "vp9", 4915), ("audio", "opus", 6610)):
+                clip = (web["FIXTURES"] / "webm" / f"paired-{codec}.webm").read_bytes()
+                if not clip.startswith(bytes.fromhex("1f43b675"), edge):
+                    raise RuntimeError("Expected a second WebM Cluster at the known offset")
+                data[f"/webm/{kind}-1"] = (kind + "/webm", clip[:edge])
+                data[f"/webm/{kind}-2"] = (kind + "/webm", clip[edge:])
+        elif mse == "webm":
+            # Use independently decoded VP9 references from the entire
+            # recording while the guest receives one Cluster at a time.
+            clip = video["movie_site"]("vp9", "webm")["/v/chart-vp9.webm"][1]
+            cluster = bytes.fromhex("1f43b675")
+            first, second = 598, 11138
+            if not all(clip.startswith(cluster, i) for i in (first, second)):
+                raise RuntimeError("WebM test recording no longer has the expected Clusters")
+            data["/webm/init"] = ("video/webm", clip[:first])
+            data["/webm/cluster-1"] = ("video/webm", clip[first:second])
+            data["/webm/cluster-2"] = ("video/webm", clip[second:])
+        elif mse == "ranged":
+            # MP4 explicitly allows a free box between initialization and
+            # media. It spans the first 32 KiB pull boundary.
+            pad = (40960).to_bytes(4, "big") + b"free" + bytes(40960 - 8)
+            prefix = data.pop("/hls/init.mp4")[1] + pad + data.pop("/hls/part0.m4s")[1]
+            film = prefix + data.pop("/hls/part1.m4s")[1]
+            data["/reel.mp4"] = ("video/mp4", film)
+            attrs = f'data-edge="{len(prefix)}" data-total="{len(film)}"'.encode()
+            html = html.replace(b'data-tracks=', attrs + b' data-tracks=')
+        data["/"] = (mime, html.replace(b"muxed", mse.encode()))
+        data["/studio-buffering"] = ("text/plain", b"." * 256)
+    # Each optional integration runs in its own deferred classic script
+    # against the same player. No extra MP4 load or synthetic activation.
+    if frames and not preserve_pitch:
+        mime, html = data["/"]
+        data["/"] = (mime, html.replace(b"<video ", b"<video data-resample ", 1))
+    probes = [(pip, "picture.js", ("floating", "inline")),
+              (frames, "frames.js", ("frame", "rate"))]
+    for enabled, name, states in probes:
+        if not enabled:
+            continue
+        mime, html = data["/"]
+        probe = f'  <script src="/{name}" defer></script>\n</head>'.encode()
+        data["/"] = (mime, html.replace(b"</head>", probe, 1))
+        data["/" + name] = ("text/javascript", (fixtures / name).read_bytes())
+        for state in states:
+            data["/studio-" + state] = ("text/plain", b"ack")
+    for step in ("ready", "sound", "seek", "playing", "ended"):
+        data["/studio-" + step] = ("text/plain", b"ack")
+    return data
+
+
+def locate(frame):
+    """Find the solid surround on Plyr's own generated video wrapper."""
+    diff = ImageChops.difference(frame, Image.new("RGB", frame.size, (21, 70, 96)))
+    r, g, b = diff.split()
+    mask = ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v <= 3 else 0)
+    # A stray similarly shaded pixel in wallpaper or controls cannot set an
+    # edge. Each edge of the frame has a sizeable flat section.
+    cols = mask.resize((frame.width, 1), Image.Resampling.BOX)
+    rows = mask.resize((1, frame.height), Image.Resampling.BOX)
+    x = [i for i, v in enumerate(cols.tobytes()) if v * frame.height > 45 * 255]
+    y = [i for i, v in enumerate(rows.tobytes()) if v * frame.width > 80 * 255]
+    if len(x) < 6 or len(y) < 6:
+        raise RuntimeError("Plyr video wrapper was not painted")
+    left, right, top, bottom = min(x), max(x)+1, min(y), max(y)+1
+    # Exclude the 6 CSS px frame at either end and center the 3:2 video.
+    scale = (bottom-top-12) / 224
+    if not .6 < scale < 1.2 or not 285 < right-left < 550:
+        raise RuntimeError(f"invalid frame bounds {left, top, right, bottom}")
+    return ((left+right)/2 - 176*scale, top+6 - 8*scale, scale)
+
+
+def check_overlay(before, after):
+    """The FFmpeg chart should leave its original viewport and remain visible."""
+    x, y, scale = locate(before)
+    box = tuple(map(round, (x-8, y-8, x+352*scale+8, y+232*scale+8)))
+    difference = ImageChops.difference(before, after).convert("L")
+    if difference.crop(box).point(lambda n: 255 if n >= 35 else 0).histogram()[255] < 2500:
+        raise RuntimeError("the inline video still occupies its placeholder")
+    difference.paste(0, box)
+    low = difference.point(lambda n: 255 if n >= 20 else 0)
+    r, g, b = after.split()
+    bright = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    dark = ImageChops.darker(ImageChops.darker(r, g), b)
+    color = ImageChops.subtract(bright, dark).point(lambda v: 255 if v >= 120 else 0)
+    count = ImageChops.darker(low, color).histogram()[255]
+    if count < 1700:
+        raise RuntimeError(f"missing floating test chart ({count} new colored pixels)")
+    print(f"verified floating chart outside original bounds ({count} colored pixels)", flush=True)
+
+
+def exercise(qmp, out, root, reader, server, mobile):
+    key, command, desktop, persisted = actions(qmp, out, root, reader, "player")
+    serial = root / "serial.log"
+    if mobile:
+        phone = hub["Phone"](qmp, out, root)
+        hub["marker"](phone, "sensor samples available=true")
+        phone.frame("home")
+        # Launch the web browser directly, without enabling developer mode.
+        phone.tap(78, 360)
+        phone.settle(2)
+        phone.frame("browser")
+    else:
+        gui["wait_ready"](serial, "software", 100)
+        gui["wait_for_gui_cycles"](serial, 1)
+        key("ctrl", "alt", "t")
+        gui["wait_for_gui_cycles"](serial, 2)
+        command("open browser")
+        desktop("home")
+    wide = False
+
+    def shot(name):
+        if not mobile:
+            w, h, data = desktop(name)
+            return Image.frombytes("RGB", (w, h), data)
+        phone.settle(2)
+        frame = Image.frombytes("RGB", (480, 1040), phone.frame("player-" + name))
+        if wide:
+            frame = frame.transpose(Image.Transpose.ROTATE_90)
+            frame.save(out / f"player-{name}-logical.ppm")
+        return frame
+
+    def press(frame, rgb):
+        x, y = web["button_center"]((frame.width, frame.height, frame.tobytes()), rgb)
+        if mobile:
+            phone.tap(479-y, x) if wide else phone.tap(x, y)
+        else:
+            touch(qmp, x, y)
+
+    def wait(step):
+        web["wait_for"](server, "/studio-" + step, serial, timeout=220)
+
+    base = f"http://10.0.2.2:{server.server_port}"
+    key("ctrl", "l")
+    gui["wait_for_gui_cycles"](serial, 1)
+    command(base + "/")
+    if server.mse:
+        wait("buffering")
+        try:
+            limit = time.monotonic() + 65
+            while time.monotonic() < limit:
+                pending = shot("buffering")
+                try:
+                    video["verify_frame"](pending, locate(pending), 0)
+                except RuntimeError:
+                    continue
+                tail = {"paired": "/dash/part-0-2.m4s", "webm": "/webm/cluster-2"}.get(
+                    server.mse, "/hls/part1.m4s"
+                )
+                if server.mse == "ranged" and server.seen.count("/reel.mp4") != 1:
+                    raise RuntimeError("expected one verified interval before presenting the film")
+                if server.mse == "webm-paired" and any(
+                    path in server.seen for path in ["/webm/audio-2", "/webm/video-2"]
+                ):
+                    raise RuntimeError("Requested a second Cluster before presenting the first frame")
+                if server.expired.is_set() or tail in server.seen:
+                    raise RuntimeError("second media group requested before frame zero")
+                print(f"verified {server.mse} MediaSource first frame before final requests", flush=True)
+                break
+            else:
+                raise TimeoutError("MediaSource did not display its first decoded frames")
+        finally:
+            server.release.set()
+    wait("ready")
+    first = shot("ready")
+    video["verify_frame"](first, locate(first), 0)
+    if server.pip:
+        press(first, (52, 89, 140))
+        wait("floating")
+        # shot() already waits for two completed GUI samples after the
+        # enterpictureinpicture event. Verify the pixels at that point.
+        overlay = shot("floating")
+        check_overlay(first, overlay)
+        key("esc")
+        wait("inline")
+        first = shot("restored-inline")
+        video["verify_frame"](first, locate(first), 0)
+    press(first, (101, 73, 149))
+    wait("sound")
+    if mobile:
+        hub["tilt"](phone, "right", 90)
+        wide = True
+    active = shot("sound")
+    video["verify_frame"](active, locate(active), 0)
+    press(active, (52, 89, 140))
+    wait("seek")
+    if server.frames:
+        wait("rate")
+        wait("frame")
+        print("verified 1.25x ratechange, submitted frame at 1.0s and zero drops across seek", flush=True)
+    second = shot("seek")
+    video["verify_frame"](second, locate(second), 6)
+    wav = root / "guest.wav"
+    start = wav.stat().st_size
+    press(second, (9, 108, 96))
+    wait("playing")
+    wait("ended")
+    last = shot("ended")
+    video["verify_frame"](last, locate(last), 11)
+    # In the second half of this clip 20 ms contains 8–9 positive
+    # crossings, or 10–11 when played at 1.25x with resampling only.
+    # Disjoint gates and a majority check keep one mode from passing
+    # by finding a handful of matching windows in the other mode.
+    crossings = (7, 10)
+    if server.frames:
+        crossings = (7, 9) if server.preserve_pitch else (10, 12)
+        print(f"checking preservesPitch={server.preserve_pitch}, crossings {crossings}", flush=True)
+    windows = video["audio_windows"](wav, start, crossings=crossings, require_majority=server.frames)
+    if windows < 3:
+        raise RuntimeError(f"missing decoded samples in AC97 capture ({windows} audible windows)")
+    if mobile:
+        hub["tilt"](phone, "portrait", 0)
+        wide = False
+        restored = shot("restored")
+        video["verify_frame"](restored, locate(restored), 11)
+    key("ctrl", "d")
+    persisted(".orbita-bookmarks", (base + "/studio/3").encode())
+    expected = list(server.sources)
+    if server.mse == "ranged":
+        expected.append("/reel.mp4")
+    if sorted(server.seen) != sorted(expected):
+        raise RuntimeError(f"unexpected request list {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print(f"verified Plyr over HTTP, metadata, sound, seek, playback, {windows} PCM windows and saved URL")
+
+
+def main():
+    parser = arguments(__doc__)
+    parser.add_argument("--phone", action="store_true", help="tilt a phone through portrait and landscape")
+    parser.add_argument("--pip", action="store_true",
+                        help="verify the embedded picture detaches before normal playback")
+    parser.add_argument("--frames", action="store_true",
+                        help="check frame callback, playback quality and quarter-step speed after seeking")
+    parser.add_argument("--no-preserve-pitch", action="store_false", dest="preserve_pitch",
+                        help="with --frames, opt out of pitch correction in the page")
+    parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "webm", "webm-paired"),
+                        help="append fMP4 or WebM through MediaSource with one or two SourceBuffers")
+    args = parser.parse_args()
+    if not args.preserve_pitch and not args.frames:
+        parser.error("--no-preserve-pitch requires --frames")
+    audio = ["-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
+             "-device", "AC97,audiodev=sink"]
+    with ThreadingHTTPServer(("127.0.0.1", 0), PlayerSite) as server:
+        server.sources = sources(args.mse, args.pip, args.frames, args.preserve_pitch)
+        server.seen, server.posts = [], {}
+        server.preserve_pitch = args.preserve_pitch
+        server.pip = args.pip
+        server.frames = args.frames
+        server.mse = args.mse
+        server.release = threading.Event()
+        server.expired = threading.Event()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def test(*a):
+                exercise(*a, server, args.phone)
+
+            if not args.phone:
+                run(args, test, network=True, devices=audio)
+                return
+            with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as listener:
+                path = str(Path(folder) / "sensors")
+                listener.bind(path)
+                listener.listen(1)
+                listener.settimeout(40)
+                worker = threading.Thread(target=hub["sensor_server"], args=(listener,), daemon=True)
+                worker.start()
+                devices = [*audio, "-device", "virtio-serial-pci,id=handset,max_ports=4",
+                           "-chardev", f"socket,id=sensors,path={path.replace(',', ',,')},server=off",
+                           "-device", "virtserialport,bus=handset.0,nr=2,name=org.orbita.sensors.v1,chardev=sensors"]
+                try:
+                    run(args, test, portrait=True, network=True, devices=devices)
+                finally:
+                    worker.join(timeout=4)
+        finally:
+            server.release.set()
+            server.shutdown()
+            thread.join(timeout=4)
+
+
+if __name__ == "__main__":
+    main()

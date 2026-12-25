@@ -1,0 +1,21 @@
+@layer framework, site;
+@import url("../vendor/bootstrap.min.css") layer(framework) supports(display: flex) screen;
+@import "./ports.css" layer(site);
+@import "./skip.css" supports(display: masonry);
+
+@layer site {
+  body { color: #152e48; background-color: #f2f6fb }
+  .masthead { background: #114969; color: white; padding: 18px 0; font-size: 14px; font-weight: 700 }
+  main {
+    padding-top: 24px;
+    & > section {
+      margin-bottom: 20px;
+      & > h1 { margin: 0 0 4px; font-size: 34px }
+    }
+    @media (width < 48rem) {
+      padding-top: 18px;
+      & > section { margin-bottom: 10px }
+    }
+  }
+  #detail.selected { margin-top: 18px; padding: 20px; color: white; background: #146857; border-radius: 16px }
+}

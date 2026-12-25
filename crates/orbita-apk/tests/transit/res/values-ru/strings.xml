@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Маршрут</string>
+    <string name="choose">Выберите остановку</string>
+    <string name="stop">№ %1$d · %2$s</string>
+</resources>

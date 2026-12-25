@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harbor forecast</title>
+  <style>
+    * { box-sizing: border-box }
+    body { color: #173756; background: #f4f8fb; margin: 0 }
+    aside { height: 160px; background: #107171; color: white; padding: 22px }
+    aside h1 { font-size: 28px; margin: 18px 0 10px }
+    section { height: 1540px }
+    header { position: sticky; inset-block-start: 8px; z-index: 2;
+      height: 66px; padding: 20px 24px; color: white; background: #193c65 }
+    article { background: white; margin: 18px 24px; padding: 24px;
+      border-radius: 18px; height: 182px; position: relative }
+    h2 { font-size: 23px; margin: 12px 0 }
+    .pin { position: absolute; inset-inline-end: 14px; top: 18px;
+      padding: 10px; background: #d2f5f0; color: #107171; border-radius: 12px }
+    #jump, #draft, #halo { position: fixed; width: 192px; height: 48px;
+      inset-inline-end: 20px; bottom: 18px; border-radius: 24px }
+    #jump { z-index: 5; color: white; background: #9c395f; border: 0 }
+    #jump.arrived { background: #503b9e }
+    #draft { z-index: 3 }
+    #halo { z-index: 7; pointer-events: none; border: 2px solid white }
+    @media (max-width: 450px) {
+      article { padding: 16px; margin: 14px }
+      h2 {font-size: 20px}
+    }
+  </style>
+</head>
+<body>
+  <section>
+    <aside>MARITIME · 04<h1>Harbor forecast</h1>Saturday, 6 June</aside>
+    <header id="tide">Morning tide · 08:10</header>
+    <article>07:30<h2>East Pier</h2>8 knots from the south<div class="pin">15 °C</div></article>
+    <article>08:00<h2>Station Square</h2>Light rain until noon<div class="pin">16 °C</div></article>
+    <article>08:30<h2>North Quay</h2>Clear, 18 km visibility<div class="pin">17 °C</div></article>
+    <article>09:00<h2>Island Gardens</h2>Calm waters on the bay<div class="pin">18 °C</div></article>
+    <article>09:30<h2>West Beach</h2>11 knots from the south<div class="pin">19 °C</div></article>
+    <article>10:00<h2>Lighthouse</h2>Clear, 24 km visibility<div class="pin">19 °C</div></article>
+  </section>
+  <button id="jump" type="button">View later stops</button>
+  <input id="draft" placeholder="Private draft">
+  <div id="halo"></div>
+  <script>
+    const visit = Number(localStorage.getItem("harborVisits") || 0) + 1;
+    if (sessionStorage.getItem("harbor") === null) {
+      sessionStorage.harbor = "active";
+      localStorage.harborVisits = visit;
+      fetch("/forecast-view/" + visit);
+    }
+    const jump = document.getElementById("jump");
+    const tide = document.getElementById("tide");
+    let arrived = false;
+    function pinned() {
+      const box = jump.getBoundingClientRect();
+      const x = box.left + 24, y = box.top + 18;
+      const style = getComputedStyle(jump);
+      const stack = document.elementsFromPoint(x, y);
+      return style.position === "fixed" && style.zIndex === "5" &&
+        jump.offsetParent === null && Math.abs(box.bottom + 18 - innerHeight) <= 1 &&
+        document.elementFromPoint(x, y) === jump && stack[1]?.id === "draft";
+    }
+    addEventListener("scroll", () => {
+      if (arrived || scrollY < 420 || tide.getBoundingClientRect().top !== 8 || !pinned()) return;
+      arrived = true;
+      jump.className = "arrived";
+      jump.textContent = "Choose this route";
+      fetch("/scrolled");
+    });
+    jump.onclick = () => {
+      if (!pinned()) return;
+      if (!arrived) return scrollTo({top: 500});
+      history.pushState({stop: 4}, "", "/later");
+      tide.textContent = "Island Gardens · 09:00";
+      jump.textContent = "Route selected";
+      document.title = "Island Gardens";
+      fetch("/chosen");
+    };
+  </script>
+</body>
+</html>

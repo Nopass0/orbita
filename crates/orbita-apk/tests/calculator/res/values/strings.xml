@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Integer</string>
+    <string name="ready">−30 000 … 30 000</string>
+    <string name="limit">±30 000 max</string>
+    <string name="error">÷ 0</string>
+    <string name="add">+</string>
+    <string name="subtract">−</string>
+    <string name="product">×</string>
+    <string name="quotient">÷</string>
+    <string name="result">=</string>
+</resources>

@@ -27,22 +27,32 @@ cp "$vars" "$out/vars.fd"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
 args=()
+keyboard=()
 limit=240
+if [[ "${ORBITA_GUI_LAYOUT:-0}" == 1 ]]; then
+  args+=(--workspace-keyboard-layout)
+  keyboard+=(-device virtio-tablet-pci -fw_cfg opt/ovmf/XResolution,string=1920 -fw_cfg opt/ovmf/YResolution,string=1080)
+  limit=620
+fi
 if [[ "${ORBITA_GUI_CALCULATOR:-0}" == 1 ]]; then
   args+=(--workspace-calculator)
   limit=390
 fi
+if [[ "${ORBITA_GUI_EDITOR:-0}" == 1 ]]; then
+  args+=(--workspace-editor)
+  limit=$((limit + 230))
+fi
 if [[ "${ORBITA_GUI_TERMINAL:-0}" == 1 ]]; then
   args+=(--workspace-terminal-history)
-  limit=$((limit + 300))
+  limit=$((limit + 420))
 fi
 timeout "$limit" python3 "$repo/scripts/gui-smoke.py" "${args[@]}" \
   --serial "$serial" --output "$out" --workspace-disk "$disk" --workspace-verifier "$verifier" \
-  --qemu "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-512M}" -smp 4 \
+  --qemu "${qemu[@]}" -machine q35 -cpu "${QEMU_CPU:-qemu64}" -m "${QEMU_RAM:-512M}" -smp 4 "${keyboard[@]}" \
   -drive "file=$disk,format=raw,if=none,id=orbitadisk" \
   -device ich9-ahci,id=orbita_ahci -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0 \
   -drive "format=raw,if=none,id=orbitapkg,file=$pkg" -device ide-hd,drive=orbitapkg,bus=orbita_ahci.1 \
   -drive "if=pflash,format=raw,readonly=on,file=$code" \
   -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$esp" \
-  -netdev user,id=orbitanet -device e1000,netdev=orbitanet \
+  -netdev user,id=orbitanet -device e1000,netdev=orbitanet -device virtio-rng-pci \
   -display none -serial "file:$serial" -no-reboot

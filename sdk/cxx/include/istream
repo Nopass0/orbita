@@ -1,0 +1,139 @@
+#ifndef ORBITA_CXX_ISTREAM
+#define ORBITA_CXX_ISTREAM
+
+#include <ios>
+#include <string>
+#include <type_traits>
+
+namespace std {
+
+class istream : public ios {
+public:
+    virtual ~istream() {}
+    int get() {
+        if (has_pushback_) {
+            has_pushback_ = false;
+            return pushback_;
+        }
+        const int value = underflow();
+        consumed(value);
+        return value;
+    }
+
+    int peek() {
+        if (!has_pushback_) {
+            const int value = get();
+            if (value < 0) return value;
+            pushback_ = value;
+            has_pushback_ = true;
+        }
+        return pushback_;
+    }
+    istream &unget() {
+        if (has_pushback_) return *this;
+        return *this;
+    }
+    istream &putback(char value) {
+        pushback_ = static_cast<unsigned char>(value);
+        has_pushback_ = true;
+        return *this;
+    }
+    istream &read(char *buffer, size_t length) {
+        size_t copied = 0;
+        while (copied < length) {
+            const int value = get();
+            if (value < 0) { failed_ = true; break; }
+            buffer[copied++] = static_cast<char>(value);
+        }
+        return *this;
+    }
+
+    template <class Type>
+    typename enable_if<is_integral<Type>::value
+                       && !is_same<typename remove_cv<Type>::type, char>::value
+                       && !is_same<typename remove_cv<Type>::type, bool>::value,
+                       istream &>::type
+    operator>>(Type &value) {
+        int character = peek();
+        if ((flags() & skipws) != 0) {
+            while (character == ' ' || character == '\t' || character == '\n'
+                   || character == '\r' || character == '\f' || character == '\v') {
+                (void)get();
+                character = peek();
+            }
+        }
+        bool negative = false;
+        if (character == '+' || character == '-') {
+            negative = character == '-';
+            (void)get();
+            character = peek();
+        }
+        if (character < '0' || character > '9') {
+            failed_ = true;
+            return *this;
+        }
+        unsigned long long magnitude = 0;
+        while (character >= '0' && character <= '9') {
+            magnitude = magnitude * 10 + static_cast<unsigned>(character - '0');
+            (void)get();
+            character = peek();
+        }
+        if (negative) value = static_cast<Type>(-static_cast<long long>(magnitude));
+        else value = static_cast<Type>(magnitude);
+        return *this;
+    }
+    istream &operator>>(char &value) {
+        const int character = get();
+        if (character < 0) failed_ = true;
+        else value = static_cast<char>(character);
+        return *this;
+    }
+    istream &operator>>(string &value) {
+        value.clear();
+        int character = peek();
+        while (character == ' ' || character == '\t' || character == '\n'
+               || character == '\r' || character == '\f' || character == '\v') {
+            (void)get();
+            character = peek();
+        }
+        while (character >= 0 && character != ' ' && character != '\t'
+               && character != '\n' && character != '\r' && character != '\f'
+               && character != '\v') {
+            value.push_back(static_cast<char>(character));
+            (void)get();
+            character = peek();
+        }
+        if (value.empty()) failed_ = true;
+        return *this;
+    }
+
+    bool fail() const { return failed_; }
+    bool eof() const { return eof_; }
+    explicit operator bool() const { return !failed_; }
+
+protected:
+    virtual int underflow() = 0;
+    void consumed(int character) {
+        if (character < 0) { eof_ = true; failed_ = true; }
+    }
+
+private:
+    int pushback_ = 0;
+    bool has_pushback_ = false;
+    bool failed_ = false;
+    bool eof_ = false;
+};
+
+inline istream &getline(istream &stream, string &line, char delimiter = '\n') {
+    line.clear();
+    int character = stream.get();
+    while (character >= 0 && character != delimiter) {
+        line.push_back(static_cast<char>(character));
+        character = stream.get();
+    }
+    return stream;
+}
+
+} // namespace std
+
+#endif

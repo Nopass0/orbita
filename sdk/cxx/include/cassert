@@ -1,0 +1,2 @@
+/* Re-evaluate NDEBUG when this header is included again. */
+#include <assert.h>

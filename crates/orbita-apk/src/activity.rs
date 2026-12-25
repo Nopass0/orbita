@@ -1,0 +1,1231 @@
+//! A bounded application process in memory. Each event is transactional.
+//! References are small indices into this Activity's own stores.
+use crate::{
+    Error, Result,
+    dex::{Call, Field, MAX_REGISTERS, Node, Op, Program},
+};
+use Error::State as Bad;
+use alloc::{
+    string::{String, ToString},
+    sync::Arc,
+    vec,
+    vec::Vec,
+};
+
+mod drops;
+pub use drops::MAX_DROP_BYTES;
+mod input;
+mod intents;
+mod list;
+mod meter;
+#[cfg(test)]
+mod picker_tests;
+mod platform;
+pub(crate) mod preferences;
+mod radio;
+mod strings;
+mod watchers;
+pub use input::TextInput;
+pub use platform::Toast;
+pub use preferences::Preferences;
+pub(crate) const MAX_UNITS: u16 = 128;
+
+const STEPS: usize = 4096;
+const FRAMES: usize = 12;
+const NODES: usize = crate::resources::MAX_NODES;
+
+/// A concrete Android widget represented by a native Orbita control.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Widget {
+    /// An Android TextView.
+    Text,
+    /// A plain, single-line Android EditText.
+    Edit,
+    /// A CheckBox with its own state and an optional change listener.
+    CheckBox,
+    /// A Switch mapped to Orbita's theme-aware toggle.
+    Switch,
+    /// TextView provided by a read-only Android ArrayAdapter.
+    ListRow,
+    /// CheckedTextView supplied by a single or multiple choice adapter.
+    ChoiceRow,
+    /// Tap to expand/collapse the selected Spinner item.
+    Spinner,
+    /// A tile from an XML GridView with a simple TextView adapter.
+    GridCell,
+    /// RadioButton using single selection within its own RadioGroup.
+    RadioButton,
+    /// A two-state button with the app's own on and off labels.
+    ToggleButton,
+    /// A draggable SeekBar with integral positions.
+    SeekBar,
+    /// A read-only, determinate, horizontal ProgressBar.
+    ProgressBar,
+    /// An Android Button.
+    Button,
+}
+
+/// Bounded projection of a visible Android view. A view has no access to
+/// Orbita actions or the sign-in, package, notification or system controls.
+#[derive(Debug, Clone, PartialEq)]
+pub struct View {
+    /// Native presentation primitive.
+    pub kind: Widget,
+    /// Application text, rendered as plain text only.
+    pub text: String,
+    /// Plain-text editing contract, present only for EditText.
+    pub input: Option<TextInput>,
+    /// Whether an Android listener can receive a click.
+    pub interactive: bool,
+    /// Long press is dispatched separately. Short taps cannot invoke it.
+    pub long_press: bool,
+    /// Current state of a CheckBox or Switch.
+    pub checked: bool,
+    /// Explicit Android text size in scaled pixels when provided.
+    pub text_sp: Option<f32>,
+    /// Distance between consecutive baselines, in multiples of the line height.
+    pub spacing: f32,
+    /// Requested Android ARGB color. Renderers may adapt it for contrast.
+    pub color: Option<u32>,
+    /// Requested horizontal alignment.
+    pub centered: bool,
+    /// Align text to the right edge of the content area, inside margins.
+    pub right_aligned: bool,
+    /// Android left, top, right and bottom padding, in logical pixels.
+    pub padding: [u16; 4],
+    object: usize,
+    columns: u8,
+    meter: Option<(u16, u16)>,
+    ems: u8,
+}
+
+impl View {
+    /// Slider or progress-bar value and maximum. The minimum is zero.
+    pub fn progress(&self) -> Option<(u16, u16)> {
+        self.meter
+    }
+    /// Requested width for a short TextView label in a weighted row.
+    /// Zero leaves the width to the row layout.
+    pub fn ems(&self) -> u8 {
+        self.ems
+    }
+    /// Stable control identity for this Activity only. Unlike its position in
+    /// the current projection, this never changes when content is replaced.
+    pub fn identity(&self) -> usize {
+        self.object
+    }
+}
+
+/// A running, foreground-only Android activity with private heap and fields.
+pub struct Activity {
+    program: Program,
+    state: State,
+    history: Vec<State>,
+    closed: bool,
+    views: Vec<View>,
+    title: String,
+}
+
+impl Activity {
+    pub(crate) fn new(program: Program, preferences: Preferences) -> Result<Self> {
+        let state = State::begin(
+            &program,
+            intents::Intent::new(program.entry),
+            preferences,
+            None,
+        )?;
+        let (views, title) = state.visible(&program)?;
+        Ok(Self {
+            program,
+            state,
+            history: Vec::new(),
+            closed: false,
+            views,
+            title,
+        })
+    }
+
+    /// Visible widgets in layout order.
+    pub fn views(&self) -> &[View] {
+        &self.views
+    }
+
+    /// Views in visual rows. Horizontal LinearLayout children have
+    /// equal weight and carry the same stable indices as in views().
+    pub fn rows(&self) -> impl Iterator<Item = &[View]> {
+        let mut rest = self.views.as_slice();
+        core::iter::from_fn(move || {
+            let count = usize::from(rest.first()?.columns);
+            let (row, next) = rest.split_at(count);
+            rest = next;
+            Some(row)
+        })
+    }
+
+    /// Insets declared by a root LinearLayout. Standalone views provide
+    /// their own insets directly through View::padding.
+    pub fn insets(&self) -> [u16; 4] {
+        self.state
+            .content
+            .and_then(|i| self.state.objects.get(i))
+            .filter(|o| o.kind.container())
+            .map_or([0; 4], |o| o.padding)
+    }
+
+    /// Optional title set by Activity.setTitle.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Toggle checkable controls before dispatching their click. Change
+    /// listeners share the same execution budget. A failed callback leaves
+    /// the previous fields, selection and visible controls untouched.
+    pub fn click(&mut self, index: usize) -> Result<()> {
+        if self.closed {
+            return Err(Bad);
+        }
+        let view = self.views.get(index).filter(|v| v.interactive).ok_or(Bad)?;
+        let mut state = self.state.clone();
+        let mut budget = Budget::new(&state)?;
+        let p = &self.program;
+        let target = view.object;
+        if view.kind == Widget::SeekBar {
+            return Err(Bad);
+        }
+        if state.object(target)?.kind == Node::Spinner {
+            let open = !state.object(target)?.expanded;
+            state.close_pickers();
+            state.objects[target].expanded = open;
+            return self.publish(state);
+        }
+        if let Some((parent, _)) = state.object(target)?.list_item
+            && state.object(parent)?.kind == Node::Auto
+        {
+            let text = state.object(target)?.text.text(p, &state)?;
+            state.change_text(p, parent, &text, false)?;
+            return self.publish(state);
+        }
+        if let Some(frame) = state.list_click(p, target)? {
+            state.run(p, frame, &mut budget)?;
+        }
+        if state.object(target)?.kind.checkable()
+            && let Some(frame) = state.set_checked(p, target, None)?
+        {
+            state.run(p, frame, &mut budget)?;
+        }
+        if let Some(handler) = state.object(target)?.listener {
+            let frame = Frame::new(p, handler, &[Value::This, Value::Object(target)])?;
+            state.run(p, frame, &mut budget)?;
+        }
+        self.publish(state)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+enum Value {
+    This,
+    Class(usize),
+    Intent(u8),
+    Builder(u8),
+    Transfer(drops::Ref),
+    CurrentIntent,
+    Int(i32),
+    Object(usize),
+    String(u16),
+    Number(i32),
+    Integer(i32),
+    Platform(&'static str),
+    Array(u8),
+    Adapter(u8),
+    Strings(u8),
+    Store(u8),
+    Editor(u8),
+    Clipboard,
+    Resolver,
+    Clip(u8),
+    Toast(u16, bool),
+    Resource(u16),
+    Editable(usize),
+    Input(u16),
+    Empty,
+}
+impl Value {
+    fn int(self) -> Result<i32> {
+        if let Self::Int(n) = self {
+            Ok(n)
+        } else {
+            Err(Bad)
+        }
+    }
+    fn object(self) -> Result<usize> {
+        if let Self::Object(i) = self {
+            Ok(i)
+        } else {
+            Err(Bad)
+        }
+    }
+    fn text(self, p: &Program, state: &State) -> Result<String> {
+        Ok(self.non_null().string_ref(p, state)?.into_owned())
+    }
+    fn matches(self, kind: Field) -> bool {
+        matches!(
+            (self, kind),
+            (Self::Int(0), _)
+                | (Self::Int(_), Field::Int)
+                | (Self::Object(_), Field::View)
+                | (Self::Store(_), Field::Preferences)
+                | (
+                    Self::Platform(_)
+                        | Self::Number(_)
+                        | Self::String(_)
+                        | Self::Resource(_)
+                        | Self::Input(_)
+                        | Self::Empty,
+                    Field::String
+                )
+        )
+    }
+}
+
+#[derive(Clone)]
+struct Object {
+    kind: Node,
+    id: i32,
+    ready: bool,
+    text: Value,
+    hint: Value,
+    max_units: u16,
+    children: Vec<usize>,
+    list_item: Option<(usize, u8)>,
+    picker: crate::resources::Picker,
+    meter: crate::resources::Meter,
+    tracking: bool,
+    toggle: Option<[u16; 2]>,
+    ems: u8,
+    watcher: bool,
+    item_listener: bool,
+    expanded: bool,
+    filtered: bool,
+    listener: Option<usize>,
+    long_listener: bool,
+    drag_listener: bool,
+    change_listener: bool,
+    checked: bool,
+    broadcasting: bool,
+    enabled: bool,
+    padding: [u16; 4],
+    centered: bool,
+    right_aligned: bool,
+    size: Option<f32>,
+    spacing: f32,
+    color: Option<u32>,
+}
+impl Object {
+    fn new(kind: Node) -> Self {
+        Self {
+            kind,
+            id: -1,
+            ready: false,
+            text: Value::Int(0),
+            hint: Value::Int(0),
+            max_units: MAX_UNITS,
+            children: Vec::new(),
+            list_item: None,
+            picker: Default::default(),
+            meter: Default::default(),
+            tracking: false,
+            toggle: None,
+            ems: 0,
+            watcher: false,
+            item_listener: false,
+            expanded: false,
+            filtered: false,
+            listener: None,
+            long_listener: false,
+            drag_listener: false,
+            change_listener: false,
+            checked: false,
+            broadcasting: false,
+            enabled: true,
+            padding: [0; 4],
+            centered: kind == Node::Button,
+            right_aligned: false,
+            size: None,
+            spacing: 1.,
+            color: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct State {
+    screen: crate::dex::Screen,
+    intent: intents::Intent,
+    pending: Option<intents::Action>,
+    preferences: Preferences,
+    stores: Vec<String>,
+    fields: Vec<Value>,
+    objects: Vec<Object>,
+    inputs: Vec<Arc<str>>,
+    private_clip: Option<String>,
+    toast: Option<Toast>,
+    content: Option<usize>,
+    title: Option<Value>,
+    initialized: bool,
+    created: bool,
+}
+
+struct Budget {
+    steps: usize,
+    text_bytes: usize,
+    arrays: Vec<Vec<Value>>,
+    adapters: Vec<Option<list::Adapter>>,
+    watching: bool,
+    editors: Vec<preferences::Editor>,
+    intents: Vec<Option<intents::Intent>>,
+    builders: Vec<Option<Vec<u16>>>,
+    transfer: Option<drops::Grant>,
+    clips: Vec<Value>,
+    live: [bool; input::SLOTS],
+}
+impl Budget {
+    fn new(state: &State) -> Result<Self> {
+        Ok(Self {
+            steps: STEPS,
+            text_bytes: 64 * 1024,
+            arrays: Vec::new(),
+            adapters: Vec::new(),
+            watching: false,
+            editors: Vec::new(),
+            intents: Vec::new(),
+            builders: Vec::new(),
+            transfer: None,
+            clips: Vec::new(),
+            live: state.live_inputs()?,
+        })
+    }
+}
+
+struct Frame {
+    // Suppress listener re-entry only for the same CompoundButton, as
+    // Android does when a callback calls setChecked on its own button.
+    broadcasting: Option<usize>,
+    method: usize,
+    ip: usize,
+    regs: [Option<Value>; MAX_REGISTERS],
+    result: Option<Value>,
+    stream_failure: bool,
+}
+impl Frame {
+    fn new(p: &Program, method: usize, args: &[Value]) -> Result<Self> {
+        let m = p.methods.get(method).and_then(Option::as_ref).ok_or(Bad)?;
+        if args.len() != usize::from(m.params) {
+            return Err(Bad);
+        }
+        let mut regs = [None; MAX_REGISTERS];
+        let first = usize::from(m.registers - m.params);
+        for (r, &v) in regs[first..].iter_mut().zip(args) {
+            *r = Some(v)
+        }
+        Ok(Self {
+            method,
+            broadcasting: None,
+            ip: 0,
+            regs,
+            result: None,
+            stream_failure: false,
+        })
+    }
+    fn get(&self, r: u8) -> Result<Value> {
+        self.regs[usize::from(r)].ok_or(Bad)
+    }
+    fn put(&mut self, r: u8, v: Value) {
+        self.regs[usize::from(r)] = Some(v);
+    }
+}
+
+impl State {
+    fn object(&self, i: usize) -> Result<&Object> {
+        self.objects.get(i).filter(|v| v.ready).ok_or(Bad)
+    }
+
+    fn visible(&self, p: &Program) -> Result<(Vec<View>, String)> {
+        if !self.initialized || !self.created {
+            return Err(Bad);
+        }
+        let root = self.content.ok_or(Bad)?;
+        // Flatten nested vertical LinearLayouts under one scrolling surface.
+        // Horizontal rows retain their explicit children and cell order.
+        let mut pending = vec![(root, 0usize)];
+        let mut seen = [false; NODES];
+        let mut order = Vec::new();
+        while let Some((index, depth)) = pending.pop() {
+            let object = self.object(index)?;
+            if depth > 8 || core::mem::replace(seen.get_mut(index).ok_or(Bad)?, true) {
+                return Err(Bad);
+            }
+            if matches!(object.kind, Node::Auto | Node::Spinner) {
+                order.push(index);
+                if object.expanded && object.enabled {
+                    for &child in &object.children {
+                        let row = self.object(child)?;
+                        if !row.filtered {
+                            order.push(child);
+                        }
+                    }
+                }
+            } else if matches!(
+                object.kind,
+                Node::Column | Node::Scroll | Node::List | Node::Grid | Node::RadioGroup
+            ) {
+                if object.children.is_empty()
+                    || (object.kind == Node::Scroll && (depth != 0 || object.children.len() != 1))
+                {
+                    return Err(Bad);
+                }
+                pending.extend(
+                    object
+                        .children
+                        .iter()
+                        .rev()
+                        .map(|child| (*child, depth + 1)),
+                );
+            } else {
+                order.push(index);
+            }
+        }
+        if order.is_empty() {
+            return Err(Bad);
+        }
+        let mut views = Vec::with_capacity(order.len());
+        for index in order {
+            let row = self.object(index)?;
+            let children = if row.kind == Node::Row {
+                row.children.as_slice()
+            } else {
+                core::slice::from_ref(&index)
+            };
+            if children.is_empty() {
+                return Err(Bad);
+            }
+            for &object in children {
+                let o = self.object(object)?;
+                let kind = match o.kind {
+                    Node::Text if o.list_item.is_some() => self.row_kind(object)?,
+                    Node::Text => Widget::Text,
+                    Node::Edit | Node::Auto => Widget::Edit,
+                    Node::Spinner => Widget::Spinner,
+                    Node::Seek => Widget::SeekBar,
+                    Node::Progress => Widget::ProgressBar,
+                    Node::CheckBox => Widget::CheckBox,
+                    Node::Radio => Widget::RadioButton,
+                    Node::ToggleButton => Widget::ToggleButton,
+                    Node::Switch => Widget::Switch,
+                    Node::Button => Widget::Button,
+                    _ => return Err(Bad),
+                };
+                let text = o.text.text(p, self)?;
+                if text.split('\n').count() > if kind == Widget::Text { 16 } else { 1 } {
+                    return Err(Bad);
+                }
+                let input = if kind == Widget::Edit {
+                    let hint = o.hint.text(p, self)?;
+                    if !input::valid(&text, o.max_units) || !input::valid(&hint, MAX_UNITS) {
+                        return Err(Bad);
+                    }
+                    Some(TextInput {
+                        hint,
+                        max_units: o.max_units,
+                        enabled: o.enabled,
+                    })
+                } else {
+                    None
+                };
+                let active = if let Some((list, _)) = o.list_item {
+                    self.row_enabled(list)?
+                } else if o.kind == Node::Spinner {
+                    !o.children.is_empty()
+                } else {
+                    o.kind == Node::Seek || o.kind.checkable() || o.listener.is_some()
+                };
+                views.push(View {
+                    kind,
+                    text,
+                    input,
+                    interactive: o.enabled && active,
+                    long_press: o.enabled && o.long_listener && self.screen.long_click.is_some(),
+                    checked: if o.kind == Node::Spinner {
+                        o.expanded
+                    } else {
+                        o.checked
+                    },
+                    meter: o.kind.meter().then_some((o.meter.value, o.meter.maximum)),
+                    ems: o.ems,
+                    text_sp: o.size,
+                    spacing: o.spacing,
+                    color: o.color,
+                    centered: o.centered,
+                    right_aligned: o.right_aligned,
+                    padding: o.padding,
+                    object,
+                    columns: children.len() as u8,
+                });
+            }
+        }
+        let title = self.title.unwrap_or(Value::Int(0)).text(p, self)?;
+        if title.contains('\n') {
+            return Err(Bad);
+        }
+        Ok((views, title))
+    }
+
+    fn inflate(&mut self, p: &Program, id: u32) -> Result<()> {
+        let layout = p.resources.layout(id)?;
+        let start = self.objects.len();
+        if layout.len() > NODES - start {
+            return Err(Error::Budget);
+        }
+        for item in layout {
+            let mut o = Object::new(item.kind);
+            o.id = item.id;
+            if let Some(name) = item.click.as_deref() {
+                o.listener = Some(
+                    *p.xml_clicks
+                        .get(&self.screen.init)
+                        .and_then(|m| m.get(name))
+                        .ok_or(Error::Resources)?,
+                );
+            }
+            o.ready = true;
+            o.enabled = item.enabled;
+            o.checked = item.checked;
+            o.text = item.text.map_or(Value::Int(0), Value::Resource);
+            o.hint = item.hint.map_or(Value::Int(0), Value::Resource);
+            o.max_units = item.max_units;
+            o.picker = item.picker;
+            o.meter = item.meter;
+            o.ems = item.ems;
+            o.toggle = item.toggle;
+            if let Some(labels) = o.toggle {
+                o.text = Value::Resource(labels[usize::from(o.checked)]);
+            }
+            o.size = item.size;
+            o.spacing = item.spacing;
+            o.color = item.color;
+            o.centered = item.centered;
+            o.right_aligned = item.right_aligned;
+            o.padding = item.padding;
+            let next = self.objects.len();
+            if let Some(parent) = item.parent {
+                self.objects
+                    .get_mut(start + parent)
+                    .ok_or(Bad)?
+                    .children
+                    .push(next);
+            }
+            self.objects.push(o);
+        }
+        self.content = Some(start);
+        Ok(())
+    }
+
+    fn find(&self, id: i32) -> Result<Value> {
+        if id < 0 {
+            return Ok(Value::Int(0));
+        }
+        let Some(root) = self.content else {
+            return Ok(Value::Int(0));
+        };
+        let mut pending = vec![root];
+        for _ in 0..NODES {
+            let Some(index) = pending.pop() else {
+                break;
+            };
+            let o = self.object(index)?;
+            if o.id == id {
+                return Ok(Value::Object(index));
+            }
+            pending.extend(o.children.iter().rev().copied());
+        }
+        Ok(Value::Int(0))
+    }
+
+    fn set_checked(
+        &mut self,
+        p: &Program,
+        target: usize,
+        checked: Option<bool>,
+    ) -> Result<Option<Frame>> {
+        if !self.object(target)?.kind.checkable() {
+            return Err(Bad);
+        }
+        let selected = self.objects[target].checked;
+        let radio = self.objects[target].kind == Node::Radio;
+        let next = checked.unwrap_or(radio || !selected);
+        if selected == next {
+            return Ok(None);
+        }
+        if radio && let Some(group) = self.radio_parent(target) {
+            let id = if next { self.objects[target].id } else { -1 };
+            return self.check_radio(p, group, id);
+        }
+        let o = &mut self.objects[target];
+        o.checked = next;
+        if let Some(labels) = o.toggle {
+            o.text = Value::Resource(labels[usize::from(next)]);
+        }
+        if o.broadcasting || !o.change_listener {
+            return Ok(None);
+        }
+        let mut frame = Frame::new(
+            p,
+            self.screen.change.ok_or(Bad)?,
+            &[
+                Value::This,
+                Value::Object(target),
+                Value::Int(i32::from(next)),
+            ],
+        )?;
+        o.broadcasting = true;
+        frame.broadcasting = Some(target);
+        Ok(Some(frame))
+    }
+
+    fn framework(
+        &mut self,
+        p: &Program,
+        call: Call,
+        args: &[Value],
+        remaining: &mut usize,
+    ) -> Result<Option<Value>> {
+        use Call::*;
+        let arg = |i: usize| args.get(i).copied().ok_or(Bad);
+        let this = arg(0)?;
+        match call {
+            BaseInit if this == Value::This && !self.initialized => self.initialized = true,
+            BaseCreate
+                if this == Value::This
+                    && self.initialized
+                    && !self.created
+                    && arg(1)? == Value::Int(0) =>
+            {
+                self.created = true;
+            }
+            Inflate if this == Value::This => self.inflate(p, arg(1)?.int()? as u32)?,
+            FindView if this == Value::This => return Ok(Some(self.find(arg(1)?.int()?)?)),
+            TitleResource | GetString if this == Value::This => {
+                let text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
+                if call == GetString {
+                    return Ok(Some(text));
+                }
+                self.title = Some(text);
+            }
+            SetContent if this == Value::This => {
+                let object = arg(1)?.object()?;
+                self.object(object)?;
+                self.content = Some(object);
+            }
+            SetTitle if this == Value::This => {
+                let src = arg(1)?;
+                self.title = Some(if src == Value::Int(0) {
+                    src
+                } else {
+                    src.snapshot(self)?
+                });
+            }
+            Construct(kind) if arg(1)? == Value::This => {
+                let o = self.objects.get_mut(this.object()?).ok_or(Bad)?;
+                if o.kind != kind || o.ready {
+                    return Err(Bad);
+                }
+                o.ready = true;
+            }
+            ToString => return Ok(Some(Value::Number(this.int()?))),
+            Snapshot | Length | CharAt | IsEmpty | IsSpace | CodePointCount | ContentEquals => {
+                return self.string_call(p, call, args, remaining).map(Some);
+            }
+            _ => {
+                let receiver = this.object()?;
+                let kind = self.object(receiver)?.kind;
+                // A watcher may update labels. Re-entering or silently replacing
+                // another watched field is not an accepted text contract.
+                if self.objects[receiver].watcher && matches!(call, SetText | TextResource) {
+                    return Err(Error::Framework);
+                }
+                if call == AddView {
+                    let child = arg(1)?.object()?;
+                    if kind != Node::Column
+                        || self.object(child)?.kind.container()
+                        || self.objects.iter().any(|o| o.children.contains(&child))
+                    {
+                        return Err(Bad);
+                    }
+                    self.objects[receiver].children.push(child);
+                    return Ok(None);
+                }
+                if matches!(call, SetText | SetHint) {
+                    let src = arg(1)?;
+                    let value = if src == Value::Int(0) {
+                        src
+                    } else {
+                        src.snapshot(self)?
+                    };
+                    let o = &mut self.objects[receiver];
+                    match call {
+                        SetText if !kind.container() => o.text = value,
+                        SetHint if kind.editable() => o.hint = value,
+                        _ => return Err(Bad),
+                    }
+                    return Ok(None);
+                }
+                if call == SelectedRadio {
+                    return Ok(Some(Value::Int(self.radio_selected(receiver)?)));
+                }
+                if call == SetCheckedListener
+                    && kind == Node::Radio
+                    && self.radio_parent(receiver).is_some()
+                {
+                    // Group callbacks are supported. Per-child callbacks
+                    // would require delivering a second ordered event.
+                    return Err(Error::Framework);
+                }
+                let o = &mut self.objects[receiver];
+                match call {
+                    SetRadioListener if kind == Node::RadioGroup => {
+                        o.change_listener = match arg(1)? {
+                            Value::This if self.screen.radio.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    WatchText
+                        if kind.editable()
+                            && !o.watcher
+                            && arg(1)? == Value::This
+                            && self.screen.watcher.is_some() =>
+                    {
+                        o.watcher = true
+                    }
+                    OnSelected if kind == Node::Spinner => {
+                        o.item_listener = match arg(1)? {
+                            Value::This if self.screen.selected.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        };
+                    }
+                    OnItem if matches!(kind, Node::List | Node::Grid) => {
+                        o.item_listener = match arg(1)? {
+                            Value::This if self.screen.item_click.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        };
+                    }
+                    GetId => return Ok(Some(Value::Int(o.id))),
+                    GetText if kind.editable() => return Ok(Some(Value::Editable(receiver))),
+                    GetText if !kind.container() => return Ok(Some(o.text.non_null())),
+                    GetHint if kind.editable() => return Ok(Some(o.hint)),
+                    HintResource if kind.editable() => {
+                        o.hint = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?)
+                    }
+                    SingleLine if kind.editable() && (args.len() == 1 || arg(1)?.int()? == 1) => {}
+                    InputType if kind.editable() && arg(1)?.int()? == 1 => {}
+                    SingleLine | InputType => return Err(Error::Framework),
+                    TextResource if !kind.container() => {
+                        o.text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
+                    }
+                    SetOrientation if kind == Node::Column && arg(1)?.int()? == 1 => {}
+                    SetDragListener if matches!(kind, Node::Text | Node::Button | Node::Edit) => {
+                        o.drag_listener = match arg(1)? {
+                            Value::This if self.screen.drag.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    SetLongListener if matches!(kind, Node::Text | Node::Button) => {
+                        o.long_listener = match arg(1)? {
+                            Value::This if self.screen.long_click.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    SetListener
+                        if matches!(kind, Node::Text | Node::Button) || kind.checkable() =>
+                    {
+                        o.listener = match arg(1)? {
+                            Value::This => Some(self.screen.click.ok_or(Bad)?),
+                            Value::Int(0) => None,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    SetSeekListener if kind == Node::Seek => {
+                        o.change_listener = match arg(1)? {
+                            Value::This if self.screen.seek.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    Progress if kind.meter() => {
+                        return Ok(Some(Value::Int(i32::from(o.meter.value))));
+                    }
+                    Maximum if kind.meter() => {
+                        return Ok(Some(Value::Int(i32::from(o.meter.maximum))));
+                    }
+                    SetCheckedListener if kind.checkable() => {
+                        o.change_listener = match arg(1)? {
+                            Value::This if self.screen.change.is_some() => true,
+                            Value::Int(0) => false,
+                            _ => return Err(Bad),
+                        }
+                    }
+                    Checked if kind.checkable() => {
+                        return Ok(Some(Value::Int(i32::from(o.checked))));
+                    }
+                    SetEnabled if !kind.container() => o.enabled = arg(1)?.int()? != 0,
+                    SetPadding => {
+                        for i in 0..4 {
+                            o.padding[i] = arg(i + 1)?.int()?.clamp(0, 40) as u16
+                        }
+                    }
+                    SetGravity if !kind.container() => {
+                        let gravity = arg(1)?.int()? & 7;
+                        o.centered = gravity == 1;
+                        o.right_aligned = gravity == 5;
+                    }
+                    SetSize if !kind.container() => {
+                        let size = f32::from_bits(arg(1)?.int()? as u32);
+                        if !size.is_finite() {
+                            return Err(Bad);
+                        }
+                        o.size = Some(size.clamp(10., 42.));
+                    }
+                    _ => return Err(Bad),
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn event(&mut self, p: &Program, method: usize, args: &[Value]) -> Result<()> {
+        let mut budget = Budget::new(self)?;
+        self.run(p, Frame::new(p, method, args)?, &mut budget)
+            .map(|_| ())
+    }
+
+    fn run(&mut self, p: &Program, first: Frame, budget: &mut Budget) -> Result<Option<Value>> {
+        let mut stack = vec![first];
+        while budget.steps > 0 {
+            budget.steps -= 1;
+            let frame = stack.last_mut().ok_or(Bad)?;
+            let method = p.methods[frame.method].as_ref().ok_or(Bad)?;
+            let op = *method.ops.get(frame.ip).ok_or(Bad)?;
+            frame.ip += 1;
+            let previous = frame.result.take();
+            match op {
+                Op::Nop => {}
+                Op::DiscardException(reg) => {
+                    if !core::mem::take(&mut frame.stream_failure) {
+                        return Err(Bad);
+                    }
+                    // No exception object can be retained or inspected.
+                    // A validated handler can only discard it and decline.
+                    frame.regs[usize::from(reg)] = None;
+                    if let Some(Op::Return(Some(result))) = method.ops.get(frame.ip)
+                        && frame.get(*result)?.int()? != 0
+                    {
+                        return Err(Bad);
+                    }
+                }
+                Op::Move(a, b) => frame.put(a, frame.get(b)?),
+                Op::Result(a) => frame.put(a, previous.ok_or(Bad)?),
+                Op::Const(a, n) => frame.put(a, Value::Int(n)),
+                Op::Label(a, s) => frame.put(a, Value::String(s)),
+                Op::Platform(a, s) => frame.put(a, Value::Platform(s)),
+                Op::ClipboardCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::Clipboard) {
+                        return Err(Bad);
+                    }
+                }
+                Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
+                Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
+                Op::NewIntent(dst) => frame.put(dst, budget.allocate_intent()?),
+                Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
+                Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
+                Op::GetObject(dst, array, index) => {
+                    frame.put(dst, p.word(frame.get(array)?, frame.get(index)?)?);
+                }
+                Op::NewArray(dst, count) => {
+                    let n = frame.get(count)?.int()?;
+                    frame.put(dst, budget.array(n)?);
+                }
+                Op::PutObject(value, array, index) => {
+                    budget.store(
+                        frame.get(array)?,
+                        frame.get(index)?.int()?,
+                        frame.get(value)?,
+                    )?;
+                }
+                Op::Neg(a, b) => frame.put(a, Value::Int(frame.get(b)?.int()?.wrapping_neg())),
+                Op::Cast(r, ty) => {
+                    let value = frame.get(r)?;
+                    if value != Value::Int(0) {
+                        let kind = self.object(value.object()?)?.kind;
+                        if !match ty {
+                            None => true,
+                            Some(Node::Text) => {
+                                !kind.container() && !kind.meter() && kind != Node::Spinner
+                            }
+                            Some(Node::Progress) => kind.meter(),
+                            Some(Node::Edit) => kind.editable(),
+                            Some(Node::Button) => kind == Node::Button || kind.checkable(),
+                            Some(Node::Compound) => kind.checkable(),
+                            Some(Node::Column) => {
+                                matches!(kind, Node::Column | Node::Row | Node::RadioGroup)
+                            }
+                            Some(other) => other == kind,
+                        } {
+                            return Err(Bad);
+                        }
+                    }
+                }
+                Op::New(a, kind) => {
+                    if self.objects.len() >= NODES {
+                        return Err(Error::Budget);
+                    }
+                    frame.put(a, Value::Object(self.objects.len()));
+                    self.objects.push(Object::new(kind));
+                }
+                Op::Field {
+                    store,
+                    register,
+                    actor,
+                    field,
+                } => {
+                    if frame.get(actor)? != Value::This {
+                        return Err(Bad);
+                    }
+                    let index = usize::from(field);
+                    if store {
+                        let value = frame.get(register)?;
+                        if !value.matches(p.fields[index]) {
+                            return Err(Bad);
+                        }
+                        self.fields[index] = value;
+                    } else {
+                        frame.put(register, self.fields[index])
+                    }
+                }
+                Op::Goto(to) => frame.ip = usize::from(to),
+                Op::If {
+                    condition,
+                    left,
+                    right,
+                    target,
+                } => {
+                    let x = frame.get(left)?;
+                    let y = right
+                        .map(|r| frame.get(r))
+                        .transpose()?
+                        .unwrap_or(Value::Int(0));
+                    let jump = match condition {
+                        0 => x == y,
+                        1 => x != y,
+                        2 => x.int()? < y.int()?,
+                        3 => x.int()? >= y.int()?,
+                        4 => x.int()? > y.int()?,
+                        5 => x.int()? <= y.int()?,
+                        _ => return Err(Bad),
+                    };
+                    if jump {
+                        frame.ip = usize::from(target)
+                    }
+                }
+                Op::Math {
+                    operation,
+                    dst,
+                    left,
+                    right,
+                } => {
+                    let value =
+                        arithmetic(operation, frame.get(left)?.int()?, frame.get(right)?.int()?)?;
+                    frame.put(dst, Value::Int(value));
+                }
+                Op::Literal {
+                    operation,
+                    dst,
+                    left,
+                    right,
+                } => {
+                    let x = frame.get(left)?.int()?;
+                    // rsub-int literals reverse their operands.
+                    let value = if operation == 1 {
+                        right.wrapping_sub(x)
+                    } else {
+                        arithmetic(operation, x, right)?
+                    };
+                    frame.put(dst, Value::Int(value));
+                }
+                Op::Invoke { target, argc, args } => {
+                    let mut values = [Value::Int(0); 5];
+                    let params = &mut values[..usize::from(argc)];
+                    for (slot, r) in params.iter_mut().zip(args) {
+                        *slot = frame.get(r)?
+                    }
+                    if budget.watching
+                        && matches!(
+                            target,
+                            Call::Preferences(_)
+                                | Call::Navigate(_)
+                                | Call::SetAdapter
+                                | Call::BindAdapter(_)
+                                | Call::Inflate
+                                | Call::SetContent
+                                | Call::AddView
+                                | Call::CopyText
+                                | Call::NewClip
+                                | Call::SetClip
+                                | Call::MakeToast
+                                | Call::ShowToast
+                        )
+                    {
+                        return Err(Error::Framework);
+                    }
+                    // An external drop never triggers navigation, storage,
+                    // clipboard writes or implicit delegation to another listener.
+                    if budget.transfer.is_some()
+                        && matches!(
+                            target,
+                            Call::Preferences(_)
+                                | Call::Navigate(_)
+                                | Call::SetDragListener
+                                | Call::CopyText
+                                | Call::SetClip
+                                | Call::NewClip
+                                | Call::Inflate
+                                | Call::SetContent
+                                | Call::AddView
+                        )
+                    {
+                        return Err(Error::Framework);
+                    }
+                    let next = match target {
+                        Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::FilledArray
+                        | Call::Format
+                        | Call::ApplicationContext
+                        | Call::Resolver
+                        | Call::SecureSetting
+                        | Call::GetService
+                        | Call::CopyText
+                        | Call::NewClip
+                        | Call::SetClip
+                        | Call::MakeToast
+                        | Call::ShowToast
+                        | Call::Integer
+                        | Call::ObjectInit => {
+                            frame.result = self.platform(p, target, params, budget)?;
+                            None
+                        }
+                        Call::Drop(op) => {
+                            if let Some(kind) =
+                                budget.transfer.as_ref().and_then(|g| g.fault(op, params))
+                            {
+                                let guard = method
+                                    .guard
+                                    .filter(|g| g.catches(frame.ip - 1, kind))
+                                    .ok_or(Bad)?;
+                                frame.stream_failure = true;
+                                frame.ip = usize::from(guard.handler);
+                                continue;
+                            }
+                            frame.result = self.drop_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Strings(op) => {
+                            frame.result = self.text_operation(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Navigate(op) => {
+                            frame.result = self.navigate(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Preferences(op) => {
+                            frame.result = self.preference(p, op, params, budget)?;
+                            None
+                        }
+                        Call::AdapterInit
+                        | Call::SetAdapter
+                        | Call::SetDropDown
+                        | Call::BindAdapter(_) => {
+                            budget.adapter(self, p, target, params)?;
+                            None
+                        }
+                        Call::SetProgress | Call::SetMaximum | Call::Increment => {
+                            let id = params.first().copied().ok_or(Bad)?.object()?;
+                            let value = params.get(1).copied().ok_or(Bad)?.int()?;
+                            self.set_meter(p, id, target, value, false)?
+                        }
+                        Call::CheckRadio | Call::ClearRadio => {
+                            let group = params.first().copied().ok_or(Bad)?.object()?;
+                            let id = if target == Call::ClearRadio {
+                                -1
+                            } else {
+                                params.get(1).copied().ok_or(Bad)?.int()?
+                            };
+                            self.check_radio(p, group, id)?
+                        }
+                        Call::SetChecked | Call::Toggle => {
+                            let target_id = params.first().copied().ok_or(Bad)?.object()?;
+                            let checked = if target == Call::SetChecked {
+                                Some(params.get(1).copied().ok_or(Bad)?.int()? != 0)
+                            } else {
+                                None
+                            };
+                            self.set_checked(p, target_id, checked)?
+                        }
+                        _ => {
+                            frame.result =
+                                self.framework(p, target, params, &mut budget.text_bytes)?;
+                            None
+                        }
+                    };
+                    if let Some(next) = next {
+                        if stack.len() >= FRAMES {
+                            return Err(Error::Budget);
+                        }
+                        stack.push(next);
+                    }
+                }
+                Op::Return(r) => {
+                    let value = r.map(|r| frame.get(r)).transpose()?;
+                    if let Some(target) = stack.pop().ok_or(Bad)?.broadcasting {
+                        self.objects.get_mut(target).ok_or(Bad)?.broadcasting = false;
+                    }
+                    if let Some(caller) = stack.last_mut() {
+                        caller.result = value
+                    } else {
+                        return Ok(value);
+                    }
+                }
+            }
+        }
+        Err(Error::Budget)
+    }
+}
+
+fn arithmetic(op: u8, x: i32, y: i32) -> Result<i32> {
+    Ok(match op {
+        0 => x.wrapping_add(y),
+        1 => x.wrapping_sub(y),
+        2 => x.wrapping_mul(y),
+        3 if y != 0 => x.wrapping_div(y),
+        4 if y != 0 => x.wrapping_rem(y),
+        5 => x & y,
+        6 => x | y,
+        7 => x ^ y,
+        8 => x.wrapping_shl(y as u32),
+        9 => x.wrapping_shr(y as u32),
+        10 => (x as u32).wrapping_shr(y as u32) as i32,
+        _ => return Err(Bad),
+    })
+}

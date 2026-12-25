@@ -1,0 +1,6 @@
+#ifndef ORBITA_CXX_CERRNO
+#define ORBITA_CXX_CERRNO
+
+#include <errno.h>
+
+#endif

@@ -1,0 +1,68 @@
+#ifndef ORBITA_CXX_UTILITY
+#define ORBITA_CXX_UTILITY
+
+#include <type_traits>
+
+namespace std {
+
+template <class Type>
+constexpr typename remove_reference<Type>::type &&move(Type &&value) noexcept {
+    return static_cast<typename remove_reference<Type>::type &&>(value);
+}
+
+template <class Type>
+constexpr Type &&forward(typename remove_reference<Type>::type &value) noexcept {
+    return static_cast<Type &&>(value);
+}
+
+template <class Type>
+constexpr Type &&forward(typename remove_reference<Type>::type &&value) noexcept {
+    return static_cast<Type &&>(value);
+}
+
+template <class Type>
+void swap(Type &left, Type &right) noexcept {
+    Type temporary = move(left);
+    left = move(right);
+    right = move(temporary);
+}
+
+template <class Type, decltype(sizeof(0)) Size>
+void swap(Type (&left)[Size], Type (&right)[Size]) noexcept {
+    for (decltype(sizeof(0)) i = 0; i < Size; ++i) swap(left[i], right[i]);
+}
+
+template <class Left, class Right>
+struct pair {
+    Left first;
+    Right second;
+    constexpr pair() : first(), second() {}
+    constexpr pair(const Left &left, const Right &right) : first(left), second(right) {}
+    template <class A, class B>
+    constexpr pair(A &&left, B &&right)
+        : first(forward<A>(left)), second(forward<B>(right)) {}
+};
+
+template <class Left, class Right>
+constexpr pair<typename decay<Left>::type, typename decay<Right>::type>
+make_pair(Left &&left, Right &&right) {
+    return pair<typename decay<Left>::type, typename decay<Right>::type>(
+        forward<Left>(left), forward<Right>(right));
+}
+
+template <class Type>
+constexpr Type &&declval() noexcept;
+
+template <class Type>
+struct identity { typedef Type type; };
+
+template <class Type>
+constexpr Type exchange(Type &object, Type &&replacement) {
+    Type previous = move(object);
+    object = move(replacement);
+    return previous;
+}
+
+} // namespace std
+
+#endif

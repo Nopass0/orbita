@@ -15,6 +15,21 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+// The command list starts on a 1 KiB boundary. The following offsets
+// also align the 256-byte FIS buffer and 128-byte-aligned command table.
+const DMA_ALIGNMENT: usize = 1024;
+const FIS_OFFSET: usize = 1024;
+const TABLE_OFFSET: usize = FIS_OFFSET + 256;
+const TABLE_BYTES: usize = 512;
+const SECTOR_BYTES: usize = 512;
+const MAX_SECTORS: u16 = 128;
+const DATA_OFFSET: usize = TABLE_OFFSET + TABLE_BYTES;
+const DMA_BYTES: usize = (DMA_ALIGNMENT - 1) + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES;
+
+fn aligned_dma_offset(base: usize) -> usize {
+    base.wrapping_neg() & (DMA_ALIGNMENT - 1)
+}
+
 // --- HBA register offsets (bytes) ---
 const REG_GHC: usize = 0x04;
 const REG_PI: usize = 0x0C;
@@ -107,6 +122,14 @@ pub struct AhciDisk {
     port_index: usize,
     sectors: u64,
     kind: StorageKind,
+    qemu_disk: bool,
+}
+
+// ATA IDENTIFY stores the model in words 27..47, big-endian per word.
+// Restrict automatic first-boot provisioning to the emulator's model.
+fn is_qemu_disk(words: &[u16]) -> bool {
+    let Some(model) = words.get(27..47) else { return false };
+    model.iter().copied().flat_map(u16::to_be_bytes).eq(*b"QEMU HARDDISK                           ")
 }
 
 // The driver only touches plain memory and volatile MMIO.
@@ -153,6 +176,12 @@ pub fn debug_log(args: core::fmt::Arguments<'_>) {
 }
 
 impl AhciDisk {
+    /// Whether ATA IDENTIFY reported the exact virtual disk model for QEMU.
+    /// This is a provisioning guard, not proof of disk identity.
+    pub fn is_emulated_disk(&self) -> bool {
+        self.qemu_disk
+    }
+
     /// Brings up `port` of the HBA at `hba_base` (physical == virtual
     /// under the firmware identity mapping). `Ok(None)` means the port
     /// exists but holds no SATA disk.
@@ -173,13 +202,15 @@ impl AhciDisk {
             return Ok(None);
         }
 
-        // Command list (1 KiB, 1 KiB-aligned), FIS receive (256 B,
-        // 256-aligned), command table (128-aligned). One heap block.
-        let mut dma = vec![0u8; 0x1000 + 0x400 + 0x200];
-        let base = dma.as_mut_ptr() as usize;
-        let cmd_list = ((base + 0x3FF) & !0x3FF) as *mut u8;
-        let fis_rx = (((cmd_list as usize + 0x400) + 0xFF) & !0xFF) as *mut u8;
-        let cmd_table = (((fis_rx as usize + 0x100) + 0x7F) & !0x7F) as *mut u8;
+        // Reserve the full transfer buffer plus worst-case alignment padding.
+        let mut dma = vec![0u8; DMA_BYTES];
+        let base = dma.as_mut_ptr();
+        let aligned = aligned_dma_offset(base as usize);
+        // SAFETY: DMA_BYTES includes the worst alignment padding, all
+        // structures and the maximum supported transfer length.
+        let (cmd_list, fis_rx, cmd_table) = unsafe {
+            (base.add(aligned), base.add(aligned + FIS_OFFSET), base.add(aligned + TABLE_OFFSET))
+        };
 
         unsafe {
             // Stop the engine, wait for CR/FR to clear.
@@ -246,6 +277,7 @@ impl AhciDisk {
             port_index: port,
             sectors: 0,
             kind: StorageKind::Unknown,
+            qemu_disk: false,
         };
         unsafe { disk.identify() }.map_err(|_| AhciError::IdentifyFailed)?;
         debug_log(format_args!(
@@ -275,7 +307,7 @@ impl AhciDisk {
 
     /// Scratch data buffer inside `dma_memory`, right after the table.
     fn data_buffer(&mut self) -> *mut u8 {
-        unsafe { self.cmd_table.add(0x200) }
+        unsafe { self.cmd_table.add(TABLE_BYTES) }
     }
 
     unsafe fn identify(&mut self) -> Result<(), AhciError> {
@@ -286,6 +318,7 @@ impl AhciDisk {
         }
         let words = unsafe { core::slice::from_raw_parts(buffer as *const u16, 256) };
         self.kind = StorageKind::from_identify(words);
+        self.qemu_disk = is_qemu_disk(words);
         // Diagnostics: PRDBC (bytes transferred) + first identify words.
         {
             let header = self.cmd_list as *mut u32;
@@ -306,26 +339,29 @@ impl AhciDisk {
         Ok(())
     }
 
+    /// Capacity of the contiguous bounce buffer, in 512-byte sectors.
+    pub const READ_SECTORS: usize = MAX_SECTORS as usize;
+
     /// Reads `count` sectors starting at `lba` into `buf` (512*count bytes).
     pub fn read_sectors(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> bool {
-        if buf.len() < count as usize * 512 || count == 0 || count > 8 {
+        if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > MAX_SECTORS {
             return false;
         }
         let scratch = self.data_buffer();
         if !unsafe { self.execute(CMD_READ_DMA_EXT, lba, count, scratch) } {
             return false;
         }
-        unsafe { core::ptr::copy_nonoverlapping(scratch as *const u8, buf.as_mut_ptr(), count as usize * 512) };
+        unsafe { core::ptr::copy_nonoverlapping(scratch as *const u8, buf.as_mut_ptr(), count as usize * SECTOR_BYTES) };
         true
     }
 
     /// Writes `count` sectors starting at `lba` from `buf`.
     pub fn write_sectors(&mut self, lba: u64, count: u16, buf: &[u8]) -> bool {
-        if buf.len() < count as usize * 512 || count == 0 || count > 8 {
+        if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > 8 {
             return false;
         }
         let scratch = self.data_buffer();
-        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), scratch, count as usize * 512) };
+        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), scratch, count as usize * SECTOR_BYTES) };
         unsafe { self.execute(CMD_WRITE_DMA_EXT, lba, count, scratch) }
     }
 
@@ -429,6 +465,35 @@ impl AhciDisk {
                 return false;
             }
             true
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod dma_layout_tests {
+    use super::*;
+    #[test]
+    fn auto_provisioning_needs_exact_emulated_model() {
+        let mut words = [0u16; 256];
+        assert!(!is_qemu_disk(&words[..39]));
+        assert!(!is_qemu_disk(&words));
+        for (w, bytes) in words[27..47].iter_mut().zip(b"QEMU HARDDISK                           ".chunks_exact(2)) {
+            *w = u16::from_be_bytes([bytes[0], bytes[1]]);
+        }
+        assert!(is_qemu_disk(&words));
+        words[46] = 1;
+        assert!(!is_qemu_disk(&words));
+    }
+
+    #[test]
+    fn maximum_transfer_fits_for_every_base_alignment() {
+        for base in 0..DMA_ALIGNMENT {
+            let start = aligned_dma_offset(base);
+            assert_eq!((base + start) % DMA_ALIGNMENT, 0);
+            assert_eq!((base + start + FIS_OFFSET) % 256, 0);
+            assert_eq!((base + start + TABLE_OFFSET) % 128, 0);
+            assert!(start + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES <= DMA_BYTES);
         }
     }
 }

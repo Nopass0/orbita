@@ -1,0 +1,10 @@
+<resources>
+    <string name="title">Survey</string>
+    <string name="am">Morning</string>
+    <string name="pm">Evening</string>
+    <string name="empty">No selection</string>
+    <string name="off">Clear enabled</string>
+    <string name="on">Clear disabled</string>
+    <string name="clear">Clear</string>
+    <string name="reset">Reset</string>
+</resources>

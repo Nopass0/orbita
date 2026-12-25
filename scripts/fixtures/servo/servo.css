@@ -1,0 +1,107 @@
+html {
+  background: #101c34;
+  color: #f5f8ff;
+  font: 14px "DejaVu Sans", sans-serif;
+}
+body { margin: 0; }
+main {
+  position: absolute;
+  left: 20px;
+  top: 20px;
+  width: 280px;
+  height: 200px;
+  border-radius: 18px;
+  background: #1b3154;
+}
+header, h1, p, output { position: absolute; margin: 0; left: 20px; }
+header { top: 19px; color: #96bfff; letter-spacing: 3px; font-size: 12px; }
+i {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  vertical-align: middle;
+  background: #76aeff;
+  border-radius: 50%;
+}
+h1 { top: 54px; font-size: 26px; }
+p { top: 96px; color: #cfddf8; }
+output {
+  top: 138px;
+  width: 240px;
+  line-height: 42px;
+  text-align: center;
+  font-weight: bold;
+  color: #0f2934;
+  background: #f59852;
+  border-radius: 10px;
+}
+output.ready { background: #50bd79; }
+small, aside { display: none; }
+
+@media (min-width: 640px) and (min-height: 420px) {
+  body {
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+  }
+  main {
+    position: relative;
+    left: auto;
+    top: auto;
+    width: min(1040px, 88vw);
+    height: min(500px, 80vh);
+    border-radius: 34px;
+    overflow: hidden;
+    box-shadow: 0 28px 60px #081325;
+  }
+  header, h1, p, output { left: 6%; }
+  header { top: 12%; font-size: 14px; }
+  small { display: inline; color: #b8d1ff; letter-spacing: 1.5px; }
+  h1 { top: 31%; font-size: min(4vw, 52px); letter-spacing: -1px; }
+  p { top: 50%; font-size: min(1.94vw, 20px); }
+  output {
+    top: 69%;
+    width: min(35vw, 296px);
+    line-height: 56px;
+    font-size: min(1.85vw, 17px);
+    border-radius: 16px;
+  }
+  aside {
+    display: block;
+    position: absolute;
+    inset: 0 0 0 50%;
+    background: radial-gradient(circle, #2c568a, #1b3154 68%);
+  }
+  b { position: absolute; display: block; border-radius: 50%; }
+  .planet {
+    left: 26%;
+    top: 50%;
+    width: 48%;
+    aspect-ratio: 1;
+    transform: translateY(-50%);
+    background: radial-gradient(circle at 27% 24%, #a4ffea 3%, #24cccf 30%, #2282e3 57%, #16469e 72%, #132961 92%);
+    box-shadow: 0 0 46px #54d7ff42;
+  }
+  .orbit, .rings {
+    inset: 37% 7%;
+    border: 3px solid #8ae5ff;
+    transform: rotate(-24deg);
+  }
+  .rings { clip-path: inset(50% 0 0); }
+  .moon {
+    left: 76%;
+    top: 19%;
+    width: 9%;
+    aspect-ratio: 1;
+    background: radial-gradient(circle at 28% 20%, #ffe2b4, #f79c5d 62%, #ce704e);
+  }
+  .stars {
+    width: 4px;
+    height: 4px;
+    left: 12%;
+    top: 29%;
+    background: #d9efff;
+    box-shadow: 46px -36px #b9d4ff, 164px -42px #d2e7ff, 254px 172px #91e2ff,
+                308px 24px #75beff, 94px 204px #d9efff, 248px 242px #76b7ff;
+  }
+}

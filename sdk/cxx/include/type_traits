@@ -1,0 +1,245 @@
+#ifndef ORBITA_CXX_TYPE_TRAITS
+#define ORBITA_CXX_TYPE_TRAITS
+
+namespace std {
+
+template <bool Value, class Type = void>
+struct integral_constant {
+    static constexpr bool value = Value;
+    typedef Type type;
+};
+template <bool Value, class Type>
+constexpr bool integral_constant<Value, Type>::value;
+
+typedef integral_constant<true> true_type;
+typedef integral_constant<false> false_type;
+
+template <class Type, Type Value>
+struct integral_constant_value {
+    static constexpr Type value = Value;
+};
+
+template <class Left, class Right>
+struct is_same : false_type {};
+template <class Type>
+struct is_same<Type, Type> : true_type {};
+
+template <bool Condition, class True, class False>
+struct conditional { typedef True type; };
+template <class True, class False>
+struct conditional<false, True, False> { typedef False type; };
+
+template <bool Condition, class Type = void>
+struct enable_if {};
+template <class Type>
+struct enable_if<true, Type> { typedef Type type; };
+template <bool Condition, class Type = void>
+using enable_if_t = typename enable_if<Condition, Type>::type;
+
+template <class Type>
+struct remove_reference { typedef Type type; };
+template <class Type>
+struct remove_reference<Type &> { typedef Type type; };
+template <class Type>
+struct remove_reference<Type &&> { typedef Type type; };
+
+template <class Type>
+struct remove_const { typedef Type type; };
+template <class Type>
+struct remove_const<const Type> { typedef Type type; };
+template <class Type>
+struct remove_volatile { typedef Type type; };
+template <class Type>
+struct remove_volatile<volatile Type> { typedef Type type; };
+template <class Type>
+struct remove_cv {
+    typedef typename remove_const<typename remove_volatile<Type>::type>::type type;
+};
+
+template <class Type>
+struct add_const { typedef const Type type; };
+template <class Type>
+struct add_lvalue_reference { typedef Type &type; };
+template <class Type>
+struct add_rvalue_reference { typedef Type &&type; };
+
+template <class Type>
+struct is_const : false_type {};
+template <class Type>
+struct is_const<const Type> : true_type {};
+
+template <class Type>
+struct is_pointer : false_type {};
+template <class Type>
+struct is_pointer<Type *> : true_type {};
+
+template <class Type>
+struct is_reference : false_type {};
+template <class Type>
+struct is_reference<Type &> : true_type {};
+template <class Type>
+struct is_reference<Type &&> : true_type {};
+
+template <class Type>
+struct is_integral {
+    static constexpr bool value = false;
+    typedef integral_constant<false> type;
+};
+#define ORBITA_CXX_INTEGRAL(T) \
+    template <> struct is_integral<T> { \
+        static constexpr bool value = true; \
+        typedef integral_constant<true> type; \
+    }
+ORBITA_CXX_INTEGRAL(bool);
+ORBITA_CXX_INTEGRAL(char);
+ORBITA_CXX_INTEGRAL(signed char);
+ORBITA_CXX_INTEGRAL(unsigned char);
+ORBITA_CXX_INTEGRAL(wchar_t);
+ORBITA_CXX_INTEGRAL(char16_t);
+ORBITA_CXX_INTEGRAL(char32_t);
+ORBITA_CXX_INTEGRAL(short);
+ORBITA_CXX_INTEGRAL(unsigned short);
+ORBITA_CXX_INTEGRAL(int);
+ORBITA_CXX_INTEGRAL(unsigned int);
+ORBITA_CXX_INTEGRAL(long);
+ORBITA_CXX_INTEGRAL(unsigned long);
+ORBITA_CXX_INTEGRAL(long long);
+ORBITA_CXX_INTEGRAL(unsigned long long);
+#undef ORBITA_CXX_INTEGRAL
+
+template <class Type>
+struct is_floating_point {
+    static constexpr bool value = false;
+    typedef integral_constant<false> type;
+};
+template <> struct is_floating_point<float> {
+    static constexpr bool value = true;
+    typedef integral_constant<true> type;
+};
+template <> struct is_floating_point<double> {
+    static constexpr bool value = true;
+    typedef integral_constant<true> type;
+};
+template <> struct is_floating_point<long double> {
+    static constexpr bool value = true;
+    typedef integral_constant<true> type;
+};
+
+namespace orbita_detail {
+template <class Type, bool = is_integral<Type>::value || is_floating_point<Type>::value>
+struct arithmetic_sign : false_type {};
+template <class Type>
+struct arithmetic_sign<Type, true>
+    : integral_constant<(static_cast<Type>(-1) < static_cast<Type>(0))> {};
+}
+
+template <class Type>
+struct is_signed : orbita_detail::arithmetic_sign<typename remove_cv<Type>::type> {};
+template <class Type>
+struct is_unsigned : integral_constant<
+    is_integral<typename remove_cv<Type>::type>::value && !is_signed<Type>::value> {};
+
+template <class Type>
+struct is_void {
+    static constexpr bool value = false;
+    typedef integral_constant<false> type;
+};
+template <> struct is_void<void> {
+    static constexpr bool value = true;
+    typedef integral_constant<true> type;
+};
+
+template <class Type>
+struct is_null_pointer {
+    static constexpr bool value = false;
+    typedef integral_constant<false> type;
+};
+template <> struct is_null_pointer<decltype(nullptr)> {
+    static constexpr bool value = true;
+    typedef integral_constant<true> type;
+};
+
+template <class Type>
+struct is_arithmetic {
+    static constexpr bool value = is_integral<Type>::value || is_floating_point<Type>::value;
+    typedef integral_constant<value> type;
+};
+template <class Type>
+struct is_fundamental {
+    static constexpr bool value = is_arithmetic<Type>::value || is_void<Type>::value
+        || is_null_pointer<Type>::value;
+    typedef integral_constant<value> type;
+};
+template <class Type>
+struct is_class {
+    static constexpr bool value = __is_class(Type);
+    typedef integral_constant<value> type;
+};
+template <class Type>
+struct is_enum {
+    static constexpr bool value = __is_enum(Type);
+    typedef integral_constant<value> type;
+};
+template <class Type>
+struct is_trivially_copyable {
+    static constexpr bool value = __is_trivially_copyable(Type);
+    typedef integral_constant<value> type;
+};
+
+template <class Base, class Derived>
+struct is_base_of {
+    static constexpr bool value = __is_base_of(Base, Derived);
+    typedef integral_constant<value> type;
+};
+
+template <class Type>
+struct is_lvalue_reference : false_type {};
+template <class Type>
+struct is_lvalue_reference<Type &> : true_type {};
+
+template <class Type>
+struct is_rvalue_reference : false_type {};
+template <class Type>
+struct is_rvalue_reference<Type &&> : true_type {};
+
+template <class Type>
+struct remove_all_extents { typedef Type type; };
+template <class Type>
+struct remove_all_extents<Type[]> { typedef Type type; };
+template <class Type, decltype(sizeof(0)) Size>
+struct remove_all_extents<Type[Size]> {
+    typedef typename remove_all_extents<Type>::type type;
+};
+
+template <class Type>
+using remove_reference_t = typename remove_reference<Type>::type;
+template <class Type>
+using remove_cv_t = typename remove_cv<Type>::type;
+template <class Type>
+using remove_const_t = typename remove_const<Type>::type;
+template <class Type>
+using add_const_t = typename add_const<Type>::type;
+template <class Type>
+using add_lvalue_reference_t = typename add_lvalue_reference<Type>::type;
+template <class Type>
+using add_rvalue_reference_t = typename add_rvalue_reference<Type>::type;
+
+template <class Base, class Derived>
+constexpr bool is_base_of_v = is_base_of<Base, Derived>::value;
+template <class Type>
+constexpr bool is_integral_v = is_integral<Type>::value;
+template <class Type>
+constexpr bool is_floating_point_v = is_floating_point<Type>::value;
+template <class Left, class Right>
+constexpr bool is_same_v = is_same<Left, Right>::value;
+
+template <class Type>
+struct decay {
+    typedef typename remove_cv<typename remove_reference<Type>::type>::type type;
+};
+template <class Type>
+using decay_t = typename decay<Type>::type;
+
+} // namespace std
+
+#endif

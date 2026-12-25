@@ -1,0 +1,97 @@
+#ifndef ORBITA_CXX_IOS
+#define ORBITA_CXX_IOS
+
+#include <locale>
+#include <stddef.h>
+
+namespace std {
+
+class ios_base {
+public:
+    enum fmtflags {
+        dec = 0,
+        hex = 1,
+        oct = 2,
+        basefield = 3,
+        showbase = 8,
+        showpos = 16,
+        left = 32,
+        right = 64,
+        internal = 128,
+        fixed = 256,
+        scientific = 512,
+        floatfield = 256 | 512,
+        uppercase = 1024,
+        skipws = 2048,
+    };
+
+    typedef fmtflags fmt_flags;
+
+    /// File-open mode bits used by `<fstream>`.
+    typedef unsigned openmode;
+    static constexpr openmode in = 1u << 0;
+    static constexpr openmode out = 1u << 1;
+    static constexpr openmode ate = 1u << 2;
+    static constexpr openmode app = 1u << 3;
+    static constexpr openmode trunc = 1u << 4;
+    static constexpr openmode binary = 1u << 5;
+
+    /// Seek origins used by `seekg`/`seekp`.
+    typedef int seekdir;
+    static constexpr seekdir beg = 0;
+    static constexpr seekdir cur = 1;
+    static constexpr seekdir end = 2;
+
+    fmtflags flags() const { return flags_; }
+    fmtflags flags(fmtflags value) {
+        const fmtflags previous = flags_;
+        flags_ = value;
+        return previous;
+    }
+    fmtflags setf(fmtflags value) {
+        const fmtflags previous = flags_;
+        flags_ = static_cast<fmtflags>(flags_ | value);
+        return previous;
+    }
+    fmtflags setf(fmtflags value, fmtflags mask) {
+        const fmtflags previous = flags_;
+        flags_ = static_cast<fmtflags>((flags_ & ~mask) | (value & mask));
+        return previous;
+    }
+    void unsetf(fmtflags value) { flags_ = static_cast<fmtflags>(flags_ & ~value); }
+
+    int width() const { return width_; }
+    int width(int value) { const int previous = width_; width_ = value; return previous; }
+    int precision() const { return precision_; }
+    int precision(int value) { const int previous = precision_; precision_ = value; return previous; }
+    char fill() const { return fill_; }
+    char fill(char value) { const char previous = fill_; fill_ = value; return previous; }
+    locale getloc() const { return locale_; }
+    locale imbue(const locale &value) {
+        const locale previous = locale_;
+        locale_ = value;
+        return previous;
+    }
+    bool good() const { return true; }
+    bool fail() const { return false; }
+    bool bad() const { return false; }
+    explicit operator bool() const { return !fail(); }
+
+protected:
+    ios_base()
+        : flags_(static_cast<fmtflags>(dec | skipws)), width_(0), precision_(6),
+          fill_(' '), locale_() {}
+
+private:
+    fmtflags flags_;
+    int width_;
+    int precision_;
+    char fill_;
+    locale locale_;
+};
+
+class ios : public ios_base {};
+
+} // namespace std
+
+#endif

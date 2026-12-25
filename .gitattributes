@@ -1,0 +1,2 @@
+sdk/rust-std/platform.patch text eol=lf
+apps/browser/vendor/quickjs/** text eol=lf

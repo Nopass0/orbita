@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Word count</string>
+    <string name="heading">Word counter</string>
+    <string name="hint">Enter text</string>
+    <string name="spaces">Spaces</string>
+    <string name="show">Preview</string>
+    <string name="hidden">Text hidden</string>
+    <string name="words">Words</string>
+    <string name="letters">Characters</string>
+    <string name="count">Count</string>
+    <string name="reset">Clear</string>
+    <string name="empty">Up to 80 characters</string>
+</resources>

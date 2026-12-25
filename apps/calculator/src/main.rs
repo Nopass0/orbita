@@ -1,10 +1,11 @@
-#![no_std]
-#![no_main]
 
 mod entry_input;
+mod gui;
+mod session_smoke;
+mod view_smoke;
 
-use calculator::{CalcError, editor::Editor};
-use orbita_sdk::println;
+use calculator::{CalcError, editor::Editor, evaluate_decimal};
+
 
 /// Runs the calculator's SDK smoke fixture through the shared input editor.
 ///
@@ -38,6 +39,31 @@ fn smoke() -> i32 {
             println!("calculator signed group smoke: -(3 + 4) * 2 = -14");
             println!("calculator smoke: 42 - 2 * 3 + 4 = 40; divide-by-zero handled");
             println!("calculator editor smoke: append, backspace, submit and clear ok");
+            let exact = evaluate_decimal("0,1 + 0.2");
+            let long = evaluate_decimal("1 / 3");
+            if let (Ok(exact), Ok(long)) = (exact, long) {
+                println!("calculator decimal smoke: {exact}; {long}");
+            } else {
+                return 1;
+            }
+            match calculator::Mode::Degrees.evaluate("sin(30)+sqrt(9)") {
+                Ok(value) if value.to_string() == "3.5" => {
+                    println!("calculator scientific smoke: sin(30)+sqrt(9) = 3.5 DEG");
+                }
+                _ => return 1,
+            }
+            if !session_smoke::check() {
+                println!("calculator session smoke: failed");
+                return 1;
+            }
+            println!("calculator session smoke: exact decimal copy payload and history draft");
+            println!("calculator controls smoke: registered actions and owned copy");
+            if !view_smoke::check() {
+                println!("calculator view smoke: failed");
+                return 1;
+            }
+            println!("calculator view smoke: reflow, verified hit and exact 0.3");
+
             0
         }
         _ => {
@@ -47,8 +73,11 @@ fn smoke() -> i32 {
     }
 }
 
-orbita_sdk::entry! {
-    fn main() -> i32 {
-        entry_input::from_file().unwrap_or_else(smoke)
+/// Launches the native GUI when a window is available; otherwise falls back to
+/// the CLI/input-file path and SDK smoke fixtures used by CI.
+fn main() -> std::process::ExitCode {
+    if let Some(code) = gui::run() {
+        return std::process::ExitCode::from(code as u8);
     }
+    std::process::ExitCode::from(entry_input::from_file().unwrap_or_else(smoke) as u8)
 }
