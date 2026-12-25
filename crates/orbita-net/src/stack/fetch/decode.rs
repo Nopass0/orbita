@@ -169,7 +169,15 @@ impl Decoder {
                 return Err(INVALID);
             }
             self.interim += 1;
+            // Metadata belongs to one response block.  A 103 response may
+            // carry arbitrary extension fields, but it must never leak a
+            // Location, range or representation into the final response.
+            // Without this reset a harmless Early Hints block could turn a
+            // following 200 into an unintended redirect.
             self.content_type.clear();
+            self.location = None;
+            self.content_range = None;
+            self.partial_length = None;
             self.encoding = None;
             return Ok(());
         }
@@ -372,6 +380,17 @@ mod tests {
         );
         assert!(d.feed(b"", true).unwrap());
         assert_eq!(d.body, b"missing");
+    }
+
+    #[test]
+    fn interim_location_cannot_redirect_the_final_response() {
+        let wire = b"HTTP/1.1 103 Early Hints\r\nLocation: /untrusted\r\nContent-Type: text/html\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\n\r\nok";
+        let mut decoder = Decoder::default();
+        assert!(decoder.feed(wire, true).unwrap());
+        assert_eq!(decoder.status, 200);
+        assert_eq!(decoder.location, None);
+        assert_eq!(decoder.content_type, "text/plain");
+        assert_eq!(decoder.body, b"ok");
     }
 }
 

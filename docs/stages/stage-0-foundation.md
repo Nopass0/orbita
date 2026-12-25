@@ -97,3 +97,10 @@
 - Приложения ring0/identity; паника app останавливает ядро.
 - AP не поднимаются (только инвентаризация).
 - TCP без state machine; Wi-Fi/BT — только модели.
+
+## 2026-12-25 · ✅ Host-конфигурация VM не зависит от CRLF
+
+В `tools/orbita-vm/src/main.rs` проверка алиасов `dm.yaml` нормализует CRLF
+перед разбором. На Windows host-тест больше не зависит от `core.autocrlf`.
+Узкий тест `manager_keeps_direct_boot_separate_from_the_qemu_reference`
+прошёл, а полный `dm alias test` завершился успешно.

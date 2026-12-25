@@ -1,2 +1,6 @@
 sdk/rust-std/platform.patch text eol=lf
 apps/browser/vendor/quickjs/** text eol=lf
+# Web fixtures are embedded byte-for-byte in host and QEMU tests. Keep their
+# SRI hashes stable on Windows as well as Unix checkouts.
+scripts/fixtures/web/** text eol=lf
+crates/orbita-ui/src/apps/video/fixtures/hls/*.m3u8 text eol=lf

@@ -205,7 +205,10 @@ mod tests {
 
     #[test]
     fn manager_keeps_direct_boot_separate_from_the_qemu_reference() {
-        let yaml = include_str!("../../../dm.yaml").split_once("\naliases:\n").unwrap().1;
+        // `include_str!` sees the checkout bytes. Normalize CRLF so the
+        // configuration contract is tested identically on Windows and Unix.
+        let source = include_str!("../../../dm.yaml").replace("\r\n", "\n");
+        let yaml = source.split_once("\naliases:\n").unwrap().1;
         let cmd = |name:&str| {
             let prefix=format!("  {name}: ");
             let mut aliases=yaml.lines().filter_map(|line|line.strip_prefix(&prefix));

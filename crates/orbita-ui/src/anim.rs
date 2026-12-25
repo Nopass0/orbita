@@ -465,6 +465,15 @@ impl FramePacer {
 
     /// Choose the active animation cadence without throttling input or idle sleep.
     pub fn due_at(&mut self, now: f64, input: bool, animating: bool, hz: u8) -> bool {
+        // A VM resume, clock-source switch, or a malformed host timestamp can
+        // briefly move the reported time backwards or produce NaN. Treat the
+        // pacer's clock as monotonic so an invalid sample cannot extend an
+        // animation, make the idle timer negative, or poison all later polls.
+        let now = match self.last {
+            Some(last) if !now.is_finite() || now < last => last,
+            _ if now.is_finite() => now,
+            _ => 0.0,
+        };
         if input { self.active_until = now + 0.3; }
         let period = if animating || now < self.active_until { 1.0 / f64::from(hz.clamp(30, 120)) } else { 0.125 };
         if !input && let Some(last) = self.last && now >= last {
@@ -571,5 +580,15 @@ mod pacing_tests {
         assert!(clock.due(2.0, false, false));
         assert!(!clock.due(2.05, false, false));
         assert!(clock.due(2.06, false, true));
+    }
+
+    #[test]
+    fn clock_regressions_and_nan_keep_the_pacer_monotonic() {
+        let mut clock = FramePacer::default();
+        assert!(clock.due_at(10.0, true, true, 60));
+        assert!(!clock.due_at(9.0, false, true, 60));
+        assert!(!clock.due_at(f64::NAN, false, true, 60));
+        assert!(clock.due_at(10.02, false, true, 60));
+        assert!(clock.quiet(10.31));
     }
 }

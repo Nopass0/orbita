@@ -259,7 +259,20 @@ pub(super) mod tests {
     fn brotli_module_matches_the_uncompressed_qemu_fixture() {
         let wire = include_bytes!("../../../../../scripts/fixtures/web/pier.mjs.br");
         let source = include_bytes!("../../../../../scripts/fixtures/web/pier.mjs");
-        assert_eq!(unpack(wire.to_vec(), Coding::Brotli).unwrap(), source);
+        // `core.autocrlf` may materialize this text fixture with CRLF on
+        // Windows, while the compressed bytes intentionally carry LF. Keep
+        // the assertion about decompression content independent of checkout
+        // line-ending policy.
+        let mut expected = Vec::with_capacity(source.len());
+        let mut at = 0;
+        while at < source.len() {
+            if source[at] == b'\r' && source.get(at + 1) == Some(&b'\n') {
+                at += 1;
+            }
+            expected.push(source[at]);
+            at += 1;
+        }
+        assert_eq!(unpack(wire.to_vec(), Coding::Brotli).unwrap(), expected);
     }
 
     #[test]

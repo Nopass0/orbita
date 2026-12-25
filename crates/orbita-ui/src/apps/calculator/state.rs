@@ -52,7 +52,8 @@ impl State {
     }
 
     /// Returns `(&str, bool)`: cached result or localized error, and whether
-    /// to apply error styling. A new expression without a result uses an empty string.
+    /// to apply error styling. A result remains visible while the mode selector
+    /// changes, until the user starts a new edit or submits the expression again.
     pub(super) fn display_in(&self, lang: Language) -> (&str, bool) {
         if let Some(err) = self.edit_error {
             return (
@@ -89,6 +90,11 @@ impl State {
                 },
                 true,
             ),
+            // `Editor::set_mode` intentionally drops the typed value because
+            // angle units may change its meaning. The UI still keeps the last
+            // answer visible while `fresh` is set, so changing the selector
+            // does not unexpectedly replace a readable result with the draft.
+            None if self.fresh && !self.value.is_empty() => (&self.value, false),
             None => ("", false),
         }
     }
@@ -574,7 +580,9 @@ mod tests {
         state.activate("Копия", &mut clipboard);
         assert_eq!(clipboard.text(), "3.5");
         state.keyboard(&toggle, &mut clipboard);
-        assert_eq!(state.display_in(Language::English), ("", false));
+        // Switching angle units changes how a new expression is evaluated,
+        // but the last answer remains useful context until the next edit.
+        assert_eq!(state.display_in(Language::English), ("3.5", false));
         state.activate("C", &mut clipboard);
         state.activate("cos(", &mut clipboard);
         state.recall(true);
@@ -673,6 +681,26 @@ mod tests {
         s.set_mode(Mode::Degrees);
         s.activate("+5", &mut c);
         assert_eq!(s.expression(), "sqrt(4)+5");
+    }
+
+    #[test]
+    fn mode_switch_keeps_last_answer_visible_until_new_input() {
+        let mut s = State::default();
+        let mut c = Clipboard::default();
+        for key in ["7", "+", "8", "="] {
+            s.activate(key, &mut c);
+        }
+        assert_eq!(s.display_in(Language::English), ("15", false));
+        assert_eq!(s.expression(), "7+8");
+
+        s.set_mode(Mode::Degrees);
+        assert_eq!(s.display_in(Language::English), ("15", false));
+        assert_eq!(s.expression(), "7+8");
+
+        // A digit starts a new calculation and clears the preserved answer.
+        s.activate("2", &mut c);
+        assert_eq!(s.display_in(Language::English), ("", false));
+        assert_eq!(s.expression(), "2");
     }
 
     #[test]
