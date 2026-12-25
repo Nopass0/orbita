@@ -71,6 +71,12 @@ impl CowRegion {
         self.pending_copies() + pages + tables
     }
 
+    /// Exec needs a zero page before commit. Only the current process's
+    /// private heap can be counted toward faults after the image swap.
+    pub fn can_replace(&self, free: u64, releasing: u64) -> bool {
+        free != 0 && free.saturating_add(releasing) >= self.required_capacity(false) as u64
+    }
+
     /// Prepare the child's tables before modifying the parent. The caller
     /// owns all table allocations even on failure and flushes the parent TLB.
     pub fn fork(&mut self, mem: &mut dyn FrameMemory, root: u64) -> Option<u64> {
@@ -183,5 +189,22 @@ impl CowRegion {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_reserves_zero_page_before_reclaiming_the_callers_heap() {
+        let cow = CowRegion::new(UserSpaceLayout {
+            base: 0x1000_0000,
+            size: 16 * 1024 * 1024,
+        }).unwrap();
+        assert!(cow.can_replace(4096, 0));
+        assert!(cow.can_replace(512, 3584));
+        assert!(!cow.can_replace(512, 3583));
+        assert!(!cow.can_replace(0, 8192));
     }
 }

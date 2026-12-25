@@ -1,4 +1,4 @@
-#name { height: 26px; font-size: 17px; }
-#photo { height: 208px; border-radius: 12px; background: #1a1e25; }
-#size { height: 20px; font-size: 13px; }
-#close { height: 34px; background: #285fba; color: #ffffff; border-radius: 10px; transition-duration: 140ms; }
+:root { padding: 0px; gap: 0px; background: #0d1016; }
+#media { height: 1px; object-fit: contain; background: #0d1016; transition-duration: 160ms; }
+#photo-actions { width: 222px; }
+menu button { icon-color: var(--accent-text); }

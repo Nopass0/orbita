@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cassert>
 #include <cctype>
 #include <cfloat>
@@ -15,17 +16,27 @@
 #include <math.h>
 #include <string.h>
 #include <complex>
+#include <deque>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
+#include <limits>
+#include <list>
 #include <locale>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
+#include <queue>
 #include <random>
+#include <set>
 #include <sstream>
+#include <stack>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -746,14 +757,21 @@ static int cxx_stl_probe(bool file_streams = true) {
     if (device.min() != 0 || device.max() != 0xffffffffu) return 53;
     const double device_entropy = device.entropy();
     if (device_entropy != 0.0 && device_entropy != 32.0) return 53;
-    unsigned previous = device();
-    int changes = 0;
-    for (int i = 0; i < 16; ++i) {
-        const unsigned value = device();
-        if (value != previous) ++changes;
-        previous = value;
+    if (device_entropy > 0.0) {
+        unsigned previous = device();
+        int changes = 0;
+        for (int i = 0; i < 16; ++i) {
+            const unsigned value = device();
+            if (value != previous) ++changes;
+            previous = value;
+        }
+        if (changes < 8) return 53;
+        std::cout << "cpp-sdk random_device: secure source available\n";
+    } else {
+        unsigned char probe;
+        if (getentropy(&probe, sizeof probe) != -1) return 53;
+        std::cout << "cpp-sdk random_device: secure source unavailable\n";
     }
-    if (changes < 8) return 53;
 
     std::minstd_rand0 distribution_engine(2024);
     std::exponential_distribution<double> exponential(2.0);
@@ -905,6 +923,468 @@ static int cxx_stl_probe(bool file_streams = true) {
     long double cmath_integral = 0.0L;
     if (std::modf(1.25L, &cmath_integral) != 0.25L || cmath_integral != 1.0L)
         return 57;
+    // ---- 58: std::set and std::multiset ----
+    {
+        std::set<int> stl_set;
+        auto stl_r1 = stl_set.insert(3);
+        if (!stl_r1.second || *stl_r1.first != 3) return 58;
+        auto stl_r2 = stl_set.insert(1);
+        if (!stl_r2.second || *stl_r2.first != 1) return 58;
+        auto stl_r3 = stl_set.insert(3);
+        if (stl_r3.second || *stl_r3.first != 3) return 58;
+        stl_set.insert(2);
+        stl_set.insert(4);
+        if (stl_set.size() != 4 || !stl_set.contains(2) || stl_set.contains(9)) return 58;
+        if (stl_set.count(3) != 1 || stl_set.count(5) != 0) return 58;
+        auto stl_set_find = stl_set.find(2);
+        if (stl_set_find == stl_set.end() || *stl_set_find != 2) return 58;
+        if (stl_set.find(8) != stl_set.end()) return 58;
+        if (stl_set.lower_bound(2) != stl_set_find) return 58;
+        if (stl_set.lower_bound(5) != stl_set.end()) return 58;
+        if (*stl_set.upper_bound(2) != 3) return 58;
+        if (stl_set.upper_bound(4) != stl_set.end()) return 58;
+        if (stl_set.erase(3) != 1 || stl_set.erase(3) != 0) return 58;
+        int stl_set_exp = 0;
+        const int stl_set_want[3] = {1, 2, 4};
+        for (int stl_v : stl_set) {
+            if (stl_v != stl_set_want[stl_set_exp++]) return 58;
+        }
+        if (stl_set_exp != 3) return 58;
+        std::set<int> stl_set_init{4, 4, 1, 2, 3};
+        if (stl_set_init.size() != 4) return 58;
+        int stl_set_i2 = 0;
+        const int stl_set_want2[4] = {1, 2, 3, 4};
+        for (int stl_v : stl_set_init) {
+            if (stl_v != stl_set_want2[stl_set_i2++]) return 58;
+        }
+        if (stl_set_i2 != 4) return 58;
+
+        std::multiset<int> stl_ms;
+        stl_ms.insert(5);
+        stl_ms.insert(2);
+        stl_ms.insert(5);
+        stl_ms.insert(5);
+        if (stl_ms.size() != 4 || stl_ms.count(5) != 3 || stl_ms.count(7) != 0) return 58;
+        auto stl_ms_range = stl_ms.equal_range(5);
+        int stl_ms_n = 0;
+        for (auto stl_it = stl_ms_range.first; stl_it != stl_ms_range.second; ++stl_it) {
+            if (*stl_it != 5) return 58;
+            ++stl_ms_n;
+        }
+        if (stl_ms_n != 3) return 58;
+        if (stl_ms.erase(5) != 3) return 58;
+        if (stl_ms.size() != 1 || stl_ms.count(5) != 0 || stl_ms.count(2) != 1) return 58;
+        if (stl_ms.erase(9) != 0) return 58;
+    }
+
+    // ---- 59: std::deque ----
+    {
+        std::deque<int> stl_dq;
+        stl_dq.push_back(2);
+        stl_dq.push_front(1);
+        stl_dq.emplace_back(4);
+        stl_dq.emplace_front(0);
+        if (stl_dq.size() != 4 || stl_dq.front() != 0 || stl_dq.back() != 4) return 59;
+        const int stl_dq_want[4] = {0, 1, 2, 4};
+        for (std::size_t stl_i = 0; stl_i < 4; ++stl_i) {
+            if (stl_dq[stl_i] != stl_dq_want[stl_i]) return 59;
+        }
+        int stl_dq_i = 0;
+        for (int stl_v : stl_dq) {
+            if (stl_v != stl_dq_want[stl_dq_i++]) return 59;
+        }
+        if (stl_dq_i != 4) return 59;
+        stl_dq.pop_front();
+        stl_dq.pop_back();
+        if (stl_dq.size() != 2 || stl_dq.front() != 1 || stl_dq.back() != 2) return 59;
+        std::deque<int> stl_dq_copy(stl_dq);
+        if (stl_dq_copy != stl_dq || !(stl_dq_copy == stl_dq)) return 59;
+        stl_dq_copy.push_back(3);
+        if (stl_dq_copy == stl_dq || !(stl_dq_copy != stl_dq)) return 59;
+        std::deque<int> stl_dq_moved(std::move(stl_dq_copy));
+        if (stl_dq_moved.size() != 3 || stl_dq_moved[0] != 1 || stl_dq_moved[2] != 3) return 59;
+        stl_dq_copy.clear();
+        if (!stl_dq_copy.empty() || stl_dq_copy.size() != 0) return 59;
+        stl_dq_copy.push_back(9);
+        if (stl_dq_copy.front() != 9) return 59;
+        stl_dq.clear();
+        if (!stl_dq.empty() || stl_dq.size() != 0) return 59;
+    }
+
+    // ---- 60: std::list ----
+    {
+        std::list<int> stl_list;
+        stl_list.push_back(2);
+        stl_list.push_front(1);
+        stl_list.emplace_back(4);
+        stl_list.emplace_front(0); // 0, 1, 2, 4
+        if (stl_list.size() != 4 || stl_list.empty() || stl_list.front() != 0 || stl_list.back() != 4) return 60;
+        auto stl_it = stl_list.begin();
+        if (*stl_it != 0) return 60;
+        ++stl_it;
+        if (*stl_it != 1) return 60;
+        --stl_it;
+        if (*stl_it != 0 || stl_it == stl_list.end() || !(stl_it != stl_list.end())) return 60;
+        auto stl_mid = stl_list.begin();
+        ++stl_mid;
+        ++stl_mid; // 2
+        auto stl_ins = stl_list.insert(stl_mid, 7); // 0,1,7,2,4
+        if (*stl_ins != 7 || stl_list.size() != 5) return 60;
+        auto stl_after = std::next(stl_ins);
+        if (*stl_after != 2) return 60;
+        auto stl_erased_next = stl_list.erase(stl_ins); // 0,1,2,4
+        if (*stl_erased_next != 2 || stl_list.size() != 4) return 60;
+        auto stl_first = stl_list.begin();
+        auto stl_last = std::next(stl_first, 2);
+        auto stl_after_range = stl_list.erase(stl_first, stl_last); // 2,4
+        if (*stl_after_range != 2 || stl_list.size() != 2) return 60;
+        stl_list.push_back(2);
+        stl_list.push_back(5);
+        stl_list.push_back(2); // 2,4,2,5,2
+        stl_list.remove(2);    // 4,5
+        if (stl_list.size() != 2 || stl_list.front() != 4 || stl_list.back() != 5) return 60;
+        stl_list.push_back(6);
+        stl_list.push_back(7); // 4,5,6,7
+        stl_list.remove_if([](int v) { return v % 2 == 0; }); // 5,7
+        if (stl_list.size() != 2 || stl_list.front() != 5 || stl_list.back() != 7) return 60;
+        stl_list.reverse(); // 7,5
+        if (stl_list.front() != 7 || stl_list.back() != 5) return 60;
+        stl_list.push_back(3);
+        stl_list.push_back(9); // 7,5,3,9
+        stl_list.sort();       // 3,5,7,9
+        {
+            int stl_sum = 0;
+            const int stl_want[4] = {3, 5, 7, 9};
+            int stl_i = 0;
+            for (int stl_v : stl_list) {
+                if (stl_v != stl_want[stl_i++]) return 60;
+                stl_sum += stl_v;
+            }
+            if (stl_i != 4 || stl_sum != 24) return 60;
+        }
+        stl_list.sort(std::greater<int>()); // 9,7,5,3
+        {
+            const int stl_want[4] = {9, 7, 5, 3};
+            int stl_i = 0;
+            for (int stl_v : stl_list) {
+                if (stl_v != stl_want[stl_i++]) return 60;
+            }
+            if (stl_i != 4) return 60;
+        }
+        stl_list.push_back(3);
+        stl_list.push_back(3); // 9,7,5,3,3,3
+        stl_list.unique();     // 9,7,5,3
+        if (stl_list.size() != 4 || stl_list.front() != 9 || stl_list.back() != 3) return 60;
+        std::list<int> stl_list_copy(stl_list);
+        {
+            auto stl_c = stl_list_copy.begin();
+            for (int stl_v : stl_list) {
+                if (stl_c == stl_list_copy.end() || *stl_c != stl_v) return 60;
+                ++stl_c;
+            }
+            if (stl_c != stl_list_copy.end()) return 60;
+        }
+        std::list<int> stl_list_move(std::move(stl_list_copy));
+        if (stl_list_move.size() != 4 || stl_list_move.front() != 9 || stl_list_move.back() != 3) return 60;
+        stl_list_copy.clear();
+        if (!stl_list_copy.empty() || stl_list_copy.size() != 0) return 60;
+        stl_list_copy.push_back(8);
+        if (stl_list_copy.front() != 8 || stl_list_copy.size() != 1) return 60;
+        stl_list_move.clear();
+        if (!stl_list_move.empty() || stl_list_move.size() != 0) return 60;
+
+        std::list<std::string> stl_slist;
+        stl_slist.push_back("beta");
+        stl_slist.emplace_back("gamma");
+        stl_slist.push_front("alpha");
+        stl_slist.emplace_front("zero"); // zero, alpha, beta, gamma
+        if (stl_slist.size() != 4 || stl_slist.front() != "zero" || stl_slist.back() != "gamma") return 60;
+        auto stl_sit = stl_slist.begin();
+        if (stl_sit->size() != 4 || *stl_sit != "zero") return 60;
+        ++stl_sit;
+        if (stl_sit->size() != 5 || *stl_sit != "alpha") return 60;
+        std::list<std::string> stl_slist_copy(stl_slist);
+        if (stl_slist_copy.size() != 4 || stl_slist_copy.front() != "zero" || stl_slist_copy.back() != "gamma") return 60;
+        std::list<std::string> stl_slist_move(std::move(stl_slist_copy));
+        if (stl_slist_move.size() != 4 || stl_slist_move.front() != "zero" || stl_slist_move.back() != "gamma") return 60;
+        stl_slist_copy.clear();
+        if (!stl_slist_copy.empty()) return 60;
+        stl_slist.clear();
+        if (!stl_slist.empty()) return 60;
+    }
+
+    // ---- 61: std::queue, std::stack and std::priority_queue ----
+    {
+        std::queue<int> stl_q;
+        if (!stl_q.empty() || stl_q.size() != 0) return 61;
+        stl_q.push(1);
+        stl_q.push(2);
+        stl_q.emplace(3);
+        if (stl_q.size() != 3 || stl_q.front() != 1 || stl_q.back() != 3) return 61;
+        stl_q.pop();
+        if (stl_q.front() != 2 || stl_q.size() != 2) return 61;
+        stl_q.pop();
+        if (stl_q.front() != 3 || stl_q.back() != 3) return 61;
+        stl_q.pop();
+        if (!stl_q.empty() || stl_q.size() != 0) return 61;
+        std::queue<int, std::deque<int>> stl_q2;
+        stl_q2.push(5);
+        stl_q2.push(6);
+        if (stl_q2.front() != 5 || stl_q2.back() != 6 || stl_q2.size() != 2) return 61;
+
+        std::stack<int> stl_st;
+        if (!stl_st.empty() || stl_st.size() != 0) return 61;
+        stl_st.push(1);
+        stl_st.push(2);
+        stl_st.emplace(3);
+        if (stl_st.size() != 3 || stl_st.top() != 3) return 61;
+        stl_st.pop();
+        if (stl_st.top() != 2 || stl_st.size() != 2) return 61;
+        stl_st.pop();
+        if (stl_st.top() != 1) return 61;
+        stl_st.pop();
+        if (!stl_st.empty() || stl_st.size() != 0) return 61;
+
+        std::priority_queue<int> stl_pq;
+        if (!stl_pq.empty() || stl_pq.size() != 0) return 61;
+        stl_pq.push(3);
+        stl_pq.push(1);
+        stl_pq.push(5);
+        stl_pq.push(2);
+        stl_pq.emplace(4);
+        const int stl_pq_want[5] = {5, 4, 3, 2, 1};
+        for (int stl_i = 0; stl_i < 5; ++stl_i) {
+            if (stl_pq.empty() || stl_pq.top() != stl_pq_want[stl_i] || stl_pq.size() != static_cast<std::size_t>(5 - stl_i)) return 61;
+            stl_pq.pop();
+        }
+        if (!stl_pq.empty()) return 61;
+
+        std::priority_queue<int, std::vector<int>, std::greater<int>> stl_minq;
+        stl_minq.push(3);
+        stl_minq.push(1);
+        stl_minq.push(2);
+        if (stl_minq.top() != 1 || stl_minq.size() != 3) return 61;
+        stl_minq.pop();
+        if (stl_minq.top() != 2) return 61;
+        stl_minq.pop();
+        if (stl_minq.top() != 3 || stl_minq.size() != 1) return 61;
+        stl_minq.pop();
+        if (!stl_minq.empty()) return 61;
+    }
+
+    // ---- 62: std::bitset ----
+    {
+        std::bitset<8> stl_b0;
+        if (stl_b0.any() || !stl_b0.none() || stl_b0.count() != 0) return 62;
+        if (stl_b0.to_ullong() != 0ULL || stl_b0.to_string() != std::string("00000000")) return 62;
+        std::bitset<8> stl_b(0xA5ULL);
+        if (stl_b.count() != 4 || !stl_b.test(0) || stl_b.test(1) || !stl_b.test(7)) return 62;
+        if (!stl_b[0] || stl_b[1] || !stl_b[7]) return 62;
+        if (stl_b.to_ullong() != 0xA5ULL) return 62;
+        if (stl_b.to_string()[0] != '1' || stl_b.to_string()[1] != '0' || stl_b.to_string()[7] != '1') return 62;
+        stl_b.set(1);
+        if (!stl_b.test(1) || stl_b.count() != 5) return 62;
+        stl_b.reset(7);
+        if (stl_b.test(7) || stl_b.count() != 4) return 62;
+        stl_b.flip(0);
+        if (stl_b.test(0) || stl_b.count() != 3) return 62;
+        stl_b[0] = true;
+        if (!stl_b.test(0) || stl_b.count() != 4) return 62;
+        stl_b[0] = false;
+        if (stl_b.test(0) || stl_b.count() != 3) return 62;
+        stl_b.flip();
+        if (stl_b.count() != 5) return 62;
+
+        std::bitset<8> stl_x(0x0FULL);
+        std::bitset<8> stl_y(0x33ULL);
+        if ((stl_x & stl_y).to_ullong() != 0x03ULL) return 62;
+        if ((stl_x | stl_y).to_ullong() != 0x3FULL) return 62;
+        if ((stl_x ^ stl_y).to_ullong() != 0x3CULL) return 62;
+        if ((~stl_x).to_ullong() != 0xF0ULL) return 62;
+        std::bitset<8> stl_sh(0x81ULL);
+        stl_sh <<= 1;
+        if (stl_sh.to_ullong() != 0x02ULL) return 62;
+        stl_sh >>= 1;
+        if (stl_sh.to_ullong() != 0x01ULL) return 62;
+        std::bitset<8> stl_eq1(0x5AULL);
+        std::bitset<8> stl_eq2(0x5AULL);
+        if (!(stl_eq1 == stl_eq2) || stl_eq1 != stl_eq2) return 62;
+        stl_eq2.set(0);
+        if (stl_eq1 == stl_eq2 || !(stl_eq1 != stl_eq2)) return 62;
+
+        std::bitset<70> stl_big;
+        if (stl_big.any() || stl_big.none() != true || stl_big.count() != 0) return 62;
+        if (stl_big.to_ullong() != 0ULL) return 62;
+        stl_big.set(0);
+        stl_big.set(35);
+        stl_big.set(69);
+        if (stl_big.count() != 3 || !stl_big.test(35) || !stl_big.test(69) || stl_big.test(68) || !stl_big[69]) return 62;
+        if (stl_big.to_string().size() != 70 || stl_big.to_string()[0] != '1' || stl_big.to_string()[69] != '1'
+            || stl_big.to_string()[35] != '0')
+            return 62;
+        stl_big.reset(69);
+        if (stl_big.count() != 2 || stl_big.test(69)) return 62;
+        if (stl_big.to_ullong() != (1ULL | (1ULL << 35))) return 62;
+        std::bitset<70> stl_big_shift = stl_big;
+        stl_big_shift <<= 30; // bits 0->30, 35->65
+        if (stl_big_shift.count() != 2 || !stl_big_shift.test(30) || !stl_big_shift.test(65) || stl_big_shift.test(35)) return 62;
+        stl_big_shift >>= 65; // bit 65->0, bit 30 dropped
+        if (stl_big_shift.count() != 1 || !stl_big_shift.test(0) || stl_big_shift.test(35)) return 62;
+        std::bitset<70> stl_big_flip;
+        stl_big_flip.set(69);
+        stl_big_flip.flip(69);
+        if (stl_big_flip.any()) return 62;
+    }
+
+    // ---- 63: <numeric> algorithms and std::iota ----
+    {
+        const int stl_nums[5] = {1, 2, 3, 4, 5};
+        if (std::accumulate(stl_nums, stl_nums + 5, 100) != 115) return 63;
+        if (std::accumulate(stl_nums, stl_nums + 5, 0) != 15) return 63;
+        if (std::accumulate(stl_nums, stl_nums + 5, 1, [](int a, int b) { return a * b; }) != 120) return 63;
+        if (std::inner_product(stl_nums, stl_nums + 5, stl_nums, 0) != 55) return 63;
+        if (std::inner_product(stl_nums, stl_nums + 5, stl_nums, 100, [](int a, int b) { return a + b; },
+                               [](int a, int b) { return a * b; }) != 155)
+            return 63;
+
+        int stl_ps[5] = {0, 0, 0, 0, 0};
+        std::partial_sum(stl_nums, stl_nums + 5, stl_ps);
+        const int stl_ps_want[5] = {1, 3, 6, 10, 15};
+        for (int stl_i = 0; stl_i < 5; ++stl_i) {
+            if (stl_ps[stl_i] != stl_ps_want[stl_i]) return 63;
+        }
+        int stl_ps_op[5] = {0, 0, 0, 0, 0};
+        std::partial_sum(stl_nums, stl_nums + 5, stl_ps_op, [](int a, int b) { return a - b; });
+        const int stl_ps_op_want[5] = {1, -1, -4, -8, -13};
+        for (int stl_i = 0; stl_i < 5; ++stl_i) {
+            if (stl_ps_op[stl_i] != stl_ps_op_want[stl_i]) return 63;
+        }
+
+        int stl_ad[5] = {0, 0, 0, 0, 0};
+        std::adjacent_difference(stl_nums, stl_nums + 5, stl_ad);
+        const int stl_ad_want[5] = {1, 1, 1, 1, 1};
+        for (int stl_i = 0; stl_i < 5; ++stl_i) {
+            if (stl_ad[stl_i] != stl_ad_want[stl_i]) return 63;
+        }
+        int stl_ad_op[5] = {0, 0, 0, 0, 0};
+        std::adjacent_difference(stl_nums, stl_nums + 5, stl_ad_op, [](int a, int b) { return a + b; });
+        const int stl_ad_op_want[5] = {1, 3, 5, 7, 9};
+        for (int stl_i = 0; stl_i < 5; ++stl_i) {
+            if (stl_ad_op[stl_i] != stl_ad_op_want[stl_i]) return 63;
+        }
+
+        if (std::reduce(stl_nums, stl_nums + 5) != 15) return 63;
+        if (std::reduce(stl_nums, stl_nums + 5, 10, [](int a, int b) { return a + b; }) != 25) return 63;
+        if (std::transform_reduce(stl_nums, stl_nums + 5, 0, [](int a, int b) { return a + b; },
+                                  [](int x) { return x * x; }) != 55)
+            return 63;
+        if (std::transform_reduce(stl_nums, stl_nums + 5, stl_nums, 0, [](int a, int b) { return a + b; },
+                                  [](int a, int b) { return a * b; }) != 55)
+            return 63;
+
+        int stl_is[5] = {0, 0, 0, 0, 0};
+        std::inclusive_scan(stl_nums, stl_nums + 5, stl_is);
+        for (int stl_i = 0; stl_i < 5; ++stl_i) {
+            if (stl_is[stl_i] != stl_ps_want[stl_i]) return 63;
+        }
+        int stl_es[5] = {0, 0, 0, 0, 0};
+        std::exclusive_scan(stl_nums, stl_nums + 5, stl_es, 0);
+        const int stl_es_want[5] = {0, 1, 3, 6, 10};
+        for (int stl_i = 0; stl_i < 5; ++stl_i) {
+            if (stl_es[stl_i] != stl_es_want[stl_i]) return 63;
+        }
+        int stl_es_op[5] = {0, 0, 0, 0, 0};
+        std::exclusive_scan(stl_nums, stl_nums + 5, stl_es_op, 100, [](int a, int b) { return a + b; });
+        if (stl_es_op[0] != 100 || stl_es_op[1] != 101 || stl_es_op[4] != 110) return 63;
+
+        if (std::gcd(12, 18) != 6 || std::gcd(-12, 18) != 6 || std::gcd(12, -18) != 6) return 63;
+        if (std::gcd(0, 5) != 5 || std::gcd(5, 0) != 5 || std::gcd(0, 0) != 0) return 63;
+        if (std::lcm(4, 6) != 12 || std::lcm(-4, 6) != 12 || std::lcm(4, -6) != 12) return 63;
+        if (std::lcm(0, 5) != 0 || std::lcm(5, 0) != 0 || std::lcm(0, 0) != 0) return 63;
+        if (std::midpoint(2, 4) != 3 || std::midpoint(4, 4) != 4 || std::midpoint(0, 10) != 5) return 63;
+
+        int stl_iota[5] = {0, 0, 0, 0, 0};
+        std::iota(stl_iota, stl_iota + 5, -2);
+        const int stl_iota_want[5] = {-2, -1, 0, 1, 2};
+        for (int stl_i = 0; stl_i < 5; ++stl_i) {
+            if (stl_iota[stl_i] != stl_iota_want[stl_i]) return 63;
+        }
+    }
+
+    // ---- 64: <iterator>, <limits>, <exception>/<stdexcept> ----
+    {
+        int stl_arr[4] = {10, 20, 30, 40};
+        std::vector<int> stl_vec{1, 2, 3};
+        std::array<int, 2> stl_stdarr{{7, 8}};
+        std::vector<int> stl_empty_vec;
+        if (std::begin(stl_arr) != stl_arr || std::end(stl_arr) != stl_arr + 4) return 64;
+        if (std::size(stl_arr) != 4 || std::empty(stl_arr) || std::data(stl_arr) != stl_arr) return 64;
+        if (std::size(stl_vec) != 3 || std::empty(stl_vec)) return 64;
+        if (std::begin(stl_vec) != stl_vec.begin() || std::end(stl_vec) != stl_vec.end()) return 64;
+        if (std::data(stl_vec) == nullptr || std::data(stl_vec)[0] != 1 || std::data(stl_vec)[2] != 3) return 64;
+        if (std::size(stl_stdarr) != 2 || std::empty(stl_stdarr) || std::data(stl_stdarr) != stl_stdarr.data()) return 64;
+        if (std::begin(stl_stdarr) != stl_stdarr.begin() || std::end(stl_stdarr) != stl_stdarr.end()) return 64;
+        if (*std::data(stl_stdarr) != 7) return 64;
+        if (std::size(stl_empty_vec) != 0 || !std::empty(stl_empty_vec)) return 64;
+
+        int* stl_p = stl_arr;
+        std::advance(stl_p, 2);
+        if (stl_p != stl_arr + 2 || *stl_p != 30) return 64;
+        if (std::distance(stl_arr, stl_p) != 2) return 64;
+        if (std::distance(stl_p, stl_arr) != -2) return 64;
+        int* stl_nx = std::next(stl_arr);
+        if (stl_nx != stl_arr + 1 || *stl_nx != 20) return 64;
+        int* stl_nx3 = std::next(stl_arr, 3);
+        if (stl_nx3 != stl_arr + 3 || *stl_nx3 != 40) return 64;
+        int* stl_pv = std::prev(stl_arr + 3);
+        if (stl_pv != stl_arr + 2 || *stl_pv != 30) return 64;
+        int* stl_pv2 = std::prev(stl_arr + 3, 2);
+        if (stl_pv2 != stl_arr + 1) return 64;
+        std::deque<int> stl_idq;
+        stl_idq.push_back(1);
+        stl_idq.push_back(2);
+        stl_idq.push_back(3);
+        if (std::distance(stl_idq.begin(), stl_idq.end()) != 3) return 64;
+        static_assert(std::is_same<std::iterator_traits<int*>::value_type, int>::value, "iterator_traits value_type");
+        static_assert(std::is_integral<std::iterator_traits<int*>::difference_type>::value, "iterator_traits difference_type");
+        static_assert(std::is_same<std::iterator_traits<int*>::iterator_category, std::random_access_iterator_tag>::value,
+                      "iterator_traits iterator_category");
+
+        if (std::numeric_limits<int>::min() != INT_MIN || std::numeric_limits<int>::max() != INT_MAX) return 64;
+        if (std::numeric_limits<int>::digits != 31 || !std::numeric_limits<int>::is_signed
+            || !std::numeric_limits<int>::is_integer || !std::numeric_limits<int>::is_specialized)
+            return 64;
+        if (std::numeric_limits<unsigned>::is_signed || std::numeric_limits<unsigned>::min() != 0u
+            || std::numeric_limits<unsigned>::max() != UINT_MAX)
+            return 64;
+        if (std::numeric_limits<bool>::min() != false || std::numeric_limits<bool>::max() != true) return 64;
+        if (!std::numeric_limits<bool>::is_specialized || !std::numeric_limits<bool>::is_integer) return 64;
+        if (std::numeric_limits<long long>::digits != 63 || !std::numeric_limits<long long>::is_specialized
+            || !std::numeric_limits<long long>::is_signed)
+            return 64;
+        if (!std::numeric_limits<double>::is_specialized || std::numeric_limits<double>::is_integer) return 64;
+        if (!std::numeric_limits<float>::is_specialized || std::numeric_limits<float>::is_integer) return 64;
+        if (!(std::numeric_limits<double>::epsilon() > 0) || !(std::numeric_limits<double>::max() > std::numeric_limits<double>::min())) return 64;
+        if (!(std::numeric_limits<float>::epsilon() > 0) || !(std::numeric_limits<float>::max() > std::numeric_limits<float>::min())) return 64;
+        if (std::numeric_limits<float>::digits != 24 || std::numeric_limits<float>::digits10 != 6) return 64;
+        if (std::numeric_limits<double>::digits != 53 || std::numeric_limits<double>::digits10 != 15) return 64;
+        if (std::numeric_limits<double>::lowest() != -std::numeric_limits<double>::max()) return 64;
+        if (std::numeric_limits<float>::lowest() != -std::numeric_limits<float>::max()) return 64;
+
+        std::exception stl_ex;
+        if (stl_ex.what() == nullptr) return 64;
+        std::runtime_error stl_re("boom");
+        if (stl_re.what() == nullptr || std::string(stl_re.what()) != "boom") return 64;
+        std::out_of_range stl_oor(std::string("range"));
+        if (stl_oor.what() == nullptr || std::string(stl_oor.what()) != "range") return 64;
+        std::logic_error stl_le("logic");
+        if (stl_le.what() == nullptr || std::string(stl_le.what()) != "logic") return 64;
+        static_assert(std::is_base_of<std::exception, std::logic_error>::value, "logic_error derives from exception");
+        static_assert(std::is_base_of<std::logic_error, std::out_of_range>::value, "out_of_range derives from logic_error");
+        static_assert(std::is_base_of<std::exception, std::runtime_error>::value, "runtime_error derives from exception");
+    }
+
+    std::cout << "cpp-sdk stl containers: set, multiset, deque, list, bitset, adapters, numeric, iterator and limits\n";
     std::cout << "cpp-sdk cmath: float and long double overloads\n";
     return 0;
 }

@@ -1,11 +1,31 @@
-use orbita_sdk::view::Component;
+use orbita_sdk::view::Event;
+
+#[derive(Clone, Copy)]
+enum Action {
+    Climb,
+    Descend,
+    Reset,
+}
 
 fn main() {
-    let mounted = Component::new(0u32)
-        .on_click("climb", |height| *height = height.saturating_add(100))
-        .on_click("reset", |height| *height = 0)
-        .run("Summit", include_str!("../ui/layout.html"), include_str!("../ui/style.css"),
-            &[("alpine", include_bytes!("../assets/alpine.png"))],
-            |height| vec![("altitude", format!("{height} m"))]);
-    if !mounted { eprintln!("Launch with bg on the Orbita desktop"); }
+    let mut height = 0u32;
+    let result = orbita_sdk::window!("Summit")
+        .images(&[("alpine", include_bytes!("../assets/alpine.png"))])
+        .bindings(&[
+            ("climb", Action::Climb),
+            ("descend", Action::Descend),
+            ("reset", Action::Reset),
+        ])
+        .run(|event, ui| {
+            match event {
+                Event::Action(Action::Climb) => height = height.saturating_add(100),
+                Event::Action(Action::Descend) => height = height.saturating_sub(100),
+                Event::Action(Action::Reset) => height = 0,
+                Event::Mount | Event::Timer => {}
+            }
+            ui.text("altitude", format!("{height} m"));
+        });
+    if let Err(error) = result {
+        eprintln!("Summit: {error:?} (launch with bg on the Orbita desktop)");
+    }
 }

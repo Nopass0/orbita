@@ -1,0 +1,11 @@
+:root { padding: 10px; gap: 10px; background: var(--term-bg); }
+#workspace { padding: 10px; color: var(--term-fg); font-size: 14px; }
+#tools { gap: 6px; }
+button { color: var(--term-fg); background: var(--stroke-subtle); height: 32px; font-size: 16px; border-radius: 10px; transition-duration: 125ms; }
+#older { icon-color: var(--term-blue); }
+#newer { icon-color: var(--term-blue); }
+#search { flex-grow: 2; icon: i-history; icon-color: var(--term-blue); font-size: 13px; text-overflow: shrink; }
+#find { flex-grow: 5; icon: i-search; icon-color: var(--term-blue); font-size: 13px; color: var(--term-fg); background: linear-gradient(110deg, var(--accent-soft), var(--stroke-subtle)); border-color: var(--stroke-default); text-overflow: tail; }
+#folder { icon-color: var(--term-blue); }
+#bottom { icon-color: var(--term-blue); }
+#clear { icon-color: var(--term-dim); }

@@ -1,0 +1,265 @@
+//! Checked ELF64 program headers. Load segments only. The interpreter
+//! handles dynamic linking, relocations, TLS and constructors itself.
+use crate::memory::{Memory, PAGE, down, up};
+
+#[derive(Clone, Copy, Debug)]
+struct Segment {
+    address: u64,
+    offset: usize,
+    file: usize,
+    memory: u64,
+    flags: u32,
+}
+
+#[derive(Debug)]
+pub struct Image {
+    fixed: Option<u64>,
+    segments: Vec<Segment>,
+    pub interpreter: Option<String>,
+    entry: u64,
+    phdr: u64,
+    phnum: u16,
+    alignment: u64,
+    end: u64,
+}
+
+pub struct Loaded {
+    pub base: u64,
+    pub entry: u64,
+    pub end: u64,
+    pub phdr: u64,
+    pub phnum: u64,
+}
+
+fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], &'static str> {
+    bytes
+        .get(offset..)
+        .and_then(|s| s.get(..N))
+        .ok_or("short ELF header")
+        .map(|b| b.try_into().unwrap())
+}
+
+impl Image {
+    pub fn parse(file: &[u8]) -> Result<Self, &'static str> {
+        let hdr = file.get(..64).ok_or("missing ELF header")?;
+        if &hdr[..7] != b"\x7fELF\x02\x01\x01"
+            || u16::from_le_bytes(field(hdr, 18)?) != 62
+            || u32::from_le_bytes(field(hdr, 20)?) != 1
+        {
+            return Err("expected little endian x86_64 ELF");
+        }
+        let is_fixed = match u16::from_le_bytes(field(hdr, 16)?) {
+            3 => false,
+            2 => true,
+            _ => return Err("expected an ET_DYN or ET_EXEC application"),
+        };
+        let entry = u64::from_le_bytes(field(hdr, 24)?);
+        let offset = u64::from_le_bytes(field(hdr, 32)?);
+        let count = u16::from_le_bytes(field(hdr, 56)?);
+        if count == 0
+            || count > 512
+            || u16::from_le_bytes(field(hdr, 52)?) != 64
+            || u16::from_le_bytes(field(hdr, 54)?) != 56
+        {
+            return Err("invalid program header table");
+        }
+        let table = file
+            .get(offset as usize..)
+            .and_then(|s| s.get(..56 * count as usize))
+            .ok_or("truncated program headers")?;
+        let mut segments = Vec::new();
+        let mut interpreter = None;
+        let mut end = 0;
+        let mut phdr = None;
+        let mut alignment = PAGE;
+        let mut executable = false;
+        for ph in table.chunks_exact(56) {
+            let kind = u32::from_le_bytes(field(ph, 0)?);
+            if !matches!(kind, 1 | 3) {
+                continue;
+            }
+            let flags = u32::from_le_bytes(field(ph, 4)?);
+            let off = u64::from_le_bytes(field(ph, 8)?);
+            let addr = u64::from_le_bytes(field(ph, 16)?);
+            let size = u64::from_le_bytes(field(ph, 32)?);
+            let mem = u64::from_le_bytes(field(ph, 40)?);
+            let align = u64::from_le_bytes(field(ph, 48)?);
+            let slice = file
+                .get(off as usize..)
+                .and_then(|s| s.get(..size as usize))
+                .ok_or("truncated segment")?;
+            if kind == 3 {
+                if interpreter.is_some() || !(2..=4096).contains(&size) || slice[0] != b'/' {
+                    return Err("invalid interpreter");
+                }
+                interpreter = Some(
+                    std::ffi::CStr::from_bytes_with_nul(slice)
+                        .ok()
+                        .and_then(|v| v.to_str().ok())
+                        .ok_or("bad interpreter path")?
+                        .to_string(),
+                );
+                continue;
+            }
+            let last = addr
+                .checked_add(mem)
+                .filter(|n| *n <= 0x8000_0000)
+                .ok_or("oversized image")?;
+            if size > mem
+                || (align > 1
+                    && (!align.is_power_of_two() || align > 2 << 20 || addr % align != off % align))
+                || addr % PAGE != off % PAGE
+            {
+                return Err("invalid PT_LOAD");
+            }
+            if mem == 0 {
+                continue;
+            }
+            if segments
+                .iter()
+                .any(|s: &Segment| s.address < last && addr < s.address + s.memory)
+            {
+                return Err("overlapping PT_LOAD");
+            }
+            if off <= offset && offset + table.len() as u64 <= off + size {
+                phdr = Some(addr + (offset - off))
+            }
+            executable |= flags & 1 != 0 && addr <= entry && entry < addr + size;
+            end = end.max(last);
+            alignment = alignment.max(align);
+            segments.push(Segment {
+                address: addr,
+                offset: off as usize,
+                file: size as usize,
+                memory: mem,
+                flags,
+            });
+        }
+        if !executable {
+            return Err("entry outside executable bytes");
+        }
+        let fixed = if is_fixed {
+            let base = down(segments.iter().map(|s| s.address).min().unwrap());
+            if base < orbita_sdk::context::FIXED_BASE || end > orbita_sdk::context::FIXED_END {
+                return Err("image outside the fixed address window");
+            }
+            Some(base)
+        } else {
+            None
+        };
+        Ok(Self {
+            fixed,
+            segments,
+            interpreter,
+            entry,
+            phdr: phdr.ok_or("program headers not mapped")?,
+            phnum: count,
+            alignment,
+            end: up(end).unwrap(),
+        })
+    }
+    pub fn load(&self, file: &[u8], vm: &mut Memory) -> Result<Loaded, &'static str> {
+        let base = if let Some(start) = self.fixed {
+            vm.map(start, self.end - start, 3)
+                .map_err(|_| "fixed window unavailable or occupied")?;
+            0
+        } else {
+            vm.allocate(self.end, self.alignment, 3)
+                .map_err(|_| "no memory for executable")?
+        };
+        for p in &self.segments {
+            let offset = p.address - down(p.address);
+            let bytes = file
+                .get(p.offset - offset as usize..p.offset + p.file)
+                .ok_or("segment changed")?;
+            vm.write(base + down(p.address), bytes)
+                .map_err(|_| "segment copy failed")?;
+        }
+        for p in &self.segments {
+            let prot = (p.flags & 2) | ((p.flags & 1) << 2) | ((p.flags & 4) >> 2);
+            let start = down(p.address);
+            vm.protect(
+                base + start,
+                up(p.address + p.memory).unwrap() - start,
+                prot,
+            )
+            .map_err(|_| "memory protection failed")?;
+        }
+        Ok(Loaded {
+            base,
+            entry: base + self.entry,
+            end: base + self.end,
+            phdr: base + self.phdr,
+            phnum: self.phnum as u64,
+        })
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    pub(crate) fn sample() -> Vec<u8> {
+        let mut bytes = vec![0u8; 512];
+        bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        for (i, v) in [
+            (16, 3u16),
+            (18, 62),
+            (20, 1),
+            (24, 128),
+            (32, 64),
+            (52, 64),
+            (54, 56),
+            (56, 1),
+            (64, 1),
+            (68, 5),
+            (96, 512),
+            (104, 8192),
+            (112, 4096),
+        ] {
+            bytes[i..i + 2].copy_from_slice(&v.to_le_bytes());
+        }
+        bytes[128] = 0xcc;
+        bytes
+    }
+    #[test]
+    fn verifies_exec_entry_maps_file_and_zero_bss_then_protects_text() {
+        let bytes = sample();
+        let img = Image::parse(&bytes).unwrap();
+        let mut vm = Memory::default();
+        let loaded = img.load(&bytes, &mut vm).unwrap();
+        assert_eq!(loaded.entry, loaded.base + 128);
+        assert_eq!(loaded.phdr, loaded.base + 64);
+        assert_eq!(vm.read(loaded.entry, 1), Ok(vec![0xcc]));
+        assert_eq!(vm.word(loaded.base + 8184), Ok(0));
+        assert!(vm.write(loaded.base + 128, b"x").is_err());
+        assert!(vm.read(loaded.end, 1).is_err());
+    }
+    #[test]
+    fn rejects_truncated_headers_wrong_abi_non_file_entry_and_wraparound() {
+        let bytes = sample();
+        for n in 0..bytes.len() {
+            assert!(Image::parse(&bytes[..n]).is_err())
+        }
+        for (i, v) in [
+            (4, 1u8),
+            (16, 2),
+            (18, 0),
+            (32, 255),
+            (68, 2),
+            (25, 2),
+            (73, 1),
+            (104, 1),
+            (105, 0),
+        ] {
+            let mut b = sample();
+            if i == 104 {
+                b[105] = 0;
+            }
+            b[i] = v;
+            assert!(Image::parse(&b).is_err(), "offset {i}");
+        }
+        let mut b = sample();
+        b[80..88].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(Image::parse(&b).is_err());
+    }
+}

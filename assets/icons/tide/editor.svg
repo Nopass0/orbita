@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FFF6CA" data-night="#332F29"/><stop offset="1" stop-color="#FFD556" data-night="#191717"/></linearGradient>
+    <linearGradient id="lip" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#706046"/>
+      <stop offset="1.000" stop-color="#E5C163" data-night="#2D2C2E"/>
+    </linearGradient>
+    <linearGradient id="page" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#595C68"/>
+      <stop offset="0.500" stop-color="#FFFEFD" data-night="#333643"/>
+      <stop offset="1.000" stop-color="#F8F8FF" data-night="#232833"/>
+    </linearGradient>
+    <linearGradient id="band" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFF165" data-night="#FFDE36"/>
+      <stop offset="1.000" stop-color="#FBB72A" data-night="#FFA827"/>
+    </linearGradient>
+    <linearGradient id="pencil" x2="1" y2="0">
+      <stop offset="0.000" stop-color="#FFD553" data-night="#FFE985"/>
+      <stop offset="0.333" stop-color="#FFF778" data-night="#FFF981"/>
+      <stop offset="0.667" stop-color="#F8AF12" data-night="#FFC11D"/>
+      <stop offset="1.000" stop-color="#E48808" data-night="#F7880A"/>
+    </linearGradient>
+    <linearGradient id="metal" x2="1" y2="0">
+      <stop offset="0.000" stop-color="#B7BBC4"/>
+      <stop offset="0.500" stop-color="#F2F6FF"/>
+      <stop offset="1.000" stop-color="#ADB5C0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <rect x="21" y="23" width="80" height="89" rx="14" fill="#905E0B" data-night="#010102" opacity=".18"/>
+  <rect x="21" y="19" width="80" height="88" rx="13" fill="url(#page)" stroke="url(#lip)" stroke-width="2"/>
+  <path fill="url(#band)" d="M21 31q0-13 14-13h52q14 0 14 13v9H21Z"/>
+  <path fill="none" stroke="#929CA6" data-night="#ABB5CB" stroke-width="4.1" stroke-linecap="round" d="M32 55h51M32 70h33M32 85h19"/>
+  <g transform="rotate(39 86 76)">
+    <path d="M76 47h18v53l-9 15-9-15Z" fill="#462215" data-night="#171414" opacity=".34" transform="translate(.5 2.5)"/>
+    <path d="M76 47h18v53l-9 15-9-15Z" fill="url(#pencil)"/>
+    <path d="M76 48q0-5 5-5h8q5 0 5 5v7H76Z" fill="#FF6653" data-night="#FF8D6D"/>
+    <path d="M76 55h18v6H76Z" fill="url(#metal)"/>
+    <path d="M76 100h18l-9 15Z" fill="#FFE0A8" data-night="#FFE8C5"/>
+    <path d="M81 109h8l-4 6Z" fill="#50435E" data-night="#232531"/>
+  </g>
+</svg>

@@ -22,7 +22,7 @@ sha256sum "$elf" "$kernel" "$code" "$vars" > "$out/sources.sha"
   cargo +nightly run --release --locked -p orbita-build --example rust_std_probe_image -- "$elf" "$out/pkgs.img"
 )
 cd "$out"
-truncate -s 32M disk.img
+python3 -B "$root/scripts/orbita_disk.py" disk.img 32
 "${qemu[@]}" -machine q35 -cpu qemu64 -accel tcg -m 512 -smp 2 -net none \
   -drive if=pflash,format=raw,readonly=on,file=code.fd \
   -drive if=pflash,format=raw,file=vars.fd \

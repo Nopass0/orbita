@@ -13,7 +13,9 @@
 //! стекла.
 
 extern crate alloc;
+mod gradient;
 
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
@@ -22,6 +24,21 @@ use super::text::{ATLAS_SIZE, Atlas};
 use super::{Frame, Instance, Kind};
 use crate::geom::Rect;
 use crate::math;
+
+mod home;
+mod layers;
+mod lens;
+mod media;
+mod cursor;
+mod layer;
+mod scene;
+mod transition;
+mod shadow_mask;
+mod window;
+pub use cursor::CursorLayer;
+pub use scene::{SavedScene, ThemePreview};
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod shadow_sse;
 
 /// Предумноженный цвет на время смешивания.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -87,10 +104,19 @@ impl Px {
 /// Пример: `unpack(0x00ff0000).r` равно `1.0`.
 #[inline]
 fn unpack(v: u32) -> Px {
+    const BYTE: [f32; 256] = {
+        let mut values = [0.0; 256];
+        let mut i = 0;
+        while i < values.len() {
+            values[i] = i as f32 / 255.;
+            i += 1;
+        }
+        values
+    };
     Px {
-        r: ((v >> 16) & 0xff) as f32 / 255.0,
-        g: ((v >> 8) & 0xff) as f32 / 255.0,
-        b: (v & 0xff) as f32 / 255.0,
+        r: BYTE[((v >> 16) & 0xff) as usize],
+        g: BYTE[((v >> 8) & 0xff) as usize],
+        b: BYTE[(v & 0xff) as usize],
         a: 1.0,
     }
 }
@@ -102,10 +128,9 @@ fn unpack(v: u32) -> Px {
 /// Пример: `pack(Px::default())` равно `0xff00_0000`.
 #[inline]
 fn pack(p: Px) -> u32 {
-    let r = (math::clamp(p.r, 0.0, 1.0) * 255.0 + 0.5) as u32;
-    let g = (math::clamp(p.g, 0.0, 1.0) * 255.0 + 0.5) as u32;
-    let b = (math::clamp(p.b, 0.0, 1.0) * 255.0 + 0.5) as u32;
-    0xff00_0000 | (r << 16) | (g << 8) | b
+    // Rust's float-to-byte conversion saturates to the channel interval.
+    let channel = |c: f32| (c * 255.0 + 0.5) as u8;
+    u32::from_le_bytes([channel(p.b), channel(p.g), channel(p.r), 0xff])
 }
 
 // ------------------------------------------------------------- SDF-функции
@@ -281,28 +306,48 @@ impl ShadowRow {
         row
     }
 
-    /// Return the same density as `shadow_density` at column centre `px`.
-    /// Keep multiply and summation order so coverage bytes do not change.
-    fn sample(&self, px: f32) -> f32 {
+    /// Horizontal integral for a row where all four extents coincide.
+    #[inline]
+    fn horizontal(&self, px: f32) -> f32 {
+        self.integral(px, self.extent[0])
+    }
+
+    #[inline]
+    fn integral(&self, px: f32, extent: f32) -> f32 {
         let x = px - self.center_x;
+        let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
+        let b = 0.5 + 0.5 * erf2((x + extent) * self.erf_scale);
+        b - a
+    }
+
+    #[inline]
+    fn weighted(&self, horizontal: f32) -> f32 {
         let mut v = 0.0;
-        if self.uniform_extent {
-            let extent = self.extent[0];
-            let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
-            let b = 0.5 + 0.5 * erf2((x + extent) * self.erf_scale);
-            let horizontal = b - a;
-            // Do not sum weights first: the original multiplication,
-            // addition order, and initial zero affect exact packed RGB.
-            for weight in self.weight {
-                v += horizontal * weight * self.step;
-            }
-            return v;
+        // Keep the original operation order for exact packed RGB.
+        for weight in self.weight {
+            v += horizontal * weight * self.step;
         }
+        v
+    }
+
+    /// Return the same density as `shadow_density` at column centre `px`.
+    fn sample(&self, px: f32) -> f32 {
+        if self.uniform_extent { return self.weighted(self.horizontal(px)); }
+        let mut v = 0.0;
         for i in 0..4 {
-            let extent = self.extent[i];
-            let a = 0.5 + 0.5 * erf2((x - extent) * self.erf_scale);
-            let b = 0.5 + 0.5 * erf2((x + extent) * self.erf_scale);
-            v += (b - a) * self.weight[i] * self.step;
+            v += self.integral(px, self.extent[i]) * self.weight[i] * self.step;
+        }
+        v
+    }
+
+    /// At a curved edge one or more ordinates often still cross the
+    /// straight part. Recompute only the integrals that truly differ.
+    #[inline]
+    fn partial(&self, px: f32, straight: f32, cached: f32) -> f32 {
+        let mut v = 0.;
+        for i in 0..4 {
+            let h = if self.extent[i] == straight { cached } else { self.integral(px, self.extent[i]) };
+            v += h * self.weight[i] * self.step;
         }
         v
     }
@@ -362,10 +407,15 @@ const NOISE_Y_STEP: u32 = 668_265_263;
 /// Mix weighted integer coordinates with the common pixel-grain hash.
 #[inline]
 fn noise_from_seeds(column: u32, row: u32) -> f32 {
+    noise_index(column, row) as f32 / 65535.0
+}
+
+#[inline]
+fn noise_index(column: u32, row: u32) -> usize {
     let h = column ^ row;
     let mut h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     h ^= h >> 16;
-    (h & 0xffff) as f32 / 65535.0
+    (h & 0xffff) as usize
 }
 
 /// Выбирает цвет заливки в заданной точке.
@@ -523,6 +573,9 @@ pub fn shade(
             }
             paint_at(inst, px, py).scale(a)
         }
+        k if k == Kind::Backdrop as u32 && inst.params[2] > 0. => {
+            lens::sample(inst, px, py, lens::tint(inst,py), backdrop)
+        }
         k if k == Kind::Backdrop as u32 => {
             let cov = coverage(sd_round_rect(px, py, inst.rect, inst.radii));
             if cov <= 0.0 {
@@ -535,7 +588,7 @@ pub fn shade(
             if cov <= 0.0 {
                 return Px::default();
             }
-            noise_color(hash_noise(px, py), inst.params[2], cov)
+            noise_color(hash_noise(px - inst.uv[0], py - inst.uv[1]), inst.params[2], cov)
         }
         _ => Px::default(),
     }
@@ -601,6 +654,37 @@ fn inst_bounds(inst: &Instance) -> Rect {
     r.intersect(&c)
 }
 
+// The rounded fallback and the snapped media card may differ by one pixel
+// on fractional transforms. Use the exact device clip used by paint_rows.
+fn photo_bounds(inst: &Instance, photo: &super::PreviewDraw) -> Rect {
+    let [x, y, w, h] = photo.card;
+    let [l, t, r, b] = inst.clip;
+    let left = x.max(math::ceil(l) as i32);
+    let top = y.max(math::ceil(t) as i32);
+    let right = x.saturating_add(w).min(math::floor(r) as i32);
+    let bottom = y.saturating_add(h).min(math::floor(b) as i32);
+    if left >= right || top >= bottom {
+        Rect::ZERO
+    } else {
+        Rect::new(left as f32, top as f32, (right - left) as f32, (bottom - top) as f32)
+    }
+}
+
+// Content identities remain stable when a window translates. Streaming
+// surfaces publish a new generation for every presented video frame.
+fn photo_hash(key: u64, photo: &super::PreviewDraw, origin: (i32, i32)) -> u64 {
+    let [x, y, w, h] = photo.card;
+    let (sw, sh) = photo.image.dimensions();
+    [
+        photo.identity as u64,
+        photo.stream.unwrap_or(0),
+        u64::from(photo.stream.is_some()),
+        (x.wrapping_sub(origin.0) as u64) << 32 | u64::from(y.wrapping_sub(origin.1) as u32),
+        (w as u64) << 32 | u64::from(h as u32),
+        (sw as u64) << 32 | (sh as u64) << 16 | u64::from(photo.radius),
+    ].into_iter().fold(key ^ 0x8b19_3ea4_52f6_c2a7, |h, v| (h ^ v).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// Строит ключ примитива для сравнения соседних кадров.
 /// Аргументы: `inst: &Instance` — поля инстанса, `segs: &[[f32; 4]]` —
 /// таблица отрезков. Возвращает `u64` FNV-1a по битам полей и всем отрезкам
@@ -609,9 +693,15 @@ fn inst_bounds(inst: &Instance) -> Rect {
 fn inst_hash(inst: &Instance, segs: &[[f32; 4]]) -> u64 {
     // FNV-1a по битам всех полей (+ геометрия пути, если есть).
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut segment_info = inst.seg;
+    // Paths are identified by their actual segments below. Inserting a path
+    // earlier in the frame merely relocates every later segment slice.
+    if inst.params[0] as u32 == Kind::Path as u32 {
+        segment_info[0] = 0.0;
+    }
     let fields: [&[f32; 4]; 13] = [
         &inst.rect, &inst.radii, &inst.color0, &inst.color1, &inst.color2, &inst.border, &inst.params,
-        &inst.grad0, &inst.grad1, &inst.clip, &inst.extra, &inst.uv, &inst.seg,
+        &inst.grad0, &inst.grad1, &inst.clip, &inst.extra, &inst.uv, &segment_info,
     ];
     for f in fields {
         for v in f {
@@ -648,17 +738,171 @@ pub struct SoftRenderer {
     /// Буфер карты инстансов текущего кадра: переиспользуется между
     /// кадрами, чтобы не аллоцировать HashMap заново каждый раз.
     scratch: HashMap<u64, (u32, Rect)>,
-    /// Reusable distance grid for small strokes across damage regions and frames.
-    stroke_scratch: Vec<f32>,
-    backdrop_rows: BackdropRows,
+    raster: RasterScratch,
+    home: Option<home::Surface>,
+    covers: Vec<usize>,
+    background_generation: usize,
+    wall_fade: super::dissolve::Dissolve,
+    blur_fade: super::dissolve::Dissolve,
+    layer_end: Option<(usize, usize)>,
+    foreground: Option<window::Surface>,
+    previous_clear: Option<u32>,
     cache_key: u32,
-    cache: Vec<u32>,
-    blur: Vec<u32>,
+    cache: Arc<Vec<u32>>,
+    blur: Arc<Vec<u32>>,
     blur_w: u32,
     blur_h: u32,
     atlas_gen: u32,
     /// Принудительно перерисовать весь экран в следующем кадре.
     pub force_full: bool,
+}
+
+// Both themes of one opaque photo share its scaled pixels and glass blur.
+// A rebuild replaces every pixel. Detach without cloning the old surface
+// when an idle worker or another scene is still displaying it.
+fn surface_for_rebuild(pixels: &mut Arc<Vec<u32>>) -> &mut Vec<u32> {
+    if Arc::get_mut(pixels).is_none() {
+        *pixels = Arc::new(Vec::new());
+    }
+    Arc::get_mut(pixels).expect("exclusive surface")
+}
+
+/// Reusable temporary storage for one worker. The frame, font atlas, wallpaper
+/// and blur are shared read-only while each worker paints its own rows.
+#[derive(Default)]
+pub struct RasterScratch {
+    layer_budget: Option<usize>,
+    stroke: Vec<f32>,
+    backdrop_rows: BackdropRows,
+    material: layers::Patch,
+    lenses: lens::Cache,
+    layer: layer::Retained,
+    grain: GrainTable,
+    window: window::Cache,
+    shadow: shadow_mask::Cache,
+}
+
+// Optional scene allocations are checked against the caller's live heap
+// budget as well as this absolute bound. Keep the original per-screen limit
+// when the caller cannot report a memory budget.
+const MAX_CACHE_PIXELS: usize = 4096 * 2160;
+const DEFAULT_LAYER_PIXELS: usize = 2 * 1024 * 1024;
+const HEAP_RESERVE: usize = 16 * 1024 * 1024;
+
+/// One immutable, full-resolution static background ready for device upload.
+/// A helper can build it without borrowing the live painter or GPU resources.
+pub struct PreparedWallpaper {
+    key: u32,
+    width: u32,
+    height: u32,
+    pixels: Arc<Vec<u32>>,
+}
+
+impl PreparedWallpaper {
+    /// Record and paint one cached batch, skipping the software-only blur.
+    /// The desktop heap reserve and per-display area cap apply before recording.
+    pub fn build(
+        width: u32, height: u32, free_bytes: usize, record: impl FnOnce(&mut super::Painter),
+    ) -> Option<Self> {
+        let surface = SoftRenderer::prewarm_surface(width, height, free_bytes, record)?;
+        Some(Self { key: surface.cache_key, width, height, pixels: surface.cache })
+    }
+
+    /// The cache key recorded by the helper, including paint inputs and size.
+    pub fn key(&self) -> u32 { self.key }
+
+    /// Return the BGRA8 data only for a display with the same dimensions.
+    pub fn pixels(&self, width: u32, height: u32) -> Option<&[u32]> {
+        ((width, height) == (self.width, self.height)).then_some(self.pixels.as_slice())
+    }
+}
+
+impl RasterScratch {
+    /// Set the optional layer budget from the free heap before allocating
+    /// any screen bands. Use the same snapshot for every band. Each worker
+    /// stores only its own rows. Allow for active and inactive bands, two
+    /// retained layers, wallpaper and scratch pixels, plus application space.
+    /// Actual cache reservations remain fallible.
+    pub fn for_desktop(free_bytes: usize) -> Self {
+        let pixels = free_bytes.saturating_sub(HEAP_RESERVE) / (6 * size_of::<u32>());
+        Self { layer_budget: Some(pixels.min(MAX_CACHE_PIXELS)), ..Self::default() }
+    }
+
+    /// Return and reset the counts of reused and fully replayed eligible
+    /// foreground bands. Ineligible surfaces contribute to neither count.
+    pub fn take_window_stats(&mut self) -> (usize, usize) {
+        (core::mem::take(&mut self.window.hits), core::mem::take(&mut self.window.misses))
+    }
+}
+
+/// Whether both sides of scanline `split` have enough work for a second
+/// worker. Small cursor, caret and label changes stay on one worker.
+pub fn parallel_damage(damage: &[Rect], split: usize) -> bool {
+    const MIN_PIXELS: f32 = 32_768.0;
+    let mut above = 0.0;
+    let mut below = 0.0;
+    for rect in damage {
+        if rect.is_empty() { continue; }
+        let height = (split as f32 - rect.y).clamp(0.0, rect.h);
+        above += rect.w * height;
+        below += rect.w * (rect.h - height);
+    }
+    above >= MIN_PIXELS && below >= MIN_PIXELS
+}
+
+// Keep absolute pixel centres throughout the shader. Moving a shape into
+// band-local coordinates would move its noise and affect rounding. Only
+// the final address calculation translates into a private slice.
+struct TargetRows<'a> {
+    offset: usize,
+    pixels: &'a mut [u32],
+}
+
+use core::ops::{Index,IndexMut,Range};
+
+impl Index<usize> for TargetRows<'_> {
+    type Output=u32;
+    #[inline]
+    fn index(&self,i:usize)->&u32 { &self.pixels[i-self.offset] }
+}
+impl IndexMut<usize> for TargetRows<'_> {
+    #[inline]
+    fn index_mut(&mut self,i:usize)->&mut u32 { &mut self.pixels[i-self.offset] }
+}
+impl Index<Range<usize>> for TargetRows<'_> {
+    type Output=[u32];
+    #[inline]
+    fn index(&self,r:Range<usize>)->&[u32] { &self.pixels[r.start-self.offset..r.end-self.offset] }
+}
+impl IndexMut<Range<usize>> for TargetRows<'_> {
+    #[inline]
+    fn index_mut(&mut self,r:Range<usize>)->&mut [u32] { &mut self.pixels[r.start-self.offset..r.end-self.offset] }
+}
+trait Destination: IndexMut<usize,Output=u32>+IndexMut<Range<usize>,Output=[u32]> {}
+impl<T:?Sized+IndexMut<usize,Output=u32>+IndexMut<Range<usize>,Output=[u32]>> Destination for T {}
+
+/// Shape coordinates and sampling stay in screen space. Only the destination
+/// address depends on the starting scanline of the worker's slice.
+#[derive(Clone, Copy)]
+struct Rows {
+    first: usize,
+    stride: usize,
+}
+
+impl Rows {
+    fn destination<'a>(self, pixels: &'a mut [u32]) -> TargetRows<'a> {
+        TargetRows { offset: self.first * self.stride, pixels }
+    }
+
+    fn at(self, y: usize) -> usize {
+        (y - self.first) * self.stride
+    }
+}
+
+impl From<usize> for Rows {
+    fn from(stride: usize) -> Self {
+        Self { first: 0, stride }
+    }
 }
 
 /// Во сколько раз уменьшается размытая копия обоев.
@@ -671,7 +915,7 @@ const STROKE_SCRATCH_LIMIT: usize = 16 * 1024;
 /// mutable slice. Small grids reuse `scratch: &mut Vec<f32>`; large grids
 /// use caller-local `temporary: &mut Vec<f32>` and never grow the cache.
 fn stroke_grid<'a>(scratch: &'a mut Vec<f32>, temporary: &'a mut Vec<f32>, len: usize) -> &'a mut [f32] {
-    if len > STROKE_SCRATCH_LIMIT {
+    if len > STROKE_SCRATCH_LIMIT && len > scratch.capacity() {
         temporary.clear();
         temporary.resize(len, f32::MAX);
         return temporary;
@@ -705,11 +949,18 @@ impl SoftRenderer {
             prev_order: Vec::new(),
             scratch_order: Vec::new(),
             scratch: HashMap::new(),
-            stroke_scratch: Vec::new(),
-            backdrop_rows: BackdropRows::default(),
+            raster: RasterScratch::default(),
+            home: None,
+            covers: Vec::new(),
+            background_generation: 0,
+            wall_fade: Default::default(),
+            blur_fade: Default::default(),
+            layer_end: None,
+            foreground: None,
+            previous_clear: None,
             cache_key: 0,
-            cache: Vec::new(),
-            blur: Vec::new(),
+            cache: Arc::default(),
+            blur: Arc::default(),
             blur_w: 0,
             blur_h: 0,
             atlas_gen: 0,
@@ -764,6 +1015,37 @@ impl SoftRenderer {
         atlas: &Atlas,
         target: &mut [u32],
         stride: usize,
+        on_rebuild: impl FnMut(u32),
+    ) -> Vec<Rect> {
+        let damage = self.prepare(frame, atlas, false, on_rebuild);
+        if !damage.is_empty() {
+            let mut scratch = core::mem::take(&mut self.raster);
+            self.paint_rows(frame, atlas, &damage, 0, target, stride, &mut scratch);
+            self.raster = scratch;
+        }
+        damage
+    }
+
+    /// Advance damage tracking once for a frame shared by several workers.
+    /// Before preparing another frame, paint every affected row with
+    /// [Self::paint_rows], using this same frame, atlas and damage list.
+    pub fn prepare_frame(&mut self, frame: &Frame, atlas: &Atlas) -> Vec<Rect> {
+        self.prepare(frame, atlas, true, |_| {})
+    }
+
+    /// Advance damage tracking once for the frame and refresh the immutable
+    /// wallpaper cache if needed. Supply the returned pixel rectangles and
+    /// exactly the same frame and atlas to [Self::compose_rows] for every
+    /// band of the back buffer before planning the next frame.
+    pub fn plan(&mut self, frame: &Frame, atlas: &Atlas, on_rebuild: impl FnMut(u32)) -> Vec<Rect> {
+        self.prepare(frame, atlas, true, on_rebuild)
+    }
+
+    fn prepare(
+        &mut self,
+        frame: &Frame,
+        atlas: &Atlas,
+        retain_bands: bool,
         mut on_rebuild: impl FnMut(u32),
     ) -> Vec<Rect> {
         if frame.width != self.width || frame.height != self.height {
@@ -774,20 +1056,75 @@ impl SoftRenderer {
             self.force_full = true;
         }
         let screen = Rect::new(0.0, 0.0, self.width as f32, self.height as f32);
+        if self.width == 0 || self.height == 0 {
+            return Vec::new();
+        }
+        let clear = pack(Px::premul(frame.clear));
+        let clear_changed = self.previous_clear.replace(clear).is_some_and(|old| old != clear);
+        if frame.fresh_background {
+            // Never carry a partially blended scene across users, even
+            // when they happen to select a wallpaper with the same key.
+            if self.wall_fade.active() || self.blur_fade.active()
+                || !self.prev_order.is_empty() || !self.force_full
+            {
+                self.cache_key = 0;
+            }
+            self.wall_fade.discard();
+            self.blur_fade.discard();
+            self.home = None;
+            self.force_full = true;
+            self.background_generation = layers::next_generation();
+        }
 
         // 1. Кэш статичного пакета (обои) + размытая копия для стекла.
         let mut cached_batch: Option<(usize, usize)> = None;
         for b in &frame.batches {
             if b.cache_key != 0 {
                 cached_batch = Some((b.start as usize, b.end as usize));
-                if b.cache_key != self.cache_key || self.cache.len() != (self.width * self.height) as usize {
-                    self.build_cache(frame, atlas, b.start as usize, b.end as usize);
+                // An opaque image covers the clear colour. Its cache and
+                // frosted-glass blur remain valid across theme changes.
+                if (clear_changed && frame.bitmap_background.is_none())
+                    || b.cache_key != self.cache_key || self.cache.len() != (self.width * self.height) as usize {
+                    if self.can_dissolve(frame)
+                        && let Some(next) = Self::prepare_background(frame, atlas)
+                    {
+                        self.accept_background(next, frame);
+                    } else {
+                        self.wall_fade.discard();
+                        self.blur_fade.discard();
+                        self.build_cache(frame, atlas, b.start as usize, b.end as usize);
+                    }
+                    if retain_bands {
+                        // Workers have their own scratch. Do not pin a
+                        // full-screen stroke grid in the idle renderer.
+                        self.raster.stroke = Vec::new();
+                    }
                     self.cache_key = b.cache_key;
                     self.force_full = true;
                     on_rebuild(b.cache_key);
                 }
                 break;
             }
+        }
+        // With no background the clear colour is visible. An opaque image
+        // already supplies every background pixel in both themes, so only
+        // the changed dynamic primitives need damage tracking.
+        self.force_full |= clear_changed && cached_batch.is_none();
+        if cached_batch.is_some() {
+            let changed = self.wall_fade.advance_shared(&mut self.cache, frame.background_fraction);
+            let blur_changed = self.blur_fade.advance_shared(&mut self.blur, frame.background_fraction);
+            if changed || blur_changed {
+                self.background_generation = layers::next_generation();
+                self.force_full = true;
+            }
+        } else if self.cache_key != 0 || !self.cache.is_empty() {
+            self.background_generation = 0;
+            self.wall_fade.discard();
+            self.blur_fade.discard();
+            self.cache_key = 0;
+            surface_for_rebuild(&mut self.cache).clear();
+            surface_for_rebuild(&mut self.blur).clear();
+            self.force_full = true;
         }
 
         // 2. Повреждения: инстансы, появившиеся или исчезнувшие с прошлого кадра.
@@ -798,6 +1135,7 @@ impl SoftRenderer {
         let mut order = core::mem::take(&mut self.scratch_order);
         order.clear();
         order.reserve(frame.instances.len());
+        self.covers.clear();
         let mut previews = frame.previews.iter().peekable();
         for (i, inst) in frame.instances.iter().enumerate() {
             if let Some((s, e)) = cached_batch {
@@ -806,26 +1144,38 @@ impl SoftRenderer {
                 }
             }
             let mut h = inst_hash(inst, &frame.segments);
-            if previews.peek().is_some_and(|photo| photo.position == i) {
+            let bounds = if previews.peek().is_some_and(|photo| photo.position == i) {
                 let photo = previews.next().unwrap();
-                h = (h ^ 0x8b19_3ea4_52f6_c2a7 ^ photo.identity as u64)
-                    .wrapping_mul(0x0100_0000_01b3);
-            }
+                h = photo_hash(h, photo, (0, 0));
+                photo_bounds(inst, photo)
+            } else {
+                if layers::candidate(inst) {
+                    // A preview's opaque fallback never proves coverage of its actual pixels.
+                    self.covers.push(i);
+                }
+                inst_bounds(inst)
+            };
             order.push(h);
-            let e = cur.entry(h).or_insert((0, inst_bounds(inst)));
+            let e = cur.entry(h).or_insert((0, bounds));
             e.0 += 1;
         }
+        self.prepare_home(frame, atlas, cached_batch, &order);
         let mut damage: Vec<Rect> = Vec::new();
         if self.force_full {
             damage.push(screen);
         } else {
-            for (h, (n, r)) in cur.iter() {
+            // Merging into a bounded list depends on insertion order. Walk
+            // paint order instead of the randomized hash buckets so identical
+            // input produces the same damage budget on every worker.
+            for h in &order {
+                let (n, r) = &cur[h];
                 match self.prev.get(h) {
                     Some((pn, _)) if pn == n => {}
                     _ => add_damage(&mut damage, *r),
                 }
             }
-            for (h, (n, r)) in self.prev.iter() {
+            for h in &self.prev_order {
+                let (n, r) = &self.prev[h];
                 match cur.get(h) {
                     Some((cn, _)) if cn == n => {}
                     _ => add_damage(&mut damage, *r),
@@ -850,64 +1200,264 @@ impl SoftRenderer {
                 }
             }
         }
+        let visible = if !self.force_full && !self.blur.is_empty() && !damage.is_empty() {
+            layer::visible_rows(frame, cached_batch, &self.prev_order, &order, screen)
+        } else {
+            screen
+        };
+        // Seed the two band caches while painting a new desktop with an
+        // explicit foreground. Otherwise the first pointer movement replays
+        // every overlapping lower window before the cache can help. A forced
+        // rerender of an existing scene and the full-frame oracle still bypass it.
+        let cold = self.force_full && !(retain_bands && self.prev_order.is_empty()
+            && frame.foreground.is_some());
+        self.layer_end = if cold || damage.is_empty() {
+            None
+        } else {
+            layer::stable_prefix(frame, cached_batch, &self.prev_order, &order)
+        };
+        self.foreground = if cold || !damage.iter().any(|r| r.w * r.h >= 32_768.) {
+            None
+        } else {
+            window::Surface::identify(frame)
+        };
         self.scratch_order = core::mem::replace(&mut self.prev_order, order);
         self.scratch = core::mem::replace(&mut self.prev, cur);
         self.force_full = false;
         if damage.is_empty() {
             return damage;
         }
+        damage.retain_mut(|r| {
+            *r = snap_out(r.intersect(&visible)).intersect(&screen);
+            !r.is_empty()
+        });
         let total: f32 = damage.iter().map(|r| r.w * r.h).sum();
         if total > screen.w * screen.h * 0.6 {
             damage.clear();
-            damage.push(screen);
+            if !visible.is_empty() { damage.push(snap_out(visible).intersect(&screen)); }
         }
 
-        // 3. Перерисовка каждой области.
-        let blur = (self.blur.as_slice(), self.blur_w, self.blur_h);
+        damage
+    }
+
+    /// Composite one disjoint band of a prepared frame. `target` starts at
+    /// screen scanline `first` and contains whole rows of `stride` pixels,
+    /// including any padding. Pixels outside `damage` retain their old values.
+    /// Each worker needs its own [RasterScratch] and output slice.
+    pub fn paint_rows(
+        &self, frame: &Frame, atlas: &Atlas, damage: &[Rect], first: usize,
+        target: &mut [u32], stride: usize, scratch: &mut RasterScratch,
+    ) {
+        self.compose_prefix(frame, atlas, damage, first, target, stride, scratch, frame.instances.len());
+    }
+
+    /// Compose a prepared frame with [Self::paint_rows]. The first row of
+    /// the supplied slice is specified screen scanline. Each worker owns its
+    /// scratch and output slice. The background and frame remain shared.
+    pub fn compose_rows(
+        &self, frame: &Frame, atlas: &Atlas, damage: &[Rect], start: usize,
+        pixels: &mut [u32], stride: usize, scratch: &mut RasterScratch,
+    ) {
+        self.paint_rows(frame, atlas, damage, start, pixels, stride, scratch);
+    }
+
+    fn compose_prefix(
+        &self, frame: &Frame, atlas: &Atlas, damage: &[Rect], first: usize,
+        target: &mut [u32], stride: usize, scratch: &mut RasterScratch, end: usize,
+    ) {
+        assert_eq!((frame.width, frame.height), (self.width, self.height));
+        assert!(stride >= self.width as usize);
+        if damage.is_empty() || stride == 0 || first >= self.height as usize {
+            return;
+        }
+        let height = (target.len() / stride).min(self.height as usize - first);
+        let band = Rect::new(0.0, first as f32, self.width as f32, height as f32);
+        let rows = Rows { first, stride };
+        if height == 0 { return; }
+        let cached = frame.batches.iter().find(|b| b.cache_key != 0)
+            .map(|b| (b.start as usize, b.end as usize));
+        let (base, generation, background, blurred) = if let Some(home) = &self.home {
+            (home.end, home.generation, &home.pixels, &home.blur)
+        } else {
+            (0, self.background_generation, self.cache.as_ref(), self.blur.as_ref())
+        };
+        let covers = &self.covers[self.covers.partition_point(|&i| i < base)..self.covers.partition_point(|&i| i < end)];
+        let blur = (blurred.as_slice(), self.blur_w, self.blur_h);
+        let sheet = layers::Sheet::find(frame, covers, generation, cached)
+            .filter(|s| s.span.end <= end);
         let bd = |x: f32, y: f32| -> Px { sample_blur(blur.0, blur.1, blur.2, x, y) };
         let clear = pack(Px::premul(frame.clear));
-        for d in damage.iter_mut() {
-            *d = snap_out(d.intersect(&screen));
+        if frame.fresh_background {
+            // AP scratch can outlive both the renderer and a login. A new
+            // session may reuse numeric texture identities from the old one.
+            scratch.layer = Default::default();
+            scratch.window = Default::default();
+            scratch.material = Default::default();
+            scratch.lenses = Default::default();
+        }
+        let RasterScratch { layer_budget, layer, backdrop_rows, stroke, grain, window, shadow, material, lenses } = scratch;
+        let layer_budget = layer_budget.unwrap_or(DEFAULT_LAYER_PIXELS);
+        let mut paint_range = |target: &mut [u32], d: Rect, commands: Range<usize>, stream: Option<usize>| {
             let (x0, y0) = (d.x as u32, d.y as u32);
             let (x1, y1) = ((d.right() as u32).min(self.width), (d.bottom() as u32).min(self.height));
-            // Фон: кэш обоев или цвет очистки.
-            for y in y0..y1 {
-                let row = (y as usize) * stride;
-                if !self.cache.is_empty() && cached_batch.is_some() {
-                    let src = (y * self.width) as usize;
-                    target[row + x0 as usize..row + x1 as usize]
-                        .copy_from_slice(&self.cache[src + x0 as usize..src + x1 as usize]);
-                } else {
-                    target[row + x0 as usize..row + x1 as usize].fill(clear);
+            let mut start = commands.start.max(base);
+            let mut save = None;
+            if let Some(sheet) = sheet
+                && d.bottom() <= sheet.bottom
+                && stream.is_none_or(|position| position < sheet.first)
+                && start <= sheet.first && sheet.span.end <= commands.end
+                && !blur.0.is_empty()
+            {
+                let back = &frame.instances[sheet.first];
+                let fill = &frame.instances[sheet.first + 1];
+                material.reveal(sheet.span.key, d, band, &mut rows.destination(target), stride, |area, target| {
+                    backdrop_rows.draw_core(back, area, target.pixels, rows, blur);
+                    draw_rect_core(fill, area, target.pixels, rows);
+                });
+                start = sheet.span.end;
+            } else if let Some(position) = stream.filter(|pos| commands.contains(pos)) {
+                start = position;
+            } else if let Some(cover) = layers::find(frame,
+                &covers[covers.partition_point(|&i| i < start)..covers.partition_point(|&i| i < commands.end)], d)
+            {
+                start = cover.first;
+                if let Some(span) = cover.material(frame, generation, cached)
+                    && span.end <= commands.end
+                {
+                    if material.restore(span.key, d, &mut rows.destination(target), stride) {
+                        start = span.end;
+                    } else if layers::worth_saving(d, self.width, height) {
+                        save = Some(span);
+                    }
+                }
+            } else if commands.start == 0 {
+                for y in y0..y1 {
+                    let row = rows.at(y as usize);
+                    if !background.is_empty() && cached.is_some() {
+                        let src = (y * self.width) as usize;
+                        target[row + x0 as usize..row + x1 as usize]
+                            .copy_from_slice(&background[src + x0 as usize..src + x1 as usize]);
+                    } else {
+                        target[row + x0 as usize..row + x1 as usize].fill(clear);
+                    }
                 }
             }
-            let mut previews = frame.previews.iter().peekable();
-            for (i, inst) in frame.instances.iter().enumerate() {
-                if let Some((s, e)) = cached_batch {
-                    if i >= s && i < e {
-                        continue;
-                    }
+            let first_photo = frame.previews.partition_point(|photo| photo.position < start);
+            let mut previews = frame.previews[first_photo..].iter().peekable();
+            // Omitted pixels must not leak into a reusable material capture.
+            let cover = if save.is_none() { opaque_cover(frame, d, commands.end) } else { None };
+            for i in start..commands.end {
+                let inst = &frame.instances[i];
+                if cached.is_some_and(|(a,b)| (a..b).contains(&i)) {
+                    continue;
                 }
                 if previews.peek().is_some_and(|photo| photo.position == i) {
                     let photo = previews.next().unwrap();
-                    photo.image.blit_rounded_preview(target, (self.width as usize, self.height as usize, stride),
-                        photo.card, [x0 as i32, y0 as i32, x1 as i32, y1 as i32], photo.radius);
+                    let mut card = photo.card;
+                    card[1] = card[1].saturating_sub(first as i32);
+                    // Scrolling can leave just a strip of the photo inside
+                    // the viewport. Clip in device space before translating
+                    // to this band's local rows, while retaining the original
+                    // image scale and corner centres.
+                    let clip = [
+                        (x0 as i32).max(math::ceil(inst.clip[0]) as i32),
+                        (y0 as i32).max(math::ceil(inst.clip[1]) as i32) - first as i32,
+                        (x1 as i32).min(math::floor(inst.clip[2]) as i32),
+                        ((y1 as i32).min(math::floor(inst.clip[3]) as i32)).saturating_sub(first as i32),
+                    ];
+                    let viewport = (self.width as usize, height, stride);
+                    if inst.extra[0] == 0. && inst.uv[..2] == [0., 0.]
+                        && super::bitmap::media_destination(card[2], card[3])
+                    {
+                        let opacity = math::round(inst.color0[3] * 256.) as u32;
+                        photo.image.blit_fading_preview(target, viewport, card, clip, photo.radius, opacity);
+                    } else {
+                        photo.image.blit_faded_preview(target, viewport, card, clip, photo.radius,
+                            inst.color0[3], (inst.extra[0] > 0.).then_some((inst, first)), [inst.uv[0], inst.uv[1]]);
+                    }
                     continue;
                 }
-                let b = inst_bounds(inst).intersect(d);
+                let b = inst_bounds(inst).intersect(&d);
                 if b.is_empty() {
                     continue;
                 }
+                // Keep partially covered trailing pixels, just like rasterize_range.
+                let b = snap_out(b).intersect(&d);
                 // The setup is reserved for large panes; small popup and dock
                 // surfaces keep the measured scalar path.
-                if inst.rect[2] < 512.0
-                    || !self.backdrop_rows.try_draw(inst, b, target, stride, blur, &bd, &frame.segments, atlas)
-                {
-                    draw_instance(inst, &frame.segments, atlas, b, target, stride, &bd, &mut self.stroke_scratch);
+                let mut draw = |area: Rect| {
+                    if inst.params[0] == Kind::Backdrop as u32 as f32 && inst.params[2] > 0. {
+                        let out = &mut rows.destination(target);
+                        if !lenses.paint(generation, inst, area, out, stride, &bd) {
+                            lens::moving(inst, area, out, stride, &bd, blur, backdrop_rows);
+                        }
+                        return;
+                    }
+                    if inst.params[0] == Kind::Shadow as u32 as f32
+                        && self.foreground.as_ref().is_some_and(|s| s.start == i)
+                    {
+                        draw_window_shadow(inst, area, target, rows, stroke, Some(shadow));
+                        return;
+                    }
+                    if inst.params[0] == Kind::Noise as u32 as f32 && i > 0
+                        && grain.draw(inst, &frame.instances[i - 1], area, target, rows, atlas)
+                    {
+                        return;
+                    }
+                    if inst.rect[2] < 300.0
+                        || !backdrop_rows.try_draw(inst, area, target, rows, blur, &bd, &frame.segments, atlas)
+                    {
+                        draw_instance(inst, &frame.segments, atlas, area, target, rows, &bd, stroke);
+                    }
+                };
+                if let Some((_, core)) = cover.filter(|(index, _)| i < *index) {
+                    let hidden = b.intersect(&core);
+                    if !hidden.is_empty() {
+                        outside_core(b, hidden, draw);
+                        continue;
+                    }
+                }
+                draw(b);
+                if let Some(span) = save && i + 1 == span.end {
+                    material.remember(span.key, d, &rows.destination(target), stride);
                 }
             }
+        };
+
+        // A partial launcher capture cannot consume whole-frame window or
+        // layer history. Video and sliding sheets retain disjoint patches,
+        // so no second texture is captured for them.
+        if base != 0 || end != frame.instances.len() || sheet.is_some()
+            || frame.previews.iter().any(|p| p.stream.is_some())
+        {
+            for (dirty, stream) in damage.iter()
+                .flat_map(|r| layers::Sheet::divide(sheet, r.intersect(&band)))
+                .filter(|r| !r.is_empty())
+                .flat_map(|r| media::patches(frame, r))
+            {
+                if !dirty.is_empty() { paint_range(target, dirty, 0..end, stream); }
+            }
+            return;
         }
-        damage
+        let mut paint = |target: &mut [u32], d: Rect, range: Range<usize>| paint_range(target, d, range, None);
+        let mut compose = |target: &mut [u32], d: Rect, range: core::ops::Range<usize>| {
+            if let Some(surface) = &self.foreground {
+                if range.start <= surface.start && range.end >= surface.end
+                    && surface.pixels() <= layer_budget
+                    && window.draw(surface, range.start, d, band, rows, self.atlas_gen, target, &mut paint)
+                {
+                    paint(target, d, surface.end..range.end);
+                    return;
+                }
+            }
+            paint(target, d, range);
+        };
+        for d in damage {
+            let d = d.intersect(&band);
+            if !d.is_empty() {
+                layer.compose(self, d, target, rows, height, layer_budget, &mut compose, frame.instances.len());
+            }
+        }
     }
 
     /// Пересобирает статичный фон и уменьшенный размытый фон для стекла.
@@ -916,16 +1466,31 @@ impl SoftRenderer {
     /// инстансов. Возвращает `()`; перезаписывает фон и его размытое представление.
     /// Пример: при смене ключа обоев `render` вызывает этот метод для нового пакета.
     fn build_cache(&mut self, frame: &Frame, atlas: &Atlas, start: usize, end: usize) {
+        self.paint_background(frame, atlas, start, end);
+        self.build_blur();
+    }
+
+    fn paint_background(&mut self, frame: &Frame, atlas: &Atlas, start: usize, end: usize) {
         let (w, h) = (self.width, self.height);
+        if start == end
+            && let Some(image) = &frame.bitmap_background
+            && let Some(native) = image.native_surface(w, h)
+        {
+            // No static overlay or crop to paint. Keep the image immutable
+            // even if a subsequent wallpaper uses this renderer again.
+            self.cache = native;
+            return;
+        }
         let clear = pack(Px::premul(frame.clear));
         let len = (w * h) as usize;
-        if self.cache.len() == len {
-            self.cache.fill(clear);
-        } else {
-            self.cache = vec![clear; len];
+        let cache = surface_for_rebuild(&mut self.cache);
+        if cache.len() != len {
+            *cache = vec![clear; len];
+        } else if frame.bitmap_background.is_none() {
+            cache.fill(clear);
         }
         if let Some(image) = &frame.bitmap_background {
-            image.fill_cover(&mut self.cache, w as usize, h as usize);
+            image.fill_cover(cache, w as usize, h as usize);
         }
         let none = |_: f32, _: f32| Px::default();
         let full = Rect::new(0.0, 0.0, w as f32, h as f32);
@@ -933,14 +1498,121 @@ impl SoftRenderer {
             let b = inst_bounds(inst).intersect(&full);
             if !b.is_empty() {
                 let b = snap_out(b);
-                draw_instance(inst, &frame.segments, atlas, b, &mut self.cache, w as usize, &none, &mut self.stroke_scratch);
+                draw_instance(inst, &frame.segments, atlas, b, cache, (w as usize).into(), &none, &mut self.raster.stroke);
             }
         }
-        self.build_blur();
+    }
+
+    fn can_dissolve(&self, frame: &Frame) -> bool {
+        frame.background_fraction.is_some() && !frame.fresh_background
+            && self.cache_key != 0 && self.width == frame.width && self.height == frame.height
+            && self.cache.len() == (frame.width as usize) * (frame.height as usize)
+            && !self.blur.is_empty()
+    }
+
+    /// Hand off a fully rendered image and blur from a worker. Keep both
+    /// old pixel buffers alive only while a transition is visible.
+    pub fn accept_background(&mut self, mut next: Self, frame: &Frame) {
+        if self.can_dissolve(frame) && self.width == next.width && self.height == next.height
+            && self.blur.len() == next.blur.len() && self.cache.len() == next.cache.len()
+        {
+            self.wall_fade.begin_shared(core::mem::take(&mut next.cache));
+            self.blur_fade.begin_shared(core::mem::take(&mut next.blur));
+            self.cache_key = next.cache_key;
+            self.previous_clear = next.previous_clear;
+            self.force_full = true;
+        } else {
+            *self = next;
+        }
     }
 
     /// Key of the wallpaper and matching blur currently available for composition.
     pub fn background_key(&self) -> u32 { self.cache_key }
+
+    /// Prepare an optional background during idle time. The caller records a
+    /// matching frame and cached batch. Skip work if the heap lacks room for
+    /// the atlas, two full-size surfaces and 16 MiB of headroom. Large buffers
+    /// are reserved fallibly because the available heap may be fragmented.
+    pub fn prewarm_background(
+        width: u32, height: u32, free_bytes: usize, record: impl FnOnce(&mut super::Painter),
+    ) -> Option<Self> {
+        let mut next = Self::prewarm_surface(width, height, free_bytes, record)?;
+        next.try_build_blur()?;
+        Some(next)
+    }
+
+    fn prewarm_surface(
+        width: u32, height: u32, free_bytes: usize, record: impl FnOnce(&mut super::Painter),
+    ) -> Option<Self> {
+        let len = width.checked_mul(height)? as usize;
+        let reserve = HEAP_RESERVE + (ATLAS_SIZE * ATLAS_SIZE) as usize;
+        if len == 0 || len > MAX_CACHE_PIXELS || free_bytes < reserve + len * 8 {
+            return None;
+        }
+        let mut painter = super::Painter::try_new()?;
+        record(&mut painter);
+        let frame = painter.frame();
+        if (frame.width, frame.height) != (width, height) { return None; }
+        let batch = frame.batches.iter().find(|b| b.cache_key != 0)?;
+        let mut next = Self::new(width, height);
+        let cache = surface_for_rebuild(&mut next.cache);
+        cache.try_reserve_exact(len).ok()?;
+        cache.resize(len, 0);
+        // Let every stroked path reuse one grid during this one-off render.
+        next.raster.stroke.try_reserve_exact(len).ok()?;
+        next.paint_background(frame, &painter.fonts.atlas, batch.start as usize, batch.end as usize);
+        next.cache_key = batch.cache_key;
+        next.previous_clear = Some(pack(Px::premul(frame.clear)));
+        drop(painter);
+        next.raster.stroke = Vec::new();
+        Some(next)
+    }
+
+    /// Install a prepared wallpaper and blur pair if its key and size match.
+    /// The other renderer keeps the previous pair for a quick switch back.
+    /// Display-list history and per-worker scratch stay with their owners.
+    pub fn exchange_background(&mut self, key: u32, other: &mut Self) -> bool {
+        if key == 0 || key != other.cache_key || (self.width, self.height) != (other.width, other.height) {
+            return false;
+        }
+        // An in-flight dissolve carries a target key but intermediate pixels.
+        if self.wall_fade.active() || other.wall_fade.active() {
+            return false;
+        }
+        use core::mem::swap;
+        swap(&mut self.background_generation, &mut other.background_generation);
+        self.home = None;
+        other.home = None;
+        swap(&mut self.cache_key, &mut other.cache_key);
+        swap(&mut self.cache, &mut other.cache);
+        swap(&mut self.blur, &mut other.blur);
+        swap(&mut self.blur_w, &mut other.blur_w);
+        swap(&mut self.blur_h, &mut other.blur_h);
+        swap(&mut self.previous_clear, &mut other.previous_clear);
+        self.force_full = true;
+        other.force_full = true;
+        true
+    }
+
+    /// Build an opaque image and its blur off the presentation path. No
+    /// display list or private copy of the font atlas is needed.
+    pub fn prepare_image(width: u32, height: u32, key: u32, image: &super::bitmap::BitmapWallpaper) -> Option<Self> {
+        if key == 0 || width == 0 || height == 0 { return None; }
+        let size = width.checked_mul(height)? as usize;
+        let mut next = Self::new(width, height);
+        if let Some(native) = image.native_surface(width, height) {
+            next.cache = native;
+        } else {
+            let cache = surface_for_rebuild(&mut next.cache);
+            cache.try_reserve_exact(size).ok()?;
+            cache.resize(size, 0);
+            image.fill_cover(cache, width as usize, height as usize);
+        }
+        next.try_build_blur()?;
+        next.cache_key = key;
+        next.force_full = true;
+        Some(next)
+    }
 
     /// Prepare a new compositor off the presentation path. No dynamic work or
     /// framebuffer writes occur here. The first real frame repaints all pixels.
@@ -948,7 +1620,9 @@ impl SoftRenderer {
         let batch = frame.batches.iter().find(|b| b.cache_key != 0)?;
         let mut next = Self::new(frame.width, frame.height);
         next.build_cache(frame,atlas,batch.start as usize,batch.end as usize);
+        next.raster.stroke = Vec::new();
         next.cache_key = batch.cache_key;
+        next.previous_clear = Some(pack(Px::premul(frame.clear)));
         next.force_full = true;
         Some(next)
     }
@@ -959,19 +1633,32 @@ impl SoftRenderer {
         if self.width == 0 || self.height == 0 || pixels.len() != self.width as usize * self.height as usize {
             return;
         }
-        self.cache = pixels;
+        self.wall_fade.discard();
+        self.blur_fade.discard();
+        self.cache = Arc::new(pixels);
         self.cache_key = key;
         self.build_blur();
         self.force_full = true;
     }
 
     fn build_blur(&mut self) {
+        self.try_build_blur().expect("wallpaper blur");
+    }
+
+    fn try_build_blur(&mut self) -> Option<()> {
+        self.background_generation = layers::next_generation();
         let (w, h) = (self.width, self.height);
         // Размытая копия: уменьшение в 4 раза + 3 прохода бокс-фильтра
         // (≈ гауссиан σ≈20px на исходном разрешении).
         let bw = (w / BLUR_DOWN).max(1);
         let bh = (h / BLUR_DOWN).max(1);
-        let mut small = vec![[0f32; 3]; (bw * bh) as usize];
+        let grid = |len| {
+            let mut pixels = Vec::new();
+            pixels.try_reserve_exact(len).ok()?;
+            pixels.resize(len, [0f32; 3]);
+            Some(pixels)
+        };
+        let mut small = grid((bw * bh) as usize)?;
         for y in 0..bh {
             for x in 0..bw {
                 let mut acc = [0f32; 3];
@@ -989,17 +1676,20 @@ impl SoftRenderer {
                 small[(y * bw + x) as usize] = [acc[0] * k, acc[1] * k, acc[2] * k];
             }
         }
-        let mut horizontal = vec![[0.0; 3]; small.len()];
-        let mut column_sums = vec![[0.0; 3]; bw as usize];
+        let mut horizontal = grid(small.len())?;
+        let mut column_sums = grid(bw as usize)?;
         for _ in 0..3 {
             box_blur(&mut small, &mut horizontal, &mut column_sums, bw as usize, bh as usize, 4);
         }
-        self.blur.resize(small.len(), 0);
-        for (pixel, c) in self.blur.iter_mut().zip(small) {
+        let blur = surface_for_rebuild(&mut self.blur);
+        blur.try_reserve_exact(small.len().saturating_sub(blur.len())).ok()?;
+        blur.resize(small.len(), 0);
+        for (pixel, c) in blur.iter_mut().zip(small) {
             *pixel = pack(Px { r: c[0], g: c[1], b: c[2], a: 1.0 });
         }
         self.blur_w = bw;
         self.blur_h = bh;
+        Some(())
     }
 }
 
@@ -1041,7 +1731,7 @@ pub fn rasterize_range(frame: &Frame, atlas: &Atlas, start: usize, end: usize, t
     for inst in &frame.instances[start.min(frame.instances.len())..end.min(frame.instances.len())] {
         let b = inst_bounds(inst).intersect(&full);
         if !b.is_empty() {
-            draw_instance(inst, &frame.segments, atlas, snap_out(b), target, w as usize, &none, &mut stroke_scratch);
+            draw_instance(inst, &frame.segments, atlas, snap_out(b), target, (w as usize).into(), &none, &mut stroke_scratch);
         }
     }
 }
@@ -1202,12 +1892,29 @@ impl BackdropRows {
     /// in `target` (stride in pixels), and `blur` is a valid reduced bitmap.
     /// Returns nothing; the caller renders any rounded edge separately.
     fn draw_core(
-        &mut self, inst: &Instance, core: Rect, target: &mut [u32], stride: usize,
+        &mut self, inst: &Instance, core: Rect, target: &mut [u32], rows: Rows,
         (source, w, h): (&[u32], u32, u32),
     ) {
         let alpha = inst.color0[3];
         if alpha <= 0.0005 { return; }
         let sat = inst.extra[1];
+        let x0 = core.x as usize;
+        let x1 = core.right() as usize;
+        self.visit(core, (source, w, h), |y, lo, hi, ty| {
+            for ((a, b), dst) in lo.iter().zip(hi).zip(&mut target[rows.at(y) + x0..rows.at(y) + x1]) {
+                let src = backdrop_color(a.mix(*b, ty), sat, alpha);
+                *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
+            }
+        });
+    }
+
+    /// Expand the reduced backdrop once per source row. Keep horizontal
+    /// interpolation ahead of the vertical mix even when a moving lens
+    /// uses a different span on each destination scanline.
+    fn visit(
+        &mut self, core: Rect, (source, w, h): (&[u32], u32, u32),
+        mut visit: impl FnMut(usize, &[Px], &[Px], f32),
+    ) {
         let x0 = core.x as usize;
         let x1 = core.right() as usize;
         let y0 = core.y as usize;
@@ -1237,10 +1944,7 @@ impl BackdropRows {
             }
             let upper = if hi == lo { &self.lo } else { &self.hi };
             let ty = fy - lo as f32;
-            for ((a, b), dst) in self.lo.iter().zip(upper).zip(&mut target[y * stride + x0..y * stride + x1]) {
-                let src = backdrop_color(a.mix(*b, ty), sat, alpha);
-                *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
-            }
+            visit(y, &self.lo, upper, ty);
         }
     }
 
@@ -1248,11 +1952,11 @@ impl BackdropRows {
     /// supplied `sample`, `segs` and glyph `atlas` keep the scalar edge path.
     /// Returns true if handled. False leaves the output untouched for fallback.
     fn try_draw(
-        &mut self, inst: &Instance, area: Rect, target: &mut [u32], stride: usize,
+        &mut self, inst: &Instance, area: Rect, target: &mut [u32], rows: Rows,
         blur: (&[u32], u32, u32), sample: &impl Fn(f32, f32) -> Px,
         segs: &[[f32; 4]], atlas: &Atlas,
     ) -> bool {
-        if inst.params[0] as u32 != Kind::Backdrop as u32 || blur.0.is_empty()
+        if inst.params[0] as u32 != Kind::Backdrop as u32 || inst.params[2] > 0. || blur.0.is_empty()
             || ![inst.color0[3],inst.extra[1]].iter().all(|x| x.is_finite())
         {
             return false;
@@ -1262,9 +1966,9 @@ impl BackdropRows {
         let Some(core) = core.filter(|c| (32.0..=4096.0).contains(&c.w) && c.h >= 16.0)
         else { return false; };
         if !whole {
-            draw_sampled_edges(inst, segs, atlas, area, core, target, stride, sample);
+            draw_sampled_edges(inst, segs, atlas, area, core, target, rows, sample);
         }
-        self.draw_core(inst, core, target, stride, blur);
+        self.draw_core(inst, core, target, rows, blur);
         true
     }
 }
@@ -1304,16 +2008,29 @@ fn add_damage(list: &mut Vec<Rect>, r: Rect) {
     }
     list.push(merged);
     if list.len() > 12 {
-        let a = list.pop().unwrap();
-        let b = list.pop().unwrap();
-        list.push(a.union(&b));
+        // A small change in the top panel and one in the dock may arrive
+        // consecutively. Combining those just because they were last can
+        // turn a few glyphs into a full-screen repaint. At most 78 pairs.
+        let mut best = (f32::INFINITY, 0, 1);
+        for (i, a) in list.iter().enumerate() {
+            for (j, b) in list.iter().enumerate().skip(i + 1) {
+                let both = a.union(b);
+                let extra = both.w * both.h - a.w * a.h - b.w * b.h;
+                if extra < best.0 {
+                    best = (extra, i, j);
+                }
+            }
+        }
+        let (_, i, j) = best;
+        let other = list.swap_remove(j);
+        list[i] = list[i].union(&other);
     }
 }
 
 /// Накладывает один инстанс на выбранные пиксели буфера.
 /// `inst: &Instance` — примитив, `segs: &[[f32; 4]]` — отрезки, `atlas:
 /// &Atlas` — глифы, `area: Rect` — область внутри буфера, `target:
-/// &mut [u32]` — пиксели, `stride: usize` — шаг строки,
+/// &mut [u32]` — пиксели, `rows: Rows` — шаг строки,
 /// `backdrop: &(impl Fn(f32, f32) -> Px + ?Sized)` — источник фона;
 /// `stroke_scratch: &mut Vec<f32>` — переиспользуемая сетка малых обводок.
 /// Возвращает `()`, смешивая цвета на месте. Быстрая заливка предполагает,
@@ -1325,7 +2042,7 @@ fn draw_instance(
     atlas: &Atlas,
     area: Rect,
     target: &mut [u32],
-    stride: usize,
+    rows: Rows,
     backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
     stroke_scratch: &mut Vec<f32>,
 ) {
@@ -1335,7 +2052,7 @@ fn draw_instance(
     let y1 = area.bottom() as usize;
     let kind = inst.params[0] as u32;
     if kind == Kind::Shadow as u32 {
-        draw_shadow_rows(inst, area, target, stride);
+        draw_shadow_rows(inst, area, target, rows, stroke_scratch);
         return;
     }
     // Быстрый путь для обводки пути (волны и кольца обоев, линии): вместо
@@ -1343,17 +2060,26 @@ fn draw_instance(
     // поле расстояний только в своей окрестности. Стоимость — площадь
     // вокруг линии, а не «площадь × число отрезков».
     if kind == Kind::Path as u32 && inst.uv[3] <= 0.5 {
-        draw_stroke_splat(inst, segs, area, target, stride, stroke_scratch);
+        draw_stroke_splat(inst, segs, area, target, rows, stroke_scratch);
+        return;
+    }
+    if kind == Kind::Path as u32
+        && draw_fill_rows(inst, segs, area, &mut rows.destination(target), rows.stride, stroke_scratch)
+    {
+        return;
+    }
+    if kind == Kind::Backdrop as u32 && inst.params[2] > 0. {
+        lens::draw(inst, area, &mut rows.destination(target), rows.stride, backdrop);
         return;
     }
     if kind == Kind::Backdrop as u32 || kind == Kind::Noise as u32 {
         if fully_covered_rect(inst, area) {
-            draw_material_core(inst, area, target, stride, backdrop);
+            draw_material_core(inst, area, target, rows, backdrop);
             return;
         }
         if let Some(core) = rounded_coverage_core(inst, area, 0.0) {
-            draw_sampled_edges(inst, segs, atlas, area, core, target, stride, backdrop);
-            draw_material_core(inst, core, target, stride, backdrop);
+            draw_sampled_edges(inst, segs, atlas, area, core, target, rows, backdrop);
+            draw_material_core(inst, core, target, rows, backdrop);
             return;
         }
     }
@@ -1374,27 +2100,27 @@ fn draw_instance(
         if c.a == 1.0 {
             let v = pack(c);
             for y in y0..y1 {
-                target[y * stride + x0..y * stride + x1].fill(v);
+                target[rows.at(y) + x0..rows.at(y) + x1].fill(v);
             }
         } else {
             // Integral, unrounded flat tint (including the launcher dim layer):
             // geometry coverage is exactly one at each pixel in the bounds.
-            blend_solid_rows(c, area, target, stride);
+            blend_solid_rows(c, area, target, rows);
         }
         return;
     }
     if kind == Kind::Rect as u32 {
         if let Some(core) = highlight_clear_core(inst, area) {
-            draw_sampled_edges(inst, segs, atlas, area, core, target, stride, backdrop);
+            draw_sampled_edges(inst, segs, atlas, area, core, target, rows, backdrop);
             return;
         }
         if let Some(core) = flat_rect_core(inst, area) {
-            draw_sampled_edges(inst, segs, atlas, area, core, target, stride, backdrop);
-            draw_rect_core(inst, core, target, stride);
+            draw_sampled_edges(inst, segs, atlas, area, core, target, rows, backdrop);
+            draw_rect_core(inst, core, target, rows);
             return;
         }
     }
-    draw_sampled(inst, segs, atlas, area, target, stride, backdrop);
+    draw_sampled(inst, segs, atlas, area, target, rows, backdrop);
 }
 
 /// Rasterize the four disjoint edge bands of integer `area`, leaving its
@@ -1403,12 +2129,39 @@ fn draw_instance(
 /// as for the original sampler; empty bands do not draw.
 fn draw_sampled_edges(
     inst: &Instance, segs: &[[f32; 4]], atlas: &Atlas, area: Rect, core: Rect,
-    target: &mut [u32], stride: usize, backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
+    target: &mut [u32], rows: Rows, backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
 ) {
+    outside_core(area, core, |band| draw_sampled(inst, segs, atlas, band, target, rows, backdrop));
+}
+
+/// Find a large, fully opaque surface near the front of this damaged band.
+/// Only the proven flat interior overwrites earlier commands. A bitmap's
+/// fallback rectangle cannot prove coverage of the actual clipped photo.
+fn opaque_cover(frame: &Frame, area: Rect, end: usize) -> Option<(usize, Rect)> {
+    const MIN_AREA: f32 = 32_768.0;
+    if area.w * area.h < MIN_AREA { return None; }
+    frame.instances[..end].iter().enumerate().rev().find_map(|(i, inst)| {
+        if inst.params[0] != Kind::Rect as u32 as f32 || inst.grad0[0] != 0.0
+            || inst.color0[3] != 1.0 || inst.params[1] != 0.0 || inst.rect[2] * inst.rect[3] < MIN_AREA
+        {
+            return None;
+        }
+        let core = flat_rect_core(inst, area)?;
+        if core.w * core.h < MIN_AREA
+            || frame.previews.iter().any(|photo| photo.position == i)
+            || frame.batches.iter().any(|b| b.cache_key != 0 && (b.start..b.end).contains(&(i as u32)))
+        {
+            return None;
+        }
+        Some((i, core))
+    })
+}
+
+fn outside_core(area: Rect, core: Rect, mut paint: impl FnMut(Rect)) {
     let mut draw = |x, y, right, bottom| {
         let band = Rect::new(x, y, right - x, bottom - y);
         if !band.is_empty() {
-            draw_sampled(inst, segs, atlas, band, target, stride, backdrop);
+            paint(band);
         }
     };
     draw(area.x, area.y, area.right(), core.y);
@@ -1417,12 +2170,62 @@ fn draw_sampled_edges(
     draw(core.right(), core.y, area.right(), core.bottom());
 }
 
+/// The grain hash has exactly 65,536 possible values. When a large pane
+/// has a solid fill, reuse its exact packed blends (256 KiB per worker).
+/// The prior fill is only a hint. Verify each destination before lookup,
+/// so clipped areas, photo replacements and intervening layers stay exact.
+#[derive(Default)]
+struct GrainTable {
+    pixels: Vec<u32>,
+    key: (u32, u32),
+}
+
+impl GrainTable {
+    fn draw(&mut self, inst: &Instance, fill: &Instance, area: Rect, target: &mut [u32], rows: Rows, atlas: &Atlas) -> bool {
+        const N: usize = 1 << 16;
+        if fill.params[0] != Kind::Rect as u32 as f32 || fill.grad0[0] != 0.
+            || fill.color0[3] != 1. || fill.rect != inst.rect || area.w * area.h < 32_768.
+        {
+            return false;
+        }
+        let Some(core) = rounded_coverage_core(inst, area, 0.) else { return false; };
+        let amount = inst.params[2];
+        let base = pack(Px::premul(fill.color0));
+        let key = (base, amount.to_bits());
+        let overlay = |i, dst| {
+            let src = noise_color(i as f32 / 65535., amount, 1.);
+            if src.a <= 0.0005 { dst } else { pack(src.over(unpack(dst))) }
+        };
+        if self.key != key {
+            if core.w * core.h < N as f32 || self.pixels.try_reserve_exact(N - self.pixels.len()).is_err() {
+                return false;
+            }
+            self.pixels.clear();
+            self.pixels.extend((0..N).map(|i| overlay(i, base)));
+            self.key = key;
+        }
+        draw_sampled_edges(inst, &[], atlas, area, core, target, rows, &|_, _| Px::default());
+        let (x0, x1) = (core.x as usize, core.right() as usize);
+        let first_column = (x0 as u32).wrapping_sub(inst.uv[0] as i32 as u32).wrapping_mul(NOISE_X_STEP);
+        for y in core.y as usize..core.bottom() as usize {
+            let seed = (y as u32).wrapping_sub(inst.uv[1] as i32 as u32).wrapping_mul(NOISE_Y_STEP);
+            let mut column = first_column;
+            for pixel in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
+                let index = noise_index(column, seed);
+                *pixel = if *pixel == base { self.pixels[index] } else { overlay(index, *pixel) };
+                column = column.wrapping_add(NOISE_X_STEP);
+            }
+        }
+        true
+    }
+}
+
 /// Rasterize the Backdrop or Noise `inst` in a proven full-coverage
 /// integer `core`, blending over `target` at row step `stride`. The
 /// supplied `backdrop` still samples the original blurred wallpaper;
 /// only the geometry checks are omitted for these interior pixels.
 fn draw_material_core(
-    inst: &Instance, core: Rect, target: &mut [u32], stride: usize,
+    inst: &Instance, core: Rect, target: &mut [u32], rows: Rows,
     backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
 ) {
     let x0 = core.x as usize;
@@ -1435,7 +2238,7 @@ fn draw_material_core(
         if alpha <= 0.0005 { return; }
         for y in y0..y1 {
             let py = y as f32 + 0.5;
-            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+            for (x, dst) in (x0..x1).zip(&mut target[rows.at(y) + x0..rows.at(y) + x1]) {
                 let src = backdrop_color(backdrop(x as f32 + 0.5, py), sat, alpha);
                 *dst = if alpha == 1.0 { pack(src) } else { pack(src.over(unpack(*dst))) };
             }
@@ -1443,11 +2246,11 @@ fn draw_material_core(
     } else if x1 <= 1 << 23 && y1 <= 1 << 23 {
         // In this range every nonnegative pixel centre is exact in f32.
         // Reuse the row seed and advance the column seed modulo 2^32.
-        let first_column = (x0 as u32).wrapping_mul(NOISE_X_STEP);
-        let mut row = (y0 as u32).wrapping_mul(NOISE_Y_STEP);
+        let first_column = (x0 as u32).wrapping_sub(inst.uv[0] as i32 as u32).wrapping_mul(NOISE_X_STEP);
+        let mut row = (y0 as u32).wrapping_sub(inst.uv[1] as i32 as u32).wrapping_mul(NOISE_Y_STEP);
         for y in y0..y1 {
             let mut column = first_column;
-            for dst in &mut target[y * stride + x0..y * stride + x1] {
+            for dst in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
                 let src = noise_color(noise_from_seeds(column, row), inst.params[2], 1.0);
                 column = column.wrapping_add(NOISE_X_STEP);
                 if src.a <= 0.0005 { continue; }
@@ -1458,8 +2261,8 @@ fn draw_material_core(
     } else {
         for y in y0..y1 {
             let py = y as f32 + 0.5;
-            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
-                let src = noise_color(hash_noise(x as f32 + 0.5, py), inst.params[2], 1.0);
+            for (x, dst) in (x0..x1).zip(&mut target[rows.at(y) + x0..rows.at(y) + x1]) {
+                let src = noise_color(hash_noise(x as f32 + 0.5 - inst.uv[0], py - inst.uv[1]), inst.params[2], 1.0);
                 if src.a <= 0.0005 { continue; }
                 *dst = pack(src.over(unpack(*dst)));
             }
@@ -1476,7 +2279,7 @@ fn draw_sampled(
     atlas: &Atlas,
     area: Rect,
     target: &mut [u32],
-    stride: usize,
+    rows: Rows,
     backdrop: &(impl Fn(f32, f32) -> Px + ?Sized),
 ) {
     let x0 = area.x as usize;
@@ -1485,7 +2288,7 @@ fn draw_sampled(
     let y1 = area.bottom() as usize;
     for y in y0..y1 {
         let py = y as f32 + 0.5;
-        let row = y * stride;
+        let row = rows.at(y);
         for x in x0..x1 {
             let px = x as f32 + 0.5;
             let clip = clip_coverage(inst, px, py);
@@ -1563,7 +2366,7 @@ fn rounded_coverage_core(inst: &Instance, area: Rect, inset_extra: f32) -> Optio
 /// `target`. On large regions the packed value of a channel depends only
 /// on its original byte, so calculate all 256 mappings for each channel.
 /// Small regions use scalar mixing and don't construct the lookup arrays.
-fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], stride: usize) {
+fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], rows: Rows) {
     let x0 = area.x as usize;
     let y0 = area.y as usize;
     let x1 = area.right() as usize;
@@ -1571,7 +2374,7 @@ fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], stride: usize) {
     if (x1 - x0).saturating_mul(y1 - y0) >= 8192 {
         let color = solid_blend_map(src);
         for y in y0..y1 {
-            for dst in &mut target[y * stride + x0..y * stride + x1] {
+            for dst in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
                 let b = (*dst & 0xff) as usize;
                 let g = ((*dst >> 8) & 0xff) as usize;
                 let r = ((*dst >> 16) & 0xff) as usize;
@@ -1580,7 +2383,7 @@ fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], stride: usize) {
         }
     } else {
         for y in y0..y1 {
-            for dst in &mut target[y * stride + x0..y * stride + x1] {
+            for dst in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
                 *dst = pack(src.over(unpack(*dst)));
             }
         }
@@ -1601,7 +2404,24 @@ fn solid_blend_map(src: Px) -> [u32; 256] {
 /// Blend just the paint of `inst` over its proven-opaque-coverage integer
 /// `core`. Write rows to `target` with the given `stride`. Shape, clip and
 /// border SDF evaluations are unnecessary here, not on the edge bands.
-fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], stride: usize) {
+fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], rows: Rows) {
+    // Radial lights with a transparent tail cannot affect any pixel past
+    // the first transparent stop. Enclose that ellipse with two extra
+    // pixels per side for rounding, leaving the edge shader untouched.
+    let [kind, cx, cy, mid] = inst.grad0;
+    let [rx, ry, end, _] = inst.grad1;
+    let core = if kind == 2. && inst.color1[3] == 0. && inst.color2[3] == 0.
+        && mid == end && (0.0..=1.).contains(&mid)
+        && cx.abs() <= 65_536. && cy.abs() <= 65_536.
+        && (0.5..=65_536.).contains(&rx) && (0.5..=65_536.).contains(&ry)
+    {
+        let (dx, dy) = (rx * mid + 2., ry * mid + 2.);
+        let area = core.intersect(&snap_out(Rect::new(cx - dx, cy - dy, dx * 2., dy * 2.)));
+        if area.is_empty() { return; }
+        area
+    } else {
+        core
+    };
     let x0 = core.x as usize;
     let x1 = core.right() as usize;
     let y0 = core.y as usize;
@@ -1614,15 +2434,15 @@ fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], stride: usize
         if src.a == 1.0 {
             let color = pack(src);
             for y in y0..y1 {
-                target[y * stride + x0..y * stride + x1].fill(color);
+                target[rows.at(y) + x0..rows.at(y) + x1].fill(color);
             }
         } else {
-            blend_solid_rows(src, core, target, stride);
+            blend_solid_rows(src, core, target, rows);
         }
-    } else {
+    } else if !gradient::fill(inst, core, target, rows) {
         for y in y0..y1 {
             let py = y as f32 + 0.5;
-            for (x, dst) in (x0..x1).zip(&mut target[y * stride + x0..y * stride + x1]) {
+            for (x, dst) in (x0..x1).zip(&mut target[rows.at(y) + x0..rows.at(y) + x1]) {
                 let src = paint_at(inst, x as f32 + 0.5, py);
                 if src.a <= 0.0005 {
                     continue;
@@ -1635,9 +2455,14 @@ fn draw_rect_core(inst: &Instance, core: Rect, target: &mut [u32], stride: usize
 
 /// Draw the clipped shadow `inst` within integer pixel `area` into
 /// `target`, whose row step is `stride`. The reusable work is per row,
-/// with no allocated mask or cross-frame storage; fractional coverage and
-/// premultiplied blending use the same equations as the generic sampler.
-fn draw_shadow_rows(inst: &Instance, area: Rect, target: &mut [u32], stride: usize) {
+/// using the stroke scratch for identical horizontal integrals across rows.
+/// Fractional coverage and blending retain the generic sampler's equations.
+fn draw_shadow_rows(inst: &Instance, area: Rect, target: &mut [u32], rows: Rows, columns: &mut Vec<f32>) {
+    draw_window_shadow(inst, area, target, rows, columns, None);
+}
+
+fn draw_window_shadow(inst: &Instance, area: Rect, target: &mut [u32], rows: Rows,
+    columns: &mut Vec<f32>, mut mask_cache: Option<&mut shadow_mask::Cache>) {
     let x0 = area.x as usize;
     let y0 = area.y as usize;
     let x1 = area.right() as usize;
@@ -1650,26 +2475,140 @@ fn draw_shadow_rows(inst: &Instance, area: Rect, target: &mut [u32], stride: usi
     // The existing conservative SDF margin proves every skipped sample had
     // mask=0 in the scalar path. Leave corner/edge/invalid inputs unmodified.
     let hole = shadow_exclusion_core(inst, area);
+    let mask_radius=inst.grad1.iter().copied().fold(0_f32,math::max);
+    let bounded = inst.grad0.iter().chain(inst.grad1.iter()).chain(inst.clip.iter())
+        .chain(inst.uv.iter()).copied().all(|x|math::abs(x)<=65536.);
+    // In the horizontal middle, the four erf integrals round to exactly
+    // one. Also stay clear of any clip or exclusion corners. Reuse that
+    // constant density across the span, preserving the exact row weights.
+    let uniform = if bounded && x1 - x0 >= 120 && sigma <= 4096. && corner>=0. && inst.extra[0]>=0.
+        && inst.grad1.iter().all(|r| *r>=0.) && el[3] >= 0. && inst.uv[2] > 0. && inst.uv[3] > 0.
+    {
+        let safe = corner+sigma*9.+2.;
+        let mut left=math::max(inst.uv[0]+safe,inst.clip[0]+inst.extra[0]+2.);
+        let mut right=math::min(inst.uv[0]+inst.uv[2]-safe,inst.clip[2]-inst.extra[0]-2.);
+        if el[2]>0. {
+            left=math::max(left,el[0]+mask_radius+2.);
+            right=math::min(right,el[0]+el[2]-mask_radius-2.);
+        }
+        let begin=x0.max(math::ceil(left) as usize);
+        let end=x1.min(math::floor(right) as usize);
+        (end>begin+32).then_some((begin,end))
+    } else { None };
+    let cache_columns = (32..=4096).contains(&(x1 - x0)) && y1 - y0 >= 16;
+    let radius = math::min(corner, math::min(inst.uv[2], inst.uv[3]) * 0.5);
+    let straight = inst.uv[2] * 0.5 - radius + math::sqrt(radius * radius);
+    let mut columns_ready = false;
+    let plain_clip = inst.extra[0] == 0.0 && inst.clip[0] <= x0 as f32
+        && inst.clip[1] <= y0 as f32 && inst.clip[2] >= x1 as f32 && inst.clip[3] >= y1 as f32;
+    // Beyond this conservative margin even rounded mask corners always
+    // have zero coverage. Keep the generic path for unusual coordinates.
+    let bounded = el.iter().chain(&inst.grad1).all(|v| v.abs() <= 65_536.)
+        && inst.grad1.iter().all(|&r| r >= 0.) && el[3] >= 0.;
+    if !plain_clip || !bounded || !mask_cache.as_mut().is_some_and(|cache| cache.begin(inst, area, target.len() / rows.stride)) {
+        mask_cache = None;
+    }
     for y in y0..y1 {
         let py = y as f32 + 0.5;
-        let row = ShadowRow::new(py, inst.uv, corner, sigma);
+        let mask_row = el[2] > 0.0 && (!bounded || (py >= el[1] - 1. && py <= el[1] + el[3] + 1.));
         let spans = match hole {
+            // In the middle rows, the straight vertical edges only need
+            // the two-pixel precision allowance. Likewise for columns
+            // clear of the rounded corners in the top/bottom rows.
             Some(core) if y >= core.y as usize && y < core.bottom() as usize =>
+                [(x0, x0.max(math::ceil(el[0] + 2.) as usize)),
+                 (x1.min(math::floor(el[0] + el[2] - 2.) as usize), x1)],
+            Some(core) if py >= el[1] + 2. && py <= el[1] + el[3] - 2. =>
                 [(x0, core.x as usize), (core.right() as usize, x1)],
             _ => [(x0, x1), (x1, x1)],
         };
+        let mut save = None;
+        if let Some(cache) = mask_cache.as_mut() {
+            let (mask, hit) = cache.row(y, spans);
+            if hit {
+                for (start, end) in spans {
+                    shadow_mask::blend(color, &mask[start - x0..end - x0],
+                        &mut target[rows.at(y) + start..rows.at(y) + end]);
+                }
+                continue;
+            }
+            save = Some(mask);
+        }
+        // A translated row already contains the exact quadrature. Delay
+        // all Gaussian work until the first actual miss in this band.
+        let row = ShadowRow::new(py, inst.uv, corner, sigma);
+        // Horizontal coverage is at most one. With nonnegative weights and
+        // step the same sum with full coverage bounds the entire row.
+        // A mask computed for a faint shadow may later be used by a darker
+        // palette. Cache every density that can be visible at full opacity.
+        let alpha_limit = if save.is_some() { 1. } else { color.a };
+        if row.step >= 0. && alpha_limit >= 0. && alpha_limit * row.weighted(1.) <= 0.0005 { continue; }
+        if cache_columns && !columns_ready {
+            columns.clear();
+            columns.extend((x0..x1).map(|x| row.integral(x as f32 + 0.5, straight)));
+            columns_ready = true;
+        }
+        let spans = if let Some((left, right)) = uniform
+            && spans == [(x0, x1), (x1, x1)]
+        {
+            let px = left as f32 + 0.5;
+            let clip = clip_coverage(inst, px, py);
+            let mask = if el[2] > 0. { 1. - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1. };
+            let density = row.sample(px) * mask;
+            if let Some(cache) = save.as_deref_mut() {
+                cache[left - x0..right - x0].fill(density);
+            }
+            let src = color.scale(density).scale(clip);
+            if src.a > 0.0005 {
+                blend_solid_rows(src, Rect::new(left as f32, y as f32, (right - left) as f32, 1.), target, rows);
+            }
+            [(x0, left), (right, x1)]
+        } else {
+            spans
+        };
+        let cached = cache_columns && row.uniform_extent && row.extent[0] == straight;
+        let partial = cache_columns && !row.uniform_extent && row.extent.contains(&straight);
         for (start, end) in spans {
-            for (x, dst) in (start..end).zip(&mut target[y * stride + start..y * stride + end]) {
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            let (start, end) = if plain_clip && bounded && cache_columns && end > start + 7 && x1 <= 1 << 23 {
+                // Only shade complete groups of four outside the exclusion
+                // mask. Keep the scalar sampler at fractional/rounded edges.
+                let left = if mask_row { (math::floor(el[0] - 1.) as usize).clamp(start, end) } else { end };
+                let right = if mask_row { (math::ceil(el[0] + el[2] + 1.) as usize).clamp(left, end) } else { end };
+                let a = start + ((left - start) & !3);
+                let b = end - ((end - right) & !3);
+                for (lo, hi) in [(start, a), (b, end)] {
+                    if lo != hi {
+                        shadow_sse::exterior(&row, color, straight, lo, &columns[lo - x0..hi - x0],
+                            &mut target[rows.at(y) + lo..rows.at(y) + hi],
+                            save.as_deref_mut().map(|cache| &mut cache[lo - x0..hi - x0]));
+                    }
+                }
+                (a, b)
+            } else { (start, end) };
+            for (x, dst) in (start..end).zip(&mut target[rows.at(y) + start..rows.at(y) + end]) {
                 let px = x as f32 + 0.5;
-                let clip = clip_coverage(inst, px, py);
+                let clip = if plain_clip { 1.0 } else { clip_coverage(inst, px, py) };
                 if clip <= 0.0 {
                     continue;
                 }
-                let mask = if el[2] > 0.0 { 1.0 - coverage(sd_round_rect(px, py, el, inst.grad1)) } else { 1.0 };
+                let mask = if mask_row && (!bounded || (px >= el[0] - 1. && px <= el[0] + el[2] + 1.)) {
+                    1.0 - coverage(sd_round_rect(px, py, el, inst.grad1))
+                } else { 1.0 };
                 if mask == 0.0 {
                     continue;
                 }
-                let src = color.scale(row.sample(px) * mask).scale(clip);
+                let density = if cached {
+                    row.weighted(columns[x - x0])
+                } else if partial {
+                    row.partial(px, straight, columns[x - x0])
+                } else {
+                    row.sample(px)
+                };
+                if let Some(cache) = save.as_deref_mut() {
+                    cache[x - x0] = density * mask;
+                }
+                let src = color.scale(density * mask).scale(clip);
                 if src.a <= 0.0005 {
                     continue;
                 }
@@ -1721,13 +2660,108 @@ fn fully_covered_rect(inst: &Instance, area: Rect) -> bool {
 ///
 /// `inst: &Instance` — обводимый путь, `segs: &[[f32; 4]]` — отрезки,
 /// `area: Rect` — область внутри поверхности, `target: &mut [u32]` — буфер,
+/// `rows: Rows` — шаг его строки, `scratch: &mut Vec<f32>` — буфер
+/// малых обводок. Возвращает `()`: сначала записывает
+/// минимальные расстояния в окрестности каждого отрезка, затем смешивает
+/// только затронутые пиксели с учётом отсечения.
+/// Пример: открытая полилиния отмечает полосы вокруг отрезков,
+/// не обходя все отрезки отдельно для каждого пикселя.
+/// Scan convert an even-odd path. Coordinates stay in path space to keep
+/// the same rounding at vertices as the pixel shader. Every crossing toggles
+/// all pixels strictly to its left, including crossings beyond the damage
+/// rectangle. Only samples within the AA margin need the nearest edge.
+fn draw_fill_rows(
+    inst: &Instance,
+    segs: &[[f32; 4]],
+    area: Rect,
+    target: &mut (impl Destination + ?Sized),
+    stride: usize,
+    scratch: &mut Vec<f32>,
+) -> bool {
+    let [ox, oy, scale, mode] = inst.uv;
+    let soft = inst.extra[2];
+    let offset = (inst.seg[0] as usize).min(segs.len());
+    let len = (inst.seg[1] as usize).min(segs.len() - offset);
+    let edges = &segs[offset..offset + len];
+    // Reserve a full pixel beyond the AA support for floating-point error.
+    // Very large or malformed transforms still use the general sampler.
+    if !(mode > 0.5 && (0.01..=256.).contains(&scale) && (0.0..=4096.).contains(&soft)
+        && math::abs(ox) < 65536. && math::abs(oy) < 65536.
+        && area.right() < 65536. && area.bottom() < 65536.
+        && edges.iter().flatten().all(|&c| math::abs(c) * scale < 65536.))
+    {
+        return false;
+    }
+    let start = area.x as usize;
+    let width = (area.right() as usize).saturating_sub(start);
+    if width == 0 || len == 0 {
+        return true;
+    }
+    let reach = (math::max(soft, 0.5) + 1.0) / scale;
+    let mut temporary = Vec::new();
+    let cells = stroke_grid(scratch, &mut temporary, width * 3 + 1);
+    let (xs, rows) = cells.split_at_mut(width);
+    let (distances, toggles) = rows.split_at_mut(width);
+    for (j, x) in xs.iter_mut().enumerate() {
+        *x = ((start + j) as f32 + 0.5 - ox) / scale;
+    }
+    for y in area.y as usize..area.bottom() as usize {
+        let py = y as f32 + 0.5;
+        let iy = (py - oy) / scale;
+        distances.fill(f32::INFINITY);
+        toggles.fill(0.);
+        for &edge @ [x0, y0, x1, y1] in edges {
+            if iy < math::min(y0, y1) - reach || iy > math::max(y0, y1) + reach {
+                continue;
+            }
+            if (y0 > iy) != (y1 > iy) {
+                let cross = x0 + (iy - y0) * (x1 - x0) / (y1 - y0);
+                let j = xs.partition_point(|&x| x < cross);
+                toggles[j] = 1.0 - toggles[j];
+            }
+            let left = math::min(x0, x1) - reach;
+            let right = math::max(x0, x1) + reach;
+            let lo = xs.partition_point(|&x| x < left);
+            let hi = xs.partition_point(|&x| x <= right);
+            for (dist, &x) in distances[lo..hi].iter_mut().zip(&xs[lo..hi]) {
+                *dist = math::min(*dist, seg_distance_squared(x, iy, edge));
+            }
+        }
+        let mut inside = false;
+        let offset = y * stride + start;
+        let line = &mut target[offset..offset + width];
+        for j in (0..width).rev() {
+            inside ^= toggles[j + 1] == 1.;
+            let alpha = if distances[j] == f32::INFINITY {
+                if !inside { continue; }
+                1.
+            } else {
+                let d = nearest_path_distance(distances[j]) * scale;
+                let sd = if inside { -d } else { d };
+                if soft > 0. { math::smoothstep(soft, -soft, sd) } else { coverage(sd) }
+            };
+            if alpha <= 0. { continue; }
+            let px = (start + j) as f32 + 0.5;
+            let src = paint_at(inst, px, py).scale(alpha).scale(clip_coverage(inst, px, py));
+            if src.a > 0.0005 {
+                line[j] = pack(src.over(unpack(line[j])));
+            }
+        }
+    }
+    true
+}
+
+/// Обводка пути «разбрызгиванием» расстояний (см. `draw_instance`).
+///
+/// `inst: &Instance` — обводимый путь, `segs: &[[f32; 4]]` — отрезки,
+/// `area: Rect` — область внутри поверхности, `target: &mut (impl Destination + ?Sized)` — буфер,
 /// `stride: usize` — шаг его строки, `scratch: &mut Vec<f32>` — буфер
 /// малых обводок. Возвращает `()`: сначала записывает
 /// минимальные расстояния в окрестности каждого отрезка, затем смешивает
 /// только затронутые пиксели с учётом отсечения.
 /// Пример: открытая полилиния отмечает полосы вокруг отрезков,
 /// не обходя все отрезки отдельно для каждого пикселя.
-fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mut [u32], stride: usize, scratch: &mut Vec<f32>) {
+fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mut [u32], rows: Rows, scratch: &mut Vec<f32>) {
     let x0 = area.x as i32;
     let y0 = area.y as i32;
     // Quantize the two endpoints as draw_sampled does. Truncating the
@@ -1747,16 +2781,19 @@ fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mu
     let start = inst.seg[0] as usize;
     let count = inst.seg[1] as usize;
     for s in &segs[start.min(segs.len())..(start + count).min(segs.len())] {
-        let d = [ox + s[0] * sc, oy + s[1] * sc, ox + s[2] * sc, oy + s[3] * sc];
-        let bx0 = ((math::min(d[0], d[2]) - reach) as i32 - x0).max(0);
-        let bx1 = ((math::max(d[0], d[2]) + reach) as i32 + 1 - x0).min(w);
-        let by0 = ((math::min(d[1], d[3]) - reach) as i32 - y0).max(0);
-        let by1 = ((math::max(d[1], d[3]) + reach) as i32 + 1 - y0).min(h);
+        // Distances in local coordinates keep subpixel stroke coverage
+        // stable when an icon crosses x=512, 1024, etc. Rounding endpoints
+        // in screen space previously made cached pixels differ from replay.
+        let d = s.map(|v| v * sc);
+        let bx0 = ((ox + math::min(d[0], d[2]) - reach) as i32 - x0).max(0);
+        let bx1 = ((ox + math::max(d[0], d[2]) + reach) as i32 + 1 - x0).min(w);
+        let by0 = ((oy + math::min(d[1], d[3]) - reach) as i32 - y0).max(0);
+        let by1 = ((oy + math::max(d[1], d[3]) + reach) as i32 + 1 - y0).min(h);
         for y in by0..by1 {
-            let py = (y0 + y) as f32 + 0.5;
+            let py = (y0 + y) as f32 + 0.5 - oy;
             let row = (y * w) as usize;
             for x in bx0..bx1 {
-                let px = (x0 + x) as f32 + 0.5;
+                let px = (x0 + x) as f32 + 0.5 - ox;
                 let dd = seg_distance(px, py, d);
                 let cell = &mut dist[row + x as usize];
                 if dd < *cell {
@@ -1779,7 +2816,7 @@ fn draw_stroke_splat(inst: &Instance, segs: &[[f32; 4]], area: Rect, target: &mu
                 continue;
             }
             let src = paint_at(inst, px, py).scale(a);
-            let i = (y0 + y) as usize * stride + (x0 + x) as usize;
+            let i = rows.at((y0 + y) as usize) + (x0 + x) as usize;
             target[i] = pack(src.over(unpack(target[i])));
         }
     }
@@ -1806,6 +2843,458 @@ mod tests {
     use crate::color::Color;
     use crate::gfx::{GlassStyle, Paint, Painter};
     use crate::geom::Radii;
+
+    #[test]
+    fn account_boundary_repaints_shared_numeric_keys_after_a_partial_fade() {
+        let mut p = Painter::new();
+        let mut sr = SoftRenderer::new(160, 96);
+        let mut pixels = vec![0; 160 * 96];
+        let mut worker = RasterScratch::default();
+        for (key, fresh, step, color, expected) in [
+            (10, false, None, 0x000000, 0xff000000),
+            (20, false, Some(128), 0xffffff, 0xff808080),
+            (20, true, Some(0), 0x74c399, 0xff74c399),
+            (20, true, None, 0xf4e80b, 0xfff4e80b),
+        ] {
+            p.begin_frame(160, 96, 1., Color::BLACK);
+            p.background_motion(fresh, step);
+            p.begin_cached(key);
+            p.rect(p.screen, 0., Paint::Solid(Color::rgb_hex(color)));
+            p.end_cached();
+            p.end_frame();
+            let damage = sr.prepare_frame(p.frame(), &p.fonts.atlas);
+            assert!(!damage.is_empty());
+            sr.paint_rows(p.frame(), &p.fonts.atlas, &damage, 0, &mut pixels, 160, &mut worker);
+            assert!(pixels.iter().all(|&pixel| pixel == expected));
+            assert!(sr.blur.iter().all(|&pixel| pixel == expected));
+        }
+    }
+
+    #[test]
+    fn parallel_bands_match_full_frame_including_blur_text_images_and_padding() {
+        extern crate std;
+        use crate::{Desktop,FrameInput,apps::AppKind};
+        let mut shell=Desktop::new(crate::system::DemoSystem::boxed());
+        shell.settings.look.animations=false;
+        let mut whole=SoftRenderer::new(891,561);
+        let mut plan=SoftRenderer::new(891,561);
+        let stride=897;
+        let mut pixels=vec![0xff123456;stride*561];
+        let mut rows=pixels.clone();
+        for step in 0..7 {
+            if step==1 {shell.open(AppKind::Settings,Some("appearance"));}
+            if step==2 || step==4 {shell.toggle_launcher();}
+            if step==5 {shell.settings.look.noise=false;}
+            let at=crate::geom::Vec2::new((190+step*42) as f32,355.);
+            shell.frame(&FrameInput{width:891,height:561,scale:1.25,time:1.+step as f64,mouse:Some(at),..Default::default()});
+            let p=&shell.ui.p;
+            let frame=p.frame();
+            let atlas=&p.fonts.atlas;
+            let expected=whole.render(frame,atlas,&mut pixels,stride);
+            let damage=plan.plan(frame,atlas,|_|{});
+            assert_eq!(expected,damage);
+            let band=[91,133,48,83,419,79,119][step];
+            let shared=&plan;
+            let dirty=&damage;
+            std::thread::scope(|scope|{
+                for (i,span) in rows.chunks_mut(stride*band).enumerate() {
+                    scope.spawn(move ||shared.compose_rows(frame,atlas,dirty,i*band,span,stride,&mut RasterScratch::default()));
+                }
+            });
+            let mismatch=pixels.iter().zip(&rows).position(|(a,b)|a!=b);
+            assert_eq!(mismatch.map(|i|(i%stride,i/stride,pixels[i],rows[i])),None,"step {step}");
+            assert!(rows.chunks_exact(stride).all(|r|r[891..].iter().all(|p|*p==0xff123456)));
+        }
+    }
+
+    #[test]
+    fn synchronous_and_worker_wallpapers_mix_once_and_invalidate_their_lenses() {
+        use crate::{Color, gfx::{Painter, Paint}};
+        for worker in [false,true] {
+            let mut painter = Painter::new();
+            let mut renderer = SoftRenderer::new(24,16);
+            renderer.seed_static_cache(7, vec![0xff0000ff; 24*16]);
+            let mut pixels = vec![0;24*16];
+            for (step,expected) in [(Some(0),0xff0000ff),(Some(128),0xff800080),(None,0xffff0000)] {
+                painter.begin_frame(24,16,1.,Color::BLACK);
+                painter.background_motion(false, step);
+                painter.begin_cached(8);
+                painter.rect(painter.screen,0., Paint::Solid(Color::rgb_hex(0xff0000)));
+                painter.end_cached();
+                painter.end_frame();
+                if step == Some(0) && worker {
+                    let prepared = SoftRenderer::prepare_background(painter.frame(), &painter.fonts.atlas).unwrap();
+                    renderer.accept_background(prepared, painter.frame());
+                }
+                let damage=renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, 24);
+                assert!(!damage.is_empty());
+                assert_eq!(renderer.cache_key,8);
+                assert!(pixels.iter().chain(renderer.blur.iter()).all(|pixel| *pixel==expected),"{step:?}: {:x}",pixels[0]);
+                assert!(renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels, 24).is_empty());
+            }
+            // A fresh desktop may not reuse an earlier user's background.
+            painter.begin_frame(24,16,1.,Color::BLACK);
+            painter.background_motion(true,Some(0));
+            painter.begin_cached(9);
+            painter.rect(painter.screen,0.,Paint::Solid(Color::WHITE));
+            painter.end_cached();
+            painter.end_frame();
+            renderer.render(painter.frame(), &painter.fonts.atlas, &mut pixels,24);
+            assert!(pixels.iter().chain(renderer.blur.iter()).all(|&pixel| pixel==0xffffffff));
+        }
+    }
+
+    #[test]
+    fn hidpi_photo_crossing_two_rounded_window_corners_survives_damage_clips() {
+        use crate::shell::{Wallpaper, wallpaper::PreviewCache};
+        let mut p=Painter::new();
+        p.begin_frame(800,600,2., Color::BLACK);
+        p.push_clip(Rect::new(12.,80.,286.,60.),20.);
+        p.wallpaper_preview(Rect::new(0.,55.,320.,130.),12.,Color::WHITE,Wallpaper::TideDay,&mut PreviewCache::default());
+        p.pop_clip();
+        p.end_frame();
+        let f=p.frame();
+        assert_eq!(f.previews.len(),1);
+        let mut s=SoftRenderer::new(800,600);
+        let mut full=vec![0u32;800*600];
+        let damage=s.render(f,&p.fonts.atlas,&mut full,800);
+        for (x,y) in [(24,160),(595,160),(24,279),(595,279),(24,280)] {
+            assert_eq!(full[x+y*800],0xff000000);
+        }
+        let center=full[250+212*800];
+        assert_ne!(center,0xff000000);
+        assert_ne!(center,0xffffffff);
+        let mut tiled=vec![0;800*600];
+        for (i,rows) in tiled.chunks_mut(800*43).enumerate() {
+            s.compose_rows(f,&p.fonts.atlas,&damage,i*43,rows,800,&mut RasterScratch::default());
+        }
+        assert!(tiled==full);
+    }
+
+    #[test]
+    fn fill_scanlines_match_reference_with_crossings_holes_and_partial_damage() {
+        let p = Painter::new();
+        let bg = |_, _| Px::default();
+        let segs = [
+            [44., 11., 22., 0.],
+            [-4., 0., 28., 20.], [28., 20., 28., 0.], [28., 0., -4., 20.], [-4., 20., -4., 0.],
+            [2.5, 1., 18., 1.], [18., 1., 18., 9.25], [18., 9.25, 2.5, 1.], [24., 6., 24., 6.],
+        ];
+        let mut scratch = Vec::new();
+        for (ox, oy, sc) in [(-1.5, 0.5, 1.), (12.56, 4.2, 0.39), (-11.9, -14.37, 2.8), (2., 1., 1.25)] {
+            for soft in [0., 0.15, 0.5, 1.8, 5.67] {
+                for count in [1., 4., 8.] {
+                    let inst = Instance {
+                        params: [Kind::Path as u32 as f32, 0., 0., 0.],
+                        grad0: [1., -1., 2., 0.6],
+                        grad1: [24., 33., 1., 0.],
+                        color0: [0.7, 0.8, 0.05, 1.],
+                        color1: [0.8, 0.3, 0.8, 0.1],
+                        color2: [0.08, 0.3, 0.8, 0.7],
+                        seg: [1., count, 0., 0.],
+                        clip: [1.25, 2.1, 39.7, 30.],
+                        extra: [6.9, 0., soft, 0.],
+                        uv: [ox, oy, sc, 1.],
+                        ..Instance::default()
+                    };
+                    for area in [Rect::new(0., 0., 42., 32.), Rect::new(9., 5., 10., 11.)] {
+                        let mut got = vec![0xff53170d; 48 * 32];
+                        let mut want = got.clone();
+                        assert!(draw_fill_rows(&inst, &segs, area, &mut got, 48, &mut scratch));
+                        draw_sampled(&inst, &segs, &p.fonts.atlas, area, &mut want, 48.into(), &bg);
+                        assert_eq!(got, want);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_flat_shadow_bands_match_per_pixel_shader_even_with_clips() {
+        let mut painter=Painter::new();
+        for (origin,offset,sigma,rad) in [(20.25,1.6,9.,21.),(60.,-10.,2.,66.),(-114.7,5.4,0.8,4.)] {
+            painter.begin_frame(642,118,1.,Color::BLACK);
+            painter.push_clip(Rect::new(11.8,4.3,595.25,103.9),10.);
+            painter.shadow(Rect::new(origin,27.3,590.,62.1),rad,crate::gfx::Shadow::new(-3.2,offset,sigma*2.,-2.1,Color::hex(0x214694c7)));
+            painter.pop_clip();
+            painter.end_frame();
+            let instance=&painter.frame().instances[0];
+            for area in [Rect::new(0.,0.,642.,118.),Rect::new(167.,10.,293.,90.)] {
+                let mut sample=(0..644*118).map(|i|0xff000000 | ((i*113)&0x00ffffff)).collect::<Vec<u32>>();
+                let mut fast=sample.clone();
+                draw_sampled(instance,&[],&painter.fonts.atlas,area,&mut sample,644.into(),&|_,_|Px::default());
+                draw_shadow_rows(instance,area,&mut fast,644.into(), &mut Vec::new());
+                assert_eq!(fast.iter().zip(sample).position(|(a,b)|*a!=b),None);
+            }
+        }
+    }
+
+    #[test]
+    fn packed_channels_match_clamped_shader_at_all_rounding_boundaries() {
+        let old = |c| (math::clamp(c, 0., 1.) * 255. + 0.5) as u32;
+        for i in 0..=255u32 {
+            let original = i * 0x010101;
+            let value = unpack(original);
+            assert_eq!(value.r.to_bits(), (i as f32 / 255.).to_bits());
+            assert_eq!(pack(value), 0xff00_0000 | original);
+            let half = (i as f32 + 0.5) / 255.;
+            for r in [half.next_down(), half, half.next_up(), -0.25, 1.25, f32::NAN, f32::INFINITY] {
+                let (g, b) = (1. - r, r * 0.25);
+                assert_eq!(pack(Px { r, g, b, a: 0. }), 0xff00_0000 | old(r) << 16 | old(g) << 8 | old(b));
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_radial_gradient_matches_per_pixel_shading() {
+        let mut painter = Painter::new();
+        let area = Rect::new(0., 0., 171., 119.);
+        for (x, w, stop) in [(0.37, 0.23, 0.67), (0., 0., 0.8), (0.98, 0.63, 1.), (2., 0.7, 0.3)] {
+            painter.begin_frame(171, 119, 1.25, Color::BLACK);
+            painter.rect(painter.screen, 3., Paint::blob(x, 0.48, w, 0.63, Color::hex(0x8274ecbb), stop));
+            painter.end_frame();
+            let mut expected = vec![0xff12_34ab; 177 * 119];
+            let mut actual = expected.clone();
+            let inst = &painter.frame().instances[0];
+            let atlas = &painter.fonts.atlas;
+            let bd = |_, _| Px::default();
+            draw_sampled(inst, &[], atlas, area, &mut expected, 177.into(), &bd);
+            draw_instance(inst, &[], atlas, area, &mut actual, 177.into(), &bd, &mut Vec::new());
+            assert!(actual == expected, "cx={x}, rx={w}, stop={stop}");
+        }
+    }
+
+    #[test]
+    fn prepared_wallpaper_is_an_exact_unblurred_upload_for_the_recorded_size() {
+        use crate::{shell::wallpaper::{self, Wallpaper}, tokens::{DARK, LIGHT}};
+        assert!(PreparedWallpaper::build(3440, 1440, 48 << 20, |_| panic!("no budget")).is_none());
+        assert!(PreparedWallpaper::build(u32::MAX, 2, usize::MAX, |_| panic!("overflow")).is_none());
+        let mut p = Painter::new();
+        for theme in [DARK, LIGHT] {
+            let key = wallpaper::cache_key(&theme, Wallpaper::WallA, 211, 137, true);
+            let draw = |p: &mut Painter| {
+                p.begin_frame(211, 137, 1.5, theme.surface_base);
+                p.begin_cached(key);
+                wallpaper::draw(p, &theme, Wallpaper::WallA, p.screen, true);
+                p.end_cached();
+                p.end_frame();
+            };
+            draw(&mut p);
+            let frame = p.frame();
+            let batch = frame.batches.iter().find(|b| b.cache_key == key).unwrap();
+            let mut reference = vec![0; 211 * 137];
+            rasterize_range(frame, &p.fonts.atlas, batch.start as usize, batch.end as usize,
+                &mut reference, 211, 137);
+            let prepared = PreparedWallpaper::build(211, 137, usize::MAX, draw).unwrap();
+            assert_eq!(prepared.key(), key);
+            assert!(prepared.pixels(137, 211).is_none());
+            assert!(prepared.pixels(211, 137).unwrap() == reference.as_slice());
+        }
+    }
+
+    #[test]
+    fn optional_wallpaper_warmup_obeys_budget_and_matches_normal_path() {
+        use crate::{shell::wallpaper::{self, Wallpaper}, tokens::LIGHT};
+        for (w, h, free) in [(0, 72, usize::MAX), (1920, 1080, 30 * 1024 * 1024),
+            (3440, 1440, 48 * 1024 * 1024), (4097, 2160, usize::MAX), (u32::MAX, 2, usize::MAX)] {
+            assert!(SoftRenderer::prewarm_background(w, h, free, |_| panic!("must skip")).is_none());
+        }
+        let render = |p: &mut Painter| {
+            let key = wallpaper::cache_key(&LIGHT, Wallpaper::WallA, 211, 137, true);
+            p.begin_frame(211, 137, 1.25, LIGHT.surface_base);
+            p.begin_cached(key);
+            wallpaper::draw(p, &LIGHT, Wallpaper::WallA, p.screen, true);
+            p.end_cached();
+            p.end_frame();
+        };
+        assert!(SoftRenderer::prewarm_background(210, 137, usize::MAX, render).is_none());
+        let alternate = SoftRenderer::prewarm_background(211, 137, usize::MAX, render).unwrap();
+        let mut p = Painter::new();
+        render(&mut p);
+        let regular = SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap();
+        assert_eq!(alternate.background_key(), regular.background_key());
+        assert_eq!(alternate.previous_clear, regular.previous_clear);
+        assert!(alternate.cache == regular.cache && alternate.blur == regular.blur);
+        assert_eq!(alternate.raster.stroke.capacity(), 0);
+    }
+
+    #[test]
+    fn exchanging_backgrounds_preserves_blur_and_clear_and_rejects_mismatches() {
+        let frame = |key: u32| {
+            let mut p = Painter::new();
+            p.begin_frame(48, 35, 1., if key == 1 { Color::WHITE } else { Color::BLACK });
+            p.begin_cached(key);
+            p.rect(Rect::new(5., 3., 30., 29.), 3., Paint::Solid(Color::hex(0x44332299)));
+            p.end_cached();
+            p.backdrop(Rect::new(7., 4., 41., 28.), 0., 8., 1.4);
+            p.end_frame();
+            p
+        };
+        let p = frame(2);
+        let mut spare = SoftRenderer::prepare_background(p.frame(), &p.fonts.atlas).unwrap();
+        let mut render = SoftRenderer::new(48, 35);
+        assert!(!render.exchange_background(3, &mut spare));
+        assert!(!SoftRenderer::new(48, 34).exchange_background(2, &mut spare));
+        let mut output = vec![0; 48 * 35];
+        let p = frame(1);
+        render.render(p.frame(), &p.fonts.atlas, &mut output, 48);
+        for key in [2, 1, 2, 1] {
+            let p = frame(key);
+            let mut expected = vec![0; 48 * 35];
+            SoftRenderer::new(48, 35).render(p.frame(), &p.fonts.atlas, &mut expected, 48);
+            assert!(render.exchange_background(key, &mut spare));
+            assert_eq!(spare.background_key(), 3 - key);
+            let damage = render.render_with_cache_observer(p.frame(), &p.fonts.atlas, &mut output, 48,
+                |_| panic!("unexpected rebuild"));
+            assert_eq!(damage, [p.screen]);
+            assert!(expected == output);
+        }
+    }
+
+    #[test]
+    fn native_wallpaper_shares_storage_only_without_crop_or_overlays() {
+        use crate::gfx::bitmap::BitmapWallpaper;
+        let image = Arc::new(BitmapWallpaper::from_rgb24(48, 35, &[0x62; 48 * 35 * 3]).unwrap());
+        let native = image.native_surface(48, 35).unwrap();
+        let mut direct = SoftRenderer::prepare_image(48, 35, 3, &image).unwrap();
+        let scaled = SoftRenderer::prepare_image(46, 35, 4, &image).unwrap();
+        assert!(Arc::ptr_eq(&native, &direct.cache));
+        assert!(!Arc::ptr_eq(&native, &scaled.cache));
+        assert_eq!(scaled.cache.len(), 46 * 35);
+
+        let mut painter = Painter::new();
+        let mut out = [0; 48 * 35];
+        for (key, overlay) in [(4, false), (5, true), (6, false)] {
+            painter.begin_frame(48, 35, 1., Color::BLACK);
+            painter.begin_cached(key);
+            painter.bitmap_background(image.clone());
+            if overlay {
+                painter.rect(Rect::new(0., 0., 30., 29.), 0., Paint::Solid(Color::WHITE));
+            }
+            painter.end_cached();
+            painter.end_frame();
+            direct.render(painter.frame(), &painter.fonts.atlas, &mut out, 48);
+            assert_eq!(Arc::ptr_eq(&native, &direct.cache), !overlay);
+            assert_eq!(out[10 * 48 + 12], if overlay { 0xffff_ffff } else { 0xff62_6262 });
+            assert!(native.iter().all(|&p| p == 0xff62_6262));
+        }
+    }
+
+    #[test]
+    fn parallel_raster_needs_substantial_damage_on_both_sides() {
+        let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let top = Rect::new(0.0, 0.0, 480.0, 120.0);
+        let caret = Rect::new(72.0, 535.0, 2.0, 14.0);
+        let bottom = top.translate(crate::Vec2::new(0.0, 750.0));
+        assert!(parallel_damage(&[screen], 540));
+        assert!(parallel_damage(&[top, bottom], 540));
+        assert!(!parallel_damage(&[screen], 1080));
+        assert!(!parallel_damage(&[caret, bottom], 540));
+        assert!(!parallel_damage(&[top, caret], 540));
+        assert!(!parallel_damage(&[], 540));
+    }
+
+    #[test]
+    fn parallel_bands_match_whole_frame_with_transforms_glass_and_partial_damage() {
+        extern crate std;
+        use crate::{Vec2, gfx::Shadow, shell::{Wallpaper, wallpaper::PreviewCache}, tokens::text};
+        let (width, height, stride) = (656, 193, 661);
+        let split = height / 2;
+        let mut p = Painter::new();
+        let mut cache = PreviewCache::default();
+        let mut renderer = SoftRenderer::new(width, height);
+        let mut serial = SoftRenderer::new(width, height);
+        let mut upper = RasterScratch::default();
+        let mut lower = RasterScratch::default();
+        let mut pixels = vec![7; height as usize * stride];
+        let mut oracle = pixels.clone();
+        for (i, x) in [18.0, 19.5, 19.5, 340.0, 350.75].into_iter().enumerate() {
+            p.begin_frame(width, height, 1.25, Color::BLACK);
+            p.begin_cached(if i < 3 { 17 } else { 18 });
+            p.rect(p.screen, 0.0, Paint::linear(75.0, Color::BLACK, Color::WHITE));
+            p.end_cached();
+            let panel = Rect::new(5.25, 12.0, 490.25, 120.3);
+            p.shadow(panel, 16.0, Shadow::new(0.0, 3.0, 12.0, 0.0, Color::BLACK));
+            p.backdrop(panel, 16.0, 24.0, 1.25);
+            p.noise(panel, 16.0, 0.15);
+            p.wallpaper_preview(Rect::new(76.0, 54.0, 80.0, 43.0), 11.0, Color::BLACK,
+                Wallpaper::Alpine, &mut cache);
+            p.push_clip(Rect::new(10.0, 48.0, 414.0, 37.0), 3.5);
+            p.text(Vec2::new(168.25, 68.0), &text::BODY_MD, "Orbita  •  кадр", Color::WHITE);
+            p.polyline(&[Vec2::new(12.0, 50.0), Vec2::new(378.0, 89.0)],
+                false, 1.5, 0.2, Paint::Solid(Color::BLACK), panel);
+            p.rect(Rect::new(x, 72.25, 44.0, 17.75), 6.0, Paint::Solid(Color::hex(0x2b72f888)));
+            p.pop_clip();
+            p.end_frame();
+            let frame = p.frame();
+            let atlas = &p.fonts.atlas;
+            serial.force_full = true;
+            serial.render(frame, atlas, &mut oracle, stride);
+            let damage = renderer.prepare_frame(frame, atlas);
+            assert_eq!(damage.is_empty(), i == 2);
+            let (top, bottom) = pixels.split_at_mut(split as usize * stride);
+            std::thread::scope(|scope| {
+                scope.spawn(|| renderer.paint_rows(frame, atlas, &damage, split as usize, bottom, stride, &mut lower));
+                renderer.paint_rows(frame, atlas, &damage, 0, top, stride, &mut upper);
+            });
+            if let Some(offset) = pixels.iter().zip(&oracle).position(|(a, b)| a != b) {
+                panic!("frame {i}, pixel ({}, {}) differs across two bands", offset % stride, offset / stride);
+            }
+            assert!(pixels.chunks_exact(stride).all(|row| row[width as usize..].iter().all(|&x| x == 7)));
+        }
+    }
+
+    #[test]
+    fn compositor_refreshes_clear_color_without_dynamic_changes() {
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(16, 16);
+        let mut pixels = [0; 256];
+        for color in [Color::BLACK, Color::WHITE] {
+            p.begin_frame(16, 16, 1.0, color);
+            p.end_frame();
+            assert!(!renderer.render(p.frame(), &p.fonts.atlas, &mut pixels, 16).is_empty());
+            assert_eq!(pixels[64], pack(Px::premul(color.to_array())));
+            assert!(renderer.render(p.frame(), &p.fonts.atlas, &mut pixels, 16).is_empty());
+        }
+    }
+
+    #[test]
+    fn compositor_forgets_removed_wallpaper_and_blur() {
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(16, 16);
+        let mut pixels = [0; 256];
+        for cached in [true, false, true] {
+            p.begin_frame(16, 16, 1.0, Color::BLACK);
+            if cached {
+                p.begin_cached(1);
+                p.rect(p.screen, 0.0, Paint::Solid(Color::WHITE));
+                p.end_cached();
+            }
+            p.backdrop(Rect::new(1.0, 1.0, 7.0, 7.0), 0.0, 8.0, 1.0);
+            p.end_frame();
+            let mut expected = [0; 256];
+            SoftRenderer::new(16, 16).render(p.frame(), &p.fonts.atlas, &mut expected, 16);
+            renderer.render(p.frame(), &p.fonts.atlas, &mut pixels, 16);
+            assert_eq!(pixels[200], expected[200], "background");
+            assert_eq!(pixels[50], expected[50], "blur");
+        }
+    }
+
+    #[test]
+    fn compositor_keeps_fractional_right_and_bottom_edges() {
+        let mut p = Painter::new();
+        p.begin_frame(16, 16, 1.25, Color::BLACK);
+        p.rect(Rect::new(1.0, 1.0, 6.0, 6.0), 0.0, Paint::Solid(Color::WHITE));
+        p.end_frame();
+        let mut reference = [0; 256];
+        let mut pixels = [0; 256];
+        rasterize_range(p.frame(), &p.fonts.atlas, 0, 1, &mut reference, 16, 16);
+        SoftRenderer::new(16, 16).render(p.frame(), &p.fonts.atlas, &mut pixels, 16);
+        for index in [4 * 16 + 8, 8 * 16 + 4] {
+            assert_ne!(reference[index], 0xff00_0000);
+            assert_eq!(pixels[index], reference[index], "pixel {index}");
+        }
+    }
 
     #[test]
     fn same_settings_primitives_cover_partial_regions_like_full_draw() {
@@ -1846,8 +3335,8 @@ mod tests {
                 if cut.is_empty() { continue; }
                 full.fill(0xff34_5678);
                 cropped.fill(0xff34_5678);
-                draw_instance(inst, &frame.segments, atlas, bounds, &mut full, w, &backdrop, &mut stroke);
-                draw_instance(inst, &frame.segments, atlas, cut, &mut cropped, w, &backdrop, &mut stroke);
+                draw_instance(inst, &frame.segments, atlas, bounds, &mut full, w.into(), &backdrop, &mut stroke);
+                draw_instance(inst, &frame.segments, atlas, cut, &mut cropped, w.into(), &backdrop, &mut stroke);
                 let x = damage.x as usize..damage.right() as usize;
                 for y in damage.y as usize..damage.bottom() as usize {
                     let strip = y * w + x.start..y * w + x.end;
@@ -1920,7 +3409,7 @@ mod tests {
                     *pixel = pack(src.over(unpack(*pixel)));
                 }
             }
-            blend_solid_rows(src, area, &mut got, stride);
+            blend_solid_rows(src, area, &mut got, stride.into());
             assert_eq!(got, expected, "{tint:?}");
         }
     }
@@ -1951,7 +3440,7 @@ mod tests {
         renderer.build_cache(&frame, &p.fonts.atlas, 0, 0);
         assert_eq!(renderer.cache.as_ptr(), bg_ptr);
         assert_eq!(renderer.blur.as_ptr(), blur_ptr);
-        assert!(renderer.cache.iter().chain(&renderer.blur).all(|&pixel| pixel == 0xffff_0000));
+        assert!(renderer.cache.iter().chain(renderer.blur.iter()).all(|&pixel| pixel == 0xffff_0000));
     }
 
     #[test]
@@ -1967,7 +3456,60 @@ mod tests {
             painter.end_cached();
             painter.end_frame();
             renderer.render(painter.frame(), &painter.fonts.atlas, &mut output, 16);
-            assert!(output.iter().chain(&renderer.blur).all(|pixel| *pixel == expected));
+            assert!(output.iter().chain(renderer.blur.iter()).all(|pixel| *pixel == expected));
+        }
+    }
+
+    #[test]
+    fn scrolled_photo_stays_inside_fractional_clip_on_both_bands() {
+        use crate::shell::{Wallpaper, wallpaper::PreviewCache};
+        let mut p = Painter::new();
+        let mut cache = PreviewCache::default();
+        p.begin_frame(80, 64, 1.0, Color::BLACK);
+        p.push_clip(Rect::new(12.25, 22.5, 48.5, 15.25), 0.0);
+        p.wallpaper_preview(Rect::new(6.0, 6.0, 64.0, 42.0), 0.0, Color::WHITE,
+            Wallpaper::Alpine, &mut cache);
+        p.pop_clip();
+        p.end_frame();
+        let frame = p.frame();
+        assert_eq!(frame.previews.len(), 1);
+        let atlas = &p.fonts.atlas;
+        let mut renderer = SoftRenderer::new(80, 64);
+        let damage = renderer.prepare_frame(frame, atlas);
+        let mut pixels = vec![0; 80 * 64];
+        for (i, band) in pixels.chunks_mut(80 * 32).enumerate() {
+            renderer.paint_rows(frame, atlas, &damage, i * 32, band, 80, &mut RasterScratch::default());
+        }
+        for (i, pixel) in pixels.into_iter().enumerate() {
+            let (x, y) = (i % 80, i / 80);
+            if (13..60).contains(&x) && (23..37).contains(&y) {
+                assert_ne!(pixel, 0xff00_0000, "missing photo at ({x},{y})");
+            } else {
+                assert_eq!(pixel, 0xff00_0000, "outside clip at ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn photo_window_fades_over_live_pixels_without_a_blank_placeholder() {
+        use crate::gfx::bitmap::BitmapWallpaper;
+        let image = Arc::new(BitmapWallpaper::from_rgb24(1, 1, &[252, 72, 4]).unwrap());
+        let mut painter = Painter::new();
+        let mut renderer = SoftRenderer::new(24, 16);
+        let mut pixels = [0; 24 * 16];
+        for (opacity, expected) in [(0., 0xff000000), (0.5, 0xff7e2402), (1., 0xfffc4804),
+            (0.25, 0xff3f1201), (0., 0xff000000)]
+        {
+            painter.begin_frame(24, 16, 1., Color::BLACK);
+            painter.push_opacity(opacity);
+            painter.media_card(Rect::new(1., 1., 22., 14.), 6., Color::WHITE, (1, image.clone()));
+            painter.pop_opacity();
+            painter.end_frame();
+            let frame = painter.frame();
+            assert_eq!(frame.previews.is_empty(), opacity == 0.);
+            renderer.render(frame, &painter.fonts.atlas, &mut pixels, 24);
+            assert_eq!(pixels[8 * 24 + 12], expected);
+            assert_eq!(pixels[1 + 24], 0xff000000);
         }
     }
 
@@ -1998,10 +3540,80 @@ mod tests {
         p.wallpaper_preview(Rect::new(6.0, 6.0, 64.0, 42.0), 10.0, Color::WHITE, Wallpaper::Alpine, &mut cache);
         p.pop_opacity();
         p.end_frame();
-        assert!(p.frame().previews.is_empty());
-        assert_eq!(p.frame().instances.len(), 1, "other backends and fading use the fallback");
+        assert_eq!(p.frame().previews.len(),1);
+        assert_eq!(p.frame().instances.len(), 1, "one fallback for vector backends");
         assert!(!soft.render(p.frame(), &p.fonts.atlas, &mut pixels, 80).is_empty());
-        assert_eq!(pixels[31 * 80 + 38], 0xff80_8080);
+        let faded = pixels[31 * 80 + 38];
+        for shift in [0,8,16] {
+            assert_eq!((faded >> shift) & 255, (((original >> shift)&255)+1)/2);
+        }
+        assert_eq!(faded >> 24,255);
+
+        // Moving across a scroll edge does not change the source crop or
+        // replace the visible part of the image with its fallback color.
+        p.begin_frame(80,64,1.,Color::BLACK);
+        p.push_clip(Rect::new(0.,0.,80.,64.),8.);
+        p.push_clip(Rect::new(10.,12.,60.,24.),0.);
+        p.wallpaper_preview(Rect::new(6.,6.,64.,42.),10.,Color::WHITE,Wallpaper::Alpine,&mut cache);
+        p.pop_clip();
+        p.pop_clip();
+        p.end_frame();
+        assert_eq!(p.frame().previews.len(),1);
+        assert!(!soft.render(p.frame(),&p.fonts.atlas,&mut pixels,80).is_empty());
+        assert_eq!(pixels[31*80+38],original);
+        for (i,&pixel) in pixels.iter().enumerate() {
+            if !(12..36).contains(&(i/80)) || !(10..70).contains(&(i%80)) {
+                assert_eq!(pixel,0xff00_0000);
+            }
+        }
+    }
+
+    #[test]
+    fn occluded_glass_matches_full_replay_under_moving_opaque_and_fading_panes() {
+        use crate::gfx::Shadow;
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(416, 260);
+        let mut output = vec![0u32; 416 * 260];
+        let mut oracle = output.clone();
+        let screen = Rect::new(0., 0., 416., 260.);
+        for (x, alpha) in [(21.25, 1.), (49.5, 1.), (49.5, 0.999), (28., 1.)] {
+            p.begin_frame(416, 260, 1., Color::BLACK);
+            let lower = Rect::new(12.75, 23.25, 318.5, 174.5);
+            p.shadow(lower, 12., Shadow::new(0., 12., 40., -4., Color::hex(0x0044ff88)));
+            p.rect(lower, 12., Paint::linear(25., Color::WHITE, Color::BLACK));
+            p.noise(lower, 12., 0.11);
+            p.push_clip(Rect::new(35.25, 0., 361., 251.), 7.);
+            p.rect(Rect::new(x, 5.5, 332., 225.), 14., Paint::Solid(Color::WHITE.with_alpha(alpha)));
+            p.pop_clip();
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            assert_eq!(opaque_cover(frame, screen, frame.instances.len()).is_some(), alpha == 1.);
+            renderer.render(frame, atlas, &mut output, 416);
+            rasterize_range(frame, atlas, 0, frame.instances.len(), &mut oracle, 416, 260);
+            assert!(output == oracle, "x={x} alpha={alpha}");
+        }
+    }
+
+    #[test]
+    fn inserted_path_does_not_invalidate_unrelated_later_geometry() {
+        use crate::Vec2;
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(320, 100);
+        let mut pixels = vec![0u32; 320 * 100];
+        for insert in [false, true] {
+            p.begin_frame(320, 100, 1., Color::BLACK);
+            for x in [12., 255.] {
+                if !insert && x == 12. { continue; }
+                p.polyline(&[Vec2::new(x, 8.), Vec2::new(x + 12., 28.)], false, 1.5, 0.0,
+                    Paint::Solid(Color::WHITE), Rect::new(x, 8., 12., 20.));
+            }
+            p.end_frame();
+            let damage = renderer.render(p.frame(), &p.fonts.atlas, &mut pixels, 320);
+            if insert {
+                assert_eq!(damage.len(), 1);
+                assert!(damage[0].right() < 60.);
+            }
+        }
     }
 
     #[test]
@@ -2048,8 +3660,8 @@ mod tests {
                             let mut want = original.clone();
                             let mut have = original.clone();
                             let bg = |_, _| Px::default();
-                            draw_sampled(&inst, &[], atlas, area, &mut want, stride, &bg);
-                            draw_instance(&inst, &[], atlas, area, &mut have, stride, &bg, &mut Vec::new());
+                            draw_sampled(&inst, &[], atlas, area, &mut want, stride.into(), &bg);
+                            draw_instance(&inst, &[], atlas, area, &mut have, stride.into(), &bg, &mut Vec::new());
                             assert_eq!(want, have, "{rect:?} {radii:?} {clip_r} {border_w} {gradient} {alpha}");
                         }
                     }
@@ -2088,8 +3700,8 @@ mod tests {
                                 assert!(core.w * core.h >= 600.0);
                                 let mut want = prior.clone();
                                 let mut have = prior.clone();
-                                draw_sampled(&inst, &[], atlas, area, &mut want, stride, &bg);
-                                draw_instance(&inst, &[], atlas, area, &mut have, stride, &bg, &mut Vec::new());
+                                draw_sampled(&inst, &[], atlas, area, &mut want, stride.into(), &bg);
+                                draw_instance(&inst, &[], atlas, area, &mut have, stride.into(), &bg, &mut Vec::new());
                                 assert_eq!(want, have, "{kind:?} {shape:?} {radii:?} {clip_r} {alpha} {sat}");
                             }
                         }
@@ -2127,8 +3739,8 @@ mod tests {
                         }
                         let mut want = seed.clone();
                         let mut got = seed.clone();
-                        draw_sampled(&inst, &[], atlas, area, &mut want, width, &bg);
-                        draw_instance(&inst, &[], atlas, area, &mut got, width, &bg, &mut Vec::new());
+                        draw_sampled(&inst, &[], atlas, area, &mut want, width.into(), &bg);
+                        draw_instance(&inst, &[], atlas, area, &mut got, width.into(), &bg, &mut Vec::new());
                         assert_eq!(want, got, "{rect:?} {radii:?} {shift} {clip_radius}");
                     }
                 }
@@ -2252,6 +3864,57 @@ mod tests {
     }
 
     #[test]
+    fn grain_table_matches_each_channel_including_unexpected_background_pixels() {
+        let mut p = Painter::new();
+        let mut grain = GrainTable::default();
+        let area = Rect::new(0., 0., 412., 298.);
+        for (bg, amount) in [(0x4287e0ff, 0.03), (0x4287e0ff, 0.03), (0x412712ff, 0.03), (0x412712ff, 0.9)] {
+            p.begin_frame(412, 298, 1., Color::BLACK);
+            let r = Rect::new(3.25, 6.5, 403., 286.);
+            p.push_clip(Rect::new(7., 0., 389., 274.), 3.);
+            p.rect(r, 13., Paint::Solid(Color::hex(bg)));
+            p.noise(r, 13., amount);
+            p.pop_clip();
+            p.end_frame();
+            let f = &p.frame().instances;
+            let atlas = &p.fonts.atlas;
+            let mut want = vec![pack(Px::premul(f[0].color0)); 421 * 298];
+            for (i, px) in want.iter_mut().step_by(11).enumerate() { *px = (i as u32).wrapping_mul(0x39a25473); }
+            let mut got = want.clone();
+            draw_sampled(&f[1], &[], atlas, area, &mut want, 421.into(), &|_, _| Px::default());
+            assert!(grain.draw(&f[1], &f[0], area, &mut got, 421.into(), atlas));
+            assert!(got == want, "bg={bg:x} amount={amount}");
+        }
+    }
+
+    #[test]
+    fn exterior_and_rounded_mask_match_scalar_across_clipped_window_edges() {
+        let mut p = Painter::new();
+        for (x, y, radius, sigma, tint) in [
+            (54.25, 51.0, 18.0, 35., 0x1e3a8a40),
+            (32.0, 23.75, 11.0, 10., 0x00000073),
+            (-122.0, -118.0, 23.25, 35., 0xffffffff),
+            (30.0, 7.5, 0., 0.5, 0xff813121),
+        ] {
+            p.begin_frame(357, 271, 1., Color::BLACK);
+            let rect = Rect::new(x, y, 242.5, 139.);
+            p.shadow(rect, radius, crate::gfx::Shadow::new(0., 6., sigma * 2., -5., Color::hex(tint)));
+            p.end_frame();
+            let inst = &p.frame().instances[0];
+            let atlas = &p.fonts.atlas;
+            let stride = 367;
+            let mut want: Vec<u32> = (0..stride * 271).map(|i| (i as u32).wrapping_mul(0x18fba53d)).collect();
+            let mut got = want.clone();
+            let area = snap_out(inst_bounds(inst));
+            draw_sampled(inst, &[], atlas, area, &mut want, stride.into(), &|_, _| Px::default());
+            draw_shadow_rows(inst, area, &mut got, stride.into(), &mut Vec::new());
+            if let Some(i) = want.iter().zip(&got).position(|(a, b)| a != b) {
+                panic!("x={x} radius={radius} at ({}, {}) got {:x}, expected {:x}", i % stride, i / stride, got[i], want[i]);
+            }
+        }
+    }
+
+    #[test]
     fn shadow_rows_match_generic_clipped_blending_and_density_bits() {
         for shape in [
             [2.75, 1.5, 13.0, 11.0],
@@ -2265,13 +3928,13 @@ mod tests {
                     inst.uv = shape;
                     inst.radii = [corner; 4];
                     inst.color0 = [0.11, 0.37, 0.08, 0.6];
-                    inst.clip = [3.25, 2.75, 29.0, 17.5];
+                    inst.clip = if corner == 0.0 { [0.0, 0.0, 37.0, 25.0] } else { [3.25, 2.75, 29.0, 17.5] };
                     for mask in [[0.0; 4], [7.5, 3.75, 19.0, 13.0]] {
                         inst.grad0 = mask;
                         inst.grad1 = [2.5, 4.0, 3.0, 1.0];
                         let stride = 37;
                         let x0 = 2;
-                        let x1 = 32;
+                        let x1 = 36;
                         let y0 = 1;
                         let y1 = 23;
                         let rect = Rect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
@@ -2290,7 +3953,7 @@ mod tests {
                                 }
                             }
                         }
-                        draw_shadow_rows(&inst, rect, &mut have, stride);
+                        draw_shadow_rows(&inst, rect, &mut have, stride.into(), &mut Vec::new());
                         assert_eq!(have, want);
                     }
                 }
@@ -2380,7 +4043,7 @@ mod tests {
             inst.color0 = [0.1, 0.15, 0.21, 0.56];
             let mut output = vec![background; 8];
             draw_instance(&inst, &[], &painter.fonts.atlas, Rect::new(0.0, 0.0, 4.0, 2.0),
-                          &mut output, 4, &none, &mut Vec::new());
+                          &mut output, 4.into(), &none, &mut Vec::new());
             for (i, pixel) in output.into_iter().enumerate() {
                 let (x, y) = ((i % 4) as f32 + 0.5, (i / 4) as f32 + 0.5);
                 let expected = shade(&inst, &[], &painter.fonts.atlas, x, y, &none);
@@ -2417,8 +4080,8 @@ mod tests {
                             let mut expected=initial.clone();
                             let mut actual=initial.clone();
                             let sample=|x,y| sample_blur(&blur,w,h,x,y);
-                            draw_instance(&inst,&[],&painter.fonts.atlas,area,&mut expected,stride,&sample,&mut Vec::new());
-                            assert!(scratch.try_draw(&inst,area,&mut actual,stride,(&blur,w,h),&sample,&[],&painter.fonts.atlas));
+                            draw_instance(&inst,&[],&painter.fonts.atlas,area,&mut expected,stride.into(),&sample,&mut Vec::new());
+                            assert!(scratch.try_draw(&inst,area,&mut actual,stride.into(),(&blur,w,h),&sample,&[],&painter.fonts.atlas));
                             assert_eq!(actual,expected,"{w},{h},{seed},{r},{alpha},{area:?}");
                         }
                     }
@@ -2481,7 +4144,7 @@ mod tests {
                     let initial: Vec<u32> = (0..stride * height)
                         .map(|i| 0xff00_0000 | ((i as u32 * 123_457) & 0xff_ff_ff)).collect();
                     let mut output = initial.clone();
-                    draw_instance(&inst, &[], &painter.fonts.atlas, area, &mut output, stride, &backdrop, &mut Vec::new());
+                    draw_instance(&inst, &[], &painter.fonts.atlas, area, &mut output, stride.into(), &backdrop, &mut Vec::new());
                     for (i, got) in output.into_iter().enumerate() {
                         let (xi, yi) = (i % stride, i / stride);
                         let (x, y) = (xi as f32 + 0.5, yi as f32 + 0.5);
@@ -2585,6 +4248,25 @@ mod tests {
                 let (prev, scratch) = capacities.unwrap();
                 let expected = if frame % 2 == 0 { (scratch, prev) } else { (prev, scratch) };
                 assert_eq!((renderer.prev.capacity(), renderer.scratch.capacity()), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn damage_limit_joins_neighbours_even_when_distant_updates_arrive_last() {
+        let mut changes: Vec<_> = (0..12)
+            .map(|i| Rect::new(10. + i as f32 * 30., 10., 12., 10.))
+            .collect();
+        changes.push(Rect::new(1630., 1010., 16., 12.));
+        for offset in 0..changes.len() {
+            let mut damage = Vec::new();
+            for &r in changes.iter().cycle().skip(offset).take(changes.len()) {
+                add_damage(&mut damage, r);
+            }
+            assert_eq!(damage.len(), 12);
+            assert!(damage.iter().all(|r| r.w <= 44. && r.h <= 14.));
+            for r in &changes {
+                assert!(damage.iter().any(|d| d.intersect(r) == *r));
             }
         }
     }

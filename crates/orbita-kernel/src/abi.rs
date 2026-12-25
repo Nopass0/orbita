@@ -331,8 +331,19 @@ pub(crate) fn monotonic_ms() -> u64 {
     abi_time_ms()
 }
 
-extern "sysv64" fn abi_os_info(buf: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
+// Keep the width stable between a length probe and the second call, even
+// when allocations change the number of digits. Report only unused frames.
+fn os_info_snapshot() -> String {
     let text = OS_INFO.lock().clone();
+    if !orbita_mm::persistent_frames_ready() {
+        return text;
+    }
+    let kib = orbita_mm::available_persistent_frames().saturating_mul(orbita_mm::PAGE_SIZE as u64 / 1024);
+    format!("{text} | free_kib={kib:>20}")
+}
+
+extern "sysv64" fn abi_os_info(buf: *mut u8, cap: usize, out_len: *mut usize) -> i32 {
+    let text = os_info_snapshot();
     unsafe { *out_len = text.len() };
     if text.len() > cap {
         return AbiStatus::BufferTooSmall as i32;
@@ -411,10 +422,10 @@ fn u64_at(data: &[u8], offset: usize) -> u64 {
 /// v1 constraint: applications are linked at `0x1000_0000` (orbita-build
 /// default) which stays clear of the kernel image and its heap.
 pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
-    load_elf_image(image, false)
+    load_elf_image(image, false, false)
 }
 
-fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
+fn load_elf_image(image: &[u8], replace: bool, fresh: bool) -> Result<u64, LoadError> {
     if !APP_RESERVED.load(Ordering::Acquire) {
         return Err(LoadError::NoReservation);
     }
@@ -445,16 +456,18 @@ fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
     let is_heap = |ph: &[u8]| orbita_abi::is_std_heap(
         u64_at(ph, 24), u64_at(ph, 32), u64_at(ph, 40), u32_at(ph, 4),
     );
-    let limit = if segments.clone().any(is_heap) {
-        orbita_abi::STD_HEAP_BASE
-    } else {
-        orbita_abi::APP_IMAGE_LIMIT
-    };
+    // A second zero-fill heap marker must never widen a smaller image.
+    let mut heaps = segments.clone().filter(|ph| is_heap(ph));
+    let limit = heaps.next().map_or(orbita_abi::APP_IMAGE_LIMIT, |ph| u64_at(ph, 24));
+    if heaps.next().is_some() {
+        return Err(LoadError::UnsupportedElf);
+    }
     if !(APP_LOAD_BASE..limit).contains(&entry) {
         return Err(LoadError::EntryOutOfRange);
     }
 
     // Check the whole layout before touching the previous application image.
+    let mut executable_entry = false;
     for ph in segments.clone() {
         let offset = u64_at(ph, 8);
         let address = u64_at(ph, 24);
@@ -465,9 +478,15 @@ fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
         {
             return Err(LoadError::UnsupportedElf);
         }
-        if !is_heap(ph) && !orbita_abi::buffer_fits(APP_LOAD_BASE..limit, address, memory_size) {
+        if address != u64_at(ph, 16)
+            || (!is_heap(ph) && !orbita_abi::buffer_fits(APP_LOAD_BASE..limit, address, memory_size))
+        {
             return Err(LoadError::SegmentOutOfRange);
         }
+        executable_entry |= u32_at(ph, 4) & 1 != 0 && (address..address + file_size).contains(&entry);
+    }
+    if !executable_entry {
+        return Err(LoadError::EntryOutOfRange);
     }
     if replace {
         crate::scheduler::reset_image().map_err(|error| match error {
@@ -488,7 +507,9 @@ fn load_elf_image(image: &[u8], replace: bool) -> Result<u64, LoadError> {
                 p_paddr as *mut u8,
                 p_filesz as usize,
             );
-            // Zero the .bss tail beyond the file image.
+            // Private roots were just cleared. The dedicated heap has no
+            // file bytes and is disjoint from every other LOAD segment.
+            if fresh && is_heap(ph) { continue; }
             ptr::write_bytes(
                 (p_paddr + p_filesz) as *mut u8,
                 0,
@@ -544,7 +565,7 @@ fn run_nested_child(
     *CHILD_OUTPUT.lock() = None;
     CHILD_IO.lock().push(io);
 
-    const CHILD_STACK: usize = 64 * 1024;
+    const CHILD_STACK: usize = orbita_arch_x86_64::syscall::KERNEL_STACK_BYTES;
     let layout = Layout::from_size_align(CHILD_STACK, 16).expect("child stack layout");
     // SAFETY: kernel global allocator backs the private child stack.
     let child_stack = unsafe { alloc::alloc::alloc(layout) };
@@ -565,7 +586,7 @@ fn run_nested_child(
             // SAFETY: the ELF is loaded into the USER-mapped region, the stack
             // top stays inside it, and the child's syscalls use its own stack.
             let _code = unsafe {
-                orbita_arch_x86_64::syscall::enter_ring3(entry, USER_STACK_TOP)
+                context::enter(entry, USER_STACK_TOP)
             };
             orbita_arch_x86_64::syscall::set_kernel_stack_top(previous_top);
             crate::scheduler::resume();
@@ -641,7 +662,7 @@ pub(crate) fn exec_native(
         // stack top stays inside it; the EXIT syscall (or a user-mode CPU
         // fault — process kill, roadmap A.7) resumes this frame.
         let code = unsafe {
-            orbita_arch_x86_64::syscall::enter_ring3(entry, USER_STACK_TOP)
+            context::enter(entry, USER_STACK_TOP)
         };
         orbita_arch_x86_64::user_timer::stop();
         RING3_EXEC.store(false, Ordering::Relaxed);
@@ -770,12 +791,12 @@ static NET_STACK: core::sync::atomic::AtomicPtr<orbita_net::NetworkStack> =
 pub(crate) static TCP_SERVICE: core::sync::atomic::AtomicPtr<()> =
     core::sync::atomic::AtomicPtr::new(ptr::null_mut());
 
-/// Transmits one Ethernet frame from the syscall context. Registered by
+/// Drains one batch of Ethernet frames from the syscall context. Registered by
 /// kernel_main with access to the live NIC; empty until then.
 static NET_TRANSMIT: core::sync::atomic::AtomicPtr<()> =
     core::sync::atomic::AtomicPtr::new(ptr::null_mut());
 
-pub(crate) fn install_net_transmit(send: fn(&[u8])) {
+pub(crate) fn install_net_transmit(send: fn(&mut orbita_net::NetworkStack)) {
     NET_TRANSMIT.store(send as *mut (), Ordering::Relaxed);
 }
 
@@ -825,13 +846,46 @@ fn tcp_progress(stack: &mut orbita_net::NetworkStack) {
     // The application runs synchronously inside the syscall, so the desktop
     // loop cannot drain the transmit queue for it.
     let transmit = NET_TRANSMIT.load(Ordering::Relaxed);
-    if !transmit.is_null() {
-        let transmit: fn(&[u8]) =
+    if !transmit.is_null() && !stack.pending_tx.is_empty() {
+        let transmit: fn(&mut orbita_net::NetworkStack) =
             // SAFETY: installed as a fn pointer by kernel_main.
             unsafe { core::mem::transmute(transmit) };
-        while let Some(frame) = stack.take_tx_frame() {
-            transmit(&frame);
+        transmit(stack);
+    }
+}
+
+// Never hold up the desktop, the offline profile or ordinary local apps
+// waiting for DHCP. Interleave the exchange with paging and ring-3 startup.
+static EARLY_DNS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn progress_boot_network(stack: &mut orbita_net::NetworkStack) {
+    if stack.begin_boot_dhcp() {
+        EARLY_DNS.store(true, Ordering::Relaxed);
+    }
+    if stack.awaiting_boot_dns() {
+        tcp_progress(stack);
+    }
+}
+
+fn first_name_lookup(stack: &mut orbita_net::NetworkStack) {
+    if !EARLY_DNS.swap(false, Ordering::Relaxed) || !stack.awaiting_boot_dns() {
+        return;
+    }
+    if abi_fs().and_then(|fs| fs.read_file_path("/etc/resolv.conf").ok())
+        .is_some_and(|config| core::str::from_utf8(&config).is_ok_and(|text|
+            !orbita_net::resolver::parse_config(text).servers.is_empty())) {
+        return;
+    }
+    let start = monotonic_ms();
+    if start == 0 { return; }
+    // Only the first network-dependent call may wait. Bound iterations too
+    // for a firmware clock that stops advancing while in a syscall.
+    for _ in 0..500_000 {
+        tcp_progress(stack);
+        if !stack.awaiting_boot_dns() || monotonic_ms().saturating_sub(start) >= 750 {
+            break;
         }
+        core::hint::spin_loop();
     }
 }
 
@@ -847,7 +901,13 @@ fn user_range_ok(ptr: u64, len: u64) -> bool {
     if !RING3_EXEC.load(Ordering::Relaxed) {
         return ptr != 0 && len <= isize::MAX as u64 && ptr.checked_add(len).is_some();
     }
+    mapped_user_buffer(ptr, len)
+}
+
+fn mapped_user_buffer(ptr: u64, len: u64) -> bool {
     orbita_abi::buffer_fits(USER_REGION, ptr, len)
+        || orbita_mm::paging::arena::contains(
+            &CloneFrames::new(), orbita_arch_x86_64::cpu::read_cr3(), ptr, len)
 }
 
 /// Reads and validates the caller's bounded UTF-8 text. An invalid range
@@ -1030,7 +1090,7 @@ fn dns_cache_put_negative(name: &str, qtype: u16, nxdomain: bool, ttl_seconds: u
 }
 
 /// Resolver configuration: /etc/resolv.conf, otherwise DNS servers learned
-/// from DHCPv6/RA RDNSS followed by the IPv4 interface gateway.
+/// from DHCPv6/RA and DHCPv4, falling back to the IPv4 interface gateway.
 fn resolver_config(interface: &orbita_net::NetworkInterface) -> orbita_net::resolver::ResolverConfig {
     use orbita_net::resolver::NameServer;
     let mut config = orbita_net::resolver::ResolverConfig { ndots: 1, ..Default::default() };
@@ -1042,10 +1102,13 @@ fn resolver_config(interface: &orbita_net::NetworkInterface) -> orbita_net::reso
         }
     }
     if config.servers.is_empty() {
+        for address in &interface.ipv4_dns {
+            config.servers.push(NameServer::V4(*address, 53));
+        }
         for address in &interface.ipv6_dns {
             config.servers.push(NameServer::V6(*address, 53));
         }
-        if let Some(gateway) = interface.gateway {
+        if config.servers.is_empty() && let Some(gateway) = interface.gateway {
             config.servers.push(NameServer::V4(gateway, 53));
         }
     }
@@ -1057,179 +1120,69 @@ fn ipv6_link_local(address: &core::net::Ipv6Addr) -> bool {
     octets[0] == 0xfe && octets[1] & 0xc0 == 0x80
 }
 
-/// One DNS-over-TCP exchange after a truncated IPv4 UDP reply.
+/// Exchange one length-prefixed DNS message over a newly opened TCP socket.
+/// Both address families share the stream implementation. Keep a single
+/// deadline across handshake, write and reply, including partial transfers.
 fn dns_tcp_query(
     stack: &mut orbita_net::NetworkStack,
-    server: orbita_net::Ipv4Address,
-    server_port: u16,
+    endpoint: usize,
     id: u16,
     name: &str,
     qtype: u16,
     out: &mut [u8],
 ) -> Option<orbita_net::dns::ResponseDetails> {
-    let options = [(orbita_net::dns::EDNS_OPTION_COOKIE, &DNS_COOKIE[..])];
-    let mut query = [0u8; 512];
-    let query_len =
-        orbita_net::dns::build_query_type_edns(id, name, qtype, true, &options, &mut query)?;
-    if query_len + 2 > 512 {
-        return None;
-    }
-    let endpoint = stack.tcp_connect_ttl(server, server_port, 64)?;
-    let mut established = false;
-    for _ in 0..100_000 {
-        tcp_progress(stack);
-        match stack.tcp_state(endpoint) {
-            orbita_net::tcp_state::TcpState::Established
-            | orbita_net::tcp_state::TcpState::CloseWait => {
-                established = true;
-                break;
-            }
-            orbita_net::tcp_state::TcpState::Closed => break,
-            _ => {}
-        }
-    }
-    if !established {
-        let _ = stack.tcp_release(endpoint);
-        tcp_progress(stack);
-        return None;
-    }
-    let mut wire = [0u8; 512];
-    wire[..2].copy_from_slice(&(query_len as u16).to_be_bytes());
-    wire[2..2 + query_len].copy_from_slice(&query[..query_len]);
-    let mut sent = false;
-    for _ in 0..10_000 {
-        if stack.tcp_send(endpoint, &wire[..2 + query_len]) {
-            sent = true;
-            break;
-        }
-        tcp_progress(stack);
-    }
-    if !sent {
-        let _ = stack.tcp_release(endpoint);
-        tcp_progress(stack);
-        return None;
-    }
-    let mut received = [0u8; 1300];
-    let mut have = 0usize;
-    let mut details = None;
-    for _ in 0..200_000 {
-        tcp_progress(stack);
-        let count = stack.tcp_read(endpoint, &mut received[have..]);
-        have += count;
-        if have >= 2 {
-            let body = u16::from_be_bytes([received[0], received[1]]) as usize;
-            let want = 2 + body;
-            if want <= received.len() && have >= want {
-                details = orbita_net::dns::parse_outcome_details(
-                    id,
-                    &received[2..want],
-                    qtype,
-                    out,
-                );
-                break;
-            }
-            if want > received.len() {
-                break;
-            }
-        }
-        if matches!(stack.tcp_eof(endpoint), Some(true)) && count == 0 {
-            break;
-        }
-        if stack.tcp_reset(endpoint) || stack.tcp_timed_out(endpoint) {
-            break;
-        }
-    }
-    let _ = stack.tcp_release(endpoint);
-    tcp_progress(stack);
-    details
-}
+    use orbita_net::tcp_state::TcpState;
 
-/// One DNS-over-TCP exchange after a truncated IPv6 UDP reply.
-fn dns6_tcp_query(
-    stack: &mut orbita_net::NetworkStack,
-    local: core::net::Ipv6Addr,
-    server: core::net::Ipv6Addr,
-    server_port: u16,
-    id: u16,
-    name: &str,
-    qtype: u16,
-    out: &mut [u8],
-) -> Option<orbita_net::dns::ResponseDetails> {
+    let timer = orbita_net::resolver::QueryTimer::new(monotonic_ms());
     let options = [(orbita_net::dns::EDNS_OPTION_COOKIE, &DNS_COOKIE[..])];
-    let mut query = [0u8; 512];
-    let query_len =
-        orbita_net::dns::build_query_type_edns(id, name, qtype, true, &options, &mut query)?;
-    if query_len + 2 > 512 {
-        return None;
-    }
-    let endpoint = stack.tcp6_connect(local, server, server_port)?;
-    let mut established = false;
-    for _ in 0..100_000 {
+    let mut wire = [0u8; 514];
+    let query_len = orbita_net::dns::build_query_type_edns(
+        id, name, qtype, true, &options, &mut wire[2..],
+    )?;
+    wire[..2].copy_from_slice(&(query_len as u16).to_be_bytes());
+    loop {
         tcp_progress(stack);
+        if timer.expired(monotonic_ms()) {
+            return None;
+        }
         match stack.tcp_state(endpoint) {
-            orbita_net::tcp_state::TcpState::Established
-            | orbita_net::tcp_state::TcpState::CloseWait => {
-                established = true;
-                break;
+            TcpState::Established | TcpState::CloseWait => {
+                if stack.tcp_send(endpoint, &wire[..2 + query_len]) {
+                    break;
+                }
             }
-            orbita_net::tcp_state::TcpState::Closed => break,
+            TcpState::Closed => return None,
             _ => {}
         }
     }
-    if !established {
-        let _ = stack.tcp_release(endpoint);
-        tcp_progress(stack);
-        return None;
-    }
-    let mut wire = [0u8; 512];
-    wire[..2].copy_from_slice(&(query_len as u16).to_be_bytes());
-    wire[2..2 + query_len].copy_from_slice(&query[..query_len]);
-    let mut sent = false;
-    for _ in 0..10_000 {
-        if stack.tcp_send(endpoint, &wire[..2 + query_len]) {
-            sent = true;
-            break;
-        }
-        tcp_progress(stack);
-    }
-    if !sent {
-        let _ = stack.tcp_release(endpoint);
-        tcp_progress(stack);
-        return None;
-    }
-    let mut received = [0u8; 1300];
+
+    // A response triggering TCP fallback may exceed the UDP payload limit.
+    // Grow only after reading its two-byte size, bounded by the wire format.
+    let mut received = alloc::vec![0u8; 2];
     let mut have = 0usize;
-    let mut details = None;
-    for _ in 0..200_000 {
+    while !timer.expired(monotonic_ms()) {
         tcp_progress(stack);
         let count = stack.tcp_read(endpoint, &mut received[have..]);
         have += count;
-        if have >= 2 {
+        if have == received.len() {
+            if have > 2 {
+                return orbita_net::dns::parse_outcome_details(id, &received[2..], qtype, out);
+            }
             let body = u16::from_be_bytes([received[0], received[1]]) as usize;
-            let want = 2 + body;
-            if want <= received.len() && have >= want {
-                details = orbita_net::dns::parse_outcome_details(
-                    id,
-                    &received[2..want],
-                    qtype,
-                    out,
-                );
-                break;
+            if body < 12 {
+                return None;
             }
-            if want > received.len() {
-                break;
-            }
+            received.try_reserve_exact(body).ok()?;
+            received.resize(2 + body, 0);
         }
-        if matches!(stack.tcp_eof(endpoint), Some(true)) && count == 0 {
-            break;
-        }
-        if stack.tcp_reset(endpoint) || stack.tcp_timed_out(endpoint) {
+        if (count == 0 && stack.tcp_eof(endpoint) == Some(true))
+            || stack.tcp_reset(endpoint)
+            || stack.tcp_timed_out(endpoint)
+        {
             break;
         }
     }
-    let _ = stack.tcp_release(endpoint);
-    tcp_progress(stack);
-    details
+    None
 }
 
 /// Runs one query against a single configured name server (IPv4 or IPv6)
@@ -1247,97 +1200,69 @@ fn dns_query_one(
     out: &mut [u8],
 ) -> Option<orbita_net::dns::ResponseDetails> {
     use orbita_net::dns::QueryOutcome;
-    use orbita_net::resolver::NameServer;
+    use orbita_net::resolver::{NameServer, QueryTimer};
+
+    let local6 = match server {
+        NameServer::V4(..) => None,
+        NameServer::V6(ip, _) if ip.is_loopback() => Some(core::net::Ipv6Addr::LOCALHOST),
+        NameServer::V6(ip, _) if ipv6_link_local(&ip) => Some(interface_link?),
+        NameServer::V6(..) => Some(interface_global6?),
+    };
+    let endpoint = (53100..53200u16).find_map(|port| match local6 {
+        Some(local) => stack.udp6_bind(local, port),
+        None => stack.udp_bind(interface_addr, port),
+    })?;
     let options = [(orbita_net::dns::EDNS_OPTION_COOKIE, &DNS_COOKIE[..])];
-    match server {
-        NameServer::V4(server, server_port) => {
-            let mut endpoint = None;
-            for port in 53100..53200u16 {
-                if let Some(id) = stack.udp_bind(interface_addr, port) {
-                    endpoint = Some(id);
-                    break;
-                }
-            }
-            let endpoint = endpoint?;
-            if !stack.dns_send_type_edns(
-                endpoint, server, server_port, id, name, qtype, true, &options,
-            ) {
-                stack.udp_close(endpoint);
-                return None;
-            }
-            let mut response = [0u8; 1232];
-            let mut details = None;
-            for _ in 0..200_000 {
-                tcp_progress(stack);
-                while let Some((length, _, _)) = stack.udp_recv(endpoint, &mut response[..]) {
-                    if let Some(parsed) = orbita_net::dns::parse_outcome_details(
-                        id,
-                        &response[..length],
-                        qtype,
-                        out,
-                    ) {
-                        details = Some(parsed);
-                        break;
-                    }
-                }
-                if details.is_some() {
-                    break;
-                }
-            }
-            stack.udp_close(endpoint);
-            if matches!(details.as_ref().map(|d| d.outcome), Some(QueryOutcome::Truncated)) {
-                details = dns_tcp_query(stack, server, server_port, id, name, qtype, out);
-            }
-            details
-        }
-        NameServer::V6(server, server_port) => {
-            let local = if server.is_loopback() {
-                core::net::Ipv6Addr::LOCALHOST
-            } else if ipv6_link_local(&server) {
-                interface_link?
-            } else {
-                interface_global6?
+    let send = |stack: &mut orbita_net::NetworkStack| match server {
+        NameServer::V4(ip, port) => stack.dns_send_type_edns(
+            endpoint, ip, port, id, name, qtype, true, &options,
+        ),
+        NameServer::V6(ip, port) => stack.dns6_send_type_edns(
+            endpoint, ip, port, id, name, qtype, true, &options,
+        ),
+    };
+    let mut response = [0u8; 1232];
+    let mut details = None;
+    let mut timer = QueryTimer::new(monotonic_ms());
+    if send(stack) {
+        loop {
+            tcp_progress(stack);
+            let packet = match server {
+                NameServer::V4(..) => stack.udp_recv(endpoint, &mut response)
+                    .map(|(len, ip, port)| (len, NameServer::V4(ip, port))),
+                NameServer::V6(..) => stack.udp6_recv(endpoint, &mut response)
+                    .map(|(len, ip, port)| (len, NameServer::V6(ip, port))),
             };
-            let mut endpoint = None;
-            for port in 53100..53200u16 {
-                if let Some(id) = stack.udp6_bind(local, port) {
-                    endpoint = Some(id);
-                    break;
-                }
+            if let Some((length, from)) = packet
+                && from == server
+                && let Some(parsed) = orbita_net::dns::parse_outcome_details(
+                    id, &response[..length], qtype, out,
+                )
+            {
+                details = Some(parsed);
+                break;
             }
-            let endpoint = endpoint?;
-            if !stack.dns6_send_type_edns(
-                endpoint, server, server_port, id, name, qtype, true, &options,
-            ) {
-                stack.udp6_close(endpoint);
-                return None;
+            let now = monotonic_ms();
+            if timer.expired(now) || (timer.take_retry(now) && !send(stack)) {
+                break;
             }
-            let mut response = [0u8; 1232];
-            let mut details = None;
-            for _ in 0..200_000 {
-                tcp_progress(stack);
-                while let Some((length, _, _)) = stack.udp6_recv(endpoint, &mut response[..]) {
-                    if let Some(parsed) = orbita_net::dns::parse_outcome_details(
-                        id,
-                        &response[..length],
-                        qtype,
-                        out,
-                    ) {
-                        details = Some(parsed);
-                        break;
-                    }
-                }
-                if details.is_some() {
-                    break;
-                }
-            }
-            stack.udp6_close(endpoint);
-            if matches!(details.as_ref().map(|d| d.outcome), Some(QueryOutcome::Truncated)) {
-                details = dns6_tcp_query(stack, local, server, server_port, id, name, qtype, out);
-            }
-            details
+            core::hint::spin_loop();
         }
     }
+    match server {
+        NameServer::V4(..) => { stack.udp_close(endpoint); }
+        NameServer::V6(..) => { stack.udp6_close(endpoint); }
+    }
+    if matches!(details.as_ref().map(|d| d.outcome), Some(QueryOutcome::Truncated)) {
+        let stream = match server {
+            NameServer::V4(ip, port) => stack.tcp_connect_ttl(ip, port, 64)?,
+            NameServer::V6(ip, port) => stack.tcp6_connect(local6?, ip, port)?,
+        };
+        details = dns_tcp_query(stack, stream, id, name, qtype, out);
+        let _ = stack.tcp_release(stream);
+        tcp_progress(stack);
+    }
+    details
 }
 
 /// Sends one DNS query of `qtype` and copies encoded records into `out`.
@@ -1349,6 +1274,7 @@ fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<orbita_ne
         return Some(cached);
     }
     let stack = net_stack()?;
+    first_name_lookup(stack);
     let (interface_addr, interface_link, interface_global6, config) = {
         let interface = stack
             .interfaces
@@ -1409,6 +1335,7 @@ fn dns_query_records(name: &str, qtype: u16, out: &mut [u8]) -> Option<orbita_ne
 fn resolve_host_records(name: &str, out: &mut [u8]) -> Option<usize> {
     use orbita_net::dns::QueryOutcome;
     let stack = net_stack()?;
+    first_name_lookup(stack);
     let (interface_addr, interface_link, interface_global6, config) = {
         let interface = stack
             .interfaces
@@ -1741,9 +1668,13 @@ fn clone_translate(frames: &CloneFrames, pml4: u64, virt: u64) -> Option<u64> {
 }
 
 /// The kernel syscall dispatcher (registered into the arch gate).
-pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
+pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     use orbita_abi::nr as op;
     use orbita_abi::SyscallReq;
+
+    if context::stop(orbita_abi::context::SYSCALL) {
+        return 0;
+    }
 
     // The self-test pair keeps working with the kernel dispatcher
     // installed (portion 6 protocol).
@@ -1754,8 +1685,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         }
         orbita_arch_x86_64::syscall::SYSCALL_DONE => {
             orbita_platform::log_line("ring3: done syscall — resuming kernel context");
-            orbita_arch_x86_64::syscall::finish_ring3(0);
-            return 0;
+            let status = orbita_arch_x86_64::syscall::roundtrip_status(a1, a2, a3);
+            orbita_arch_x86_64::syscall::finish_ring3(status);
+            return status;
         }
         _ => {}
     }
@@ -1798,13 +1730,47 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
     // syscall. All request fields accept every bit pattern. Take a local
     // snapshot without requiring alignment or borrowing caller output buffers.
     let req = unsafe { ptr::read_unaligned(a1 as *const SyscallReq) };
+    // HTTP slots belong to the kernel. Reject private and not-yet-allocated
+    // ids before a syscall can pump the network and allocate a new child.
+    let tcp_handle = matches!(nr, op::SOCKET_SHUTDOWN | op::SOCKET_TCP_CONTROL
+        | op::SOCKET_TCP_KEEPALIVE | op::SOCKET_TCP_SNDBUF | op::SOCKET_TCP_INLINE
+        | op::SOCKET_READ | op::SOCKET_SEND | op::SOCKET_RECV | op::SOCKET_CLOSE
+        | op::SOCKET_STATE | op::SOCKET_TCP_POLL | op::SOCKET_ACCEPT | op::SOCKET_PEER
+        | op::SOCKET_LOCAL | op::SOCKET_SET_TTL | op::SOCKET_GET_TTL | op::SOCKET_PEEK);
+    let udp_handle = matches!(nr, op::SOCKET_UDP_POLL | op::SOCKET_UDP_CONNECT
+        | op::SOCKET_UDP_SEND | op::SOCKET_UDP_RECV | op::SOCKET_UDP_PEEK
+        | op::SOCKET_UDP_CLOSE | op::SOCKET_UDP_SET_TTL | op::SOCKET_UDP_GET_TTL
+        | op::SOCKET_JOIN_MULTICAST | op::SOCKET_LEAVE_MULTICAST
+        | op::SOCKET_SET_MULTICAST_LOOP | op::SOCKET_GET_MULTICAST_LOOP);
+    let id = req.a1 as usize;
+    if (tcp_handle || udp_handle) && net_stack().is_some_and(|stack| {
+        (tcp_handle && (id >= stack.tcp.len() || stack.http_owns_tcp(id))) ||
+        (udp_handle && stack.http_owns_udp(id))
+    }) {
+        return match nr {
+            op::SOCKET_CLOSE | op::SOCKET_STATE | op::SOCKET_GET_TTL | op::SOCKET_UDP_GET_TTL => 0,
+            _ => (-(AbiStatus::BadDescriptor as i64)) as u64,
+        };
+    }
     match nr {
-        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE => {
+        op::VIEW_SHOW | op::VIEW_EVENT | op::VIEW_TEXT | op::VIEW_WAIT | op::VIEW_PREFERENCE | op::VIEW_PATCH
+        | op::VIEW_OPEN | op::VIEW_COPY | op::VIEW_FRAME | op::MEDIA_AUDIO | op::MEDIA_SILENCE
+        | op::BROWSER_AUDIO_PENDING
+        | op::WORKSPACE_SHOW | op::WORKSPACE_RECV | op::WORKSPACE_SEND => {
             background::view_request(nr, req)
+        }
+        op::CONTEXT_RUN => context::run(req),
+        op::USER_PAGES if RING3_EXEC.load(Ordering::Relaxed) => {
+            u64::from(crate::scheduler::user_pages(req).is_some())
+        }
+        op::HEAP_GROW => {
+            if RING3_EXEC.load(Ordering::Relaxed) && req.a2 | req.a3 | req.a4 == 0 {
+                crate::scheduler::grow_heap(req.a1).unwrap_or(0)
+            } else { 0 }
         }
         op::THREAD_QUANTUM if RING3_EXEC.load(Ordering::Relaxed) => {
             if orbita_arch_x86_64::user_timer::register(
-                APP_LOAD_BASE..orbita_abi::STD_HEAP_BASE, req.a1, req.a2, req.a3,
+                APP_LOAD_BASE..orbita_abi::STD_IMAGE_LIMIT, req.a1, req.a2, req.a3,
             ) { 0 } else { AbiStatus::InvalidArgument as u64 }
         }
         op::THREAD_RESUME_PC if RING3_EXEC.load(Ordering::Relaxed) => {
@@ -2412,22 +2378,21 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         op::FS_SEEK_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_SEEK_V1,
         op::FS_SIGNED_CAPS => op::FS_SIGNED_V1,
         op::FS_FD_CAPS if RING3_EXEC.load(Ordering::Relaxed) => op::FS_FD_V1,
-        op::FS_FD_WRITE_CAPS if !cfg!(feature = "live-usb")
-            && RING3_EXEC.load(Ordering::Relaxed)
+        // All descriptor writes below terminate in the caller's MemoryVolume.
+        // Live persists user files separately via the verified USB session.
+        op::FS_FD_WRITE_CAPS if RING3_EXEC.load(Ordering::Relaxed)
             && !ABI_FS.load(Ordering::Relaxed).is_null()
             && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
         {
             op::FS_FD_WRITE_V1
         }
-        op::FS_FD_APPEND_CAPS if !cfg!(feature = "live-usb")
-            && RING3_EXEC.load(Ordering::Relaxed)
+        op::FS_FD_APPEND_CAPS if RING3_EXEC.load(Ordering::Relaxed)
             && !ABI_FS.load(Ordering::Relaxed).is_null()
             && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
         {
             op::FS_FD_APPEND_V1
         }
-        op::FS_FD_APPEND_CREATE_CAPS if !cfg!(feature = "live-usb")
-            && RING3_EXEC.load(Ordering::Relaxed)
+        op::FS_FD_APPEND_CREATE_CAPS if RING3_EXEC.load(Ordering::Relaxed)
             && !ABI_FS.load(Ordering::Relaxed).is_null()
             && req.a1 == 0 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 =>
         {
@@ -2435,7 +2400,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
         }
         op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE |
         op::FS_FD_WRITE | op::FS_FD_WRITE_POSITION => {
-            if cfg!(feature = "live-usb") || !RING3_EXEC.load(Ordering::Relaxed) {
+            if !RING3_EXEC.load(Ordering::Relaxed) {
                 return count_error(AbiStatus::Unsupported);
             }
             if req.a4 != 0 {
@@ -2450,7 +2415,8 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                     .unwrap_or_else(|error| count_error(read_descriptor_status(error)));
             }
             if matches!(nr, op::FS_FD_CREATE | op::FS_FD_APPEND | op::FS_FD_APPEND_CREATE) {
-                if req.a3 != 0 || !(1..=4096).contains(&req.a2) {
+                let exclusive = nr == op::FS_FD_CREATE && req.a3 == 1;
+                if (req.a3 != 0 && !exclusive) || !(1..=4096).contains(&req.a2) {
                     return count_error(AbiStatus::InvalidArgument);
                 }
                 // SAFETY: the stopped guest's entire path is checked by user_text.
@@ -2468,6 +2434,11 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 }
                 let mut table = READ_DESCRIPTORS.lock();
                 let result = match nr {
+                    op::FS_FD_CREATE if exclusive => match table.create_new(volume, path) {
+                        Err(ReadDescriptorError::Filesystem(FsError::AlreadyExists)) =>
+                            return count_error(AbiStatus::AlreadyExists),
+                        result => result,
+                    },
                     op::FS_FD_CREATE => table.create(volume, path),
                     op::FS_FD_APPEND => table.open_append(volume, path),
                     _ => table.open_append_or_create(volume, path),
@@ -2706,6 +2677,36 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             status_of(fs.remove_path(path)) as i64 as u64
         }
         op::TIME_MS => abi_time_ms(),
+        op::RANDOM_FILL => {
+            let Some(len) = op::random_fill_len(req.a2, req.a3, req.a4) else {
+                return AbiStatus::InvalidArgument as u64;
+            };
+            if !user_range_ok(req.a1, len as u64) {
+                return AbiStatus::InvalidArgument as u64;
+            }
+            #[cfg(target_os = "uefi")]
+            {
+                use zeroize::Zeroize;
+                // Never borrow uninitialized user memory as bytes. Commit a
+                // complete chunk only after the kernel generator succeeds.
+                let mut scratch = [0u8; op::RANDOM_MAX];
+                let bytes = &mut scratch[..len];
+                let result = if getrandom::getrandom(bytes).is_ok() {
+                    // SAFETY: validated output is mapped for this synchronous
+                    // call and disjoint from the private kernel stack.
+                    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a1 as *mut u8, len) };
+                    op::RANDOM_FILL_V1
+                } else {
+                    AbiStatus::IoError as u64
+                };
+                bytes.zeroize();
+                result
+            }
+            #[cfg(not(target_os = "uefi"))]
+            {
+                AbiStatus::Unsupported as u64
+            }
+        }
         op::TIME_UNIX => {
             if req.a1 == op::TIME_UNIX_V1 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 {
                 return op::TIME_UNIX_V1;
@@ -2720,7 +2721,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 None => (-(AbiStatus::IoError as i64)) as u64,
             }
         }
-        op::OS_INFO => fill_text_buf(&OS_INFO.lock().clone(), &req),
+        op::OS_INFO => fill_text_buf(&os_info_snapshot(), &req),
         op::NET_INTERFACES => fill_text_buf(&NET_INFO.lock().clone(), &req),
         op::SOCKET_CONNECT => {
             let Some(stack) = net_stack() else {
@@ -2973,7 +2974,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
             let Some(stack) = net_stack() else { return count_error(AbiStatus::Unsupported) };
             let id = req.a1 as usize;
             let cap = match req.a4 {
-                0 | 1 => req.a3.min(512),
+                0 | 1 => req.a3.min(16 * 1024),
                 2 | 5 => req.a3,
                 3 | 4 => req.a3.min(1),
                 _ => return count_error(AbiStatus::InvalidArgument),
@@ -4301,7 +4302,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, _a2: u64, _a3: u64) -> u64 {
                 privileged,
             );
             // Validate before dropping old mappings, then load into zero-backed APP.
-            let entry = match load_elf_image(executable.payload(), true) {
+            let entry = match load_elf_image(executable.payload(), true, false) {
                 Ok(entry) => entry,
                 Err(LoadError::UnsupportedExec) => return count_error(AbiStatus::Unsupported),
                 Err(_) => return count_error(AbiStatus::IoError),
@@ -4349,4 +4350,5 @@ pub(crate) fn _unused_duration_helper(d: Duration) -> String {
 
 
 mod background;
-pub(crate) use background::{start_background, poll_background, job_status, sync_window};
+pub(crate) mod context;
+pub(crate) use background::{account_switch_allowed, clear_job_result, start_background, poll_background, job_status, sync_windows, mount_workspace, warm_launch};

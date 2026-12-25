@@ -29,6 +29,11 @@ done
   "$out"/assert-platform.o -o "$out/check"
 "$out/check"
 
+"$cxx" "${flags[@]}" -fvisibility=hidden -std=c++17 -O2 -ffreestanding -Wall -Wextra -Werror \
+  -I "$root/sdk/cxx/include" -I "$root/sdk/c/include" \
+  "$root/tests/ports/cxx-random-host.cc" -o "$out/random"
+"$out/random"
+
 # The C++ wrappers around the C headers must compile and expose std:: names.
 "$cxx" "${flags[@]}" -fvisibility=hidden -std=c++17 -O2 -ffreestanding -Wall -Wextra -Werror \
   -I "$root/sdk/cxx/include" -I "$root/sdk/c/include" \

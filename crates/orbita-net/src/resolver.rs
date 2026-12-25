@@ -9,12 +9,114 @@ use alloc::vec::Vec;
 use core::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::Ipv4Address;
+pub use orbita_web::network::NO_ADAPTER;
 
 /// One configured recursive name server in query order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameServer {
     V4(Ipv4Address, u16),
     V6(Ipv6Addr, u16),
+}
+
+/// Small, immutable set of name servers selected for one HTTP ticket.
+/// A nonempty profile is exclusive. Automatic lookup uses the current
+/// DHCP or router advertisement when no manual server is configured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FetchDns {
+    servers: [Option<NameServer>; Self::MAX_SERVERS],
+    learned: bool,
+}
+
+impl FetchDns {
+    pub(crate) const MAX_SERVERS: usize = 3;
+
+    /// Maximum /etc/resolv.conf size read synchronously by the browser.
+    pub const MAX_FILE_BYTES: usize = 4096;
+
+    /// Read up to three distinct IPv4 or IPv6 name servers in file order.
+    /// Hostnames entered as browser URLs never gain a search-domain suffix.
+    /// This runs on the UI path, without allocating a new ResolverConfig.
+    pub fn from_resolv_conf(bytes: &[u8]) -> Self {
+        if bytes.len() > Self::MAX_FILE_BYTES {
+            return Self::default();
+        }
+        let Ok(text) = core::str::from_utf8(bytes) else {
+            return Self::default();
+        };
+        Self::collect(text.lines().filter_map(|line| {
+            let mut fields = line.split(['#', ';']).next()?.split_whitespace();
+            if fields.next()? != "nameserver" {
+                return None;
+            }
+            parse_nameserver(fields.next()?)
+        }), false)
+    }
+
+    /// Distinguish DHCP/RA from an explicit configuration even if the
+    /// same recursive resolver happens to serve both profiles.
+    pub(crate) fn learned(servers: impl Iterator<Item = NameServer>) -> Self {
+        Self::collect(servers, true)
+    }
+
+    fn collect(servers: impl Iterator<Item = NameServer>, learned: bool) -> Self {
+        let mut profile = Self::default();
+        let mut used = 0;
+        for endpoint in servers {
+            if !profile.servers.contains(&Some(endpoint)) {
+                profile.servers[used] = Some(endpoint);
+                profile.learned = learned;
+                used += 1;
+                if used == Self::MAX_SERVERS {
+                    break;
+                }
+            }
+        }
+        profile
+    }
+
+    /// Configured servers, in the order attempted. An empty iterator
+    /// selects the active network's automatic DNS settings.
+    pub fn servers(&self) -> impl Iterator<Item = NameServer> + '_ {
+        self.servers.iter().copied().flatten()
+    }
+}
+
+impl From<Option<(Ipv4Address, u16)>> for FetchDns {
+    fn from(endpoint: Option<(Ipv4Address, u16)>) -> Self {
+        let mut profile = Self::default();
+        profile.servers[0] = endpoint.map(|(address, port)| NameServer::V4(address, port));
+        profile
+    }
+}
+
+/// Time budget for one DNS server and transport. A stream shares this budget
+/// across its handshake, write and read. UDP can resend once after one second.
+/// The caller supplies milliseconds from the same monotonic clock on each poll.
+#[derive(Debug)]
+pub struct QueryTimer {
+    started_ms: u64,
+    resent: bool,
+}
+
+impl QueryTimer {
+    /// Start the timer when the first request is issued.
+    pub fn new(now_ms: u64) -> Self {
+        Self { started_ms: now_ms, resent: false }
+    }
+
+    /// Check the total wait budget even if sending or reading made no progress.
+    pub fn expired(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.started_ms) >= 2_500
+    }
+
+    /// Claim the single UDP retry only while a response is still pending.
+    pub fn take_retry(&mut self, now_ms: u64) -> bool {
+        if self.resent || self.expired(now_ms) || now_ms.saturating_sub(self.started_ms) < 1_000 {
+            return false;
+        }
+        self.resent = true;
+        true
+    }
 }
 
 /// Parsed `/etc/resolv.conf` subset used by the kernel resolver.
@@ -180,6 +282,31 @@ pub fn search_candidates(name: &str, search: &[String], ndots: usize) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_waits_for_cold_answers_independent_of_cpu_speed() {
+        let mut timer = QueryTimer::new(2000);
+        // WHPX used to abandon a lookup after 200,000 polls in 38 ms.
+        for _ in 0..300_000 {
+            assert!(!timer.expired(2038));
+            assert!(!timer.take_retry(2038));
+        }
+        assert!(!timer.expired(2347));
+        assert!(!timer.take_retry(2999));
+        assert!(timer.take_retry(3000));
+        assert!(!timer.take_retry(4499));
+        assert!(!timer.expired(4499));
+        assert!(timer.expired(4500));
+    }
+
+    #[test]
+    fn dns_never_resends_after_deadline_or_on_backwards_clock_sample() {
+        let mut timer = QueryTimer::new(500);
+        assert!(!timer.take_retry(499));
+        assert!(!timer.expired(499));
+        assert!(!timer.take_retry(3500));
+        assert!(timer.expired(3500));
+    }
 
     #[test]
     fn parses_nameservers_ports_and_comments() {

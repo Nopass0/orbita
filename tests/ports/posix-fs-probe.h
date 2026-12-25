@@ -219,6 +219,36 @@ static int posix_fs_probe(void) {
     if (fstatat(AT_FDCWD, target, &info, 0) != 0 || !S_ISREG(info.st_mode)) return 17;
     errno = 0;
     if (fstatat(4, target, &info, 0) != -1 || errno != EBADF) return 18;
+    const int64_t empty_token = orb_fd_open_read(target, sizeof target - 1);
+    if (empty_token <= 0) return 17;
+    errno = 0;
+    if (fstatat(AT_FDCWD, "", &info, 0) != -1 || errno != ENOENT) return 18;
+    if (fstatat((int)empty_token, "", &info, AT_EMPTY_PATH) != 0
+        || !S_ISREG(info.st_mode)) return 18;
+    errno = 0;
+    if (fstatat((int)empty_token, NULL, &info, AT_EMPTY_PATH) != -1
+        || errno != EINVAL) return 18;
+    errno = 0;
+    if (fstatat(0, "", &info, AT_EMPTY_PATH) != -1 || errno != EBADF)
+        return 18;
+    errno = 0;
+    if (fstatat(AT_FDCWD, target, &info, 0x8000) != -1 || errno != EINVAL)
+        return 18;
+    if (fchmodat((int)empty_token, "", 0600, AT_EMPTY_PATH) != 0) return 18;
+    errno = 0;
+    if (fchmodat((int)empty_token, "", 0600, 0) != -1 || errno != ENOENT)
+        return 18;
+    errno = 0;
+    if (fchmodat(0, "", 0600, AT_EMPTY_PATH) != -1 || errno != EBADF)
+        return 18;
+    errno = 0;
+    if (fchmodat(AT_FDCWD, target, 0600, 0x8000) != -1 || errno != EINVAL)
+        return 18;
+    if (fchmodat(AT_FDCWD, target, 0600, 0) != 0) return 18;
+    errno = 0;
+    if (fchmodat(AT_FDCWD, target, 0600, AT_SYMLINK_NOFOLLOW) != -1
+        || errno != ENOTSUP) return 18;
+    if (close((int)empty_token) != 0) return 18;
     if (fstatat(AT_FDCWD, target, &info, AT_SYMLINK_NOFOLLOW) != 0
         || !S_ISREG(info.st_mode)) return 19;
     if (lstat(symlink_path, &info) != 0 || !S_ISLNK(info.st_mode)) return 19;
@@ -927,6 +957,29 @@ static int posix_fs_probe(void) {
     if (descriptor <= 0) return 132;
     close(descriptor);
 
+    /* access uses real ids; AT_EACCESS uses effective ids. */
+    if (access("/home/perm-root", R_OK) != 0) return 225;
+    if (faccessat(AT_FDCWD, "/home/perm-root", R_OK, 0) != 0) return 225;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/perm-root", R_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 225;
+    if (faccessat(AT_FDCWD, "/home/perm-own", R_OK, AT_EACCESS) != 0)
+        return 225;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/perm-own", W_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 225;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/perm-own", X_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 225;
+    if (faccessat(AT_FDCWD, "/home/perm-group", R_OK, AT_EACCESS) != 0)
+        return 225;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/perm-group", W_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 225;
+    if (access("/home/perm-group", R_OK) != 0) return 225;
+    errno = 0;
+    if (access("", F_OK) != -1 || errno != ENOENT) return 225;
+
     if (seteuid(0) != 0 || setegid(0) != 0) return 109;
     if (geteuid() != 0 || getegid() != 0) return 109;
     unlink("/home/perm-own");
@@ -988,6 +1041,15 @@ static int posix_fs_probe(void) {
     errno = 0;
     if (open("/home/acl-file", O_WRONLY) != -1 || errno != EACCES)
         return 137;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/acl-file", W_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 137;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/home/acl-file", X_OK, AT_EACCESS) != -1
+        || errno != EACCES) return 137;
+    if (faccessat(AT_FDCWD, "/home/acl-file", R_OK, AT_EACCESS) != 0)
+        return 137;
+    if (access("/home/acl-file", R_OK) != 0) return 137;
     if (seteuid(0) != 0 || setegid(0) != 0) return 138;
     acl_t empty = acl_init(3);
     if (empty == NULL) return 139;

@@ -17,6 +17,56 @@ use orbita_mm::paging::{
 use orbita_mm::{BootstrapFrameAllocator, MemoryRegion, MemoryRegionKind};
 
 use crate::config;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+// Only follow the identity page tables built by this kernel. Firmware
+// mappings and process address spaces do not meet the same contract.
+static BOOT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn mapped_device_pages(start: u64, len: u64) -> bool {
+    let root = BOOT_ROOT.load(Ordering::Acquire);
+    if root == 0
+        || root != orbita_arch_x86_64::cpu::read_cr3()
+        || start < 0x1_0000_0000
+        || start % 4096 != 0
+        || len == 0
+        || len > orbita_hw::virtio_gpu::venus::MAX_SHARED_BYTES
+        || len % 4096 != 0
+        || !start.checked_add(len).is_some_and(|end| end <= 1 << 47)
+    {
+        return false;
+    }
+    struct Active;
+    impl FrameMemory for Active {
+        fn alloc_frame(&mut self) -> Option<u64> {
+            None
+        }
+        fn frame_mut(&mut self, _: u64) -> Option<&mut [u64; ENTRIES]> {
+            None
+        }
+        fn frame(&self, at: u64) -> Option<&[u64; ENTRIES]> {
+            if at == 0 || at % 4096 != 0 {
+                return None;
+            }
+            // SAFETY: the root and its child pages are owned and identity
+            // mapped by build_full_address_space, with no concurrent edits.
+            Some(unsafe { &*(at as *const [u64; ENTRIES]) })
+        }
+    }
+    let mapper = PageTableMapper::new(root);
+    (start..start + len).step_by(4096).all(|address| {
+        mapper
+            .translate(&Active, Virt(address))
+            .is_some_and(|(Phys(base), flags)| {
+                let size = if flags & orbita_mm::paging::HUGE != 0 {
+                    PAGE_SIZE_2M
+                } else {
+                    4096
+                };
+                flags & (WRITABLE | USER) == WRITABLE && base == address & !(size - 1)
+            })
+    })
+}
 
 /// `FrameMemory` over the bootstrap frame allocator.
 ///
@@ -267,6 +317,7 @@ pub(crate) fn maybe_switch_cr3(
             // tables covered for the running kernel.
             unsafe { switch_cr3(report.pml4_phys) };
             let cr3_after = orbita_arch_x86_64::cpu::read_cr3();
+            BOOT_ROOT.store(report.pml4_phys,Ordering::Release);
             orbita_platform::log_line_fmt(format_args!(
                 "paging: cr3 switched to 0x{:x} huge_pages={} span={} cr4=0x{:x} cr3_now=0x{:x}",
                 report.pml4_phys,
@@ -308,18 +359,24 @@ pub(crate) fn maybe_switch_cr3(
 // which resumes the kernel context that entered the test.
 // ---------------------------------------------------------------------------
 
-/// Ring-3 stub machine code written to the app load base (25 bytes):
+/// Ring-3 stub machine code written to the app load base (32 bytes):
 /// ```text
 /// mov rax, SYSCALL_ECHO   ; 48 C7 C0 00 10 00 00
 /// mov rdi, 0x5A3CC35A     ; 48 C7 C7 5A C3 3C 5A   (SysV arg1 = magic)
 /// syscall                 ; 0F 05
+/// mov rdx, rax            ; 48 89 C2   (echo result)
+/// mov edi, ss             ; 8C D7      (saved user stack selector)
+/// mov esi, cs             ; 8C CE      (saved user code selector)
 /// mov rax, SYSCALL_DONE   ; 48 C7 C0 01 10 00 00
 /// syscall                 ; 0F 05   (kernel resumes; never returns here)
 /// ```
-const RING3_STUB: [u8; 25] = [
+const RING3_STUB: [u8; 32] = [
     0x48, 0xC7, 0xC0, 0x00, 0x10, 0x00, 0x00, // mov rax, 0x1000 (ECHO)
     0x48, 0xC7, 0xC7, 0x5A, 0xC3, 0x3C, 0x5A, // mov rdi, magic
     0x0F, 0x05, // syscall
+    0x48, 0x89, 0xC2, // mov rdx, rax
+    0x8C, 0xD7, // mov edi, ss
+    0x8C, 0xCE, // mov esi, cs
     0x48, 0xC7, 0xC0, 0x01, 0x10, 0x00, 0x00, // mov rax, 0x1001 (DONE)
     0x0F, 0x05, // syscall
 ];
@@ -502,7 +559,7 @@ pub(crate) fn maybe_ring3_selftest(
         orbita_arch_x86_64::cpu::enable_interrupts();
         let count = orbita_arch_x86_64::syscall::syscall_count();
         orbita_platform::log_line_fmt(format_args!(
-            "ring3: roundtrip ok={} syscalls={}",
+            "ring3: roundtrip ok={} syscalls={} status={ok}",
             ok == 0,
             count
         ));

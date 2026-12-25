@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../rand-probe.h"
+#include "../entropy-probe.h"
 #include "../time-probe.h"
 #include "../time-monotonic-probe.h"
 #include "../int-arithmetic-probe.h"
@@ -179,6 +180,12 @@ int orb_app_main(void) {
     if (!rand_probe() || errno != EDOM ||
         orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
 
+    static const char entropy_ready[] = "c-sdk entropy: guarded getrandom and getentropy passed";
+    static const char entropy_missing[] = "c-sdk entropy: kernel source unavailable";
+    const int entropy = entropy_probe();
+    if (entropy < 0 || (entropy ? orb_stdout_ascii(entropy_ready, sizeof entropy_ready - 1)
+                               : orb_stdout_ascii(entropy_missing, sizeof entropy_missing - 1))) return 87;
+
     static const char delimiter_ok[] = "c-sdk string: bounded delimiter copy and untouched tail";
     errno = EDOM;
     if (!orb_memccpy_probe() || errno != EDOM ||
@@ -204,6 +211,9 @@ int orb_app_main(void) {
     static const char clock_resolution_ok[] = "c-sdk time: clock_getres verified";
     if (!clock_resolution_probe() ||
         orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
+    static const char timespec_resolution_ok[] = "c-sdk time: timespec_getres verified";
+    if (!wall_resolution_probe() ||
+        orb_stdout_ascii(timespec_resolution_ok, sizeof timespec_resolution_ok - 1) != 0) return 153;
     static const char unistd_sleep_ok[] = "c-sdk unistd: sleep confirmed by monotonic ticks";
     struct timespec sleep_before, sleep_after;
     errno = EDOM;

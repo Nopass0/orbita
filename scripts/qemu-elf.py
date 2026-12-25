@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Boot one trusted --elf-smoke fixture on new, disposable virtual disks."""
+import argparse
+import contextlib
+import re
+import socketserver
+import threading
+import json
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+import time
+
+helper = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
+graphics = runpy.run_path(str(Path(__file__).with_name("elf_graphics.py")))
+chromium = runpy.run_path(str(Path(__file__).with_name("elf_chromium.py")))
+SERVO_PAGES = ("servo-page", "servo-http")
+SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
+REQUIRED = {
+    "chromium-dom": ["<output>42</output>", '<body class="live">', 'class="moon"',
+                     "[app] elf: @chromium-dom exit=0"],
+    **{suite: ["[app] elf: chromium PNG ", f"[app] elf: @{suite} exit=0"]
+       for suite in ("chromium-frame", "chromium-http")},
+    **{suite: ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
+               "[app] elf: @servo-page exit=0"] for suite in SERVO_PAGES},
+    "servo-live": ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
+                   "[app] elf: WebDriver GET /status status=200",
+                   "[app] elf: WebDriver POST /session status=200",
+                   "[app] elf: Servo click updated title Orbita 42",
+                   "[app] elf: @servo-live exit=0"],
+    "servo-navigation": ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
+                         "[app] elf: WebDriver POST /session status=200",
+                         "[app] elf: Servo navigation 1 ready http://10.0.2.2:18165/servo.html",
+                         "[app] elf: Servo navigation 2 ready http://10.0.2.2:18165/next.html",
+                         "[app] elf: Servo navigation 3 ready http://10.0.2.2:18165/servo.html",
+                         "[app] elf: @servo-navigation exit=0"],
+    "servo-https": ["[app] elf: @profile exit=0", "[app] elf: WebDriver POST /session status=200",
+                    "[app] elf: Servo navigation 1 ready https://example.com/",
+                    "[app] elf: @servo-https exit=0"],
+    "probe": ["elf: probe only"],
+    "servo-media": ["[app] elf: @profile exit=0", "[app] elf: /servo/servoshell exit=0"],
+    "servo-webm": ["[app] elf: @profile exit=0", "[app] elf: WebDriver POST /session status=200",
+                   "[app] elf: Servo WebM two frames 160x90 ", "[app] elf: @servo-media exit=0"],
+    "base": ["[app] Orbita build shell ready", "[app] JS sum 5050", "[app] TCC guest result 42",
+             "[app] signal result 42", "[app] local IPC result 42", "[app] fd transfer verified",
+             "[app] elf: /tmp/a exit=0"],
+    "node": ["[app] V8 ", "[app] sync abc", "[app] promise 42", "[app] timer ok", "[app] async abc"],
+    "process": ["[app] fork exec wait pipe result 42", "[app] long argv verified",
+                "[app] shell child 42"],
+    "memory": ["[app] mprotect transitions 2500 elapsed_us ",
+               "[app] mprotect boundary and hole verified", "[app] shared mmap aliases and fork verified",
+               "[app] shared mmap writeback verified", "[app] elf: @offline exit=0"],
+    "process-local": ["[app] truncate and zero regrowth ok", "[app] Unix listener accepted child 42",
+                      "[app] SIGCHLD and waitpid status 7", "[app] PI futex ownership transferred",
+                      "[app] elf: @offline exit=0"],
+    "compiler": ["[app] Rebuilt compiler result 42", "[app] elf: @build-tcc exit=0"],
+    "compiler-offline": ["[app] Rebuilt compiler result 42", "[app] elf: @build-tcc exit=0",
+                         "[app] elf: TinyCC upstream tests2 passed 9", "[app] elf: @test-tcc exit=0",
+                         "[app] IP disabled and local socket pair ready", "[app] elf: @offline exit=0"],
+    "tcp": ["[app] tcp round trip reply 42"],
+    "tcp-parallel": ["[app] parallel TCP verified 16384", "[app] elf: /usr/bin/node exit=0"],
+    "bun": ["[app] Bun ", "[app] elf: /package/bin/bun exit=0"],
+    "bootstrap": ["[app] Rebuilt compiler result 42", "[app] elf: built /home/.ports/tcc-built",
+                  "[app] tcc version 0.9.28rc-orbita-"],
+    "node-online": ["[app] elf: node ready", "[app] Orbita V8 "],
+    "gcc": ["[app] C from source 42", "[app] C++17 from source 42", "[app] Make recipe complete",
+            "[app] elf: /tmp/cxx-proof exit=0", "[app] elf: /usr/bin/ninja exit=0"],
+    "python3": ["[app] Python script 42", "[app] elf: /usr/bin/python3 exit=0"],
+    "rustc": ["[app] Rust from source 42", "[app] elf: /tmp/rust-proof exit=0",
+              "[app] elf: /usr/bin/cargo exit=0"],
+    "sdk-native": ["[app] elf: @profile exit=0",
+                   "[app] native-sdk: proof-c exit=42", "[app] native-sdk: proof-cxx exit=42",
+                   "[app] native-sdk: proof-rs exit=42", "[app] elf: @sdk-native exit=0"],
+    "zed-snippet": ["[app] elf: @profile exit=0", "test_snippet_with_nested_placeholders ... ok",
+                    "[app] elf: zed-source snippet 9 upstream tests passed", "[app] elf: @component exit=0"],
+    "bun-schedule": ["[app] elf: @profile exit=0", "every_file_ends_once_whatever_the_order_of_events ... ok",
+                     "[app] elf: bun-source test_schedule 11 upstream tests passed", "[app] elf: @component exit=0"],
+    "servo-xpath": ["[app] elf: @profile exit=0", "parse_variable_reference ... ok",
+                    "[app] elf: servo-source xpath 11 upstream tests passed", "[app] elf: @component exit=0"],
+    "node-base": ["[app] elf: @profile exit=0", "configure completed successfully",
+                  "AR obj/deps/histogram/libhistogram.a", "AR obj/deps/llhttp/libllhttp.a",
+                  "AR obj/deps/llhttp/libllhttp_sse42.a",
+                  "AR obj/tools/v8_gypfiles/libv8_libbase.a", "[app] elf: Ninja archives up to date",
+                  "[app] elf: verified V8 base SSE2, llhttp GET, histogram 42",
+                  "[app] elf: @node-base exit=0"],
+    "node-build": ["[app] elf: @profile exit=0", "configure completed successfully",
+                   "[app] elf: verified Node 22.24.0 with V8 42", "[app] elf: @node-build exit=0"],
+    "node-configure": ["[app] elf: @profile exit=0", "configure completed successfully",
+                       "[app] node:", "[app] elf: @offline exit=0"],
+    "cargo": ["[app] script interpreter first", "[app] script interpreter second",
+              "[app] Cargo build script and path dependency 42", "[app] elf: @offline exit=0"],
+    "zed-spec": ["[app] elf: @profile exit=0", "[app] Zed System Specs (from CLI):",
+                 "[app] Zed: v1.33.0", "[app] Architecture: x86_64", "[app] elf: @offline exit=0"],
+    "zed": ["[app] Zed 1.33.0", "[app] elf: /zed.app/bin/zed exit=0", "Usage: zed-editor",
+            "[app] elf: /zed.app/libexec/zed-editor exit=0"],
+    "chromium": ["[app] Chromium 142.0.7444.59", "[app] elf: /usr/lib/chromium/chromium exit=0"],
+    "servo": ["[app] Version: Servo 0.9.0", "[app] elf: /servo/servoshell exit=0"],
+    "bun-online": ["[app] elf: bun ready", "[app] Orbita Bun "],
+    "online": ["[app] elf: qjs ready", "[app] Orbita network port 42"],
+}
+
+
+def has_panic(log):
+    """Trace lines can include libpanic_unwind while rustc is still compiling."""
+    if "panic" not in log.lower():
+        return False
+    for line in log.splitlines():
+        if "panic" not in line.lower():
+            continue
+        if line.startswith("[app] elf: open /usr/lib/rustlib/"):
+            # A poll may end halfway through the library's name. Only drop
+            # this identifier. A separate panic on the same line still wins.
+            line = line.replace("/lib/libpanic", "/lib/library")
+        if "panic" in line.lower():
+            return True
+    return False
+
+
+def finished(log):
+    """The serial device may make a partial status line visible to the host."""
+    return (re.search(r"autorun3 elf-probe exit=-?\d+ ring3", log) is not None
+            or has_panic(log) or "gui stats" in log)
+
+
+def verify(suite, log):
+    if log.count("UEFI entry reached") != 1 or has_panic(log):
+        raise ValueError("expected exactly one boot without a panic")
+    for marker in ["ring3: fault-kill ok=true", "elf: x86_64 syscall FS SSE OK ticks=",
+                   "autorun3 elf-probe exit=0 ring3", *REQUIRED[suite]]:
+        if marker not in log:
+            raise ValueError("missing guest evidence: " + marker)
+    if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
+        raise ValueError("the probe did not exercise timer preemption")
+    if suite == "zed-spec" and not re.search(
+            r"(?m)^\[app\] Memory: [1-9]\d*(?:\.\d+)? [KMGT]iB\r?$", log):
+        raise ValueError("the editor did not find guest RAM")
+    if suite == "cargo" and "failed to save last-use data" in log:
+        raise ValueError("Cargo could not lock the cache database")
+    if suite == "memory" and not re.search(
+            r"(?m)^\[app\] mprotect transitions 2500 elapsed_us [1-9][0-9]{0,15}\r?$", log):
+        raise ValueError("invalid guest memory timing")
+    if suite in ("chromium-frame", "chromium-http"):
+        return chromium["verify"](log, graphics)
+    if suite in SERVO_PAGES or suite in SERVO_SESSIONS:
+        return graphics["verify"](log, live=suite in SERVO_SESSIONS,
+                                  public=suite == "servo-https", media=suite == "servo-webm")
+
+
+@contextlib.contextmanager
+def parallel_server(port=18166):
+    """Neither reply is sent until both connections have delivered their requests."""
+    requests = set()
+    lock = threading.Lock()
+    ready = threading.Event()
+
+    class Answer(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(15)
+            data = self.rfile.read(8192)
+            if data not in (b"A" * 8192, b"B" * 8192):
+                return
+            with lock:
+                requests.add(data[0])
+                if len(requests) == 2:
+                    ready.set()
+            if ready.wait(15):
+                self.wfile.write(bytes([data[0] + 1]) * 8192)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", port), Answer) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server.server_address[1]
+            if not ready.is_set():
+                raise ValueError("two distinct overlapping guest requests required")
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+@contextlib.contextmanager
+def echo_server():
+    """One deterministic loopback service reached only through QEMU user networking."""
+    class Answer(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(5)
+            if self.rfile.readline(32) == b"orbita guest\n":
+                self.wfile.write(b"reply 42\n")
+                self.server.answered = True
+
+    with socketserver.TCPServer(("127.0.0.1", 18164), Answer) as server:
+        server.answered = False
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield
+            if not server.answered:
+                raise ValueError("no guest TCP request")
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def boot(args):
+    for source in [args.kernel, args.packages, args.code, args.variables]:
+        if not source.is_file() or "," in str(source):
+            raise ValueError("expected a regular image file with no comma in path")
+    base = args.output.resolve()
+    if "," in str(base):
+        raise ValueError("comma in output path")
+    base.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix=args.suite + "-", dir=base))
+    boot_dir = out / "esp/EFI/BOOT"
+    boot_dir.mkdir(parents=True)
+    shutil.copyfile(args.kernel, boot_dir / "BOOTX64.EFI")
+    shutil.copyfile(args.variables, out / "vars.fd")
+    shutil.copyfile(args.packages, out / "package.img")
+    with (out / "scratch.img").open("xb") as f:
+        f.truncate(64 << 20)
+    serial = out / "serial.log"
+    cmd = [args.qemu, "-machine", "q35", "-m", str(args.memory), "-smp", str(args.cpus),
+           "-cpu", "max", "-accel", args.accel, "-display", "none", "-no-reboot",
+           "-serial", f"file:{serial}", "-qmp", "stdio", "-device", "virtio-tablet-pci",
+           "-netdev", "user,id=net", "-device", "e1000,netdev=net",
+           "-drive", f"format=raw,if=none,id=d,file={out/'scratch.img'}",
+           "-device", "ich9-ahci,id=storage", "-device", "ide-hd,drive=d,bus=storage.0",
+           "-drive", f"format=raw,if=none,id=p,file={out/'package.img'}",
+           "-device", "ide-hd,drive=p,bus=storage.1",
+           "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
+           "-drive", f"if=pflash,format=raw,file={out/'vars.fd'}",
+           "-drive", f"format=raw,file=fat:rw:{out/'esp'}"]
+    print("Guest log", serial, flush=True)
+    start = time.monotonic()
+    peer = echo_server() if args.suite == "tcp" else contextlib.nullcontext()
+    if args.suite == "tcp-parallel":
+        peer = parallel_server()
+    if args.suite in ("servo-http", "servo-navigation"):
+        peer = graphics["serve"](navigation=args.suite == "servo-navigation")
+    if args.suite == "chromium-http":
+        peer = chromium["serve"]()
+    priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    with peer, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                creationflags=priority) as proc:
+        try:
+            helper["Qmp"](proc.stdout, proc.stdin)
+            log = helper["wait_for"](serial, args.timeout, finished, args.suite)
+            png = verify(args.suite, log)
+            if png is not None:
+                filename = "chromium.png" if args.suite.startswith("chromium-") else "servo.png"
+                (out / filename).write_bytes(png)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+    report = dict(suite=args.suite, elapsed_s=round(time.monotonic() - start, 3),
+                  accelerator=args.accel, cpus=args.cpus, memory_mib=args.memory,
+                  checks=REQUIRED[args.suite])
+    (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("suite", choices=sorted(REQUIRED))
+    for name in ("kernel", "packages", "code", "variables"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--output", type=Path, default=Path("target/elf-proof"))
+    parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--accel", default="tcg")
+    parser.add_argument("--cpus", type=int, default=4)
+    parser.add_argument("--memory", type=int, default=2048)
+    parser.add_argument("--timeout", type=int, default=300)
+    boot(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()

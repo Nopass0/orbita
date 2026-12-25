@@ -1,8 +1,11 @@
 #![no_std]
-//! Allocation-free standard-mode arithmetic for the Orbita calculator.
+//! Allocation-free exact decimal and scientific arithmetic for the Orbita calculator.
 
 mod decimal;
 pub mod editor;
+mod scientific;
+
+pub use scientific::{Mode, Number};
 
 pub use decimal::{Decimal, evaluate_decimal};
 
@@ -22,6 +25,8 @@ pub enum CalcError {
     GroupDepth,
     /// The divisor was zero.
     DivisionByZero,
+    /// A function or operation has no real value for these operands.
+    Domain,
     /// A literal or intermediate result did not fit the selected precision.
     Overflow,
 }
@@ -56,6 +61,10 @@ pub fn evaluate(expression: &str) -> Result<i64, CalcError> {
 
 /// Numeric operations shared by the two evaluator modes.
 trait Arithmetic: Sized {
+    const FUNCTIONS: &'static [&'static [u8]] = &[];
+    fn apply(self, _name: &[u8]) -> Result<Self, CalcError> {
+        Err(CalcError::UnexpectedToken)
+    }
     fn literal(bytes: &mut &[u8], negative: bool) -> Result<Self, CalcError>;
     fn binary(self, op: u8, rhs: Self) -> Result<Self, CalcError>;
     fn negate(self) -> Result<Self, CalcError>;
@@ -120,7 +129,14 @@ fn atom<N: Arithmetic>(bytes: &mut &[u8], depth: usize) -> Result<N, CalcError> 
         }
         _ => false,
     };
+    let function = N::FUNCTIONS.iter().copied().find(|name| bytes.starts_with(name));
+    if let Some(name) = function {
+        *bytes = &bytes[name.len()..];
+    }
     let Some(rest) = bytes.strip_prefix(b"(") else {
+        if function.is_some() {
+            return Err(CalcError::UnexpectedToken);
+        }
         return N::literal(bytes, negative);
     };
     if depth >= MAX_GROUP_DEPTH {
@@ -129,6 +145,10 @@ fn atom<N: Arithmetic>(bytes: &mut &[u8], depth: usize) -> Result<N, CalcError> 
     *bytes = rest;
     let value = sum::<N>(bytes, depth + 1)?;
     *bytes = bytes.strip_prefix(b")").ok_or(CalcError::UnclosedGroup)?;
+    let value = match function {
+        Some(name) => value.apply(name)?,
+        None => value,
+    };
     if negative {
         value.negate()
     } else {

@@ -6,5 +6,8 @@ license.workspace = true
 authors.workspace = true
 description = "Public Orbita OS API: the crate applications compile against"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"))'] }
+
 [dependencies]
 orbita-abi = { path = "../orbita-abi" }

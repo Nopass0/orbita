@@ -3,30 +3,87 @@
 //! Each driver here demonstrates one device class through the shared
 //! probe → attach → start lifecycle:
 //!
-//! - [`AhciStorageDriver`] — PCI storage (SATA/AHCI controller, port 0)
-//! - [`EspFatDiskDriver`] — the firmware ESP drive (builtin ich9 SATA),
-//!   mounted read-only as the `/pkg` delivery channel (FAT32)
+//! - `AhciStorageDriver` — PCI storage (standard build only)
+//!   including the optional read-only FAT volume mounted at `/pkg`
 //! - [`Ps2KeyboardDriver`] — legacy input device (i8042)
+//! - [`AudioDriver`] — stereo audio for Intel 8086:2415
+//! - [`EthernetDriver`] — Intel, virtio-net, Realtek and direct Orbita VM Ethernet
 //!
-//! Future drivers (e1000 networking, virtio-gpu presentation, NVMe)
+//! Future drivers (virtio-gpu presentation, NVMe)
 //! register the same way; see `docs/drivers.md`.
 
-use orbita_std::{String, Vec};
-use orbita_drivers::{BindReport, DeviceClass, DeviceProbe, DriverManager, block::ahci_abar};
-use orbita_hw::{AhciDisk, E1000, PciBarKind, enable_bus_master};
+mod orbita_vm;
+
+use orbita_std::Vec;
+use orbita_drivers::{BindReport, DeviceClass, DeviceProbe, DriverManager};
+use orbita_hw::PciBarKind;
+use orbita_hw::network::{DMA32_BYTES, Model, NetworkDevice};
 use orbita_platform as platform;
 
-use crate::disk::AhciSectorDisk;
+#[cfg(not(feature = "live-usb"))]
+use crate::disk::SystemDisk;
+#[cfg(not(feature = "live-usb"))]
+use orbita_drivers::block::ahci_abar;
+#[cfg(not(feature = "live-usb"))]
+use orbita_hw::{AhciDisk, enable_bus_master};
+#[cfg(not(feature = "live-usb"))]
+use orbita_std::String;
+
+// Only Output owns the AC97 DMA ring. Standalone programs enqueue bounded
+// per-process chunks here and share its stereo render callback with the shell.
+static PCM: spin::Mutex<Option<orbita_hw::ac97::Mixer>> = spin::Mutex::new(None);
+
+pub(crate) fn pcm_enable(enabled: bool) {
+    *PCM.lock() = enabled.then(orbita_hw::ac97::Mixer::default);
+}
+
+pub(crate) fn pcm_push(pid: u32, rate: u32, data: &[u8]) -> bool {
+    PCM.lock().as_mut().is_some_and(|dev| dev.enqueue(pid, rate, data))
+}
+
+pub(crate) fn pcm_clear(pid: u32) {
+    if let Some(dev) = PCM.lock().as_mut() { dev.clear(pid); }
+}
+
+pub(crate) fn pcm_pending(pid: u32) -> Option<usize> {
+    PCM.lock().as_ref().map(|dev| dev.pending(pid))
+}
+
+pub(crate) fn pcm_active() -> bool {
+    PCM.lock().as_ref().is_some_and(|m| m.active())
+}
+
+pub(crate) fn pcm_mix(samples: &mut [i16], volume: f32, existing: bool) -> bool {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+    let active = PCM.lock().as_mut().is_some_and(|m| m.mix(samples, volume, existing));
+    if active && !REPORTED.swap(true, Ordering::Relaxed) {
+        platform::log_line("Orbita OS: ac97 PCM queued");
+    }
+    existing || active
+}
+
+#[path = "drivers_audio.rs"]
+mod audio;
+#[path = "drivers_serial.rs"]
+mod serial;
+#[path = "drivers_usb.rs"]
+mod usb;
+pub(crate) use usb::UsbDriver;
+pub(crate) use serial::SerialDriver;
+pub(crate) use audio::AudioDriver;
 
 /// PCI storage driver: claims the dedicated SATA/AHCI controller and
 /// brings its disks online — port 0 carries the persistent OrbitaFS
 /// disk, port 1 the firmware ESP (FAT delivery channel for `/pkg`).
+#[cfg(not(feature = "live-usb"))]
 pub(crate) struct AhciStorageDriver {
-    disk: Option<AhciSectorDisk>,
-    esp_disk: Option<AhciSectorDisk>,
+    disk: Option<SystemDisk>,
+    esp_disk: Option<SystemDisk>,
     bound_at: Option<String>,
 }
 
+#[cfg(not(feature = "live-usb"))]
 impl AhciStorageDriver {
     pub(crate) const fn new() -> Self {
         Self {
@@ -37,13 +94,12 @@ impl AhciStorageDriver {
     }
 
     /// Take the bound OrbitaFS disk (used by the filesystem layer).
-    pub(crate) fn take_disk(&mut self) -> Option<AhciSectorDisk> {
+    pub(crate) fn take_disk(&mut self) -> Option<SystemDisk> {
         self.disk.take()
     }
 
     /// Take the bound ESP FAT disk (mounted read-only as `/pkg`).
-    #[cfg(not(feature = "live-usb"))]
-    pub(crate) fn take_esp_disk(&mut self) -> Option<AhciSectorDisk> {
+    pub(crate) fn take_esp_disk(&mut self) -> Option<SystemDisk> {
         self.esp_disk.take()
     }
 
@@ -54,6 +110,7 @@ impl AhciStorageDriver {
     }
 }
 
+#[cfg(not(feature = "live-usb"))]
 impl orbita_drivers::DriverTrait for AhciStorageDriver {
     fn name(&self) -> &'static str {
         "ahci-storage"
@@ -90,13 +147,13 @@ impl orbita_drivers::DriverTrait for AhciStorageDriver {
         let disk = AhciDisk::probe(abar, 0)
             .map_err(|_| "ahci: port 0 probe failed")?
             .ok_or("ahci: port 0 has no disk")?;
-        self.disk = Some(AhciSectorDisk { inner: disk });
+        self.disk = Some(SystemDisk::Ahci(disk));
 
         // Port 1: the firmware ESP FAT drive (optional — the QEMU config
         // attaches it as bus 1 on the same controller).
         match AhciDisk::probe(abar, 1) {
             Ok(Some(esp)) => {
-                self.esp_disk = Some(AhciSectorDisk { inner: esp });
+                self.esp_disk = Some(SystemDisk::Ahci(esp));
                 platform::log_line("Orbita OS: ahci esp disk found on port 1");
             }
             _ => {
@@ -120,25 +177,40 @@ impl orbita_drivers::DriverTrait for AhciStorageDriver {
     }
 }
 
-/// PCI network driver: Intel e1000 (QEMU `-device e1000`), poll mode.
-pub(crate) struct E1000NetDriver {
-    nic: Option<E1000>,
+/// A high heap cannot back the legacy RTL8139's 32-bit DMA engine. Reserve
+/// ten loader-data pages before ExitBootServices in that case only.
+pub(crate) fn reserve_network_dma32(heap_end: usize) -> Option<&'static mut [u8]> {
+    use uefi::boot::{AllocateType, MemoryType, allocate_pages};
+    if heap_end <= 1usize << 32 {
+        return None;
+    }
+    let pages = DMA32_BYTES.div_ceil(orbita_mm::PAGE_SIZE);
+    let block = allocate_pages(AllocateType::MaxAddress(u32::MAX as u64), MemoryType::LOADER_DATA, pages).ok()?;
+    // SAFETY: LOADER_DATA stays reserved after ExitBootServices. This
+    // allocation is exclusively transferred to at most one legacy NIC.
+    unsafe {
+        core::ptr::write_bytes(block.as_ptr(), 0, DMA32_BYTES);
+        Some(core::slice::from_raw_parts_mut(block.as_ptr(), DMA32_BYTES))
+    }
 }
 
-impl E1000NetDriver {
-    pub(crate) const fn new() -> Self {
-        Self { nic: None }
-    }
+/// Keep the first working link or the first disconnected NIC if all are down.
+pub(crate) struct EthernetDriver {
+    nic: Option<NetworkDevice>,
+    dma32: Option<&'static mut [u8]>,
+}
+
+impl EthernetDriver {
 
     /// Take the bound NIC (the kernel polls it from its main loop).
-    pub(crate) fn take_nic(&mut self) -> Option<E1000> {
+    pub(crate) fn take_nic(&mut self) -> Option<NetworkDevice> {
         self.nic.take()
     }
 }
 
-impl orbita_drivers::DriverTrait for E1000NetDriver {
+impl orbita_drivers::DriverTrait for EthernetDriver {
     fn name(&self) -> &'static str {
-        "e1000"
+        "ethernet"
     }
 
     fn class(&self) -> DeviceClass {
@@ -146,22 +218,40 @@ impl orbita_drivers::DriverTrait for E1000NetDriver {
     }
 
     fn probe(&self, device: &DeviceProbe) -> bool {
-        // 8086:100e — the QEMU e1000 default model.
-        device.is_pci_id(0x8086, 0x100E)
+        if !device.is_pci_class(2, 0) || self.nic.as_ref().is_some_and(NetworkDevice::link_up) {
+            return false;
+        }
+        if crate::vm::active() {
+            orbita_vm::matches(device)
+        } else {
+            Model::from_pci(device.vendor_id, device.device_id).is_some()
+        }
     }
 
     fn attach(&mut self, device: &DeviceProbe) -> Result<(), &'static str> {
-        let bar0 = device.pci_mmio_bar(0).ok_or("e1000: BAR0 (MMIO) not mapped")?;
-        enable_bus_master(orbita_hw::PciAddress {
-            segment: 0,
-            bus: device.bus,
-            device: device.device,
-            function: device.function,
-        });
-        let nic = E1000::probe(bar0).map_err(|_| "e1000: controller init failed")?;
+        let nic = if crate::vm::active() {
+            // SAFETY: only the direct-boot BSP binds this device.
+            unsafe { orbita_vm::attach(device)? }
+        } else {
+            let address = orbita_hw::PciAddress {
+                segment: 0,
+                bus: device.bus,
+                device: device.device,
+                function: device.function,
+            };
+            let id = (device.vendor_id, device.device_id);
+            let dma32 = if Model::from_pci(id.0, id.1) == Some(Model::Rtl8139) {
+                self.dma32.take()
+            } else {
+                None
+            };
+            // SAFETY: the BSP owns PCI configuration access and this function.
+            // Boot mappings and the DMA heap are identity-mapped.
+            unsafe { NetworkDevice::probe(address, id, dma32)? }
+        };
         platform::log_line_fmt(format_args!(
-            "Orbita OS: e1000 up at {} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} link={}",
-            device.location(),
+            "Orbita OS: {} up at {} mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} link={}",
+            nic.label(), device.location(),
             nic.mac()[0],
             nic.mac()[1],
             nic.mac()[2],
@@ -170,13 +260,15 @@ impl orbita_drivers::DriverTrait for E1000NetDriver {
             nic.mac()[5],
             nic.link_up()
         ));
-        self.nic = Some(nic);
+        if self.nic.is_none() || nic.link_up() {
+            self.nic = Some(nic);
+        }
         Ok(())
     }
 
     fn start(&mut self) -> Result<(), &'static str> {
         if self.nic.is_none() {
-            return Err("e1000: start before attach");
+            return Err("ethernet: start before attach");
         }
         Ok(())
     }
@@ -272,13 +364,29 @@ pub(crate) fn pci_probes(inventory: &orbita_hw::PciInventory) -> Vec<DeviceProbe
 
 /// Register the built-in kernel drivers and run the bind pipeline over
 /// `probes`. Returns the manager for later service access.
-pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool) -> (DriverManager, BindReport) {
+pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool, inventory: &orbita_hw::PciInventory,
+    diagnostic: Option<orbita_hw::xhci_observation::Observation>,
+    dma32: Option<&'static mut [u8]>) -> (DriverManager, BindReport) {
     let mut manager = DriverManager::new();
+    // A Live build has no AHCI driver type or registration, including
+    // when the boot USB is absent or the profile cannot be opened.
+    #[cfg(not(feature = "live-usb"))]
     if allow_storage {
         manager.register(orbita_std::Box::new(AhciStorageDriver::new()));
     }
+    #[cfg(feature = "live-usb")]
+    let _ = allow_storage;
     manager.register(orbita_std::Box::new(Ps2KeyboardDriver::new()));
-    manager.register(orbita_std::Box::new(E1000NetDriver::new()));
+    manager.register(orbita_std::Box::new(EthernetDriver { nic: None, dma32 }));
+    if probes.iter().any(AudioDriver::matches) {
+        manager.register(orbita_std::Box::new(AudioDriver::default()));
+    }
+    if let Some(serial) = SerialDriver::detect(inventory) {
+        manager.register(orbita_std::Box::new(serial));
+    }
+    if let Some(usb) = diagnostic.and_then(|obs| UsbDriver::detect(inventory,obs)) {
+        manager.register(orbita_std::Box::new(usb));
+    }
     let report = manager.bind_all(probes);
     (manager, report)
 }

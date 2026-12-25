@@ -4,6 +4,9 @@
 
 extern crate alloc;
 
+#[cfg(target_os = "uefi")]
+mod entropy;
+
 use alloc::vec::Vec;
 use alloc::vec;
 use alloc::format;
@@ -26,7 +29,7 @@ use orbita_hw::{
     install_bootstrap_idt, poll_ps2_data, prepare_lapic_timer, probe_local_apic, probe_smp,
     register_handler,
 };
-use orbita_mm::{BootstrapFrameAllocator, KernelAllocator, PAGE_SIZE, try_boot_heap};
+use orbita_mm::{BootstrapFrameAllocator, KernelAllocator, PAGE_SIZE, try_desktop_boot_heap};
 use orbita_net::{Ipv4Address, NetworkInterface, NetworkStack, NicDriverKind};
 use orbita_process::{OrbExecBuilder, ProcessEngine};
 use orbita_platform as platform;
@@ -42,8 +45,10 @@ use uefi::prelude::*;
 mod abi;
 mod scheduler;
 mod net_irq;
+mod server;
 mod appearance;
 mod boot;
+mod vm;
 mod console;
 mod config;
 #[cfg(all(feature = "keyboard-candidate-probe", not(feature = "live-usb"), not(feature = "keyboard-installed-persist")))]
@@ -58,10 +63,12 @@ mod input;
 mod paging_setup;
 mod hosts;
 mod gui;
-#[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
+#[cfg(any(feature = "xhci-firmware-probe", feature = "live-usb"))]
 mod xhci_firmware;
 #[cfg(feature = "live-usb")]
 mod live;
+#[cfg(feature = "live-usb")]
+mod usb;
 
 const LIVE_USB: bool = cfg!(feature = "live-usb");
 
@@ -94,25 +101,15 @@ fn main() -> Status {
     platform::init_early_console();
     platform::log_line("Orbita OS: UEFI entry reached");
 
-    let mut gop = open_graphics_output().unwrap_or_else(|status| {
-        platform::log_line("Orbita OS: GOP unavailable");
-        halt_with_status(status)
-    });
-
-    select_best_mode(&mut gop);
-
-    let framebuffer = framebuffer_from_gop(&mut gop).unwrap_or_else(|status| {
-        platform::log_line("Orbita OS: framebuffer mode unsupported");
-        halt_with_status(status)
-    });
-
-    println!(
-        "Orbita OS: framebuffer {}x{} stride={} bpp={}",
-        framebuffer.width,
-        framebuffer.height,
-        framebuffer.stride,
-        framebuffer.bytes_per_pixel * 8
-    );
+    let mut gop = if server::requested() {
+        platform::log_line("Orbita OS: server profile (GOP skipped)");
+        None
+    } else {
+        Some(open_graphics_output().unwrap_or_else(|status| {
+            platform::log_line("Orbita OS: GOP unavailable");
+            halt_with_status(status)
+        }))
+    };
 
     // Reserve the native-application load region (matches the orbita-build
     // linker base) BEFORE the heap allocation, so UEFI never hands these
@@ -129,23 +126,60 @@ fn main() -> Status {
         ));
     }
 
+    #[cfg(target_os = "uefi")]
+    if !cfg!(feature = "virtio-rng-probe") {
+        if let Some(source) = entropy::initialize() {
+            platform::log_line_fmt(format_args!("Orbita OS: TLS entropy from {source}"));
+        }
+    }
+
+    let battery = boot::battery();
     let (ap_ids, ap_count) = boot::application_processors();
+    let installed_memory = boot::installed_memory();
     let trampoline_reserved = uefi_boot::allocate_pages(
         AllocateType::Address(orbita_arch_x86_64::smp_ap::TRAMPOLINE_PHYS as u64),
         MemoryType::LOADER_DATA,
         1,
     ).is_ok();
 
-    let (heap_ptr, heap_pages) = try_boot_heap(|pages| {
+    let reserve_heap = |pages| {
         uefi_boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages).ok()
-    })
-    .unwrap_or_else(|| {
+    };
+    let available = uefi_boot::memory_map(MemoryType::LOADER_DATA).map_or(0, |map| {
+        map.entries()
+            .filter(|d| matches!(d.ty, MemoryType::CONVENTIONAL | MemoryType::BOOT_SERVICES_DATA | MemoryType::BOOT_SERVICES_CODE))
+            .fold(0u64, |sum, d| sum.saturating_add(d.page_count))
+    });
+    let heap = if LIVE_USB {
+        orbita_mm::try_live_boot_heap(available, reserve_heap)
+    } else {
+        try_desktop_boot_heap(available, reserve_heap)
+    };
+    let (heap_ptr, heap_pages) = heap.unwrap_or_else(|| {
         platform::log_line("Orbita OS: failed to allocate heap pages");
         halt_with_status(Status::OUT_OF_RESOURCES)
     });
     platform::log_line_fmt(format_args!("Orbita OS: heap reserved {heap_pages} pages"));
 
+    let framebuffer = gop.as_mut().map(|gop| {
+        select_best_mode(gop, heap_pages * PAGE_SIZE);
+        let framebuffer = framebuffer_from_gop(gop).unwrap_or_else(|status| {
+            platform::log_line("Orbita OS: framebuffer mode unsupported");
+            halt_with_status(status)
+        });
+        println!(
+            "Orbita OS: framebuffer {}x{} stride={} bpp={}",
+            framebuffer.width, framebuffer.height, framebuffer.stride, framebuffer.bytes_per_pixel * 8
+        );
+        framebuffer
+    });
+    let heap_end = (heap_ptr.as_ptr() as usize).saturating_add(heap_pages * PAGE_SIZE);
+    let network_dma32 = drivers::reserve_network_dma32(heap_end);
+    #[cfg(feature = "live-usb")]
+    usb::reserve_dma32(heap_end);
     drop(gop);
+    #[cfg(feature = "live-usb")]
+    live::session::identify();
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     let xhci_observation = xhci_firmware::probe_qemu_xhci();
 
@@ -153,9 +187,22 @@ fn main() -> Status {
     // structure we still need into Orbita-owned data before continuing.
     let memory_map = unsafe { uefi_boot::exit_boot_services(Some(UefiMemoryType::LOADER_DATA)) };
 
-    let mut boot_info = BootInfo::new(PlatformKind::X86_64Uefi, framebuffer);
+    let mut boot_info = match framebuffer {
+        Some(fb) => BootInfo::new(PlatformKind::X86_64Uefi, fb),
+        None => BootInfo::headless(PlatformKind::X86_64Uefi),
+    };
+    // ExitBootServices does not switch RSP. The current stack can be in
+    // BOOT_SERVICES_DATA, which would otherwise become allocatable RAM.
+    let stack_pointer: u64;
+    // SAFETY: read the identity-mapped stack pointer without touching memory.
+    unsafe { core::arch::asm!("mov {}, rsp", out(reg) stack_pointer, options(nomem, nostack, preserves_flags)) };
     for descriptor in memory_map.entries() {
-        let region = map_memory_region(descriptor);
+        let original = map_memory_region(descriptor);
+        let region = original.preserve_stack(stack_pointer);
+        if original.kind != region.kind {
+            platform::log_line_fmt(format_args!("Orbita OS: BSP stack retained at {:#x} ({} pages)",
+                region.start.0, descriptor.page_count));
+        }
         let _ = boot_info.push_memory_region(region);
     }
 
@@ -166,7 +213,7 @@ fn main() -> Status {
     abi::disable_nx();
 
     kernel_main(
-        boot_info, heap_pages, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count],
+        boot_info, battery, heap_pages, installed_memory, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count], network_dma32,
         #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
         xhci_observation,
     )
@@ -174,25 +221,30 @@ fn main() -> Status {
 
 fn kernel_main(
     boot_info: BootInfo,
+    battery: Option<orbita_mobile::Battery>,
     heap_pages: usize,
+    installed_memory: Option<u64>,
     _apps_reserved: bool,
     _trampoline_reserved: bool,
     _ap_ids: &[u8],
+    network_dma32: Option<&'static mut [u8]>,
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     xhci_observation: Option<orbita_hw::xhci_observation::Observation>,
 ) -> ! {
     abi::set_app_region_reserved(_apps_reserved);
     platform::log_line("Orbita OS: boot services exited");
-    platform::log_line("Orbita OS: GUI desktop build active");
-
     let summary = BootSummary::from_boot_info(&boot_info);
-    let mut framebuffer = Framebuffer::new(boot_info.framebuffer);
-    platform::log_line("Orbita OS: drawing framebuffer scene");
-    // Загрузочная заставка дизайн-системы Orbita (вместо старой сцены).
-    gui::splash_begin(&mut framebuffer);
-    gui::splash_progress(&mut framebuffer, 8);
-    let _ = &summary;
-    platform::log_line("Orbita OS: framebuffer scene ready");
+    let mut framebuffer = boot_info.framebuffer.map(Framebuffer::new);
+    let headless = framebuffer.is_none();
+    let fb_mapping = boot_info.framebuffer.map(|fb| (fb.base as u64, fb.size_bytes as u64));
+    let mut splash = framebuffer.as_mut().map(|fb| {
+        platform::log_line("Orbita OS: GUI desktop build active");
+        platform::log_line("Orbita OS: drawing framebuffer scene");
+        let mut splash = gui::splash_begin(fb);
+        splash.advance(fb, 8);
+        platform::log_line("Orbita OS: framebuffer scene ready");
+        splash
+    });
 
     let mut frame_allocator = BootstrapFrameAllocator::new(boot_info.memory_regions());
     let mut sample_frames = Vec::new();
@@ -246,6 +298,7 @@ fn kernel_main(
 
     // --- Runtime: real cooperative async executor smoke test. ---
     let mut executor = LocalExecutor::new();
+    if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 16); }
     let _ = executor.spawn_with_spec(TaskSpec::new("boot-smoke"), orbita_runtime::yield_now());
     executor.run_until_idle();
     println!(
@@ -255,8 +308,20 @@ fn kernel_main(
     );
 
     let pci_inventory = PciInventory::scan();
+    #[cfg(target_os = "uefi")]
+    if !vm::active() && !entropy::ready() {
+        // SAFETY: after ExitBootServices the BSP still exclusively owns
+        // all devices. The early heap and MMIO retain their identity map.
+        match unsafe { entropy::initialize_pci(&pci_inventory) } {
+            Ok(source) => platform::log_line_fmt(format_args!("Orbita OS: TLS entropy from {source}")),
+            Err(reason) => {
+                platform::log_line_fmt(format_args!("Orbita OS: {reason}"));
+                platform::log_line("Orbita OS: no secure entropy, HTTPS disabled");
+            }
+        }
+    }
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
-    if let Some(observation) = xhci_observation {
+    if let Some(observation) = &xhci_observation {
         let address = observation.address();
         let matches = pci_inventory.devices().iter().any(|device| observation.matches_inventory(device));
         platform::log_line_fmt(format_args!(
@@ -287,13 +352,15 @@ fn kernel_main(
         });
     }
     device_manager.observe_all(&observations);
-    device_manager
-        .monitors
-        .push_firmware(summary.framebuffer_width as u32, summary.framebuffer_height as u32);
-    if let Some(gpu) = gpu_identity.as_deref() {
+    if !headless {
         device_manager
             .monitors
-            .push_virtual(gpu, summary.framebuffer_width as u32, summary.framebuffer_height as u32);
+            .push_firmware(summary.framebuffer_width as u32, summary.framebuffer_height as u32);
+        if let Some(gpu) = gpu_identity.as_deref() {
+            device_manager
+                .monitors
+                .push_virtual(gpu, summary.framebuffer_width as u32, summary.framebuffer_height as u32);
+        }
     }
     for line in &device_manager.report_lines() {
         platform::log_line(line);
@@ -303,9 +370,18 @@ fn kernel_main(
     let mut device_probes = drivers::pci_probes(&pci_inventory);
     device_probes.push(orbita_drivers::DeviceProbe::legacy("ps2-keyboard"));
     if LIVE_USB {
-        println!("Orbita OS: live USB (RAM-only; storage drivers disabled, changes are not saved)");
+        #[cfg(feature = "live-usb-ram-only")]
+        println!("Orbita OS: live USB (internal storage disabled; USB profile disabled; RAM-only session)");
+        #[cfg(not(feature = "live-usb-ram-only"))]
+        println!("Orbita OS: live USB (internal storage disabled; verified USB profile only)");
     }
-    let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(&device_probes, !LIVE_USB);
+    #[cfg(all(feature="usb-debug",not(feature="live-usb")))]
+    let diagnostic = xhci_observation;
+    #[cfg(not(all(feature="usb-debug",not(feature="live-usb"))))]
+    let diagnostic = None;
+    let (mut driver_manager, bind_report) = drivers::bind_builtin_drivers(
+        &device_probes, !LIVE_USB, &pci_inventory, diagnostic, network_dma32,
+    );
     drivers::log_bind_report(&bind_report);
     println!(
         "Orbita OS: drivers registered={} bound={} failed={}",
@@ -314,28 +390,42 @@ fn kernel_main(
         bind_report.records.len() - bind_report.bound()
     );
 
-    gui::splash_progress(&mut framebuffer, 32);
-    // --- Network stack: loopback + the live e1000 NIC (QEMU user-net). ---
+    if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 32); }
+    // --- Network stack: loopback and the selected Ethernet controller. ---
     let mut net_stack = NetworkStack::new();
+    net_stack.set_fetch_clock(gui::unix_time);
     let mut live_nic = driver_manager
-        .by_name_any("e1000")
-        .and_then(|any| any.downcast_mut::<drivers::E1000NetDriver>())
+        .by_name_any("ethernet")
+        .and_then(|any| any.downcast_mut::<drivers::EthernetDriver>())
         .and_then(|driver| driver.take_nic());
     if let Some(nic) = live_nic.as_mut() {
-        LIVE_NIC.store(nic as *mut orbita_hw::E1000, Ordering::Relaxed);
-        abi::install_net_transmit(transmit_live_frame);
+        LIVE_NIC.store(nic as *mut orbita_hw::network::NetworkDevice, Ordering::Relaxed);
+        abi::install_net_transmit(transmit_live_batch);
         abi::install_net_poll(poll_live_network);
+        let (vendor, device) = nic.pci_id();
+        // Preserve the Q35/e1000 bootstrap address for its early IRQ probe.
+        // Physical adapters learn addresses and routes exclusively via DHCP.
+        let (ip, gw, prefix) = if net_irq::q35_e1000(&pci_inventory, nic) && nic.link_up() {
+            (Ipv4Address::new([10, 0, 2, 15]), Some(Ipv4Address::new([10, 0, 2, 2])), 24)
+        } else {
+            (Ipv4Address::ZERO, None, 32)
+        };
+        let status = if nic.link_up() {
+            orbita_net::NicStatus::Up { speed_mbps: nic.speed_mbps() }
+        } else {
+            orbita_net::NicStatus::Down
+        };
         net_stack.add_interface(NetworkInterface::from_nic(
             &orbita_net::NicInfo {
-                pci_address: String::from("e1000"),
-                driver: NicDriverKind::IntelE1000,
+                pci_address: String::from(nic.label()),
+                driver: NicDriverKind::from_pci(vendor, device),
                 mac: orbita_net::MacAddress::new(nic.mac()),
-                status: orbita_net::NicStatus::Up { speed_mbps: 1000 },
+                status,
             },
-            Ipv4Address::new([10, 0, 2, 15]),
-            Some(Ipv4Address::new([10, 0, 2, 2])),
-            24,
+            ip, gw, prefix,
         ));
+        println!("Orbita OS: ethernet selected={} link={} speed_mbps={}",
+            nic.label(), nic.link_up(), nic.speed_mbps());
     }
     println!("Orbita OS: {}", net_stack.summary());
     let net_nics = device_manager.count(SystemDeviceKind::Network);
@@ -345,7 +435,7 @@ fn kernel_main(
         net_stack.interfaces.len(),
         net_stack.arp.len()
     );
-    let local_apic = probe_local_apic();
+
     let idt = install_bootstrap_idt();
     // Stage-D portion 3: socket syscalls need the live stack + an echo
     // service on 127.0.0.1:9090 so SDK `TcpStream` apps have a peer.
@@ -397,6 +487,8 @@ fn kernel_main(
             }
             None => println!("Orbita OS: tcp loopback connect FAILED (no route)"),
         }
+        // The loopback fixture must not keep port 8080 reserved.
+        net_stack.tcp_release(listener);
     }
     // Stage-A portion 6: kernel/user GDT + TSS (rsp0/IST). Selectors are
     // layout-compatible with the bootstrap IDT (0x08), so installing the
@@ -408,7 +500,12 @@ fn kernel_main(
     orbita_arch_x86_64::syscall::set_dispatcher(Some(abi::syscall_entry));
     register_handler(TIMER_VECTOR, on_timer_irq);
     register_handler(KEYBOARD_VECTOR, on_keyboard_irq);
-    let interrupt_bootstrap = bootstrap_interrupts(local_apic, KEYBOARD_VECTOR);
+    let interrupt_bootstrap = if vm::active() {
+        orbita_hw::InterruptBootstrap::polled(KEYBOARD_VECTOR)
+    } else {
+        bootstrap_interrupts(probe_local_apic(), KEYBOARD_VECTOR)
+    };
+    let local_apic = interrupt_bootstrap.local_apic;
     println!(
         "Orbita OS: apic present={} enabled={} x2apic={} bsp={} base=0x{:x}",
         local_apic.present,
@@ -457,12 +554,19 @@ fn kernel_main(
         });
     }
 
+    if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 40); }
     let timer_plan = bootstrap_plan();
     gui::init_clock();
+    // Do not sum MMIO or pretend that the kernel heap is installed RAM.
+    let ram = if let Some(bytes) = installed_memory {
+        format!("ram_kib={}", bytes / 1024)
+    } else {
+        format!("usable_kib={}", summary.usable_memory_bytes / 1024)
+    };
     let update_os_summary = |cpus: u32| {
         abi::set_os_summary(format!(
-            "Orbita OS 0.1.0 x86_64-uefi | renderer=software-framebuffer | cpus={} | heap_pages={}",
-            cpus, heap_pages
+            "Orbita OS 0.1.0 x86_64-uefi | renderer={} | cpus={} | heap_pages={} | {ram}",
+            if headless { "none" } else { "software-framebuffer" }, cpus, heap_pages
         ));
     };
     update_os_summary(started_cpus_at_entry);
@@ -477,6 +581,28 @@ fn kernel_main(
                           nic, &mut net_stack);
         }
     }
+    // Both paths must have installed the kernel identity map before this
+    // one-shot handoff. The USB path never opens a system volume.
+    let start_workers = || {
+        if !_trampoline_reserved || !lapic_timer.configured || !persistent_conf_flag("smp") {
+            return;
+        }
+        // SAFETY: firmware reserved the trampoline and supplied the AP destinations.
+        let started = unsafe { orbita_arch_x86_64::smp_ap::bring_up_aps(
+            _ap_ids, local_apic.physical_base,
+        ) };
+        println!(
+            "Orbita OS: smp AP bring-up started_cpus={started} firmware_aps={}", _ap_ids.len()
+        );
+        update_os_summary(started);
+        if started > 1 {
+            let report = orbita_arch_x86_64::smp_ap::parallel_self_test();
+            println!(
+                "Orbita OS: smp parallel self-test workers={} completed={} foreign_cpus={} checksum_ok={}",
+                report.workers, report.completed, report.foreign_cpus, report.checksum_ok
+            );
+        }
+    };
     let timer_dispatch_smoke = dispatch(TIMER_VECTOR);
     println!(
         "Orbita OS: timer source={} quantum_hz={} preemptive_ready={}",
@@ -549,7 +675,8 @@ fn kernel_main(
         volume_space.used_percent()
     );
 
-    platform::log_line("Orbita OS: memory and graphics initialized");
+    platform::log_line(if headless { "Orbita OS: memory initialized" }
+        else { "Orbita OS: memory and graphics initialized" });
     platform::log_line(&heap_text);
     platform::log_line("Orbita OS: first usable frames:");
     for frame in sample_frames {
@@ -584,16 +711,21 @@ fn kernel_main(
         platform::halt_forever()
     });
 
+    if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 49); }
     let mut console = BootConsole::new();
 
-    let mut persistent_fs: Option<(OrbitaDiskFs, AhciSectorDisk, String)> = None;
-    let orbita_disk = if LIVE_USB {
-        None
+    let mut persistent_fs: Option<(OrbitaDiskFs, SystemDisk, String)> = None;
+    #[cfg(feature = "live-usb")]
+    let orbita_disk: Option<SystemDisk> = None;
+    #[cfg(not(feature = "live-usb"))]
+    let orbita_disk = driver_manager
+        .by_name_any("ahci-storage")
+        .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
+        .and_then(|driver| driver.take_disk());
+    let orbita_disk = if vm::active() && !LIVE_USB {
+        Some(SystemDisk::OrbitaVm)
     } else {
-        driver_manager
-            .by_name_any("ahci-storage")
-            .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
-            .and_then(|driver| driver.take_disk())
+        orbita_disk
     };
     // Standard VM images use the second AHCI disk as the ESP transport.
     // The live image instead uses read-only bytes compiled into the EFI app.
@@ -611,20 +743,29 @@ fn kernel_main(
     if let Some(esp) = package_device {
         match orbita_fs::fat::FatVolume::mount(esp) {
             Ok(mut fat) => {
-                gui::splash_progress(&mut framebuffer, 55);
+                if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 55); }
                 println!("Orbita OS: esp fat mounted kind={:?}", fat.kind());
                 if let Ok(entries) = fat.list_dir("/pkg") {
                     let _ = shell_fs.create_dir_all("/pkg");
                     let mut staged = 0usize;
-                    for entry in &entries {
+                    for (index, entry) in entries.iter().enumerate() {
+                        if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 56 + 17 * index / entries.len()); }
                         if entry.is_dir {
                             continue;
                         }
-                        if let Ok(bytes) = fat.read_file(&alloc::format!("/pkg/{}", entry.name)) {
-                            let target = alloc::format!("/pkg/{}", entry.name);
-                            if shell_fs.create_file_path(&target, &bytes).is_ok() {
-                                staged += 1;
+                        let target = alloc::format!("/pkg/{}", entry.name);
+                        let bytes = match fat.read_file(&target) {
+                            Ok(bytes) => bytes,
+                            Err(e) => {
+                                println!("Orbita OS: package read failed {target} ({} bytes): {e:?}", entry.size);
+                                continue;
                             }
+                        };
+                        // Keep a single immutable allocation from FAT to the
+                        // installed app. Independent inodes detach on write.
+                        match shell_fs.install_version(&target, alloc::sync::Arc::new(bytes)) {
+                            Ok(()) => staged += 1,
+                            Err(e) => println!("Orbita OS: package import failed {target}: {e:?}"),
                         }
                     }
                     let source = if LIVE_USB { "embedded live image" } else { "esp" };
@@ -634,9 +775,15 @@ fn kernel_main(
                     // their manifest (proves the whole native pipeline
                     // boots-headless: build -> /pkg -> install -> exec).
                     if let Ok(entries) = shell_fs.list_path("/pkg") {
-                        for entry in entries.entries {
+                        let count = entries.entries.len();
+                        for (index, entry) in entries.entries.into_iter().enumerate() {
+                            if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 73 + 9 * index / count); }
+                            // Auxiliary archives are data. Never consider them for autorun.
+                            if !entry.name.ends_with(".orbpkg") {
+                                continue;
+                            }
                             let path = alloc::format!("/pkg/{}", entry.name);
-                            let Ok(bytes) = shell_fs.read_file_path(&path) else {
+                            let Ok(bytes) = shell_fs.file_version(&path) else {
                                 println!("Orbita OS: autorun skip {path}: unreadable");
                                 continue;
                             };
@@ -650,28 +797,23 @@ fn kernel_main(
                                 continue;
                             };
                             println!("Orbita OS: autorun parsed {} auto={:?}", binary.name(), binary.manifest().get("auto"));
-                            if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
-                                // Install non-autorun fixtures so programs can
-                                // spawn them by path.
-                                if !LIVE_USB {
-                                    let _ = shell_fs.create_dir_all("/apps");
-                                    let target = alloc::format!("/apps/{}", entry.name);
-                                    let _ = shell_fs.create_file_path(&target, &bytes);
-                                }
-                                continue;
-                            }
+                            // Live uses the same package paths as pkg install/remove.
+                            // Desktop-only packages must be staged even without auto=1.
                             let _ = shell_fs.create_dir_all("/apps");
-                            if LIVE_USB {
-                                // The shell resolves installed programs as .orbexec.
-                                // Never autorun a live package with kernel privileges.
-                                if let Some(stem) = entry.name.strip_suffix(".orbpkg") {
-                                    let target = alloc::format!("/apps/{stem}.orbexec");
-                                    let _ = shell_fs.create_file_path(&target, &bytes);
-                                }
+                            let target = if LIVE_USB || headless {
+                                let Some(stem) = entry.name.strip_suffix(".orbpkg") else { continue };
+                                alloc::format!("/apps/{stem}.orbexec")
+                            } else {
+                                alloc::format!("/apps/{}", entry.name)
+                            };
+                            if shell_fs.install_version(&target, bytes.clone()).is_err() {
+                                println!("Orbita OS: package staging failed {target}");
                                 continue;
                             }
-                            let target = alloc::format!("/apps/{}", entry.name);
-                            let _ = shell_fs.create_file_path(&target, &bytes);
+                            // Never autorun a live package with kernel privileges.
+                            if LIVE_USB || headless || !binary.manifest().get("auto").is_some_and(|v| v == "1") {
+                                continue;
+                            }
                             let setuid = binary.manifest().get("setuid")
                                 .and_then(|value| value.parse::<u32>().ok());
                             let setgid = binary.manifest().get("setgid")
@@ -812,117 +954,13 @@ fn kernel_main(
                 Ok(None) => {}
                 Err(error) => println!("Orbita OS: VM link ignored: {error:?}"),
             }
+            abi::progress_boot_network(&mut net_stack);
             if let Some(value) = diskfs.read_file_limited(&mut disk, appearance::PATH, appearance::FILE_SIZE)
                 .and_then(|bytes| appearance::restore(&bytes))
             {
                 appearance::publish(value);
             }
-            // Stage-A: prove the frame supply + mapper end-to-end (no CR3 switch).
-            paging_setup::maybe_run_dry_run(
-                &mut frame_allocator,
-                boot_info.memory_regions(),
-                &conf_text,
-                1 << 30, // dry-run covers low 1 GiB
-            );
-            // Stage-A portion 4: switch CR3 to the kernel identity map.
-            let fb = framebuffer.info;
-            let switched = paging_setup::maybe_switch_cr3(
-                &mut frame_allocator,
-                boot_info.memory_regions(),
-                Some((fb.base as u64, fb.size_bytes as u64)),
-                &{
-                    // 64-битные BAR'ы (virtio-gpu/virtio-input) могут лежать
-                    // выше 4 ГиБ, вне карты памяти UEFI — отображаем явно.
-                    let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
-                    for dev in pci_inventory.devices() {
-                        for bar in dev.bars.iter().flatten() {
-                            // Размер BAR инвентаризация не измеряет (size=0):
-                            // берём окно 2 МиБ — регистры virtio занимают 16 КиБ.
-                            if bar.base >= 0x1_0000_0000 {
-                                extra.push((bar.base, bar.size.max(0x20_0000)));
-                            }
-                        }
-                    }
-                    extra
-                },
-                &conf_text,
-            );
-            if _trampoline_reserved && switched && lapic_timer.configured && persistent_conf_flag("smp") {
-                // SAFETY: firmware reserved the trampoline and supplied the AP destinations.
-                let started = unsafe { orbita_arch_x86_64::smp_ap::bring_up_aps(
-                    _ap_ids, local_apic.physical_base,
-                ) };
-                println!(
-                    "Orbita OS: smp AP bring-up started_cpus={started} firmware_aps={}", _ap_ids.len()
-                );
-                update_os_summary(started);
-                if started > 1 {
-                    let report = orbita_arch_x86_64::smp_ap::parallel_self_test();
-                    println!(
-                        "Orbita OS: smp parallel self-test workers={} completed={} foreign_cpus={} checksum_ok={}",
-                        report.workers, report.completed, report.foreign_cpus, report.checksum_ok
-                    );
-                }
-            }
-
-            // Stage-A portion 6: ring-3 + syscall/sysret roundtrip.
-            if _apps_reserved {
-                paging_setup::maybe_ring3_selftest(&mut frame_allocator, &conf_text, switched);
-            }
-
-            // Stage-1 process-model enabler: hand the unused physical frames
-            // to the persistent allocator before ring-3 applications run.
-            let (region_index, next_addr) = frame_allocator.cursor();
-            orbita_mm::init_persistent_frames(boot_info.memory_regions(), region_index, next_addr);
-            let (free_frames, allocated_frames) = orbita_mm::persistent_frame_stats();
-            let process_slots = orbita_process::ProcessTable::new(16);
-            println!(
-                "Orbita OS: frame allocator ready (region={region_index} next=0x{next_addr:x} free_list={free_frames} allocated={allocated_frames} process_slots={})",
-                process_slots.capacity()
-            );
-            // Stage-A portion 7: re-run every installed app as a ring-3
-            // user process (the first autorun pass ran on ring 0 before
-            // the kernel tables existed). Proves `run` isolation per boot.
-            if _apps_reserved && switched && config::wants_apps_ring3(&conf_text) {
-                if let Ok(apps) = shell_fs.list_path("/apps") {
-                    for entry in apps.entries {
-                        let path = alloc::format!("/apps/{}", entry.name);
-                        let Ok(bytes) = shell_fs.read_file_path(&path) else {
-                            continue;
-                        };
-                        let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
-                            continue;
-                        };
-                        if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
-                            continue;
-                        }
-                        let net_info = net_stack.summary();
-                        let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
-                        let sets = shell_fs.capability_sets_path(&path).unwrap_or(
-                            orbita_fs::FileCapabilitySets { permitted: 0, inheritable: 0, effective: false },
-                        );
-                        let metadata = shell_fs.stat_path(&path).ok();
-                        let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
-                        let privileged = mode & 0o6000 != 0
-                            || sets.permitted != 0 || sets.inheritable != 0;
-                        if let Some(metadata) = metadata {
-                            startup.apply_setid(metadata.uid, metadata.gid, mode);
-                        }
-                        startup.apply_exec_capabilities(
-                            sets.permitted, sets.inheritable, sets.effective, privileged,
-                        );
-                        match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
-                            Ok(run) => println!(
-                                "Orbita OS: autorun3 {} exit={} ring3",
-                                binary.name(),
-                                run.code
-                            ),
-                            Err(err) => println!("Orbita OS: autorun3 {} failed: {err}", binary.name()),
-                        }
-                    }
-                }
-            }
-            let kind = disk.inner.storage_kind().label();
+            let kind = disk.medium();
             println!(
                 "Orbita OS: orbitafs medium={} capacity={} used={} ({}.{:02}%) boots={boots} files={} dirs={}",
                 kind,
@@ -945,33 +983,122 @@ fn kernel_main(
             println!("Orbita OS: config from disk: hostname={}", console.hostname);
             persistent_fs = Some((diskfs, disk, conf_text));
         }
-        None => println!("Orbita OS: persistent disk unavailable"),
+        None => {
+            println!("Orbita OS: persistent disk unavailable");
+            apply_orbita_conf(orbita_conf_default(), &mut console, &mut shell_fs);
+        }
     }
 
-    let started_cpus = orbita_arch_x86_64::smp_ap::online_cores();
-
-    #[cfg(feature = "live-usb")]
-    if _apps_reserved {
-        // The normal mode establishes app paging after opening its persistent
-        // volume; live mode must establish it independently or disable apps.
-        let fb = framebuffer.info;
-        let mut extra = alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)];
-        for dev in pci_inventory.devices() {
-            for bar in dev.bars.iter().flatten() {
-                if bar.base >= 0x1_0000_0000 {
-                    extra.push((bar.base, bar.size.max(0x20_0000)));
+    // Paging and SMP are platform services, also needed for a diskless desktop
+    // and the phone. Only the source of the configuration depends on storage.
+    let conf_text = persistent_fs
+        .as_ref()
+        .map(|(_, _, text)| text.as_str())
+        .unwrap_or_else(|| orbita_conf_default());
+    if !LIVE_USB {
+        // Verify the frame supply and mapper before touching CR3.
+        paging_setup::maybe_run_dry_run(
+            &mut frame_allocator,
+            boot_info.memory_regions(),
+            conf_text,
+            1 << 30, // dry-run covers low 1 GiB
+        );
+    }
+    // Stage-A portion 4: switch CR3 to the kernel identity map.
+    let switched = paging_setup::maybe_switch_cr3(
+        &mut frame_allocator,
+        boot_info.memory_regions(),
+        fb_mapping,
+        &{
+            // 64-битные BAR'ы (virtio-gpu/virtio-input) могут лежать
+            // выше 4 ГиБ, вне карты памяти UEFI — отображаем явно.
+            let mut extra = if vm::active() { alloc::vec::Vec::new() } else {
+                alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)]
+            };
+            for dev in pci_inventory.devices() {
+                if let Some(region) = orbita_hw::virtio_gpu::venus::shared_window(dev) {
+                    extra.push(region);
+                }
+                for bar in dev.bars.iter().flatten() {
+                    // Размер BAR инвентаризация не измеряет (size=0):
+                    // берём окно 2 МиБ — регистры virtio занимают 16 КиБ.
+                    if bar.base >= 0x1_0000_0000 {
+                        extra.push((bar.base, bar.size.max(0x20_0000)));
+                    }
                 }
             }
+            extra
+        },
+        conf_text,
+    );
+    if switched { start_workers(); }
+    if _apps_reserved {
+        if !LIVE_USB {
+            paging_setup::maybe_ring3_selftest(&mut frame_allocator, conf_text, switched);
         }
-        if paging_setup::maybe_switch_cr3(
-            &mut frame_allocator, boot_info.memory_regions(),
-            Some((fb.base as u64, fb.size_bytes as u64)), &extra, orbita_conf_default(),
-        ) && paging_setup::prepare_live_apps(&mut frame_allocator) {
+        #[cfg(feature = "live-usb")]
+        if switched && paging_setup::prepare_live_apps(&mut frame_allocator) {
+            usb::init(&pci_inventory);
             println!("Orbita OS: live native applications ready (ring 3 only)");
         } else {
             println!("Orbita OS: live native applications disabled (ring 3 unavailable)");
         }
     }
+
+    // Stage-1 process-model enabler: hand the unused physical frames
+    // to the persistent allocator before ring-3 applications run.
+    let (region_index, next_addr) = frame_allocator.cursor();
+    orbita_mm::init_persistent_frames(boot_info.memory_regions(), region_index, next_addr);
+    let (free_frames, allocated_frames) = orbita_mm::persistent_frame_stats();
+    let process_slots = orbita_process::ProcessTable::new(16);
+    println!(
+        "Orbita OS: frame allocator ready (region={region_index} next=0x{next_addr:x} free_list={free_frames} allocated={allocated_frames} process_slots={})",
+        process_slots.capacity()
+    );
+    // Stage-A portion 7: re-run every installed app as a ring-3
+    // user process (the first autorun pass ran on ring 0 before
+    // the kernel tables existed). Proves `run` isolation per boot.
+    if persistent_fs.is_some() && !headless && _apps_reserved && switched && config::wants_apps_ring3(conf_text) {
+        if let Ok(apps) = shell_fs.list_path("/apps") {
+            for entry in apps.entries {
+                let path = alloc::format!("/apps/{}", entry.name);
+                let Ok(bytes) = shell_fs.read_file_path(&path) else {
+                    continue;
+                };
+                let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
+                    continue;
+                };
+                if binary.manifest().get("auto").map(|v| v == "1") != Some(true) {
+                    continue;
+                }
+                let net_info = net_stack.summary();
+                let Ok(mut startup) = orbita_process::startup::Startup::new(binary.name(), [], [("PWD", "/")]) else { continue };
+                let sets = shell_fs.capability_sets_path(&path).unwrap_or(
+                    orbita_fs::FileCapabilitySets { permitted: 0, inheritable: 0, effective: false },
+                );
+                let metadata = shell_fs.stat_path(&path).ok();
+                let mode = metadata.as_ref().map_or(0, |m| u32::from(m.permissions.0));
+                let privileged = mode & 0o6000 != 0
+                    || sets.permitted != 0 || sets.inheritable != 0;
+                if let Some(metadata) = metadata {
+                    startup.apply_setid(metadata.uid, metadata.gid, mode);
+                }
+                startup.apply_exec_capabilities(
+                    sets.permitted, sets.inheritable, sets.effective, privileged,
+                );
+                match abi::exec_native(&mut shell_fs, net_info, binary.payload(), true, startup) {
+                    Ok(run) => println!(
+                        "Orbita OS: autorun3 {} exit={} ring3",
+                        binary.name(),
+                        run.code
+                    ),
+                    Err(err) => println!("Orbita OS: autorun3 {} failed: {err}", binary.name()),
+                }
+            }
+        }
+    }
+
+    let started_cpus = orbita_arch_x86_64::smp_ap::online_cores();
 
     // ------------------------------------------------------------------
     // Compile the shell into an ORBEXEC binary BY OS RULES, install it
@@ -980,8 +1107,8 @@ fn kernel_main(
     // ------------------------------------------------------------------
     let shell_binary = OrbExecBuilder::new("orbita-shell", "shell_main")
         .with_root()
-        .manifest_line("commands=help,ls,cat,write,env,apps,launch,pkg,apt,sh")
-        .manifest_line("terminal=framebuffer-console")
+        .manifest_line("commands=help,ls,cat,write,env,apps,launch,pkg,apt,sh,server")
+        .manifest_line(if headless { "terminal=serial-console" } else { "terminal=framebuffer-console" })
         .payload(b"orbita shell service payload v1\n")
         .build();
     if let Some((diskfs, disk, _)) = persistent_fs.as_mut() {
@@ -992,6 +1119,7 @@ fn kernel_main(
     let _ = shell_fs.create_file_path("/bin/orbita-shell.orbexec", &shell_binary);
     let mut process_engine = Some(ProcessEngine::new());
     let shell_exec = orbita_process::OrbExec::parse(&shell_binary).expect("valid orbexec");
+    if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 89); }
     let shell_pid = process_engine.as_mut().unwrap().spawn(shell_exec).expect("spawn shell");
     if let Some(process) = process_engine.as_ref().unwrap().process(shell_pid) {
         println!(
@@ -1060,7 +1188,7 @@ fn kernel_main(
     let shell_runtime = ShellRuntime::new();
     let mut shell_env = ShellEnvironment::new(ShellSystemInfo::new(
         "Orbita OS x86_64-uefi",
-        gpu_identity.as_deref().unwrap_or("UEFI GOP framebuffer"),
+        if headless { "headless" } else { gpu_identity.as_deref().unwrap_or("UEFI GOP framebuffer") },
         format!(
             "memory usable={} total={}",
             diagnostics::format_bytes(summary.usable_memory_bytes),
@@ -1069,8 +1197,13 @@ fn kernel_main(
         format!("{}x{}", summary.framebuffer_width, summary.framebuffer_height),
         started_cpus,
     ));
+    let Some(mut framebuffer) = framebuffer else {
+        server::run(&mut shell_fs, &mut shell_env, &mut process_engine, &mut net_stack,
+                    &mut live_nic, &mut persistent_fs);
+    };
     let mut keyboard = Ps2KeyboardDecoder::new();
-    gui::splash_progress(&mut framebuffer, 92);
+    let mut splash = splash.expect("display has a boot splash");
+    splash.advance(&mut framebuffer, 92);
     let mut workspace = DesktopWorkspaceState::new();
     if let Some((_, _, conf)) = persistent_fs.as_ref() {
         workspace.set_graphics_backend(config::preferred_graphics_backend(conf));
@@ -1096,7 +1229,7 @@ fn kernel_main(
     let mut frame_counter: u32 = 0;
 
     let mut pending_scope = Some(RedrawScope::Chrome);
-    // DHCP one-shot flags (stage D.1): DISCOVER sent / lease logged.
+    // First DISCOVER and per-lease reporting. Retries run on the stack clock.
     let mut dhcp_started = false;
     let mut dhcp_logged = false;
     let mut dhcp6_started = false;
@@ -1125,6 +1258,7 @@ fn kernel_main(
         .map(|(_, _, conf)| conf.lines().any(|l| l.trim() == "ui=classic"))
         .unwrap_or(false);
     if !classic {
+        splash.advance(&mut framebuffer, 100);
         let refs = gui::KernelRefs {
             fs: &mut shell_fs,
             env: &mut shell_env,
@@ -1133,8 +1267,21 @@ fn kernel_main(
             nic: &mut live_nic,
             disk: &mut persistent_fs,
         };
+        let output = driver_manager.by_name_any("ac97")
+            .and_then(|driver| driver.downcast_mut::<drivers::AudioDriver>())
+            .and_then(drivers::AudioDriver::take);
+        let serial = driver_manager.by_name_any("virtio-serial")
+            .and_then(|driver| driver.downcast_mut::<drivers::SerialDriver>())
+            .and_then(drivers::SerialDriver::take);
+        let debug_usb = driver_manager.by_name_any("xhci-debug")
+            .and_then(|driver| driver.downcast_mut::<drivers::UsbDriver>())
+            .and_then(drivers::UsbDriver::take);
         gui::run(
             refs,
+            debug_usb,
+            output,
+            serial,
+            battery,
             &pci_inventory,
             &mut framebuffer,
             timer_plan.quantum_hz as u64,
@@ -1150,18 +1297,22 @@ fn kernel_main(
 
     loop {
         // Network: drain received frames into the stack and push queued
-        // replies (ARP answers, ICMP echoes) out through the e1000 NIC.
+        // replies (ARP answers, ICMP echoes) out through the selected NIC.
         if let Some(nic) = live_nic.as_mut() {
-            // Stage-D portion 1: start DHCP once (SLIRP answers OFFERs).
+            let network_now = crate::abi::monotonic_ms();
+            net_irq::poll_link(nic, &mut net_stack, network_now);
+            net_stack.tcp_tick(network_now);
+            dhcp_logged &= net_stack.dhcp_bound;
+            dhcp6_logged &= net_stack.dhcp6_bound;
             if !dhcp_started {
-                dhcp_started = net_stack.dhcp_start();
+                dhcp_started = net_stack.dhcp.is_some() || net_stack.dhcp_start();
                 if dhcp_started {
                     println!("Orbita OS: dhcp discover sent (txid=0x{:x})",
                         net_stack.dhcp.as_ref().map(|c| c.transaction_id()).unwrap_or(0));
                 }
             }
             if !dhcp6_started {
-                dhcp6_started = net_stack.dhcp6_start();
+                dhcp6_started = net_stack.dhcp6.is_some() || net_stack.dhcp6_start();
                 if dhcp6_started {
                     println!("Orbita OS: dhcp6 solicit sent (txid=0x{:x})",
                         net_stack.dhcp6.as_ref().map(|c| c.transaction_id()).unwrap_or(0));
@@ -1198,11 +1349,10 @@ fn kernel_main(
                     .unwrap_or_default();
                 println!("Orbita OS: dhcp6 bound ok ({global})");
             }
-            while let Some(frame) = net_stack.take_tx_frame() {
-                nic.send(&frame);
-            }
-            net_stack.tcp_tick(crate::abi::monotonic_ms());
+            net_stack.dispatch_tx(|frames, recycle| nic.send_queued_recycling(frames, recycle));
         }
+        net_stack.tcp_tick(crate::abi::monotonic_ms());
+        tcp_echo_service(&mut net_stack);
 
         // Drain the whole PS/2 queue each iteration so typed characters
         // are handled back-to-back instead of one scancode per spin.
@@ -1246,26 +1396,22 @@ fn kernel_main(
                             Some(RedrawScope::Chrome) => RedrawScope::Chrome,
                             _ => RedrawScope::Full,
                         });
-                        // Live config sync: if the user rewrote
-                        // /etc/orbita.conf in the shell, persist it to the
-                        // real disk and re-apply the settings now.
+                        // One writer per path. Reapply the live configuration
+                        // only after the disk contains the requested bytes.
                         if let Some((diskfs, disk, persisted)) = persistent_fs.as_mut() {
-                            if let Ok(bytes) = shell_fs.read_file_path("/etc/orbita.conf") {
-                                let text = String::from_utf8_lossy(&bytes).into_owned();
-                                if text != *persisted {
-                                    if diskfs.write_file(disk, ORBITA_CONF, text.as_bytes()) {
-                                        apply_orbita_conf(&text, &mut console, &mut shell_fs);
-                                        *persisted = text;
-                                        println!("Orbita OS: /etc/orbita.conf saved to disk, hostname={}", console.hostname);
-                                    }
-                                }
-                            }
-                        }
-                        // Full VFS sync: persist every changed user file.
-                        if let Some((diskfs, disk, _)) = persistent_fs.as_mut() {
-                            let written = sync_ram_to_disk(diskfs, disk, &mut shell_fs);
+                            let written = sync_ram_to_disk(diskfs, disk, &shell_fs);
                             if written > 0 {
                                 println!("Orbita OS: vfs sync wrote {written} file(s) to disk");
+                            }
+                            if let Ok(bytes) = shell_fs.read_file_path(ORBITA_CONF) {
+                                let text = String::from_utf8_lossy(&bytes).into_owned();
+                                if text != *persisted
+                                    && diskfs.read_file(disk, ORBITA_CONF).as_deref() == Some(bytes.as_slice())
+                                {
+                                    apply_orbita_conf(&text, &mut console, &mut shell_fs);
+                                    *persisted = text;
+                                    println!("Orbita OS: /etc/orbita.conf saved to disk, hostname={}", console.hostname);
+                                }
                             }
                         }
                     }
@@ -1287,7 +1433,7 @@ fn kernel_main(
                 // and panel refresh are skipped entirely for blink frames.
                 let net_live = live_nic.as_ref().map(|nic| {
                     let stats = nic.stats();
-                    (stats.rx_frames, stats.rx_bytes, stats.tx_frames, stats.tx_bytes, net_stack.arp.len())
+                    (nic.label(), stats.rx_frames, stats.rx_bytes, stats.tx_frames, stats.tx_bytes, net_stack.arp.len())
                 });
                 let _ = sync_runtime_state(
                     &mut shell_fs,
@@ -1324,36 +1470,6 @@ fn kernel_main(
         core::hint::spin_loop();
     }
 }
-
-impl orbita_fs::diskfs::SectorDevice for AhciSectorDisk {
-    fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
-        self.inner.read_sectors(lba as u64, 1, out)
-    }
-
-    fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
-        self.inner.write_sectors(lba as u64, 1, data)
-    }
-
-    /// Пакетное чтение: до 8 секторов одной командой AHCI.
-    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
-        let mut at = 0usize;
-        while at < out.len() {
-            let n = ((out.len() - at) / 512).min(8);
-            if n == 0 {
-                break;
-            }
-            if !self.inner.read_sectors(lba as u64 + (at / 512) as u64, n as u16, &mut out[at..at + n * 512]) {
-                return false;
-            }
-            at += n * 512;
-        }
-        true
-    }
-}
-
-/// Brings up the persistent disk: AHCI port 1 (the orbita-disk image),
-/// mounts OrbitaFS, formats on first boot, and maintains a boot counter
-/// that proves state survives reboots.
 
 // ---------------------------------------------------------------------------
 // Persistent system layout + live configuration.
@@ -1461,18 +1577,18 @@ static ECHO_LISTENER: core::sync::atomic::AtomicUsize =
 static ECHO_CONN: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(usize::MAX);
 /// The bound boot NIC, reachable from socket syscalls.
-static LIVE_NIC: AtomicPtr<orbita_hw::E1000> = AtomicPtr::new(core::ptr::null_mut());
+static LIVE_NIC: AtomicPtr<orbita_hw::network::NetworkDevice> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Transmits one frame during a syscall. The desktop loop owns the NIC at all
+/// Transmits queued frames during a syscall. The desktop loop owns the NIC at all
 /// other times; this runs only while that loop is blocked in ring-3 execution.
-fn transmit_live_frame(frame: &[u8]) {
+fn transmit_live_batch(stack: &mut orbita_net::NetworkStack) {
     let nic = LIVE_NIC.load(Ordering::Relaxed);
     if nic.is_null() {
         return;
     }
     // SAFETY: single-threaded boot; the NIC lives for the whole run and is
     // not accessed by the desktop loop while the application is running.
-    unsafe { (*nic).send(frame); }
+    stack.dispatch_tx(|frames, recycle| unsafe { (*nic).send_queued_recycling(frames, recycle) });
 }
 
 /// Drains received NIC frames during a syscall so ARP replies and TCP
@@ -1482,8 +1598,9 @@ fn poll_live_network(stack: &mut orbita_net::NetworkStack) {
     if nic.is_null() {
         return;
     }
-    // SAFETY: same single-threaded reentrancy argument as transmit_live_frame.
+    // SAFETY: same single-threaded reentrancy argument as transmit_live_batch.
     unsafe {
+        net_irq::poll_link(&mut *nic, stack, crate::abi::monotonic_ms());
         (*nic).drain_rx_with(|frame| {
             for _event in stack.receive(frame) {}
         });

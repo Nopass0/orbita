@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Contacts · four index tabs and a profile</title>
+  <defs>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FCFDFE" data-night="#333841"/><stop offset="1" stop-color="#CFD4DA" data-night="#161C24"/></linearGradient>
+    <linearGradient id="disc" x2=".3" y2="1"><stop stop-color="#A8B2C2" data-night="#495564"/><stop offset="1" stop-color="#667488" data-night="#232D3E"/></linearGradient>
+    <linearGradient id="paper" x2="0" y2="1"><stop stop-color="#FFFFFF" data-night="#E4EDFA"/><stop offset="1" stop-color="#F7FCFF" data-night="#BACADD"/></linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#field)"/>
+  <path d="M117 16h11v24h-11q-5 0-5-5V21q0-5 5-5" fill="#FF564F" data-night="#FF716D"/>
+  <path d="M117 40h11v24h-11q-5 0-5-5V45q0-5 5-5" fill="#FFB021" data-night="#FFD05A"/>
+  <path d="M117 64h11v24h-11q-5 0-5-5V69q0-5 5-5" fill="#3EBB89" data-night="#3BD59D"/>
+  <path d="M117 88h11v24h-11q-5 0-5-5V93q0-5 5-5" fill="#268DFF" data-night="#57AEFF"/>
+  <circle cx="59.5" cy="64" r="43" fill="url(#disc)" stroke="#FFFFFF" data-night="#747D8B" stroke-width="1.6"/>
+  <circle cx="59.5" cy="52" r="16.5" fill="url(#paper)"/>
+  <path d="M29.8 91.8C31.2 79.7 43.2 72 59.5 72s28.3 7.7 29.7 19.8a40.7 40.7 0 0 1-59.4 0" fill="url(#paper)"/>
+</svg>

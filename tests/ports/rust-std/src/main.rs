@@ -11,6 +11,8 @@ mod net_probe;
 mod child_contract;
 mod process_probe;
 mod postcard_probe;
+#[cfg(target_os = "orbita")]
+mod random_probe;
 mod replace_probe;
 mod sha256_probe;
 mod smallvec_probe;
@@ -18,6 +20,7 @@ mod sync_probe;
 mod thread_probe;
 mod time_probe;
 mod unicode_probe;
+mod write_only_probe;
 mod write_probe;
 
 use std::collections::HashMap;
@@ -25,7 +28,12 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::time::Instant;
 
+#[cfg(target_os = "orbita")]
+orbita_sdk::register_getrandom!();
+
 fn main() -> io::Result<()> {
+    #[cfg(target_os = "orbita")]
+    random_probe::verify();
     unsafe extern "C" {
         fn strtol(input: *const std::ffi::c_char, end: *mut *mut std::ffi::c_char, base: i32) -> std::ffi::c_long;
     }
@@ -67,6 +75,7 @@ fn main() -> io::Result<()> {
     bytes_probe::verify()?;
     buffered_probe::verify()?;
     replace_probe::verify()?;
+    write_only_probe::verify("/home/upstream-std-write-existing.bin")?;
     write_probe::verify()?;
     fs_ext_probe::verify()?;
     copy_probe::verify()?;

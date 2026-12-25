@@ -1,13 +1,19 @@
-//! Run the SDK composition shader on a physical Vulkan adapter.
-use orbita_sdk::gpu::{COMPOSE_WGSL, Composition};
+//! Run the SDK composition shader on a physical or explicitly selected CPU Vulkan adapter.
+use orbita_sdk::gpu::{COMPOSE_WGSL, Composition, compose_pixel};
 use std::time::Duration;
 use wgpu::{BufferUsages as Usage, DeviceType};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    pollster::block_on(check())
+    let mut args = std::env::args().skip(1);
+    let software = match (args.next().as_deref(), args.next()) {
+        (None, None) => false,
+        (Some("--software"), None) => true,
+        _ => return Err("usage: orbita-gpu-check [--software]".into()),
+    };
+    pollster::block_on(check(software))
 }
 
-async fn check() -> Result<(), Box<dyn std::error::Error>> {
+async fn check(software: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut options = wgpu::InstanceDescriptor::new_without_display_handle();
     options.backends = wgpu::Backends::VULKAN;
     let instance = wgpu::Instance::new(options);
@@ -16,13 +22,20 @@ async fn check() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .into_iter()
         .filter(|a| {
+            if software {
+                return a.get_info().device_type == DeviceType::Cpu;
+            }
             matches!(
                 a.get_info().device_type,
                 DeviceType::DiscreteGpu | DeviceType::IntegratedGpu
             )
         })
         .max_by_key(|a| a.get_info().device_type == DeviceType::DiscreteGpu)
-        .ok_or("no physical Vulkan GPU found")?;
+        .ok_or(if software {
+            "no CPU Vulkan adapter found"
+        } else {
+            "no physical Vulkan GPU found"
+        })?;
     let info = adapter.get_info();
     println!(
         "{} {:?} {:?} {}",
@@ -85,11 +98,22 @@ async fn check() -> Result<(), Box<dyn std::error::Error>> {
         queue.submit([encoder.finish()]);
     };
     let pixels = bytes as usize / 4;
-    queue.write_buffer(&base, 0, &[0u8, 0, 255, 255].repeat(pixels));
-    queue.write_buffer(&top, 0, &vec![0; bytes as usize]);
+    // First 256x256 tile covers every pair of source/destination alpha
+    // values, including hidden RGB in an entirely transparent layer.
+    let pattern = |i: usize| -> ([u8; 4], [u8; 4]) {
+        let x = i % 1920;
+        let y = i / 1920;
+        if x < 256 && y < 256 {
+            ([11, 60, 255, x as u8], [197, 255, 0, y as u8])
+        } else {
+            ([0, 0, 255, 255], [0; 4])
+        }
+    };
+    let (background, foreground): (Vec<_>, Vec<_>) = (0..pixels).map(pattern).unzip();
+    queue.write_buffer(&base, 0, background.as_flattened());
+    queue.write_buffer(&top, 0, foreground.as_flattened());
     dispatch(full);
-    // Change the entire source but invalidate only a small rectangle. The
-    // untouched result must survive the second submission on the GPU.
+    // Change the entire source but invalidate only a small rectangle.
     queue.write_buffer(&top, 0, &[255u8, 0, 0, 128].repeat(pixels));
     dispatch(patch);
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -111,10 +135,14 @@ async fn check() -> Result<(), Box<dyn std::error::Error>> {
         let expected = if changed {
             [128, 0, 127, 255]
         } else {
-            [0, 0, 255, 255]
+            let (base, top) = pattern(i);
+            compose_pixel(base, top)
         };
         assert_eq!(rgba, expected, "mismatch at pixel {i}");
     }
-    println!("GPU composition passed: {pixels} pixels, 153 updated, remaining pixels preserved");
+    let adapter = if software { "CPU Vulkan" } else { "GPU" };
+    println!(
+        "{adapter} composition passed: {pixels} pixels, 65536 alpha pairs, 153 updated, remaining pixels preserved"
+    );
     Ok(())
 }

@@ -1,0 +1,623 @@
+//! Per-process sparse 4 KiB mappings. A runtime can reserve virtual address
+//! ranges without allocating any frames until a subrange is committed.
+//! Only the owner of a stopped root may modify or release its tables.
+use super::{ADDR_MASK, FrameMemory, HUGE, PAGE_SIZE, PRESENT, USER, WRITABLE};
+
+mod aliases;
+pub use aliases::Aliases;
+
+/// PML4 slots for anonymous mappings, disjoint from the identity and heap areas.
+pub const SLOTS: core::ops::Range<usize> = 80..112;
+/// Lowest allowed mapping address.
+pub const BASE: u64 = (SLOTS.start as u64) << 39;
+/// Exclusive end of the window.
+pub const END: u64 = (SLOTS.end as u64) << 39;
+/// Limit work during one syscall to a single 2 MiB extent.
+pub const LIMIT: u64 = 2 << 20;
+const PRIVATE: u64 = 1 << 9;
+const TABLE: u64 = PRIVATE | PRESENT | USER | WRITABLE;
+const PAGE: u64 = PAGE_SIZE as u64;
+const LEVELS: [u32; 3] = [39, 30, 21];
+
+/// Whether this entry belongs exclusively to the current process.
+pub fn private(index: usize, entry: u64) -> bool {
+    SLOTS.contains(&index) && table(entry)
+}
+
+fn table(entry: u64) -> bool {
+    entry & (TABLE | HUGE) == TABLE && entry & ADDR_MASK != 0
+}
+
+fn index(at: u64, shift: u32) -> usize {
+    ((at >> shift) & 511) as usize
+}
+
+fn range(start: u64, len: u64) -> Option<core::iter::StepBy<core::ops::Range<u64>>> {
+    if start < BASE || len == 0 || len > LIMIT || (start | len) & (PAGE - 1) != 0 {
+        return None;
+    }
+    let end = start.checked_add(len)?;
+    (end <= END).then(|| (start..end).step_by(PAGE_SIZE))
+}
+
+fn flags(prot: u64) -> Option<u64> {
+    if prot > 7 {
+        return None;
+    }
+    Some(
+        PRESENT
+            | PRIVATE
+            | if prot != 0 { USER } else { 0 }
+            | if prot & 2 != 0 { WRITABLE } else { 0 },
+    )
+}
+
+fn path(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<([u64; 4], usize)> {
+    let mut frames = [root, 0, 0, 0];
+    for (depth, shift) in LEVELS.into_iter().enumerate() {
+        let entry = mem.frame(frames[depth])?[index(at, shift)];
+        if entry == 0 {
+            return Some((frames, depth));
+        }
+        if !table(entry) {
+            return None;
+        }
+        frames[depth + 1] = entry & ADDR_MASK;
+    }
+    Some((frames, 3))
+}
+
+/// Check a complete set of absent leaves before allocating anything.
+/// This counts intermediate tables once, including across PML4 boundaries.
+pub fn required(mem: &dyn FrameMemory, root: u64, start: u64, len: u64) -> Option<usize> {
+    let mut count = 0;
+    for at in range(start, len)? {
+        let (frames, depth) = path(mem, root, at)?;
+        if depth == 3 && mem.frame(frames[3])?[index(at, 12)] != 0 {
+            return None;
+        }
+        for shift in &LEVELS[depth..] {
+            if at == start || at & ((1 << shift) - 1) == 0 {
+                count += 1;
+            }
+        }
+        count += 1;
+    }
+    Some(count)
+}
+
+/// Commit a range after allocating exactly `required` fresh, zeroed frames.
+/// A short allocation or conflict leaves the original mapping untouched.
+/// All supplied frames must be unique and writable by the backing memory.
+pub fn commit(
+    mem: &mut dyn FrameMemory,
+    root: u64,
+    start: u64,
+    len: u64,
+    prot: u64,
+    fresh: &[u64],
+) -> Option<()> {
+    let leaf = flags(prot)?;
+    if required(mem, root, start, len)? != fresh.len()
+        || fresh
+            .iter()
+            .any(|&f| f == 0 || f & !ADDR_MASK != 0 || mem.frame(f).is_none())
+    {
+        return None;
+    }
+    let mut fresh = fresh.iter();
+    for at in range(start, len)? {
+        let mut parent = root;
+        for shift in LEVELS {
+            let slot = &mut mem.frame_mut(parent)?[index(at, shift)];
+            if *slot == 0 {
+                *slot = *fresh.next()? | TABLE;
+            }
+            parent = *slot & ADDR_MASK;
+        }
+        mem.frame_mut(parent)?[index(at, 12)] = *fresh.next()? | leaf;
+    }
+    Some(())
+}
+
+fn leaf(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<(u64, u64)> {
+    let (frames, depth) = path(mem, root, at)?;
+    if depth != 3 {
+        return None;
+    }
+    let value = mem.frame(frames[3])?[index(at, 12)];
+    (value & (PRIVATE | PRESENT | HUGE) == PRIVATE | PRESENT && value & ADDR_MASK != 0)
+        .then_some((frames[3], value))
+}
+
+/// Is this byte in a committed, user-accessible leaf?
+pub fn accessible(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
+    (BASE..END).contains(&at) && leaf(mem, root, at).is_some_and(|(_, v)| v & USER != 0)
+}
+
+/// Apply read-only, writable or inaccessible status atomically. This changes
+/// no physical ownership. Only a fully committed range can be protected.
+pub fn protect(
+    mem: &mut dyn FrameMemory,
+    root: u64,
+    start: u64,
+    len: u64,
+    prot: u64,
+) -> Option<()> {
+    protect_with_flush(mem, root, start, len, prot).map(drop)
+}
+
+/// Translations to invalidate after a successful change to private leaves.
+/// A root shared with other active processors would also need a shootdown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[must_use = "invalidate cached permissions before the owner can resume"]
+pub enum ProtectionFlush {
+    /// One or two validated 4 KiB pages. No parent entry changed.
+    Pages(u64, Option<u64>),
+    /// Reload the address space for a larger interval.
+    Root,
+}
+
+/// Apply the same changes as [`protect`], returning the exact translations
+/// for a short range. All leaves are validated before the first update.
+/// Callers must own the stopped root until invalidation is complete.
+pub fn protect_with_flush(
+    mem: &mut dyn FrameMemory,
+    root: u64,
+    start: u64,
+    len: u64,
+    prot: u64,
+) -> Option<ProtectionFlush> {
+    let bits = flags(prot)?;
+    let pages = range(start, len)?;
+    if len <= PAGE * 2 {
+        // JIT compilers repeatedly change these same permissions. Keep
+        // both checked entries to avoid walking four levels a second time.
+        let (table, value) = leaf(mem, root, start)?;
+        let next = if len == PAGE * 2 {
+            Some(leaf(mem, root, start + PAGE)?)
+        } else {
+            None
+        };
+        mem.frame_mut(table)?[index(start, 12)] = (value & ADDR_MASK) | bits;
+        if let Some((table, value)) = next {
+            mem.frame_mut(table)?[index(start + PAGE, 12)] = (value & ADDR_MASK) | bits;
+        }
+        return Some(ProtectionFlush::Pages(start, next.map(|_| start + PAGE)));
+    }
+    for at in pages.clone() {
+        leaf(mem, root, at)?;
+    }
+    for at in pages {
+        let (parent, value) = leaf(mem, root, at)?;
+        mem.frame_mut(parent)?[index(at, 12)] = (value & ADDR_MASK) | bits;
+    }
+    Some(ProtectionFlush::Root)
+}
+
+/// Unmap any committed parts and reclaim empty paths bottom up. The supplied
+/// callback must not reuse a frame before the owner flushes the TLB.
+pub fn unmap(
+    mem: &mut dyn FrameMemory,
+    root: u64,
+    start: u64,
+    len: u64,
+    mut free: impl FnMut(u64),
+) -> Option<usize> {
+    let pages = range(start, len)?;
+    let mut count = 0;
+    for at in pages {
+        let (frames, depth) = path(mem, root, at)?;
+        if depth != 3 {
+            continue;
+        }
+        let entry = &mut mem.frame_mut(frames[3])?[index(at, 12)];
+        if *entry != 0 {
+            let data = core::mem::take(entry) & ADDR_MASK;
+            free(data);
+            count += 1;
+        }
+        if at + PAGE != start + len && index(at, 12) != 511 {
+            continue;
+        }
+        for depth in (1..=3).rev() {
+            if mem.frame(frames[depth])?.iter().any(|&v| v != 0) {
+                break;
+            }
+            mem.frame_mut(frames[depth - 1])?[index(at, LEVELS[depth - 1])] = 0;
+            free(frames[depth]);
+            count += 1;
+        }
+    }
+    Some(count)
+}
+
+/// Copy a bounded range to an inactive root using private, zeroed frames.
+/// The source must be fully committed, including pages with no user access.
+/// Verify all source and destination leaves before publishing a mapping.
+/// Both roots must be stopped. The caller owns all the supplied frames.
+pub fn duplicate(
+    mem: &mut dyn FrameMemory,
+    active: u64,
+    parked: u64,
+    start: u64,
+    len: u64,
+    fresh: &[u64],
+) -> Option<()> {
+    if active == parked {
+        return None;
+    }
+    let pages = range(start, len)?;
+    for at in pages.clone() {
+        let (_, old) = leaf(mem, active, at)?;
+        mem.frame(old & ADDR_MASK)?;
+    }
+    commit(mem, parked, start, len, 0, fresh)?;
+    for at in pages {
+        let (_, old) = leaf(mem, active, at).expect("validated source");
+        let (pt, new) = leaf(mem, parked, at).expect("new private page");
+        let data = *mem.frame(old & ADDR_MASK).expect("validated source data");
+        *mem.frame_mut(new & ADDR_MASK).expect("private data") = data;
+        mem.frame_mut(pt).expect("private leaf table")[index(at, 12)] =
+            (new & ADDR_MASK) | (old & (PRIVATE | PRESENT | USER | WRITABLE));
+    }
+    Some(())
+}
+
+/// Swap only the runtime's sparse subtrees, leaving the native caller's code,
+/// stack, heap and kernel mappings intact. No root or frame comes from the user.
+/// Reload the active CR3 before resuming any potentially affected user code.
+pub fn exchange(mem: &mut dyn FrameMemory, active: u64, parked: u64) -> Option<()> {
+    if active == parked {
+        return None;
+    }
+    for root in [active, parked] {
+        let table = mem.frame(root)?;
+        for i in SLOTS {
+            if table[i] != 0 && !private(i, table[i]) {
+                return None;
+            }
+        }
+    }
+    let current = detach(mem, active);
+    let target = detach(mem, parked);
+    target.restore(mem, active);
+    current.restore(mem, parked);
+    Some(())
+}
+
+/// The top-level entries of one private, temporarily suspended address space.
+pub struct Detached([u64; SLOTS.end - SLOTS.start]);
+
+/// Remove only owned slots before lending this root to a nested process.
+pub fn detach(mem: &mut dyn FrameMemory, root: u64) -> Detached {
+    let mut entries = Detached([0; SLOTS.end - SLOTS.start]);
+    let page = mem.frame_mut(root).expect("live root");
+    for i in SLOTS {
+        if private(i, page[i]) {
+            entries.0[i - SLOTS.start] = core::mem::take(&mut page[i]);
+        }
+    }
+    entries
+}
+
+impl Detached {
+    /// Put back a parent address space once its temporary user has exited.
+    pub fn restore(self, mem: &mut dyn FrameMemory, root: u64) {
+        let page = mem.frame_mut(root).expect("live root");
+        for (i, e) in SLOTS.zip(self.0) {
+            if e != 0 {
+                assert_eq!(page[i], 0);
+                page[i] = e
+            }
+        }
+    }
+
+    /// Release an entire detached address space. No other owner may use it.
+    pub fn release(self, mem: &dyn FrameMemory, mut free: impl FnMut(u64)) {
+        fn walk(mem: &dyn FrameMemory, frame: u64, level: u8, free: &mut impl FnMut(u64)) {
+            if level != 0 {
+                for &entry in mem.frame(frame).expect("owned table") {
+                    if entry != 0 {
+                        debug_assert!(entry & PRIVATE != 0);
+                        walk(mem, entry & ADDR_MASK, level - 1, free);
+                    }
+                }
+            }
+            free(frame);
+        }
+        for e in self.0 {
+            if e != 0 {
+                walk(mem, e & ADDR_MASK, 3, &mut free)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ENTRIES;
+    use super::super::alloc::{vec, vec::Vec};
+    use super::*;
+    struct Ram(Vec<[u64; ENTRIES]>);
+    impl FrameMemory for Ram {
+        fn alloc_frame(&mut self) -> Option<u64> {
+            None
+        }
+        fn frame(&self, f: u64) -> Option<&[u64; ENTRIES]> {
+            self.0.get(f as usize / PAGE_SIZE)
+        }
+        fn frame_mut(&mut self, f: u64) -> Option<&mut [u64; ENTRIES]> {
+            self.0.get_mut(f as usize / PAGE_SIZE)
+        }
+    }
+    fn frames(count: u64) -> Vec<u64> {
+        (1..=count).map(|n| n * PAGE).collect()
+    }
+
+    #[test]
+    fn aliases_preserve_rights_drop_in_any_order_and_do_not_own_tables() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+        let mut refs = Aliases::default();
+        commit(&mut mem, 0, BASE, PAGE, 3, &frames(4)).unwrap();
+        commit(&mut mem, 0, BASE + PAGE, PAGE, 1, &[5 * PAGE]).unwrap();
+        commit(&mut mem, 0, BASE + 2 * PAGE, PAGE, 0, &[6 * PAGE]).unwrap();
+        let mut freed = refs.share(&mut mem, 0, 0, BASE, BASE + PAGE, PAGE).unwrap();
+        assert_eq!(freed, vec![5 * PAGE]);
+        freed.extend(
+            refs.share(&mut mem, 0, 0, BASE + PAGE, BASE + 2 * PAGE, PAGE)
+                .unwrap(),
+        );
+        assert_eq!(refs.extra(), 2);
+        assert_ne!(leaf(&mem, 0, BASE).unwrap().1 & WRITABLE, 0);
+        assert_eq!(leaf(&mem, 0, BASE + PAGE).unwrap().1 & WRITABLE, 0);
+        assert!(!accessible(&mem, 0, BASE + 2 * PAGE));
+        mem.frame_mut(4 * PAGE).unwrap()[7] = 42;
+        let other = leaf(&mem, 0, BASE + PAGE).unwrap().1 & ADDR_MASK;
+        assert_eq!(mem.frame(other).unwrap()[7], 42);
+        unmap(&mut mem, 0, BASE, PAGE, |f| {
+            if refs.release(f) {
+                freed.push(f)
+            }
+        })
+        .unwrap();
+        assert_eq!(freed, vec![5 * PAGE, 6 * PAGE]);
+        assert_eq!(refs.extra(), 1);
+        detach(&mut mem, 0).release(&mem, |f| {
+            if refs.release(f) {
+                freed.push(f)
+            }
+        });
+        freed.sort_unstable();
+        assert_eq!(freed, frames(6));
+        assert_eq!(refs.extra(), 0);
+    }
+
+    #[test]
+    fn shared_pages_survive_parked_root_exchange_and_child_discard() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 11]);
+        let mut refs = Aliases::default();
+        let parked = 9 * PAGE;
+        commit(&mut mem, 0, BASE, PAGE, 3, &frames(4)).unwrap();
+        duplicate(&mut mem, 0, parked, BASE, PAGE, &frames(8)[4..]).unwrap();
+        let mut freed = refs.share(&mut mem, 0, parked, BASE, BASE, PAGE).unwrap();
+        assert_eq!(freed, vec![8 * PAGE]);
+        exchange(&mut mem, 0, parked).unwrap();
+        let frame = leaf(&mem, 0, BASE).unwrap().1 & ADDR_MASK;
+        mem.frame_mut(frame).unwrap()[2] = 73;
+        assert_eq!(leaf(&mem, parked, BASE).unwrap().1 & ADDR_MASK, frame);
+        detach(&mut mem, parked).release(&mem, |f| {
+            if refs.release(f) {
+                freed.push(f)
+            }
+        });
+        assert_eq!(refs.extra(), 0);
+        assert!(!freed.contains(&frame));
+        assert_eq!(mem.frame(frame).unwrap()[2], 73);
+        detach(&mut mem, 0).release(&mem, |f| {
+            if refs.release(f) {
+                freed.push(f)
+            }
+        });
+        freed.sort_unstable();
+        assert_eq!(freed, frames(8));
+    }
+
+    #[test]
+    fn alias_validation_never_partially_replaces_a_destination() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+        let mut refs = Aliases::default();
+        commit(&mut mem, 0, BASE, 4 * PAGE, 3, &frames(7)).unwrap();
+        for (from, to, len) in [
+            (0, BASE, PAGE),
+            (BASE, END, PAGE),
+            (BASE + 1, BASE, PAGE),
+            (BASE, BASE + 1, PAGE),
+            (BASE, BASE + PAGE, 0),
+            (BASE, BASE + PAGE, LIMIT + PAGE),
+            (BASE, BASE + PAGE, 2 * PAGE),
+            (BASE, BASE + 3 * PAGE, 2 * PAGE),
+            (BASE + 3 * PAGE, BASE, 2 * PAGE),
+        ] {
+            let before = mem.0.clone();
+            assert!(refs.share(&mut mem, 0, 0, from, to, len).is_none());
+            assert_eq!(before, mem.0);
+            assert_eq!(refs.extra(), 0);
+        }
+        refs.share(&mut mem, 0, 0, BASE, BASE + 3 * PAGE, PAGE)
+            .unwrap();
+        let before = mem.0.clone();
+        assert!(
+            refs.share(&mut mem, 0, 0, BASE, BASE + 2 * PAGE, 2 * PAGE)
+                .is_none()
+        );
+        assert_eq!(before, mem.0);
+        assert_eq!(refs.extra(), 1);
+        mem.0[3][0] &= !PRIVATE;
+        assert!(
+            refs.share(&mut mem, 0, 0, BASE, BASE + PAGE, PAGE)
+                .is_none()
+        );
+        assert_eq!(refs.extra(), 1);
+    }
+
+    #[test]
+    fn rejects_foreign_roots_overflows_and_double_commit() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 9]);
+        for (addr, len) in [
+            (0, PAGE),
+            (BASE - 1, PAGE),
+            (BASE, 0),
+            (END, PAGE),
+            (BASE, PAGE + 1),
+            (BASE, LIMIT + PAGE),
+            (u64::MAX - PAGE + 1, PAGE),
+        ] {
+            assert_eq!(required(&mem, 0, addr, len), None);
+        }
+        mem.0[0][SLOTS.start] = PAGE | PRESENT | WRITABLE | USER;
+        assert_eq!(required(&mem, 0, BASE, PAGE), None);
+        assert!(detach(&mut mem, 0).0.iter().all(|&v| v == 0));
+        mem.0[0][SLOTS.start] = 0;
+        assert_eq!(required(&mem, 0, BASE, PAGE), Some(4));
+        for f in [frames(3), vec![PAGE, 2 * PAGE, 3 * PAGE, 9 * PAGE]] {
+            assert_eq!(commit(&mut mem, 0, BASE, PAGE, 3, &f), None);
+            assert_eq!(mem.0[0][SLOTS.start], 0);
+        }
+        commit(&mut mem, 0, BASE, PAGE, 3, &frames(4)).unwrap();
+        assert_eq!(required(&mem, 0, BASE, PAGE), None);
+        assert_eq!(required(&mem, 0, BASE + PAGE, PAGE), Some(1));
+    }
+
+    #[test]
+    fn parked_root_copies_data_rights_and_stays_private_across_switches() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 14]);
+        let other = PAGE * 6;
+        let fresh = frames(5);
+        let copy_frames = (7..12).map(|f| f * PAGE).collect::<Vec<_>>();
+        mem.0[0][1] = 0x123;
+        commit(&mut mem, 0, BASE, PAGE * 2, 3, &fresh).unwrap();
+        mem.0[4][42] = 6;
+        mem.0[5][0] = 99;
+        protect(&mut mem, 0, BASE + PAGE, PAGE, 0).unwrap();
+        assert!(duplicate(&mut mem, 0, other, BASE, PAGE * 3, &copy_frames).is_none());
+        assert!(duplicate(&mut mem, 0, other, BASE, PAGE * 2, &copy_frames[..4]).is_none());
+        assert_eq!(mem.0[6][SLOTS.start], 0);
+        duplicate(&mut mem, 0, other, BASE, PAGE * 2, &copy_frames).unwrap();
+        assert!(accessible(&mem, other, BASE));
+        assert!(!accessible(&mem, other, BASE + PAGE));
+        assert_eq!(mem.0[10][42], 6);
+        assert_eq!(mem.0[11][0], 99);
+        mem.0[10][42] = 42;
+        exchange(&mut mem, 0, other).unwrap();
+        assert_eq!(leaf(&mem, 0, BASE).unwrap().1 & ADDR_MASK, 10 * PAGE);
+        assert_eq!(mem.0[0][1], 0x123);
+        exchange(&mut mem, 0, other).unwrap();
+        assert_eq!(mem.0[4][42], 6);
+        let mut freed = Vec::new();
+        detach(&mut mem, other).release(&mem, |p| freed.push(p));
+        freed.sort();
+        assert_eq!(freed, copy_frames);
+        assert!(accessible(&mem, 0, BASE));
+    }
+
+    #[test]
+    fn foreign_mappings_do_not_move_even_when_the_other_side_is_valid() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 7]);
+        commit(&mut mem, 0, BASE, PAGE, 3, &frames(4)).unwrap();
+        mem.0[5][SLOTS.end - 1] = PAGE | PRESENT;
+        let before = mem.0.clone();
+        assert!(exchange(&mut mem, 0, 5 * PAGE).is_none());
+        assert!(exchange(&mut mem, 0, 0).is_none());
+        assert_eq!(mem.0, before);
+    }
+
+    #[test]
+    fn counts_tables_across_boundaries_and_releases_just_owned_frames() {
+        for (shift, n) in [(12, 5), (21, 6), (30, 7), (39, 8)] {
+            let mut mem = Ram(vec![[0; ENTRIES]; 10]);
+            let addr = BASE + (1 << shift) - PAGE;
+            assert_eq!(required(&mem, 0, addr, PAGE * 2), Some(n));
+            let fresh = frames(n as u64);
+            commit(&mut mem, 0, addr, PAGE * 2, 5, &fresh).unwrap();
+            let mut freed = Vec::new();
+            let one = unmap(&mut mem, 0, addr, PAGE, |f| freed.push(f)).unwrap();
+            assert!(!accessible(&mem, 0, addr));
+            assert!(accessible(&mem, 0, addr + PAGE));
+            let rest = unmap(&mut mem, 0, addr, 2 * PAGE, |f| freed.push(f)).unwrap();
+            assert_eq!(one + rest, n);
+            freed.sort();
+            assert_eq!(freed, fresh);
+            assert_eq!(mem.0[0], [0; ENTRIES]);
+        }
+    }
+
+    #[test]
+    fn short_protection_returns_only_the_modified_pages_across_boundaries() {
+        for shift in [12, 21, 30, 39] {
+            let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+            let first = BASE + (1 << shift) - PAGE;
+            let second = first + PAGE;
+            let count = required(&mem, 0, first, 3 * PAGE).unwrap();
+            commit(&mut mem, 0, first, 3 * PAGE, 3, &frames(count as u64)).unwrap();
+            assert_eq!(
+                protect_with_flush(&mut mem, 0, first, 2 * PAGE, 0),
+                Some(ProtectionFlush::Pages(first, Some(second)))
+            );
+            assert!(!accessible(&mem, 0, first));
+            assert!(!accessible(&mem, 0, second));
+            assert!(accessible(&mem, 0, second + PAGE));
+            assert_eq!(
+                protect_with_flush(&mut mem, 0, second, PAGE, 5),
+                Some(ProtectionFlush::Pages(second, None))
+            );
+            assert_eq!(leaf(&mem, 0, second).unwrap().1 & (USER | WRITABLE), USER);
+            assert_eq!(
+                protect_with_flush(&mut mem, 0, first, 3 * PAGE, 3),
+                Some(ProtectionFlush::Root)
+            );
+            for at in [first, second, second + PAGE] {
+                assert_ne!(leaf(&mem, 0, at).unwrap().1 & WRITABLE, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn short_protection_checks_the_complete_range_before_publishing_changes() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 6]);
+        let p = END - 2 * PAGE;
+        commit(&mut mem, 0, p, PAGE, 3, &frames(4)).unwrap();
+        let before = mem.0.clone();
+        for (start, len, prot) in [
+            (p, 2 * PAGE, 0),
+            (p, PAGE, 8),
+            (p, 0, 3),
+            (p, PAGE + 1, 0),
+            (p + 1, PAGE, 0),
+            (END - PAGE, PAGE * 2, 0),
+        ] {
+            assert_eq!(protect_with_flush(&mut mem, 0, start, len, prot), None);
+            assert_eq!(mem.0, before);
+        }
+    }
+
+    #[test]
+    fn holes_and_no_access_do_not_expose_or_lose_pages() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 7]);
+        commit(&mut mem, 0, BASE, PAGE, 3, &frames(4)).unwrap();
+        assert_eq!(protect(&mut mem, 0, BASE, 2 * PAGE, 0), None);
+        assert!(accessible(&mem, 0, BASE + 86));
+        protect(&mut mem, 0, BASE, PAGE, 0).unwrap();
+        assert!(!accessible(&mem, 0, BASE));
+        protect(&mut mem, 0, BASE, PAGE, 1).unwrap();
+        assert_eq!(leaf(&mem, 0, BASE).unwrap().1 & WRITABLE, 0);
+        let saved = detach(&mut mem, 0);
+        assert!(!accessible(&mem, 0, BASE));
+        saved.restore(&mut mem, 0);
+        assert!(accessible(&mem, 0, BASE));
+        let mut freed = Vec::new();
+        detach(&mut mem, 0).release(&mem, |f| freed.push(f));
+        freed.sort();
+        assert_eq!(freed, frames(4));
+    }
+}

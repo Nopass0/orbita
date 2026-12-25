@@ -1,0 +1,10 @@
+<resources>
+    <string name="title">Опрос</string>
+    <string name="am">Утро</string>
+    <string name="pm">Вечер</string>
+    <string name="empty">Без выбора</string>
+    <string name="off">Очистка разрешена</string>
+    <string name="on">Очистка заблокирована</string>
+    <string name="clear">Очистить</string>
+    <string name="reset">Сбросить</string>
+</resources>

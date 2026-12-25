@@ -68,11 +68,16 @@ const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 /// Map an exact registered identifier to a typed operation. No string is ever
 /// evaluated as code, and no unknown control can be forwarded to another app.
-fn registered(id: &str) -> Option<Action<'static>> {
+fn registered(session: &Session, id: &str) -> Option<Action<'static>> {
     if let Some([digit @ b'0'..=b'9']) = id.strip_prefix("calculator.digit.").map(str::as_bytes) {
         return Some(Action::Text(DIGITS[(digit - b'0') as usize]));
     }
     Some(match id {
+        "calculator.mode" => Action::Mode(session.mode().next()),
+        "calculator.functions" => Action::NextFunctions,
+        "calculator.fn1" => Action::Function(0),
+        "calculator.fn2" => Action::Function(1),
+        "calculator.fn3" => Action::Function(2),
         "calculator.decimal.point" => Action::Text("."),
         "calculator.decimal.comma" => Action::Text(","),
         "calculator.add" => Action::Text("+"),
@@ -118,7 +123,7 @@ fn decode(bytes: &[u8], max: usize) -> Result<&str, InputError> {
 /// ```
 pub fn route(session: &mut Session, input: Input<'_>) -> Result<Effect, InputError> {
     let action = match input {
-        Input::Control(id) => registered(id).ok_or(InputError::UnknownControl)?,
+        Input::Control(id) => registered(session, id).ok_or(InputError::UnknownControl)?,
         Input::Text(bytes) => Action::Text(decode(bytes, EXPRESSION_CAPACITY)?),
         Input::Paste(bytes) => Action::Paste(decode(bytes, PASTE_LIMIT)?),
     };

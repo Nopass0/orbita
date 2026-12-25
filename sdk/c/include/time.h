@@ -59,6 +59,12 @@ time_t time(time_t *out);
  * Otherwise returns 0, with EINVAL, ENOSYS or EIO; an existing out is unchanged. */
 int timespec_get(struct timespec *out, int base);
 
+/* C23: report TIME_UTC resolution (one second), not the current time.
+ * A null out queries support only. Return TIME_UTC on success without
+ * changing errno, or 0 with EINVAL (base) / ENOSYS (RTC ABI unavailable).
+ * A failure never changes a non-null out. */
+int timespec_getres(struct timespec *out, int base);
+
 /* Convert *timestamp to UTC into caller-owned *out. Returns out on
  * success, or null with EINVAL for a null pointer or EOVERFLOW for
  * a year outside tm_year. Failure leaves *out unchanged. */

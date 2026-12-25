@@ -1,0 +1,801 @@
+//! Linux x86-64 syscall convention translated to Orbita at each user stop.
+use crate::{
+    image::Image,
+    memory::{Memory, PAGE, Result, up},
+    stack,
+    store::Store,
+};
+use orbita_sdk::context::{self, Registers, Stop};
+use std::{
+    collections::BTreeMap,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+mod domain;
+pub(super) mod driver;
+mod events;
+mod files;
+mod ip;
+mod locks;
+#[cfg(any(test, target_os = "orbita"))]
+mod outbound;
+mod process;
+mod resolver;
+mod signals;
+mod sockets;
+mod system;
+mod tasks;
+mod unix;
+mod writeback;
+use files::Descriptor;
+
+const BREAK_SIZE: u64 = 64 << 20;
+const MAX_IO: usize = 1 << 20;
+
+// CLI programs share the caller's overlay. A paused browser keeps a
+// private, owned overlay across successive requests on the same thread.
+enum Root<'a> {
+    Borrowed(&'a mut Store),
+    Owned(Box<Store>),
+}
+impl std::ops::Deref for Root<'_> {
+    type Target = Store;
+    fn deref(&self) -> &Store {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s,
+        }
+    }
+}
+impl std::ops::DerefMut for Root<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s,
+        }
+    }
+}
+
+// Sparse ELF mappings belong to the calling Orbita process. Never let
+// another engine overwrite a paused browser's mappings.
+static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Permit;
+impl Permit {
+    fn enter() -> std::result::Result<Self, String> {
+        if ACTIVE.swap(true, std::sync::atomic::Ordering::Acquire) {
+            return Err("another ELF engine is active in this process".into());
+        }
+        Ok(Self)
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+struct Machine<'a> {
+    fs: Root<'a>,
+    driver: Option<driver::Bridge>,
+    domain: domain::Namespace,
+    ip: ip::Policy,
+    vm: Memory,
+    fds: BTreeMap<i32, Descriptor>,
+    locks: locks::Registry,
+    output: Vec<u8>,
+    cwd: String,
+    brk_min: u64,
+    brk_max: u64,
+    brk: u64,
+    start: Instant,
+    expires: Option<Instant>,
+    slice_deadline: Option<Instant>,
+    scheduler_parked: bool,
+    trace: bool,
+    exit: Option<i32>,
+    family: process::Family,
+    tasks: tasks::Tasks,
+    local: signals::Local,
+    dispositions: [signals::Action; 64],
+    events: events::Events,
+    tid: u64,
+    clear_tid: u64,
+    limits: [(u64, u64); 16],
+}
+impl<'a> Machine<'a> {
+    fn new(fs: &'a mut Store, trace: bool) -> Self {
+        Self::with_root(Root::Borrowed(fs), trace)
+    }
+
+    fn with_root(fs: Root<'a>, trace: bool) -> Self {
+        Self {
+            fs,
+            driver: None,
+            domain: domain::Namespace::default(),
+            ip: ip::Policy::Online,
+            output: Vec::new(),
+            vm: Memory::default(),
+            locks: locks::Registry::default(),
+            fds: (0..=2)
+                .map(|n| (n, Descriptor::new("/dev/tty".into(), 0, u64::from(n != 0))))
+                .collect(),
+            cwd: "/home".into(),
+            brk_min: 0,
+            brk_max: 0,
+            brk: 0,
+            start: Instant::now(),
+            expires: None,
+            slice_deadline: None,
+            scheduler_parked: false,
+            trace,
+            exit: None,
+            family: process::Family::default(),
+            tasks: tasks::Tasks::default(),
+            local: signals::Local::default(),
+            dispositions: [signals::Action::default(); 64],
+            events: events::Events::default(),
+            tid: 1,
+            clear_tid: 0,
+            limits: std::array::from_fn(|i| match i {
+                3 => (stack::SIZE, stack::SIZE),
+                4 => (0, 0),
+                6 => (128, 128),
+                7 => (256, 256),
+                8 => (0, 0),
+                _ => (u64::MAX, u64::MAX),
+            }),
+        }
+    }
+
+    fn load(&mut self, args: &[String], env: &[String]) -> std::result::Result<Registers, String> {
+        let path = args.first().ok_or("missing command")?;
+        let (path, args) = process::scripts::resolve(&self.fs, &self.cwd, path, args, env)
+            .map_err(|e| format!("cannot open {path} or its script interpreter errno={e}"))?;
+        if let Some(name) = self.fs.command(&path) {
+            let plan = self.native(name, &args, env, 0)
+                .map_err(|e| format!("Orbita sh: {path} errno={e}"))?;
+            return match plan {
+                files::native::Launch::Exit(code) => {
+                    self.exit = Some(code);
+                    Ok(Registers::default())
+                }
+                files::native::Launch::Image(path, args, vars) => self.load_path(&path, &args, &vars),
+            };
+        }
+        self.load_path(&path, &args, env)
+    }
+
+    fn load_path(
+        &mut self,
+        path: &str,
+        args: &[String],
+        env: &[String],
+    ) -> std::result::Result<Registers, String> {
+        self.local
+            .set_name(path.rsplit('/').next().unwrap_or(path).as_bytes());
+        let file = self
+            .fs
+            .file(path)
+            .map_err(|e| format!("cannot open {path} errno={e}"))?;
+        let image = Image::parse(&file).map_err(|e| format!("{path}: {e}"))?;
+        let exe = image.load(&file, &mut self.vm)?;
+        self.brk_min = exe.end;
+        self.brk = exe.end;
+        self.brk_max = (exe.end + BREAK_SIZE).min(if exe.base == 0 {
+            context::FIXED_END
+        } else {
+            context::HIGH
+        });
+        self.vm
+            .map(exe.end, self.brk_max - exe.end, 0)
+            .map_err(|_| "brk reservation")?;
+        let (ld, rip) = if let Some(name) = image.interpreter {
+            let loader = self
+                .fs
+                .file(&name)
+                .map_err(|_| format!("interpreter {name} missing"))?;
+            let interpreter = Image::parse(&loader)?;
+            if interpreter.interpreter.is_some() {
+                return Err("nested interpreter".into());
+            }
+            let loaded = interpreter.load(&loader, &mut self.vm)?;
+            (loaded.base, loaded.entry)
+        } else {
+            (0, exe.entry)
+        };
+        let (rsp, aux) = stack::prepare(&mut self.vm, &exe, ld, args, env)
+            .map_err(|e| format!("stack setup errno={e}"))?;
+        self.fs
+            .links
+            .insert("/proc/self/exe".into(), path.to_owned());
+        self.fs.insert("/proc/self/auxv", aux);
+        let mut cmdline = args.join("\0").into_bytes();
+        cmdline.push(0);
+        self.fs.insert("/proc/self/cmdline", cmdline);
+        if self.trace {
+            println!(
+                "elf: {path} base={:#x} ld={ld:#x} rip={rip:#x} sp={rsp:#x}",
+                exe.base
+            )
+        }
+        Ok(Registers {
+            rip,
+            rsp,
+            ..Default::default()
+        })
+    }
+    fn set_break(&mut self, target: u64) -> u64 {
+        if !(self.brk_min..=self.brk_max).contains(&target) {
+            return self.brk;
+        }
+        let old = up(self.brk).unwrap();
+        let new = up(target).unwrap();
+        let r = if new > old {
+            self.vm.protect(old, new - old, 3)
+        } else if new < old {
+            self.vm
+                .release(new, old - new)
+                .and_then(|_| self.vm.map(new, old - new, 0).map(|_| ()))
+        } else {
+            Ok(())
+        };
+        if r.is_ok() {
+            self.brk = target
+        }
+        self.brk
+    }
+
+    fn mmap(&mut self, [hint, len, rights, flags, fd, offset]: [u64; 6]) -> Result<u64> {
+        let len = up(len).filter(|&n| n > 0).ok_or(22)?;
+        if rights > 7 || flags & 3 == 0 || offset % PAGE != 0 {
+            return Err(22);
+        }
+        let mut file = if flags & 32 == 0 {
+            Some(self.file_data(fd as i32)?)
+        } else {
+            None
+        };
+        let shared = if flags & 3 == 2 {
+            None
+        } else if file.is_some() {
+            offset.checked_add(len).ok_or(22)?;
+            Some(self.shared_inode(fd as i32, rights)?)
+        } else {
+            Some((0, true))
+        };
+        let prot = rights as u32;
+        let initial = if file.is_some() || shared.is_some() { 3 } else { prot };
+        let at = if flags & (0x10 | 0x100000) != 0 {
+            if flags & 0x100000 == 0 {
+                // A fixed mapping may replace another offset of this very
+                // file. Reacquire its bytes after flushing the old pages.
+                let reload = file.take().is_some();
+                self.writeback(hint, len, true)?;
+                if reload {
+                    file = Some(self.file_data(fd as i32)?);
+                }
+                self.vm.release(hint, len)?;
+            }
+            self.vm.map(hint, len, initial)?
+        } else if hint != 0
+            && let Ok(at) = self.vm.map(hint, len, initial)
+        {
+            at
+        } else {
+            self.vm.allocate(len, PAGE, initial)?
+        };
+        if let Some(data) = file {
+            if let Some(bytes) = data.get(offset as usize..) {
+                self.vm.write(at, &bytes[..bytes.len().min(len as usize)])?;
+            }
+        } else if flags & 3 == 2 {
+            self.vm.anonymous(at, len)?;
+        }
+        if initial != prot {
+            self.vm.protect(at, len, prot)?;
+        }
+        if let Some((inode, writable)) = shared
+            && let Err(error) = self.vm.share(at, len, inode, offset, writable)
+        {
+            self.vm.release(at, len)?;
+            return Err(error);
+        }
+        Ok(at)
+    }
+
+    fn clock(&mut self, clock: u64, addr: u64, usecs: bool) -> Result<u64> {
+        let t = match clock {
+            0 | 5 => SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| 5)?,
+            1..=4 | 6 | 7 => self.start.elapsed(),
+            _ => return Err(22),
+        };
+        self.vm.put(addr, t.as_secs())?;
+        self.vm.put(
+            addr + 8,
+            if usecs {
+                t.subsec_micros()
+            } else {
+                t.subsec_nanos()
+            } as u64,
+        )?;
+        Ok(0)
+    }
+    fn utsname(&mut self, addr: u64) -> Result<u64> {
+        let mut buf = [0; 390];
+        for (i, word) in [
+            "Linux",
+            "orbita",
+            "6.1.0-orbita",
+            "#1 Orbita user ABI",
+            "x86_64",
+            "(none)",
+        ]
+        .iter()
+        .enumerate()
+        {
+            buf[i * 65..i * 65 + word.len()].copy_from_slice(word.as_bytes());
+        }
+        self.vm.write(addr, &buf)?;
+        Ok(0)
+    }
+    fn limit(&mut self, which: u64, set: u64, get: u64) -> Result<u64> {
+        let limit = self.limits.get_mut(which as usize).ok_or(22)?;
+        if get != 0 {
+            self.vm.put(get, limit.0)?;
+            self.vm.put(get + 8, limit.1)?;
+        }
+        if set != 0 {
+            let soft = self.vm.word(set)?;
+            let hard = self.vm.word(set + 8)?;
+            if soft > hard {
+                return Err(22);
+            }
+            if hard > limit.1 {
+                return Err(1);
+            }
+            *limit = (soft, hard);
+        }
+        Ok(0)
+    }
+    fn syscall(&mut self, r: &mut Registers, args: [u64; 6]) -> Result<u64> {
+        let [a, b, c, d, _, _] = args;
+        match r.rax {
+            9 => self.mmap(args),
+            10 => {
+                if c <= 7 && c & 2 == 0 {
+                    self.writeback(a, b, false)?;
+                }
+                self.vm.protect(a, b, c.try_into().map_err(|_| 22)?)?;
+                Ok(0)
+            }
+            11 => {
+                self.writeback(a, b, true)?;
+                self.vm.release(a, b)?;
+                Ok(0)
+            }
+            12 => Ok(self.set_break(a)),
+            13..=15 | 62 | 127 | 128 | 131 | 157 | 200 | 234 => self.signal_call(r, args),
+            24 => {
+                self.yield_thread();
+                Ok(0)
+            }
+            26 => self.msync(a, b, c),
+            35 => self.nanosleep(a, false, false),
+            230 if a <= 1 && b <= 1 => self.nanosleep(c, b != 0, a == 0),
+            // This runtime has no Linux namespace support. Report an invalid
+            // clone flag combination, never a child in a fictitious namespace.
+            56 if a & 0x7e02_0000 != 0 => Err(22),
+            56 if a & 0x10000 == 0 => self.fork_process(r, args),
+            56 => self.thread(r, args),
+            57 => self.fork_process(r, [17, 0, 0, 0, 0, 0]),
+            58 => self.fork_process(r, [0x4111, 0, 0, 0, 0, 0]),
+            59 => self.execve(r, a, b, c),
+            61 => self.wait4(args),
+            60 => {
+                self.exit_thread((a & 255) as i32);
+                Ok(0)
+            }
+            202 => self.futex(args),
+            28 if c == 4 => self.vm.discard(a, b).map(|_| 0),
+            28 if matches!(c, 0..=3 | 8 | 14 | 15 | 16) => Ok(0),
+            39 => Ok(self.family.pid()),
+            231 => {
+                self.exit = Some((a & 255) as i32);
+                Ok(0)
+            }
+            63 => self.utsname(a),
+            96 => self.clock(0, a, true),
+            97 => self.limit(a, 0, b),
+            99 => self.sysinfo(a),
+            160 => self.limit(a, b, 0),
+            302 if a == 0 || a == self.family.pid() => self.limit(b, c, d),
+            125 => {
+                // capget on this unprivileged process
+                let header = self.vm.word(a)?;
+                if header >> 32 != 0 && header >> 32 != self.family.pid() {
+                    return Err(3);
+                }
+                match header as u32 {
+                    0x19980330 => {
+                        if b != 0 {
+                            self.vm.write(b, &[0; 12])?
+                        }
+                    }
+                    0x20071026 | 0x20080522 => {
+                        if b != 0 {
+                            self.vm.write(b, &[0; 24])?
+                        }
+                    }
+                    _ => {
+                        self.vm.write(a, &0x20080522u32.to_le_bytes())?;
+                        return Err(22);
+                    }
+                }
+                Ok(0)
+            }
+            204 => {
+                if b < 8 {
+                    return Err(22);
+                }
+                self.vm.put(c, 1)?;
+                Ok(8)
+            }
+            102 | 104 | 107 | 108 => Ok(1000),
+            118 | 120 => {
+                for address in [a, b, c] {
+                    self.vm.writable(address, 4)?;
+                }
+                for address in [a, b, c] {
+                    self.vm.write(address, &1000u32.to_le_bytes())?;
+                }
+                Ok(0)
+            }
+            115 if (a as i32) >= 0 => Ok(0),
+            115 => Err(22),
+            117 | 119
+                if [a, b, c]
+                    .iter()
+                    .all(|&id| matches!(id as u32, 1000 | u32::MAX)) =>
+            {
+                Ok(0)
+            }
+            105 | 106 if a == 1000 => Ok(0),
+            105 | 106 | 116 | 117 | 119 => Err(1),
+            110 => Ok(self.family.parent()),
+            109 | 111 | 112 | 121 | 124 => self.family.groups(r.rax, a, b),
+            158 => match a {
+                0x1002 if b == 0 || (context::MAP_BASE..context::HIGH).contains(&b) => {
+                    r.fs_base = b;
+                    Ok(0)
+                }
+                0x1003 => {
+                    self.vm.put(b, r.fs_base)?;
+                    Ok(0)
+                }
+                _ => Err(22),
+            },
+            186 => Ok(self.tid),
+            201 => {
+                let t = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| 5)?
+                    .as_secs();
+                if a != 0 {
+                    self.vm.put(a, t)?
+                }
+                Ok(t)
+            }
+            218 => {
+                self.clear_tid = a;
+                Ok(self.tid)
+            }
+            228 => self.clock(a, b, false),
+            229 if a <= 7 => {
+                if b != 0 {
+                    self.vm.put(b, 0)?;
+                    self.vm
+                        .put(b + 8, if matches!(a, 5 | 6) { 1_000_000 } else { 1 })?
+                }
+                Ok(0)
+            }
+            46 | 47 => self.message(a as i32, b, c, r.rax == 46),
+            307 => self.send_many(a as i32, b, c as u32, d),
+            41..=45 | 48..=55 | 288 => self.network(r.rax, args),
+            7 | 22 | 213 | 232 | 233 | 271 | 281 | 284 | 290 | 291 | 293 | 441 => {
+                self.event_syscall(r.rax, args)
+            }
+            318 => {
+                let mut bytes = vec![0; b.min(65536) as usize];
+                getrandom::fill(&mut bytes).map_err(|_| 5)?;
+                self.vm.write(a, &bytes)?;
+                Ok(bytes.len() as u64)
+            }
+            _ => self.files(r.rax, args),
+        }
+    }
+
+    fn run(&mut self, mut regs: Registers) -> std::result::Result<i32, String> {
+        if let Some(status) = self.exit {
+            self.flush(true);
+            return Ok(status);
+        }
+        self.resume(&mut regs)?
+            .ok_or("unexpected ELF suspension".into())
+    }
+
+    fn should_pause(&self) -> bool {
+        self.driver.as_ref().is_some_and(driver::Bridge::completed)
+            || self
+                .slice_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    fn resume(&mut self, regs: &mut Registers) -> std::result::Result<Option<i32>, String> {
+        let mut previous = None;
+        let mut repeats = 0u64;
+        loop {
+            if self.should_pause() {
+                return Ok(None);
+            }
+            if self.expires.is_some_and(|limit| Instant::now() >= limit) {
+                return Err("ELF execution deadline exceeded".into());
+            }
+            if self.scheduler_parked {
+                self.poll_runnable(regs)?;
+                continue;
+            }
+            if !self.tasks.take_io_retry() {
+                self.deliver(regs)
+                    .map_err(|e| format!("invalid signal frame errno={e}"))?;
+                if let Some(code) = self.exit {
+                    self.flush(true);
+                    if self.family.pid() == 1 {
+                        return Ok(Some(code));
+                    }
+                    self.rotate(regs, false)?;
+                    continue;
+                }
+                // SAFETY: only user-selected trusted programs, mapped into our
+                // private sparse area. The caller approves the binary and loader.
+                match unsafe { context::enter(regs) } {
+                    Some(Stop::Timer) => {
+                        self.rotate(regs, true)?;
+                        continue;
+                    }
+                    Some(Stop::Syscall) => {}
+                    None => {
+                        return Err(format!(
+                            "cannot resume ip={:#x} sp={:#x} fs={:#x}",
+                            regs.rip, regs.rsp, regs.fs_base
+                        ));
+                    }
+                }
+            }
+            let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
+            let n = regs.rax;
+            let result = self.syscall(regs, args);
+            if result == Err(11) && self.defer_local_io(n, args) {
+                self.rotate(regs, false)?;
+                continue;
+            }
+            if self.trace && !matches!(n, 72 | 13 | 14 | 3 | 228 | 39 | 186) {
+                let key = (n, args, self.tid, result);
+                if previous != Some(key) {
+                    previous = Some(key);
+                    repeats = 0;
+                }
+                repeats = repeats.saturating_add(1);
+                // A busy timer or a userspace spin loop must not monopolize
+                // the serial console. Report repeated calls at powers of two.
+                if repeats.is_power_of_two() {
+                    let name = String::from_utf8_lossy(&self.local.name);
+                    println!(
+                        "elf: syscall {n} {args:x?} -> {result:x?} tid={} {:?} x{repeats}",
+                        self.tid,
+                        name.trim_end_matches('\0')
+                    );
+                }
+                if repeats == 128 {
+                    self.tasks.trace_waiters();
+                }
+            }
+            if let Some(code) = self.exit {
+                self.flush(true);
+                if self.family.pid() == 1 {
+                    return Ok(Some(code));
+                }
+                self.rotate(regs, false)?;
+                continue;
+            }
+            regs.rax = result.unwrap_or_else(|errno| (-i64::from(errno)) as u64);
+            self.rotate(regs, false)?;
+        }
+    }
+}
+fn environment(fs: &mut Store) -> Vec<String> {
+    fs.mkdir_all("/run/user/1000");
+    system::install(fs);
+    if fs.file("/etc/resolv.conf").is_err() {
+        fs.insert("/etc/resolv.conf", resolver::CONFIG.to_vec());
+    }
+    let mut env = vec![
+        "HOME=/home",
+        "USER=orbita",
+        "PATH=/usr/bin:/bin",
+        "TERM=dumb",
+        "LANG=C",
+        "TMPDIR=/tmp",
+        "TZ=UTC",
+        "XDG_RUNTIME_DIR=/run/user/1000",
+    ];
+    // Mesa's surfaceless platform can render in user space with no DRM node.
+    // Avoid launching a software rasterizer worker for every host CPU.
+    if fs
+        .files
+        .contains_key("/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+    {
+        env.extend([
+            "LIBGL_ALWAYS_SOFTWARE=1",
+            "EGL_PLATFORM=surfaceless",
+            "GALLIUM_DRIVER=softpipe",
+            "LP_NUM_THREADS=1",
+            "MESA_SHADER_CACHE_DISABLE=true",
+        ]);
+    }
+    // Servo ships a closed set of checked GStreamer plugins. Scanning them
+    // in the same process avoids cloning the entire graphics address space
+    // and blocking the first media features behind a scanner pipe.
+    if fs.files.contains_key("/servo/servoshell") {
+        env.push("GST_REGISTRY_FORK=no");
+        if fs
+            .files
+            .contains_key("/usr/lib/orbita/gstreamer-1.0/libgstapp.so")
+        {
+            env.extend([
+                "GST_PLUGIN_SYSTEM_PATH_1_0=/usr/lib/orbita/gstreamer-1.0",
+                "GST_PLUGIN_PATH_1_0=",
+                // ORC's JIT publishes instructions through simultaneous
+                // RW and RX aliases. The ELF overlay currently maps copies.
+                // Use the plugins' upstream C implementations until guest
+                // file-backed aliases share the same physical pages.
+                "ORC_CODE=backup",
+            ]);
+        }
+    }
+    let mut env = env.into_iter().map(String::from).collect();
+    crate::toolchain::environment(fs, &mut env);
+    env
+}
+
+pub fn run(fs: &mut Store, args: &[String], trace: bool) -> std::result::Result<i32, String> {
+    run_until(fs, args, trace, None)
+}
+
+pub(super) fn run_until(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+    expires: Option<Instant>,
+) -> std::result::Result<i32, String> {
+    execute(fs, args, trace, expires, ip::Policy::Online, None)
+}
+
+/// Disable IP sockets for the entire ELF family, including after exec.
+/// This is a diagnostic policy for the syscall adapter, not a sandbox.
+pub(super) fn run_offline(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+) -> std::result::Result<i32, String> {
+    execute(fs, args, trace, None, ip::Policy::Offline, None)
+}
+
+/// Run a boot-time Chromium check with either no IP sockets or just one
+/// fixed TCP destination. An exec or a redirect cannot change the policy.
+pub(super) fn run_chromium_fixture(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+    http: bool,
+) -> std::result::Result<i32, String> {
+    let policy = if http {
+        ip::Policy::ChromiumFixture
+    } else {
+        ip::Policy::Offline
+    };
+    let limit = Instant::now() + std::time::Duration::from_secs(180);
+    execute(fs, args, trace, Some(limit), policy, None)
+}
+
+/// Run a local compiler test with fd 1 pointing at a fresh overlay file.
+/// Keep stderr separate so diagnostics cannot satisfy a stdout expectation.
+pub(super) fn run_test(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+    stdout: &str,
+) -> std::result::Result<i32, String> {
+    let limit = Instant::now() + std::time::Duration::from_secs(30);
+    execute(fs, args, trace, Some(limit), ip::Policy::Offline, Some(stdout))
+}
+
+fn execute(
+    fs: &mut Store,
+    args: &[String],
+    trace: bool,
+    expires: Option<Instant>,
+    ip: ip::Policy,
+    stdout: Option<&str>,
+) -> std::result::Result<i32, String> {
+    let _permit = Permit::enter()?;
+    let mut env = environment(fs);
+    if ip == ip::Policy::Offline {
+        env.push("CARGO_NET_OFFLINE=true".into());
+    }
+    let args = crate::toolchain::direct(fs, args);
+    let mut vm = Machine::new(fs, trace);
+    vm.ip = ip;
+    if let Some(path) = stdout {
+        vm.fs.links.remove(path);
+        vm.fs.insert(path, Vec::new());
+        let mut output = Descriptor::new(path.to_string(), 0, 1);
+        output.lock = Some(vm.locks.open(path));
+        vm.fds.insert(1, output);
+    }
+    vm.expires = expires;
+    let r = vm.load(&args, &env)?;
+    let result = vm.run(r);
+    vm.locks.collect(&mut vm.fs, true);
+    result
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_servo_media_overlay_selects_the_checked_plugins_and_portable_orc_code() {
+        let mut fs = Store::new();
+        fs.insert("/usr/lib/orbita/gstreamer-1.0/libgstapp.so", vec![7]);
+        assert!(
+            !environment(&mut fs)
+                .iter()
+                .any(|v| v.starts_with("GST_") || v.starts_with("ORC_"))
+        );
+        fs.insert("/servo/servoshell", vec![1]);
+        let values = environment(&mut fs);
+        for expected in [
+            "GST_REGISTRY_FORK=no",
+            "GST_PLUGIN_SYSTEM_PATH_1_0=/usr/lib/orbita/gstreamer-1.0",
+            "GST_PLUGIN_PATH_1_0=",
+            "ORC_CODE=backup",
+        ] {
+            assert!(values.iter().any(|item| item == expected));
+        }
+        fs.files
+            .remove("/usr/lib/orbita/gstreamer-1.0/libgstapp.so");
+        let values = environment(&mut fs);
+        assert!(values.iter().any(|v| v == "GST_REGISTRY_FORK=no"));
+        assert!(
+            !values
+                .iter()
+                .any(|v| v.starts_with("GST_PLUGIN") || v.starts_with("ORC_"))
+        );
+    }
+
+    #[test]
+    fn software_egl_is_selected_only_for_an_overlay_with_mesa() {
+        let mut fs = Store::new();
+        assert!(
+            !environment(&mut fs)
+                .iter()
+                .any(|v| v.starts_with("GALLIUM_DRIVER="))
+        );
+        assert!(fs.dirs.contains("/run/user/1000"));
+        fs.insert("/usr/share/glvnd/egl_vendor.d/50_mesa.json", vec![]);
+        let env = environment(&mut fs);
+        assert!(env.iter().any(|s| s == "EGL_PLATFORM=surfaceless"));
+        assert!(env.iter().any(|s| s == "LIBGL_ALWAYS_SOFTWARE=1"));
+    }
+}

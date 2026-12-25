@@ -26,6 +26,8 @@ use orbita_process::startup::Startup;
 use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
 
 const MAX_PROCESSES: usize = 16;
+mod heap;
+pub(crate) use heap::{grow_heap,user_pages};
 
 static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 /// >0 while a synchronous nested run owns the machine (no switching).
@@ -42,6 +44,7 @@ pub(crate) enum ExitOutcome {
 
 struct ProcessState {
     pid: Pid,
+    heap: heap::PrivateHeap,
     // The running process owns the live ABI startup instead.
     startup: Option<Startup>,
     files: orbita_fs::ProcessFiles,
@@ -57,7 +60,7 @@ struct ProcessState {
 
 const SIGALRM: u32 = 14;
 
-struct Scheduler {
+pub(crate) struct Scheduler {
     table: ProcessTable,
     current: Pid,
     states: Vec<ProcessState>,
@@ -78,14 +81,36 @@ struct ChildTables {
     frames: crate::abi::CloneFrames,
 }
 
+// A parked family still owns every future COW allocation promised by fork/exec.
+// Only the BSP transfers a family between this pool and the active scheduler.
+static PARKED_COPIES: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn available_frames() -> u64 {
+    orbita_mm::available_persistent_frames()
+        .saturating_sub(PARKED_COPIES.load(Ordering::Relaxed) as u64)
+}
+
+pub(crate) fn park_family() -> Scheduler {
+    let family = SCHEDULER.lock().take().expect("active desktop family");
+    PARKED_COPIES.fetch_add(family.cow.pending_copies() as u32, Ordering::Relaxed);
+    family
+}
+
+pub(crate) fn resume_family(family: Scheduler) {
+    PARKED_COPIES.fetch_sub(family.cow.pending_copies() as u32, Ordering::Relaxed);
+    *SCHEDULER.lock() = Some(family);
+}
+
 /// Suspends scheduling for a synchronous nested run.
 pub(crate) fn suspend(parent: u32) {
+    heap::suspend();
     NESTED_PARENTS.lock().push(parent);
     SUSPEND_DEPTH.fetch_add(1, Ordering::SeqCst);
 }
 
 /// Ends a [`suspend`] section.
 pub(crate) fn resume() {
+    heap::resume();
     NESTED_PARENTS.lock().pop();
     SUSPEND_DEPTH.fetch_sub(1, Ordering::SeqCst);
 }
@@ -152,7 +177,20 @@ pub(crate) fn desktop_slice(active: bool) {
     unsafe { user_timer::set_tick(active.then_some(timer_tick)) };
 }
 
-extern "win64" fn timer_tick() {
+/// A guest stop writes the caller's register buffer without a COW fault.
+pub(crate) fn owns_context(root: u64) -> bool {
+    !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s|
+        s.current == s.leader && s.states.len() == 1 && s.root == root
+            && s.cow.pending_copies() == 0)
+}
+
+pub(crate) extern "win64" fn timer_tick() {
+    if crate::abi::context::stop(orbita_abi::context::TIMER) {
+        if DESKTOP_SLICE.load(Ordering::Relaxed) {
+            syscall::finish_ring3(0);
+        }
+        return;
+    }
     if suspended() {
         return;
     }
@@ -389,7 +427,8 @@ pub(crate) fn reset_image() -> Result<(), AbiStatus> {
     if sched.table.slot(sched.current).map(|slot| slot.pml4) != Some(cr3) {
         return Err(AbiStatus::IoError);
     }
-    if orbita_mm::available_persistent_frames() < sched.cow.required_capacity(false) as u64 {
+    let state = sched.states.iter().position(|s| s.pid == sched.current).ok_or(AbiStatus::IoError)?;
+    if !sched.cow.can_replace(available_frames(), sched.states[state].heap.releasable()) {
         return Err(AbiStatus::IoError);
     }
     let zero = orbita_mm::allocate_persistent_frame().ok_or(AbiStatus::IoError)?;
@@ -399,6 +438,7 @@ pub(crate) fn reset_image() -> Result<(), AbiStatus> {
         zero.start.0,
         free_frame,
     );
+    sched.states[state].heap = heap::PrivateHeap::default();
     // SAFETY: only APP leaves changed. No user pointers are live here.
     unsafe { crate::paging_setup::switch_cr3(cr3) };
     Ok(())
@@ -438,6 +478,7 @@ pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup)
     };
     sched.states.push(ProcessState {
         pid,
+        heap: heap::PrivateHeap::default(),
         startup: None,
         files: orbita_fs::ProcessFiles::new(),
         timer: None,
@@ -465,6 +506,8 @@ pub(crate) fn end_root() {
         crate::abi::release_process_resources(slot.pid.0 as u32);
         crate::abi::children_forget(slot.pid.0 as u32);
     }
+    // Detach high tables before releasing any PML4 frames.
+    sched.states.clear();
     for child in sched.frames.drain(..) {
         release_child(&mut sched.cow, child);
     }
@@ -472,11 +515,21 @@ pub(crate) fn end_root() {
         .cow
         .release(&mut crate::abi::CloneFrames::new(), sched.root, free_frame);
     if sched.copies != 0 || sched.promotions != 0 {
+        // The global counter is comparable only for a synchronous family.
+        // Parked desktop families can overlap allocations and free their
+        // private APP pages during teardown.
+        let restored = if Some(sched.root) != crate::paging_setup::current_user_pml4() {
+            "unmeasured"
+        } else if orbita_mm::persistent_frame_stats().1 == sched.baseline {
+            "true"
+        } else {
+            "false"
+        };
         orbita_platform::log_line_fmt(format_args!(
             "cow: copies={} promotions={} frames_restored={}",
             sched.copies,
             sched.promotions,
-            orbita_mm::persistent_frame_stats().1 == sched.baseline
+            restored
         ));
     }
 }
@@ -550,10 +603,10 @@ fn release_zombie(sched: &mut Scheduler, pid: Pid) {
     if sched.current == pid || sched.table.reap(pid).is_none() {
         return;
     }
+    sched.states.retain(|state| state.pid != pid);
     if let Some(index) = sched.frames.iter().position(|child| child.pid == pid) {
         release_child(&mut sched.cow, sched.frames.remove(index));
     }
-    sched.states.retain(|state| state.pid != pid);
 }
 
 /// Recycle kernel-adopted zombies before another fork needs their slots.
@@ -662,7 +715,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     }
     if sched.table.len() == sched.table.capacity()
         || source_pml4 != frame.cr3
-        || orbita_mm::available_persistent_frames() < sched.cow.required_capacity(true) as u64
+        || available_frames() < sched.cow.required_capacity(true) as u64
     {
         return Err(AbiStatus::IoError);
     }
@@ -676,6 +729,12 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     };
     // SAFETY: reload the active map to evict writable parent translations.
     unsafe { crate::paging_setup::switch_cr3(source_pml4) };
+    let Some(heap) = sched.states.iter().find(|state| state.pid == parent)
+        .and_then(|state| state.heap.fork(child_pml4, sched.cow.pending_copies())) else {
+        sched.cow.release(&mut frames, child_pml4, free_frame);
+        frames.release();
+        return Err(AbiStatus::IoError);
+    };
     let kernel_stack_top = syscall::kernel_stack_top();
     if sched
         .table
@@ -688,6 +747,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
         )
         .is_none()
     {
+        drop(heap);
         sched.cow.release(&mut frames, child_pml4, free_frame);
         frames.release();
         return Err(AbiStatus::IoError);
@@ -708,6 +768,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
         .map_or((0, 0), |state| (state.signal_entry, state.signal_stack_top));
     sched.states.push(ProcessState {
         pid: child,
+        heap,
         startup: Some(child_startup),
         files: crate::abi::READ_DESCRIPTORS.lock().clone(),
         timer: user_timer::snapshot(),
@@ -963,6 +1024,13 @@ pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64, flags: u64) -> Result<u64
 }
 
 /// A window may suspend the family only if no other process needs the CPU.
-pub(crate) fn can_park() -> bool {
-    !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s| s.table.live_count() == 1)
+/// Keep an expired alarm runnable until the next user tick delivers it.
+pub(crate) fn park_alarm(now: u64) -> Option<u64> {
+    if suspended() {
+        return None;
+    }
+    let guard = SCHEDULER.lock();
+    let sched = guard.as_ref().filter(|s| s.table.live_count() == 1)?;
+    let alarm = sched.states.iter().find(|s| s.pid == sched.current)?.alarm_deadline_ms;
+    (alarm == 0 || alarm > now).then_some(alarm)
 }

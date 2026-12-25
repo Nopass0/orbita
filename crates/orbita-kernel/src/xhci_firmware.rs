@@ -1,6 +1,9 @@
-//! Opt-in, pre-ExitBootServices diagnostic for the QEMU xHCI model only.
+//! Read-only firmware PCI I/O before ExitBootServices. Live mode sizes the
+//! low DMA reservation. The optional diagnostic targets QEMU only.
 use core::{ffi::c_void, ptr::{self, NonNull}};
-use orbita_hw::{bar_resource::{assigned_memory_length, is_qemu_xhci_endpoint, legacy_address, QWORD_HEADER, SINGLE_RESOURCE_BYTES}, xhci_layout, xhci_observation::Observation, PciAddress};
+use orbita_hw::bar_resource::{assigned_memory_length, QWORD_HEADER, SINGLE_RESOURCE_BYTES};
+#[cfg(not(feature = "live-usb"))]
+use orbita_hw::{bar_resource::{is_qemu_xhci_endpoint, legacy_address}, xhci_layout, xhci_observation::Observation, PciAddress};
 use r_efi::protocols::pci_io as raw;
 use uefi::{Identify, boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType}, proto::unsafe_protocol};
 
@@ -10,6 +13,7 @@ struct PciIo(raw::Protocol);
 
 /// Inspect at most one QEMU xHCI function while firmware still owns the bus.
 /// Any absent or unsupported observation leaves the device untouched.
+#[cfg(not(feature = "live-usb"))]
 pub(crate) fn probe_qemu_xhci() -> Option<Observation> {
     let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) else {
         orbita_platform::log_line("xhci firmware probe: PCI I/O unavailable");
@@ -48,6 +52,7 @@ fn config(p: &mut raw::Protocol) -> Option<[u32; 4]> {
 }
 
 /// Resolve the read-only firmware location; refuse partial/invalid metadata.
+#[cfg(not(feature = "live-usb"))]
 fn location(p: &mut raw::Protocol) -> Option<PciAddress> {
     let (mut segment, mut bus, mut device, mut function) = (usize::MAX, usize::MAX, usize::MAX, usize::MAX);
     let get = p.get_location;
@@ -87,6 +92,7 @@ fn resource_length(p: &mut raw::Protocol) -> Option<usize> {
 }
 
 /// Use firmware PCI I/O for one fixed read; never set decode bits or BARs.
+#[cfg(not(feature = "live-usb"))]
 fn report(p: &mut raw::Protocol, address: PciAddress) -> Option<Observation> {
     let mut bar = [0u32; 2];
     let read_config = p.pci.read;
@@ -124,4 +130,57 @@ fn report(p: &mut raw::Protocol, address: PciAddress) -> Option<Observation> {
         length, layout.version, layout.slots, layout.interrupters, layout.ports,
         address.segment, address.bus, address.device, address.function));
     Some(observation)
+}
+
+/// Size a bounded reservation from xHCI capability registers via UEFI's PCI I/O
+/// protocol. Only the controller class is inspected beyond the PCI header.
+/// No BAR sizing writes, controller ownership changes or retained EFI handles.
+#[cfg(feature = "live-usb")]
+pub(crate) fn dma32_pages(force_32: bool) -> usize {
+    use orbita_hw::xhci::dma32::{MAX_PAGES, reserve_pages};
+    let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) else {
+        return 0;
+    };
+    let mut total = 0;
+    for &handle in handles.iter() {
+        let opts = OpenProtocolParams {
+            handle,
+            agent: boot::image_handle(),
+            controller: None,
+        };
+        // SAFETY: synchronous read-only PCI I/O on the BSP before EBS. This
+        // protocol is closed before the next iteration or memory reservation.
+        let Ok(mut scoped) =
+            (unsafe { boot::open_protocol::<PciIo>(opts, OpenProtocolAttributes::GetProtocol) })
+        else {
+            continue;
+        };
+        let p = &mut scoped.0;
+        let Some(header) = config(p) else { continue };
+        if header[2] >> 8 != 0x0c0330 || (header[3] >> 16) & 0x7f != 0 {
+            continue;
+        }
+        let mut values = [0u32; 3]; // HCSPARAMS2, HCSPARAMS3, HCCPARAMS1
+        let read = p.mem.read;
+        let valid = header[1] & 2 != 0
+            && resource_length(p).is_some_and(|len| len >= 0x14)
+            && !read(
+                p,
+                raw::WIDTH_UINT32,
+                0,
+                8,
+                values.len(),
+                values.as_mut_ptr().cast(),
+            )
+            .is_error();
+        total += reserve_pages(
+            valid.then_some(values[2]),
+            valid.then_some(values[0]),
+            force_32,
+        );
+        if total >= MAX_PAGES {
+            return MAX_PAGES;
+        }
+    }
+    total
 }

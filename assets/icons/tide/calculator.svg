@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="field" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#3E424C" data-night="#343640"/>
+      <stop offset="1.000" stop-color="#16171A" data-night="#0A0B10"/>
+    </linearGradient>
+    <linearGradient id="silver" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#B7BCC8" data-night="#B6BBC2"/>
+      <stop offset="1.000" stop-color="#8B919C" data-night="#7A8290"/>
+    </linearGradient>
+    <linearGradient id="amber" x2=".67" y2="1">
+      <stop offset="0.000" stop-color="#FFD15D" data-night="#FFE376"/>
+      <stop offset="1.000" stop-color="#FF9411" data-night="#FF8713"/>
+    </linearGradient>
+    <linearGradient id="pale" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#F4F7FF"/>
+      <stop offset="1.000" stop-color="#DDE0E6" data-night="#C8CEDF"/>
+    </linearGradient>
+    <linearGradient id="comma" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#767980" data-night="#676D7A"/>
+      <stop offset="1.000" stop-color="#53575E" data-night="#454950"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <path fill="none" stroke="url(#pale)" stroke-width="4.3" d="M91 42c-6.6 0-10-5.3-10-13s3.4-13 10-13 10 5.3 10 13-3.4 13-10 13Z"/>
+  <g fill="url(#silver)">
+    <circle cx="32" cy="66" r="13.5"/>
+    <circle cx="64" cy="66" r="13.5"/>
+  </g>
+  <path d="M25 66h14m-7-7v14M57 66h14" stroke="#20232A" data-night="#15171F" stroke-width="3.8" stroke-linecap="round"/>
+  <rect x="18.5" y="84.5" width="59" height="27" rx="13.5" fill="url(#comma)"/>
+  <rect x="82.5" y="52.5" width="27" height="59" rx="13.5" fill="url(#amber)"/>
+  <path d="M89 78h14m-14 8h14" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
+</svg>

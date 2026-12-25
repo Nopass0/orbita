@@ -6,6 +6,7 @@ from pathlib import Path
 def verify(log):
     markers = (
         "UEFI entry reached",
+        "upstream std: invalid RNG requests left memory unchanged",
         "upstream std: serde_json, HashMap, streaming file and UTF-8 passed",
         "upstream std: Postcard exact bytes and truncated-input rejection passed",
         "upstream std: Unicode grapheme offsets and terminal column clipping passed",
@@ -13,6 +14,7 @@ def verify(log):
         "upstream std: Bytes mixed-endian framing, shared slice and Read passed",
         "upstream std: BufReader logical seek, CRLF, split UTF-8 and EOF passed",
         "upstream std: whole-file replace, empty write and path errors passed",
+        "upstream std: write-only open preserves the tail and differs from append",
         "upstream std: existing-file append follows EOF across handles",
         "upstream std: BufWriter flush and into_inner preserve append bytes",
         "upstream std: append-or-create preserves bytes and per-handle cursor",
@@ -63,6 +65,14 @@ def verify(log):
     ):
         if log.count(marker) != 1:
             raise ValueError(f"expected one occurrence of {marker!r}")
+    if "TLS entropy from " in log:
+        if ("upstream std: kernel RNG and getrandom filled guarded buffers" not in log
+                or "upstream std: secure entropy unavailable" in log):
+            raise ValueError("SDK random provider did not use the seeded kernel")
+    elif "no secure entropy, HTTPS disabled" in log:
+        if ("upstream std: secure entropy unavailable, both providers refused" not in log
+                or "upstream std: kernel RNG and getrandom filled" in log):
+            raise ValueError("SDK random provider did not report missing entropy")
     positions = [log.index(marker) for marker in markers]
     if positions != sorted(positions):
         raise ValueError("unexpected order of guest std markers")

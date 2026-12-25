@@ -1,34 +1,135 @@
 //! Versioned native application views. Parse once on submission, retain the scene.
 use super::AppCx;
-use crate::{Color, Rect, Vec2, anim::Ease, gfx::{Paint, bitmap::BitmapWallpaper}, tokens::text, ui::CursorKind};
-use alloc::{string::String, sync::Arc, vec::Vec};
+use crate::{
+    Color, Key, Rect,
+    gfx::bitmap::BitmapWallpaper,
+    tokens::Theme,
+};
+use alloc::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
+use style::{Root, Tint};
+
+mod design;
+mod custom;
+mod context;
+mod layout;
+mod meter;
+mod paint;
+mod panel;
+pub(crate) use panel::Widget;
+mod style;
+#[cfg(test)]
+mod tests;
+
+type Image = (usize, Arc<BitmapWallpaper>);
+
+#[derive(Default)]
+struct Resources {
+    layout: String,
+    css: String,
+    actions: Vec<String>,
+    images: Vec<(String, Image)>,
+    panel: bool,
+    titlebar: bool,
+    widgets: bool,
+    paste_keys: Vec<(String, Option<u64>, Option<Key>)>,
+}
+
+impl Resources {
+    fn add_image(&mut self, name: &str, bytes: &[u8]) -> Option<()> {
+        if self.images.len() >= 8 || !ident(name) || self.images.iter().any(|(n, _)| n == name) {
+            return None;
+        }
+        for dim in bytes.get(16..24)?.chunks_exact(4) {
+            if u32::from_be_bytes(dim.try_into().ok()?) > 512 { return None; }
+        }
+        let image = Arc::new(BitmapWallpaper::decode_png(bytes).ok()?);
+        let hash = bytes.iter().fold(17usize, |h, b| h.wrapping_mul(31) ^ *b as usize);
+        self.images.push((name.into(), (hash, image)));
+        Some(())
+    }
+}
 
 /// Retained scene for one native window.
 #[derive(Default)]
 pub struct NativeView {
+    pub(crate) fixed_size: bool,
+    media_presented: bool,
     /// Caption for the window manager.
     pub title: String,
+    resources: Resources,
     nodes: Vec<Node>,
-    action: Option<u64>,
+    root: Root,
+    width: Option<f32>,
+    content_h: f32,
+    scroll: f32,
+    side_scroll: f32,
+    focused: Option<usize>,
+    context: context::State,
+    events: VecDeque<u64>,
 }
 
 struct Node {
     id: String,
+    tag: &'static str,
     label: String,
+    english: Option<String>,
+    bound: bool,
+    required: bool,
     action: Option<u64>,
-    image: Option<(usize, Arc<BitmapWallpaper>)>,
+    double_action: Option<u64>,
+    menu: Option<usize>,
+    popup: bool,
+    shortcut: Option<Key>,
+    alternate: Option<Key>,
+    copy_key: bool,
+    paste: bool,
+    meter: Option<meter::Meter>,
+    enabled: bool,
+    active: bool,
+    titlebar: bool,
+    sidebar: bool,
+    filtered: bool,
+    icon: Option<crate::icons::Icon>,
+    fixed_width: Option<f32>,
+    image: Option<Image>,
+    contain: bool,
     height: f32,
     size: f32,
     radius: f32,
     duration: f32,
-    color: Option<Color>,
-    bg: Option<Color>,
+    color: Option<Tint>,
+    bg: Option<Tint>,
+    decor: style::Decor,
     hidden: bool,
     row: Option<u32>,
+    row_gap: f32,
+    grow: f32,
     align: f32,
     padding: f32,
     mono: bool,
+    overflow: paint::Overflow,
     changed: bool,
+    rect: Rect,
+    paint: paint::State,
+}
+
+impl Node {
+    fn new(id: &str, tag: &'static str, row: Option<u32>) -> Self {
+        Self {
+            id: id.into(), tag, label: String::new(), english: None, bound: false, required: false,
+            action: None, double_action: None, shortcut: None, image: None, contain: false,
+            menu: None, popup: false,
+            alternate: None, copy_key: false, paste: false,
+            meter: None,
+            enabled: true, active: false, titlebar: false, sidebar: false, filtered: false,
+            icon: None, fixed_width: None,
+            height: 36., size: 16., radius: 0., duration: 0., color: None, bg: None, hidden: false,
+            row, row_gap: 6., grow: 1., align: 0.5, padding: 0., mono: false, changed: false,
+            rect: Rect::ZERO, paint: paint::State::default(),
+            decor: style::Decor::default(),
+            overflow: paint::Overflow::Ellipsis,
+        }
+    }
 }
 
 fn field<'a>(data: &mut &'a [u8]) -> Option<&'a [u8]> {
@@ -54,12 +155,14 @@ fn action_name(name: &str) -> bool {
 
 fn color(value: &str) -> Option<Color> {
     let hex = value.strip_prefix('#')?;
-    if hex.len() != 6 { return None; }
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
     Some(Color::rgb_hex(u32::from_str_radix(hex, 16).ok()?))
 }
 
 fn unit(value: &str, suffix: &str, max: u16) -> Option<f32> {
-    let n = value.strip_suffix(suffix)?.parse::<u16>().ok()?;
+    let number = value.strip_suffix(suffix)?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let n = number.parse::<u16>().ok()?;
     (n <= max).then_some(n as f32)
 }
 
@@ -67,7 +170,11 @@ impl NativeView {
     /// Validate the entire SDK packet before replacing a live window.
     pub fn parse(packet: &[u8]) -> Option<Self> {
         if packet.len() > 512 * 1024 { return None; }
-        let mut data = packet.strip_prefix(b"OV01")?;
+        let (mut data, fixed_size) = if let Some(data) = packet.strip_prefix(b"OV01") {
+            (data, false)
+        } else {
+            (packet.strip_prefix(b"OV02\x01")?, true)
+        };
         let title = string(&mut data)?;
         let layout = string(&mut data)?;
         let css = string(&mut data)?;
@@ -75,379 +182,224 @@ impl NativeView {
         let (&count, rest) = data.split_first()?;
         if count > 32 { return None; }
         data = rest;
-        let mut actions = Vec::new();
+        let mut actions: Vec<String> = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let name = string(&mut data)?;
-            if !action_name(name) || actions.contains(&name) { return None; }
-            actions.push(name);
+            if !action_name(name) || actions.iter().any(|a| a == name) { return None; }
+            actions.push(name.into());
         }
-        let mut images = Vec::new();
+        let mut resources = Resources { layout: layout.into(), css: css.into(), actions, ..Resources::default() };
         while !data.is_empty() {
             let name = string(&mut data)?;
             let bytes = field(&mut data)?;
-            if images.len() >= 8 || !ident(name) || images.iter().any(|(n, _)| *n == name) { return None; }
-            for dim in bytes.get(16..24)?.chunks_exact(4) {
-                if u32::from_be_bytes(dim.try_into().ok()?) > 512 { return None; }
-            }
-            let image = Arc::new(BitmapWallpaper::decode_png(bytes).ok()?);
-            let hash = bytes.iter().fold(17usize, |h, b| h.wrapping_mul(31) ^ *b as usize);
-            images.push((name, (hash, image)));
+            resources.add_image(name, bytes)?;
         }
-        let mut nodes: Vec<Node> = Vec::new();
-        let mut row_ids: Vec<String> = Vec::new();
-        let mut open_row: Option<u32> = None;
-        for line in layout.lines().map(str::trim).filter(|s| !s.is_empty()) {
-            if line == "</row>" {
-                if open_row.take().is_none() { return None; }
+        let mut view = Self::build(title, resources)?;
+        view.fixed_size = fixed_size;
+        Some(view)
+    }
+
+    fn build(title: &str, mut resources: Resources) -> Option<Self> {
+        let (mut nodes, root) = design::parse(&resources.layout, &resources.css, &resources)?;
+        resources.paste_keys = nodes.iter().filter(|n| n.paste)
+            .map(|n| (n.id.clone(), n.action, n.shortcut)).collect();
+        for node in &mut nodes { node.required = node.image.is_none(); }
+        Some(Self { title: title.into(), resources, nodes, root, ..Self::default() })
+    }
+
+    /// Return the original package layout and stylesheet, including after a live edit.
+    pub fn original_design(&self) -> (&str, &str) {
+        (&self.resources.layout, &self.resources.css)
+    }
+
+    /// Replace just the layout and stylesheet, using the existing action table and
+    /// decoded images. Invalid input or missing package labels leaves the scene intact.
+    pub fn replace_design(&mut self, layout: &str, css: &str) -> bool {
+        self.change_design(layout, css, false)
+    }
+
+    // A user-owned HTML override can temporarily remove a plain text label.
+    // Keep a hidden binding for future updates. Workspace panels and SDK
+    // design replacements still enforce the complete package contract.
+    fn change_design(&mut self, layout: &str, css: &str, local: bool) -> bool {
+        let Some((mut nodes, root)) = design::parse(layout, css, &self.resources) else { return false };
+        if nodes.iter().filter(|n| n.paste).any(|n| !self.resources.paste_keys.iter()
+            .any(|(id, action, key)| *id == n.id && *action == n.action && *key == n.shortcut)) {
+            return false;
+        }
+        let mut focused = None;
+        for (idx, old) in self.nodes.iter().enumerate() {
+            let Some((next, new)) = nodes.iter_mut().enumerate().find(|(_, n)| n.id == old.id) else {
+                if old.required && local && !self.resources.panel
+                    && !old.titlebar && !old.sidebar && matches!(old.tag, "p" | "h1")
+                    && nodes.len() < 32
+                {
+                    let mut label = Node::new(&old.id, old.tag, None);
+                    label.label.clone_from(&old.label);
+                    label.bound = old.bound;
+                    label.required = true;
+                    label.hidden = true;
+                    nodes.push(label);
+                } else if old.required { return false; }
                 continue;
-            }
-            let (tag, rest) = line.strip_prefix('<')?.split_once(" id=\"")?;
-            let (id, rest) = rest.split_once('"')?;
-            if !ident(id) { return None; }
-            if tag == "row" {
-                if rest != ">" || open_row.is_some() || row_ids.iter().any(|r| r.as_str() == id)
-                    || nodes.iter().any(|n| n.id == id)
-                { return None; }
-                let index = row_ids.len() as u32;
-                row_ids.push(id.into());
-                open_row = Some(index);
-                continue;
-            }
-            if nodes.len() == 32 || nodes.iter().any(|n| n.id == id) || row_ids.iter().any(|r| r.as_str() == id) {
-                return None;
-            }
-            let mut node = Node {
-                id: id.into(), label: String::new(), action: None, image: None,
-                height: 36., size: 16., radius: 0., duration: 0., color: None, bg: None, hidden: false,
-                row: open_row, align: 0.5, padding: 0., mono: false, changed: false,
             };
-            if tag == "img" {
-                let src = rest.strip_prefix(" src=\"")?.strip_suffix("\">")?;
-                node.image = Some(images.iter().find(|(n, _)| *n == src)?.1.clone());
-            } else {
-                let (attrs, content) = rest.split_once('>')?;
-                match tag {
-                    "button" => {
-                        // An unadorned button binds its id to an SDK listener.
-                        // onclick is a registered name, never an expression evaluator.
-                        let name = if attrs.is_empty() { id }
-                            else if let Some(value) = attrs.strip_prefix(" onclick=\"") {
-                                value.strip_suffix("()\"")?
-                            } else { attrs.strip_prefix(" data-action=\"")?.strip_suffix('"')? };
-                        node.action = Some(actions.iter().position(|a| *a == name)? as u64 + 1);
-                    }
-                    "p" | "h1" if attrs.is_empty() => {}
-                    _ => return None,
-                }
-                let label = content.strip_suffix(&*alloc::format!("</{tag}>"))?;
-                if label.contains('<') || label.len() > 256 { return None; }
-                node.label = label.into();
+            if old.required && (new.image.is_some() || old.titlebar != new.titlebar
+                || old.sidebar != new.sidebar
+                || (new.tag == "menu") != (old.tag == "menu")
+                || (new.tag == "menuitem") != (old.tag == "menuitem")
+                || (new.tag == "slot") != (old.tag == "slot")
+                || (new.tag == "progress") != (old.tag == "progress")
+                || (new.tag == "video") != (old.tag == "video")
+                || new.meter.is_some() != old.meter.is_some()
+                || (new.tag == "widget") != (old.tag == "widget")) { return false; }
+            new.required = old.required;
+            new.enabled = old.enabled;
+            new.active = old.active;
+            new.filtered = old.filtered;
+            if old.tag == "video" { new.image.clone_from(&old.image); }
+            if old.bound && new.image.is_none() {
+                new.label.clone_from(&old.label);
+                new.english = None;
+                new.bound = true;
             }
-            nodes.push(node);
-        }
-        if open_row.is_some() || nodes.is_empty() { return None; }
-        let mut rules = css.trim();
-        while !rules.is_empty() {
-            let (selector, tail) = rules.split_once('{')?;
-            let (body, tail) = tail.split_once('}')?;
-            rules = tail.trim();
-            let id = selector.trim().strip_prefix('#')?;
-            let node = nodes.iter_mut().find(|n| n.id == id)?;
-            for decl in body.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-                let (property, value) = decl.split_once(':')?;
-                let v = value.trim();
-                match property.trim() {
-                    "color" => node.color = Some(color(v)?),
-                    "background" => node.bg = Some(color(v)?),
-                    "height" => node.height = unit(v, "px", 240)?.max(1.),
-                    "font-size" => node.size = unit(v, "px", 48)?.max(8.),
-                    "border-radius" => node.radius = unit(v, "px", 64)?,
-                    "transition-duration" => node.duration = unit(v, "ms", 2000)? / 1000.,
-                    "display" if v == "none" => node.hidden = true,
-                    "text-align" => node.align = match v {
-                        "left" => 0.,
-                        "center" => 0.5,
-                        "right" => 1.,
-                        _ => return None,
-                    },
-                    "padding" => node.padding = unit(v, "px", 64)?,
-                    "font-family" => node.mono = match v {
-                        "mono" => true,
-                        "sans" => false,
-                        _ => return None,
-                    },
-                    _ => return None,
-                }
+            if self.focused == Some(idx) && !new.hidden && new.action == old.action {
+                focused = Some(next);
             }
         }
-        Some(Self { title: title.into(), nodes, action: None })
+        self.nodes = nodes;
+        self.context.invalidate();
+        self.root = root;
+        self.width = None;
+        self.focused = focused;
+        true
+    }
+
+    /// Return the IDs of controls that accept text updates.
+    pub fn label_ids(&self) -> impl Iterator<Item = &str> {
+        self.nodes.iter().filter(|n| matches!(n.tag, "p" | "h1" | "button" | "progress" | "menuitem")).map(|n| n.id.as_str())
+    }
+
+    /// Check a target before applying a group of label changes.
+    pub fn has_label(&self, id: &str) -> bool {
+        self.label_ids().any(|name| name == id)
     }
 
     /// Update a label in place, preserving layout and animation identity.
     pub fn text(&mut self, id: &str, label: String) {
-        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && n.image.is_none()) {
-            if n.label != label {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id && matches!(n.tag, "p" | "h1" | "button" | "progress" | "menuitem")) {
+            n.bound = true;
+            if n.english.take().is_some() || n.label != label {
                 n.label = label;
                 n.changed = true;
+                if n.tag == "menuitem" { self.context.invalidate(); }
+                for meter in self.nodes.iter_mut().filter_map(|n| n.meter.as_mut()) {
+                    meter.invalidate(id);
+                }
             }
         }
     }
 
-    /// Consume the button selected in the previous frame.
-    pub fn take_action(&mut self) -> Option<u64> { self.action.take() }
+    /// Consume the oldest pending action. At most 32 events are queued per window.
+    pub fn take_action(&mut self) -> Option<u64> { self.events.pop_front() }
+
+    pub(super) fn pending(&self) -> bool { !self.events.is_empty() }
+
+    pub(super) fn background(&self, theme: &Theme) -> Option<Color> {
+        self.root.bg.map(|color| color.resolve(theme))
+    }
+
+    /// Whether this scene has a dedicated, mutable media surface.
+    pub fn accepts_frame(&self) -> bool {
+        self.nodes.iter().any(|node| node.tag == "video")
+    }
+
+    // The manager consumes the first frame even if the initial custom
+    // layout opted out of fitting. Subsequent edits must not resize it.
+    pub(crate) fn has_presented_media(&self) -> bool { self.media_presented }
+
+    // Context menu rows do not take up space in the document.
+    fn standalone_media(&self) -> Option<(usize, &Node)> {
+        let mut content = self.nodes.iter().enumerate().filter(|(_, node)| !node.in_menu());
+        let (i, node) = content.next()?;
+        (node.tag == "video" && !node.hidden && !node.filtered && content.next().is_none())
+            .then_some((i, node))
+    }
+
+    // Only a standalone, edge-to-edge media element has an intrinsic
+    // window size. A control strip, padding or object-fit: cover opts out.
+    pub(crate) fn intrinsic_media_size(&self) -> Option<(usize, usize)> {
+        let (_, node) = self.standalone_media()?;
+        if !node.contain || node.fixed_width.is_some()
+            || node.padding != 0. || self.root.padding != 0. || self.fixed_size
+        {
+            return None;
+        }
+        Some(node.image.as_ref()?.1.dimensions())
+    }
+
+    /// Swap the displayed frame. A renderer can retain the old pixels until
+    /// it finishes painting. A generation distinguishes reused allocations.
+    pub fn present_frame(&mut self, image: Arc<BitmapWallpaper>) -> bool {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        static GENERATION: AtomicUsize = AtomicUsize::new(1);
+        let Some(node) = self.nodes.iter_mut().find(|n| n.tag == "video") else { return false };
+        self.media_presented = true;
+        node.changed = node.image.is_none();
+        node.image = Some((GENERATION.fetch_add(1, Ordering::Relaxed), image));
+        true
+    }
 
     pub(super) fn draw(&mut self, cx: &mut AppCx, body: Rect) {
-        let content = body.inset(20.);
-        let visible: Vec<usize> = self.nodes.iter().enumerate()
-            .filter(|(_, n)| !n.hidden)
-            .map(|(i, _)| i)
-            .collect();
-        let mut placed: Vec<(usize, Rect)> = Vec::new();
-        let mut y = content.y;
-        let mut pos = 0;
-        while pos < visible.len() {
-            if content.w <= 0. { break; }
-            if let Some(row) = self.nodes[visible[pos]].row {
-                let mut end = pos + 1;
-                while end < visible.len() && self.nodes[visible[end]].row == Some(row) { end += 1; }
-                let count = end - pos;
-                let height = visible[pos..end].iter()
-                    .map(|&i| self.nodes[i].height)
-                    .fold(0.0f32, f32::max);
-                if y + height > body.bottom() { break; }
-                let width = ((content.w - 6.0 * (count as f32 - 1.0)) / count as f32).max(0.0);
-                for (j, &idx) in visible[pos..end].iter().enumerate() {
-                    let x = content.x + j as f32 * (width + 6.0);
-                    placed.push((idx, Rect::new(x, y, width, self.nodes[idx].height)));
+        if body.is_empty() { return; }
+        self.layout(body.w);
+        self.sync_menu(cx);
+        if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none() {
+            if cx.ui.input.ctrl('v') { self.paste_keys(cx.ui.clipboard.text()); }
+            self.keyboard(&cx.ui.input, body.h);
+            cx.ui.keys_taken = true;
+        }
+
+        cx.ui.push_clip(body, 0.);
+        let scroll_id = cx.id("native.scroll");
+        // The single media surface absorbs vertical slack. Shrink it first
+        // when a window gets smaller to keep playback controls reachable.
+        let stretch = self.nodes.iter().find(|n| n.tag == "video" && !n.hidden)
+            .map_or(0., |n| (body.h - self.content_h).max(1. - n.height));
+        let content = self.content_h + stretch;
+        let offset = cx.ui.scroll(scroll_id, body, content, &mut self.scroll)
+            .clamp(0., (content - body.h).max(0.));
+        let mut origin = crate::Vec2::new(body.x, body.y - offset);
+        let last = self.nodes.iter().rposition(|n| !n.hidden && !n.in_menu());
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            let mut r = node.rect.translate(origin);
+            if node.tag == "video" && !node.hidden {
+                r.h += stretch;
+                origin.y += stretch;
+            }
+            if node.hidden || node.in_menu() { continue; }
+            if node.meter.is_some() && last == Some(i) && node.row.is_none() {
+                r.h += (body.h - self.content_h).max(0.);
+            }
+            // Logical focus can advance before a scroll animation finishes.
+            let mut anchor = r;
+            if self.context.keyboard == Some(i) { anchor.y += offset - self.scroll; }
+            self.context.target(cx, i, node, anchor);
+            if r.intersect(&body).is_empty() { continue; }
+            if let Some(meter) = &mut node.meter {
+                let color = node.color.map_or(cx.ui.theme.ink, |c| c.resolve(&cx.ui.theme));
+                if let Some(bg) = node.bg {
+                    cx.ui.p.rect(r, node.radius, crate::gfx::Paint::Solid(bg.resolve(&cx.ui.theme)));
                 }
-                y += height + 8.;
-                pos = end;
-            } else {
-                let n = &self.nodes[visible[pos]];
-                if y + n.height > body.bottom() { break; }
-                placed.push((visible[pos], Rect::new(content.x, y, content.w, n.height)));
-                y += n.height + 8.;
-                pos += 1;
+                meter.draw(cx, r.inset_xy(node.padding, 0.), color, node.size);
+                continue;
+            }
+            let focused = cx.focused && self.focused == Some(i);
+            if let Some(action) = self.context.draw(cx, i, node, r, focused) {
+                self.focused = None;
+                if self.events.len() < 32 { self.events.push_back(action); }
             }
         }
-        let Self { nodes, action, .. } = self;
-        for (idx, r) in placed {
-            draw_node(cx, &mut nodes[idx], r, action);
-        }
-    }
-}
-
-fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, action: &mut Option<u64>) {
-    let key = cx.id(&n.id);
-    let ui = &mut cx.ui;
-    let mut bg = n.bg.unwrap_or(Color::TRANSPARENT);
-    if let Some(code) = n.action {
-        let resp = ui.interact(key, r);
-        if resp.clicked { *action = Some(code); }
-        if resp.hovered { ui.cursor = CursorKind::Hand; }
-        let (hover_t, press_t) = if n.duration > 0.0 {
-            let hover = ui.anims.to(key, if resp.hovered { 1. } else { 0. }, n.duration, Ease::Soft, ui.now);
-            let press = ui.anims.to(
-                key ^ 0x9e3779b97f4a7c15,
-                if resp.down && resp.hovered { 1. } else { 0. },
-                (n.duration * 0.55).clamp(0.04, 0.12),
-                Ease::Out,
-                ui.now,
-            );
-            (hover, press)
-        } else {
-            (if resp.hovered { 1. } else { 0. }, if resp.down && resp.hovered { 1. } else { 0. })
-        };
-        bg = bg.mix(Color::WHITE, 0.10 * hover_t).mix(Color::BLACK, 0.16 * press_t);
-        let scale = 1.0 + 0.012 * hover_t - 0.028 * press_t;
-        ui.p.push_transform(r.center(), scale, Vec2::ZERO);
-    }
-    if let Some(source) = &n.image {
-        // A fully transparent fallback emits no instance, so the
-        // preview queue would have no card to replace. Use the theme
-        // surface when CSS does not set a background.
-        let fallback = if bg.a > 0. { bg } else { ui.theme.surface_sunken };
-        ui.p.bitmap_card(r, n.radius, fallback, || Some(source.clone()));
-    } else {
-        if bg.a > 0. { ui.p.rect(r, n.radius, Paint::Solid(bg)); }
-        let mut style = text::LABEL_SM;
-        style.size = n.size;
-        if n.mono { style.face = crate::gfx::text::Face::Mono400; }
-        if n.changed {
-            if n.duration > 0.0 {
-                ui.anims.start(key ^ 0x12345678, 0.0, 1.0, n.duration.max(0.12), Ease::Out, ui.now);
-            }
-            n.changed = false;
-        }
-        let pop = if n.duration > 0.0 {
-            ui.anims.get(key ^ 0x12345678, ui.now).unwrap_or(1.0)
-        } else {
-            1.0
-        };
-        let color = n.color.unwrap_or(ui.theme.ink).mix(ui.theme.accent, (1.0 - pop) * 0.85);
-        let tr = Rect::new(r.x + n.padding, r.y, (r.w - 2.0 * n.padding).max(0.0), r.h);
-        if n.duration > 0.0 {
-            ui.p.push_transform(tr.center(), 0.97 + 0.03 * pop, Vec2::ZERO);
-        }
-        ui.p.text_in(tr, &style, &n.label, color, n.align);
-        if n.duration > 0.0 { ui.p.pop_transform(); }
-    }
-    if n.action.is_some() { ui.p.pop_transform(); }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn put(packet: &mut Vec<u8>, s: &str) {
-        packet.extend_from_slice(&(s.len() as u32).to_le_bytes());
-        packet.extend_from_slice(s.as_bytes());
-    }
-
-    fn packet(layout: &str, css: &str, actions: &[&str]) -> Vec<u8> {
-        let mut p = Vec::from(*b"OV01");
-        put(&mut p, "Test");
-        put(&mut p, layout);
-        put(&mut p, css);
-        p.push(actions.len() as u8);
-        for a in actions { put(&mut p, a); }
-        p
-    }
-
-    const TINY_PNG: [u8; 69] = [
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-        8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 218, 99, 248, 207,
-        192, 0, 0, 3, 1, 1, 0, 247, 3, 65, 67, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-    ];
-
-    #[test]
-    fn handlers_must_be_registered_by_name_or_button_id() {
-        for attrs in ["", " onclick=\"go()\"", " data-action=\"go\""] {
-            let html = alloc::format!("<button id=\"go\"{attrs}>Go</button>");
-            assert!(NativeView::parse(&packet(&html, "", &["go"])).is_some());
-            assert!(NativeView::parse(&packet(&html, "", &["other"])).is_none());
-        }
-        assert!(NativeView::parse(&packet(r#"<button id="go" onclick="go(1)">Go</button>"#, "", &["go"])).is_none());
-    }
-
-    #[test]
-    fn only_registered_actions_and_bounded_styles_are_accepted() {
-        let mut packet = Vec::from(*b"OV01");
-        let mut put = |s: &str| {
-            packet.extend_from_slice(&(s.len() as u32).to_le_bytes());
-            packet.extend_from_slice(s.as_bytes());
-        };
-        put("Test");
-        put(r#"<button id="go" data-action="run">Go</button>"#);
-        put("#go { height: 40px; }");
-        packet.push(0);
-        assert!(NativeView::parse(&packet).is_none());
-        packet.pop();
-        packet.extend_from_slice(&[1, 3, 0, 0, 0, b'r', b'u', b'n']);
-        let mut view = NativeView::parse(&packet).unwrap();
-        view.text("go", "Next".into());
-        assert_eq!(view.nodes[0].label, "Next");
-        for i in 0..packet.len() { assert!(NativeView::parse(&packet[..i]).is_none()); }
-        assert_eq!(unit("999px", "px", 240), None);
-    }
-
-    #[test]
-    fn dotted_action_names_are_accepted_for_registered_controls() {
-        let view = NativeView::parse(&packet(
-            "<button id=\"go\" data-action=\"calculator.submit\">=</button>",
-            "",
-            &["calculator.submit"],
-        ))
-        .unwrap();
-        assert_eq!(view.nodes[0].action, Some(1));
-        let rejected = NativeView::parse(&packet(
-            "<button id=\"go\" data-action=\"calculator.submit\">=</button>",
-            "",
-            &["calculator submit"],
-        ));
-        assert!(rejected.is_none());
-    }
-
-    #[test]
-    fn row_container_groups_buttons() {
-        let layout = "<row id=\"keys\">\n\
-            <button id=\"one\" data-action=\"one\">1</button>\n\
-            <button id=\"two\" data-action=\"two\">2</button>\n\
-            </row>";
-        let view = NativeView::parse(&packet(layout, "", &["one", "two"])).unwrap();
-        assert_eq!(view.nodes.len(), 2);
-        assert_eq!(view.nodes[0].id, "one");
-        assert_eq!(view.nodes[0].action, Some(1));
-        assert_eq!(view.nodes[0].row, Some(0));
-        assert_eq!(view.nodes[1].id, "two");
-        assert_eq!(view.nodes[1].action, Some(2));
-        assert_eq!(view.nodes[1].row, Some(0));
-    }
-
-    #[test]
-    fn malformed_or_nested_rows_are_rejected() {
-        let cases = [
-            "<row id=\"r\">\n<button id=\"a\" data-action=\"x\">1</button>",
-            "</row>\n<p id=\"a\">A</p>",
-            "<row id=\"r\">\n<button id=\"a\" data-action=\"x\">1</button>\n</row>\n</row>",
-            "<row id=\"r\">\n<row id=\"s\">\n<p id=\"a\">A</p>\n</row>\n</row>",
-            "<row id=\"r\">\n<p id=\"a\">A</p>\n</row>\n<row id=\"r\">\n<p id=\"b\">B</p>\n</row>",
-            "<row id=\"a\">\n<p id=\"a\">A</p>\n</row>",
-        ];
-        for layout in cases {
-            assert!(NativeView::parse(&packet(layout, "", &["x"])).is_none(), "{layout}");
-        }
-    }
-
-    #[test]
-    fn text_style_properties_are_parsed_and_bounded() {
-        let view = NativeView::parse(&packet(
-            "<p id=\"a\">A</p>",
-            "#a { text-align: right; padding: 12px; font-family: mono; }",
-            &[],
-        )).unwrap();
-        assert_eq!(view.nodes[0].align, 1.0);
-        assert_eq!(view.nodes[0].padding, 12.0);
-        assert!(view.nodes[0].mono);
-        for (value, align) in [("left", 0.0), ("center", 0.5), ("right", 1.0)] {
-            let css = alloc::format!("#a {{ text-align: {value}; }}");
-            let v = NativeView::parse(&packet("<p id=\"a\">A</p>", &css, &[])).unwrap();
-            assert_eq!(v.nodes[0].align, align);
-        }
-        let sans = NativeView::parse(&packet(
-            "<p id=\"a\">A</p>", "#a { font-family: sans; padding: 64px; }", &[],
-        )).unwrap();
-        assert!(!sans.nodes[0].mono);
-        assert_eq!(sans.nodes[0].padding, 64.0);
-        let rejected = [
-            "#a { text-align: justify; }",
-            "#a { padding: 65px; }",
-            "#a { padding: -1px; }",
-            "#a { font-family: serif; }",
-            "#a { unknown: 1px; }",
-            "#missing { text-align: left; }",
-        ];
-        for css in rejected {
-            assert!(NativeView::parse(&packet("<p id=\"a\">A</p>", css, &[])).is_none(), "{css}");
-        }
-    }
-
-    #[test]
-    fn text_updates_label_changed_flag_and_skips_images() {
-        let mut p = packet("<h1 id=\"title\">Calc</h1>\n<img id=\"pic\" src=\"p\">", "", &[]);
-        put(&mut p, "p");
-        p.extend_from_slice(&(TINY_PNG.len() as u32).to_le_bytes());
-        p.extend_from_slice(&TINY_PNG);
-        let mut view = NativeView::parse(&p).unwrap();
-        assert!(!view.nodes[0].changed);
-        view.text("title", "Calc".into());
-        assert_eq!(view.nodes[0].label, "Calc");
-        assert!(!view.nodes[0].changed);
-        view.text("title", "Next".into());
-        assert_eq!(view.nodes[0].label, "Next");
-        assert!(view.nodes[0].changed);
-        view.text("pic", "Changed".into());
-        assert_eq!(view.nodes[1].label, "");
-        assert!(!view.nodes[1].changed);
+        cx.ui.pop_clip();
+        self.open_menu(cx);
     }
 }
