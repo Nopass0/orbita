@@ -74,6 +74,7 @@ fn main() {
         }
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--elf-smoke") && args.len()<=3 => cmd_pack_all(Some(Smoke::Elf(args.get(2).map(Path::new)))),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
+        Some("pack-all") if args.len() == 2 && args[1] == "--std-exclusive-smoke" => cmd_pack_all(Some(Smoke::RustStdExclusive)),
         Some("new-ui") if args.len() == 2 => new_ui(&args[1]),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--ui-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::Ui)),
         Some("new") => cmd_new(args.get(1).map(String::as_str)),
@@ -98,7 +99,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -445,7 +446,7 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke<'a> { Elf(Option<&'a Path>), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
+enum Smoke<'a> { Elf(Option<&'a Path>), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
 
 // Compact windows are fixtures launched by their exact package paths.
 // Never install the demos into a regular desktop or its I/O benchmark.
@@ -573,7 +574,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         pack_std(&root.join("apps/terminal"), "terminal", false, None, &mut packed_files);
         packed += 1;
     }
-    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers)) {
+    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
         for dir in candidates {
             // Neither the workspace benchmark nor the individual demo
             // binaries should overwrite the installed stock package directory.
@@ -609,6 +610,11 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
                 packed += 1;
             }
             "orbita-std-smoke-pkg.img"
+        }
+        Some(Smoke::RustStdExclusive) => {
+            pack_std(&root.join("tests/ports/std-exclusive"), "std-exclusive", true, None, &mut packed_files);
+            packed += 1;
+            "orbita-std-exclusive-smoke-pkg.img"
         }
         Some(Smoke::ExitHandlers) => {
             let dir = root.join("tests/ports/exit-handlers");
