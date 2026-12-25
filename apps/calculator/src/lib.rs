@@ -9,4 +9,4 @@ pub mod controls;
 pub mod session;
 pub mod view;
 
-pub use orbita_calc::{CalcError, Decimal, MAX_GROUP_DEPTH, editor, evaluate, evaluate_decimal};
+pub use orbita_calc::{CalcError, Decimal, MAX_GROUP_DEPTH, Mode, Number, editor, evaluate, evaluate_decimal};

@@ -50,6 +50,10 @@ impl Observation {
         self.address
     }
 
+    pub(crate) fn aperture(&self) -> (u64,usize) {
+        (self.bar_base,self.aperture_len)
+    }
+
     /// Returns the validated, copied capability layout.
     pub const fn layout(&self) -> &XhciLayout {
         &self.layout

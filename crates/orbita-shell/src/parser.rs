@@ -160,6 +160,7 @@ enum QuoteState {
 ///
 /// Quoted/escaped semicolons stay part of their word. This lets the
 /// multiline interpreter accept e.g. `test -f x; then` as an if header.
+#[cfg(feature = "runtime")]
 pub(crate) fn ends_with_keyword_separator(input: &str, keyword: &str) -> bool {
     tokenize(input).ok().is_some_and(|tokens| {
         matches!(tokens.as_slice(), [.., Token::Separator, Token::Word(word)]

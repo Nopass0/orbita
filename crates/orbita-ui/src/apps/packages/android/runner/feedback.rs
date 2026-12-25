@@ -1,0 +1,130 @@
+//! Long presses and foreground messages stay entirely in this Activity.
+//! The guest may supply plain text, never a system notification or an action.
+use super::*;
+use crate::ui::Resp;
+use orbita_apk::Toast;
+
+#[derive(Default)]
+pub(super) struct Feedback {
+    held: Option<(u64, Vec2, f64)>,
+    message: Option<(Toast, f64)>,
+}
+
+impl Feedback {
+    pub fn begin(&mut self, cx: &mut AppCx, app: &mut Activity) {
+        if !cx.focused
+            || cx.ui.panning()
+            || cx.ui.input.wheel.y != 0.
+            || self.held.is_some_and(|(key, origin, at)| {
+                cx.ui.active != Some(key)
+                    || origin.sub(cx.ui.mouse).length() > 8.
+                    || cx.ui.left_released()
+                    || cx.ui.now < at
+            })
+        {
+            self.held = None;
+        }
+        if let Some(toast) = app.take_toast() {
+            self.message = Some((toast, cx.ui.now));
+        }
+    }
+
+    /// Return true exactly once per press. The listener's boolean result
+    /// determines whether release may additionally generate a normal click.
+    pub fn long_press(&mut self, cx: &mut AppCx, key: u64, hit: Resp, row: Rect) -> bool {
+        if !cx.focused || cx.ui.panning() {
+            return false;
+        }
+        if hit.pressed {
+            self.held = Some((key, cx.ui.mouse, cx.ui.now));
+        }
+        let Some((_, _, at)) = self.held.filter(|(k, _, _)| *k == key) else {
+            return false;
+        };
+        if !hit.hovered || !hit.down {
+            self.held = None;
+            return false;
+        }
+        let delay = cx.ui.views.packages.hold_seconds;
+        let elapsed = cx.ui.now - at;
+        if elapsed >= delay {
+            self.held = None;
+            return true;
+        }
+        cx.ui.anims.mark_active();
+        if cx.ui.look.animations {
+            let fraction = (elapsed / delay) as f32;
+            let width = row.w.min(74.);
+            let bar = Rect::new(row.center().x - width * 0.5, row.bottom() - 4., width, 3.);
+            cx.ui
+                .p
+                .rect(bar, 1.5, Paint::Solid(cx.ui.theme.accent.fade(0.14)));
+            let fill = bar.center_box(width * fraction, bar.h);
+            cx.ui.p.rect(fill, 1.5, Paint::Solid(cx.ui.theme.accent));
+        }
+        false
+    }
+
+    pub fn layout(&mut self, cx: &mut AppCx, area: Rect) -> Option<(Rect, f32)> {
+        let (toast, started) = self.message.as_ref()?;
+        let duration = if toast.long { 3.5 } else { 2.0 };
+        let elapsed = cx.ui.now - started;
+        if !cx.focused || !(0.0..duration).contains(&elapsed) {
+            self.message = None;
+            return None;
+        }
+        cx.ui.anims.mark_active();
+        let settings = cx.ui.views.packages;
+        let x = if cx.ui.look.animations {
+            (elapsed.min(duration - elapsed) as f32 / settings.duration).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let t = 1. - (1. - x) * (1. - x) * (1. - x);
+        let width = (area.w - 26.).clamp(1., 344.);
+        let h = settings.toast_height;
+        let y = area.bottom() - h - 8. + (1. - t) * settings.distance;
+        Some((Rect::new(area.center().x - width * 0.5, y, width, h), t))
+    }
+
+    pub fn draw(&self, cx: &mut AppCx, bounds: Rect, opacity: f32) {
+        let Some((message, _)) = &self.message else {
+            return;
+        };
+        let t = cx.ui.theme;
+        let radius = cx.ui.views.packages.radius.min(bounds.h * 0.43);
+        let caption = cx
+            .settings
+            .language
+            .text("Только в приложении", "Inside this app only");
+        let w = (bounds.w - 24.).max(1.);
+        let title = cx.ui.p.ellipsize(&text::LABEL_13, caption, w);
+        let label = cx.ui.p.ellipsize(&text::BODY_MD, &message.text, w);
+        cx.ui.p.push_opacity(opacity);
+        cx.ui.p.rect(bounds, radius, Paint::Solid(t.stroke_strong));
+        cx.ui.p.rect(
+            bounds.inset(1.),
+            radius - 1.,
+            Paint::Solid(t.surface_raised),
+        );
+        let row = bounds.h * 0.4;
+        let mut y = bounds.center().y - row;
+        for line in cx.ui.views.packages.message.iter() {
+            let rect = Rect::new(bounds.x, y, bounds.w, row);
+            if line == 0 {
+                cx.ui
+                    .p
+                    .text_in(rect, &text::LABEL_13, &title, t.accent_text, 0.5);
+            } else {
+                cx.ui.p.text_in(rect, &text::BODY_MD, &label, t.ink, 0.5);
+            }
+            y += row;
+        }
+        cx.ui.p.pop_opacity();
+    }
+
+    #[cfg(all(test, feature = "system"))]
+    pub(in crate::apps::packages::android) fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(t, _)| t.text.as_str())
+    }
+}

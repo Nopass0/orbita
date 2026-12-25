@@ -1,0 +1,411 @@
+#ifndef ORBITA_CXX_LIST
+#define ORBITA_CXX_LIST
+
+#include <cstddef>
+#include <initializer_list>
+#include <iterator>
+#include <new>
+#include <stdlib.h>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+template <class Type>
+class list {
+private:
+    struct Link {
+        Link *prev;
+        Link *next;
+    };
+
+    struct Node : Link {
+        Type value;
+
+        template <class... Arguments>
+        explicit Node(Arguments &&...arguments)
+            : Link{}, value(forward<Arguments>(arguments)...) {}
+    };
+
+public:
+    typedef Type value_type;
+    typedef Type &reference;
+    typedef const Type &const_reference;
+    typedef Type *pointer;
+    typedef const Type *const_pointer;
+    typedef decltype(sizeof(0)) size_type;
+    typedef ptrdiff_t difference_type;
+
+    template <bool IsConst>
+    class iterator_impl {
+    public:
+        typedef bidirectional_iterator_tag iterator_category;
+        typedef Type value_type;
+        typedef ptrdiff_t difference_type;
+        typedef typename conditional<IsConst, const Type *, Type *>::type pointer;
+        typedef typename conditional<IsConst, const Type &, Type &>::type reference;
+
+        iterator_impl() noexcept : link_(nullptr) {}
+        iterator_impl(const iterator_impl<false> &other) noexcept : link_(other.link_) {}
+
+        reference operator*() const noexcept {
+            return static_cast<typename conditional<IsConst, const Node *, Node *>::type>(link_)->value;
+        }
+        pointer operator->() const noexcept { return &(**this); }
+
+        iterator_impl &operator++() noexcept {
+            link_ = link_->next;
+            return *this;
+        }
+        iterator_impl operator++(int) noexcept {
+            iterator_impl previous(*this);
+            link_ = link_->next;
+            return previous;
+        }
+        iterator_impl &operator--() noexcept {
+            link_ = link_->prev;
+            return *this;
+        }
+        iterator_impl operator--(int) noexcept {
+            iterator_impl previous(*this);
+            link_ = link_->prev;
+            return previous;
+        }
+
+        template <bool OtherConst>
+        bool operator==(const iterator_impl<OtherConst> &other) const noexcept {
+            return link_ == other.link_;
+        }
+        template <bool OtherConst>
+        bool operator!=(const iterator_impl<OtherConst> &other) const noexcept {
+            return link_ != other.link_;
+        }
+
+    private:
+        typedef typename conditional<IsConst, const Link *, Link *>::type link_pointer;
+
+        explicit iterator_impl(link_pointer link) noexcept : link_(link) {}
+
+        link_pointer link_;
+
+        template <bool>
+        friend class iterator_impl;
+        friend class list;
+    };
+
+    typedef iterator_impl<false> iterator;
+    typedef iterator_impl<true> const_iterator;
+
+    list() noexcept : root_{}, size_(0) { reset_root(); }
+    explicit list(size_type count) : root_{}, size_(0) {
+        reset_root();
+        while (size_ < count) emplace_back();
+    }
+    list(size_type count, const Type &value) : root_{}, size_(0) {
+        reset_root();
+        while (size_ < count) push_back(value);
+    }
+    list(initializer_list<Type> values) : root_{}, size_(0) {
+        reset_root();
+        for (const Type *item = values.begin(); item != values.end(); ++item)
+            push_back(*item);
+    }
+    list(const list &other) : root_{}, size_(0) {
+        reset_root();
+        for (const_iterator it = other.begin(); it != other.end(); ++it)
+            push_back(*it);
+    }
+    list(list &&other) noexcept : root_{}, size_(0) {
+        reset_root();
+        steal(other);
+    }
+    ~list() {
+        clear();
+        reset_root();
+    }
+
+    list &operator=(const list &other) {
+        if (this == &other) return *this;
+        list copy(other);
+        swap(copy);
+        return *this;
+    }
+    list &operator=(list &&other) noexcept {
+        if (this == &other) return *this;
+        clear();
+        steal(other);
+        return *this;
+    }
+    list &operator=(initializer_list<Type> values) {
+        clear();
+        for (const Type *item = values.begin(); item != values.end(); ++item)
+            push_back(*item);
+        return *this;
+    }
+
+    iterator begin() noexcept { return iterator(root_.next); }
+    const_iterator begin() const noexcept { return const_iterator(root_.next); }
+    const_iterator cbegin() const noexcept { return const_iterator(root_.next); }
+    iterator end() noexcept { return iterator(&root_); }
+    const_iterator end() const noexcept { return const_iterator(&root_); }
+    const_iterator cend() const noexcept { return const_iterator(&root_); }
+
+    size_type size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+
+    void clear() noexcept {
+        Link *link = root_.next;
+        while (link != &root_) {
+            Link *next = link->next;
+            destroy_link(link);
+            link = next;
+        }
+        size_ = 0;
+        reset_root();
+    }
+
+    reference front() noexcept { return static_cast<Node *>(root_.next)->value; }
+    const_reference front() const noexcept { return static_cast<const Node *>(root_.next)->value; }
+    reference back() noexcept { return static_cast<Node *>(root_.prev)->value; }
+    const_reference back() const noexcept { return static_cast<const Node *>(root_.prev)->value; }
+
+    void push_back(const Type &value) { emplace_back(value); }
+    void push_back(Type &&value) { emplace_back(move(value)); }
+    void push_front(const Type &value) { emplace_front(value); }
+    void push_front(Type &&value) { emplace_front(move(value)); }
+
+    template <class... Arguments>
+    reference emplace_back(Arguments &&...arguments) {
+        Node *node = make_node(forward<Arguments>(arguments)...);
+        link_before(&root_, node);
+        ++size_;
+        return node->value;
+    }
+    template <class... Arguments>
+    reference emplace_front(Arguments &&...arguments) {
+        Node *node = make_node(forward<Arguments>(arguments)...);
+        link_before(root_.next, node);
+        ++size_;
+        return node->value;
+    }
+
+    void pop_back() noexcept {
+        if (empty()) return;
+        erase_link(root_.prev);
+    }
+    void pop_front() noexcept {
+        if (empty()) return;
+        erase_link(root_.next);
+    }
+
+    template <class... Arguments>
+    iterator emplace(const_iterator position, Arguments &&...arguments) {
+        Node *node = make_node(forward<Arguments>(arguments)...);
+        link_before(const_cast<Link *>(position.link_), node);
+        ++size_;
+        return iterator(node);
+    }
+    iterator insert(const_iterator position, const Type &value) {
+        return emplace(position, value);
+    }
+    iterator insert(const_iterator position, Type &&value) {
+        return emplace(position, move(value));
+    }
+
+    iterator erase(const_iterator position) noexcept {
+        Link *link = const_cast<Link *>(position.link_);
+        if (link == &root_ || link == nullptr) return end();
+        Link *next = link->next;
+        erase_link(link);
+        return iterator(next);
+    }
+    iterator erase(const_iterator first, const_iterator last) noexcept {
+        Link *current = const_cast<Link *>(first.link_);
+        Link *limit = const_cast<Link *>(last.link_);
+        while (current != limit && current != &root_) {
+            Link *next = current->next;
+            erase_link(current);
+            current = next;
+        }
+        return iterator(current);
+    }
+
+    void remove(const Type &value) {
+        Link *alias = nullptr;
+        for (Link *link = root_.next; link != &root_; link = link->next) {
+            if (&static_cast<Node *>(link)->value == &value) {
+                alias = link;
+                break;
+            }
+        }
+        Link *link = root_.next;
+        while (link != &root_) {
+            Link *next = link->next;
+            if (link != alias && static_cast<Node *>(link)->value == value) erase_link(link);
+            link = next;
+        }
+        if (alias != nullptr) erase_link(alias);
+    }
+
+    template <class Predicate>
+    void remove_if(Predicate predicate) {
+        Link *link = root_.next;
+        while (link != &root_) {
+            Link *next = link->next;
+            if (predicate(static_cast<Node *>(link)->value)) erase_link(link);
+            link = next;
+        }
+    }
+
+    void unique() {
+        struct Equal {
+            bool operator()(const Type &left, const Type &right) const { return left == right; }
+        };
+        unique(Equal());
+    }
+
+    template <class Predicate>
+    void unique(Predicate predicate) {
+        Link *link = root_.next;
+        while (link != &root_) {
+            Link *next = link->next;
+            if (next != &root_ &&
+                predicate(static_cast<Node *>(link)->value, static_cast<Node *>(next)->value)) {
+                erase_link(next);
+            } else {
+                link = next;
+            }
+        }
+    }
+
+    void reverse() noexcept {
+        Link *link = root_.next;
+        while (link != &root_) {
+            std::swap(link->prev, link->next);
+            link = link->prev;
+        }
+        std::swap(root_.next, root_.prev);
+    }
+
+    void sort() {
+        struct Less {
+            bool operator()(const Type &left, const Type &right) const { return left < right; }
+        };
+        sort(Less());
+    }
+
+    template <class Compare>
+    void sort(Compare compare) {
+        for (Link *left = root_.next; left != &root_; left = left->next) {
+            for (Link *right = left->next; right != &root_; right = right->next) {
+                if (compare(static_cast<Node *>(right)->value,
+                            static_cast<Node *>(left)->value)) {
+                    std::swap(static_cast<Node *>(left)->value, static_cast<Node *>(right)->value);
+                }
+            }
+        }
+    }
+
+    void resize(size_type count) {
+        while (size_ > count) pop_back();
+        while (size_ < count) emplace_back();
+    }
+    void resize(size_type count, const Type &value) {
+        Type pattern(value);
+        while (size_ > count) pop_back();
+        while (size_ < count) push_back(pattern);
+    }
+
+    void assign(size_type count, const Type &value) {
+        Type pattern(value);
+        clear();
+        while (size_ < count) push_back(pattern);
+    }
+
+    void swap(list &other) noexcept {
+        if (this == &other) return;
+        std::swap(root_.next, other.root_.next);
+        std::swap(root_.prev, other.root_.prev);
+        std::swap(size_, other.size_);
+        if (size_) {
+            root_.next->prev = &root_;
+            root_.prev->next = &root_;
+        } else {
+            reset_root();
+        }
+        if (other.size_) {
+            other.root_.next->prev = &other.root_;
+            other.root_.prev->next = &other.root_;
+        } else {
+            other.reset_root();
+        }
+    }
+
+private:
+    void reset_root() noexcept {
+        root_.prev = &root_;
+        root_.next = &root_;
+    }
+
+    void link_before(Link *position, Link *node) noexcept {
+        node->prev = position->prev;
+        node->next = position;
+        position->prev->next = node;
+        position->prev = node;
+    }
+
+    template <class... Arguments>
+    Node *make_node(Arguments &&...arguments) {
+        void *memory = ::operator new(sizeof(Node));
+        return new (memory) Node(forward<Arguments>(arguments)...);
+    }
+
+    void destroy_link(Link *link) noexcept {
+        Node *node = static_cast<Node *>(link);
+        node->value.~Type();
+        ::operator delete(static_cast<void *>(node));
+    }
+
+    void erase_link(Link *link) noexcept {
+        link->prev->next = link->next;
+        link->next->prev = link->prev;
+        destroy_link(link);
+        --size_;
+    }
+
+    void steal(list &other) noexcept {
+        if (other.empty()) return;
+        root_.next = other.root_.next;
+        root_.prev = other.root_.prev;
+        root_.next->prev = &root_;
+        root_.prev->next = &root_;
+        size_ = other.size_;
+        other.size_ = 0;
+        other.reset_root();
+    }
+
+    Link root_;
+    size_type size_;
+};
+
+template <class Type>
+bool operator==(const list<Type> &left, const list<Type> &right) {
+    if (left.size() != right.size()) return false;
+    typename list<Type>::const_iterator a = left.begin();
+    typename list<Type>::const_iterator b = right.begin();
+    while (a != left.end()) {
+        if (!(*a == *b)) return false;
+        ++a;
+        ++b;
+    }
+    return true;
+}
+
+template <class Type>
+bool operator!=(const list<Type> &left, const list<Type> &right) {
+    return !(left == right);
+}
+
+} // namespace std
+
+#endif

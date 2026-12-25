@@ -1,0 +1,533 @@
+//! Decode the entire untrusted reply before publishing any part. Reject
+//! oversized lists and deep JSON before recursive deserialization on an AP.
+use super::super::{
+    dom::{Edits, Tree},
+    history::Route,
+    location::LIMIT,
+    resources::source::{Action, Command, Tracks},
+};
+use super::{
+    Change, Fault, Fetch,
+    media::{Control, Playback},
+};
+use alloc::{string::String, vec::Vec};
+use serde_json::Value;
+
+fn key(v: &Value) -> Result<u32, Fault> {
+    v.as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or(Fault::Message)
+}
+fn text(v: &Value, max: usize) -> Result<String, Fault> {
+    v.as_str()
+        .filter(|s| s.len() <= max)
+        .map(String::from)
+        .ok_or(Fault::Message)
+}
+fn list(v: &Value, max: usize) -> Result<&[Value], Fault> {
+    v.as_array()
+        .map(|v| v.as_slice())
+        .filter(|a| a.len() <= max)
+        .ok_or(Fault::Message)
+}
+
+pub(super) fn shallow(source: &str) -> bool {
+    let (mut inside, mut escaped, mut depth) = (false, false, 0u8);
+    // The valid DOM payload needs at most five array levels.
+    for c in source.bytes() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if inside && c == b'\\' {
+            escaped = true;
+            continue;
+        }
+        if c == b'"' {
+            inside = !inside;
+            continue;
+        }
+        if inside {
+            continue;
+        }
+        match c {
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > 8 {
+                    return false;
+                }
+            }
+            b']' | b'}' => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    depth == 0 && !inside
+}
+
+fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
+    let mut controls = Vec::<Control>::new();
+    for row in list(rows, 8)? {
+        let [id, action, time, volume, muted, speed @ ..] = list(row, 8)? else {
+            return Err(Fault::Message);
+        };
+        let target = key(id)?;
+        if target == 0 || controls.iter().any(|c| c.key == target) {
+            return Err(Fault::Message);
+        }
+        let state = match key(action)? {
+            0 => Playback::Unchanged,
+            1 => Playback::Play,
+            2 => Playback::Pause,
+            _ => return Err(Fault::Message),
+        };
+        let seek = (!time.is_null()).then(|| key(time)).transpose()?;
+        let volume = if volume.is_null() {
+            None
+        } else {
+            let v = key(volume)?;
+            if v > 100 {
+                return Err(Fault::Message);
+            }
+            Some(v as u8)
+        };
+        let muted = if muted.is_null() {
+            None
+        } else {
+            Some(muted.as_bool().ok_or(Fault::Message)?)
+        };
+        let rate = match speed {
+            [value, ..] if !value.is_null() => match key(value)? {
+                n @ 25..=200 if n % 25 == 0 => Some(n as u8),
+                _ => return Err(Fault::Message),
+            },
+            _ => None,
+        };
+        let preserve_pitch = if let [_, _, value] = speed {
+            Some(value.as_bool().ok_or(Fault::Message)?)
+        } else {
+            None
+        };
+        // JSON encodes a hole as null when only preservesPitch was set.
+        let caption = if let [_, value, ..] = speed
+            && (!value.is_null() || preserve_pitch.is_none())
+        {
+            let id = key(value)?;
+            Some((id != 0).then_some(id))
+        } else {
+            None
+        };
+        controls.push(Control {
+            caption,
+            rate,
+            preserve_pitch,
+            key: target,
+            state,
+            seek,
+            volume,
+            muted,
+        });
+    }
+    Ok(controls)
+}
+
+fn source_command(value: &Value) -> Result<Command, Fault> {
+    use base64ct::{Base64, Encoding};
+    const BLOCK: usize = 256 * 1024;
+    let [
+        generation,
+        node,
+        sequence,
+        action,
+        track,
+        tracks,
+        duration,
+        payload,
+    ] = list(value, 8)?
+    else {
+        return Err(Fault::Message);
+    };
+    let (generation, node, sequence) = (key(generation)?, key(node)?, key(sequence)?);
+    let tracks = match tracks {
+        Value::Bool(false) => Tracks::Mp4,
+        Value::Bool(true) => Tracks::Separate,
+        Value::String(s) if s == "webm" => Tracks::Webm,
+        Value::String(s) if s == "webm-paired" => Tracks::WebmSeparate,
+        _ => return Err(Fault::Message),
+    };
+    let duration = (!duration.is_null())
+        .then(|| key(duration))
+        .transpose()?
+        .map(|ms| f64::from(ms) / 1000.);
+    let track = key(track)?;
+    if generation == 0
+        || node == 0
+        || sequence == 0
+        || track > u32::from(matches!(tracks, Tracks::Separate | Tracks::WebmSeparate))
+        || duration == Some(0.)
+    {
+        return Err(Fault::Message);
+    }
+    let action = match (key(action)?, sequence) {
+        (0, 1) if tracks == Tracks::Mp4 && duration.is_none() && payload.is_null() => Action::Open,
+        (_, 1) => return Err(Fault::Message),
+        (1, _) => {
+            let text = payload
+                .as_str()
+                .filter(|s| s.len() <= BLOCK.div_ceil(3) * 4)
+                .ok_or(Fault::Message)?;
+            let data = Base64::decode_vec(text).map_err(|_| Fault::Message)?;
+            if data.len() > BLOCK {
+                return Err(Fault::Message);
+            }
+            Action::Append(track as u8, data)
+        }
+        (2, _) if track == 0 && payload.is_null() => Action::End,
+        (3, _) => Action::Remove(key(payload)?),
+        (4, _) if track == 0 && payload.is_null() => Action::Fail,
+        _ => return Err(Fault::Message),
+    };
+    Ok(Command {
+        generation,
+        key: node,
+        sequence,
+        tracks,
+        duration,
+        action,
+    })
+}
+
+impl Change {
+    pub fn decode(source: &str) -> Result<Self, Fault> {
+        if source.len() > orbita_js::MESSAGE_BYTES || !shallow(source) {
+            return Err(Fault::Message);
+        }
+        let json: Value = serde_json::from_str(source).map_err(|_| Fault::Message)?;
+        let [
+            nodes,
+            fields,
+            requests,
+            delay,
+            prevented,
+            go,
+            focus,
+            errors,
+            extra @ ..,
+        ] = list(&json, 11)?
+        else {
+            return Err(Fault::Message);
+        };
+        let mut scripts = Vec::new();
+        let extra = if let [_, _, started] = extra {
+            for row in list(started, super::MAX_SCRIPTS)? {
+                let [id, timing] = list(row, 2)? else {
+                    return Err(Fault::Message);
+                };
+                let id = key(id)?;
+                if id == 0 || scripts.iter().any(|&(k, _)| k == id) {
+                    return Err(Fault::Message);
+                }
+                scripts.push((id, timing.as_bool().ok_or(Fault::Message)?));
+            }
+            &extra[..2]
+        } else {
+            extra
+        };
+        let mut notes = Vec::new();
+        let extra = if let [state, lines] = extra {
+            for line in list(lines, 16)? {
+                let [level, message] = list(line, 2)? else {
+                    return Err(Fault::Message);
+                };
+                let level = key(level)?;
+                if level > 6 {
+                    return Err(Fault::Message);
+                }
+                notes.push((level as u8, text(message, 1024)?));
+            }
+            if state.is_null() {
+                &[][..]
+            } else {
+                &extra[..1]
+            }
+        } else {
+            extra
+        };
+        let mut media = Vec::new();
+        let mut video_watch = Vec::new();
+        let mut source = None;
+        let mut writes = Vec::new();
+        let (watch_geometry, watch_scroll, scroll) = if let [state] = extra {
+            let [watch, y, commands @ ..] = list(state, 7)? else {
+                return Err(Fault::Message);
+            };
+            let watch = watch.as_bool().ok_or(Fault::Message)?;
+            let mut watch_scroll = watch;
+            if let [rows, tail @ ..] = commands {
+                media = controls(rows)?;
+                if let [scrolling, extra @ ..] = tail {
+                    if let [rows, append @ ..] = extra {
+                        writes = super::storage::decode(rows)?;
+                        if let [op, ..] = append
+                            && (!op.is_null() || append.len() == 1)
+                        {
+                            source = Some(source_command(op)?);
+                        }
+                        if let [_, targets] = append {
+                            for id in list(targets, 8)? {
+                                let id = key(id)?;
+                                if id == 0 || video_watch.contains(&id) {
+                                    return Err(Fault::Message);
+                                }
+                                video_watch.push(id);
+                            }
+                        }
+                    }
+                    watch_scroll = scrolling.as_bool().ok_or(Fault::Message)?;
+                    if watch_scroll && !watch {
+                        return Err(Fault::Message);
+                    }
+                }
+            }
+            let scroll = if y.is_null() {
+                None
+            } else {
+                let y = key(y)?;
+                if y > 10_000_000 {
+                    return Err(Fault::Message);
+                }
+                Some(y)
+            };
+            (watch, watch_scroll, scroll)
+        } else {
+            (false, false, None)
+        };
+        let mut edits = Edits::default();
+        let tree = if nodes.is_object() {
+            edits = Edits::decode(nodes).map_err(|_| Fault::Message)?;
+            None
+        } else if nodes.is_null() {
+            None
+        } else {
+            Some(
+                Tree::replace(list(nodes, super::super::dom::NODES)?)
+                    .map_err(|_| Fault::Message)?,
+            )
+        };
+        let mut values = Vec::new();
+        for row in list(fields, 256)? {
+            let [k, v, b] = list(row, 3)? else {
+                return Err(Fault::Message);
+            };
+            values.push((
+                key(k)?,
+                text(v, 16_384)?,
+                b.as_bool().ok_or(Fault::Message)?,
+            ));
+        }
+        let mut fetch = Vec::new();
+        // Up to sixteen new operations and cancellations of older requests.
+        let mut admitted = 0;
+        for row in list(requests, 32)? {
+            if let [id] = list(row, 4)? {
+                fetch.push(Fetch::Abort(key(id)?));
+                continue;
+            }
+            admitted += 1;
+            if admitted > 16 {
+                return Err(Fault::Message);
+            }
+            let (id, url, body, range, cors) = match list(row, 4)? {
+                [id, read] if read.as_bool() == Some(false) => {
+                    fetch.push(Fetch::Read(key(id)?));
+                    continue;
+                }
+                [id, url] => (id, url, None, None, false),
+                [id, url, interval, policy] if policy.is_boolean() => {
+                    let range = if interval.is_null() {
+                        None
+                    } else {
+                        Some(
+                            orbita_web::ByteRange::parse(interval.as_str().ok_or(Fault::Message)?)
+                                .ok_or(Fault::Message)?,
+                        )
+                    };
+                    (
+                        id,
+                        url,
+                        None,
+                        range,
+                        policy.as_bool().ok_or(Fault::Message)?,
+                    )
+                }
+                [id, url, mime, data] => {
+                    let body = orbita_web::Post::new(
+                        mime.as_str().ok_or(Fault::Message)?,
+                        text(data, orbita_web::POST_LIMIT)?,
+                    )
+                    .ok_or(Fault::Message)?;
+                    (id, url, Some(body), None, false)
+                }
+                _ => return Err(Fault::Message),
+            };
+            fetch.push(Fetch::Request {
+                id: key(id)?,
+                path: text(url, LIMIT)?,
+                body,
+                range,
+                cors,
+            });
+        }
+        let mut routes = Vec::new();
+        let mut popup = None;
+        let mut pip = None;
+        let go = if go.is_array() {
+            let [ops, redirect, child @ ..] = list(go, 4)? else {
+                return Err(Fault::Message);
+            };
+            match child {
+                [] => {}
+                [url] => {
+                    popup = Some(text(url, LIMIT)?);
+                }
+                [blank, request] if blank.is_null() => {
+                    let [token, id] = list(request, 2)? else {
+                        return Err(Fault::Message);
+                    };
+                    let (token, id) = (key(token)?, key(id)?);
+                    if token == 0 || token > i32::MAX as u32 {
+                        return Err(Fault::Message);
+                    }
+                    pip = Some((token, (id != 0).then_some(id)));
+                }
+                _ => return Err(Fault::Message),
+            }
+            for row in list(ops, 16)? {
+                let route = match list(row, 3)? {
+                    [op, n] if key(op)? == 3 => Route::Traverse(
+                        n.as_i64()
+                            .and_then(|n| i32::try_from(n).ok())
+                            .filter(|n| (-63..=63).contains(n))
+                            .ok_or(Fault::Message)?,
+                    ),
+                    [op, url, state] => {
+                        let op = key(op)?;
+                        if !matches!(op, 0 | 1 | 2 | 4) {
+                            return Err(Fault::Message);
+                        }
+                        Route::State {
+                            target: text(url, LIMIT)?,
+                            json: text(state, 4096)?,
+                            replace: matches!(op, 1 | 4),
+                            anchor: matches!(op, 2 | 4),
+                        }
+                    }
+                    _ => return Err(Fault::Message),
+                };
+                routes.push(route);
+            }
+            redirect
+        } else {
+            go
+        };
+        Ok(Self {
+            notes,
+            scripts,
+            source,
+            writes,
+            watch_geometry,
+            watch_scroll,
+            video_watch,
+            media,
+            scroll,
+            routes,
+            tree,
+            edits,
+            values,
+            fetch,
+            delay: if delay.is_null() {
+                None
+            } else {
+                Some(key(delay)?.max(4))
+            },
+            popup,
+            pip,
+            prevented: prevented.as_bool().ok_or(Fault::Message)?,
+            redirect: if go.is_null() {
+                None
+            } else {
+                Some(text(go, LIMIT)?)
+            },
+            focus: if focus.is_null() {
+                None
+            } else {
+                Some(key(focus)?)
+            },
+            errors: key(errors)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn source_appends_cannot_escape_shape_sequence_or_track_limits() {
+        let row = |s: &str| source_command(&serde_json::from_str(s).unwrap());
+        assert!(matches!(
+            row("[3,5,1,0,0,false,null,null]").unwrap().action,
+            Action::Open
+        ));
+        assert!(
+            matches!(row(r#"[3,5,2,1,1,true,1200,"AAH/"]"#).unwrap().action,Action::Append(1,data) if data==[0,1,255])
+        );
+        let opus = row(r#"[3,5,3,1,1,"webm-paired",null,"GkXfow=="]"#).unwrap();
+        assert!(matches!(opus.tracks, Tracks::WebmSeparate));
+        assert!(matches!(opus.action,Action::Append(1,bytes) if bytes==[26,69,223,163]));
+        let webm = row(r#"[3,5,2,1,0,"webm",1200,"GkXfow=="]"#).unwrap();
+        assert!(matches!(webm.tracks, Tracks::Webm));
+        assert!(matches!(webm.action, Action::Append(0, bytes) if bytes == [26,69,223,163]));
+        for invalid in [
+            r#"[3,5,2,1,2,"webm-paired",1200,"GkXfow=="]"#,
+            r#"[3,5,2,1,1,"webm",1200,"GkXfow=="]"#,
+            r#"[3,5,1,0,0,"webm",null,null]"#,
+            r#"[3,5,2,1,0,"other",1200,"GkXfow=="]"#,
+            "[0,5,1,0,0,false,null,null]",
+            "[1,0,1,0,0,false,null,null]",
+            "[1,5,2,0,0,false,null,null]",
+            "[1,5,1,2,0,false,null,null]",
+            r#"[1,5,2,1,1,false,1200,"AAH/"]"#,
+            r#"[1,5,2,1,0,false,null,"*"]"#,
+            r#"[1,5,2,1,0,false,0,""]"#,
+            "[1,5,2,3,0,false,null,-1]",
+        ] {
+            assert!(row(invalid).is_err(), "{invalid}");
+        }
+        let invalid = alloc::format!(r#"[1,5,2,1,0,false,null,"{}"]"#, "A".repeat(349528));
+        assert!(row(&invalid).is_err());
+    }
+    #[test]
+    fn validate_the_whole_batch_including_shape_and_depth() {
+        assert!(Change::decode(r#"[null,[[7,"]\"[",false]],[],1,false,null,0,1]"#).is_ok());
+        for bad in [
+            r#"[null,[],[[1,"/data","text/plain\r\nHost: other","value"]],1,false,null,0,1]"#,
+            r#"[null,[],[[1,"/data","application/json","value","ignored"]],1,false,null,0,1]"#,
+            r#"[null,[],[[1,"/data","DELETE"]],1,false,null,0,1]"#,
+            "[null,[],[],1,false,null,-1,1]",
+            "[[],[],[],null,false,null,null,0]",
+            "[null,[],[],1,false,null,0,1,0]",
+            "[null,[],[],1,false,null,0,1,[null,10]]",
+            "[null,[],[],1,false,null,0,1,[true,-1]]",
+            "[null,[],[],1,false,null,0,1,[true,10000001]]",
+            "[null,[],[],1,false,null,0,1,[true,0,1]]",
+            "[null,[],[[-1,\"a\"]],1,false,null,0,1]",
+        ] {
+            assert!(Change::decode(bad).is_err());
+        }
+        assert!(!shallow(&"[".repeat(2048)));
+    }
+}

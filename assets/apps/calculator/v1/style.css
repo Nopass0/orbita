@@ -1,0 +1,22 @@
+:root {
+  --surface-dark: #1F1F1F;
+  --surface-light: #F5F5F5;
+  --padding: 8px;
+  --phone-padding: 13px;
+  --heading: 38px;
+  --readout-size: 44px;
+  --phone-readout-size: 58px;
+  --memory: show;
+  --memory-height: 36px;
+  --key-radius: 7px;
+  --key-gap: 4px;
+  --phone-key-radius: 44px;
+  --phone-key-gap: 8px;
+  --digit-size: 21px;
+  --phone-digit-size: 28px;
+  --operator-fill: 0%;
+  --phone-operators: accent;
+  --history-width: 280px;
+  --history-item: 72px;
+  --history-pane: auto;
+}

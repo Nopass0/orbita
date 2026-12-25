@@ -1,0 +1,459 @@
+//! CPU composition into independent virtio-gpu 2D scanouts.
+//! Only the BSP touches these buffers. A transfer batch completes before
+//! further CPU writes. Never free DMA memory on an unacknowledged reset.
+use super::*;
+use orbita_video::{
+    Rect,
+    outputs::{Blit, Damage, Layout, MAX_HEADS, Role, Screen, Sink},
+};
+
+struct Buffer {
+    res: u32,
+    screen: Screen,
+    pixels: Vec<u32>,
+    map: Blit,
+    damage: Damage,
+}
+
+impl Buffer {
+    fn new(screen: Screen, map: Blit) -> Option<Self> {
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(map.pixels()).ok()?;
+        pixels.resize(map.pixels(), 0xff000000);
+        Some(Self {
+            res: 0,
+            screen,
+            pixels,
+            map,
+            damage: Damage::default(),
+        })
+    }
+
+    fn bind(&self, gpu: &mut VirtioGpu) -> Result<(), GpuError> {
+        gpu.set_scanout(
+            self.screen.id.into(),
+            self.res,
+            self.screen.mode.width,
+            self.screen.mode.height,
+        )
+    }
+
+    fn transfer(&mut self, gpu: &mut VirtioGpu, now: f64) -> Result<bool, GpuError> {
+        let Some(r) = self.damage.due(now, self.screen.limit()) else {
+            return Ok(false);
+        };
+        let offset = (r.y * self.screen.mode.width as usize + r.x) * 4;
+        let (x, y, w, h) = (r.x as u32, r.y as u32, r.width as u32, r.height as u32);
+        gpu.transfer_to_host_2d(self.res, x, y, w, h, offset as u64)?;
+        gpu.flush_rect(self.res, x, y, w, h)?;
+        Ok(true)
+    }
+}
+
+pub(super) struct Monitors {
+    gpu: VirtioGpu,
+    requested: u8,
+    sinks: Vec<Sink>,
+    live: Layout,
+    buffers: Vec<Buffer>,
+    retired: Vec<Buffer>,
+    lost: bool,
+    last_poll: f64,
+    needs_frame: bool,
+}
+
+impl Monitors {
+    pub(super) fn start(gpu: VirtioGpu, desktop: &mut Desktop, requested: u8) -> Option<Self> {
+        let mut host = Self {
+            gpu,
+            requested,
+            sinks: Vec::new(),
+            live: Layout::default(),
+            buffers: Vec::new(),
+            retired: Vec::new(),
+            lost: false,
+            last_poll: now_s(),
+            needs_frame: true,
+        };
+        match host.discover(desktop) {
+            Ok(true) => Some(host),
+            problem => {
+                println!("Orbita OS: virtio-gpu output startup {problem:?}, using GOP");
+                host.stop();
+                None
+            }
+        }
+    }
+
+    pub(super) fn stop(self) {
+        let reset = self.gpu.shutdown();
+        if !reset {
+            core::mem::forget((self.buffers, self.retired));
+        }
+        println!("Orbita OS: virtio-gpu 2D retired reset={reset}");
+    }
+
+    pub(super) fn lost(&self) -> bool {
+        self.lost || self.gpu.timed_out()
+    }
+
+    pub(super) fn dimensions(&self) -> (u32, u32) {
+        self.live.size()
+    }
+
+    pub(super) fn tablet_output(&self, panel: Option<u8>) -> Option<u8> {
+        self.live.tablet_output(panel)
+    }
+
+    pub(super) fn project(&self, id: u8, x: f32, y: f32) -> Option<Vec2> {
+        let target = self.buffers.iter().find(|b| b.screen.id == id)?;
+        let (u, v) = target.map.pointer(x, y)?;
+        Some(Vec2::new(u as f32, v as f32))
+    }
+
+    fn discover(&mut self, desktop: &mut Desktop) -> Result<bool, GpuError> {
+        if cfg!(feature = "phone") {
+            // Never resize a phone to match a desktop EDID or host window.
+            // A display event must not disturb an in-progress touch either.
+            if !self.sinks.is_empty() || self.gpu.scanouts == 0 {
+                return Ok(false);
+            }
+            let panel = Sink::fixed("Orbita Phone", orbita_video::outputs::Driver::Virtio, 480, 1040);
+            let sinks = vec![panel];
+            let Ok(layout) = Layout::initial(&sinks) else {
+                return Ok(false);
+            };
+            if !self.configure(&sinks, &layout) {
+                return Ok(false);
+            }
+            self.sinks = sinks;
+            desktop.attach_displays(self.sinks.clone(), layout);
+            return Ok(true);
+        }
+        let mut sinks = Vec::new();
+        let mut ports = self.gpu.scanout_info()?;
+        // A headless or SDL QEMU session often starts with just head zero
+        // enabled. The VM can request additional virtual scanouts at boot
+        // by explicitly binding panel tablets. Never infer them from the
+        // device maximum. Once a port reports live geometry, follow hotplug.
+        for slot in 0..self.gpu.scanouts.min(MAX_HEADS as u32) {
+            if ports.iter().any(|p| p.slot == slot) {
+                self.requested &= !(1 << slot);
+            } else if self.requested & (1 << slot) != 0 {
+                ports.push(orbita_hw::virtio_gpu::Scanout {
+                    slot,
+                    x: 0,
+                    y: 0,
+                    width: 1024,
+                    height: 768,
+                });
+                println!("Orbita OS: VM requested virtual output {slot}");
+            }
+        }
+        ports.sort_unstable_by_key(|p| p.slot);
+        for port in ports {
+            let edid = match self.gpu.monitor_edid(port.slot) {
+                Ok(data) => data,
+                Err(GpuError::Device(_)) => None,
+                Err(error) => return Err(error),
+            };
+            if let Some(sink) =
+                Sink::virtio(port.slot as u8, port.width, port.height, edid.as_deref())
+            {
+                println!(
+                    "Orbita OS: monitor port={} name={} native={}x{} hz={} edid={} hdr10={} path=SDR",
+                    port.slot,
+                    sink.name,
+                    port.width,
+                    port.height,
+                    sink.native.refresh_hz,
+                    edid.is_some(),
+                    sink.hdr10
+                );
+                sinks.push(sink);
+                if sinks.len() == MAX_HEADS {
+                    break;
+                }
+            }
+        }
+        // Some hosts signal a temporarily empty set while resizing. Keep
+        // the previous resource alive until another valid head appears.
+        if sinks.is_empty() || sinks == self.sinks {
+            return Ok(false);
+        }
+        let Ok(default) = Layout::initial(&sinks) else {
+            return Ok(false);
+        };
+        let preferred = desktop
+            .preferred_displays(&sinks)
+            .unwrap_or_else(|| default.clone());
+        let applied = if self.configure(&sinks, &preferred) {
+            preferred
+        } else if !self.lost() && preferred != default && self.configure(&sinks, &default) {
+            default
+        } else {
+            return Ok(false);
+        };
+        self.sinks = sinks;
+        desktop.attach_displays(self.sinks.clone(), applied);
+        Ok(true)
+    }
+
+    /// Run only after the previous AP job has been acquired. No scene can
+    /// still refer to the previous dimensions when this returns true.
+    pub(super) fn poll(&mut self, desktop: &mut Desktop, time: f64) -> bool {
+        if time - self.last_poll >= 0.20 {
+            self.last_poll = time;
+            if self.gpu.display_changed() {
+                match self.discover(desktop) {
+                    Ok(true) => return true,
+                    Ok(false) => {}
+                    Err(err) => {
+                        println!("Orbita OS: display probe failed {err:?}");
+                        return false;
+                    }
+                }
+            }
+        }
+        if let Some(next) = desktop.take_display_request() {
+            let sinks = self.sinks.clone();
+            if self.configure(&sinks, &next) {
+                desktop.display_applied(next, time);
+                return true;
+            }
+            desktop.display_failed();
+        }
+        false
+    }
+
+    /// Prepare backing before switching. Existing resources are reused when
+    /// their dimensions are unchanged, including rearrangements and mirroring.
+    fn configure(&mut self, sinks: &[Sink], next: &Layout) -> bool {
+        if next.validate(sinks).is_err() || self.lost() {
+            return false;
+        }
+        let (w, h) = next.size();
+        let mut additions = Vec::new();
+        let mut plans = Vec::new();
+        let mut reserve = w as usize * h as usize * 10 + 14 * 1024 * 1024;
+        for &screen in next.screens.iter().filter(|s| s.role != Role::Off) {
+            let Some(map) = Blit::new(screen, next.source(screen.id).unwrap()) else {
+                return false;
+            };
+            if !self
+                .buffers
+                .iter()
+                .any(|b| b.screen.id == screen.id && b.screen.mode == screen.mode)
+            {
+                reserve += map.pixels() * 4;
+            }
+            plans.push((screen, map));
+        }
+        let free = crate::ALLOCATOR.stats().free_bytes;
+        if reserve > free {
+            println!("Orbita OS: display memory budget rejected need={reserve} free={free}");
+            return false;
+        }
+        let mut reused = Vec::new();
+        for (screen, map) in plans {
+            if self
+                .buffers
+                .iter()
+                .any(|b| b.screen.id == screen.id && b.screen.mode == screen.mode)
+            {
+                reused.push((screen, map));
+            } else if let Some(buf) = Buffer::new(screen, map) {
+                additions.push(buf);
+            } else {
+                return false;
+            }
+        }
+        if let Err(err) = self.switch(next, &mut additions) {
+            println!("Orbita OS: display switch failed {err:?}");
+            if self.gpu.timed_out() || self.rebind(&additions).is_err() {
+                self.lost = true;
+            }
+            self.retired.extend(additions);
+            self.release_retired();
+            return false;
+        }
+        for (screen, map) in reused {
+            let i = self
+                .buffers
+                .iter()
+                .position(|b| b.screen.id == screen.id)
+                .unwrap();
+            let mut target = self.buffers.swap_remove(i);
+            target.damage = Damage::default();
+            target.map = map;
+            target.screen = screen;
+            target.pixels.fill(0xff000000);
+            additions.push(target);
+        }
+        self.retired.append(&mut self.buffers);
+        self.buffers = additions;
+        self.release_retired();
+        self.live = next.clone();
+        self.needs_frame = true;
+        println!(
+            "Orbita OS: desktop outputs={} primary={} canvas={w}x{h} scanout=virtio-2d",
+            self.buffers.len(),
+            next.primary
+        );
+        for b in &self.buffers {
+            let s = b.screen;
+            println!(
+                "Orbita OS: head {} {:?} {}x{} at {},{} rot={} scale={} cap={}",
+                s.id,
+                s.role,
+                s.mode.width,
+                s.mode.height,
+                s.x,
+                s.y,
+                s.rotation,
+                s.scale,
+                s.limit()
+            );
+        }
+        true
+    }
+
+    fn switch(&mut self, next: &Layout, new: &mut [Buffer]) -> Result<(), GpuError> {
+        for b in new.iter_mut() {
+            let m = b.screen.mode;
+            // VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM. A heap allocation on this
+            // kernel is identity-mapped and contiguous until its owner drops.
+            b.res = self.gpu.resource_create_2d(2, m.width, m.height)?;
+            self.gpu.attach_backing(
+                b.res,
+                b.pixels.as_ptr() as u64,
+                (b.pixels.len() * 4) as u32,
+            )?;
+        }
+        for b in new {
+            b.bind(&mut self.gpu)?;
+        }
+        for old in &self.buffers {
+            if next.source(old.screen.id).is_none() {
+                self.gpu.set_scanout(old.screen.id.into(), 0, 0, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn rebind(&mut self, new: &[Buffer]) -> Result<(), GpuError> {
+        for b in &self.buffers {
+            b.bind(&mut self.gpu)?;
+        }
+        for b in new
+            .iter()
+            .filter(|b| b.res != 0 && self.live.source(b.screen.id).is_none())
+        {
+            self.gpu.set_scanout(b.screen.id.into(), 0, 0, 0)?;
+        }
+        Ok(())
+    }
+
+    fn release_retired(&mut self) {
+        if self.lost() {
+            return;
+        }
+        while let Some(b) = self.retired.pop() {
+            if b.res != 0 && self.gpu.resource_unref(b.res).is_err() {
+                // Don't release unacknowledged guest backing.
+                self.retired.push(b);
+                self.lost = true;
+                break;
+            }
+        }
+    }
+
+    pub(super) fn rows(
+        &mut self,
+        pixels: &[u32],
+        stride: u32,
+        first: usize,
+        next: &[u32],
+        damage: &[orbita_ui::Rect],
+    ) {
+        if self.lost() || stride != self.live.size().0 || damage.is_empty() {
+            return;
+        }
+        for b in &mut self.buffers {
+            if self.needs_frame {
+                b.damage.mark(Rect::new(
+                    0,
+                    0,
+                    b.screen.mode.width as usize,
+                    b.screen.mode.height as usize,
+                ));
+            }
+            for r in damage {
+                let (x, y) = (r.x as usize, r.y as usize);
+                let rect = Rect::new(
+                    x,
+                    y,
+                    (r.right() as usize).saturating_sub(x),
+                    (r.bottom() as usize).saturating_sub(y),
+                );
+                if let Some(out) =
+                    b.map
+                        .copy_band(pixels, stride as usize, first, next, rect, &mut b.pixels)
+                {
+                    b.damage.mark(out);
+                }
+            }
+        }
+    }
+
+    /// Poll even during input idle: an output with a lower cap might still
+    /// be waiting for its final update after the last source frame.
+    pub(super) fn flush(&mut self, time: f64) {
+        if self.lost() {
+            return;
+        }
+        match self.send(time) {
+            Ok(true) if self.needs_frame => {
+                self.needs_frame = false;
+                if cfg!(feature = "phone") {
+                    let (w, h) = self.dimensions();
+                    println!("Orbita OS: phone scanout={w}x{h} presented");
+                }
+                println!(
+                    "Orbita OS: virtio-2d presented {} heads",
+                    self.buffers.len()
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.lost = true;
+                println!("Orbita OS: 2D present failed {error:?}");
+            }
+        }
+    }
+
+    pub(super) fn report(&mut self) {
+        for b in &mut self.buffers {
+            let (frames, pixels, interval) = b.damage.take_stats();
+            if frames > 0 {
+                println!(
+                    "Orbita OS: scanout {} cap={} submits={frames} pixels={pixels} min_us={}",
+                    b.screen.id,
+                    b.screen.limit(),
+                    interval.unwrap_or(0)
+                );
+            }
+        }
+    }
+
+    fn send(&mut self, time: f64) -> Result<bool, GpuError> {
+        let mut changed = false;
+        for b in &mut self.buffers {
+            changed |= b.transfer(&mut self.gpu, time)?;
+        }
+        if changed {
+            self.gpu.wait()?
+        }
+        Ok(changed)
+    }
+}

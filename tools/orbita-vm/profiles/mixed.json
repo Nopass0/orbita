@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "usb": true,
+  "a": {
+    "kind": "arm64",
+    "image": null,
+    "cpus": 1,
+    "ram_mib": 512,
+    "disk_mib": 64,
+    "battery": "87",
+    "sim": "4g",
+    "signal": 18,
+    "sensors": "portrait",
+    "camera": false
+  },
+  "b": {
+    "kind": "phone",
+    "image": null,
+    "cpus": 1,
+    "ram_mib": 512,
+    "disk_mib": 64,
+    "battery": "61+",
+    "sim": "5g",
+    "signal": 23,
+    "sensors": "portrait",
+    "camera": false
+  }
+}

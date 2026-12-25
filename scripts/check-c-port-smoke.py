@@ -11,7 +11,6 @@ PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
 IMAGE_BASE = 0x1000_0000
 IMAGE_LIMIT = 0x1008_0000
 GUEST_MARKERS = (
-    "pkg delivery staged 6 bundle(s) from esp",
     "c-sdk smoke: native freestanding C",
     "c-sdk fs smoke: binary roundtrip, short buffer, empty and missing",
     "c-sdk string smoke: copy, overlapping move, fill and compare",
@@ -77,7 +76,6 @@ GUEST_MARKERS = (
 
 
 CPP_MARKERS = (
-    "pkg delivery staged 6 bundle(s) from esp",
     "cpp-sdk smoke: template and binary file",
     "cpp-sdk string smoke: C linkage",
     "cpp-sdk stdlib: fixed-C-locale wide conversion",
@@ -123,6 +121,7 @@ CPP_MARKERS = (
     "cpp-sdk ctype: C locale bytes and case",
     "cpp-sdk file errno: missing, short buffer and exact bytes",
     "cpp-sdk fstream: file input, output and append",
+    "cpp-sdk stl containers: set, multiset, deque, list, bitset, adapters, numeric, iterator and limits",
     "autorun cpp-hello exit=27",
     "cpp-sdk stat: exact size, types and permission metadata",
     "cpp-sdk stdio paths: rename and remove exact bytes",
@@ -179,6 +178,14 @@ def check_package(package, name=b"c-hello"):
 def check_serial(serial, markers=GUEST_MARKERS):
     """Check the boot's observable C fixture behavior, including a ring-3 exit."""
     require(serial.count("UEFI entry reached") == 1, "expected exactly one Orbita boot")
+    # Standalone C and C++ images add one parent and its wait helper to
+    # the 13 stock apps. The WHPX mixed image includes seven port fixtures.
+    mixed = "autorun candidate /pkg/fork-probe.orbpkg" in serial
+    expected = 20 if mixed else 15
+    require(serial.count(f"pkg delivery staged {expected} bundle(s) from esp") == 1,
+            f"expected {expected} staged packages")
+    require(serial.count('autorun parsed wait-child auto=Some("0")') == 1,
+            "missing non-autorun wait-child")
     for marker in markers:
         require(marker in serial, f"missing guest marker: {marker}")
     for marker in ("[panic]", "PANIC:", "Exception Type"):

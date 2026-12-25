@@ -184,14 +184,14 @@ impl LayoutModifiers {
         }
     }
 
-    /// Aggregate Shift, Ctrl and Alt for application input. Super handling
-    /// remains in the desktop driver.
+    /// Aggregate left and right modifiers, including Super. Physical
+    /// Super events remain available for the standalone launcher key.
     pub fn logical(&self) -> Modifiers {
         Modifiers {
             shift: self.bits & SHIFT != 0,
             ctrl: self.bits & CTRL != 0,
             alt: self.bits & (LEFT_ALT | RIGHT_ALT) != 0,
-            ..Modifiers::default()
+            logo: self.super_held != 0,
         }
     }
 }
@@ -199,6 +199,19 @@ impl LayoutModifiers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accounts_super_chord_is_visible_until_both_physical_keys_are_up() {
+        let mut modifiers = LayoutModifiers::default();
+        modifiers.feed(true, 0x5b, true);
+        modifiers.feed(false, 0x26, true);
+        assert!(modifiers.logical().logo);
+        modifiers.feed(true, 0x5c, true);
+        modifiers.feed(true, 0x5b, false);
+        assert!(modifiers.logical().logo);
+        modifiers.feed(true, 0x5c, false);
+        assert!(!modifiers.logical().logo);
+    }
 
     #[test]
     fn both_orders_switch_once_even_with_repeats_or_other_shift() {

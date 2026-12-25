@@ -1,7 +1,9 @@
 //! Bounded desktop state for a set of verified layout descriptors.
 //!
-//! This does not read the disk or persist a selection. Callers provide a
-//! complete verified set after matching the on-disk index and its packs.
+//! Boot snapshots use verified installed descriptors. Explicit commands load
+//! separate user files for this session, without persisting their selection.
+
+mod user_files;
 
 use alloc::vec::Vec;
 use orbita_abi::keyboard_layout::{
@@ -49,6 +51,8 @@ pub enum RestoreLayoutsError<E> {
 pub struct SessionLayouts {
     entries: Vec<SessionLayout>,
     selected: Option<usize>,
+    // Session files are appended after the verified boot snapshot.
+    first_user: Option<usize>,
 }
 
 impl SessionLayouts {
@@ -56,7 +60,7 @@ impl SessionLayouts {
     /// This retains the single-candidate diagnostic path without changing input.
     pub fn from_candidate(mut entry: SessionLayout) -> Self {
         entry.set_selected(false);
-        Self { entries: alloc::vec![entry], selected: None }
+        Self { entries: alloc::vec![entry], selected: None, first_user: None }
     }
 
     /// Immediately return to the existing built-in layout without changing it.

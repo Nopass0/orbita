@@ -58,7 +58,7 @@ with (out / "qemu.log").open("wb") as errors:
             special = {" ": ("spc",), '"': ("shift", "apostrophe"),
                        "(": ("shift", "9"), ")": ("shift", "0"), "+": ("shift", "equal"),
                        "*": ("shift", "8"), "-": ("minus",), "/": ("slash",),
-                       ",": ("comma",), ".": ("dot",)}
+                       ",": ("comma",), ".": ("dot",), ":": ("shift", "semicolon")}
             for char in line:
                 key(*special.get(char, (char,)))
                 time.sleep(.23)
@@ -72,6 +72,7 @@ with (out / "qemu.log").open("wb") as errors:
             ("run calculator --help", usage, 0),
             ("run calculator --help 2", "calculator: unsupported input", 2),
             ('run calculator "-(3 + 4) * 2"', "calculator: -14", 0),
+            ('run calculator "deg:sin(30)+sqrt(9)"', "calculator: 3.5", 0),
             ("run calculator 1/0", "calculator: division by zero", 1),
             ("run calculator 1 2", "calculator: unsupported input", 2),
             ('run calculator ""', "calculator: expected a number", 1),

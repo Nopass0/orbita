@@ -1,7 +1,7 @@
 //! Bounded command-line and legacy file input for the console calculator.
 
 use calculator::{
-    CalcError, Decimal,
+    CalcError, Mode, Number,
     editor::{EXPRESSION_CAPACITY, EditError, Editor},
 };
 use std::{ffi::OsString, fs::File, io::{ErrorKind, Read}, path::Path};
@@ -9,8 +9,8 @@ use std::{ffi::OsString, fs::File, io::{ErrorKind, Read}, path::Path};
 /// The input file consumed by the current command-line adapter.
 const PATH: &str = "/home/calculator.txt";
 const UTF8_BOM: &[u8; 3] = b"\xef\xbb\xbf";
-// Include one byte to prove overflow without reading the rest of the file.
-const FILE_READ_CAPACITY: usize = EXPRESSION_CAPACITY + UTF8_BOM.len() + 1;
+// BOM, four-byte scientific mode prefix and one overflow sentinel.
+const FILE_READ_CAPACITY: usize = EXPRESSION_CAPACITY + UTF8_BOM.len() + 4 + 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InputError {
@@ -33,25 +33,36 @@ impl InputError {
                 CalcError::UnclosedGroup => "missing closing parenthesis",
                 CalcError::GroupDepth => "too many nested parentheses",
                 CalcError::DivisionByZero => "division by zero",
+                CalcError::Domain => "out of domain",
                 CalcError::Overflow => "precision overflow",
             }, 1),
         }
     }
 }
 
-/// Evaluate at most 128 expression bytes, excluding one optional UTF-8 BOM.
-fn calculate(bytes: &[u8]) -> Result<Decimal, InputError> {
+/// Evaluate at most 128 expression bytes, excluding an optional UTF-8 BOM and mode prefix.
+fn calculate(bytes: &[u8]) -> Result<Number, InputError> {
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+    // Keep existing decimal scripts exact. Like a BOM, the explicit mode
+    // prefix is transport metadata outside the 128-byte expression limit.
+    let (mode, bytes) = if let Some(rest) = bytes.strip_prefix(b"deg:") {
+        (Mode::Degrees, rest)
+    } else if let Some(rest) = bytes.strip_prefix(b"rad:") {
+        (Mode::Radians, rest)
+    } else {
+        (Mode::Decimal, bytes)
+    };
     if bytes.len() > EXPRESSION_CAPACITY {
         return Err(InputError::TooLong);
     }
     let input = std::str::from_utf8(bytes).map_err(|_| InputError::InvalidUtf8)?;
     let mut editor = Editor::new();
+    editor.set_mode(mode);
     editor.append(input).map_err(|error| match error {
         EditError::UnsupportedInput => InputError::Unsupported,
         EditError::Full => InputError::TooLong,
     })?;
-    editor.submit_decimal().map_err(InputError::Calculation)
+    editor.submit_value().map_err(InputError::Calculation)
 }
 
 /// Reads one bounded expression and returns a process status, or `None`
@@ -82,7 +93,7 @@ fn report_read_error() -> i32 {
 
 /// Finish bounded input before evaluating it, so a valid prefix is never
 /// mistaken for the complete expression. Interrupted reads are retried.
-fn read_expression(mut source: impl Read) -> std::io::Result<Result<Decimal, InputError>> {
+fn read_expression(mut source: impl Read) -> std::io::Result<Result<Number, InputError>> {
     let mut bytes = [0u8; FILE_READ_CAPACITY];
     let mut len = 0;
     while len < bytes.len() {
@@ -96,7 +107,7 @@ fn read_expression(mut source: impl Read) -> std::io::Result<Result<Decimal, Inp
     Ok(calculate(&bytes[..len]))
 }
 
-fn report(result: Result<Decimal, InputError>) -> i32 {
+fn report(result: Result<Number, InputError>) -> i32 {
     match result {
         Ok(value) => { println!("calculator: {value}"); 0 }
         Err(error) => { let (label, status) = error.report(); println!("calculator: {label}"); status }
@@ -107,7 +118,7 @@ fn report(result: Result<Decimal, InputError>) -> i32 {
 enum Invocation {
     Help,
     File(OsString),
-    Expression(Result<Decimal, InputError>),
+    Expression(Result<Number, InputError>),
 }
 
 const USAGE: &str = r#"calculator usage: run calculator "expression" or run calculator --help"#;
@@ -163,6 +174,7 @@ mod tests {
         assert_eq!(args(&[]), None);
         assert_eq!(args(&["-(3 + 4) * 2"]).unwrap().unwrap().to_string(), "-14");
         assert_eq!(args(&["0,1 + 0.2"]).unwrap().unwrap().to_string(), "0.3");
+        assert_eq!(args(&["deg:sin(30)+sqrt(9)"]).unwrap().unwrap().to_string(), "3.5");
         assert_eq!(args(&["", "1"]), Some(Err(InputError::Unsupported)));
         assert_eq!(args(&[""]), Some(Err(InputError::Calculation(CalcError::ExpectedNumber))));
         assert_eq!(args(&["1/0"]), Some(Err(InputError::Calculation(CalcError::DivisionByZero))));
@@ -216,16 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn accepts_one_leading_bom_and_crlf_without_changing_decimal_math() {
-        for data in [&b"0,1+0.2\r\n"[..], &b"\xef\xbb\xbf0,1+0.2\r\n"[..]] {
-            assert_eq!(calculate(data).unwrap().to_string(), "0.3");
-        }
-        assert_eq!(calculate(b"1+\xef\xbb\xbf2"), Err(InputError::Unsupported));
-        assert_eq!(calculate(b"\xef\xbb\xbf\xef\xbb\xbf2"), Err(InputError::Unsupported));
-        assert_eq!(calculate(b"\xef\xbb2"), Err(InputError::InvalidUtf8));
-    }
-
-    #[test]
     fn bounded_file_read_handles_short_reads_and_retries_interruptions() {
         struct Chunks<'a> {
             bytes: &'a [u8],
@@ -244,7 +246,7 @@ mod tests {
             }
         }
         let mut data = UTF8_BOM.to_vec();
-        data.extend_from_slice(b"0,1+0.2");
+        data.extend_from_slice(b"deg:0,1+0.2");
         data.resize(FILE_READ_CAPACITY - 1, b' ');
         let mut source = Chunks { bytes: &data, interrupt_once: true, offset: 0 };
         assert_eq!(read_expression(&mut source).unwrap().unwrap().to_string(), "0.3");
@@ -274,9 +276,28 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn accepts_one_leading_bom_and_crlf_without_changing_decimal_math() {
+        for data in [&b"0,1+0.2\r\n"[..], &b"\xef\xbb\xbf0,1+0.2\r\n"[..]] {
+            assert_eq!(calculate(data).unwrap().to_string(), "0.3");
+        }
+        assert_eq!(calculate(b"1+\xef\xbb\xbf2"), Err(InputError::Unsupported));
+        assert_eq!(calculate(b"\xef\xbb\xbf\xef\xbb\xbf2"), Err(InputError::Unsupported));
+        assert_eq!(calculate(b"\xef\xbb2"), Err(InputError::InvalidUtf8));
+    }
+
+    #[test]
+    fn explicit_modes_work_in_file_input() {
+        assert_eq!(calculate(b"deg:sin(30) + sqrt(9)\n").unwrap().to_string(), "3.5");
+        assert_eq!(calculate(b"rad:cos(pi)").unwrap().to_string(), "-1");
+        assert_eq!(calculate(b"deg:log(0)"), Err(InputError::Calculation(CalcError::Domain)));
+        assert_eq!(calculate(b"sin(30)"), Err(InputError::Unsupported));
+    }
+
     #[test]
     fn transport_prefix_neither_spends_nor_extends_the_expression_limit() {
-        for prefix in [&b""[..], &UTF8_BOM[..]] {
+        for prefix in [&b""[..], &UTF8_BOM[..], &b"deg:"[..], &b"\xef\xbb\xbfrad:"[..]] {
             let mut data = prefix.to_vec();
             data.push(b'1');
             data.resize(prefix.len() + EXPRESSION_CAPACITY, b' ');

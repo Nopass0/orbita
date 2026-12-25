@@ -1,0 +1,12 @@
+@supports (display: flex) and (not (display: masonry)) {
+  .card {
+    background: #ffffff;
+    border: 1px solid #d1dfe8;
+    border-radius: 18px;
+    & .line { color: #236ba4; font-size: 12px; font-weight: 700 }
+    & h2 { color: #132f48; font-size: 32px; margin: 5px 0 }
+    & .btn { width: 100%; min-height: 42px; border-radius: 20px }
+    & .btn:hover { opacity: .9 }
+  }
+  #second .card .line { color: #146857 }
+}

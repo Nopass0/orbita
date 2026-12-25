@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Wortzahl</string>
+    <string name="heading">Wortzähler</string>
+    <string name="hint">Text eingeben</string>
+    <string name="spaces">Leerzeichen</string>
+    <string name="show">Vorschau</string>
+    <string name="hidden">Text ausgeblendet</string>
+    <string name="words">Wörter</string>
+    <string name="letters">Zeichen</string>
+    <string name="count">Zählen</string>
+    <string name="reset">Löschen</string>
+    <string name="empty">Bis zu 80 Zeichen</string>
+</resources>

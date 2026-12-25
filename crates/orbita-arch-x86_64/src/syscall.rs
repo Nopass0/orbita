@@ -1,6 +1,6 @@
 //! `syscall`/`sysret` gate (stage A, roadmap A.5).
 //!
-//! v1 contract (single CPU, no per-CPU GS yet — documented limitation):
+//! BSP syscall dispatcher. APs use a separate gate in [`crate::ap_user`].
 //!
 //! * user → kernel: `rax` = syscall number, args in `rdi`, `rsi`, `rdx`
 //!   (SysV side of the SDK); `rcx`/`r11` carry the return
@@ -8,12 +8,12 @@
 //! * kernel → user: result in `rax`. The syscall instruction is not a
 //!   Win64 function call: preserve the application's SSE registers across
 //!   the dispatcher. The current x86-64 target uses SSE2, not AVX.
-//! * STAR: kernel CS `0x08`, user base `0x18` → SYSRET loads
+//! * STAR: kernel CS `0x08`, user base `0x1B` → SYSRET loads
 //!   `CS=0x2B`, `SS=0x23` (matches [`crate::gdt`]).
 //! * FMASK clears IF for the whole kernel side of the gate.
 //!
-//! The gate installs a dedicated kernel stack (TSS.rsp0 points at the
-//! same buffer, so interrupts from ring 3 land on a valid stack).
+//! The gate uses a dedicated kernel stack. Interrupts arriving in ring 3
+//! use the separate TSS.rsp0 stack installed by `gdt`.
 //! Ring-3 termination: the dispatcher calls [`finish_ring3`] on the EXIT
 //! syscall; the asm epilogue then unwinds to the kernel context saved by
 //! [`enter_ring3`] instead of executing `sysret` (the exit code travels
@@ -33,6 +33,18 @@ const MSR_EFER: u32 = 0xC000_0080;
 const EFER_SCE: u64 = 1;
 /// Flags cleared on syscall entry: IF + the always-1 bit.
 const SYSCALL_FLAG_MASK: u64 = 0x202;
+
+/// Socket syscalls can drive the NIC, protocol stack and local services
+/// synchronously. Reserve the same aligned budget at every nesting level.
+pub const KERNEL_STACK_BYTES: usize = 64 * 1024;
+
+/// Validate registers read by the boot stub *after* SYSRET. A bad SS can
+/// remain unnoticed until an IRQ tries to IRET back to the application.
+pub fn roundtrip_status(ss: u64, cs: u64, echo: u64) -> u64 {
+    u64::from(ss as u16 != crate::gdt::USER_DATA_SELECTOR)
+        | (u64::from(cs as u16 != crate::gdt::USER_CODE64_SELECTOR) << 1)
+        | (u64::from(echo != 0x5a3c_c35b) << 2)
+}
 
 /// Complete ring-3 state used by the cooperative process scheduler.
 ///
@@ -110,7 +122,7 @@ global_asm!(
     .section .bss
     .align 16
 orbita_syscall_kernel_stack:
-    .zero 16384
+    .zero {stack_bytes}
 orbita_syscall_kernel_stack_end:
     .align 8
     .global orbita_syscall_user_rsp
@@ -146,7 +158,7 @@ orbita_syscall_kernel_stack_ptr:
     .global orbita_syscall_frame
 orbita_syscall_frame:
     .zero 672
-    # Frame the cooperative scheduler wants to resume after the dispatcher
+    # Frame the process scheduler wants to resume after the dispatcher
     # returns; zero means "return to the current process".
     .align 16
     .global orbita_switch_frame
@@ -191,11 +203,7 @@ orbita_x86_64_ring3_kill_restore:
     mov rax, 0xCAFEF139
     ret
 
-    .global orbita_x86_64_syscall_entry
-orbita_x86_64_syscall_entry:
-    # rax = nr, rdi/rsi/rdx = args (SysV), rcx = user rip, r11 = user rflags.
-    # Capture the complete user frame first: the cooperative scheduler saves
-    # it into the process slot when the caller blocks or forks.
+    .macro capture_user_registers
     mov [rip + orbita_syscall_frame + 8], rax
     mov [rip + orbita_syscall_frame + 16], rbx
     mov [rip + orbita_syscall_frame + 24], rcx
@@ -211,13 +219,40 @@ orbita_x86_64_syscall_entry:
     mov [rip + orbita_syscall_frame + 104], r13
     mov [rip + orbita_syscall_frame + 112], r14
     mov [rip + orbita_syscall_frame + 120], r15
+    mov r10, cr3
+    mov [rip + orbita_syscall_frame], r10
+    fxsave64 [rip + orbita_syscall_frame + 160]
+    cld  # The user context may use backward string operations.
+    .endm
+
+    .global orbita_timer_preempt
+orbita_timer_preempt:
+    # Only CPL3 reaches here. Hardware pushed RIP, CS, flags, RSP, SS
+    # on the aligned TSS stack. RCX and R11 are ordinary user registers.
+    capture_user_registers
+    mov r10, [rsp]
+    mov [rip + orbita_syscall_frame + 128], r10
+    mov r10, [rsp + 16]
+    mov [rip + orbita_syscall_frame + 136], r10
+    mov r10, [rsp + 24]
+    mov [rip + orbita_syscall_frame + 144], r10
+    sub rsp, 40         # Win64 shadow space + alignment
+    call qword ptr [rip + {tick}]
+    # A desktop slice ended. Keep the queued user frame for the next entry.
+    cmp qword ptr [rip + orbita_ring3_finished], 0
+    jne orbita_syscall_done_path
+    cmp qword ptr [rip + orbita_switch_target], 0
+    jne orbita_resume_frame
+    lea r10, [rip + orbita_syscall_frame]
+    jmp orbita_restore_user
+
+    .global orbita_x86_64_syscall_entry
+orbita_x86_64_syscall_entry:
+    capture_user_registers
     mov [rip + orbita_syscall_frame + 128], rcx
     mov [rip + orbita_syscall_frame + 136], r11
     mov r10, rsp
     mov [rip + orbita_syscall_frame + 144], r10
-    mov r10, cr3
-    mov [rip + orbita_syscall_frame + 0], r10
-    fxsave64 [rip + orbita_syscall_frame + 160]
     mov [rip + orbita_syscall_user_rsp], rsp
     mov rsp, [rip + orbita_syscall_kernel_stack_ptr]
     push rcx
@@ -266,13 +301,21 @@ orbita_syscall_ring0_return:
     popfq
     jmp rcx
 orbita_resume_frame:
-    # Cooperative switch: load the target CR3, restore FXSAVE64 and all GPRs,
-    # then `iretq` back to ring 3. `orbita_switch_target` points at a
-    # ResumeFrame filled by `request_switch` in Rust.
+    # Process switches always reload CR3. Only a synchronous user context
+    # within the same root may retain translations. Clear its tag BEFORE
+    # accessing the aligned frame, then verify the actual installed root.
     mov r10, [rip + orbita_switch_target]
     mov qword ptr [rip + orbita_switch_target], 0
+    btr r10, 0
+    jnc orbita_load_user_root
+    mov rax, cr3
+    cmp rax, [r10 + 0]
+    je orbita_restore_user
+orbita_load_user_root:
     mov rax, [r10 + 0]
     mov cr3, rax
+    .global orbita_restore_user
+orbita_restore_user:
     fxrstor64 [r10 + 160]
     # iretq frame: SS, RSP, RFLAGS, CS, RIP.
     push 0x23
@@ -357,6 +400,8 @@ orbita_x86_64_enter_ring3:
     movaps [r10 + 192], xmm13
     movaps [r10 + 208], xmm14
     movaps [r10 + 224], xmm15
+    cmp qword ptr [rip + orbita_switch_target], 0
+    jne orbita_resume_frame
     push 0x23           # user SS
     push rdx            # user RSP
     push 0x202          # RFLAGS: interrupts enabled
@@ -369,6 +414,8 @@ orbita_ring3_context_halt:
     hlt
     jmp orbita_ring3_context_halt
     "#,
+    stack_bytes = const KERNEL_STACK_BYTES,
+    tick = sym crate::user_timer::TICK,
 );
 
 unsafe extern "C" {
@@ -387,17 +434,53 @@ unsafe extern "C" {
     static mut orbita_syscall_kernel_stack_ptr: u64;
     /// Complete user frame captured by the asm entry path.
     static mut orbita_syscall_frame: ResumeFrame;
-    /// Frame to resume after the dispatcher returns (zero pointer = none).
+    /// Zero if idle, otherwise an aligned frame address. Bit 0 allows a
+    /// synchronous context return to reuse an identical installed root.
     static mut orbita_switch_target: u64;
     /// Storage behind `orbita_switch_target`.
     static mut orbita_switch_frame: ResumeFrame;
 }
 
-/// Complete user frame captured at syscall entry.
+/// Complete user frame captured at syscall entry or a ring-3 timer IRQ.
 pub fn captured_frame() -> ResumeFrame {
     // SAFETY: single-CPU entry path; the asm writes the static before the
     // dispatcher runs and interrupts stay disabled in the kernel.
     unsafe { orbita_syscall_frame }
+}
+
+/// Service a syscall captured by a worker after it stopped executing user code.
+/// Reports whether the dispatcher requested an unwind (exit or blocked view).
+///
+/// # Safety
+/// Only the BSP, outside its user trampoline, with interrupts disabled and
+/// the calling process's address space and ABI state installed.
+pub unsafe fn dispatch_stopped(frame: &mut ResumeFrame) -> bool {
+    unsafe {
+        debug_assert!(!switch_pending());
+        orbita_syscall_frame = *frame;
+        orbita_ring3_finished = 0;
+        frame.rax = orbita_x86_64_syscall_dispatch(frame.rax, frame.rdi, frame.rsi, frame.rdx);
+        let finished = orbita_ring3_finished != 0;
+        orbita_ring3_finished = 0;
+        finished
+    }
+}
+
+/// Run the scheduler callback on an AP's stopped interrupt frame.
+///
+/// # Safety
+/// The BSP must have installed the corresponding process state and disabled
+/// interrupts. The callback uses the same rules as [`crate::user_timer::set_tick`].
+pub unsafe fn tick_stopped(frame: &ResumeFrame, tick: extern "win64" fn()) -> bool {
+    unsafe {
+        debug_assert!(!switch_pending());
+        orbita_syscall_frame = *frame;
+        orbita_ring3_finished = 0;
+        tick();
+        let finished = orbita_ring3_finished != 0;
+        orbita_ring3_finished = 0;
+        finished
+    }
 }
 
 /// Asks the asm epilogue to resume `frame` instead of the current process.
@@ -411,9 +494,38 @@ pub fn request_switch(frame: &ResumeFrame) {
     }
 }
 
+/// Return to a user context inside a single process. The trampoline checks
+/// the active CR3 before keeping any translations. A preempted frame taken
+/// by [`take_pending_switch`] loses the hint and resumes via [`request_switch`].
+///
+/// # Safety
+/// The BSP must own the stopped process with interrupts masked. Its current
+/// root must be private, with every prior page-table edit already invalidated.
+/// Do not use this for process switches, new images or COW transitions.
+pub unsafe fn request_context_switch(frame: &ResumeFrame) {
+    const _: () = assert!(core::mem::align_of::<ResumeFrame>() >= 2);
+    request_switch(frame);
+    // SAFETY: the aligned static frame belongs to this BSP dispatch.
+    unsafe { orbita_switch_target |= 1 };
+}
+
 /// Whether a switch was requested for the current syscall.
 pub fn switch_pending() -> bool {
     unsafe { orbita_switch_target != 0 }
+}
+
+/// Remove a preempted desktop process from the BSP's single resume slot.
+/// A subsequent ring-3 entry must not resume a different process by mistake.
+///
+/// # Safety
+/// Only the BSP may take the slot, with interrupts masked after ring-3 unwind.
+pub unsafe fn take_pending_switch() -> Option<ResumeFrame> {
+    if !switch_pending() { return None; }
+    // SAFETY: the caller owns the inactive assembly trampoline.
+    unsafe {
+        orbita_switch_target = 0;
+        Some(orbita_switch_frame)
+    }
 }
 
 /// Sentinel returned by [`enter_ring3`] when the process was killed by a
@@ -515,8 +627,9 @@ unsafe extern "C" fn orbita_x86_64_syscall_dispatch(nr: u64, a1: u64, a2: u64, a
         SYSCALL_DONE => {
             let mut serial = crate::serial::SerialPort::com1();
             serial.write_line("ring3: done syscall — resuming kernel context");
-            finish_ring3(0);
-            0
+            let status = roundtrip_status(a1, a2, a3);
+            finish_ring3(status);
+            status
         }
         _ => {
             let mut serial = crate::serial::SerialPort::com1();
@@ -552,10 +665,10 @@ pub fn install_syscall_gate() {
 /// Caller guarantees USER-mapped, executable code at `user_rip` and a
 /// mapped, 16-byte aligned `user_rsp`, with the GDT/TSS installed.
 pub unsafe fn enter_ring3(user_rip: u64, user_rsp: u64) -> u64 {
-    RING3_ACTIVE.store(true, Ordering::SeqCst);
+    let parent_active = RING3_ACTIVE.swap(true, Ordering::SeqCst);
     // SAFETY: see contract above; the finish/kill path resumes this frame.
     let code = unsafe { orbita_x86_64_enter_ring3(user_rip, user_rsp) };
-    RING3_ACTIVE.store(false, Ordering::SeqCst);
+    RING3_ACTIVE.store(parent_active, Ordering::SeqCst);
     code
 }
 
@@ -572,6 +685,46 @@ pub fn syscall_count() -> u64 {
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn sysret_selectors_are_valid_for_a_later_iret() {
+        let base = crate::gdt::USER_CODE32_SELECTOR;
+        assert_eq!(base & 3, 3);
+        assert_eq!(base + 8, 0x23);
+        assert_eq!(base + 16, 0x2b);
+        assert_eq!(roundtrip_status(0x23, 0x2b, 0x5a3c_c35b), 0);
+        assert_eq!(roundtrip_status(0x20, 0x2b, 0x5a3c_c35b), 1);
+        assert_eq!(roundtrip_status(0x23, 0x28, 0x5a3c_c35b), 2);
+        assert_eq!(roundtrip_status(0x23, 0x2b, 0), 4);
+    }
+
+    #[test]
+    fn desktop_switch_is_taken_only_once() {
+        let mut frame = ResumeFrame::zeroed();
+        frame.cr3 = 0x32000;
+        frame.fpu[42] = 71;
+        request_switch(&frame);
+        // SAFETY: no assembly dispatcher is active in the host test.
+        let saved = unsafe { take_pending_switch() }.unwrap();
+        assert_eq!((saved.cr3, saved.fpu[42]), (0x32000, 71));
+        assert!(!switch_pending());
+        assert!(unsafe { take_pending_switch() }.is_none());
+        // Exercise both publication paths in one test. They share the BSP
+        // slot, and no assembly dispatcher runs in this host test.
+        unsafe {
+            let ptr = core::ptr::addr_of!(orbita_switch_frame) as u64;
+            assert_eq!(ptr & 15, 0);
+            request_context_switch(&frame);
+            assert_eq!({ orbita_switch_target }, ptr | 1);
+            let pending = take_pending_switch().unwrap();
+            assert!(!switch_pending());
+            assert_eq!((pending.cr3, pending.fpu[42]), (frame.cr3, 71));
+            request_switch(&pending);
+            assert_eq!({ orbita_switch_target }, ptr);
+            assert_eq!(take_pending_switch().unwrap().cr3, frame.cr3);
+            assert!(!switch_pending());
+        }
+    }
 
     #[test]
     fn resume_frame_offsets_are_stable() {

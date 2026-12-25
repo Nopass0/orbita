@@ -36,9 +36,14 @@
 extern crate alloc;
 
 pub mod abi;
+pub mod context;
 pub mod gpu;
+pub mod view;
 pub mod keyboard_layout;
 pub mod localization;
+/// Names that can be bound to buttons in a v1 shell design.
+pub use orbita_abi::shell_actions;
+pub mod package;
 pub mod sys;
 
 /// Entry-point generator: wraps `fn main() -> i32` in the C-ABI
@@ -84,7 +89,7 @@ macro_rules! println {
 /// the boot/shell loop — an application panic no longer hangs the OS
 /// (stage A, roadmap A.7). The ring-0 exec path still spins afterwards
 /// (documented v1 limitation).
-#[cfg(all(not(test), target_os = "none"))]
+#[cfg(all(not(test), target_os = "none", target_arch = "x86_64"))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     crate::abi::stdout_line(&crate::__format(format_args!("app panic: {info}")));

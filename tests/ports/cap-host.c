@@ -6,12 +6,16 @@
 
 #include "orbita.h"
 #include <sys/capability.h>
+#include <sys/prctl.h>
 
 static struct orb_cap_sets stored;
 static struct orb_cap_sets stored_proc;
+static uint64_t stored_bound = ~(uint64_t)0;
+static uint64_t stored_ambient;
 static int store_error;
 static int host_errno;
 int *orb_errno_location(void) { return &host_errno; }
+uint32_t orb_process_id(void) { return 123; }
 
 int64_t orb_cap_get_sets(const char *path, struct orb_cap_sets *sets) {
     assert(strcmp(path, "/cap-file") == 0);
@@ -36,6 +40,53 @@ int64_t orb_cap_get_proc_sets(struct orb_cap_sets *sets) {
 int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets) {
     if (store_error) return store_error;
     stored_proc = *sets;
+    stored_ambient &= stored_proc.permitted & stored_proc.inheritable;
+    return 0;
+}
+
+int64_t orb_cap_get_bounding(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    if (store_error) return store_error;
+    *bits = stored_bound;
+    return 8;
+}
+
+int64_t orb_cap_drop_bounding(int capability) {
+    if (capability < 0 || capability > 63) return -ORB_FS_INVALID_ARGUMENT;
+    if (store_error) return store_error;
+    const uint64_t mask = ~(UINT64_C(1) << capability);
+    stored_bound &= mask;
+    stored_ambient &= mask;
+    return 0;
+}
+
+int64_t orb_cap_get_ambient(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    if (store_error) return store_error;
+    *bits = stored_ambient;
+    return 8;
+}
+
+int64_t orb_cap_ambient_raise(int capability) {
+    if (capability < 0 || capability > 63) return -ORB_FS_INVALID_ARGUMENT;
+    if (store_error) return store_error;
+    const uint64_t bit = UINT64_C(1) << capability;
+    if ((stored_proc.permitted & bit) == 0 || (stored_proc.inheritable & bit) == 0
+        || (stored_bound & bit) == 0) return -ORB_FS_PERMISSION_DENIED;
+    stored_ambient |= bit;
+    return 0;
+}
+
+int64_t orb_cap_ambient_lower(int capability) {
+    if (capability < 0 || capability > 63) return -ORB_FS_INVALID_ARGUMENT;
+    if (store_error) return store_error;
+    stored_ambient &= ~(UINT64_C(1) << capability);
+    return 0;
+}
+
+int64_t orb_cap_ambient_clear(void) {
+    if (store_error) return store_error;
+    stored_ambient = 0;
     return 0;
 }
 
@@ -111,5 +162,63 @@ int main(void) {
     assert(cap_free(process) == NULL);
     assert(stored_proc.permitted == 0 && stored_proc.effective == 0
            && stored_proc.inheritable == 0);
+
+    process = cap_get_proc();
+    assert(process != NULL);
+    const cap_value_t net_raw[] = {CAP_NET_RAW};
+    assert(cap_get_bound(CAP_NET_RAW) == 1);
+    assert(cap_get_flag(process, CAP_NET_RAW, CAP_PERMITTED, &value) == 0);
+    assert(cap_set_flag(process, CAP_PERMITTED, 1, net_raw, CAP_SET) == 0);
+    assert(cap_set_flag(process, CAP_EFFECTIVE, 1, net_raw, CAP_SET) == 0);
+    assert(cap_set_flag(process, CAP_INHERITABLE, 1, net_raw, CAP_SET) == 0);
+    assert(cap_set_proc(process) == 0);
+    assert(cap_set_ambient(CAP_NET_RAW, CAP_SET) == 0);
+    assert(cap_get_ambient(CAP_NET_RAW) == 1);
+    assert(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_NET_RAW, 0, 0) == 1);
+    assert(cap_set_ambient(CAP_NET_RAW, CAP_CLEAR) == 0);
+    assert(cap_get_ambient(CAP_NET_RAW) == 0);
+    assert(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_RAW, 0, 0) == 0);
+    assert(cap_get_ambient(CAP_NET_RAW) == 1);
+    assert(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, CAP_NET_RAW, 0, 0) == 0);
+    assert(cap_get_ambient(CAP_NET_RAW) == 0);
+    assert(cap_set_ambient(CAP_NET_RAW, CAP_SET) == 0);
+    assert(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) == 0);
+    assert(cap_get_ambient(CAP_NET_RAW) == 0);
+    struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+    struct __user_cap_data_struct data[2];
+    memset(data, 0, sizeof data);
+    assert(capget(&header, data) == 0);
+    assert((data[0].permitted & bit(CAP_NET_RAW)) != 0);
+    data[0].effective &= (uint32_t)~bit(CAP_NET_RAW);
+    assert(capset(&header, data) == 0);
+    assert((stored_proc.effective & bit(CAP_NET_RAW)) == 0);
+    header.version = 1;
+    errno = 0;
+    assert(capget(&header, data) == -1 && errno == EINVAL
+           && header.version == _LINUX_CAPABILITY_VERSION_3);
+    header.version = _LINUX_CAPABILITY_VERSION_3;
+    header.pid = 999;
+    errno = 0;
+    assert(capget(&header, data) == -1 && errno == ESRCH);
+    header.pid = 0;
+    data[0].effective |= (uint32_t)bit(CAP_NET_RAW);
+    assert(capset(&header, data) == 0);
+    assert(cap_set_ambient(CAP_NET_RAW, CAP_SET) == 0);
+    assert(cap_drop_bound(CAP_NET_RAW) == 0);
+    assert(cap_get_bound(CAP_NET_RAW) == 0 && cap_get_ambient(CAP_NET_RAW) == 0);
+    errno = 0;
+    assert(cap_set_ambient(CAP_NET_RAW, CAP_SET) == -1 && errno == EPERM);
+    assert(prctl(PR_CAPBSET_READ, CAP_NET_RAW, 0, 0, 0) == 0);
+    assert(prctl(PR_CAPBSET_DROP, CAP_SETFCAP, 0, 0, 0) == 0);
+    assert(cap_get_bound(CAP_SETFCAP) == 0);
+    errno = 0;
+    assert(cap_get_bound(64) == -1 && errno == EINVAL);
+    errno = 0;
+    assert(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 1, 0, 0) == -1
+           && errno == EINVAL);
+    errno = 0;
+    assert(prctl(12345, 0, 0, 0, 0) == -1 && errno == EINVAL);
+    assert(cap_reset_ambient() == 0);
+    assert(cap_free(process) == NULL);
     return 0;
 }

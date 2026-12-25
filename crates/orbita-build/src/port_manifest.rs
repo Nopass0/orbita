@@ -16,6 +16,43 @@ const KEYS: [&str; 8] = [
     "permissions",
 ];
 
+const OPTIONAL_KEYS: [&str; 6] = [
+    "setuid",
+    "setgid",
+    "caps",
+    "caps_inheritable",
+    "caps_effective",
+    "auto",
+];
+
+/// Check the original manifest before separating its optional metadata.
+fn validate_unique_keys(text: &str) -> io::Result<()> {
+    if text.len() > MAX_BYTES {
+        return Err(invalid("manifest exceeds 4096 bytes"));
+    }
+    let mut seen = [None; KEYS.len() + OPTIONAL_KEYS.len()];
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, _)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let Some(position) = KEYS.iter().chain(&OPTIONAL_KEYS).position(|&k| k == key) else {
+            continue;
+        };
+        let number = i + 1;
+        if let Some(first) = seen[position].replace(number) {
+            return Err(invalid(format!(
+                "line {number}: repeated key {key} (first declared on line {first})"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Freestanding compiler selected by a validated source manifest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Language {
@@ -151,6 +188,7 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     File::open(path)?
         .take((MAX_BYTES + 1) as u64)
         .read_to_string(&mut text)?;
+    validate_unique_keys(&text)?;
     let mut required = String::new();
     let mut setuid = None;
     let mut setgid = None;
@@ -217,6 +255,32 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
 mod tests {
     use super::*;
     const GOOD: &str = include_str!("../../../tests/ports/c/hello.orbport");
+
+    #[test]
+    fn original_line_numbers_include_comments_and_optional_fields() {
+        for newline in ["\n", "\r\n"] {
+            let text = ["# comment", "auto=0", "", "name=demo", "auto=0"].join(newline);
+            let error = validate_unique_keys(&text).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                error.to_string(),
+                "line 5: repeated key auto (first declared on line 2)"
+            );
+            let text = ["name=demo", "auto=0", "# comment", "name=demo"].join(newline);
+            assert_eq!(
+                validate_unique_keys(&text).unwrap_err().to_string(),
+                "line 4: repeated key name (first declared on line 1)"
+            );
+            let text = ["# auto=0", "auto=0", "name=demo"].join(newline);
+            validate_unique_keys(&text).unwrap();
+        }
+    }
+
+    #[test]
+    fn validates_limit_on_complete_manifest() {
+        assert!(validate_unique_keys(&" ".repeat(MAX_BYTES)).is_ok());
+        assert!(validate_unique_keys(&" ".repeat(MAX_BYTES + 1)).is_err());
+    }
 
     #[test]
     fn reads_optional_setid_metadata() {

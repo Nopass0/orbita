@@ -1,0 +1,19 @@
+:root {
+  --sidebar-width: 232px;
+  --navigation-height: 42px;
+  --group-radius: 16px;
+  --theme-height: 114px;
+  --wallpaper-columns: 5;
+  --wallpaper-gap: 12px;
+  --navigation-icons: color;
+  --accent-picker: spectrum;
+  --control-width: 222px;
+  --section-gap: 14px;
+  --touch-height: 44px;
+  --display-map-height: 164px;
+  --display-row-height: 54px;
+  --display-bezel: 3px;
+  --mixer-icons: on;
+  --mixer-glass: on;
+  --meter-height: 4px;
+}

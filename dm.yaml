@@ -4,10 +4,14 @@ project_name: orbita-os
 # ---------------------------------------------------------------------------
 # Orbita OS — dev_manager (dm) configuration.
 #
-#   dm build              assemble the UEFI image (cargo parallelizes over all cores)
+#   dm build              assemble the UEFI image (bounded compiler jobs)
 #   dm start              boot in QEMU with hot reload (rebuild + reboot on change)
 #   dm alias run          rebuild + boot
-#   dm alias vm-run       build + start an isolated QEMU/TCG reference guest
+#   dmx vm                native desktop window
+#   dmx vm-phone          native phone window
+#   dmx runvm             native Orbita VM, persistent disk and guest terminal
+#   dm alias vm-run       QEMU desktop with DHCP/DNS and automatic CPU acceleration
+#   dm alias vm-offline   isolated QEMU/TCG reference guest
 #
 # Notes on dm 1.0.0 execution model (verified on this host):
 #   * `services.*.run` is tokenized WITHOUT a shell and executed directly,
@@ -46,13 +50,14 @@ build:
       source: .
       command: 'scripts\dm-build.cmd apps'
       artifacts:
+        - "target/orbita-pkg.img"
         - "target/orbita-pkg/hello.orbpkg"
         - "target/orbita-pkg/sysinfo.orbpkg"
 
-    # 1 — compile the no_std UEFI kernel (cargo uses every host core).
+    # 1 — compile the no_std UEFI kernel in the same workspace build queue.
     - name: "1. kernel (x86_64-orbita-uefi: UEFI + SSE2, release)"
       source: .
-      command: "cargo kernel"
+      command: 'python scripts\build_budget.py -- cargo kernel --locked'
       artifacts:
         - "target/x86_64-orbita-uefi/release/orbita-kernel.efi"
 
@@ -83,11 +88,19 @@ linter:
   duplicates: true
 
 aliases:
-  vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"
-  run: "dm build && dm start --only=qemu"
+  vm: "cargo kernel --locked && cargo run --locked --release -p orbita-vm --features window -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --window --network"
+  vm-phone: "cargo kernel --locked --features phone --target-dir target/orbita-vm-phone && cargo run --locked --release -p orbita-vm --features window -- boot target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-phone-5g.img --window --phone --network"
+  runvm-soft: "python scripts/vm_software.py terminal"
+  vm-soft: "python scripts/vm_software.py desktop"
+  vm-phone-soft: "python scripts/vm_software.py phone"
+  runvm: "cargo kernel --locked && cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal --network"
+  live: 'python scripts\build_budget.py -- python scripts\build-live.py'
+  vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 768 32 --network --accel=auto --resolution=1280x720"
+  vm-offline: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"
+  run: 'set "ORBITA_SKIP_BUILD=0" && scripts\qemu-run.cmd'
   os: "dm start --only=qemu"
   doctor: "qemu-system-x86_64 --version && qemu-system-x86_64 -device help"
-  pkgbuild: "cargo run --release -p orbita-build -- pack-all && dm build"
+  pkgbuild: "dm build"
   appnew: "cargo run --release -p orbita-build -- new"
-  test: "cargo test --workspace --exclude orbita-kernel"
-  doc: "cargo doc --no-deps --workspace --exclude orbita-kernel"
+  test: 'python scripts\build_budget.py -- cargo test --workspace --exclude orbita-kernel'
+  doc: 'python scripts\build_budget.py -- cargo doc --no-deps --workspace --exclude orbita-kernel'

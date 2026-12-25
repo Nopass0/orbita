@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="field" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#18D5EC" data-night="#1D3948"/>
+      <stop offset="1.000" stop-color="#0781DB" data-night="#07172E"/>
+    </linearGradient>
+    <linearGradient id="body" x2=".56" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#85FFF0"/>
+      <stop offset="0.500" stop-color="#D4FFF8" data-night="#30C2FF"/>
+      <stop offset="1.000" stop-color="#98DFFF" data-night="#1383FF"/>
+    </linearGradient>
+    <linearGradient id="drop" x1=".8" y1=".05" x2=".2" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#DAFFFF"/>
+      <stop offset="1.000" stop-color="#EDFAFF" data-night="#71E5FF"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <path fill="url(#body)" d="M16 62a23 23 0 0 1 16-22 33 33 0 0 1 65 5c14 3 20 13 20 26a27 27 0 0 1-27 27H38a27 27 0 0 1-22-36Z" opacity=".56"/>
+  <path fill="url(#drop)" d="M16 62a23 23 0 0 1 16-22 33 33 0 0 1 65 5c14 3 20 13 20 26a27 27 0 0 1-27 27H38a27 27 0 0 1-22-36Z" fill-opacity=".74"/>
+  <path fill="none" stroke="#047ADB" data-night="#0A244C" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" d="M64 43v37m-17-16 17 17 17-17"/>
+</svg>

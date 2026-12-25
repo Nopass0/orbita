@@ -1,0 +1,17 @@
+LIBRARY msvcrt.dll
+EXPORTS
+__getmainargs
+__iob_func
+exit
+fclose
+ferror
+fflush
+fprintf
+fputc
+fputs
+perror
+putchar
+strcmp
+strlen
+strncmp
+vfprintf

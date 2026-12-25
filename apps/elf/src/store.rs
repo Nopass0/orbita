@@ -1,0 +1,427 @@
+//! Guest filesystem overlay. Archives are read only into the process's
+//! memory. No archive entry is ever unpacked into the Orbita system tree.
+use crate::memory::Result;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    rc::Rc,
+};
+
+const MAX_EXPANDED: u64 = 768 << 20;
+const MAX_ENTRIES: usize = 65536;
+pub type Bytes = Rc<Vec<u8>>;
+
+pub fn path(base: &str, name: &str) -> Result<String> {
+    if name.is_empty() {
+        return Err(2);
+    }
+    if name.len() > 4096 || name.contains('\0') {
+        return Err(36);
+    }
+    let mut parts = Vec::new();
+    let base = if name.starts_with('/') { "" } else { base };
+    for s in base.split('/').chain(name.split('/')) {
+        match s {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(s),
+        }
+    }
+    let result = format!("/{}", parts.join("/"));
+    if result.len() > 4096 {
+        return Err(36);
+    }
+    Ok(result)
+}
+pub fn parent(p: &str) -> &str {
+    p.rsplit_once('/')
+        .map(|v| v.0)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("/")
+}
+
+#[derive(Clone, Default)]
+pub struct Store {
+    pub files: BTreeMap<String, Bytes>,
+    pub links: BTreeMap<String, String>,
+    pub dirs: BTreeSet<String>,
+    // Explicit owner/group/other permission bits for the private overlay.
+    // Never import privilege bits from an archive or change the host mode.
+    pub(crate) modes: BTreeMap<String, u64>,
+    // Sparse Linux stat timespec pairs for atime, mtime and ctime.
+    pub(crate) times: BTreeMap<String, [[u64; 2]; 3]>,
+}
+impl Store {
+    pub fn new() -> Self {
+        let mut s = Self::default();
+        for dir in [
+            "/",
+            "/tmp",
+            "/dev",
+            "/dev/shm",
+            "/home",
+            "/etc",
+            "/bin",
+            "/usr/bin",
+            "/lib",
+            "/usr/lib",
+            "/proc/self/fd",
+            "/sys",
+            "/orbita",
+        ] {
+            s.mkdir_all(dir)
+        }
+        s.insert("/etc/hosts", b"127.0.0.1 localhost orbita\n".to_vec());
+        s.insert(
+            "/etc/passwd",
+            b"orbita:x:1000:1000:Orbita:/home:/bin/sh\n".to_vec(),
+        );
+        s.insert("/etc/group", b"orbita:x:1000:\n".to_vec());
+        s
+    }
+    pub fn mkdir_all(&mut self, mut dir: &str) {
+        while self.dirs.insert(dir.into()) && dir != "/" {
+            dir = parent(dir)
+        }
+    }
+    pub fn insert(&mut self, key: &str, data: Vec<u8>) {
+        self.mkdir_all(parent(key));
+        self.links.remove(key);
+        if !self.files.contains_key(key) {
+            self.times.remove(key);
+        }
+        self.files.insert(key.into(), Rc::new(data));
+    }
+    pub fn resolve(&self, key: &str) -> Result<String> {
+        let mut key = key.to_owned();
+        for _ in 0..40 {
+            let mut next = None;
+            for end in key
+                .match_indices('/')
+                .map(|p| p.0)
+                .skip(1)
+                .chain(std::iter::once(key.len()))
+            {
+                let prefix = &key[..end];
+                if let Some(link) = self.links.get(prefix) {
+                    let dest = path(parent(prefix), link)?;
+                    next = Some(path("/", &format!("{}{}", dest, &key[end..]))?);
+                    break;
+                }
+            }
+            if let Some(p) = next {
+                key = p
+            } else {
+                return Ok(key);
+            }
+        }
+        Err(40)
+    }
+    // Virtual executable names backed by Orbita's command interpreter.
+    // A real file, directory or symbolic link always takes precedence.
+    pub(crate) fn command<'a>(&self, key: &'a str) -> Option<&'a str> {
+        let name = key
+            .strip_prefix("/bin/")
+            .or_else(|| key.strip_prefix("/usr/bin/"))?;
+        if !matches!(
+            name,
+            "sh" | "env"
+                | "echo"
+                | "printf"
+                | "true"
+                | "false"
+                | "test"
+                | "pwd"
+                | "dirname"
+                | "basename"
+                | "mkdir"
+                | "touch"
+                | "rm"
+                | "cp"
+                | "cat"
+                | "uname"
+        ) || self.files.contains_key(key)
+            || self.dirs.contains(key)
+            || self.links.contains_key(key)
+        {
+            return None;
+        }
+        Some(name)
+    }
+
+    pub fn file(&self, key: &str) -> Result<Bytes> {
+        let key = self.resolve(key)?;
+        self.files
+            .get(&key)
+            .cloned()
+            .ok_or(if self.dirs.contains(&key) { 21 } else { 2 })
+    }
+    pub fn archive(&mut self, input: impl Read) -> std::result::Result<(), String> {
+        let decoder = flate2::read::MultiGzDecoder::new(input);
+        self.tar(decoder)
+    }
+
+    pub(super) fn tar(&mut self, input: impl Read) -> std::result::Result<(), String> {
+        self.tar_tree(input, None)
+    }
+
+    /// The caller verifies the exact pinned archive before selecting this
+    /// path. Accept the big upstream test corpora on the wire, never in RAM.
+    pub(super) fn sources(
+        &mut self,
+        input: impl Read,
+        root: &str,
+        omit: &str,
+    ) -> std::result::Result<(), String> {
+        self.tar_tree(flate2::read::MultiGzDecoder::new(input), Some((root, omit)))
+    }
+
+    fn tar_tree(
+        &mut self,
+        input: impl Read,
+        source: Option<(&str, &str)>,
+    ) -> std::result::Result<(), String> {
+        fn field(bytes: &[u8]) -> std::result::Result<&str, String> {
+            std::str::from_utf8(bytes.split(|&c| c == 0).next().unwrap())
+                .map_err(|_| "archive name is not UTF-8".into())
+        }
+        fn number(bytes: &[u8]) -> std::result::Result<u64, String> {
+            u64::from_str_radix(field(bytes)?.trim(), 8)
+                .map_err(|_| "invalid tar size or checksum".into())
+        }
+        fn read(r: &mut impl Read, out: &mut [u8]) -> std::result::Result<(), String> {
+            r.read_exact(out).map_err(|e| format!("short archive: {e}"))
+        }
+        let (limit, count) = if source.is_some() {
+            (1024_u64 << 20, 300_000)
+        } else {
+            (MAX_EXPANDED, MAX_ENTRIES)
+        };
+        let mut input = input.take(limit + 1);
+        let mut entries = 0;
+        let mut retained = 0;
+        let mut resident = 0_u64;
+        let mut scratch = vec![0_u8; 65536];
+        let mut hdr = [0u8; 512];
+        let mut long_name = None;
+        let mut long_link = None;
+        loop {
+            if input.read(&mut hdr[..1]).map_err(|e| e.to_string())? == 0 {
+                break;
+            }
+            read(&mut input, &mut hdr[1..])?;
+            if hdr.iter().all(|&b| b == 0) {
+                continue;
+            }
+            entries += 1;
+            if entries > count {
+                return Err("archive entry limit".into());
+            }
+            let sum = hdr
+                .iter()
+                .enumerate()
+                .map(|(i, &n)| {
+                    if (148..156).contains(&i) {
+                        32
+                    } else {
+                        u64::from(n)
+                    }
+                })
+                .sum::<u64>();
+            if sum != number(&hdr[148..156])? {
+                return Err("bad tar checksum".into());
+            }
+            let size = number(&hdr[124..136])?;
+            if size > input.limit() || size > 512 << 20 {
+                return Err("oversized tar entry".into());
+            }
+            let kind = hdr[156];
+            if matches!(kind, b'L' | b'K' | b'x' | b'g') && size > 65536 {
+                return Err("oversized tar metadata".into());
+            }
+            let pad = (512 - size as usize % 512) % 512;
+            let metadata = matches!(kind, b'L' | b'K' | b'x' | b'g');
+            let key = if metadata {
+                None
+            } else {
+                let mut name = field(&hdr[..100])?.to_string();
+                if &hdr[257..263] == b"ustar\0" && hdr[345] != 0 {
+                    name = format!("{}/{name}", field(&hdr[345..500])?)
+                }
+                let name = long_name.take().unwrap_or(name);
+                if name.starts_with('/') || name.split('/').any(|s| s == "..") {
+                    return Err("expected a relative archive path".into());
+                }
+                let key = path("/", &name).map_err(|_| "invalid archive path")?;
+                if let Some((root, omit)) = source {
+                    let rel = key.trim_start_matches('/');
+                    let (folder, rest) = rel.split_once('/').unwrap_or((rel, ""));
+                    if folder != root {
+                        return Err("unexpected source archive root".into());
+                    }
+                    if !omit.is_empty() && rest.split('/').next() == Some(omit) {
+                        long_link = None;
+                        let mut skip = size as usize + pad;
+                        while skip > 0 {
+                            let n = skip.min(scratch.len());
+                            read(&mut input, &mut scratch[..n])?;
+                            skip -= n;
+                        }
+                        continue;
+                    }
+                    retained += 1;
+                    resident += size;
+                    if resident > MAX_EXPANDED || retained > MAX_ENTRIES {
+                        return Err("source tree too large".into());
+                    }
+                }
+                Some(key)
+            };
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(size as usize)
+                .map_err(|_| "not enough memory to unpack")?;
+            bytes.resize(size as usize, 0);
+            read(&mut input, &mut bytes)?;
+            read(&mut input, &mut [0; 512][..pad])?;
+            match kind {
+                b'L' => {
+                    long_name = Some(field(&bytes)?.to_owned());
+                    continue;
+                }
+                b'K' => {
+                    long_link = Some(field(&bytes)?.to_owned());
+                    continue;
+                }
+                b'x' | b'g' => {
+                    for l in bytes.split(|&c| c == b'\n') {
+                        let Some(i) = l.iter().position(|&c| c == b' ') else {
+                            continue;
+                        };
+                        let s = &l[i + 1..];
+                        if let Some(v) = s.strip_prefix(b"path=") {
+                            long_name = Some(field(v)?.to_owned())
+                        }
+                        if let Some(v) = s.strip_prefix(b"linkpath=") {
+                            long_link = Some(field(v)?.to_owned())
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let key = key.ok_or("invalid tar header")?;
+            let target = long_link
+                .take()
+                .unwrap_or(field(&hdr[157..257])?.to_string());
+            if key.starts_with("/.SIGN.") || matches!(key.as_str(), "/.PKGINFO" | "/.INSTALL") {
+                continue;
+            }
+            match kind {
+                0 | b'0' => self.insert(&key, bytes),
+                b'5' => self.mkdir_all(&key),
+                b'1' | b'2' => {
+                    self.mkdir_all(parent(&key));
+                    let target = if kind == b'1' {
+                        path("/", &target).map_err(|_| "invalid hard link")?
+                    } else {
+                        target
+                    };
+                    self.files.remove(&key);
+                    self.links.insert(key, target);
+                }
+                _ => {}
+            }
+        }
+        if source.is_some() && retained == 0 {
+            return Err("missing source tree".into());
+        }
+        if input.limit() == 0 || entries == 0 || long_name.is_some() || long_link.is_some() {
+            return Err("incomplete or oversized archive".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add(tar: &mut Vec<u8>, name: &str, data: &[u8]) {
+        let mut hdr = [0u8; 512];
+        hdr[..name.len()].copy_from_slice(name.as_bytes());
+        hdr[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
+        hdr[148..156].fill(b' ');
+        hdr[156] = b'0';
+        let sum: u64 = hdr.iter().map(|&b| b as u64).sum();
+        hdr[148..154].copy_from_slice(format!("{sum:06o}").as_bytes());
+        tar.extend(hdr);
+        tar.extend(data);
+        tar.resize(tar.len().next_multiple_of(512), 0);
+    }
+
+    #[test]
+    fn skipping_a_corpus_consumes_payload_padding_and_only_the_named_top_level_tree() {
+        let mut tar = Vec::new();
+        add(&mut tar, "servo-hash/tests/wpt/big", &vec![7; 70_003]);
+        add(&mut tar, "servo-hash/components/tests/unit.rs", b"cargo");
+        add(&mut tar, "servo-hash/tests-extra/index", b"kept");
+        let mut fs = Store::new();
+        fs.tar_tree(&tar[..], Some(("servo-hash", "tests")))
+            .unwrap();
+        assert_eq!(fs.file("/servo-hash/tests/wpt/big"), Err(2));
+        assert_eq!(
+            fs.file("/servo-hash/components/tests/unit.rs")
+                .unwrap()
+                .as_slice(),
+            b"cargo"
+        );
+        assert_eq!(
+            fs.file("/servo-hash/tests-extra/index").unwrap().as_slice(),
+            b"kept"
+        );
+        let mut other = Store::new();
+        other.tar(&tar[..]).unwrap();
+        assert_eq!(
+            other.file("/servo-hash/tests/wpt/big").unwrap().len(),
+            70_003
+        );
+    }
+
+    #[test]
+    fn pinned_source_scope_rejects_foreign_roots_traversal_and_truncated_skips() {
+        for name in ["other/src", "servo/tests/../x", "/servo/tests/file"] {
+            let mut tar = Vec::new();
+            add(&mut tar, "servo/index", b"ok");
+            add(&mut tar, name, b"wrong");
+            assert!(
+                Store::new()
+                    .tar_tree(&tar[..], Some(("servo", "tests")))
+                    .is_err()
+            );
+        }
+        let mut tar = Vec::new();
+        add(&mut tar, "servo/index", b"ok");
+        add(&mut tar, "servo/tests/x", b"partial");
+        tar.pop();
+        assert!(
+            Store::new()
+                .tar_tree(&tar[..], Some(("servo", "tests")))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn links_at_any_component_stay_in_the_guest_root() {
+        let mut s = Store::new();
+        s.insert("/lib/file", vec![3]);
+        s.links.insert("/usr/lib64".into(), "../../../lib".into());
+        assert_eq!(*s.file("/usr/lib64/file").unwrap(), vec![3]);
+        s.links.insert("/loop".into(), "/loop".into());
+        assert_eq!(s.file("/loop"), Err(40));
+        assert_eq!(path("/usr/bin", "../../etc/./group").unwrap(), "/etc/group");
+        assert_eq!(path("/usr/bin", "/etc//./group").unwrap(), "/etc/group");
+    }
+}

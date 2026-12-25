@@ -21,6 +21,7 @@ char *strerror(int error) {
         case EPERM: return "Operation not permitted";
         case ENOMEM: return "Out of memory";
         case EIO: return "Input/output error";
+        case EFAULT: return "Bad address";
         case EBADF: return "Bad file descriptor";
         case EMFILE: return "Too many open files";
         case EBUSY: return "Device or resource busy";

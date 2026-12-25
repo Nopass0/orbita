@@ -1,0 +1,5 @@
+#photo { object-fit: contain; }
+#less { height: 34px; background: #303744; font-size: 20px; border-radius: 10px; transition-duration: 140ms; }
+#more { height: 34px; background: #303744; font-size: 20px; border-radius: 10px; transition-duration: 140ms; }
+#rotate { height: 34px; background: #303744; font-size: 14px; border-radius: 10px; transition-duration: 140ms; }
+#fit { height: 34px; background: #303744; font-size: 12px; border-radius: 10px; transition-duration: 140ms; }

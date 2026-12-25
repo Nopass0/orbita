@@ -1,0 +1,23 @@
+:root { padding: 14px; gap: 7px; background: var(--surface-base); }
+p { height: 14px; color: var(--ink-muted); font-size: 11px; text-align: left; padding: 2px; }
+#mode { background: var(--accent-soft); color: var(--accent-text); font-size: 12px; }
+#fn1 { font-size: 13px; background: var(--surface-raised); }
+#fn2 { font-size: 13px; background: var(--surface-raised); }
+#fn3 { font-size: 13px; background: var(--surface-raised); }
+#functions { font-size: 12px; color: var(--accent-text); }
+#expression { height: 20px; color: var(--ink-muted); font-family: mono; font-size: 14px; text-align: right; padding: 12px; text-overflow: tail; }
+#result { height: 40px; background: linear-gradient(110deg, var(--surface-sunken), var(--accent-soft)); color: var(--ink); font-family: mono; font-size: 28px; font-weight: 700; text-align: right; padding: 12px; border-radius: 12px; border-color: var(--stroke-subtle); text-overflow: shrink; transition-duration: 165ms; }
+#status { color: var(--accent-text); transition-duration: 140ms; }
+button { height: 28px; color: var(--ink); background: var(--surface-overlay); font-size: 16px; font-weight: 600; border-radius: 10px; transition-duration: 125ms; }
+#key-clear { background: var(--surface-sunken); color: var(--danger); }
+#key-backspace { background: var(--surface-sunken); font-size: 12px; }
+#key-open { background: var(--surface-sunken); color: var(--accent-text); }
+#key-close { background: var(--surface-sunken); color: var(--accent-text); }
+#key-divide { background: var(--accent-soft); color: var(--accent-text); font-size: 18px; }
+#key-multiply { background: var(--accent-soft); color: var(--accent-text); font-size: 18px; }
+#key-subtract { background: var(--accent-soft); color: var(--accent-text); font-size: 18px; }
+#key-add { background: var(--accent-soft); color: var(--accent-text); font-size: 18px; }
+#key-older { icon: i-chev-l; font-size: 12px; font-weight: 500; background: var(--surface-raised); }
+#key-newer { icon: i-chev-r; font-size: 12px; font-weight: 500; background: var(--surface-raised); }
+#key-copy { icon: i-copy; font-size: 12px; font-weight: 500; background: var(--surface-raised); }
+#key-submit { background: linear-gradient(120deg, var(--accent), var(--accent-hover)); color: var(--on-accent); font-size: 20px; }

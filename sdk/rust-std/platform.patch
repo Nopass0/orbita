@@ -292,7 +292,7 @@ new file mode 100644
 index 0000000..8a985fb
 --- /dev/null
 +++ b/std/src/sys/fs/orbita.rs
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,429 @@
 +// Orbita's descriptor ABI provides real file tokens and a directory listing.
 +// Operations without an ABI entry report Unsupported through the shared module.
 +pub use super::unsupported::{ExtraHomeDirs, ExtraMediaDirs, FileTimes};
@@ -308,7 +308,9 @@ index 0000000..8a985fb
 +
 +unsafe extern "C" {
 +    fn orb_fd_open_read(path: *const u8, len: usize) -> i64;
++    fn orb_fd_open_write(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_create(path: *const u8, len: usize) -> i64;
++    fn orb_fd_create_new(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_append(path: *const u8, len: usize) -> i64;
 +    fn orb_fd_append_create(path: *const u8, len: usize) -> i64;
 +    fn orb_std_fd_write(token: u64, data: *const u8, len: usize) -> i64;
@@ -355,6 +357,7 @@ index 0000000..8a985fb
 +        5 | 6 => InvalidInput,
 +        7 => ResourceBusy,
 +        8 => ResourceBusy,
++        14 => AlreadyExists,
 +        _ => Other,
 +    }
 +    .into()
@@ -428,10 +431,12 @@ index 0000000..8a985fb
 +                unsafe { orb_fd_open_read(name.as_ptr(), name.len()) },
 +            (true, true, false, false, false, false) =>
 +                unsafe { orb_fd_open_rw(name.as_ptr(), name.len()) },
++            (false, true, false, _, true, _) =>
++                unsafe { orb_fd_create_new(name.as_ptr(), name.len()) },
 +            (false, true, false, true, false, true) =>
 +                unsafe { orb_std_fd_create(name.as_ptr(), name.len()) },
 +            (false, true, false, false, false, false) =>
-+                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
++                unsafe { orb_fd_open_write(name.as_ptr(), name.len()) },
 +            (false, _, true, false, false, false) =>
 +                unsafe { orb_std_fd_append(name.as_ptr(), name.len()) },
 +            (false, _, true, true, false, false) =>
@@ -782,7 +787,7 @@ new file mode 100644
 index 0000000..898791b
 --- /dev/null
 +++ b/std/src/sys/net/connection/orbita.rs
-@@ -0,0 +1,708 @@
+@@ -0,0 +1,735 @@
 +// IPv4/IPv6 streams, listeners and datagrams over Orbita's socket ABI.
 +use crate::sync::{Arc, Mutex};
 +use crate::sync::atomic::{AtomicBool, Ordering};
@@ -1101,6 +1106,8 @@ index 0000000..898791b
 +    fn orb_socket_udp_recv(token: u64, data: *mut u8, length: usize, source: *mut u8) -> i64;
 +    fn orb_socket_udp_close(token: u64) -> i64;
 +    fn orb_socket_resolve(name: *const u8, length: usize) -> i64;
++    fn orb_dns_resolve_host(name: *const u8, length: usize, out: *mut u8,
++                            capacity: usize) -> i64;
 +    fn orb_socket_set_ttl(token: u64, ttl: u32) -> i64;
 +    fn orb_socket_get_ttl(token: u64) -> i64;
 +    fn orb_socket_udp_set_ttl(token: u64, ttl: u32) -> i64;
@@ -1483,11 +1490,36 @@ index 0000000..898791b
 +    } else if let Ok(address) = host.parse::<Ipv6Addr>() {
 +        entries.push(SocketAddr::from((address, port)));
 +    } else {
-+        let resolved = unsafe { orb_socket_resolve(host.as_ptr(), host.len()) };
-+        if resolved < 0 {
++        let mut records = [0u8; 1024];
++        let used = unsafe {
++            orb_dns_resolve_host(host.as_ptr(), host.len(), records.as_mut_ptr(), records.len())
++        };
++        if used <= 0 {
 +            return Err(io::ErrorKind::NotFound.into());
 +        }
-+        entries.push(SocketAddr::from((Ipv4Addr::from(resolved as u32), port)));
++        let total = used as usize;
++        let mut offset = 0usize;
++        while offset + 2 <= total {
++            let family = records[offset];
++            let length = records[offset + 1] as usize;
++            if offset + 2 + length > total {
++                break;
++            }
++            let bytes = &records[offset + 2..offset + 2 + length];
++            if family == 4 && length == 4 {
++                let mut raw = [0u8; 4];
++                raw.copy_from_slice(bytes);
++                entries.push(SocketAddr::from((Ipv4Addr::from(raw), port)));
++            } else if family == 6 && length == 16 {
++                let mut raw = [0u8; 16];
++                raw.copy_from_slice(bytes);
++                entries.push(SocketAddr::from((Ipv6Addr::from(raw), port)));
++            }
++            offset += 2 + length;
++        }
++        if entries.is_empty() {
++            return Err(io::ErrorKind::NotFound.into());
++        }
 +    }
 +    Ok(LookupHost { entries: entries.into_iter() })
 +}

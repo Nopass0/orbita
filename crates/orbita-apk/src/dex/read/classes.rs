@@ -1,0 +1,372 @@
+//! Resolve all DEX declarations without class loading or a system class path.
+//! Helpers may expose static methods and encoded integral constants only.
+use super::*;
+use alloc::collections::BTreeSet;
+
+pub(super) const MAX_CLASSES: usize = 32;
+
+pub(super) struct Symbols {
+    pub owner: usize,
+    pub fields: Vec<Field>,
+    pub bodies: BTreeMap<usize, Body>,
+    pub screens: BTreeMap<usize, Handlers>,
+    pub field_owners: Vec<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct Handlers {
+    pub has_click: bool,
+    pub xml_clicks: BTreeMap<String, usize>,
+    pub has_change: bool,
+    pub has_seek: bool,
+    pub has_radio: bool,
+    pub radio: Option<usize>,
+    pub seek: [Option<usize>; 3],
+    pub has_long: bool,
+    pub has_drag: bool,
+    pub drag: Option<usize>,
+    pub has_watcher: bool,
+    pub has_selected: bool,
+    pub has_item: bool,
+    pub watcher: [Option<usize>; 3],
+    pub selected: Option<usize>,
+    pub nothing: Option<usize>,
+    pub item_click: Option<usize>,
+    pub list: bool,
+    pub init: Option<usize>,
+    pub create: Option<usize>,
+    pub click: Option<usize>,
+    pub change: Option<usize>,
+    pub long_click: Option<usize>,
+    pub list_click: Option<usize>,
+}
+
+impl Handlers {
+    pub fn resolve(self) -> Result<Screen> {
+        if self.has_click != self.click.is_some()
+            || self.has_change != self.change.is_some()
+            || self.has_drag != self.drag.is_some()
+            || self.has_long != self.long_click.is_some()
+            || self.has_item != self.item_click.is_some()
+            || self.has_selected != self.selected.is_some()
+            || self.has_selected != self.nothing.is_some()
+            || self.has_radio != self.radio.is_some()
+            || self.seek.iter().any(|m| self.has_seek != m.is_some())
+            || self.watcher.iter().any(|m| self.has_watcher != m.is_some())
+        {
+            return Err(Error::Framework);
+        }
+        Ok(Screen {
+            init: self.init.ok_or(Bad)?,
+            create: self.create.ok_or(Error::Launcher)?,
+            click: self.click,
+            change: self.change,
+            long_click: self.long_click,
+            drag: self.drag,
+            list_click: self.list_click,
+            list_activity: self.list,
+            radio: self.radio,
+            seek: if let [Some(start), Some(progress), Some(stop)] = self.seek {
+                Some([start, progress, stop])
+            } else {
+                None
+            },
+            watcher: if let [Some(before), Some(changed), Some(after)] = self.watcher {
+                Some([before, changed, after])
+            } else {
+                None
+            },
+            selected: self.selected,
+            item_click: self.item_click,
+        })
+    }
+}
+
+fn integer(d: &File<'_>, at: &mut usize) -> Result<i32> {
+    // encoded_value, VALUE_INT. Its smallest signed encoding may be just
+    // one byte. Sign extend only after consuming the declared payload.
+    let tag = d.at(*at, 1)?[0];
+    *at += 1;
+    let n = usize::from(tag >> 5) + 1;
+    if tag & 31 != 4 || n > 4 {
+        return Err(Error::Version);
+    }
+    let mut bytes = [0; 4];
+    bytes[..n].copy_from_slice(d.at(*at, n)?);
+    *at += n;
+    let shift = (4 - n) * 8;
+    Ok(i32::from_le_bytes(bytes) << shift >> shift)
+}
+
+// A final String field can hold a DEX string pool index. No static
+// initializer, object construction or lookup in a host class is required.
+fn literal(d: &File<'_>, at: &mut usize, count: usize) -> Result<u16> {
+    let tag = d.at(*at, 1)?[0];
+    let n = usize::from(tag >> 5) + 1;
+    if tag & 31 != 0x17 || n > 4 {
+        return Err(Error::Version);
+    }
+    let mut bytes = [0u8; 4];
+    bytes[..n].copy_from_slice(d.at(*at + 1, n)?);
+    let index = u32::from_le_bytes(bytes) as usize;
+    if index >= count {
+        return Err(Bad);
+    }
+    *at += 1 + n;
+    u16::try_from(index).map_err(|_| Bad)
+}
+
+struct Member<'a> {
+    class: usize,
+    ty: &'a str,
+    kind: Option<Field>,
+}
+
+fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
+    // No Android platform is installed. Zero never claims a supported
+    // Android API level, and no hardware or host identifier is exposed.
+    match (owner, name, ty) {
+        ("Landroid/os/Build$VERSION;", "SDK_INT", "I") => Some(Field::Static(0)),
+        ("Landroid/os/Build$VERSION;", "RELEASE", STRING) => Some(Field::Label("Orbita")),
+        ("Landroid/os/Build;", "SERIAL" | "UNKNOWN", STRING) => Some(Field::Label("unknown")),
+        _ => None,
+    }
+}
+
+pub(super) fn read(
+    d: &File<'_>,
+    launcher: &str,
+    activities: &[String],
+    strings: &[String],
+    types: &[&str],
+    methods: &[Ref],
+) -> Result<Symbols> {
+    let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
+    let class = |i: usize| types.get(i).copied().ok_or(Bad);
+    let activity = format!("L{};", launcher.replace('.', "/"));
+    let package = activity.rsplit_once('/').map_or("", |(p, _)| p);
+    let mut owners = BTreeSet::new();
+    let mut symbols = Symbols {
+        owner: usize::MAX,
+        fields: Vec::new(),
+        bodies: BTreeMap::new(),
+        screens: BTreeMap::new(),
+        field_owners: Vec::new(),
+    };
+    let declared: BTreeSet<String> = activities
+        .iter()
+        .map(|n| format!("L{};", n.replace('.', "/")))
+        .collect();
+    let mut fields = Vec::new();
+    for at in d.section(80, 8, 128)? {
+        let owner = d.u16(at)?;
+        let ty = class(d.u16(at + 2)?)?;
+        let name = string(d.word(at + 4)?)?;
+        fields.push(Member {
+            class: owner,
+            ty,
+            kind: builtin(class(owner)?, name, ty),
+        });
+    }
+    for def in d.section(96, 32, MAX_CLASSES)? {
+        let owner = d.word(def)?;
+        let name = class(owner)?;
+        let parent = class(d.word(def + 8)?)?;
+        let entry = name == activity;
+        let screen = entry || declared.contains(name);
+        if !owners.insert(name) || d.word(def + 4)? & 0x600 != 0 {
+            return Err(Bad);
+        }
+        if !entry
+            && (package.is_empty()
+                || name.rsplit_once('/').map(|(p, _)| p) != Some(package)
+                || !name.ends_with(';')
+                || name.starts_with("Landroid/")
+                || name.starts_with("Ljava/"))
+        {
+            return Err(Error::Framework);
+        }
+        if screen {
+            if symbols.screens.len() >= 8 {
+                return Err(Error::Limit);
+            }
+            if !matches!(parent, ACTIVITY | LIST_ACTIVITY) {
+                return Err(Error::Framework);
+            }
+            symbols.screens.insert(
+                owner,
+                Handlers {
+                    list: parent == LIST_ACTIVITY,
+                    ..Default::default()
+                },
+            );
+            if entry {
+                symbols.owner = owner;
+            }
+        } else if parent != "Ljava/lang/Object;" {
+            return Err(Error::Framework);
+        }
+        let interfaces = d.word(def + 12)?;
+        if interfaces != 0 {
+            d.data(interfaces, 4)?;
+            let count = d.word(interfaces)?;
+            let handler = symbols.screens.get_mut(&owner).ok_or(Error::Framework)?;
+            if !(1..=8).contains(&count) {
+                return Err(Error::Framework);
+            }
+            for i in 0..count {
+                match class(d.u16(interfaces + 4 + 2 * i)?)? {
+                    RADIO_LISTENER if !handler.has_radio => handler.has_radio = true,
+                    SEEK_LISTENER if !handler.has_seek => handler.has_seek = true,
+                    WATCHER if !handler.has_watcher => handler.has_watcher = true,
+                    SELECTION if !handler.has_selected => handler.has_selected = true,
+                    ITEM_CLICK if !handler.has_item => handler.has_item = true,
+                    LISTENER if !handler.has_click => handler.has_click = true,
+                    CHECKED_LISTENER if !handler.has_change => handler.has_change = true,
+                    DRAG_LISTENER if !handler.has_drag => handler.has_drag = true,
+                    LONG_LISTENER if !handler.has_long => handler.has_long = true,
+                    _ => return Err(Error::Framework),
+                }
+            }
+        }
+        let mut at = d.word(def + 24)?;
+        if at == 0 && !screen && d.word(def + 28)? == 0 {
+            continue;
+        }
+        d.data(at, 1)?;
+        let (statics, instances, direct, virtuals) = (
+            d.leb(&mut at)?,
+            d.leb(&mut at)?,
+            d.leb(&mut at)?,
+            d.leb(&mut at)?,
+        );
+        if statics > fields.len()
+            || instances > fields.len()
+            || direct > 128
+            || virtuals > 128
+            || (!screen && (instances != 0 || virtuals != 0))
+        {
+            return Err(Error::Version);
+        }
+        let mut values = d.word(def + 28)?;
+        let supplied = if values == 0 {
+            0
+        } else {
+            d.data(values, 1)?;
+            d.leb(&mut values)?
+        };
+        if supplied > statics {
+            return Err(Bad);
+        }
+        for (is_static, count) in [(true, statics), (false, instances)] {
+            let mut key = 0usize;
+            for i in 0..count {
+                key = key.checked_add(d.leb(&mut at)?).ok_or(Bad)?;
+                let access = d.leb(&mut at)?;
+                let member = fields.get_mut(key).ok_or(Bad)?;
+                if member.class != owner || member.kind.is_some() || (access & 8 != 0) != is_static
+                {
+                    return Err(Bad);
+                }
+                let kind = match (is_static, member.ty) {
+                    (true, "I") => Field::Static(if i < supplied {
+                        integer(d, &mut values)?
+                    } else {
+                        0
+                    }),
+                    (true, STRING) if i < supplied && access & 0x10 != 0 => {
+                        Field::Literal(literal(d, &mut values, strings.len())?)
+                    }
+                    (true, STRING_ARRAY) if screen && i >= supplied && access & 0x10 != 0 => {
+                        Field::Strings(None)
+                    }
+                    (false, "I" | "Z") => Field::Int,
+                    (
+                        false,
+                        TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | RADIO | RADIO_GROUP
+                        | TOGGLE_BUTTON | SEEK | PROGRESS | COMPOUND | LAYOUT | SCROLL | VIEW
+                        | LIST_VIEW | AUTO | SPINNER | GRID,
+                    ) => Field::View,
+                    (false, preferences::STORE) => Field::Preferences,
+                    (false, STRING | CHAR_SEQUENCE) => Field::String,
+                    _ => return Err(Error::Framework),
+                };
+                member.kind = Some(kind);
+            }
+        }
+        for count in [direct, virtuals] {
+            let mut index = 0usize;
+            for _ in 0..count {
+                index = index.checked_add(d.leb(&mut at)?).ok_or(Bad)?;
+                let access = d.leb(&mut at)?;
+                let code = d.leb(&mut at)?;
+                let method = methods.get(index).ok_or(Bad)?;
+                if method.class != owner
+                    || access & 0x520 != 0
+                    || code == 0
+                    || (!screen && access & 8 == 0 && string(method.name)? != "<init>")
+                {
+                    return Err(Error::Framework);
+                }
+                d.data(code, 4)?;
+                if symbols
+                    .bodies
+                    .insert(index, Body { code, access })
+                    .is_some()
+                {
+                    return Err(Bad);
+                }
+            }
+        }
+    }
+    symbols.field_owners = fields.iter().map(|m| m.class).collect();
+    symbols.fields = fields
+        .into_iter()
+        .map(|m| m.kind.ok_or(Error::Framework))
+        .collect::<Result<_>>()?;
+    Ok(symbols)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoded_integral_fields_use_checked_lengths_and_signed_widths() {
+        for (bytes, n) in [
+            (&[4, 255][..], -1),
+            (&[36, 20, 128][..], -32748),
+            (&[68, 3, 1, 1][..], 65795),
+            (&[100, 2, 0, 5, 127][..], 0x7f050002),
+        ] {
+            let mut p = 0;
+            assert_eq!(integer(&File(bytes), &mut p).unwrap(), n);
+            assert_eq!(p, bytes.len());
+            for size in 0..bytes.len() {
+                assert!(integer(&File(&bytes[..size]), &mut 0).is_err());
+            }
+        }
+        assert!(integer(&File(&[132, 0, 0, 0, 0, 0]), &mut 0).is_err());
+        assert!(integer(&File(&[23, 0]), &mut 0).is_err());
+    }
+
+    #[test]
+    fn encoded_string_fields_only_reference_the_current_dex_pool() {
+        let read = |data: &[u8], len| {
+            let mut at = 0;
+            let id = literal(&File(data), &mut at, len)?;
+            Ok::<_, Error>((id, at))
+        };
+        assert_eq!(read(&[0x17, 0x80], 129), Ok((128, 2)));
+        assert_eq!(read(&[0x37, 0x01, 0x02], 514), Ok((513, 3)));
+        for data in [
+            &[0x37, 3][..],
+            &[0x17, 9],
+            &[0x04, 1],
+            &[0x97, 1, 0, 0, 0, 0],
+            &[0x77, 255, 255, 255, 255],
+        ] {
+            assert!(read(data, 9).is_err());
+        }
+    }
+}

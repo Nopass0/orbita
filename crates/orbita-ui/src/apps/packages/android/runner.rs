@@ -1,0 +1,403 @@
+//! Android controls are clipped to the untrusted activity surface. A button
+//! dispatches only its own numeric reference to the isolated interpreter.
+use super::*;
+mod choice;
+mod feedback;
+mod layout;
+mod list;
+mod meter;
+use crate::ui::TextEdit;
+use orbita_apk::{View, Widget};
+
+// Android ems describe text capacity. The XML margin is external to that
+// width. Subtracting it twice used to turn a two-digit slider value into
+// an ellipsis while the actual DEX callback kept advancing the progress.
+fn em_width(ems: u8, size: f32, padding: [u16; 4], cell_limit: f32) -> f32 {
+    if ems == 0 {
+        return 0.;
+    }
+    (f32::from(ems) * size + f32::from(padding[0]) + f32::from(padding[2])).min(cell_limit)
+}
+
+#[derive(Default)]
+pub(super) struct Editors {
+    feedback: feedback::Feedback,
+    fields: Vec<(usize, TextEdit)>,
+    rejected_until: f64,
+    previous: Option<(u64, f32)>,
+    tracking: Option<u64>,
+}
+
+fn field_key(cx: &AppCx, sequence: u64, view: &View) -> u64 {
+    id2(id2(cx.id("android-edit"), sequence), view.identity() as u64)
+}
+
+impl Editors {
+    #[cfg(all(test, feature = "system"))]
+    pub(super) fn message(&self) -> Option<&str> {
+        self.feedback.message()
+    }
+
+    /// Keep the caret in view while the soft keyboard changes the viewport.
+    /// Once the size is stable the user's own scroll position takes priority.
+    fn reveal(
+        &mut self,
+        cx: &AppCx,
+        sequence: u64,
+        app: &Activity,
+        metrics: layout::Metrics,
+        available: f32,
+        target: &mut f32,
+    ) {
+        let previous = self.previous.take();
+        let Some(focus) = cx.ui.focus.filter(|_| cx.focused) else {
+            return;
+        };
+        self.previous = Some((focus, available));
+        let keys = !cx.ui.input.text.is_empty() || cx.ui.input.keys.iter().any(|e| e.down);
+        if (!keys && previous == self.previous) || cx.ui.panning() || cx.ui.input.wheel.y != 0. {
+            return;
+        }
+        let mut top = metrics.inset + f32::from(app.insets()[1]);
+        for row in app.rows() {
+            let h = metrics.row(row);
+            if row.iter().any(|v| {
+                v.input.as_ref().is_some_and(|i| i.enabled) && field_key(cx, sequence, v) == focus
+            }) {
+                layout::reveal(target, top, h, available);
+                return;
+            }
+            top += h + metrics.gap;
+        }
+    }
+
+    fn field(
+        &mut self,
+        cx: &mut AppCx,
+        row: Rect,
+        view: &View,
+        index: usize,
+        sequence: u64,
+    ) -> Option<Event> {
+        let input = view.input.as_ref()?;
+        let id = field_key(cx, sequence, view);
+        if !input.enabled {
+            if cx.ui.focus == Some(id) {
+                cx.ui.focus = None;
+                cx.ui.hide_keyboard = true;
+            }
+            let t = cx.ui.theme;
+            let label = cx
+                .ui
+                .p
+                .ellipsize(&text::BODY_MD, &view.text, (row.w - 24.).max(1.));
+            cx.ui
+                .p
+                .text_in(row.inset(8.), &text::BODY_MD, &label, t.ink_muted, 0.);
+            return None;
+        }
+        let pos = self
+            .fields
+            .iter()
+            .position(|f| f.0 == view.identity())
+            .unwrap_or_else(|| {
+                self.fields
+                    .push((view.identity(), TextEdit::new(&view.text)));
+                self.fields.len() - 1
+            });
+        let edit = &mut self.fields[pos].1;
+        if edit.text != view.text {
+            edit.set(&view.text);
+        }
+        let (submitted, rejected) =
+            cx.ui
+                .filtered_field(id, row, edit, &input.hint, None, 512, &|s| input.accepts(s));
+        if rejected {
+            self.rejected_until = cx.ui.now + 1.8;
+        }
+        if submitted.clicked {
+            cx.ui.focus = None;
+            cx.ui.hide_keyboard = true;
+        }
+        if edit.text != view.text {
+            self.rejected_until = 0.;
+            return Some(Event::Input(index, edit.text.clone()));
+        }
+        None
+    }
+}
+
+fn line_height(view: &View) -> f32 {
+    view.text_sp.map_or(24., |n| n * 1.24)
+}
+
+fn text_height(view: &View) -> f32 {
+    let gaps = view
+        .text
+        .as_bytes()
+        .iter()
+        .filter(|&&ch| ch == b'\n')
+        .count();
+    line_height(view) * (1. + view.spacing * gaps as f32)
+}
+
+pub(super) fn draw(
+    cx: &mut AppCx,
+    r: Rect,
+    app: &mut Activity,
+    scroll: &mut f32,
+    editors: &mut Editors,
+    sequence: u64,
+) -> Option<Event> {
+    let s = cx.ui.views.packages;
+    let t = cx.ui.theme;
+    let l = cx.settings.language;
+    let footer = Rect::new(r.x, r.bottom() - 34., r.w, 34.);
+    let rejected = editors.rejected_until > cx.ui.now;
+    let note = if rejected {
+        cx.ui.anims.mark_active();
+        l.text(
+            "Проверьте длину и символы",
+            "Check text length and characters",
+        )
+    } else if app.observes_input() {
+        l.text(
+            "Приложение видит ввод · без паролей",
+            "App can see typing · no passwords",
+        )
+    } else if app.views().iter().any(|v| v.input.is_some()) {
+        l.text(
+            "Изолировано · не вводите пароли",
+            "Isolated · do not enter passwords",
+        )
+    } else {
+        l.text(
+            "Изолировано · без доступа к устройству",
+            "Isolated · no device access",
+        )
+    };
+    let text = cx.ui.p.ellipsize(&text::LABEL_13, note, r.w.max(1.));
+    cx.ui.p.text_in(
+        footer,
+        &text::LABEL_13,
+        &text,
+        if rejected { t.danger } else { t.ink_muted },
+        0.5,
+    );
+    let area = Rect {
+        h: (r.h - 42.).max(1.),
+        ..r
+    };
+    let [start, before, end, _] = app.insets().map(f32::from);
+    let width = (area.w - 14.).clamp(1., 442.);
+    let grid = app.arrange_grid((width - s.inset * 2. - start - end).max(1.) as u16);
+    let (metrics, h) = layout::Metrics::fit(s, app, area.h);
+    editors.reveal(cx, sequence, app, metrics, area.h, scroll);
+    editors.feedback.begin(cx, app);
+    let overlay = editors.feedback.layout(cx, area);
+    // A press on a transient message must never activate a control below it.
+    let held = overlay
+        .filter(|(bounds, _)| bounds.contains(cx.ui.mouse))
+        .map(|_| cx.ui.hold_input());
+    let header = metrics.header(app, area.h);
+    let frozen = layout::Metrics::frozen_rows(app);
+    let (saved, viewport) = area.split_top(header);
+    let offset = cx
+        .ui
+        .scroll(cx.id("android-content"), viewport, h - saved.h, scroll);
+    let mut card = area.center_box(width, h.min(area.h));
+    // Opening a menu must not move the editor or selector under a finger.
+    if app.has_picker() || grid.is_some() {
+        card.y = area.y;
+    }
+    cx.ui.p.rect(card, s.radius, Paint::Solid(s.sheet(t)));
+    cx.ui.push_clip(card, s.radius);
+    let mut y = card.y + metrics.inset + before;
+    if header == 0. {
+        y -= offset;
+    }
+    let mut clip = card;
+    let mut event = None;
+    let mut first = 0;
+    for views in app.rows() {
+        if first == frozen && header > 0. {
+            clip = card.split_top(header).1;
+            cx.ui.push_clip(clip, 0.);
+            y -= offset;
+        }
+        let total = metrics.row(views);
+        let cells = grid.filter(|_| views[0].kind == Widget::GridCell);
+        let count = cells.map_or(views.len(), |g| g.0) as f32;
+        let usable = (card.w - s.inset * 2. - start - end).max(1.);
+        let gap = cells
+            .map_or(s.column_gap, |g| f32::from(g.1))
+            .min(usable / (count * 4.));
+        let available = (usable - gap * (count - 1.)).max(1.);
+        let fixed = |v: &View| {
+            em_width(
+                v.ems(),
+                v.text_sp.unwrap_or(16.),
+                v.padding,
+                available / (count * 1.15),
+            )
+        };
+        let reserved = views.iter().map(fixed).sum::<f32>();
+        let weighted = (count - views.iter().filter(|v| v.ems() != 0).count() as f32).max(1.);
+        let width = ((available - reserved) / weighted).max(1.);
+        let mut x = card.x + s.inset + start;
+        for (column, v) in views.iter().enumerate() {
+            let width = if v.ems() != 0 { fixed(v) } else { width };
+            let index = first + column;
+            let [left, top, right, bottom] = v.padding.map(f32::from);
+            let row = Rect::new(
+                x + left,
+                y + top,
+                (width - left - right).max(1.),
+                total - top - bottom,
+            );
+            x += width + gap;
+            let clipped = row.intersect(&clip);
+            if clipped.is_empty() {
+                continue;
+            }
+            if v.kind == Widget::Edit {
+                if let Some(input) = editors.field(cx, row, v, index, sequence) {
+                    event = Some(input);
+                }
+                continue;
+            }
+            let key = id2(id2(cx.id("android-widget"), sequence), v.identity() as u64);
+            if let Some(range) = v.progress() {
+                if let Some(next) =
+                    meter::draw(cx, row, key, v, range, &mut editors.tracking, index)
+                {
+                    event = Some(next);
+                }
+                continue;
+            }
+            if matches!(v.kind, Widget::Spinner | Widget::GridCell) {
+                if list::tile(cx, row, clipped, v, key) {
+                    cx.ui.focus = None;
+                    cx.ui.hide_keyboard = true;
+                    event = Some(Event::Click(index));
+                }
+                continue;
+            }
+            if matches!(v.kind, Widget::ListRow | Widget::ChoiceRow) {
+                if list::draw(cx, row, clipped, v, key) {
+                    if app.picker_open() {
+                        cx.ui.focus = None;
+                        cx.ui.hide_keyboard = true;
+                    }
+                    event = Some(Event::Click(index));
+                }
+                continue;
+            }
+            if matches!(
+                v.kind,
+                Widget::CheckBox | Widget::Switch | Widget::RadioButton | Widget::ToggleButton
+            ) {
+                if choice::draw(cx, row, v, key) {
+                    event = Some(Event::Click(index));
+                }
+                continue;
+            }
+            let hit = cx.ui.interact(key, clipped);
+            let can_press = v.interactive || v.long_press;
+            let hover = if can_press {
+                cx.ui.hover_t(key, hit.hovered)
+            } else {
+                0.
+            };
+            let ink = if v.kind == Widget::Button {
+                let press = cx.ui.hover_t(id2(key, 1), can_press && hit.down);
+                let keypad = views.len() > 1;
+                let numeric = keypad && v.text.bytes().all(|c| c.is_ascii_digit());
+                let strength = if numeric { 0.065 } else { 0.115 } + hover * 0.075 + press * 0.09;
+                let radius = if keypad { s.key_radius } else { s.radius };
+                let keycap = row.inset(press * 1.8);
+                let color = if numeric { t.ink } else { t.accent };
+                cx.ui.p.rect(
+                    keycap,
+                    radius.min(keycap.h * 0.5),
+                    Paint::Solid(color.fade(strength)),
+                );
+                if !can_press {
+                    t.ink_muted
+                } else if numeric {
+                    t.ink
+                } else {
+                    t.accent_text
+                }
+            } else if v.text_sp.is_some_and(|n| n >= 32.) {
+                t.accent_text
+            } else {
+                t.ink
+            };
+            let mut style = if v.kind == Widget::Button || v.text_sp.is_some_and(|n| n >= 20.) {
+                text::TITLE_MD
+            } else {
+                text::BODY_LG
+            };
+            if let Some(size) = v.text_sp {
+                style.size = size;
+                style.line = line_height(v)
+            }
+            let ink = v.color.map_or(ink, |argb| {
+                let paper = s.sheet(t);
+                let wanted = paper.mix(Color::rgb_hex(argb & 0xffffff), (argb >> 24) as f32 / 255.);
+                crate::tokens::on_surface(wanted, paper)
+            });
+            let line = line_height(v);
+            let mut baseline = row.center().y - text_height(v) * 0.5;
+            let align = if v.centered {
+                0.5
+            } else if v.right_aligned {
+                1.
+            } else {
+                0.
+            };
+            let text_width = if v.ems() > 0 {
+                row.w
+            } else {
+                (row.w - 10.).max(1.)
+            };
+            for part in v.text.split('\n') {
+                let bounds = Rect::new(row.x, baseline, row.w, line);
+                if !bounds.intersect(&card).is_empty() {
+                    let label = cx.ui.p.ellipsize(&style, part, text_width);
+                    cx.ui.p.text_in(bounds, &style, &label, ink, align);
+                }
+                baseline += line * v.spacing;
+            }
+            if v.long_press && editors.feedback.long_press(cx, key, hit, clipped) {
+                event = Some(Event::LongClick(index))
+            } else if v.interactive && hit.clicked {
+                event = Some(Event::Click(index))
+            }
+        }
+        first += views.len();
+        y += total + metrics.gap;
+    }
+    if header > 0. {
+        cx.ui.pop_clip();
+    }
+    cx.ui.pop_clip();
+    if let Some(snapshot) = held {
+        cx.ui.resume_input(snapshot);
+    }
+    if let Some((bounds, opacity)) = overlay {
+        cx.ui.push_clip(area, 0.);
+        editors.feedback.draw(cx, bounds, opacity);
+        cx.ui.pop_clip();
+    }
+    event
+}
+
+#[test]
+fn android_short_label_preserves_digit_capacity_before_clamping_to_the_card() {
+    assert_eq!(em_width(2, 22., [0, 0, 10, 0], 165.), 54.);
+    assert_eq!(em_width(2, 22., [4, 0, 14, 0], 165.), 62.);
+    assert_eq!(em_width(0, 22., [8; 4], 165.), 0.);
+    assert_eq!(em_width(10, 42., [8; 4], 95.), 95.);
+}

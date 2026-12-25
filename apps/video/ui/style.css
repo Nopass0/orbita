@@ -1,0 +1,27 @@
+:root { padding: 13px; gap: 8px; background: var(--surface-base); }
+#media { height: 96px; object-fit: contain; background: #070b13; border-radius: 13px; transition-duration: 160ms; }
+button { height: 38px; font-size: 15px; font-weight: 500; text-overflow: shrink; color: var(--ink); background: var(--surface-base); border-radius: 12px; transition-duration: 155ms; }
+#heading { gap: 3px; }
+#folder { height: 28px; color: var(--accent-text); background: var(--accent-soft); border-radius: 9px; }
+#track { height: 28px; font-size: 16px; font-weight: 600; color: var(--ink); text-align: left; padding: 5px; flex-grow: 7; text-overflow: tail; }
+#format { height: 28px; font-size: 12px; color: var(--ink-muted); text-align: left; padding: 2px; flex-grow: 8; text-overflow: shrink; }
+#mute { height: 28px; icon: i-volume; color: var(--ink); background: var(--surface-raised); flex-grow: 3; font-size: 12px; }
+#quieter { height: 28px; font-size: 14px; color: var(--ink-muted); }
+#volume { height: 28px; color: var(--accent); background: var(--stroke-default); flex-grow: 5; border-radius: 7px; transition-duration: 95ms; }
+#louder { height: 28px; font-size: 14px; color: var(--ink-muted); }
+#timeline { gap: 8px; }
+#position { height: 18px; font-family: mono; color: var(--ink); font-size: 13px; flex-grow: 2; text-overflow: shrink; }
+#duration { height: 18px; font-family: mono; color: var(--ink-muted); font-size: 13px; flex-grow: 2; text-overflow: shrink; }
+#progress { height: 18px; color: var(--accent); background: var(--stroke-default); flex-grow: 18; border-radius: 6px; transition-duration: 65ms; }
+#transport { gap: 5px; }
+#speed { flex-grow: 4; background: var(--surface-raised); color: var(--accent-text); font-size: 14px; font-weight: 600; }
+#previous { flex-grow: 2; color: var(--ink); }
+#back { flex-grow: 2; font-size: 13px; font-family: mono; background: var(--surface-raised); }
+#step-back { flex-grow: 2; color: var(--ink-muted); }
+#toggle { flex-grow: 5; font-size: 16px; font-weight: 600; background: linear-gradient(118deg, var(--accent), var(--accent-hover)); color: var(--on-accent); border-radius: 19px; transition-duration: 170ms; }
+#step-next { flex-grow: 2; color: var(--ink-muted); }
+#forward { flex-grow: 2; font-size: 13px; font-family: mono; background: var(--surface-raised); }
+#next { flex-grow: 2; color: var(--ink); }
+#repeat { flex-grow: 4; icon: i-repeat; background: var(--accent-soft); color: var(--accent-text); font-size: 13px; padding: 5px; }
+#playback { width: 252px; }
+menu button { icon-color: var(--accent-text); }

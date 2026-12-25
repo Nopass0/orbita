@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Basket</string>
+    <string name="summary">В корзине %1$d\nСумма %2$d</string>
+    <string name="copied">Сумма скопирована</string>
+    <color name="summary_ink">#b6dbff</color>
+</resources>

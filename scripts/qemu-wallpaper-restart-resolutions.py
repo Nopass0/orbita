@@ -4,6 +4,7 @@ import argparse
 from hashlib import file_digest
 import os
 from pathlib import Path
+from orbita_disk import create as create_orbitafs
 import runpy
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ import time
 HERE = Path(__file__).resolve().parent
 PHOTO = runpy.run_path(str(HERE / "qemu-wallpaper.py"))
 Qmp = PHOTO["Qmp"]
-PRESETS = {"alpine": 7, "glacier-arc": 12}
+PRESETS = PHOTO["PRESETS"]
 FIRST = (1920, 1080)
 SECOND = (832, 624)
 
@@ -148,8 +149,7 @@ def main():
     shutil.copyfile(args.efi, image / "BOOTX64.EFI")
     (esp / "startup.nsh").write_text("fs0:\\EFI\\BOOT\\BOOTX64.EFI\n", encoding="ascii")
     disk = args.out / "installed.img"
-    with disk.open("xb") as stream:
-        stream.truncate(16 * 1024 * 1024)
+    create_orbitafs(disk, 16)
     boot(args, disk, esp, "commit", FIRST, True)
     key = args.preset.encode("ascii")
     record = (b"OWP\x01" + bytes([len(key)]) + key).ljust(32, b"\0")

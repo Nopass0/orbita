@@ -1,0 +1,374 @@
+#ifndef ORBITA_CXX_LIMITS
+#define ORBITA_CXX_LIMITS
+
+#include <climits>
+#include <cfloat>
+
+namespace std {
+
+enum float_round_style {
+    round_indeterminate = -1,
+    round_toward_zero = 0,
+    round_to_nearest = 1,
+    round_toward_infinity = 2,
+    round_toward_neg_infinity = 3
+};
+
+enum float_denorm_style {
+    denorm_indeterminate = -1,
+    denorm_absent = 0,
+    denorm_present = 1
+};
+
+template <class Type>
+class numeric_limits {
+public:
+    static constexpr bool is_specialized = false;
+    static constexpr int digits = 0;
+    static constexpr int digits10 = 0;
+    static constexpr int max_digits10 = 0;
+    static constexpr bool is_signed = false;
+    static constexpr bool is_integer = false;
+    static constexpr bool is_exact = false;
+    static constexpr int radix = 0;
+    static constexpr int min_exponent = 0;
+    static constexpr int min_exponent10 = 0;
+    static constexpr int max_exponent = 0;
+    static constexpr int max_exponent10 = 0;
+    static constexpr bool has_infinity = false;
+    static constexpr bool has_quiet_NaN = false;
+    static constexpr bool has_signaling_NaN = false;
+    static constexpr float_denorm_style has_denorm = denorm_absent;
+    static constexpr bool has_denorm_loss = false;
+    static constexpr bool is_iec559 = false;
+    static constexpr bool is_bounded = false;
+    static constexpr bool is_modulo = false;
+    static constexpr bool traps = false;
+    static constexpr bool tinyness_before = false;
+    static constexpr float_round_style round_style = round_toward_zero;
+
+    static constexpr Type min() noexcept { return Type(); }
+    static constexpr Type max() noexcept { return Type(); }
+    static constexpr Type lowest() noexcept { return Type(); }
+    static constexpr Type epsilon() noexcept { return Type(); }
+    static constexpr Type round_error() noexcept { return Type(); }
+    static constexpr Type infinity() noexcept { return Type(); }
+    static constexpr Type quiet_NaN() noexcept { return Type(); }
+    static constexpr Type signaling_NaN() noexcept { return Type(); }
+    static constexpr Type denorm_min() noexcept { return Type(); }
+};
+
+#define ORBITA_CXX_LIMITS_WCHAR_MIN __WCHAR_MIN__
+#define ORBITA_CXX_LIMITS_WCHAR_MAX __WCHAR_MAX__
+
+#define ORBITA_CXX_LIMITS_INTEGER(Type, IsSignedValue, DigitsValue, MinValue, MaxValue, IsModuloValue) \
+    static constexpr bool is_specialized = true; \
+    static constexpr int digits = (DigitsValue); \
+    static constexpr int digits10 = ((DigitsValue) * 30103) / 100000; \
+    static constexpr int max_digits10 = 0; \
+    static constexpr bool is_signed = IsSignedValue; \
+    static constexpr bool is_integer = true; \
+    static constexpr bool is_exact = true; \
+    static constexpr int radix = 2; \
+    static constexpr int min_exponent = 0; \
+    static constexpr int min_exponent10 = 0; \
+    static constexpr int max_exponent = 0; \
+    static constexpr int max_exponent10 = 0; \
+    static constexpr bool has_infinity = false; \
+    static constexpr bool has_quiet_NaN = false; \
+    static constexpr bool has_signaling_NaN = false; \
+    static constexpr float_denorm_style has_denorm = denorm_absent; \
+    static constexpr bool has_denorm_loss = false; \
+    static constexpr bool is_iec559 = false; \
+    static constexpr bool is_bounded = true; \
+    static constexpr bool is_modulo = IsModuloValue; \
+    static constexpr bool traps = false; \
+    static constexpr bool tinyness_before = false; \
+    static constexpr float_round_style round_style = round_toward_zero; \
+    static constexpr Type min() noexcept { return static_cast<Type>((MinValue)); } \
+    static constexpr Type max() noexcept { return static_cast<Type>((MaxValue)); } \
+    static constexpr Type lowest() noexcept { return static_cast<Type>((MinValue)); } \
+    static constexpr Type epsilon() noexcept { return static_cast<Type>(0); } \
+    static constexpr Type round_error() noexcept { return static_cast<Type>(0); } \
+    static constexpr Type infinity() noexcept { return static_cast<Type>(0); } \
+    static constexpr Type quiet_NaN() noexcept { return static_cast<Type>(0); } \
+    static constexpr Type signaling_NaN() noexcept { return static_cast<Type>(0); } \
+    static constexpr Type denorm_min() noexcept { return static_cast<Type>(0); }
+
+template <>
+class numeric_limits<bool> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(bool, false, 1, false, true, false)
+};
+
+template <>
+class numeric_limits<char> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        char, (CHAR_MIN < 0), CHAR_BIT - ((CHAR_MIN < 0) ? 1 : 0),
+        CHAR_MIN, CHAR_MAX, !(CHAR_MIN < 0))
+};
+
+template <>
+class numeric_limits<signed char> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        signed char, true, CHAR_BIT - 1, SCHAR_MIN, SCHAR_MAX, false)
+};
+
+template <>
+class numeric_limits<unsigned char> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        unsigned char, false, CHAR_BIT, 0, UCHAR_MAX, true)
+};
+
+#if defined(__WCHAR_MIN__) && defined(__WCHAR_MAX__)
+template <>
+class numeric_limits<wchar_t> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        wchar_t, (__WCHAR_MIN__ < 0),
+        static_cast<int>(sizeof(wchar_t)) * CHAR_BIT - ((__WCHAR_MIN__ < 0) ? 1 : 0),
+        __WCHAR_MIN__, __WCHAR_MAX__, !(__WCHAR_MIN__ < 0))
+};
+#else
+template <>
+class numeric_limits<wchar_t> {
+public:
+    static constexpr bool is_signed_value = static_cast<wchar_t>(-1) < static_cast<wchar_t>(0);
+    static constexpr int width = static_cast<int>(sizeof(wchar_t)) * CHAR_BIT;
+    static constexpr wchar_t max_value() noexcept {
+        const unsigned long long mask = ~0ULL >>
+            (64 - width + (is_signed_value ? 1 : 0));
+        return static_cast<wchar_t>(mask);
+    }
+    static constexpr wchar_t min_value() noexcept {
+        return is_signed_value
+            ? static_cast<wchar_t>(-static_cast<long long>(max_value()) - 1)
+            : static_cast<wchar_t>(0);
+    }
+    ORBITA_CXX_LIMITS_INTEGER(
+        wchar_t, is_signed_value, width - (is_signed_value ? 1 : 0),
+        min_value(), max_value(), !is_signed_value)
+};
+#endif
+
+template <>
+class numeric_limits<char16_t> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        char16_t, false, static_cast<int>(sizeof(char16_t)) * CHAR_BIT, 0,
+        static_cast<char16_t>(~static_cast<char16_t>(0)), true)
+};
+
+template <>
+class numeric_limits<char32_t> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        char32_t, false, static_cast<int>(sizeof(char32_t)) * CHAR_BIT, 0,
+        static_cast<char32_t>(~static_cast<char32_t>(0)), true)
+};
+
+template <>
+class numeric_limits<short> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(short, true, static_cast<int>(sizeof(short)) * CHAR_BIT - 1, SHRT_MIN, SHRT_MAX, false)
+};
+
+template <>
+class numeric_limits<unsigned short> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        unsigned short, false, static_cast<int>(sizeof(unsigned short)) * CHAR_BIT,
+        0, USHRT_MAX, true)
+};
+
+template <>
+class numeric_limits<int> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        int, true, static_cast<int>(sizeof(int)) * CHAR_BIT - 1, INT_MIN, INT_MAX, false)
+};
+
+template <>
+class numeric_limits<unsigned int> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        unsigned int, false, static_cast<int>(sizeof(unsigned int)) * CHAR_BIT,
+        0, UINT_MAX, true)
+};
+
+template <>
+class numeric_limits<long> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        long, true, static_cast<int>(sizeof(long)) * CHAR_BIT - 1, LONG_MIN, LONG_MAX, false)
+};
+
+template <>
+class numeric_limits<unsigned long> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        unsigned long, false, static_cast<int>(sizeof(unsigned long)) * CHAR_BIT,
+        0, ULONG_MAX, true)
+};
+
+template <>
+class numeric_limits<long long> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        long long, true, static_cast<int>(sizeof(long long)) * CHAR_BIT - 1,
+        LLONG_MIN, LLONG_MAX, false)
+};
+
+template <>
+class numeric_limits<unsigned long long> {
+public:
+    ORBITA_CXX_LIMITS_INTEGER(
+        unsigned long long, false, static_cast<int>(sizeof(unsigned long long)) * CHAR_BIT,
+        0, ULLONG_MAX, true)
+};
+
+#undef ORBITA_CXX_LIMITS_INTEGER
+
+#if defined(FLT_DECIMAL_DIG)
+#define ORBITA_CXX_LIMITS_FLT_MAX_DIGITS10 FLT_DECIMAL_DIG
+#else
+#define ORBITA_CXX_LIMITS_FLT_MAX_DIGITS10 (FLT_DIG + 1)
+#endif
+#if defined(DBL_DECIMAL_DIG)
+#define ORBITA_CXX_LIMITS_DBL_MAX_DIGITS10 DBL_DECIMAL_DIG
+#else
+#define ORBITA_CXX_LIMITS_DBL_MAX_DIGITS10 (DBL_DIG + 1)
+#endif
+#if defined(LDBL_DECIMAL_DIG)
+#define ORBITA_CXX_LIMITS_LDBL_MAX_DIGITS10 LDBL_DECIMAL_DIG
+#else
+#define ORBITA_CXX_LIMITS_LDBL_MAX_DIGITS10 (LDBL_DIG + 1)
+#endif
+
+#if defined(FLT_TRUE_MIN)
+#define ORBITA_CXX_LIMITS_FLT_TRUE_MIN FLT_TRUE_MIN
+#else
+#define ORBITA_CXX_LIMITS_FLT_TRUE_MIN FLT_MIN
+#endif
+#if defined(DBL_TRUE_MIN)
+#define ORBITA_CXX_LIMITS_DBL_TRUE_MIN DBL_TRUE_MIN
+#else
+#define ORBITA_CXX_LIMITS_DBL_TRUE_MIN DBL_MIN
+#endif
+#if defined(LDBL_TRUE_MIN)
+#define ORBITA_CXX_LIMITS_LDBL_TRUE_MIN LDBL_TRUE_MIN
+#else
+#define ORBITA_CXX_LIMITS_LDBL_TRUE_MIN LDBL_MIN
+#endif
+
+#if defined(FLT_HAS_SUBNORM) && FLT_HAS_SUBNORM == 1
+#define ORBITA_CXX_LIMITS_FLT_DENORM denorm_present
+#elif defined(FLT_HAS_SUBNORM) && FLT_HAS_SUBNORM == 0
+#define ORBITA_CXX_LIMITS_FLT_DENORM denorm_absent
+#else
+#define ORBITA_CXX_LIMITS_FLT_DENORM denorm_indeterminate
+#endif
+#if defined(DBL_HAS_SUBNORM) && DBL_HAS_SUBNORM == 1
+#define ORBITA_CXX_LIMITS_DBL_DENORM denorm_present
+#elif defined(DBL_HAS_SUBNORM) && DBL_HAS_SUBNORM == 0
+#define ORBITA_CXX_LIMITS_DBL_DENORM denorm_absent
+#else
+#define ORBITA_CXX_LIMITS_DBL_DENORM denorm_indeterminate
+#endif
+#if defined(LDBL_HAS_SUBNORM) && LDBL_HAS_SUBNORM == 1
+#define ORBITA_CXX_LIMITS_LDBL_DENORM denorm_present
+#elif defined(LDBL_HAS_SUBNORM) && LDBL_HAS_SUBNORM == 0
+#define ORBITA_CXX_LIMITS_LDBL_DENORM denorm_absent
+#else
+#define ORBITA_CXX_LIMITS_LDBL_DENORM denorm_indeterminate
+#endif
+
+#define ORBITA_CXX_LIMITS_FLOATING(Type, DigitsValue, Digits10Value, MaxDigits10Value, \
+    MinExponentValue, MinExponent10Value, MaxExponentValue, MaxExponent10Value, \
+    MinValue, MaxValue, EpsilonValue, DenormMinValue, DenormStyleValue, \
+    InfinityValue, QuietNaNValue, SignalingNaNValue) \
+    static constexpr bool is_specialized = true; \
+    static constexpr int digits = DigitsValue; \
+    static constexpr int digits10 = Digits10Value; \
+    static constexpr int max_digits10 = MaxDigits10Value; \
+    static constexpr bool is_signed = true; \
+    static constexpr bool is_integer = false; \
+    static constexpr bool is_exact = false; \
+    static constexpr int radix = FLT_RADIX; \
+    static constexpr int min_exponent = MinExponentValue; \
+    static constexpr int min_exponent10 = MinExponent10Value; \
+    static constexpr int max_exponent = MaxExponentValue; \
+    static constexpr int max_exponent10 = MaxExponent10Value; \
+    static constexpr bool has_infinity = true; \
+    static constexpr bool has_quiet_NaN = true; \
+    static constexpr bool has_signaling_NaN = true; \
+    static constexpr float_denorm_style has_denorm = DenormStyleValue; \
+    static constexpr bool has_denorm_loss = false; \
+    static constexpr bool is_iec559 = true; \
+    static constexpr bool is_bounded = true; \
+    static constexpr bool is_modulo = false; \
+    static constexpr bool traps = false; \
+    static constexpr bool tinyness_before = false; \
+    static constexpr float_round_style round_style = round_to_nearest; \
+    static constexpr Type min() noexcept { return MinValue; } \
+    static constexpr Type max() noexcept { return MaxValue; } \
+    static constexpr Type lowest() noexcept { return -(MaxValue); } \
+    static constexpr Type epsilon() noexcept { return EpsilonValue; } \
+    static constexpr Type round_error() noexcept { return static_cast<Type>(0.5L); } \
+    static constexpr Type infinity() noexcept { return InfinityValue; } \
+    static constexpr Type quiet_NaN() noexcept { return QuietNaNValue; } \
+    static constexpr Type signaling_NaN() noexcept { return SignalingNaNValue; } \
+    static constexpr Type denorm_min() noexcept { return DenormMinValue; }
+
+template <>
+class numeric_limits<float> {
+public:
+    ORBITA_CXX_LIMITS_FLOATING(
+        float, FLT_MANT_DIG, FLT_DIG, ORBITA_CXX_LIMITS_FLT_MAX_DIGITS10,
+        FLT_MIN_EXP, FLT_MIN_10_EXP, FLT_MAX_EXP, FLT_MAX_10_EXP,
+        FLT_MIN, FLT_MAX, FLT_EPSILON, ORBITA_CXX_LIMITS_FLT_TRUE_MIN,
+        ORBITA_CXX_LIMITS_FLT_DENORM, __builtin_huge_valf(), __builtin_nanf(""),
+        __builtin_nansf(""))
+};
+
+template <>
+class numeric_limits<double> {
+public:
+    ORBITA_CXX_LIMITS_FLOATING(
+        double, DBL_MANT_DIG, DBL_DIG, ORBITA_CXX_LIMITS_DBL_MAX_DIGITS10,
+        DBL_MIN_EXP, DBL_MIN_10_EXP, DBL_MAX_EXP, DBL_MAX_10_EXP,
+        DBL_MIN, DBL_MAX, DBL_EPSILON, ORBITA_CXX_LIMITS_DBL_TRUE_MIN,
+        ORBITA_CXX_LIMITS_DBL_DENORM, __builtin_huge_val(), __builtin_nan(""),
+        __builtin_nans(""))
+};
+
+template <>
+class numeric_limits<long double> {
+public:
+    ORBITA_CXX_LIMITS_FLOATING(
+        long double, LDBL_MANT_DIG, LDBL_DIG, ORBITA_CXX_LIMITS_LDBL_MAX_DIGITS10,
+        LDBL_MIN_EXP, LDBL_MIN_10_EXP, LDBL_MAX_EXP, LDBL_MAX_10_EXP,
+        LDBL_MIN, LDBL_MAX, LDBL_EPSILON, ORBITA_CXX_LIMITS_LDBL_TRUE_MIN,
+        ORBITA_CXX_LIMITS_LDBL_DENORM, __builtin_huge_vall(), __builtin_nanl(""),
+        __builtin_nansl(""))
+};
+
+#undef ORBITA_CXX_LIMITS_FLOATING
+#undef ORBITA_CXX_LIMITS_FLT_MAX_DIGITS10
+#undef ORBITA_CXX_LIMITS_DBL_MAX_DIGITS10
+#undef ORBITA_CXX_LIMITS_LDBL_MAX_DIGITS10
+#undef ORBITA_CXX_LIMITS_FLT_TRUE_MIN
+#undef ORBITA_CXX_LIMITS_DBL_TRUE_MIN
+#undef ORBITA_CXX_LIMITS_LDBL_TRUE_MIN
+#undef ORBITA_CXX_LIMITS_FLT_DENORM
+#undef ORBITA_CXX_LIMITS_DBL_DENORM
+#undef ORBITA_CXX_LIMITS_LDBL_DENORM
+#undef ORBITA_CXX_LIMITS_WCHAR_MIN
+#undef ORBITA_CXX_LIMITS_WCHAR_MAX
+
+} // namespace std
+
+#endif

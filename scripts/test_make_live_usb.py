@@ -1,6 +1,10 @@
 import importlib.util
-import io
+import mmap
 import struct
+import hashlib
+import runpy
+import tempfile
+import zipfile
 import unittest
 import zlib
 from pathlib import Path
@@ -24,6 +28,175 @@ def sample_efi():
 
 
 class LiveImageTests(unittest.TestCase):
+    def image(self, source, profile_mib=live.DEFAULT_PROFILE_MIB):
+        # Read through a file mapping. Do not allocate a second 300+ MiB
+        # Python buffer for a mostly empty image.
+        f = self.enterContext(tempfile.TemporaryFile())
+        live.write_image(f, source, profile_mib)
+        f.flush()
+        return self.enterContext(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ))
+
+    def test_strict_ram_only_image_has_no_profile_and_rejects_wrong_loader(self):
+        source = sample_efi()
+        source[300:300 + len(live.LIVE_MARKER)] = bytes(len(live.LIVE_MARKER))
+        source[300:300 + len(live.RAM_ONLY_MARKER)] = live.RAM_ONLY_MARKER
+        with self.assertRaises(ValueError):
+            live.verify_loader(source)
+        with self.assertRaises(ValueError):
+            live.verify_loader(sample_efi(), ram_only=True)
+        ambiguous = source.copy()
+        ambiguous[600:600+len(live.LIVE_MARKER)] = live.LIVE_MARKER
+        for ram_only in (False, True):
+            with self.assertRaises(ValueError):
+                live.verify_loader(ambiguous, ram_only=ram_only)
+        with self.assertRaises(ValueError):
+            live.Layout(4, ram_only=True)
+        volume = live.Layout(0, ram_only=True)
+        with tempfile.TemporaryFile() as f:
+            live.write_image(f, source, 0, ram_only=True)
+            self.assertEqual(f.tell() <= volume.disk_sectors * 512, True)
+            f.seek(0, 2)
+            self.assertEqual(f.tell(), volume.disk_sectors * 512)
+            f.seek((live.ESP_START + volume.data) * 512)
+            root = f.read(512)
+            self.assertEqual(root[32:43], b"EFI        ")
+            self.assertEqual(root[64:75], b"README  TXT")
+            self.assertEqual(root[96:128], bytes(32))
+            self.assertNotIn(b"ORBITA  DAT", root)
+            f.seek((live.ESP_START + volume.data + 3) * 512)
+            self.assertEqual(f.read(len(live.RAM_ONLY_README)), live.RAM_ONLY_README)
+            f.seek((live.ESP_START + volume.data + 4) * 512)
+            self.assertEqual(f.read(len(source)), source)
+            f.seek((live.ESP_START + live.RESERVED) * 512)
+            fat = f.read(volume.fat_sectors * 512)
+            last_loader = 5 + (len(source) + 511) // 512
+            self.assertEqual(struct.unpack_from("<I", fat, last_loader*4)[0], live.EOC)
+            self.assertEqual(struct.unpack_from("<I", fat, (last_loader+1)*4)[0], 0)
+
+    def test_profile_sizes_keep_fat_coverage_and_old_geometry(self):
+        for mib in (4, 31, 127, 128, 129, 255, 256, 512, 1024):
+            v = live.Layout(mib)
+            self.assertEqual(v.profile_bytes, mib * 1024 * 1024)
+            self.assertGreaterEqual(v.clusters, 65525)
+            self.assertGreaterEqual(v.fat_sectors * 128, v.clusters + 2)
+            self.assertGreaterEqual((v.clusters - 4) * v.cluster_bytes, v.profile_bytes + live.MAX_LOADER)
+            self.assertEqual(v.profile_bytes % v.cluster_bytes, 0)
+            # Filesystem checks for a 1 GiB profile read as many profile
+            # FAT entries as for an existing 128 MiB installation.
+            self.assertLessEqual(v.profile_bytes // v.cluster_bytes, 262144)
+        self.assertEqual(live.Layout(128).spc, 1)
+        self.assertEqual(live.Layout(128).esp_sectors, 393216)
+        for size in (0, 3, 4.5, 1025):
+            with self.assertRaises(ValueError):
+                live.Layout(size)
+
+    def test_legacy_128_mib_layout(self):
+        source = sample_efi()
+        b = self.image(source, 128)
+        volume = live.Layout(128)
+        first = (live.ESP_START + volume.data) * 512
+        self.assertEqual(b[first + 2*512 + 64:first + 2*512 + 75], b"BOOTX64 EFI")
+        self.assertEqual(b[first + 4*512:first + 4*512 + len(source)], source)
+        self.assertEqual(struct.unpack_from("<I", b, first + 96 + 28)[0], 128 * 1024 * 1024)
+
+    def test_large_profile_fixture_checks_content_crc_and_exact_write_boundaries(self):
+        fixture = runpy.run_path(str(Path(__file__).with_name("live-profile-fixture.py")))
+        qemu = runpy.run_path(str(Path(__file__).with_name("qemu-live-compiler.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original, stick = root / "reference.img", root / "stick.img"
+            for path in (original, stick):
+                with path.open("xb") as out:
+                    live.write_image(out, sample_efi(), 4)
+            first, length, marker = fixture["profile_extent"](stick)
+            body = b"ORBTREE1" + struct.pack("<II", 0, 0xffffffff)
+            head = struct.pack("<8sQII16s", b"ORBSNAP1", 1, len(body), zlib.crc32(body), marker)
+            with stick.open("r+b") as image:
+                image.seek(first + 512)
+                image.write((head + struct.pack("<I", zlib.crc32(head))).ljust(512, bytes(1)))
+                image.write(body)
+            with self.assertRaises(ValueError):
+                fixture["seed_test_files"](root, 2)
+            self.assertEqual(fixture["seed_test_files"](root, 1), 2)
+            self.assertEqual(fixture["check_test_files"](stick, 1, 2), 2)
+            qemu["verify_profile_bounds"](original, stick)
+            with stick.open("r+b") as image:
+                image.seek(first + length // 2 + 1024)
+                previous = image.read(1)
+                image.seek(-1, 1)
+                image.write(bytes([previous[0] ^ 1]))
+                image.seek(first + length - 1)
+                image.write(b"X")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                fixture["check_test_files"](stick, 1, 2)
+            with self.assertRaisesRegex(AssertionError, "modified bytes outside profile"):
+                qemu["verify_profile_bounds"](original, stick)
+
+    def test_guest_write_report_matches_qmp_and_sector_padding(self):
+        qemu = runpy.run_path(str(Path(__file__).with_name("qemu-live-compiler.py")))
+        verify = qemu["verify_written"]
+        line = "usb: saved generation=2 clean used=33281 capacity=200000 reused=32768 save_ms=7.5"
+        self.assertEqual(verify(line, 1536), (line, 32768))
+        for report, actual in [(line, 1024), (line, 2048), (line.replace("32768", "512"), 33792),
+                               (line.replace("saved", "saving"), 1536)]:
+            with self.assertRaises(AssertionError):
+                verify(report, actual)
+        self.assertFalse(qemu["started"]("BdsDxe: loading Boot0001"))
+        self.assertTrue(qemu["started"]("Orbita OS: UEFI entry reached"))
+        with self.assertRaisesRegex(RuntimeError, "firmware did not enter"):
+            qemu["started"]("BdsDxe: failed to load Boot0001\nUEFI Interactive Shell")
+
+    def test_exercise_reports_firmware_failure_before_querying_devices(self):
+        qemu = runpy.run_path(str(Path(__file__).with_name("qemu-live-compiler.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            serial = root / "serial.log"
+            serial.write_text("BdsDxe: failed to load Boot0001\nUEFI Interactive Shell", encoding="ascii")
+            with self.assertRaisesRegex(RuntimeError, "firmware did not enter"):
+                qemu["exercise"](None, serial, root, phase=7, large_mib=108)
+
+    def test_qmp_counts_every_guard_device_and_excludes_live_usb(self):
+        qemu = runpy.run_path(str(Path(__file__).with_name("qemu-live-compiler.py")))
+        fields = ("rd_bytes", "wr_bytes", "rd_operations", "wr_operations", "flush_operations")
+        devices = ["sata", "nv", "vblk", "live"]
+        class Qmp:
+            def call(self, command):
+                assert command == "query-blockstats"
+                return [{"device": name, "stats": dict(zip(fields, range(i, i + 5)))}
+                        for i, name in enumerate(devices)]
+        self.assertEqual(qemu["internal_stats"](Qmp()),
+                         {name: tuple(range(i, i + 5)) for i, name in enumerate(devices[:3])})
+        self.assertEqual(qemu["live_writes"](Qmp()), 4)
+        devices.remove("vblk")
+        with self.assertRaisesRegex(RuntimeError, "expected all guard disks"):
+            qemu["internal_stats"](Qmp())
+
+    def test_archive_contains_only_current_live_files(self):
+        build = runpy.run_path(str(Path(__file__).with_name("build-live.py")))
+        with tempfile.TemporaryDirectory(dir=build["ROOT"]) as work:
+            folder = Path(work) / "Live"
+            folder.mkdir()
+            (folder / "unrelated").write_bytes(b"user")
+            source = Path(work) / "sample.efi"
+            source.write_bytes(sample_efi())
+            build["publish"](source, folder)
+            with zipfile.ZipFile(Path(work) / "Orbita-Live-USB.zip") as bundle:
+                self.assertEqual(set(bundle.namelist()), {"BOOTX64.EFI", "BOOTX64.sha256",
+                    "Orbita-USB.ps1", "live-usb.md", "SHA256SUMS", "Orbita-Live-x86_64.img"})
+                self.assertEqual(bundle.read("BOOTX64.EFI"), source.read_bytes())
+                self.assertEqual(bundle.read("BOOTX64.sha256").decode(), hashlib.sha256(sample_efi()).hexdigest())
+                with bundle.open("Orbita-Live-x86_64.img") as image:
+                    self.assertEqual(hashlib.file_digest(image, "sha256").hexdigest(),
+                                     bundle.read("SHA256SUMS").decode().split()[0])
+            self.assertEqual((folder / "unrelated").read_bytes(), b"user")
+
+    def test_large_embedded_packages_still_fit_the_esp(self):
+        source = sample_efi() + bytes(17 * 1024 * 1024)
+        live.verify_loader(source)
+        self.assertLess(live.MAX_LOADER + 4 * live.S, live.CLUSTERS * live.S)
+        with self.assertRaises(ValueError):
+            live.verify_loader(source + bytes(live.MAX_LOADER - len(source) + 1))
+
     def test_standard_kernel_is_rejected(self):
         d = sample_efi()
         d[300] = 0
@@ -31,9 +204,7 @@ class LiveImageTests(unittest.TestCase):
             live.verify_loader(d)
 
     def test_gpt_crc_and_mirror(self):
-        f = io.BytesIO()
-        live.write_image(f, sample_efi())
-        b = f.getbuffer()
+        b = self.image(sample_efi())
         self.assertEqual(b[510:512], b"\x55\xaa")
         self.assertEqual(b[450], 0xEE)
         for lba, copy in ((1, 2), (live.DISK_SECTORS - 1, live.DISK_SECTORS - 33)):
@@ -48,16 +219,26 @@ class LiveImageTests(unittest.TestCase):
 
     def test_contiguous_fat_loader_matches_source(self):
         source = sample_efi()
-        f = io.BytesIO()
-        live.write_image(f, source)
-        b = f.getbuffer()
+        b = self.image(source)
         f1 = (live.ESP_START + live.RESERVED) * 512
         fs = live.FAT_SECTORS * 512
         self.assertEqual(b[f1:f1+fs], b[f1+fs:f1+2*fs])
         base = (live.ESP_START + live.DATA) * 512
-        self.assertEqual(b[base+2*512+64:base+2*512+75], b"BOOTX64 EFI")
-        self.assertEqual(list(struct.unpack_from("<III", b, f1+6*4)), [7, 8, live.EOC])
-        self.assertEqual(b[base+4*512:base+4*512+len(source)], source)
+        cluster = live.DEFAULT.cluster_bytes
+        self.assertEqual(b[live.ESP_START * 512 + 13], live.DEFAULT.spc)
+        self.assertEqual(b[base+2*cluster+64:base+2*cluster+75], b"BOOTX64 EFI")
+        self.assertEqual(list(struct.unpack_from("<II", b, f1+6*4)), [7, live.EOC])
+        self.assertEqual(b[base+4*cluster:base+4*cluster+len(source)], source)
+        entry = b[base+96:base+128]
+        self.assertEqual(entry[:11], b"ORBITA  DAT")
+        first = (struct.unpack_from("<H", entry, 20)[0] << 16) | struct.unpack_from("<H", entry, 26)[0]
+        offset = base + (first-2)*cluster
+        size = struct.unpack_from("<I",entry,28)[0]
+        self.assertEqual(size, live.PROFILE_BYTES)
+        self.assertEqual(b[offset:offset+16], b"ORBITA-PERSIST-1")
+        self.assertEqual(struct.unpack_from("<II",b,offset+32), (size, size ^ 0xffffffff))
+        self.assertEqual(struct.unpack_from("<I",b,f1+(first+size//cluster-1)*4)[0],live.EOC)
+        self.assertLessEqual(offset+size,(live.ESP_START+live.ESP_SECTORS)*512)
 
 
 if __name__ == "__main__":

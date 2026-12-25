@@ -1,0 +1,11 @@
+[package]
+name = "orbita-zip"
+description = "Bounded read-only ZIP32 archives for Orbita APK and JAR readers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+crc32fast = { version = "1.5", default-features = false }
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
