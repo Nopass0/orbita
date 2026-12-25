@@ -58,6 +58,7 @@ def verify(log):
         "upstream std: allocation, growth, release and exhaustion passed",
         "autorun3 std-exit exit=37 ring3",
         "libraries: Clap argument validation and Chrono UTC passed",
+        "libraries: Rayon two worker matrix partitions passed",
         "libraries: Rayon workers and Itertools windows passed",
         "libraries: Tokio workers, timer, channel, filesystem and Serde passed",
         "autorun3 std-libraries exit=0 ring3",
