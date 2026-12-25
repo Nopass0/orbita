@@ -237,6 +237,10 @@ if argv[2] == "1":
         assert log.count(f"autorun3 {package} exit=0 ring3") == 1, package
     assert guest.count("[app] fork-probe: timer child=") == 1
     assert guest.count("autorun3 fork-probe exit=0 ring3") == 1
+    gate = "[app] fork-probe: waitpid gate released after EINTR, exit=43"
+    signal_done = "[app] fork-probe: async SIGALRM EINTR/SA_RESTART waitpid kill cpu-loop ok"
+    assert guest.count(gate) == 1 and guest.count(signal_done) == 1
+    assert guest.index(gate) < guest.index(signal_done) < guest.index("autorun3 fork-probe exit=0 ring3")
     assert guest.count("exec-probe: FD_CLOEXEC shared offset pipe locks ok") == 1
     assert guest.count("autorun3 exec-probe exit=0 ring3") == 1
     assert guest.count("[app] fork-probe: COW three generations ok") == 1
