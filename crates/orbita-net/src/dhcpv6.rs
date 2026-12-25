@@ -4,7 +4,7 @@
 //! server datagrams to [`Dhcp6Client::on_packet`] and transmits actions.
 
 use core::net::Ipv6Addr;
-use orbita_std::Vec;
+use alloc::vec::Vec;
 
 /// Client UDP port.
 pub const CLIENT_PORT: u16 = 546;
@@ -644,7 +644,7 @@ impl Dhcp6Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbita_std::vec;
+    use alloc::vec;
 
     fn server_reply(
         client: &Dhcp6Client,

@@ -23,20 +23,17 @@ done
 [[ -x "$qemu" ]] || { echo "QEMU is not executable: $qemu" >&2; exit 2; }
 
 case "$app" in
-  calculator|about|monitor|files|settings|images) ;;
+  calculator|about|monitor|files|settings|images|parallel|persistence|smp|measure|load|media-ui|workspaces|browser) ;;
   *) echo "Unsupported native app: $app" >&2; exit 2 ;;
 esac
 
-rm -rf "$out"
+mkdir -p -- "$(dirname "$out")"
+mkdir -- "$out"
 mkdir -p "$out/esp/EFI/BOOT"
 cp "$efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$out/esp/startup.nsh"
 cp "$vars" "$out/vars.fd"
-python3 - "$out/disk.img" <<'PY'
-import sys
-with open(sys.argv[1], "wb") as image:
-    image.truncate(32 * 1024 * 1024)
-PY
+python3 -B "$(dirname "$0")/orbita_disk.py" "$out/disk.img" 32
 
 accel=()
 if [[ -n "${ORBITA_QEMU_ACCEL:-}" ]]; then
@@ -61,7 +58,20 @@ common=(
   -display none -serial "file:$out/serial.log" -no-reboot
 )
 
-if [[ "$app" == calculator ]]; then
+if [[ "$app" == parallel || "$app" == persistence || "$app" == smp || "$app" == measure || "$app" == load ]]; then
+  flags=()
+  if [[ "$app" == persistence ]]; then flags+=(--persistence); fi
+  if [[ "$app" == smp ]]; then flags+=(--smp); fi
+  if [[ "$app" == measure ]]; then flags+=(--measure); fi
+  if [[ "$app" == load ]]; then flags+=(--load); fi
+  timeout 300 python3 "$repo/scripts/qemu-parallel-ui.py" \
+    "${flags[@]}" --serial "$out/serial.log" --output "$out" --qemu "$qemu" "${common[@]}"
+elif [[ "$app" == media-ui || "$app" == workspaces || "$app" == browser ]]; then
+  flags=()
+  if [[ "$app" == media-ui ]]; then flags+=(--audio); fi
+  timeout 300 python3 "$repo/scripts/qemu-$app.py" \
+    "${flags[@]}" --serial "$out/serial.log" --output "$out" --qemu "$qemu" "${common[@]}"
+elif [[ "$app" == calculator ]]; then
   timeout 300 python3 "$repo/scripts/qemu-native-calculator.py" \
     --serial "$out/serial.log" --output "$out" --timeout 180 --qemu "$qemu" "${common[@]}"
 else

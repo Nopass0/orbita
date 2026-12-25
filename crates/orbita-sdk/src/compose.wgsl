@@ -19,10 +19,24 @@ fn compose(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= region.extent) { return; }
     let point = region.origin + id.xy;
     let i = point.y * region.surface.x + point.x;
-    let top = unpack(foreground[i]);
-    let base = unpack(background[i]);
-    let inv = 255u - top.a;
-    let rgb = (top.rgb * top.a + base.rgb * inv) / 255u;
-    let alpha = top.a + base.a * inv / 255u;
+    let src = foreground[i];
+    let top = unpack(src);
+    if top.a == 255u {
+        result[i] = src;
+        return;
+    }
+    let dst = background[i];
+    let base = unpack(dst);
+    if top.a == 0u {
+        result[i] = select(dst, 0u, base.a == 0u);
+        return;
+    }
+    // Straight RGBA inputs: weight the destination by its own opacity.
+    // Keep the denominator in units of 1 / 65025 until the final rounding.
+    let a = top.a * 255u;
+    let b = base.a * (255u - top.a);
+    let total = a + b;
+    let rgb = (top.rgb * a + base.rgb * b + vec3<u32>(total / 2u)) / total;
+    let alpha = (total + 127u) / 255u;
     result[i] = rgb.r | (rgb.g << 8u) | (rgb.b << 16u) | (alpha << 24u);
 }

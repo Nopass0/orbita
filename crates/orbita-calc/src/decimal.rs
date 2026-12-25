@@ -15,6 +15,8 @@ pub struct Decimal {
 }
 
 /// Evaluates an expression with a point or comma, arithmetic and parentheses.
+/// Also accepts `sqrt(x)`, `sqr(x)` and `inv(x)`. The square root uses
+/// base-ten digit extraction and rounds to the same limits as division.
 /// Addition, subtraction and multiplication are exact or return an error.
 /// Division rounds ties away from zero, to at most 24 fractional digits and
 /// 36 significant coefficient digits. No allocation or binary float is used.
@@ -37,6 +39,35 @@ impl Decimal {
             return Err(CalcError::Overflow);
         }
         Ok(Self { coeff, scale })
+    }
+
+    // At most 37 digits after making the scale even. The integer root fits
+    // below 2^62. For each fractional digit r < 2 * root + 1, with root <
+    // 10^35 before a step, so 100 * r and every trial fit in u128.
+    fn sqrt(self) -> Result<Self, CalcError> {
+        if self.coeff < 0 {
+            return Err(CalcError::Domain);
+        }
+        let n = self.coeff as u128 * if self.scale % 2 == 0 { 1 } else { 10 };
+        let mut scale = self.scale.div_ceil(2);
+        let (mut root, mut high) = (0u128, 1u128 << 62);
+        while high - root > 1 {
+            let mid = (root + high) / 2;
+            if mid * mid <= n { root = mid; } else { high = mid; }
+        }
+        let mut rem = n - root * root;
+        while rem > 0 && scale < FRACTION && root <= LIMIT as u128 / 10 {
+            rem *= 100;
+            let mut digit = 9u128;
+            while digit * (20 * root + digit) > rem {
+                digit -= 1;
+            }
+            rem -= digit * (20 * root + digit);
+            root = root * 10 + digit;
+            scale += 1;
+        }
+        // sqrt(root^2 + rem) >= root + 0.5 iff rem >= root + 0.25.
+        Self::bounded((root + u128::from(rem > root)) as i128, scale)
     }
 
     /// Aligns both operands to the same scale before checked addition/subtraction.
@@ -86,6 +117,17 @@ impl Decimal {
 }
 
 impl Arithmetic for Decimal {
+    const FUNCTIONS: &'static [&'static [u8]] = &[b"sqrt", b"sqr", b"inv"];
+
+    fn apply(self, name: &[u8]) -> Result<Self, CalcError> {
+        match name {
+            b"sqrt" => self.sqrt(),
+            b"sqr" => self.binary(b'*', self),
+            b"inv" => Self { coeff: 1, scale: 0 }.divide(self),
+            _ => Err(CalcError::UnexpectedToken),
+        }
+    }
+
     /// Consumes one base-ten literal, rejecting precision beyond the limits.
     fn literal(bytes: &mut &[u8], negative: bool) -> Result<Self, CalcError> {
         let mut coeff = 0i128;
@@ -171,6 +213,30 @@ mod tests {
         ] {
             assert_eq!(evaluate_decimal(input).unwrap().to_string(), expected, "{input}");
         }
+    }
+
+    #[test]
+    fn square_root_uses_decimal_digits_even_at_precision_limits() {
+        for (input, value) in [
+            ("sqrt(0)", "0"),
+            ("sqrt(.1)", "0.316227766016837933199889"),
+            ("sqrt(2)", "1.414213562373095048801689"),
+            ("sqrt(0.000000000000000000000001)", "0.000000000001"),
+            ("sqrt(999999999999999999999999999999999999)", "999999999999999999.999999999999999999"),
+            ("sqrt(99999999999999999999999999999999999.9)", "316227766016837933.199889354443271853"),
+            ("-sqrt(sqr(-4)+9)+inv(4)", "-4.75"),
+        ] {
+            assert_eq!(evaluate_decimal(input).unwrap().to_string(), value, "{input}");
+        }
+        for i in 0..500 {
+            let n = std::format!("{i}.123456789");
+            let input = std::format!("sqrt(sqr({n}))");
+            assert_eq!(evaluate_decimal(&input).unwrap().to_string(), n);
+        }
+        assert_eq!(evaluate_decimal("sqrt(-.1)"), Err(CalcError::Domain));
+        assert_eq!(evaluate_decimal("inv(0)"), Err(CalcError::DivisionByZero));
+        assert!(evaluate_decimal("sqr3").is_err());
+        assert!(crate::evaluate("sqrt(9)").is_err());
     }
 
     #[test]

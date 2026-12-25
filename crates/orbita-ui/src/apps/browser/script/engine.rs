@@ -1,0 +1,213 @@
+//! The page runs on a worker CPU if available. A worker returns its realm
+//! between quanta. On single CPU systems this is one fuel slice per redraw.
+use super::super::worker::Work;
+use super::{Change, Fault};
+use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, string::String};
+use core::{
+    sync::atomic::{AtomicUsize, Ordering},
+    task::Poll,
+};
+use orbita_js::{Error, Mode, Packing, Parked, Parking, Realm, SEED_BYTES};
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+// Each Wasmi store separately reserves its buffer against a shared 48 MiB budget.
+const MAX_LIVE: usize = 8;
+const WORKER_SLICES: u16 = 8;
+const MAX_BATCH: u16 = 1_024;
+
+pub(super) struct Lease;
+impl Lease {
+    pub fn acquire() -> Result<Self, Fault> {
+        LIVE.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < MAX_LIVE).then_some(n + 1)
+        })
+        .map_err(|_| Fault::Capacity)?;
+        Ok(Self)
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct Step {
+    code: Cow<'static, str>,
+    mode: Mode,
+    page: bool,
+}
+#[derive(Default)]
+pub(super) struct Batch {
+    pub maps: super::imports::Maps,
+    queue: VecDeque<Step>,
+    slices: u16,
+    exceptions: u32,
+    messages: alloc::vec::Vec<String>,
+}
+impl Batch {
+    pub fn setup(&mut self, code: impl Into<Cow<'static, str>>) {
+        self.queue.push_back(Step {
+            code: code.into(),
+            mode: Mode::Message,
+            page: false,
+        });
+    }
+    pub fn boot(&mut self) {
+        self.queue.push_back(Step {
+            code: "".into(),
+            mode: Mode::Browser,
+            page: false,
+        });
+    }
+    pub fn script(&mut self, url: String, body: String, module: bool) {
+        self.queue.push_back(Step {
+            code: url.into(),
+            mode: Mode::Base,
+            page: false,
+        });
+        self.queue.push_back(Step {
+            code: body.into(),
+            mode: if module { Mode::Module } else { Mode::Script },
+            page: true,
+        });
+    }
+}
+
+pub(super) struct Engine {
+    _lease: Lease,
+    realm: Realm,
+    batch: Batch,
+}
+
+pub(super) enum State {
+    Active(Box<Engine>),
+    Packing(Lease, Box<Packing>),
+    Stored(Box<Parked>),
+    Retry(Box<Parked>),
+    Resident(Box<Engine>),
+    Module(Box<Engine>, String),
+    Complete(Box<Engine>, Change),
+    Failed(Fault),
+}
+
+impl Engine {
+    fn idle(lease: Lease, realm: Realm) -> State {
+        State::Resident(Box::new(Self {
+            _lease: lease,
+            realm,
+            batch: Batch::default(),
+        }))
+    }
+    fn packed(lease: Lease, progress: Parking) -> State {
+        match progress {
+            Parking::Complete(image) => State::Stored(image),
+            Parking::Pending(part) => State::Packing(lease, part),
+            Parking::Unchanged(live) => Self::idle(lease, *live),
+        }
+    }
+    pub fn park(self: Box<Self>) -> Work<State> {
+        debug_assert!(self.batch.queue.is_empty());
+        let Self { _lease, realm, .. } = *self;
+        Work::new(move |worker| Self::packed(_lease, realm.park(if worker { 8 } else { 1 })))
+    }
+    pub fn advance(lease: Lease, part: Box<Packing>) -> Work<State> {
+        Work::new(move |worker| Self::packed(lease, part.advance(if worker { 8 } else { 1 })))
+    }
+    pub fn wake(image: Box<Parked>) -> Work<State> {
+        Work::new(move |_| {
+            let Ok(lease) = Lease::acquire() else {
+                return State::Retry(image);
+            };
+            match image.restore() {
+                Ok(realm) => Self::idle(lease, realm),
+                Err(image) => State::Retry(image),
+            }
+        })
+    }
+    pub fn interrupted(lease: Lease, part: Box<Packing>) -> Box<Self> {
+        Box::new(Self {
+            _lease: lease,
+            realm: *part.cancel(),
+            batch: Batch::default(),
+        })
+    }
+    pub fn launch(
+        lease: Lease,
+        seed: [u8; SEED_BYTES],
+        mut batch: Batch,
+        epoch: u64,
+    ) -> Work<State> {
+        Work::new(move |worker| match Realm::new(seed) {
+            Ok(realm) => Box::new(Self {
+                _lease: lease,
+                realm: realm
+                    .with_imports(core::mem::take(&mut batch.maps).compile())
+                    .with_styles(super::super::css::probe),
+                batch,
+            })
+            .run(worker, epoch),
+            Err(_) => State::Failed(Fault::Engine),
+        })
+    }
+    pub fn deliver(&mut self, url: String, text: String) -> Result<(), Fault> {
+        self.realm
+            .supply_module(url, text)
+            .map_err(|_| Fault::Message)
+    }
+    pub fn submit(mut self: Box<Self>, batch: Batch, epoch: u64) -> Work<State> {
+        self.batch = batch;
+        self.resume(epoch)
+    }
+    pub fn resume(self: Box<Self>, epoch: u64) -> Work<State> {
+        Work::new(move |worker| self.run(worker, epoch))
+    }
+    fn run(mut self: Box<Self>, worker: bool, epoch: u64) -> State {
+        for _ in 0..if worker { WORKER_SLICES } else { 1 } {
+            self.batch.slices += 1;
+            if self.batch.slices > MAX_BATCH {
+                return State::Failed(Fault::Timeout);
+            }
+            let p = if self.realm.suspended() {
+                self.realm.resume(epoch)
+            } else if let Some(s) = self.batch.queue.front() {
+                self.realm.start(&s.code, s.mode, epoch)
+            } else {
+                self.realm.start("__orbita.flush()", Mode::Value, epoch)
+            };
+            let Poll::Ready(result) = p else {
+                if let Some(url) = self.realm.requested_module() {
+                    let name = String::from(url);
+                    return State::Module(self, name);
+                }
+                continue;
+            };
+            let step = self.batch.queue.pop_front();
+            match result {
+                Ok(value) if step.is_none() => {
+                    let mut change = match Change::decode(&value) {
+                        Ok(v) => v,
+                        Err(e) => return State::Failed(e),
+                    };
+                    change.errors = change.errors.saturating_add(self.batch.exceptions);
+                    for message in self.batch.messages.drain(..) {
+                        change.notes.push((4, message));
+                    }
+                    self.batch = Batch::default();
+                    return State::Complete(self, change);
+                }
+                Ok(_) => {}
+                Err(Error::Exception(mut message)) if step.is_some_and(|s| s.page) => {
+                    if self.batch.messages.len() < 8 {
+                        message.truncate(message.floor_char_boundary(message.len().min(1024)));
+                        self.batch.messages.push(message);
+                    }
+                    self.batch.exceptions += 1;
+                }
+                Err(Error::Timeout) => return State::Failed(Fault::Timeout),
+                Err(Error::Input) => return State::Failed(Fault::Capacity),
+                Err(_) => return State::Failed(Fault::Engine),
+            }
+        }
+        State::Active(self)
+    }
+}

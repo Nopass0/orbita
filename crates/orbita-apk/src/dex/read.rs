@@ -1,0 +1,547 @@
+mod arrays;
+mod classes;
+pub(super) mod io;
+mod link;
+use super::*;
+use Error::Dex as Bad;
+use alloc::{collections::BTreeMap, format};
+pub(crate) use link::SECTIONS;
+use sha1::{Digest, Sha1};
+
+struct File<'a>(&'a [u8]);
+impl<'a> File<'a> {
+    fn at(&self, p: usize, n: usize) -> Result<&'a [u8]> {
+        self.0.get(p..p.checked_add(n).ok_or(Bad)?).ok_or(Bad)
+    }
+    fn u16(&self, p: usize) -> Result<usize> {
+        let b = self.at(p, 2)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]) as usize)
+    }
+    fn word(&self, p: usize) -> Result<usize> {
+        let b = self.at(p, 4)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    }
+    fn leb(&self, p: &mut usize) -> Result<usize> {
+        let mut value = 0;
+        for shift in [0, 7, 14, 21, 28] {
+            let byte = *self.0.get(*p).ok_or(Bad)? as usize;
+            if shift == 28 && byte >= 16 {
+                return Err(Bad);
+            }
+            *p += 1;
+            value |= (byte & 127) << shift;
+            if byte < 128 {
+                return Ok(value);
+            }
+        }
+        Err(Bad)
+    }
+    fn section(
+        &self,
+        p: usize,
+        width: usize,
+        limit: usize,
+    ) -> Result<core::iter::StepBy<core::ops::Range<usize>>> {
+        let count = self.word(p)?;
+        if count > limit {
+            return Err(Error::Limit);
+        }
+        let start = self.word(p + 4)?;
+        if (count == 0 && start != 0) || (count > 0 && (start < 112 || start % 4 != 0)) {
+            return Err(Bad);
+        }
+        self.at(start, count * width)?;
+        Ok((start..start + count * width).step_by(width))
+    }
+    fn data(&self, p: usize, align: usize) -> Result<usize> {
+        if p < self.word(108)? || p >= self.0.len() || p % align != 0 {
+            return Err(Bad);
+        }
+        Ok(p)
+    }
+    fn string(&self, offset: usize) -> Result<String> {
+        let mut p = self.data(offset, 1)?;
+        let units = self.leb(&mut p)?;
+        if units > 1024 {
+            return Err(Error::Limit);
+        }
+        // Dalvik modified UTF-8 stores UTF-16 surrogate units separately.
+        let mut chars = Vec::with_capacity(units);
+        for _ in 0..units {
+            let b = *self.0.get(p).ok_or(Bad)?;
+            p += 1;
+            let continuation = |index| -> Result<u16> {
+                match self.0.get(index) {
+                    Some(&(b @ 0x80..=0xbf)) => Ok(u16::from(b & 63)),
+                    _ => Err(Bad),
+                }
+            };
+            let ch = match b {
+                1..=127 => u16::from(b),
+                0xc0..=0xdf => {
+                    let ch = (u16::from(b & 31) << 6) | continuation(p)?;
+                    p += 1;
+                    if ch < 128 && ch != 0 {
+                        return Err(Bad);
+                    }
+                    ch
+                }
+                0xe0..=0xef => {
+                    let ch =
+                        (u16::from(b & 15) << 12) | (continuation(p)? << 6) | continuation(p + 1)?;
+                    p += 2;
+                    if ch < 2048 {
+                        return Err(Bad);
+                    }
+                    ch
+                }
+                _ => return Err(Bad),
+            };
+            chars.push(ch);
+        }
+        if self.0.get(p) != Some(&0) {
+            return Err(Bad);
+        }
+        String::from_utf16(&chars).map_err(|_| Bad)
+    }
+    fn check(&self, budget: &mut link::Budget) -> Result<()> {
+        let bytes = self.0;
+        if bytes.len() < 112
+            || bytes.len() > crate::DEX_LIMIT
+            || !bytes.starts_with(b"dex\n")
+            || self.word(32)? != bytes.len()
+            || self.word(36)? != 112
+            || self.word(40)? != 0x12345678
+            || self.word(108)?.checked_add(self.word(104)?) != Some(bytes.len())
+            || self.word(108)? < 112
+            || self.word(108)? % 4 != 0
+        {
+            return Err(Bad);
+        }
+        if !supported_version(&bytes[4..8]) {
+            return Err(Error::Version);
+        }
+        // These two Android file-format checks detect corruption. Publisher
+        // trust is independent and is never inferred from a DEX checksum.
+        if adler2::adler32_slice(&bytes[12..]) != self.word(8)? as u32
+            || Sha1::digest(&bytes[32..])[..] != bytes[12..32]
+        {
+            return Err(Error::Integrity);
+        }
+        if self.word(96)? == 0 || self.word(44)? != 0 || self.word(48)? != 0 {
+            return Err(Error::Version);
+        }
+        let mut end = 112;
+        for (i, (pos, width, limit)) in link::SECTIONS.into_iter().enumerate() {
+            budget.charge(i, self.word(pos)?)?;
+            let mut r = self.section(pos, width, limit)?;
+            if let Some(start) = r.next() {
+                if start < end {
+                    return Err(Bad);
+                }
+                end = start + (r.len() + 1) * width;
+            }
+        }
+        if end > self.word(108)? {
+            return Err(Bad);
+        }
+        self.data(self.word(52)?, 4)?;
+        Ok(())
+    }
+}
+
+struct Body {
+    code: usize,
+    access: usize,
+}
+
+struct Tables<'a> {
+    d: File<'a>,
+    strings: Vec<String>,
+    types: Vec<usize>,
+    protos: Vec<Proto>,
+    methods: Vec<Ref>,
+}
+
+impl Program {
+    pub(crate) fn parse(files: &[Vec<u8>], launcher: &str, activities: &[String]) -> Result<Self> {
+        if !(1..=crate::DEX_NAMES.len()).contains(&files.len()) {
+            return Err(Error::Multidex);
+        }
+        let mut budget = link::Budget::default();
+        let mut tables = Vec::with_capacity(files.len());
+        let mut symbols = Vec::with_capacity(files.len());
+        let mut remaining = crate::DEX_LIMIT;
+        for bytes in files {
+            remaining = remaining.checked_sub(bytes.len()).ok_or(Error::Limit)?;
+            let (unit, syms) = Tables::read(bytes, launcher, activities, &mut budget)?;
+            tables.push(unit);
+            symbols.push(syms);
+        }
+        let mut links = link::Links::default();
+        for (unit, syms) in tables.iter().zip(&symbols) {
+            links.declare(unit, syms)?;
+        }
+        let mut out = Self {
+            arrays: Vec::new(),
+            entry: usize::MAX,
+            screens: BTreeMap::new(),
+            xml_clicks: BTreeMap::new(),
+            persistent: false,
+            strings: Vec::new(),
+            fields: Vec::new(),
+            methods: Vec::new(),
+            resources: Default::default(),
+        };
+        let mut string_base = 0;
+        for (unit, syms) in tables.iter().zip(symbols) {
+            unit.compile(syms, &links, &mut out, string_base, &mut budget)?;
+            string_base += unit.strings.len();
+        }
+        if out.entry == usize::MAX {
+            return Err(Error::Launcher);
+        }
+        drop(links);
+        out.strings.reserve_exact(string_base);
+        for unit in tables {
+            out.strings.extend(unit.strings);
+        }
+        Ok(out)
+    }
+}
+
+impl<'a> Tables<'a> {
+    fn read(
+        bytes: &'a [u8],
+        launcher: &str,
+        activities: &[String],
+        budget: &mut link::Budget,
+    ) -> Result<(Self, classes::Symbols)> {
+        let d = File(bytes);
+        d.check(budget)?;
+        let mut strings = Vec::new();
+        for p in d.section(56, 4, 2048)? {
+            let s = d.string(d.word(p)?)?;
+            budget.text += s.len();
+            if budget.text > 256 * 1024 {
+                return Err(Error::Limit);
+            }
+            strings.push(s);
+        }
+        let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
+        let mut types = Vec::new();
+        let mut indices = Vec::new();
+        for p in d.section(64, 4, SECTIONS[1].2)? {
+            let index = d.word(p)?;
+            let descriptor = string(index)?;
+            if descriptor.is_empty()
+                || descriptor.len() > 256
+                || descriptor.chars().any(char::is_control)
+            {
+                return Err(Bad);
+            }
+            types.push(descriptor);
+            indices.push(index);
+        }
+        let class = |i: usize| types.get(i).copied().ok_or(Bad);
+        let mut protos = Vec::new();
+        for p in d.section(72, 12, SECTIONS[2].2)? {
+            string(d.word(p)?)?;
+            let result = class(d.word(p + 4)?)?;
+            let mut descriptor = String::from("(");
+            let mut count = 0;
+            let mut wide = false;
+            let start = d.word(p + 8)?;
+            if start != 0 {
+                let at = d.data(start, 4)?;
+                count = d.word(at)?;
+                if count > 5 {
+                    return Err(Error::Version);
+                }
+                for i in 0..count {
+                    let ty = class(d.u16(at + 4 + i * 2)?)?;
+                    wide |= ty == "J";
+                    if matches!(ty, "D" | "V") {
+                        return Err(Error::Version);
+                    }
+                    descriptor.push_str(ty);
+                }
+            }
+            descriptor.push(')');
+            descriptor.push_str(result);
+            // Only a row ID may occupy two registers in UI callbacks.
+            // The callback is dispatched by the UI. No wide arithmetic.
+            if wide {
+                if !matches!(descriptor.as_str(), LIST_HANDLER | ITEM_HANDLER) {
+                    return Err(Error::Version);
+                }
+                count += 1;
+            }
+            if descriptor.len() > 512 {
+                return Err(Error::Limit);
+            }
+            protos.push(Proto {
+                descriptor,
+                count: count as u8,
+            });
+        }
+        let mut methods = Vec::new();
+        for p in d.section(88, 8, SECTIONS[4].2)? {
+            let m = Ref {
+                class: d.u16(p)?,
+                name: d.word(p + 4)?,
+                signature: d.u16(p + 2)?,
+            };
+            class(m.class)?;
+            string(m.name)?;
+            protos.get(m.signature).ok_or(Bad)?;
+            methods.push(m);
+        }
+
+        let symbols = classes::read(&d, launcher, activities, &strings, &types, &methods)?;
+        Ok((
+            Self {
+                d,
+                strings,
+                types: indices,
+                protos,
+                methods,
+            },
+            symbols,
+        ))
+    }
+
+    fn compile(
+        &self,
+        symbols: classes::Symbols,
+        links: &link::Links<'_>,
+        out: &mut Program,
+        string_base: usize,
+        budget: &mut link::Budget,
+    ) -> Result<()> {
+        let Self {
+            d,
+            strings,
+            types: indices,
+            protos,
+            methods,
+        } = self;
+        let types: Vec<_> = indices.iter().map(|&i| strings[i].as_str()).collect();
+        let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
+        let class = |i: usize| types.get(i).copied().ok_or(Bad);
+        let classes::Symbols {
+            owner,
+            mut fields,
+            mut bodies,
+            mut screens,
+            field_owners,
+        } = symbols;
+        let screen_ids: BTreeMap<usize, usize> = types
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| links.screens.get(*name).map(|&id| (i, id)))
+            .collect();
+        if owner != usize::MAX {
+            out.entry = screen_ids[&owner];
+        }
+        let method_base = out.methods.len();
+        let bases = link::Bases {
+            fields: out.fields.len() as u16,
+            strings: string_base as u16,
+            arrays: out.arrays.len() as u8,
+        };
+        let mut targets = Vec::new();
+        let mut clinit = None;
+        for (i, m) in methods.iter().enumerate() {
+            let name = string(m.name)?;
+            let proto = &protos[m.signature];
+            let Some(body) = bodies.get(&i) else {
+                let key = (class(m.class)?, name, proto.descriptor.as_str());
+                if let Some(&id) = links.helpers.get(&key) {
+                    targets.push(Target {
+                        call: Call::Local(id),
+                        argc: proto.count,
+                        is_static: true,
+                        returns: !proto.descriptor.ends_with(")V"),
+                    });
+                    continue;
+                }
+                targets.push(Target::framework(
+                    class(m.class)?,
+                    screens.contains_key(&m.class),
+                    name,
+                    proto,
+                )?);
+                continue;
+            };
+            let is_static = body.access & 8 != 0;
+            let argc = proto.count + u8::from(!is_static);
+            // XML cannot name private, static, synthetic or framework
+            // methods. Resolve only public void callbacks in this Activity
+            // that accept precisely one android.view.View parameter.
+            if body.access & (0x1000 | 0x40 | 15) == 1
+                && proto.descriptor == ONE_VIEW
+                && callback_name(name)
+                && let Some(screen) = screens.get_mut(&m.class)
+                && screen
+                    .xml_clicks
+                    .insert(name.into(), method_base + i)
+                    .is_some()
+            {
+                return Err(Bad);
+            }
+            let handler = screens.get_mut(&m.class);
+            let list_handler = handler.as_ref().is_some_and(|h| h.list)
+                && name == "onListItemClick"
+                && proto.descriptor == LIST_HANDLER;
+            let item_handler = proto.descriptor == ITEM_HANDLER
+                && handler.as_ref().is_some_and(|h| {
+                    h.has_selected && name == "onItemSelected"
+                        || h.has_item && name == "onItemClick"
+                });
+            let static_literals = name == "<clinit>";
+            if (argc > 5 && !list_handler && !item_handler)
+                || (static_literals
+                    && (handler.is_none()
+                        || !is_static
+                        || proto.descriptor != "()V"
+                        || clinit.replace(i).is_some()))
+            {
+                return Err(Error::Version);
+            }
+            let special = handler.and_then(|h| match (name, proto.descriptor.as_str()) {
+                ("<init>", "()V") => Some(&mut h.init),
+                ("onCreate", BUNDLE) => Some(&mut h.create),
+                _ if list_handler => Some(&mut h.list_click),
+                ("onItemClick", ITEM_HANDLER) if h.has_item => Some(&mut h.item_click),
+                ("onItemSelected", ITEM_HANDLER) if h.has_selected => Some(&mut h.selected),
+                ("onNothingSelected", "(Landroid/widget/AdapterView;)V") if h.has_selected => {
+                    Some(&mut h.nothing)
+                }
+                ("onCheckedChanged", CHANGE_RADIO) if h.has_radio => Some(&mut h.radio),
+                ("onStartTrackingTouch", TRACK_SEEK) if h.has_seek => Some(&mut h.seek[0]),
+                ("onProgressChanged", CHANGE_SEEK) if h.has_seek => Some(&mut h.seek[1]),
+                ("onStopTrackingTouch", TRACK_SEEK) if h.has_seek => Some(&mut h.seek[2]),
+                ("beforeTextChanged", CHANGE_TEXT) if h.has_watcher => Some(&mut h.watcher[0]),
+                ("onTextChanged", CHANGE_TEXT) if h.has_watcher => Some(&mut h.watcher[1]),
+                ("afterTextChanged", "(Landroid/text/Editable;)V") if h.has_watcher => {
+                    Some(&mut h.watcher[2])
+                }
+                ("onClick", ONE_VIEW) if h.has_click => Some(&mut h.click),
+                ("onCheckedChanged", ONE_CHANGE) if h.has_change => Some(&mut h.change),
+                ("onDrag", "(Landroid/view/View;Landroid/view/DragEvent;)Z") if h.has_drag => {
+                    Some(&mut h.drag)
+                }
+                ("onLongClick", "(Landroid/view/View;)Z") if h.has_long => Some(&mut h.long_click),
+                _ => None,
+            });
+            if let Some(role) = special
+                && (is_static || role.replace(method_base + i).is_some())
+            {
+                return Err(Bad);
+            }
+            targets.push(Target {
+                call: if static_literals {
+                    Call::Initializer
+                } else {
+                    Call::Local(method_base + i)
+                },
+                argc,
+                is_static,
+                returns: !proto.descriptor.ends_with(")V"),
+            });
+        }
+        let screens = screens
+            .into_iter()
+            .map(|(id, mut h)| {
+                let clicks = core::mem::take(&mut h.xml_clicks);
+                let screen = h.resolve()?;
+                if !clicks.is_empty() && out.xml_clicks.insert(screen.init, clicks).is_some() {
+                    return Err(Bad);
+                }
+                Ok((screen_ids[&id], screen))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut compiled: Vec<Option<Method>> = (0..methods.len()).map(|_| None).collect();
+        let mut arrays = Vec::new();
+        let literals = clinit.and_then(|k| bodies.remove_entry(&k));
+        for (i, body) in literals.into_iter().chain(bodies) {
+            let p = body.code;
+            let registers = d.u16(p)?;
+            let params = d.u16(p + 2)?;
+            let outs = d.u16(p + 4)?;
+            let count = d.word(p + 12)?;
+            let tries = d.u16(p + 6)?;
+            if tries > 1 || outs > 5 || registers > MAX_REGISTERS {
+                return Err(Error::Version);
+            }
+            if params != usize::from(targets[i].argc) || params > registers || count == 0 {
+                return Err(Bad);
+            }
+            budget.words = budget.words.checked_add(count).ok_or(Error::Limit)?;
+            if budget.words > 32768 {
+                return Err(Error::Limit);
+            }
+            let code = d.at(p + 16, count * 2)?;
+            let guard = if tries == 1 {
+                if !screens
+                    .values()
+                    .any(|screen| screen.drag == Some(method_base + i))
+                {
+                    return Err(Error::Version);
+                }
+                Some(io::parse(&d, p + 16, count, &types)?)
+            } else {
+                None
+            };
+            if clinit == Some(i) {
+                arrays = arrays::decode(code, registers, &types, strings, &mut fields)?;
+                continue;
+            }
+            let (mut ops, guard) = code::Compiler {
+                owner: methods[i].class,
+                methods,
+                field_owners: &field_owners,
+                screens: &screen_ids,
+                words: code,
+                registers: registers as u8,
+                outs: outs as u8,
+                types: &types,
+                targets: &targets,
+                fields: &fields,
+                strings,
+                returns: targets[i].returns,
+            }
+            .compile(guard)?;
+            bases.relocate(&mut ops);
+            compiled[i] = Some(Method {
+                guard,
+                registers: registers as u8,
+                params: params as u8,
+                ops,
+            });
+        }
+        if fields.contains(&Field::Strings(None)) {
+            return Err(Error::Framework);
+        }
+        if out.arrays.len() + arrays.len() > 4 {
+            return Err(Error::Limit);
+        }
+        for field in &mut fields {
+            if let Field::Strings(Some(slot)) = field {
+                *slot += bases.arrays;
+            }
+        }
+        for text in arrays.iter_mut().flatten() {
+            *text += bases.strings;
+        }
+        out.persistent |= targets
+            .iter()
+            .any(|t| matches!(t.call, Call::Preferences(_)));
+        out.arrays.extend(arrays);
+        out.screens.extend(screens);
+        out.fields.extend(fields);
+        out.methods.extend(compiled);
+        Ok(())
+    }
+}

@@ -74,6 +74,22 @@ pub struct InterruptBootstrap {
     pub keyboard_route: IoApicRoute,
 }
 
+impl InterruptBootstrap {
+    /// No APIC or I/O APIC register pages exist on a polled direct-boot VM.
+    /// Avoid both IA32_APIC_BASE and the legacy I/O APIC version probe.
+    pub fn polled(keyboard_vector: u8) -> Self {
+        let local_apic = LocalApicInfo {
+            present: false,
+            x2apic: false,
+            enabled: false,
+            bootstrap_processor: true,
+            physical_base: 0,
+        };
+        let io_apic = IoApicInfo { physical_base: 0, gsi_base: 0, max_redirection_entries: 0 };
+        setup_interrupts(local_apic, io_apic, keyboard_vector)
+    }
+}
+
 pub fn probe_local_apic() -> LocalApicInfo {
     let cpuid = __cpuid(1);
     let present = (cpuid.edx & (1 << 9)) != 0;
@@ -110,7 +126,10 @@ pub fn probe_io_apic() -> IoApicInfo {
 }
 
 pub fn bootstrap_interrupts(local_apic: LocalApicInfo, keyboard_vector: u8) -> InterruptBootstrap {
-    let io_apic = probe_io_apic();
+    setup_interrupts(local_apic, probe_io_apic(), keyboard_vector)
+}
+
+fn setup_interrupts(local_apic: LocalApicInfo, io_apic: IoApicInfo, keyboard_vector: u8) -> InterruptBootstrap {
     let keyboard_route = IoApicRoute {
         line: InterruptLine(1),
         vector: keyboard_vector,

@@ -1,6 +1,6 @@
 //! IPv4 layer: addresses, header parse/build, header checksum.
 
-use orbita_std::{String, format};
+use alloc::{format, string::String};
 
 /// An IPv4 address.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]

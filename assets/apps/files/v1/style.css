@@ -1,0 +1,19 @@
+:root {
+  --surface-dark: #1F1F1F;
+  --surface-light: #F5F5F5;
+  --toolbar-width: 524px;
+  --sidebar-width: 212px;
+  --sidebar-opacity: 85%;
+  --sidebar-step: 36px;
+  --inspector: auto;
+  --inspector-width: 232px;
+  --tile-width: 104px;
+  --tile-height: 112px;
+  --tile-gap: 12px;
+  --tile-radius: 14px;
+  --tile-fill: 0%;
+  --row-height: 38px;
+  --phone-tile-width: 96px;
+  --touch-height: 48px;
+  --status: show;
+}

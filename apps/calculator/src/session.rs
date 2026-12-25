@@ -6,7 +6,7 @@ use alloc::string::String;
 use core::fmt::Write;
 
 use orbita_calc::{
-    CalcError, Decimal,
+    CalcError, Mode, Number,
     editor::{EXPRESSION_CAPACITY, EditError, Editor},
 };
 
@@ -15,7 +15,18 @@ use history::History;
 /// Maximum clipboard payload accepted before expression validation.
 pub(crate) const PASTE_LIMIT: usize = EXPRESSION_CAPACITY * 2;
 
-/// A semantic action translated by a future window's keyboard, markup or clipboard adapter.
+// The compact native view has three function slots. One set of tokens drives
+// both the labels and the exact bytes accepted from the registered controls.
+const FUNCTIONS: [[&str; 3]; 6] = [
+    ["sin(", "cos(", "tan("],
+    ["asin(", "acos(", "atan("],
+    ["sqrt(", "cbrt(", "^"],
+    ["ln(", "log(", "exp("],
+    ["pi", "e", "!"],
+    ["abs(", "^2", "^(-1)"],
+];
+
+/// A semantic action translated by a window's keyboard, markup or clipboard adapter.
 pub enum Action<'a> {
     /// Append one atomic edit from keyboard text or a registered keypad key.
     Text(&'a str),
@@ -25,7 +36,13 @@ pub enum Action<'a> {
     Backspace,
     /// Clear the expression without erasing past calculations.
     Clear,
-    /// Evaluate the expression using the shared exact decimal engine.
+    /// Change arithmetic mode or angle unit without discarding the expression.
+    Mode(Mode),
+    /// Show the next group of scientific controls.
+    NextFunctions,
+    /// Insert one of the three currently displayed function tokens.
+    Function(usize),
+    /// Evaluate the expression in the selected mode.
     Submit,
     /// Recall an older result, saving the unfinished expression on first recall.
     Older,
@@ -49,7 +66,7 @@ pub enum Outcome<'a> {
 pub enum Display<'a> {
     /// No result or error is present.
     Empty,
-    /// The full decimal result, without display truncation.
+    /// The full formatted result, without display truncation.
     Value(&'a str),
     /// The expression was retained, but did not evaluate successfully.
     CalculationError(CalcError),
@@ -65,6 +82,7 @@ pub enum Display<'a> {
 pub struct Session {
     editor: Editor,
     history: History,
+    function_page: usize,
     formatted: String,
     input_error: Option<EditError>,
     presentation_generation: u64,
@@ -79,6 +97,21 @@ impl Session {
         (self.presentation_generation != u64::MAX).then_some(self.presentation_generation)
     }
 
+    /// Returns the selection associated with the current input or history entry.
+    pub fn mode(&self) -> Mode {
+        self.editor.mode()
+    }
+
+    /// Current function tokens in button order, including the opening parenthesis.
+    pub fn functions(&self) -> [&'static str; 3] {
+        FUNCTIONS[self.function_page]
+    }
+
+    /// One-based position of the function group and number of available groups.
+    pub fn function_page(&self) -> (usize, usize) {
+        (self.function_page + 1, FUNCTIONS.len())
+    }
+
     /// Borrows the current expression, which is limited to 128 ASCII bytes.
     pub fn expression(&self) -> &str {
         self.editor.expression()
@@ -89,7 +122,7 @@ impl Session {
         if let Some(error) = self.input_error {
             return Display::InputError(error);
         }
-        match self.editor.decimal_result() {
+        match self.editor.value() {
             Some(Ok(_)) => Display::Value(&self.formatted),
             Some(Err(error)) => Display::CalculationError(error),
             None => Display::Empty,
@@ -150,9 +183,33 @@ impl Session {
                 self.input_error = None;
                 self.history.detach();
             }
+            Action::Mode(mode) => {
+                if mode != self.mode() {
+                    self.editor.set_mode(mode);
+                    self.history.detach();
+                    self.input_error = None;
+                }
+            }
+            Action::NextFunctions => {
+                self.function_page = (self.function_page + 1) % FUNCTIONS.len();
+            }
+            Action::Function(slot) => {
+                if let Some(token) = self.functions().get(slot) {
+                    // Promote exact input only when the whole edit can succeed.
+                    let mut edit = self.editor.clone();
+                    if edit.mode() == Mode::Decimal {
+                        edit.set_mode(Mode::Degrees);
+                    }
+                    self.input_error = edit.append(token).err();
+                    if self.input_error.is_none() {
+                        self.editor = edit;
+                        self.history.detach();
+                    }
+                }
+            }
             Action::Submit => {
                 self.input_error = None;
-                if let Ok(number) = self.editor.submit_decimal() {
+                if let Ok(number) = self.editor.submit_value() {
                     self.history.record(&self.editor);
                     self.format(number);
                 }
@@ -168,7 +225,7 @@ impl Session {
                 }
             }
             Action::Copy => {
-                let value = if matches!(self.editor.decimal_result(), Some(Ok(_))) {
+                let value = if matches!(self.editor.value(), Some(Ok(_))) {
                     &self.formatted
                 } else {
                     self.editor.expression()
@@ -196,17 +253,17 @@ impl Session {
         }
     }
 
-    /// Restores a saved `editor` and refreshes any cached decimal result.
+    /// Restores a saved `editor` and refreshes any cached result.
     fn restore(&mut self, editor: Editor) {
         self.editor = editor;
         self.input_error = None;
-        if let Some(Ok(number)) = self.editor.decimal_result() {
+        if let Some(Ok(number)) = self.editor.value() {
             self.format(number);
         }
     }
 
     /// Formats `number` once into a buffer reused across recalculations.
-    fn format(&mut self, number: Decimal) {
+    fn format(&mut self, number: Number) {
         self.formatted.clear();
         let _ = write!(self.formatted, "{number}");
     }

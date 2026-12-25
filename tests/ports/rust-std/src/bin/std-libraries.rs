@@ -6,6 +6,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+#[path = "../rayon_worker_probe.rs"]
+mod rayon_worker_probe;
+
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct Report {
     timestamp: DateTime<Utc>,
@@ -44,6 +47,7 @@ fn verify(path: &std::path::Path) {
                 let ids = pool.broadcast(|_| std::thread::current().id());
                 assert_eq!(ids.len(), 2);
                 assert_ne!(ids[0], ids[1]);
+                rayon_worker_probe::verify(pool);
                 let samples = pool.install(|| {
                     (1..=count)
                         .into_par_iter()

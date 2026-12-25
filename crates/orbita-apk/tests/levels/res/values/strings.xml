@@ -1,0 +1,9 @@
+<resources>
+    <string name="title">Levels</string>
+    <string name="touch">Selected on the slider</string>
+    <string name="program">Set by the application</string>
+    <string name="stopped">Level</string>
+    <string name="dragging">Adjusting</string>
+    <string name="reset">Reset</string>
+    <string name="limit">Limit to 10</string>
+</resources>

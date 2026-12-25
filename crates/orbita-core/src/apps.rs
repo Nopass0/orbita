@@ -125,13 +125,6 @@ pub const BUILTIN_APPS: &[BuiltinApp] = &[
         module: "orbita-desktop",
         icon: BuiltinAppIcon::Settings,
     },
-    BuiltinApp {
-        id: "monitor",
-        name: "Orbita Monitor",
-        entry: "/system/apps/monitor.app",
-        module: "orbita-desktop",
-        icon: BuiltinAppIcon::Monitor,
-    },
 ];
 
 pub fn builtin_apps() -> &'static [BuiltinApp] {

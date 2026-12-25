@@ -1,11 +1,22 @@
 //! Kernel-side host adapters bridging shell/process contracts to kernel services.
 
-use crate::disk::AhciSectorDisk;
+use crate::disk::SystemDisk;
 use orbita_fs::diskfs::{OrbitaDiskFs, manual_packages::{ManualPackageStore, PackageName, Removal, MAX_IMAGE_BYTES}};
 use orbita_net::{Ipv4Address, NetworkStack, StackEvent};
 use orbita_process::{ProcessEngine, ProcessHost};
 use orbita_shell::{ManualRemoval, ShellRuntime};
 use orbita_std::{format, println, String, Vec};
+
+/// Snapshot manual IPv4 and IPv6 servers once per download. A nonempty
+/// profile stays exclusive across redirects and connection reuse.
+pub(crate) fn fetch_dns(fs: &mut orbita_fs::MemoryVolume) -> orbita_net::resolver::FetchDns {
+    use orbita_net::resolver::FetchDns;
+    let path = "/etc/resolv.conf";
+    fs.stat_path(path).ok().filter(|m| m.size_bytes <= FetchDns::MAX_FILE_BYTES as u64)
+        .and_then(|_| fs.read_file_path(path).ok())
+        .map(|bytes| FetchDns::from_resolv_conf(&bytes))
+        .unwrap_or_default()
+}
 
 /// The kernel side of the process API: the shell process consumes stdin
 /// lines (commands) and answers on stdout. Everything the process can do
@@ -33,14 +44,23 @@ impl ProcessHost for ShellProcessHost<'_> {
 /// Adapter exposing kernel services (process execution, process table,
 /// networking) to the shell through the [`orbita_shell::ShellHost`] trait.
 pub(crate) struct KernelShellHost<'a> {
+    pub(crate) preferences: Option<&'a mut orbita_ui::shell::Settings>,
     pub(crate) background: Option<bool>,
     pub(crate) process_engine: &'a mut Option<ProcessEngine>,
     pub(crate) net_stack: &'a mut NetworkStack,
-    pub(crate) live_nic: &'a mut Option<orbita_hw::E1000>,
-    pub(crate) system_disk: Option<(&'a mut OrbitaDiskFs, &'a mut AhciSectorDisk)>,
+    pub(crate) live_nic: &'a mut Option<orbita_hw::network::NetworkDevice>,
+    pub(crate) system_disk: Option<(&'a mut OrbitaDiskFs, &'a mut SystemDisk)>,
 }
 
 impl orbita_shell::ShellHost for KernelShellHost<'_> {
+    fn vm_gpu_test(&mut self) -> Result<String, String> {
+        crate::vm::triangle_test()
+    }
+
+    fn preference(&mut self, key: &str, value: Option<&str>) -> Result<String, &'static str> {
+        self.preferences.as_deref_mut().ok_or("desktop session unavailable")?.preference(key, value)
+    }
+
     fn background(&mut self, enabled: bool) -> bool {
         if let Some(flag) = &mut self.background {
             *flag = enabled;
@@ -50,6 +70,11 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     }
 
     fn jobs(&self) -> String { crate::abi::job_status() }
+
+    #[cfg(feature = "live-usb")]
+    fn usb_profile(&self, operation: &str) -> Result<String, &'static str> {
+        crate::live::session::command(operation)
+    }
 
     fn exec_app(
         &mut self,
@@ -104,20 +129,112 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             .unwrap_or_default()
     }
 
-    fn ping(&mut self, target: &str) -> String {
+    fn fetch(&mut self, fs: &mut orbita_fs::MemoryVolume, command: orbita_shell::FetchCommand<'_>)
+        -> Result<String, String>
+    {
+        use orbita_shell::FetchCommand;
+        use orbita_net::stack::FetchProgress;
+        match command {
+            FetchCommand::Start(url) => {
+                self.net_stack.shell_fetch_start(url, fetch_dns(fs))?;
+                Ok(String::from("HTTP download started"))
+            }
+            FetchCommand::Cancel => {
+                if !self.net_stack.shell_fetch_clear() { return Err(String::from("no download")); }
+                Ok(String::from("HTTP download cleared"))
+            }
+            FetchCommand::Poll | FetchCommand::Save(_) => {
+                let progress = self.net_stack.shell_fetch_status().ok_or("no download")??;
+                match (command, progress) {
+                    (FetchCommand::Save(path), FetchProgress::Complete { status, body, .. }) => {
+                        if !(200..300).contains(status) { return Err(format!("HTTP {status}")); }
+                        if !matches!(fs.stat_path_nofollow(&path), Err(orbita_fs::FsError::NotFound)) {
+                            return Err(String::from("choose a new path"));
+                        }
+                        fs.replace_file_path(&path, body).map_err(|error| format!("{path}: {error:?}"))?;
+                        let bytes = body.len();
+                        self.net_stack.shell_fetch_clear();
+                        Ok(format!("HTTP saved {bytes} bytes to {path}"))
+                    }
+                    (FetchCommand::Save(_), _) => Err(String::from("download pending")),
+                    (_, FetchProgress::Complete { status, body, .. }) => {
+                        Ok(format!("HTTP {status} ready bytes={}", body.len()))
+                    }
+                    (_, FetchProgress::Receiving { received, total }) => {
+                        let total = total.map_or_else(|| String::from("?"), |n| format!("{n}"));
+                        Ok(format!("HTTP receiving {received}/{total}"))
+                    }
+                }
+            }
+        }
+    }
+
+    fn server(&mut self, fs: &mut orbita_fs::MemoryVolume, command: orbita_shell::ServerCommand)
+        -> Result<String, String>
+    {
+        use orbita_shell::ServerCommand;
+        match command {
+            ServerCommand::Start { port, lan } => self.net_stack.http_start(port, lan)?,
+            ServerCommand::Stop if !self.net_stack.http_stop() => return Err(String::from("not running")),
+            ServerCommand::Publish(path) => {
+                let metadata = fs.stat_path(&path).map_err(|err| format!("{path}: {err:?}"))?;
+                if metadata.is_directory() || metadata.size_bytes > orbita_net::stack::MAX_HTTP_DOCUMENT as u64 {
+                    return Err(String::from("expected a regular file up to 64 KiB"));
+                }
+                let bytes = fs.read_file_path(&path).map_err(|err| format!("{path}: {err:?}"))?;
+                let html = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("html"));
+                self.net_stack.http_publish(&bytes, html)?;
+            }
+            ServerCommand::Stop | ServerCommand::Status => {}
+        }
+        Ok(match self.net_stack.http_status() {
+            Some(status) => format!(
+                "HTTP http://{}:{}/ bytes={} active={} responses={} timeouts={}",
+                status.address.text(), status.port, status.document_bytes,
+                status.active, status.responses, status.timeouts,
+            ),
+            None => String::from("HTTP stopped"),
+        })
+    }
+
+    fn network_status(&self) -> Option<String> {
+        use core::fmt::Write;
+        let mut out = self.net_stack.summary();
+        if let Some(nic) = self.live_nic.as_ref() {
+            let address = nic.address();
+            let stats = nic.stats();
+            let _ = write!(out,
+                "\ndriver={} pci={:02x}:{:02x}.{} mac={} carrier={} speed_mbps={} dhcp={} arp_entries={}",
+                nic.label(), address.bus, address.device, address.function,
+                orbita_net::MacAddress::new(nic.mac()).text(), nic.link_up(),
+                nic.speed_mbps(), self.net_stack.dhcp_bound, self.net_stack.arp.len());
+            let _ = write!(out,
+                "\nrx_frames={} rx_bytes={} rx_dropped={} tx_frames={} tx_bytes={} tx_backpressure={}",
+                stats.rx_frames, stats.rx_bytes, stats.rx_dropped, stats.tx_frames,
+                stats.tx_bytes, stats.tx_backpressure);
+            for interface in &self.net_stack.interfaces {
+                for dns in &interface.ipv4_dns {
+                    let _ = write!(out, "\ndns={}", dns.text());
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn ping(&mut self, target: &str) -> Result<String, String> {
         self.ping_once(target)
     }
 }
 
 impl KernelShellHost<'_> {
     /// Lend only the protected system volume, never the delivery image.
-    fn package_store(&mut self) -> Option<ManualPackageStore<'_, AhciSectorDisk>> {
+    fn package_store(&mut self) -> Option<ManualPackageStore<'_, SystemDisk>> {
         if cfg!(feature = "live-usb") { return None; }
         self.system_disk.as_mut().map(|(fs, disk)| ManualPackageStore::new(&mut **fs, &mut **disk))
     }
 
     /// Check size, ORBEXEC format and identity without granting root privileges.
-    fn parse_manual(name: PackageName<'_>, bytes: &[u8]) -> Result<orbita_process::OrbExec, String> {
+    pub(crate) fn parse_manual(name: PackageName<'_>, bytes: &[u8]) -> Result<orbita_process::OrbExec, String> {
         if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return Err(String::from("manual package has invalid length"));
         }
@@ -134,6 +251,9 @@ impl KernelShellHost<'_> {
         &mut self, fs: &mut orbita_fs::MemoryVolume, binary: &orbita_process::OrbExec, manual: bool,
         env: &orbita_shell::ShellEnvironment, args: &[String],
     ) -> Result<(i32, String), String> {
+        if crate::vm::active() && !crate::paging_setup::app_region_is_user() {
+            return Err(String::from("run: this VM profile does not provide isolated processes"));
+        }
         let net_info = self.net_stack.summary();
         // `run` executes as a ring-3 user process when the app region is
         // USER-mapped (post stage-A switch); falls back to ring 0.
@@ -144,11 +264,26 @@ impl KernelShellHost<'_> {
         if cfg!(feature = "live-usb") && !ring3 {
             return Err(String::from("run: native applications need a ring-3 address space in live mode"));
         }
-        let startup = orbita_process::startup::Startup::new(binary.name(), args.iter().map(String::as_str),
+        let mut startup = orbita_process::startup::Startup::new(binary.name(), args.iter().map(String::as_str),
             env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+        if let Some(uid) = env.login_uid() {
+            if !ring3 {
+                return Err(String::from("run: signed-in sessions require ring 3"));
+            }
+            // Temporary desktop administration never elevates an ordinary
+            // downloaded app. Explicit root images are foreground-only.
+            if binary.requires_root() {
+                if env.effective_uid() != 0 || self.background == Some(true) {
+                    return Err(String::from("run: foreground root authorization required"));
+                }
+            } else {
+                startup = startup.with_identity(uid, uid);
+                startup.bounding_capabilities = 0;
+            }
+        }
         if self.background == Some(true) {
-            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup)
-                .map(|message| (0, message));
+            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None)
+                .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
         let output = run.stdout.join("\n");
@@ -158,28 +293,26 @@ impl KernelShellHost<'_> {
 
     /// One bounded ping attempt: ARP-resolve the target if needed, send an
     /// ICMP echo request, and poll the NIC until a reply or timeout.
-    fn ping_once(&mut self, target: &str) -> String {
+    fn ping_once(&mut self, target: &str) -> Result<String, String> {
         let Some(nic) = self.live_nic.as_mut() else {
-            return String::from("ping: no live network interface (e1000 not bound)");
+            return Err(String::from("ping: no live network interface"));
         };
-        let octets: Vec<u8> = target
-            .split('.')
-            .filter_map(|part| part.parse::<u8>().ok())
-            .collect();
-        if octets.len() != 4 {
-            return format!("ping: invalid address `{target}`");
-        }
-        let destination = Ipv4Address::new([octets[0], octets[1], octets[2], octets[3]]);
+        let Ok(address) = target.parse::<core::net::Ipv4Addr>() else {
+            return Err(format!("ping: invalid address `{target}`"));
+        };
+        let destination = Ipv4Address::new(address.octets());
+        let Some((_, hop)) = self.net_stack.route(destination) else {
+            return Err(format!("ping {target}: no route"));
+        };
 
-        // Resolve via ARP first (bounded poll loop; QEMU answers fast).
-        if self.net_stack.arp.lookup(destination.0).is_none() {
-            self.net_stack.send_arp_request(destination);
+        // Resolve the gateway for a remote destination, not its public IP.
+        if self.net_stack.arp.lookup(hop.0).is_none() {
+            self.net_stack.send_arp_request(hop);
             flush_tx(self.net_stack, nic);
+            let deadline = crate::gui::now_s() + 1.0;
             for _ in 0..2_000_000 {
-                for frame in nic.poll_rx() {
-                    let _ = self.net_stack.receive(&frame);
-                }
-                if self.net_stack.arp.lookup(destination.0).is_some() {
+                nic.drain_rx_with(|frame| { self.net_stack.receive(frame); });
+                if self.net_stack.arp.lookup(hop.0).is_some() || crate::gui::now_s() >= deadline {
                     break;
                 }
                 core::hint::spin_loop();
@@ -188,33 +321,36 @@ impl KernelShellHost<'_> {
 
         let sent = self.net_stack.send_icmp_echo_request(destination, 0x0B17, 1);
         if !sent {
-            return format!("ping {target}: arp resolution failed");
+            return Err(format!("ping {target}: arp resolution failed"));
         }
         flush_tx(self.net_stack, nic);
 
+        let deadline = crate::gui::now_s() + 2.0;
         for _ in 0..4_000_000 {
-            for frame in nic.poll_rx() {
-                for event in self.net_stack.receive(&frame) {
-                    if let StackEvent::IcmpEchoReply { source, .. } = event {
-                        if source == destination {
-                            let stats = nic.stats();
-                            return format!(
-                                "64 bytes from {target}: icmp_seq=1 (rx={} tx={})",
-                                stats.rx_frames, stats.tx_frames
-                            );
-                        }
-                    }
-                }
+            let mut replied = false;
+            nic.drain_rx_with(|frame| {
+                replied |= self.net_stack.receive(frame).iter().any(|event| {
+                    matches!(event, StackEvent::IcmpEchoReply { source, sequence: 1 } if *source == destination)
+                });
+            });
+            flush_tx(self.net_stack, nic);
+            if replied {
+                let stats = nic.stats();
+                return Ok(format!(
+                    "reply from {target}: icmp_seq=1 (rx={} tx={})",
+                    stats.rx_frames, stats.tx_frames
+                ));
+            }
+            if crate::gui::now_s() >= deadline {
+                break;
             }
             core::hint::spin_loop();
         }
-        format!("ping {target}: request timed out")
+        Err(format!("ping {target}: request timed out"))
     }
 }
 
 /// Push every queued TX frame through the NIC.
-fn flush_tx(net_stack: &mut NetworkStack, nic: &mut orbita_hw::E1000) {
-    while let Some(frame) = net_stack.take_tx_frame() {
-        nic.send(&frame);
-    }
+fn flush_tx(net_stack: &mut NetworkStack, nic: &mut orbita_hw::network::NetworkDevice) {
+    net_stack.dispatch_tx(|frames, recycle| nic.send_queued_recycling(frames, recycle));
 }

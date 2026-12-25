@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Sea Glass Reader",
+  "version": "1.2",
+  "description": "A quiet reading palette and larger type for example.org.",
+  "content_scripts": [
+    {
+      "matches": ["https://example.org/*"],
+      "css": ["reader.css"],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -96,7 +96,7 @@ pub fn ui_fragment() -> String {
         s += &format!("DCL IN[{i}], GENERIC[{i}], PERSPECTIVE\n");
     }
     s += "DCL OUT[0], COLOR\n";
-    for i in 0..4 {
+    for i in 0..5 {
         s += &format!("DCL SAMP[{i}]\nDCL SVIEW[{i}], 2D, FLOAT\n");
     }
     s += "DCL CONST[0]\nDCL TEMP[0..21]\n";
@@ -110,20 +110,35 @@ pub fn ui_fragment() -> String {
     s += &format!("IMM[6] FLT32 {{ {:.12}, 0.0, 0.0, 0.0 }}\n",
         0.5 / f64::from(crate::renderer::SPRITE_ATLAS));
 
+    // Lens constants. Keep in sync with desktop.wgsl and gfx/soft/lens.rs.
+    s += "IMM[7] FLT32 { 0.705, 0.64, 0.36, 1.35 }\n";
+    s += "IMM[8] FLT32 { 2.2, 1.2, 0.23, 0.32 }\n";
+    s += "IMM[9] FLT32 { 0.062, 0.29, 0.71, 0.96 }\n";
+    s += "IMM[10] FLT32 { 0.009, 0.056, 0.035, 0.087 }\n";
+    s += "IMM[11] FLT32 { 0.958, 0.985, 0.974, 0.076 }\n";
+    s += "IMM[12] FLT32 { -0.042, 0.0, 0.026, 3.1 }\n";
+
+    s += "IMM[13] FLT32 { 0.49, 0.10, 0.08, 10.5 }\n";
+
     // Позиция и предумноженные цвета.
     s += "MOV TEMP[0], IN[12]\n";
     for (t, i) in [(7, 2), (8, 3), (9, 4)] {
         s += &format!("MUL TEMP[{t}].xyz, IN[{i}].xyzz, IN[{i}].wwww\nMOV TEMP[{t}].w, IN[{i}].wwww\n");
     }
-    // Четыре SDF: основная фигура, фигура со сдвигом (кромка), элемент тени, отсечение.
+    // Основная фигура и отсечение. Только прямоугольник вычисляет
+    // дополнительную кромку, только тень — маску своего элемента.
     s += &sdf("TEMP[5].x", "TEMP[0]", "IN[0]", "IN[1]");
-    s += "MOV TEMP[6], TEMP[0]\nADD TEMP[6].y, TEMP[0].yyyy, -IN[10].wwww\n";
-    s += &sdf("TEMP[5].y", "TEMP[6]", "IN[0]", "IN[1]");
-    s += &sdf("TEMP[5].z", "TEMP[0]", "IN[7]", "IN[8]");
     s += "MOV TEMP[16].xy, IN[9].xyxy\nADD TEMP[16].zw, IN[9].zwzw, -IN[9].xyxy\nMOV TEMP[17], IN[10].xxxx\n";
     s += &sdf("TEMP[5].w", "TEMP[0]", "TEMP[16]", "TEMP[17]");
     // Покрытия: x — фигура, y — сдвинутая фигура, z — элемент, w — отсечение.
-    s += "ADD_SAT TEMP[6], IMM[0].xxxx, -TEMP[5]\n";
+    s += "ADD_SAT TEMP[6].xw, IMM[0].xxxx, -TEMP[5]\n\
+          MOV TEMP[14], IMM[0].zzzz\n\
+          SEQ TEMP[20].x, IN[6].xxxx, IMM[0].zzzz\n\
+          IF TEMP[20].xxxx\n\
+          MOV TEMP[18], TEMP[0]\n\
+          ADD TEMP[18].y, TEMP[0].yyyy, -IN[10].wwww\n";
+    s += &sdf("TEMP[5].y", "TEMP[18]", "IN[0]", "IN[1]");
+    s += "ADD_SAT TEMP[6].y, IMM[0].xxxx, -TEMP[5].yyyy\n";
 
     // Заливка (градиент из трёх точек) → TEMP[13].
     s += "ADD TEMP[10].xy, IN[8].xyxy, -IN[7].yzyz\n\
@@ -171,17 +186,17 @@ pub fn ui_fragment() -> String {
           MUL TEMP[11].z, TEMP[11].zzzz, TEMP[6].xxxx\n\
           MUL TEMP[12], TEMP[7], TEMP[11].zzzz\n\
           SLT TEMP[11].w, IMM[0].zzzz, IN[10].wwww\n\
-          LRP TEMP[15], TEMP[11].wwww, TEMP[12], TEMP[15]\n\
-          SEQ TEMP[20].x, IN[6].xxxx, IMM[0].zzzz\n\
-          MUL TEMP[14], TEMP[15], TEMP[20].xxxx\n";
+          LRP TEMP[14], TEMP[11].wwww, TEMP[12], TEMP[15]\n\
+          ENDIF\n";
 
     // 1: Shadow — retain the separable erf integral, then use the Gaussian
     // mass of the tangent half-plane at the nearest rounded boundary as an
     // upper bound. A rectangular integral alone fills the empty corners of
     // a rounded card, most visibly when blur is much smaller than its radius.
     // Skip the additional shadow math for unrelated UI fragments.
-    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[0].yyyy\n\
-          IF TEMP[20].xxxx\n\
+    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[0].yyyy\nIF TEMP[20].xxxx\n";
+    s += &sdf("TEMP[5].z", "TEMP[0]", "IN[7]", "IN[8]");
+    s += "ADD_SAT TEMP[6].z, IMM[0].xxxx, -TEMP[5].zzzz\n\
           MAX TEMP[11].x, IN[6].wwww, IMM[0].xxxx\n\
           RCP TEMP[11].x, TEMP[11].xxxx\n\
           MUL TEMP[11].x, TEMP[11].xxxx, IMM[1].wwww\n\
@@ -241,28 +256,44 @@ pub fn ui_fragment() -> String {
           MAD TEMP[18].xy, TEMP[18].xyxy, TEMP[11].zwzw, IN[11].xyxy\n\
           MOV TEMP[18].zw, IMM[0].zzzz\n";
     // 2: Glyph.
-    s += "TEX TEMP[19], TEMP[18], SAMP[0], 2D\n\
-          MUL TEMP[15], TEMP[7], TEMP[19].xxxx\n\
-          SEQ TEMP[20].x, IN[6].xxxx, IMM[4].xxxx\n\
-          MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
+    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[4].xxxx\n\
+          IF TEMP[20].xxxx\n\
+          TEX TEMP[19], TEMP[18], SAMP[0], 2D\n\
+          MUL TEMP[14], TEMP[7], TEMP[19].xxxx\n\
+          ENDIF\n";
     // 3: Sprite (предумноженный RGBA × прозрачность).
     // Constrain the bilinear footprint to this slot even when a fractional
     // sprite translation puts a pixel center less than half a texel inside.
-    s += "ADD TEMP[21].xy, IN[11].xyxy, IMM[6].xxxx\n\
+    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[4].yyyy\n\
+          IF TEMP[20].xxxx\n\
+          ADD TEMP[21].xy, IN[11].xyxy, IMM[6].xxxx\n\
           ADD TEMP[21].zw, IN[11].zwzw, -IMM[6].xxxx\n\
           MAX TEMP[12].xy, TEMP[18].xyxy, TEMP[21].xyxy\n\
           MIN TEMP[12].xy, TEMP[12].xyxy, TEMP[21].zwzw\n\
           MOV TEMP[12].zw, IMM[0].zzzz\n\
           TEX TEMP[19], TEMP[12], SAMP[1], 2D\n\
-          MUL TEMP[15], TEMP[19], IN[2].wwww\n\
-          SEQ TEMP[20].x, IN[6].xxxx, IMM[4].yyyy\n\
-          MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
+          MUL TEMP[14], TEMP[19], IN[2].wwww\n\
+          ENDIF\n";
     // 6: Image (обои).
-    s += "TEX TEMP[19], TEMP[18], SAMP[3], 2D\n\
-          SEQ TEMP[20].x, IN[6].xxxx, IMM[5].xxxx\n\
-          MAD TEMP[14], TEMP[19], TEMP[20].xxxx, TEMP[14]\n";
-    // 4: Backdrop — 4 выборки из 1/8-копии сцены, насыщенность, форма.
-    s += "MUL TEMP[18].xy, TEMP[0].xyxy, CONST[0].xyxy\n\
+    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[5].xxxx\n\
+          IF TEMP[20].xxxx\n\
+          TEX TEMP[14], TEMP[18], SAMP[3], 2D\n\
+          SLT TEMP[20].z, IN[2].wwww, IMM[0].yyyy\n\
+          IF TEMP[20].zzzz\n\
+          TEX TEMP[19], TEMP[18], SAMP[4], 2D\n\
+          LRP TEMP[14], IN[2].wwww, TEMP[14], TEMP[19]\n\
+          ENDIF\n\
+          ENDIF\n";
+    // 4: Backdrop. Only sample the scene for a backdrop. TEMP[4].zw
+    // retains the curved edge factor and signed distance across TEX.
+    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[4].zzzz\n\
+          IF TEMP[20].xxxx\n\
+          MOV TEMP[18].xy, TEMP[0].xyxy\n\
+          SLT TEMP[20].y, IMM[0].zzzz, IN[6].zzzz\n\
+          IF TEMP[20].yyyy\n";
+    s += LENS_COORDINATES;
+    s += "ENDIF\n\
+          MUL TEMP[18].xy, TEMP[18].xyxy, CONST[0].xyxy\n\
           MOV TEMP[18].zw, IMM[0].zzzz\n\
           MAD TEMP[21].xy, CONST[0].zwzw, IMM[5].yyyy, TEMP[18].xyxy\n\
           MOV TEMP[21].zw, IMM[0].zzzz\n\
@@ -280,13 +311,18 @@ pub fn ui_fragment() -> String {
           DP3 TEMP[11].x, TEMP[19].xyzz, IMM[3].xyzz\n\
           LRP TEMP[15].xyz, IN[10].yyyy, TEMP[19].xyzz, TEMP[11].xxxx\n\
           MOV_SAT TEMP[15].xyz, TEMP[15].xyzz\n\
+          IF TEMP[20].yyyy\n";
+    s += LENS_REFLECTION;
+    s += "ENDIF\n\
           MOV TEMP[15].w, IMM[0].yyyy\n\
           MUL TEMP[15], TEMP[15], TEMP[6].xxxx\n\
-          MUL TEMP[15], TEMP[15], IN[2].wwww\n\
-          SEQ TEMP[20].x, IN[6].xxxx, IMM[4].zzzz\n\
-          MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
+          MUL TEMP[14], TEMP[15], IN[2].wwww\n\
+          ENDIF\n";
     // 5: Noise — хеш от целых координат пикселя.
-    s += "FLR TEMP[11].xy, TEMP[0].xyxy\n\
+    s += "SEQ TEMP[20].x, IN[6].xxxx, IMM[4].wwww\n\
+          IF TEMP[20].xxxx\n\
+          ADD TEMP[11].xy, TEMP[0].xyxy, -IN[11].xyxy\n\
+          FLR TEMP[11].xy, TEMP[11].xyxy\n\
           DP2 TEMP[11].x, TEMP[11].xyxy, IMM[2].xyxy\n\
           SIN TEMP[11].x, TEMP[11].xxxx\n\
           MUL TEMP[11].x, TEMP[11].xxxx, IMM[2].zzzz\n\
@@ -296,15 +332,119 @@ pub fn ui_fragment() -> String {
           MUL TEMP[11].y, TEMP[11].yyyy, IMM[3].wwww\n\
           MUL TEMP[11].y, TEMP[11].yyyy, TEMP[6].xxxx\n\
           SLT TEMP[11].z, IMM[0].zzzz, TEMP[11].xxxx\n\
-          MUL TEMP[15].xyz, TEMP[11].yyyy, TEMP[11].zzzz\n\
-          MOV TEMP[15].w, TEMP[11].yyyy\n\
-          SEQ TEMP[20].x, IN[6].xxxx, IMM[4].wwww\n\
-          MAD TEMP[14], TEMP[15], TEMP[20].xxxx, TEMP[14]\n";
+          MUL TEMP[14].xyz, TEMP[11].yyyy, TEMP[11].zzzz\n\
+          MOV TEMP[14].w, TEMP[11].yyyy\n\
+          ENDIF\n";
 
     // Отсечение и выход (предумноженный цвет).
     s += "MUL OUT[0], TEMP[14], TEMP[6].wwww\nEND\n";
     s
 }
+
+// Evaluate the continuous-corner SDF and its analytic normal. The four
+// bilinear scene taps below then use these bent texture coordinates.
+const LENS_COORDINATES: &str = "\
+MUL TEMP[1].xy, IN[0].zwzw, IMM[0].xxxx
+ADD TEMP[1].zw, TEMP[0].xyxy, -IN[0].xyxy
+ADD TEMP[1].zw, TEMP[1].zwzw, -TEMP[1].xyxy
+ADD TEMP[2].xy, |TEMP[1].zwzw|, -TEMP[1].xyxy
+ADD TEMP[2].xy, TEMP[2].xyxy, IN[1].xxxx
+MAX TEMP[2].zw, TEMP[2].xyxy, IMM[0].zzzz
+DP2 TEMP[3].x, TEMP[2].zwzw, TEMP[2].zwzw
+SQRT TEMP[3].y, TEMP[3].xxxx
+MAX TEMP[3].x, TEMP[3].xxxx, IMM[0].wwww
+RCP TEMP[3].x, TEMP[3].xxxx
+MUL TEMP[3].z, TEMP[2].zzzz, TEMP[2].wwww
+MUL TEMP[3].z, TEMP[3].zzzz, TEMP[3].xxxx
+MUL TEMP[3].w, IN[7].wwww, TEMP[3].zzzz
+MUL TEMP[16].x, TEMP[3].wwww, TEMP[3].zzzz
+MAD TEMP[4].w, -TEMP[16].xxxx, TEMP[3].yyyy, TEMP[5].xxxx
+ADD_SAT TEMP[6].x, IMM[0].xxxx, -TEMP[4].wwww
+MAD TEMP[16].x, TEMP[16].xxxx, IMM[4].yyyy, IMM[0].yyyy
+MUL TEMP[16].y, TEMP[3].wwww, IMM[4].xxxx
+MUL TEMP[4].xy, TEMP[16].xxxx, TEMP[2].zwzw
+MAD TEMP[4].xy, -TEMP[16].yyyy, TEMP[2].wzwz, TEMP[4].xyxy
+SLT TEMP[16].x, TEMP[2].yyyy, TEMP[2].xxxx
+ADD TEMP[16].y, IMM[0].yyyy, -TEMP[16].xxxx
+SLT TEMP[16].z, TEMP[3].yyyy, IMM[0].wwww
+LRP TEMP[4].xy, TEMP[16].zzzz, TEMP[16].xyxy, TEMP[4].xyxy
+DP2 TEMP[16].z, TEMP[4].xyxy, TEMP[4].xyxy
+SQRT TEMP[16].z, TEMP[16].zzzz
+MAX TEMP[16].z, TEMP[16].zzzz, IMM[0].wwww
+RCP TEMP[16].z, TEMP[16].zzzz
+SSG TEMP[16].xy, TEMP[1].zwzw
+MUL TEMP[4].xy, TEMP[4].xyxy, TEMP[16].zzzz
+MUL TEMP[4].xy, TEMP[4].xyxy, TEMP[16].xyxy
+MAD_SAT TEMP[4].z, TEMP[4].wwww, IN[10].wwww, IMM[0].yyyy
+MUL TEMP[4].z, TEMP[4].zzzz, TEMP[4].zzzz
+MAD TEMP[16].w, -IMM[8].yyyy, TEMP[4].zzzz, IMM[8].xxxx
+MUL TEMP[16].w, TEMP[16].wwww, TEMP[4].zzzz
+MUL TEMP[16].w, TEMP[16].wwww, IN[10].zzzz
+MAD TEMP[18].xy, -TEMP[4].xyxy, TEMP[16].wwww, TEMP[0].xyxy
+";
+
+// Pigment and reflection are premultiplied before group opacity. TEMP[8]
+// and TEMP[9] hold the two original gradient stops.
+const LENS_REFLECTION: &str = "\
+ADD TEMP[16].x, TEMP[0].yyyy, -IN[0].yyyy
+RCP TEMP[16].y, IN[0].wwww
+MUL_SAT TEMP[16].x, TEMP[16].xxxx, TEMP[16].yyyy
+LRP TEMP[17], TEMP[16].xxxx, TEMP[9], TEMP[8]
+ADD TEMP[15].w, IMM[0].yyyy, -TEMP[17].wwww
+MUL TEMP[16].x, TEMP[4].zzzz, IN[6].zzzz
+MAD TEMP[16].x, -IMM[8].zzzz, TEMP[16].xxxx, IMM[0].yyyy
+MUL TEMP[17], TEMP[17], TEMP[16].xxxx
+ADD TEMP[16].x, IMM[0].yyyy, -TEMP[17].wwww
+MAD TEMP[15].xyz, TEMP[15].xyzz, TEMP[16].xxxx, TEMP[17].xyzz
+DP2 TEMP[16].x, TEMP[4].xyxy, IN[7].xyxy
+RCP TEMP[17].x, TEMP[1].xxxx
+RCP TEMP[17].y, TEMP[1].yyyy
+MUL TEMP[17].xy, TEMP[17].xyxy, TEMP[1].zwzw
+DP2 TEMP[16].y, TEMP[17].xyxy, IN[7].xyxy
+MUL TEMP[16].y, TEMP[16].yyyy, IMM[7].xxxx
+MUL TEMP[16].x, TEMP[16].xxxx, IMM[7].yyyy
+MAD TEMP[16].x, TEMP[16].yyyy, IMM[7].zzzz, TEMP[16].xxxx
+MIN TEMP[16].x, TEMP[16].xxxx, IMM[0].yyyy
+MAX TEMP[16].x, TEMP[16].xxxx, -IMM[0].yyyy
+MUL TEMP[16].y, TEMP[16].xxxx, TEMP[16].xxxx
+MUL TEMP[16].z, TEMP[16].yyyy, TEMP[16].yyyy
+MUL TEMP[16].z, TEMP[16].zzzz, TEMP[16].yyyy
+MAD_SAT TEMP[16].w, TEMP[4].wwww, IN[6].yyyy, IMM[7].wwww
+MAD TEMP[17].x, TEMP[16].yyyy, IMM[9].yyyy, IMM[9].xxxx
+MAD TEMP[17].x, TEMP[16].zzzz, IMM[9].zzzz, TEMP[17].xxxx
+MUL TEMP[17].x, TEMP[17].xxxx, TEMP[16].wwww
+MAD TEMP[17].y, TEMP[16].yyyy, IMM[10].yyyy, IMM[10].xxxx
+MAD TEMP[17].y, TEMP[16].xxxx, IMM[10].zzzz, TEMP[17].yyyy
+MAD TEMP[17].x, TEMP[17].yyyy, TEMP[4].zzzz, TEMP[17].xxxx
+MAD TEMP[17].z, TEMP[16].xxxx, IMM[13].yyyy, IMM[13].xxxx
+MAD TEMP[17].z, IN[7].zzzz, IMM[13].zzzz, TEMP[17].zzzz
+ADD TEMP[17].z, TEMP[4].zzzz, -TEMP[17].zzzz
+MUL TEMP[17].z, TEMP[17].zzzz, TEMP[17].zzzz
+MAD_SAT TEMP[17].z, -IMM[13].wwww, TEMP[17].zzzz, IMM[0].yyyy
+MUL TEMP[17].z, TEMP[17].zzzz, TEMP[17].zzzz
+MUL TEMP[17].z, TEMP[17].zzzz, TEMP[16].yyyy
+MAD TEMP[17].x, IN[8].yyyy, TEMP[17].zzzz, TEMP[17].xxxx
+MAD TEMP[17].y, IN[7].zzzz, IMM[8].wwww, IMM[0].yyyy
+MUL TEMP[17].x, TEMP[17].xxxx, TEMP[17].yyyy
+MUL TEMP[17].x, TEMP[17].xxxx, IN[6].zzzz
+MUL TEMP[17].x, TEMP[17].xxxx, IN[8].xxxx
+MIN TEMP[17].x, TEMP[17].xxxx, IMM[9].wwww
+ADD TEMP[17].y, IMM[0].yyyy, -TEMP[4].zzzz
+MUL TEMP[17].y, TEMP[17].yyyy, IMM[10].wwww
+MUL TEMP[17].y, TEMP[17].yyyy, TEMP[4].zzzz
+ADD TEMP[17].z, IMM[0].yyyy, -TEMP[16].yyyy
+MUL TEMP[17].z, TEMP[17].zzzz, TEMP[16].wwww
+MAD TEMP[17].y, TEMP[17].zzzz, IMM[11].wwww, TEMP[17].yyyy
+DP3 TEMP[17].z, TEMP[15].xyzz, IMM[3].xyzz
+MUL TEMP[17].z, TEMP[17].zzzz, TEMP[15].wwww
+MAD TEMP[17].z, TEMP[17].zzzz, IMM[12].wwww, IMM[0].yyyy
+MUL TEMP[17].y, TEMP[17].yyyy, TEMP[17].zzzz
+MAD TEMP[17].y, -TEMP[17].yyyy, IN[6].zzzz, IMM[0].yyyy
+MAD TEMP[17].y, -TEMP[17].xxxx, TEMP[17].yyyy, TEMP[17].yyyy
+MUL TEMP[15].xyz, TEMP[15].xyzz, TEMP[17].yyyy
+MAD TEMP[16].xyz, IMM[12].xyzz, TEMP[16].xxxx, IMM[11].xyzz
+MAD TEMP[15].xyz, TEMP[16].xyzz, TEMP[17].xxxx, TEMP[15].xyzz
+";
 
 /// Вершинный шейдер полноэкранного прохода: `IN[0] = (ndc.x, ndc.y, u, v)`.
 pub fn blit_vertex() -> String {
@@ -370,9 +510,7 @@ mod tests {
     #[test]
     fn rounded_shadow_rejects_square_plate_and_preserves_soft_side() {
         let shader = ui_fragment();
-        let start = shader.find("IF TEMP[20].xxxx").unwrap();
-        let end = shader[start..].find("ENDIF").unwrap() + start;
-        let shadow = &shader[start..end];
+        let shadow = branch(&shader, "IMM[0].yyyy");
         // The cap must use the offset/spread geometry and its own radii,
         // not the pre-existing mask of the original unshifted element.
         assert!(shadow.contains(&sdf("TEMP[5].z", "TEMP[0]", "IN[11]", "IN[1]")));
@@ -396,6 +534,49 @@ mod tests {
         assert!(straight_edge > 0.25);
     }
 
+    fn branch<'a>(shader: &'a str, selector: &str) -> &'a str {
+        let guard = alloc::format!("SEQ TEMP[20].x, IN[6].xxxx, {selector}\nIF TEMP[20].xxxx\n");
+        let body = shader.split_once(&guard).unwrap().1;
+        let mut depth = 1;
+        let mut pos = 0;
+        for line in body.split_inclusive('\n') {
+            if line.starts_with("IF ") { depth += 1; }
+            if line.starts_with("ENDIF") {
+                depth -= 1;
+                if depth == 0 { return &body[..pos]; }
+            }
+            pos += line.len();
+        }
+        panic!("unterminated branch {selector}")
+    }
+
+    #[test]
+    fn textures_and_noise_run_only_for_their_primitive_kind() {
+        let shader = ui_fragment();
+        assert_eq!(shader.matches("IF TEMP[20].xxxx").count(), 7);
+        assert_eq!(shader.matches("IF TEMP[20].yyyy").count(), 2);
+        assert_eq!(shader.matches("IF TEMP[20].zzzz").count(), 1);
+        assert_eq!(shader.matches("ENDIF").count(), 10);
+        let backdrop = branch(&shader, "IMM[4].zzzz");
+        assert!(backdrop.contains(LENS_COORDINATES));
+        assert!(backdrop.contains(LENS_REFLECTION));
+        assert_eq!(shader.matches("TEX ").count(), 8);
+        for (kind, sampler, reads) in [
+            ("IMM[4].xxxx", "SAMP[0]", 1),
+            ("IMM[4].yyyy", "SAMP[1]", 1),
+            ("IMM[4].zzzz", "SAMP[2]", 4),
+            ("IMM[5].xxxx", "SAMP[3]", 1),
+            ("IMM[5].xxxx", "SAMP[4]", 1),
+        ] {
+            let body = branch(&shader, kind);
+            assert_eq!(body.matches("TEX ").count(), if kind == "IMM[5].xxxx" { 2 } else { reads });
+            assert_eq!(body.matches(sampler).count(), reads);
+        }
+        assert!(branch(&shader, "IMM[4].wwww").contains("SIN TEMP[11]"));
+        assert!(branch(&shader, "IMM[0].zzzz").contains("LRP TEMP[14]"));
+        assert!(shader.ends_with("MUL OUT[0], TEMP[14], TEMP[6].wwww\nEND\n"));
+    }
+
     #[test]
     fn sprite_sampler_clamps_both_axes_to_slot_texel_centers() {
         let shader = ui_fragment();
@@ -403,7 +584,7 @@ mod tests {
             .unwrap().split(',').next().unwrap().parse().unwrap();
         let atlas_size = crate::renderer::SPRITE_ATLAS as f32;
         assert_eq!(half_texel, 0.5 / atlas_size);
-        let sprite = shader.split("SEQ TEMP[20].x, IN[6].xxxx, IMM[4].xxxx").nth(1).unwrap();
+        let sprite = branch(&shader, "IMM[4].yyyy");
         let sample = sprite.find("TEX TEMP[19], TEMP[12], SAMP[1], 2D").unwrap();
         let before = &sprite[..sample];
         for op in [

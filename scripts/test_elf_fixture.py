@@ -1,0 +1,181 @@
+"""Tests for the opt-in port image, requiring no network or downloaded binaries."""
+import hashlib
+import io
+from unittest.mock import patch
+import runpy
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+fixture = runpy.run_path(str(Path(__file__).with_name("elf-fixture.py")))
+
+
+class PortableFixture(unittest.TestCase):
+    def test_serial_status_must_be_complete(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        success = "Orbita OS: autorun3 elf-probe exit=0 ring3"
+        for length in range(len(success)):
+            self.assertFalse(runner["finished"](success[:length]))
+        self.assertTrue(runner["finished"](success))
+        self.assertTrue(runner["finished"](success.replace("=0", "=1")))
+
+    def test_rustc_opening_panic_runtime_is_not_a_guest_panic(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        trace = "[app] elf: open /usr/lib/rustlib/x86_64-alpine-linux-musl/lib/libpanic_unwind-abc.rlib flags=88000"
+        for length in range(len(trace) + 1):
+            self.assertFalse(runner["finished"](trace[:length]))
+        for marker in ["PANIC: kernel", "Orbita OS panic", "[app] thread 'rustc' panicked at x"]:
+            self.assertTrue(runner["finished"](trace + "\n" + marker))
+            self.assertTrue(runner["finished"](trace + marker))
+
+    def test_build_and_editor_require_observable_guest_results(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        for suite, expected in (("cargo", "Cargo build script and path dependency 42"),
+                                ("zed-spec", "Zed System Specs (from CLI):")):
+            marks = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                     "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                     "[app] Memory: 2.5 GiB", *runner["REQUIRED"][suite]]
+            good = "\n".join(marks)
+            runner["verify"](suite, good)
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, good.replace(expected, ""))
+            bad = (good.replace("2.5 GiB", "0 B") if suite == "zed-spec" else
+                   good + "\n[app] warning: failed to save last-use data")
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, bad)
+
+    def test_bootstrap_has_no_prepared_compiler_or_library(self):
+        for name in ("bootstrap", "node-online", "bun-online"):
+            profiles, commands = fixture["script"](name)
+            self.assertEqual(profiles, [])
+            self.assertTrue(all(cmd[0] == "@elf" for cmd in commands))
+
+    def test_profiles_select_pinned_dependencies(self):
+        for name in ("base", "node", "bun", "tcp", "compiler"):
+            profiles, _ = fixture["script"](name)
+            packages = list(fixture["catalog"](profiles))
+            self.assertIn("musl", [p[0] for p in packages])
+            self.assertEqual(len(packages), len({p[0] for p in packages}))
+            self.assertTrue(all(len(p[2]) == 64 and p[1] > 0 for p in packages))
+            self.assertLess(sum(p[1] for p in packages), 160 << 20)
+
+    def test_engine_archives_use_the_unmodified_guest_installer_inputs(self):
+        for name in ("chromium", "servo", "zed"):
+            profiles, commands = fixture["script"](name)
+            self.assertEqual(commands[0], ["@profile", name])
+            self.assertEqual(commands[1][-1], "--version")
+            refs = list(fixture["catalog"](profiles))
+            self.assertIn(name, {item[0] for item in refs})
+            self.assertLess(sum(p[1] for p in refs), 192 << 20)
+            self.assertGreater(len(refs), 10)
+
+    def test_node_source_is_an_offline_build_input_without_prebuilt_node(self):
+        profiles, commands = fixture["script"]("node-configure")
+        refs = {p[0] for p in fixture["catalog"](profiles)}
+        self.assertTrue({"linux-headers", "g++", "python3", "ninja-build", "node-source"} <= refs)
+        self.assertFalse({"node", "nodejs", "v8"} & refs)
+        self.assertEqual(commands[0], ["@profile", *profiles])
+        self.assertTrue(all(c[0] == "@offline" for c in commands[1:]))
+        self.assertEqual(commands[-1][-3:], ["-t", "query", "node"])
+
+    def test_node_base_build_cannot_satisfy_the_node_executable_check(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        head = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3"]
+        for suite, other in [("node-build", "node-base"), ("node-base", "node-build")]:
+            profiles, commands = fixture["script"](suite)
+            self.assertEqual(profiles, ["gcc", "python3", "node-source"])
+            self.assertEqual(commands, [["@profile", *profiles], ["@" + suite]])
+            good = "\n".join(head + runner["REQUIRED"][suite])
+            runner["verify"](suite, good)
+            with self.assertRaises(ValueError):
+                runner["verify"](other, good)
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, good.replace("[app] elf: verified", "unverified"))
+
+    def test_native_sdk_requires_the_three_fresh_processes(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        profiles, commands = fixture["script"]("sdk-native")
+        self.assertEqual(profiles, ["gcc", "rustc"])
+        self.assertEqual(commands, [["@profile", *profiles], ["@sdk-native"]])
+        self.assertLess(sum(p[1] for p in fixture["catalog"](profiles)), 335 << 20)
+        head = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3"]
+        log = "\n".join(head + runner["REQUIRED"]["sdk-native"])
+        runner["verify"]("sdk-native", log)
+        for name in ["proof-c", "proof-cxx", "proof-rs"]:
+            bad = log.replace(name + " exit=42", name + " exit=0")
+            with self.assertRaises(ValueError):
+                runner["verify"]("sdk-native", bad)
+
+    def test_component_builds_reject_prebuilt_programs_and_wrong_test_suites(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        head = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3"]
+        for suite, (project, part) in fixture["COMPONENTS"].items():
+            profiles, commands = fixture["script"](suite)
+            self.assertEqual(commands[-1], ["@component", project, part])
+            self.assertEqual(profiles, ["rustc", project + "-source"])
+            refs = {p[0] for p in fixture["catalog"](profiles)}
+            self.assertIn(project + "-source", refs)
+            # Leave room for tar headers and the uncompressed DEFLATE blocks.
+            self.assertLess(sum(p[1] for p in fixture["catalog"](profiles)), 335 << 20)
+            self.assertFalse({"bun", "zed", "servo"} & refs)
+            good = "\n".join(head + runner["REQUIRED"][suite])
+            runner["verify"](suite, good)
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, good.replace("upstream tests passed", "incomplete"))
+
+    def test_native_build_checks_require_executing_new_outputs(self):
+        for name, tool, target in [
+            ("gcc", "/usr/bin/gcc", "/tmp/c-proof"),
+            ("gcc", "/usr/bin/g++", "/tmp/cxx-proof"),
+            ("rustc", "/usr/bin/rustc", "/tmp/rust-proof"),
+        ]:
+            profiles, commands = fixture["script"](name)
+            self.assertEqual(commands[0], ["@profile", name])
+            builds = [i for i, command in enumerate(commands) if command[0] == tool and target in command]
+            self.assertEqual(len(builds), 1)
+            self.assertGreater(commands.index([target]), builds[0])
+            self.assertLess(sum(p[1] for p in fixture["catalog"](profiles)), 192 << 20)
+
+    def test_zed_loads_the_editor_in_addition_to_the_cli(self):
+        profiles, commands = fixture["script"]("zed")
+        self.assertIn(["/zed.app/libexec/zed-editor", "--help"], commands)
+        self.assertIn(["/zed.app/bin/zed", "--version"], commands)
+        ids = {item[0] for item in fixture["catalog"](profiles)}
+        self.assertTrue({"deb-libc6", "deb-libasound2t64", "zed"} <= ids)
+        self.assertFalse(ids & {"servo", "chromium", "musl"})
+
+    def test_network_cache_rejects_extra_bytes_and_never_publishes_partial_input(self):
+        data = b"source" * 50000
+        sha = hashlib.sha256(data).hexdigest()
+        url = "https://dl-cdn.alpinelinux.org/large.apk"
+        with tempfile.TemporaryDirectory() as tmp:
+            for damaged in (data[:-1], data + b"1"):
+                with patch("urllib.request.urlopen", return_value=io.BytesIO(damaged)):
+                    with self.assertRaises(ValueError):
+                        fixture["download"](Path(tmp), len(data), sha, url)
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(data)):
+                p = fixture["download"](Path(tmp), len(data), sha, url)
+            self.assertEqual(p.read_bytes(), data)
+
+    def test_online_image_only_supplies_commands(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "online.tgz"
+            fixture["archive"]("online", path, Path(work), False)
+            with tarfile.open(path) as tar:
+                self.assertEqual(tar.getnames(), ["test.args"])
+                with tar.extractfile("test.args") as script:
+                    self.assertIn(b"@elf\tinstall\tqjs\n", script.read())
+
+    def test_cached_package_mismatch_cannot_trigger_execution_or_replacement(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "sample.apk"
+            path.write_bytes(b"def")
+            with self.assertRaisesRegex(ValueError, "incorrect size or hash"):
+                fixture["download"](path.parent, 3, hashlib.sha256(b"abc").hexdigest(),
+                                    "https://dl-cdn.alpinelinux.org/sample.apk")
+            self.assertEqual(path.read_bytes(), b"def")

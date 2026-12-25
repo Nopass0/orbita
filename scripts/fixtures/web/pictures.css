@@ -1,0 +1,16 @@
+html, body { background: #f6f4ed; color: #143939; margin: 0; }
+main { width: 88%; max-width: 640px; margin: 18px auto; }
+header { display: flex; gap: 13px; align-items: center; margin-bottom: 18px; }
+header svg { width: 44px; height: 44px; }
+h1 { font-size: 24px; margin: 0; }
+picture, img { display: block; width: 100%; }
+img { border-radius: 18px; }
+p { margin: 18px 0 0; color: #546969; }
+h2 { margin: 5px 0 16px; font-size: 28px; }
+button { background: #136961; color: white; border-radius: 24px; padding: 13px 30px;
+         width: 172px; font-size: 16px; transition: background-color .18s ease; }
+button.done { background: #27559e; }
+@media (max-width: 680px) {
+  main { max-width: 360px; margin-top: 24px; }
+  button { width: 100%; }
+}

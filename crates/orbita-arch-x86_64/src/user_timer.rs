@@ -135,6 +135,17 @@ pub struct Registration {
     resume: u64,
 }
 
+impl Registration {
+    /// Mirror the timer entry stub for a frame stopped on another processor.
+    /// Only one upcall may own the original program counter at a time.
+    pub fn interrupt(&mut self, rip: &mut u64) {
+        if self.resume == 0 && (self.begin..self.end).contains(rip) {
+            self.resume = *rip;
+            *rip = self.handler;
+        }
+    }
+}
+
 /// Capture the current process's registration while ring 3 is suspended.
 pub fn snapshot() -> Option<Registration> {
     let end = END.load(Ordering::Acquire);
@@ -178,6 +189,19 @@ pub fn resume(registration: Registration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_timer_preserves_the_first_interrupted_user_pc() {
+        let mut timer = Registration { begin: 100, end: 150, handler: 170, resume: 0 };
+        let mut outside = 150;
+        timer.interrupt(&mut outside);
+        assert_eq!(outside, 150);
+        let mut pc = 100;
+        timer.interrupt(&mut pc);
+        assert_eq!(pc, 170);
+        let mut nested = 120;
+        timer.interrupt(&mut nested);
+        assert_eq!((nested, timer.resume), (120, 100));
+    }
     #[test]
     fn switching_preserves_pending_upcall_only_for_its_owner() {
         // No MMIO configured on the host.

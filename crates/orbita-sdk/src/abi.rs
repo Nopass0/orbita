@@ -12,11 +12,22 @@
 //! region: kernel-heap memory would not be user-accessible from ring 3.
 
 use core::alloc::{GlobalAlloc, Layout};
+#[cfg(target_arch = "x86_64")]
 use core::arch::asm;
 use core::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-pub use orbita_abi::{AbiStatus, AbiStr, OrbAbi, SyscallReq, ABI_VERSION};
+#[cfg(target_arch = "x86_64")]
+pub use orbita_abi::OrbAbi;
+pub use orbita_abi::{AbiStatus, AbiStr, SyscallReq, ABI_VERSION};
 pub use orbita_abi::nr;
+
+/// The built-in ARM shell uses the portable view types without a user-mode
+/// syscall gate. Keep this explicit until the target has a process ABI.
+#[cfg(not(target_arch = "x86_64"))]
+pub fn raw(req: &mut SyscallReq) -> u64 {
+    req.ret = AbiStatus::Unsupported as u64;
+    req.ret
+}
 
 /// Raw syscall: `rax` = `req.nr`, `rdi` = `&req`. Returns `rax` and
 /// mirrors it into `req.ret`.
@@ -25,6 +36,7 @@ pub use orbita_abi::nr;
 /// register (`rax rcx rdx r8-r11`), so all of them are declared here —
 /// LLVM may otherwise keep values live across the `syscall` that the
 /// gate destroys (bit us in stage D.3: `rdx` held a stale pointer).
+#[cfg(target_arch = "x86_64")]
 #[inline]
 pub fn raw(req: &mut SyscallReq) -> u64 {
     let ret: u64;
@@ -65,6 +77,7 @@ pub fn call(op: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 {
 ///
 /// # Safety
 /// Accepted for signature compatibility only.
+#[cfg(target_arch = "x86_64")]
 pub unsafe fn install(_abi: *const OrbAbi) {}
 
 /// Emit one stdout line through the syscall ABI.
@@ -141,6 +154,6 @@ unsafe impl GlobalAlloc for RegionHeap {
 ///
 /// Test binaries keep the host `std` allocator: the harness allocates
 /// before `orb_main` could ever run.
-#[cfg(all(not(test), target_os = "none"))]
+#[cfg(all(not(test), target_os = "none", target_arch = "x86_64"))]
 #[global_allocator]
 static HEAP: RegionHeap = RegionHeap;

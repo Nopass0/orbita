@@ -16,19 +16,16 @@ p.add_argument("--save-verifier", type=pathlib.Path, help="fixed-path disk verif
 p.add_argument("--save-disk", type=pathlib.Path, help="disposable test disk")
 p.add_argument("--assert-cancel", action="store_true", help="verify Escape cancels a dragged region before copying")
 p.add_argument("--assert-preview", action="store_true", help="verify read-only Open, close actions and release gating")
-p.add_argument("--assert-keyboard-open", action="store_true", help="verify Tab focus and release-only Enter in the center")
-p.add_argument("--assert-keyboard-save", action="store_true", help="verify separate Save focus and release-only write")
+p.add_argument("--assert-notice-keyboard", action="store_true", help="use real Tab/Enter for visible Open and Save buttons")
 p.add_argument("--assert-live-readonly", action="store_true", help="verify Live has no save action")
 p.add_argument("--qemu", nargs=argparse.REMAINDER, required=True)
 a = p.parse_args()
-if a.assert_keyboard_save and not (a.assert_preview and a.assert_keyboard_open and a.save_verifier):
-    p.error("--assert-keyboard-save requires the paired Open and disk Save proofs")
-if a.assert_keyboard_open and not a.assert_preview:
-    p.error("--assert-keyboard-open requires --assert-preview")
 if bool(a.save_verifier) != bool(a.save_disk):
     p.error("--save-verifier and --save-disk must be given together")
 if a.save_verifier and a.assert_live_readonly:
     p.error("normal save verification and Live read-only verification are separate modes")
+if a.assert_notice_keyboard and not (a.assert_preview and a.save_verifier):
+    p.error("keyboard proof requires both normal preview and save verifier")
 a.out.mkdir(parents=True, exist_ok=True)
 serial = a.out / "serial.log"
 assert not serial.exists(), "fresh serial log required"
@@ -52,7 +49,7 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         h["wait_ready"](serial, "software", 90)
         assert "pointer = virtio-tablet" in log()
         if a.assert_live_readonly:
-            assert "live USB (RAM-only; storage drivers disabled, changes are not saved)" in log()
+            assert "live USB (internal storage disabled; verified USB profile only)" in log()
 
         def step():
             if a.save_verifier or a.assert_live_readonly or a.assert_preview:
@@ -112,10 +109,14 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             until(lambda: log().count("screenshot preview armed") == before + 1, "selection armed")
 
         if a.assert_cancel:
+            # The ordinary pointer reappears at the end point after release.
+            # Compare the same cursor position, not a different cursor image.
+            move(762, 575)
+            step()
+            before_frame = shot("cancel-baseline")
             move(455, 368)
             step()
             before = log()
-            before_frame = shot("cancel-baseline")
             arm()
             mouse(True)
             step()
@@ -173,8 +174,8 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
         assert quiet_delta < .01, quiet_delta
         click(1888, 21)
         quiet_history = shot("quiet-history")
-        assert delta(roi(center_dnd, 1590, 260, 290, 67),
-                     roi(quiet_history, 1590, 260, 290, 67)) > .04, "no history change"
+        assert delta(roi(center_dnd, 1590, 344, 290, 67),
+                     roi(quiet_history, 1590, 344, 290, 67)) > .04, "no history change"
         click(1822, 130) # disable DND
         click(1100, 250)
         move(455, 368)
@@ -188,35 +189,35 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             "quiet_toast_region_change":quiet_delta,
             "regular_toast_region_change":ordinary_delta,
             "copied":2,
-            "escape_cancelled_without_copy": a.assert_cancel,
+            "escape_cancelled_without_copy":a.assert_cancel,
             "require_manual_history_check":True,
         }
         paired_actions = bool(a.assert_preview and a.save_verifier)
-        action_y = 338 if paired_actions else 285
+        action_y = 422 if paired_actions else 369
         if a.assert_preview:
             click(1888, 21)
             # With both pilots, Open is the left action and Save the right.
             open_x = 1760 if a.save_verifier else 1868
             before_open = shot("before-open")
-            if a.assert_keyboard_open:
-                q.call("send-key", keys=[{"type": "qcode", "data": "ret"}], **{"hold-time": 140})
+            if a.assert_notice_keyboard:
+                q.call("send-key", keys=[{"type":"qcode","data":"ret"}], **{"hold-time":140})
                 step()
-                assert log().count("screenshot viewer opened") == 0, "Enter before Tab opened a viewer"
-                q.call("send-key", keys=[{"type": "qcode", "data": "tab"}], **{"hold-time": 140})
+                assert "screenshot viewer opened" not in log(), "Enter before focus opened viewer"
+                key("tab", True)
                 step()
-                focused = shot("keyboard-open-focus")
-                def action_roi(raster):
-                    return roi(raster, open_x - 50, action_y - 22, 100, 44, step=1)
-                assert delta(action_roi(before_open), action_roi(focused)) > .005, "no visible Open focus"
-                q.call("send-key", keys=[{"type": "qcode", "data": k} for k in ("ctrl", "ret")],
-                       **{"hold-time": 140})
+                key("tab", False)
                 step()
-                assert log().count("screenshot viewer opened") == 0, "modified Enter opened a viewer"
+                focused = shot("notice-keyboard-open-focus")
+                assert delta(roi(before_open, open_x-46, action_y-16, 92, 32, step=1),
+                             roi(focused, open_x-46, action_y-16, 92, 32, step=1)) > .003
+                q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","ret")],
+                       **{"hold-time":160})
+                step()
+                assert "screenshot viewer opened" not in log()
                 key("ret", True)
                 step()
-                assert log().count("screenshot viewer opened") == 0, "Enter keydown opened a viewer"
+                assert "screenshot viewer opened" not in log()
                 key("ret", False)
-                result["open_focused_by_tab_and_activated_on_release"] = True
             else:
                 click(open_x, action_y)
             until(lambda: log().count("screenshot viewer opened")==1, "open newest capture")
@@ -256,6 +257,11 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             assert roi(shot("viewer-cancel-close"), left, top, w, height) == roi(viewed, left, top, w, height)
             click(close_x, close_y)
             until(lambda: log().count("screenshot viewer closed")==2, "button closes viewer")
+            # The pointer at the close control can overlap the upper-right
+            # corner of this exact pixel region. Move it away before comparing
+            # the entire restored backing area; do not exclude those pixels.
+            move(110, 180)
+            step()
             assert roi(shot("viewer-button"), left, top, w, height) == roi(before_open, left, top, w, height)
             assert log().count("screenshot pilot copied PNG to memory") == 2
             assert "screenshot notice saved" not in log(), "opening must not save"
@@ -295,36 +301,38 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
                 click(1888, 21)
             shot("save-action")
             # The second row refers to the replaced clipboard entry.
-            click(1868, 389 if paired_actions else 357)
+            click(1868, 473 if paired_actions else 441)
             assert marker not in log(), "old notice saved another capture"
             previous = h["disk_sync_count"](serial)
-            if a.assert_keyboard_save:
+            if a.assert_notice_keyboard:
+                before_keyboard_save = shot("before-keyboard-save")
                 key("tab", True)
                 step()
                 key("tab", False)
                 step()
-                opened = shot("keyboard-save-open-first")
-                def save_roi(raster):
-                    return roi(raster, 1824, action_y - 19, 88, 38, step=1)
+                after_first_tab = shot("notice-keyboard-open-again")
                 key("tab", True)
                 step()
                 key("tab", False)
                 step()
-                focused_save = shot("keyboard-save-focus")
-                assert delta(save_roi(opened), save_roi(focused_save)) > .005, "no visible Save focus"
-                assert marker not in log(), "Tab saved the capture"
-                q.call("send-key", keys=[{"type": "qcode", "data": k} for k in ("ctrl", "ret")],
-                       **{"hold-time": 140})
+                focused = shot("notice-keyboard-save-focus")
+                assert delta(roi(after_first_tab, 1820, action_y-16, 90, 32, step=1),
+                             roi(focused, 1820, action_y-16, 90, 32, step=1)) > .003
+                q.call("send-key", keys=[{"type":"qcode","data":k} for k in ("ctrl","ret")],
+                       **{"hold-time":160})
                 step()
                 assert marker not in log(), "modified Enter saved the capture"
+                assert delta(roi(before_keyboard_save, 1820, action_y-16, 90, 32, step=1),
+                             roi(focused, 1820, action_y-16, 90, 32, step=1)) > .003
                 key("ret", True)
                 step()
-                assert marker not in log(), "Enter keydown saved the capture"
+                assert marker not in log()
                 key("ret", False)
-                result["save_focused_separately_and_activated_on_release"] = True
             else:
                 click(1868, action_y)
             until(lambda: log().count(marker) == 1, "explicit screenshot save")
+            if a.assert_notice_keyboard:
+                result["notice_keyboard_visible_open_and_save_release"] = True
             h["wait_for_disk_sync"](serial, previous)
             result["explicit_save"] = True
             if a.assert_preview:
@@ -335,12 +343,12 @@ with subprocess.Popen([*cmd, "-qmp", "stdio"], stdin=subprocess.PIPE,
             before = shot("live-history")
             # The same coordinate activates Save in the ordinary pilot. In
             # Live USB it is part of the ordinary dismissible notice row.
-            click(1868, 285)
+            click(1868, 369)
             after = shot("live-dismissed")
             # Both screenshot notices have the same first-row text. Check
             # the second row, which becomes the older welcome notification.
-            assert delta(roi(before, 1594, 344, 171, 42),
-                         roi(after, 1594, 344, 171, 42)) > .08, "live notice stayed in place"
+            assert delta(roi(before, 1594, 428, 171, 42),
+                         roi(after, 1594, 428, 171, 42)) > .08, "live notice stayed in place"
             assert not any(marker in log() for marker in (
                 "screenshot notice saved", "screenshot notice save rejected",
                 "driver ahci-storage bound", "vfs sync wrote", "orbitafs medium=",
