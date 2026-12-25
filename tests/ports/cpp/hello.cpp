@@ -205,6 +205,9 @@ extern "C" int orb_app_main(void) {
     static const char clock_resolution_ok[] = "cpp-sdk time: clock_getres verified";
     if (!clock_resolution_probe() ||
         orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
+    static const char timespec_resolution_ok[] = "cpp-sdk time: timespec_getres verified";
+    if (!wall_resolution_probe() ||
+        orb_stdout_ascii(timespec_resolution_ok, sizeof timespec_resolution_ok - 1) != 0) return 153;
     static const char calendar_text_ok[] = "cpp-sdk time: bounded calendar text";
     if (!calendar_text_probe() || orb_stdout_ascii(calendar_text_ok, sizeof calendar_text_ok - 1) != 0) return 93;
     static const char calendar_format_ok[] = "cpp-sdk time: bounded strftime subset";
