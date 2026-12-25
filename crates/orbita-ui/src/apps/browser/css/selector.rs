@@ -1,0 +1,589 @@
+//! Right-to-left selectors indexed by their last compound. An invalid pseudo
+//! or combinator discards its selector, never broadens it to match all nodes.
+use super::{
+    Viewport,
+    syntax::{boundary, split, unquote},
+};
+use crate::apps::browser::dom::Tree;
+use alloc::{boxed::Box, format, string::String, vec::Vec};
+
+const MAX_PARTS: usize = 16;
+const MAX_TESTS: usize = 18;
+const MATCH_STEPS: usize = 96;
+
+#[derive(Clone, Copy)]
+enum Relation {
+    Child,
+    Descendant,
+    Next,
+    Later,
+}
+
+enum Test {
+    Tag(String),
+    Class(String),
+    Id(String),
+    Attr {
+        name: String,
+        op: u8,
+        value: String,
+        insensitive: bool,
+    },
+    Root,
+    Empty,
+    First,
+    Last,
+    Only,
+    Link,
+    Enabled,
+    Disabled,
+    Checked,
+    Hover,
+    Active,
+    Focus,
+    FocusVisible,
+    FocusWithin,
+    Nth(i32, i32),
+    Group(Vec<Compound>, bool),
+}
+
+pub(super) struct Selector {
+    parts: Vec<(Compound, Relation)>,
+    pub specificity: u32,
+    pub dynamic: bool,
+    pub generated: usize,
+    host: bool,
+    slotted: Option<Box<Compound>>,
+}
+
+struct Compound {
+    tests: Vec<Test>,
+    specificity: u32,
+    dynamic: bool,
+}
+
+fn named(s: &mut &str) -> Option<String> {
+    let mut key = String::new();
+    while let Some(c) = s.chars().next() {
+        if c == '\\' {
+            *s = &s[1..];
+            let count = s.bytes().take(6).take_while(u8::is_ascii_hexdigit).count();
+            if count > 0 {
+                key.push(char::from_u32(u32::from_str_radix(&s[..count], 16).ok()?)?);
+                *s = &s[count..];
+                if s.starts_with(' ') {
+                    *s = &s[1..];
+                }
+            } else {
+                let ch = s.chars().next()?;
+                key.push(ch);
+                *s = &s[ch.len_utf8()..];
+            }
+        } else if c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii() {
+            key.push(c);
+            *s = &s[c.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+    (!key.is_empty()).then_some(key)
+}
+
+fn balanced<'a>(s: &mut &'a str, end: u8) -> Option<&'a str> {
+    let at = boundary(s, |c| c == end);
+    let interior = s[..at].trim();
+    *s = s.get(at + 1..)?;
+    Some(interior)
+}
+
+fn attribute(raw: &str) -> Option<Test> {
+    let mut s = raw;
+    let name = named(&mut s)?.to_ascii_lowercase();
+    s = s.trim_start();
+    let op = match s.as_bytes().first() {
+        None => 0,
+        Some(b'=') => {
+            s = &s[1..];
+            b'='
+        }
+        Some(&op @ (b'^' | b'$' | b'~' | b'*' | b'|')) if s.as_bytes().get(1) == Some(&b'=') => {
+            s = &s[2..];
+            op
+        }
+        _ => return None,
+    };
+    let insensitive = s.ends_with(" i") || s.ends_with(" I");
+    if insensitive {
+        s = &s[..s.len() - 2];
+    }
+    let value = unquote(s.trim()).into();
+    Some(Test::Attr {
+        name,
+        op,
+        value,
+        insensitive,
+    })
+}
+
+fn nth(value: &str) -> Option<Test> {
+    let (a, b) = match value {
+        "odd" => (2, 1),
+        "even" => (2, 0),
+        _ => {
+            let v = value.replace(' ', "");
+            if let Some((scale, shift)) = v.split_once('n') {
+                let a = match scale {
+                    "" | "+" => 1,
+                    "-" => -1,
+                    _ => scale.parse().ok()?,
+                };
+                let b = if shift.is_empty() {
+                    0
+                } else {
+                    shift.parse().ok()?
+                };
+                (a, b)
+            } else {
+                (0, v.parse().ok()?)
+            }
+        }
+    };
+    Some(Test::Nth(a, b))
+}
+
+impl Compound {
+    fn parse(mut s: &str, depth: usize) -> Option<Self> {
+        if depth > 3 || s.is_empty() {
+            return None;
+        }
+        let mut tests = Vec::new();
+        let mut specificity = 0;
+        let mut dynamic = false;
+        if let Some(next) = s.strip_prefix('*') {
+            s = next;
+        } else if !s.starts_with(['#', '.', '[', ':']) {
+            tests.push(Test::Tag(named(&mut s)?.to_ascii_lowercase()));
+            specificity = 1;
+        }
+        while !s.is_empty() {
+            if tests.len() >= MAX_TESTS {
+                return None;
+            }
+            let ch = *s.as_bytes().first()?;
+            s = s.get(1..)?;
+            specificity += 1 << 10;
+            let test = match ch {
+                b'#' => {
+                    specificity += (1 << 20) - (1 << 10);
+                    Test::Id(named(&mut s)?)
+                }
+                b'.' => Test::Class(named(&mut s)?),
+                b'[' => attribute(balanced(&mut s, b']')?)?,
+                b':' => {
+                    let name = named(&mut s)?.to_ascii_lowercase();
+                    match name.as_str() {
+                        "root" => Test::Root,
+                        "empty" => Test::Empty,
+                        "first-child" => Test::First,
+                        "last-child" => Test::Last,
+                        "only-child" => Test::Only,
+                        "link" | "any-link" => Test::Link,
+                        "enabled" => Test::Enabled,
+                        "disabled" => Test::Disabled,
+                        "checked" => Test::Checked,
+                        "hover" => {
+                            dynamic = true;
+                            Test::Hover
+                        }
+                        "active" => {
+                            dynamic = true;
+                            Test::Active
+                        }
+                        key @ ("focus" | "focus-visible" | "focus-within") => {
+                            dynamic = true;
+                            match key {
+                                "focus-visible" => Test::FocusVisible,
+                                "focus-within" => Test::FocusWithin,
+                                _ => Test::Focus,
+                            }
+                        }
+                        "nth-child" => {
+                            s = s.strip_prefix('(')?;
+                            nth(balanced(&mut s, b')')?)?
+                        }
+                        "where" | "is" | "not" => {
+                            s = s.strip_prefix('(')?;
+                            let values = balanced(&mut s, b')')?;
+                            let mut options = Vec::new();
+                            let mut max = 0;
+                            for item in split(values, b',') {
+                                if options.len() == MAX_TESTS {
+                                    return None;
+                                }
+                                let part = Self::parse(item, depth + 1)?;
+                                dynamic |= part.dynamic;
+                                max = max.max(part.specificity);
+                                options.push(part);
+                            }
+                            if options.is_empty() {
+                                return None;
+                            }
+                            specificity -= 1 << 10;
+                            if name != "where" {
+                                specificity += max;
+                            }
+                            Test::Group(options, name == "not")
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            };
+            tests.push(test);
+        }
+        Some(Self {
+            tests,
+            specificity,
+            dynamic,
+        })
+    }
+
+    fn matches(&self, t: &Tree, i: usize, view: Viewport) -> bool {
+        let n = &t.nodes[i];
+        let within = |target: Option<usize>| target.is_some_and(|v| (i..n.end).contains(&v));
+        self.tests.iter().all(|test| match test {
+            Test::Tag(tag) => &n.tag == tag,
+            Test::Class(k) => n.classes().any(|c| c == k),
+            Test::Id(k) => n.attr("id") == Some(k.as_str()),
+            Test::Attr {
+                name,
+                op,
+                value,
+                insensitive,
+            } => {
+                let Some(raw) = n.attr(name) else {
+                    return false;
+                };
+                if *op == 0 {
+                    return true;
+                }
+                let (lower, v);
+                let (s, pat) = if *insensitive {
+                    lower = raw.to_ascii_lowercase();
+                    v = value.to_ascii_lowercase();
+                    (lower.as_str(), v.as_str())
+                } else {
+                    (raw, value.as_str())
+                };
+                match op {
+                    b'=' => s == pat,
+                    b'~' => s.split_ascii_whitespace().any(|v| v == pat),
+                    b'|' => s == pat || s.strip_prefix(pat).is_some_and(|s| s.starts_with('-')),
+                    b'^' => !pat.is_empty() && s.starts_with(pat),
+                    b'$' => !pat.is_empty() && s.ends_with(pat),
+                    b'*' => !pat.is_empty() && s.contains(pat),
+                    _ => false,
+                }
+            }
+            Test::Root => i == 0,
+            Test::Empty => n.end == i + 1 && n.text.is_empty(),
+            Test::First => n.position == 1,
+            Test::Last => n.position == t.nodes[n.parent].elements,
+            Test::Only => n.position == 1 && t.nodes[n.parent].elements == 1,
+            Test::Link => n.tag == "a" && n.has("href"),
+            Test::Enabled => {
+                matches!(n.tag.as_str(), "input" | "select" | "button" | "textarea")
+                    && !n.has("disabled")
+            }
+            Test::Disabled => n.has("disabled"),
+            Test::Checked => n.has("checked") || n.has("selected"),
+            Test::Hover => within(view.hover),
+            Test::Active => within(view.active),
+            Test::FocusWithin => within(view.focus),
+            Test::Focus | Test::FocusVisible => {
+                let mut target = view.focus.filter(|&j| j < t.nodes.len());
+                while let Some(j) = target
+                    && t.nodes[j].scope != n.scope
+                {
+                    if t.nodes[j].scope == 0 {
+                        target = None;
+                        break;
+                    }
+                    target = Some(usize::from(t.nodes[j].scope));
+                }
+                target == Some(i) && (!matches!(test, Test::FocusVisible) || view.focus_visible)
+            }
+            Test::Nth(a, b) => {
+                let delta = n.position as i64 - i64::from(*b);
+                let a = i64::from(*a);
+                if a == 0 {
+                    delta == 0
+                } else {
+                    delta % a == 0 && delta / a >= 0
+                }
+            }
+            Test::Group(options, negative) => {
+                options.iter().any(|q| q.matches(t, i, view)) != *negative
+            }
+        })
+    }
+}
+
+impl Selector {
+    pub fn parse(s: &str) -> Option<Self> {
+        if s.len() > 512 {
+            return None;
+        }
+        let mut parts = Vec::new();
+        let original = s.trim();
+        let mut generated = 0;
+        let mut target = original;
+        let qualified;
+        for (suffix, side) in [
+            ("::before", 1),
+            ("::after", 2),
+            (":before", 1),
+            (":after", 2),
+        ] {
+            let Some(prefix) = original.strip_suffix(suffix) else {
+                continue;
+            };
+            // A terminal pseudo-element implicitly has a universal host
+            // after a combinator, including descendant whitespace.
+            if prefix.ends_with('\\') {
+                return None;
+            }
+            generated = side;
+            if prefix.is_empty()
+                || prefix.ends_with(char::is_whitespace)
+                || prefix.ends_with(['>', '+', '~'])
+            {
+                qualified = format!("{prefix}*");
+                target = &qualified;
+            } else {
+                target = prefix
+            }
+            break;
+        }
+        let mut specificity = u32::from(generated != 0);
+        let mut dynamic = false;
+        let mut host = false;
+        let slot_prefix;
+        let slotted = if let Some((prefix, raw)) = target.rsplit_once("::slotted(") {
+            let qualifier = Compound::parse(raw.strip_suffix(')')?.trim(), 0)?;
+            specificity += 1 + qualifier.specificity;
+            dynamic |= qualifier.dynamic;
+            target = if prefix.is_empty()
+                || prefix.ends_with(char::is_whitespace)
+                || prefix.ends_with(['>', '+', '~'])
+            {
+                slot_prefix = format!("{prefix}*");
+                &slot_prefix
+            } else {
+                prefix
+            };
+            Some(Box::new(qualifier))
+        } else {
+            None
+        };
+        let mut remaining = target;
+        let mut relation = Relation::Descendant;
+        loop {
+            if parts.len() >= MAX_PARTS {
+                return None;
+            }
+            let end = boundary(remaining, |b| {
+                b.is_ascii_whitespace() || matches!(b, b'>' | b'+' | b'~')
+            });
+            let token = &remaining[..end];
+            let part = if let Some(rest) = token.strip_prefix(":host") {
+                if !parts.is_empty() {
+                    return None;
+                }
+                host = true;
+                specificity += 1 << 10;
+                if rest.is_empty() {
+                    Compound::parse("*", 0)?
+                } else if let Some(mut argument) = rest.strip_prefix('(') {
+                    let filter = balanced(&mut argument, b')')?.trim();
+                    if filter.is_empty()
+                        || !argument.is_empty() && !argument.starts_with(['.', '#', '[', ':'])
+                    {
+                        return None;
+                    }
+                    Compound::parse(&format!("{filter}{argument}"), 0)?
+                } else if rest.starts_with(['.', '#', '[', ':']) {
+                    Compound::parse(rest, 0)?
+                } else {
+                    return None;
+                }
+            } else {
+                Compound::parse(token, 0)?
+            };
+            specificity += part.specificity;
+            dynamic |= part.dynamic;
+            parts.push((part, relation));
+            remaining = remaining[end..].trim_start();
+            let Some(&ch) = remaining.as_bytes().first() else {
+                break;
+            };
+            relation = match ch {
+                b'>' => Relation::Child,
+                b'+' => Relation::Next,
+                b'~' => Relation::Later,
+                _ => Relation::Descendant,
+            };
+            if !matches!(relation, Relation::Descendant) {
+                remaining = remaining[1..].trim_start();
+            }
+        }
+        Some(Self {
+            parts,
+            specificity,
+            dynamic,
+            generated,
+            host,
+            slotted,
+        })
+    }
+
+    pub fn bucket(&self) -> String {
+        let mut class = None;
+        let mut tag = None;
+        let subject = self
+            .slotted
+            .as_deref()
+            .unwrap_or(&self.parts.last().unwrap().0);
+        for test in &subject.tests {
+            match test {
+                Test::Id(id) => return format!("#{id}"),
+                Test::Class(k) => class = Some(k),
+                Test::Tag(k) => tag = Some(k),
+                _ => {}
+            }
+        }
+        if let Some(class) = class {
+            format!(".{class}")
+        } else {
+            tag.map_or_else(|| "*".into(), String::clone)
+        }
+    }
+
+    #[cfg(test)]
+    pub fn matches(&self, t: &Tree, i: usize, view: Viewport) -> bool {
+        self.scoped(t, i, view, 0)
+    }
+
+    /// Ordinary selectors remain within a logical tree. Only an explicit
+    /// :host can test the host at its outer edge, and only ::slotted()
+    /// can target a projected node from inside.
+    pub fn scoped(&self, t: &Tree, i: usize, view: Viewport, scope: u16) -> bool {
+        let mut steps = MATCH_STEPS;
+        let anchor = if let Some(filter) = &self.slotted {
+            let n = &t.nodes[i];
+            if !n.assigned
+                || scope == 0
+                || t.nodes[n.parent].scope != scope
+                || !filter.matches(t, i, view)
+            {
+                return false;
+            }
+            n.parent
+        } else {
+            i
+        };
+        self.ancestor(t, anchor, self.parts.len() - 1, view, scope, &mut steps)
+    }
+
+    fn ancestor(
+        &self,
+        t: &Tree,
+        i: usize,
+        part: usize,
+        view: Viewport,
+        scope: u16,
+        steps: &mut usize,
+    ) -> bool {
+        if part == 0 && self.host {
+            if scope == 0 || usize::from(scope) != i {
+                return false;
+            }
+        } else if t.nodes[i].scope != scope {
+            return false;
+        }
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let (compound, relation) = &self.parts[part];
+        if !compound.matches(t, i, view) {
+            return false;
+        }
+        if part == 0 {
+            return true;
+        }
+        let mut j = i;
+        let mut next = |v| self.ancestor(t, v, part - 1, view, scope, steps);
+        match relation {
+            Relation::Child => i > 0 && next(t.selector_parent(i)),
+            Relation::Next => t.nodes[i].previous.is_some_and(next),
+            Relation::Descendant => {
+                while j > 0 && j != usize::from(scope) {
+                    j = t.selector_parent(j);
+                    if next(j) {
+                        return true;
+                    }
+                }
+                false
+            }
+            Relation::Later => {
+                for _ in 0..MATCH_STEPS {
+                    let Some(k) = t.nodes[j].previous else {
+                        break;
+                    };
+                    if next(k) {
+                        return true;
+                    }
+                    j = k;
+                }
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selectors_cover_ancestry_siblings_attributes_and_user_state() {
+        let t =
+            Tree::parse("<ul id='list'><li>x<li class='hot mt:4' data-x=RED><b>z</b><li>y</ul>")
+                .unwrap();
+        let i = t.nodes.iter().position(|n| n.tag == "b").unwrap();
+        let view = Viewport {
+            hover: Some(i),
+            ..Viewport::default()
+        };
+        for selector in [
+            "#list li.hot > b",
+            "li + li b",
+            "li:nth-child(2n):hover b",
+            "ul > :not(.cool)[data-x=red i] b",
+            r".mt\:4 b",
+            "li:first-child ~ li b",
+        ] {
+            assert!(
+                Selector::parse(selector).unwrap().matches(&t, i, view),
+                "{selector}"
+            );
+        }
+        assert!(
+            !Selector::parse("ul li:last-child b")
+                .unwrap()
+                .matches(&t, i, view)
+        );
+        assert!(Selector::parse("b:unknown").is_none());
+        assert_eq!(Selector::parse(":where(#list) b").unwrap().specificity, 1);
+    }
+}

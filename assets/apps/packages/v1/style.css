@@ -1,0 +1,29 @@
+:root {
+  --surface-dark: #171B24;
+  --surface-light: #F8FAFE;
+  --sheet-dark: #242832;
+  --sheet-light: #FFFFFF;
+  --card-radius: 19px;
+  --control-height: 46px;
+  --entry-height: 66px;
+  --fact-height: 36px;
+  --button-height: 52px;
+  --android-edit-height: 50px;
+  --android-hold-ms: 500;
+  --android-toast-height: 58px;
+  --android-list-row-height: 50px;
+  --android-compact-height: 44px;
+  --android-compact-gap: 4px;
+  --android-compact-inset: 8px;
+  --android-key-height: 54px;
+  --android-key-radius: 17px;
+  --android-column-gap: 8px;
+  --icon-size: 48px;
+  --android-apk-icon: 1;
+  --content-inset: 18px;
+  --console-inset: 16px;
+  --argument-height: 46px;
+  --row-gap: 10px;
+  --transition-ms: 240;
+  --transition-distance: 14px;
+}

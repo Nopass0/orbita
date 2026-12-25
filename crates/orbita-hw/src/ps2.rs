@@ -21,6 +21,7 @@ pub fn probe_controller() -> Ps2Status {
     let mut data = Port::<u8>::new(DATA_PORT);
 
     unsafe {
+        if status.read() == 0xff { return Ps2Status::NotResponding; }
         wait_for_input_clear(&mut status);
         command.write(0xAD);
         wait_for_input_clear(&mut status);
@@ -45,6 +46,7 @@ pub fn initialize_keyboard() -> bool {
     let mut data = Port::<u8>::new(DATA_PORT);
 
     unsafe {
+        if status.read() == 0xff { return false; }
         flush_output(&mut status, &mut data);
         wait_for_input_clear(&mut status);
         command.write(0x20);
@@ -64,7 +66,10 @@ pub fn poll_data() -> Option<u8> {
     let mut data = Port::<u8>::new(DATA_PORT);
 
     unsafe {
-        if status.read() & STATUS_OUTPUT_FULL != 0 {
+        // USB-only systems commonly return all ones from an unmapped i8042.
+        // Never turn that into a permanent stream of fictitious key releases.
+        let state = status.read();
+        if state != 0xff && state & STATUS_OUTPUT_FULL != 0 {
             Some(data.read())
         } else {
             None

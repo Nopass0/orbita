@@ -14,6 +14,9 @@
 #define NAN (__builtin_nanf(""))
 #define HUGE_VAL (__builtin_huge_val())
 #define HUGE_VALF (__builtin_huge_valf())
+#define HUGE_VALL (__builtin_huge_vall())
+#define FP_ILOGB0 (-2147483647 - 1)
+#define FP_ILOGBNAN 2147483647
 
 /* Type-generic compiler operations; they never call a library function. */
 #define fpclassify(value) __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, (value))
@@ -73,6 +76,74 @@ float fmaxf(float left, float right);
  * operand wins over a NaN one, as required by ISO C. */
 double hypot(double x, double y);
 float hypotf(float x, float y);
+
+/* Decomposition and scaling. frexp returns a fraction in [0.5, 1) and
+ * writes the corresponding exponent; ldexp/scalbn multiply by a power of
+ * two with gradual underflow. modf splits into integral and signed
+ * fractional parts. */
+double frexp(double value, int *exponent);
+float frexpf(float value, int *exponent);
+double ldexp(double value, int exponent);
+float ldexpf(float value, int exponent);
+double scalbn(double value, int exponent);
+float scalbnf(float value, int exponent);
+double scalbln(double value, long exponent);
+float scalblnf(float value, long exponent);
+double modf(double value, double *integral);
+float modff(float value, float *integral);
+
+/* Unbiased binary exponent and the next representable value. nextafter
+ * returns the adjacent value in the direction of the second argument;
+ * nexttoward does the same with an extended-precision destination. */
+double logb(double value);
+float logbf(float value);
+int ilogb(double value);
+int ilogbf(float value);
+double nextafter(double from, double to);
+float nextafterf(float from, float to);
+double nexttoward(double from, long double to);
+float nexttowardf(float from, long double to);
+
+/* Rounding with the current direction, the nearest-even IEEE remainder,
+ * and the combined quotient low bits for remquo. */
+double rint(double value);
+float rintf(float value);
+double nearbyint(double value);
+float nearbyintf(float value);
+long lrint(double value);
+long lrintf(float value);
+long long llrint(double value);
+long long llrintf(float value);
+long lround(double value);
+long lroundf(float value);
+long long llround(double value);
+long long llroundf(float value);
+double remainder(double numerator, double denominator);
+float remainderf(float numerator, float denominator);
+double remquo(double numerator, double denominator, int *quotient);
+float remquof(float numerator, float denominator, int *quotient);
+
+/* Positive difference, fused multiply-add and NaN with an ignored tag. */
+double fdim(double left, double right);
+float fdimf(float left, float right);
+double fma(double left, double right, double addend);
+float fmaf(float left, float right, float addend);
+double nan(const char *tag);
+float nanf(const char *tag);
+
+/* Error function and Gamma family in double/float. lgamma writes the sign
+ * of Gamma(x) to signgam and to the optional lgamma_r output. */
+double erf(double value);
+float erff(float value);
+double erfc(double value);
+float erfcf(float value);
+double tgamma(double value);
+float tgammaf(float value);
+double lgamma(double value);
+float lgammaf(float value);
+double lgamma_r(double value, int *sign);
+float lgammaf_r(float value, int *sign);
+extern int signgam;
 
 /* Transcendental core in double-double arithmetic. Results are within a
  * few ulp of the correctly rounded value (the host test reports the bound);
@@ -156,6 +227,46 @@ long double acosl(long double value);
 long double sinhl(long double value);
 long double coshl(long double value);
 long double tanhl(long double value);
+long double acoshl(long double value);
+long double asinhl(long double value);
+long double atanhl(long double value);
+long double expm1l(long double value);
+long double log1pl(long double value);
+long double cbrtl(long double value);
+long double hypotl(long double x, long double y);
+long double fminl(long double left, long double right);
+long double fmaxl(long double left, long double right);
+
+/* Extended decomposition, rounding, remainder, Gamma and error functions.
+ * On the ELF target long double is the x87 80-bit format; the Gamma and
+ * error wrappers reuse the double core and therefore promise double
+ * precision, while frexp/ldexp/nextafter preserve all 64 significand bits. */
+long double copysignl(long double magnitude, long double sign);
+long double frexpl(long double value, int *exponent);
+long double ldexpl(long double value, int exponent);
+long double scalbnl(long double value, int exponent);
+long double scalblnl(long double value, long exponent);
+long double modfl(long double value, long double *integral);
+long double logbl(long double value);
+int ilogbl(long double value);
+long double nextafterl(long double from, long double to);
+long double nexttowardl(long double from, long double to);
+long double rintl(long double value);
+long double nearbyintl(long double value);
+long lrintl(long double value);
+long long llrintl(long double value);
+long lroundl(long double value);
+long long llroundl(long double value);
+long double remainderl(long double numerator, long double denominator);
+long double remquol(long double numerator, long double denominator, int *quotient);
+long double fdiml(long double left, long double right);
+long double fmal(long double left, long double right, long double addend);
+long double nanl(const char *tag);
+long double erfl(long double value);
+long double erfcl(long double value);
+long double tgammal(long double value);
+long double lgammal(long double value);
+long double lgammal_r(long double value, int *sign);
 
 #ifdef __cplusplus
 }

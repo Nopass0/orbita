@@ -1,0 +1,38 @@
+[package]
+name = "video"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+orbita-sdk = { path = "../../crates/orbita-sdk" }
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
+zune-core = "=0.5.4"
+rusty_h264-decoder = { version = "=0.19.0", default-features = false, features = ["libm"] }
+rusty_h264-common = { version = "=0.19.0", default-features = false, features = ["libm"] }
+symphonia-core = { version = "=0.5.5", default-features = false }
+symphonia-codec-aac = { version = "=0.5.5", default-features = false }
+
+[dev-dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+
+# Spend additional optimization only on pixel kernels and decoding. This
+# profile is local to the player and does not change the rest of Orbita.
+[profile.release.package.rusty_h264-decoder]
+opt-level = 3
+
+[profile.release.package.rusty_h264-common]
+opt-level = 3
+
+[profile.release.package.video]
+opt-level = 3
+
+[package.metadata.orbita]
+auto = false
+rust_std = true

@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod smp_ap;
+pub mod ap_user;
 pub mod gdt;
 pub mod syscall;
 pub mod user_timer;
@@ -15,6 +16,7 @@ pub mod cpu {
         r#"
         .global orbita_x86_64_halt_forever
         .global orbita_x86_64_irq_stub
+        .global orbita_x86_64_net_irq_stub
         .global orbita_x86_64_timer_irq_stub
         .global orbita_x86_64_spurious_irq_stub
         .global orbita_x86_64_double_fault_stub
@@ -29,6 +31,22 @@ pub mod cpu {
     orbita_x86_64_irq_stub:
         iretq
 
+    orbita_x86_64_net_irq_stub:
+        push rax
+        mov rax, [rip + {cause}]
+        test rax, rax
+        jz 4f
+        mov eax, [rax]
+        or dword ptr [rip + {events}], eax
+    4:
+        mov rax, [rip + {lapic}]
+        test rax, rax
+        jz 5f
+        mov dword ptr [rax + 0xb0], 0
+    5:
+        pop rax
+        iretq
+
     orbita_x86_64_timer_irq_stub:
         push rax
         mov rax, [rip + {lapic}]
@@ -39,14 +57,19 @@ pub mod cpu {
         jne 3f
         mov rax, [rsp + 8]
         cmp rax, [rip + {begin}]
-        jb 3f
+        jb 6f
         cmp rax, [rip + {end}]
-        jae 3f
+        jae 6f
         cmp qword ptr [rip + {resume}], 0
-        jne 3f
+        jne 6f
         mov [rip + {resume}], rax
         mov rax, [rip + {handler}]
         mov [rsp + 8], rax
+    6:
+        cmp qword ptr [rip + {tick}], 0
+        je 3f
+        pop rax
+        jmp orbita_timer_preempt
     3:
         pop rax
         iretq
@@ -76,6 +99,38 @@ pub mod cpu {
         iretq
 
     orbita_x86_64_page_fault_stub:
+        cmp qword ptr [rip + {page_handler}], 0
+        je 7f
+        # A recoverable fault can interrupt either ring, including a kernel
+        # copy to user memory. Preserve Win64 volatile GPRs and all FPU state.
+        push rax
+        push rcx
+        push rdx
+        push r8
+        push r9
+        push r10
+        push r11
+        sub rsp, 552
+        fxsave64 [rsp + 32]
+        cld
+        mov rcx, cr2
+        mov rdx, [rsp + 608]
+        call qword ptr [rip + {page_handler}]
+        test al, al
+        fxrstor64 [rsp + 32]
+        lea rsp, [rsp + 552]
+        pop r11
+        pop r10
+        pop r9
+        pop r8
+        pop rdx
+        pop rcx
+        pop rax
+        jz 7f
+        add rsp, 8          # discard hardware error code
+        iretq
+    7:
+        cld
         mov rcx, 14
         mov rdx, rsp
         sub rsp, 32
@@ -83,16 +138,60 @@ pub mod cpu {
         add rsp, 32
         iretq
     "#,
+        page_handler = sym PAGE_HANDLER,
+        cause = sym NET_CAUSE,
+        events = sym NET_EVENTS,
         lapic = sym crate::user_timer::LAPIC,
+        tick = sym crate::user_timer::TICK,
         begin = sym crate::user_timer::BEGIN,
         end = sym crate::user_timer::END,
         resume = sym crate::user_timer::RESUME,
         handler = sym crate::user_timer::HANDLER,
     );
 
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+    static PAGE_HANDLER: AtomicU64 = AtomicU64::new(0);
+
+    /// Enable supervisor write protection and install the BSP page-fault hook.
+    ///
+    /// # Safety
+    /// The callback must accept CR2 and the hardware error code, and return
+    /// true only after repairing and invalidating the faulting translation.
+    /// Install with interrupts disabled after switching to kernel page tables.
+    pub unsafe fn install_page_handler(handler: extern "win64" fn(u64, u64) -> bool) {
+        PAGE_HANDLER.store(handler as usize as u64, Ordering::Release);
+        unsafe {
+            asm!("mov rax, cr0", "bts rax, 16", "mov cr0, rax", out("rax") _, options(nostack));
+        }
+    }
+
+    static NET_CAUSE: AtomicU64 = AtomicU64::new(0);
+    static NET_EVENTS: AtomicU32 = AtomicU32::new(0);
+
+    /// Address of the BSP PCI interrupt entry, which reads a clear-on-read register.
+    pub fn net_irq_stub_addr() -> u64 {
+        orbita_x86_64_net_irq_stub as *const () as usize as u64
+    }
+
+    /// Install the clear-on-read PCI interrupt cause register.
+    ///
+    /// # Safety
+    /// The register must stay mapped for the lifetime of the route. The route
+    /// must target this BSP alone and be masked during installation.
+    pub unsafe fn set_net_cause(address: u64) {
+        NET_CAUSE.store(address, Ordering::Release);
+    }
+
+    /// Take pending causes with interrupts masked on the BSP.
+    pub fn take_net_events() -> u32 {
+        NET_EVENTS.swap(0, Ordering::AcqRel)
+    }
+
     unsafe extern "C" {
         fn orbita_x86_64_halt_forever() -> !;
         fn orbita_x86_64_irq_stub() -> !;
+        fn orbita_x86_64_net_irq_stub() -> !;
         fn orbita_x86_64_timer_irq_stub() -> !;
         fn orbita_x86_64_spurious_irq_stub() -> !;
         fn orbita_x86_64_double_fault_stub() -> !;
@@ -298,9 +397,50 @@ pub mod serial {
     const DATA: u16 = COM1_BASE;
     const INTERRUPT_ENABLE: u16 = COM1_BASE + 1;
     const FIFO_CONTROL: u16 = COM1_BASE + 2;
+    const INTERRUPT_ID: u16 = COM1_BASE + 2;
     const LINE_CONTROL: u16 = COM1_BASE + 3;
     const MODEM_CONTROL: u16 = COM1_BASE + 4;
     const LINE_STATUS: u16 = COM1_BASE + 5;
+
+    // The FIFO control register is write-only. On a 16550A the top two
+    // bits of IIR confirm working FIFOs. Ignore floating bus and reserved
+    // encodings. Old or unrecognised ports retain per-byte polling.
+    const fn tx_limit(iir: u8) -> u8 {
+        if iir & 0xf0 == 0xc0 { 16 } else { 1 }
+    }
+
+    // Room is valid only during a single call holding the console lock.
+    // There are no buffered bytes left to flush on panic or early return.
+    struct Transmission<F> {
+        limit: u8,
+        room: u8,
+        send: F,
+    }
+
+    impl<F: FnMut(bool, u8)> Transmission<F> {
+        fn byte(&mut self, byte: u8) {
+            let poll = self.room == 0;
+            if poll { self.room = self.limit; }
+            (self.send)(poll, byte);
+            self.room -= 1;
+        }
+
+        fn line(&mut self, args: fmt::Arguments<'_>) {
+            let _ = self.write_fmt(args);
+            self.byte(b'\r');
+            self.byte(b'\n');
+        }
+    }
+
+    impl<F: FnMut(bool, u8)> Write for Transmission<F> {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            for byte in s.bytes() {
+                if byte == b'\n' { self.byte(b'\r'); }
+                self.byte(byte);
+            }
+            Ok(())
+        }
+    }
 
     #[inline]
     unsafe fn out8(port: u16, value: u8) {
@@ -331,11 +471,16 @@ pub mod serial {
     #[derive(Debug, Copy, Clone)]
     pub struct SerialPort {
         base: u16,
+        limit: u8,
     }
+
+    /// Data was lost or damaged in the UART receive FIFO.
+    #[derive(Debug, Clone, Copy)]
+    pub struct SerialInputError;
 
     impl SerialPort {
         pub const fn com1() -> Self {
-            Self { base: COM1_BASE }
+            Self { base: COM1_BASE, limit: 1 }
         }
 
         pub fn init(&mut self) {
@@ -347,30 +492,97 @@ pub mod serial {
                 out8(LINE_CONTROL, 0x03);
                 out8(FIFO_CONTROL, 0xC7);
                 out8(MODEM_CONTROL, 0x0B);
+                self.limit = tx_limit(in8(INTERRUPT_ID));
             }
         }
 
+        /// Number of bytes allowed after each empty-transmitter indication.
+        pub const fn tx_limit(&self) -> u8 { self.limit }
+
+        fn transmission(&mut self) -> Transmission<impl FnMut(bool, u8) + '_> {
+            Transmission {
+                limit: self.limit,
+                room: 0,
+                send: |poll, byte| {
+                    if poll {
+                        // THRE denotes an empty transmit FIFO in FIFO mode.
+                        while unsafe { in8(LINE_STATUS) } & 0x20 == 0 {
+                            core::hint::spin_loop();
+                        }
+                    }
+                    unsafe { out8(self.base, byte) };
+                },
+            }
+        }
+
+        /// Poll COM1 without waiting. Err indicates overrun, parity, framing
+        /// or break, so the caller must discard the damaged input line.
+        pub fn try_read(&mut self) -> Result<Option<u8>, SerialInputError> {
+            // SAFETY: this serial port owns the UART registers at CPL 0.
+            let status = unsafe { in8(LINE_STATUS) };
+            if status == 0xff { return Ok(None); } // absent port
+            let byte = (status & 1 != 0).then(|| unsafe { in8(self.base) });
+            if status & 0x1e != 0 { Err(SerialInputError) } else { Ok(byte) }
+        }
+
         pub fn write_byte(&mut self, byte: u8) {
-            while unsafe { in8(LINE_STATUS) } & 0x20 == 0 {}
-            unsafe { out8(self.base, byte) };
+            self.transmission().byte(byte);
         }
 
         pub fn write_line(&mut self, message: &str) {
-            let _ = self.write_str(message);
-            self.write_byte(b'\r');
-            self.write_byte(b'\n');
+            self.write_line_fmt(format_args!("{message}"));
+        }
+
+        /// Write a formatted line with CRLF. Formatting fragments share one
+        /// transmitter budget, with no heap allocation or deferred output.
+        pub fn write_line_fmt(&mut self, args: fmt::Arguments<'_>) {
+            self.transmission().line(args);
         }
     }
 
     impl Write for SerialPort {
         fn write_str(&mut self, s: &str) -> fmt::Result {
-            for byte in s.bytes() {
-                if byte == b'\n' {
-                    self.write_byte(b'\r');
-                }
-                self.write_byte(byte);
+            self.transmission().write_str(s)
+        }
+
+        fn write_fmt(&mut self, args: fmt::Arguments<'_>) -> fmt::Result {
+            self.transmission().write_fmt(args)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn com1_fallback_is_bytewise_before_probe_and_for_unknown_uart() {
+            assert_eq!(SerialPort::com1().tx_limit(), 1);
+            for status in [0x00, 0x01, 0x41, 0x81, 0xe1, 0xff] {
+                assert_eq!(tx_limit(status), 1);
             }
-            Ok(())
+            for status in [0xc1, 0xc2, 0xc4, 0xc6, 0xcc] {
+                assert_eq!(tx_limit(status), 16);
+            }
+        }
+
+        #[test]
+        fn formatted_utf8_and_crlf_respect_fifo_room_across_formatting_fragments() {
+            let expected = "0123456789abcde\r\nГость 3440×1440\r\n".as_bytes();
+            for limit in [1, 16] {
+                let mut pos = 0;
+                let mut tx = Transmission {
+                    limit, room: 0,
+                    send: |poll, byte| {
+                        assert_eq!(poll, pos % usize::from(limit) == 0);
+                        assert_eq!(byte, expected[pos]);
+                        pos += 1;
+                    },
+                };
+                tx.write_str("0123456789abcde\n").unwrap();
+                let (width, height) = (3440, 1440);
+                tx.line(format_args!("Гость {width}×{height}"));
+                assert_eq!(pos, expected.len());
+            }
         }
     }
 }

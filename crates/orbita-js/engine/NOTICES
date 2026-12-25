@@ -1,0 +1,13 @@
+engine.wasm.zlib embeds these components.
+
+QuickJS-NG from rquickjs-sys 0.15.0, MIT. See LICENSE-quickjs.
+Debian wasi-libc 0.0~git20241209.574b88d-2. See LICENSE-wasi-libc.
+Debian compiler-rt 19.1.7, Apache 2 with LLVM exceptions.
+See LICENSE-compiler-rt and LICENSE-Apache-2.0.
+
+To regenerate use scripts/build-js.py. The WASI target has no ambient host
+access. The WebAssembly artifact is a private engine for JavaScript execution.
+It contains the published QuickJS-NG core, the local entry point in realm.c,
+and the browser's DOM and event bootstrap compiled by bootstrap.c from
+crates/orbita-ui/src/apps/browser/script/{dom,elements,web,browser,bridge}.js.
+The loader accepts only this built-in bytecode, never bytes supplied by a page.

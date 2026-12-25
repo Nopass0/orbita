@@ -9,12 +9,11 @@ static int last_error;
 
 int *orb_errno_location(void) { return &last_error; }
 uint64_t orb_std_millis(void) { ++reads; return ticks; }
-int timespec_get(struct timespec *out, int base) {
-    (void)out;
-    (void)base;
+int64_t orb_c_unix_seconds(void) {
     assert(!"monotonic calls must not read the RTC");
-    return 0;
+    return -1;
 }
+int orb_c_realtime_available(void) { return 0; }
 
 static void check(uint64_t input, time_t sec, long nsec) {
     struct timespec out = {9, 17};

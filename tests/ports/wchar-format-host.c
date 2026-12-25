@@ -8,7 +8,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <wchar.h>
+
+/* Windows host C library lacks the long double helper names. */
+long double orb_test_fabsl(long double value) {
+    return value < 0.0L ? -value : value;
+}
+long double orb_test_frexpl(long double value, int *exponent) {
+    return (long double)frexp((double)value, exponent);
+}
+long double orb_test_ldexpl(long double value, int exponent) {
+    return (long double)ldexp((double)value, exponent);
+}
 
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }

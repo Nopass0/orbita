@@ -1,0 +1,135 @@
+#ifndef ORBITA_CXX_TUPLE
+#define ORBITA_CXX_TUPLE
+
+#include <stddef.h>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+typedef decltype(sizeof(0)) size_t;
+
+template <class... Types>
+class tuple;
+
+template <size_t Index, class... Types>
+struct tuple_element;
+template <size_t Index, class... Types>
+using tuple_element_t = typename tuple_element<Index, Types...>::type;
+
+template <class... Types>
+struct tuple_size;
+template <class... Types>
+struct tuple_size<const tuple<Types...>>;
+
+template <size_t Index, class Type, class... Rest>
+struct tuple_element<Index, Type, Rest...> {
+    typedef typename tuple_element<Index - 1, Rest...>::type type;
+};
+template <class Type, class... Rest>
+struct tuple_element<0, Type, Rest...> { typedef Type type; };
+template <size_t Index, class... Types>
+struct tuple_element<Index, tuple<Types...>> {
+    typedef typename tuple_element<Index, Types...>::type type;
+};
+
+template <size_t Index, class Type>
+struct tuple_leaf {
+    Type value;
+    tuple_leaf() : value() {}
+    template <class Other>
+    explicit tuple_leaf(Other &&other) : value(forward<Other>(other)) {}
+};
+
+template <size_t Index, class... Types>
+struct tuple_impl;
+template <size_t Index>
+struct tuple_impl<Index> {};
+template <size_t Index, class Type, class... Rest>
+struct tuple_impl<Index, Type, Rest...>
+    : tuple_leaf<Index, Type>, tuple_impl<Index + 1, Rest...> {
+    typedef tuple_leaf<Index, Type> leaf;
+    typedef tuple_impl<Index + 1, Rest...> rest;
+    tuple_impl() : leaf(), rest() {}
+    template <class First, class... Others>
+    explicit tuple_impl(First &&first, Others &&...others)
+        : leaf(forward<First>(first)), rest(forward<Others>(others)...) {}
+};
+
+template <class... Types>
+struct tuple_size<tuple<Types...>> {
+    static constexpr size_t value = sizeof...(Types);
+};
+template <class... Types>
+struct tuple_size<const tuple<Types...>> {
+    static constexpr size_t value = sizeof...(Types);
+};
+template <class... Types>
+constexpr size_t tuple_size_v = tuple_size<Types...>::value;
+
+template <class... Types>
+class tuple : public tuple_impl<0, Types...> {
+public:
+    typedef tuple_impl<0, Types...> impl;
+    tuple() : impl() {}
+    template <class... Others>
+    explicit tuple(Others &&...others) : impl(forward<Others>(others)...) {}
+};
+
+template <class Type, class... Types>
+struct tuple_index;
+template <class Type>
+struct tuple_index<Type> { static constexpr size_t value = size_t(-1); };
+template <class Type, class First, class... Rest>
+struct tuple_index<Type, First, Rest...> {
+    static constexpr size_t tail = tuple_index<Type, Rest...>::value;
+    static constexpr size_t value = is_same<typename remove_cv<typename remove_reference<Type>::type>::type, First>::value
+        ? 0 : (tail == size_t(-1) ? size_t(-1) : tail + 1);
+};
+
+template <size_t Index, class Type>
+Type &get(tuple_leaf<Index, Type> &leaf) noexcept { return leaf.value; }
+template <size_t Index, class Type>
+const Type &get(const tuple_leaf<Index, Type> &leaf) noexcept { return leaf.value; }
+
+template <size_t Index, class... Types>
+tuple_element_t<Index, Types...> &get(tuple<Types...> &value) noexcept {
+    typedef tuple_element_t<Index, Types...> Type;
+    return get<Index>(static_cast<tuple_leaf<Index, Type> &>(value));
+}
+template <size_t Index, class... Types>
+const tuple_element_t<Index, Types...> &get(const tuple<Types...> &value) noexcept {
+    typedef tuple_element_t<Index, Types...> Type;
+    return get<Index>(static_cast<const tuple_leaf<Index, Type> &>(value));
+}
+template <class Type, class... Types>
+Type &get(tuple<Types...> &value) noexcept {
+    constexpr size_t position = tuple_index<Type, Types...>::value;
+    static_assert(position != size_t(-1), "type is not in tuple");
+    return get<position>(value);
+}
+template <class Type, class... Types>
+const Type &get(const tuple<Types...> &value) noexcept {
+    constexpr size_t position = tuple_index<Type, Types...>::value;
+    static_assert(position != size_t(-1), "type is not in tuple");
+    return get<position>(value);
+}
+
+template <class... Types>
+tuple<typename decay<Types>::type...> make_tuple(Types &&...values) {
+    return tuple<typename decay<Types>::type...>(forward<Types>(values)...);
+}
+
+template <class... Types>
+tuple<Types &...> tie(Types &...values) noexcept {
+    return tuple<Types &...>(values...);
+}
+
+template <class... Types>
+tuple<Types &&...> forward_as_tuple(Types &&...values) noexcept {
+    return tuple<Types &&...>(forward<Types>(values)...);
+}
+
+} // namespace std
+
+#endif

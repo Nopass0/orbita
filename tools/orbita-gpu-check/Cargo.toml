@@ -1,0 +1,15 @@
+[package]
+name = "orbita-gpu-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+orbita-sdk = { path = "../../crates/orbita-sdk" }
+pollster = "=0.4.0"
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+
+[profile.dev]
+debug = 0

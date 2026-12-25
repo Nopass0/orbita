@@ -1,0 +1,114 @@
+//! The two signed split APKs use exactly the same source as the single-DEX
+//! examples. Repacked variants below are intentionally unsigned test data.
+use super::*;
+
+const JOT: &[u8] = include_bytes!("../../tests/jot/Jot-split.apk");
+const BASKET: &[u8] = include_bytes!("../../tests/basket/Basket-split.apk");
+
+fn repack(bytes: &[u8], second: &str, reverse: bool) -> Vec<u8> {
+    let apk = Archive::open(bytes).unwrap();
+    let entries: Vec<_> = apk
+        .names()
+        .map(|name| {
+            let data = apk.extract(name, 65536).unwrap().unwrap();
+            let name = match name {
+                "classes.dex" if reverse => second,
+                "classes2.dex" if reverse => "classes.dex",
+                "classes2.dex" => second,
+                _ => name,
+            };
+            (name, data)
+        })
+        .collect();
+    zip(&entries
+        .iter()
+        .map(|(n, d)| (*n, d.as_slice()))
+        .collect::<Vec<_>>())
+}
+
+#[test]
+fn explicit_intent_screen_and_preferences_can_live_in_a_second_dex() {
+    for bytes in [JOT.to_vec(), repack(JOT, "classes2.dex", true)] {
+        let shortcut = Shortcut::inspect(&bytes, "dev.orbita.jot", "en").unwrap();
+        assert_eq!(shortcut.label, "Jot");
+        let pkg = Package::inspect(bytes).unwrap();
+        assert_eq!(pkg.info().dex_files, 2);
+        assert_eq!(pkg.compatible(), Ok(()));
+        assert!(pkg.uses_preferences());
+        let mut app = pkg.launch().unwrap();
+        app.replace_text(1, "Луна").unwrap();
+        app.click(2).unwrap();
+        assert_eq!(app.depth(), 2);
+        assert_eq!(app.title(), "Preview");
+        assert_eq!(app.views()[0].text, "Луна");
+        assert_eq!(app.views()[1].text, "Characters · 4");
+        assert!(app.back().unwrap());
+        assert!(!app.needs_save());
+        app.click(2).unwrap();
+        app.click(2).unwrap();
+        assert_eq!(app.depth(), 1);
+        assert!(app.needs_save());
+        app.replace_text(1, "new").unwrap();
+        app.click(3).unwrap();
+        assert_eq!(app.views()[1].text, "Луна");
+    }
+}
+
+#[test]
+fn static_helper_calls_resolve_by_owner_name_and_signature_in_either_order() {
+    for bytes in [BASKET.to_vec(), repack(BASKET, "classes2.dex", true)] {
+        let pkg = Package::inspect(bytes).unwrap();
+        assert_eq!(pkg.compatible(), Ok(()));
+        let mut app = pkg.launch().unwrap();
+        app.click(3).unwrap();
+        app.click(10).unwrap();
+        assert_eq!(app.views()[0].text, "В корзине 2\nСумма 14");
+    }
+}
+
+#[test]
+fn missing_aliased_and_excess_dex_numbers_block_review_and_shortcuts() {
+    for name in [
+        "classes0.dex",
+        "classes1.dex",
+        "classes02.dex",
+        "classes3.dex",
+        "classes5.dex",
+    ] {
+        let bytes = repack(JOT, name, false);
+        assert!(Shortcut::inspect(&bytes, "dev.orbita.jot", "en").is_err());
+        let pkg = Package::inspect(bytes).unwrap();
+        assert_eq!(pkg.compatible(), Err(Error::Multidex));
+        assert!(matches!(pkg.launch(), Err(Error::Multidex)));
+    }
+    let (manifest, dex) = parts();
+    let files = [
+        ("AndroidManifest.xml", manifest.as_slice()),
+        ("classes.dex", dex.as_slice()),
+        ("classes2.dex", &dex),
+        ("classes3.dex", &dex),
+        ("classes4.dex", &dex),
+        ("classes5.dex", &dex),
+    ];
+    let pkg = Package::inspect(zip(&files)).unwrap();
+    assert_eq!(pkg.compatible(), Err(Error::Multidex));
+}
+
+#[test]
+fn every_unit_is_verified_before_launch_and_uses_the_same_budget() {
+    let apk = Archive::open(BASKET).unwrap();
+    let part = |name| apk.extract(name, 65536).unwrap().unwrap();
+    let primary = part("classes.dex");
+    let mut helper = part("classes2.dex");
+    let name = "dev.orbita.basket.BasketActivity";
+    let parse = |files: &[Vec<u8>]| dex::Program::parse(files, name, &[]).err();
+    assert_eq!(
+        parse(core::slice::from_ref(&primary)),
+        Some(Error::Framework)
+    );
+    assert_eq!(parse(core::slice::from_ref(&helper)), Some(Error::Launcher));
+    helper[128] ^= 1;
+    assert_eq!(parse(&[primary.clone(), helper]), Some(Error::Integrity));
+    let extra = alloc::vec![0; DEX_LIMIT - primary.len() + 1];
+    assert_eq!(parse(&[primary, extra]), Some(Error::Limit));
+}

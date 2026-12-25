@@ -214,6 +214,27 @@ def workspace_flow(args, capture, send, observe, click):
     finally:
         capture("workspace-saved")
     subprocess.run([verifier, "verify-editor", image], check=True)
+    if args.workspace_editor:
+        # Change one match in a second field, save and read exact disk bytes.
+        # After cycling tabs the first document must still own its undo log.
+        def editor_keys(*chords):
+            for chord in chords:
+                send(*chord.split("+"))
+                wait_for_gui_cycles(args.serial, count=1)
+
+        editor_keys("ctrl+h", *"workflow", "tab", *"notes")
+        capture("workspace-replace")
+        editor_keys("ret", "esc")
+        before = disk_sync_count(args.serial)
+        send("ctrl", "s")
+        wait_for_disk_sync(args.serial, before)
+        subprocess.run([verifier, "verify-replacement", image], check=True)
+        editor_keys("ctrl+t", "ctrl+tab", "ctrl+z", "alt+z", "ctrl+equal")
+        capture("workspace-editor-tabs")
+        before = disk_sync_count(args.serial)
+        send("ctrl", "s")
+        wait_for_disk_sync(args.serial, before)
+        subprocess.run([verifier, "verify-editor", image], check=True)
     editor = capture("workspace-saved")
     send("ctrl", "alt", "t")
     observe(editor, lambda d: d >= 0.025, "workspace-terminal", timeout=30)
@@ -235,6 +256,7 @@ def workspace_flow(args, capture, send, observe, click):
     subprocess.run([verifier, "verify", image], check=True)
     return {"backend": args.backend, "resolution": list(start[:2]),
             "explorer_literal_address_and_escape": True, "editor_saved": True, "editor_cut_paste_crlf": True, "terminal_nested_script": True,
+            **({"editor_find_replace_undo_tabs": True} if args.workspace_editor else {}),
             **({"keyboard_layout_shortcut_and_tray": True, "keyboard_layout_menu": True} if args.workspace_keyboard_layout else {})}
 
 
@@ -385,12 +407,38 @@ def terminal_clipboard_and_tab_flow(args, capture, send):
     before = disk_sync_count(args.serial)
     key("kp_enter")
     wait_for_disk_sync(args.serial, before)
+    # "ca" is ambiguous (call, cat). Leave the hint open and disambiguate
+    # before asking Tab to append the separator and complete the filename.
     typed("ca")
+    key("tab")
+    typed("t")
     key("tab")
     typed("a.t")
     key("tab")
     capture("workspace-terminal-tab")
     typed("> tab.txt")
+    before = disk_sync_count(args.serial)
+    key("ret")
+    wait_for_disk_sync(args.serial, before)
+    # Switch sessions with a pending, unsubmitted line. Find text in
+    # the second session via the UI and prove the clipboard on disk.
+    typed("echo pending")
+    key("ctrl", "t")
+    typed("echo fromsecond")
+    key("ret")
+    typed("echo ")
+    key("ctrl", "shift", "f")
+    typed("fromsec")
+    capture("workspace-output-search")
+    key("ctrl", "shift", "c")
+    key("esc")
+    key("ctrl", "v")
+    typed(" > hit.txt")
+    before = disk_sync_count(args.serial)
+    key("ret")
+    wait_for_disk_sync(args.serial, before)
+    key("ctrl", "w")
+    typed(" > draft.txt")
     before = disk_sync_count(args.serial)
     key("ret")
     wait_for_disk_sync(args.serial, before)
@@ -550,6 +598,7 @@ def main():
     parser.add_argument("--workspace-keyboard-layout", action="store_true",
                         help="verify a layout shortcut and mouse switch before the nested workflow")
     parser.add_argument("--workspace-terminal-history", action="store_true", help="verify terminal recall and draft restoration")
+    parser.add_argument("--workspace-editor", action="store_true", help="verify replace, tab navigation and undo on disk")
     parser.add_argument("--workspace-calculator", action="store_true", help="verify calculator input and copied result")
     parser.add_argument("--appearance-session", action="store_true", help="verify session theme/language and read them from an app")
     parser.add_argument("--live-app", action="store_true", help="after opening the terminal, run the built-in live calculator")
@@ -563,7 +612,7 @@ def main():
         parser.error("terminal, live app and appearance checks require --capture-terminal")
     if (args.workspace_disk is None) != (args.workspace_verifier is None):
         parser.error("the workspace workflow requires both --workspace-disk and --workspace-verifier")
-    if (args.workspace_calculator or args.workspace_terminal_history or args.workspace_keyboard_layout) and args.workspace_disk is None:
+    if (args.workspace_editor or args.workspace_calculator or args.workspace_terminal_history or args.workspace_keyboard_layout) and args.workspace_disk is None:
         parser.error("workspace extensions require the workspace disk and verifier")
     args.output.mkdir(parents=True, exist_ok=True)
     process = connection = stream = None
@@ -618,6 +667,7 @@ def main():
                 result["terminal_history_restored_draft"] = terminal_history_flow(args, capture, send)
                 result["terminal_search_recall_cancel"] = terminal_search_flow(args, capture, send)
                 result["terminal_clipboard_between_apps_and_tab"] = terminal_clipboard_and_tab_flow(args, capture, send)
+                result["terminal_output_search_tabs_draft"] = True
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
                 result["calculator_history_recall"] = result["calculator_window_clipboard"]

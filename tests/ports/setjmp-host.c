@@ -1,8 +1,10 @@
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #include "setjmp.h"
 #include "signal.h"
+#include <sys/types.h>
 
 /* The SDK targets x86-64 SysV. A Windows/MSVC host uses another ABI for
  * ordinary C, so the hand-written asm entry points are declared SysV here.
@@ -17,6 +19,22 @@ ORB_HOST_SYSV int orb_test_setjmp(jmp_buf env) __attribute__((returns_twice));
 ORB_HOST_SYSV _Noreturn void orb_test_longjmp(jmp_buf env, int value);
 void (*orb_test_signal(int signo, void (*handler)(int)))(int);
 int orb_test_raise(int signo);
+
+pid_t orb_test_getpid(void) { return 2718; }
+
+_Noreturn void orb_test_abort(void) { _Exit(134); }
+
+uint64_t orb_std_millis(void) {
+    static uint64_t millis = 1000;
+    return millis++;
+}
+
+int orb_test_thrd_sleep(const struct timespec *duration,
+                        struct timespec *remaining) {
+    (void)duration;
+    (void)remaining;
+    return 0;
+}
 
 static jmp_buf outer_env;
 static jmp_buf inner_env;

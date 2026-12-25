@@ -13,19 +13,49 @@ cp "$efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 cp "$packages" "$out/pkgs.img"
 cp "$vars" "$out/vars.fd"
 printf 'fs0:\\EFI\\BOOT\\BOOTX64.EFI\n' > "$out/esp/startup.nsh"
-truncate -s 16M "$out/disk.img"
+python3 -B "$(dirname "$0")/orbita_disk.py" "$out/disk.img" 16
 sha256sum "$efi" "$packages" "$code" "$vars" > "$out/sources.sha"
 qemu=("${QEMU_BIN:-qemu-system-x86_64}")
 if [[ -n "${QEMU_DATA:-}" ]]; then qemu+=(-L "$QEMU_DATA"); fi
-"${qemu[@]}" -machine q35 -cpu qemu64 -m 512 -smp 2 \
+# A standalone local test Ethernet peer supplies only the known fixture
+# resolver. No SLIRP, forwarding, TAP, host DNS or external routes are needed.
+here=$(cd "$(dirname "$0")" && pwd)
+pid=
+python3 -B "$here/orbita-fd-peer.py" "$out/peer.port" >"$out/peer.log" 2>&1 &
+peer_pid=$!
+cleanup() {
+    for child in "$pid" "$peer_pid"; do
+        [[ -n "$child" ]] || continue
+        kill "$child" 2>/dev/null || true
+        wait "$child" 2>/dev/null || true
+    done
+}
+trap cleanup EXIT
+for _ in {1..60}; do
+    [[ -s "$out/peer.port" ]] && break
+    kill -0 "$peer_pid" 2>/dev/null || break
+    sleep .05
+done
+if [[ ! -s "$out/peer.port" ]]; then
+    cat "$out/peer.log" >&2
+    echo "The isolated FD fixture peer did not start" >&2
+    exit 1
+fi
+peer_port=$(<"$out/peer.port")
+[[ "$peer_port" =~ ^[0-9]{1,5}$ ]] && (( peer_port >= 1 && peer_port <= 65535 ))
+network=(-netdev "socket,id=fixture_net,connect=127.0.0.1:$peer_port" -device e1000,netdev=fixture_net)
+# Keep CPU entropy instructions off for both profiles. UEFI may itself use
+# the virtio device, in which case the kernel never needs to bind it.
+rng=()
+if [[ "${ORBITA_FD_VIRTIO_RNG:-0}" == 1 ]]; then rng=(-device virtio-rng-pci); fi
+"${qemu[@]}" -machine q35 -cpu qemu64,-rdrand,-rdseed -m 512 -smp 2 "${rng[@]}" \
   -drive "file=$out/disk.img,format=raw,if=none,id=orbitadisk" -device ich9-ahci,id=orbita_ahci \
   -device ide-hd,drive=orbitadisk,bus=orbita_ahci.0 \
   -drive "file=$out/pkgs.img,format=raw,if=none,id=orbitapkg" -device ide-hd,drive=orbitapkg,bus=orbita_ahci.1 \
   -drive "if=pflash,format=raw,readonly=on,file=$code" \
   -drive "if=pflash,format=raw,file=$out/vars.fd" -drive "format=raw,file=fat:rw:$out/esp" \
-  -display none -monitor none -serial "file:$out/serial.log" -net none -no-reboot > "$out/qemu.log" 2>&1 &
+  -display none -monitor none -serial "file:$out/serial.log" "${network[@]}" -no-reboot > "$out/qemu.log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 terminal_marker='autorun3 cpp-hello exit='
 if [[ "${ORBITA_FD_WITH_RUST:-0}" == 1 ]]; then terminal_marker='gui first frame (software)'; fi
 for _ in {1..160}; do
@@ -33,7 +63,8 @@ for _ in {1..160}; do
     if grep -Fq "$terminal_marker" "$out/serial.log" 2>/dev/null; then break; fi
     sleep .5
 done
-python3 - "$out/serial.log" "${ORBITA_FD_WITH_RUST:-0}" <<'PY'
+python3 - "$out/serial.log" "${ORBITA_FD_WITH_RUST:-0}" "${ORBITA_FD_VIRTIO_RNG:-0}" <<'PY'
+import re
 from pathlib import Path
 from sys import argv
 
@@ -51,7 +82,30 @@ assert [log.index(s) for s in expected] == sorted(log.index(s) for s in expected
 assert not any(fault in log for fault in ("PANIC:", "Orbita OS panic", "Exception Type"))
 # The same packages are briefly exercised before entering ring 3. Only
 # accept the feature messages between the real ring-3 start and exit.
-guest = log.split("ring3: fault-kill ok=true", 1)[1]
+legacy, guest = log.split("ring3: fault-kill ok=true", 1)
+assert log.count('autorun parsed wait-child auto=Some("0")') == 1
+assert "autorun3 wait-child" not in guest
+seeded = "Orbita OS: TLS entropy from " in legacy
+assert seeded != ("Orbita OS: no secure entropy, HTTPS disabled" in legacy)
+if argv[3] == "1":
+    assert seeded, "virtio-rng enabled but no usable entropy"
+entropy = "guarded getrandom and getentropy passed" if seeded else "kernel source unavailable"
+device = "available" if seeded else "unavailable"
+assert [line for line in guest.splitlines() if line.startswith("[app] cpp-sdk random_device:")] == [
+    f"[app] cpp-sdk random_device: secure source {device}"
+]
+for lang, package, status in (("c", "c-hello", 23), ("cpp", "cpp-hello", 27)):
+    prefix = f"[app] {lang}-sdk entropy: "
+    for phase in (legacy, guest):
+        assert [line for line in phase.splitlines() if line.startswith(prefix)] == [prefix + entropy], package
+    assert legacy.splitlines().count(f"Orbita OS: autorun {package} exit={status}") == 1, package
+    marker = f"[app] {lang}-sdk assert: repeated inclusion and NDEBUG"
+    assert guest.count(marker) == 1, (marker, guest)
+    start = guest.index(marker)
+    end = guest.index(f"autorun3 {package} exit={status} ring3")
+    assert start < end
+    assert guest[start:end].splitlines().count("[app] exit ring3 code=42") == 2, package
+print(f"Verified getrandom, getentropy and random_device with kernel source {device}")
 position = 0
 for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk wchar: restartable ASCII conversion",
@@ -85,6 +139,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] c-sdk time: UTC calendar and wide difference",
                "[app] c-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME",
                "[app] c-sdk time: clock_getres verified",
+               "[app] c-sdk time: timespec_getres verified",
                "[app] c-sdk unistd: sleep confirmed by monotonic ticks",
                "[app] c-sdk time: bounded calendar text",
                "[app] c-sdk time: bounded strftime subset",
@@ -136,6 +191,7 @@ for marker in ("[app] c-sdk stdlib: fixed-C-locale wide conversion",
                "[app] cpp-sdk time: UTC calendar and wide difference",
                "[app] cpp-sdk time: RTC epoch seconds, C11 UTC and CLOCK_REALTIME",
                "[app] cpp-sdk time: clock_getres verified",
+               "[app] cpp-sdk time: timespec_getres verified",
                "[app] cpp-sdk time: bounded calendar text",
                "[app] cpp-sdk time: bounded strftime subset",
                "[app] cpp-sdk time: calendar week boundaries",
@@ -179,7 +235,40 @@ if argv[2] == "1":
         assert log.count(f"autorun candidate /pkg/{package}.orbpkg") == 1, package
     for package in ("calculator", "hello", "serde-smoke", "sysinfo"):
         assert log.count(f"autorun3 {package} exit=0 ring3") == 1, package
+    assert guest.count("[app] fork-probe: timer child=") == 1
+    assert guest.count("autorun3 fork-probe exit=0 ring3") == 1
+    assert guest.count("exec-probe: FD_CLOEXEC shared offset pipe locks ok") == 1
+    assert guest.count("autorun3 exec-probe exit=0 ring3") == 1
+    assert guest.count("[app] fork-probe: COW three generations ok") == 1
+    assert guest.count("[app] fork-probe: groups sessions adoption kill SIGCHLD SIGPIPE ok") == 1
+    assert guest.count("[app] fork-probe: SIGSTOP SIGCONT WUNTRACED WCONTINUED ok") == 1
+    assert guest.count("[app] fork-probe: orphan survived root exit") == 1
+    # Each fork clones PML4, PDPT, PD, then one PT per 512 app pages.
+    # Read the region size from the kernel so both 8 and 16 MiB images work.
+    regions = re.findall(r"ring3: user address space ready .*?, (\d+) USER pages at ", log)
+    assert len(regions) == 1, regions
+    pages = int(regions[0])
+    assert pages >= 2048 and pages % 512 == 0, pages
+    forks = [line for line in guest.splitlines() if line.startswith("cow: fork ")]
+    assert len(forks) >= 6, forks
+    assert set(forks) == {f"cow: fork tables={3 + pages // 512} shared={pages}"}, forks
+    reports = [line.split() for line in guest.splitlines() if line.startswith("cow: copies=")]
+    assert len(reports) >= 2, reports
+    for report in reports:
+        stats = dict(item.split("=") for item in report[1:])
+        assert stats["frames_restored"] == "true", report
+        assert 0 < int(stats["copies"]) < pages, report
+    assert any(int(row[2].split("=")[1]) > 0 for row in reports)
+    print("Verified timer preemption, COW isolation, frame reclamation and exec in ring 3")
     assert log.count("gui first frame (software)") == 1
     print("Verified six named packages across FAT directory clusters, ring-3 exit and GOP desktop")
 PY
+for probe in A AAAA PTR4 PTR6; do
+    if [[ "$(grep -Fxc "FD_FIXTURE_DNS_ANSWER $probe" "$out/peer.log")" != 2 ]]; then
+        cat "$out/peer.log" >&2
+        echo "Expected two separate C/C++ DNS responses for $probe" >&2
+        exit 1
+    fi
+done
+echo "Verified independent C and C++ IPv4 and IPv6 lookups in both directions"
 sha256sum -c "$out/sources.sha"

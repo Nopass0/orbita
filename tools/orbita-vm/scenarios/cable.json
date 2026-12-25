@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "steps": [
+    {"at_ms": 0, "guest": "link", "event": "usb", "args": ["on"]},
+    {"at_ms": 3500, "guest": "link", "event": "usb", "args": ["off"]},
+    {"at_ms": 7000, "guest": "link", "event": "usb", "args": ["on"]}
+  ]
+}

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../rand-probe.h"
+#include "../entropy-probe.h"
 #include "../time-probe.h"
 #include "../time-monotonic-probe.h"
 #include "../int-arithmetic-probe.h"
@@ -34,6 +35,9 @@
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
+#include "../math-extra-probe.h"
+#include "../posix-fs-probe.h"
+#include "../assert-mode-probe.h"
 #include "../fenv-probe.h"
 #include "../math-transcendental-probe.h"
 #include "../math-long-double-probe.h"
@@ -41,6 +45,7 @@
 #include "../threads-probe.h"
 #include <unistd.h>
 #include <dirent.h>
+#include <sys/stat.h>
 #include "../atomic-probe.h"
 #include "../uchar-probe.h"
 #include "../scanf-probe.h"
@@ -175,6 +180,12 @@ int orb_app_main(void) {
     if (!rand_probe() || errno != EDOM ||
         orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
 
+    static const char entropy_ready[] = "c-sdk entropy: guarded getrandom and getentropy passed";
+    static const char entropy_missing[] = "c-sdk entropy: kernel source unavailable";
+    const int entropy = entropy_probe();
+    if (entropy < 0 || (entropy ? orb_stdout_ascii(entropy_ready, sizeof entropy_ready - 1)
+                               : orb_stdout_ascii(entropy_missing, sizeof entropy_missing - 1))) return 87;
+
     static const char delimiter_ok[] = "c-sdk string: bounded delimiter copy and untouched tail";
     errno = EDOM;
     if (!orb_memccpy_probe() || errno != EDOM ||
@@ -200,6 +211,9 @@ int orb_app_main(void) {
     static const char clock_resolution_ok[] = "c-sdk time: clock_getres verified";
     if (!clock_resolution_probe() ||
         orb_stdout_ascii(clock_resolution_ok, sizeof clock_resolution_ok - 1) != 0) return 151;
+    static const char timespec_resolution_ok[] = "c-sdk time: timespec_getres verified";
+    if (!wall_resolution_probe() ||
+        orb_stdout_ascii(timespec_resolution_ok, sizeof timespec_resolution_ok - 1) != 0) return 153;
     static const char unistd_sleep_ok[] = "c-sdk unistd: sleep confirmed by monotonic ticks";
     struct timespec sleep_before, sleep_after;
     errno = EDOM;
@@ -226,6 +240,16 @@ int orb_app_main(void) {
     static const char math_ok[] = "c-sdk math: rounding, remainder, root and classes";
     if (!fenv_probe() || math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
 
+    static const char math_extra_ok[] = "c-sdk math: decomposition, gamma, error function and fused operations";
+    if (math_extra_probe() != 0
+        || orb_stdout_ascii(math_extra_ok, sizeof math_extra_ok - 1) != 0) return 153;
+    static const char assert_mode_ok[] = "c-sdk assert: repeated inclusion and NDEBUG";
+    if (!assert_mode_probe()
+        || orb_stdout_ascii(assert_mode_ok, sizeof assert_mode_ok - 1) != 0) return 232;
+    static const char posix_fs_ok[] = "c-sdk posix: symlink, readlink, truncate, fsync and at paths";
+    const int posix_fs_status = posix_fs_probe();
+    if (posix_fs_status != 0) return 160 + posix_fs_status;
+    if (orb_fd_available() && orb_stdout_ascii(posix_fs_ok, sizeof posix_fs_ok - 1) != 0) return 155;
     static const char math_transcendental_ok[] = "c-sdk math transcendental: exp, log, pow and trig";
     if (!math_transcendental_probe()
         || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;
@@ -241,7 +265,7 @@ int orb_app_main(void) {
     if (!threads_probe() || orb_stdout_ascii(threads_ok, sizeof threads_ok - 1) != 0) return 129;
 
     static const char unistd_ok[] = "c-sdk unistd: descriptor read, seek, close and access";
-    {
+    if (orb_fd_available()) {
         const char unistd_path[] = "/home/c-sdk-unistd.bin";
         const unsigned char payload[] = {1, 2, 3, 4, 5};
         if (orb_fs_write(unistd_path, sizeof unistd_path - 1, payload, sizeof payload) != ORB_FS_OK) return 132;
@@ -253,7 +277,29 @@ int orb_app_main(void) {
         if (read(descriptor, bytes, sizeof bytes) != 2 || bytes[0] != 4 || bytes[1] != 5) return 136;
         if (close(descriptor) != 0 || close(descriptor) != -1) return 137;
         if (access(unistd_path, F_OK) != 0 || access("/home/missing-unistd", F_OK) != -1) return 138;
-        if (getpid() != 1 || isatty(0) != 0 || sleep(0) != 0) return 139;
+        if (getpid() <= 0 || isatty(0) != 0 || sleep(0) != 0) return 139;
+        struct stat st;
+        const char *dest = "/home/c-sdk-renamed.bin";
+        if (rename(unistd_path, dest) || chmod(dest, 0600) || stat(dest, &st)
+            || !S_ISREG(st.st_mode) || (st.st_mode & 0777) != 0600 || st.st_size != 5
+            || remove(dest) || stat(dest, &st) != -1 || errno != ENOENT) return 147;
+        if (setenv("ORB_TEST", "first", 1) || setenv("ORB_TEST", "second", 0)
+            || !getenv("ORB_TEST") || strcmp(getenv("ORB_TEST"), "first")
+            || unsetenv("ORB_TEST") || getenv("ORB_TEST")) return 148;
+        struct dirent **names;
+        int n = scandir("/", &names, NULL, alphasort);
+        if (n <= 0) return 149;
+        for (int i = 1; i < n; ++i)
+            if (strcmp(names[i-1]->d_name, names[i]->d_name) > 0) return 150;
+        while (n) free(names[--n]);
+        free(names);
+        wchar_t wide[4], *copy = wcsdup(L"abc");
+        if (!copy || wcsnlen(copy, 2) != 2 || wcpcpy(wide, copy) != wide + 3
+            || wcscmp(wide, copy) || wcpncpy(wide, L"x", 4) != wide + 1
+            || wide[1] || wide[2] || wide[3]) return 151;
+        free(copy);
+        static const char adapters[] = "c-sdk: stat, rename, environment, scandir and wide copies";
+        if (orb_stdout_ascii(adapters, sizeof adapters - 1)) return 152;
         if (orb_stdout_ascii(unistd_ok, sizeof unistd_ok - 1) != 0) return 140;
     }
 

@@ -1,0 +1,247 @@
+#ifndef ORBITA_CXX_MEMORY
+#define ORBITA_CXX_MEMORY
+
+#include <new>
+#include <utility>
+
+namespace std {
+
+template <class Type>
+struct default_delete {
+    constexpr default_delete() noexcept = default;
+    void operator()(Type *pointer) const noexcept { delete pointer; }
+};
+
+template <class Type, class Deleter = default_delete<Type>>
+class unique_ptr {
+public:
+    typedef Type element_type;
+    typedef Type *pointer;
+    typedef Deleter deleter_type;
+
+    constexpr unique_ptr() noexcept : pointer_(nullptr) {}
+    constexpr unique_ptr(decltype(nullptr)) noexcept : pointer_(nullptr) {}
+    explicit unique_ptr(pointer value) noexcept : pointer_(value) {}
+    unique_ptr(unique_ptr &&other) noexcept : pointer_(other.release()) {}
+    unique_ptr(const unique_ptr &) = delete;
+    unique_ptr &operator=(const unique_ptr &) = delete;
+    unique_ptr &operator=(unique_ptr &&other) noexcept {
+        if (this != &other) reset(other.release());
+        return *this;
+    }
+    ~unique_ptr() { reset(); }
+
+    pointer release() noexcept {
+        pointer value = pointer_;
+        pointer_ = nullptr;
+        return value;
+    }
+    void reset(pointer value = nullptr) noexcept {
+        if (pointer_) deleter_(pointer_);
+        pointer_ = value;
+    }
+    void swap(unique_ptr &other) noexcept {
+        pointer value = pointer_;
+        pointer_ = other.pointer_;
+        other.pointer_ = value;
+    }
+    pointer get() const noexcept { return pointer_; }
+    deleter_type &get_deleter() noexcept { return deleter_; }
+    explicit operator bool() const noexcept { return pointer_ != nullptr; }
+    Type &operator*() const { return *pointer_; }
+    pointer operator->() const noexcept { return pointer_; }
+
+private:
+    pointer pointer_;
+    deleter_type deleter_;
+};
+
+template <class Type, class... Arguments>
+unique_ptr<Type> make_unique(Arguments &&...arguments) {
+    return unique_ptr<Type>(new Type(forward<Arguments>(arguments)...));
+}
+
+template <class Type>
+void swap(unique_ptr<Type> &left, unique_ptr<Type> &right) noexcept {
+    left.swap(right);
+}
+
+template <class Type>
+constexpr Type *addressof(Type &value) noexcept {
+    return __builtin_addressof(value);
+}
+
+template <class Type>
+struct shared_control {
+    long strong;
+    long weak;
+    Type *pointer;
+
+    explicit shared_control(Type *value) : strong(1), weak(1), pointer(value) {}
+    void release_strong() {
+        if (--strong == 0) {
+            delete pointer;
+            if (--weak == 0) delete this;
+        }
+    }
+    void release_weak() {
+        if (--weak == 0) delete this;
+    }
+};
+
+template <class Type>
+class weak_ptr;
+
+template <class Type>
+class shared_ptr {
+public:
+    typedef Type element_type;
+
+    constexpr shared_ptr() noexcept : pointer_(nullptr), control_(nullptr) {}
+    constexpr shared_ptr(decltype(nullptr)) noexcept : pointer_(nullptr), control_(nullptr) {}
+    explicit shared_ptr(Type *value) : pointer_(value), control_(nullptr) {
+        if (pointer_) control_ = new shared_control<Type>(pointer_);
+    }
+    shared_ptr(const shared_ptr &other) : pointer_(other.pointer_), control_(other.control_) {
+        if (control_) ++control_->strong;
+    }
+    shared_ptr(shared_ptr &&other) noexcept
+        : pointer_(other.pointer_), control_(other.control_) {
+        other.pointer_ = nullptr;
+        other.control_ = nullptr;
+    }
+    ~shared_ptr() { release(); }
+
+    shared_ptr &operator=(const shared_ptr &other) {
+        if (this != &other) {
+            release();
+            pointer_ = other.pointer_;
+            control_ = other.control_;
+            if (control_) ++control_->strong;
+        }
+        return *this;
+    }
+    shared_ptr &operator=(shared_ptr &&other) noexcept {
+        if (this != &other) {
+            release();
+            pointer_ = other.pointer_;
+            control_ = other.control_;
+            other.pointer_ = nullptr;
+            other.control_ = nullptr;
+        }
+        return *this;
+    }
+
+    void reset(Type *value = nullptr) {
+        release();
+        pointer_ = value;
+        if (pointer_) control_ = new shared_control<Type>(pointer_);
+    }
+    void swap(shared_ptr &other) noexcept {
+        Type *pointer = pointer_;
+        pointer_ = other.pointer_;
+        other.pointer_ = pointer;
+        shared_control<Type> *control = control_;
+        control_ = other.control_;
+        other.control_ = control;
+    }
+    Type *get() const noexcept { return pointer_; }
+    Type &operator*() const { return *pointer_; }
+    Type *operator->() const noexcept { return pointer_; }
+    explicit operator bool() const noexcept { return pointer_ != nullptr; }
+    long use_count() const noexcept { return control_ ? control_->strong : 0; }
+    bool unique() const noexcept { return use_count() == 1; }
+
+private:
+    friend class weak_ptr<Type>;
+    shared_ptr(Type *value, shared_control<Type> *control)
+        : pointer_(value), control_(control) {
+        if (control_) ++control_->strong;
+    }
+    void release() {
+        if (control_) {
+            control_->release_strong();
+            pointer_ = nullptr;
+            control_ = nullptr;
+        }
+    }
+
+    Type *pointer_;
+    shared_control<Type> *control_;
+};
+
+template <class Type>
+class weak_ptr {
+public:
+    typedef Type element_type;
+
+    constexpr weak_ptr() noexcept : pointer_(nullptr), control_(nullptr) {}
+    weak_ptr(const shared_ptr<Type> &owner) noexcept
+        : pointer_(owner.pointer_), control_(owner.control_) {
+        if (control_) ++control_->weak;
+    }
+    weak_ptr(const weak_ptr &other) noexcept
+        : pointer_(other.pointer_), control_(other.control_) {
+        if (control_) ++control_->weak;
+    }
+    weak_ptr(weak_ptr &&other) noexcept
+        : pointer_(other.pointer_), control_(other.control_) {
+        other.pointer_ = nullptr;
+        other.control_ = nullptr;
+    }
+    ~weak_ptr() { release(); }
+
+    weak_ptr &operator=(const weak_ptr &other) noexcept {
+        if (this != &other) {
+            release();
+            pointer_ = other.pointer_;
+            control_ = other.control_;
+            if (control_) ++control_->weak;
+        }
+        return *this;
+    }
+    weak_ptr &operator=(weak_ptr &&other) noexcept {
+        if (this != &other) {
+            release();
+            pointer_ = other.pointer_;
+            control_ = other.control_;
+            other.pointer_ = nullptr;
+            other.control_ = nullptr;
+        }
+        return *this;
+    }
+
+    shared_ptr<Type> lock() const noexcept {
+        if (control_ == nullptr || control_->strong == 0) return shared_ptr<Type>();
+        return shared_ptr<Type>(pointer_, control_);
+    }
+    bool expired() const noexcept { return control_ == nullptr || control_->strong == 0; }
+    long use_count() const noexcept { return control_ ? control_->strong : 0; }
+    void reset() noexcept { release(); }
+
+private:
+    void release() {
+        if (control_) {
+            control_->release_weak();
+            pointer_ = nullptr;
+            control_ = nullptr;
+        }
+    }
+
+    Type *pointer_;
+    shared_control<Type> *control_;
+};
+
+template <class Type, class... Arguments>
+shared_ptr<Type> make_shared(Arguments &&...arguments) {
+    return shared_ptr<Type>(new Type(forward<Arguments>(arguments)...));
+}
+
+template <class Type>
+void swap(shared_ptr<Type> &left, shared_ptr<Type> &right) noexcept {
+    left.swap(right);
+}
+
+} // namespace std
+
+#endif

@@ -1,0 +1,155 @@
+//! An immutable identity and a bounded, caller-owned prefix. A frame
+//! never lends a filesystem reference to a worker or another thread.
+use alloc::vec::Vec;
+
+/// Stable identity for reading one regular file in bounded portions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileSnapshot {
+    inode: u64,
+    generation: u64,
+    len: u64,
+}
+
+impl FileSnapshot {
+    /// Use a non-repeating content generation and a stable inode number.
+    pub const fn new(inode: u64, generation: u64, len: u64) -> Self {
+        Self {
+            inode,
+            generation,
+            len,
+        }
+    }
+
+    /// File length when the snapshot was selected.
+    pub fn size(&self) -> u64 {
+        self.len
+    }
+
+    /// Select a regular file visible in the current session. Follow
+    /// neither a symlink at the final component nor an unverified inode.
+    #[cfg(feature = "system")]
+    pub fn select(fs: &orbita_fs::MemoryVolume, path: &str) -> Option<Self> {
+        let meta = fs.stat_path_nofollow(path).ok()?;
+        meta.is_file().then_some(Self {
+            inode: meta.inode.0,
+            generation: meta.generation,
+            len: meta.size_bytes,
+        })
+    }
+
+    /// Select a literal path for an explicit, read-only external transfer.
+    /// This reads only metadata. An alias in any component invalidates the offer.
+    #[cfg(feature = "system")]
+    pub fn share(fs: &orbita_fs::MemoryVolume, path: &str) -> Option<Self> {
+        let meta = fs.metadata_literal_file(path).ok()?;
+        Some(Self::new(meta.inode.0, meta.generation, meta.size_bytes))
+    }
+
+    /// Append the next bounded range. On a renamed, removed or modified
+    /// file the destination is unchanged. No file handle is kept open.
+    #[cfg(feature = "system")]
+    pub fn append(
+        self,
+        fs: &orbita_fs::MemoryVolume,
+        path: &str,
+        dest: &mut Vec<u8>,
+        maximum: usize,
+    ) -> bool {
+        if Self::select(fs, path) != Some(self) || maximum == 0 {
+            return false;
+        }
+        let Some(remaining) = self.len.checked_sub(dest.len() as u64) else {
+            return false;
+        };
+        let amount = remaining.min(maximum as u64) as usize;
+        let Ok(chunk) =
+            fs.regular_file_range(orbita_fs::InodeId(self.inode), dest.len() as u64, amount)
+        else {
+            return false;
+        };
+        if chunk.len() != amount || dest.try_reserve(amount).is_err() {
+            return false;
+        }
+        dest.extend_from_slice(chunk);
+        true
+    }
+}
+
+/// Reasons a staged read cannot continue with the selected identity.
+#[derive(Debug)]
+pub(crate) enum ReadFault {
+    Changed,
+    Capacity,
+}
+
+impl FileSnapshot {
+    /// Bound foreground copying work on desktop, x86 phone and ARM.
+    pub(crate) const CHUNK: usize = 256 * 1024;
+
+    /// A true result means the prefix now contains the entire file.
+    /// The caller first validates against the corresponding codec size cap.
+    pub(crate) fn read_step(
+        self,
+        sys: &dyn super::SystemPort,
+        path: &str,
+        output: &mut Vec<u8>,
+    ) -> Result<bool, ReadFault> {
+        self.read_step_bounded(sys, path, output, Self::CHUNK)
+    }
+
+    /// Foreground workflows can request smaller steps without changing the
+    /// identity check or the upper bound used by background decoders.
+    pub(crate) fn read_step_bounded(
+        self,
+        sys: &dyn super::SystemPort,
+        path: &str,
+        output: &mut Vec<u8>,
+        maximum: usize,
+    ) -> Result<bool, ReadFault> {
+        let amount = maximum.min(Self::CHUNK);
+        if amount == 0 {
+            return Err(ReadFault::Capacity);
+        }
+        let len = usize::try_from(self.len).map_err(|_| ReadFault::Capacity)?;
+        if output.is_empty() {
+            output
+                .try_reserve_exact(len)
+                .map_err(|_| ReadFault::Capacity)?;
+        }
+        let end = output.len().saturating_add(amount).min(len);
+        if sys.copy_file_chunk(path, self, output, amount) && output.len() == end {
+            Ok(end == len)
+        } else {
+            Err(ReadFault::Changed)
+        }
+    }
+}
+
+#[cfg(all(test, feature = "system"))]
+#[test]
+fn android_sharing_refuses_parent_links_final_links_and_two_names() {
+    use orbita_fs::{BlockSize, FsCapabilities, MemoryVolume, VolumeId};
+    let block = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block,
+        4096,
+        FsCapabilities {
+            block_size: block,
+            features: &[],
+        },
+    );
+    fs.create_dir_all("/home/user/notes").unwrap();
+    let path = "/home/user/notes/mine.txt";
+    fs.replace_file_path(path, b"data").unwrap();
+    assert_eq!(FileSnapshot::share(&fs, path).unwrap().size(), 4);
+    fs.create_symlink_path("/home/user/alias", "/home/user/notes")
+        .unwrap();
+    assert!(FileSnapshot::share(&fs, "/home/user/alias/mine.txt").is_none());
+    fs.create_symlink_path("/home/user/alias.txt", path)
+        .unwrap();
+    assert!(FileSnapshot::share(&fs, "/home/user/alias.txt").is_none());
+    fs.create_hard_link_path(path, "/home/user/second.txt")
+        .unwrap();
+    assert!(FileSnapshot::share(&fs, path).is_none());
+}

@@ -57,3 +57,41 @@ fn maximum_expression_can_be_copied_without_truncating() {
     };
     assert_eq!(out.as_bytes(), full);
 }
+
+#[test]
+fn function_buttons_and_history_restore_units_and_answer() {
+    use crate::Mode;
+    let mut s = Session::default();
+    for name in ["calculator.fn1", "calculator.digit.3", "calculator.digit.0", "calculator.group.close", "calculator.submit"] {
+        route(&mut s, Input::Control(name)).unwrap();
+    }
+    assert_eq!(s.mode(), Mode::Degrees);
+    assert_eq!(s.display(), Display::Value("0.5"));
+    route(&mut s, Input::Control("calculator.mode")).unwrap();
+    assert_eq!(s.display(), Display::Empty);
+    route(&mut s, Input::Control("calculator.submit")).unwrap();
+    assert_eq!(s.history_len(), 2);
+    for _ in 0..2 {
+        route(&mut s, Input::Control("calculator.history.older")).unwrap();
+    }
+    assert_eq!(s.mode(), Mode::Degrees);
+    assert_eq!(s.display(), Display::Value("0.5"));
+    route(&mut s, Input::Control("calculator.history.newer")).unwrap();
+    assert_eq!(s.mode(), Mode::Radians);
+    assert_ne!(s.display(), Display::Value("0.5"));
+    for _ in 0..2 {
+        route(&mut s, Input::Control("calculator.functions")).unwrap();
+    }
+    assert_eq!(s.functions(), ["sqrt(", "cbrt(", "^"]);
+}
+
+#[test]
+fn full_expression_rejects_function_without_switching_to_floats() {
+    let mut s = Session::default();
+    route(&mut s, Input::Text(&[b'0'; EXPRESSION_CAPACITY])).unwrap();
+    route(&mut s, Input::Control("calculator.submit")).unwrap();
+    route(&mut s, Input::Control("calculator.fn1")).unwrap();
+    assert_eq!(s.mode(), crate::Mode::Decimal);
+    assert_eq!(s.display(), Display::InputError(crate::editor::EditError::Full));
+    assert_eq!(s.apply(Action::Copy), Outcome::Copy("0"));
+}

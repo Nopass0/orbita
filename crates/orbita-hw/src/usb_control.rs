@@ -1,4 +1,4 @@
-//! Wire-format endpoint-zero requests for a USB Boot Keyboard.
+//! Wire-format endpoint-zero requests for USB enumeration, HID and hubs.
 //!
 //! This owns only setup bytes. It does not enumerate, submit transfers,
 //! select controller slots, program DMA or deliver input.
@@ -69,9 +69,24 @@ impl SetupPacket {
     }
 
     /// Returns the HID class request to enable Boot Protocol on `interface: u8`.
-    /// Use only after selecting a validated HID Boot keyboard interface.
+    /// Use only after selecting a validated HID Boot keyboard or mouse interface.
     pub const fn set_boot_protocol(interface: u8) -> Self {
         Self::new(0x21, 0x0b, 0, interface as u16, 0)
+    }
+
+    /// Request the fixed prefix of the USB 2.0 hub descriptor.
+    pub const fn hub_descriptor() -> Self {
+        Self::new(0xa0, 6, 0x2900, 0, 7)
+    }
+
+    /// Request the status and change words for a hub downstream port.
+    pub const fn hub_status(port: u8) -> Self {
+        Self::new(0xa3, 0, 0, port as u16, 4)
+    }
+
+    /// Set power/reset or acknowledge a change on a USB 2.0 hub port.
+    pub const fn port_feature(port: u8, feature: u16, set: bool) -> Self {
+        Self::new(0x23, if set { 3 } else { 1 }, feature, port as u16, 0)
     }
 
     /// Returns exactly eight setup bytes for the transport's setup stage.
@@ -92,6 +107,14 @@ impl SetupPacket {
 mod tests {
     use super::*;
     use crate::usb_config::{ConfigError, configuration_header, select_boot_keyboard};
+
+    #[test]
+    fn hub_class_requests_address_the_hub_or_the_downstream_port() {
+        assert_eq!(SetupPacket::hub_descriptor().to_bytes(), [0xa0, 6, 0, 0x29, 0, 0, 7, 0]);
+        assert_eq!(SetupPacket::hub_status(3).to_bytes(), [0xa3, 0, 0, 0, 3, 0, 4, 0]);
+        assert_eq!(SetupPacket::port_feature(5, 4, true).to_bytes(), [0x23, 3, 4, 0, 5, 0, 0, 0]);
+        assert_eq!(SetupPacket::port_feature(1, 16, false).to_bytes(), [0x23, 1, 16, 0, 1, 0, 0, 0]);
+    }
 
     #[test]
     fn encodes_wire_requests_without_confusing_ordinals_and_values() {

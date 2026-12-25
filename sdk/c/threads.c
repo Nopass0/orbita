@@ -21,7 +21,7 @@ enum thread_state {
     THREAD_FINISHED
 };
 
-enum wait_kind { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDITION, WAIT_JOIN, WAIT_ONCE };
+enum wait_kind { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDITION, WAIT_JOIN, WAIT_ONCE, WAIT_NETWORK };
 
 typedef struct orb_thread {
     void *saved_rsp;
@@ -35,6 +35,8 @@ typedef struct orb_thread {
     int detached;
     void *waiting_on;
     int wait_kind;
+    uint64_t network_deadline;
+    int64_t network_result;
     void *tls[ORB_TSS_LIMIT];
     struct orb_thread *next;
 } orb_thread;
@@ -126,10 +128,38 @@ static void orb_switch_to(int index) {
     orb_switch(&previous->saved_rsp, next->saved_rsp, previous->fp_state, next->fp_state);
 }
 
+extern int64_t orb_net_sleep(uint64_t deadline, int check_only);
+
+/* Sleep only when no sibling can run. A single IRQ or local stack change
+ * wakes every interested thread to recheck its own readiness predicate. */
+static int orb_pick_with_network(void) {
+    int next = orb_pick();
+    int waiting = 0;
+    uint64_t deadline = 0;
+    for (int i = 0; i < orb_slot_count; ++i) {
+        orb_thread *t = orb_slots[i];
+        if (!t || t->state != THREAD_BLOCKED || t->wait_kind != WAIT_NETWORK) continue;
+        waiting = 1;
+        if (t->network_deadline && (!deadline || t->network_deadline < deadline))
+            deadline = t->network_deadline;
+    }
+    if (!waiting) return next;
+    int64_t result = orb_net_sleep(deadline, next >= 0);
+    if (!result && next >= 0) return next;
+    for (int i = 0; i < orb_slot_count; ++i) {
+        orb_thread *t = orb_slots[i];
+        if (!t || t->state != THREAD_BLOCKED || t->wait_kind != WAIT_NETWORK) continue;
+        t->network_result = result < 0 ? result : 0;
+        t->state = THREAD_RUNNABLE;
+        t->wait_kind = WAIT_NONE;
+    }
+    return orb_pick();
+}
+
 /* Run other threads until this one is runnable again or nothing can run. */
 static void orb_schedule(void) {
     orb_reap();
-    const int next = orb_pick();
+    const int next = orb_pick_with_network();
     if (next < 0) {
         orb_thread *current = orb_current_thread();
         if (current->state == THREAD_BLOCKED) abort(); /* deadlock */
@@ -137,6 +167,15 @@ static void orb_schedule(void) {
         return;
     }
     orb_switch_to(next);
+}
+
+int64_t orb_park_network(uint64_t deadline) {
+    orb_thread *self = orb_current_thread();
+    self->network_deadline = deadline;
+    self->wait_kind = WAIT_NETWORK;
+    self->state = THREAD_BLOCKED;
+    orb_schedule();
+    return self->network_result;
 }
 
 static void orb_wake(int kind, const void *object, int all) {
@@ -196,7 +235,7 @@ static void orb_thread_finish(int result) {
         self->next = orb_zombies;
         orb_zombies = self;
     }
-    const int next = orb_pick();
+    const int next = orb_pick_with_network();
     if (next < 0) abort(); /* last thread finished while others are blocked */
     orb_thread *target = orb_slots[next];
     orb_current_slot = next;

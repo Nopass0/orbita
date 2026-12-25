@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Exercise native static layout on a fixture or opt-in public home pages.
+
+Public mode requests only the service homepage and up to four stylesheet
+links. No redirects, cookies, logins, artwork, JS, player, video or sound.
+Files are temporary and are never executable. HTTP failures are errors,
+not a reason to substitute a fixture or a different proxy.
+"""
+import argparse
+import json
+import os
+from html.parser import HTMLParser
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib import error, parse, request
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL = ROOT / "scripts/fixtures/web"
+TARGETS = {
+    "youtube": ("www.youtube.com", "m.youtube.com", "www.ytimg.com"),
+    "twitch": ("www.twitch.tv", "m.twitch.tv", "static.twitchcdn.net"),
+}
+TEST = "apps::browser::integration::compat::static_replay"
+CAP = 2 * 1024 * 1024
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+class Links(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "link" or len(self.hrefs) >= 4:
+            return
+        fields = dict(attrs)
+        if (not fields.get("href") or "disabled" in fields
+                or (fields.get("type") or "text/css").lower() != "text/css"
+                or "stylesheet" not in (fields.get("rel") or "").lower().split()
+                or (fields.get("crossorigin") or "").lower() == "use-credentials"):
+            return
+        self.hrefs.append(fields["href"])
+
+
+def style_url(base, href, hosts):
+    if len(href) > 2048 or "\\" in href or any(ord(c) < 32 for c in href):
+        return None
+    try:
+        url = parse.urljoin(base, href)
+        parts = parse.urlsplit(url)
+    except ValueError:
+        return None
+    if (parts.scheme != "https" or parts.netloc not in hosts or parts.query
+            or parts.fragment or not parts.path.endswith(".css")
+            or not parts.path.isascii() or "%" in parts.path):
+        return None
+    return url
+
+
+def get(url, mobile, mime, origin=None):
+    suffix = "; Mobile" if mobile else ""
+    headers = {
+        "User-Agent": f"Mozilla/5.0 (Orbita{suffix}) Orbita/1.0",
+        "Accept": mime,
+        "Accept-Language": "ru",
+        "Accept-Encoding": "identity",
+        "Sec-CH-UA": '"Orbita";v="1"',
+        "Sec-CH-UA-Mobile": "?1" if mobile else "?0",
+        "Sec-CH-UA-Platform": '"Orbita"',
+    }
+    if origin is not None:
+        headers["Origin"] = origin
+    req = request.Request(url, headers=headers)
+    with request.build_opener(NoRedirect).open(req, timeout=15) as reply:
+        if reply.status != 200 or reply.headers.get_content_type() != mime:
+            raise ValueError(f"expected HTTP 200 and {mime}")
+        if reply.headers.get("Content-Encoding", "identity").lower() != "identity":
+            raise ValueError("unexpected content encoding")
+        if origin and reply.headers.get_all("Access-Control-Allow-Origin") not in ([origin], ["*"]):
+            raise ValueError("stylesheet has no valid CORS grant")
+        limit = CAP if mime == "text/html" else CAP // 8
+        data = reply.read(limit + 1)
+        if not 0 < len(data) <= limit:
+            raise ValueError(f"{mime} exceeds native limit or is empty")
+        return data
+
+
+def page(name, mobile):
+    if name == "fixture":
+        site = "https://source.example/"
+        yield site, (LOCAL / "index.html").read_bytes()
+        yield site + "garden.css", (LOCAL / "garden.css").read_bytes()
+        return
+    hosts = TARGETS[name]
+    origin = "https://" + hosts[int(mobile)]
+    base = origin + "/"
+    html = get(base, mobile, "text/html")
+    yield base, html
+    links = Links()
+    links.feed(html.decode("utf-8", errors="replace"))
+    attempted = set()
+    for href in links.hrefs:
+        url = style_url(base, href, hosts)
+        if url and url not in attempted:
+            attempted.add(url)
+            try:
+                cors = None if url.startswith(base) else origin
+                yield url, get(url, mobile, "text/css", cors)
+            except (ValueError, OSError) as exc:
+                print(f"  stylesheet unavailable: {exception_text(exc)}")
+
+
+def exception_text(exc):
+    if isinstance(exc, error.HTTPError):
+        return f"HTTP {exc.code}"
+    if isinstance(exc, error.URLError):
+        return str(exc.reason)[:160]
+    return str(exc)[:160]
+
+
+def replay(name, mobile, binary):
+    args = ([str(binary.resolve())] if binary else
+            ["cargo", "test", "--locked", "-p", "orbita-ui", "--lib", "--"])
+    with tempfile.TemporaryDirectory(prefix="orbita-web-") as root:
+        target = Path(root)
+        urls = []
+        for i, (url, body) in enumerate(page(name, mobile)):
+            (target / str(i)).write_bytes(body)
+            urls.append(url)
+        (target / "urls.json").write_text(json.dumps(urls))
+        env = dict(os.environ, ORBITA_STATIC_SITE=str(target))
+        env.setdefault("CARGO_BUILD_JOBS", "1")
+        env.setdefault("CARGO_INCREMENTAL", "0")
+        result = subprocess.run(args + ["--exact", TEST, "--ignored", "--nocapture"],
+                                cwd=ROOT, env=env, check=False, stdout=subprocess.PIPE,
+                                text=True, errors="replace")
+        print(result.stdout, end="")
+        if result.returncode == 0 and "test result: ok. 1 passed;" not in result.stdout:
+            print("No static replay test in this build", file=sys.stderr)
+            return False
+        return result.returncode == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--public", choices=("youtube", "twitch", "both"),
+                        help="opt in to public HTTPS using the configured network")
+    parser.add_argument("--binary", type=Path, help="existing orbita-ui test executable")
+    args = parser.parse_args()
+    targets = list(TARGETS) if args.public == "both" else [args.public or "fixture"]
+    passed = True
+    for name in targets:
+        for mobile in ((False, True) if args.public else (False,)):
+            profile = "mobile" if mobile else "desktop"
+            print(f"Static layout only, {name} ({profile})", flush=True)
+            try:
+                passed &= replay(name, mobile, args.binary)
+            except (ValueError, OSError) as exc:
+                print(f"  unavailable: {exception_text(exc)}", flush=True)
+                passed = False
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

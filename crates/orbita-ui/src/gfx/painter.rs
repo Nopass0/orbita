@@ -177,6 +177,7 @@ struct Xform {
 /// перевыделяются между кадрами).
 pub struct Painter {
     frame: Frame,
+    cursor: Option<core::ops::Range<usize>>,
     /// Система шрифтов и атлас глифов.
     pub fonts: Fonts,
     /// Масштаб экрана (физические px на логический).
@@ -187,6 +188,13 @@ pub struct Painter {
     batch_start: u32,
     batch_capture: bool,
     batch_cache: u32,
+    // Pointer, eased intensity. Recomputed by Ui, shared by all instances.
+    pub(crate) illumination: Option<(Vec2, f32)>,
+    // Normalized key light, relative to the panel's current orientation.
+    pub(crate) sky: Option<Vec2>,
+    pub(crate) reflection: f32,
+    /// Intensity of light concentrated inside curved edges.
+    pub(crate) glass_focus: f32,
     icon_cache: HashMap<(u16, u16), (u32, u32)>,
     /// Логический размер экрана.
     pub screen: Rect,
@@ -195,9 +203,14 @@ pub struct Painter {
 impl Painter {
     /// Новый рисовальщик со встроенными шрифтами.
     pub fn new() -> Painter {
-        Painter {
+        Self::try_new().expect("font atlas")
+    }
+
+    pub(super) fn try_new() -> Option<Painter> {
+        Some(Painter {
             frame: Frame::default(),
-            fonts: Fonts::new(),
+            cursor: None,
+            fonts: Fonts::try_new()?,
             scale: 1.0,
             clips: Vec::new(),
             opacity: Vec::new(),
@@ -205,9 +218,13 @@ impl Painter {
             batch_start: 0,
             batch_capture: false,
             batch_cache: 0,
+            illumination: None,
+            sky: None,
+            reflection: 1.,
+            glass_focus: 0.76,
             icon_cache: HashMap::new(),
             screen: Rect::ZERO,
-        }
+        })
     }
 
     /// Начинает кадр.
@@ -216,6 +233,7 @@ impl Painter {
     pub fn begin_frame(&mut self, width: u32, height: u32, scale: f32, clear: Color) {
         self.scale = if scale > 0.0 { scale } else { 1.0 };
         self.frame.reset(width, height, clear.to_array());
+        self.cursor = None;
         self.screen = Rect::new(0.0, 0.0, width as f32 / self.scale, height as f32 / self.scale);
         self.clips.clear();
         self.clips.push(Clip { rect: Rect::new(0.0, 0.0, width as f32, height as f32), radius: 0.0 });
@@ -238,6 +256,30 @@ impl Painter {
     /// Текущий кадр (после `end_frame`).
     pub fn frame(&self) -> &Frame {
         &self.frame
+    }
+
+    /// The finished display list and the atlas whose dirty ranges a GPU
+    /// renderer may consume. No simultaneous mutable borrow of the frame.
+    pub fn frame_and_atlas(&mut self) -> (&Frame, &mut super::text::Atlas) {
+        (&self.frame, &mut self.fonts.atlas)
+    }
+
+    /// Mark the home screen separately from an incoming notification or
+    /// quick settings sheet. No content from a foreground app belongs here.
+    pub(crate) fn mark_home(&mut self) {
+        self.frame.home_end = Some(self.frame.instances.len());
+    }
+
+    pub(crate) fn cursor_from(&mut self, start: usize) {
+        let end = self.frame.instances.len();
+        self.cursor = (start < end).then_some(start..end);
+    }
+
+    /// First command in the final pointer overlay, when present. A later
+    /// overlay automatically disables extraction to preserve draw order.
+    pub fn cursor_start(&self) -> Option<usize> {
+        let range = self.cursor.as_ref()?;
+        (range.end == self.frame.instances.len()).then_some(range.start)
     }
 
     fn close_batch(&mut self) {
@@ -265,6 +307,11 @@ impl Painter {
     /// Assigns a decoded bitmap to the first static wallpaper batch.
     /// Call after `begin_cached` and before drawing other batches. The
     /// caller must change the cache key when the image content changes.
+    pub(crate) fn background_motion(&mut self, fresh: bool, fraction: Option<u16>) {
+        self.frame.fresh_background = fresh;
+        self.frame.background_fraction = fraction;
+    }
+
     pub(crate) fn bitmap_background(&mut self, image: alloc::sync::Arc<super::bitmap::BitmapWallpaper>) {
         self.frame.bitmap_background = Some(image);
     }
@@ -283,7 +330,11 @@ impl Painter {
         let dev = self.map_rect(r);
         let parent = *self.clips.last().unwrap();
         let rect = dev.intersect(&parent.rect);
-        let radius = if radius > 0.0 { radius * self.cur_k() } else { parent.radius };
+        // A rectangular child fully inside the straight part of a rounded
+        // window must not inherit a new rounded corner at each scroll edge.
+        let radius = if radius > 0. { radius * self.cur_k() }
+            else if parent.radius <= 0. || card_inside_rounded_clip(rect, parent.rect, parent.radius) { 0. }
+            else { parent.radius };
         self.clips.push(Clip { rect, radius });
     }
 
@@ -422,35 +473,112 @@ impl Painter {
 
     /// Queue one fixed built-in preview in drawing order with a vector fallback.
     ///
-    /// Only the software renderer consumes the optional bitmap. Fractional
-    /// transforms are snapped to pixels; fading, cached backgrounds, and
-    /// corner clips that could cut into the card use the ordinary fallback.
+    /// Software and VirGL can consume the optional bitmap. Fractional
+    /// transforms are snapped to pixels. The image and its outer clip
+    /// have independent radii. Cached backgrounds keep the vector fallback.
     /// Identity is the index of the immutable built-in wallpaper.
     pub(crate) fn wallpaper_preview(
         &mut self, r: Rect, radius: f32, fallback: Color, wallpaper: crate::shell::Wallpaper,
         cache: &mut crate::shell::wallpaper::PreviewCache,
     ) {
+        self.preview_tile(r,radius,fallback, || Some((wallpaper.index(),cache.get(wallpaper)?.clone())));
+    }
+
+    // A wallpaper thumbnail has a smaller destination budget than a
+    // photo, a browser image or a video. Check before acquiring the bitmap.
+    fn preview_tile(&mut self, r: Rect, radius: f32, fallback: Color,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
+        // Apply the gallery limit in layout coordinates. HiDPI screens
+        // may use more than one device pixel for one logical point.
+        self.bitmap_card(r, radius, fallback, || {
+            if r.w > 383. || r.h > 239. { None } else { source() }
+        });
+    }
+
+    /// Draw a cached bitmap without adding a texture decode to the frame loop.
+    pub(crate) fn bitmap_card(&mut self, r: Rect, radius: f32, fallback: Color,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
+        self.bitmap_surface(r, radius, fallback, false, source);
+    }
+
+    /// A full-size streaming surface has its own rounded corners, matched
+    /// to the active clip at the outer edges of the window.
+    pub(crate) fn media_card(&mut self, r: Rect, radius: f32, fallback: Color,
+        source: (usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)) {
+        self.bitmap_surface(r, radius, fallback, true, || Some(source));
+    }
+
+    fn bitmap_surface(&mut self, r: Rect, radius: f32, fallback: Color, media: bool,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
         let position = self.frame.instances.len();
         self.rect(r, radius, Paint::Solid(fallback));
-        if self.frame.instances.len() == position || self.alpha() != 1.0 || self.batch_cache != 0 {
+        if self.frame.instances.len() == position || self.batch_cache != 0 {
             return;
         }
         let dev = self.map_rect(r);
-        let visible = self.clips.last().unwrap();
-        let inner = visible.rect.inset(visible.radius + 1.0);
         if ![dev.x, dev.y, dev.w, dev.h].into_iter().all(f32::is_finite)
-            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 383.0 || dev.h > 239.0
-            || dev.x < inner.x || dev.y < inner.y || dev.right() > inner.right() || dev.bottom() > inner.bottom()
+            || dev.w < 1.0 || dev.h < 1.0 || dev.w > 8192.0 || dev.h > 8192.0
+            || dev.x.abs() > 16_777_216.0 || dev.y.abs() > 16_777_216.0
+            || (media && !super::bitmap::media_destination(math::round(dev.w) as i32, math::round(dev.h) as i32))
         {
             return;
         }
-        let Some(image) = cache.get(wallpaper).cloned() else { return };
+        let Some((identity, image)) = source() else { return };
         let card = [math::round(dev.x) as i32, math::round(dev.y) as i32,
             math::round(dev.w) as i32, math::round(dev.h) as i32];
+        // Fade the pixels, not a flat fallback tile, throughout window transitions.
+        let clip = *self.clips.last().unwrap();
+        if clip.radius > 0. && card_inside_rounded_clip(dev.intersect(&clip.rect), clip.rect, clip.radius) {
+            self.frame.instances[position].extra[0] = 0.;
+        }
+        self.frame.instances[position].color0[3] = self.alpha();
         self.frame.previews.push(super::PreviewDraw {
             position, image, card, radius: math::round(radius * self.cur_k()) as u16,
-            identity: wallpaper.index(),
+            identity, stream:None,
         });
+    }
+
+    /// The symbol floats just below the glass. Retain a fixed tile, hit box,
+    /// shadow and atlas entry while its interior moves fractionally.
+    pub(crate) fn glass_symbol(&mut self, rect: Rect, radius: f32, fallback: Color, strength: f32,
+        source: impl FnOnce() -> Option<(usize, alloc::sync::Arc<super::bitmap::BitmapWallpaper>)>) {
+        let pos = self.frame.instances.len();
+        self.bitmap_card(rect, radius, fallback, source);
+        if strength < 0.001 || self.frame.previews.last().is_none_or(|p| p.position != pos) {
+            return;
+        }
+        let dev = self.map_rect(rect);
+        let side = dev.w.min(dev.h);
+        let mut direction = Vec2::ZERO;
+        if let Some(sky) = self.sky {
+            direction = sky.sub(Vec2::new(-0.62, -0.785)).scale(0.88);
+        }
+        if let Some((at, level)) = self.illumination {
+            let d = at.scale(self.scale).sub(dev.center()).scale(1. / side);
+            let k = (1. - d.length() * 1.32).max(0.);
+            let pressure = k * (2. - k) * level;
+            direction = direction.add(Vec2::new(d.x * 2.8, d.y * 2.8 + 0.18).scale(pressure));
+        }
+        // A single distant pointer leaves the other sprites exactly at rest.
+        if direction == Vec2::ZERO { return; }
+        let reach = (side * 0.042).min(self.cur_k() * 3.4) * strength;
+        let drift = direction.scale(reach / direction.length().max(1.));
+        let stable = |v: f32| {
+            let n = math::round(v * 64.);
+            if n == 0. { 0. } else { n / 64. }
+        };
+        self.frame.instances[pos].uv = [stable(drift.x), stable(drift.y), 0., 0.];
+    }
+
+    /// Present a full-resolution media frame. Unlike a card this is one
+    /// frame of a changing stream. Its extent preserves the source aspect.
+    pub(crate) fn media_frame(&mut self, owner:u64, r:Rect, identity:usize,
+        image:&alloc::sync::Arc<super::bitmap::BitmapWallpaper>) {
+        let position=self.frame.instances.len();
+        self.bitmap_card(r,0.,Color::BLACK,||Some((identity,image.clone())));
+        if let Some(p)=self.frame.previews.last_mut().filter(|p|p.position==position){
+            p.stream=Some(owner);
+        }
     }
 
     /// Только рамка (без заливки).
@@ -551,6 +679,90 @@ impl Painter {
         self.frame.instances.push(inst);
     }
 
+    /// End the preceding lens group. When a foreground such as an opaque
+    /// video frame covers the old backdrop, the next lens must sample the
+    /// new scene. No capture is submitted if the group stays empty.
+    pub(crate) fn fresh_lenses(&mut self) {
+        if self.batch_capture { self.close_batch(); }
+    }
+
+    /// Tint and refract the previously captured scene. All lenses of one
+    /// batch share the capture, then receive their sharp foregrounds.
+    pub(crate) fn lens(&mut self, rect: Rect, radius: f32, colors: [Color; 2], amount: f32) {
+        if amount <= 0.002 || rect.w.min(rect.h) < 20. {
+            self.rect(rect, radius, Paint::linear(180., colors[0], colors[1]));
+            return;
+        }
+        let strength = amount.min(1.);
+        let dev = self.map_rect(rect);
+        let Some(mut inst) = self.base(Kind::Backdrop, dev) else { return; };
+        if !self.batch_capture {
+            self.close_batch();
+            self.batch_capture = true;
+        }
+        let scale = self.cur_k().max(0.15);
+        let side = dev.w.min(dev.h);
+        let radius = (radius * scale).clamp(0., side * 0.5);
+        // A larger footprint with a superelliptic falloff turns gradually
+        // from a flat side to a corner. A pill or a circle stays circular.
+        let corner = ((0.50 - radius / side) * 1.85).clamp(0., 0.34);
+        let radius = (radius * (1. + corner)).min(side * 0.5);
+        let mut light = self.sky.unwrap_or(Vec2::new(-0.62, -0.785));
+        let mut reaction = 0.;
+        if let Some((at, intensity)) = self.illumination {
+            let delta = at.scale(self.scale).sub(dev.center());
+            let local = Vec2::new(delta.x / dev.w, delta.y / dev.h);
+            let falloff = (1. - local.length() * 1.32).max(0.);
+            reaction = falloff * (2. - falloff) * intensity;
+            light = light.add(Vec2::new(local.x + 0.08, local.y).scale(2.2 * reaction));
+            light = light.scale(1. / light.length().max(0.01));
+        }
+        // A narrow optical rim avoids shading the broad, flat body of a
+        // white tile. A pressed surface spreads a little more of the light.
+        let edge = (side * (0.124 + 0.036 * reaction)).clamp(2. * scale, 19. * scale);
+        let bend = (side * 0.31).min(42. * scale) * strength * (1. + 0.29 * reaction);
+        inst.radii = [radius; 4];
+        inst.grad0 = [light.x, light.y, reaction, corner];
+        inst.grad1[0] = self.reflection;
+        // Taper the secondary reflection before it becomes subpixel.
+        inst.grad1[1] = self.glass_focus * ((edge - 2.) * 0.20).clamp(0., 1.) * 0.19;
+        inst.params[1] = 1. / (0.98 * scale).max(1.);
+        inst.params[2] = strength;
+        inst.params[3] = 12. * scale;
+        inst.color0 = [1., 1., 1., self.alpha()];
+        inst.color1 = colors[0].to_array();
+        inst.color2 = colors[1].to_array();
+        inst.extra[1] = 1. + 0.28 * strength;
+        inst.extra[2] = bend;
+        inst.extra[3] = 1. / edge;
+        self.frame.instances.push(inst);
+    }
+
+    /// Keep the specular energy of a small icon spread over a soft shoulder.
+    /// All controls, sheets and the dock underneath keep their own response.
+    /// The same parameters reach the software renderer and the GPU.
+    pub(crate) fn icon_lens(
+        &mut self, rect: Rect, radius: f32, colors: [Color; 2], amount: f32, clear: f32,
+    ) {
+        let start = self.frame.instances.len();
+        self.lens(rect, radius, colors, amount);
+        if amount <= 0.002 || rect.w.min(rect.h) < 20. {
+            return;
+        }
+        let Some(tile) = self.frame.instances.get_mut(start) else { return };
+        let side = tile.rect[2].min(tile.rect[3]);
+        let t = ((side - 20.) / 62.).clamp(0., 1.);
+        let detail = t * t * (3. - 2. * t);
+        let clear = clear.clamp(0., 1.);
+        // A one-pixel white arc dominates the symbol when the icon is viewed
+        // at 24–48 px. Retain the highlight direction and corner caustic but
+        // lower the peak, soften the inner return and narrow the ray offset.
+        tile.grad1[0] *= 0.26 + 0.27 * detail + 0.105 * clear;
+        tile.params[1] *= 0.66 + 0.13 * detail;
+        tile.params[2] *= 0.80 + 0.12 * detail + 0.08 * clear;
+        tile.extra[2] *= 0.54 + 0.22 * detail + 0.24 * clear;
+    }
+
     /// Стеклянная поверхность целиком: тени, размытие, заливка, шум, контур
     /// и световая кромка — в порядке, как их складывает браузер.
     pub fn glass(&mut self, r: Rect, radii: impl Into<Radii>, style: &GlassStyle, shadows: &[Shadow]) {
@@ -558,7 +770,11 @@ impl Painter {
         for s in shadows {
             self.shadow(r, radii, *s);
         }
-        self.backdrop(r, radii, style.blur, style.saturate);
+        // Opaque panels hide the entire backdrop. Avoid an extra GPU capture
+        // and a CPU blur sampling pass when there is no fade in progress.
+        if style.fill.a * self.alpha() < 1. {
+            self.backdrop(r, radii, style.blur, style.saturate);
+        }
         self.rect(r, radii, Paint::Solid(style.fill));
         self.noise(r, radii, style.noise);
         if style.border.a > 0.0 {
@@ -801,6 +1017,24 @@ impl Painter {
         count != 0
     }
 
+    /// Mark the commands emitted for one window. Grain on an opaque glass
+    /// surface travels with the material, while wallpaper and overlays
+    /// continue to use the screen origin.
+    pub fn window_surface(&mut self, start: usize) {
+        let end = self.frame.instances.len();
+        self.frame.foreground = (start < end).then_some(start..end);
+        let Some(window) = self.frame.instances.get_mut(start..end) else { return; };
+        for i in 1..window.len() {
+            let fill = &window[i - 1];
+            if window[i].params[0] == Kind::Noise as u32 as f32
+                && fill.params[0] == Kind::Rect as u32 as f32 && fill.color0[3] == 1.
+                && fill.rect == window[i].rect {
+                let [x, y, ..] = fill.rect;
+                window[i].uv = [math::floor(x), math::floor(y), 0., 0.];
+            }
+        }
+    }
+
     /// Количество инстансов, накопленных в кадре (для диагностики).
     pub fn instance_count(&self) -> usize {
         self.frame.instances.len()
@@ -823,9 +1057,112 @@ impl ToRadians for f32 {
     }
 }
 
+/// True when `card` lies inside `clip` without touching its rounded corners.
+/// A card that runs through the middle band between the corner rows/columns
+/// is safe even when it sits closer to the edge than `radius`.
+fn card_inside_rounded_clip(card: Rect, clip: Rect, radius: f32) -> bool {
+    if card.x < clip.x || card.y < clip.y
+        || card.right() > clip.right() || card.bottom() > clip.bottom()
+    {
+        return false;
+    }
+    // The corner square includes perfectly visible pixels. Test the most
+    // exposed point against the arc, otherwise four outer gallery tiles
+    // disappear even though their entire bounds fit the rounded viewport.
+    let inset_x = (card.x - clip.x).min(clip.right() - card.right());
+    let inset_y = (card.y - clip.y).min(clip.bottom() - card.bottom());
+    let dx = (radius - inset_x).max(0.);
+    let dy = (radius - inset_y).max(0.);
+    dx * dx + dy * dy <= radius * radius
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_lens_uses_resolution_to_soften_peaks_without_extra_captures() {
+        let mut p = Painter::new();
+        p.begin_frame(480, 300, 1., Color::WHITE);
+        let colors = [Color::rgb_hex(0x31415e), Color::rgb_hex(0x171b22)];
+        let dock = Rect::new(10., 10., 46., 46.);
+        let large = Rect::new(80., 12., 84., 84.);
+        p.reflection = 0.94;
+        p.lens(dock, 10., colors, 0.86);
+        p.icon_lens(dock, 10., colors, 0.86, 0.);
+        p.icon_lens(dock, 10., colors, 0.86, 1.);
+        p.icon_lens(large, 18., colors, 0.86, 0.);
+        p.lens(dock, 10., colors, 0.86);
+        let f = p.end_frame();
+        assert_eq!(f.batches.iter().filter(|b| b.capture != 0).count(), 1);
+        let [base, tile, clear, large, after] = &f.instances[..] else { panic!() };
+        assert_eq!(base.grad1, after.grad1);
+        assert_eq!(base.params, after.params);
+        assert_eq!(base.color1, tile.color1);
+        assert_eq!(base.color2, tile.color2);
+        assert_eq!(base.radii, tile.radii);
+        let peak = |i: &Instance| i.params[2] * i.grad1[0];
+        assert!(peak(tile) > 0. && peak(tile) < peak(clear));
+        assert!(peak(tile) < peak(large) && peak(large) < peak(base));
+        assert!(tile.params[1] < base.params[1]);
+        p.begin_frame(480, 300, 2., Color::BLACK);
+        p.reflection = 0.;
+        p.icon_lens(dock, 10., colors, 1., 1.);
+        assert_eq!(p.end_frame().instances[0].grad1[0], 0.);
+    }
+
+    #[test]
+    fn foreground_lenses_share_one_fresh_capture_and_empty_layers_cost_nothing() {
+        let mut p = Painter::new();
+        p.begin_frame(400, 300, 1., Color::WHITE);
+        let r = Rect::new(0., 0., 100., 100.);
+        p.lens(r, 20., [Color::TRANSPARENT; 2], 1.);
+        p.rect(r, 0., Paint::Solid(Color::BLACK));
+        p.fresh_lenses();
+        p.fresh_lenses();
+        p.lens(r, 20., [Color::TRANSPARENT; 2], 1.);
+        p.lens(r.translate(Vec2::new(110., 0.)), 20., [Color::TRANSPARENT; 2], 1.);
+        p.fresh_lenses();
+        let f = p.end_frame();
+        assert_eq!(f.batches.len(), 2);
+        assert_eq!(f.batches[0].capture, 1);
+        assert_eq!(f.batches[1].capture, 1);
+        assert_eq!(f.batches[1].start, 2);
+        assert_eq!(f.batches[1].end, 4);
+    }
+
+    #[test]
+    fn full_screen_media_can_scale_past_2048_physical_pixels() {
+        let mut painter = Painter::new();
+        painter.begin_frame(3440, 1440, 1.5, Color::BLACK);
+        let image = alloc::sync::Arc::new(
+            super::super::bitmap::BitmapWallpaper::from_rgb24(1, 1, &[1, 2, 3]).unwrap()
+        );
+        let rect = Rect::new(0., 84., 3440. / 1.5, 876.);
+        painter.media_card(rect, 0., Color::BLACK, (1, image.clone()));
+        assert_eq!(painter.frame.previews.len(), 1);
+        painter.preview_tile(rect, 0., Color::BLACK, || Some((2, image.clone())));
+        painter.media_card(Rect::new(0.,0.,4097./1.5,40.), 0., Color::BLACK, (3,image.clone()));
+        painter.media_card(Rect::new(0.,0.,3000.,40.), 0., Color::BLACK, (3,image.clone()));
+        painter.media_card(Rect::new(0.,0.,2600.,1900.), 0., Color::BLACK, (4,image));
+        assert_eq!(painter.frame.previews.len(), 1);
+        let large = painter.frame.previews[0].image.clone();
+        painter.bitmap_card(rect, 0., Color::BLACK, || Some((5, large)));
+        assert_eq!(painter.frame.previews.len(), 2);
+    }
+
+    #[test]
+    fn gallery_corners_inside_clip_arc_keep_their_bitmaps() {
+        let area = Rect::new(702., 306., 607., 378.);
+        for x in [712., 1167.] {
+            for y in [312., 595.5] {
+                let tile = Rect::new(x, y, 132., 82.5);
+                assert!(card_inside_rounded_clip(tile, area, 24.));
+            }
+        }
+        assert!(!card_inside_rounded_clip(Rect::new(704., 308., 132., 82.), area, 24.));
+        assert!(!card_inside_rounded_clip(Rect::new(701., 440., 132., 82.), area, 24.));
+    }
 
     #[test]
     fn glass_requests_capture() {
@@ -873,5 +1210,15 @@ mod tests {
         let f = p.end_frame();
         assert_eq!(f.instances.len(), 1);
         assert!(f.segments.len() > 8);
+    }
+
+    #[test]
+    fn bitmap_card_avoids_only_real_rounded_corners() {
+        let clip = Rect::new(0.0, 0.0, 360.0, 420.0);
+        assert!(card_inside_rounded_clip(Rect::new(20.0, 66.0, 320.0, 112.0), clip, 24.0));
+        assert!(!card_inside_rounded_clip(Rect::new(4.0, 4.0, 40.0, 40.0), clip, 24.0));
+        assert!(!card_inside_rounded_clip(Rect::new(-1.0, 60.0, 40.0, 40.0), clip, 24.0));
+        assert!(!card_inside_rounded_clip(Rect::new(320.0, 380.0, 36.0, 36.0), clip, 24.0));
+        assert!(card_inside_rounded_clip(Rect::new(4.0, 120.0, 40.0, 40.0), clip, 24.0));
     }
 }

@@ -1,0 +1,40 @@
+#ifndef ORBITA_CXX_NEW
+#define ORBITA_CXX_NEW
+
+/* Minimal C++17 allocation interface for freestanding Orbita programs.
+ * Exceptions and RTTI are disabled by the build, so allocation failure
+ * terminates through abort() unless the nothrow form is requested.  The
+ * replaceable operators live in sdk/cxx/src/new.cc so a multi-translation-
+ * unit program links exactly one definition. */
+
+#include <stddef.h>
+
+namespace std {
+typedef ::size_t size_t;
+enum class align_val_t : size_t {};
+struct nothrow_t {
+    explicit nothrow_t() = default;
+};
+inline const nothrow_t nothrow{};
+struct bad_alloc {};
+struct bad_array_new_length : bad_alloc {};
+}
+
+void *operator new(std::size_t size);
+void *operator new[](std::size_t size);
+void *operator new(std::size_t size, const std::nothrow_t &) noexcept;
+void *operator new[](std::size_t size, const std::nothrow_t &) noexcept;
+void operator delete(void *pointer) noexcept;
+void operator delete[](void *pointer) noexcept;
+void operator delete(void *pointer, std::size_t) noexcept;
+void operator delete[](void *pointer, std::size_t) noexcept;
+void operator delete(void *pointer, const std::nothrow_t &) noexcept;
+void operator delete[](void *pointer, const std::nothrow_t &) noexcept;
+
+/* Placement forms required by containers. */
+inline void *operator new(std::size_t, void *place) noexcept { return place; }
+inline void *operator new[](std::size_t, void *place) noexcept { return place; }
+inline void operator delete(void *, void *) noexcept {}
+inline void operator delete[](void *, void *) noexcept {}
+
+#endif

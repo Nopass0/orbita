@@ -9,7 +9,7 @@ shutil.copyfile(image,dest/"BOOTX64.EFI")
 scratch=root/"vars.fd"; shutil.copyfile(vars,scratch)
 serial=root/"serial.log"
 h=runpy.run_path("scripts/gui-smoke.py")
-cmd=[str(qemu),"-L",str(qdata),"-machine","q35","-accel","tcg","-cpu","qemu64","-smp","2","-m","512",
+cmd=[str(qemu),"-L",str(qdata),"-machine","q35","-accel","tcg","-cpu","qemu64","-smp","4","-m","768",
      "-drive",f"if=pflash,format=raw,readonly=on,file={code}","-drive",f"if=pflash,format=raw,file={scratch}",
      "-drive",f"format=raw,file=fat:rw:{esp}","-device","virtio-tablet-pci","-display","none","-monitor","none",
      "-qmp","stdio","-no-reboot","-net","none","-serial",f"file:{serial}"]
@@ -17,6 +17,10 @@ with (root/"qemu.log").open("wb") as log, subprocess.Popen(cmd,stdin=subprocess.
  try:
   q=h["Qmp"](proc.stdout,proc.stdin)
   h["wait_ready"](serial,"software",70)
+  boot=serial.read_text(errors="replace")
+  for marker in ("paging: cr3 switched", "smp AP bring-up started_cpus=4", "frame allocator ready"):
+   if marker not in boot:
+    raise RuntimeError(f"diskless boot missing {marker}")
   def click(x,y, settle=.9):
    q.call("input-send-event",events=[{"type":"abs","data":{"axis":"x","value":round(x*32767/1920)}},
                                       {"type":"abs","data":{"axis":"y","value":round(y*32767/1080)}}])
@@ -32,11 +36,18 @@ with (root/"qemu.log").open("wb") as log, subprocess.Popen(cmd,stdin=subprocess.
    assert (w,hgt)==(1920,1080)
    return pixels
   time.sleep(8)
-  click(1095,1034,1.3)
-  click(538,425,1.2)
+  click(1198,1034,1.3)
+  click(538,411,1.2)
   base=shot("notice-settings")
-  click(1269,408,.9)
-  click(1269,408,.9)
+  # Each press posts one notice. Five rapid clicks exceed the four slots.
+  q.call("input-send-event",events=[{"type":"abs","data":{"axis":"x","value":round(1269*32767/1920)}},
+                                     {"type":"abs","data":{"axis":"y","value":round(408*32767/1080)}}])
+  time.sleep(.2)
+  for _ in range(5):
+   for down in (True,False):
+    q.call("input-send-event",events=[{"type":"btn","data":{"button":"left","down":down}}])
+    time.sleep(.1)
+  time.sleep(1.2)
   visible=shot("four-active-notices")
   before_quiet=time.monotonic()
   click(1284,344,.7)

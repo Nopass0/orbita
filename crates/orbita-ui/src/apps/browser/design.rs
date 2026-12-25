@@ -1,0 +1,382 @@
+//! Versioned browser chrome. Web documents cannot load this action table.
+use crate::apps::layout::{Document, Order, Style, Surface};
+use alloc::string::String;
+use orbita_abi::shell_actions as sdk;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Design {
+    pub(super) tools: Order<14>,
+    pub(super) phone: Order<8>,
+    pub(super) menu: Order<18>,
+    pub(super) inspector: Order<5>,
+    pub(super) inspect_position: usize,
+    pub(super) inspect_width: f32,
+    pub(super) inspect_height: f32,
+    pub(super) inspect_motion: f32,
+    pub(super) inspect_fill: Surface,
+    pub(super) home: Order<6>,
+    pub(super) library: Order<5>,
+    preferences: Order<10>,
+    media: Order<7>,
+    pub(super) download: Order<2>,
+    pub(super) download_width: f32,
+    pub(super) settings_height: f32,
+    pub(in crate::apps) media_height: f32,
+    pub(super) media_radius: f32,
+    pub(super) media_glass: bool,
+    pub(super) progress_height: f32,
+    pub(super) motion: f32,
+    pub(super) toolbar_glass: bool,
+    pub(super) toolbar_motion: f32,
+    pub(super) overview_preview: usize,
+    pub(super) overview_columns: usize,
+    pub(super) overview_radius: f32,
+    pub(super) overview_motion: f32,
+    pub(super) suggestions: usize,
+    pub(super) home_engine: bool,
+    pub(super) home_palette: bool,
+    pub(super) dyes: [Option<Surface>; 5],
+    pub(super) palette_motion: f32,
+    pub(super) home_icon_size: f32,
+    pub(super) home_icon_style: usize,
+    pub(in crate::apps) surface: Surface,
+    pub(super) bar: Surface,
+    pub(super) address: Surface,
+    pub(super) paper: Surface,
+    pub(super) header: bool,
+    pub(super) width: f32,
+    pub(super) tab_radius: f32,
+    pub(super) height: f32,
+    pub(super) phone_height: f32,
+    pub(super) bottom: bool,
+    pub(super) address_radius: f32,
+    pub(super) inset: f32,
+    pub(super) icon: f32,
+    pub(super) background: usize,
+    pub(super) home_width: f32,
+    pub(super) home_radius: f32,
+    pub(super) links: bool,
+    pub(super) recent: bool,
+    pub(super) favorites: usize,
+    pub(super) reading: f32,
+}
+
+impl Design {
+    pub(super) fn preferences(self) -> impl Iterator<Item = usize> {
+        self.preferences.iter().chain(
+            0..if self.preferences.iter().len() == 0 {
+                8
+            } else {
+                0
+            },
+        )
+    }
+    pub(super) fn media(self) -> impl Iterator<Item = usize> {
+        self.media
+            .iter()
+            .chain(0..if self.media.iter().len() == 0 { 5 } else { 0 })
+    }
+    pub(crate) fn parse(html: &str, css: &str) -> Result<Self, String> {
+        let mut doc = Document::read(html)?;
+        let mut s = Style::read(css)?;
+        let mut dyes = [None; 5];
+        for (target, (dark, light)) in dyes.iter_mut().zip([
+            ("--sky-dark", "--sky-light"),
+            ("--evening-dark", "--evening-light"),
+            ("--lagoon-dark", "--lagoon-light"),
+            ("--lilac-dark", "--lilac-light"),
+            ("--private-dark", "--private-light"),
+        ]) {
+            if s.has(dark) || s.has(light) {
+                *target = Some(s.accent_pair(dark, light)?);
+            }
+        }
+        let surface = s.surface()?;
+        let view = Self {
+            dyes,
+            palette_motion: if s.has("--palette-motion") {
+                s.count("--palette-motion", 0, 600)? as f32 / 1000.
+            } else {
+                0.2
+            },
+            tools: doc.nav("browser-tools", sdk::BROWSER_TOOLS, &["address", "menu"])?,
+            phone: doc.nav(
+                "browser-phone",
+                sdk::BROWSER_PHONE,
+                &["address", "menu", "tabs"],
+            )?,
+            menu: doc.nav(
+                "browser-menu",
+                sdk::BROWSER_MENU,
+                &["new", "settings", "style"],
+            )?,
+            home: doc.nav("browser-home", sdk::BROWSER_HOME, &[])?,
+            library: doc.nav(
+                "browser-library",
+                sdk::BROWSER_LIBRARY,
+                &["bookmarks", "history", "downloads", "settings"],
+            )?,
+            preferences: doc.optional_nav("browser-preferences", sdk::BROWSER_PREFERENCES)?,
+            media: doc.optional_nav("browser-media", sdk::BROWSER_MEDIA)?,
+            download: doc.nav_or_default(
+                "browser-download",
+                sdk::BROWSER_DOWNLOAD,
+                &sdk::BROWSER_DOWNLOAD,
+            )?,
+            inspector: doc.nav_or_default(
+                "browser-inspect",
+                sdk::BROWSER_INSPECT,
+                &["elements"],
+            )?,
+            inspect_position: if s.has("--inspect-position") {
+                s.choice("--inspect-position", &["auto", "bottom", "right"])?
+            } else {
+                0
+            },
+            inspect_width: if s.has("--inspect-width") {
+                s.px("--inspect-width", 300, 640)?
+            } else {
+                392.
+            },
+            inspect_height: if s.has("--inspect-height") {
+                s.percent("--inspect-height", 25, 72)?
+            } else {
+                0.48
+            },
+            inspect_motion: if s.has("--inspect-motion") {
+                s.count("--inspect-motion", 0, 480)? as f32 / 1000.
+            } else {
+                0.17
+            },
+            inspect_fill: if s.has("--inspect-dark") || s.has("--inspect-light") {
+                s.pair("--inspect-dark", "--inspect-light")?
+            } else {
+                surface
+            },
+            download_width: if s.has("--download-width") {
+                s.px("--download-width", 300, 548)?
+            } else {
+                392.
+            },
+            settings_height: if s.has("--settings-height") {
+                s.px("--settings-height", 52, 80)?
+            } else {
+                59.
+            },
+            media_height: if s.has("--media-height") {
+                s.px("--media-height", 34, 52)?
+            } else {
+                38.
+            },
+            media_radius: if s.has("--media-radius") {
+                s.px("--media-radius", 0, 26)?
+            } else {
+                19.
+            },
+            media_glass: !s.has("--media-fill")
+                || s.choice("--media-fill", &["glass", "solid"])? == 0,
+            progress_height: if s.has("--progress-height") {
+                s.px("--progress-height", 1, 6)?
+            } else {
+                2.
+            },
+            motion: if s.has("--page-motion") {
+                s.count("--page-motion", 0, 600)? as f32 / 1000.
+            } else {
+                0.19
+            },
+            toolbar_glass: !s.has("--toolbar-fill")
+                || s.choice("--toolbar-fill", &["glass", "solid"])? == 0,
+            toolbar_motion: if s.has("--toolbar-motion") {
+                s.count("--toolbar-motion", 0, 480)? as f32 / 1000.
+            } else {
+                0.16
+            },
+            overview_preview: if s.has("--overview-preview") {
+                s.choice("--overview-preview", &["page", "text", "private"])?
+            } else {
+                1
+            },
+            overview_columns: if s.has("--overview-columns") {
+                s.count("--overview-columns", 1, 4)?
+            } else {
+                4
+            },
+            overview_radius: if s.has("--overview-radius") {
+                s.px("--overview-radius", 0, 32)?
+            } else {
+                18.
+            },
+            overview_motion: if s.has("--overview-motion") {
+                s.count("--overview-motion", 0, 600)? as f32 / 1000.
+            } else {
+                0.2
+            },
+            suggestions: if s.has("--local-suggestions") {
+                s.count("--local-suggestions", 0, 8)?
+            } else {
+                0
+            },
+            home_palette: s.has("--home-palette")
+                && s.choice("--home-palette", &["show", "hide"])? == 0,
+            home_engine: s.has("--home-engine")
+                && s.choice("--home-engine", &["show", "hide"])? == 0,
+            home_icon_size: if s.has("--home-icon-size") {
+                s.px("--home-icon-size", 34, 56)?
+            } else {
+                47.
+            },
+            home_icon_style: if s.has("--home-icon-style") {
+                s.choice("--home-icon-style", &["auto", "color", "glass", "tinted"])?
+            } else {
+                1
+            },
+            surface,
+            bar: s.pair("--toolbar-dark", "--toolbar-light")?,
+            address: s.pair("--address-dark", "--address-light")?,
+            paper: s.pair("--page-dark", "--page-light")?,
+            header: s.choice("--tabs", &["header", "separate"])? == 0,
+            width: s.px("--tab-width", 116, 288)?,
+            tab_radius: s.px("--tab-radius", 0, 18)?,
+            height: s.px("--toolbar-height", 42, 72)?,
+            phone_height: s.px("--phone-toolbar-height", 54, 84)?,
+            bottom: s.choice("--phone-position", &["bottom", "top"])? == 0,
+            address_radius: s.px("--address-radius", 0, 32)?,
+            inset: s.px("--inset", 8, 28)?,
+            icon: s.px("--icon-size", 16, 24)?,
+            background: s.choice("--home-background", &["sky", "plain", "accent", "aurora"])?,
+            home_width: s.px("--home-width", 360, 900)?,
+            home_radius: s.px("--home-radius", 0, 30)?,
+            links: s.choice("--home-links", &["show", "hide"])? == 0,
+            favorites: if s.has("--home-favorites") {
+                s.count("--home-favorites", 0, 8)?
+            } else {
+                0
+            },
+            recent: s.choice("--home-recent", &["show", "hide"])? == 0,
+            reading: s.px("--reading-width", 480, 1920)?,
+        };
+        doc.end()?;
+        s.end()?;
+        Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const HTML: &str = include_str!("../../../../../assets/apps/browser/v1/layout.html");
+    const CSS: &str = include_str!("../../../../../assets/apps/browser/v1/style.css");
+
+    #[test]
+    fn optional_v1_panels_migrate_and_glass_controls_validate() {
+        let h = alloc::format!(
+            "{}</main>",
+            HTML.split_once("<nav id=\"browser-preferences\">")
+                .unwrap()
+                .0
+        );
+        let old_style = alloc::format!(
+            "{}}}",
+            CSS.split_once("--settings-height")
+                .unwrap()
+                .0
+                .replace("--home-favorites: 4;", "")
+        );
+        let old = Design::parse(&h, &old_style).unwrap();
+        assert!(old.media().eq(0..5) && old.preferences().eq(0..8));
+        let prior = HTML
+            .replace("<button data-action=\"captions\"></button>", "")
+            .replace("<button data-action=\"quality\"></button>", "");
+        assert!(
+            Design::parse(&prior, CSS)
+                .unwrap()
+                .media()
+                .eq([0, 1, 2, 4, 3])
+        );
+        assert!(
+            Design::parse(HTML, CSS)
+                .unwrap()
+                .media()
+                .eq([0, 1, 2, 6, 5, 4, 3])
+        );
+        assert_eq!(old.favorites, 0);
+        assert_eq!(old.suggestions, 0);
+        assert_eq!(old.home_icon_size, 47.);
+        assert!(!old.home_engine);
+        assert!(!old.home_palette);
+        assert!(old.inspector.iter().eq(0..5));
+        assert_eq!(old.inspect_position, 0);
+        assert_eq!(old.overview_preview, 1);
+        assert_eq!(old.overview_columns, 4);
+        assert_eq!(Design::parse(HTML, CSS).unwrap().overview_preview, 0);
+        assert_eq!(
+            Design::parse(HTML, &CSS.replace("preview: page", "preview: private"))
+                .unwrap()
+                .overview_preview,
+            2
+        );
+        let style = CSS
+            .replace("glass", "solid")
+            .replace("--page-motion: 190", "--page-motion: 0");
+        let current = Design::parse(HTML, &style).unwrap();
+        assert!(current.preferences().eq([0, 1, 2, 5, 6, 7, 8, 9, 4, 3]));
+        assert!(!current.media_glass && !current.toolbar_glass);
+        assert_eq!(current.motion, 0.);
+        assert_eq!(current.favorites, 4);
+        assert_eq!(current.suggestions, 5);
+        assert_eq!(current.home_icon_style, 0);
+        assert!(current.home_engine);
+        assert!(current.home_palette);
+        for (valid, bad) in [
+            ("inspect-motion: 170", "inspect-motion: 600"),
+            ("inspect-position: auto", "inspect-position: hidden"),
+            ("inspect-height: 48%", "inspect-height: 100%"),
+            ("overview-radius: 22px", "overview-radius: 34px"),
+            ("overview-columns: 4", "overview-columns: 0"),
+            ("overview-preview: page", "overview-preview: stream"),
+            ("overview-motion: 255", "overview-motion: 601"),
+            ("toolbar-motion: 180", "toolbar-motion: 500"),
+            ("favorites: 4", "favorites: 9"),
+            ("suggestions: 5", "suggestions: 9"),
+            ("icon-size: 44px", "icon-size: 25px"),
+            ("icon-style: auto", "icon-style: chrome"),
+            ("private-light: #6538BB", "private-light: #444"),
+            ("home-palette: show", "home-palette: inject"),
+            ("palette-motion: 265", "palette-motion: 760"),
+            ("home-engine: show", "home-engine: url(https://bad.test)"),
+            ("motion: 190", "motion: 601"),
+            ("height: 38px", "height: 12px"),
+            ("fill: glass", "fill: url(bad)"),
+        ] {
+            assert!(Design::parse(HTML, &CSS.replace(valid, bad)).is_err());
+        }
+        assert!(
+            Design::parse(
+                &HTML.replace("data-action=\"seek\"", "data-action=\"save\""),
+                CSS
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn browser_chrome_accepts_reordering_not_navigation_code() {
+        let base = Design::parse(HTML, CSS).unwrap();
+        assert!(base.header && base.bottom);
+        let changed = Design::parse(
+            &HTML.replacen("data-action=\"back\"", "data-action=\"tabs\"", 1),
+            &CSS.replace("bottom", "top").replace("header", "separate"),
+        )
+        .unwrap();
+        assert!(!changed.bottom && !changed.header);
+        assert_eq!(
+            sdk::BROWSER_TOOLS[changed.tools.iter().next().unwrap()],
+            "tabs"
+        );
+        assert!(Design::parse(&HTML.replace("\"address\"", "\"save\""), CSS).is_err());
+        assert!(Design::parse(&HTML.replace("\"settings\"", "\"launch\""), CSS).is_err());
+        assert!(Design::parse(HTML, &CSS.replace("204px", "12px")).is_err());
+        assert!(Design::parse(HTML, &CSS.replace("#FFFFFF", "#020305")).is_err());
+    }
+}

@@ -32,11 +32,22 @@ class SerialOracle(unittest.TestCase):
         for new in (
             "env overrides and process cwd", "relative canonicalize", "from PROCESS_START",
             "TcpListener bind", "UdpSocket bind", "socket timeouts, nonblocking and peek",
-            "numeric host lookup", "DNS name resolution", "DNS via lookup_host",
-            "PROCESS_SPAWN child", "SHA-256",
+            "numeric host lookup", "DNS name resolution", "resolv.conf nameserver and lookup_host passed",
+            "PROCESS_SPAWN child", "SHA-256", "invalid RNG requests",
         ):
             self.assertEqual(sum(new in marker for marker in self.ordered), 1, new)
         VERIFY(self.line_log(self.complete))
+
+    def test_guest_rng_agrees_with_the_kernel_source(self):
+        seeded = "TLS entropy from virtio-rng PCI"
+        missing = "no secure entropy, HTTPS disabled"
+        success = "upstream std: kernel RNG and getrandom filled guarded buffers"
+        unavailable = "upstream std: secure entropy unavailable, both providers refused"
+        for source, expected, wrong in [(seeded, success, unavailable), (missing, unavailable, success)]:
+            VERIFY(self.line_log([source, expected, *self.complete]))
+            for responses in ([], [wrong], [expected, wrong]):
+                with self.subTest(source=source, replies=responses), self.assertRaises(ValueError):
+                    VERIFY(self.line_log([source, *responses, *self.complete]))
 
     def test_missing_or_repeated_marker_is_rejected(self):
         for i, marker in enumerate(self.complete):
@@ -44,6 +55,14 @@ class SerialOracle(unittest.TestCase):
                 VERIFY(self.line_log(self.complete[:i] + self.complete[i + 1:]))
             with self.subTest(marker=marker, case="duplicated"), self.assertRaises(ValueError):
                 VERIFY(self.line_log(self.complete + [marker]))
+
+    def test_old_dns_text_does_not_replace_the_configured_resolver_probe(self):
+        configured = "upstream std: resolv.conf nameserver and lookup_host passed"
+        old = "upstream std: DNS via lookup_host"
+        self.assertIn(configured, self.complete)
+        before = [old if line == configured else line for line in self.complete]
+        with self.assertRaises(ValueError):
+            VERIFY(self.line_log(before))
 
     def test_reordered_core_sections_are_rejected(self):
         for i in range(len(self.ordered) - 1):

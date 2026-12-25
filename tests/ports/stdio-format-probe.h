@@ -27,7 +27,7 @@ static int orb_test_format(const char *marker) {
         memcmp(small, "-922\0??", sizeof small) != 0 ||
         snprintf(NULL, 0, "%#o", 8u) != 3) return 97;
     if (snprintf(small, 5, "%*d!", INT_MAX, 1) != -1 || errno != ERANGE || small[0] ||
-        snprintf(small, 5, "%p", (void *)0) != -1 || errno != ENOTSUP || small[0]) return 98;
+        snprintf(small, 5, "%p%n", (void *)0, &n) != 3 || n != 3 || strcmp(small, "0x0")) return 98;
     return orb_stdout_ascii(marker, strlen(marker)) == 0 ? 0 : 99;
 }
 #endif

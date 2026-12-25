@@ -3,7 +3,7 @@
 //! Pure data model — radio control belongs to the driver backend. The
 //! station manager tracks visible networks and the current association.
 
-use orbita_std::{String, Vec, format};
+use alloc::{format, string::String, vec::Vec};
 
 /// Wi-Fi security suites.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -131,7 +131,7 @@ impl WifiStation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbita_std::vec;
+    use alloc::vec;
 
     fn net(ssid: &str, rssi: i8, channel: u8) -> WifiNetwork {
         WifiNetwork {

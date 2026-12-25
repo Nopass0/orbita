@@ -1,0 +1,14 @@
+[package]
+name = "orbita-jvm"
+description = "Bounded no_std Java class-file and executable JAR interpreter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+storage = ["dep:orbita-fs"]
+
+[dependencies]
+orbita-zip = { path = "../orbita-zip" }
+orbita-fs = { path = "../orbita-fs", optional = true }

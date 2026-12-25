@@ -1,0 +1,453 @@
+//! Incremental HTTP/1.0 and 1.1 response framing for a single GET request.
+use super::{encoding::Coding, scope::DENIED};
+use alloc::{string::String, vec::Vec};
+use orbita_web::{ByteRange, ContentRange, CorsOrigin};
+
+const HEADERS: usize = 16 * 1024;
+const BODY: usize = 2 * 1024 * 1024;
+const INVALID: &str = "Некорректный ответ HTTP";
+const LARGE: &str = "Размер ответа превышает 2 МиБ";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Framing {
+    #[default]
+    Headers,
+    Fixed,
+    UntilClose,
+    ChunkSize,
+    Chunk(usize),
+    ChunkEnd,
+    Trailers,
+    Complete,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Decoder {
+    pub(super) status: u16,
+    pub(super) policy: super::cache::Policy,
+    pub(super) hints: super::client::Hints,
+    pub(super) content_type: String,
+    pub(super) total: Option<usize>,
+    pub(super) body: Vec<u8>,
+    pub(super) encoding: Option<Coding>,
+    pub(super) location: Option<String>,
+    origin: Option<CorsOrigin>,
+    pub(super) reusable: bool,
+    pub(super) range: Option<ByteRange>,
+    pub(super) content_range: Option<ContentRange>,
+    partial_length: Option<usize>,
+    interim: u8,
+    framing: Framing,
+    line: Vec<u8>,
+    trailer_bytes: usize,
+}
+
+impl Decoder {
+    pub(super) fn with_origin(origin: Option<CorsOrigin>) -> Self {
+        Self {
+            origin,
+            ..Self::default()
+        }
+    }
+
+    fn headers(&mut self) -> Result<(), &'static str> {
+        let text = core::str::from_utf8(&self.line[..self.line.len() - 4]).map_err(|_| INVALID)?;
+        let mut lines = text.split("\r\n");
+        let mut status = lines.next().ok_or(INVALID)?.split_whitespace();
+        let version = status.next();
+        if !matches!(version, Some("HTTP/1.0" | "HTTP/1.1")) {
+            return Err(INVALID);
+        }
+        self.status = status
+            .next()
+            .filter(|s| s.len() == 3)
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|n| (200..600).contains(n) || matches!(n, 100 | 102 | 103))
+            .ok_or(INVALID)?;
+        let mut chunked = false;
+        let mut persistent = version == Some("HTTP/1.1") && self.status == 200 && self.interim == 0;
+        let mut allowed = false;
+        let mut typed = false;
+        let mut content_range = None;
+        let mut expose = false;
+        let mut valid_names = true;
+        for line in lines {
+            let (key, value) = line.split_once(':').ok_or(INVALID)?;
+            if key.is_empty()
+                || !key.bytes().all(|b| b.is_ascii_graphic())
+                || value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+            {
+                return Err(INVALID);
+            }
+            if self.status >= 200
+                && let Some(origin) = &self.origin
+            {
+                if key.eq_ignore_ascii_case("Access-Control-Allow-Origin") {
+                    if allowed || !origin.permits(value) {
+                        return Err(DENIED);
+                    }
+                    allowed = true;
+                } else if key.eq_ignore_ascii_case("Access-Control-Expose-Headers") {
+                    for name in value.split(',') {
+                        let name = name.trim_matches([' ', '\t']);
+                        valid_names &= !name.is_empty()
+                            && name.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_|~\x60".contains(&b)
+                            });
+                        expose |= name == "*" || name.eq_ignore_ascii_case("Content-Range");
+                    }
+                }
+            }
+            if self.status == 200 {
+                self.policy.observe(key, value);
+                if key.eq_ignore_ascii_case("Accept-CH") {
+                    self.hints.observe(value);
+                }
+            }
+            let value = value.trim();
+            if key.eq_ignore_ascii_case("Connection") {
+                persistent &= value
+                    .split(',')
+                    .all(|v| v.trim().eq_ignore_ascii_case("keep-alive"));
+            } else if key.eq_ignore_ascii_case("Upgrade")
+                || key.eq_ignore_ascii_case("Proxy-Connection")
+                || key.eq_ignore_ascii_case("WWW-Authenticate")
+                || key.eq_ignore_ascii_case("Set-Cookie")
+            {
+                persistent = false;
+            } else if key.eq_ignore_ascii_case("Content-Length") {
+                if self.total.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(INVALID);
+                }
+                let n = value.parse::<usize>().map_err(|_| INVALID)?;
+                if n > BODY {
+                    return Err(LARGE);
+                }
+                self.total = Some(n);
+            } else if key.eq_ignore_ascii_case("Location")
+                && matches!(self.status, 301 | 302 | 303 | 307 | 308)
+            {
+                if self.location.is_some()
+                    || value.is_empty()
+                    || value.len() > orbita_web::URL_LIMIT
+                {
+                    return Err(INVALID);
+                }
+                self.location = Some(String::from(value));
+            } else if key.eq_ignore_ascii_case("Content-Type") {
+                if typed && (self.origin.is_some() || self.range.is_some()) {
+                    return Err(INVALID);
+                }
+                typed = true;
+                self.content_type = String::from(value);
+            } else if key.eq_ignore_ascii_case("Content-Range") && self.status >= 200 {
+                if content_range.is_some() {
+                    return Err(INVALID);
+                }
+                content_range = Some(
+                    self.range
+                        .and_then(|range| range.response(self.status, value))
+                        .ok_or(INVALID)?,
+                );
+            } else if key.eq_ignore_ascii_case("Transfer-Encoding") {
+                if chunked || !value.eq_ignore_ascii_case("chunked") {
+                    return Err("Неподдерживаемая передача HTTP");
+                }
+                chunked = true;
+            } else if key.eq_ignore_ascii_case("Content-Encoding") {
+                if self.encoding.is_some() {
+                    return Err(INVALID);
+                }
+                self.encoding = Some(Coding::parse(value)?);
+            }
+        }
+        if chunked && self.total.is_some() {
+            return Err(INVALID);
+        }
+        if self.status < 200 {
+            if self.interim >= 4 || self.total.is_some() || chunked {
+                return Err(INVALID);
+            }
+            self.interim += 1;
+            self.content_type.clear();
+            self.encoding = None;
+            return Ok(());
+        }
+        // Interim and trailer fields cannot grant access. Reject before
+        // the first byte of an unapproved body enters the decoder buffer.
+        if self.origin.is_some() && !allowed {
+            return Err(DENIED);
+        }
+        // Even when Content-Range is hidden by CORS, its interval must
+        // match this request before any bytes can be consumed by a page.
+        if self.status == 206 {
+            if !matches!(self.encoding, None | Some(Coding::Identity))
+                || self
+                    .content_type
+                    .split(';')
+                    .next()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("multipart/byteranges"))
+            {
+                return Err(INVALID);
+            }
+            let length = content_range.and_then(ContentRange::bytes).ok_or(INVALID)?;
+            if length > BODY as u64 {
+                return Err(LARGE);
+            }
+            let expected = length as usize;
+            if self.total.is_some_and(|n| n != expected) {
+                return Err(INVALID);
+            }
+            self.partial_length = Some(expected);
+        }
+        if self.origin.is_none() || expose && valid_names {
+            self.content_range = content_range;
+        }
+        if matches!(self.status, 204 | 304) {
+            self.encoding = None;
+        }
+        // A read terminated only by EOF cannot establish whether a
+        // representation was complete. Never store ambiguous bodies.
+        if self.status != 200 || self.interim != 0 || !chunked && self.total.is_none() {
+            self.policy.deny();
+        }
+        self.reusable = persistent && (chunked || self.total.is_some()) && self.origin.is_none();
+        self.framing = match (self.status, chunked, self.total) {
+            (204 | 304, _, _) | (_, _, Some(0)) => Framing::Complete,
+            (_, true, _) => Framing::ChunkSize,
+            (_, _, Some(_)) => Framing::Fixed,
+            _ => Framing::UntilClose,
+        };
+        Ok(())
+    }
+
+    pub(super) fn untouched(&self) -> bool {
+        self.status == 0 && self.line.is_empty() && self.framing == Framing::Headers
+    }
+
+    /// Consume a bounded receive slice. Never allocate using an unchecked size.
+    pub(super) fn feed(&mut self, mut input: &[u8], eof: bool) -> Result<bool, &'static str> {
+        while !input.is_empty() {
+            match self.framing {
+                Framing::Complete => return Err(INVALID),
+                Framing::Headers | Framing::ChunkSize | Framing::ChunkEnd | Framing::Trailers => {
+                    if self.line.len() >= HEADERS {
+                        return Err("Заголовки HTTP превышают 16 КиБ");
+                    }
+                    self.line.push(input[0]);
+                    input = &input[1..];
+                    if self.framing == Framing::Headers {
+                        if !self.line.ends_with(b"\r\n\r\n") {
+                            continue;
+                        }
+                        self.headers()?;
+                    } else {
+                        if !self.line.ends_with(b"\r\n") {
+                            continue;
+                        }
+                        let line = &self.line[..self.line.len() - 2];
+                        match self.framing {
+                            Framing::ChunkSize => {
+                                let digits = line.split(|b| *b == b';').next().ok_or(INVALID)?;
+                                if !digits.iter().all(u8::is_ascii_hexdigit) {
+                                    return Err(INVALID);
+                                }
+                                let hex = core::str::from_utf8(digits).map_err(|_| INVALID)?;
+                                let n = usize::from_str_radix(hex, 16).map_err(|_| INVALID)?;
+                                if n > BODY - self.body.len() {
+                                    return Err(LARGE);
+                                }
+                                self.framing = if n == 0 {
+                                    Framing::Trailers
+                                } else {
+                                    Framing::Chunk(n)
+                                };
+                            }
+                            Framing::ChunkEnd if line.is_empty() => {
+                                self.framing = Framing::ChunkSize
+                            }
+                            Framing::Trailers => {
+                                self.trailer_bytes += self.line.len();
+                                if self.trailer_bytes > HEADERS {
+                                    return Err(INVALID);
+                                }
+                                if line.is_empty() {
+                                    self.framing = Framing::Complete;
+                                } else if !line.contains(&b':') {
+                                    return Err(INVALID);
+                                } else {
+                                    self.policy.deny();
+                                }
+                            }
+                            _ => return Err(INVALID),
+                        }
+                    }
+                    self.line.clear();
+                }
+                Framing::Fixed | Framing::UntilClose | Framing::Chunk(_) => {
+                    let n = match self.framing {
+                        Framing::Fixed => input.len().min(self.total.unwrap() - self.body.len()),
+                        Framing::Chunk(remaining) => input.len().min(remaining),
+                        _ => input.len(),
+                    };
+                    if n > BODY - self.body.len() {
+                        return Err(LARGE);
+                    }
+                    if self
+                        .partial_length
+                        .is_some_and(|limit| self.body.len() + n > limit)
+                    {
+                        return Err(INVALID);
+                    }
+                    self.body.extend_from_slice(&input[..n]);
+                    input = &input[n..];
+                    match self.framing {
+                        Framing::Fixed if self.total == Some(self.body.len()) => {
+                            self.framing = Framing::Complete
+                        }
+                        Framing::Chunk(left) if n == left => self.framing = Framing::ChunkEnd,
+                        Framing::Chunk(left) => self.framing = Framing::Chunk(left - n),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if eof && self.framing == Framing::UntilClose {
+            self.framing = Framing::Complete;
+        }
+        if eof && self.framing != Framing::Complete {
+            return Err("Обрыв ответа HTTP");
+        }
+        if self.framing == Framing::Complete
+            && self
+                .partial_length
+                .is_some_and(|limit| self.body.len() != limit)
+        {
+            return Err(INVALID);
+        }
+        Ok(self.framing == Framing::Complete)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn split_chunk_headers_extensions_trailers_and_binary() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: a/b\r\n\r\n4;foo\r\na\0bc\r\n3\r\ndef\r\n0\r\nX-Final: ok\r\n\r\n";
+        for split in 0..=raw.len() {
+            let mut d = Decoder::default();
+            d.feed(&raw[..split], false).unwrap();
+            assert!(d.feed(&raw[split..], true).unwrap());
+            assert_eq!(d.status, 200);
+            assert_eq!(d.content_type, "a/b");
+            assert_eq!(d.body, b"a\0bcdef");
+        }
+    }
+
+    #[test]
+    fn rejects_ambiguous_incomplete_and_oversized_results() {
+        for wire in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nhi",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2097153\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200001\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip, deflate\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\n\r\n",
+        ] {
+            assert!(Decoder::default().feed(wire.as_bytes(), true).is_err());
+        }
+        assert!(
+            Decoder::default()
+                .feed(&vec![b'x'; HEADERS + 1], false)
+                .is_err()
+        );
+        let mut d = Decoder::default();
+        assert!(
+            !d.feed(b"HTTP/1.0 404 Not Found\r\n\r\nmissing", false)
+                .unwrap()
+        );
+        assert!(d.feed(b"", true).unwrap());
+        assert_eq!(d.body, b"missing");
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    use alloc::format;
+    const HEADER: &str = "Content-Range: bytes 2-4/9\r\n";
+    fn partial() -> Decoder {
+        Decoder {
+            range: ByteRange::parse("bytes=2-4"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn chunked_and_fixed_and_eof_paths_require_the_same_offset_and_length() {
+        for transfer in [
+            "Content-Length: 3\r\n\r\nabc",
+            "\r\nabc",
+            "Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbc\r\n0\r\n\r\n",
+        ] {
+            let data = format!("HTTP/1.1 206 OK\r\n{HEADER}{transfer}");
+            for at in 0..=data.len() {
+                let mut d = partial();
+                d.feed(&data.as_bytes()[..at], false).unwrap();
+                assert_eq!(d.feed(&data.as_bytes()[at..], true), Ok(true));
+                assert_eq!(d.content_range.unwrap().bytes(), Some(3));
+                assert_eq!(d.body, b"abc");
+            }
+        }
+        for malformed in [
+            "Content-Range: bytes 1-3/9\r\n\r\nabc",
+            "Content-Range: bytes 2-4/9\r\nContent-Range: bytes 2-4/9\r\n\r\nabc",
+            "Content-Range: bytes 2-4/9\r\nContent-Type: multipart/byteranges; boundary=b\r\n\r\nabc",
+            "Content-Range: bytes 2-4/9\r\nContent-Encoding: gzip\r\n\r\nabc",
+            "Content-Range: bytes 2-4/9\r\nContent-Length: 2\r\n\r\nab",
+            "Content-Range: bytes 2-4/9\r\nContent-Length: 3\r\n\r\nab",
+            "Content-Range: bytes 2-4/9\r\n\r\nab",
+            "Content-Range: bytes 2-4/9\r\n\r\nabcd",
+            "Content-Range: bytes 2-4/9\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n",
+            "Content-Range: bytes 2-4/9\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n",
+            "Content-Length: 3\r\n\r\nabc",
+        ] {
+            let data = format!("HTTP/1.1 206 OK\r\n{malformed}");
+            assert!(
+                partial().feed(data.as_bytes(), true).is_err(),
+                "{malformed:?}"
+            );
+        }
+        let raw = format!("HTTP/1.1 206 OK\r\n{HEADER}\r\nabc");
+        assert!(Decoder::default().feed(raw.as_bytes(), true).is_err());
+    }
+
+    #[test]
+    fn ignored_and_unsatisfiable_intervals_are_real_responses_not_206() {
+        let mut ignored = partial();
+        assert!(
+            ignored
+                .feed(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabcde", true)
+                .unwrap()
+        );
+        assert!(ignored.content_range.is_none());
+        assert_eq!(ignored.status, 200);
+        assert_eq!(ignored.body, b"abcde");
+        let mut empty = partial();
+        assert!(
+            empty
+                .feed(
+                    b"HTTP/1.1 416 Empty\r\nContent-Range: bytes */2\r\n\r\nno",
+                    true
+                )
+                .unwrap()
+        );
+        assert_eq!(empty.status, 416);
+        assert_eq!(empty.content_range.unwrap().bytes(), None);
+        assert_eq!(empty.body, b"no");
+    }
+}

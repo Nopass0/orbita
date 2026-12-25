@@ -29,13 +29,25 @@ pub(crate) fn current() -> Snapshot {
 /// Called by the desktop or boot configuration, never via guest syscall.
 /// A repeated value is a no-op. Only the shell publishes on the BSP.
 pub(crate) fn publish(value: Appearance) {
+    if let Some(new) = commit(value) { log(new); }
+}
+
+/// Publish the new wire value on the BSP before returning a stable snapshot
+/// for logging. The diagnostics worker must never mutate the session.
+pub(crate) fn commit(value: Appearance) -> Option<Snapshot> {
     let old = current();
     let new = old.updated(value);
-    if new != old {
-        STATE.store(new.encode(), Ordering::Relaxed);
-        orbita_std::println!("Orbita OS: appearance theme={} lang={} revision={}",
-                            value.theme.key(), value.language.key(), new.revision);
-    }
+    if new == old { return None; }
+    STATE.store(new.encode(), Ordering::Relaxed);
+    Some(new)
+}
+
+/// Emit exactly the revision committed by the caller, even if the desktop
+/// switched themes again while a preceding message was being written.
+pub(crate) fn log(new: Snapshot) {
+    let value = new.appearance;
+    orbita_std::println!("Orbita OS: appearance theme={} lang={} revision={}",
+                        value.theme.key(), value.language.key(), new.revision);
 }
 
 /// Parse a bounded v1 file; revisions are process-local and not read from disk.

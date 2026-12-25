@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -88,31 +89,113 @@ def sources(cache):
     return source
 
 
+def check_layout(image):
+    """Verify that the linker emitted the exact layout recognized by the kernel."""
+    if len(image) < 64 or image[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("expected little-endian ELF64")
+    entry, table = struct.unpack_from("<QQ", image, 24)
+    stride, count = struct.unpack_from("<HH", image, 54)
+    if stride < 56 or table + count * stride > len(image):
+        raise ValueError("invalid program header table")
+    heaps = []
+    image_end = 0
+    executable = False
+    for index in range(count):
+        kind, flags, offset, va, addr, size, memory, _ = struct.unpack_from(
+            "<II6Q", image, table + index * stride)
+        if kind != 1:
+            continue
+        if va != addr or size > memory or offset + size > len(image):
+            raise ValueError("invalid load segment")
+        if (size, flags) == (0, 6) and (
+            (addr == 0x10300000 and memory == 0x400000)
+            or (0x10300000 <= addr <= 0x10E00000 and addr % 0x100000 == 0
+                and addr + memory == 0x10F00000)
+        ):
+            heaps.append(addr)
+            continue
+        if addr < 0x10000000:
+            raise ValueError("segment below application base")
+        image_end = max(image_end, addr + memory)
+        executable |= bool(flags & 1 and addr <= entry < addr + size)
+    if len(heaps) != 1 or not executable:
+        raise ValueError("expected one std heap and a file-backed executable entry")
+    if image_end > heaps[0]:
+        raise ValueError("application image overlaps reserved memory")
+
+
+def runtime_objects(cache, cc, units, headers):
+    """Share immutable C objects between apps, including concurrent packers."""
+    # The linker script puts these objects before __orb_preempt_start. If the
+    # timer thunk itself is preemptible, the kernel rejects its registration.
+    names = [f"{index}-{unit.stem}.orbita-sdk.o" for index, unit in enumerate(units)]
+    digest = hashlib.sha256()
+    for arg in [*cc, *names]:
+        digest.update(os.fsencode(arg) + b"\0")
+    compiler = Path(cc[0]).stat()
+    digest.update(f"{compiler.st_mtime_ns}:{compiler.st_size}".encode())
+    for item in [*units, *sorted(headers)]:
+        digest.update(os.fsencode(item) + b"\0")
+        digest.update(hashlib.sha256(item.read_bytes()).digest())
+    output = cache / ("runtime-" + digest.hexdigest()[:24])
+    if not output.is_dir():
+        with tempfile.TemporaryDirectory(dir=cache) as tmp:
+            staged = Path(tmp) / "objects"
+            staged.mkdir()
+            for unit, name in zip(units, names):
+                start_tool(subprocess.run, [*cc, unit, "-o", staged / name],
+                           stage=f"compile C unit {unit.name}", check=True)
+            try:
+                staged.rename(output)
+            except OSError:
+                if not output.is_dir():
+                    raise
+    return [output / name for name in names]
+
+
+def application_env(parent, library, *, require_kernel_rng=False):
+    """Cargo gives either RUSTFLAGS variable precedence over target config."""
+    env = dict(parent, __CARGO_TESTS_ONLY_SRC_ROOT=str(library))
+    encoded = "CARGO_ENCODED_RUSTFLAGS"
+    if require_kernel_rng or encoded in env or "RUSTFLAGS" in env:
+        # Keep each encoded argument intact, including paths containing spaces.
+        if encoded in env:
+            flags = env[encoded].split("\x1f") if env[encoded] else []
+        else:
+            flags = env.get("RUSTFLAGS", "").split()
+        backend = 'getrandom_backend="custom"'
+        selected = [arg.removeprefix("--cfg=") for arg in flags
+                    if arg.removeprefix("--cfg=").startswith("getrandom_backend=")]
+        if require_kernel_rng and any(arg != backend for arg in selected):
+            raise ValueError("this application requires the Orbita kernel getrandom backend")
+        if not selected:
+            flags.extend(["--cfg", backend])
+        env[encoded] = "\x1f".join(flags)
+    return env
+
+
 def build(manifest, name, output):
     compiler = resolve_compiler(os.environ, sys.platform)
     cache = ROOT / "target/orbita-std"
     cache.mkdir(parents=True, exist_ok=True)
     library = sources(cache)
-    env = dict(os.environ, __CARGO_TESTS_ONLY_SRC_ROOT=str(library))
+    env = application_env(os.environ, library, require_kernel_rng=name in ("browser", "elf", "std-demo"))
     cc = [compiler]
     if "clang" in Path(compiler).stem.lower():
         cc.append("--target=x86_64-unknown-none-elf")
     # The C CRT and SDK must use the guest target's x86-64 baseline.
     # Some host compilers default to AVX, which the guest does not enable.
     cc += ["-m64", "-march=x86-64", "-mtune=generic", "-mno-red-zone",
-           "-O2", "-ffreestanding", "-fno-stack-protector",
+           "-O2", "-DORBITA_STD_HEAP", "-ffreestanding", "-fno-stack-protector",
            "-ffunction-sections", "-fdata-sections", "-fno-pic", "-fno-pie",
            "-I", ROOT / "sdk/c/include", "-c"]
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         work = Path(tmp)
-        objects = []
         sdk = ROOT / "sdk/c"
         units = [sdk / source for source in (sdk / "sources.txt").read_text().splitlines()]
-        for unit in [*units, sdk / "exit_handlers.c", PORT / "crt.c"]:
-            obj = work / (unit.stem + ".orbita-sdk.o")
-            start_tool(subprocess.run, [*cc, unit, "-o", obj],
-                       stage=f"compile C unit {unit.name}", check=True)
-            objects.append("-Clink-arg=" + str(obj))
+        units.extend([sdk / "exit_handlers.c", PORT / "crt.c"])
+        headers = [p for p in sdk.rglob("*") if p.suffix in (".h", ".inc")]
+        objects = ["-Clink-arg=" + str(obj) for obj in runtime_objects(cache, cc, units, headers)]
         # Use the build graph of this app, including its dependency lockfile.
         # Cargo's pinned nightly accepts a private source root for build-std.
         target_dir = cache / "cargo"
@@ -120,8 +203,11 @@ def build(manifest, name, output):
                    "--bin", name, "--target", TARGET, "--target-dir", target_dir,
                    "-Zjson-target-spec", "-Zbuild-std=std,panic_abort",
                    "-Zbuild-std-features=compiler-builtins-mem", "--",
-                   "-Crelocation-model=static", "-Clink-arg=-T" + str(PORT / "app.ld"),
+                   "-Crelocation-model=static", "-Cstrip=symbols", "-Clink-arg=-T" + str(PORT / "app.ld"),
                    "-Clink-arg=-eorb_main", *objects]
+        if name in ("video", "browser", "explorer", "images"):
+            command.insert(command.index("-Clink-arg=-T" + str(PORT / "app.ld")),
+                           "-Clink-arg=--defsym=__orb_large_heap=1")
         # JSON events identify the artifact for this invocation even when other
         # packages share its binary name. Keep the final executable private.
         command.insert(command.index("--"), "--message-format=json-render-diagnostics")
@@ -137,6 +223,7 @@ def build(manifest, name, output):
                 raise ValueError("Cargo could not build the application")
         if not elf:
             raise ValueError("Cargo did not report a binary")
+        check_layout(elf.read_bytes())
         shutil.copyfile(elf, output)
 
 

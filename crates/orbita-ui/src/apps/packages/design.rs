@@ -1,0 +1,277 @@
+//! The program catalog is styled through the same per-user v1 registry as
+//! native applications. A program cannot supply or alter this markup.
+use crate::{
+    Color,
+    apps::layout::{Document, Order, Style, Surface},
+    tokens::Theme,
+};
+use alloc::string::String;
+use orbita_abi::shell_actions as sdk;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Design {
+    pub(super) tabs: Order<3>,
+    pub(super) tools: Order<3>,
+    pub(super) facts: Order<5>,
+    pub(super) review: Order<3>,
+    pub(super) message: Order<2>,
+    pub(super) compat_facts: Order<4>,
+    pub(super) compat_review: Order<2>,
+    pub(super) compat_output: Order<3>,
+    pub(super) argument_height: f32,
+    pub(super) console_inset: f32,
+    surface: Surface,
+    sheet: Surface,
+    pub(super) radius: f32,
+    pub(super) control: f32,
+    pub(super) row: f32,
+    pub(super) fact: f32,
+    pub(super) button: f32,
+    pub(super) edit_height: f32,
+    pub(super) hold_seconds: f64,
+    pub(super) toast_height: f32,
+    pub(super) list_row_height: f32,
+    pub(super) compact_height: f32,
+    pub(super) compact_inset: f32,
+    pub(super) compact_gap: f32,
+    pub(super) key_height: f32,
+    pub(super) key_radius: f32,
+    pub(super) column_gap: f32,
+    pub(super) icon: f32,
+    pub(super) apk_icon: bool,
+    pub(super) inset: f32,
+    pub(super) gap: f32,
+    pub(super) duration: f32,
+    pub(super) distance: f32,
+}
+
+impl Design {
+    pub(crate) fn parse(html: &str, css: &str) -> Result<Self, String> {
+        let mut h = Document::read(html)?;
+        let mut c = Style::read(css)?;
+        let design = Self {
+            tabs: h.nav("packages-tabs", sdk::PACKAGES_TABS, &["orbita", "android"])?,
+            tools: h.nav("packages-tools", sdk::PACKAGES_TOOLS, &["refresh"])?,
+            facts: h.nav("android-facts", sdk::ANDROID_FACTS, &["dex", "permissions"])?,
+            review: h.nav("android-review", sdk::ANDROID_REVIEW, &sdk::ANDROID_REVIEW)?,
+            message: h.nav_or_default(
+                "android-message",
+                sdk::ANDROID_MESSAGE,
+                &sdk::ANDROID_MESSAGE,
+            )?,
+            compat_facts: h.nav_or_default("compat-facts", sdk::COMPAT_FACTS, &["format"])?,
+            compat_review: h.nav_or_default(
+                "compat-review",
+                sdk::COMPAT_REVIEW,
+                &sdk::COMPAT_REVIEW,
+            )?,
+            compat_output: h.nav_or_default("compat-output", sdk::COMPAT_OUTPUT, &["done"])?,
+            argument_height: if c.has("--argument-height") {
+                c.px("--argument-height", 44, 60)?
+            } else {
+                46.
+            },
+            console_inset: if c.has("--console-inset") {
+                c.px("--console-inset", 8, 24)?
+            } else {
+                16.
+            },
+            surface: c.surface()?,
+            sheet: c.pair("--sheet-dark", "--sheet-light")?,
+            radius: c.px("--card-radius", 8, 32)?,
+            control: c.px("--control-height", 44, 60)?,
+            row: c.px("--entry-height", 52, 86)?,
+            fact: c.px("--fact-height", 31, 50)?,
+            button: c.px("--button-height", 44, 72)?,
+            edit_height: if c.has("--android-edit-height") {
+                c.px("--android-edit-height", 44, 72)?
+            } else {
+                50.
+            },
+            hold_seconds: if c.has("--android-hold-ms") {
+                c.count("--android-hold-ms", 360, 900)? as f64 / 1000.
+            } else {
+                0.5
+            },
+            list_row_height: if c.has("--android-list-row-height") {
+                c.px("--android-list-row-height", 44, 72)?
+            } else {
+                50.
+            },
+            toast_height: if c.has("--android-toast-height") {
+                c.px("--android-toast-height", 52, 72)?
+            } else {
+                58.
+            },
+            compact_height: if c.has("--android-compact-height") {
+                c.px("--android-compact-height", 44, 60)?
+            } else {
+                44.
+            },
+            compact_inset: if c.has("--android-compact-inset") {
+                c.px("--android-compact-inset", 4, 18)?
+            } else {
+                8.
+            },
+            compact_gap: if c.has("--android-compact-gap") {
+                c.px("--android-compact-gap", 2, 10)?
+            } else {
+                4.
+            },
+            key_height: if c.has("--android-key-height") {
+                c.px("--android-key-height", 44, 72)?
+            } else {
+                54.
+            },
+            key_radius: if c.has("--android-key-radius") {
+                c.px("--android-key-radius", 6, 36)?
+            } else {
+                17.
+            },
+            column_gap: if c.has("--android-column-gap") {
+                c.px("--android-column-gap", 3, 16)?
+            } else {
+                8.
+            },
+            icon: c.px("--icon-size", 32, 60)?,
+            apk_icon: !c.has("--android-apk-icon") || c.count("--android-apk-icon", 0, 1)? == 1,
+            inset: c.px("--content-inset", 8, 26)?,
+            gap: c.px("--row-gap", 4, 18)?,
+            duration: c.count("--transition-ms", 100, 500)? as f32 / 1000.,
+            distance: c.px("--transition-distance", 0, 32)?,
+        };
+        h.end()?;
+        c.end()?;
+        Ok(design)
+    }
+
+    pub(super) fn surface(self, t: Theme) -> Color {
+        self.surface.color(t)
+    }
+    pub(super) fn sheet(self, t: Theme) -> Color {
+        self.sheet.color(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const HTML: &str = include_str!("../../../../../assets/apps/packages/v1/layout.html");
+    const CSS: &str = include_str!("../../../../../assets/apps/packages/v1/style.css");
+    #[test]
+    fn compat_design_requires_a_decision_and_supports_existing_v1_layouts() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        assert!(design.tabs.contains(2));
+        assert!(design.compat_output.contains(2));
+        assert!(sdk::allows("compat-output", "edit"));
+        let legacy = Design::parse(
+            &HTML.replace("<button data-action=\"edit\"></button>", ""),
+            &CSS.replace("--argument-height: 46px;", ""),
+        )
+        .unwrap();
+        assert!(!legacy.compat_output.contains(2));
+        assert_eq!(legacy.argument_height, 46.);
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace("--argument-height: 46px;", "--argument-height: 3px;")
+            )
+            .is_err()
+        );
+        assert!(sdk::allows("compat-review", "run"));
+        assert!(!sdk::allows("compat-review", "auto"));
+        assert!(Design::parse(&HTML.replace("action=\"run\"", "action=\"auto\""), CSS).is_err());
+        assert!(
+            Design::parse(
+                &HTML.replace("<button data-action=\"back\"></button>", ""),
+                CSS
+            )
+            .is_err()
+        );
+        let prior = HTML
+            .split_once("<nav id=\"compat-facts\">")
+            .unwrap()
+            .0
+            .replace("<button data-action=\"console\"></button>", "")
+            + "</main>";
+        let prior = Design::parse(&prior, CSS).unwrap();
+        assert!(!prior.tabs.contains(2));
+        assert_eq!(prior.compat_review.iter().count(), 2);
+    }
+
+    #[test]
+    fn android_design_keeps_approval_and_isolation_in_rust() {
+        assert!(Design::parse(HTML, CSS).is_ok());
+        assert!(sdk::allows("android-message", "scope"));
+        assert!(!sdk::allows("android-message", "paste"));
+        assert!(
+            Design::parse(
+                &HTML.replace("<button data-action=\"scope\"></button>", ""),
+                CSS
+            )
+            .is_err()
+        );
+        let old =
+            String::from(HTML.split_once("<nav id=\"android-message\">").unwrap().0) + "</main>";
+        assert_eq!(Design::parse(&old, CSS).unwrap().message.iter().count(), 2);
+        let height = "--android-edit-height: 50px;";
+        for key in [
+            "--android-hold-ms: 500;",
+            "--android-toast-height: 58px;",
+            "--android-list-row-height: 50px;",
+        ] {
+            let invalid = CSS.replace(key, &key.replace(['5', '8'], "0"));
+            assert!(Design::parse(HTML, &invalid).is_err());
+        }
+        let legacy = CSS
+            .lines()
+            .filter(|line| !line.contains("--android-"))
+            .collect::<alloc::vec::Vec<_>>()
+            .join("\n");
+        let parsed = Design::parse(HTML, &legacy).unwrap();
+        assert_eq!(parsed.list_row_height, 50.);
+        assert!(parsed.apk_icon);
+        let preview = "--android-apk-icon: 1;";
+        let hidden = CSS.replace(preview, "--android-apk-icon: 0;");
+        assert!(!Design::parse(HTML, &hidden).unwrap().apk_icon);
+        assert!(Design::parse(HTML, &CSS.replace(preview, "--android-apk-icon: 2;")).is_err());
+        assert_eq!((parsed.hold_seconds, parsed.toast_height), (0.5, 58.));
+        assert_eq!(
+            (
+                parsed.compact_height,
+                parsed.compact_inset,
+                parsed.compact_gap
+            ),
+            (44., 8., 4.)
+        );
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace(
+                    "--android-compact-height: 44px;",
+                    "--android-compact-height: 1px;"
+                )
+            )
+            .is_err()
+        );
+        assert_eq!(
+            Design::parse(HTML, &CSS.replace(height, ""))
+                .unwrap()
+                .edit_height,
+            50.
+        );
+        assert!(Design::parse(HTML, &CSS.replace(height, "--android-edit-height: 2px;")).is_err());
+        for word in ["autorun", "grant", "usb", "root", "delete"] {
+            assert!(Design::parse(&HTML.replace("confirm", word), CSS).is_err());
+            assert!(!sdk::allows("android-review", word));
+        }
+        assert!(Design::parse(HTML, &CSS.replace("240;", "1;")).is_err());
+        assert!(
+            Design::parse(
+                &HTML.replace("<button data-action=\"permissions\"></button>", ""),
+                CSS
+            )
+            .is_err()
+        );
+    }
+}

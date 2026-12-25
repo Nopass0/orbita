@@ -1,0 +1,533 @@
+// This code runs inside an unprivileged QuickJS realm. Its URL parser is
+// pure. Native code treats even the bridge's own replies as page data.
+(() => {
+"use strict";
+const win = globalThis;
+let doc, nextKey = 1, dirty = false, errors = 0;
+const fields = new Map();
+let baseVersion=0, hasShadow=false;
+// Small changes to connected text and attributes can be sent without
+// serializing the entire document. Structural edits retain the full path.
+let incremental=false, staged=false;
+const edits=new Map();
+function mark(node) {
+    if(node.localName==="base") baseVersion++;
+    if(dirty) return;
+    if(!incremental) {dirty=true;return;}
+    if(handles.get(node._key)!==node) {
+        if(node.isConnected) dirty=true;
+        return;
+    }
+    edits.set(node._key,node);
+    if(edits.size>32) dirty=true;
+}
+const empty = new Set("area base br col embed hr img input link meta param source track wbr".split(" "));
+const raw = new Set("script style title textarea iframe template xmp noembed".split(" "));
+const stringify = JSON.stringify;
+const string = v => String(v);
+const words = s => s.match(/\S+/g) || [];
+const dashed = s => s.replace(/[A-Z]/g, c => "-" + c.toLowerCase());
+const camel = s => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+class NodeList extends Array {
+    static get [Symbol.species]() { return Array; }
+    item(i) { return this[i] || null; }
+}
+const list = a => Object.setPrototypeOf(a,NodeList.prototype);
+const escape = v => string(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const decode = s => s.replace(/&(#\d+|#x[\da-f]+|amp|lt|gt|quot|apos|nbsp);/gi, (m, x) => {
+    const v = {amp:"&",lt:"<",gt:">",quot:'"',apos:"'",nbsp:"\u00a0"}[x];
+    if (v) return v;
+    const code = x[1] === "x" ? parseInt(x.slice(2),16) : Number(x.slice(1));
+    return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+});
+function safe(fn) {
+    try { return fn(); }
+    catch (error) { errors++; recordConsole(4,[error]); }
+}
+
+class Event {
+    constructor(type, init = {}) {
+        this.type = string(type);
+        this.bubbles = !!init.bubbles;
+        this.composed = !!init.composed;
+        this.cancelable = !!init.cancelable;
+        this.defaultPrevented = false;
+        this.timeStamp = now;
+        this.target = this.currentTarget = null;
+        this.eventPhase = 0;
+        this.isTrusted = false;
+        this.detail = init.detail ?? 0;
+    }
+    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    stopPropagation() { this.cancelBubble = true; }
+    stopImmediatePropagation() { this.stopPropagation(); this.immediate = true; }
+    composedPath() { return route(this); }
+    initEvent(name, bubbles, cancelable) {
+        this.type = string(name); this.bubbles = !!bubbles; this.cancelable = !!cancelable;
+    }
+    get returnValue() { return !this.defaultPrevented; }
+    set returnValue(v) { if (!v) this.preventDefault(); }
+}
+class CustomEvent extends Event {
+    initCustomEvent(name,bubbles,cancelable,detail) {
+        this.initEvent(name,bubbles,cancelable);
+        this.detail=detail;
+    }
+}
+class FocusEvent extends Event {
+    constructor(type,options={}) {
+        super(type,options);
+        this.relatedTarget=options.relatedTarget || null;
+    }
+}
+class KeyboardEvent extends Event {
+    constructor(type,options={}) {
+        super(type,options);
+        this.key=string(options.key||"");
+        this.code=string(options.code||"");
+        this.keyCode=this.which=Number(options.keyCode)||0;
+        this.location=Number(options.location)||0;
+        this.isComposing=!!options.isComposing;
+        for(const k of ["shiftKey","altKey","ctrlKey","metaKey","repeat"]) this[k]=!!options[k];
+    }
+    getModifierState(key) {
+        return key==="Shift" ? this.shiftKey : key==="Control" ? this.ctrlKey :
+            key==="Alt" ? this.altKey : key==="Meta" ? this.metaKey : false;
+    }
+}
+class MouseEvent extends Event {
+    constructor(type, init = {}) {
+        super(type, init);
+        this.clientX = this.x = init.clientX || 0;
+        this.clientY = this.y = init.clientY || 0;
+        for (const k of ["shiftKey","altKey","ctrlKey","metaKey"]) this[k]=!!init[k];
+        this.button = init.button || 0;
+        this.buttons = init.buttons || 0;
+    }
+}
+class EventTarget {
+    constructor() { this._listeners = new Map(); }
+    addEventListener(name, listener, options) {
+        if (!listener || options?.signal?.aborted) return;
+        if (options?.signal) options.signal.addEventListener("abort",
+            ()=>this.removeEventListener(name,listener,options),{once:true});
+        const capture = options === true || !!options?.capture;
+        const target=this._listeners??=new Map();
+        const group=target.get(name);
+        if(group && group.some(e=>e.fn===listener && e.capture===capture)) return;
+        const entry={fn:listener,capture,once:!!options?.once};
+        if(group) group.push(entry); else target.set(name,[entry]);
+    }
+    removeEventListener(name, listener, options) {
+        const capture = options === true || !!options?.capture;
+        if (!this._listeners) return;
+        const a = this._listeners.get(name) || [];
+        this._listeners.set(name, a.filter(e => e.fn !== listener || e.capture !== capture));
+    }
+    dispatchEvent(ev) {
+        if(eventRoutes.has(ev)) throw new DOMException("Event in progress","InvalidStateError");
+        if(hasShadow && this instanceof Node) return dispatchComposed(this,ev);
+        ev.target = this;
+        const path = [this];
+        for (let node = this.parentNode; node; node = node.parentNode) path.push(node);
+        if (path.at(-1) === doc) path.push(win);
+        eventRoutes.set(ev,path);
+        for (let i = path.length - 1; i > 0 && !ev.cancelBubble; --i)
+            notify(path[i], ev, true, 1);
+        if (!ev.cancelBubble) {
+            notify(this, ev, true, 2);
+            if (!ev.immediate) notify(this, ev, false, 2);
+        }
+        if (ev.bubbles) for (let i=1; i<path.length && !ev.cancelBubble; ++i)
+            notify(path[i], ev, false, 3);
+        eventRoutes.delete(ev);
+        ev.currentTarget = null; ev.eventPhase = 0;
+        return !ev.defaultPrevented;
+    }
+}
+function notify(node, ev, capture, phase) {
+    ev.currentTarget = node; ev.eventPhase = phase;
+    const key = "on" + ev.type;
+    if (!capture) {
+        const handler = node[key];
+        const source = node.getAttribute?.(key);
+        if (typeof handler === "function") {
+            if (safe(() => handler.call(node,ev)) === false) ev.preventDefault();
+        } else if (source && handler === undefined) {
+            if (safe(() => Function("event", source).call(node,ev)) === false) ev.preventDefault();
+        }
+    }
+    const target = node === win ? windowEvents : node;
+    for (const e of (target._listeners?.get(ev.type) || []).slice()) {
+        if (ev.immediate) break;
+        if (e.capture !== capture) continue;
+        if (e.once) target.removeEventListener(ev.type, e.fn, capture);
+        safe(() => typeof e.fn === "function" ? e.fn.call(node,ev) : e.fn.handleEvent(ev));
+    }
+}
+const windowEvents = new EventTarget();
+win.addEventListener = windowEvents.addEventListener.bind(windowEvents);
+win.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
+win.dispatchEvent = EventTarget.prototype.dispatchEvent.bind(win);
+
+function* descendants(root) {
+    const stack = root.childNodes.slice().reverse();
+    while (stack.length) {
+        const n = stack.pop();
+        yield n;
+        for (let i=n.childNodes.length-1;i>=0;--i) stack.push(n.childNodes[i]);
+    }
+}
+// Reuse parsed selectors across DOM scans. Predicates consult live attributes,
+// the current tree and form state, so mutations never invalidate a result cache.
+// String selectors only visit elements. Resume at the next sibling on
+// return from a child list, without materializing an array of descendants
+// or suspending a generator for every text and comment node.
+function selectWithin(root,test,id,out) {
+    const stack=[];
+    let items=root.childNodes,i=0;
+    for(;;) {
+        while(i<items.length) {
+            const el=items[i++];
+            if(el.nodeType!==1) continue;
+            if(test?test(el):el._attrs.get("id")===id) {
+                if(!out) return el;
+                out.push(el);
+            }
+            if(el.childNodes.length) {
+                stack.push(items,i);
+                items=el.childNodes;
+                i=0;
+            }
+        }
+        if(!stack.length) return null;
+        i=stack.pop();items=stack.pop();
+    }
+}
+// Keep a small index for repeated document lookups, including misses.
+// Fragments, shadow trees and element scopes always walk their own tree.
+const documentIds=new Map();
+const MAX_IDS=64;
+const MAX_ID_LENGTH=128;
+const selectorCache=new Map();
+const noMatch=()=>false;
+function compound(token) {
+    const parts=token.match(/(?:\[[^\]]+\]|:[\w-]+(?:\([^()]*\))?|[.#]?[\w\u0080-\uffff-]+|\*)/g);
+    if(!parts || parts.join("")!==token) return noMatch;
+    const tests=[];
+    for(const part of parts) {
+        if(part==="*") continue;
+        const term=part.slice(1);
+        if(part[0]==="#") tests.push(el=>el._attrs.get("id")===term);
+        else if(part[0]===".") tests.push(el=>{
+            // Most elements do not have a class. Avoid allocating a
+            // DOMTokenList for them or splitting a single matching token.
+            const value=el._attrs.get("class");
+            return value===term || (!!value && value.length>term.length && el.classList.contains(term));
+        });
+        else if(part[0]==="[") {
+            const m=/^\[\s*([\w:-]+)\s*(?:([|*$^~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*([iIsS])?)?\s*\]$/.exec(part);
+            if(!m) return noMatch;
+            const key=m[1].toLowerCase(), op=m[2], insensitive=m[6]?.toLowerCase()==="i";
+            let pattern=m[3]??m[4]??m[5];
+            if(insensitive) pattern=pattern.toLowerCase();
+            tests.push(el=>{
+                let value=el._attrs.get(key);
+                if(value===undefined) return false;
+                if(!op) return true;
+                if(insensitive) value=value.toLowerCase();
+                if(op==="=") return value===pattern;
+                if(op==="|=") return value===pattern || value.startsWith(pattern+"-");
+                if(pattern==="") return false;
+                if(op==="^=") return value.startsWith(pattern);
+                if(op==="$=") return value.endsWith(pattern);
+                if(op==="*=") return value.includes(pattern);
+                return words(value).includes(pattern);
+            });
+        } else if(part[0]!==":") {
+            const tag=part.toLowerCase();
+            tests.push(el=>el.localName===tag);
+        } else if(/^(?:not|is|where)\(/.test(term)) {
+            const alternatives=term.slice(term.indexOf("(")+1,-1).split(",").map(v=>compound(v.trim()));
+            const positive=!term.startsWith("not(");
+            tests.push(el=>alternatives.some(fn=>fn(el))===positive);
+        } else if(term.startsWith("nth-child(")) {
+            const nth=term.slice(10,-1).trim();
+            const formula=/^([+-]?\d*)n\s*([+-]?\s*\d+)?$/.exec(nth);
+            const odd=nth==="odd" || nth==="even";
+            const step=odd?2:!formula?0:(formula[1]==="-"?-1:formula[1]==="+"?1:Number(formula[1]||1));
+            const offset=odd?(nth==="odd"?1:0):formula?Number((formula[2]||"0").replace(/\s/g,"")):Number(nth);
+            tests.push(el=>{
+                let index=1;
+                for(let n=el.previousElementSibling;n;n=n.previousElementSibling) index++;
+                return !step?index===offset:(index-offset)/step>=0 && (index-offset)%step===0;
+            });
+        } else {
+            const condition={
+                checked:el=>el.checked || el.selected, disabled:el=>el.disabled,
+                enabled:el=>!el.disabled, root:el=>el===doc.documentElement, focus:el=>el===focusedNode || el===doc.activeElement,
+                "first-child":el=>!el.previousElementSibling, "last-child":el=>!el.nextElementSibling,
+                "only-child":el=>!el.nextElementSibling && !el.previousElementSibling,
+                empty:el=>!el._raw && !el.childNodes.some(n=>n.nodeType===1 || n.nodeType===3 && n._raw)
+            };
+            if(!Object.hasOwn(condition,term)) return noMatch;
+            tests.push(condition[term]);
+        }
+    }
+    if(tests.length===1) return tests[0];
+    return el=>tests.every(test=>test(el));
+}
+function selectorPlan(source) {
+    source=string(source);
+    const cached=selectorCache.get(source);
+    if(cached) return cached;
+    if(!source.length || source.length>2048) return noMatch;
+    // Recognise the common single-compound path without splitting a selector
+    // at spaces or punctuation inside quoted attribute values.
+    let result;
+    if(!/[\s,>+~]/.test(source)) result=compound(source);
+    else {
+        const tokens=source.match(/(?:\[[^\]]+\]|\([^()]*\)|[^\s[\](),>+~])+|[>,+~]|\s+/g);
+        if(!tokens || tokens.join("")!==source || tokens.length>96) return noMatch;
+        const groups=[];
+        let chain=[],relation=" ";
+        for(const token of tokens) {
+            if(!token.trim()) continue;
+            if(token===","){
+                if(!chain.length) return noMatch;
+                groups.push(chain);chain=[];relation=" ";
+            }else if(token===">" || token==="+" || token==="~") {
+                if(!chain.length || relation!==" ") return noMatch;
+                relation=token;
+            }else{
+                if(chain.length>=24) return noMatch;
+                chain.push([compound(token),relation]);
+                relation=" ";
+            }
+        }
+        if(!chain.length || relation!==" ") return noMatch;
+        groups.push(chain);
+        result=el=>{
+            let remaining=2048;
+            function branch(node,group,i) {
+                if(--remaining<0 || !group[i][0](node)) return false;
+                if(!i) return true;
+                const op=group[i][1], sibling=op==="+" || op==="~";
+                while(remaining>0) {
+                    node=sibling?node.previousElementSibling:node.parentElement;
+                    if(!node) return false;
+                    if(branch(node,group,i-1)) return true;
+                    if(op===">" || op==="+") return false;
+                }
+                return false;
+            }
+            return groups.some(group=>branch(el,group,group.length-1));
+        };
+    }
+    if(selectorCache.size>=96) selectorCache.delete(selectorCache.keys().next().value);
+    selectorCache.set(source,result);
+    return result;
+}
+function matches(el,selector) { return !!selectorPlan(selector)(el); }
+function asNode(v) { return v instanceof Node ? v : new Text(v); }
+function converted(values) {
+    if (values.length===1) return asNode(values[0]);
+    const fragment=new DocumentFragment();
+    for(const v of values) fragment.appendChild(asNode(v));
+    return fragment;
+}
+function detached(target,node) {
+    if (!(node instanceof Node) || (hasShadow?roots.has(node)||inclusiveContains(node,target):node.contains(target)))
+        throw new DOMException("Invalid insertion","HierarchyRequestError");
+    if (node.nodeType!==11) { node.remove(); return [node]; }
+    const items=node.childNodes.slice();
+    node.childNodes.length=0;
+    for (const item of items) item.parentNode=null;
+    if (items.length) mutation("childList",node,null,null,null,items);
+    return items;
+}
+function changedChildren(target,added,removed,prev,next) {
+    if(added.some(n=>n.nodeType===1) || removed.some(n=>n.nodeType===1)) {
+        baseVersion++;
+        if(documentIds.size) documentIds.clear();
+    }
+    if (!dirty && incremental && added.length===1 && removed.length===1 &&
+        added[0].nodeType===3 && removed[0].nodeType===3 &&
+        handles.get(removed[0]._key)===removed[0] && !handles.has(added[0]._key)) {
+        // Preserve JS identities (including MutationRecord.removedNodes).
+        // Only their private transport slots exchange ownership.
+        const before=removed[0],after=added[0],slot=before._key;
+        before._key=after._key;
+        after._key=slot;
+        handles.set(slot,after);
+        if(before._raw!==after._raw || edits.has(slot)) mark(after);
+    } else if(!incremental || handles.get(target._key)===target || target.isConnected) {
+        dirty=true;
+    }
+    if (hasShadow) invalidateSlots(target);
+    if (target._tracks && (target.localName==="video" || target.localName==="audio"))
+        captionChildren(target,true);
+    if (mutationJobs.size && (added.length || removed.length))
+        mutation("childList",target,null,null,added,removed,prev,next);
+    if (definitions.size && target.isConnected) {
+        if(removed.length) reactions(removed,false);
+        if(added.length) reactions(added,true);
+    }
+}
+class Node extends EventTarget {
+    constructor(name, type, key) {
+        super();
+        this._key = key ?? nextKey++;
+        this.nodeName = name;
+        this.nodeType = type;
+        this.parentNode = null;
+        this.childNodes = list([]);
+        this._raw = "";
+    }
+    get baseURI() { return doc.baseURI; }
+    get ownerDocument() { return this === doc ? null : doc; }
+    get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+    get children() { return list(this.childNodes.filter(n => n.nodeType === 1)); }
+    get childElementCount() { return this.children.length; }
+    get firstChild() { return this.childNodes[0] || null; }
+    get lastChild() { return this.childNodes.at(-1) || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { return this.children.at(-1) || null; }
+    get previousSibling() {
+        const a=this.parentNode?.childNodes;
+        return a?.[a.indexOf(this)-1] || null;
+    }
+    get nextSibling() {
+        const a=this.parentNode?.childNodes;
+        return a?.[a.indexOf(this)+1] || null;
+    }
+    get previousElementSibling() {
+        let n=this.previousSibling; while (n && n.nodeType !== 1) n=n.previousSibling; return n;
+    }
+    get nextElementSibling() {
+        let n=this.nextSibling; while (n && n.nodeType !== 1) n=n.nextSibling; return n;
+    }
+    get isConnected() { return hasShadow?inclusiveContains(doc,this):doc.contains(this); }
+    getRootNode(options) {
+        let n=this;
+        const composed=hasShadow && !!options?.composed;
+        for(;;) {
+            const parent=composed?inclusiveParent(n):n.parentNode;
+            if(!parent) return n;
+            n=parent;
+        }
+    }
+    contains(node) {
+        for (let n=node;n;n=n.parentNode) if (n === this) return true;
+        return false;
+    }
+    hasChildNodes() { return !!this.childNodes.length; }
+    appendChild(n) { return this.insertBefore(n,null); }
+    insertBefore(n, before) {
+        if (before && before.parentNode!==this) throw Error("NotFoundError");
+        if (before===n) return n;
+        const items=detached(this,n);
+        if (!items.length) return n;
+        let slot=before?this.childNodes.indexOf(before):this.childNodes.length;
+        const prev=this.childNodes[slot-1];
+        for(const item of items) {
+            if(before) this.childNodes.splice(slot++,0,item);
+            else this.childNodes.push(item);
+            item.parentNode=this;
+        }
+        changedChildren(this,items,[],prev,before);
+        return n;
+    }
+    removeChild(n) {
+        const i=this.childNodes.indexOf(n);
+        if (i < 0) throw Error("NotFoundError");
+        this.childNodes.splice(i,1);
+        n.parentNode=null;
+        changedChildren(this,[],[n],this.childNodes[i-1],this.childNodes[i]);
+        return n;
+    }
+    replaceChild(n,old) {
+        if (old.parentNode!==this) throw Error("NotFoundError");
+        if (n===old) return old;
+        const items=detached(this,n);
+        const prev=old.previousSibling,next=old.nextSibling;
+        let i=this.childNodes.indexOf(old);
+        this.childNodes.splice(i,1);
+        old.parentNode=null;
+        for (const item of items) {
+            this.childNodes.splice(i++,0,item);
+            item.parentNode=this;
+        }
+        changedChildren(this,items,[old],prev,next);
+        return old;
+    }
+    remove() { this.parentNode?.removeChild(this); }
+    replaceWith(...a) { this.parentNode?.replaceChild(converted(a),this); }
+    append(...a) { if (a.length) this.appendChild(converted(a)); }
+    prepend(...a) { if (a.length) this.insertBefore(converted(a),this.firstChild); }
+    before(...a) { if (a.length) this.parentNode?.insertBefore(converted(a),this); }
+    after(...a) { if (a.length) this.parentNode?.insertBefore(converted(a),this.nextSibling); }
+    replaceChildren(...a) {
+        const items=a.length?detached(this,converted(a)):[];
+        const removed=this.childNodes.slice();
+        for (const n of removed) n.parentNode=null;
+        this.childNodes.length=0;
+        this._raw="";
+        for (const n of items) {this.childNodes.push(n);n.parentNode=this;}
+        changedChildren(this,items,removed);
+    }
+    cloneNode(deep=false) { return clone(this,deep,false); }
+    get textContent() {
+        if (this.nodeType === 3 || this.nodeType === 8) return this._raw;
+        return this._raw + this.childNodes.map(n => n.nodeType === 8 ? "" : n.textContent).join("");
+    }
+    set textContent(value) {
+        const s=string(value ?? "");
+        if (this.nodeType===3 || this.nodeType===8) {
+            const old=this._raw;
+            this._raw=s;
+            if (old!==s) mark(this);
+            mutation("characterData",this,null,old);
+        } else if (s) this.replaceChildren(new Text(s));
+        else this.replaceChildren();
+    }
+    get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? this._raw : null; }
+    set nodeValue(v) { if (this.nodeValue !== null) this.textContent=v; }
+    querySelector(selector) {
+        if (typeof selector==="string" && /^#[\w-]+$/.test(selector))
+            return this.getElementById(selector.slice(1));
+        return selectWithin(this,selectorPlan(selector));
+    }
+    querySelectorAll(selector) {
+        const out=[];
+        selectWithin(this,selectorPlan(selector),null,out);
+        return list(out);
+    }
+    getElementsByTagName(name) { return this.querySelectorAll(name); }
+    getElementsByClassName(s) { return this.querySelectorAll("." + words(s).join(".")); }
+    getElementById(id) {
+        id=string(id);
+        if(!id) return null;
+        if(this!==doc || id.length>MAX_ID_LENGTH) return selectWithin(this,null,id);
+        const cached=documentIds.get(id);
+        if(cached!==undefined) return cached;
+        const result=selectWithin(this,null,id);
+        if(documentIds.size>=MAX_IDS) documentIds.clear();
+        documentIds.set(id,result);
+        return result;
+    }
+}
+Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11});
+class Text extends Node {
+    constructor(value = "", key) { super("#text",3,key); this._raw = string(value); }
+    get data() { return this._raw; }
+    set data(s) { this.textContent=s; }
+    get length() { return this._raw.length; }
+    appendData(s) { this.data+=s; }
+}
+class Comment extends Text {
+    constructor(value = "") { super(value); this.nodeName="#comment"; this.nodeType=8; }
+}
+class DocumentFragment extends Node {
+    constructor() { super("#document-fragment",11); }
+}

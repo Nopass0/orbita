@@ -1,0 +1,762 @@
+//! Inspectable computed style passed to Taffy and to the Orbita painter.
+use super::{
+    Viewport, animation,
+    curve::Curve,
+    grid,
+    syntax::{arg, split, words},
+    values::{Units, alpha, color, edges, number, ratio, side},
+};
+use crate::{
+    Color,
+    apps::browser::dom::Node,
+    gfx::{Paint, Shadow, text::Face},
+    tokens::{TextStyle, text},
+};
+use taffy::{prelude::*, style::Overflow};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Ink {
+    pub text: TextStyle,
+    pub color: Option<Color>,
+    pub background: Option<Color>,
+    pub link: Option<usize>,
+    pub underline: bool,
+    pub strike: bool,
+    pub pre: bool,
+    pub nowrap: bool,
+    pub align: f32,
+    pub pointer: bool,
+    pub casing: u8,
+    pub opacity: f32,
+    pub local_alpha: f32,
+    pub target: usize,
+}
+
+impl Default for Ink {
+    fn default() -> Self {
+        Self {
+            text: text::BODY_LG,
+            color: None,
+            background: None,
+            link: None,
+            underline: false,
+            strike: false,
+            pre: false,
+            nowrap: false,
+            align: 0.,
+            pointer: false,
+            casing: 0,
+            opacity: 1.,
+            local_alpha: 1.,
+            target: 0,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Placement {
+    #[default]
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    Sticky,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+pub(crate) struct Decoration {
+    pub position: Placement,
+    pub z: Option<i32>,
+    pub fill: Option<Paint>,
+    pub image: u16,
+    pub generated: u8,
+    pub border: Option<Color>,
+    pub border_visible: bool,
+    pub radius: f32,
+    pub round: f32,
+    pub shadow: Option<Shadow>,
+    pub clip: bool,
+    pub cover: bool,
+    pub translate: [f32; 2],
+    pub relative: [f32; 2],
+    pub scale: f32,
+    pub transition: f32,
+    pub delay: f32,
+    pub curve: Curve,
+    pub properties: u8,
+}
+
+pub(crate) struct Computed {
+    pub layout: Style,
+    pub ink: Ink,
+    pub decor: Decoration,
+    pub background: super::background::Background,
+    pub(super) animation: animation::Specs,
+    pub inline: bool,
+    pub hidden: bool,
+    pub contents: bool,
+    pub disabled: bool,
+}
+
+fn items(raw: &str) -> Option<AlignItems> {
+    Some(match raw {
+        "start" | "left" => AlignItems::START,
+        "end" | "right" => AlignItems::END,
+        "flex-start" => AlignItems::FLEX_START,
+        "flex-end" => AlignItems::FLEX_END,
+        "center" => AlignItems::CENTER,
+        "stretch" => AlignItems::STRETCH,
+        "baseline" => AlignItems::BASELINE,
+        _ => return None,
+    })
+}
+
+fn align(raw: &str) -> Option<AlignContent> {
+    Some(match raw {
+        "start" | "left" => AlignContent::START,
+        "end" | "right" => AlignContent::END,
+        "flex-start" => AlignContent::FLEX_START,
+        "flex-end" => AlignContent::FLEX_END,
+        "center" => AlignContent::CENTER,
+        "stretch" => AlignContent::STRETCH,
+        "space-between" => AlignContent::SPACE_BETWEEN,
+        "space-around" => AlignContent::SPACE_AROUND,
+        "space-evenly" => AlignContent::SPACE_EVENLY,
+        _ => return None,
+    })
+}
+
+fn direction(raw: &str) -> Option<FlexDirection> {
+    Some(match raw {
+        "row" => FlexDirection::Row,
+        "column" => FlexDirection::Column,
+        "row-reverse" => FlexDirection::RowReverse,
+        "column-reverse" => FlexDirection::ColumnReverse,
+        _ => return None,
+    })
+}
+fn wrapping(raw: &str) -> Option<FlexWrap> {
+    Some(match raw {
+        "nowrap" => FlexWrap::NoWrap,
+        "wrap" => FlexWrap::Wrap,
+        "wrap-reverse" => FlexWrap::WrapReverse,
+        _ => return None,
+    })
+}
+
+fn weight(face: Face) -> u16 {
+    match face {
+        Face::Sans700 | Face::Mono700 => 700,
+        Face::Sans600 => 600,
+        Face::Sans500 => 500,
+        _ => 400,
+    }
+}
+
+fn font(weight: u16, mono: bool) -> Face {
+    match (weight, mono) {
+        (0..550, true) => Face::Mono400,
+        (_, true) => Face::Mono700,
+        (0..450, _) => Face::Sans400,
+        (450..550, _) => Face::Sans500,
+        (550..650, _) => Face::Sans600,
+        _ => Face::Sans700,
+    }
+}
+
+fn is_control(tag: &str) -> bool {
+    matches!(tag, "input" | "textarea" | "select" | "button")
+}
+
+impl Computed {
+    pub fn initial(n: &Node, index: usize, parent: Ink, u: Units) -> Self {
+        let tag = n.tag.as_str();
+        let mut ink = parent;
+        ink.target = index;
+        ink.local_alpha = 1.;
+        let mut layout = Style {
+            display: Display::Block,
+            box_sizing: BoxSizing::ContentBox,
+            ..Default::default()
+        };
+        let mut decor = Decoration {
+            scale: 1.,
+            properties: animation::ALL,
+            ..Default::default()
+        };
+        let inline = matches!(
+            tag,
+            "a" | "strong"
+                | "b"
+                | "span"
+                | "em"
+                | "i"
+                | "u"
+                | "s"
+                | "q"
+                | "small"
+                | "label"
+                | "mark"
+                | "sub"
+                | "sup"
+                | "samp"
+                | "code"
+                | "font"
+                | "bdi"
+                | "bdo"
+                | "big"
+                | "del"
+                | "ins"
+                | "tt"
+                | "abbr"
+                | "strike"
+                | "kbd"
+                | "time"
+                | "cite"
+                | "dfn"
+                | "var"
+                | "ruby"
+                | "data"
+                | "wbr"
+                | "br"
+                | "output"
+        );
+        let hidden = n.has("hidden")
+            || matches!(
+                tag,
+                "script"
+                    | "head"
+                    | "meta"
+                    | "title"
+                    | "link"
+                    | "base"
+                    | "style"
+                    | "template"
+                    | "iframe"
+                    | "embed"
+                    | "source"
+                    | "track"
+                    | "option"
+                    | "noembed"
+                    | "object"
+                    | "datalist"
+            )
+            || tag == "input" && n.get("type").eq_ignore_ascii_case("hidden");
+        if is_control(tag)
+            || matches!(
+                tag,
+                "img" | "video" | "audio" | "table" | "td" | "th" | "canvas" | "svg" | "hr"
+            )
+        {
+            if let Some(v) = n.attr("width").and_then(|x| u.dimension(x)) {
+                layout.size.width = v;
+            }
+            if let Some(v) = n.attr("height").and_then(|x| u.dimension(x)) {
+                layout.size.height = v;
+            }
+        }
+        if let Some(c) = n.attr("bgcolor").and_then(color) {
+            decor.fill = Some(Paint::Solid(c));
+        }
+        if tag == "font"
+            && let Some(c) = n.attr("color").and_then(color)
+        {
+            ink.color = Some(c);
+        }
+        if tag == "mark" {
+            ink.background = Some(Color::rgb_hex(0xffef98));
+            ink.color = Some(Color::BLACK);
+        }
+        if n.has("onclick") {
+            ink.pointer = true;
+        }
+        if n.has("disabled") && is_control(tag) {
+            ink.opacity *= 0.55;
+            ink.local_alpha = 0.55;
+        }
+        if let Some(alignment) = n.attr("align") {
+            match alignment {
+                "center" => ink.align = 0.5,
+                "right" => ink.align = 1.,
+                _ => {}
+            }
+        }
+        Self {
+            layout,
+            ink,
+            decor,
+            animation: Default::default(),
+            background: Default::default(),
+            inline,
+            hidden,
+            contents: false,
+            disabled: n.has("disabled"),
+        }
+    }
+
+    pub(super) fn visual(&self) -> Self {
+        Self {
+            layout: Style::default(),
+            ink: self.ink,
+            decor: self.decor,
+            animation: Default::default(),
+            background: Default::default(),
+            inline: false,
+            hidden: false,
+            contents: false,
+            disabled: false,
+        }
+    }
+
+    pub fn apply(&mut self, key: &str, raw: &str, parent: Ink, root: f32, view: Viewport) {
+        let s = &mut self.layout;
+        let text = &mut self.ink;
+        let d = &mut self.decor;
+        let u = Units {
+            em: text.text.size,
+            root,
+            view,
+        };
+        let set_size = |ink: &mut Ink, px: f32| {
+            let line = ink.text.line / ink.text.size;
+            ink.text.size = px.clamp(6., 128.);
+            ink.text.line = ink.text.size * line;
+        };
+        macro_rules! set {
+            ($target:expr,$value:expr) => {
+                if let Some(v) = $value {
+                    $target = v;
+                }
+            };
+        }
+        match key {
+            "display" => {
+                self.contents = raw == "contents";
+                self.inline = matches!(raw, "inline" | "contents");
+                s.display = match raw {
+                    "flex" | "inline-flex" => Display::Flex,
+                    "grid" | "inline-grid" => Display::Grid,
+                    "none" => Display::None,
+                    "table-row" => Display::Flex,
+                    "block" | "inline" | "inline-block" | "flow-root" | "list-item" | "table"
+                    | "table-cell" | "contents" => Display::Block,
+                    _ => s.display,
+                };
+            }
+            "color" => set!(text.color, color(raw).map(Some)),
+            "font-size" => {
+                let base = Units {
+                    em: parent.text.size,
+                    root,
+                    view,
+                };
+                let n = match raw {
+                    "xx-small" => Some(9.),
+                    "x-small" => Some(10.),
+                    "small" | "smaller" => Some(base.em * 0.84),
+                    "medium" => Some(16.),
+                    "large" | "larger" => Some(base.em * 1.2),
+                    "x-large" => Some(24.),
+                    "xx-large" => Some(32.),
+                    _ => base.resolve(raw, base.em),
+                };
+                if let Some(n) = n {
+                    set_size(text, n);
+                }
+            }
+            "font-family" => {
+                text.text.face = font(
+                    weight(text.text.face),
+                    raw.contains("mono") || raw.contains("Courier"),
+                );
+            }
+            "font-weight" => {
+                let w = match raw {
+                    "bold" | "bolder" => 700,
+                    "normal" | "lighter" => 400,
+                    _ => raw.parse().unwrap_or(weight(text.text.face)),
+                };
+                text.text.face = font(w, matches!(text.text.face, Face::Mono400 | Face::Mono700));
+            }
+            "font" => {
+                for word in words(raw).take(16) {
+                    if word == "bold" {
+                        text.text.face = Face::Sans700;
+                        continue;
+                    }
+                    if raw.contains("mono") {
+                        text.text.face = font(weight(text.text.face), true);
+                    }
+                    let (size, lh) = word
+                        .split_once('/')
+                        .map_or((word, None), |(a, b)| (a, Some(b)));
+                    if (size.ends_with("px") || size.ends_with("em") || size.ends_with("%"))
+                        && let Some(n) = u.resolve(size, u.em)
+                    {
+                        set_size(text, n);
+                        if let Some(h) = lh.and_then(|h| {
+                            number(h)
+                                .map(|v| v * text.text.size)
+                                .or_else(|| u.pixels(h))
+                        }) {
+                            text.text.line = h.clamp(6., 384.);
+                        }
+                    } else if let Ok(w @ 100..=900) = word.parse::<u16>() {
+                        text.text.face = font(w, false);
+                    }
+                }
+            }
+            "line-height" => {
+                if let Some(h) = number(raw)
+                    .map(|v| v * u.em)
+                    .or_else(|| u.resolve(raw, u.em))
+                {
+                    text.text.line = h.clamp(6., 384.);
+                }
+            }
+            "letter-spacing" => set!(
+                text.text.tracking,
+                u.pixels(raw).map(|v| v.clamp(-u.em * 0.12, 48.))
+            ),
+            "text-align" => {
+                text.align = match raw {
+                    "center" => 0.5,
+                    "end" | "right" => 1.,
+                    _ => 0.,
+                }
+            }
+            "text-decoration" | "text-decoration-line" => {
+                text.underline = raw.contains("underline");
+                text.strike = raw.contains("line-through");
+            }
+            "text-transform" => {
+                text.casing = match raw {
+                    "uppercase" => 1,
+                    "lowercase" => 2,
+                    "capitalize" => 3,
+                    _ => 0,
+                }
+            }
+            "white-space" => {
+                text.pre = matches!(raw, "pre" | "pre-wrap" | "break-spaces");
+                text.nowrap = raw == "nowrap";
+            }
+            "cursor" => text.pointer = raw == "pointer",
+            "pointer-events" => self.disabled = raw == "none",
+            "visibility" => self.hidden |= matches!(raw, "hidden" | "collapse"),
+            "opacity" => {
+                if let Some(v) = alpha(raw) {
+                    text.opacity = parent.opacity * v;
+                    text.local_alpha = v;
+                }
+            }
+            "background"
+            | "background-color"
+            | "background-image"
+            | "background-position"
+            | "background-position-x"
+            | "background-position-y"
+            | "background-repeat"
+            | "background-size" => self.background.apply(key, raw, u, &mut d.fill),
+            "box-shadow" => d.shadow = u.shadow(raw),
+            "border-radius" => {
+                let value = words(raw).next().unwrap_or("");
+                d.round = ratio(value).unwrap_or(0.).clamp(0., 0.5);
+                d.radius = if d.round == 0. {
+                    u.pixels(value).unwrap_or(0.).clamp(0., 4096.)
+                } else {
+                    0.
+                };
+            }
+            "border-color" => set!(d.border, color(raw).map(Some)),
+            "border-width" => set!(s.border, edges(raw, |v| u.length(v))),
+            "border-style" => d.border_visible = !matches!(raw, "none" | "hidden"),
+            "border" | "border-top" | "border-bottom" | "border-left" | "border-right" => {
+                let mut w = 1.;
+                for value in words(raw) {
+                    match value {
+                        "none" | "hidden" => w = 0.,
+                        "solid" | "dashed" | "dotted" | "double" => d.border_visible = true,
+                        _ => {
+                            if let Some(n) = u.pixels(value) {
+                                w = n.clamp(0., 256.);
+                            } else if let Some(c) = color(value) {
+                                d.border = Some(c);
+                            }
+                        }
+                    }
+                }
+                if key == "border" {
+                    s.border = length(w);
+                    d.border_visible = w > 0.;
+                } else {
+                    side(&mut s.border, &key[7..], Some(length(w)));
+                }
+            }
+            "object-fit" => d.cover = raw == "cover",
+            "overflow" | "overflow-x" | "overflow-y" => {
+                d.clip = matches!(raw, "hidden" | "clip");
+                let value = if d.clip {
+                    Overflow::Hidden
+                } else {
+                    Overflow::Visible
+                };
+                if key != "overflow-y" {
+                    s.overflow.x = value;
+                }
+                if key != "overflow-x" {
+                    s.overflow.y = value;
+                }
+            }
+            "box-sizing" => {
+                s.box_sizing = if raw == "border-box" {
+                    BoxSizing::BorderBox
+                } else {
+                    BoxSizing::ContentBox
+                }
+            }
+            "width" | "inline-size" => set!(s.size.width, u.dimension(raw)),
+            "height" | "block-size" => set!(s.size.height, u.dimension(raw)),
+            "min-width" | "min-inline-size" => set!(s.min_size.width, u.inset(raw)),
+            "min-height" | "min-block-size" => set!(s.min_size.height, u.inset(raw)),
+            "max-width" | "max-inline-size" => set!(s.max_size.width, u.inset(raw)),
+            "max-height" | "max-block-size" => set!(s.max_size.height, u.inset(raw)),
+            "aspect-ratio" => {
+                let (a, b) = raw.split_once('/').unwrap_or((raw, "1"));
+                if let (Some(w), Some(h)) = (number(a), number(b))
+                    && w > 0.
+                    && h > 0.
+                {
+                    s.aspect_ratio = Some((w / h).clamp(0.01, 100.));
+                }
+            }
+            "position" => {
+                d.position = match raw {
+                    "static" | "initial" | "unset" => Placement::Static,
+                    "relative" => Placement::Relative,
+                    "absolute" => Placement::Absolute,
+                    "sticky" | "-webkit-sticky" => Placement::Sticky,
+                    "fixed" => Placement::Fixed,
+                    _ => return,
+                };
+                s.position = if matches!(d.position, Placement::Absolute | Placement::Fixed) {
+                    Position::Absolute
+                } else {
+                    Position::Relative
+                };
+            }
+            "z-index" if matches!(raw, "auto" | "unset" | "initial") => d.z = None,
+            "z-index" => {
+                if let Ok(index) = raw.parse::<i32>() {
+                    d.z = Some(index);
+                }
+            }
+            "inset-block-start" => set!(s.inset.top, u.inset(raw)),
+            "inset-block-end" => set!(s.inset.bottom, u.inset(raw)),
+            "inset-inline-start" => set!(s.inset.left, u.inset(raw)),
+            "inset-inline-end" => set!(s.inset.right, u.inset(raw)),
+            "inset-inline" | "inset-block" => {
+                let mut values = words(raw);
+                let Some(first) = values.next().and_then(|v| u.inset(v)) else {
+                    return;
+                };
+                let last = match values.next() {
+                    Some(v) => {
+                        if let Some(n) = u.inset(v) {
+                            n
+                        } else {
+                            return;
+                        }
+                    }
+                    None => first,
+                };
+                if values.next().is_none() {
+                    if key == "inset-inline" {
+                        s.inset.left = first;
+                        s.inset.right = last;
+                    } else {
+                        s.inset.top = first;
+                        s.inset.bottom = last;
+                    }
+                }
+            }
+            "inset" => set!(s.inset, edges(raw, |v| u.inset(v))),
+            "top" | "right" | "bottom" | "left" => side(&mut s.inset, key, u.inset(raw)),
+            "margin" => set!(s.margin, edges(raw, |v| u.inset(v))),
+            "padding" => set!(s.padding, edges(raw, |v| u.length(v))),
+            _ if key.starts_with("margin-") => side(&mut s.margin, &key[7..], u.inset(raw)),
+            _ if key.starts_with("padding-") => side(&mut s.padding, &key[8..], u.length(raw)),
+            "flex-direction" => set!(s.flex_direction, direction(raw)),
+            "flex-wrap" => set!(s.flex_wrap, wrapping(raw)),
+            "flex-flow" => {
+                for term in words(raw) {
+                    set!(s.flex_direction, direction(term));
+                    set!(s.flex_wrap, wrapping(term));
+                }
+            }
+            "flex-basis" => set!(s.flex_basis, u.dimension(raw)),
+            "flex-grow" => set!(s.flex_grow, number(raw).map(|n| n.clamp(0., 512.))),
+            "flex-shrink" => set!(s.flex_shrink, number(raw).map(|n| n.clamp(0., 512.))),
+            "flex" => {
+                let mut grow = 1.;
+                let mut shrink = 1.;
+                let mut basis = percent(0.);
+                match raw {
+                    "none" => {
+                        grow = 0.;
+                        shrink = 0.;
+                        basis = auto();
+                    }
+                    "auto" => basis = auto(),
+                    "initial" => {
+                        grow = 0.;
+                        basis = auto();
+                    }
+                    _ => {
+                        for (i, v) in words(raw).take(3).enumerate() {
+                            if let Some(n) = number(v)
+                                && i < 2
+                            {
+                                if i == 0 {
+                                    grow = n.clamp(0., 512.);
+                                } else {
+                                    shrink = n.clamp(0., 512.);
+                                }
+                            } else {
+                                set!(basis, u.dimension(v));
+                            }
+                        }
+                    }
+                }
+                s.flex_grow = grow;
+                s.flex_shrink = shrink;
+                s.flex_basis = basis;
+            }
+            "justify-items" => set!(s.justify_items, items(raw)),
+            "align-items" => set!(s.align_items, items(raw)),
+            "align-self" => s.align_self = items(raw),
+            "justify-self" => s.justify_self = items(raw),
+            "place-items" => {
+                let mut parts = words(raw);
+                if let Some(v) = parts.next().and_then(items) {
+                    s.align_items = v;
+                    s.justify_items = parts.next().and_then(items).unwrap_or(v);
+                }
+            }
+            "align-content" => set!(s.align_content, align(raw)),
+            "justify-content" => set!(s.justify_content, align(raw)),
+            "place-content" => {
+                let mut parts = words(raw);
+                if let Some(v) = parts.next().and_then(align) {
+                    s.align_content = v;
+                    s.justify_content = parts.next().and_then(align).unwrap_or(v);
+                }
+            }
+            "gap" | "grid-gap" => {
+                let mut parts = words(raw);
+                if let Some(v) = parts.next().and_then(|v| u.length(v)) {
+                    s.gap.height = v;
+                    s.gap.width = parts.next().and_then(|w| u.length(w)).unwrap_or(v);
+                }
+            }
+            "column-gap" | "grid-column-gap" => set!(s.gap.width, u.length(raw)),
+            "row-gap" | "grid-row-gap" => set!(s.gap.height, u.length(raw)),
+            _ if key.starts_with("grid-") => grid::apply(s, key, raw, u),
+            "transform" | "translate" | "scale" => d.transform(key, raw, u),
+            _ if key.starts_with("transition") => animation::transition(d, key, raw),
+            _ if key.starts_with("animation") => self.animation.apply(key, raw),
+            _ if key.starts_with("-webkit-animation") => self.animation.apply(&key[8..], raw),
+            _ => {}
+        }
+    }
+}
+
+impl Decoration {
+    fn shift(&mut self, index: usize, value: &str, u: Units) {
+        if let Some(amount) = ratio(value) {
+            self.relative[index] += amount;
+        } else if let Some(amount) = u.pixels(value) {
+            self.translate[index] += amount;
+        }
+    }
+    fn transform(&mut self, key: &str, raw: &str, u: Units) {
+        if key != "scale" {
+            self.translate = [0.; 2];
+            self.relative = [0.; 2];
+        }
+        if key != "translate" {
+            self.scale = 1.;
+        }
+        if raw == "none" {
+            return;
+        }
+        if key == "translate" {
+            for (i, v) in words(raw).take(2).enumerate() {
+                self.shift(i, v, u);
+            }
+            return;
+        }
+        if key == "scale" {
+            if let Some(v) = words(raw).next().and_then(number) {
+                self.scale = v.clamp(0.01, 8.);
+            }
+            return;
+        }
+        for term in words(raw).take(8) {
+            if let Some(value) = arg(term, "translateX") {
+                self.shift(0, value, u);
+            }
+            if let Some(value) = arg(term, "translateY") {
+                self.shift(1, value, u);
+            }
+            if let Some(value) = arg(term, "translate").or_else(|| arg(term, "translate3d")) {
+                for (i, v) in split(value, b',').take(2).enumerate() {
+                    self.shift(i, v, u);
+                }
+            }
+            if let Some(scale) = arg(term, "scale")
+                .or_else(|| arg(term, "scale3d"))
+                .and_then(|v| split(v, b',').next())
+                .and_then(number)
+            {
+                self.scale = (self.scale * scale).clamp(0.01, 8.);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apps::browser::{css::Sheet, dom::Tree};
+    #[test]
+    fn box_lengths_follow_final_font_size_and_media_query() {
+        let t=Tree::parse("<style>main{padding:1em 3px;display:flex;gap:12px;justify-content:center;font-size:18px}@media(max-width:480px){main{flex-direction:column}}</style><main/>").unwrap();
+        let i = t.body + 1;
+        let view = Viewport {
+            width: 390.,
+            ..Default::default()
+        };
+        let parent = Ink::default();
+        let mut c = Computed::initial(
+            &t.nodes[i],
+            i,
+            parent,
+            Units {
+                em: 16.,
+                root: 16.,
+                view,
+            },
+        );
+        let sheet = Sheet::load(&t, &Default::default(), true);
+        sheet
+            .resolve(view)
+            .apply(&t, i, |k, v| c.apply(k, v, parent, 16., view));
+        assert_eq!(c.layout.padding.top, length(18.));
+        assert_eq!(c.layout.padding.left, length(3.));
+        assert_eq!(c.layout.flex_direction, FlexDirection::Column);
+        assert_eq!(c.layout.display, Display::Flex);
+        assert_eq!(c.layout.justify_content, JustifyContent::CENTER);
+        assert_eq!(c.layout.gap.width, length(12.));
+    }
+}

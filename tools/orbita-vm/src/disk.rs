@@ -1,6 +1,7 @@
 //! Fixed-capacity guest block images backed by a newly created host file.
 //!
-//! These helpers do not open existing files or host block devices.
+//! Creation always requires a new file. Only the direct machine can reopen
+//! an existing regular file, with an exclusive lock and verified geometry.
 
 use std::{
     fs::{File, OpenOptions},
@@ -28,7 +29,9 @@ pub const MAX_DISK_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 ///
 /// `validate_capacity(MIN_DISK_BYTES)` succeeds; adding a single byte fails.
 pub fn validate_capacity(capacity: u64) -> io::Result<()> {
-    if !(MIN_DISK_BYTES..=MAX_DISK_BYTES).contains(&capacity) || capacity % SECTOR_BYTES != 0 {
+    if !(MIN_DISK_BYTES..=MAX_DISK_BYTES).contains(&capacity)
+        || !capacity.is_multiple_of(SECTOR_BYTES)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "disk capacity must be sector-aligned and between 1 MiB and 64 GiB",
@@ -69,6 +72,100 @@ impl DiskImage {
             .open(path)?;
         file.set_len(capacity)?;
         Ok(Self { file, capacity })
+    }
+
+    /// Exclusively creates a new OrbitaFS data volume. No existing file or
+    /// device can be passed to the formatter. The returned image is mounted
+    /// once for validation and flushed before the caller can start a VM.
+    ///
+    /// Returns an I/O error if creation, format, validation or sync fails.
+    /// The original zero-filled constructor remains available as [Self::create_new].
+    pub fn create_orbitafs(path: impl AsRef<Path>, capacity: u64) -> io::Result<Self> {
+        use orbita_fs::diskfs::OrbitaDiskFs;
+        let mut image = Self::create_new(path, capacity)?;
+        let sectors = capacity / SECTOR_BYTES;
+        OrbitaDiskFs::format(&mut image, sectors as u32)
+            .and_then(|()| OrbitaDiskFs::mount_for_device(&mut image, sectors))
+            .map_err(|error| io::Error::other(format!("creating OrbitaFS: {error:?}")))?;
+        image.sync_all()?;
+        Ok(image)
+    }
+
+    /// Open one persistent virtual disk for the lifetime of a direct boot.
+    /// A pre-existing volume is never formatted, resized or repaired here.
+    /// Only a file we have just created may be initialized.
+    #[cfg(feature = "machine")]
+    pub fn open_volume(path: &Path, capacity: u64) -> io::Result<Self> {
+        use orbita_fs::diskfs::OrbitaDiskFs;
+        validate_capacity(capacity)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Open the final reparse point itself, not the target.
+            options.custom_flags(0x0020_0000).share_mode(0);
+        }
+        let (file, fresh) = match options.create_new(true).open(path) {
+            Ok(file) => (file, true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(path)?;
+                if !meta.is_file() || meta.len() != capacity {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "expected a regular OrbitaFS image of the selected size",
+                    ));
+                }
+                (options.create_new(false).open(path)?, false)
+            }
+            Err(error) => return Err(error),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("virtual disk must be a regular file"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 {
+                return Err(io::Error::other("virtual disk must have one name"));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("reparse points are not virtual disks"));
+            }
+        }
+        file.try_lock().map_err(|e| {
+            io::Error::other(format!("virtual disk is in use or cannot be locked: {e}"))
+        })?;
+        if fresh {
+            file.set_len(capacity)?;
+        } else if file.metadata()?.len() != capacity {
+            return Err(io::Error::other("virtual disk size changed"));
+        }
+        let mut image = Self { file, capacity };
+        let sectors = capacity / SECTOR_BYTES;
+        if fresh {
+            OrbitaDiskFs::format(&mut image, sectors as u32)
+                .map_err(|e| io::Error::other(format!("initializing new disk: {e:?}")))?;
+            image.sync_all()?;
+        }
+        OrbitaDiskFs::mount_for_device(&mut image, sectors).map_err(|e| {
+            io::Error::other(format!(
+                "invalid OrbitaFS image ({e:?}), disk left unchanged"
+            ))
+        })?;
+        Ok(image)
     }
 
     /// Returns the immutable logical capacity in bytes.
@@ -147,7 +244,7 @@ impl DiskImage {
     fn validate_range(&self, offset: u64, len: usize) -> io::Result<()> {
         let length = u64::try_from(len)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid disk I/O length"))?;
-        if offset % SECTOR_BYTES != 0
+        if !offset.is_multiple_of(SECTOR_BYTES)
             || length % SECTOR_BYTES != 0
             || offset
                 .checked_add(length)
@@ -162,6 +259,15 @@ impl DiskImage {
     }
 }
 
+impl orbita_fs::diskfs::SectorDevice for DiskImage {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
+        self.read_at(u64::from(lba) * SECTOR_BYTES, out).is_ok()
+    }
+    fn write_sector(&mut self, lba: u32, data: &[u8; 512]) -> bool {
+        self.write_at(u64::from(lba) * SECTOR_BYTES, data).is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +278,37 @@ mod tests {
     };
 
     struct TempDir(PathBuf);
+
+    #[cfg(feature = "machine")]
+    #[test]
+    fn a_machine_disk_survives_reopen_and_refuses_parallel_use_or_reformat() {
+        let dir = TempDir::new();
+        let path = dir.0.join("persist.img");
+        let cap = MIN_DISK_BYTES * 4;
+        let mut disk = DiskImage::open_volume(&path, cap).unwrap();
+        disk.write_at(cap - 512, &[0x5a; 512]).unwrap();
+        disk.sync_all().unwrap();
+        assert!(DiskImage::open_volume(&path, cap).is_err());
+        drop(disk);
+        let mut reopened = DiskImage::open_volume(&path, cap).unwrap();
+        let mut block = [0; 512];
+        reopened.read_at(cap - 512, &mut block).unwrap();
+        assert_eq!(block, [0x5a; 512]);
+        drop(reopened);
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(DiskImage::open_volume(&path, cap * 2).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        #[cfg(unix)]
+        {
+            let link = dir.0.join("linked.img");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert!(DiskImage::open_volume(&link, cap).is_err());
+        }
+        let damaged = vec![0x55; cap as usize];
+        std::fs::write(&path, &damaged).unwrap();
+        assert!(DiskImage::open_volume(&path, cap).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
 
     impl TempDir {
         fn new() -> Self {
@@ -194,6 +331,28 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn provisions_only_a_new_file_and_preserves_existing_contents() {
+        use orbita_fs::diskfs::OrbitaDiskFs;
+        let tmp = TempDir::new();
+        let path = tmp.0.join("persist.img");
+        let mut disk = DiskImage::create_orbitafs(&path, 2 * MIN_DISK_BYTES).unwrap();
+        let mut fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert!(fs.write_file(&mut disk, "/home/note", b"keep me"));
+        disk.sync_all().unwrap();
+        assert_eq!(
+            DiskImage::create_orbitafs(&path, MIN_DISK_BYTES)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let fs = OrbitaDiskFs::mount(&mut disk).unwrap();
+        assert_eq!(
+            fs.read_file(&mut disk, "/home/note").as_deref(),
+            Some(&b"keep me"[..])
+        );
     }
 
     #[test]

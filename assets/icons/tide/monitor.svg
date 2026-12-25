@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="field" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#323D50" data-night="#2C3746"/>
+      <stop offset="1.000" stop-color="#0A101F" data-night="#080D17"/>
+    </linearGradient>
+    <linearGradient id="scale" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#DFF6FF" data-night="#DBF5FF"/>
+      <stop offset="1.000" stop-color="#688EC4" data-night="#5B7FAA"/>
+    </linearGradient>
+    <linearGradient id="trace" x1=".05" y1=".15" x2=".96" y2=".38">
+      <stop offset="0.000" stop-color="#70FFFF" data-night="#69FFFF"/>
+      <stop offset="0.500" stop-color="#00EBB1" data-night="#0CEDB7"/>
+      <stop offset="1.000" stop-color="#A0FF58" data-night="#A5FA5A"/>
+    </linearGradient>
+    <linearGradient id="mist" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#3CFCBE" data-night="#4EFFDA"/>
+      <stop offset="1.000" stop-color="#157CB6" data-night="#0B5F9A"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <g fill="none" stroke="url(#scale)" stroke-width="1" opacity=".28">
+    <path d="M19 19h90v90H19ZM19 37h90M19 55h90M19 73h90M19 91h90M37 19v90M55 19v90M73 19v90M91 19v90"/>
+  </g>
+  <path d="M17 79H28Q33 79 35 71L43 38Q46 26 49 38L62 89Q65 101 68 89L78 57Q81 47 84 57L89 70Q91 75 96 75H111V109H17Z" fill="url(#mist)" opacity=".15"/>
+  <path d="M17 79H28Q33 79 35 71L43 38Q46 26 49 38L62 89Q65 101 68 89L78 57Q81 47 84 57L89 70Q91 75 96 75H111" fill="none" stroke="url(#trace)" stroke-width="6" stroke-linecap="round"/>
+</svg>

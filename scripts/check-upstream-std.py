@@ -6,6 +6,7 @@ from pathlib import Path
 def verify(log):
     markers = (
         "UEFI entry reached",
+        "upstream std: invalid RNG requests left memory unchanged",
         "upstream std: serde_json, HashMap, streaming file and UTF-8 passed",
         "upstream std: Postcard exact bytes and truncated-input rejection passed",
         "upstream std: Unicode grapheme offsets and terminal column clipping passed",
@@ -13,6 +14,7 @@ def verify(log):
         "upstream std: Bytes mixed-endian framing, shared slice and Read passed",
         "upstream std: BufReader logical seek, CRLF, split UTF-8 and EOF passed",
         "upstream std: whole-file replace, empty write and path errors passed",
+        "upstream std: write-only open preserves the tail and differs from append",
         "upstream std: existing-file append follows EOF across handles",
         "upstream std: BufWriter flush and into_inner preserve append bytes",
         "upstream std: append-or-create preserves bytes and per-handle cursor",
@@ -22,6 +24,7 @@ def verify(log):
         "upstream std: write_vectored preserved order, exact bytes and cursor",
         "upstream std: directory listing, metadata, copy and removal passed",
         "upstream std: advisory file locks passed",
+        "upstream std: child pid, cwd, environment and separate output passed",
         "upstream std: thread preemption, TLS, condvar and join passed",
         "upstream std: Mutex, Once, RwLock and Condvar passed",
         "upstream std: native x87 math bindings and extended functions passed",
@@ -30,6 +33,7 @@ def verify(log):
         "upstream std: relative canonicalize returns an absolute path",
         "upstream std: console input",
         "upstream std: TcpStream connect, write, read and shutdown passed",
+        "upstream std: TCP half-close, cloned endpoints and EOF passed",
         "upstream std: TcpListener bind, accept and loopback exchange passed",
         "upstream std: UdpSocket bind, send_to, recv_from and connect passed",
         "upstream std: socket timeouts, nonblocking and peek passed",
@@ -37,7 +41,8 @@ def verify(log):
         "upstream std: UdpSocket multicast join, send and receive passed",
         "upstream std: numeric host lookup passed",
         "upstream std: DNS name resolution passed",
-        "upstream std: DNS via lookup_host",
+        "upstream std: resolv.conf nameserver and lookup_host passed",
+        "upstream std: lookup_host AAAA, search/ndots and TCP fallback passed",
         "upstream std: PROCESS_SPAWN child exit code and parent restore passed",
         "upstream std: collections, channels, sync and formatting conformance passed",
         "upstream std: SystemTime from RTC and Instant passed",
@@ -53,9 +58,21 @@ def verify(log):
         "autorun3 std-abort exit=134 ring3",
         "upstream std: allocation, growth, release and exhaustion passed",
         "autorun3 std-exit exit=37 ring3",
+        "libraries: Clap argument validation and Chrono UTC passed",
+        "libraries: Rayon workers and Itertools windows passed",
+        "libraries: Tokio workers, timer, channel, filesystem and Serde passed",
+        "autorun3 std-libraries exit=0 ring3",
     ):
         if log.count(marker) != 1:
             raise ValueError(f"expected one occurrence of {marker!r}")
+    if "TLS entropy from " in log:
+        if ("upstream std: kernel RNG and getrandom filled guarded buffers" not in log
+                or "upstream std: secure entropy unavailable" in log):
+            raise ValueError("SDK random provider did not use the seeded kernel")
+    elif "no secure entropy, HTTPS disabled" in log:
+        if ("upstream std: secure entropy unavailable, both providers refused" not in log
+                or "upstream std: kernel RNG and getrandom filled" in log):
+            raise ValueError("SDK random provider did not report missing entropy")
     positions = [log.index(marker) for marker in markers]
     if positions != sorted(positions):
         raise ValueError("unexpected order of guest std markers")

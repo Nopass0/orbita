@@ -16,6 +16,43 @@ const KEYS: [&str; 8] = [
     "permissions",
 ];
 
+const OPTIONAL_KEYS: [&str; 6] = [
+    "setuid",
+    "setgid",
+    "caps",
+    "caps_inheritable",
+    "caps_effective",
+    "auto",
+];
+
+/// Check the original manifest before separating its optional metadata.
+fn validate_unique_keys(text: &str) -> io::Result<()> {
+    if text.len() > MAX_BYTES {
+        return Err(invalid("manifest exceeds 4096 bytes"));
+    }
+    let mut seen = [None; KEYS.len() + OPTIONAL_KEYS.len()];
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, _)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let Some(position) = KEYS.iter().chain(&OPTIONAL_KEYS).position(|&k| k == key) else {
+            continue;
+        };
+        let number = i + 1;
+        if let Some(first) = seen[position].replace(number) {
+            return Err(invalid(format!(
+                "line {number}: repeated key {key} (first declared on line {first})"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Freestanding compiler selected by a validated source manifest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Language {
@@ -29,6 +66,12 @@ pub(super) struct PortManifest {
     pub name: String,
     pub source: PathBuf,
     pub language: Language,
+    pub setuid: Option<u32>,
+    pub setgid: Option<u32>,
+    pub caps: Option<u64>,
+    pub caps_inheritable: Option<u64>,
+    pub caps_effective: bool,
+    pub auto_run: Option<bool>,
 }
 
 /// An invalid manifest is a user input error, not a failed compiler job.
@@ -145,7 +188,45 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
     File::open(path)?
         .take((MAX_BYTES + 1) as u64)
         .read_to_string(&mut text)?;
-    let (name, declared, language) = parse(&text)?;
+    validate_unique_keys(&text)?;
+    let mut required = String::new();
+    let mut setuid = None;
+    let mut setgid = None;
+    let mut caps = None;
+    let mut caps_inheritable = None;
+    let mut caps_effective = false;
+    let mut auto_run = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if let Some(value) = line.strip_prefix("setuid=") {
+            setuid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setuid"))?);
+        } else if let Some(value) = line.strip_prefix("setgid=") {
+            setgid = Some(value.trim().parse::<u32>().map_err(|_| invalid("invalid setgid"))?);
+        } else if let Some(value) = line.strip_prefix("caps=") {
+            caps = Some(u64::from_str_radix(value.trim().trim_start_matches("0x"), 16)
+                .map_err(|_| invalid("invalid caps"))?);
+        } else if let Some(value) = line.strip_prefix("caps_inheritable=") {
+            caps_inheritable = Some(u64::from_str_radix(
+                value.trim().trim_start_matches("0x"), 16,
+            ).map_err(|_| invalid("invalid caps_inheritable"))?);
+        } else if let Some(value) = line.strip_prefix("auto=") {
+            auto_run = match value.trim() {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => return Err(invalid("auto must be 0 or 1")),
+            };
+        } else if let Some(value) = line.strip_prefix("caps_effective=") {
+            caps_effective = match value.trim() {
+                "0" => false,
+                "1" => true,
+                _ => return Err(invalid("caps_effective must be 0 or 1")),
+            };
+        } else {
+            required.push_str(raw);
+            required.push('\n');
+        }
+    }
+    let (name, declared, language) = parse(&required)?;
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -161,6 +242,12 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
         name: name.into(),
         source,
         language,
+        setuid,
+        setgid,
+        caps,
+        caps_inheritable,
+        caps_effective,
+        auto_run,
     })
 }
 
@@ -168,6 +255,54 @@ pub(super) fn read(path: &Path) -> io::Result<PortManifest> {
 mod tests {
     use super::*;
     const GOOD: &str = include_str!("../../../tests/ports/c/hello.orbport");
+
+    #[test]
+    fn original_line_numbers_include_comments_and_optional_fields() {
+        for newline in ["\n", "\r\n"] {
+            let text = ["# comment", "auto=0", "", "name=demo", "auto=0"].join(newline);
+            let error = validate_unique_keys(&text).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                error.to_string(),
+                "line 5: repeated key auto (first declared on line 2)"
+            );
+            let text = ["name=demo", "auto=0", "# comment", "name=demo"].join(newline);
+            assert_eq!(
+                validate_unique_keys(&text).unwrap_err().to_string(),
+                "line 4: repeated key name (first declared on line 1)"
+            );
+            let text = ["# auto=0", "auto=0", "name=demo"].join(newline);
+            validate_unique_keys(&text).unwrap();
+        }
+    }
+
+    #[test]
+    fn validates_limit_on_complete_manifest() {
+        assert!(validate_unique_keys(&" ".repeat(MAX_BYTES)).is_ok());
+        assert!(validate_unique_keys(&" ".repeat(MAX_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn reads_optional_setid_metadata() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/ports/c/setid.orbport");
+        let manifest = read(&path).unwrap();
+        assert_eq!(manifest.setuid, Some(1234));
+        assert_eq!(manifest.setgid, Some(1234));
+        assert_eq!(manifest.caps, None);
+        assert!(!manifest.caps_effective);
+    }
+
+    #[test]
+    fn reads_optional_file_capabilities() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/ports/c/cap-exec.orbport");
+        let manifest = read(&path).unwrap();
+        assert_eq!(manifest.caps, Some(2));
+        assert_eq!(manifest.caps_inheritable, None);
+        assert!(manifest.caps_effective);
+        assert_eq!(manifest.auto_run, None);
+    }
 
     #[test]
     fn parses_trusted_fixture_and_windows_line_endings() {

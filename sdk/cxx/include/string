@@ -1,0 +1,216 @@
+#ifndef ORBITA_CXX_STRING
+#define ORBITA_CXX_STRING
+
+#include <functional>
+#include <initializer_list>
+#include <new>
+#include <stdlib.h>
+#include <string.h>
+#include <utility>
+
+namespace std {
+
+class string {
+public:
+    typedef char value_type;
+    typedef char *iterator;
+    typedef const char *const_iterator;
+    typedef decltype(sizeof(0)) size_type;
+
+    string() : data_(nullptr), size_(0), capacity_(0) { ensure(); }
+    string(const char *text) : data_(nullptr), size_(0), capacity_(0) {
+        assign(text, text ? strlen(text) : 0);
+    }
+    string(const char *text, size_type length) : data_(nullptr), size_(0), capacity_(0) {
+        assign(text, length);
+    }
+    string(const string &other) : data_(nullptr), size_(0), capacity_(0) {
+        assign(other.data_, other.size_);
+    }
+    string(string &&other) noexcept
+        : data_(other.data_), size_(other.size_), capacity_(other.capacity_) {
+        other.data_ = nullptr;
+        other.size_ = 0;
+        other.capacity_ = 0;
+    }
+    string(initializer_list<char> values) : data_(nullptr), size_(0), capacity_(0) {
+        reserve(values.size());
+        for (const char *item = values.begin(); item != values.end(); ++item)
+            data_[size_++] = *item;
+        ensure();
+    }
+    ~string() { ::operator delete(data_); }
+
+    string &operator=(const string &other) {
+        if (this != &other) assign(other.data_, other.size_);
+        return *this;
+    }
+    string &operator=(string &&other) noexcept {
+        if (this != &other) {
+            ::operator delete(data_);
+            data_ = other.data_;
+            size_ = other.size_;
+            capacity_ = other.capacity_;
+            other.data_ = nullptr;
+            other.size_ = 0;
+            other.capacity_ = 0;
+        }
+        return *this;
+    }
+    string &operator=(const char *text) {
+        assign(text, text ? strlen(text) : 0);
+        return *this;
+    }
+
+    void reserve(size_type requested) {
+        if (requested <= capacity_) return;
+        char *replacement = static_cast<char *>(::operator new(requested + 1));
+        for (size_type i = 0; i < size_; ++i) replacement[i] = data_[i];
+        replacement[size_] = '\0';
+        ::operator delete(data_);
+        data_ = replacement;
+        capacity_ = requested;
+    }
+    void ensure() {
+        if (data_ == nullptr) reserve(15);
+    }
+
+    void assign(const char *text, size_type length) {
+        if (length > capacity_) reserve(length);
+        if (length && text) memcpy(data_, text, length);
+        size_ = length;
+        ensure();
+        data_[size_] = '\0';
+    }
+    string &append(const char *text, size_type length) {
+        reserve(size_ + length);
+        ensure();
+        if (length && text) memcpy(data_ + size_, text, length);
+        size_ += length;
+        data_[size_] = '\0';
+        return *this;
+    }
+    string &append(const char *text) { return append(text, text ? strlen(text) : 0); }
+    string &append(const string &other) { return append(other.data_, other.size_); }
+    string &operator+=(const string &other) { return append(other); }
+    string &operator+=(const char *text) { return append(text); }
+    string &operator+=(char value) { push_back(value); return *this; }
+    void push_back(char value) {
+        reserve(size_ + 1);
+        data_[size_++] = value;
+        data_[size_] = '\0';
+    }
+    void pop_back() { if (size_) data_[--size_] = '\0'; }
+
+    void resize(size_type count) {
+        reserve(count);
+        ensure();
+        if (count > size_) memset(data_ + size_, 0, count - size_);
+        size_ = count;
+        data_[size_] = '\0';
+    }
+    void clear() { size_ = 0; if (data_) data_[0] = '\0'; }
+
+    char &operator[](size_type index) { return data_[index]; }
+    const char &operator[](size_type index) const { return data_[index]; }
+    char &at(size_type index) {
+        if (index >= size_) abort();
+        return data_[index];
+    }
+    const char &at(size_type index) const {
+        if (index >= size_) abort();
+        return data_[index];
+    }
+    char &front() { return data_[0]; }
+    const char &front() const { return data_[0]; }
+    char &back() { return data_[size_ - 1]; }
+    const char &back() const { return data_[size_ - 1]; }
+    char *data() noexcept { return data_; }
+    const char *data() const noexcept { return data_; }
+    const char *c_str() const noexcept { return data_ ? data_ : ""; }
+    iterator begin() noexcept { return data_; }
+    const_iterator begin() const noexcept { return data_; }
+    iterator end() noexcept { return data_ + size_; }
+    const_iterator end() const noexcept { return data_ + size_; }
+    size_type size() const noexcept { return size_; }
+    size_type length() const noexcept { return size_; }
+    size_type capacity() const noexcept { return capacity_; }
+    bool empty() const noexcept { return size_ == 0; }
+
+    size_type find(char value, size_type start = 0) const noexcept {
+        for (size_type i = start; i < size_; ++i) if (data_[i] == value) return i;
+        return size_;
+    }
+    size_type find(const char *text, size_type start = 0) const noexcept {
+        const size_type length = text ? strlen(text) : 0;
+        if (length == 0) return start <= size_ ? start : size_;
+        for (size_type i = start; i + length <= size_; ++i)
+            if (!memcmp(data_ + i, text, length)) return i;
+        return size_;
+    }
+    string substr(size_type start, size_type count = size_type(-1)) const {
+        if (start > size_) start = size_;
+        size_type available = size_ - start;
+        if (count > available) count = available;
+        return string(data_ ? data_ + start : "", count);
+    }
+
+    int compare(const string &other) const noexcept {
+        const size_type common = size_ < other.size_ ? size_ : other.size_;
+        const int order = common ? memcmp(data_, other.data_, common) : 0;
+        if (order) return order;
+        if (size_ < other.size_) return -1;
+        if (size_ > other.size_) return 1;
+        return 0;
+    }
+    void swap(string &other) noexcept {
+        string temporary = move(*this);
+        *this = move(other);
+        other = move(temporary);
+    }
+
+private:
+    char *data_;
+    size_type size_;
+    size_type capacity_;
+};
+
+inline string operator+(const string &left, const string &right) {
+    string result(left);
+    result.append(right);
+    return result;
+}
+inline string operator+(const string &left, const char *right) {
+    string result(left);
+    result.append(right);
+    return result;
+}
+inline string operator+(const char *left, const string &right) {
+    string result(left);
+    result.append(right);
+    return result;
+}
+inline bool operator==(const string &left, const string &right) { return left.compare(right) == 0; }
+inline bool operator!=(const string &left, const string &right) { return left.compare(right) != 0; }
+inline bool operator<(const string &left, const string &right) { return left.compare(right) < 0; }
+inline bool operator<=(const string &left, const string &right) { return left.compare(right) <= 0; }
+inline bool operator>(const string &left, const string &right) { return left.compare(right) > 0; }
+inline bool operator>=(const string &left, const string &right) { return left.compare(right) >= 0; }
+inline bool operator==(const string &left, const char *right) { return left.compare(string(right)) == 0; }
+inline bool operator!=(const string &left, const char *right) { return !(left == right); }
+
+template <>
+struct hash<string> {
+    size_t operator()(const string &value) const noexcept {
+        size_t result = 1469598103934665603ULL;
+        for (size_t i = 0; i < value.size(); ++i) {
+            result ^= static_cast<unsigned char>(value[i]);
+            result *= 1099511628211ULL;
+        }
+        return result;
+    }
+};
+
+} // namespace std
+
+#endif

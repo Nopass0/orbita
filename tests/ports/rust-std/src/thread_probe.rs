@@ -82,14 +82,25 @@ pub fn verify() {
     let delay = std::time::Duration::from_millis(5);
     thread::sleep(delay);
     assert!(start.elapsed() >= delay);
-    #[cfg(not(test))]
-    assert!(
-        thread::Builder::new()
-            .stack_size(2 << 20)
-            .spawn(|| ())
-            .is_err()
-    );
+    #[cfg(target_os = "orbita")]
+    {
+        // An 8 MiB stack spills past this fixture's initial 4 MiB ELF heap.
+        let worker = thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(|| 17)
+            .unwrap();
+        assert_eq!(worker.join().unwrap(), 17);
+        // A single user arena occupies one 512 GiB page-table slot.
+        let oversized = thread::Builder::new().stack_size(1 << 40).spawn(|| ());
+        assert_eq!(
+            oversized.unwrap_err().kind(),
+            std::io::ErrorKind::OutOfMemory
+        );
+    }
     println!("upstream std: thread preemption, TLS, condvar and join passed");
+    let cpus = thread::available_parallelism().expect("parallelism").get();
+    assert!(cpus >= 1);
+    println!("upstream std: available_parallelism={cpus}");
 }
 
 #[cfg(test)]

@@ -122,6 +122,52 @@ orbita_sdk::entry! {
 Глобальный аллокатор приложения (`String`/`Vec`) ходит через
 `mem_alloc`/`mem_free` таблицы.
 
+### Случайные данные для приложений
+
+[`orbita_sdk::sys::random::fill`](../crates/orbita-sdk/src/sys/random.rs)
+получает данные от того же генератора ядра, что и HTTPS. Для больших
+буферов SDK делает несколько запросов по 256 байт. Используйте буфер
+только после успешного завершения всего вызова. При ошибке одна или
+несколько первых частей уже могут быть записаны.
+
+```rust
+fn session_token() -> Result<[u8; 32], orbita_sdk::sys::random::Error> {
+    let mut token = [0; 32];
+    orbita_sdk::sys::random::fill(&mut token)?;
+    Ok(token)
+}
+```
+
+Если приложение использует `getrandom` 0.4 прямо или через зависимости,
+добавьте `getrandom = "0.4"` в его `Cargo.toml` и вызовите макрос один
+раз в основном файле программы. В проекте уже выбрана настройка
+`getrandom_backend="custom"` для цели `x86_64-unknown-orbita`.
+
+```rust
+#[cfg(target_os = "orbita")]
+orbita_sdk::register_getrandom!();
+```
+
+[`RANDOM_FILL`](../crates/orbita-abi/src/lib.rs) добавлен под номером
+185. Версия таблицы, номера предыдущих вызовов и размер блока запроса
+остались прежними. Аргументы `a1` и `a2` задают адрес и длину выходного
+буфера от 1 до 256 байт, `a3` содержит `RANDOM_FILL_V1`, `a4` равен нулю.
+Только ответ `RANDOM_FILL_V1` подтверждает запись всех байтов. На старом
+ядре новый клиент получает ошибку. Ранее собранные пакеты сохраняют
+исходный выбор источника. Для перехода на генератор ядра их нужно
+пересобрать.
+
+```mermaid
+flowchart LR
+    App[Приложение] --> SDK[SDK или getrandom]
+    SDK --> Check{Версия и буфер допустимы}
+    Check -->|Да| Kernel{Генератор ядра готов}
+    Kernel -->|Да| Copy[Запись до 256 байт и подтверждение]
+    Copy --> SDK
+    Kernel -->|Нет| Fail[Ошибка приложения]
+    Check -->|Нет| Fail
+```
+
 ## Исполнение: старый прямой путь и ring 3
 
 В headless QEMU проверяются `autorun3 hello exit=0 ring3`,
@@ -142,8 +188,10 @@ Linux/Windows программы. Ниже — ограничения прямо
 ## Хост-инструмент (`orbita-build`)
 
 - `orbita-build new <name>` — скаффолд приложения (или `dm alias appnew`);
+- `orbita-build new-ui <name>` — скаффолд приложения с нативным окном рабочего
+  стола из `sdk/ui-template` (см. [нативные окна](native-desktop-views.md));
 - `orbita-build pack <dir>` / `pack-all` — сборка+упаковка+FAT-образ
-  (`dm alias pkgbuild`);
+  (`dm alias pkgbuild`); `pack-all --ui-smoke` добавляет `orbit-note`;
 - маркер `auto = true` в `[package.metadata.orbita]` включает автозапуск.
 
 ## Форматы

@@ -66,7 +66,7 @@ char *getenv(const char *key) {
 
 /* A NULL value removes the binding. The Rust PAL serializes mutations and
  * copies of the resulting strings. The C SDK exposes the C11 getenv API. */
-int orb_env_set(const char *key, const char *value) {
+static int update_env(const char *key, const char *value, int overwrite) {
     if (!key || !*key || strchr(key, '=')) return EINVAL;
     if (!load(&environment, 1)) return ENOMEM;
     size_t len = strlen(key), i = find_key(key, len);
@@ -79,6 +79,7 @@ int orb_env_set(const char *key, const char *value) {
         }
         return 0;
     }
+    if (!overwrite && i < environment.count) return 0;
     size_t n = strlen(value);
     if (len > SIZE_MAX - n - 2) return ENOMEM;
     char *entry = malloc(len + n + 2);
@@ -96,4 +97,22 @@ int orb_env_set(const char *key, const char *value) {
     }
     environment.items[i] = entry;
     return 0;
+}
+
+int orb_env_set(const char *key, const char *value) {
+    return update_env(key, value, 1);
+}
+
+static int env_result(int error) {
+    if (!error) return 0;
+    errno = error;
+    return -1;
+}
+
+int setenv(const char *key, const char *value, int overwrite) {
+    return env_result(value ? update_env(key, value, overwrite) : EINVAL);
+}
+
+int unsetenv(const char *key) {
+    return env_result(update_env(key, NULL, 1));
 }

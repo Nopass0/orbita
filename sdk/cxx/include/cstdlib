@@ -1,0 +1,61 @@
+#ifndef ORBITA_CXX_CSTDLIB
+#define ORBITA_CXX_CSTDLIB
+
+#include <cstddef>
+#include <stdlib.h>
+
+namespace std {
+using ::size_t;
+using ::div_t;
+using ::ldiv_t;
+using ::lldiv_t;
+using ::abort;
+using ::abs;
+inline long abs(long value) { return ::labs(value); }
+inline long long abs(long long value) { return ::llabs(value); }
+inline unsigned int abs(unsigned int value) { return value; }
+inline unsigned long abs(unsigned long value) { return value; }
+inline unsigned long long abs(unsigned long long value) { return value; }
+using ::aligned_alloc;
+using ::atexit;
+using ::atof;
+using ::atoi;
+using ::atol;
+using ::atoll;
+using ::at_quick_exit;
+using ::bsearch;
+using ::calloc;
+using ::div;
+using ::exit;
+using ::free;
+using ::getenv;
+using ::labs;
+using ::ldiv;
+using ::llabs;
+using ::lldiv;
+using ::malloc;
+using ::mblen;
+using ::mbstowcs;
+using ::mbtowc;
+using ::posix_memalign;
+using ::qsort;
+using ::quick_exit;
+using ::rand;
+using ::realloc;
+using ::reallocarray;
+using ::setenv;
+using ::srand;
+using ::strtod;
+using ::strtof;
+using ::strtol;
+using ::strtold;
+using ::strtoll;
+using ::strtoul;
+using ::strtoull;
+using ::unsetenv;
+using ::wcstombs;
+using ::wctomb;
+using ::_Exit;
+} // namespace std
+
+#endif

@@ -1,0 +1,272 @@
+#ifndef ORBITA_CXX_VARIANT
+#define ORBITA_CXX_VARIANT
+
+#include <initializer_list>
+#include <new>
+#include <stdlib.h>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+typedef decltype(sizeof(0)) size_t;
+
+struct monostate {};
+inline constexpr bool operator==(monostate, monostate) noexcept { return true; }
+inline constexpr bool operator!=(monostate, monostate) noexcept { return false; }
+
+template <class... Types>
+class variant;
+
+template <class... Types>
+struct variant_size;
+template <class... Types>
+struct variant_size<variant<Types...>> {
+    static constexpr size_t value = sizeof...(Types);
+};
+template <class Type>
+struct variant_size<const Type> : variant_size<Type> {};
+template <class Type>
+struct variant_size<volatile Type> : variant_size<Type> {};
+template <class Type>
+struct variant_size<const volatile Type> : variant_size<Type> {};
+template <class Type>
+constexpr size_t variant_size_v = variant_size<Type>::value;
+
+template <size_t Index, class... Types>
+struct variant_alternative;
+template <class Type, class... Rest>
+struct variant_alternative<0, Type, Rest...> { typedef Type type; };
+template <size_t Index, class Type, class... Rest>
+struct variant_alternative<Index, Type, Rest...> {
+    typedef typename variant_alternative<Index - 1, Rest...>::type type;
+};
+template <size_t Index, class... Types>
+using variant_alternative_t = typename variant_alternative<Index, Types...>::type;
+
+template <template <class...> class Template, class Type>
+struct variant_like : false_type {};
+template <template <class...> class Template, class... Types>
+struct variant_like<Template, Template<Types...>> : true_type {};
+
+template <class Type, class... Types>
+struct variant_index;
+template <class Type>
+struct variant_index<Type> {
+    static constexpr size_t value = size_t(-1);
+};
+template <class Type, class First, class... Rest>
+struct variant_index<Type, First, Rest...> {
+    static constexpr size_t tail = variant_index<Type, Rest...>::value;
+    static constexpr size_t value = is_same<typename remove_cv<typename remove_reference<Type>::type>::type, First>::value
+        ? 0
+        : (tail == size_t(-1) ? size_t(-1) : tail + 1);
+};
+
+template <class... Types>
+struct variant_max_size;
+template <>
+struct variant_max_size<> { static constexpr size_t value = 1; };
+template <class First, class... Rest>
+struct variant_max_size<First, Rest...> {
+    static constexpr size_t value = sizeof(First) > variant_max_size<Rest...>::value
+        ? sizeof(First) : variant_max_size<Rest...>::value;
+};
+
+template <class... Types>
+struct variant_max_align;
+template <>
+struct variant_max_align<> { static constexpr size_t value = 1; };
+template <class First, class... Rest>
+struct variant_max_align<First, Rest...> {
+    static constexpr size_t value = alignof(First) > variant_max_align<Rest...>::value
+        ? alignof(First) : variant_max_align<Rest...>::value;
+};
+
+template <class... Types>
+class variant {
+public:
+    typedef size_t size_type;
+
+    variant() : index_(0) {
+        static_assert(sizeof...(Types) > 0, "variant needs at least one alternative");
+        new (storage_) variant_alternative_t<0, Types...>();
+    }
+    variant(const variant &other) : index_(other.index_) { other.copy_into(storage_); }
+    variant(variant &&other) : index_(other.index_) { other.move_into(storage_); }
+    template <class Type,
+              typename enable_if<!is_same<typename remove_cv<typename remove_reference<Type>::type>::type,
+                                          variant>::value, int>::type = 0>
+    variant(Type &&value) : index_(variant_index<Type, Types...>::value) {
+        static_assert(variant_index<Type, Types...>::value != size_t(-1),
+                      "type is not an alternative of this variant");
+        new (storage_) variant_alternative_t<variant_index<Type, Types...>::value, Types...>(
+            forward<Type>(value));
+    }
+    ~variant() { destroy_impl(); }
+
+    variant &operator=(const variant &other) {
+        if (this != &other) {
+            destroy_impl();
+            index_ = other.index_;
+            other.copy_into(storage_);
+        }
+        return *this;
+    }
+    variant &operator=(variant &&other) {
+        if (this != &other) {
+            destroy_impl();
+            index_ = other.index_;
+            other.move_into(storage_);
+        }
+        return *this;
+    }
+    template <class Type>
+    variant &operator=(Type &&value) {
+        constexpr size_t position = variant_index<Type, Types...>::value;
+        static_assert(position != size_t(-1), "type is not an alternative of this variant");
+        destroy_impl();
+        new (storage_) variant_alternative_t<position, Types...>(forward<Type>(value));
+        index_ = position;
+        return *this;
+    }
+
+    constexpr size_t index() const noexcept { return index_; }
+    constexpr bool valueless_by_exception() const noexcept { return index_ == size_t(-1); }
+
+    template <size_t Index>
+    variant_alternative_t<Index, Types...> &get() {
+        static_assert(Index < sizeof...(Types), "variant index out of range");
+        if (index_ != Index) abort();
+        return *reinterpret_cast<variant_alternative_t<Index, Types...> *>(storage_);
+    }
+    template <size_t Index>
+    const variant_alternative_t<Index, Types...> &get() const {
+        static_assert(Index < sizeof...(Types), "variant index out of range");
+        if (index_ != Index) abort();
+        return *reinterpret_cast<const variant_alternative_t<Index, Types...> *>(storage_);
+    }
+    template <size_t Index, class... Arguments>
+    variant_alternative_t<Index, Types...> &emplace(Arguments &&...arguments) {
+        destroy_impl();
+        new (storage_) variant_alternative_t<Index, Types...>(
+            forward<Arguments>(arguments)...);
+        index_ = Index;
+        return get<Index>();
+    }
+    template <class Type, class... Arguments>
+    Type &emplace(Arguments &&...arguments) {
+        constexpr size_t position = variant_index<Type, Types...>::value;
+        static_assert(position != size_t(-1), "type is not an alternative of this variant");
+        return emplace<position>(forward<Arguments>(arguments)...);
+    }
+
+private:
+    template <size_t Index = 0>
+    void copy_into(void *destination) const {
+        if (index_ == size_t(-1)) return;
+        if (index_ == Index) {
+            typedef variant_alternative_t<Index, Types...> Alternative;
+            new (destination) Alternative(*reinterpret_cast<const Alternative *>(storage_));
+        } else if constexpr (Index + 1 < sizeof...(Types)) {
+            copy_into<Index + 1>(destination);
+        }
+    }
+    template <size_t Index = 0>
+    void move_into(void *destination) const {
+        if (index_ == size_t(-1)) return;
+        if (index_ == Index) {
+            typedef variant_alternative_t<Index, Types...> Alternative;
+            new (destination) Alternative(
+                move(*reinterpret_cast<const Alternative *>(storage_)));
+        } else if constexpr (Index + 1 < sizeof...(Types)) {
+            move_into<Index + 1>(destination);
+        }
+    }
+    template <size_t Index = 0>
+    void destroy_impl() {
+        if (index_ == size_t(-1)) return;
+        if (index_ == Index) {
+            typedef variant_alternative_t<Index, Types...> Alternative;
+            reinterpret_cast<Alternative *>(storage_)->~Alternative();
+            index_ = size_t(-1);
+        } else if constexpr (Index + 1 < sizeof...(Types)) {
+            destroy_impl<Index + 1>();
+        }
+    }
+
+    alignas(variant_max_align<Types...>::value) unsigned char storage_[
+        variant_max_size<Types...>::value];
+    size_t index_;
+};
+
+template <size_t Index, class... Types>
+variant_alternative_t<Index, Types...> &get(variant<Types...> &value) {
+    return value.template get<Index>();
+}
+template <size_t Index, class... Types>
+const variant_alternative_t<Index, Types...> &get(const variant<Types...> &value) {
+    return value.template get<Index>();
+}
+template <class Type, class... Types>
+Type &get(variant<Types...> &value) {
+    constexpr size_t position = variant_index<Type, Types...>::value;
+    static_assert(position != size_t(-1), "type is not an alternative of this variant");
+    return value.template get<position>();
+}
+template <class Type, class... Types>
+const Type &get(const variant<Types...> &value) {
+    constexpr size_t position = variant_index<Type, Types...>::value;
+    static_assert(position != size_t(-1), "type is not an alternative of this variant");
+    return value.template get<position>();
+}
+template <class Type, class... Types>
+constexpr bool holds_alternative(const variant<Types...> &value) noexcept {
+    return value.index() == variant_index<Type, Types...>::value;
+}
+template <size_t Index, class... Types>
+variant_alternative_t<Index, Types...> *get_if(variant<Types...> *value) noexcept {
+    if (value == nullptr || value->index() != Index) return nullptr;
+    return &value->template get<Index>();
+}
+template <class Type, class... Types>
+Type *get_if(variant<Types...> *value) noexcept {
+    constexpr size_t position = variant_index<Type, Types...>::value;
+    if (value == nullptr || value->index() != position) return nullptr;
+    return &value->template get<position>();
+}
+template <size_t Index, class... Types>
+const variant_alternative_t<Index, Types...> *get_if(const variant<Types...> *value) noexcept {
+    if (value == nullptr || value->index() != Index) return nullptr;
+    return &value->template get<Index>();
+}
+template <class Type, class... Types>
+const Type *get_if(const variant<Types...> *value) noexcept {
+    constexpr size_t position = variant_index<Type, Types...>::value;
+    if (value == nullptr || value->index() != position) return nullptr;
+    return &value->template get<position>();
+}
+
+template <size_t Index, class Visitor, class Variant>
+decltype(auto) visit_impl(Visitor &&visitor, Variant &value) {
+    if (value.index() == Index) {
+        return forward<Visitor>(visitor)(get<Index>(value));
+    }
+    if constexpr (Index + 1 < variant_size_v<typename remove_cv<typename remove_reference<Variant>::type>::type>) {
+        return visit_impl<Index + 1>(forward<Visitor>(visitor), value);
+    } else {
+        abort();
+    }
+}
+template <class Visitor, class Variant>
+decltype(auto) visit(Visitor &&visitor, Variant &value) {
+    return visit_impl<0>(forward<Visitor>(visitor), value);
+}
+template <class Visitor, class Variant>
+decltype(auto) visit(Visitor &&visitor, const Variant &value) {
+    return visit_impl<0>(forward<Visitor>(visitor), value);
+}
+
+} // namespace std
+
+#endif

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Орбита · WebM</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; color: #eef4fc }
+  body { margin: 0; background: #101c34; display: grid; place-items: center; height: 100vh }
+  main { width: min(660px, 85vw); position: relative }
+  h1 { font-size: 30px; margin: 0 0 20px; letter-spacing: -.5px }
+  section { position: relative; border-radius: 20px; overflow: hidden; background: #172945 }
+  video { width: 100%; aspect-ratio: 16 / 9; display: block }
+  button { position: absolute; inset: 0; border: 0; color: #b6d0f9;
+    background: transparent; font: 600 21px system-ui, sans-serif }
+  footer { margin: 22px 0 4px; display: flex; justify-content: space-between;
+    font-size: 16px; color: #9ab8e1 }
+  #state { color: #74dfb4 }
+</style>
+<main>
+<h1>Проверка воспроизведения</h1>
+<section>
+  <video playsinline loop preload="auto"></video>
+  <button>Воспроизвести со звуком</button>
+</section>
+<footer><span id="state">Готово к запуску</span><span>Servo&nbsp; / &nbsp;WebM</span></footer>
+</main>
+<script>
+  const movie = document.querySelector("video")
+  const button = document.querySelector("button")
+  const state = document.querySelector("#state")
+  const steps = location.search === "?steps"
+  let checkpoint = 0
+  let firstTime = 0
+  const reported = new Set()
+  function report(event) {
+    if (!reported.has(event)) {
+      reported.add(event)
+      fetch("/playback/" + event)
+    }
+  }
+  movie.addEventListener("playing", () => {
+    state.textContent = "Воспроизведение"
+    report("playing")
+  })
+  movie.addEventListener("timeupdate", () => {
+    if (movie.currentTime >= .1 && !movie.paused && !movie.muted &&
+        movie.readyState >= 2 && movie.videoWidth === 160 && movie.videoHeight === 90) {
+      report("advancing")
+      if (steps && checkpoint === 0) {
+        checkpoint = 1
+        firstTime = movie.currentTime
+        movie.pause()
+        state.textContent = "Пауза · нажмите, чтобы продолжить"
+        button.setAttribute("aria-label", "Продолжить")
+        button.textContent = ""
+        button.hidden = false
+        report("paused")
+      } else if (steps && checkpoint === 2 && movie.currentTime > firstTime + .3) {
+        checkpoint = 3
+        movie.pause()
+        state.textContent = "Проверка завершена"
+        report("advanced")
+      }
+    }
+  })
+  movie.addEventListener("error", () => {
+    state.textContent = "Ошибка воспроизведения"
+    report("error")
+  })
+  movie.addEventListener("ended", () => report("ended"))
+  button.addEventListener("click", () => {
+    if (steps && checkpoint === 1) {
+      checkpoint = 2
+      button.hidden = true
+      movie.play().catch(() => report("error"))
+      return
+    }
+    if (checkpoint || movie.hasAttribute("src")) return
+    movie.loop = !steps
+    let count = 0
+    const handle = setInterval(() => {
+      const probe = [movie.videoWidth, movie.videoHeight, movie.readyState,
+        Math.round(movie.currentTime * 1000), Math.round(movie.duration * 1000),
+        Number(movie.paused), Number(movie.seeking)]
+      fetch("/clock/" + probe.join("-"))
+      if (++count === 16) clearInterval(handle)
+    }, 350)
+    button.hidden = true
+    state.textContent = "Загрузка…"
+    movie.muted = false
+    movie.src = "orbit.webm"
+    movie.load()
+    movie.play().catch(() => report("error"))
+  })
+</script>
+</html>

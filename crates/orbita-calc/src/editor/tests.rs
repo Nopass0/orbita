@@ -52,3 +52,22 @@ fn arithmetic_error_keeps_input_and_clear_resets_both() {
     assert_eq!(editor.expression(), "");
     assert_eq!(editor.result(), None);
 }
+
+#[test]
+fn scientific_mode_preserves_input_but_invalidates_answers_across_units() {
+    use crate::Mode;
+    let mut editor = Editor::new();
+    assert_eq!(editor.append("sin(30)"), Err(EditError::UnsupportedInput));
+    editor.set_mode(Mode::Degrees);
+    editor.append("sin(30)").unwrap();
+    let answer = editor.submit_value().unwrap();
+    assert_eq!(editor.append("∫"), Err(EditError::UnsupportedInput));
+    assert_eq!(editor.value(), Some(Ok(answer)));
+    editor.set_mode(Mode::Radians);
+    assert_eq!(editor.expression(), "sin(30)");
+    assert_eq!(editor.value(), None);
+    assert_ne!(editor.submit_value().unwrap(), answer);
+    editor.clear();
+    assert_eq!(editor.mode(), Mode::Radians);
+    assert_eq!(editor.value(), None);
+}
