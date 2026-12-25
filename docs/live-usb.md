@@ -287,3 +287,49 @@ SATA, NVMe и virtio-blk. Сценарий сравнивает их SHA-256 д�
 файлов предыдущего банка. Это имитация извлечения виртуального
 накопителя во время записи. Поведение конкретной флешки при пропадании
 питания зависит также от её контроллера и буферов.
+
+### Отдельный экспериментальный RAM-only профиль
+
+Для разработки предусмотрен отдельный флаг `live-usb-ram-only`:
+в отличие от обычного Live он не читает маркер загрузочного USB и не
+открывает сохраняемый профиль, даже если `ORBITA.DAT` присутствует.
+Сборка требует специального EFI-маркера, а упаковщик `--ram-only`
+создаёт отдельный GPT/FAT32-образ без файла профиля.
+
+```sh
+cargo run --locked --release -p orbita-build -- pack-all
+ORBITA_LIVE_PACKAGES="$PWD/target/orbita-pkg.img" cargo kernel --locked --features live-usb-ram-only --target-dir target/live-ram-only
+python scripts/make-live-usb.py --ram-only --efi target/live-ram-only/x86_64-orbita-uefi/release/orbita-kernel.efi --output target/orbita-live-ram-only.img
+```
+
+Обычный `build-live.py` продолжает создавать сохраняемый профиль.
+Проверки упаковщика подтверждают отсутствие `ORBITA.DAT` и отказ при
+несовпадении EFI-маркера. Отдельный сквозной тест реального образа:
+
+```sh
+python scripts/qemu-live-ram-only.py target/orbita-live-ram-only.img \
+  /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd \
+  target/ram-only-qemu
+```
+
+Тест требует QEMU/OVMF и Tesseract; создаёт только временные файлы:
+копию USB-образа с разрешённой записью и три независимых виртуальных
+диска SATA, NVMe, virtio-blk. Два холодных запуска: обычный калькулятор
+и подписанный файловый сценарий, создание файла `proof.txt` и запуск
+скомпилированной в госте программы. После перезапуска тот же файл и
+программа отсутствуют; повторная компиляция снова работает. В терминале
+`usb status` показывает RAM-only, а `usb sync` сообщает, что профиль
+недоступен. Снимки реального окна, OCR, serial и QMP-счётчики сохраняются
+раздельно. Сверяются полные SHA-256 всех четырёх носителей до/после
+каждого запуска, нулевые USB-записи и отсутствие новых обращений к
+внутренним дискам после входа в UEFI-приложение. Это тест виртуальных
+устройств, не физической флешки, Secure Boot или Legacy BIOS.
+
+| Файл в текущей сессии | Файл отсутствует после холодного запуска |
+| --- | --- |
+| [![Файл успешно прочитан](media/orbita-dec25-ram-only-file-present.webp)](media/orbita-dec25-ram-only-file-present.webp) | [![Получена ошибка NotFound](media/orbita-dec25-ram-only-file-absent.webp)](media/orbita-dec25-ram-only-file-absent.webp) |
+
+Эти два кадра сняты через QMP при проверке специального образа
+25 декабря 2026 года (1920×1080, Software/GOP); WebP сохраняет RGB
+исходных снимков без потерь. Оба запуска прошли в QEMU/TCG, на одном
+доступном для записи USB-образе, с неизменными полными SHA-256 носителей.

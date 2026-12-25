@@ -23,6 +23,7 @@ desktop-settings-smoke = []
 desktop-images-smoke = []
 native-lifecycle-trace = []
 live-usb = ["dep:r-efi"]
+live-usb-ram-only = ["live-usb"]
 # Exercise narrow DMA on wide QEMU xHCI hardware.
 xhci-dma32 = ["live-usb"]
 wallpaper-timing = []

@@ -370,6 +370,9 @@ fn kernel_main(
     let mut device_probes = drivers::pci_probes(&pci_inventory);
     device_probes.push(orbita_drivers::DeviceProbe::legacy("ps2-keyboard"));
     if LIVE_USB {
+        #[cfg(feature = "live-usb-ram-only")]
+        println!("Orbita OS: live USB (internal storage disabled; USB profile disabled; RAM-only session)");
+        #[cfg(not(feature = "live-usb-ram-only"))]
         println!("Orbita OS: live USB (internal storage disabled; verified USB profile only)");
     }
     #[cfg(all(feature="usb-debug",not(feature="live-usb")))]
