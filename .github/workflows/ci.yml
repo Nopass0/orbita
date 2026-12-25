@@ -590,6 +590,7 @@ jobs:
                 bash scripts/qemu-live-usb.sh live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/proof
                 python3 -B scripts/qemu-live-compiler.py live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/portable --persistent
                 timeout 300 python3 -B scripts/qemu-usb-hid.py live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/hid --same-poll
+                timeout 300 python3 -B scripts/qemu-usb-hid.py live-output/Orbita-Live-x86_64.img "$code" "$vars" live-output/hid-hub --hub --same-poll
                 exit
               fi
             done
@@ -621,3 +622,4 @@ jobs:
             live-output/portable/restart/compiler.ppm
             live-output/hid/serial.log
             live-output/hid/*.ppm
+            live-output/hid-hub/serial.log
