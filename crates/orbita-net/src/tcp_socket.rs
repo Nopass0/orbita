@@ -8,7 +8,7 @@
 
 use crate::ipv4::Ipv4Address;
 use crate::tcp_state::TcpControlBlock;
-use orbita_std::Vec;
+use alloc::vec::Vec;
 
 /// One TCP connection (or listening slot) owned by the stack.
 #[derive(Debug, Clone)]
@@ -68,6 +68,21 @@ impl Urgent {
 }
 
 impl TcpEndpoint {
+    // Reserve BEFORE advancing RCV.NXT. Grow only on payload, never for a
+    // pure ACK, and cap geometric growth at the current receive limit.
+    // A read shutdown still accepts and ACKs bytes without retaining them.
+    pub(crate) fn prepare_receive(&mut self, len: usize) -> bool {
+        if len > self.window() as usize { return false; }
+        if len == 0 || self.read_shutdown { return true; }
+        let held = self.rx.len();
+        let needed = held + len;
+        if self.rx.capacity() >= needed { return true; }
+        let target = self.rx.capacity().saturating_mul(2).max(needed)
+            .min(self.flow.receive_limit as usize);
+        self.rx.try_reserve_exact(target - held).is_ok()
+            || (target > needed && self.rx.try_reserve_exact(len).is_ok())
+    }
+
     pub(crate) fn window(&self) -> u16 {
         if self.read_shutdown { return u16::MAX; }
         (self.flow.receive_limit as usize).saturating_sub(self.rx.len()) as u16

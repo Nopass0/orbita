@@ -1,4 +1,5 @@
 #include "orbita.h"
+#include "job.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -45,6 +46,19 @@ static uint64_t orb_call(uint64_t op, uint64_t first, uint64_t second,
                      : "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc");
     return result;
 }
+
+/* Zero and small values are errors, including responses from older kernels. */
+uintptr_t orb_heap_request_pages(size_t bytes) {
+    uintptr_t result = orb_call(181, bytes, 0, 0, 0);
+    const uintptr_t base = UINT64_C(64) << 39;
+    return result >= base && result < base + (UINT64_C(1) << 39)
+           && !(result & 4095) ? result : 0;
+}
+
+/* A binary may supply its own allocator page budget. The default alias
+ * calls the validated gate directly, with no per-allocation branch. */
+uintptr_t orb_heap_grow(size_t bytes)
+    __attribute__((weak, alias("orb_heap_request_pages")));
 
 uint64_t orb_start_section(unsigned section, char *out, size_t size) {
     return orb_call(47, section, (uintptr_t)out, size, 0);
@@ -146,6 +160,10 @@ int64_t orb_fd_open_rw(const char *path, size_t path_len) {
 /* Duplicate a read/write token. The new token shares the open file
  * description, so both move the same cursor. `minimum` is a floor, matching
  * F_DUPFD's "lowest free descriptor at or above arg" request. */
+int64_t orb_fd_flags(uint64_t fd, int set, int flags) {
+    return (int64_t)orb_call(154, fd, set, flags & 0x80800, 0);
+}
+
 int64_t orb_fd_dup(uint64_t token, uint64_t minimum) {
     if (token == 0 || minimum > (uint64_t)INT64_MAX) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(90, token, minimum, 0, 0);
@@ -199,6 +217,9 @@ static void orb_run_cpp_initializers(void) {
 
 int orb_main(const void *unused_legacy_table) {
     (void)unused_legacy_table;
+#ifdef ORBITA_C_START_ATEXIT
+    orb_signal_start();
+#endif
     orb_run_cpp_initializers();
     int code = orb_app_main();
 #ifdef ORBITA_C_START_ATEXIT
@@ -302,6 +323,17 @@ int64_t orb_std_stat(const void *path, size_t len, struct orb_stat *out) {
     return -ORB_FS_UNSUPPORTED;
 }
 
+/* Path metadata without following a final symbolic link. */
+int64_t orb_std_lstat(const void *path, size_t len, struct orb_stat *out) {
+    if (path == NULL || len == 0 || out == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(169, (uintptr_t)path, len,
+                                             (uintptr_t)out, sizeof *out);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
+    /* An older kernel reports a positive Unsupported status for nr 169. */
+    return -ORB_FS_UNSUPPORTED;
+}
+
 /* Replaces the permission bits of a path. */
 int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
     if (path == NULL || len == 0 || mode > 07777) return -ORB_FS_INVALID_ARGUMENT;
@@ -312,6 +344,15 @@ int64_t orb_std_chmod(const void *path, size_t len, uint32_t mode) {
 int64_t orb_std_chown(const void *path, size_t len, uint32_t owner, uint32_t group) {
     if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
     const int64_t result = (int64_t)orb_call(91, (uintptr_t)path, len, owner, group);
+    if (result == 0) return 0;
+    if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
+    return -ORB_FS_UNSUPPORTED;
+}
+
+/* Stores owner/group ids on the path itself without following a final symlink. */
+int64_t orb_std_lchown(const void *path, size_t len, uint32_t owner, uint32_t group) {
+    if (path == NULL || len == 0) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t result = (int64_t)orb_call(168, (uintptr_t)path, len, owner, group);
     if (result == 0) return 0;
     if (result < 0 && result >= -ORB_FS_PERMISSION_DENIED) return result;
     return -ORB_FS_UNSUPPORTED;
@@ -826,6 +867,14 @@ int64_t orb_fd_create(const char *path, size_t len) {
     return -ORB_FS_IO_ERROR;
 }
 
+int64_t orb_fd_create_new(const char *path, size_t len) {
+    if (!orb_fd_write_available()) return -ORB_FS_UNSUPPORTED;
+    if (path == NULL || len == 0 || len > 4096) return -ORB_FS_INVALID_ARGUMENT;
+    const int64_t token = (int64_t)orb_call(ORB_FD_CREATE, (uintptr_t)path, len, 1, 0);
+    if (token > 0 || (token < 0 && token >= -ORB_FS_ALREADY_EXISTS)) return token;
+    return -ORB_FS_IO_ERROR;
+}
+
 /* Append an existing file only; never create or truncate by implication. */
 int64_t orb_std_fd_append(const void *path, size_t len) {
     if (orb_call(ORB_FD_APPEND_CAPS, 0, 0, 0, 0) != ORB_FD_APPEND_V1) return -ORB_FS_UNSUPPORTED;
@@ -942,6 +991,35 @@ int64_t orb_cap_set_proc_sets(const struct orb_cap_sets *sets) {
     return (int64_t)orb_call(132, (uintptr_t)sets, sizeof *sets, 0, 0);
 }
 
+int64_t orb_cap_get_bounding(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(159, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_drop_bounding(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(160, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_get_ambient(uint64_t *bits) {
+    if (bits == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(161, (uintptr_t)bits, 8, 0, 0);
+}
+
+int64_t orb_cap_ambient_raise(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(162, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_ambient_lower(int capability) {
+    if (capability < 0) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(163, (uint64_t)capability, 0, 0, 0);
+}
+
+int64_t orb_cap_ambient_clear(void) {
+    return (int64_t)orb_call(164, 0, 0, 0, 0);
+}
+
 int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
                              size_t capacity) {
     if (name == NULL || length == 0 || (out == NULL && capacity != 0))
@@ -953,6 +1031,12 @@ int64_t orb_dns_resolve_host(const char *name, size_t length, void *out,
 int64_t orb_dns_resolve_ptr(uint32_t address, void *out, size_t capacity) {
     if (out == NULL || capacity == 0) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(134, address, 0, (uintptr_t)out, capacity);
+}
+
+int64_t orb_dns_resolve_ptr6(const void *address, void *out, size_t capacity) {
+    if (address == NULL || out == NULL || capacity == 0)
+        return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(158, (uintptr_t)address, 16, (uintptr_t)out, capacity);
 }
 
 int64_t orb_pipe_create(void) {
@@ -981,13 +1065,36 @@ int64_t orb_process_clone_selftest(void) {
     return (int64_t)orb_call(141, 0, 0, 0, 0);
 }
 
+int64_t orb_process_control(unsigned op, int32_t a, uint32_t b, uint32_t c, uint32_t flags) {
+    return (int64_t)orb_call(op, (uint64_t)(int64_t)a, b, c, flags);
+}
+
 int64_t orb_process_fork(void) {
     return (int64_t)orb_call(142, 0, 0, 0, 0);
 }
 
-int64_t orb_process_wait(int32_t pid, int nohang, uint32_t *status) {
+int64_t orb_process_exec(const void *path, size_t path_len,
+                         const void *packet, size_t packet_len) {
+    if (path == NULL || packet == NULL) return -ORB_FS_INVALID_ARGUMENT;
+    return (int64_t)orb_call(143, (uintptr_t)path, path_len,
+                             (uintptr_t)packet, packet_len);
+}
+
+int64_t orb_process_signal_entry(uintptr_t entry, uintptr_t stack_top) {
+    return (int64_t)orb_call(165, (uint64_t)entry, (uint64_t)stack_top, 0, 0);
+}
+
+int64_t orb_process_signal_return(void) {
+    return (int64_t)orb_call(166, 0, 0, 0, 0);
+}
+
+int64_t orb_process_alarm(uint64_t deadline_ms) {
+    return (int64_t)orb_call(167, deadline_ms, 0, 0, 0);
+}
+
+int64_t orb_process_wait(int32_t pid, int options, uint32_t *status) {
     if (status == NULL) return -ORB_FS_INVALID_ARGUMENT;
-    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, nohang != 0,
+    return (int64_t)orb_call(140, (uintptr_t)(intptr_t)pid, (uint32_t)options,
                              (uintptr_t)status, 0);
 }
 
@@ -1030,4 +1137,9 @@ int64_t orb_socket6_join_multicast(uint64_t id, const void *group) {
 int64_t orb_socket6_leave_multicast(uint64_t id, const void *group) {
     if (group == NULL) return -ORB_FS_INVALID_ARGUMENT;
     return (int64_t)orb_call(128, id, (uintptr_t)group, 0, 0);
+}
+
+/* Preserve the entire versioned reply, including unexpected legacy codes. */
+uint64_t orb_c_random_request(void *output, size_t length, uint64_t version) {
+    return orb_call(185, (uintptr_t)output, length, version, 0);
 }

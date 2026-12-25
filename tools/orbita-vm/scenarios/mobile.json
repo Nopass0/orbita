@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "steps": [
+    {"at_ms": 0, "guest": "a", "event": "battery", "args": ["32+"]},
+    {"at_ms": 200, "guest": "b", "event": "signal", "args": [9]},
+    {"at_ms": 400, "guest": "b", "event": "sim", "args": ["4g"]},
+    {"at_ms": 650, "guest": "a", "event": "light", "args": [64]},
+    {"at_ms": 900, "guest": "a", "event": "pose", "args": ["left"]},
+    {"at_ms": 1600, "guest": "b", "event": "ring", "args": ["+10000000001"]},
+    {"at_ms": 3800, "guest": "a", "event": "pose", "args": ["portrait"]},
+    {"at_ms": 5700, "guest": "b", "event": "hangup", "args": []}
+  ]
+}

@@ -22,6 +22,9 @@ mod layout;
 mod object;
 mod mount;
 mod memory;
+pub use memory::profile::Profile;
+pub mod mirror;
+pub mod portable;
 mod process_files;
 mod superblock;
 mod runtime;
@@ -49,7 +52,7 @@ pub use layout::{
 };
 pub use mount::{FsMountDescriptor, MountedVolumeState};
 pub use memory::{AccessRequest, FileCapabilitySets, MemoryVolume, CAP_DAC_OVERRIDE, CAP_FOWNER};
-pub use process_files::{ProcessFiles, READ_DESCRIPTOR_LIMIT, ReadDescriptorError};
+pub use process_files::{PreparedWrite, ProcessFiles, READ_DESCRIPTOR_LIMIT, ReadDescriptorError, WorkerFiles};
 pub use object::{FsObject, FsObjectHandle, ObjectAttributes, ObjectKind};
 pub use superblock::{FsChecksumPolicy, FsCompressionPolicy, Superblock, SuperblockFlags};
 pub use layout::VolumeId;

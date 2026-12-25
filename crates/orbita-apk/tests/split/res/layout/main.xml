@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:padding="12dp">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Bill amount" android:textSize="22sp" />
+    <EditText android:id="@+id/amount" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:inputType="text"
+        android:singleLine="true" android:maxLength="9" android:hint="0.00" />
+    <CheckBox android:id="@+id/tip" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="Add a 10% tip" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+        <Button android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:onClick="less" android:text="−" />
+        <TextView android:id="@+id/count" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:textSize="16sp" android:gravity="center" />
+        <Button android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:onClick="more" android:text="+" />
+    </LinearLayout>
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="split" android:text="Split the bill" />
+    <TextView android:id="@+id/total" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="24sp" android:gravity="center" />
+    <TextView android:id="@+id/parts" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="16sp" android:gravity="center" />
+</LinearLayout>

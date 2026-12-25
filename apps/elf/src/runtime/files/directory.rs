@@ -1,0 +1,140 @@
+//! Linux dirent64 records. Walk only the requested subtree and retain
+//! the enumeration across short reads, including dup/fork aliases. A rewind
+//! starts a new snapshot so the caller can see directory changes.
+use super::{MAX_IO, Machine, Result, store};
+use std::{cell::RefCell, rc::Rc};
+
+struct Item {
+    name: String,
+    kind: u8,
+    inode: u64,
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Cursor(Rc<RefCell<Vec<Item>>>);
+
+impl Machine<'_> {
+    fn entries(&mut self, dir: &str) -> Vec<Item> {
+        let prefix = if dir == "/" {
+            "/".into()
+        } else {
+            format!("{dir}/")
+        };
+        let mut items = vec![
+            Item {
+                name: ".".into(),
+                kind: 4,
+                inode: self.locks.inode(dir),
+            },
+            Item {
+                name: "..".into(),
+                kind: 4,
+                inode: self.locks.inode(store::parent(dir)),
+            },
+        ];
+        let subtree = |p: &&String| p.starts_with(&prefix);
+        for (key, kind) in self
+            .fs
+            .dirs
+            .range(prefix.clone()..)
+            .take_while(subtree)
+            .map(|p| (p, 4))
+            .chain(
+                self.fs
+                    .files
+                    .range(prefix.clone()..)
+                    .map(|(p, _)| p)
+                    .take_while(subtree)
+                    .map(|p| (p, 8)),
+            )
+            .chain(
+                self.fs
+                    .links
+                    .range(prefix.clone()..)
+                    .map(|(p, _)| p)
+                    .take_while(subtree)
+                    .map(|p| (p, 10)),
+            )
+            .chain(self.domain.paths().map(|p| (p, 12)))
+        {
+            if let Some(name) = key.strip_prefix(&prefix)
+                && !name.is_empty()
+                && !name.contains('/')
+            {
+                items.push(Item {
+                    name: name.into(),
+                    kind,
+                    inode: self.locks.inode(key),
+                });
+            }
+        }
+        items
+    }
+
+    pub(super) fn dirents(&mut self, n: i32, at: u64, len: u64) -> Result<u64> {
+        let desc = self.fd(n)?;
+        let cursor = desc.directory.as_ref().ok_or(20)?.clone();
+        let mut pos = desc.offset.get();
+        let mut items = cursor.0.borrow_mut();
+        if pos == 0 || items.is_empty() {
+            let path = desc.current_path().into_owned();
+            *items = self.entries(&path);
+        }
+        let capacity = len.min(MAX_IO as u64) as usize;
+        let mut buf = Vec::new();
+        for item in items.iter().skip(pos) {
+            let size = (item.name.len() + 27) & !7;
+            if buf.len() + size > capacity {
+                if buf.is_empty() {
+                    return Err(22);
+                }
+                break;
+            }
+            let idx = buf.len();
+            buf.resize(idx + size, 0);
+            pos += 1;
+            let rec = &mut buf[idx..];
+            rec[0..8].copy_from_slice(&item.inode.to_le_bytes());
+            rec[8..16].copy_from_slice(&(pos as u64).to_le_bytes());
+            rec[16..18].copy_from_slice(&(size as u16).to_le_bytes());
+            rec[18] = item.kind;
+            rec[19..19 + item.name.len()].copy_from_slice(item.name.as_bytes());
+        }
+        self.vm.write(at, &buf)?;
+        self.fd(n)?.offset.set(pos);
+        Ok(buf.len() as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+
+    #[test]
+    fn short_reads_keep_their_offset_and_rewind_observes_new_files() {
+        let mut store = Store::new();
+        store.insert("/home/only", vec![42]);
+        for i in 0..500 {
+            store.insert(&format!("/other/data-{i}"), Vec::new());
+        }
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/home\0only\0").unwrap();
+        let dir = m.files(2, [p, 65536, 0, 0, 0, 0]).unwrap();
+        let alias = m.files(32, [dir, 0, 0, 0, 0, 0]).unwrap();
+        let addr = p + 64;
+        assert_eq!(m.files(217, [dir, addr, 15, 0, 0, 0]), Err(22));
+        assert_eq!(m.files(217, [dir, addr, 48, 0, 0, 0]), Ok(48));
+        m.fs.insert("/home/aaa", vec![1]);
+        assert_eq!(m.files(217, [alias, p + 4092, 24, 0, 0, 0]), Err(14));
+        assert_eq!(m.files(217, [alias, addr, 24, 0, 0, 0]), Ok(24));
+        assert_eq!(m.vm.read(addr + 19, 5).unwrap(), b"only\0");
+        assert_eq!(m.files(4, [p + 6, p + 256, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.word(addr).unwrap(), m.vm.word(p + 264).unwrap());
+        assert_eq!(m.files(217, [dir, addr, 24, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(8, [alias, 0, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(217, [dir, addr, 512, 0, 0, 0]), Ok(96));
+        assert_eq!(m.vm.read(addr + 48 + 19, 4).unwrap(), b"aaa\0");
+    }
+}

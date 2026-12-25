@@ -1,6 +1,6 @@
 //! Ethernet layer: MAC addresses and frame parse/build.
 
-use orbita_std::{String, format};
+use alloc::{format, string::String};
 
 /// A 48-bit MAC address.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]

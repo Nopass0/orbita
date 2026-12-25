@@ -1,6 +1,6 @@
-//! Bounded expression entry shared by future keyboard, button, and paste adapters.
+//! Bounded expression entry shared by keyboard, button, and paste adapters.
 
-use crate::{CalcError, Decimal, evaluate, evaluate_decimal};
+use crate::{CalcError, Decimal, Mode, Number, evaluate, evaluate_decimal};
 
 /// Maximum number of ASCII bytes in a calculator expression.
 pub const EXPRESSION_CAPACITY: usize = 128;
@@ -8,7 +8,7 @@ pub const EXPRESSION_CAPACITY: usize = 128;
 /// Why an edit was rejected before it reached the arithmetic engine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EditError {
-    /// The edit contains a byte that cannot appear in a standard-mode expression.
+    /// The edit contains a byte that cannot appear in an expression in the selected mode.
     UnsupportedInput,
     /// The edit would exceed [`EXPRESSION_CAPACITY`].
     Full,
@@ -20,7 +20,8 @@ pub struct Editor {
     bytes: [u8; EXPRESSION_CAPACITY],
     len: usize,
     result: Option<Result<i64, CalcError>>,
-    decimal: Option<Result<Decimal, CalcError>>,
+    mode: Mode,
+    value: Option<Result<Number, CalcError>>,
 }
 
 impl Editor {
@@ -30,7 +31,8 @@ impl Editor {
             bytes: [0; EXPRESSION_CAPACITY],
             len: 0,
             result: None,
-            decimal: None,
+            mode: Mode::Decimal,
+            value: None,
         }
     }
 
@@ -45,12 +47,40 @@ impl Editor {
         self.result
     }
 
+    /// Arithmetic and angle settings of the current expression.
+    pub const fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Change arithmetic or angle units. Keep all input, but hide an answer
+    /// computed in different units until the user resubmits the expression.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.result = None;
+            self.value = None;
+        }
+    }
+
+    /// Return the last decimal or scientific answer until the next edit.
+    pub const fn value(&self) -> Option<Result<Number, CalcError>> {
+        self.value
+    }
+
+    /// Evaluate and cache the input in the selected mode, keeping it on error.
+    pub fn submit_value(&mut self) -> Result<Number, CalcError> {
+        let value = self.mode.evaluate(self.expression());
+        self.value = Some(value);
+        self.result = None;
+        value
+    }
+
     /// Appends the borrowed `input` as one atomic edit. An empty input is a no-op.
     ///
     /// # Errors
     ///
     /// Returns [`EditError::Full`] for an over-capacity string or
-    /// [`EditError::UnsupportedInput`] for bytes outside the standard-mode alphabet.
+    /// [`EditError::UnsupportedInput`] for bytes outside the current mode’s alphabet.
     /// Neither error changes the expression or the previous result.
     ///
     /// # Examples
@@ -69,14 +99,30 @@ impl Editor {
         if input.len() > EXPRESSION_CAPACITY - self.len {
             return Err(EditError::Full);
         }
-        if !input.bytes().all(is_expression_byte) {
+        let mut rest = input.as_bytes();
+        while !rest.is_empty() && self.mode == Mode::Decimal {
+            if let Some(tail) = rest.strip_prefix(b"sqrt(")
+                .or_else(|| rest.strip_prefix(b"sqr("))
+                .or_else(|| rest.strip_prefix(b"inv("))
+            {
+                rest = tail;
+            } else if is_expression_byte(rest[0]) {
+                rest = &rest[1..];
+            } else {
+                return Err(EditError::UnsupportedInput);
+            }
+        }
+        if !rest.iter().copied().all(|b| {
+            is_expression_byte(b)
+                || self.mode != Mode::Decimal && (b.is_ascii_alphabetic() || matches!(b, b'^' | b'!'))
+        }) {
             return Err(EditError::UnsupportedInput);
         }
         let end = self.len + input.len();
         self.bytes[self.len..end].copy_from_slice(input.as_bytes());
         self.len = end;
         self.result = None;
-        self.decimal = None;
+        self.value = None;
         Ok(())
     }
 
@@ -88,7 +134,7 @@ impl Editor {
         }
         self.len -= 1;
         self.result = None;
-        self.decimal = None;
+        self.value = None;
         true
     }
 
@@ -96,7 +142,7 @@ impl Editor {
     pub fn clear(&mut self) {
         self.len = 0;
         self.result = None;
-        self.decimal = None;
+        self.value = None;
     }
 
     /// Evaluates the current expression and keeps the result for rendering.
@@ -107,22 +153,27 @@ impl Editor {
     pub fn submit(&mut self) -> Result<i64, CalcError> {
         let result = evaluate(self.expression());
         self.result = Some(result);
-        self.decimal = None;
+        self.value = None;
         result
     }
 
     /// Returns the last decimal submission, or None when edited or unsubmitted.
     pub const fn decimal_result(&self) -> Option<Result<Decimal, CalcError>> {
-        self.decimal
+        match self.value {
+            Some(Ok(Number::Decimal(number))) => Some(Ok(number)),
+            Some(Err(error)) if matches!(self.mode, Mode::Decimal) => Some(Err(error)),
+            _ => None,
+        }
     }
 
-    /// Evaluates the current mixed-separator expression and stores its decimal result.
+    /// Selects decimal mode and evaluates the current mixed-separator expression.
     ///
     /// # Errors
     /// Returns the engine error without discarding the entered expression.
     pub fn submit_decimal(&mut self) -> Result<Decimal, CalcError> {
         let result = evaluate_decimal(self.expression());
-        self.decimal = Some(result);
+        self.mode = Mode::Decimal;
+        self.value = Some(result.map(Number::Decimal));
         self.result = None;
         result
     }

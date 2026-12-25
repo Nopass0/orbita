@@ -1,0 +1,21 @@
+:root {
+  --surface-dark: #101114;
+  --surface-light: #F2F3F7;
+  --card-dark: #1D1E23;
+  --card-light: #FFFFFF;
+  --signal-dark: #3BDAA1;
+  --signal-light: #008561;
+  --inset: 16px;
+  --gap: 13px;
+  --radius: 24px;
+  --tabs-height: 43px;
+  --tabs-width: 310px;
+  --chart-height: 176px;
+  --row-height: 50px;
+  --level-size: 124px;
+  --level-motion: on;
+  --plot: curve;
+  --wide-layout: split;
+  --wide-min: 840px;
+  --wide-column: 36%;
+}

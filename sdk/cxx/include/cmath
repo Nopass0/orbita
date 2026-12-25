@@ -84,8 +84,6 @@ inline bool isunordered(A l, B r) { return __builtin_isunordered((long double)l,
 namespace std {
 
 using ::abs;
-inline long abs(long value) { return ::labs(value); }
-inline long long abs(long long value) { return ::llabs(value); }
 inline float abs(float value) { return ::fabsf(value); }
 inline double abs(double value) { return ::fabs(value); }
 inline long double abs(long double value) { return ::fabsl(value); }
@@ -174,22 +172,22 @@ inline long double lgamma(long double value) { return ::lgammal(value); }
 
 using ::acosh;
 inline float acosh(float value) { return ::acoshf(value); }
-inline long double acosh(long double value) { return (long double)::acosh((double)value); }
+inline long double acosh(long double value) { return ::acoshl(value); }
 using ::asinh;
 inline float asinh(float value) { return ::asinhf(value); }
-inline long double asinh(long double value) { return (long double)::asinh((double)value); }
+inline long double asinh(long double value) { return ::asinhl(value); }
 using ::atanh;
 inline float atanh(float value) { return ::atanhf(value); }
-inline long double atanh(long double value) { return (long double)::atanh((double)value); }
+inline long double atanh(long double value) { return ::atanhl(value); }
 using ::expm1;
 inline float expm1(float value) { return ::expm1f(value); }
-inline long double expm1(long double value) { return (long double)::expm1((double)value); }
+inline long double expm1(long double value) { return ::expm1l(value); }
 using ::log1p;
 inline float log1p(float value) { return ::log1pf(value); }
-inline long double log1p(long double value) { return (long double)::log1p((double)value); }
+inline long double log1p(long double value) { return ::log1pl(value); }
 using ::cbrt;
 inline float cbrt(float value) { return ::cbrtf(value); }
-inline long double cbrt(long double value) { return (long double)::cbrt((double)value); }
+inline long double cbrt(long double value) { return ::cbrtl(value); }
 
 using ::copysign;
 inline float copysign(float l, float r) { return ::copysignf(l, r); }
@@ -215,13 +213,13 @@ inline long double atan2(long double l, long double r) { return ::atan2l(l, r); 
 
 using ::fmin;
 inline float fmin(float l, float r) { return ::fminf(l, r); }
-inline long double fmin(long double l, long double r) { return (long double)::fmin((double)l, (double)r); }
+inline long double fmin(long double l, long double r) { return ::fminl(l, r); }
 using ::fmax;
 inline float fmax(float l, float r) { return ::fmaxf(l, r); }
-inline long double fmax(long double l, long double r) { return (long double)::fmax((double)l, (double)r); }
+inline long double fmax(long double l, long double r) { return ::fmaxl(l, r); }
 using ::hypot;
 inline float hypot(float l, float r) { return ::hypotf(l, r); }
-inline long double hypot(long double l, long double r) { return (long double)::hypot((double)l, (double)r); }
+inline long double hypot(long double l, long double r) { return ::hypotl(l, r); }
 
 using ::fma;
 inline float fma(float a, float b, float c) { return ::fmaf(a, b, c); }

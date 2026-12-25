@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Northline • Ferries</title>
+  <link rel="stylesheet" href="/boarding.css">
+</head>
+<body>
+  <header class="masthead">
+    <div class="container">NORTHLINE &nbsp;/&nbsp; FERRIES</div>
+  </header>
+  <main class="container">
+    <section>
+      <h1>From the old pier</h1>
+      <p class="text-secondary">Today, 6 June · All times local</p>
+    </section>
+    <div class="row g-3">
+      <article id="first" class="col-12 col-md-6">
+        <div class="card">
+          <div class="card-body">
+            <span class="line">ISLAND EXPRESS</span>
+            <h2 class="card-title">09:15</h2>
+            <p class="card-text">Cedar Island · 25 min</p>
+            <button type="button" class="btn btn-primary" id="choose">View route</button>
+          </div>
+        </div>
+      </article>
+      <article id="second" class="col-12 col-md-6">
+        <div class="card">
+          <div class="card-body">
+            <span class="line">COASTAL LINE</span>
+            <h2 class="card-title">10:00</h2>
+            <p class="card-text">South Bay · 50 min</p>
+            <button type="button" class="btn btn-outline-secondary" id="later">View route</button>
+          </div>
+        </div>
+      </article>
+    </div>
+    <div id="detail" role="status"></div>
+  </main>
+  <script>
+    const stops = [["Cedar Island", "Pier 2", "cedar"], ["South Bay", "Pier 4", "south"]];
+    const cards = [document.getElementById("first"), document.getElementById("second")];
+    const buttons = [document.getElementById("choose"), document.getElementById("later")];
+    function show(index) {
+      const [title, gate, slug] = stops[index];
+      history.pushState({index}, title, "/routes/" + slug);
+      const detail = document.getElementById("detail");
+      detail.textContent = title + " · " + gate;
+      detail.className = "selected";
+      buttons[index].textContent = "Selected";
+      buttons[1-index].textContent = "View route";
+      document.title = title;
+      fetch("/show/" + slug);
+    }
+    buttons.forEach((button, n) => button.addEventListener("click", () => show(n)));
+    const layout = matchMedia("(width >= 48rem)");
+    function ready() {
+      const [a, b] = cards.map(card => card.getBoundingClientRect());
+      if (!(a.width > 100 && b.width > 100 && a.height > 90)) return;
+      if (layout.matches ? Math.abs(a.top - b.top) < 1 && a.right <= b.left + 1 : b.top >= a.bottom - 1)
+        fetch(layout.matches ? "/layout/wide" : "/layout/narrow");
+    }
+    if (CSS.supports("display", "flex") && CSS.supports("selector(&)") &&
+        CSS.escape("old:pier") === "old\\:pier" && !CSS.supports("display: masonry")) ready();
+  </script>
+</body>
+</html>

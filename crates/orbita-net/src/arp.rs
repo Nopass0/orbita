@@ -1,7 +1,7 @@
 //! ARP: address resolution for IPv4 over Ethernet.
 
 use crate::ethernet::MacAddress;
-use orbita_std::Vec;
+use alloc::vec::Vec;
 
 /// ARP operation.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]

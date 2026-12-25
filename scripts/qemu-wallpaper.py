@@ -15,6 +15,10 @@ read_ppm = SHARED["read_ppm"]
 wait_ready = SHARED["wait_ready"]
 wait_for_gui_cycles = SHARED["wait_for_gui_cycles"]
 type_console_text = SHARED["type_console_text"]
+PRESETS = {
+    "alpine": 7, "rainforest": 8, "rice-terraces": 9, "pixel-castle": 10,
+    "cloud-castle": 11, "glacier-arc": 12, "dawn": 13, "orbit": 14, "lagoon": 15,
+}
 
 
 def compare_photo(screenshot, asset, reference_path):
@@ -46,7 +50,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--only", choices=("alpine", "rainforest", "rice-terraces", "pixel-castle", "cloud-castle"))
+    parser.add_argument("--only", choices=PRESETS)
     parser.add_argument("--qemu", nargs=argparse.REMAINDER, required=True,
                         help="QEMU executable and arguments (last option)")
     args = parser.parse_args()
@@ -67,8 +71,7 @@ def main():
             wait_for_gui_cycles(args.serial, count=1)
 
         result = {}
-        for number, name in [(7, "alpine"), (8, "rainforest"),
-                             (9, "rice-terraces"), (10, "pixel-castle"), (11, "cloud-castle")]:
+        for name, number in PRESETS.items():
             if args.only and args.only != name:
                 continue
             step("ctrl", "alt", "t")

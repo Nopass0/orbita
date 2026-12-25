@@ -7,6 +7,8 @@ const MAX_WINDOW: usize = u16::MAX as usize;
 #[derive(Clone, Debug)]
 pub(crate) struct Flow {
     pub receive_limit: u16,
+    /// Last queued acknowledgment and its unscaled receive window.
+    pub advertised: Option<(u32, u16)>,
     pub peer_window: u16,
     pub nodelay: bool,
     pub reset: bool,
@@ -21,7 +23,10 @@ pub(crate) struct Flow {
 impl Default for Flow {
     fn default() -> Self {
         Self {
-            receive_limit: 8192,
+            // Advertise the full unscaled receive window. Storage remains
+            // empty until in-order payload arrives; see prepare_receive().
+            receive_limit: u16::MAX,
+            advertised: None,
             peer_window: 0,
             nodelay: false,
             reset: false,

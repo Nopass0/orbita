@@ -96,3 +96,21 @@ try {
         Remove-Item -LiteralPath $session
     }
 }
+
+# Exercise the WHP host code in this checkout (including the space in the
+# path). Hosted runners do not normally expose nested virtualization.
+$env:CARGO_PROFILE_TEST_DEBUG = '0'
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+$tree = & cargo tree --locked -p orbita-vm --features window --prefix none
+Assert-LastExit 'VM hardware dependency graph' $LASTEXITCODE
+if (@($tree -match '^(unicorn-engine(-sys)?|bindgen|clang-sys|cmake) v').Count -ne 0) {
+    throw 'The WHP window unexpectedly requires the software CPU toolchain'
+}
+& cargo test --locked -p orbita-vm --features window --bin orbita-vm
+Assert-LastExit 'VM window and WHP unit tests' $LASTEXITCODE
+& cargo check --locked -p orbita-vm --features machine --bin orbita-vm
+Assert-LastExit 'VM terminal with WHP' $LASTEXITCODE
+foreach ($suite in @('test_vm_software.py', 'test_qemu_bundle.py')) {
+    & py -3 -B (Join-Path 'scripts' $suite)
+    Assert-LastExit $suite $LASTEXITCODE
+}

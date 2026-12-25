@@ -6,6 +6,7 @@ from pathlib import Path
 def verify(log):
     markers = (
         "UEFI entry reached",
+        "upstream std: invalid RNG requests left memory unchanged",
         "upstream std: serde_json, HashMap, streaming file and UTF-8 passed",
         "upstream std: Postcard exact bytes and truncated-input rejection passed",
         "upstream std: Unicode grapheme offsets and terminal column clipping passed",
@@ -41,6 +42,7 @@ def verify(log):
         "upstream std: numeric host lookup passed",
         "upstream std: DNS name resolution passed",
         "upstream std: resolv.conf nameserver and lookup_host passed",
+        "upstream std: lookup_host AAAA, search/ndots and TCP fallback passed",
         "upstream std: PROCESS_SPAWN child exit code and parent restore passed",
         "upstream std: collections, channels, sync and formatting conformance passed",
         "upstream std: SystemTime from RTC and Instant passed",
@@ -63,6 +65,14 @@ def verify(log):
     ):
         if log.count(marker) != 1:
             raise ValueError(f"expected one occurrence of {marker!r}")
+    if "TLS entropy from " in log:
+        if ("upstream std: kernel RNG and getrandom filled guarded buffers" not in log
+                or "upstream std: secure entropy unavailable" in log):
+            raise ValueError("SDK random provider did not use the seeded kernel")
+    elif "no secure entropy, HTTPS disabled" in log:
+        if ("upstream std: secure entropy unavailable, both providers refused" not in log
+                or "upstream std: kernel RNG and getrandom filled" in log):
+            raise ValueError("SDK random provider did not report missing entropy")
     positions = [log.index(marker) for marker in markers]
     if positions != sorted(positions):
         raise ValueError("unexpected order of guest std markers")

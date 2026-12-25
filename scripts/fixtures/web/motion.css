@@ -1,0 +1,33 @@
+:root { --navy: #183857; --water: #daf0eb; }
+body { margin: 0; background: #f2f6f8; color: var(--navy); }
+main { width: 90%; max-width: 560px; margin: 22px auto; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 32px; margin: 2px 0 18px; }
+p { font-size: 15px; color: #506779; }
+.pass { background: #ffffff; padding: 22px; border-radius: 22px; box-shadow: 0 8px 22px #1433440e; }
+#route { width: 220px; background: var(--water); border-radius: 14px; height: 64px; }
+#route.sailing { width: 290px; }
+#ferry { width: 140px; background: #003c53; color: white; border-radius: 12px;
+         padding: 13px 0; text-align: center; font-weight: 600; transform: translateY(7px);
+         animation: voyage 1s linear -250ms both paused; }
+.sailing #ferry { animation-play-state: running; }
+@keyframes voyage {
+  from { transform: translate(0, 7px); }
+  25% { background-color: #067c6c; transform: translate(24px, 7px);
+        animation-timing-function: cubic-bezier(.22,.61,.36,1); }
+  to { background-color: #b92d53; transform: translate(142px, 7px); }
+}
+#status { margin: 18px 0; }
+button { width: 202px; min-height: 46px; background: #2f527e; color: #ffffff;
+         font-weight: 600; font-size: 16px; border-radius: 23px; border: none; }
+button.next { background: #69429a; }
+.stop { background: #e8eff3; padding: 18px; margin: 14px 0; border-radius: 16px; }
+.stop p { margin-top: 5px; }
+h2 { font-size: 21px; }
+footer { background: #115071; color: #ffffff; padding: 25px; border-radius: 22px; }
+footer p { color: #e0f6ff; margin: 6px 0; }
+@media (max-width: 500px) {
+    main { margin-top: 16px; }
+    .pass { padding: 14px; }
+    button { width: 100%; }
+}

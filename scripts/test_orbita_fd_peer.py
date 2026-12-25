@@ -31,9 +31,13 @@ class LocalPeer(unittest.TestCase):
 
     def test_does_not_answer_other_gateway_port_or_name(self):
         for frame in (dns_frame(DNS["QUERY"], destination=bytes((10, 0, 2, 3))),
-                      dns_frame(DNS["QUERY"], port=53),
-                      dns_frame(DNS["QUERY"].replace(b"orbita", b"otherx"))):
+                      dns_frame(DNS["QUERY"], port=53)):
             self.assertIsNone(PEER["answer"](frame))
+        # Unknown names still go through the loopback resolver fixture and get
+        # an NXDOMAIN reply, but no other gateway/port is served.
+        other = PEER["answer"](dns_frame(DNS["QUERY"].replace(b"orbita", b"otherx")))
+        self.assertIsNotNone(other)
+        self.assertEqual(other[44:46], b"\x81\x83")
 
     def test_arp_is_limited_to_the_fixture_address(self):
         header = bytes.fromhex("ffffffffffff") + GUEST_MAC + bytes.fromhex("0806")
@@ -42,3 +46,32 @@ class LocalPeer(unittest.TestCase):
         self.assertEqual(frame[20:22], bytes.fromhex("0002"))
         self.assertEqual(frame[22:], PEER["MAC"] + GATEWAY + GUEST_MAC + GUEST_IP)
         self.assertIsNone(PEER["answer"](header + arp + bytes((10, 0, 2, 3))))
+
+    def test_only_successful_forward_and_reverse_probes_are_counted(self):
+        seen = set()
+        for name, qtype, label in (
+                ("orbita.test", 1, "A"), ("orbita.test", 28, "AAAA"),
+                ("2.2.0.10.in-addr.arpa", 12, "PTR4"),
+                (DNS["PTR6"], 12, "PTR6"), ("orbita.lab.test", 1, None),
+                ("unknown.test", 1, None)):
+            question = DNS["QUERY"][:10] + DNS["encode_name"](name) + struct.pack("!HH", qtype, 1)
+            response = PEER["answer"](dns_frame(question))
+            self.assertEqual(PEER["probe_answer"](response, seen), label)
+            self.assertIsNone(PEER["probe_answer"](response, seen))
+        self.assertEqual(len(seen), 4)
+
+    def test_different_port_or_transaction_counts_but_failed_answers_do_not(self):
+        response = bytearray(PEER["answer"](dns_frame(DNS["QUERY"])))
+        seen = set()
+        response[45] |= 3  # NXDOMAIN
+        self.assertIsNone(PEER["probe_answer"](response, seen))
+        response[45] &= ~3
+        response[49] = 0  # NODATA
+        self.assertIsNone(PEER["probe_answer"](response, seen))
+        response[49] = 1
+        self.assertEqual(PEER["probe_answer"](response, seen), "A")
+        response[36] ^= 1
+        self.assertEqual(PEER["probe_answer"](response, seen), "A")
+        response[42] ^= 1
+        self.assertEqual(PEER["probe_answer"](response, seen), "A")
+        self.assertEqual(len(seen), 3)

@@ -166,6 +166,7 @@ fn identify(vendor: u16, device: u16) -> &'static str {
         (0x1AF4, 0x1001) => "virtio-blk legacy",
         (0x1AF4, 0x1042) => "virtio-blk modern",
         (0x1AF4, 0x1003) => "virtio-console",
+        (0x8086, 0x2415) => "intel 82801aa ac97",
         (0x8086, 0x2668) => "intel hd audio",
         (0x8086, 0x2934) => "intel usb uhci",
         (0x8086, 0x2935) => "intel usb uhci",
@@ -205,6 +206,9 @@ mod tests {
         let report = mgr.report_lines().join("\n");
         assert!(report.contains("qemu std vga"));
         assert!(report.contains("intel e1000 nic"));
+        mgr.observe_pci(obs(0, 5, 0x8086, 0x2415, 0x04));
+        assert_eq!(mgr.count(SystemDeviceKind::Audio), 1);
+        assert!(mgr.report_lines().join("\n").contains("intel 82801aa ac97"));
     }
 
     #[test]

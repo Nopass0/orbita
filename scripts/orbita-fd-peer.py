@@ -7,7 +7,16 @@ import sys
 
 GATEWAY = bytes((10, 0, 2, 2))
 MAC = bytes.fromhex("525400f10002")
-DNS = runpy.run_path(str(Path(__file__).with_name("orbita-test-dns.py")))["reply"]
+FIXTURE = runpy.run_path(str(Path(__file__).with_name("orbita-test-dns.py")))
+DNS = FIXTURE["reply"]
+# The two native programs each visit these records. EDNS, search, and cache
+# probes also use the peer and may yield different numbers of packets.
+PROBES = {
+    ("orbita.test", 1): "A",
+    ("orbita.test", 28): "AAAA",
+    ("2.2.0.10.in-addr.arpa", 12): "PTR4",
+    (FIXTURE["PTR6"], 12): "PTR6",
+}
 MAX_FRAME = 1518
 
 def checksum(data):
@@ -47,6 +56,24 @@ def answer(frame):
     struct.pack_into("!H", header, 10, checksum(header))
     return peer + MAC + ethertype + header + udp
 
+def probe_answer(response, answered):
+    """Track distinct UDP transactions, ignoring retransmissions and ARP."""
+    if response[12:14] != b"\x08\x00":
+        return None
+    # answer() emits fixed Ethernet, 20-byte IPv4 and UDP headers.
+    packet = response[42:]
+    question = FIXTURE["parse_question"](packet)
+    if question is None or packet[3] & 15 or not any(packet[6:8]):
+        return None
+    name, qtype, _ = question
+    probe = PROBES.get((name.lower(), qtype))
+    transaction = (probe, bytes(response[36:38]), bytes(packet[:2]))
+    if probe is None or transaction in answered:
+        return None
+    answered.add(transaction)
+    return probe
+
+
 def serve(ready):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
@@ -71,11 +98,9 @@ def serve(ready):
                 response = answer(frame)
                 if response is not None:
                     conn.sendall(len(response).to_bytes(4, "big") + response)
-                    if response[12:14] == b"\x08\x00":
-                        transaction = response[36:38] + response[42:44]
-                        if transaction not in answered:
-                            answered.add(transaction)
-                            print("FD_FIXTURE_DNS_ANSWER", flush=True)
+                    probe = probe_answer(response, answered)
+                    if probe:
+                        print("FD_FIXTURE_DNS_ANSWER", probe, flush=True)
 
 if __name__ == "__main__":
     serve(Path(sys.argv[1]))

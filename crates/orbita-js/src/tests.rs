@@ -1,0 +1,765 @@
+use super::*;
+
+const TIME: u64 = 1_776_888_222_456;
+
+fn eval(ctx: &mut Realm, code: &str, mode: Mode) -> Result<String, Error> {
+    let mut step = ctx.start(code, mode, TIME);
+    loop {
+        match step {
+            Poll::Ready(result) => return result,
+            Poll::Pending => step = ctx.resume(TIME),
+        }
+    }
+}
+
+#[test]
+fn closures_async_unicode_modules_and_resumption() {
+    fn send<T: Send>() {}
+    send::<Realm>();
+    let mut ctx = Realm::new([4; SEED_BYTES]).unwrap();
+    let started = ctx.start(
+        r#"const result = []; async function step() {
+            const a = await Promise.resolve([2, 3]);
+            result.push("Салют 🌒 " + a.map(x => x ** 3).join(" / "));
+        }
+        step();"#,
+        Mode::Script,
+        TIME,
+    );
+    assert!(matches!(started, Poll::Pending));
+    assert_eq!(
+        ctx.start("1", Mode::Value, TIME),
+        Poll::Ready(Err(Error::Busy))
+    );
+    loop {
+        if let Poll::Ready(v) = ctx.resume(TIME) {
+            v.unwrap();
+            break;
+        }
+    }
+    assert_eq!(
+        eval(&mut ctx, "result[0]", Mode::Value).unwrap(),
+        "Салют 🌒 8 / 27"
+    );
+    let module = "export const doubled = (n) => 2 * n; globalThis.answer = doubled(21);";
+    eval(&mut ctx, module, Mode::Module).unwrap();
+    assert_eq!(eval(&mut ctx, "answer", Mode::Value).unwrap(), "42");
+    assert_eq!(ctx.resume(TIME), Poll::Ready(Err(Error::Idle)));
+}
+
+#[test]
+fn private_globals_clock_fresh_entropy_and_no_host_apis() {
+    let mut a = Realm::new([3; SEED_BYTES]).unwrap();
+    let mut b = Realm::new([5; SEED_BYTES]).unwrap();
+    let first = eval(&mut a, "globalThis.hidden=77; Math.random()", Mode::Value).unwrap();
+    let second = eval(&mut b, "Math.random()", Mode::Value).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(a.store.data().left, 0);
+    assert_eq!(
+        eval(&mut b, "Date.now()", Mode::Value).unwrap(),
+        alloc::format!("{TIME}")
+    );
+    assert_eq!(
+        eval(&mut b, "[typeof hidden,typeof require, typeof os,typeof std,typeof read,typeof process,typeof fetch].join()", Mode::Value).unwrap(),
+        "undefined,undefined,undefined,undefined,undefined,undefined,undefined"
+    );
+    assert_eq!(eval(&mut a, "hidden", Mode::Value).unwrap(), "77");
+}
+
+#[test]
+fn exceptions_and_size_errors_leave_the_page_usable_but_timeout_retires_it() {
+    let mut ctx = Realm::new([9; SEED_BYTES]).unwrap();
+    assert_eq!(
+        ctx.start(&"x".repeat(MESSAGE_BYTES + 1), Mode::Script, TIME),
+        Poll::Ready(Err(Error::Input))
+    );
+    assert!(matches!(
+        eval(&mut ctx, "throw new Error('test')", Mode::Script),
+        Err(Error::Exception(e)) if e.contains("test")
+    ));
+    assert_eq!(eval(&mut ctx, "1+2", Mode::Value).unwrap(), "3");
+    assert!(ctx.start("for(;;) {}", Mode::Script, TIME).is_pending());
+    ctx.remaining = STEP;
+    assert!(ctx.resume(TIME).is_pending());
+    assert_eq!(ctx.resume(TIME), Poll::Ready(Err(Error::Timeout)));
+    assert_eq!(
+        ctx.start("1", Mode::Value, TIME),
+        Poll::Ready(Err(Error::Stopped))
+    );
+}
+
+#[test]
+fn trusted_bootstrap_and_value_messages_handle_a_document_under_the_step_limit() {
+    use alloc::format;
+    let mut ctx = Realm::new([23; SEED_BYTES]).unwrap();
+    assert_eq!(
+        ctx.start("bytes", Mode::Browser, TIME),
+        Poll::Ready(Err(Error::Input))
+    );
+    eval(&mut ctx, "", Mode::Browser).unwrap();
+    let items = (4..=67)
+        .map(|id| format!(r#",[{id},3,"p",[["id","item{id}"]],""]"#))
+        .collect::<String>();
+    let mount = format!(
+        r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]{items}],"https://example.test/",[480,920,true,true,false,"ru"],[],100]"#
+    );
+    eval(&mut ctx, &mount, Mode::Message).unwrap();
+    eval(
+        &mut ctx,
+        r#"
+       const result = document.getElementById("item67");
+       result.addEventListener("click", ev => {
+           ev.preventDefault();
+           result.textContent = "ok";
+       });
+    "#,
+        Mode::Script,
+    )
+    .unwrap();
+    eval(&mut ctx, "[2]", Mode::Message).unwrap();
+    eval(
+        &mut ctx,
+        r#"[3,200,null,null,["click",67,null,null,0,0],null]"#,
+        Mode::Message,
+    )
+    .unwrap();
+    let data = eval(&mut ctx, "__orbita.flush()", Mode::Value).unwrap();
+    assert!(data.contains(r##"[68,67,"#text",[],"ok"]"##));
+    assert!(data.ends_with("[],[],null,true,null,null,0]"));
+}
+
+#[test]
+fn static_dynamic_and_nested_web_modules_resume_with_no_filesystem() {
+    let mut ctx = Realm::new([7; SEED_BYTES]).unwrap();
+    assert_eq!(
+        ctx.start("/local/file.js", Mode::Base, TIME),
+        Poll::Ready(Err(Error::Input))
+    );
+    eval(&mut ctx, "https://example.test/js/app.js", Mode::Base).unwrap();
+    let mut call = ctx.start(
+        r#"
+        import {answer, from} from './lib/main.mjs';
+        globalThis.out=[answer,from,import.meta.url];
+        import('./late.js').then(m=>out.push(m.default));
+    "#,
+        Mode::Module,
+        TIME,
+    );
+    let mut n = 0;
+    loop {
+        if let Poll::Ready(result) = call {
+            result.unwrap();
+            break;
+        }
+        if let Some(url) = ctx.requested_module() {
+            let (expected, body) = match n {
+                0 => (
+                    "https://example.test/js/lib/main.mjs",
+                    "import {n} from '../shared.js'; export let answer=n+1; export let from=import.meta.url;",
+                ),
+                1 => ("https://example.test/js/shared.js", "export const n=41;"),
+                2 => ("https://example.test/js/late.js", "export default 33;"),
+                _ => panic!("extra module {url}"),
+            };
+            assert_eq!(url, expected);
+            assert_eq!(
+                ctx.supply_module("https://elsewhere.test/a.js".into(), "".into()),
+                Err(Error::Input)
+            );
+            ctx.supply_module(expected.into(), body.into()).unwrap();
+            assert_eq!(
+                ctx.supply_module(expected.into(), body.into()),
+                Err(Error::Idle)
+            );
+            n += 1;
+        }
+        call = ctx.resume(TIME);
+    }
+    assert_eq!(n, 3);
+    assert_eq!(
+        eval(&mut ctx, "out.join('|')", Mode::Value).unwrap(),
+        "42|https://example.test/js/lib/main.mjs|https://example.test/js/app.js|33"
+    );
+    for url in [
+        "https://off.test/x.mjs",
+        "http://example.test/x",
+        "std",
+        "file:///a",
+        "/missing.js",
+    ] {
+        let result = eval(&mut ctx, &alloc::format!("import '{url}'"), Mode::Module);
+        assert!(
+            matches!(result, Err(Error::Exception(_))),
+            "{url}: {result:?}"
+        );
+    }
+    assert_eq!(eval(&mut ctx, "2+2", Mode::Value).unwrap(), "4");
+}
+
+#[test]
+fn url_parsing_has_no_network_authority_and_module_graph_has_one_compile_cap() {
+    let mut ctx = Realm::new([6; SEED_BYTES]).unwrap();
+    eval(&mut ctx, "", Mode::Browser).unwrap();
+    let result = eval(
+        &mut ctx,
+        r#"
+        const u=new URL("../news?sort=top","https://site.test/docs/index.html");
+        u.searchParams.set("q","hello world");
+        [u.href, URL.canParse("file:///private"),typeof __orbitaURL].join("|")
+    "#,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        "https://site.test/news?sort=top&q=hello+world|false|undefined"
+    );
+    assert!(ctx.requested_module().is_none());
+    ctx.remaining = SCRIPT_FUEL;
+    ctx.parse_left = COMPILED_FUEL - SCRIPT_FUEL;
+    for _ in 0..32 {
+        ctx.allow_source(MESSAGE_BYTES);
+    }
+    assert_eq!(ctx.remaining, COMPILED_FUEL);
+    assert_eq!(ctx.parse_left, 0);
+}
+
+#[test]
+fn library_work_is_shared_only_before_the_first_document_flush() {
+    let mut realm = Realm::new([0x3d; SEED_BYTES]).unwrap();
+    let library = alloc::format!("function library(){{return 17}}/*{}*/", ".".repeat(12_288));
+    eval(&mut realm, &library, Mode::Script).unwrap();
+    assert!(realm.startup_credit.is_none());
+    eval(&mut realm, "", Mode::Browser).unwrap();
+    eval(&mut realm, &library, Mode::Script).unwrap();
+    let unused = realm.startup_credit.unwrap();
+    assert!(unused > 0 && unused <= (library.len() - 4096) as u64 * PARSE_FUEL_PER_BYTE);
+    eval(&mut realm, "https://example.test/app.js", Mode::Base).unwrap();
+    assert_eq!(realm.startup_credit, Some(unused));
+    eval(&mut realm, "library()", Mode::Script).unwrap();
+    assert!(realm.remaining > SCRIPT_FUEL);
+    assert_eq!(realm.startup_credit, Some(unused));
+    eval(&mut realm, "library()", Mode::Value).unwrap();
+    assert!(realm.startup_credit.is_none());
+    eval(&mut realm, "library()", Mode::Script).unwrap();
+    assert!(realm.remaining < SCRIPT_FUEL);
+}
+
+#[test]
+fn eight_realms_keep_independent_globals_and_release_all_wasm_reservations() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    let mut tabs = alloc::vec::Vec::new();
+    for i in 0..8 {
+        let mut page = Realm::with_pool([i + 1; SEED_BYTES], &USED).unwrap();
+        eval(
+            &mut page,
+            &alloc::format!("globalThis.i={i};"),
+            Mode::Script,
+        )
+        .unwrap();
+        assert_ne!(page.store.data().limits.reserved(), 0);
+        tabs.push(page);
+    }
+    let total = tabs
+        .iter()
+        .map(|page| page.store.data().limits.reserved())
+        .sum::<usize>();
+    assert!(total <= 48 << 20);
+    assert_eq!(USED.load(Ordering::Relaxed), total);
+    for (i, ctx) in tabs.iter_mut().enumerate().rev() {
+        assert_eq!(eval(ctx, "i", Mode::Value).unwrap(), alloc::format!("{i}"));
+    }
+    drop(tabs);
+    assert_eq!(USED.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn mapped_static_scoped_and_dynamic_imports_share_cache_and_fetch_authority() {
+    let base = orbita_web::Address::parse("https://example.org/start").unwrap();
+    let mut map = ImportMap::default();
+    for (scope, name, target) in [
+        (None, "ui", Some("./vendor/ui.mjs")),
+        (None, "lib/", Some("./v2/")),
+        (Some("/vendor/"), "lib/util", Some("/v1/util")),
+        (None, "private", None),
+        (None, "insecure", Some("http://example.org/file.mjs")),
+        (None, "cdn", Some("https://cdn.example.net/lib.mjs")),
+    ] {
+        assert!(map.insert(&base, scope, name, target));
+    }
+    let mut ctx = Realm::new([114; SEED_BYTES]).unwrap().with_imports(map);
+    eval(&mut ctx, base.as_str(), Mode::Base).unwrap();
+    let mut call = ctx.start(
+        r#"
+      import number from "ui";
+      import after from "lib/util";
+      const resolve=import.meta.resolve;
+      globalThis.resolved=resolve("lib/util");
+      try { resolve("private"); globalThis.resolved="invalid" } catch {}
+      globalThis.total=number+after;
+      import("ui").then(m=>globalThis.total+=m.default);
+      import("cdn").catch(()=>globalThis.total++);
+    "#,
+        Mode::Module,
+        TIME,
+    );
+    let mut order = 0;
+    loop {
+        if let Poll::Ready(result) = call {
+            result.unwrap();
+            break;
+        }
+        if let Some(url) = ctx.requested_module() {
+            let (expected, script) = match order {
+                0 => (
+                    "https://example.org/vendor/ui.mjs",
+                    Some("export { default } from 'lib/util'"),
+                ),
+                1 => ("https://example.org/v1/util", Some("export default 10")),
+                2 => ("https://example.org/v2/util", Some("export default 21")),
+                3 => ("https://cdn.example.net/lib.mjs", None),
+                _ => panic!("unexpected request {url}"),
+            };
+            assert_eq!(url, expected);
+            if let Some(source) = script {
+                ctx.supply_module(expected.into(), source.into()).unwrap();
+            }
+            order += 1;
+        }
+        call = ctx.resume(TIME);
+    }
+    assert_eq!(order, 4);
+    assert_eq!(
+        eval(&mut ctx, "resolved", Mode::Value).unwrap(),
+        "https://example.org/v2/util"
+    );
+    assert_eq!(eval(&mut ctx, "total", Mode::Value).unwrap(), "42");
+    for alias in [
+        "private",
+        "insecure",
+        "lib/../blocked",
+        "missing",
+        "node:net",
+    ] {
+        let mut call = ctx.start(&alloc::format!("import '{alias}'"), Mode::Module, TIME);
+        loop {
+            if let Poll::Ready(result) = call {
+                assert!(matches!(result, Err(Error::Exception(_))));
+                break;
+            }
+            assert!(ctx.requested_module().is_none(), "{alias}");
+            call = ctx.resume(TIME);
+        }
+    }
+}
+
+#[test]
+fn component_mount_allowance_is_shared_by_the_entire_initial_graph() {
+    let mut realm = Realm::new([0xA5; SEED_BYTES]).unwrap();
+    realm.script = true;
+    realm.remaining = SCRIPT_FUEL;
+    realm.parse_left = COMPILED_FUEL - SCRIPT_FUEL;
+    realm.allow_module(100);
+    assert_eq!(realm.remaining, SCRIPT_FUEL);
+    realm.startup_credit = Some(0);
+    for _ in 0..32 {
+        realm.allow_module(100);
+    }
+    assert_eq!(realm.remaining, DOM_FUEL);
+    assert_eq!(realm.remaining + realm.parse_left, COMPILED_FUEL);
+    realm.remaining = 13;
+    realm.allow_module(100);
+    assert_eq!(realm.remaining, 13);
+}
+
+#[test]
+fn a_split_initial_graph_and_a_bundle_share_one_source_threshold_and_cap() {
+    let mut realm = Realm::new([0x4c; SEED_BYTES]).unwrap();
+    let mut charge = |parts: &[usize]| {
+        realm.remaining = SCRIPT_FUEL;
+        realm.parse_left = COMPILED_FUEL - SCRIPT_FUEL;
+        realm.base_bytes = BASE_SOURCE_BYTES;
+        realm.startup_credit = Some(0);
+        realm.script = true;
+        realm.initial_graph = false;
+        for &bytes in parts {
+            realm.allow_module(bytes);
+        }
+        assert_eq!(realm.remaining + realm.parse_left, COMPILED_FUEL);
+        realm.remaining
+    };
+    assert_eq!(charge(&[2048; 2]), DOM_FUEL);
+    assert_eq!(charge(&[2048; 8]), charge(&[16384]));
+    assert_eq!(charge(&[2048; 8]), DOM_FUEL + 12288 * PARSE_FUEL_PER_BYTE);
+    assert_eq!(charge(&[MESSAGE_BYTES; 32]), COMPILED_FUEL);
+}
+
+fn park_page(ctx: Realm, pages: usize) -> alloc::boxed::Box<Parked> {
+    let mut state = ctx.park(pages);
+    loop {
+        state = match state {
+            Parking::Pending(builder) => builder.advance(pages),
+            Parking::Unchanged(_) => panic!("idle context unexpectedly resident"),
+            Parking::Complete(image) => return image,
+        };
+    }
+}
+
+#[test]
+fn snapshot_preserves_closures_arrays_jobs_imports_and_the_consumed_random_seed() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    let mut ctx = Realm::with_pool([94; SEED_BYTES], &USED).unwrap();
+    eval(
+        &mut ctx,
+        r#"
+        globalThis.generation = (globalThis.generation || 0)+1;
+        globalThis.counter = (() => { let i=37; return () => ++i })();
+        globalThis.pixels = new Uint8Array(430087);
+        pixels[420000]=121;
+        (async()=>{globalThis.unit = await Promise.resolve('море')})();
+    "#,
+        Mode::Script,
+    )
+    .unwrap();
+    eval(
+        &mut ctx,
+        "export const initial=counter(); globalThis.first=initial",
+        Mode::Module,
+    )
+    .unwrap();
+    assert_eq!(ctx.store.data().left, 0);
+    let memory = ctx.memory.data(&ctx.store).to_vec();
+    let full = ctx.reserved();
+    let image = park_page(ctx, 1);
+    assert_eq!(USED.load(Ordering::Relaxed), image.reserved());
+    assert!(image.reserved() < full / 2);
+    let mut live = image.restore().ok().expect("wake");
+    assert_eq!(live.store.data().left, 0);
+    assert_eq!(live.memory.data(&live.store), memory.as_slice());
+    assert_eq!(
+        eval(
+            &mut live,
+            "[first,counter(),unit,pixels[420000],generation].join()",
+            Mode::Value
+        )
+        .unwrap(),
+        "38,39,море,121,1"
+    );
+    let image = park_page(live, 16);
+    let mut live = image.restore().ok().unwrap();
+    assert_eq!(
+        eval(&mut live, "[counter(),generation].join()", Mode::Value).unwrap(),
+        "40,1"
+    );
+    drop(live);
+    assert_eq!(USED.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn snapshot_rejection_interruption_and_failed_wake_are_lossless() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    let mut ctx = Realm::with_pool([17; SEED_BYTES], &USED).unwrap();
+    let mut status = ctx.start("globalThis.remaining=7", Mode::Script, TIME);
+    assert!(status.is_pending());
+    let Parking::Unchanged(mut ctx) = ctx.park(4) else {
+        panic!("copied an active call")
+    };
+    while status.is_pending() {
+        status = ctx.resume(TIME);
+    }
+    assert!(status.is_ready());
+    let previous = ctx.reserved();
+    let Parking::Pending(part) = ctx.park(1) else {
+        panic!("park should have yielded")
+    };
+    assert!(USED.load(Ordering::Relaxed) > previous);
+    let mut ctx = part.cancel();
+    assert_eq!(USED.load(Ordering::Relaxed), previous);
+    assert_eq!(eval(&mut ctx, "++remaining", Mode::Value).unwrap(), "8");
+    let image = park_page(*ctx, 4);
+    let occupied = (48 << 20) - image.reserved();
+    USED.fetch_add(occupied, Ordering::Relaxed);
+    let retry = image.restore().err().expect("shared limit");
+    USED.fetch_sub(occupied, Ordering::Relaxed);
+    let mut ctx = retry.restore().ok().unwrap();
+    assert_eq!(eval(&mut ctx, "++remaining", Mode::Value).unwrap(), "9");
+    drop(ctx);
+    assert_eq!(USED.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn snapshot_twenty_four_documents_share_a_bounded_pool() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    let mut pages = alloc::vec::Vec::new();
+    let mut full = 0;
+    for i in 0..24 {
+        let mut ctx = Realm::with_pool([1 + i; SEED_BYTES], &USED).unwrap();
+        eval(
+            &mut ctx,
+            &alloc::format!("globalThis.tag='page{}';", i),
+            Mode::Script,
+        )
+        .unwrap();
+        full += ctx.reserved();
+        pages.push(park_page(ctx, 16));
+    }
+    let packed = USED.load(Ordering::Relaxed);
+    assert!(packed < full / 3 && packed < 24 << 20, "{packed}/{full}");
+    for (i, image) in pages.into_iter().enumerate().rev() {
+        let mut ctx = image.restore().ok().unwrap();
+        assert_eq!(
+            eval(&mut ctx, "tag", Mode::Value).unwrap(),
+            alloc::format!("page{i}")
+        );
+    }
+    assert_eq!(USED.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn snapshot_reactor_has_fixed_table_no_start_and_only_stack_pointer_mutable() {
+    fn leb(bytes: &mut &[u8]) -> usize {
+        let mut n = 0;
+        for shift in (0..35).step_by(7) {
+            let b = bytes[0];
+            *bytes = &bytes[1..];
+            n |= usize::from(b & 127) << shift;
+            if b < 128 {
+                return n;
+            }
+        }
+        panic!("expected u32")
+    }
+    let reactor = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
+        include_bytes!("../engine/engine.wasm.zlib"),
+        2 << 20,
+    )
+    .unwrap();
+    let mut bytes = &reactor[8..];
+    let mut found = 0;
+    while !bytes.is_empty() {
+        let id = bytes[0];
+        bytes = &bytes[1..];
+        let length = leb(&mut bytes);
+        let (mut section, rest) = bytes.split_at(length);
+        bytes = rest;
+        match id {
+            4 => {
+                found += 1;
+                assert_eq!(leb(&mut section), 1);
+                assert_eq!(&section[..2], &[0x70, 1]);
+                section = &section[2..];
+                let min = leb(&mut section);
+                let max = leb(&mut section);
+                assert!(min == max && max <= 4096 && section.is_empty());
+            }
+            6 => {
+                found += 1;
+                assert_eq!(&section[..4], &[2, 0x7f, 1, 0x41]);
+                section = &section[4..];
+                assert_eq!(leb(&mut section), 1 << 20);
+                assert_eq!(section, &[0x0b, 0x7f, 0, 0x41, 0, 0x0b]);
+            }
+            8 => panic!("a start section could execute during restore"),
+            _ => {}
+        }
+    }
+    assert_eq!(found, 2);
+}
+
+fn web_crypto_realm(url: &str) -> Realm {
+    let mut ctx = Realm::new([0xa5; SEED_BYTES]).unwrap();
+    assert_eq!(
+        eval(&mut ctx, "typeof crypto", Mode::Value).unwrap(),
+        "undefined"
+    );
+    eval(&mut ctx, "", Mode::Browser).unwrap();
+    assert_eq!(
+        eval(&mut ctx, "typeof __orbitaRandom", Mode::Value).unwrap(),
+        "undefined"
+    );
+    eval(
+        &mut ctx,
+        &alloc::format!(
+            r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"{url}",[480,920,true,true,false,"ru"],[],100]"#
+        ),
+        Mode::Message,
+    )
+    .unwrap();
+    ctx
+}
+
+#[test]
+fn crypto_integer_arrays_and_uuids_in_a_parked_browser_realm() {
+    let mut ctx = web_crypto_realm("https://example.test/");
+    assert_eq!(
+        eval(
+            &mut ctx,
+            include_str!("../../../tests/ports/web-random.js"),
+            Mode::Value
+        )
+        .unwrap(),
+        "ok"
+    );
+    let first = eval(&mut ctx, "crypto.randomUUID()", Mode::Value).unwrap();
+    let mut restored = park_page(ctx, 16).restore().ok().unwrap();
+    assert_ne!(
+        eval(&mut restored, "crypto.randomUUID()", Mode::Value).unwrap(),
+        first
+    );
+    let mut other = web_crypto_realm("https://example.test/");
+    assert_ne!(
+        eval(&mut other, "crypto.randomUUID()", Mode::Value).unwrap(),
+        first
+    );
+}
+
+#[test]
+fn crypto_quota_is_shared_until_the_evaluation_completes() {
+    let mut ctx = web_crypto_realm("http://example.test/");
+    assert_eq!(
+        eval(
+            &mut ctx,
+            r#"(()=>{
+              if(isSecureContext || "randomUUID" in crypto) return "origin";
+              const target=new Uint8Array(65536);
+              for(let n=0;n<16;n++) crypto.getRandomValues(target);
+              try { crypto.getRandomValues(new Uint8Array(1)); } catch (e) { return e.name; }
+              return "unbounded";
+            })()"#,
+            Mode::Value
+        )
+        .unwrap(),
+        "QuotaExceededError"
+    );
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "crypto.getRandomValues(new Int16Array(8)).length",
+            Mode::Value
+        )
+        .unwrap(),
+        "8"
+    );
+    let mut local = web_crypto_realm("http://localhost/");
+    assert_eq!(
+        eval(&mut local, "typeof crypto.randomUUID", Mode::Value).unwrap(),
+        "function"
+    );
+}
+
+#[test]
+fn selectors_follow_element_preorder_and_return_static_results_after_edits() {
+    let mut realm = Realm::new([3; SEED_BYTES]).unwrap();
+    eval(&mut realm, "", Mode::Browser).unwrap();
+    eval(
+        &mut realm,
+        r##"[0,[
+          [1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],
+          [4,3,"section",[["id","area"]],""],[5,4,"#text",[],"lead"],
+          [6,4,"div",[],""],[7,6,"button",[["id","item"],["class","a"]],""],
+          [8,4,"button",[["id","item"],["class","b"]],""],
+          [9,3,"button",[["id","item"],["class","c"]],""]
+        ],"https://example.test/",[480,920,true,true,false,"ru"],[],100]"##,
+        Mode::Message,
+    )
+    .unwrap();
+    let result = eval(
+        &mut realm,
+        r##"
+        const root=document.getElementById("area");
+        const before=root.querySelectorAll("button");
+        const first=document.querySelector("#item")===before[0];
+        root.prepend(before[1]);
+        const order=Array.from(document.querySelectorAll("button"),x=>x.className).join("");
+        const moved=document.getElementById("item")===before[1];
+        before[1].removeAttribute("id");
+        const changed=root.querySelector("[id=item]")===before[0];
+        root.remove();
+        [first,order,moved,changed,before.length,root.querySelector("section")===null,
+         root.querySelector("button")===before[1],document.querySelector("#item").className].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(result, "true/bac/true/true/2/true/true/c");
+}
+
+#[test]
+fn document_id_hits_and_misses_follow_renames_replacements_and_scope() {
+    let mut realm = Realm::new([3; SEED_BYTES]).unwrap();
+    eval(&mut realm, "", Mode::Browser).unwrap();
+    eval(
+        &mut realm,
+        r##"[0,[
+          [1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],
+          [4,3,"div",[["id","one"]],""],[5,3,"div",[["id","two"]],""]
+        ],"https://example.test/",[480,920,true,true,false,"ru"],[],100]"##,
+        Mode::Message,
+    )
+    .unwrap();
+    // The same selector on a scoped element must use a full scan. Count
+    // start and resume calls to compare work independently of host load.
+    let mut steps = |code: &str| {
+        let mut count = 1;
+        let mut step = realm.start(code, Mode::Value, TIME);
+        while step.is_pending() {
+            count += 1;
+            step = realm.resume(TIME);
+        }
+        assert_eq!(step, Poll::Ready(Ok("two".into())));
+        count
+    };
+    let indexed = steps(
+        r##"for(let i=0;i<16;i++)document.querySelector("#two"); document.querySelector("#two").id"##,
+    );
+    let scoped = steps(
+        r##"for(let i=0;i<16;i++)document.body.querySelector("#two"); document.body.querySelector("#two").id"##,
+    );
+    assert!(indexed < scoped, "{indexed} vs {scoped}");
+    let result = eval(
+        &mut realm,
+        r##"
+        const byId=id=>document.getElementById(id);
+        const a=byId("one"), b=byId("two"), missing=byId("next")===null;
+        a.setAttributeNS(null,"ID","next");
+        const renamed=byId("one")===null && document.querySelector("#next")===a;
+        a.id="two";
+        const duplicate=byId("two")===a && byId("next")===null;
+        a.removeAttribute("id");
+        const removed=byId("two")===b;
+        const shadow=a.attachShadow({mode:"open"}), child=b.cloneNode();
+        shadow.append(child);
+        const scoped=shadow.getElementById("two")===child && byId("two")===b;
+        const c=document.createElement("span");
+        c.id="next";
+        document.body.replaceChild(c,b);
+        const replaced=byId("next")===c && byId("two")===null;
+        [missing,renamed,duplicate,removed,scoped,replaced].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(result, "true/true/true/true/true/true");
+    let classes = eval(
+        &mut realm,
+        r##"
+        const hot=()=>document.querySelector(".hot");
+        const empty=hot()===null;
+        a.className="hot";
+        const single=hot()===a;
+        a.className="hotter";
+        const substring=hot()===null;
+        a.className="cold\thot\nneutral";
+        const combined=hot()===a;
+        a.classList.remove("hot");
+        [empty,single,substring,combined,hot()===null].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(classes, "true/true/true/true/true");
+}

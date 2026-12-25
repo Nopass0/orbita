@@ -4,7 +4,7 @@
 //!
 //! This crate is the *single source of truth* shared by two sides:
 //!
-//! - the **kernel** implements the function-pointer table [`OrbAbi`] over
+//! - the **kernel** implements the x86-64 function-pointer table `OrbAbi` over
 //!   its live services (filesystem, memory, time, network inventory) and
 //!   passes a `*const OrbAbi` to every native application at entry;
 //! - **applications** (via `orbita-sdk`) call through that table — the
@@ -27,7 +27,49 @@
 pub const ABI_VERSION: u32 = 1;
 
 pub mod appearance;
+pub mod context;
 pub mod keyboard_layout;
+pub mod localization;
+pub mod shell_actions;
+
+/// Action words returned by [`nr::VIEW_EVENT`] and [`nr::VIEW_WAIT`].
+/// The low 32 bits are a one-based index. Zero high bits preserve ordinary
+/// buttons. A progress click carries its value plus one in the high bits.
+pub mod view_action {
+    /// Encode a normalized progress click for a registered OV01 action.
+    pub fn progress(index: u64, value: u16) -> Option<u64> {
+        if !(1..=32).contains(&index) || value > 1000 { return None; }
+        Some(index | ((u64::from(value) + 1) << 32))
+    }
+
+    /// Return a zero-based binding slot and optional progress value.
+    /// Timeouts, close, errors and out-of-range words are not actions.
+    pub fn decode(raw: u64) -> Option<(usize, Option<u16>)> {
+        let index = raw as u32;
+        if !(1..=32).contains(&index) { return None; }
+        let value = match raw >> 32 {
+            0 => None,
+            n @ 1..=1001 => Some((n - 1) as u16),
+            _ => return None,
+        };
+        Some(((index - 1) as usize, value))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn progress_round_trip_and_reserved_words() {
+        for i in [1, 32] {
+            assert_eq!(decode(i), Some(((i - 1) as usize, None)));
+            for value in 0..=1000 {
+                assert_eq!(decode(progress(i, value).unwrap()), Some(((i - 1) as usize, Some(value))));
+            }
+        }
+        for word in [0, 33, 1 << 32, (1002 << 32) | 1, (1 << 56) | 1, u64::MAX] {
+            assert_eq!(decode(word), None);
+        }
+        assert!(progress(0, 0).is_none() && progress(33, 1).is_none() && progress(1, 1001).is_none());
+    }
+}
 
 /// Borrowed read-only byte string passed across the ABI.
 #[repr(C)]
@@ -76,6 +118,10 @@ pub enum AbiStatus {
     ConnectionReset = 11,
     /// Permission bits or identity forbid the operation.
     PermissionDenied = 12,
+    /// A blocking operation was interrupted by a deliverable signal.
+    Interrupted = 13,
+    /// An exclusive create found an existing entry, including a symlink.
+    AlreadyExists = 14,
 }
 
 /// The Orbita application ABI table.
@@ -87,6 +133,9 @@ pub enum AbiStatus {
 /// built for `x86_64-unknown-none` (SysV), while the kernel target
 /// (`x86_64-unknown-uefi`) defaults to Win64 — pinning the convention in
 /// the table type keeps both sides in agreement without wrapper thunks.
+/// Other architectures use the data-only modules of this crate. They
+/// must not export a v1 table whose calling convention they can't honor.
+#[cfg(target_arch = "x86_64")]
 #[repr(C)]
 pub struct OrbAbi {
     /// [`ABI_VERSION`] of the kernel implementation.
@@ -127,7 +176,9 @@ pub struct OrbAbi {
 }
 
 // The table is plain shared data; both sides only read function pointers.
+#[cfg(target_arch = "x86_64")]
 unsafe impl Send for OrbAbi {}
+#[cfg(target_arch = "x86_64")]
 unsafe impl Sync for OrbAbi {}
 
 // ---------------------------------------------------------------------------
@@ -194,7 +245,8 @@ pub mod nr {
     pub const FS_EXISTS: u64 = 31;
     /// Query the sequential write-descriptor contract, with no arguments.
     pub const FS_FD_WRITE_CAPS: u64 = 32;
-    /// Create or truncate the UTF-8 path at a1/a2, leaving a3/a4 zero.
+    /// Create the UTF-8 path at a1/a2. a3=0 creates or truncates, a3=1
+    /// creates exclusively without following the final component. a4=0.
     /// Returns a positive write-only token or a negated status.
     pub const FS_FD_CREATE: u64 = 33;
     /// Write a3 bytes from a2 to token a1, with a4 zero.
@@ -539,28 +591,252 @@ pub mod nr {
     /// Pipe readiness bits: 1 readable, 2 writable, 4 writer closed,
     /// 8 reader closed. `a1` = id.
     pub const PIPE_STATUS: u64 = 139;
-    /// Reap a finished child: `a1` = pid (-1 any), `a2` = WNOHANG, `a3` =
-    /// 4-byte status output. Returns the pid, 0 with WNOHANG, or a negative
-    /// status when no child matches.
+    /// Wait for PID/group selector `a1`. Options `a2` combine WNOHANG (1),
+    /// WUNTRACED (2) and WCONTINUED (8). Write a four-byte status to `a3`.
+    /// Only terminal statuses reap the child. Return PID, zero or a negative error.
     pub const PROCESS_WAIT: u64 = 140;
     /// Clone the caller's USER PML4 and app region into private persistent
     /// frames, verify byte equality, release the frames, and return 1 on
     /// success or 0 on failure. Stage-2 address-space enabler probe.
     pub const PROCESS_CLONE_SELFTEST: u64 = 141;
-    /// Fork the calling process: clone its live USER PML4 and app pages into
-    /// persistent frames. Returns the child pid in the parent and 0 in the
-    /// child (which resumes at the same instruction in its own address
-    /// space). All request arguments are zero. Stage-2 cooperative scheduler.
+    /// Fork the caller with private page tables and copy-on-write APP pages.
+    /// Returns the new PID to the parent and zero to the child. No arguments.
     pub const PROCESS_FORK: u64 = 142;
+    /// Replace the calling ring-3 process image: `a1`/`a2` = package path,
+    /// `a3`/`a4` = launch packet (same format as PROCESS_SPAWN_EX). Keeps the
+    /// pid, parent, open pipes and identity; resets the user context to the
+    /// new ELF entry. Returns only on failure (negative status). Stage-2.
+    pub const PROCESS_EXEC: u64 = 143;
+    /// Parent PID of the current process, zero for the native root.
+    pub const PROCESS_PPID: u64 = 144;
+    /// Group of PID a1 (zero selects self).
+    pub const PROCESS_PGID: u64 = 145;
+    /// Session of PID a1 (zero selects self).
+    pub const PROCESS_SID: u64 = 146;
+    /// Move PID a1 to group a2. Zero group creates a group led by a1.
+    pub const PROCESS_SETPGID: u64 = 147;
+    /// Create a new session and group.
+    pub const PROCESS_SETSID: u64 = 148;
+    /// Send signal a2 to signed PID/group selector a1, zero probes permission.
+    pub const PROCESS_KILL: u64 = 149;
+    /// Consume the caller's pending signal bits.
+    pub const PROCESS_PENDING: u64 = 150;
+    /// Synchronize blocked, caught and ignored bitsets (a1..a3).
+    /// Set a4 to 1 for SA_NOCLDSTOP.
+    pub const PROCESS_POLICY: u64 = 151;
+    /// Read blocked (a1=0) or ignored (a1=1) bits after exec.
+    pub const PROCESS_MASK: u64 = 152;
+    /// Terminate self with signal a1 and report a POSIX signal wait status.
+    pub const PROCESS_SIGNAL_EXIT: u64 = 153;
+    /// Query (a2=0) or update (a2=1, a3=flags) file/pipe a1. Bit 19 is CLOEXEC.
+    pub const FS_FD_FLAGS: u64 = 154;
+    /// Publish a versioned desktop view (packet pointer and byte length).
+    pub const VIEW_SHOW: u64 = 155;
+    /// Poll a registered [action](crate::view_action), zero for pending and MAX for closed.
+    pub const VIEW_EVENT: u64 = 156;
+    /// Update one label (id pointer, length, text pointer, length).
+    pub const VIEW_TEXT: u64 = 157;
+    /// Reverse-resolve an IPv6 address: `a1`/`a2` point to 16 bytes (a2 = 16),
+    /// `a3`/`a4` = output buffer ptr/capacity. Returns the host name length or
+    /// a negative status.
+    pub const SOCKET_RESOLVE_PTR6: u64 = 158;
+    /// Read the process bounding-capability mask into 8 bytes at `a1`
+    /// (`a2` must be at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_BOUNDING: u64 = 159;
+    /// Drop capability number `a1` (0..63) from the bounding set irreversibly;
+    /// `a2`/`a3`/`a4` must be zero. Requires uid 0 or effective CAP_SETPCAP.
+    pub const CAP_DROP_BOUNDING: u64 = 160;
+    /// Read the process ambient-capability mask into 8 bytes at `a1`
+    /// (`a2` at least 8; `a3`/`a4` zero). Returns 8 or a negative status.
+    pub const CAP_GET_AMBIENT: u64 = 161;
+    /// Add capability `a1` to the ambient set; it must be in permitted,
+    /// inheritable and bounding sets. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_RAISE: u64 = 162;
+    /// Remove capability `a1` from the ambient set. `a2`/`a3`/`a4` zero.
+    pub const CAP_AMBIENT_LOWER: u64 = 163;
+    /// Clear the whole ambient set. All request arguments must be zero.
+    pub const CAP_AMBIENT_CLEAR: u64 = 164;
+    /// Register the current ring-3 process's asynchronous signal trampoline
+    /// address (`a1`) and dedicated user signal stack top (`a2`, 16-byte
+    /// aligned); `a3`/`a4` must be zero. Both addresses must lie in the APP
+    /// region. Returns 0 or a negative status.
+    pub const PROCESS_SIGNAL_ENTRY: u64 = 165;
+    /// Restore the user context saved when an asynchronous signal trampoline
+    /// was entered. All request arguments must be zero. Does not return to
+    /// the trampoline on success.
+    pub const PROCESS_SIGNAL_RETURN: u64 = 166;
+    /// Arm or disarm the per-process alarm: `a1` = absolute monotonic
+    /// millisecond deadline (0 disarms). `a2`/`a3`/`a4` must be zero.
+    /// Returns the previous deadline or a negative status.
+    pub const PROCESS_ALARM: u64 = 167;
+    /// Store owner/group ids for a symbolic link without following it:
+    /// `a1`/`a2` = path ptr/len, `a3` = uid, `a4` = gid. `u32::MAX` leaves
+    /// that field unchanged. Unlike [`FS_CHOWN`], the final symlink itself is
+    /// updated instead of its target. Returns zero or a negated status.
+    pub const FS_LCHOWN: u64 = 168;
+    /// Path metadata without following the final symbolic link:
+    /// `a1`/`a2` = path ptr/len, `a3` = writable [`crate::FileStat`] ptr,
+    /// `a4` = [`crate::FILE_STAT_SIZE`]. For a symlink itself, `kind` is 2 and
+    /// `size` is the length of its target. Returns zero or a negated status.
+    pub const FS_LSTAT: u64 = 169;
+    /// Wait for a registered view action or window close. `a1` = timeout in
+    /// milliseconds: 0 waits until an action or close, 1..=60000 is the
+    /// maximum wait. `a2`/`a3`/`a4` must be zero. Returns as [`VIEW_EVENT`]:
+    /// [action](crate::view_action) for a click, 0 means the timeout
+    /// elapsed or no event has arrived yet, and `u64::MAX` means the window
+    /// is closed, the view is invalid, or the arguments are wrong.
+    pub const VIEW_WAIT: u64 = 170;
+    /// Request a whitelisted appearance preference after a desktop click.
+    pub const VIEW_PREFERENCE: u64 = 171;
+    /// Atomically update 1..=32 distinct text labels. `a1`/`a2` point to
+    /// an OP01 packet (magic followed by pairs of u32 LE length-prefixed
+    /// UTF-8 id and text fields), `a3`/`a4` are zero. Returns 0 or u64::MAX.
+    pub const VIEW_PATCH: u64 = 172;
+    /// Queue one desktop open request per delivered UI action. `a1`/`a2`
+    /// hold the target name and byte length (up to 16), `a3`/`a4` the
+    /// UTF-8 argument and length (up to 1024). Returns 0 or u64::MAX.
+    pub const VIEW_OPEN: u64 = 173;
+    /// Write UTF-8 to the desktop clipboard after one user action. `a1/a2`
+    /// carry pointer and length, `a3/a4` must be zero. Never returns text.
+    pub const VIEW_COPY: u64 = 174;
+    /// Maximal UTF-8 payload of one [`VIEW_COPY`] request.
+    pub const VIEW_COPY_LIMIT: usize = 4096;
+    /// Publish a packed RGB24 video frame. Arguments are address, length, width and height.
+    pub const VIEW_FRAME: u64 = 175;
+    /// Bind a process to its SDK workspace, with no arguments.
+    pub const WORKSPACE_SHOW: u64 = 176;
+    /// Read the next workspace packet into an address and capacity.
+    pub const WORKSPACE_RECV: u64 = 177;
+    /// Return a response to a pending workspace packet, by address and length.
+    pub const WORKSPACE_SEND: u64 = 178;
+    /// Submit 1..=4096 mono i16 PCM samples at 8..=48 kHz to a media stream.
+    pub const MEDIA_AUDIO: u64 = 179;
+    /// Discard queued samples for this media window on pause, seek or close.
+    pub const MEDIA_SILENCE: u64 = 180;
+    /// Grow the calling process's private heap by a1 bytes, rounded up to pages.
+    /// Returns the first new address or zero on failure. Remaining arguments are zero.
+    pub const HEAP_GROW: u64 = 181;
+    /// Enter another user context using a1 = pointer, a2 = byte length of
+    /// [`crate::context::Registers`]. Returns a context stop reason or zero.
+    pub const CONTEXT_RUN: u64 = 182;
+    /// Commit, protect or unmap private user pages. See [`crate::context`].
+    pub const USER_PAGES: u64 = 183;
+    /// Return the calling browser's queued mono samples, excluding mixed DMA
+    /// buffers. All arguments must be zero. Unavailable returns u64::MAX.
+    pub const BROWSER_AUDIO_PENDING: u64 = 184;
+
+    /// Fill a writable byte range (`a1`, `a2`) from the kernel CSPRNG.
+    /// Set `a3` to [`RANDOM_FILL_V1`] and `a4` to zero. Only an exact
+    /// [`RANDOM_FILL_V1`] reply indicates complete initialization. Neither
+    /// zero nor a status code from a kernel predating this call qualifies.
+    pub const RANDOM_FILL: u64 = 185;
+    /// Version tag shared by caller and kernel for [`RANDOM_FILL`].
+    pub const RANDOM_FILL_V1: u64 = 0x4f52_4252_4e47_0001;
+    /// Maximum bytes per [`RANDOM_FILL`] call. Larger buffers are chunked in user mode.
+    pub const RANDOM_MAX: usize = 256;
+
+    /// Validate the shape of a random request before mapping its output.
+    pub const fn random_fill_len(len: u64, version: u64, reserved: u64) -> Option<usize> {
+        if len == 0 || len > RANDOM_MAX as u64 || version != RANDOM_FILL_V1 || reserved != 0 {
+            return None;
+        }
+        Some(len as usize)
+    }
+
+    #[test]
+    fn random_fill_preserves_older_callers_and_bounds_each_request() {
+        assert_eq!(super::ABI_VERSION, 1);
+        assert_eq!(core::mem::size_of::<super::SyscallReq>(), 48);
+        assert_eq!((BROWSER_AUDIO_PENDING, RANDOM_FILL), (184, 185));
+        assert_eq!(random_fill_len(1, RANDOM_FILL_V1, 0), Some(1));
+        assert_eq!(random_fill_len(256, RANDOM_FILL_V1, 0), Some(256));
+        for len in [0, 257, u64::MAX] {
+            assert_eq!(random_fill_len(len, RANDOM_FILL_V1, 0), None);
+        }
+        assert_eq!(random_fill_len(1, 0, 0), None);
+        assert_eq!(random_fill_len(1, RANDOM_FILL_V1, 1), None);
+    }
+
+    /// Only a live registered browser workspace may use the browser output.
+    /// This does not grant access to samples, recording or video surfaces.
+    pub fn browser_audio_allowed(active: bool, workspace: Option<&str>, closed: bool) -> bool {
+        active && !closed && workspace == Some("browser")
+    }
+
+    #[test]
+    fn browser_audio_is_separate_from_general_workspace_access() {
+        assert!(browser_audio_allowed(true, Some("browser"), false));
+        assert!(!browser_audio_allowed(false, Some("browser"), false));
+        assert!(!browser_audio_allowed(true, Some("browser"), true));
+        for name in [None, Some("editor"), Some("video"), Some("terminal"), Some("browserX")] {
+            assert!(!browser_audio_allowed(true, name, false));
+        }
+    }
+    /// Length of one bounded audio buffer, after checking count and sample rate.
+    pub const fn pcm_bytes(count: u64, rate: u64) -> Option<usize> {
+        if count == 0 || count > 4096 || rate < 8000 || rate > 48000 {
+            None
+        } else {
+            Some(count as usize * 2)
+        }
+    }
+    /// Maximum number of bytes in either direction of a workspace message.
+    pub const WORKSPACE_LIMIT: usize = 256 * 1024;
+
+    #[test]
+    fn bounded_rgb24_length_checks_dimensions_before_multiplying() {
+        assert_eq!(frame_len(960, 720), Some(2_073_600));
+        assert_eq!(frame_len(1, 1), Some(3));
+        assert_eq!(frame_len(1280, 720), Some(2_764_800));
+        for (w, h) in [(0, 1), (1, 0), (1281, 1), (1, 721), (u64::MAX, u64::MAX)] {
+            assert_eq!(frame_len(w, h), None);
+        }
+    }
+    /// Exact size of a supported RGB24 frame, in bytes.
+    pub const fn frame_len(width: u64, height: u64) -> Option<usize> {
+        rgb24_len(width, height, 1280, 720)
+    }
+
+    /// Maximum physical width of a browser workspace frame.
+    pub const BROWSER_FRAME_WIDTH: u32 = 1920;
+    /// Maximum physical height of a browser workspace frame.
+    pub const BROWSER_FRAME_HEIGHT: u32 = 1080;
+
+    /// Byte length of the single surface paired with a browser workspace reply.
+    /// Call only after identifying the receiving workspace. Other media uses
+    /// [`frame_len`] and retains its smaller bound.
+    pub const fn browser_frame_len(width: u64, height: u64) -> Option<usize> {
+        rgb24_len(width, height, BROWSER_FRAME_WIDTH, BROWSER_FRAME_HEIGHT)
+    }
+
+    const fn rgb24_len(width: u64, height: u64, max_w: u32, max_h: u32) -> Option<usize> {
+        if width == 0 || height == 0 || width > max_w as u64 || height > max_h as u64 {
+            None
+        } else {
+            Some((width * height * 3) as usize)
+        }
+    }
+
+    #[test]
+    fn browser_reply_surface_has_a_distinct_checked_budget() {
+        assert_eq!(browser_frame_len(1920, 1080), Some(6_220_800));
+        assert_eq!(browser_frame_len(1740, 1071), Some(5_590_620));
+        assert_eq!(frame_len(1920, 1080), None);
+        for (w, h) in [(0, 1), (1, 0), (1921, 1), (1, 1081), (u64::MAX, u64::MAX)] {
+            assert_eq!(browser_frame_len(w, h), None);
+        }
+    }
 }
 
 /// Metadata written by [`nr::FS_STAT`] into a caller-provided block.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FileStat {
-    /// Size of a regular file in bytes; zero for a directory.
+    /// Size of a regular file in bytes, or length of a symlink target;
+    /// zero for a directory.
     pub size: u64,
-    /// One for a directory, zero for a regular file.
+    /// 0 = regular file, 1 = directory, 2 = symlink (only from
+    /// [`nr::FS_LSTAT`]).
     pub kind: u32,
     /// Permission bits (for example 0o755); zero when the volume has none.
     pub mode: u32,
@@ -605,17 +881,30 @@ pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
 
 /// Fixed identity-mapped base for classic and extended applications.
 pub const APP_BASE: u64 = 0x1000_0000;
-/// Exclusive upper bound of the complete application reservation, including stack.
-pub const APP_END: u64 = APP_BASE + (8 << 20);
-/// Start of the dedicated zero-fill PT_LOAD in extended Rust std executables.
+/// End of the initial ELF and stack reservation. Private heap growth uses
+/// a separate user range and never moves the original image.
+pub const APP_END: u64 = APP_BASE + (16 << 20);
+/// Earliest address for the zero-fill PT_LOAD in Rust std executables.
 pub const STD_HEAP_BASE: u64 = APP_BASE + (3 << 20);
 /// Bytes reserved by the std linker for heap allocations and worker stacks.
 pub const STD_HEAP_SIZE: u64 = 4 << 20;
+/// Extended heap for the video decoder and browser. The last MiB is stack.
+pub const LARGE_HEAP_SIZE: u64 = 12 << 20;
+
+/// Highest possible image end. Preserve at least one MiB each for initial
+/// allocation and the main user stack, even with a large static image.
+pub const STD_IMAGE_LIMIT: u64 = APP_END - (2 << 20);
 
 /// Identify an extended std heap segment by its address, permissions and geometry.
 /// The kernel retains the original image limit for binaries without this segment.
 pub fn is_std_heap(address: u64, file_size: u64, memory_size: u64, flags: u32) -> bool {
-    address == STD_HEAP_BASE && file_size == 0 && memory_size == STD_HEAP_SIZE && flags == 6
+    const MIB: u64 = 1 << 20;
+    if file_size != 0 || flags != 6 || address % MIB != 0 {
+        return false;
+    }
+    (address == STD_HEAP_BASE && memory_size == STD_HEAP_SIZE)
+        || ((STD_HEAP_BASE..=STD_IMAGE_LIMIT).contains(&address)
+            && memory_size == APP_END - MIB - address)
 }
 
 
@@ -697,12 +986,33 @@ mod memory_tests {
         use super::*;
         let huge = 2 << 20;
         assert_eq!(APP_BASE % huge, 0);
-        assert_eq!(APP_END - APP_BASE, 4 * huge);
-        assert_eq!(APP_END - STD_HEAP_BASE - STD_HEAP_SIZE, 1 << 20);
+        assert_eq!(APP_END - APP_BASE, 8 * huge);
+        assert_eq!(APP_END - STD_HEAP_BASE - LARGE_HEAP_SIZE, 1 << 20);
+        assert!(is_std_heap(STD_HEAP_BASE, 0, LARGE_HEAP_SIZE, 6));
+        assert!(!is_std_heap(STD_HEAP_BASE, 0, LARGE_HEAP_SIZE + 1, 6));
         let script = include_str!("../../../sdk/rust-std/app.ld");
-        assert!(script.contains(".orbita_heap 0x10300000 (NOLOAD)"));
-        assert!(script.contains(". += 0x400000;"));
+        assert!(script.contains("MAX(0x10300000, ALIGN(., 0x100000))"));
+        assert!(script.contains("__orb_heap_position <= 0x10e00000"));
+        assert!(script.contains("0x10f00000 - __orb_heap_position"));
         assert!(is_std_heap(0x1030_0000, 0, 0x400000, 6));
+    }
+
+    #[test]
+    fn variable_std_images_keep_a_stack_and_an_initial_heap() {
+        use super::*;
+        let mib = 1 << 20;
+        for megabytes in 3..=14 {
+            let start = APP_BASE + mib * megabytes;
+            let size = (15 - megabytes) * mib;
+            assert!(is_std_heap(start, 0, size, 6));
+            assert!(!is_std_heap(start + 1, 0, size - 1, 6));
+            assert!(!is_std_heap(start, 1, size, 6));
+            assert!(!is_std_heap(start, 0, size + 1, 6));
+            assert!(!is_std_heap(start, 0, size, 7));
+        }
+        assert!(!is_std_heap(APP_END - mib, 0, 0, 6));
+        assert!(!is_std_heap(APP_END, 0, u64::MAX, 6));
+        assert!(!is_std_heap(u64::MAX, 0, 1, 6));
     }
 
     #[test]

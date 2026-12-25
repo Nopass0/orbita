@@ -1,12 +1,4 @@
-//! Stage-1 process model enabler: per-process address-space, kernel-stack and
-//! saved-user-context records.
-//!
-//! This table does not schedule or switch anything yet. It is the host-tested
-//! bookkeeping a later cooperative/preemptive scheduler and `fork` need:
-//! each slot owns one PML4 frame, one kernel-stack top and one complete
-//! user context. Kernel code installs slots after the persistent frame
-//! allocator and the address-space cloner are wired in.
-
+//! Host-tested ring-3 scheduling, process relationships and signal state.
 use alloc::vec::Vec;
 
 use crate::exec::Pid;
@@ -59,6 +51,17 @@ impl SavedUserContext {
         self.rax = 0;
         self
     }
+
+    /// Fresh ring-3 state of a replaced process image (`execve`): zeroed
+    /// registers, new entry/stack, interrupts enabled.
+    pub fn exec_image(rip: u64, rsp: u64) -> Self {
+        Self {
+            rip,
+            rsp,
+            rflags: 0x202,
+            ..Self::default()
+        }
+    }
 }
 
 /// Slot state independent of the shell's line-oriented `ProcessState`.
@@ -67,14 +70,24 @@ pub enum SlotState {
     Ready,
     Running,
     Blocked,
+    /// Descheduled by SIGSTOP until SIGCONT or termination.
+    Stopped,
     Exited(i32),
 }
+
+mod jobs;
+pub use jobs::{
+    GroupError, Job, PipeEnds, SignalAction, matches_selector, may_signal,
+    SIGSTOP, SIGCONT, WNOHANG, WUNTRACED, WCONTINUED,
+};
 
 /// One schedulable address space.
 #[derive(Debug, Clone)]
 pub struct ProcessSlot {
     pub pid: Pid,
     pub parent: Option<Pid>,
+    /// Session, process group and signal state inherited on fork.
+    pub job: Job,
     /// Root of the process page tables (physical frame).
     pub pml4: u64,
     /// Top of the private kernel stack used for this process's syscalls.
@@ -126,21 +139,7 @@ impl ProcessTable {
         kernel_stack_top: u64,
         context: SavedUserContext,
     ) -> Option<Pid> {
-        if self.slots.len() >= self.capacity || pml4 == 0 || kernel_stack_top == 0 {
-            return None;
-        }
-        let pid = Pid(self.next_pid);
-        self.next_pid = self.next_pid.checked_add(1)?;
-        self.slots.push(ProcessSlot {
-            pid,
-            parent,
-            pml4,
-            kernel_stack_top,
-            context,
-            fpu: [0; 512],
-            state: SlotState::Ready,
-        });
-        Some(pid)
+        self.spawn_at(Pid(self.next_pid), parent, pml4, kernel_stack_top, context)
     }
 
     /// Registers a slot under a caller-chosen pid (the root process keeps the
@@ -163,7 +162,11 @@ impl ProcessTable {
         }
         let next_pid = pid.0.checked_add(1)?;
         self.next_pid = self.next_pid.max(next_pid);
+        let job = parent.and_then(|id| self.slot(id)).map_or_else(
+            || Job::root(pid), |slot| slot.job.inherit(),
+        );
         self.slots.push(ProcessSlot {
+            job,
             pid,
             parent,
             pml4,
@@ -243,6 +246,25 @@ impl ProcessTable {
             }
             None => false,
         }
+    }
+
+    /// Save an interrupted user frame and yield to a ready peer. The caller
+    /// commits the returned slot with mark_running before returning to user mode.
+    pub fn preempt(
+        &mut self,
+        pid: Pid,
+        cr3: u64,
+        context: SavedUserContext,
+        fpu: [u8; 512],
+    ) -> Option<Pid> {
+        let slot = self.slot(pid)?;
+        if slot.state != SlotState::Running || slot.pml4 != cr3 {
+            return None;
+        }
+        let next = self.next_ready()?;
+        self.save_frame(pid, context, fpu);
+        self.mark_ready(pid);
+        Some(next)
     }
 
     /// Blocks `pid` until an external event wakes it, returning the next
@@ -331,7 +353,7 @@ impl ProcessTable {
     pub fn live_count(&self) -> usize {
         self.slots
             .iter()
-            .filter(|slot| matches!(slot.state, SlotState::Ready | SlotState::Running | SlotState::Blocked))
+            .filter(|slot| !matches!(slot.state, SlotState::Exited(_)))
             .count()
     }
 
@@ -521,5 +543,41 @@ mod tests {
         let child = table.fork_with_context(root, 0x8000, 0x9000, context(0x200)).unwrap();
         assert_eq!(child, Pid(8));
         assert!(table.has_live_child(root));
+    }
+
+    #[test]
+    fn exec_image_starts_with_clean_registers() {
+        let context = SavedUserContext::exec_image(0x1000_0100, 0x107f_f000);
+        assert_eq!(context.rip, 0x1000_0100);
+        assert_eq!(context.rsp, 0x107f_f000);
+        assert_eq!(context.rflags, 0x202);
+        assert_eq!(context.rax, 0);
+        assert_eq!(context.rdi, 0);
+        assert_eq!(context.r15, 0);
+    }
+
+    #[test]
+    fn timer_rotates_peers_and_preserves_interrupted_registers() {
+        let mut table = ProcessTable::new(3);
+        let a = table.spawn(None, 0x1000, 0x9000, context(1)).unwrap();
+        table.mark_running(a);
+        let mut live = context(123);
+        live.rcx = 7;
+        live.r11 = 42;
+        assert_eq!(table.preempt(a, 0x1000, live, [9; 512]), None);
+        assert_eq!(table.slot(a).unwrap().state, SlotState::Running);
+        let b = table.fork_with_context(a, 0x2000, 0x9000, live).unwrap();
+        let c = table.fork_with_context(a, 0x3000, 0x9000, live).unwrap();
+        assert_eq!(table.preempt(a, 0x2000, live, [9; 512]), None);
+        assert_eq!(table.preempt(b, 0x2000, live, [9; 512]), None);
+        assert_eq!(table.preempt(a, 0x1000, live, [9; 512]), Some(b));
+        let saved = table.slot(a).unwrap();
+        assert_eq!(saved.state, SlotState::Ready);
+        assert_eq!(saved.context, live);
+        assert_eq!(saved.fpu, [9; 512]);
+        table.mark_running(b);
+        assert_eq!(table.preempt(b, 0x2000, live, [8; 512]), Some(c));
+        table.mark_running(c);
+        assert_eq!(table.preempt(c, 0x3000, live, [7; 512]), Some(a));
     }
 }

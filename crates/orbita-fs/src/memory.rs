@@ -1,6 +1,9 @@
+mod session;
+
 use alloc::collections::BTreeMap;
+pub(crate) mod profile;
+use alloc::sync::Arc;
 use alloc::string::{String, ToString};
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::{
@@ -15,7 +18,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 enum MemoryNodeData {
-    File(Vec<u8>),
+    File(Arc<Vec<u8>>),
     Directory(BTreeMap<String, InodeId>),
     Symlink(String),
 }
@@ -48,7 +51,7 @@ impl MemoryNode {
                 generation: 0,
             },
             parent: Some(parent),
-            data: MemoryNodeData::File(Vec::new()),
+            data: MemoryNodeData::File(Arc::new(Vec::new())),
             acl: None,
             default_acl: None,
             capabilities: 0,
@@ -150,6 +153,9 @@ impl AccessRequest {
 /// This backend is intentionally simple: it provides a real mutable namespace
 /// and file contents without pretending to be a durable disk implementation.
 pub struct MemoryVolume {
+    // Distinguish RAM instances even when a fresh mount reuses the same VolumeId.
+    instance: usize,
+    revision: u64,
     volume: VolumeId,
     geometry: BlockDeviceGeometry,
     layout: FsLayout,
@@ -157,7 +163,12 @@ pub struct MemoryVolume {
     superblock: Superblock,
     next_inode: u64,
     next_handle: u64,
+    session: Option<session::View>,
+    session_epoch: u64,
     nodes: BTreeMap<InodeId, MemoryNode>,
+    // One parent for each additional hard link. A directory cannot have
+    // hard links. Keep repeated values when names share a directory.
+    aliases: BTreeMap<InodeId, Vec<InodeId>>,
     handles: BTreeMap<FsObjectHandle, InodeId>,
 }
 
@@ -215,11 +226,26 @@ impl MemoryVolume {
                 free_space_root: 3,
                 features_crc: capabilities.features.len() as u32,
             },
+            instance: {
+                use core::sync::atomic::{AtomicUsize, Ordering};
+                static NEXT: AtomicUsize = AtomicUsize::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
+            revision: 0,
             next_inode: 2,
             next_handle: 1,
+            session: None,
+            session_epoch: 0,
             nodes,
+            aliases: BTreeMap::new(),
             handles: BTreeMap::new(),
         }
+    }
+
+    /// Monotonic change hint for RAM-backed caches. Read-only access does
+    /// not advance it. A failed mutation may conservatively invalidate it.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn create_dir_all(&mut self, path: &str) -> Result<(), FsError> {
@@ -288,6 +314,29 @@ impl MemoryVolume {
     pub(crate) fn replace_regular_file(
         &mut self, path: &str, contents: &[u8],
     ) -> Result<InodeId, FsError> {
+        self.replace_version(path, contents.len(), || {
+            let mut data = Vec::new();
+            data.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
+            data.extend_from_slice(contents);
+            Ok(Arc::new(data))
+        })
+    }
+
+    /// Share a complete immutable version between regular files. Paths have
+    /// independent metadata and quotas. A later write detaches only its file.
+    pub fn install_version(&mut self, path: &str, data: Arc<Vec<u8>>) -> Result<(), FsError> {
+        self.replace_version(path, data.len(), || Ok(data)).map(|_| ())
+    }
+
+    /// Pin a file version for package parsing without copying its contents.
+    /// Replacements or unlinking do not change or invalidate this snapshot.
+    pub fn file_version(&self, path: &str) -> Result<Arc<Vec<u8>>, FsError> {
+        self.version(self.resolve_regular_file(path)?).cloned()
+    }
+
+    fn replace_version(
+        &mut self, path: &str, length: usize, build: impl FnOnce() -> Result<Arc<Vec<u8>>, FsError>,
+    ) -> Result<InodeId, FsError> {
         let (parent, name) = self.resolve_parent_path(path)?;
         let existing = self.lookup_child_following(parent, name, 0)?;
         let old_blocks = if let Some(inode) = existing {
@@ -300,14 +349,12 @@ impl MemoryVolume {
             0
         };
         let block_size = self.geometry.block_size;
-        let required = (contents.len() as u64).div_ceil(u64::from(block_size.0));
+        let required = (length as u64).div_ceil(u64::from(block_size.0));
         if required.saturating_sub(old_blocks) > self.build_space_stats().free_blocks {
             return Err(FsError::NoSpace);
         }
 
-        let mut replacement = Vec::new();
-        replacement.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
-        replacement.extend_from_slice(contents);
+        let replacement = build()?;
         let inode = match existing {
             Some(inode) => inode,
             None => {
@@ -319,6 +366,14 @@ impl MemoryVolume {
         node.data = MemoryNodeData::File(replacement);
         Self::update_file_blocks(node, block_size);
         Ok(inode)
+    }
+
+    // create_file itself rejects an existing name without following the
+    // final symlink, including a dangling one.
+    pub(crate) fn create_regular_exclusive(&mut self, path: &str) -> Result<InodeId, FsError> {
+        let (parent, name) = self.resolve_parent_path(path)?;
+        let directory = DirectoryHandle(self.handle_for_inode(parent));
+        Ok(self.create_file(directory, name, FileCreateOptions::default())?.inode)
     }
 
     // A single mutable volume borrow covers the lookup and optional create.
@@ -376,8 +431,8 @@ impl MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
+        let data = Self::editable(data, grow)?;
         if grow != 0 {
-            data.try_reserve(grow).map_err(|_| FsError::NoSpace)?;
             data.resize(end, 0);
         }
         data[offset..end].copy_from_slice(bytes);
@@ -409,8 +464,43 @@ impl MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
-        data.try_reserve_exact(contents.len()).map_err(|_| FsError::NoSpace)?;
+        let data = Self::editable(data, contents.len())?;
         data.extend_from_slice(contents);
+        Self::update_file_blocks(node, block_size);
+        Ok(())
+    }
+
+    // A worker may own an immutable version for one quantum. Copy only
+    // on conflict, using fallible allocation so the old version survives.
+    fn editable(data: &mut Arc<Vec<u8>>, grow: usize) -> Result<&mut Vec<u8>, FsError> {
+        if Arc::get_mut(data).is_none() {
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(data.len().checked_add(grow).ok_or(FsError::NoSpace)?)
+                .map_err(|_| FsError::NoSpace)?;
+            copy.extend_from_slice(data);
+            *data = Arc::new(copy);
+        }
+        let data = Arc::get_mut(data).unwrap();
+        data.try_reserve(grow).map_err(|_| FsError::NoSpace)?;
+        Ok(data)
+    }
+
+    pub(crate) fn version(&self, inode: InodeId) -> Result<&Arc<Vec<u8>>, FsError> {
+        match &self.node(inode)?.data {
+            MemoryNodeData::File(data) => Ok(data),
+            _ => Err(FsError::IsDirectory),
+        }
+    }
+
+    pub(crate) fn publish(&mut self, inode: InodeId, bytes: Arc<Vec<u8>>) -> Result<(), FsError> {
+        let block_size = self.geometry.block_size;
+        let blocks = (bytes.len() as u64).div_ceil(u64::from(block_size.0));
+        let old = self.node(inode)?.metadata.blocks;
+        if blocks > old && blocks - old > self.build_space_stats().free_blocks {
+            return Err(FsError::NoSpace);
+        }
+        let node = self.node_mut(inode)?;
+        node.data = MemoryNodeData::File(bytes);
         Self::update_file_blocks(node, block_size);
         Ok(())
     }
@@ -454,15 +544,8 @@ impl MemoryVolume {
         if !metadata.is_file() {
             return Err(FsError::IsDirectory);
         }
-        let mut data = vec![0; metadata.size_bytes as usize];
-        let file = OpenFileHandle {
-            handle: FileHandle(self.handle_for_inode(inode)),
-            inode,
-            metadata,
-            options: FileOpenOptions::read_only(),
-        };
-        let _ = self.read_file(file.handle, 0, &mut data)?;
-        Ok(data)
+        // Path reads require neither a persistent handle nor a preliminary zero fill.
+        Ok(self.regular_file_range(inode, 0, usize::MAX)?.to_vec())
     }
 
     /// List a directory by inode. Path-based callers must not pass the inode
@@ -479,10 +562,16 @@ impl MemoryVolume {
             return Err(FsError::NotDirectory);
         };
 
-        let mut listing = DirectoryListing::empty();
         let start = cursor.0 as usize;
+        if let Some(view) = self.session.filter(|v| v.homes == inode) {
+            return self.session_listing(view, start, limit);
+        }
+        let mut listing = DirectoryListing::empty();
         for (index, (name, child_inode)) in children.iter().enumerate().skip(start).take(limit) {
-            let child = self.node(*child_inode)?;
+            let child = match self.node(*child_inode) {
+                Err(FsError::PermissionDenied) if self.has_home_view() => continue,
+                child => child?,
+            };
             listing.push(DirectoryListingEntry::new(
                 name.clone(),
                 *child_inode,
@@ -541,7 +630,8 @@ impl MemoryVolume {
             return Err(FsError::AlreadyExists);
         }
         let inode = self.allocate_inode();
-        let link = MemoryNode::symlink(inode, parent, target.to_string());
+        let mut link = MemoryNode::symlink(inode, parent, target.to_string());
+        self.session_new_node(parent, &mut link)?;
         self.nodes.insert(inode, link);
         let parent_node = self.node_mut(parent)?;
         match &mut parent_node.data {
@@ -558,6 +648,7 @@ impl MemoryVolume {
     pub fn create_hard_link_path(&mut self, old_path: &str, new_path: &str) -> Result<(), FsError> {
         let (old_parent, old_name) = self.resolve_parent_path(old_path)?;
         let inode = self.lookup_child(old_parent, old_name)?.ok_or(FsError::NotFound)?;
+        self.session_access(inode, true)?;
         if self.node(inode)?.metadata.is_directory() {
             return Err(FsError::IsDirectory);
         }
@@ -572,6 +663,7 @@ impl MemoryVolume {
             }
             _ => return Err(FsError::NotDirectory),
         }
+        self.aliases.entry(inode).or_default().push(new_parent);
         Ok(())
     }
 
@@ -618,6 +710,7 @@ impl MemoryVolume {
     pub fn set_permissions_inode(
         &mut self, inode: InodeId, permissions: InodePermissions,
     ) -> Result<(), FsError> {
+        if permissions.0 & 0o6000 != 0 { self.session_privileged()?; }
         self.node_mut(inode)?.metadata.permissions = permissions;
         Ok(())
     }
@@ -628,6 +721,50 @@ impl MemoryVolume {
         Ok(self.node(inode)?.metadata)
     }
 
+    /// Metadata for a path without following a final symbolic link.
+    ///
+    /// Intermediate components are resolved with symlink following as usual,
+    /// while the final component is not expanded. A trailing `/` requires the
+    /// path to resolve to a directory, so a symlink to a directory is followed
+    /// while a symlink to a non-directory returns [`FsError::NotDirectory`].
+    /// For a dangling symbolic link the metadata of the link itself is
+    /// returned: `file_type == FileType::Symlink` and `size_bytes` is the
+    /// length of the link target.
+    pub fn stat_path_nofollow(&self, path: &str) -> Result<InodeMetadata, FsError> {
+        let inode = self.resolve_path_nofollow(path)?;
+        Ok(self.node(inode)?.metadata)
+    }
+
+    /// Return only a regular file named by one entry. Reject a symbolic
+    /// link in the last component and files shared through hard links.
+    /// Callers confining a path must also check its parent directories.
+    pub fn metadata_single_file(&self, path: &str) -> Result<InodeMetadata, FsError> {
+        let meta = self.stat_path_nofollow(path)?;
+        if !meta.is_file() || self.aliases.get(&meta.inode).is_some_and(|links| !links.is_empty()) {
+            return Err(FsError::PermissionDenied);
+        }
+        Ok(meta)
+    }
+
+    /// Resolve a canonical absolute path without following *any* aliases.
+    /// Used before reading or updating a bounded private file. A missing
+    /// component is distinct from a dangling link or a file with two names.
+    pub fn metadata_literal_file(&self, path: &str) -> Result<InodeMetadata, FsError> {
+        let rest = path.strip_prefix('/').ok_or(FsError::InvalidPath)?;
+        if path.len() > 4096
+            || rest.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || rest.split('/').count() > 64
+        {
+            return Err(FsError::InvalidPath);
+        }
+        for (index, _) in path.match_indices('/').skip(1) {
+            if !self.stat_path_nofollow(&path[..index])?.is_directory() {
+                return Err(FsError::PermissionDenied);
+            }
+        }
+        self.metadata_single_file(path)
+    }
+
     /// Replaces the permission bits of a path (session-local metadata).
     pub fn set_permissions_path(
         &mut self,
@@ -635,6 +772,7 @@ impl MemoryVolume {
         permissions: InodePermissions,
     ) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
+        if permissions.0 & 0o6000 != 0 { self.session_privileged()?; }
         self.node_mut(inode)?.metadata.permissions = permissions;
         Ok(())
     }
@@ -643,8 +781,9 @@ impl MemoryVolume {
     ///
     /// A value of `u32::MAX` leaves that field unchanged, matching the
     /// POSIX `(uid_t)-1` / `(gid_t)-1` convention. OrbitaFS records
-    /// ownership but does not enforce permissions from it yet.
+    /// ownership. The active desktop mount also protects owner changes.
     pub fn set_owner_inode(&mut self, inode: InodeId, uid: u32, gid: u32) -> Result<(), FsError> {
+        self.session_privileged()?;
         let metadata = &mut self.node_mut(inode)?.metadata;
         if uid != u32::MAX {
             metadata.uid = uid;
@@ -658,6 +797,19 @@ impl MemoryVolume {
     /// Store owner/group ids on the inode a path resolves to.
     pub fn set_owner_path(&mut self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
+        self.set_owner_inode(inode, uid, gid)
+    }
+
+    /// Store owner/group ids on the inode a path names without following a
+    /// final symbolic link.
+    ///
+    /// Intermediate components are resolved with symlink following as usual.
+    /// A trailing `/` requires the path to resolve to a directory, so a
+    /// symlink to a directory is followed while a symlink to a non-directory
+    /// returns [`FsError::NotDirectory`]. A value of `u32::MAX` leaves that
+    /// field unchanged, matching [`Self::set_owner_inode`].
+    pub fn set_owner_path_nofollow(&mut self, path: &str, uid: u32, gid: u32) -> Result<(), FsError> {
+        let inode = self.resolve_path_nofollow(path)?;
         self.set_owner_inode(inode, uid, gid)
     }
 
@@ -724,6 +876,7 @@ impl MemoryVolume {
     /// Replace the stored file-capability bitmask.
     pub fn set_capabilities_path(&mut self, path: &str, bits: u64) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
+        self.session_privileged()?;
         self.node_mut(inode)?.capabilities = bits;
         Ok(())
     }
@@ -746,6 +899,7 @@ impl MemoryVolume {
         sets: FileCapabilitySets,
     ) -> Result<(), FsError> {
         let inode = self.resolve_path(path)?;
+        self.session_privileged()?;
         let node = self.node_mut(inode)?;
         node.capabilities = sets.permitted;
         node.inheritable_capabilities = sets.inheritable;
@@ -930,6 +1084,28 @@ impl MemoryVolume {
         self.resolve_path_depth(path, 0)
     }
 
+    /// Resolve a path without following its final symbolic link.
+    ///
+    /// An empty path and `/` resolve to the root inode. A trailing `/`
+    /// requests a directory: the path is resolved with symlink following and
+    /// rejected with [`FsError::NotDirectory`] when the result is not a
+    /// directory. Otherwise the parent is resolved with following and the
+    /// final name is looked up without expanding a symlink inode.
+    fn resolve_path_nofollow(&self, path: &str) -> Result<InodeId, FsError> {
+        if path.is_empty() || path == "/" {
+            return Ok(InodeId(self.superblock.root_inode));
+        }
+        if path.ends_with('/') {
+            let inode = self.resolve_path(path)?;
+            if !self.node(inode)?.metadata.is_directory() {
+                return Err(FsError::NotDirectory);
+            }
+            return Ok(inode);
+        }
+        let (parent, name) = self.resolve_parent_path(path)?;
+        self.lookup_child(parent, name)?.ok_or(FsError::NotFound)
+    }
+
     fn resolve_path_depth(&self, path: &str, depth: u32) -> Result<InodeId, FsError> {
         if depth > 40 {
             return Err(FsError::Unsupported);
@@ -996,6 +1172,9 @@ impl MemoryVolume {
     }
 
     fn lookup_child(&self, parent: InodeId, name: &str) -> Result<Option<InodeId>, FsError> {
+        if let Some(view) = self.session.filter(|v| v.homes == parent) {
+            return if name == "user" { Ok(Some(view.active)) } else { Err(FsError::PermissionDenied) };
+        }
         let node = self.node(parent)?;
         match &node.data {
             MemoryNodeData::Directory(children) => Ok(children.get(name).copied()),
@@ -1047,7 +1226,11 @@ impl MemoryVolume {
             let name = children.iter().find(|(_, child)| **child == current)
                 .map(|(name, _)| name.clone())
                 .ok_or(FsError::NotFound)?;
-            names.push(name);
+            if self.session.is_some_and(|v| parent == v.homes && current == v.active) {
+                names.push(String::from("user"));
+            } else {
+                names.push(name);
+            }
             current = parent;
         }
         let mut path = String::new();
@@ -1059,11 +1242,21 @@ impl MemoryVolume {
     }
 
     fn node(&self, inode: InodeId) -> Result<&MemoryNode, FsError> {
+        self.session_access(inode, false)?;
         self.nodes.get(&inode).ok_or(FsError::NotFound)
     }
 
     fn node_mut(&mut self, inode: InodeId) -> Result<&mut MemoryNode, FsError> {
-        self.nodes.get_mut(&inode).ok_or(FsError::NotFound)
+        self.session_access(inode, true)?;
+        let node = self.nodes.get_mut(&inode).ok_or(FsError::NotFound)?;
+        self.revision = self.revision.wrapping_add(1);
+        node.metadata.generation = self.revision;
+        Ok(node)
+
+    }
+
+    pub(crate) fn mirror_stamp(&self) -> (usize, u64) {
+        (self.instance, self.revision)
     }
 
     fn handle_for_inode(&mut self, inode: InodeId) -> FsObjectHandle {
@@ -1082,6 +1275,9 @@ impl MemoryVolume {
         }
 
         let inode = InodeId(handle.0);
+        if self.session.is_some() && inode.0 != self.superblock.root_inode {
+            return Err(FsError::InvalidHandle);
+        }
         if self.nodes.contains_key(&inode) {
             Ok(inode)
         } else {
@@ -1097,6 +1293,7 @@ impl MemoryVolume {
 
     fn update_file_blocks(node: &mut MemoryNode, block_size: BlockSize) {
         if let MemoryNodeData::File(data) = &node.data {
+            node.metadata.generation = node.metadata.generation.wrapping_add(1);
             node.metadata.size_bytes = data.len() as u64;
             let bytes = data.len() as u64;
             node.metadata.blocks = if bytes == 0 {
@@ -1231,6 +1428,7 @@ impl FilesystemVolume for MemoryVolume {
             .map(|entries| inherit_acl(entries, options.permissions.0));
         let mut file = MemoryNode::file(inode, parent_inode, options.permissions, options.mode);
         file.acl = inherited;
+        self.session_new_node(parent_inode, &mut file)?;
         self.nodes.insert(inode, file);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
@@ -1275,6 +1473,7 @@ impl FilesystemVolume for MemoryVolume {
             directory.acl = Some(inherit_acl(entries, options.permissions.0));
             directory.default_acl = Some(entries.clone());
         }
+        self.session_new_node(parent_inode, &mut directory)?;
         self.nodes.insert(inode, directory);
         let parent_node = self.node_mut(parent_inode)?;
         match &mut parent_node.data {
@@ -1331,7 +1530,7 @@ impl FilesystemVolume for MemoryVolume {
             let block_size = self.geometry.block_size;
             let node = self.node_mut(inode)?;
             if let MemoryNodeData::File(data) = &mut node.data {
-                data.clear();
+                *data = Arc::new(Vec::new());
                 Self::update_file_blocks(node, block_size);
             }
         }
@@ -1428,6 +1627,8 @@ impl FilesystemVolume for MemoryVolume {
         };
 
         let offset = offset as usize;
+        let grow = offset.saturating_add(src.len()).saturating_sub(data.len());
+        let data = Self::editable(data, grow)?;
         if data.len() < offset {
             data.resize(offset, 0);
         }
@@ -1451,7 +1652,8 @@ impl FilesystemVolume for MemoryVolume {
         let MemoryNodeData::File(data) = &mut node.data else {
             return Err(FsError::IsDirectory);
         };
-        data.resize(size as usize, 0);
+        let grow = (size as usize).saturating_sub(data.len());
+        Self::editable(data, grow)?.resize(size as usize, 0);
         Self::update_file_blocks(node, block_size);
         Ok(())
     }
@@ -1459,6 +1661,7 @@ impl FilesystemVolume for MemoryVolume {
     fn remove_entry(&mut self, parent: DirectoryHandle, name: &str) -> Result<(), FsError> {
         let parent_inode = self.inode_for_handle(parent.0)?;
         let child_inode = self.lookup_child(parent_inode, name)?.ok_or(FsError::NotFound)?;
+        self.session_access(child_inode, true)?;
         let child = self.node(child_inode)?;
         if let MemoryNodeData::Directory(children) = &child.data {
             if !children.is_empty() {
@@ -1475,7 +1678,18 @@ impl FilesystemVolume for MemoryVolume {
                 return Err(FsError::NotDirectory);
             }
         }
-        if !inode_has_other_names(self, child_inode) {
+        if let Some(aliases) = self.aliases.get_mut(&child_inode) {
+            let child = self.nodes.get_mut(&child_inode).ok_or(FsError::Corrupted)?;
+            if child.parent == Some(parent_inode) {
+                // The canonical name was unlinked. Its old directory can be
+                // removed now without invalidating any remaining alias.
+                child.parent = Some(aliases.swap_remove(0));
+            } else {
+                let i = aliases.iter().position(|&p| p == parent_inode).ok_or(FsError::Corrupted)?;
+                aliases.swap_remove(i);
+            }
+            if aliases.is_empty() { self.aliases.remove(&child_inode); }
+        } else {
             self.nodes.remove(&child_inode);
         }
         Ok(())
@@ -1492,10 +1706,25 @@ impl FilesystemVolume for MemoryVolume {
         let old_parent_inode = self.inode_for_handle(old_parent.0)?;
         let new_parent_inode = self.inode_for_handle(new_parent.0)?;
         let moved_inode = self.lookup_child(old_parent_inode, old_name)?.ok_or(FsError::NotFound)?;
+        // Denied moves must fail before detaching the original.
+        self.session_access(old_parent_inode, true)?;
+        self.session_access(new_parent_inode, true)?;
+        self.session_access(moved_inode, true)?;
+        // Detaching first would make the entire source subtree disappear.
+        // Check before touching either parent, including a symlink destination.
+        if self.node(moved_inode)?.metadata.is_directory() {
+            let mut ancestor = Some(new_parent_inode);
+            let mut remaining = self.nodes.len();
+            while let Some(inode) = ancestor {
+                if inode == moved_inode { return Err(FsError::InvalidPath); }
+                remaining = remaining.checked_sub(1).ok_or(FsError::Corrupted)?;
+                ancestor = self.node(inode)?.parent;
+            }
+        }
+
         if self.lookup_child(new_parent_inode, new_name)?.is_some() {
             return Err(FsError::AlreadyExists);
         }
-
         {
             let old_parent_node = self.node_mut(old_parent_inode)?;
             let MemoryNodeData::Directory(children) = &mut old_parent_node.data else {
@@ -1513,7 +1742,14 @@ impl FilesystemVolume for MemoryVolume {
         }
 
         let moved = self.node_mut(moved_inode)?;
-        moved.parent = Some(new_parent_inode);
+        if moved.parent == Some(old_parent_inode) {
+            moved.parent = Some(new_parent_inode);
+        } else {
+            let alias = self.aliases.get_mut(&moved_inode)
+                .and_then(|parents| parents.iter_mut().find(|p| **p == old_parent_inode))
+                .ok_or(FsError::Corrupted)?;
+            *alias = new_parent_inode;
+        }
         Ok(())
     }
 
@@ -1528,13 +1764,6 @@ impl FilesystemVolume for MemoryVolume {
             committed_transactions: 0,
         })
     }
-}
-
-fn inode_has_other_names(volume: &MemoryVolume, inode: InodeId) -> bool {
-    volume.nodes.values().any(|node| match &node.data {
-        MemoryNodeData::Directory(children) => children.values().any(|child| *child == inode),
-        MemoryNodeData::File(_) | MemoryNodeData::Symlink(_) => false,
-    })
 }
 
 fn normalize_components(path: &str) -> Result<Vec<&str>, FsError> {
@@ -1697,6 +1926,60 @@ fn checksum_name(name: &str) -> u32 {
 #[cfg(test)]
 mod replacement_tests {
     use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn package_staging_shares_bytes_but_preserves_independent_versions_and_quotas() {
+        // 16 reserved blocks, one root block and three free data blocks.
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        let data = Arc::new(vec![15; 512]);
+        fs.install_version("/delivery", data.clone()).unwrap();
+        fs.install_version("/installed", fs.file_version("/delivery").unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&data, &fs.file_version("/installed").unwrap()));
+        let dest = fs.resolve_regular_file("/installed").unwrap();
+        fs.write_regular_file(dest, 0, b"!").unwrap();
+        assert_eq!(fs.file_version("/installed").unwrap()[0], b'!');
+        assert_eq!(fs.file_version("/delivery").unwrap()[0], 15);
+        assert_eq!(fs.install_version("/installed", Arc::new(vec![0; 1536])), Err(FsError::NoSpace));
+        assert_eq!(fs.file_version("/installed").unwrap()[0], b'!');
+        fs.remove_path("/delivery").unwrap();
+        assert_eq!(data[0], 15);
+    }
+
+    #[test]
+    fn rename_rejects_self_and_descendants_through_aliases_before_detaching() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 128,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/tree/child").unwrap();
+        fs.create_symlink_path("/alias", "/tree/child").unwrap();
+        for destination in ["/tree/self", "/tree/child/tree", "/alias/tree"] {
+            assert_eq!(fs.rename_path("/tree", destination), Err(FsError::InvalidPath));
+            assert!(fs.stat_path("/tree/child").is_ok());
+        }
+        fs.rename_path("/tree", "/new").unwrap();
+        assert!(fs.stat_path("/new/child").is_ok());
+    }
+
+    #[test]
+    fn revision_tracks_in_place_saves_renames_and_deletes_but_not_reads() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 128,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.replace_file_path("/design", b"old").unwrap();
+        let before = fs.revision();
+        let first = fs.stat_path("/design").unwrap();
+        assert_eq!(fs.read_file_path("/design").unwrap(), b"old");
+        assert_eq!(before, fs.revision());
+        fs.replace_file_path("/design", b"new").unwrap();
+        let saved = fs.stat_path("/design").unwrap();
+        assert_eq!(first.inode, saved.inode);
+        assert_ne!(first.generation, saved.generation);
+        fs.rename_path("/design", "/other").unwrap();
+        assert_ne!(saved.generation, fs.revision());
+        let renamed = fs.revision();
+        fs.remove_path("/other").unwrap();
+        assert_ne!(renamed, fs.revision());
+    }
 
     #[test]
     fn list_path_uses_inode_namespace_not_handle_namespace() {
@@ -1725,6 +2008,28 @@ mod replacement_tests {
         let listing = fs.list_path("/home/tree").unwrap();
         assert_eq!(listing.entries.len(), 1);
         assert_eq!(listing.entries[0].name, "child.txt");
+    }
+
+    #[test]
+    fn literal_files_reject_aliases_before_open_or_create() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 200,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/home/data").unwrap();
+        fs.replace_file_path("/home/data/code", b"module").unwrap();
+        fs.create_symlink_path("/home/dirlink", "data").unwrap();
+        fs.create_symlink_path("/home/link", "data/code").unwrap();
+        fs.create_symlink_path("/home/dangling", "nothing").unwrap();
+        assert_eq!(fs.metadata_literal_file("/home/data/code").unwrap().size_bytes, 6);
+        assert_eq!(fs.metadata_literal_file("/home/data/new"), Err(FsError::NotFound));
+        for path in ["/home/dirlink/code", "/home/dirlink/new", "/home/link", "/home/dangling"] {
+            assert_eq!(fs.metadata_literal_file(path), Err(FsError::PermissionDenied), "{path}");
+        }
+        for path in ["home/link", "/home/../home/link", "/home//code", "/home/data/code/"] {
+            assert_eq!(fs.metadata_literal_file(path), Err(FsError::InvalidPath));
+        }
+        fs.create_hard_link_path("/home/data/code", "/home/twin").unwrap();
+        assert_eq!(fs.metadata_literal_file("/home/data/code"), Err(FsError::PermissionDenied));
+        assert_eq!(fs.metadata_literal_file("/home/twin"), Err(FsError::PermissionDenied));
     }
 
     #[test]
@@ -2085,5 +2390,184 @@ mod replacement_tests {
         fs.set_capability_sets_path("/cap-sets", FileCapabilitySets::default()).unwrap();
         assert_eq!(fs.capability_sets_path("/cap-sets").unwrap(),
                    FileCapabilitySets::default());
+    }
+
+    #[test]
+    fn set_owner_nofollow_changes_symlink_not_target() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/target", b"payload").unwrap();
+        fs.create_symlink_path("/work/link", "target").unwrap();
+        fs.set_owner_path("/work/target", 1000, 1001).unwrap();
+
+        let root = InodeId(fs.superblock.root_inode);
+        assert_eq!(fs.resolve_path_nofollow("").unwrap(), root);
+        assert_eq!(fs.resolve_path_nofollow("/").unwrap(), root);
+
+        let link_inode = fs.resolve_path_nofollow("/work/link").unwrap();
+        let target_inode = fs.resolve_path_nofollow("/work/target").unwrap();
+        assert_ne!(link_inode, target_inode);
+        assert_eq!(fs.node(link_inode).unwrap().metadata.uid, 0);
+        assert_eq!(fs.node(link_inode).unwrap().metadata.gid, 0);
+        assert_eq!(fs.resolve_path_nofollow("/work/link").unwrap(), link_inode);
+        assert_eq!(fs.resolve_path("/work/link").unwrap(), target_inode);
+
+        fs.set_owner_path_nofollow("/work/link", 2000, 2001).unwrap();
+        let link_meta = fs.node(link_inode).unwrap().metadata;
+        assert_eq!((link_meta.uid, link_meta.gid), (2000, 2001));
+        let target_meta = fs.node(target_inode).unwrap().metadata;
+        assert_eq!((target_meta.uid, target_meta.gid), (1000, 1001));
+        let stat = fs.stat_path("/work/link").unwrap();
+        assert_eq!((stat.uid, stat.gid), (1000, 1001));
+
+        // u32::MAX keeps the existing field.
+        fs.set_owner_path_nofollow("/work/link", u32::MAX, 3000).unwrap();
+        let link_meta = fs.node(link_inode).unwrap().metadata;
+        assert_eq!((link_meta.uid, link_meta.gid), (2000, 3000));
+        fs.set_owner_path_nofollow("/work/link", 4000, u32::MAX).unwrap();
+        let link_meta = fs.node(link_inode).unwrap().metadata;
+        assert_eq!((link_meta.uid, link_meta.gid), (4000, 3000));
+    }
+
+    #[test]
+    fn set_owner_nofollow_handles_dangling_symlink() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_symlink_path("/dangling", "/missing").unwrap();
+        fs.set_owner_path_nofollow("/dangling", 1234, 5678).unwrap();
+        let inode = fs.resolve_path_nofollow("/dangling").unwrap();
+        let meta = fs.node(inode).unwrap().metadata;
+        assert_eq!((meta.uid, meta.gid), (1234, 5678));
+        assert_eq!(fs.set_owner_path("/dangling", 1, 2), Err(FsError::NotFound));
+        let meta = fs.node(inode).unwrap().metadata;
+        assert_eq!((meta.uid, meta.gid), (1234, 5678));
+    }
+
+    #[test]
+    fn set_owner_nofollow_follows_intermediate_symlink() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/real").unwrap();
+        fs.replace_file_path("/real/file", b"x").unwrap();
+        fs.create_symlink_path("/alias", "real").unwrap();
+        fs.set_owner_path_nofollow("/alias/file", 2100, 2200).unwrap();
+        let file_inode = fs.resolve_path_nofollow("/real/file").unwrap();
+        assert_eq!(fs.resolve_path_nofollow("/alias/file").unwrap(), file_inode);
+        let meta = fs.node(file_inode).unwrap().metadata;
+        assert_eq!((meta.uid, meta.gid), (2100, 2200));
+        assert_eq!((fs.stat_path("/alias/file").unwrap().uid,
+                    fs.stat_path("/alias/file").unwrap().gid), (2100, 2200));
+    }
+
+    #[test]
+    fn set_owner_nofollow_trailing_slash_requires_directory() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work/dir").unwrap();
+        fs.replace_file_path("/work/target", b"x").unwrap();
+        fs.create_symlink_path("/work/filelink", "target").unwrap();
+        fs.create_symlink_path("/work/dirlink", "dir").unwrap();
+        fs.set_owner_path_nofollow("/work/filelink", 1000, 1000).unwrap();
+        fs.set_owner_path_nofollow("/work/dirlink", 1000, 1000).unwrap();
+        fs.set_owner_path("/work/target", 111, 112).unwrap();
+        fs.set_owner_path("/work/dir", 222, 223).unwrap();
+
+        assert_eq!(fs.set_owner_path_nofollow("/work/filelink/", 9, 9),
+                   Err(FsError::NotDirectory));
+        assert_eq!(fs.set_owner_path_nofollow("/work/target/", 9, 9),
+                   Err(FsError::NotDirectory));
+        let filelink = fs.resolve_path_nofollow("/work/filelink").unwrap();
+        assert_eq!((fs.node(filelink).unwrap().metadata.uid,
+                    fs.node(filelink).unwrap().metadata.gid), (1000, 1000));
+        assert_eq!((fs.stat_path("/work/filelink").unwrap().uid,
+                    fs.stat_path("/work/filelink").unwrap().gid), (111, 112));
+
+        fs.set_owner_path_nofollow("/work/dirlink/", 3000, 3001).unwrap();
+        let dir_inode = fs.resolve_path("/work/dir").unwrap();
+        assert_eq!(fs.resolve_path_nofollow("/work/dirlink/").unwrap(), dir_inode);
+        let meta = fs.node(dir_inode).unwrap().metadata;
+        assert_eq!((meta.uid, meta.gid), (3000, 3001));
+        let dirlink = fs.resolve_path_nofollow("/work/dirlink").unwrap();
+        assert_eq!((fs.node(dirlink).unwrap().metadata.uid,
+                    fs.node(dirlink).unwrap().metadata.gid), (1000, 1000));
+    }
+
+    #[test]
+    fn stat_nofollow_reports_symlink_metadata() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/target", b"payload").unwrap();
+        fs.create_symlink_path("/work/link", "target").unwrap();
+        fs.set_owner_path("/work/target", 1000, 1001).unwrap();
+        fs.set_owner_path_nofollow("/work/link", 2000, 2001).unwrap();
+
+        let link = fs.stat_path_nofollow("/work/link").unwrap();
+        assert_eq!(link.file_type, FileType::Symlink);
+        assert_eq!(link.size_bytes, "target".len() as u64);
+        assert_eq!((link.uid, link.gid), (2000, 2001));
+        assert!(!link.is_directory());
+
+        let target = fs.stat_path("/work/link").unwrap();
+        assert_eq!(target.file_type, FileType::Regular);
+        assert_eq!(target.size_bytes, 7);
+        assert_eq!((target.uid, target.gid), (1000, 1001));
+        assert_ne!(link.size_bytes, target.size_bytes);
+    }
+
+    #[test]
+    fn stat_nofollow_dangling_symlink() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_symlink_path("/dangling", "/missing").unwrap();
+        fs.set_owner_path_nofollow("/dangling", 1234, 5678).unwrap();
+
+        let link = fs.stat_path_nofollow("/dangling").unwrap();
+        assert_eq!(link.file_type, FileType::Symlink);
+        assert_eq!(link.size_bytes, "/missing".len() as u64);
+        assert_eq!((link.uid, link.gid), (1234, 5678));
+        assert_eq!(fs.stat_path("/dangling"), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn stat_nofollow_follows_intermediate_symlink() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/real").unwrap();
+        fs.replace_file_path("/real/file", b"xyz").unwrap();
+        fs.set_owner_path("/real/file", 2100, 2200).unwrap();
+        fs.create_symlink_path("/alias", "real").unwrap();
+
+        let via_alias = fs.stat_path_nofollow("/alias/file").unwrap();
+        let direct = fs.stat_path_nofollow("/real/file").unwrap();
+        assert_eq!(via_alias.file_type, FileType::Regular);
+        assert_eq!(via_alias.size_bytes, 3);
+        assert_eq!((via_alias.uid, via_alias.gid), (2100, 2200));
+        assert_eq!(via_alias.file_type, direct.file_type);
+        assert_eq!(via_alias.size_bytes, direct.size_bytes);
+        assert_eq!((via_alias.uid, via_alias.gid), (direct.uid, direct.gid));
+    }
+
+    #[test]
+    fn stat_nofollow_trailing_slash_requires_directory() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 24,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work/dir").unwrap();
+        fs.replace_file_path("/work/target", b"x").unwrap();
+        fs.create_symlink_path("/work/filelink", "target").unwrap();
+        fs.create_symlink_path("/work/dirlink", "dir").unwrap();
+        fs.set_owner_path("/work/dir", 222, 223).unwrap();
+        fs.set_owner_path_nofollow("/work/dirlink", 1000, 1000).unwrap();
+
+        assert_eq!(fs.stat_path_nofollow("/work/filelink/"),
+                   Err(FsError::NotDirectory));
+        let dir = fs.stat_path_nofollow("/work/dirlink/").unwrap();
+        assert_eq!(dir.file_type, FileType::Directory);
+        assert!(dir.is_directory());
+        assert_eq!((dir.uid, dir.gid), (222, 223));
+        let link = fs.stat_path_nofollow("/work/dirlink").unwrap();
+        assert_eq!(link.file_type, FileType::Symlink);
+        assert_eq!((link.uid, link.gid), (1000, 1000));
     }
 }

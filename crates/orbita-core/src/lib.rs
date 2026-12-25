@@ -39,9 +39,9 @@ impl BootSummary {
         Self {
             total_memory_bytes: stats.total_bytes,
             usable_memory_bytes: stats.usable_bytes,
-            framebuffer_width: info.framebuffer.width,
-            framebuffer_height: info.framebuffer.height,
-            framebuffer_stride: info.framebuffer.stride,
+            framebuffer_width: info.framebuffer.map_or(0, |fb| fb.width),
+            framebuffer_height: info.framebuffer.map_or(0, |fb| fb.height),
+            framebuffer_stride: info.framebuffer.map_or(0, |fb| fb.stride),
         }
     }
 
