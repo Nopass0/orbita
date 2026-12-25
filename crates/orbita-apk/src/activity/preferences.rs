@@ -1,0 +1,292 @@
+//! Activity-local, typed SharedPreferences. DEX receives neither paths nor
+//! callbacks. Only a successful event can request an external save.
+use super::*;
+use crate::dex::Access;
+use alloc::collections::BTreeMap;
+
+const MAX_STORES: usize = 8;
+const MAX_EDITS: usize = 4;
+pub(crate) const ENTRIES: usize = 48;
+pub(crate) const BYTES: usize = 8192;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Scalar {
+    Integer(i32),
+    Flag(bool),
+    Text(String),
+}
+
+impl Scalar {
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Self::Integer(_) => 5,
+            Self::Flag(_) => 2,
+            Self::Text(t) => 3 + t.len(),
+        }
+    }
+}
+
+pub(crate) fn key(name: &str) -> bool {
+    !matches!(name, "." | "..") && !name.contains(['/', '\\']) && crate::xml::visible(name, 64)
+}
+
+pub(crate) fn plain(text: &str) -> bool {
+    input::valid(text, 256)
+}
+
+/// A value snapshot local to one package. Only the trusted adapter may
+/// bind this to a user profile. Default instances are memory-only.
+#[derive(Default, Clone)]
+pub struct Preferences {
+    pub(crate) data: BTreeMap<(String, String), Scalar>,
+    pub(crate) dirty: bool,
+    #[cfg(feature = "storage")]
+    pub(crate) binding: Option<crate::storage::Binding>,
+}
+
+impl Preferences {
+    pub(crate) fn size(&self) -> Result<usize> {
+        let total = self
+            .data
+            .iter()
+            .map(|((store, k), v)| 2 + store.len() + k.len() + v.size())
+            .sum::<usize>();
+        // Sorted keys group each store. This also bounds snapshots supplied
+        // by storage and values produced across several Activity instances.
+        let mut last = None;
+        let mut names = 0;
+        for (store, _) in self.data.keys() {
+            if last != Some(store) {
+                names += 1;
+                last = Some(store);
+            }
+        }
+        if total > BYTES || self.data.len() > ENTRIES || names > MAX_STORES {
+            return Err(Error::Budget);
+        }
+        Ok(total)
+    }
+}
+
+impl Activity {
+    /// True after a successful SharedPreferences.Editor.apply event until
+    /// the owning profile acknowledges it. Failed callbacks do not save.
+    pub fn needs_save(&self) -> bool {
+        self.state.preferences.dirty
+    }
+
+    #[cfg(feature = "storage")]
+    pub(crate) fn private_values(&mut self) -> &mut Preferences {
+        &mut self.state.preferences
+    }
+}
+
+pub(super) struct Editor {
+    store: u8,
+    clear: bool,
+    changes: BTreeMap<String, Option<Scalar>>,
+}
+
+impl State {
+    pub(super) fn name(&self, p: &Program, v: Value, b: &mut Budget) -> Result<String> {
+        let name = v.text(p, self)?;
+        if !key(&name) {
+            return Err(Bad);
+        }
+        b.charge(name.len())?;
+        Ok(name)
+    }
+
+    pub(super) fn preference(
+        &mut self,
+        p: &Program,
+        op: Access,
+        args: &[Value],
+        b: &mut Budget,
+    ) -> Result<Option<Value>> {
+        use Access::*;
+        let arg = |i| args.get(i).copied().ok_or(Bad);
+        let receiver = arg(0)?;
+        let result = match (op, receiver) {
+            (Open, Value::This) if arg(2)?.int()? == 0 => {
+                let name = self.name(p, arg(1)?, b)?;
+                let slot = if let Some(i) = self.stores.iter().position(|v| v == &name) {
+                    i
+                } else {
+                    if self.stores.len() >= MAX_STORES {
+                        return Err(Error::Budget);
+                    }
+                    self.stores.push(name);
+                    self.stores.len() - 1
+                };
+                Value::Store(slot as u8)
+            }
+            (Edit, Value::Store(store)) => {
+                if b.editors.len() >= MAX_EDITS {
+                    return Err(Error::Budget);
+                }
+                self.stores.get(usize::from(store)).ok_or(Bad)?;
+                b.editors.push(Editor {
+                    store,
+                    clear: false,
+                    changes: BTreeMap::new(),
+                });
+                Value::Editor((b.editors.len() - 1) as u8)
+            }
+            (Contains | Int | Flag | Text, Value::Store(i)) => {
+                let store = self.stores.get(usize::from(i)).ok_or(Bad)?.clone();
+                let wanted = self.name(p, arg(1)?, b)?;
+                let value = self.preferences.data.get(&(store, wanted));
+                match (op, value) {
+                    (Contains, _) => Value::Int(i32::from(value.is_some())),
+                    (Int, Some(Scalar::Integer(n))) => Value::Int(*n),
+                    (Flag, Some(Scalar::Flag(v))) => Value::Int(i32::from(*v)),
+                    (Text, Some(Scalar::Text(s))) => {
+                        b.charge(s.len())?;
+                        self.keep_text(&s.clone(), &mut b.live)?
+                    }
+                    (Int, None) => Value::Int(arg(2)?.int()?),
+                    (Flag, None) if matches!(arg(2)?, Value::Int(0 | 1)) => arg(2)?,
+                    (Text, None) if arg(2)?.matches(Field::String) => arg(2)?,
+                    _ => return Err(Bad),
+                }
+            }
+            (PutInt | PutFlag | PutText | Erase, Value::Editor(i)) => {
+                let name = self.name(p, arg(1)?, b)?;
+                let value = match op {
+                    PutInt => Some(Scalar::Integer(arg(2)?.int()?)),
+                    PutFlag => Some(Scalar::Flag(match arg(2)?.int()? {
+                        0 => false,
+                        1 => true,
+                        _ => return Err(Bad),
+                    })),
+                    PutText if arg(2)? != Value::Int(0) => {
+                        let text = arg(2)?.text(p, self)?;
+                        if !plain(&text) {
+                            return Err(Error::Limit);
+                        }
+                        b.charge(text.len())?;
+                        Some(Scalar::Text(text))
+                    }
+                    Erase | PutText => None,
+                    _ => return Err(Bad),
+                };
+                let editor = b.editors.get_mut(usize::from(i)).ok_or(Bad)?;
+                editor.changes.insert(name, value);
+                if editor.changes.len() > ENTRIES {
+                    return Err(Error::Budget);
+                }
+                receiver
+            }
+            (Clear, Value::Editor(i)) => {
+                b.editors.get_mut(usize::from(i)).ok_or(Bad)?.clear = true;
+                receiver
+            }
+            (Apply, Value::Editor(i)) => {
+                let editor = b.editors.get_mut(usize::from(i)).ok_or(Bad)?;
+                let store = self.stores.get(usize::from(editor.store)).ok_or(Bad)?;
+                let data = &mut self.preferences.data;
+                if core::mem::take(&mut editor.clear) {
+                    data.retain(|(s, _), _| s != store);
+                }
+                for (key, val) in core::mem::take(&mut editor.changes) {
+                    let name = (store.clone(), key);
+                    if let Some(v) = val {
+                        data.insert(name, v);
+                    } else {
+                        data.remove(&name);
+                    }
+                }
+                b.charge(self.preferences.size()?)?;
+                self.preferences.dirty = true;
+                return Ok(None);
+            }
+            _ => return Err(Bad),
+        };
+        Ok(Some(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Package;
+    fn app() -> Activity {
+        Package::inspect(include_bytes!("../../tests/transit/Transit.apk").to_vec())
+            .unwrap()
+            .launch()
+            .unwrap()
+    }
+
+    #[test]
+    fn android_apply_rolls_back_if_later_operations_in_the_same_event_fail() {
+        let mut activity = app();
+        let method = activity.state.screen.list_click.unwrap();
+        let ops = &mut activity.program.methods[method].as_mut().unwrap().ops;
+        assert!(matches!(ops.last(), Some(Op::Return(None))));
+        ops.pop();
+        assert!(activity.click(15).is_err());
+        assert!(activity.state.preferences.data.is_empty());
+        assert!(!activity.needs_save());
+        assert_eq!(activity.views()[0].text, "Choose a stop");
+    }
+
+    #[test]
+    fn android_editor_reads_typed_values_only_after_apply_and_rejects_privileged_mode() {
+        use Access::*;
+        use Value::{Int as Number, Platform as S, This};
+        let a = app();
+        let mut s = a.state.clone();
+        let mut budget = Budget::new(&s).unwrap();
+        let mut call = |op, args: &[Value]| s.preference(&a.program, op, args, &mut budget);
+        assert!(call(Open, &[This, S("prefs"), Number(1)]).is_err());
+        assert!(call(Open, &[This, S("../data"), Number(0)]).is_err());
+        let store = call(Open, &[This, S("prefs"), Number(0)]).unwrap().unwrap();
+        let editor = call(Edit, &[store]).unwrap().unwrap();
+        call(PutInt, &[editor, S("counter"), Number(4)]).unwrap();
+        let get = [store, S("counter"), Number(2)];
+        assert!(matches!(call(Int, &get), Ok(Some(Number(2)))));
+        call(Apply, &[editor]).unwrap();
+        assert!(matches!(call(Int, &get), Ok(Some(Number(4)))));
+        assert!(call(Flag, &get).is_err());
+        call(Erase, &[editor, S("counter")]).unwrap();
+        call(Apply, &[editor]).unwrap();
+        assert!(matches!(call(Int, &get), Ok(Some(Number(2)))));
+        call(PutInt, &[editor, S("test"), Number(5)]).unwrap();
+        call(Clear, &[editor]).unwrap();
+        call(Apply, &[editor]).unwrap();
+        assert!(matches!(
+            call(Contains, &[store, S("test")]),
+            Ok(Some(Number(1)))
+        ));
+        call(Clear, &[editor]).unwrap();
+        call(Apply, &[editor]).unwrap();
+        assert!(matches!(
+            call(Contains, &[store, S("test")]),
+            Ok(Some(Number(0)))
+        ));
+    }
+
+    #[test]
+    fn android_preference_count_and_serialized_budget_are_independent() {
+        let mut v = Preferences::default();
+        for i in 0..ENTRIES {
+            v.data
+                .insert((String::from("x"), i.to_string()), Scalar::Flag(false));
+        }
+        assert!(v.size().is_ok());
+        v.data.insert(
+            (String::from("x"), String::from("another")),
+            Scalar::Flag(true),
+        );
+        assert_eq!(v.size(), Err(Error::Budget));
+        v.data.clear();
+        for i in 0..40 {
+            v.data.insert(
+                (String::from("x"), i.to_string()),
+                Scalar::Text("a".repeat(256)),
+            );
+        }
+        assert_eq!(v.size(), Err(Error::Budget));
+    }
+}

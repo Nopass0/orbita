@@ -1,0 +1,68 @@
+<row id="titlebar">
+<button id="back" data-action="browser.back" icon="i-chev-l" data-en="Back · Alt+Left">Назад · Alt+←</button>
+<button id="forward" data-action="browser.forward" icon="i-chev-r" data-en="Forward · Alt+Right">Вперёд · Alt+→</button>
+<button id="reload" data-action="browser.reload" icon="i-repeat" data-en="Reload · F5">Обновить · F5</button>
+<button id="home" data-action="browser.home" icon="i-home" data-en="Home · Alt+Home">Домой · Alt+Home</button>
+<slot id="address">
+<button id="go" data-action="browser.go" icon="i-chev-r" data-en="Go · Enter">Перейти · Enter</button>
+<button id="star" data-action="browser.star" icon="i-star" data-en="Bookmark · Ctrl+D">В закладки · Ctrl+D</button>
+<button id="history" data-action="browser.history" icon="i-history" data-en="History · Ctrl+H">История · Ctrl+H</button>
+<button id="favorites" data-action="browser.favorites" icon="i-list" data-en="Bookmarks · Ctrl+B">Закладки · Ctrl+B</button>
+<button id="search" data-action="browser.search" icon="i-search" data-en="Find · Ctrl+F">Найти · Ctrl+F</button>
+<button id="reader" data-action="browser.reader" icon="i-file" data-en="Reader view · F9">Режим чтения · F9</button>
+<button id="tools" data-action="browser.tools" icon="i-code" data-en="Developer tools · F12">Инструменты разработчика · F12</button>
+<button id="engine" data-popup="engines" icon="i-orbit" data-en="Select browser engine">Выбрать движок страницы</button>
+<button id="more" data-popup="options" icon="i-tune" data-en="Browser menu">Меню браузера</button>
+</row>
+<slot id="workspace">
+<widget id="heading"></widget>
+<widget id="section"></widget>
+<widget id="paragraph"></widget>
+<widget id="webpage"></widget>
+<widget id="strong"></widget>
+<widget id="quote"></widget>
+<widget id="code"></widget>
+<widget id="link"></widget>
+<widget id="note"></widget>
+<widget id="field"></widget>
+<widget id="submit"></widget>
+<widget id="picture"></widget>
+<widget id="welcome"></widget>
+<widget id="wordmark" data-en="Orbita">Орбита</widget>
+<widget id="shortcut"></widget>
+<widget id="status"></widget>
+<widget id="loader"></widget>
+<widget id="inspector"></widget>
+<widget id="source-line"></widget>
+<widget id="console-error"></widget>
+<widget id="console-warning"></widget>
+<widget id="gutter"></widget>
+<row id="tabs">
+<button id="elements" data-action="inspect.elements" data-en="Elements">Элементы</button>
+<button id="network" data-action="inspect.network" data-en="Network">Сеть</button>
+<button id="source" data-action="inspect.source" data-en="Source">Исходник</button>
+<button id="console" data-action="inspect.console" data-en="Console">Консоль</button>
+</row>
+<row id="operations">
+<p id="filter" data-en="Filter">Фильтр</p>
+<p id="counts"></p>
+<button id="previous" data-action="inspect.prev" icon="i-chev-l" data-en="Previous page">Предыдущая страница</button>
+<button id="next" data-action="inspect.next" icon="i-chev-r" data-en="Next page">Следующая страница</button>
+<button id="copy" data-action="inspect.copy" icon="i-copy" data-en="Copy visible section">Копировать раздел</button>
+<button id="close" data-action="browser.tools" icon="i-close" data-en="Close tools · F12">Закрыть инструменты · F12</button>
+</row>
+<menu id="engines">
+<button id="native" data-action="browser.native" icon="i-orbit" data-en="Orbita engine">Движок Орбита</button>
+<button id="servo" data-action="browser.servo" icon="i-globe" data-en="Servo engine">Движок Servo</button>
+<button id="servo-media" data-action="browser.servo-media" icon="i-display" data-en="Servo with media">Servo с мультимедиа</button>
+</menu>
+<menu id="options">
+<button id="menu-home" data-action="browser.home" icon="i-home" data-en="Home">Домой</button>
+<button id="menu-history" data-action="browser.history" icon="i-history" data-en="History">История</button>
+<button id="menu-saved" data-action="browser.favorites" icon="i-star" data-en="Bookmarks">Закладки</button>
+<button id="menu-find" data-action="browser.search" icon="i-search" data-en="Find on page">Найти на странице</button>
+<button id="menu-tools" data-action="browser.tools" icon="i-code" data-en="Developer tools">Инструменты разработчика</button>
+<button id="smaller" data-action="browser.smaller" icon="i-minus" data-en="Zoom out">Уменьшить</button>
+<button id="scale" data-action="browser.reset">100%</button>
+<button id="larger" data-action="browser.larger" icon="i-plus" data-en="Zoom in">Увеличить</button>
+</menu>

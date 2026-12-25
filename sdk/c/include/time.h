@@ -107,6 +107,16 @@ char *ctime(const time_t *timestamp);
  * fixed UTC (+0000/UTC), or empty output if tm_isdst is negative. */
 size_t strftime(char *out, size_t size, const char *format, const struct tm *value);
 
+/* Parse input according to the same fixed C-locale format subset. Returns a
+ * pointer past the last consumed byte, or NULL when a directive or literal
+ * does not match. Fields not named by the format are copied from *result
+ * unchanged. Supported: %% %a %A %b %B %c %C %d %D %e %F %h %H %I %j %m %M
+ * %n %p %r %R %S %t %T %u %U %W %w %x %X %y %Y %z %Z. %z is validated and
+ * discarded (Orbita stores no offset); %Z consumes an alphabetic zone name.
+ * When year, month and day are all present, tm_yday and tm_wday are
+ * recomputed; %U/%W are validated but do not rebuild the date. */
+char *strptime(const char *input, const char *format, struct tm *result);
+
 #ifdef __cplusplus
 }
 #endif

@@ -6,8 +6,26 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+server = []
+phone = ["usb-debug"]
+usb-debug = ["xhci-firmware-probe"]
+gpu-reset-smoke = []
+# Diagnostic firmware boot that requires the PCI entropy source.
+virtio-rng-probe = []
+virgl-readback-smoke = ["orbita-hw/virgl-readback-smoke"]
+experimental-rtl816x = ["orbita-hw/experimental-rtl816x"]
+desktop-job-smoke = []
+desktop-calculator-smoke = []
+desktop-about-smoke = []
+desktop-monitor-smoke = []
+desktop-files-smoke = []
+desktop-settings-smoke = []
+desktop-images-smoke = []
 native-lifecycle-trace = []
-live-usb = []
+live-usb = ["dep:r-efi"]
+live-usb-ram-only = ["live-usb"]
+# Exercise narrow DMA on wide QEMU xHCI hardware.
+xhci-dma32 = ["live-usb"]
 wallpaper-timing = []
 screenshot-preview = []
 screenshot-file-pilot = ["screenshot-preview"]
@@ -22,6 +40,11 @@ keyboard-installed-persist = ["keyboard-installed-menu"]
 xhci-firmware-probe = ["dep:r-efi"]
 
 [dependencies]
+orbita-apk = { path = "../orbita-apk", features = ["storage"] }
+orbita-modules = { path = "../orbita-modules" }
+orbita-jvm = { path = "../orbita-jvm", features = ["storage"] }
+orbita-compat = { path = "../orbita-compat", features = ["storage"] }
+orbita-mobile = { path = "../orbita-mobile" }
 spin.workspace = true
 orbita-abi = { path = "../orbita-abi" }
 orbita-core = { path = "../orbita-core" }
@@ -44,8 +67,14 @@ orbita-virgl = { path = "../orbita-virgl" }
 uefi = { workspace = true, features = ["alloc"] }
 
 r-efi = { version = "=5.3.0", optional = true }
-miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+getrandom = { version = "0.2.17", features = ["custom"] }
+rand_chacha = { version = "0.3.1", default-features = false }
+rand_core = { version = "0.6.4", default-features = false }
+rdrand = { version = "0.8", default-features = false }
+zeroize = { version = "1.8", default-features = false }
 
 [build-dependencies]
+naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in", "spv-out"] }
 orbita-ui = { path = "../orbita-ui", default-features = false }
-miniz_oxide = "0.8.9"

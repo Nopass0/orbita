@@ -481,3 +481,127 @@ long double tanhl(long double value) {
     const long double negative = expl(-value);
     return (positive - negative) / (positive + negative);
 }
+
+long double fminl(long double left, long double right) {
+    if (isnan(left)) return right;
+    if (isnan(right)) return left;
+    if (left == right) return signbit(left) ? left : right;
+    return left < right ? left : right;
+}
+
+long double fmaxl(long double left, long double right) {
+    if (isnan(left)) return right;
+    if (isnan(right)) return left;
+    if (left == right) return signbit(left) ? right : left;
+    return left > right ? left : right;
+}
+
+long double hypotl(long double x, long double y) {
+    x = fabsl(x);
+    y = fabsl(y);
+    if (isinf(x) || isinf(y)) return INFINITY;
+    if (isnan(x) || isnan(y)) return (long double)NAN;
+    if (x < y) {
+        const long double swap = x;
+        x = y;
+        y = swap;
+    }
+    if (x == 0.0L) return 0.0L;
+    int exponent = 0;
+    const long double scaled_x = frexpl(x, &exponent);
+    int y_exponent = 0;
+    const long double scaled_y_mantissa = frexpl(y, &y_exponent);
+    const long double scaled_y = ldexpl(scaled_y_mantissa, y_exponent - exponent);
+    return ldexpl(sqrtl(scaled_x * scaled_x + scaled_y * scaled_y), exponent);
+}
+
+long double cbrtl(long double value) {
+    if (isnan(value) || isinf(value) || value == 0.0L) return value;
+    const int negative = signbit(value);
+    const long double magnitude = negative ? -value : value;
+    long double guess = expl(logl(magnitude) / 3.0L);
+    for (int iteration = 0; iteration < 3; ++iteration) {
+        guess = (2.0L * guess + magnitude / (guess * guess)) / 3.0L;
+    }
+    return negative ? -guess : guess;
+}
+
+long double expm1l(long double value) {
+    if (isnan(value)) return value;
+    if (value == 0.0L || value == INFINITY || value == -INFINITY) {
+        return value == -INFINITY ? -1.0L : value;
+    }
+    if (value > 11356.523406294143L) { errno = ERANGE; return INFINITY; }
+    if (value < -11433.0L) { errno = ERANGE; return -1.0L; }
+    if (fabsl(value) <= 0.5L) {
+        long double term = value;
+        long double sum = value;
+        for (int n = 2; n <= 80; ++n) {
+            term *= value / (long double)n;
+            const long double next = sum + term;
+            if (next == sum) break;
+            sum = next;
+        }
+        return sum;
+    }
+    return expl(value) - 1.0L;
+}
+
+long double log1pl(long double value) {
+    if (isnan(value)) return value;
+    if (value < -1.0L) { errno = EDOM; return (long double)NAN; }
+    if (value == -1.0L) { errno = ERANGE; return -INFINITY; }
+    if (isinf(value) || value == 0.0L) return value;
+    if (fabsl(value) <= 0.25L) {
+        long double power = value;
+        long double sum = value;
+        for (int n = 2; n <= 200; ++n) {
+            power *= -value;
+            const long double next = sum + power / (long double)n;
+            if (next == sum) break;
+            sum = next;
+        }
+        return sum;
+    }
+    return logl(1.0L + value);
+}
+
+long double asinhl(long double value) {
+    if (isnan(value) || isinf(value) || value == 0.0L) return value;
+    const int negative = signbit(value);
+    const long double magnitude = negative ? -value : value;
+    long double result;
+    if (magnitude > 1e150L) {
+        result = logl(magnitude) + 0.693147180559945309417232121458176568L;
+    } else {
+        const long double square = magnitude * magnitude;
+        result = log1pl(magnitude + square / (1.0L + sqrtl(1.0L + square)));
+    }
+    return negative ? -result : result;
+}
+
+long double acoshl(long double value) {
+    if (isnan(value)) return value;
+    if (value < 1.0L) { errno = EDOM; return (long double)NAN; }
+    if (value == 1.0L) return 0.0L;
+    if (isinf(value)) return value;
+    if (value > 1e150L) {
+        return logl(value) + 0.693147180559945309417232121458176568L;
+    }
+    const long double difference = value - 1.0L;
+    return log1pl(difference + sqrtl(difference * (value + 1.0L)));
+}
+
+long double atanhl(long double value) {
+    if (isnan(value)) return value;
+    if (value < -1.0L || value > 1.0L) { errno = EDOM; return (long double)NAN; }
+    if (value == 1.0L) { errno = ERANGE; return INFINITY; }
+    if (value == -1.0L) { errno = ERANGE; return -INFINITY; }
+    if (value == 0.0L) return value;
+    const int negative = signbit(value);
+    const long double magnitude = negative ? -value : value;
+    const long double result = magnitude < 0.5L
+        ? 0.5L * log1pl(2.0L * magnitude / (1.0L - magnitude))
+        : 0.5L * logl((1.0L + magnitude) / (1.0L - magnitude));
+    return negative ? -result : result;
+}

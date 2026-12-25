@@ -13,9 +13,12 @@ pub fn verify() -> io::Result<()> {
     writer.flush()?;
     assert!(writer.seek(SeekFrom::Start(0)).is_err());
     assert!(writer.read(&mut [0]).is_err());
-    assert!(writer.try_clone().is_err());
-    writer.write_all(b"!")?;
+    let mut alias = writer.try_clone()?;
+    assert_eq!(alias.stream_position()?, 4);
     drop(writer);
+    alias.write_all(b"!")?;
+    drop(alias);
+    assert_eq!(OpenOptions::new().write(true).create_new(true).open(PATH).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(PATH)?, b"a\0\xffb!");
 
     fs::write(PATH, OLD)?;
@@ -81,7 +84,7 @@ fn verify_append() -> io::Result<()> {
     assert_eq!(fs::read(PATH)?, b"headA\0\xffBC");
     assert!(a.read(&mut [0]).is_err());
     assert!(b.seek(SeekFrom::Start(0)).is_err());
-    assert!(a.sync_all().is_err());
+    a.sync_all()?;
     assert!(OpenOptions::new().append(true).open("/home").is_err());
     for options in [
         OpenOptions::new().append(true).create(true).read(true).clone(),
@@ -147,7 +150,7 @@ fn verify_buffered_append() -> io::Result<()> {
     // into_inner must report a flush error, unlike relying on Drop alone.
     let file = buffered.into_inner().map_err(|error| error.into_error())?;
     assert_eq!(fs::read(PATH)?, b"headBA\0\xffC");
-    assert!(file.sync_all().is_err());
+    file.sync_all()?;
     println!("upstream std: BufWriter flush and into_inner preserve append bytes");
     Ok(())
 }

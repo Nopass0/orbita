@@ -1,0 +1,849 @@
+//! Native tabs, personal library and bounded HTTP(S) document reader.
+//! Downloads retain their own ticket when another tab is raised.
+
+mod charset;
+mod chrome;
+mod client;
+mod css;
+pub(crate) mod design;
+mod document;
+mod dom;
+mod download;
+mod extensions;
+mod forms;
+mod grid;
+mod history;
+mod home;
+mod inspect;
+mod layout;
+mod library;
+mod location;
+mod media;
+mod motion;
+mod pages;
+mod phone;
+mod pip;
+mod profile;
+mod resources;
+mod script;
+mod suggest;
+mod tabs;
+mod worker;
+pub use tabs::BrowserApp;
+#[cfg(test)]
+mod integration;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use crate::{
+    system::{HttpProgress, SystemPort},
+    ui::TextEdit,
+};
+use alloc::{format, string::String, vec::Vec};
+use document::Document;
+use layout::Layout;
+use orbita_abi::appearance::Language;
+
+const BOOKMARKS: &str = "/home/user/.orbita-bookmarks";
+const PREFS: &str = "/home/user/.orbita-browser";
+const DOWNLOADS: &str = "/home/user/Загрузки";
+const MAX_DOCUMENT: usize = 4 * 1024 * 1024;
+const MAX_ITEMS: usize = 64;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Problem {
+    Invalid,
+    Limit,
+    Cancelled,
+    Binary,
+    Status(u16),
+    Transport(String),
+}
+
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+enum Panel {
+    #[default]
+    Page,
+    Bookmarks,
+    History,
+    Downloads,
+    Settings,
+    Extensions,
+}
+
+#[derive(Clone, Copy)]
+enum TabAction {
+    New,
+    Mode(bool),
+    Library(Panel),
+    Return,
+    Restore,
+    Show(usize),
+    Close(usize),
+    Overview,
+    Forget,
+}
+
+struct Transfer {
+    started: u64,
+    method: &'static str,
+    ticket: u64,
+    confined: bool,
+    received: usize,
+    total: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Media {
+    Html,
+    Text,
+    Binary,
+    Android(download::Android),
+    Preview(resources::Preview),
+}
+
+struct Source {
+    archive: bool,
+    kind: Media,
+    charset: charset::Charset,
+    bytes: Vec<u8>,
+}
+
+struct Find {
+    edit: TextEdit,
+    query: String,
+    matches: Vec<usize>,
+    selected: usize,
+}
+
+struct Tab {
+    slot: u64,
+    private: bool,
+    owns_library: bool,
+    library_parent: Option<u64>,
+    epoch: u64,
+    address: TextEdit,
+    query: TextEdit,
+    suggestions: suggest::Suggestions,
+    confirm_clear: bool,
+    history: Vec<String>,
+    routes: history::Routes,
+    current: usize,
+    bookmarks: Vec<String>,
+    downloads: Vec<String>,
+    panel: Panel,
+    scroll: f32,
+    visible_scroll: f32,
+    colors: Option<(crate::Color, crate::Color)>,
+    list_scroll: f32,
+    source: Option<Source>,
+    document: Document,
+    layout: Layout,
+    pending: Option<Transfer>,
+    resources: resources::Resources,
+    session: script::Session,
+    stores: script::Stores,
+    forms: forms::Forms,
+    motion: motion::Motion,
+    redirects: u8,
+    retune: Option<profile::Preferences>,
+    problem: Option<Problem>,
+    find: Option<Find>,
+    language: Language,
+    device: client::Device,
+    prefs: profile::Preferences,
+    extensions: extensions::Profile,
+    manager: Option<alloc::boxed::Box<extensions::Manager>>,
+    inspector: Option<alloc::boxed::Box<inspect::Inspector>>,
+    visited: Vec<String>,
+    outgoing: Option<TabAction>,
+    child: Option<tabs::links::Child>,
+}
+
+fn bookmarks(sys: &mut dyn SystemPort) -> Vec<String> {
+    let mut result = Vec::new();
+    if let Ok(data) = sys.read_file(BOOKMARKS)
+        && data.len() <= MAX_ITEMS * (location::LIMIT + 1)
+        && let Ok(text) = core::str::from_utf8(&data)
+    {
+        for line in text.lines().take(MAX_ITEMS) {
+            if let Ok(path) = location::display(line)
+                && !result.contains(&path)
+            {
+                result.push(path);
+            }
+        }
+    }
+    result
+}
+
+impl Tab {
+    fn blank(slot: u64) -> Self {
+        Self {
+            slot,
+            private: false,
+            owns_library: false,
+            library_parent: None,
+            epoch: 0,
+            address: TextEdit::default(),
+            query: TextEdit::default(),
+            suggestions: Default::default(),
+            confirm_clear: false,
+            history: alloc::vec![location::HOME.into()],
+            routes: Default::default(),
+            current: 0,
+            bookmarks: Vec::new(),
+            downloads: Vec::new(),
+            panel: Panel::Page,
+            scroll: 0.,
+            visible_scroll: 0.,
+            colors: None,
+            list_scroll: 0.,
+            source: None,
+            document: Document::default(),
+            layout: Layout::default(),
+            pending: None,
+            resources: Default::default(),
+            session: Default::default(),
+            stores: Default::default(),
+            forms: Default::default(),
+            motion: Default::default(),
+            redirects: 0,
+            retune: None,
+            problem: None,
+            find: None,
+            language: Language::Russian,
+            device: client::Device::default(),
+            prefs: profile::Preferences::default(),
+            extensions: Default::default(),
+            manager: None,
+            inspector: None,
+            visited: Vec::new(),
+            outgoing: None,
+            child: None,
+        }
+    }
+
+    fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
+        Self::launch(arg, sys, Language::Russian, client::Device::default())
+    }
+
+    fn launch(
+        arg: Option<&str>,
+        sys: &mut dyn SystemPort,
+        language: Language,
+        device: client::Device,
+    ) -> Self {
+        let mut app = Self::blank(0);
+        app.language = language;
+        app.device = device;
+        app.owns_library = true;
+        app.bookmarks = bookmarks(sys);
+        app.prefs = profile::Preferences::read(sys);
+        app.extensions = extensions::Profile::read(sys);
+        app.visited = profile::entries(sys, profile::VISITS);
+        app.downloads = profile::entries(sys, profile::SAVED);
+        app.navigate(arg.unwrap_or(location::HOME), sys);
+        app
+    }
+
+    fn url(&self) -> &str {
+        &self.history[self.current]
+    }
+
+    fn navigate(&mut self, input: &str, sys: &mut dyn SystemPort) {
+        let address = location::display(input);
+        let url = address.unwrap_or_else(|_| {
+            if input.len() <= location::LIMIT && !input.contains(char::is_control) {
+                input.into()
+            } else {
+                String::new()
+            }
+        });
+        if self.follow_anchor(&url) {
+            return;
+        }
+        self.target(url);
+        self.load(sys);
+    }
+
+    fn target(&mut self, url: String) {
+        if self.url() != url {
+            self.branch();
+            self.history.truncate(self.current + 1);
+            if self.history.len() == MAX_ITEMS {
+                self.history.remove(0);
+            }
+            self.current = self.history.len();
+            self.history.push(url);
+        }
+    }
+
+    fn prepare_target(&mut self, sys: &mut dyn SystemPort) {
+        self.manager = None;
+        self.child = None;
+        if let Some(tools) = self.inspector.as_mut() {
+            tools.navigation();
+        }
+        let now = self.session.now;
+        self.cancel(sys);
+        self.session.now = now;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.routes.reset(
+            self.current,
+            self.url().contains('#') && orbita_web::Address::parse(self.url()).is_some(),
+        );
+        self.resources = Default::default();
+        self.forms = Default::default();
+        self.motion = Default::default();
+        self.redirects = 0;
+        self.retune = None;
+        self.scroll = 0.;
+        self.visible_scroll = 0.;
+        self.colors = None;
+        self.panel = Panel::Page;
+        self.find = None;
+        self.problem = None;
+        self.source = None;
+        self.document = Document::default();
+        self.layout = Layout::default();
+        self.address = TextEdit::new(if self.url() == location::HOME {
+            ""
+        } else {
+            self.url()
+        });
+    }
+
+    /// Native, user-confirmed form submission. The URL was resolved as
+    /// HTTP(S) against the document. A body is never interpreted as an
+    /// address or command, and history never replays a POST on reload.
+    fn submit_form(
+        &mut self,
+        url: String,
+        body: Option<orbita_web::Post>,
+        sys: &mut dyn SystemPort,
+    ) {
+        let page = String::from(self.url());
+        let Some(url) = resources::same_origin(&page, &url) else {
+            return;
+        };
+        self.target(url);
+        self.prepare_target(sys);
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let request = match body {
+            Some(post) => orbita_web::BrowserRequest::Post(&page, post),
+            None => orbita_web::BrowserRequest::Resource(&page),
+        };
+        let client = self.identity();
+        let result = sys.http_browser(self.url(), client, request);
+        match result {
+            Ok(ticket) => {
+                self.pending = Some(Transfer {
+                    ticket,
+                    method,
+                    started: self.session.now,
+                    confined: true,
+                    received: 0,
+                    total: None,
+                })
+            }
+            Err(e) => self.problem = Some(Problem::Transport(e)),
+        }
+        self.visit(sys);
+    }
+
+    fn load(&mut self, sys: &mut dyn SystemPort) {
+        self.prepare_target(sys);
+        let result = match location::typed(self.url()) {
+            Ok(url) if url == location::HOME => {
+                self.query = TextEdit::default();
+                Ok(())
+            }
+            Ok(url) if url == location::HELP => self.help(),
+            Ok(url) if Panel::route(&url).is_some() => {
+                self.read_panel(Panel::route(&url).unwrap_or_default(), sys);
+                Ok(())
+            }
+            Ok(url) if url.starts_with('/') => {
+                let name = url.rsplit('/').next().unwrap_or("");
+                let file = sys
+                    .list_dir(&crate::system::parent_path(&url))
+                    .map_err(Problem::Transport)
+                    .and_then(|files| {
+                        files
+                            .into_iter()
+                            .find(|f| !f.is_dir && f.name == name)
+                            .ok_or(Problem::Invalid)
+                    });
+                file.and_then(|f| {
+                    if f.size > MAX_DOCUMENT as u64 {
+                        return Err(Problem::Limit);
+                    }
+                    self.accept(sys.read_file(&url).map_err(Problem::Transport)?, "")
+                })
+            }
+            Ok(url) => sys
+                .http_browser(&url, self.identity(), orbita_web::BrowserRequest::Navigate)
+                .map_err(Problem::Transport)
+                .map(|ticket| {
+                    self.pending = Some(Transfer {
+                        ticket,
+                        method: "GET",
+                        started: self.session.now,
+                        confined: false,
+                        received: 0,
+                        total: None,
+                    });
+                }),
+            Err(problem) => Err(problem),
+        };
+        self.problem = result.err();
+        self.visit(sys);
+    }
+
+    fn help(&mut self) -> Result<(), Problem> {
+        let home = self
+            .language
+            .text(include_str!("home.html"), include_str!("home-en.html"));
+        self.document = Document::html(home, true)?;
+        self.layout = Layout::default();
+        Ok(())
+    }
+
+    fn accept(&mut self, bytes: Vec<u8>, content_type: &str) -> Result<(), Problem> {
+        if bytes.len() > MAX_DOCUMENT {
+            return Err(Problem::Limit);
+        }
+        let ty = content_type;
+        let content_type = content_type
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let path = self
+            .url()
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let html = content_type == "text/html"
+            || (content_type.is_empty() && (path.ends_with(".html") || path.ends_with(".htm")));
+        let kind = if let Some(apk) = download::Android::detect(&content_type, &path, &bytes) {
+            Media::Android(apk)
+        } else if let Some(media) = resources::Preview::detect(&content_type, &path, &bytes) {
+            Media::Preview(media)
+        } else if html {
+            Media::Html
+        } else if content_type.is_empty()
+            || content_type.starts_with("text/")
+            || content_type == "application/json"
+        {
+            Media::Text
+        } else {
+            Media::Binary
+        };
+        let charset = if matches!(kind, Media::Html | Media::Text) {
+            charset::Charset::document(&bytes, ty, html)
+        } else {
+            Default::default()
+        };
+        self.source = Some(Source {
+            archive: bytes.starts_with(b"PK\x03\x04")
+                && (matches!(
+                    content_type.as_str(),
+                    "application/zip" | "application/x-zip-compressed"
+                ) || path.split('#').next().is_some_and(|s| s.ends_with(".zip"))),
+            bytes,
+            kind,
+            charset,
+        });
+        let result = self.parse();
+        // Preserve the exact original payload for saving, including a
+        // binary response erroneously labelled as text by its server.
+        if matches!(result, Err(Problem::Binary))
+            && let Some(source) = &mut self.source
+            && matches!(source.kind, Media::Html | Media::Text)
+        {
+            source.kind = Media::Binary;
+        }
+        result
+    }
+
+    fn parse(&mut self) -> Result<(), Problem> {
+        self.layout = Layout::default();
+        self.document = Document::default();
+        let Some(source) = &self.source else {
+            return Ok(());
+        };
+        if let Media::Preview(media) = source.kind {
+            if !self.prefs.images {
+                return Err(Problem::Binary);
+            }
+            self.document =
+                self.resources
+                    .preview(media, &self.history[self.current], &source.bytes)?;
+            return Ok(());
+        }
+        if matches!(source.kind, Media::Binary | Media::Android(_)) {
+            return Err(Problem::Binary);
+        }
+        let text = source.charset.read(&source.bytes, MAX_DOCUMENT)?;
+        self.document = match source.kind {
+            Media::Html => Document::html_styled(
+                &text,
+                self.prefs.css,
+                if self.private {
+                    None
+                } else {
+                    self.extensions.style(self.url())
+                },
+            )?,
+            Media::Text => Document::plain(&text),
+            Media::Binary | Media::Android(_) | Media::Preview(_) => return Err(Problem::Binary),
+        };
+        drop(text);
+        self.document.charset = source.charset;
+        if source.kind == Media::Html {
+            self.session.configure(&self.document, self.prefs.scripts);
+            self.resources
+                .scan(&mut self.document, &self.history[self.current], self.prefs);
+        }
+        Ok(())
+    }
+
+    fn is_loading(&self) -> bool {
+        self.pending.is_some() || self.resources.busy() || self.session.starting()
+    }
+
+    fn poll_page(&mut self, sys: &mut dyn SystemPort) -> bool {
+        if let Some(previous) = self.retune.take() {
+            let preview = self
+                .source
+                .as_ref()
+                .is_some_and(|s| matches!(s.kind, Media::Preview(_)));
+            if (preview && self.prefs.images != previous.images)
+                || (!preview && self.prefs.scripts && !previous.scripts)
+            {
+                // Enabling a script context needs its original source.
+                // Parse the retained document, never resubmit its form.
+                self.cancel(sys);
+                self.resources = Default::default();
+                self.forms = Default::default();
+                self.problem = self.parse().err();
+            } else if !preview && self.problem.is_none() {
+                // Restyling and media changes must not replay script-side
+                // requests or throw away a partially filled form.
+                let mut allowed = self.prefs;
+                if previous.external && !self.prefs.external && self.resources.foreign_scripts {
+                    // A realm containing foreign code cannot be partially
+                    // revoked. Keep its rendered document without replaying
+                    // scripts or sending another form when the setting changes.
+                    allowed.scripts = false;
+                }
+                if !allowed.scripts {
+                    self.session = Default::default();
+                }
+                let url = &self.history[self.current];
+                if !allowed.images {
+                    self.session.cancel_captions();
+                }
+                self.resources.restrict(sys, allowed);
+                self.resources.scan(&mut self.document, url, self.prefs);
+                self.document.restyle(self.prefs.css);
+                self.layout = Default::default();
+            }
+            return true;
+        }
+        if self.problem.is_some()
+            || self
+                .source
+                .as_ref()
+                .is_none_or(|s| !matches!(s.kind, Media::Html | Media::Preview(_)))
+        {
+            return false;
+        }
+        let url = &self.history[self.current];
+        self.resources.now = self.session.now;
+        self.resources.client = self.device.profile(self.language, self.prefs);
+        if self.session.hidden {
+            self.resources.hide_live();
+        }
+        let work = self.resources.poll(sys, &mut self.document, url);
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|s| matches!(s.kind, Media::Preview(_)))
+        {
+            if !self.resources.busy()
+                && self.resources.surfaces.is_empty()
+                && self.resources.live_key().is_none()
+            {
+                self.problem = Some(Problem::Binary);
+                return true;
+            }
+            return work;
+        }
+        if self.session.enabled {
+            let pip = self.pip_node();
+            self.session.pip_state(pip);
+        }
+        let page = script::Page {
+            stores: &mut self.stores,
+            doc: &self.document,
+            layout: &self.layout,
+            url,
+            lang: self.language,
+            region: self.resources.client.region(),
+            scroll: self.visible_scroll,
+            zoom: self.prefs.zoom,
+        };
+        match self.session.poll(sys, &mut self.resources, page) {
+            core::task::Poll::Pending => true,
+            core::task::Poll::Ready(None) => work,
+            core::task::Poll::Ready(Some((change, action))) => {
+                if change.tree.is_some() || !change.edits.is_empty() {
+                    if let Some(tree) = change.tree {
+                        self.document.tree = tree;
+                    } else {
+                        change.edits.apply(&mut self.document.tree);
+                    }
+                    self.forms.replace(&self.document.tree);
+                    self.document.title = self.document.tree.title();
+                    let attaching = change
+                        .source
+                        .as_ref()
+                        .and_then(resources::source::Command::binding);
+                    self.resources
+                        .scan_with_source(&mut self.document, url, self.prefs, attaching);
+                    self.document.restyle(self.prefs.css);
+                    self.layout = Layout::default();
+                }
+                self.session.prepare_scripts(
+                    &mut self.resources,
+                    &self.document.tree,
+                    url,
+                    change.scripts,
+                );
+                if let Some(command) = change.source {
+                    self.resources
+                        .source_command(command, &self.document, url, self.prefs);
+                }
+                for control in change.media {
+                    control.apply(&mut self.resources, action);
+                }
+                for (key, value, checked) in change.values {
+                    self.forms.write(&self.document.tree, key, &value, checked);
+                }
+                if let Some(key) = change.focus {
+                    self.forms.next_focus = Some(key);
+                }
+                for request in change.fetch {
+                    self.resources.fetch(sys, url, request);
+                }
+                self.script_routes(change.routes);
+                if let Some(y) = change.scroll {
+                    // Only the document's own vertical viewport is affected.
+                    // The native scroll widget applies the current content bound.
+                    self.scroll = y as f32 * f32::from(self.prefs.zoom) / 100.;
+                }
+                if let Some((token, target)) = change.pip {
+                    let allowed = !self.session.hidden
+                        && self.panel == Panel::Page
+                        && (target.is_none() || matches!(action, script::DefaultAction::Click(_)));
+                    let accepted = allowed && self.request_pip(target);
+                    self.session.pip_result(token, accepted);
+                }
+                if let Some(popup) = change.popup
+                    && self.popup(action, &popup)
+                {
+                    return true;
+                }
+                if let Some(go) = change.redirect
+                    && self.redirects < 4
+                    && let Some(target) = resources::same_origin(self.url(), &go)
+                        .and_then(|v| location::with_anchor(v, &go).ok())
+                        .filter(|target| target != self.url())
+                {
+                    let n = self.redirects + 1;
+                    self.navigate(&target, sys);
+                    self.redirects = n;
+                } else if !change.prevented && !self.default_action(action, sys) {
+                    self.dispatch(sys);
+                }
+                true
+            }
+        }
+    }
+
+    /// Current ticket, received body bytes and optional declared total for
+    /// progress notifications. No address or response data is exposed here.
+    pub fn transfer(&self) -> Option<(u64, usize, Option<usize>)> {
+        self.pending
+            .as_ref()
+            .map(|job| (job.ticket, job.received, job.total))
+    }
+
+    /// Consume one bounded network slice. Returns true during a transfer and
+    /// once on completion or error so the desktop can present the final state.
+    pub fn poll(&mut self, sys: &mut dyn SystemPort) -> bool {
+        let Some(transfer) = self.pending.as_mut() else {
+            return self.poll_page(sys);
+        };
+        let result = match sys.http_poll(transfer.ticket) {
+            Ok(HttpProgress::Receiving { received, total }) => {
+                transfer.received = received;
+                transfer.total = total;
+                return true;
+            }
+            Ok(HttpProgress::Complete {
+                url,
+                status,
+                content_type,
+                body,
+                ..
+            }) => {
+                if orbita_web::Address::parse(&url).is_none()
+                    || transfer.confined
+                        && resources::same_origin(&self.history[self.current], &url).is_none()
+                {
+                    Err(Problem::Invalid)
+                } else {
+                    self.resources.network.record(
+                        &url,
+                        "Doc",
+                        transfer.method,
+                        status,
+                        body.len(),
+                        (transfer.started, self.session.now),
+                    );
+                    let url = if self.url().split('#').next() == Some(url.as_str()) {
+                        location::with_anchor(url.clone(), self.url()).unwrap_or(url)
+                    } else {
+                        self.routes.anchor = false;
+                        url
+                    };
+                    if self.address.text == self.url() {
+                        self.address = TextEdit::new(&url);
+                    }
+                    self.history[self.current] = url;
+                    if (200..300).contains(&status) {
+                        self.accept(body, &content_type)
+                    } else {
+                        Err(Problem::Status(status))
+                    }
+                }
+            }
+            Err(error) => {
+                self.resources.network.record(
+                    &self.history[self.current],
+                    "Doc",
+                    transfer.method,
+                    0,
+                    0,
+                    (transfer.started, self.session.now),
+                );
+                Err(Problem::Transport(error))
+            }
+        };
+        self.pending = None;
+        self.problem = result.err();
+        self.visit(sys);
+        true
+    }
+
+    /// Stop an outstanding transfer without publishing partial content.
+    pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
+        self.resources.cancel(sys);
+        self.session = Default::default();
+        if let Some(transfer) = self.pending.take() {
+            sys.http_cancel(transfer.ticket);
+            self.problem = Some(Problem::Cancelled);
+        }
+    }
+
+    fn toggle_bookmark(&mut self, sys: &mut dyn SystemPort) -> Result<(), String> {
+        let url = location::display(self.url())
+            .map_err(|_| self.language.text("Некорректный адрес", "Invalid address"))?;
+        let mut updated = if self.private {
+            self.bookmarks.clone()
+        } else {
+            bookmarks(sys)
+        };
+        if url == location::HOME {
+            return Err(self
+                .language
+                .text(
+                    "Откройте страницу для добавления в закладки",
+                    "Open a page to bookmark it",
+                )
+                .into());
+        }
+        if let Some(index) = updated.iter().position(|u| *u == url) {
+            updated.remove(index);
+        } else {
+            if updated.len() == MAX_ITEMS {
+                return Err(self
+                    .language
+                    .text("Список закладок заполнен", "Bookmark limit reached")
+                    .into());
+            }
+            updated.push(url);
+        }
+        if !self.private {
+            sys.write_file(BOOKMARKS, updated.join("\n").as_bytes())?;
+        }
+        self.bookmarks = updated;
+        Ok(())
+    }
+
+    fn save(&mut self, sys: &mut dyn SystemPort) -> Result<String, String> {
+        let Some(source) = &mut self.source else {
+            return Err(self.language.text("Нет документа", "No document").into());
+        };
+        let ext = match source.kind {
+            Media::Html => "html",
+            Media::Text => "txt",
+            Media::Binary if source.archive => "zip",
+            Media::Binary => "bin",
+            Media::Android(_) => "apk",
+            Media::Preview(media) => media.extension,
+        };
+        // Never use an untrusted URL or response header as a path. A unique
+        // generated name prevents overwriting a previous download. Saving an
+        // APK only writes its bytes, never opening the installer by itself.
+        sys.mkdir(DOWNLOADS)?;
+        let entries = sys.list_dir(DOWNLOADS)?;
+        let name = (1..=entries.len() + 1)
+            .map(|n| format!("Orbita-{n}.{ext}"))
+            .find(|name| !entries.iter().any(|e| e.name.eq_ignore_ascii_case(name)))
+            .ok_or_else(|| String::from("No available file name"))?;
+        let path = format!("{DOWNLOADS}/{name}");
+        sys.write_file(&path, &source.bytes)?;
+        if let Media::Android(state) = &mut source.kind
+            && let Some(saved) = download::Android::saved(&path)
+        {
+            *state = saved;
+        }
+        if self.private {
+            // The file is an explicit user save. Its index is transient.
+            if self.downloads.len() == MAX_ITEMS {
+                self.downloads.remove(0);
+            }
+            self.downloads.push(path.clone());
+            return Ok(path);
+        }
+        // A full index or write error must not retract an already saved file.
+        match profile::remember(sys, profile::SAVED, &path) {
+            Ok(list) => self.downloads = list,
+            Err(_) => {
+                if self.downloads.len() == MAX_ITEMS {
+                    self.downloads.remove(0);
+                }
+                self.downloads.push(path.clone());
+            }
+        }
+        Ok(path)
+    }
+}

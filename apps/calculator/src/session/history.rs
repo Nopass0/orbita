@@ -3,7 +3,7 @@
 use alloc::collections::VecDeque;
 use orbita_calc::editor::Editor;
 
-const LIMIT: usize = 16;
+pub(super) const LIMIT: usize = 16;
 
 /// A bounded queue of successful calculations, with a separate unsaved draft.
 #[derive(Default)]
@@ -18,13 +18,20 @@ impl History {
     /// exits navigation. Returns `()`. Consecutive duplicates share one slot.
     pub(super) fn record(&mut self, entry: &Editor) {
         self.detach();
-        if self.entries.back().is_some_and(|last| last.expression() == entry.expression()) {
+        if self.entries.back().is_some_and(|last| {
+            last.mode() == entry.mode() && last.expression() == entry.expression()
+        }) {
             return;
         }
         if self.entries.len() == LIMIT {
             self.entries.pop_front();
         }
         self.entries.push_back(entry.clone());
+    }
+
+    /// Returns the number of stored calculations, at most [`LIMIT`].
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
     }
 
     /// Returns whether an older entry is available for recall.

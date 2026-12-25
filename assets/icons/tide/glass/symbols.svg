@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="640" height="512" viewBox="0 0 640 512">
+  <title>Orbita · transparent application symbols</title>
+  <!-- 128 unit glyphs. The shell supplies the moving substrate. The faces
+       deliberately have different transmission and independent highlights. -->
+  <defs>
+    <linearGradient id="silk" x1=".24" y1="0" x2=".4" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".38" stop-color="#fcfeff" stop-opacity=".96"/>
+      <stop offset="1" stop-color="#daeaff" stop-opacity=".61"/>
+    </linearGradient>
+    <linearGradient id="ice" x1=".5" y1="0" x2=".35" y2="1">
+      <stop stop-color="#fff" stop-opacity=".92"/>
+      <stop offset=".47" stop-color="#e4f3ff" stop-opacity=".56"/>
+      <stop offset="1" stop-color="#dbedff" stop-opacity=".26"/>
+    </linearGradient>
+    <linearGradient id="glow" x1=".35" y1=".95" x2=".45" y2=".02">
+      <stop stop-color="#fff" stop-opacity=".95"/>
+      <stop offset=".67" stop-color="#fff" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#d7ecff" stop-opacity=".20"/>
+    </linearGradient>
+    <linearGradient id="pane" x1=".05" y1=".0" x2=".65" y2="1">
+      <stop stop-color="#e2f2ff" stop-opacity=".60"/>
+      <stop offset=".55" stop-color="#c9eaff" stop-opacity=".10"/>
+      <stop offset="1" stop-color="#fcfeff" stop-opacity=".42"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".12" y1=".06" x2=".72" y2="1">
+      <stop stop-color="#fff" stop-opacity=".94"/>
+      <stop offset=".42" stop-color="#dceeff" stop-opacity=".28"/>
+      <stop offset=".71" stop-color="#e0f6ff" stop-opacity=".33"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".84"/>
+    </linearGradient>
+    <radialGradient id="orb" cx=".31" cy=".17" r=".79">
+      <stop stop-color="#fff" stop-opacity=".95"/>
+      <stop offset=".55" stop-color="#f4faff" stop-opacity=".64"/>
+      <stop offset=".92" stop-color="#d2e8ff" stop-opacity=".20"/>
+      <stop offset="1" stop-color="#f6fcff" stop-opacity=".46"/>
+    </radialGradient>
+    <filter id="contact" x="-25%" y="-25%" width="150%" height="160%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="2.7"/>
+      <feOffset dy="2.2"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 .01  0 0 0 0 .047  0 0 0 0 .21  0 0 0 .26 0"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <g id="compass-quarter" stroke="#fff" stroke-linecap="round">
+      <path d="M64 24v8M84 29.35l-4 6.93M98.6 44l-6.9 4" stroke-width="2.8"/>
+      <path d="M74.35 25.37l-1.1 4M92.3 35.7l-3 3M102.6 53.6l-4.2 1.12" opacity=".78" stroke-width="1.9"/>
+    </g>
+    <g id="browser">
+      <circle cx="64" cy="64" r="47" fill="#112651" fill-opacity=".14" stroke="url(#silk)" stroke-width="3.4"/>
+      <circle cx="64" cy="64" r="44.8" fill="url(#pane)"/>
+      <use xlink:href="#compass-quarter"/>
+      <use xlink:href="#compass-quarter" transform="rotate(90 64 64)"/>
+      <use xlink:href="#compass-quarter" transform="rotate(180 64 64)"/>
+      <use xlink:href="#compass-quarter" transform="rotate(270 64 64)"/>
+      <g transform="rotate(42 64 64)" stroke-linejoin="round">
+        <path d="M64 10 79 66 64 119 50 66Z" fill="#071b51" opacity=".29"/>
+        <path d="M64 12 76 64 64 116 52 64Z" fill="url(#ice)" stroke="#fff" stroke-width="1.65"/>
+        <path d="M64 12 76 64H52Z" fill="#fff"/>
+        <path d="M64 64h12l-12 52Z" fill="#f6faff" opacity=".44"/>
+        <circle cx="64" cy="64" r="3" fill="#536895"/>
+      </g>
+    </g>
+    <path id="petal" d="M64 60C53 53 43 40 47.7 24 53 6 80.2 8 80.2 29.7 80.2 41 73.6 52 64 60Z" fill="url(#ice)" stroke="url(#edge)" stroke-width="1.6"/>
+    <g id="photos">
+      <use xlink:href="#petal"/>
+      <use xlink:href="#petal" transform="rotate(36 64 64)" opacity=".74"/>
+      <use xlink:href="#petal" transform="rotate(72 64 64)" opacity=".56"/>
+      <use xlink:href="#petal" transform="rotate(108 64 64)" opacity=".43"/>
+      <use xlink:href="#petal" transform="rotate(144 64 64)" opacity=".55"/>
+      <use xlink:href="#petal" transform="rotate(180 64 64)" opacity=".81"/>
+      <use xlink:href="#petal" transform="rotate(216 64 64)" opacity=".99"/>
+      <use xlink:href="#petal" transform="rotate(252 64 64)" opacity=".79"/>
+      <use xlink:href="#petal" transform="rotate(288 64 64)" opacity=".54"/>
+      <use xlink:href="#petal" transform="rotate(324 64 64)" opacity=".72"/>
+      <circle cx="64" cy="64" r="4" fill="url(#silk)"/>
+    </g>
+    <clipPath id="stack">
+      <path d="M10 15H118V50Q110 35 94 35H34Q18 35 10 50Z"/>
+    </clipPath>
+    <g id="video" stroke-linejoin="round">
+      <g clip-path="url(#stack)">
+      <rect x="24" y="29" width="77" height="51" rx="14" fill="url(#pane)" stroke="url(#edge)" stroke-width="1.6" transform="rotate(-12 64 55)"/>
+      <rect x="25" y="28" width="76" height="54" rx="14" fill="url(#ice)" stroke="url(#edge)" stroke-width="1.6" transform="rotate(8 64 55)"/>
+      </g>
+      <path fill-rule="evenodd" fill="url(#silk)" stroke="url(#edge)" stroke-width="1.8" d="M34 38H94Q110 38 110 54V84Q110 100 94 100H34Q18 100 18 84V54Q18 38 34 38ZM53 53Q53 48 58 50L86 66Q90 69 86 72L58 88Q53 90 53 85Z"/>
+      <path d="M53 53Q53 48 58 50L86 66Q90 69 86 72L58 88Q53 90 53 85Z" fill="#0a2256" opacity=".26"/>
+    </g>
+    <g id="editor">
+      <rect x="21" y="19" width="81" height="89" rx="14" fill="url(#pane)" stroke="url(#edge)" stroke-width="2"/>
+      <path fill="url(#silk)" d="M20 33Q20 18 35 18h53q15 0 15 15v8H20Z"/>
+      <path fill="none" stroke="url(#silk)" stroke-width="5" stroke-linecap="round" d="M33 55h48M33 70h32M33 85h18"/>
+      <g transform="rotate(40 86 76)">
+        <path d="M75 50q0-8 7-8h9q6 0 6 8v51l-11 15-11-15Z" fill="#071b42" opacity=".29"/>
+        <path d="M77 49q0-7 6-7h6q6 0 6 7v6H77Zm0 10h18v40l-9 14-9-14Z" fill="url(#silk)" stroke="url(#edge)" stroke-width="1.2"/>
+        <path d="M77 59h6v40l3 14-9-14Z" fill="#bccde6" opacity=".75"/>
+      </g>
+    </g>
+    <g id="calculator">
+      <rect x="82" y="17" width="19" height="25" rx="9.5" fill="none" stroke="#fff" stroke-width="4.3"/>
+      <g fill="url(#ice)" stroke="url(#edge)" stroke-width="1.6">
+        <circle cx="32" cy="66" r="13"/>
+        <circle cx="64" cy="66" r="13"/>
+        <rect x="19" y="85" width="58" height="26" rx="13" opacity=".77"/>
+      </g>
+      <rect x="83" y="53" width="26" height="58" rx="13" fill="url(#silk)"/>
+      <path d="M25.5 66h13M32 59.5v13M57 66h14M89 78h14m-14 8h14" stroke="#05173a" opacity=".64" stroke-width="3.9" stroke-linecap="round"/>
+    </g>
+    <g id="downloads">
+      <path fill="url(#silk)" fill-rule="evenodd" stroke="url(#edge)" stroke-width="1.8" d="M16 62a23 23 0 0 1 16-22 33 33 0 0 1 65 5c14 3 20 13 20 26a27 27 0 0 1-27 27H38a27 27 0 0 1-22-36ZM59 43v25l-9-9a5 5 0 0 0-7 7l17 18q4 4 8 0l17-18a5 5 0 0 0-7-7l-9 9V43a5 5 0 0 0-10 0Z"/>
+    </g>
+    <g id="monitor" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke="#fff" stroke-width="1.8" opacity=".29" d="M20 20H108V108H20ZM20 42H108M20 64H108M20 86H108M42 20V108M64 20V108M86 20V108"/>
+      <path d="M16 76H31L47 32 65 92 80 51 93 72H112" transform="translate(0 2)" stroke="#1f3355" stroke-width="9" opacity=".21"/>
+      <path d="M16 76H31L47 32 65 92 80 51 93 72H112" stroke="url(#silk)" stroke-width="7"/>
+    </g>
+    <path id="layer" d="M20 59 57 40q7-3 14 0l37 19q9 5 0 10L71 88q-7 3-14 0L20 69q-9-5 0-10Z" stroke="url(#edge)" stroke-width="1.6"/>
+    <g id="packages">
+      <use xlink:href="#layer" transform="translate(0 21)" fill="url(#glow)" opacity=".62"/>
+      <use xlink:href="#layer" fill="url(#ice)"/>
+      <use xlink:href="#layer" transform="translate(0 -21)" fill="url(#silk)"/>
+      <path d="M49 44h30M64 36v16" stroke="#182c55" stroke-opacity=".66" stroke-linecap="round" stroke-width="5"/>
+    </g>
+    <g id="contacts">
+      <circle cx="59" cy="64" r="42" fill="url(#pane)" stroke="url(#silk)" stroke-width="2.2"/>
+      <circle cx="59" cy="52" r="16.5" fill="url(#silk)"/>
+      <path d="M29.8 91.2C31 79 43.2 72 59 72s28 7 29.2 19.2a40 40 0 0 1-58.4 0" fill="url(#silk)"/>
+      <path d="M114 31v12m0 10v12m0 10v12m0 10v5" stroke="url(#ice)" stroke-width="7" stroke-linecap="round"/>
+    </g>
+    <g id="camera">
+      <path fill="url(#silk)" fill-rule="evenodd" stroke="url(#edge)" stroke-width="1.8" d="M28 39h10l7-11q2-4 8-4h22q6 0 8 4l7 11h10q14 0 14 14v34q0 14-14 14H28q-14 0-14-14V53q0-14 14-14ZM64 43a25 25 0 1 0 .01 0ZM98 46a4 4 0 1 0 .01 0Z"/>
+      <circle cx="64" cy="68" r="17.8" stroke="url(#edge)" stroke-width="3.7" fill="url(#pane)"/>
+      <circle cx="64" cy="68" r="8" fill="#0b224c" opacity=".29"/>
+      <circle cx="60" cy="63" r="4.4" fill="white"/>
+    </g>
+    <g id="appearance" transform="translate(64 64) scale(.91) translate(-64 -64)">
+      <rect x="48" y="17" width="32" height="92" rx="16" transform="rotate(-41 64 93)" fill="url(#glow)" stroke="url(#edge)" stroke-width="1.8"/>
+      <rect x="48" y="17" width="32" height="92" rx="16" transform="rotate(41 64 93)" fill="url(#ice)" stroke="url(#edge)" stroke-width="1.8"/>
+      <rect x="47" y="12" width="34" height="98" rx="17" fill="#142957" opacity=".2" transform="translate(1 1.7)"/>
+      <rect x="48" y="12" width="32" height="97" rx="16" fill="url(#silk)" stroke="url(#edge)" stroke-width="1.8"/>
+      <circle cx="64" cy="93" r="5.6" fill="#152951" fill-opacity=".48" stroke="#fff" stroke-width="1.7"/>
+    </g>
+    <g id="sound" stroke-linecap="round" fill="none" stroke-width="7.7">
+      <path d="M18 59v10M29.5 46v36M41 52v24M87 41v46M98.5 49v30M110 59v10" stroke="url(#ice)"/>
+      <path d="M52.5 25v78M64 40v48M75.5 55v18" stroke="url(#silk)"/>
+    </g>
+    <g id="network" stroke-width="4.2" fill="none" stroke="url(#silk)">
+      <circle cx="64" cy="64" r="44" fill="url(#pane)" stroke-width="5"/>
+      <ellipse cx="64" cy="64" rx="19" ry="44"/>
+      <path d="M27 41Q64 54 101 41M27 87Q64 74 101 87" opacity=".85"/>
+      <path d="M20 64H108" stroke="white"/>
+    </g>
+    <g id="phone" transform="translate(64 64) scale(.965) translate(-64 -64)">
+      <path d="M26.2 32.6C30.9 27 34 24 38.7 23.1c4.2-.8 6.7.1 9.3 4.2l10.5 17c2 3.4 1.6 7.2-1 9.8l-5.8 6c-1.3 1.4-1.7 3.3-.5 5 3.4 4.8 9.3 10.7 14.6 13.8 1.6 1 3.5.7 4.8-.7l5.7-6.2c2.5-2.7 6.5-3.3 9.7-1.4l17.2 10c3.8 2.2 4.7 5 4.2 8.2-.7 4.6-4.3 9-9.1 13.1-6 5-13.7 5.1-21.9 2.5C55.7 97.8 30 73 23.9 52.1c-2.3-7.9-1.8-14.6 2.3-19.5Z" fill="url(#silk)" stroke="url(#edge)" stroke-width="2"/>
+    </g>
+    <g id="files">
+      <path fill="url(#ice)" stroke="url(#edge)" stroke-width="1.5" d="M16 37q0-12 12-12h20q6 0 10 4l9 9h32q13 0 13 13v40q0 11-11 11H27q-11 0-11-11Z"/>
+      <rect x="21" y="43" width="86" height="48" rx="7" fill="url(#glow)" stroke="white" stroke-width="2"/>
+      <rect x="16" y="49" width="96" height="53" rx="11" fill="#091f48" opacity=".39" transform="translate(0 -1)"/>
+      <rect x="16" y="50" width="96" height="52" rx="11" fill="url(#ice)" stroke="url(#edge)" stroke-width="1.9"/>
+    </g>
+    <g id="spoke">
+      <path d="M64 25V34M64 94V103" stroke-width="7" stroke-linecap="round" stroke="#fcfeff"/>
+      <path d="M64 25V34M64 94V103" stroke-width="6" stroke-linecap="round" stroke="#fff" transform="rotate(15 64 64)" opacity=".88"/>
+    </g>
+    <g id="settings">
+      <circle cx="64" cy="64" r="45" fill="url(#pane)" stroke="url(#silk)" stroke-width="5.5"/>
+      <use xlink:href="#spoke"/>
+      <use xlink:href="#spoke" transform="rotate(30 64 64)"/>
+      <use xlink:href="#spoke" transform="rotate(60 64 64)"/>
+      <use xlink:href="#spoke" transform="rotate(90 64 64)"/>
+      <use xlink:href="#spoke" transform="rotate(120 64 64)"/>
+      <use xlink:href="#spoke" transform="rotate(150 64 64)"/>
+      <circle cx="64" cy="64" r="29.5" stroke="url(#silk)" stroke-width="7" fill="#071d40" fill-opacity=".20"/>
+      <path d="M64 34V51M38 79 53 70M90 79 75 70" stroke="#fff" stroke-width="7"/>
+      <circle cx="64" cy="64" r="13.5" stroke="#fcfeff" stroke-width="6.6" fill="url(#pane)"/>
+    </g>
+    <g id="orbita" transform="rotate(-30 64 64)">
+      <ellipse cx="64" cy="64" rx="53" ry="15.7" fill="none" stroke="url(#ice)" stroke-width="5"/>
+      <circle cx="64" cy="64" r="35" fill="url(#orb)" stroke="url(#edge)" stroke-width="2.1"/>
+      <path d="M14 69C32 89 101 85 116 60" stroke="#122347" stroke-opacity=".19" stroke-width="7" fill="none"/>
+      <path d="M11 64a53 15.7 0 0 0 106 0" fill="none" stroke="#fff" stroke-width="5.5"/>
+      <circle cx="107" cy="73" r="7" fill="#fff"/>
+    </g>
+    <g id="terminal">
+      <rect x="16" y="24" width="96" height="80" rx="15" fill="url(#pane)" stroke="url(#edge)" stroke-width="2"/>
+      <path d="M36 46 55 64 36 82M65 82h25" stroke="url(#silk)" stroke-linecap="round" stroke-linejoin="round" stroke-width="8" fill="none"/>
+    </g>
+    <g id="display" stroke-linecap="round">
+      <rect x="15" y="25" width="98" height="63" rx="9" stroke="url(#silk)" fill="url(#pane)" stroke-width="5"/>
+      <path d="M18 72Q36 84 62 57T110 40v38q0 7-7 7H25q-7 0-7-7Z" fill="url(#glow)"/>
+      <path d="M64 91v10" stroke="#eef6ff" stroke-width="19"/>
+      <path d="M44 102h40" stroke="#fff" stroke-width="6"/>
+    </g>
+    <g id="security">
+      <path d="M64 15Q87 28 107 28V56C107 84 84 105 64 114 44 105 21 84 21 56V28Q41 28 64 15Z" fill="url(#pane)" stroke="url(#silk)" stroke-width="4" stroke-linejoin="round"/>
+      <path d="M41 60 57 76 88 45" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g id="desktop">
+      <rect x="15" y="21" width="98" height="84" rx="12" fill="url(#pane)" stroke="url(#edge)" stroke-width="2"/>
+      <rect x="23" y="30" width="20" height="58" rx="7" fill="url(#ice)"/>
+      <rect x="49" y="30" width="54" height="35" rx="8" fill="url(#silk)"/>
+      <rect x="49" y="70" width="54" height="18" rx="7" fill="url(#glow)"/>
+      <path d="M49 97H79" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <g id="overview">
+    <use xlink:href="#browser" transform="translate(0 0)" filter="url(#contact)"/>
+    <use xlink:href="#photos" transform="translate(128 0)" filter="url(#contact)"/>
+    <use xlink:href="#video" transform="translate(256 0)" filter="url(#contact)"/>
+    <use xlink:href="#editor" transform="translate(384 0)" filter="url(#contact)"/>
+    <use xlink:href="#calculator" transform="translate(512 0)" filter="url(#contact)"/>
+    <use xlink:href="#downloads" transform="translate(0 128)" filter="url(#contact)"/>
+    <use xlink:href="#monitor" transform="translate(128 128)" filter="url(#contact)"/>
+    <use xlink:href="#packages" transform="translate(256 128)" filter="url(#contact)"/>
+    <use xlink:href="#camera" transform="translate(384 128)" filter="url(#contact)"/>
+    <use xlink:href="#appearance" transform="translate(512 128)" filter="url(#contact)"/>
+    <use xlink:href="#sound" transform="translate(0 256)" filter="url(#contact)"/>
+    <use xlink:href="#network" transform="translate(128 256)" filter="url(#contact)"/>
+    <use xlink:href="#phone" transform="translate(256 256)" filter="url(#contact)"/>
+    <use xlink:href="#files" transform="translate(384 256)" filter="url(#contact)"/>
+    <use xlink:href="#settings" transform="translate(512 256)" filter="url(#contact)"/>
+    <use xlink:href="#orbita" transform="translate(0 384)" filter="url(#contact)"/>
+    <use xlink:href="#terminal" transform="translate(128 384)" filter="url(#contact)"/>
+    <use xlink:href="#display" transform="translate(256 384)" filter="url(#contact)"/>
+    <use xlink:href="#security" transform="translate(384 384)" filter="url(#contact)"/>
+    <use xlink:href="#desktop" transform="translate(512 384)" filter="url(#contact)"/>
+  </g>
+</svg>

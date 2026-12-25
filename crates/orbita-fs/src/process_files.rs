@@ -1,24 +1,43 @@
 //! Bounded, session-scoped regular-file cursors over the live in-memory volume.
 
-use crate::{FsError, InodeId, MemoryVolume};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
+use crate::{FsError, InodeId, InodeMetadata, InodePermissions, MemoryVolume};
 
 /// Shared number of open descriptors in one execution session.
 /// The existing name preserves the C/Rust read descriptor limit.
 pub const READ_DESCRIPTOR_LIMIT: usize = 16;
+
+/// First token reserved by the C SDK for encoded pipe descriptors.
+/// File tokens stay below this bound so `poll` can tell the two apart.
+const SOCKET_FD_BASE: u64 = 0x3000_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Access {
     Read,
     Write,
     Append,
+    ReadWrite,
 }
 
+/// One open file description shared by every descriptor returned from
+/// [`ProcessFiles::dup`]. The cursor and access mode live here, so a
+/// duplicate observes and moves the same position, as POSIX requires.
+#[derive(Clone)]
+struct Description {
+    inode: InodeId,
+    offset: Arc<AtomicU64>,
+    access: Access,
+    refs: u16,
+}
+
+/// A descriptor-scoped token that names one shared description.
 #[derive(Clone, Copy)]
 struct Entry {
     token: u64,
-    inode: InodeId,
-    offset: u64,
-    access: Access,
+    description: usize,
+    cloexec: bool,
 }
 
 /// Why a regular-file descriptor operation failed.
@@ -34,23 +53,155 @@ pub enum ReadDescriptorError {
 
 /// One active execution session's descriptors and a non-reused token source.
 ///
-/// The kernel currently runs one synchronous ring-3 guest at a time. It
-/// must clear this table whenever ownership of the active guest changes.
-/// The table is volume-local; clearing it does not reset token allocation.
+/// Fork clones the slots and shares cursors. A worker can borrow the
+/// versions reachable by the current process for one scheduling quantum.
+#[derive(Clone)]
 pub struct ProcessFiles {
     entries: [Option<Entry>; READ_DESCRIPTOR_LIMIT],
+    descriptions: [Option<Description>; READ_DESCRIPTOR_LIMIT],
     next: u64,
 }
 
+struct Grant {
+    token: u64,
+    position: Arc<AtomicU64>,
+    version: Arc<Vec<u8>>,
+    access: Access,
+}
+
+/// One worker's immutable file versions, limited to open descriptors.
+/// No path lookup, namespace, permissions or mutable volume references
+/// are passed across cores. Refresh before each user-mode dispatch.
+#[derive(Default)]
+pub struct WorkerFiles {
+    grants: [Option<Grant>; READ_DESCRIPTOR_LIMIT],
+    count: usize,
+}
+
+/// Private candidate produced by a worker. The owning process must call
+/// [`ProcessFiles::commit`] before acknowledging a successful write.
+pub struct PreparedWrite {
+    token: u64,
+    position: Arc<AtomicU64>,
+    offset: u64,
+    old: Arc<Vec<u8>>,
+    new: Arc<Vec<u8>>,
+    length: usize,
+}
+
+impl WorkerFiles {
+    /// Release pins before serial dispatch or before parking a process.
+    pub fn clear(&mut self) {
+        for slot in &mut self.grants[..self.count] {
+            *slot = None;
+        }
+        self.count = 0;
+    }
+
+    /// Pin only versions already opened by the kernel on this job's behalf.
+    pub fn refresh(&mut self, files: &ProcessFiles, volume: &MemoryVolume) {
+        self.clear();
+        for entry in files.entries.iter().flatten() {
+            let Some(d) = &files.descriptions[entry.description] else { continue };
+            let Ok(version) = volume.version(d.inode) else { continue };
+            self.grants[self.count] = Some(Grant {
+                token: entry.token,
+                position: d.offset.clone(),
+                version: version.clone(),
+                access: d.access,
+            });
+            self.count += 1;
+        }
+    }
+
+    fn grant(&self, token: u64) -> Option<&Grant> {
+        self.grants[..self.count].iter().flatten().find(|g| g.token == token)
+    }
+
+    /// Reserve a range of the shared cursor, including correct EOF handling.
+    /// A missing grant falls through to the ordinary descriptor dispatcher.
+    pub fn read(&self, token: u64, capacity: usize) -> Option<&[u8]> {
+        let g = self.grant(token)?;
+        if !matches!(g.access, Access::Read | Access::ReadWrite) { return None; }
+        let old = g.position.try_update(Ordering::AcqRel, Ordering::Acquire, |offset| {
+            let count = (g.version.len() as u64).saturating_sub(offset).min(capacity as u64);
+            Some(offset + count)
+        }).ok()?;
+        let begin = old.min(g.version.len() as u64) as usize;
+        let data = &g.version[begin..];
+        Some(&data[..capacity.min(data.len())])
+    }
+
+    /// Reposition a readable descriptor, preserving its cursor on failure.
+    pub fn seek(&self, token: u64, delta: i64, origin: u64) -> Option<u64> {
+        let g = self.grant(token)?;
+        if !matches!(g.access, Access::Read | Access::ReadWrite) { return None; }
+        let next = |offset| {
+            let base = match origin {
+                0 => 0,
+                1 => offset,
+                2 => g.version.len() as u64,
+                _ => return None,
+            };
+            base.checked_add_signed(delta).filter(|v| *v <= i64::MAX as u64)
+        };
+        next(g.position.try_update(Ordering::AcqRel, Ordering::Acquire, next).ok()?)
+    }
+
+    /// Build new or substantially overwritten files on a worker. For small
+    /// patches to large files prefer the original in-place path. Extra
+    /// copying is bounded by the size of this write, even on long streams.
+    pub fn prepare(&self, token: u64, bytes: &[u8]) -> Option<PreparedWrite> {
+        let g = self.grant(token)?;
+        if g.access == Access::Read || bytes.is_empty() || g.version.len() > bytes.len() {
+            return None;
+        }
+        let offset = g.position.load(Ordering::Acquire);
+        let begin = if g.access == Access::Append { g.version.len() } else { offset.try_into().ok()? };
+        let end = begin.checked_add(bytes.len())?;
+        let prefix = g.version.get(..begin)?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(end).ok()?;
+        data.extend_from_slice(prefix);
+        data.extend_from_slice(bytes);
+        Some(PreparedWrite {
+            token, position: g.position.clone(), offset, old: g.version.clone(),
+            new: Arc::new(data), length: bytes.len(),
+        })
+    }
+}
+
 impl ProcessFiles {
+    /// Publish a worker's complete replacement with a short metadata update.
+    /// Any intervening write, truncate, unlink or cursor movement cancels
+    /// this candidate. Retry against current state through normal write().
+    pub fn commit(&mut self, volume: &mut MemoryVolume, write: PreparedWrite) -> Option<usize> {
+        let (_, index) = self.locate(write.token).ok()?;
+        let desc = self.descriptions[index].as_ref()?;
+        if desc.access == Access::Read || !Arc::ptr_eq(&desc.offset, &write.position)
+            || desc.offset.load(Ordering::Acquire) != write.offset
+            || !Arc::ptr_eq(volume.version(desc.inode).ok()?, &write.old) {
+            return None;
+        }
+        let next = write.new.len() as u64;
+        volume.publish(desc.inode, write.new).ok()?;
+        self.set_offset(index, next);
+        Some(write.length)
+    }
+
     /// Start with all slots free and the first positive token unused.
     pub const fn new() -> Self {
-        Self { entries: [None; READ_DESCRIPTOR_LIMIT], next: 1 }
+        Self {
+            entries: [None; READ_DESCRIPTOR_LIMIT],
+            descriptions: [const { None }; READ_DESCRIPTOR_LIMIT],
+            next: 1,
+        }
     }
 
     /// Close every descriptor. Retired tokens are never returned again.
     pub fn clear(&mut self) {
         self.entries.fill(None);
+        self.descriptions.fill(None);
     }
 
     /// Open an existing regular file at offset zero without retaining its path.
@@ -58,8 +209,8 @@ impl ProcessFiles {
     /// Returns a positive token, or an error without consuming a slot.
     pub fn open(&mut self, volume: &MemoryVolume, path: &str) -> Result<u64, ReadDescriptorError> {
         let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
-        let slot = self.free_slot()?;
-        Ok(self.install(slot, inode, Access::Read))
+        let (slot, description) = self.free_slots()?;
+        Ok(self.install(slot, description, inode, Access::Read))
     }
 
     /// Create or truncate a regular file and start a write cursor at zero.
@@ -70,9 +221,38 @@ impl ProcessFiles {
     pub fn create(
         &mut self, volume: &mut MemoryVolume, path: &str,
     ) -> Result<u64, ReadDescriptorError> {
-        let slot = self.free_slot()?;
+        let (slot, description) = self.free_slots()?;
         let inode = volume.replace_regular_file(path, &[]).map_err(ReadDescriptorError::Filesystem)?;
-        Ok(self.install(slot, inode, Access::Write))
+        Ok(self.install(slot, description, inode, Access::Write))
+    }
+
+    /// Create a new file and write-only descriptor in one volume operation.
+    /// Existing directory entries and links are never replaced or followed.
+    pub fn create_new(
+        &mut self, volume: &mut MemoryVolume, path: &str,
+    ) -> Result<u64, ReadDescriptorError> {
+        let (slot, description) = self.free_slots()?;
+        let inode = volume.create_regular_exclusive(path).map_err(ReadDescriptorError::Filesystem)?;
+        Ok(self.install(slot, description, inode, Access::Write))
+    }
+
+    /// Open an existing regular file for sequential writing at offset zero.
+    /// Does not create or truncate it and does not use append semantics.
+    pub fn open_write(
+        &mut self, volume: &MemoryVolume, path: &str,
+    ) -> Result<u64, ReadDescriptorError> {
+        let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
+        let (slot, description) = self.free_slots()?;
+        Ok(self.install(slot, description, inode, Access::Write))
+    }
+
+    /// Open an existing regular file for reading and writing at offset zero.
+    pub fn open_readwrite(
+        &mut self, volume: &MemoryVolume, path: &str,
+    ) -> Result<u64, ReadDescriptorError> {
+        let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
+        let (slot, description) = self.free_slots()?;
+        Ok(self.install(slot, description, inode, Access::ReadWrite))
     }
 
     /// Open an existing regular file for writing at its current end.
@@ -83,10 +263,10 @@ impl ProcessFiles {
         &mut self, volume: &MemoryVolume, path: &str,
     ) -> Result<u64, ReadDescriptorError> {
         let inode = volume.resolve_regular_file(path).map_err(ReadDescriptorError::Filesystem)?;
-        let slot = self.free_slot()?;
+        let (slot, description) = self.free_slots()?;
         let offset = volume.regular_file_range(inode, 0, usize::MAX)
             .map_err(ReadDescriptorError::Filesystem)?.len() as u64;
-        Ok(self.install_at(slot, inode, Access::Append, offset))
+        Ok(self.install_at(slot, description, inode, Access::Append, offset))
     }
 
     /// Open a regular file for append, creating an empty file if missing.
@@ -98,10 +278,10 @@ impl ProcessFiles {
     pub fn open_append_or_create(
         &mut self, volume: &mut MemoryVolume, path: &str,
     ) -> Result<u64, ReadDescriptorError> {
-        let slot = self.free_slot()?;
+        let (slot, description) = self.free_slots()?;
         let (inode, offset) = volume.open_or_create_regular_file(path)
             .map_err(ReadDescriptorError::Filesystem)?;
-        Ok(self.install_at(slot, inode, Access::Append, offset))
+        Ok(self.install_at(slot, description, inode, Access::Append, offset))
     }
 
     /// Return the saved absolute position of an open write or append descriptor.
@@ -111,30 +291,83 @@ impl ProcessFiles {
     /// to the end of that write; activity on other descriptors does not move it.
     /// This does not seek, inspect the backing inode, or change the cursor.
     pub fn write_position(&self, token: u64) -> Result<u64, ReadDescriptorError> {
-        self.entries.iter().flatten()
-            .find(|entry| entry.token == token && entry.access != Access::Read)
-            .map(|entry| entry.offset)
-            .ok_or(ReadDescriptorError::BadDescriptor)
+        let (_, description) = self.locate(token)?;
+        let (_, offset, access) = self.description(description)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        if access == Access::Read {
+            return Err(ReadDescriptorError::BadDescriptor);
+        }
+        Ok(offset)
     }
 
-    /// Find a reusable slot without consuming either a slot or a token.
-    fn free_slot(&self) -> Result<usize, ReadDescriptorError> {
-        if self.next > i64::MAX as u64 {
+    /// Duplicate `token`, returning a token at least `minimum`.
+    ///
+    /// The new descriptor names the same open file description, so both
+    /// share the cursor and access mode. Closing either one leaves the other
+    /// usable; the description is released with its last descriptor.
+    pub fn dup(&mut self, token: u64, minimum: u64) -> Result<u64, ReadDescriptorError> {
+        let (_, description) = self.locate(token)?;
+        if self.next >= SOCKET_FD_BASE || minimum >= SOCKET_FD_BASE {
             return Err(ReadDescriptorError::Limit);
         }
-        self.entries.iter().position(Option::is_none).ok_or(ReadDescriptorError::Limit)
+        let slot = self.entries.iter().position(Option::is_none)
+            .ok_or(ReadDescriptorError::Limit)?;
+        // Tokens are never reused, so any value at or above `next` is free.
+        let next_token = self.next.max(minimum).max(1);
+        if next_token > i64::MAX as u64 {
+            return Err(ReadDescriptorError::Limit);
+        }
+        self.descriptions[description].as_mut()
+            .ok_or(ReadDescriptorError::BadDescriptor)?.refs += 1;
+        self.entries[slot] = Some(Entry { token: next_token, description, cloexec: false });
+        self.next = next_token + 1;
+        Ok(next_token)
     }
 
-    /// Install a descriptor in an already checked vacant slot.
-    fn install(&mut self, slot: usize, inode: InodeId, access: Access) -> u64 {
-        self.install_at(slot, inode, access, 0)
+    /// Find the entry index and description index for a live token.
+    fn locate(&self, token: u64) -> Result<(usize, usize), ReadDescriptorError> {
+        let entry = self.entries.iter().position(|slot| slot.is_some_and(|entry| entry.token == token))
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        Ok((entry, self.entries[entry].map_or(0, |entry| entry.description)))
+    }
+
+    /// Read the shared cursor and access mode for a description index.
+    fn description(&self, index: usize) -> Option<(InodeId, u64, Access)> {
+        self.descriptions.get(index).and_then(Option::as_ref)
+            .map(|description| (description.inode, description.offset.load(Ordering::Relaxed), description.access))
+    }
+
+    /// Store a new cursor for a description index.
+    fn set_offset(&mut self, index: usize, offset: u64) {
+        if let Some(description) = self.descriptions.get_mut(index).and_then(Option::as_mut) {
+            description.offset.store(offset, Ordering::Relaxed);
+        }
+    }
+
+    /// Find reusable entry/description slots without consuming anything.
+    fn free_slots(&self) -> Result<(usize, usize), ReadDescriptorError> {
+        if self.next >= SOCKET_FD_BASE {
+            return Err(ReadDescriptorError::Limit);
+        }
+        let entry = self.entries.iter().position(Option::is_none).ok_or(ReadDescriptorError::Limit)?;
+        let description = self.descriptions.iter().position(Option::is_none)
+            .ok_or(ReadDescriptorError::Limit)?;
+        Ok((entry, description))
+    }
+
+    /// Install a descriptor in already checked vacant slots.
+    fn install(&mut self, slot: usize, description: usize, inode: InodeId, access: Access) -> u64 {
+        self.install_at(slot, description, inode, access, 0)
     }
 
     /// Install at an initial absolute offset after open succeeds.
-    fn install_at(&mut self, slot: usize, inode: InodeId, access: Access, offset: u64) -> u64 {
+    fn install_at(
+        &mut self, slot: usize, description: usize, inode: InodeId, access: Access, offset: u64,
+    ) -> u64 {
         let token = self.next;
         self.next += 1;
-        self.entries[slot] = Some(Entry { token, inode, offset, access });
+        self.descriptions[description] = Some(Description { inode, offset: Arc::new(AtomicU64::new(offset)), access, refs: 1 });
+        self.entries[slot] = Some(Entry { token, description, cloexec: false });
         token
     }
 
@@ -146,21 +379,24 @@ impl ProcessFiles {
     pub fn write(
         &mut self, volume: &mut MemoryVolume, token: u64, bytes: &[u8],
     ) -> Result<usize, ReadDescriptorError> {
-        let entry = self.entries.iter_mut().flatten()
-            .find(|entry| entry.token == token && entry.access != Access::Read)
+        let (_, description) = self.locate(token)?;
+        let (inode, saved_offset, access) = self.description(description)
             .ok_or(ReadDescriptorError::BadDescriptor)?;
-        let offset = if entry.access == Access::Append {
-            volume.regular_file_range(entry.inode, 0, usize::MAX)
+        if access == Access::Read {
+            return Err(ReadDescriptorError::BadDescriptor);
+        }
+        let offset = if access == Access::Append {
+            volume.regular_file_range(inode, 0, usize::MAX)
                 .map_err(ReadDescriptorError::Filesystem)?.len() as u64
         } else {
-            entry.offset
+            saved_offset
         };
         let next = offset.checked_add(bytes.len() as u64)
             .filter(|next| *next <= i64::MAX as u64)
             .ok_or(ReadDescriptorError::Filesystem(FsError::InvalidPath))?;
-        volume.write_regular_file(entry.inode, offset, bytes)
+        volume.write_regular_file(inode, offset, bytes)
             .map_err(ReadDescriptorError::Filesystem)?;
-        entry.offset = next;
+        self.set_offset(description, next);
         Ok(bytes.len())
     }
 
@@ -172,39 +408,135 @@ impl ProcessFiles {
     pub fn read<'a>(
         &mut self, volume: &'a MemoryVolume, token: u64, capacity: usize,
     ) -> Result<&'a [u8], ReadDescriptorError> {
-        let entry = self.entries.iter_mut().flatten().find(|entry| entry.token == token && entry.access == Access::Read)
+        let (_, description) = self.locate(token)?;
+        let (inode, offset, access) = self.description(description)
             .ok_or(ReadDescriptorError::BadDescriptor)?;
-        let bytes = volume.regular_file_range(entry.inode, entry.offset, capacity)
+        if !matches!(access, Access::Read | Access::ReadWrite) {
+            return Err(ReadDescriptorError::BadDescriptor);
+        }
+        let bytes = volume.regular_file_range(inode, offset, capacity)
             .map_err(ReadDescriptorError::Filesystem)?;
         // A positive read is bounded by the length of the backing byte slice.
-        entry.offset = entry.offset.checked_add(bytes.len() as u64)
+        let next = offset.checked_add(bytes.len() as u64)
             .ok_or(ReadDescriptorError::Filesystem(FsError::Unsupported))?;
+        self.set_offset(description, next);
         Ok(bytes)
     }
 
     /// Reposition a live read descriptor relative to start, cursor or EOF.
     /// Invalid offsets preserve its previous position.
     pub fn seek(&mut self, volume: &MemoryVolume, token: u64, delta: i64, origin: u64) -> Result<u64, ReadDescriptorError> {
-        let entry = self.entries.iter_mut().flatten().find(|entry| entry.token == token && entry.access == Access::Read)
+        let (_, description) = self.locate(token)?;
+        let (inode, offset, access) = self.description(description)
             .ok_or(ReadDescriptorError::BadDescriptor)?;
+        if !matches!(access, Access::Read | Access::ReadWrite) {
+            return Err(ReadDescriptorError::BadDescriptor);
+        }
         let invalid = ReadDescriptorError::Filesystem(FsError::InvalidPath);
         let base = match origin {
             0 => 0,
-            1 => entry.offset,
-            2 => volume.regular_file_range(entry.inode, 0, usize::MAX)
+            1 => offset,
+            2 => volume.regular_file_range(inode, 0, usize::MAX)
                 .map_err(ReadDescriptorError::Filesystem)?.len() as u64,
             _ => return Err(invalid),
         };
         let next = base.checked_add_signed(delta).filter(|v| *v <= i64::MAX as u64).ok_or(invalid)?;
-        entry.offset = next;
+        self.set_offset(description, next);
         Ok(next)
     }
 
-    /// Close an open token and release its slot; repeated close is an error.
-    pub fn close(&mut self, token: u64) -> Result<(), ReadDescriptorError> {
-        let entry = self.entries.iter_mut().find(|slot| slot.is_some_and(|entry| entry.token == token))
+    /// Resize the regular file behind a writable descriptor.
+    ///
+    /// Read-only tokens are rejected. The descriptor cursor is not clamped:
+    /// a later write beyond EOF grows the file again, matching POSIX.
+    pub fn truncate(
+        &mut self, volume: &mut MemoryVolume, token: u64, size: u64,
+    ) -> Result<(), ReadDescriptorError> {
+        let (_, description) = self.locate(token)?;
+        let (inode, _, access) = self.description(description)
             .ok_or(ReadDescriptorError::BadDescriptor)?;
-        *entry = None;
+        if access == Access::Read {
+            return Err(ReadDescriptorError::BadDescriptor);
+        }
+        volume.truncate_inode(inode, size).map_err(ReadDescriptorError::Filesystem)
+    }
+
+    /// Flush the regular file behind any live descriptor.
+    pub fn flush(
+        &mut self, volume: &mut MemoryVolume, token: u64,
+    ) -> Result<(), ReadDescriptorError> {
+        let (_, description) = self.locate(token)?;
+        let (inode, _, _) = self.description(description)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.flush_inode(inode).map_err(ReadDescriptorError::Filesystem)
+    }
+
+    /// Metadata of the file behind any live descriptor.
+    pub fn stat(
+        &self, volume: &MemoryVolume, token: u64,
+    ) -> Result<InodeMetadata, ReadDescriptorError> {
+        let (_, description) = self.locate(token)?;
+        let (inode, _, _) = self.description(description)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.stat_inode(inode).map_err(ReadDescriptorError::Filesystem)
+    }
+
+    /// Change permissions through any live descriptor.
+    pub fn chmod(
+        &mut self, volume: &mut MemoryVolume, token: u64, mode: u32,
+    ) -> Result<(), ReadDescriptorError> {
+        let (_, description) = self.locate(token)?;
+        let (inode, _, _) = self.description(description)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.set_permissions_inode(inode, InodePermissions(mode as u16))
+            .map_err(ReadDescriptorError::Filesystem)
+    }
+
+    /// Store owner/group ids through any live descriptor.
+    pub fn chown(
+        &mut self, volume: &mut MemoryVolume, token: u64, uid: u32, gid: u32,
+    ) -> Result<(), ReadDescriptorError> {
+        let (_, description) = self.locate(token)?;
+        let (inode, _, _) = self.description(description)
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        volume.set_owner_inode(inode, uid, gid)
+            .map_err(ReadDescriptorError::Filesystem)
+    }
+
+    /// Return close-on-exec and POSIX access flags, optionally updating the former.
+    pub fn flags(&mut self, token: u64, set: Option<bool>) -> Result<u64, ReadDescriptorError> {
+        let (i, d) = self.locate(token)?;
+        let entry = self.entries[i].as_mut().unwrap();
+        if let Some(value) = set { entry.cloexec = value; }
+        let mode = match self.descriptions[d].as_ref().unwrap().access {
+            Access::Read => 0, Access::Write => 1, Access::Append => 0x401, Access::ReadWrite => 2,
+        };
+        Ok(mode | if entry.cloexec { 0x80000 } else { 0 })
+    }
+
+    /// Close marked descriptors after successful image replacement.
+    pub fn exec(&mut self, mut closed: impl FnMut(InodeId)) {
+        for entry in self.entries.into_iter().flatten().filter(|e| e.cloexec) {
+            closed(self.descriptions[entry.description].as_ref().unwrap().inode);
+            let _ = self.close(entry.token);
+        }
+    }
+
+    /// Close an open token and release its slot; repeated close is an error.
+    /// The shared description survives while another duplicate still uses it.
+    pub fn close(&mut self, token: u64) -> Result<(), ReadDescriptorError> {
+        let index = self.entries.iter().position(|slot| slot.is_some_and(|entry| entry.token == token))
+            .ok_or(ReadDescriptorError::BadDescriptor)?;
+        let entry = self.entries[index].take().ok_or(ReadDescriptorError::BadDescriptor)?;
+        let last = if let Some(description) = self.descriptions[entry.description].as_mut() {
+            description.refs = description.refs.saturating_sub(1);
+            description.refs == 0
+        } else {
+            true
+        };
+        if last {
+            self.descriptions[entry.description] = None;
+        }
         Ok(())
     }
 }
@@ -219,6 +551,89 @@ impl Default for ProcessFiles {
 mod tests {
     use super::*;
     use crate::{BlockSize, FsCapabilities, VolumeId};
+
+    #[test]
+    fn exclusive_create_preserves_existing_files_and_dangling_links() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        let mut fds = ProcessFiles::new();
+        let token = fds.create_new(&mut volume, "/new").unwrap();
+        assert_eq!(fds.write(&mut volume, token, b"first"), Ok(5));
+        volume.create_symlink_path("/link", "/new").unwrap();
+        volume.create_symlink_path("/dangling", "/missing").unwrap();
+        for path in ["/new", "/link", "/dangling"] {
+            assert_eq!(fds.create_new(&mut volume, path),
+                       Err(ReadDescriptorError::Filesystem(crate::FsError::AlreadyExists)));
+        }
+        assert_eq!(volume.read_file_path("/new").unwrap(), b"first");
+        assert_eq!(volume.try_exists("/missing"), Ok(false));
+    }
+
+    #[test]
+    fn workers_pin_only_open_versions_and_share_dup_cursor() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        volume.replace_file_path("/source", b"abc").unwrap();
+        let mut files = ProcessFiles::new();
+        let fd = files.open(&volume, "/source").unwrap();
+        let dup = files.dup(fd, 0).unwrap();
+        let mut worker = WorkerFiles::default();
+        worker.refresh(&files, &volume);
+        assert!(worker.prepare(fd, b"cannot write").is_none());
+        volume.write_regular_file(volume.resolve_regular_file("/source").unwrap(), 0, b"xyz").unwrap();
+        assert_eq!(worker.read(fd, 1), Some(&b"a"[..]));
+        assert_eq!(worker.read(dup, 2), Some(&b"bc"[..]));
+        assert_eq!(worker.seek(fd, -4, 1), None);
+        assert_eq!(worker.read(fd, 1), Some(&b""[..]));
+        worker.refresh(&files, &volume);
+        assert_eq!(worker.seek(fd, -2, 2), Some(1));
+        assert_eq!(worker.read(dup, usize::MAX), Some(&b"yz"[..]));
+        volume.remove_path("/source").unwrap();
+        worker.refresh(&files, &volume);
+        assert!(worker.read(fd, 1).is_none());
+    }
+
+    #[test]
+    fn competing_append_retries_without_clobbering_or_double_advance() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        volume.replace_file_path("/log", b"a").unwrap();
+        let mut files = ProcessFiles::new();
+        let a = files.open_append(&volume, "/log").unwrap();
+        let b = files.open_append(&volume, "/log").unwrap();
+        let mut worker = WorkerFiles::default();
+        worker.refresh(&files, &volume);
+        assert!(worker.read(b, 1).is_none());
+        let x = worker.prepare(a, b"bc").unwrap();
+        let y = worker.prepare(b, b"de").unwrap();
+        worker.clear();
+        assert_eq!(files.commit(&mut volume, x), Some(2));
+        assert_eq!(files.commit(&mut volume, y), None);
+        assert_eq!(files.write(&mut volume, b, b"de"), Ok(2));
+        let fd = files.open(&volume, "/log").unwrap();
+        assert_eq!(files.read(&volume, fd, 9).unwrap(), b"abcde");
+    }
+
+    #[test]
+    fn exec_retains_shared_offset_and_independent_descriptor_flags() {
+        let mut volume = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        volume.replace_file_path("/source", b"abc").unwrap();
+        let mut parent = ProcessFiles::new();
+        let fd = parent.open_readwrite(&volume, "/source").unwrap();
+        parent.flags(fd, Some(true)).unwrap();
+        let mut child = parent.clone();
+        let copy = child.dup(fd, 0).unwrap();
+        assert_eq!(child.flags(copy, None), Ok(2));
+        let mut n = 0;
+        child.exec(|_| n += 1);
+        assert_eq!(n, 1);
+        assert_eq!(child.read(&volume, fd, 1), Err(ReadDescriptorError::BadDescriptor));
+        assert_eq!(child.read(&volume, copy, 1).unwrap(), b"a");
+        assert_eq!(parent.read(&volume, fd, 1).unwrap(), b"b");
+        assert_eq!(parent.flags(fd, Some(false)), Ok(2));
+        parent.exec(|_| panic!());
+    }
 
     #[test]
     fn descriptors_have_independent_positions_and_reset_without_reusing_tokens() {
@@ -252,6 +667,23 @@ mod tests {
     fn volume() -> MemoryVolume {
         MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
             FsCapabilities { block_size: BlockSize(512), features: &[] })
+    }
+
+    #[test]
+    fn truncate_and_flush_follow_descriptor_access() {
+        let mut volume = volume();
+        let mut files = ProcessFiles::new();
+        volume.replace_file_path("/source", b"abcdef").unwrap();
+        let reader = files.open(&volume, "/source").unwrap();
+        let writer = files.open_append(&volume, "/source").unwrap();
+        assert_eq!(files.truncate(&mut volume, reader, 2),
+                   Err(ReadDescriptorError::BadDescriptor));
+        files.truncate(&mut volume, writer, 3).unwrap();
+        assert_eq!(volume.read_file_path("/source").unwrap(), b"abc");
+        files.flush(&mut volume, reader).unwrap();
+        files.flush(&mut volume, writer).unwrap();
+        files.close(reader).unwrap();
+        assert_eq!(files.flush(&mut volume, reader), Err(ReadDescriptorError::BadDescriptor));
     }
 
     #[test]
@@ -409,6 +841,85 @@ mod tests {
         files.next = i64::MAX as u64 + 1;
         assert_eq!(files.create(&mut volume, "/new"), Err(ReadDescriptorError::Limit));
         assert_eq!(volume.resolve_regular_file("/new"), Err(FsError::NotFound));
+        files.next = SOCKET_FD_BASE;
+        assert_eq!(files.open(&volume, "/file"), Err(ReadDescriptorError::Limit));
+        assert_eq!(volume.resolve_regular_file("/new"), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn duplicate_shares_one_cursor_and_survives_the_original_close() {
+        let mut volume = volume();
+        volume.replace_file_path("/source", b"abcdef").unwrap();
+        let mut files = ProcessFiles::new();
+        let reader = files.open(&volume, "/source").unwrap();
+        assert_eq!(files.read(&volume, reader, 2).unwrap(), b"ab");
+        let duplicate = files.dup(reader, 0).unwrap();
+        assert!(duplicate > reader);
+        assert_eq!(files.read(&volume, duplicate, 1).unwrap(), b"c");
+        assert_eq!(files.read(&volume, reader, 1).unwrap(), b"d");
+        assert_eq!(files.seek(&volume, reader, 0, 0), Ok(0));
+        assert_eq!(files.read(&volume, duplicate, 1).unwrap(), b"a");
+        files.close(duplicate).unwrap();
+        assert_eq!(files.read(&volume, reader, 1).unwrap(), b"b");
+        assert_eq!(files.close(duplicate), Err(ReadDescriptorError::BadDescriptor));
+
+        let far = files.dup(reader, 100).unwrap();
+        assert!(far >= 100);
+        assert_eq!(files.dup(reader, SOCKET_FD_BASE), Err(ReadDescriptorError::Limit));
+        assert_eq!(files.dup(reader, u64::MAX), Err(ReadDescriptorError::Limit));
+        files.close(reader).unwrap();
+        assert_eq!(files.read(&volume, far, 1).unwrap(), b"c");
+        assert_eq!(files.read(&volume, reader, 1), Err(ReadDescriptorError::BadDescriptor));
+        assert_eq!(files.dup(reader, 0), Err(ReadDescriptorError::BadDescriptor));
+        files.close(far).unwrap();
+    }
+
+    #[test]
+    fn chown_records_owner_and_leaves_unspecified_fields() {
+        let mut volume = volume();
+        volume.replace_file_path("/source", b"x").unwrap();
+        assert_eq!((volume.stat_path("/source").unwrap().uid,
+                    volume.stat_path("/source").unwrap().gid), (0, 0));
+        let mut files = ProcessFiles::new();
+        let token = files.open(&volume, "/source").unwrap();
+        files.chown(&mut volume, token, 7, 9).unwrap();
+        let metadata = files.stat(&volume, token).unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (7, 9));
+        files.chown(&mut volume, token, u32::MAX, 11).unwrap();
+        let metadata = files.stat(&volume, token).unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (7, 11));
+        files.chown(&mut volume, token, 3, u32::MAX).unwrap();
+        let metadata = volume.stat_path("/source").unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (3, 11));
+        volume.set_owner_path("/source", 5, 6).unwrap();
+        let metadata = volume.stat_path("/source").unwrap();
+        assert_eq!((metadata.uid, metadata.gid), (5, 6));
+        assert_eq!(files.chown(&mut volume, token + 100, 1, 1),
+                   Err(ReadDescriptorError::BadDescriptor));
+    }
+
+    #[test]
+    fn duplicate_shares_the_write_cursor_and_consumes_an_entry() {
+        let mut volume = volume();
+        volume.replace_file_path("/source", b"abcdef").unwrap();
+        let mut files = ProcessFiles::new();
+        let writer = files.open_readwrite(&volume, "/source").unwrap();
+        let duplicate = files.dup(writer, 3).unwrap();
+        assert!(duplicate >= 3);
+        assert_eq!(files.write(&mut volume, writer, b"XY"), Ok(2));
+        assert_eq!(files.write_position(writer), Ok(2));
+        assert_eq!(files.write_position(duplicate), Ok(2));
+        assert_eq!(volume.read_file_path("/source").unwrap(), b"XYcdef");
+        assert_eq!(files.read(&volume, duplicate, 1).unwrap(), b"c");
+        assert_eq!(files.write_position(writer), Ok(3));
+
+        // writer and its first duplicate already occupy two of the sixteen slots.
+        for _ in 2..READ_DESCRIPTOR_LIMIT {
+            files.dup(writer, 0).unwrap();
+        }
+        assert_eq!(files.dup(writer, 0), Err(ReadDescriptorError::Limit));
+        files.clear();
+        assert_eq!(files.write_position(writer), Err(ReadDescriptorError::BadDescriptor));
     }
 
 }

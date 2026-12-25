@@ -1,4 +1,9 @@
 //! Seed and verify a disposable OrbitaFS image for the QEMU desktop workflow.
+#[path = "../../../scripts/fixtures/large_media.rs"]
+mod large_media;
+#[path = "../../../scripts/fixtures/recording.rs"]
+mod recording;
+
 use std::{
     env,
     fs::{File, OpenOptions},
@@ -33,8 +38,217 @@ fn main() {
     let mut args = env::args().skip(1);
     let action = args.next().expect("seed or verify");
     let path = args.next().expect("disk image path");
+    if action == "read" {
+        let file = args.next().expect("absolute OrbitaFS file name");
+        assert!(file.starts_with('/') && args.next().is_none(), "expected one file");
+        let mut image = Image(File::open(path).unwrap());
+        let sectors = image.0.metadata().unwrap().len() / SECTOR as u64;
+        let fs = OrbitaDiskFs::mount_for_device(&mut image, sectors).unwrap();
+        let Some(bytes) = fs.read_file(&mut image, &file) else { std::process::exit(3) };
+        std::io::stdout().lock().write_all(&bytes).unwrap();
+        return;
+    }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-web-crypto" => {
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let page = include_str!("../../../scripts/fixtures/web/crypto.html").replace(
+                "/* WEB_RANDOM_PROBE */",
+                include_str!("../../../tests/ports/web-random.js"),
+            );
+            let file = "/home/user/colors.html";
+            assert!(fs.write_file(&mut image, file, page.as_bytes()));
+            assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(page.as_bytes()));
+            image.0.sync_all().unwrap();
+        }
+        "seed-nearby-a" | "seed-nearby-b" => {
+            // Separate new volumes. The payload crosses packet, sector and
+            // per-frame I/O boundaries. The last packet is deliberately short.
+            let (name, size, salt) = if action == "seed-nearby-a" {
+                ("/home/user/!Orbit-A.bin", 95_017usize, 0x5a)
+            } else {
+                ("/home/user/!Orbit-B.bin", 333_017usize, 0xab)
+            };
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut image = Image(options.open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let bytes: Vec<u8> = (0..size)
+                .map(|i| ((i * 73 + i / 257) as u8) ^ salt)
+                .collect();
+            assert!(fs.write_file(&mut image, name, &bytes));
+            assert_eq!(fs.read_file(&mut image, name).unwrap(), bytes);
+            image.0.sync_all().unwrap();
+        }
+        _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=") => {
+            // Verified by qemu-apk-release.py or qemu-apk-commons.py. Copy
+            // only onto a new disposable volume. No APK code runs on the host.
+            let (file, sizes) = if action.starts_with("seed-commons-apk=") {
+                ("/home/user/Загрузки/List.apk", 20_480..=40_960)
+            } else {
+                ("/home/user/Загрузки/Hello.apk", 120_512..=120_512)
+            };
+            let input = std::path::Path::new(action.split_once('=').unwrap().1);
+            assert!(input.is_absolute() && input.symlink_metadata().unwrap().is_file());
+            let mut bytes = Vec::new();
+            File::open(input).unwrap().take(*sizes.end() as u64 + 1).read_to_end(&mut bytes).unwrap();
+            assert!(sizes.contains(&bytes.len()) && bytes.starts_with(b"PK\x03\x04"));
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, file, &bytes));
+            assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(bytes.as_slice()));
+            image.0.sync_all().unwrap();
+        }
+        "seed-invalid-account" => {
+            // Newly created test volume only. Never alter an existing login.
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/.orbita-accounts.dat", b"truncated fixture"));
+            image.0.sync_all().unwrap();
+        }
+        _ if action.starts_with("seed-sbase=") || action.starts_with("seed-gunzip=") || action.starts_with("seed-w64=") => {
+            // Only the named fixtures on a fresh test disk. External programs
+            // are copied as bytes. No host command runs on the input files.
+            let (kind, dir) = action.split_once('=').unwrap();
+            let dir = std::path::Path::new(dir);
+            assert!(dir.is_absolute() && dir.is_dir(), "expected the test input directory");
+            let files: &[(&str, &[u8])] = if kind == "seed-sbase" {
+                &[("echo.elf", b"\x7fELF"), ("echo.exe", b"MZ")]
+            } else if kind == "seed-w64" {
+                &[("make2compdb.exe", b"MZ"), ("build.txt", b"gcc ")]
+            } else {
+                &[("gunzip", b"\x7fELF"), ("sample.gz", b"\x1f\x8b")]
+            };
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for &(name, magic) in files {
+                let input = dir.join(name);
+                assert!(input.symlink_metadata().unwrap().is_file());
+                let mut bytes = Vec::new();
+                File::open(input).unwrap().take(1_048_577).read_to_end(&mut bytes).unwrap();
+                assert!(bytes.len() <= 1_048_576 && bytes.starts_with(magic));
+                let target = format!("/home/user/{name}");
+                assert!(fs.write_file(&mut image, &target, &bytes));
+                assert_eq!(fs.read_file(&mut image, &target).as_deref(), Some(bytes.as_slice()));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "seed-java" | "seed-compat" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let programs: &[(&str,&[u8])] = if action == "seed-compat" {
+                &[
+                    ("/home/user/hello.elf", &include_bytes!("../../orbita-compat/tests/examples/hello.elf")[..]),
+                    ("/home/user/hello.exe", &include_bytes!("../../orbita-compat/tests/examples/hello.exe")[..]),
+                ]
+            } else {
+                &[
+                    ("/home/user/sum.class", &include_bytes!("../../orbita-jvm/tests/examples/Sum.class")[..]),
+                    ("/home/user/orbit.jar", &include_bytes!("../../orbita-jvm/tests/examples/orbit.jar")[..]),
+                    ("/home/user/order.jar", &include_bytes!("../../orbita-jvm/tests/examples/order.jar")[..]),
+                ]
+            };
+            for &(source, code) in programs {
+                assert!(fs.write_file(&mut image, source, code));
+                assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(code));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "seed-android" | "seed-android-desktop" | "seed-calculator" | "seed-calculator-desktop"
+        | "seed-words" | "seed-words-desktop" | "seed-android-drop" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let (source, apk): (&str, &[u8]) = if action == "seed-android-drop" {
+                let png = &include_bytes!("../../../assets/wallpapers/glacier-arc.png")[..];
+                let file = "/home/user/drop/Glacier.png";
+                assert!(fs.write_file(&mut image, file, png));
+                assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
+                ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
+            } else if action.starts_with("seed-words") {
+                let path = if action.ends_with("-desktop") {"/home/user/words.apk"} else {"/home/user/Загрузки/Words.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/words/Words.apk"))
+            } else if action.starts_with("seed-calculator") {
+                let path = if action.ends_with("-desktop") {"/home/user/integer.apk"} else {"/home/user/Загрузки/Integer.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/calculator/Integer.apk"))
+            } else {
+                let path = if action.ends_with("-desktop") {"/home/user/counter.apk"} else {"/home/user/Загрузки/Counter.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/counter/Counter.apk"))
+            };
+            assert!(fs.write_file(&mut image, source, apk));
+            assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(apk));
+            image.0.sync_all().unwrap();
+        }
+        "seed-media" | "seed-audio" | "seed-large-media" | "seed-modern-video" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let caption = "1\n00:00:00,000 --> 00:00:01,000\nСвет над водой\n\n2\n00:00:01,000 --> 00:00:03,900\nЦвет и движение\n";
+            let tagged;
+            let extended;
+            let files: &[(&str, &[u8])] = if action == "seed-large-media" {
+                extended = large_media::avi();
+                &[("large.avi", &extended)]
+            } else if action == "seed-modern-video" {
+                &[
+                    ("ava.mp4", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-av1.mp4")),
+                    ("vpa.mp4", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-vp9.mp4")),
+                    ("avo.webm", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-av1.webm")),
+                    ("vpo.webm", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-vp9.webm")),
+                ]
+            } else if action == "seed-audio" {
+                tagged = recording::chart();
+                &[
+                    ("chart.mp3", &tagged),
+                    ("spiral.flac", include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.flac")),
+                    ("chart.opus", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.opus")),
+                    ("chart.weba", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.weba")),
+                    ("chart.aac", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.aac")),
+                    ("chart.m4a", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.m4a")),
+                    ("spiral.wav", include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.wav")),
+                ]
+            } else { &[
+                ("light.avi", &include_bytes!("../../orbita-ui/src/apps/video/spiral.avi")[..]),
+                ("light.srt", caption.as_bytes()),
+                ("light.ru.vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\nСвет над водой\n\n00:01.000 --> 00:03.900\nЦвет и движение\n".as_bytes()),
+                ("light.en.vtt", b"WEBVTT\n\n00:00.000 --> 00:01.000\nLight on water\n\n00:01.000 --> 00:03.900\nColour &amp; motion\n"),
+                ("chart.mp4", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.mp4")[..]),
+                ("album/zz.mov", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.mov")[..]),
+                ("album/alpine.png", &include_bytes!("../../../assets/wallpapers/alpine.png")[..]),
+                ("album/tide.jpg", &include_bytes!("../../../assets/wallpapers/tide-day.jpg")[..]),
+            ] };
+            for &(name, data) in files {
+                let file = format!("/home/user/{name}");
+                assert!(fs.write_file(&mut image, &file, data));
+                assert_eq!(fs.read_file(&mut image, &file).as_deref(), Some(data));
+            }
+            image.0.sync_all().unwrap();
+        }
         "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
@@ -260,12 +474,13 @@ fn main() {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             for (name, expected) in [("clip.txt", &b"echo payload"[..]),
+                ("hit.txt", &b"fromsec"[..]), ("draft.txt", &b"pending"[..]),
                 ("clip-run.txt", &b"payload"[..]), ("tab.txt", &b"zxorbita-workflow\r\n"[..])] {
                 let got = fs.read_file(&mut image, &format!("{DIR}/{name}"))
                     .unwrap_or_else(|| panic!("missing terminal input proof {name}"));
                 assert_eq!(got, expected, "wrong contents in {name}");
             }
-            println!("Verified terminal/editor clipboard, keypad Enter and Tab in {DIR}");
+            println!("Verified output search, session drafts, terminal/editor clipboard, keypad Enter and Tab in {DIR}");
         }
         "verify-explorer-tag" => {
             let mut image = Image(File::open(path).unwrap());
@@ -296,6 +511,16 @@ fn main() {
             assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
             assert!(fs.read_file(&mut image, SECOND).is_none(), "extra save");
             std::io::stdout().lock().write_all(&png).unwrap();
+        }
+        "verify-replacement" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(
+                fs.read_file(&mut image, &format!("{DIR}/a.txt")).as_deref(),
+                Some(&b"zxorbita-notes\r\n"[..]),
+                "the editor did not replace the selected match and preserve CRLF",
+            );
+            println!("Verified editor replacement in {DIR}/a.txt");
         }
         "verify" | "verify-editor" | "verify-explorer-pointer" => {
             let mut image = Image(File::open(path).unwrap());

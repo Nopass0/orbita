@@ -1,0 +1,724 @@
+//! Descriptor-backed wakeups for libuv and other user-mode event loops.
+use super::{Instant, Machine, Memory, Result, files::Descriptor};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    rc::{Rc, Weak},
+    time::Duration,
+};
+
+pub(super) const IN: u32 = 1;
+pub(super) const OUT: u32 = 4;
+pub(super) const HUP: u32 = 16;
+pub(super) const ERR: u32 = 8;
+const ONESHOT: u32 = 1 << 30;
+const EDGE: u32 = 1 << 31;
+const PIPE_SIZE: usize = 65536;
+
+#[derive(Clone)]
+struct Watch {
+    mask: u32,
+    data: u64,
+    last: u32,
+    generation: (u64, u64),
+}
+#[derive(Default)]
+struct Counter {
+    value: u64,
+    writes: u64,
+    reads: u64,
+}
+#[derive(Clone)]
+enum Source {
+    Socket(super::sockets::Shared),
+    Counter {
+        count: Rc<RefCell<Counter>>,
+        semaphore: bool,
+    },
+    Pipe {
+        buf: Rc<RefCell<VecDeque<u8>>>,
+        output: bool,
+        _end: Rc<()>,
+        peer: Weak<()>,
+    },
+    Queue(Rc<RefCell<BTreeMap<i32, Watch>>>),
+}
+#[derive(Default)]
+pub(super) struct Events(BTreeMap<i32, Source>);
+
+impl Clone for Events {
+    fn clone(&self) -> Self {
+        // Watch keys are process-local descriptors. Preserve aliases within
+        // each table, but let a forked helper close and reuse its own numbers.
+        let mut queues = BTreeMap::new();
+        Self(
+            self.0
+                .iter()
+                .map(|(&fd, source)| {
+                    let copy = match source {
+                        Source::Queue(q) => Source::Queue(
+                            queues
+                                .entry(Rc::as_ptr(q))
+                                .or_insert_with(|| Rc::new(RefCell::new(q.borrow().clone())))
+                                .clone(),
+                        ),
+                        other => other.clone(),
+                    };
+                    (fd, copy)
+                })
+                .collect(),
+        )
+    }
+}
+
+/// An open description retained while a message is in flight. Descriptor
+/// numbers belong to each process and must never be passed as object IDs.
+#[derive(Clone)]
+pub(super) struct Passed {
+    descriptor: Descriptor,
+    source: Option<Source>,
+}
+
+impl Passed {
+    pub(super) fn socket(&self) -> Option<&super::sockets::Shared> {
+        match &self.source {
+            Some(Source::Socket(s)) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Waiting {
+    pub(super) ep: i32,
+    pub(super) address: u64,
+    pub(super) count: usize,
+    pub(super) deadline: Option<Instant>,
+}
+impl Source {
+    // EPOLLET observes wakeups. Event loops such as mio can write again
+    // without first draining an eventfd. Keep generations on the shared
+    // description so dup, fork and SCM_RIGHTS all notify the same watches.
+    fn generation(&self) -> (u64, u64) {
+        if let Self::Counter { count, .. } = self {
+            let count = count.borrow();
+            (count.writes, count.reads)
+        } else if let Self::Socket(s) = self {
+            s.borrow().stalled
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn ready(&self) -> u32 {
+        match self {
+            Self::Counter { count, .. } => {
+                let count = count.borrow();
+                u32::from(count.value > 0) * IN | u32::from(count.value < u64::MAX - 1) * OUT
+            }
+            Self::Pipe {
+                buf, output, peer, ..
+            } => {
+                let gone = peer.strong_count() == 0;
+                let n = buf.borrow().len();
+                if *output {
+                    u32::from(n < PIPE_SIZE) * OUT | u32::from(gone) * ERR
+                } else {
+                    u32::from(n != 0) * IN | u32::from(gone) * HUP
+                }
+            }
+            Self::Queue(_) => 0,
+            Self::Socket(s) => s.borrow_mut().ready(),
+        }
+    }
+}
+impl Events {
+    pub(super) fn duplicate(&mut self, old: i32, new: i32) {
+        if let Some(source) = self.0.get(&old).cloned() {
+            self.0.insert(new, source);
+        }
+    }
+
+    pub(super) fn has(&self, n: i32) -> bool {
+        self.0.contains_key(&n)
+    }
+    pub(super) fn close(&mut self, n: i32) {
+        self.0.remove(&n);
+        for fd in self.0.values_mut() {
+            if let Source::Queue(map) = fd {
+                map.borrow_mut().remove(&n);
+            }
+        }
+    }
+    pub(super) fn socket(&self, fd: i32) -> Option<super::sockets::Shared> {
+        if let Some(Source::Socket(s)) = self.0.get(&fd) {
+            Some(s.clone())
+        } else {
+            None
+        }
+    }
+    // Local endpoints can be polled without a blocking host call. Keep
+    // their identity separate from descriptor numbers shared by dup/fork.
+    pub(super) fn local_endpoint(&self, fd: i32) -> Option<usize> {
+        match self.0.get(&fd)? {
+            Source::Pipe { _end, .. } => Some(Rc::as_ptr(_end) as usize),
+            Source::Socket(s) if s.borrow().pair().is_some() || s.borrow().is_private_stream() => {
+                Some(Rc::as_ptr(s) as usize)
+            }
+            _ => None,
+        }
+    }
+    pub(super) fn local_ready(&self, fd: i32, endpoint: usize) -> Option<u32> {
+        if self.local_endpoint(fd)? != endpoint {
+            return None;
+        }
+        Some(self.0.get(&fd)?.ready())
+    }
+    pub(super) fn has_socket(&self) -> bool {
+        self.0.values().any(|s| matches!(s, Source::Socket(_)))
+    }
+    pub(super) fn reset_edge(&mut self, fd: i32) {
+        // A peek on every syscall can be as expensive as a read. Only
+        // inspect the endpoint if a watch actually has a latched edge.
+        let mut ready = None;
+        for obj in self.0.values() {
+            if let Source::Queue(map) = obj
+                && let Some(w) = map.borrow_mut().get_mut(&fd)
+                && w.last != 0
+            {
+                w.last &= *ready.get_or_insert_with(|| self.0.get(&fd).map_or(0, Source::ready));
+            }
+        }
+    }
+    pub(super) fn read(&mut self, vm: &mut Memory, fd: i32, p: u64, n: usize) -> Result<u64> {
+        if let Some(s) = self.socket(fd) {
+            let result = s.borrow_mut().read(vm, p, n, false, None);
+            self.reset_edge(fd);
+            return result;
+        }
+        let size = match self.0.get_mut(&fd).ok_or(9)? {
+            Source::Counter { count, semaphore } => {
+                let mut count = count.borrow_mut();
+                if n < 8 {
+                    return Err(22);
+                }
+                if count.value == 0 {
+                    return Err(11);
+                }
+                let v = if *semaphore { 1 } else { count.value };
+                vm.put(p, v)?;
+                count.value -= v;
+                count.reads = count.reads.wrapping_add(1);
+                8
+            }
+            Source::Pipe {
+                buf,
+                output: false,
+                peer,
+                ..
+            } => {
+                let mut data = buf.borrow_mut();
+                if data.is_empty() && peer.strong_count() != 0 && n > 0 {
+                    return Err(11);
+                }
+                let len = n.min(data.len());
+                vm.write(p, &data.make_contiguous()[..len])?;
+                data.drain(..len);
+                len
+            }
+            _ => return Err(9),
+        };
+        self.reset_edge(fd);
+        Ok(size as u64)
+    }
+    pub(super) fn write(&mut self, fd: i32, bytes: &[u8], pid: u32) -> Result<u64> {
+        if let Some(s) = self.socket(fd) {
+            let result = s.borrow_mut().write(bytes, None, pid);
+            self.reset_edge(fd);
+            return result;
+        }
+        let n = match self.0.get_mut(&fd).ok_or(9)? {
+            Source::Counter { count, .. } => {
+                let mut count = count.borrow_mut();
+                let n = u64::from_le_bytes(bytes.get(..8).ok_or(22)?.try_into().unwrap());
+                if n == u64::MAX {
+                    return Err(22);
+                }
+                count.value = count
+                    .value
+                    .checked_add(n)
+                    .filter(|&v| v != u64::MAX)
+                    .ok_or(11)?;
+                count.writes = count.writes.wrapping_add(1);
+                8
+            }
+            Source::Pipe {
+                buf,
+                output: true,
+                peer,
+                ..
+            } => {
+                if peer.strong_count() == 0 {
+                    return Err(32);
+                }
+                let mut data = buf.borrow_mut();
+                let n = (PIPE_SIZE - data.len()).min(bytes.len());
+                if n == 0 && !bytes.is_empty() {
+                    return Err(11);
+                }
+                data.extend(&bytes[..n]);
+                n
+            }
+            _ => return Err(9),
+        };
+        self.reset_edge(fd);
+        Ok(n as u64)
+    }
+    fn control(&mut self, vm: &Memory, ep: i32, op: u64, fd: i32, p: u64) -> Result<u64> {
+        if ep == fd {
+            return Err(22);
+        }
+        if !self.has(fd) {
+            return Err(1);
+        }
+        let Source::Queue(watches) = self.0.get(&ep).ok_or(9)? else {
+            return Err(22);
+        };
+        if matches!(self.0.get(&fd), Some(Source::Queue(other)) if Rc::ptr_eq(other, watches)) {
+            return Err(22);
+        }
+        let mut watches = watches.borrow_mut();
+        if op == 2 {
+            watches.remove(&fd).ok_or(2)?;
+            return Ok(0);
+        }
+        if op != 1 && op != 3 {
+            return Err(22);
+        }
+        if op == 1 && watches.contains_key(&fd) {
+            return Err(17);
+        }
+        if op == 3 && !watches.contains_key(&fd) {
+            return Err(2);
+        }
+        let mut data = [0; 12];
+        vm.copy_out(p, &mut data)?;
+        let mask = u32::from_le_bytes(data[..4].try_into().unwrap()) | HUP | ERR;
+        let data = u64::from_le_bytes(data[4..].try_into().unwrap());
+        watches.insert(
+            fd,
+            Watch {
+                data,
+                mask,
+                last: 0,
+                generation: (0, 0),
+            },
+        );
+        Ok(0)
+    }
+
+    pub(super) fn collect(&mut self, vm: &mut Memory, wait: Waiting) -> Result<u64> {
+        if wait.ep == -1 {
+            let mut count = 0;
+            let size = wait.count.checked_mul(8).ok_or(22)?;
+            vm.writable(wait.address, size)?;
+            vm.readable(wait.address, size)?;
+            for i in 0..wait.count {
+                let p = wait.address + 8 * i as u64;
+                let slot = vm.word(p)?;
+                let fd = slot as i32;
+                let interest = (slot >> 32) as u16 as u32;
+                let flags = match fd {
+                    ..=-1 => 0,
+                    0..=2 if self.0.contains_key(&fd) => self.0.get(&fd).unwrap().ready(),
+                    0 => HUP,
+                    1 | 2 => OUT,
+                    _ => self.0.get(&fd).map(Source::ready).unwrap_or(32),
+                } & (interest | HUP | ERR | 32);
+                vm.write(p + 6, &(flags as u16).to_le_bytes())?;
+                if flags != 0 {
+                    count += 1;
+                }
+            }
+            return Ok(count);
+        }
+        let Source::Queue(watches) = self.0.get(&wait.ep).ok_or(9)? else {
+            return Err(22);
+        };
+        let mut ready = Vec::new();
+        for (&n, w) in watches.borrow_mut().iter_mut() {
+            let Some(source) = self.0.get(&n) else {
+                continue;
+            };
+            let generation = source.generation();
+            let fresh = u32::from(generation.0 != w.generation.0) * IN
+                | u32::from(generation.1 != w.generation.1) * OUT;
+            let current = source.ready();
+            // The peer or a duplicate descriptor can drain the endpoint
+            // without passing through this descriptor's reset_edge.
+            w.last &= current;
+            let mask = current & w.mask & (!w.last | fresh);
+            if mask == 0 {
+                continue;
+            }
+            ready.push((n, mask, w.data, generation));
+            if ready.len() == wait.count {
+                break;
+            }
+        }
+        if !ready.is_empty() {
+            let size = ready.len() * 12;
+            vm.writable(wait.address, size)?;
+            let mut watches = watches.borrow_mut();
+            for (i, (fd, mask, data, generation)) in ready.iter().enumerate() {
+                let at = wait.address + 12 * i as u64;
+                vm.write(at, &mask.to_le_bytes())?;
+                vm.put(at + 4, *data)?;
+                let w = watches.get_mut(fd).unwrap();
+                if w.mask & EDGE != 0 {
+                    w.last |= mask;
+                    w.generation = *generation;
+                }
+                if w.mask & ONESHOT != 0 {
+                    w.mask = 0
+                }
+            }
+        }
+        Ok(ready.len() as u64)
+    }
+}
+impl Machine<'_> {
+    pub(super) fn capture(&self, fd: i32) -> Result<Passed> {
+        let descriptor = self.fds.get(&fd).ok_or(9)?.clone();
+        let src = self.events.0.get(&fd);
+        // An epoll set indexes a process-local table. Do not copy those
+        // watches into a different process where the numbers may be reused.
+        if matches!(src, Some(Source::Queue(_))) {
+            return Err(95);
+        }
+        Ok(Passed {
+            descriptor,
+            source: src.cloned(),
+        })
+    }
+
+    pub(super) fn install(&mut self, passed: Passed, cloexec: bool) -> Result<i32> {
+        let mut descriptor = passed.descriptor;
+        descriptor.cloexec = cloexec;
+        let fd = self.add(descriptor, 0)? as i32;
+        if let Some(source) = passed.source {
+            self.events.0.insert(fd, source);
+        }
+        Ok(fd)
+    }
+
+    pub(super) fn socket_event(&mut self, s: super::sockets::Shared, flags: u64) -> Result<u64> {
+        self.event(Source::Socket(s), flags)
+    }
+    fn event(&mut self, obj: Source, flags: u64) -> Result<u64> {
+        let name = match &obj {
+            Source::Socket(_) => "socket",
+            Source::Counter { .. } => "eventfd",
+            Source::Pipe { .. } => "pipe",
+            Source::Queue(_) => "eventpoll",
+        };
+        let n = self.add(Descriptor::new(format!("anon_inode:[{name}]"), 0, flags), 0)?;
+        self.events.0.insert(n as i32, obj);
+        Ok(n)
+    }
+    fn pipe(&mut self, p: u64, flags: u64) -> Result<u64> {
+        if flags & !0x80800 != 0 {
+            return Err(22);
+        }
+        self.vm.writable(p, 8)?;
+        let buf = Rc::new(RefCell::new(VecDeque::new()));
+        let reader = Rc::new(());
+        let writer = Rc::new(());
+        let other = Rc::downgrade(&reader);
+        let a = self.event(
+            Source::Pipe {
+                _end: reader,
+                peer: Rc::downgrade(&writer),
+                buf: buf.clone(),
+                output: false,
+            },
+            flags,
+        )?;
+        match self.event(
+            Source::Pipe {
+                buf,
+                output: true,
+                _end: writer,
+                peer: other,
+            },
+            flags | 1,
+        ) {
+            Ok(b) => {
+                self.vm.put(p, a | (b << 32))?;
+                Ok(0)
+            }
+            Err(e) => {
+                self.fds.remove(&(a as i32));
+                self.events.close(a as i32);
+                Err(e)
+            }
+        }
+    }
+    pub(super) fn event_syscall(&mut self, n: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<u64> {
+        match n {
+            22 => self.pipe(a, 0),
+            293 => self.pipe(a, b),
+            284 | 290 => {
+                let flags = if n == 290 { b } else { 0 };
+                if flags & !0x80801 != 0 {
+                    return Err(22);
+                }
+                self.event(
+                    Source::Counter {
+                        count: Rc::new(RefCell::new(Counter {
+                            value: a & 0xffff_ffff,
+                            ..Counter::default()
+                        })),
+                        semaphore: flags & 1 != 0,
+                    },
+                    flags | 2,
+                )
+            }
+            213 | 291 => {
+                if (n == 213 && a == 0) || (n == 291 && a & !0x80000 != 0) {
+                    return Err(22);
+                }
+                self.event(Source::Queue(Rc::default()), if n == 291 { a } else { 0 })
+            }
+            233 => self.events.control(&self.vm, a as i32, b, c as i32, d),
+            7 | 271 => {
+                if b > self.limits[7].0 {
+                    return Err(22);
+                }
+                let now = Instant::now();
+                let deadline = if n == 271 {
+                    if c == 0 {
+                        None
+                    } else {
+                        Some(self.deadline(c, false, false)?)
+                    }
+                } else if c as i32 >= 0 {
+                    Some(now + Duration::from_millis(u64::from(c as u32)))
+                } else {
+                    None
+                };
+                let request = Waiting {
+                    ep: -1,
+                    address: a,
+                    count: b as usize,
+                    deadline,
+                };
+                let count = self.events.collect(&mut self.vm, request)?;
+                if count == 0 && deadline.is_none_or(|v| v > now) {
+                    self.wait_events(request);
+                }
+                Ok(count)
+            }
+            232 | 281 | 441 => {
+                if a as i32 == -1 {
+                    return Err(9);
+                }
+                if c == 0 || c > i32::MAX as u64 / 12 {
+                    return Err(22);
+                }
+                let now = Instant::now();
+                let deadline = if n == 441 {
+                    if d == 0 {
+                        None
+                    } else {
+                        Some(self.deadline(d, false, false)?)
+                    }
+                } else if (d as i32) < 0 {
+                    None
+                } else {
+                    Some(now + Duration::from_millis(u64::from(d as u32)))
+                };
+                let req = Waiting {
+                    ep: a as i32,
+                    address: b,
+                    count: c as usize,
+                    deadline,
+                };
+                let count = self.events.collect(&mut self.vm, req)?;
+                if count == 0 && deadline.is_none_or(|d| d > now) {
+                    self.wait_events(req)
+                }
+                Ok(count)
+            }
+            _ => Err(38),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    #[test]
+    fn epoll_delivers_user_data_and_rearms_edges_after_read() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let fd = m.event_syscall(290, [0; 6]).unwrap();
+        m.vm.put(p, (IN | EDGE) as u64).unwrap();
+        m.vm.put(p + 4, 0x1122334455667788).unwrap();
+        assert_eq!(m.event_syscall(233, [ep, 1, fd, p, 0, 0]), Ok(0));
+        for i in 1..4u64 {
+            m.events.write(fd as i32, &i.to_le_bytes(), 1).unwrap();
+            assert_eq!(m.event_syscall(232, [ep, p + 24, 4, 0, 0, 0]), Ok(1));
+            assert_eq!(m.vm.word(p + 28), Ok(0x1122334455667788));
+            assert_eq!(m.event_syscall(232, [ep, p + 24, 4, 0, 0, 0]), Ok(0));
+            m.events.read(&mut m.vm, fd as i32, p + 48, 8).unwrap();
+            assert_eq!(m.vm.word(p + 48), Ok(i));
+        }
+    }
+    #[test]
+    fn epoll_duplicate_shares_registration_and_edge_state_with_waiter() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let fd = m.event_syscall(290, [1, 0, 0, 0, 0, 0]).unwrap();
+        m.events.duplicate(ep as i32, 77);
+        m.vm.put(p, (IN | EDGE) as u64).unwrap();
+        assert_eq!(m.event_syscall(233, [77, 1, ep, p, 0, 0]), Err(22));
+        assert_eq!(m.event_syscall(233, [77, 1, fd, p, 0, 0]), Ok(0));
+        let mut child = m.events.clone();
+        child.close(fd as i32);
+        assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(m.event_syscall(232, [77, p + 24, 1, 0, 0, 0]), Ok(0));
+        assert_eq!(m.event_syscall(233, [ep, 3, fd, p, 0, 0]), Ok(0));
+        assert_eq!(m.event_syscall(232, [77, p + 24, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(m.event_syscall(233, [77, 2, fd, p, 0, 0]), Ok(0));
+        assert_eq!(m.event_syscall(233, [ep, 2, fd, p, 0, 0]), Err(2));
+    }
+
+    #[test]
+    fn drained_aliased_socket_and_unobserved_read_race_rearm_epollet() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.network(53, [1, 1 | 0x800, 0, p, 0, 0]).unwrap();
+        let pair = m.vm.word(p).unwrap();
+        let (reader, writer) = (pair as u32 as i32, (pair >> 32) as i32);
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        m.events.duplicate(reader, 77);
+        m.vm.put(p, (IN | EDGE) as u64).unwrap();
+        assert_eq!(m.event_syscall(233, [ep, 1, reader as u64, p, 0, 0]), Ok(0));
+        let args = [ep, p + 24, 4, 0, 0, 0];
+        for i in 0..3 {
+            m.events.write(writer, b"X", 1).unwrap();
+            assert_eq!(m.event_syscall(232, args), Ok(1));
+            assert_eq!(m.event_syscall(232, args), Ok(0));
+            m.events.read(&mut m.vm, 77, p + 50, 1).unwrap();
+            if i == 0 {
+                // This poll sees the empty queue.
+                assert_eq!(m.event_syscall(232, args), Ok(0));
+            } else {
+                // No poll between the EAGAIN and a new arrival.
+                assert_eq!(m.events.read(&mut m.vm, 77, p + 50, 1), Err(11));
+                assert!(!m.defer_local_io(0, [77, p + 50, 1, 0, 0, 0]));
+            }
+        }
+    }
+
+    #[test]
+    fn edge_eventfd_writes_wake_tokio_without_an_intermediate_read() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let fd = m.event_syscall(290, [0, 0x80800, 0, 0, 0, 0]).unwrap();
+        m.vm.put(p, (IN | EDGE) as u64).unwrap();
+        assert_eq!(m.event_syscall(233, [ep, 1, fd, p, 0, 0]), Ok(0));
+        let mut peer = m.events.clone();
+        peer.duplicate(fd as i32, 123);
+        for _ in 0..3 {
+            assert_eq!(peer.write(123, &1u64.to_le_bytes(), 2), Ok(8));
+            assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(1));
+            assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(0));
+        }
+        assert_eq!(peer.write(123, &u64::MAX.to_le_bytes(), 2), Err(22));
+        assert_eq!(m.event_syscall(232, [ep, p + 24, 1, 0, 0, 0]), Ok(0));
+        m.events.read(&mut m.vm, fd as i32, p + 48, 8).unwrap();
+        assert_eq!(m.vm.word(p + 48), Ok(3));
+    }
+
+    #[test]
+    fn blocking_pipe_reader_sleeps_until_data_or_eof_and_nonblocking_stays_immediate() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.pipe(p, 0).unwrap();
+        let pair = m.vm.word(p).unwrap();
+        let (reader, writer) = (pair as u32 as u64, pair >> 32);
+        let args = [reader, p, 1, 0, 0, 0];
+        let mut regs = super::super::Registers {
+            rdi: reader,
+            rsi: p,
+            rdx: 1,
+            ..Default::default()
+        };
+        assert_eq!(m.files(0, args), Err(11));
+        m.files(72, [reader, 4, 0x800, 0, 0, 0]).unwrap();
+        assert!(!m.defer_local_io(0, args));
+        m.files(72, [reader, 4, 0, 0, 0, 0]).unwrap();
+        assert!(m.defer_local_io(0, args));
+        let endpoint = m.events.local_endpoint(reader as i32).unwrap();
+        assert_eq!(m.events.local_ready(reader as i32, endpoint), Some(0));
+        assert_eq!(m.events.local_ready(writer as i32, endpoint), None);
+        assert_eq!(m.events.write(writer as i32, b"x", 1), Ok(1));
+        m.rotate(&mut regs, false).unwrap();
+        assert!(m.tasks.take_io_retry());
+        assert_eq!(m.files(0, args), Ok(1));
+        assert_eq!(m.vm.read(p, 1).unwrap(), b"x");
+        assert_eq!(m.files(0, args), Err(11));
+        assert!(m.defer_local_io(0, args));
+        m.files(3, [writer, 0, 0, 0, 0, 0]).unwrap();
+        m.rotate(&mut regs, false).unwrap();
+        assert!(m.tasks.take_io_retry());
+        assert_eq!(m.files(0, args), Ok(0));
+    }
+
+    #[test]
+    fn vector_pipe_reads_return_partial_progress_without_replaying_bytes() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.pipe(p, 0).unwrap();
+        let pair = m.vm.word(p).unwrap();
+        let (reader, writer) = (pair as u32 as u64, pair >> 32);
+        for offset in [0, 16] {
+            m.vm.put(p + offset, p + 64 + offset).unwrap();
+            m.vm.put(p + offset + 8, 1).unwrap();
+        }
+        let args = [reader, p, 2, 0, 0, 0];
+        assert_eq!(m.events.write(writer as i32, b"z", 1), Ok(1));
+        assert_eq!(m.files(19, args), Ok(1));
+        assert_eq!(m.vm.read(p + 64, 1).unwrap(), b"z");
+        assert_eq!(m.files(19, args), Err(11));
+        assert!(m.defer_local_io(19, args));
+    }
+
+    #[test]
+    fn pipes_preserve_bytes_and_signal_peer_close() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.pipe(p, 0).unwrap();
+        let fd = m.vm.word(p).unwrap();
+        let (a, b) = (fd as i32, (fd >> 32) as i32);
+        assert_eq!(m.events.read(&mut m.vm, a, p, 2), Err(11));
+        assert_eq!(m.events.write(b, b"ab", 1), Ok(2));
+        m.events.close(b);
+        assert_eq!(m.events.read(&mut m.vm, a, p, 8), Ok(2));
+        assert_eq!(m.vm.read(p, 2).unwrap(), b"ab");
+        assert_eq!(m.events.read(&mut m.vm, a, p, 8), Ok(0));
+    }
+}

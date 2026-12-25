@@ -30,6 +30,15 @@ long double orb_test_acosl(long double);
 long double orb_test_sinhl(long double);
 long double orb_test_coshl(long double);
 long double orb_test_tanhl(long double);
+long double orb_test_acoshl(long double);
+long double orb_test_asinhl(long double);
+long double orb_test_atanhl(long double);
+long double orb_test_expm1l(long double);
+long double orb_test_log1pl(long double);
+long double orb_test_cbrtl(long double);
+long double orb_test_hypotl(long double, long double);
+long double orb_test_fminl(long double, long double);
+long double orb_test_fmaxl(long double, long double);
 
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }
@@ -80,6 +89,13 @@ static struct bound acosl_bound = {"acosl", 0, 0};
 static struct bound sinhl_bound = {"sinhl", 0, 0};
 static struct bound coshl_bound = {"coshl", 0, 0};
 static struct bound tanhl_bound = {"tanhl", 0, 0};
+static struct bound acoshl_bound = {"acoshl", 0, 0};
+static struct bound asinhl_bound = {"asinhl", 0, 0};
+static struct bound atanhl_bound = {"atanhl", 0, 0};
+static struct bound expm1l_bound = {"expm1l", 0, 0};
+static struct bound log1pl_bound = {"log1pl", 0, 0};
+static struct bound cbrtl_bound = {"cbrtl", 0, 0};
+static struct bound hypotl_bound = {"hypotl", 0, 0};
 
 static uint64_t to_ulp(long double ratio) {
     return ratio >= 1.8e19L ? UINT64_MAX : (uint64_t)(ratio + 0.5L);
@@ -142,15 +158,24 @@ static void check(long double input) {
     if (isfinite(input) && input > -10000.0L && input < 10000.0L) {
         MEASURE(expl_bound, exp, input, 0.0L);
         MEASURE(exp2l_bound, exp2, input, 0.0L);
+        MEASURE(expm1l_bound, expm1, input, 0.0L);
         MEASURE(sinhl_bound, sinh, input, 0.0L);
         MEASURE(coshl_bound, cosh, input, 0.0L);
+        MEASURE(asinhl_bound, asinh, input, 0.0L);
+        MEASURE2(hypotl_bound, hypot, input, 3.0L);
+        MEASURE2(hypotl_bound, hypot, input, input);
     }
     if (input > 0.0L && isfinite(input)) {
         MEASURE(logl_bound, log, input, 0.0L);
         MEASURE(log2l_bound, log2, input, 0.0L);
         MEASURE(log10l_bound, log10, input, 0.0L);
         MEASURE2(fmodl_bound, fmod, input, 3.0L);
+        MEASURE(acoshl_bound, acosh, input, 0.0L);
+        MEASURE(cbrtl_bound, cbrt, input, 0.0L);
     }
+    if (input > -1.0L && isfinite(input)) MEASURE(log1pl_bound, log1p, input, 0.0L);
+    if (input > 1.0L && isfinite(input)) MEASURE(acoshl_bound, acosh, input, 0.0L);
+    if (input > -1.0L && input < 1.0L) MEASURE(atanhl_bound, atanh, input, 0.0L);
     if (isfinite(input)) {
         MEASURE(atanl_bound, atan, input, 0.0L);
         MEASURE2(atan2l_bound, atan2, input, 1.5L);
@@ -201,13 +226,22 @@ int main(void) {
     assert(orb_test_fmodl(7.5L, 2.0L) == 1.5L);
     assert(isnan(orb_test_sqrtl(-1.0L)) && isnan(orb_test_logl(-1.0L)));
     assert(orb_test_tanhl(INFINITY) == 1.0L);
+    assert(orb_test_fminl(1.0L, 2.0L) == 1.0L && orb_test_fmaxl(1.0L, 2.0L) == 2.0L);
+    assert(signbit(orb_test_fminl(-0.0L, 0.0L)) && !signbit(orb_test_fmaxl(-0.0L, 0.0L)));
+    assert(orb_test_hypotl(3.0L, 4.0L) == 5.0L && orb_test_hypotl(INFINITY, NAN) == INFINITY);
+    assert(orb_test_cbrtl(27.0L) == 3.0L && orb_test_cbrtl(-8.0L) == -2.0L);
+    assert(orb_test_acoshl(1.0L) == 0.0L && orb_test_expm1l(0.0L) == 0.0L);
+    assert(orb_test_log1pl(0.0L) == 0.0L && orb_test_log1pl(-1.0L) == -INFINITY);
+    assert(orb_test_expm1l(INFINITY) == INFINITY && orb_test_expm1l(-INFINITY) == -1.0L);
+    assert(isnan(orb_test_acoshl(0.5L)) && isnan(orb_test_atanhl(2.0L)) && isnan(orb_test_log1pl(-2.0L)));
 
     struct bound *bounds[] = {
         &fabsl_bound, &floorl_bound, &ceill_bound, &truncl_bound, &roundl_bound,
         &sqrtl_bound, &fmodl_bound, &expl_bound, &exp2l_bound, &logl_bound,
         &log2l_bound, &log10l_bound, &powl_bound, &sinl_bound, &cosl_bound,
         &tanl_bound, &atanl_bound, &atan2l_bound, &asinl_bound, &acosl_bound,
-        &sinhl_bound, &coshl_bound, &tanhl_bound,
+        &sinhl_bound, &coshl_bound, &tanhl_bound, &acoshl_bound, &asinhl_bound,
+        &atanhl_bound, &expm1l_bound, &log1pl_bound, &cbrtl_bound, &hypotl_bound,
     };
     uint64_t worst = 0;
     for (size_t i = 0; i < sizeof bounds / sizeof *bounds; ++i) {
@@ -218,7 +252,7 @@ int main(void) {
         }
         assert(bounds[i]->worst <= 8);
     }
-    printf("C long double: 23 functions, worst %llu ulp over 5025 inputs\n",
+    printf("C long double: 30 functions, worst %llu ulp over 5025 inputs\n",
            (unsigned long long)worst);
     return 0;
 }

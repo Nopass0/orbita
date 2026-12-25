@@ -1,0 +1,6 @@
+:root { padding: 32px; gap: 14px; background: var(--surface-base); }
+h1 { height: 42px; font-size: 22px; color: var(--ink); text-align: left; }
+#photo { height: 32px; color: var(--ink-muted); font-size: 15px; text-align: left; }
+button { height: 40px; font-size: 14px; border-radius: 10px; transition-duration: 120ms; }
+#folder { background: var(--surface-raised); color: var(--ink); }
+#close { background: var(--accent); color: var(--on-accent); }

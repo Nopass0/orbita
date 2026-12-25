@@ -22,7 +22,7 @@ const FIS_OFFSET: usize = 1024;
 const TABLE_OFFSET: usize = FIS_OFFSET + 256;
 const TABLE_BYTES: usize = 512;
 const SECTOR_BYTES: usize = 512;
-const MAX_SECTORS: u16 = 8;
+const MAX_SECTORS: u16 = 128;
 const DATA_OFFSET: usize = TABLE_OFFSET + TABLE_BYTES;
 const DMA_BYTES: usize = (DMA_ALIGNMENT - 1) + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES;
 
@@ -122,6 +122,14 @@ pub struct AhciDisk {
     port_index: usize,
     sectors: u64,
     kind: StorageKind,
+    qemu_disk: bool,
+}
+
+// ATA IDENTIFY stores the model in words 27..47, big-endian per word.
+// Restrict automatic first-boot provisioning to the emulator's model.
+fn is_qemu_disk(words: &[u16]) -> bool {
+    let Some(model) = words.get(27..47) else { return false };
+    model.iter().copied().flat_map(u16::to_be_bytes).eq(*b"QEMU HARDDISK                           ")
 }
 
 // The driver only touches plain memory and volatile MMIO.
@@ -168,6 +176,12 @@ pub fn debug_log(args: core::fmt::Arguments<'_>) {
 }
 
 impl AhciDisk {
+    /// Whether ATA IDENTIFY reported the exact virtual disk model for QEMU.
+    /// This is a provisioning guard, not proof of disk identity.
+    pub fn is_emulated_disk(&self) -> bool {
+        self.qemu_disk
+    }
+
     /// Brings up `port` of the HBA at `hba_base` (physical == virtual
     /// under the firmware identity mapping). `Ok(None)` means the port
     /// exists but holds no SATA disk.
@@ -263,6 +277,7 @@ impl AhciDisk {
             port_index: port,
             sectors: 0,
             kind: StorageKind::Unknown,
+            qemu_disk: false,
         };
         unsafe { disk.identify() }.map_err(|_| AhciError::IdentifyFailed)?;
         debug_log(format_args!(
@@ -303,6 +318,7 @@ impl AhciDisk {
         }
         let words = unsafe { core::slice::from_raw_parts(buffer as *const u16, 256) };
         self.kind = StorageKind::from_identify(words);
+        self.qemu_disk = is_qemu_disk(words);
         // Diagnostics: PRDBC (bytes transferred) + first identify words.
         {
             let header = self.cmd_list as *mut u32;
@@ -323,6 +339,9 @@ impl AhciDisk {
         Ok(())
     }
 
+    /// Capacity of the contiguous bounce buffer, in 512-byte sectors.
+    pub const READ_SECTORS: usize = MAX_SECTORS as usize;
+
     /// Reads `count` sectors starting at `lba` into `buf` (512*count bytes).
     pub fn read_sectors(&mut self, lba: u64, count: u16, buf: &mut [u8]) -> bool {
         if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > MAX_SECTORS {
@@ -338,7 +357,7 @@ impl AhciDisk {
 
     /// Writes `count` sectors starting at `lba` from `buf`.
     pub fn write_sectors(&mut self, lba: u64, count: u16, buf: &[u8]) -> bool {
-        if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > MAX_SECTORS {
+        if buf.len() < count as usize * SECTOR_BYTES || count == 0 || count > 8 {
             return false;
         }
         let scratch = self.data_buffer();
@@ -454,6 +473,18 @@ impl AhciDisk {
 #[cfg(test)]
 mod dma_layout_tests {
     use super::*;
+    #[test]
+    fn auto_provisioning_needs_exact_emulated_model() {
+        let mut words = [0u16; 256];
+        assert!(!is_qemu_disk(&words[..39]));
+        assert!(!is_qemu_disk(&words));
+        for (w, bytes) in words[27..47].iter_mut().zip(b"QEMU HARDDISK                           ".chunks_exact(2)) {
+            *w = u16::from_be_bytes([bytes[0], bytes[1]]);
+        }
+        assert!(is_qemu_disk(&words));
+        words[46] = 1;
+        assert!(!is_qemu_disk(&words));
+    }
 
     #[test]
     fn maximum_transfer_fits_for_every_base_alignment() {

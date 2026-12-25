@@ -1,0 +1,621 @@
+//! Private low virtual window for non-relocatable x86-64 executables.
+//! Defer unissued usable RAM and replace firmware ACPI holes with separate
+//! backing pages in the borrower's root. Never expose or clear ACPI memory.
+use super::alloc::vec::Vec;
+use super::{ADDR_MASK, ENTRIES, FrameMemory, HUGE, PAGE_SIZE_2M, PRESENT, USER, WRITABLE};
+use crate::{
+    MemoryRegion, MemoryRegionKind, PAGE_SIZE, PERSISTENT_FRAMES, PersistentFrameAllocator,
+    PhysAddr,
+};
+const SIZE: u64 = PAGE_SIZE_2M;
+/// First eligible byte above the firmware and low-memory bootstrap.
+pub const BASE: u64 = SIZE;
+/// Exclusive limit well below the native app window.
+pub const END: u64 = 160 << 20;
+/// Page tables required for a borrowed low address range.
+pub const TABLES: usize = ((END - BASE) / SIZE) as usize;
+const FIRST: usize = (BASE / SIZE) as usize;
+const PRIVATE: u64 = 1 << 9;
+const MAP: u64 = PRESENT | WRITABLE | USER | PRIVATE;
+const MAX_SHADOW: u64 = 4 << 20;
+
+mod branch;
+
+impl PersistentFrameAllocator {
+    /// Validate before altering the frame walk. Keep ACPI descriptors in
+    /// place and move only still-unissued, page-aligned usable slices.
+    pub(crate) fn defer_fixed(&mut self) {
+        let mut cursor = BASE;
+        let mut shadow = 0;
+        let mut count = 0;
+        let original = self.region_count;
+        for (i, region) in self.regions[..original].iter().copied().enumerate() {
+            let Some(end) = region.start.0.checked_add(region.len_bytes) else {
+                return;
+            };
+            let lo = region.start.0.max(BASE);
+            let hi = end.min(END);
+            if lo >= hi {
+                continue;
+            }
+            if lo != cursor || (lo | hi) & (PAGE_SIZE as u64 - 1) != 0 {
+                return;
+            }
+            match region.kind {
+                MemoryRegionKind::Usable => {
+                    if i < self.region_index || (i == self.region_index && self.next_addr > lo) {
+                        return;
+                    }
+                    count += 1;
+                }
+                MemoryRegionKind::Acpi => shadow += hi - lo,
+                _ => return,
+            }
+            cursor = hi;
+        }
+        if cursor != END
+            || shadow > MAX_SHADOW
+            || count == 0
+            || original + count + 1 > self.regions.len()
+        {
+            return;
+        }
+
+        // At most one additional fragment can extend past END. Walk it
+        // before the deferred slices. Preserve bootstrap cursor indices.
+        let mut tail = original + 1;
+        for i in 0..original {
+            let region = self.regions[i];
+            let lo = region.start.0.max(BASE);
+            let hi = region.end().0.min(END);
+            if region.kind != MemoryRegionKind::Usable || lo >= hi {
+                continue;
+            }
+            self.regions[i].len_bytes = lo - region.start.0;
+            if region.end().0 > hi {
+                self.regions[original] = MemoryRegion {
+                    start: PhysAddr(hi),
+                    len_bytes: region.end().0 - hi,
+                    kind: MemoryRegionKind::Usable,
+                };
+            }
+            self.regions[tail] = MemoryRegion {
+                start: PhysAddr(lo),
+                len_bytes: hi - lo,
+                kind: MemoryRegionKind::Usable,
+            };
+            tail += 1;
+        }
+        self.region_count = tail;
+        self.fixed_index = Some((original + 1, tail));
+    }
+    fn borrow_fixed(&mut self) -> bool {
+        let Some((start, end)) = self.fixed_index else {
+            return false;
+        };
+        if self.region_count != end
+            || self.region_index > start
+            || (self.region_index == start && self.next_addr > self.regions[start].start.0)
+        {
+            return false;
+        }
+        self.region_count = start;
+        true
+    }
+    fn return_fixed(&mut self) {
+        let (start, end) = self.fixed_index.expect("leased low frames");
+        debug_assert_eq!(start, self.region_count);
+        self.region_count = end;
+    }
+    fn shadow_pages(&self) -> Option<Vec<u64>> {
+        let (start, end) = self.fixed_index?;
+        let mut pages = Vec::new();
+        let mut at = BASE;
+        for region in &self.regions[start..end] {
+            let gap = (at..region.start.0).step_by(PAGE_SIZE);
+            pages.try_reserve(gap.size_hint().0).ok()?;
+            pages.extend(gap);
+            at = region.end().0;
+        }
+        let gap = (at..END).step_by(PAGE_SIZE);
+        pages.try_reserve(gap.size_hint().0).ok()?;
+        pages.extend(gap);
+        Some(pages)
+    }
+}
+
+/// Exclusive physical ownership. Drop only after revoking all user mappings.
+pub struct Lease(Vec<u64>);
+impl Lease {
+    /// Acquire the fixed footprint including replacement pages without
+    /// reducing the COW reserve.
+    pub fn acquire(reserve: u64) -> Option<Self> {
+        let mut guard = PERSISTENT_FRAMES.lock();
+        let pool = guard.as_mut()?;
+        if pool.available() < reserve.checked_add((END - BASE) / PAGE_SIZE as u64)? {
+            return None;
+        }
+        let pages = pool.shadow_pages()?;
+        pool.borrow_fixed().then_some(pages).map(Self)
+    }
+    /// Required table frames plus private backing for firmware holes.
+    pub fn frame_count(&self) -> usize {
+        TABLES + self.0.len()
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(pool) = PERSISTENT_FRAMES.lock().as_mut() {
+            pool.return_fixed()
+        }
+    }
+}
+
+fn directory(mem: &dyn FrameMemory, root: u64) -> Option<u64> {
+    let mut f = root;
+    for _ in 0..2 {
+        let e = mem.frame(f)?[0];
+        if e & (HUGE | USER | PRESENT | WRITABLE) != (PRESENT | USER | WRITABLE)
+            || e & ADDR_MASK == 0
+        {
+            return None;
+        }
+        f = e & ADDR_MASK;
+    }
+    Some(f)
+}
+/// Never propagate a private low page table into a fresh user root.
+pub(super) fn inherited(index: usize, value: u64) -> u64 {
+    if (FIRST..FIRST + TABLES).contains(&index) && value & (MAP | HUGE) == MAP {
+        index as u64 * SIZE | PRESENT | WRITABLE | HUGE
+    } else {
+        value
+    }
+}
+
+/// A temporary overlay using one supervisor-only 4 KiB table per 2 MiB.
+pub struct Overlay {
+    dir: u64,
+    slots: Vec<(u64, u64)>,
+    shadows: Vec<(u64, u64)>,
+    // Only the first overlay may use the physical identity window. Further
+    // branches own every committed page, including normally usable RAM.
+    independent: bool,
+}
+
+impl Overlay {
+    /// Build from existing huge supervisor identity mappings. The caller
+    /// owns `frames` and the stopped root and holds the lease throughout.
+    pub fn attach(
+        mem: &mut dyn FrameMemory,
+        root: u64,
+        frames: &[u64],
+        lease: &Lease,
+    ) -> Option<Self> {
+        Self::build(mem, root, frames, &lease.0)
+    }
+    fn build(mem: &mut dyn FrameMemory, root: u64, frames: &[u64], gaps: &[u64]) -> Option<Self> {
+        if frames.len() != TABLES + gaps.len()
+            || frames
+                .iter()
+                .any(|&f| f == 0 || f & !ADDR_MASK != 0 || (BASE..END).contains(&f))
+        {
+            return None;
+        }
+        let (frames, extra) = frames.split_at(TABLES);
+        let mut shadows = Vec::new();
+        shadows.try_reserve_exact(gaps.len()).ok()?;
+        shadows.extend(gaps.iter().copied().zip(extra.iter().copied()));
+        let mut gap = 0;
+        let dir = directory(mem, root)?;
+        let mut slots = super::alloc::vec::Vec::new();
+        slots.try_reserve_exact(TABLES).ok()?;
+        for (i, &f) in frames.iter().enumerate() {
+            let base = BASE + i as u64 * SIZE;
+            let old = mem.frame(dir)?[FIRST + i];
+            if old & ADDR_MASK != base
+                || old & (HUGE | USER | PRESENT | WRITABLE) != (HUGE | PRESENT | WRITABLE)
+            {
+                return None;
+            }
+            let table = mem.frame_mut(f)?;
+            for (j, e) in table.iter_mut().enumerate() {
+                let at = base + j as u64 * PAGE_SIZE as u64;
+                let backing = if gaps.get(gap) == Some(&at) {
+                    gap += 1;
+                    extra[gap - 1]
+                } else {
+                    at
+                };
+                *e = backing | PRESENT | WRITABLE
+            }
+            slots.push((old, f));
+        }
+        if gap != gaps.len() {
+            return None;
+        }
+        let map = Self {
+            dir,
+            slots,
+            shadows,
+            independent: false,
+        };
+        map.show(mem, true);
+        Some(map)
+    }
+    /// Temporarily hide the leased window for nested launches or restore it
+    /// on return. The owning CPU must invalidate the root after this call.
+    pub fn show(&self, mem: &mut dyn FrameMemory, show: bool) {
+        let dir = mem.frame_mut(self.dir).expect("active leased directory");
+        for (i, &(original, f)) in self.slots.iter().enumerate() {
+            dir[FIRST + i] = if show { f | MAP } else { original };
+        }
+    }
+    /// Take back all owned table frames after detaching the window.
+    pub fn into_frames(self) -> impl Iterator<Item = u64> {
+        self.slots.into_iter().chain(self.shadows).map(|(_, f)| f)
+    }
+    fn slot(&self, at: u64) -> (u64, usize) {
+        (
+            self.slots[((at - BASE) / SIZE) as usize].1,
+            (at as usize / PAGE_SIZE) % ENTRIES,
+        )
+    }
+
+    /// Allocate new leaves after zeroing, preserving data on protection
+    /// changes. Range and ownership checks precede every memory mutation.
+    pub fn set(
+        &self,
+        mem: &mut dyn FrameMemory,
+        start: u64,
+        len: u64,
+        op: Operation,
+    ) -> Option<()> {
+        if self.independent && matches!(op, Operation::Commit(_)) {
+            return None;
+        }
+        if start < BASE || len == 0 || len > SIZE || (start | len) & (PAGE_SIZE as u64 - 1) != 0 {
+            return None;
+        }
+        let end = start.checked_add(len).filter(|&n| n <= END)?;
+        let range = (start..end).step_by(PAGE_SIZE);
+        for at in range.clone() {
+            let (f, i) = self.slot(at);
+            let entry = mem.frame(f)?[i];
+            let frame = self
+                .shadows
+                .binary_search_by_key(&at, |p| p.0)
+                .map_or(at, |index| self.shadows[index].1);
+            if entry & ADDR_MASK != frame {
+                return None;
+            }
+            match op {
+                Operation::Commit(_) if entry & PRIVATE != 0 || mem.frame(frame).is_none() => {
+                    return None;
+                }
+                Operation::Protect(_) if entry & PRIVATE == 0 => return None,
+                _ => {}
+            }
+        }
+        for at in range {
+            let (f, i) = self.slot(at);
+            let frame = mem.frame(f)?[i] & ADDR_MASK;
+            let bits = match op {
+                Operation::Release => PRESENT | WRITABLE,
+                Operation::Commit(prot) | Operation::Protect(prot) => {
+                    if matches!(op, Operation::Commit(_)) {
+                        mem.frame_mut(frame)?.fill(0)
+                    }
+                    PRESENT
+                        | PRIVATE
+                        | if prot != 0 { USER } else { 0 }
+                        | if prot & 2 != 0 { WRITABLE } else { 0 }
+                }
+            };
+            mem.frame_mut(f)?[i] = frame | bits;
+        }
+        Some(())
+    }
+}
+
+/// How to update the requested identity-mapped pages.
+#[derive(Clone, Copy)]
+pub enum Operation {
+    /// Commit fresh zeroed data with the specified user permissions.
+    Commit(u64),
+    /// Change a committed page's permissions only.
+    Protect(u64),
+    /// Revoke user access while keeping the physical lease.
+    Release,
+}
+
+/// Check an instruction pointer against a committed lease, never an arbitrary
+/// supervisor identity mapping.
+pub fn accessible(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
+    if !(BASE..END).contains(&at) {
+        return false;
+    }
+    let Some(dir) = directory(mem, root).and_then(|f| mem.frame(f)) else {
+        return false;
+    };
+    let entry = dir[(at / SIZE) as usize];
+    if entry & (MAP | HUGE) != MAP || entry & ADDR_MASK == 0 {
+        return false;
+    }
+    let Some(table) = mem.frame(entry & ADDR_MASK) else {
+        return false;
+    };
+    let leaf = table[at as usize / PAGE_SIZE % ENTRIES];
+    leaf & (PRIVATE | USER | PRESENT) == (PRIVATE | USER | PRESENT) && leaf & ADDR_MASK != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::alloc::vec;
+    use super::*;
+
+    fn region(start: u64, end: u64) -> MemoryRegion {
+        MemoryRegion {
+            start: PhysAddr(start),
+            len_bytes: end - start,
+            kind: MemoryRegionKind::Usable,
+        }
+    }
+
+    #[test]
+    fn only_untouched_usable_ram_can_be_claimed() {
+        let range = region(BASE - 4096, END + 4096);
+        for (r, cursor) in [
+            (region(BASE, END - 4096), 0),
+            (range, BASE + 4096),
+            (
+                MemoryRegion {
+                    kind: MemoryRegionKind::Kernel,
+                    ..range
+                },
+                0,
+            ),
+        ] {
+            let mut pool = PersistentFrameAllocator::new(&[r], 0, cursor);
+            assert!(!pool.borrow_fixed());
+        }
+        let mut pool =
+            PersistentFrameAllocator::new(&[range, region(BASE + 1024, END - 4096)], 0, 0);
+        assert!(!pool.borrow_fixed());
+    }
+    #[test]
+    fn normal_frames_still_reach_the_window_but_never_overlap_a_lease() {
+        let mut pool = PersistentFrameAllocator::new(&[region(BASE - 4096, END + 4096)], 0, 0);
+        let pages = (END - BASE) / 4096;
+        assert_eq!(pool.available(), pages + 2);
+        assert_eq!(pool.bump().unwrap().start.0, BASE - 4096);
+        assert_eq!(pool.bump().unwrap().start.0, END);
+        assert!(pool.borrow_fixed());
+        assert!(!pool.borrow_fixed());
+        assert_eq!(pool.available(), 0);
+        assert!(pool.bump().is_none());
+        pool.return_fixed();
+        assert_eq!(pool.available(), pages);
+        assert_eq!(pool.bump().unwrap().start.0, BASE);
+        assert!(!pool.borrow_fixed());
+    }
+    #[test]
+    fn fragmented_window_never_allocates_firmware_pages() {
+        let step = PAGE_SIZE as u64;
+        let mut regions = [
+            region(BASE - step, BASE + step),
+            region(BASE + step, BASE + 3 * step),
+            region(BASE + 3 * step, END - step),
+            region(END - step, END),
+            region(END, END + step),
+        ];
+        regions[1].kind = MemoryRegionKind::Acpi;
+        regions[3].kind = MemoryRegionKind::Acpi;
+        let mut pool = PersistentFrameAllocator::new(&regions, 0, BASE - step);
+        assert_eq!(
+            pool.shadow_pages(),
+            Some(vec![BASE + step, BASE + step * 2, END - step])
+        );
+        assert!(pool.borrow_fixed());
+        assert_eq!(pool.available(), 2);
+        assert_eq!(pool.bump().unwrap().start.0, BASE - step);
+        assert_eq!(pool.bump().unwrap().start.0, END);
+        assert!(pool.bump().is_none());
+        pool.return_fixed();
+        assert_eq!(pool.bump().unwrap().start.0, BASE);
+        assert_eq!(pool.bump().unwrap().start.0, BASE + 3 * step);
+        assert!(!pool.borrow_fixed());
+        for kind in [
+            MemoryRegionKind::Kernel,
+            MemoryRegionKind::Mmio,
+            MemoryRegionKind::Reserved,
+        ] {
+            regions[1].kind = kind;
+            let mut pool = PersistentFrameAllocator::new(&regions, 0, 0);
+            assert!(!pool.borrow_fixed());
+        }
+    }
+
+    struct Ram(Vec<[u64; ENTRIES]>);
+    impl FrameMemory for Ram {
+        fn alloc_frame(&mut self) -> Option<u64> {
+            None
+        }
+        fn frame_mut(&mut self, f: u64) -> Option<&mut [u64; ENTRIES]> {
+            self.0.get_mut(f as usize / PAGE_SIZE)
+        }
+        fn frame(&self, f: u64) -> Option<&[u64; ENTRIES]> {
+            self.0.get(f as usize / PAGE_SIZE)
+        }
+    }
+    #[test]
+    fn fixed_branches_copy_only_mapped_leaves_and_never_share_writable_backing() {
+        let mut ram = Ram(vec![[0; ENTRIES]; 516]);
+        ram.0[0][0] = 4096 | 7;
+        ram.0[1][0] = 8192 | 7;
+        for i in FIRST..FIRST + TABLES {
+            ram.0[2][i] = i as u64 * SIZE | PRESENT | WRITABLE | HUGE;
+        }
+        let frames = |start| (start..start + TABLES).map(|i| (i * PAGE_SIZE) as u64).collect::<Vec<_>>();
+        let original = ram.0[2];
+        let parent = Overlay::build(&mut ram, 0, &frames(3), &[]).unwrap();
+        parent.set(&mut ram, BASE, 8192, Operation::Commit(3)).unwrap();
+        parent.set(&mut ram, BASE, 4096, Operation::Protect(1)).unwrap();
+        ram.0[512][0] = 123;
+        ram.0[513][0] = 234;
+        let saved = ram.0[2];
+        let mut child = Overlay::detached(&mut ram, 0, &frames(100), Some(&parent)).unwrap();
+        let data = [(301 * PAGE_SIZE) as u64, (302 * PAGE_SIZE) as u64];
+        assert_eq!(child.branch_count(BASE, 8192), Some(2));
+        assert_eq!(child.branch_count(BASE, 0), None);
+        assert_eq!(child.branch_count(END - 4096, 8192), None);
+        assert_eq!(child.branch_count(BASE, SIZE + 4096), None);
+        assert_eq!(child.branch_count(BASE + 1, 4096), None);
+        assert!(child.set(&mut ram, BASE, 4096, Operation::Commit(3)).is_none());
+        assert!(child.populate(&mut ram, BASE, 8192, &[data[0], BASE], 0, Some(&parent)).is_none());
+        assert!(child.populate(&mut ram, BASE + 4096, 8192, &data, 0, Some(&parent)).is_none());
+        assert_eq!(ram.0[100][0] & (USER | PRIVATE), 0);
+        assert_eq!(ram.0[100][1] & (USER | PRIVATE), 0);
+        assert_eq!(child.branch_count(BASE, 8192), Some(2));
+        child.populate(&mut ram, BASE, 8192, &data, 0, Some(&parent)).unwrap();
+        assert_eq!(child.branch_count(BASE, 4096), None);
+        assert_eq!(ram.0[2], saved);
+        assert_eq!(ram.0[301][0], 123);
+        assert_eq!(ram.0[302][0], 234);
+        assert_eq!(ram.0[100][0] & (WRITABLE | USER), USER);
+        assert_eq!(ram.0[100][1] & (WRITABLE | USER), WRITABLE | USER);
+        child.show(&mut ram, true);
+        assert!(accessible(&ram, 0, BASE));
+        ram.0[302][0] = 345;
+        assert_eq!(ram.0[513][0], 234);
+        assert!(child.reclaim(&mut ram, BASE, 1024).is_none());
+        assert_eq!(child.reclaim(&mut ram, BASE, 4096).unwrap(), &data[..1]);
+        assert!(!accessible(&ram, 0, BASE));
+        assert!(accessible(&ram, 0, BASE + 4096));
+        parent.show(&mut ram, true);
+        assert_eq!(ram.0[2], saved);
+        assert_eq!(ram.0[512][0], 123);
+        let mut returned = frames(100);
+        returned.push(data[1]);
+        assert_eq!(child.into_frames().collect::<Vec<_>>(), returned);
+        parent.show(&mut ram, false);
+        assert_eq!(ram.0[2], original);
+    }
+
+    #[test]
+    fn a_new_fixed_exec_never_zeros_firmware_or_an_inactive_program() {
+        let mut ram = Ram(vec![[0; ENTRIES]; 515]);
+        ram.0[0][0] = 4096 | 7;
+        ram.0[1][0] = 8192 | 7;
+        for i in FIRST..FIRST + TABLES {
+            ram.0[2][i] = i as u64 * SIZE | PRESENT | WRITABLE | HUGE;
+        }
+        let frames = (3..3 + TABLES).map(|i| (i * PAGE_SIZE) as u64).collect::<Vec<_>>();
+        let data = [(301 * PAGE_SIZE) as u64, (302 * PAGE_SIZE) as u64];
+        let mut next = Overlay::detached(&mut ram, 0, &frames, None).unwrap();
+        next.show(&mut ram, true);
+        ram.0[512].fill(123);
+        ram.0[513].fill(456);
+        ram.0[301].fill(789);
+        ram.0[302].fill(987);
+        next.populate(&mut ram, BASE + 4096, 4096, &data[1..], 3, None).unwrap();
+        next.populate(&mut ram, BASE, 4096, &data[..1], 0, None).unwrap();
+        assert_eq!(ram.0[301], [0; ENTRIES]);
+        assert_eq!(ram.0[302], [0; ENTRIES]);
+        assert!(!accessible(&ram, 0, BASE));
+        next.set(&mut ram, BASE, 4096, Operation::Protect(5)).unwrap();
+        assert!(accessible(&ram, 0, BASE));
+        assert_eq!(ram.0[512], [123; ENTRIES]);
+        assert_eq!(ram.0[513], [456; ENTRIES]);
+        assert_eq!(next.reclaim(&mut ram, BASE, 8192).unwrap(), data);
+        assert_eq!(next.into_frames().collect::<Vec<_>>(), frames);
+    }
+
+    #[test]
+    fn acpi_is_never_exposed_or_cleared_when_guest_commits_its_virtual_page() {
+        let mut ram = Ram(vec![[0; ENTRIES]; 514]);
+        ram.0[0][0] = 4096 | 7;
+        ram.0[1][0] = 8192 | 7;
+        for i in FIRST..FIRST + TABLES {
+            ram.0[2][i] = i as u64 * SIZE | PRESENT | WRITABLE | HUGE;
+        }
+        let frames: Vec<_> = (3..=3 + TABLES).map(|i| (i * PAGE_SIZE) as u64).collect();
+        let old = ram.0[2];
+        let shadow = TABLES + 3;
+        ram.0[shadow].fill(123);
+        ram.0[512].fill(456);
+        assert!(Overlay::build(&mut ram, 0, &frames[..TABLES], &[BASE]).is_none());
+        let overlay = Overlay::build(&mut ram, 0, &frames, &[BASE]).unwrap();
+        assert!(!accessible(&ram, 0, BASE));
+        overlay
+            .set(&mut ram, BASE, 8192, Operation::Commit(3))
+            .unwrap();
+        assert!(accessible(&ram, 0, BASE + 1));
+        assert_eq!(ram.0[3][0] & ADDR_MASK, (shadow * PAGE_SIZE) as u64);
+        assert_eq!(ram.0[shadow], [0; ENTRIES]);
+        ram.0[shadow][0] = 78;
+        overlay
+            .set(&mut ram, BASE, 4096, Operation::Protect(0))
+            .unwrap();
+        assert!(!accessible(&ram, 0, BASE));
+        assert_eq!(ram.0[shadow][0], 78);
+        overlay
+            .set(&mut ram, BASE, 4096, Operation::Release)
+            .unwrap();
+        assert_eq!(ram.0[512], [456; ENTRIES]);
+        overlay.show(&mut ram, false);
+        assert_eq!(ram.0[2], old);
+        assert_eq!(overlay.into_frames().collect::<Vec<_>>(), frames);
+    }
+
+    #[test]
+    fn borrowing_clears_bytes_and_hides_them_from_other_roots() {
+        let mut ram = Ram(vec![[0; ENTRIES]; 514]);
+        ram.0[0][0] = 4096 | 7;
+        ram.0[1][0] = 8192 | 7;
+        for i in FIRST..FIRST + TABLES {
+            ram.0[2][i] = i as u64 * SIZE | PRESENT | WRITABLE | HUGE;
+        }
+        let frames: Vec<_> = (3..3 + TABLES).map(|i| (i * PAGE_SIZE) as u64).collect();
+        let old = ram.0[2];
+        ram.0[2][FIRST + 2] = 0;
+        assert!(Overlay::build(&mut ram, 0, &frames, &[]).is_none());
+        assert_eq!(ram.0[2][FIRST], old[FIRST]);
+        ram.0[2] = old;
+        ram.0[512][0] = 123;
+        let overlay = Overlay::build(&mut ram, 0, &frames, &[]).unwrap();
+        assert!(!accessible(&ram, 0, BASE));
+        overlay
+            .set(&mut ram, BASE, 4096, Operation::Commit(3))
+            .unwrap();
+        assert_eq!(ram.0[512][0], 0);
+        ram.0[512][0] = 47;
+        assert!(accessible(&ram, 0, BASE + 1));
+        assert!(!accessible(&ram, 0, BASE + 4096));
+        assert!(
+            overlay
+                .set(&mut ram, BASE, 8192, Operation::Protect(0))
+                .is_none()
+        );
+        assert!(
+            overlay
+                .set(&mut ram, BASE, 4096, Operation::Commit(3))
+                .is_none()
+        );
+        overlay
+            .set(&mut ram, BASE, 4096, Operation::Protect(0))
+            .unwrap();
+        assert!(!accessible(&ram, 0, BASE));
+        assert_eq!(ram.0[512][0], 47);
+        overlay
+            .set(&mut ram, BASE, 4096, Operation::Release)
+            .unwrap();
+        overlay
+            .set(&mut ram, BASE, 4096, Operation::Commit(5))
+            .unwrap();
+        assert_eq!(ram.0[512][0], 0);
+        overlay.show(&mut ram, false);
+        assert_eq!(ram.0[2], old);
+        assert!(!accessible(&ram, 0, BASE));
+    }
+}

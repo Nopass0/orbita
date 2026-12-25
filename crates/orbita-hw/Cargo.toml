@@ -5,5 +5,10 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+virgl-readback-smoke = []
+experimental-rtl816x = []
+
 [dependencies]
+orbita-mobile = { path = "../orbita-mobile" }
 orbita-arch-x86_64 = { path = "../orbita-arch-x86_64" }

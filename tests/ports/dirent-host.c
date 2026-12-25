@@ -1,5 +1,6 @@
 /* Exercise <dirent.h> against a canned directory listing. */
 #include <assert.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include "dirent.h"
@@ -8,6 +9,14 @@
 
 static int error_slot;
 int *orb_errno_location(void) { return &error_slot; }
+
+/* Directory fixtures are absolute; only pass-through is required. */
+int orb_path_absolute(const char *path, char *out, size_t capacity) {
+    size_t length = strlen(path);
+    if (length + 1 > capacity) { error_slot = ENAMETOOLONG; return -1; }
+    memcpy(out, path, length + 1);
+    return 0;
+}
 
 static const char *canned;
 static int64_t canned_status;
@@ -22,6 +31,8 @@ int64_t orb_test_list(const void *path, size_t length, void *out, size_t capacit
     memcpy(out, canned, needed);
     return (int64_t)needed;
 }
+
+static int regular(const struct dirent *entry) { return entry->d_type == DT_REG; }
 
 int main(void) {
     canned_status = 0;
@@ -75,5 +86,14 @@ int main(void) {
     entry = orb_test_readdir(directory);
     assert(entry != NULL && strlen(entry->d_name) == 255);
     assert(orb_test_closedir(directory) == 0);
+    canned = "z\nsub/\na\nb\n";
+    struct dirent **list;
+    int count = scandir("/fake", &list, regular, alphasort);
+    assert(count == 3 && !strcmp(list[0]->d_name, "a") && !strcmp(list[2]->d_name, "z"));
+    while (count) free(list[--count]);
+    free(list);
+    canned = "";
+    assert(scandir("/fake", &list, NULL, NULL) == 0 && !list);
+    assert(scandir("/fake", NULL, NULL, NULL) == -1 && errno == EINVAL);
     return 0;
 }

@@ -1,7 +1,9 @@
 #include "stdio.h"
 #include "errno.h"
 #include "orbita.h"
+#include "path_internal.h"
 #include <limits.h>
+#include <string.h>
 
 enum { STREAM_LIMIT = 16, CHUNK_LIMIT = 65536, PATH_LIMIT = 4096, LINE_READ_AHEAD = 512 };
 /* Console streams have no descriptor token; the kernel console is their sink. */
@@ -52,6 +54,7 @@ static int descriptor_errno(int64_t result) {
         case -ORB_FS_UNSUPPORTED: return ENOTSUP;
         case -ORB_FS_INVALID_ARGUMENT: return EINVAL;
         case -ORB_FS_BAD_DESCRIPTOR: return EBADF;
+        case -ORB_FS_PERMISSION_DENIED: return EACCES;
         case -ORB_FS_DESCRIPTOR_LIMIT: return EMFILE;
         default: return EIO;
     }
@@ -78,18 +81,15 @@ FILE *fopen(const char *path, const char *mode) {
         errno = ENOTSUP;
         return NULL;
     }
-    size_t len = 0;
-    while (len < PATH_LIMIT && path[len] != '\0') ++len;
-    if (len == 0 || path[len] != '\0') {
-        errno = EINVAL;
-        return NULL;
-    }
+    char absolute[ORB_PATH_MAX];
+    if (orb_path_absolute(path, absolute, sizeof absolute) != 0) return NULL;
+    const size_t len = strlen(absolute);
     for (size_t i = 0; i < STREAM_LIMIT; ++i) {
         if (streams[i].token != 0) continue;
         const unsigned append = mode[0] == 'a';
         const unsigned writing = append || mode[0] == 'w';
-        const int64_t token = append ? orb_fd_append_create(path, len)
-            : writing ? orb_fd_create(path, len) : orb_fd_open_read(path, len);
+        const int64_t token = append ? orb_fd_append_create(absolute, len)
+            : writing ? orb_fd_create(absolute, len) : orb_fd_open_read(absolute, len);
         if (token <= 0) {
             errno = descriptor_errno(token);
             return NULL;
@@ -195,7 +195,9 @@ static size_t write_bytes(FILE *f, const unsigned char *bytes, size_t total) {
         const size_t left = total - done;
         const size_t chunk = left > CHUNK_LIMIT ? CHUNK_LIMIT : left;
         if (f->token == CONSOLE_TOKEN) {
-            const int64_t wrote = orb_console_write(bytes + done, chunk);
+            const int64_t wrote = f == &console_error
+                ? orb_stderr_write(bytes + done, chunk)
+                : orb_console_write(bytes + done, chunk);
             if (wrote <= 0 || (uint64_t)wrote > chunk) {
                 f->error = 1;
                 errno = EIO;

@@ -19,6 +19,7 @@ pub enum IrqPolarity {
 pub struct InterruptLine(pub u8);
 
 pub const IRQ_BASE_VECTOR: u8 = 32;
+pub const NET_VECTOR: u8 = 0x51;
 pub const TIMER_VECTOR: u8 = IRQ_BASE_VECTOR;
 pub const KEYBOARD_VECTOR: u8 = IRQ_BASE_VECTOR + 1;
 pub const SPURIOUS_VECTOR: u8 = 0xFF;
@@ -96,6 +97,7 @@ pub fn install_bootstrap_idt() -> IdtInstallReport {
             (*idt_ptr.add(index)).set_handler(irq_stub);
         }
 
+        (*idt_ptr.add(NET_VECTOR as usize)).set_handler(cpu::net_irq_stub_addr());
         (*idt_ptr.add(TIMER_VECTOR as usize)).set_handler(timer_stub);
         (*idt_ptr.add(KEYBOARD_VECTOR as usize)).set_handler(irq_stub);
         (*idt_ptr.add(SPURIOUS_VECTOR as usize)).set_handler(spurious_stub);

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include "../sort-probe.h"
 #include "../rand-probe.h"
+#include "../entropy-probe.h"
 #include "../time-probe.h"
 #include "../time-monotonic-probe.h"
 #include "../int-arithmetic-probe.h"
@@ -32,7 +33,11 @@
 #include "../byte-case-probe.h"
 #include "../byte-copy-end-probe.h"
 #include "../math-probe.h"
+#include "../math-extra-probe.h"
+#include "../posix-fs-probe.h"
+#include "../assert-mode-probe.h"
 #include "../fenv-probe.h"
+#include "../cxx-stl-probe.h"
 #include "../math-transcendental-probe.h"
 #include "../math-long-double-probe.h"
 #include "../scanf-probe.h"
@@ -169,6 +174,12 @@ extern "C" int orb_app_main(void) {
     if (!rand_probe() || errno != EDOM ||
         orb_stdout_ascii(rand_ok, sizeof rand_ok - 1) != 0) return 87;
 
+    static const char entropy_ready[] = "cpp-sdk entropy: guarded getrandom and getentropy passed";
+    static const char entropy_missing[] = "cpp-sdk entropy: kernel source unavailable";
+    const int entropy = entropy_probe();
+    if (entropy < 0 || (entropy ? orb_stdout_ascii(entropy_ready, sizeof entropy_ready - 1)
+                               : orb_stdout_ascii(entropy_missing, sizeof entropy_missing - 1))) return 87;
+
     static const char delimiter_ok[] = "cpp-sdk string: bounded delimiter copy and untouched tail";
     errno = EDOM;
     if (!orb_memccpy_probe() || errno != EDOM ||
@@ -212,6 +223,19 @@ extern "C" int orb_app_main(void) {
         orb_stdout_ascii(arithmetic_ok, sizeof arithmetic_ok - 1) != 0) return 17;
     static const char math_ok[] = "cpp-sdk math: rounding, remainder, root and classes";
     if (!fenv_probe() || math_probe() != 0 || orb_stdout_ascii(math_ok, sizeof math_ok - 1) != 0) return 116;
+    static const char math_extra_ok[] = "cpp-sdk math: decomposition, gamma, error function and fused operations";
+    if (math_extra_probe() != 0
+        || orb_stdout_ascii(math_extra_ok, sizeof math_extra_ok - 1) != 0) return 153;
+    static const char assert_mode_ok[] = "cpp-sdk assert: repeated inclusion and NDEBUG";
+    if (!assert_mode_probe()
+        || orb_stdout_ascii(assert_mode_ok, sizeof assert_mode_ok - 1) != 0) return 232;
+    static const char posix_fs_ok[] = "cpp-sdk posix: symlink, readlink, truncate, fsync and at paths";
+    const int posix_fs_status = posix_fs_probe();
+    if (posix_fs_status != 0) return 160 + posix_fs_status;
+    if (orb_fd_available() && orb_stdout_ascii(posix_fs_ok, sizeof posix_fs_ok - 1) != 0) return 155;
+    static const char cxx_stl_ok[] = "cpp-sdk stl: vector, string, array, algorithms, memory and traits";
+    if (cxx_stl_probe(orb_fd_available() != 0) != 0
+        || orb_stdout_ascii(cxx_stl_ok, sizeof cxx_stl_ok - 1) != 0) return 154;
     static const char math_transcendental_ok[] = "cpp-sdk math transcendental: exp, log, pow and trig";
     if (!math_transcendental_probe()
         || orb_stdout_ascii(math_transcendental_ok, sizeof math_transcendental_ok - 1) != 0) return 126;

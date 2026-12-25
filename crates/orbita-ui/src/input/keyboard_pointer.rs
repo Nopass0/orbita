@@ -102,6 +102,16 @@ impl KeyboardPointer {
         true
     }
 
+    /// Transfer the cursor between keyboard emulation and a relative mouse
+    /// when the first mouse connects or the last one disconnects. Positions
+    /// are in logical desktop pixels. Held buttons and pending clicks belong
+    /// to the old input source and must not be replayed on a later switch.
+    pub fn exchange_position(&mut self, mouse: &mut Option<Vec2>) {
+        core::mem::swap(&mut self.position, mouse);
+        self.consumed = 0;
+        self.buttons = Default::default();
+    }
+
     /// Consume fallback shortcuts from `input` and populate its mouse fields.
     ///
     /// The cursor starts at screen center; coordinates stay within current
@@ -178,6 +188,37 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn unplug_returns_to_latest_position_without_replaying_a_drag() {
+        let mut keyboard = KeyboardPointer::default();
+        let mut drag = frame(
+            &[
+                (Key::Up, true, CHORD),
+                (Key::Enter, true, CHORD),
+                (Key::Space, true, CHORD),
+                (Key::Space, false, CHORD),
+            ],
+            CHORD,
+        );
+        keyboard.apply(&mut drag);
+        assert!(drag.buttons.has(MouseButtons::LEFT));
+        let mut mouse = None;
+        keyboard.exchange_position(&mut mouse);
+        assert_eq!(mouse, Some(Vec2::new(320.0, 216.0)));
+
+        // Enter was released while the mouse controlled the desktop.
+        mouse = Some(Vec2::new(365.0, 216.0));
+        keyboard.exchange_position(&mut mouse);
+        assert_eq!(mouse, None);
+        let mut resume = frame(&[(Key::Right, true, CHORD)], CHORD);
+        keyboard.apply(&mut resume);
+        assert_eq!(resume.mouse, Some(Vec2::new(389.0, 216.0)));
+        assert_eq!(resume.buttons, MouseButtons(0));
+        let mut press = frame(&[(Key::Enter, true, CHORD)], CHORD);
+        keyboard.apply(&mut press);
+        assert!(press.buttons.has(MouseButtons::LEFT));
     }
 
     #[test]

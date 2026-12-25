@@ -15,6 +15,8 @@ pub struct TcpSegment<'a> {
     pub flags: TcpFlags,
     pub window: u16,
     pub checksum: u16,
+    /// Offset of the byte after urgent data, meaningful only with URG set.
+    pub urgent_pointer: u16,
     pub payload: &'a [u8],
 }
 
@@ -39,8 +41,8 @@ impl TcpFlags {
         self.0 & flag != 0
     }
 
-    pub fn text(self) -> orbita_std::String {
-        let mut out = orbita_std::String::new();
+    pub fn text(self) -> alloc::string::String {
+        let mut out = alloc::string::String::new();
         for (bit, name) in [
             (Self::FIN, "FIN"),
             (Self::SYN, "SYN"),
@@ -66,6 +68,11 @@ pub const HEADER_LEN: usize = 20;
 impl<'a> TcpSegment<'a> {
     /// Parses a segment, verifying the checksum.
     pub fn parse(data: &'a [u8], source: Ipv4Address, destination: Ipv4Address) -> Option<Self> {
+        if tcp_checksum(source, destination, data) != 0 { return None; }
+        Self::parse_checked(data)
+    }
+
+    pub(crate) fn parse_checked(data: &'a [u8]) -> Option<Self> {
         if data.len() < HEADER_LEN {
             return None;
         }
@@ -82,11 +89,9 @@ impl<'a> TcpSegment<'a> {
             flags: TcpFlags(data[13]),
             window: u16::from_be_bytes([data[14], data[15]]),
             checksum: u16::from_be_bytes([data[16], data[17]]),
+            urgent_pointer: u16::from_be_bytes([data[18], data[19]]),
             payload: &data[data_offset..],
         };
-        if tcp_checksum(source, destination, data) != 0 {
-            return None;
-        }
         Some(segment)
     }
 
@@ -104,7 +109,26 @@ impl<'a> TcpSegment<'a> {
         payload: &[u8],
         out: &mut [u8],
     ) -> Option<usize> {
-        let total = HEADER_LEN + payload.len();
+        let total = Self::encode(source_port, destination_port, sequence, acknowledgment, flags, window, None, payload, out)?;
+        Self::checksum_v4(source, destination, &mut out[..total]);
+        Some(total)
+    }
+
+    /// Set the IPv4 pseudo-header checksum after encoding the complete header.
+    pub(crate) fn checksum_v4(source: Ipv4Address, destination: Ipv4Address, out: &mut [u8]) {
+        let checksum = tcp_checksum(source, destination, out);
+        out[16..18].copy_from_slice(&checksum.to_be_bytes());
+    }
+
+    /// Include the interface's receive MSS only in SYN and SYN+ACK.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode(
+        source_port: u16, destination_port: u16, sequence: u32, acknowledgment: u32,
+        flags: TcpFlags, window: u16, mss: Option<u16>, payload: &[u8], out: &mut [u8],
+    ) -> Option<usize> {
+        let mss = mss.filter(|&size| size != 0 && flags.has(TcpFlags::SYN));
+        let header = HEADER_LEN + if mss.is_some() { 4 } else { 0 };
+        let total = header.checked_add(payload.len())?;
         if out.len() < total {
             return None;
         }
@@ -112,14 +136,18 @@ impl<'a> TcpSegment<'a> {
         out[2..4].copy_from_slice(&destination_port.to_be_bytes());
         out[4..8].copy_from_slice(&sequence.to_be_bytes());
         out[8..12].copy_from_slice(&acknowledgment.to_be_bytes());
-        out[12] = ((HEADER_LEN / 4) as u8) << 4; // data offset, no options
+        out[12] = ((header / 4) as u8) << 4;
         out[13] = flags.0;
         out[14..16].copy_from_slice(&window.to_be_bytes());
         out[16..18].copy_from_slice(&0u16.to_be_bytes()); // checksum
-        out[18..20].copy_from_slice(&0u16.to_be_bytes()); // urgent pointer
-        out[HEADER_LEN..total].copy_from_slice(payload);
-        let checksum = tcp_checksum(source, destination, &out[..total]);
-        out[16..18].copy_from_slice(&checksum.to_be_bytes());
+        // send(MSG_OOB) marks the final byte of this payload.
+        let urgent = if flags.has(TcpFlags::URG) { u16::try_from(payload.len()).ok()? } else { 0 };
+        out[18..20].copy_from_slice(&urgent.to_be_bytes());
+        if let Some(size) = mss {
+            out[20..22].copy_from_slice(&[2, 4]);
+            out[22..24].copy_from_slice(&size.to_be_bytes());
+        }
+        out[header..total].copy_from_slice(payload);
         Some(total)
     }
 }
@@ -164,6 +192,31 @@ mod tests {
         assert_eq!(flags.text(), "SYN");
         let flags = TcpFlags::default().set(TcpFlags::SYN).set(TcpFlags::ACK);
         assert_eq!(flags.text(), "SYN+ACK");
+    }
+
+    #[test]
+    fn mss_extends_only_syn_headers_and_is_covered_by_the_checksum() {
+        let local = Ipv4Address::new([10, 0, 0, 1]);
+        let peer = Ipv4Address::new([10, 0, 0, 2]);
+        for bits in [TcpFlags::SYN, TcpFlags::SYN | TcpFlags::ACK, TcpFlags::ACK, TcpFlags::RST] {
+            let flags = TcpFlags(bits);
+            let header = if flags.has(TcpFlags::SYN) { 24 } else { 20 };
+            let mut raw = [0xa5; 27];
+            let encode = |buf: &mut [u8]| TcpSegment::encode(
+                443, 8080, 1, 2, flags, 8000, Some(1460), b"odd", buf);
+            assert_eq!(encode(&mut raw[..header + 2]), None);
+            assert_eq!(raw, [0xa5; 27]);
+            let n = encode(&mut raw).unwrap();
+            assert_eq!(n, header + 3);
+            TcpSegment::checksum_v4(local, peer, &mut raw[..n]);
+            let segment = TcpSegment::parse(&raw[..n], local, peer).unwrap();
+            assert_eq!((segment.data_offset, segment.payload), (header, &b"odd"[..]));
+            if header == 24 {
+                assert_eq!(&raw[20..24], &[2, 4, 5, 180]);
+                raw[23] ^= 1;
+                assert!(TcpSegment::parse(&raw[..n], local, peer).is_none());
+            }
+        }
     }
 
     #[test]

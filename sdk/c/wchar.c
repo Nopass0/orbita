@@ -200,3 +200,21 @@ wchar_t *wmemset(wchar_t *dst, wchar_t value, size_t count) {
     for (size_t i = 0; i < count; ++i) dst[i] = value;
     return dst;
 }
+
+size_t wcsnlen(const wchar_t *s, size_t limit) {
+    size_t n = 0;
+    while (n < limit && s[n]) ++n;
+    return n;
+}
+
+wchar_t *wcpcpy(wchar_t *dst, const wchar_t *src) {
+    while ((*dst = *src++) != 0) ++dst;
+    return dst;
+}
+
+wchar_t *wcpncpy(wchar_t *dst, const wchar_t *src, size_t count) {
+    const size_t n = wcsnlen(src, count);
+    wmemcpy(dst, src, n);
+    wmemset(dst + n, 0, count - n);
+    return dst + n;
+}

@@ -11,8 +11,8 @@ ring 3 и компиляцию на самой Orbita.
 | [serde_json](https://github.com/serde-rs/json) 1.0.157, memchr 2.8.3 | Проверен на цели `x86_64-unknown-orbita` с upstream `std` | `std-demo` записывает JSON с UTF-8 в VFS, читает поток, проверяет перемещение и декодирует ответ. Отдельный JSON-профиль `no_std` на `x86_64-unknown-none` по-прежнему не подтверждён. |
 | [smallvec](https://crates.io/crates/smallvec/1.16.0) 1.16.0 | Upstream Rust `std`, только `write`, default features отключены | `std-demo`: `std::io::Write::write_all` сохраняет UTF-8 при переходе в кучу; отказ при переполнении не меняет данные; после усечения буфер снова встроенный. Профиль не меняет базовый образ и шкалу приоритетных крейтов. |
 | [bytes](https://docs.rs/crate/bytes/1.11.1) 1.11.1 | Upstream Rust `std`, стандартная фича `std`, MIT | `std-demo`: бинарный кадр c разным порядком байтов, совместное владение срезом после удаления исходного буфера, отказ на усечённом поле и адаптер `std::io::Read` до EOF. Сетевой runtime и потокобезопасность между гостевыми потоками не проверяются. |
-| [Rayon](https://github.com/rayon-rs/rayon/blob/main/rayon-core/src/registry.rs) | Штатный пул Rayon, не последовательная заглушка | Не портирован. Нужны пользовательские потоки и проверенные park/unpark, join, TLS и синхронизация. Приёмочный тест: результат матрицы совпадает с последовательным, работа действительно распределена между идентифицируемыми потоками. |
-| [wgpu](https://github.com/gfx-rs/wgpu/blob/trunk/wgpu/Cargo.toml) | Уровни по отдельности: типы → offscreen backend → оконная поверхность | Не портирован. Сам факт компиляции типов не означает поддержку GPU. Нужны backend и интерфейс окна/буферов. Приёмка: создать устройство, отрисовать вне окна и проверить пиксели readback, затем отдельно проверить present. |
+| [Rayon](https://github.com/rayon-rs/rayon/blob/main/rayon-core/src/registry.rs) | Штатный пул Rayon, не последовательная заглушка | Rayon 1.12.0 собран в `std-libraries`. На Windows и на [main d4cb10b, ring 3](https://github.com/Nopass0/orbita/actions/runs/51666252501/artifacts/17802716503) проверены два разных worker ID, broadcast, par_iter, сумма 358438400 и порядок. Раздельное измерение распределения полезного вычисления не подтверждено. Приёмочный тест: результат матрицы совпадает с последовательным, работа действительно распределена между идентифицируемыми потоками. |
+| [wgpu](https://github.com/gfx-rs/wgpu/blob/trunk/wgpu/Cargo.toml) | Уровни по отдельности: типы → offscreen backend → оконная поверхность | На Windows с wgpu 30.0.1 проверена композиция слоёв через Vulkan и чтение результата на RTX 3070. В госте wgpu пока не работает. Нужны backend и интерфейс окна/буферов. Приёмка: создать устройство, отрисовать вне окна и проверить пиксели readback, затем отдельно проверить present. |
 
 ## Проверка первого профиля
 
@@ -36,8 +36,7 @@ cargo run --release --locked -p orbita-build -- pack-all
 `fn main()`; [гостевой тест](rust-std.md#воспроизведение) отделён от
 `no_std`-примеров. `x86_64-unknown-none` предоставляет `core` и `alloc`,
 а внутренний `orbita-std` остаётся фасадом ядра, не заменой libstd.
-Потоки/TLS/ожидание, сеть, нативная сборка rustc/Cargo в госте и
-полный набор std API ещё не доказаны.
+На точном main d4cb10b гостевой smoke подтвердил отдельные контракты потоков, TLS (thread-local storage), ожидания и сети. Нативная сборка rustc/Cargo в госте, криптографический TLS и полный набор std API ещё не доказаны.
 Shell-скрипты по-прежнему исполняет shell; импорт `std` относится к
 Rust-программам, а не к командам `sh`.
 
@@ -67,3 +66,25 @@ MIT или Apache-2.0, версии и суммы зафиксированы). �
 и [COPYRIGHT](../tests/ports/rust-std/licenses/unicode-COPYRIGHT).
 
 Для `smallvec` выбран вариант MIT: [текст лицензии](../tests/ports/rust-std/licenses/smallvec-LICENSE-MIT).
+
+## Нагрузка std-libraries
+
+`cargo test --locked --manifest-path tests/ports/rust-std/Cargo.toml --bin std-libraries`
+запускает тот же расчёт на хосте. Для Orbita сборка входит в `--std-smoke`.
+Файл `/home/stdlib-report.json` используется только на гостевом тестовом диске.
+
+| Версия | Что проверяется |
+|---|---|
+| Clap 4.6.10 | Разбор аргумента и отказ на обеих границах диапазона |
+| Chrono 0.4.46 | Часы UTC, переход с 29 февраля на 1 марта при смещении UTC+5 |
+| Rayon 1.12.0, Itertools 0.15.0 | Два работника, сумма квадратов и порядок результатов |
+| Tokio 1.54.1 | Многопоточный runtime, таймер, канал, задача и асинхронные операции с файлом |
+| Serde 1.0.229 и serde_json 1.0.157 | Запись и обратное чтение отчёта с меткой времени |
+
+Нативная проверка на Windows, кросс-сборка и гостевой запуск прошли.
+На `main@d4cb10b` [CI 11/11](https://github.com/Nopass0/orbita/actions/runs/51666252501),
+в подлинном [smoke-log](https://github.com/Nopass0/orbita/actions/runs/51666252501/artifacts/17802716503)
+появились все три маркера `libraries:` и `autorun3 std-libraries exit=0 ring3`.
+Охват не включает
+Tokio net, Reqwest, системную базу часовых поясов и исполнение потоков
+на разных ядрах гостя.

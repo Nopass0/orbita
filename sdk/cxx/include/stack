@@ -1,0 +1,93 @@
+#ifndef ORBITA_CXX_STACK
+#define ORBITA_CXX_STACK
+
+#include <deque>
+#include <type_traits>
+#include <utility>
+
+namespace std {
+
+namespace stack_detail {
+
+/* Detect whether Container exposes a matching emplace_back so stacks over
+ * older containers still work through push_back(Type(args...)). */
+template <class Container, class... Arguments>
+struct has_emplace_back {
+    template <class Candidate>
+    static auto test(int) -> decltype(
+        static_cast<void>(declval<Candidate &>().emplace_back(declval<Arguments>()...)),
+        true_type());
+    template <class Candidate>
+    static false_type test(...);
+    static constexpr bool value = decltype(test<Container>(0))::value;
+};
+
+} // namespace stack_detail
+
+template <class Type, class Container = deque<Type>>
+class stack {
+public:
+    typedef Container container_type;
+    typedef Type value_type;
+    typedef typename Container::size_type size_type;
+    typedef Type &reference;
+    typedef const Type &const_reference;
+
+    stack() : container_() {}
+    stack(const stack &other) : container_(other.container_) {}
+    stack(stack &&other) noexcept : container_(move(other.container_)) {}
+
+    bool empty() const { return container_.empty(); }
+    size_type size() const { return container_.size(); }
+
+    reference top() { return container_.back(); }
+    const_reference top() const { return container_.back(); }
+
+    void push(const Type &value) { container_.push_back(value); }
+    void push(Type &&value) { container_.push_back(move(value)); }
+
+    template <class... Arguments>
+    reference emplace(Arguments &&...arguments) {
+        return emplace_back(forward<Arguments>(arguments)...);
+    }
+
+    void pop() { container_.pop_back(); }
+
+    void swap(stack &other) noexcept {
+        using std::swap;
+        swap(container_, other.container_);
+    }
+
+    bool operator==(const stack &other) const { return container_ == other.container_; }
+    bool operator!=(const stack &other) const { return !(*this == other); }
+
+protected:
+    Container container_;
+
+private:
+    template <class... Arguments>
+    reference emplace_back(Arguments &&...arguments) {
+        return emplace_dispatch(
+            integral_constant<stack_detail::has_emplace_back<Container, Arguments...>::value>(),
+            forward<Arguments>(arguments)...);
+    }
+    template <class... Arguments>
+    reference emplace_dispatch(true_type, Arguments &&...arguments) {
+        container_.emplace_back(forward<Arguments>(arguments)...);
+        return container_.back();
+    }
+    template <class... Arguments>
+    reference emplace_dispatch(false_type, Arguments &&...arguments) {
+        container_.push_back(Type(forward<Arguments>(arguments)...));
+        return container_.back();
+    }
+};
+
+template <class Type, class Container>
+void swap(stack<Type, Container> &left, stack<Type, Container> &right) noexcept {
+    left.swap(right);
+}
+
+} // namespace std
+
+#endif

@@ -1,0 +1,183 @@
+"""Common headless desktop test fixture. Only operates on fresh temporary disks."""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+import time
+
+from orbita_disk import create
+
+gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
+
+
+def changed(a, b, area):
+    x0, y0, x1, y1 = area
+    count = total = 0
+    for y in range(y0, y1, 2):
+        for x in range(x0, x1, 2):
+            i = (y * 1920 + x) * 3
+            count += sum(abs(a[2][i + j] - b[2][i + j]) for j in range(3)) >= 52
+            total += 1
+    return count / total
+
+
+def move_pointer(qmp, x, y):
+    qmp.call("input-send-event", events=[
+        dict(type="abs", data=dict(axis=axis, value=round(v * 32767 / limit)))
+        for axis, v, limit in (("x", x, 1920), ("y", y, 1080))
+    ])
+    time.sleep(0.15)
+
+
+def touch(qmp, x, y, *, twice=False):
+    move_pointer(qmp, x, y)
+    for down in [True, False] * (2 if twice else 1):
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+        if not twice:
+            time.sleep(0.18)
+
+
+def enable_developer(qmp, serial):
+    """From a fresh GOP phone, opt in using the real developer settings."""
+    qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in ("ctrl", "alt", "t")],
+             **{"hold-time": 70})
+    gui["wait_for_gui_cycles"](serial, 2)
+    # The GOP phone is a centered 600x1024 viewport at (660,28).
+    touch(qmp, 660 + 520, 28 + 195)
+    gui["wait_for_gui_cycles"](serial, 2)
+
+
+def actions(qmp, out, root, verifier, prefix):
+    serial = root / "serial.log"
+    def key(*codes):
+        qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes], **{"hold-time": 55})
+        time.sleep(0.16)
+
+    def command(value):
+        for c in value:
+            key(*{" ": ("spc",), ".": ("dot",), "/": ("slash",), ":": ("shift", "semicolon"), ">": ("shift", "dot")}.get(c, (c,)))
+        time.sleep(0.3)
+        key("ret")
+
+    def capture(name):
+        gui["wait_for_gui_cycles"](serial, 2)
+        path = out / f"{prefix}-{name}.ppm"
+        qmp.call("screendump", filename=str(path))
+        shot = gui["read_ppm"](path)
+        if shot[:2] != (1920, 1080):
+            raise RuntimeError("requires 1920x1080 GOP")
+        print(f"captured {name}", flush=True)
+        return shot
+
+    def persisted(file, expected=None):
+        # Mount a fresh read-only handle after each sync. The directory entry
+        # and data may reach the virtual disk on different desktop frames.
+        path = "/home/user/" + file
+        until = time.monotonic() + 35
+        while time.monotonic() < until:
+            gui["disk_sync_count"](serial)
+            result = subprocess.run([verifier, "read", root / "disk.img", path],
+                                    check=False, capture_output=True, timeout=5)
+            if result.returncode == 0 and (expected is None or expected == result.stdout):
+                print(f"verified {file} ({len(result.stdout)} bytes)", flush=True)
+                return result.stdout
+            time.sleep(0.25)
+        raise TimeoutError(f"{file} not persisted correctly: {result.returncode}, {result.stderr[:300]!r}")
+
+    return key, command, capture, persisted
+
+
+def arguments(description):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--efi", type=Path, default=Path("target/x86_64-orbita-uefi/release/orbita-kernel.efi"))
+    parser.add_argument("--pkg", type=Path, default=Path("target/orbita-pkg.img"))
+    parser.add_argument("--verifier", type=Path, default=Path("target/release/examples/gui_workflow_disk"))
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--qemu", default=os.getenv("QEMU_BIN", "qemu-system-x86_64"))
+    parser.add_argument("--code", type=Path, default=os.getenv("ORBITA_VM_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
+    parser.add_argument("--vars", type=Path, default=os.getenv("ORBITA_VM_OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
+    return parser
+
+
+def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
+        displays=0, reboot=None, portrait=False, offline_reboot=False):
+    out = args.out.resolve()
+    out.mkdir(parents=True)
+    executable = shutil.which(args.qemu)
+    if executable is None:
+        raise FileNotFoundError("provide a QEMU binary")
+    if (seed or not portrait) and not args.verifier.is_file():
+        raise FileNotFoundError("build gui_workflow_disk")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        boot = root / "esp/EFI/BOOT"
+        boot.mkdir(parents=True)
+        shutil.copyfile(args.efi, boot / "BOOTX64.EFI")
+        shutil.copyfile(args.pkg, root / "packages.img")
+        shutil.copyfile(args.code, root / "code.fd")
+        shutil.copyfile(args.vars, root / "vars.fd")
+        if seed:
+            subprocess.run([args.verifier.resolve(), seed, root / "disk.img"], check=True, timeout=15)
+        else:
+            create(root / "disk.img", 32)
+        command = [str(Path(executable).resolve())]
+        if data := os.getenv("QEMU_DATA"):
+            command += ["-L", str(Path(data).resolve())]
+        if portrait:
+            if graphics or displays:
+                raise ValueError("phone uses one dedicated scanout")
+            command += ["-machine", "q35", "-vga", "none", "-device",
+                        "virtio-vga,id=video,max_outputs=1,xres=480,yres=1040", "-display", "none"]
+        elif displays:
+            if not 1 <= displays <= 4 or graphics:
+                raise ValueError("invalid display configuration")
+            command += ["-machine", "q35", "-vga", "none", "-device",
+                        f"virtio-vga,id=video,max_outputs={displays},xres=1280,yres=800", "-display", "dbus"]
+            for head in range(displays):
+                command += ["-device", f"virtio-tablet-pci,display=video,head={head},serial=orbita-panel-{head}"]
+        elif graphics:
+            command += ["-object", "memory-backend-memfd,id=ram,size=768M,share=on",
+                        "-machine", "q35,memory-backend=ram", "-vga", "none",
+                        "-device", graphics, "-display", "sdl,gl=on"]
+        else:
+            command += ["-machine", "q35", "-vga", "std", "-display", "none"]
+        command += [
+            "-accel", "tcg", "-cpu", "qemu64", "-smp", str(cpus), "-m", "768",
+            "-drive", "file=disk.img,format=raw,if=none,id=orbitadisk",
+            "-device", "ich9-ahci,id=orbita_ahci", "-device", "ide-hd,drive=orbitadisk,bus=orbita_ahci.0",
+            "-drive", "file=packages.img,format=raw,if=none,id=pkg",
+            "-device", "ide-hd,drive=pkg,bus=orbita_ahci.1",
+            "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
+            "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "format=raw,file=fat:rw:esp",
+            "-fw_cfg", "opt/ovmf/XResolution,string=1920", "-fw_cfg", "opt/ovmf/YResolution,string=1080",
+            *([] if displays else ["-device", "virtio-tablet-pci"]), "-device", "virtio-rng-pci",
+        ]
+        tail = [
+            *devices, "-no-reboot",
+            "-monitor", "none", "-qmp", "stdio", "-serial", "file:serial.log",
+        ]
+        for index, scenario in enumerate([exercise, reboot] if reboot else [exercise]):
+            if index:
+                shutil.copyfile(args.vars, root / "vars.fd")
+                (root / "serial.log").write_bytes(b"")
+            log = out / ("reboot.log" if index else "serial.log")
+            net = (["-netdev", "user,id=net", "-device", "e1000,netdev=net"]
+                   if network and not (index and offline_reboot) else ["-nic", "none"])
+            with subprocess.Popen([*command, *net, *tail], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
+                try:
+                    qmp = gui["Qmp"](vm.stdout, vm.stdin)
+                    try:
+                        scenario(qmp, out, root, args.verifier.resolve())
+                    except Exception:
+                        if vm.poll() is None and not graphics:
+                            qmp.call("screendump", filename=str(out / "failure.ppm"))
+                        raise
+                finally:
+                    if vm.poll() is None:
+                        vm.kill()
+                    vm.wait(timeout=10)
+                    if (root / "serial.log").exists():
+                        shutil.copyfile(root / "serial.log", log)

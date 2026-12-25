@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Блокнот</string>
+    <string name="heading">Быстрая заметка</string>
+    <string name="hint">Добавить текст</string>
+    <string name="preview">Предпросмотр</string>
+    <string name="recall">Вернуть сохранённую</string>
+    <string name="empty">Пустая заметка</string>
+    <string name="count">Символов · %1$d</string>
+    <string name="save">Сохранить</string>
+    <string name="back">Продолжить правку</string>
+</resources>

@@ -1,0 +1,57 @@
+body {
+  margin: 0;
+  background: #eef3f1;
+  color: #163944;
+}
+main {
+  max-width: 648px;
+  margin: 0 auto;
+  padding: 26px 22px 40px;
+}
+header { font-size: 21px; margin-bottom: 24px; }
+article {
+  border-radius: 23px;
+  background-color: white;
+  box-shadow: 0 6px 18px #143b4514;
+}
+.hero {
+  height: 184px;
+  border-radius: 23px;
+  background: #fadfb9 url("../art/ridge.svg") center / cover no-repeat;
+}
+.cove .hero { background-image: url("../art/cove.svg"); }
+section { padding: 20px 24px 24px; }
+small { font-size: 13px; color: #795143; font-weight: bold; }
+h1 { font-size: 32px; margin: 9px 0 13px; }
+p { font-size: 16px; line-height: 1.45; color: #4b6269; margin: 0 0 18px; }
+footer { display: flex; gap: 18px; margin-bottom: 22px; }
+footer div { flex: 1; }
+footer span { display: block; color: #586f76; font-size: 13px; margin-bottom: 5px; }
+footer b { font-size: 19px; }
+button {
+  width: 100%;
+  height: 46px;
+  border-radius: 24px;
+  font-size: 16px;
+  color: white;
+  background-color: #14665d;
+  border: 0;
+  transition: background-color 180ms ease;
+}
+button:active { background-color: #0e4542; }
+.cove button { background-color: #24539a; }
+@media (max-width: 510px) {
+  main { padding: 25px 15px; }
+  .hero { height: 207px; }
+  section { padding: 23px 20px 20px; }
+  h1 { font-size: 29px; }
+}
+@media (min-width: 511px) and (max-height: 600px) {
+  main { padding: 16px 22px; }
+  header { margin-bottom: 14px; }
+  .hero { height: 136px; }
+  section { padding: 14px 24px 16px; }
+  h1 { margin: 5px 0 9px; }
+  p { margin-bottom: 14px; }
+  footer { margin-bottom: 16px; }
+}

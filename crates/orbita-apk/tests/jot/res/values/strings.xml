@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">Jot</string>
+    <string name="heading">Quick note</string>
+    <string name="hint">Add a note</string>
+    <string name="preview">Preview</string>
+    <string name="recall">Restore last save</string>
+    <string name="empty">Empty note</string>
+    <string name="count">Characters · %1$d</string>
+    <string name="save">Save note</string>
+    <string name="back">Keep editing</string>
+</resources>

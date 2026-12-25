@@ -24,12 +24,21 @@
 
 extern crate alloc;
 
+mod outputs;
+pub use outputs::Scanout;
+pub mod venus;
+
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::pci::PciDevice;
 use crate::virtio::{VirtioError, VirtioPci, Virtqueue};
+mod queue;
+#[cfg(feature = "virgl-readback-smoke")]
+mod readback;
+#[cfg(feature = "virgl-readback-smoke")]
+pub use readback::{FixturePixels, FixtureScene};
 
 /// Фича: устройство поддерживает 3D (virgl).
 pub const VIRTIO_GPU_F_VIRGL: u64 = 1 << 0;
@@ -99,6 +108,8 @@ pub enum GpuError {
     Transport(VirtioError),
     /// Устройство ответило кодом ошибки (`0x12xx`).
     Device(u32),
+    /// A command stream exceeds the 32-bit virtio descriptor length.
+    SubmissionTooLarge,
 }
 
 impl From<VirtioError> for GpuError {
@@ -150,6 +161,10 @@ pub struct QueueStats {
     pub pressure_drains: u64,
     /// Nonempty drains before a synchronous control command.
     pub sync_drains: u64,
+    /// Completed command batches reclaimed without kicking or waiting.
+    pub ready_batches: u64,
+    /// Request and response buffers obtained from completed batches.
+    pub reused_buffers: u64,
 }
 
 /// Драйвер virtio-gpu.
@@ -163,11 +178,14 @@ pub struct VirtioGpu {
     pub scanouts: u32,
     /// Feature bits offered by the device, including flags not negotiated.
     pub offered_features: u64,
+    accepted: u64,
+    timeout: Option<(fn() -> u64, u64)>,
+    compositor: Option<venus::Resident>,
     /// Number of capability sets advertised in the device configuration.
     pub num_capsets: u32,
     next_res: u32,
     fence: u64,
-    pending: Vec<(Vec<u8>, Vec<u8>)>,
+    pending: queue::Buffers,
     queue_stats: QueueStats,
     /// Последняя ошибка устройства (для диагностики).
     pub last_error: Option<u32>,
@@ -179,7 +197,11 @@ impl VirtioGpu {
     /// Инициализирует устройство: фичи (virgl, EDID), управляющая очередь.
     pub fn init(dev: &PciDevice) -> Result<VirtioGpu, GpuError> {
         let mut pci = VirtioPci::probe(dev)?;
-        let (offered_features, feats) = pci.negotiate_with_offer(VIRTIO_GPU_F_VIRGL | VIRTIO_GPU_F_EDID)?;
+        let mut wanted = VIRTIO_GPU_F_VIRGL | VIRTIO_GPU_F_EDID;
+        if pci.shared.is_some() {
+            wanted |= VIRTIO_GPU_F_CONTEXT_INIT | VIRTIO_GPU_F_RESOURCE_BLOB;
+        }
+        let (offered_features, feats) = pci.negotiate_with_offer(wanted)?;
         let ctrl = pci.setup_queue(0, 256)?;
         // Очередь курсора (1) тоже включаем, но курсор рисует сама оболочка.
         let cursor = pci.setup_queue(1, 16).ok();
@@ -193,13 +215,51 @@ impl VirtioGpu {
             virgl: feats & VIRTIO_GPU_F_VIRGL != 0,
             scanouts,
             offered_features,
+            accepted: feats,
+            timeout: None,
+            compositor: None,
             num_capsets,
             next_res: 1,
             fence: 1,
-            pending: Vec::new(),
+            pending: queue::Buffers::default(),
             queue_stats: QueueStats::default(),
             last_error: None,
         })
+    }
+
+    /// Stop drawing after a control timeout. A fresh device needs fresh rings.
+    pub fn timed_out(&self) -> bool {
+        self.ctrl.timed_out()
+    }
+
+    /// Retire the device and acknowledge that all external backing can be
+    /// released. If reset fails, keep the queues and transfers allocated.
+    /// The caller must then keep its own backing allocations alive too.
+    pub fn shutdown(mut self) -> bool {
+        if !self.timed_out() {
+            let _ = self.release_display();
+        }
+        if self.pci.reset().is_ok() {
+            true
+        } else {
+            core::mem::forget(self);
+            false
+        }
+    }
+
+    /// Bound synchronous and batched control waits in units of a
+    /// monotonic clock. A broken renderer must not block desktop startup.
+    pub fn set_control_timeout(&mut self, ticks: fn() -> u64, limit: u64) {
+        self.timeout = (limit != 0).then_some((ticks, limit));
+    }
+
+    fn wait_control(&mut self) -> Result<(), super::virtio::VirtioError> {
+        if let Some((clock, limit)) = self.timeout {
+            let start = clock();
+            self.ctrl.wait_while(|| clock().wrapping_sub(start) < limit)
+        } else {
+            self.ctrl.wait_all()
+        }
     }
 
     /// Синхронная команда с ответом заданного размера.
@@ -212,11 +272,9 @@ impl VirtioGpu {
         self.ctrl.push(&[(req.as_ptr() as u64, req.len() as u32)],
             &[(resp.as_mut_ptr() as u64, resp.len() as u32)])?;
         self.ctrl.kick();
-        if let Err(error) = self.ctrl.wait_all() {
-            // Without a successful device reset there is no proof that DMA
-            // has stopped. Preserve these buffers instead of freeing them.
-            core::mem::forget(req);
-            core::mem::forget(resp);
+        if let Err(error) = self.wait_control() {
+            // Keep all descriptors alive until an acknowledged device reset.
+            self.pending.keep_in_flight(req, resp);
             return Err(error.into());
         }
         Ok(resp)
@@ -232,9 +290,7 @@ impl VirtioGpu {
             self.queue_stats.pressure_drains = self.queue_stats.pressure_drains.saturating_add(1);
             self.drain()?;
         }
-        let mut resp = vec![0u8; 24];
-        self.ctrl.push(&[(req.as_ptr() as u64, req.len() as u32)], &[(resp.as_mut_ptr() as u64, 24)])?;
-        self.pending.push((req, resp));
+        self.pending.push(&mut self.ctrl, req)?;
         self.queue_stats.queued = self.queue_stats.queued.saturating_add(1);
         Ok(())
     }
@@ -247,7 +303,20 @@ impl VirtioGpu {
 
     /// Returns and resets the queue counters without touching the device.
     pub fn take_queue_stats(&mut self) -> QueueStats {
+        self.queue_stats.reused_buffers = core::mem::take(&mut self.pending.reused);
         core::mem::take(&mut self.queue_stats)
+    }
+
+    /// Poll an already kicked control queue without waiting. True means
+    /// all outstanding responses were checked. False leaves every DMA buffer
+    /// owned by the queue and does not change the renderer's frame limit.
+    pub fn poll_complete(&mut self) -> Result<bool, GpuError> {
+        if self.pending.is_empty() { return Ok(true); }
+        let ready = self.pending.poll(&mut self.ctrl, &mut self.last_error)?;
+        if ready {
+            self.queue_stats.ready_batches = self.queue_stats.ready_batches.saturating_add(1);
+        }
+        Ok(ready)
     }
 
     /// Waits for current queued commands when the renderer requires it.
@@ -264,38 +333,13 @@ impl VirtioGpu {
     /// after completion. Returns a transport or device failure.
     fn drain(&mut self) -> Result<(), GpuError> {
         self.ctrl.kick();
-        self.ctrl.wait_all()?;
-        for (_, resp) in self.pending.drain(..) {
-            let t = Self::resp_type(&resp);
-            if t >= 0x1200 {
-                self.last_error = Some(t);
-            }
-        }
-        match self.last_error.take() {
-            Some(e) => Err(GpuError::Device(e)),
-            None => Ok(()),
-        }
+        self.wait_control()?;
+        self.pending.retire(&mut self.last_error)
     }
 
     /// Разрешения включённых дисплеев.
     pub fn display_info(&mut self) -> Result<Vec<(u32, u32)>, GpuError> {
-        let mut req = Vec::new();
-        hdr(&mut req, CMD_GET_DISPLAY_INFO, 0, 0, 0);
-        let resp = self.call(req, 24 + 16 * 24)?;
-        if Self::resp_type(&resp) != RESP_OK_DISPLAY_INFO {
-            return Err(GpuError::Device(Self::resp_type(&resp)));
-        }
-        let mut out = Vec::new();
-        for i in 0..16 {
-            let o = 24 + i * 24;
-            let w = u32::from_le_bytes(resp[o + 8..o + 12].try_into().unwrap());
-            let h = u32::from_le_bytes(resp[o + 12..o + 16].try_into().unwrap());
-            let enabled = u32::from_le_bytes(resp[o + 16..o + 20].try_into().unwrap());
-            if enabled != 0 && w > 0 && h > 0 {
-                out.push((w, h));
-            }
-        }
-        Ok(out)
+        Ok(self.scanout_info()?.into_iter().map(|s| (s.width, s.height)).collect())
     }
 
     /// Сведения о наборе возможностей (capset) `index`: (id, версия, размер).
@@ -313,10 +357,14 @@ impl VirtioGpu {
 
     /// Создаёт 3D-контекст virgl с номером `ctx`.
     pub fn ctx_create(&mut self, ctx: u32, name: &str) -> Result<(), GpuError> {
+        self.context(ctx, name, 0)
+    }
+
+    fn context(&mut self, ctx: u32, name: &str, protocol:u32) -> Result<(), GpuError> {
         let mut req = Vec::new();
         hdr(&mut req, CMD_CTX_CREATE, 0, 0, ctx);
         let n = name.len().min(63);
-        put(&mut req, &[n as u32, 0]);
+        put(&mut req, &[n as u32, protocol]);
         let mut debug = [0u8; 64];
         debug[..n].copy_from_slice(&name.as_bytes()[..n]);
         req.extend_from_slice(&debug);
@@ -384,7 +432,7 @@ impl VirtioGpu {
     /// Принимает: контекст, ресурс, прямоугольник `x, y, w, h` (для буфера —
     /// `x` = смещение, `w` = длина в байтах), смещение в backing, шаг строки.
     pub fn transfer_to_host_3d(&mut self, ctx: u32, res: u32, x: u32, y: u32, w: u32, h: u32, offset: u64, stride: u32) -> Result<(), GpuError> {
-        let mut req = Vec::new();
+        let mut req = self.pending.take(72);
         hdr(&mut req, CMD_TRANSFER_TO_HOST_3D, 0, 0, ctx);
         put(&mut req, &[x, y, 0, w, h, 1]);
         req.extend_from_slice(&offset.to_le_bytes());
@@ -394,7 +442,7 @@ impl VirtioGpu {
 
     /// 2D-передача (режим без virgl).
     pub fn transfer_to_host_2d(&mut self, res: u32, x: u32, y: u32, w: u32, h: u32, offset: u64) -> Result<(), GpuError> {
-        let mut req = Vec::new();
+        let mut req = self.pending.take(56);
         hdr(&mut req, CMD_TRANSFER_TO_HOST_2D, 0, 0, 0);
         put(&mut req, &[x, y, w, h]);
         req.extend_from_slice(&offset.to_le_bytes());
@@ -404,22 +452,21 @@ impl VirtioGpu {
 
     /// Отправляет поток команд virgl (`dwords`) в контекст `ctx`.
     pub fn submit_3d(&mut self, ctx: u32, dwords: &[u32]) -> Result<(), GpuError> {
-        let mut req = Vec::with_capacity(32 + dwords.len() * 4);
-        let f = self.fence;
+        let req = self.pending.submit_3d(ctx, self.fence, dwords)?;
         self.fence += 1;
-        hdr(&mut req, CMD_SUBMIT_3D, FLAG_FENCE, f, ctx);
-        put(&mut req, &[(dwords.len() * 4) as u32, 0]);
-        for d in dwords {
-            req.extend_from_slice(&d.to_le_bytes());
-        }
         self.queue(req)
     }
 
     /// Показывает обновлённую область ресурса на экране.
     pub fn flush(&mut self, res: u32, w: u32, h: u32) -> Result<(), GpuError> {
-        let mut req = Vec::new();
+        self.flush_rect(res, 0, 0, w, h)
+    }
+
+    /// Present just the damaged portion of a resource after a transfer.
+    pub fn flush_rect(&mut self, res: u32, x: u32, y: u32, w: u32, h: u32) -> Result<(), GpuError> {
+        let mut req = self.pending.take(48);
         hdr(&mut req, CMD_RESOURCE_FLUSH, 0, 0, 0);
-        put(&mut req, &[0, 0, w, h, res, 0]);
+        put(&mut req, &[x, y, w, h, res, 0]);
         self.queue(req)
     }
 

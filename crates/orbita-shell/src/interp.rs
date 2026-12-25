@@ -108,7 +108,7 @@ pub fn run_script<O: ShellOutput>(
         output.write_line("script: nesting too deep");
         return 1;
     }
-    let lines: Vec<String> = text.lines().map(str::trim).map(String::from).collect();
+    let lines: Vec<String> = text.lines().flat_map(script_lines).collect();
     let mut stack: Vec<Frame> = Vec::new();
     let mut index = 0usize;
 
@@ -433,6 +433,54 @@ fn run_line_at<O: ShellOutput>(
 }
 
 /// Splits `keyword rest` when the line starts with a control keyword.
+fn script_lines(line: &str) -> Vec<String> {
+    let line = line.trim().trim_start_matches('\u{feff}');
+    // Keep case patterns, functions and ordinary pipelines with their own parser.
+    if !matches!(split_keyword(line).0, Some("if" | "elif" | "while" | "until" | "for" | "do" | "then" | "else"))
+        || !line.contains(';') {
+        return alloc::vec![line.into()];
+    }
+    let mut parts = Vec::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut start = 0;
+    let mut depth = 0usize;
+    for (i, c) in line.char_indices() {
+        if escaped { escaped = false; continue; }
+        if c == '\\' && quote != Some('\'') { escaped = true; continue; }
+        if let Some(q) = quote {
+            if c == q { quote = None; }
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => {
+                parts.push(&line[start..i]);
+                start = i + 1;
+            }
+            '#' if i == 0 || line[..i].ends_with(char::is_whitespace) => break,
+            _ => {}
+        }
+    }
+    parts.push(&line[start..]);
+    let mut result = Vec::new();
+    for part in parts {
+        let part = part.trim();
+        match split_keyword(part) {
+            (Some("do" | "then"), rest) => if !rest.is_empty() { result.push(rest.into()); },
+            (Some("else"), rest) => {
+                result.push("else".into());
+                if !rest.is_empty() { result.push(rest.into()); }
+            }
+            _ if !part.is_empty() => result.push(part.into()),
+            _ => {}
+        }
+    }
+    result
+}
+
 fn split_keyword(line: &str) -> (Option<&str>, &str) {
     let (first, rest) = match line.split_once(char::is_whitespace) {
         Some((first, rest)) => (first, rest.trim()),
@@ -615,6 +663,13 @@ mod tests {
         let status = run_script(&runtime, &mut env, &mut fs, &mut out, &mut host, script, 0);
         let text = out.text.clone();
         (out, text, status)
+    }
+
+    #[test]
+    fn desktop_inline_loop_preserves_quotes_and_trailing_commands() {
+        let (out, _, status) = fixture("for i in 1 2 3; do echo \"step $i; ok\"; done\necho end");
+        assert_eq!(status, 0);
+        assert_eq!(out.text.lines().collect::<Vec<_>>(), ["step 1; ok", "step 2; ok", "step 3; ok", "end"]);
     }
 
     #[test]
