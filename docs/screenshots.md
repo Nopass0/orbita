@@ -1,5 +1,22 @@
 # Галерея Orbita OS
 
+<a id="dec26-telegram-qt"></a>
+
+### Telegram Desktop 7.5.4 со своей строкой заголовка
+
+| Наведение на значок дока | Настройки клиента |
+| --- | --- |
+| [![Telegram со своей строкой и реальной миниатюрой](media/orbita-dec26-69-telegram-qt-dock.webp)](media/orbita-dec26-69-telegram-qt-dock.webp) | [![Настройки, открытые в Telegram по нажатию](media/orbita-dec26-69-telegram-qt-settings.webp)](media/orbita-dec26-69-telegram-qt-settings.webp) |
+
+26 декабря 2026 года. Telegram Desktop для Linux с сайта разработчика в
+[изолированной доставке](elf-runtime.md#telegram-desktop-для-linux).
+Orbita 69frame, QEMU TCG, 1 vCPU, 3 ГиБ памяти, GOP 1920 × 1080.
+Снимки полного экрана сохранены без изменения пикселей в WebP. Qt рисует
+три кнопки. Системный док показывает логотип из пакета и уменьшенный кадр
+окна. В чистом профиле нажатия `Start Messaging` и `Settings` открыли
+сначала способ входа, затем экран настроек. Сеть отключена, вход в аккаунт
+и отправка сообщений не проверялись.
+
 <a id="dec26-apk-restart"></a>
 
 ### Личные файлы APK после перезагрузки
