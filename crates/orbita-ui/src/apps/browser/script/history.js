@@ -18,6 +18,14 @@ Object.assign(win,{
 });
 const routes=[];
 let receiveRoute;
+let activeFragment="";
+function fragmentTarget() {
+    if(!activeFragment) return null;
+    const match=doc.getElementById(activeFragment);
+    if(match || !activeFragment.includes("%")) return match;
+    try { return doc.getElementById(decodeURIComponent(activeFragment)); }
+    catch { return null; }
+}
 class PopStateEvent extends Event {
     constructor(type,init={}) {
         super(type,init);
@@ -34,6 +42,7 @@ class HashChangeEvent extends Event {
 function address(href) {
     let current=URL.parse(href), state=null, length=1, index=0;
     const origin=current?.origin;
+    activeFragment=current?.hash.slice(1)||"";
     const here=()=>current?.href ?? "about:blank";
     const limit=()=>{throw new DOMException("History limit","QuotaExceededError");};
     const append=row=>{
@@ -79,6 +88,8 @@ function address(href) {
             if(dest===here()) return;
             const oldURL=here();
             edit(replace?4:2,null,url);
+            // pushState/replaceState alone do not change :target.
+            activeFragment=url.hash.slice(1);
             enqueueMicrotask(()=>win.dispatchEvent(new HashChangeEvent("hashchange",{oldURL,newURL:dest})));
         } else nextLocation=dest;
     }
@@ -110,6 +121,7 @@ function address(href) {
         if(next.origin!==origin) return;
         const changed=current.hash!==next.hash;
         current=next;
+        if(changed) activeFragment=next.hash.slice(1);
         state=json?JSON.parse(json):null;
         length=count;
         index=position;

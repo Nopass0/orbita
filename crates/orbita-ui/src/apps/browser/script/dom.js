@@ -253,6 +253,7 @@ const documentIds=new Map();
 const MAX_IDS=64;
 const MAX_ID_LENGTH=128;
 const selectorCache=new Map();
+const selectorKeys=new WeakMap();
 const noMatch=()=>false;
 function compound(token) {
     const parts=token.match(/(?:\[[^\]]+\]|:[\w-]+(?:\([^()]*\))?|[.#]?[\w\u0080-\uffff-]+|\*)/g);
@@ -307,6 +308,7 @@ function compound(token) {
             });
         } else {
             const condition={
+                target:el=>el===fragmentTarget(),
                 checked:el=>el.checked || el.selected, disabled:el=>el.disabled,
                 enabled:el=>!el.disabled, root:el=>el===doc.documentElement, focus:el=>el===focusedNode || el===doc.activeElement,
                 "first-child":el=>!el.previousElementSibling, "last-child":el=>!el.nextElementSibling,
@@ -327,7 +329,7 @@ function selectorPlan(source) {
     if(!source.length || source.length>2048) return noMatch;
     // Recognise the common single-compound path without splitting a selector
     // at spaces or punctuation inside quoted attribute values.
-    let result;
+    let result, terminal=source;
     if(!/[\s,>+~]/.test(source)) result=compound(source);
     else {
         const tokens=source.match(/(?:\[[^\]]+\]|\([^()]*\)|[^\s[\](),>+~])+|[>,+~]|\s+/g);
@@ -344,12 +346,14 @@ function selectorPlan(source) {
                 relation=token;
             }else{
                 if(chain.length>=24) return noMatch;
+                terminal=token;
                 chain.push([compound(token),relation]);
                 relation=" ";
             }
         }
         if(!chain.length || relation!==" ") return noMatch;
         groups.push(chain);
+        if(groups.length!==1) terminal="";
         result=el=>{
             let remaining=2048;
             function branch(node,group,i) {
@@ -366,6 +370,17 @@ function selectorPlan(source) {
             }
             return groups.some(group=>branch(el,group,group.length-1));
         };
+    }
+    // Only the final compound in one selector chain can supply a
+    // mandatory index key. Always evaluate the entire predicate after
+    // filtering. Comma groups and functional alternatives remain walks.
+    if(result!==noMatch && terminal) {
+        const key=/^([.#]?[\w-]+)(?=$|[.#:\[])|^\[\s*([\w:-]+)(?=[\s|*~$^=\]])/.exec(terminal);
+        if(key) {
+            const name=key[1];
+            selectorKeys.set(result,!name?"["+key[2].toLowerCase():
+                name[0]==="." || name[0]==="#"?name:":"+name.toLowerCase());
+        }
     }
     if(selectorCache.size>=96) selectorCache.delete(selectorCache.keys().next().value);
     selectorCache.set(source,result);

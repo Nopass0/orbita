@@ -125,8 +125,14 @@ class InitialTree extends Map {
     // Preserve current DOM order by walking changed branches only.
     select(root,selector,out,id) {
         if(!this.initial(root)) return;
-        let bucket;
+        let bucket, plan;
         if(id!==undefined) bucket="#"+id;
+        else if(selector===":target") {
+            const el=fragmentTarget();
+            if(!el || el===root || !root.contains(el)) return null;
+            if(out) out.push(el);
+            return el;
+        }
         else if(typeof selector!=="string") return;
         else if(/^[.#][\w-]+$/.test(selector)) bucket=selector;
         else if(/^[\w-]+$/.test(selector)) bucket=":"+selector.toLowerCase();
@@ -137,14 +143,19 @@ class InitialTree extends Map {
         }
         else {
             const attr=/^\[\s*([\w:-]+)\s*(?:[|*$^~]?=(?:"[^"]*"|'[^']*'|[^\s\]]+)\s*[iIsS]?)?\]$/.exec(selector);
-            if(!attr) return;
-            bucket="["+attr[1].toLowerCase();
+            if(attr) bucket="["+attr[1].toLowerCase();
+            else {
+                plan=selectorPlan(selector);
+                if(plan===noMatch) return null;
+                bucket=selectorKeys.get(plan);
+                if(!bucket) return;
+            }
         }
         if(bucket.length>129) return;
         let keys=this.index[bucket] || [];
         if(this.changed.size)
             keys=Array.from(new Set([...keys,...this.changed])).sort((a,b)=>a-b);
-        const test=id!==undefined?el=>el._attrs.get("id")===id:selectorPlan(selector);
+        const test=id!==undefined?el=>el._attrs.get("id")===id:plan||selectorPlan(selector);
         // A changed container already has its live child array. Walk just
         // these edges in order and jump over clean siblings in one step.
         const stack=[];

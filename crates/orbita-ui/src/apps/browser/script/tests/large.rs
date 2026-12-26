@@ -179,3 +179,49 @@ fn detached_content_can_be_changed_and_reattached_in_a_later_task() {
     assert!(restored.nodes.iter().any(|n| n.text == "new"));
     assert!(restored.nodes.iter().any(|n| n.text == "keep me"));
 }
+
+#[test]
+fn key_listeners_query_compound_selectors_without_expanding_unrelated_subtrees() {
+    let tree = Tree::parse(&format!(
+        "<body><main>{}</main><section class='panel card' id='release 1'>\
+         <form class='choice' id='entry' data-kind='day'></form></section>\
+         <section id='other'></section></body>",
+        "<i class='repeat'></i>\n".repeat(5300)
+    ))
+    .unwrap();
+    assert!(tree.nodes.len() > 10000);
+    let packet = run(
+        &tree,
+        r##"
+        const panel=document.querySelector("section.panel");
+        const entry=document.getElementById("entry");
+        const other=document.getElementById("other");
+        if (document.querySelector(".panel:target .choice") || document.querySelector(":target"))
+            throw Error("empty fragment");
+        location.hash="release%201";
+        let found=0;
+        document.addEventListener("keydown",()=>{
+            if(document.querySelector(".panel:target .choice")===entry &&
+               document.querySelector(".panel:target")===panel &&
+               document.querySelectorAll("main + .panel > [data-kind='day']").length===1 &&
+               document.querySelector("section.card > form.choice")===entry &&
+               document.querySelectorAll(":target").length===1 &&
+               document.querySelector("main").querySelector(":target")===null) found++;
+        });
+        for(let i=0;i<3;i++) document.dispatchEvent(new KeyboardEvent("keydown",{key:"PageDown"}));
+        if(found!==3) throw Error("dispatch");
+        history.pushState(null,"","#other");
+        if(!panel.matches(":target") || other.matches(":target")) throw Error("pushState");
+        entry.classList.remove("choice");
+        if(document.querySelector(".panel:target .choice")) throw Error("stale class");
+        other.appendChild(entry);
+        if(document.querySelector(".panel > form.choice") ||
+           document.querySelector("#other > form[data-kind]")!==entry) throw Error("reordered");
+        location.hash="";
+        if(document.querySelector(":target")) throw Error("cleared");
+        "##,
+    );
+    let change = Change::decode(&packet).unwrap();
+    assert_eq!(change.errors, 0);
+    assert!(packet.len() < 4096);
+}
