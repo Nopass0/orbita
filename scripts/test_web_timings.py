@@ -5,6 +5,35 @@ from web_timings import summary
 
 
 class SpeedTests(TestCase):
+    def test_script_status_is_separate_from_script_delivery(self):
+        data = summary("""web-online: timing 1 start 1500 0
+web-online: scripts 3800 2 published 0
+web-online: scripts 4050 3 failed 1""")
+        self.assertEqual([v["status"] for v in data["scripts"]], ["published", "failed"])
+        self.assertEqual(data["scripts"][0]["since_request_ms"], 2.3)
+        self.assertEqual(data["scripts"][1]["errors"], 1)
+
+    def test_video_excludes_initial_pause_and_reports_the_last_sample_only(self):
+        data = summary("""web-online: timing 7 start 300 0
+web-online: video 3300 5 1 0 0
+web-online: video 10100000 5 2 33333 0
+web-online: video 10300000 6 1 0 0
+web-online: video 11100000 5 30 1033333 2
+web-online: video 11300000 6 2 120000 0""")
+        a, b = data["videos"]
+        self.assertEqual(a["sample_fps"], 28)
+        self.assertEqual(a["first_submission_ms"], 3)
+        self.assertEqual(a["skipped"], 2)
+        self.assertEqual(a["media_elapsed_ms"], 1000)
+        self.assertNotIn("sample_fps", b)
+
+    def test_seeks_and_replacements_cannot_inflate_a_frame_rate(self):
+        data = summary("""web-online: video 100 10 1 0 0
+web-online: video 200 10 2 100 0
+web-online: video 300 10 3 200 0
+web-online: video 400 10 4 0 0""")
+        self.assertEqual(data["videos"], [dict(samples=1, submitted=4, pts_us=0, skipped=0)])
+
     def test_interleaved_downloads_use_transfer_bytes_before_decompression(self):
         report = summary("""0.5s web-online: timing 7 start 300 0
 web-online: start 7 cdn.example.org

@@ -9,7 +9,7 @@ authors.workspace = true
 server = []
 phone = ["usb-debug"]
 usb-debug = ["xhci-firmware-probe"]
-web-online-trace = ["orbita-net/web-timing"]
+web-online-trace = ["orbita-net/web-timing", "orbita-ui/web-timing"]
 web-online-proxy = ["web-online-trace", "orbita-net/https-egress-probe"]
 gpu-reset-smoke = []
 # Diagnostic firmware boot that requires the PCI entropy source.

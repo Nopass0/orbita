@@ -58,6 +58,50 @@ def timings(log):
     return rows
 
 
+SCRIPT = re.compile(r"web-online: scripts (\d+) (\d+) (published|failed) (\d+)")
+VIDEO = re.compile(r"web-online: video (\d+) (\d+) (\d+) (\d+) (\d+)")
+
+
+def presentation(log, start):
+    """Sampled frame submissions measured only on the guest clock.
+
+    The first picture may be a paused poster. Estimate the rate between
+    the first *moving* frame and the last sampled frame. Never include the
+    time a user took to press Play, or combine different loads/seeks.
+    """
+    videos, scripts = {}, []
+    for line in log.splitlines():
+        if m := SCRIPT.search(line):
+            when, doc, status, errors = m.groups()
+            entry = dict(document=int(doc), status=status, errors=int(errors))
+            if start is not None and int(when) >= start:
+                entry["since_request_ms"] = (int(when) - start) / 1000
+            scripts.append(entry)
+        if m := VIDEO.search(line):
+            when, scope, frames, pts, dropped = map(int, m.groups())
+            if frames == 0:
+                continue
+            samples = videos.setdefault(scope, [])
+            if samples:
+                prev = samples[-1]
+                if frames <= prev[1] or pts < prev[2] or when < prev[0] or dropped < prev[3]:
+                    samples.clear()
+            samples.append((when, frames, pts, dropped))
+    output = []
+    for samples in videos.values():
+        first, last = samples[0], samples[-1]
+        item = dict(samples=len(samples), submitted=last[1], pts_us=last[2], skipped=last[3])
+        if start is not None and first[1] == 1 and first[0] >= start:
+            item["first_submission_ms"] = (first[0] - start) / 1000
+        moving = next((s for s in samples if s[2] > first[2]), None)
+        if moving and last[0] > moving[0] and last[2] > moving[2]:
+            item["sample_fps"] = round(1_000_000 * (last[1] - moving[1])
+                                       / (last[0] - moving[0]), 2)
+            item["media_elapsed_ms"] = (last[2] - moving[2]) / 1000
+        output.append(item)
+    return dict(scripts=scripts, videos=output)
+
+
 def summary(log):
     rows = timings(log)
     good = [r for r in rows.values() if 200 <= r.get("status", 0) < 300 and "error" not in r]
@@ -70,4 +114,6 @@ def summary(log):
         "received_bytes": sum(r.get("transfer_bytes", 0) for r in rows.values()),
         "delivered_bytes": sum(r["bytes"] for r in good),
         "requests": rows,
+        **presentation(log, min((r["start_us"] for r in rows.values()
+                                 if "start_us" in r), default=None)),
     }

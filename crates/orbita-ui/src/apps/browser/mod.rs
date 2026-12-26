@@ -652,7 +652,14 @@ impl Tab {
             scroll: self.visible_scroll,
             zoom: self.prefs.zoom,
         };
-        match self.session.poll(sys, &mut self.resources, page) {
+        #[cfg(feature = "web-timing")]
+        let starting = self.session.enabled && self.session.starting();
+        let polled = self.session.poll(sys, &mut self.resources, page);
+        #[cfg(feature = "web-timing")]
+        if starting && !self.session.starting() && self.session.paused_at().is_none() {
+            sys.web_scripts(self.epoch, self.session.fault.is_none(), self.session.errors);
+        }
+        match polled {
             core::task::Poll::Pending => true,
             core::task::Poll::Ready(None) => work,
             core::task::Poll::Ready(Some((change, action))) => {

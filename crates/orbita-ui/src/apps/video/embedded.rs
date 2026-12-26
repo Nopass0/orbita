@@ -299,7 +299,16 @@ impl Embedded {
                 return false;
             }
         }
+        #[cfg(feature = "web-timing")]
+        let before = self.presented_frame();
         self.present(cx.ui, scope, r);
+        #[cfg(feature = "web-timing")]
+        if !self.audio_only()
+            && let Some((frames, _, pts_us)) = self.presented_frame()
+            && self.presented_frame() != before
+        {
+            cx.sys.web_video(scope, frames, pts_us, self.playback_quality().1);
+        }
         if self.buffering() || self.player.pipeline.waiting {
             cx.ui.activity(r.center_box(24., 24.), Color::WHITE);
         }

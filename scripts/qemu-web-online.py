@@ -108,6 +108,7 @@ def visit(qmp, out, root, verifier, args, host):
     key("ret")
     events = []
     first_style = None
+    scripts_stop = None
     download = None
     playback = None
     next_paint = .3
@@ -201,7 +202,10 @@ def visit(qmp, out, root, verifier, args, host):
         if elapsed >= next_shot:
             qmp.call("screendump", filename=str(out / f"online-{next_shot:03d}.ppm"))
             next_shot = next(shots, float("inf"))
-        if elapsed >= args.seconds:
+        if args.scripts and scripts_stop is None and "web-online: scripts " in log:
+            # Allow the published tree to be styled and painted.
+            scripts_stop = elapsed + 7
+        if elapsed >= args.seconds or (scripts_stop and elapsed >= scripts_stop):
             break
         time.sleep(.2)
     final = out / "online-page.ppm"
@@ -226,10 +230,25 @@ def visit(qmp, out, root, verifier, args, host):
         if playback is None or not playback["advanced"] or len(playback["positions"]) < 3:
             raise RuntimeError("no advancing native timeline on the video surface")
         print("BROWSER_ONLINE_WEBM_TIMELINE_PASS", flush=True)
+        if report["videos"]:
+            print("Playback sample", report["videos"][-1], flush=True)
+        if args.frames:
+            if not any(v.get("sample_fps", 0) > 0 and v["pts_us"] >= 2_000_000
+                       and v["submitted"] >= 10 for v in report["videos"]):
+                raise RuntimeError("video timestamps did not advance over several submissions")
+            print("BROWSER_ONLINE_WEBM_FRAMES_PASS", flush=True)
     elif (host, "text/html") not in ok:
         raise RuntimeError(f"no successful HTML from {host}, inspect the guest screen and log")
     else:
         print(f"BROWSER_ONLINE_HTML_PASS {host}", flush=True)
+    if args.scripts:
+        if not report["scripts"]:
+            raise RuntimeError("no initial script publication in guest before deadline")
+        entry = report["scripts"][0]
+        print("Initial JS", entry, flush=True)
+        if entry["status"] != "published" or entry["errors"]:
+            raise RuntimeError("initial script run failed or reported an error")
+        print("BROWSER_ONLINE_SCRIPT_PASS", flush=True)
     for ticket, item in report["requests"].items():
         if "effective_mbit_s" in item:
             print(f"#{ticket} {item['mime']} {item['transfer_bytes']} B "
@@ -255,12 +274,20 @@ def main():
     p.add_argument("--ca", type=Path, help="additional PEM issuer only for this temporary proxy guest")
     p.add_argument("--domain", action="append", default=[], help="additional public proxy destination")
     p.add_argument("--seconds", type=int, default=90)
+    p.add_argument("--scripts", action="store_true",
+                   help="require error-free publication of the initial script batch")
+    p.add_argument("--frames", action="store_true",
+                   help="with --webm, require advancing decoder timestamps in the guest")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--url", default=PYPI)
     target.add_argument("--webm", action="store_true", help="load the silent WPT VP8 test video")
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
+    if args.frames and not args.webm:
+        p.error("--frames requires --webm")
+    if args.scripts and (args.webm or args.download):
+        p.error("--scripts requires an HTML page")
     if args.webm:
         args.url = WHITE_WEBM
     if args.download:

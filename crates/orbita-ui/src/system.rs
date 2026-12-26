@@ -249,6 +249,14 @@ pub enum DebugUsb {
 
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
+    /// End of the first script batch in an explicitly instrumented guest.
+    /// No page-selected text, URLs or error details enter this channel.
+    #[cfg(feature = "web-timing")]
+    fn web_scripts(&self, _document: u64, _finished: bool, _errors: u32) {}
+    /// A new picture submitted to the compositor, with its timestamp in
+    /// media time. This measures submission, not a hardware scan-out fence.
+    #[cfg(feature = "web-timing")]
+    fn web_video(&self, _scope: u64, _frames: u32, _pts_us: u64, _dropped: u32) {}
     /// Read the disk-owned account record once when the desktop starts.
     fn account_store(&mut self, _: crate::shell::accounts::Authority)
         -> crate::shell::accounts::Storage {
