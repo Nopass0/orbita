@@ -26,8 +26,8 @@ miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-a
 # LLVM cannot generate SIMD for UEFI's legacy soft-float ABI. The Orbita
 # target uses SSE2, as do the desktop, phone and optimized server images.
 [target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
-rustls = { version = "0.23.49", default-features = false }
-rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "zeroize"] }
+rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "zeroize", "tls12"] }
 webpki-roots = "1.0.12"
 getrandom = { version = "0.2.17", features = ["custom"] }
 

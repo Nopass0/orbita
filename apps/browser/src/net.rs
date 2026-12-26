@@ -1,5 +1,8 @@
 //! Bounded HTTP/1.1 with per-window connection reuse inside the browser process.
 //! Keep transport and URL validation here, including for redirects and forms.
+#[path = "../../../crates/orbita-net/certs/policy.rs"]
+mod certificates;
+
 use crate::Language;
 use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
@@ -570,10 +573,13 @@ fn tls(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
     // Preflight the same provider as rustls before starting a handshake.
     getrandom::fill(&mut [0; 32])
         .map_err(|_| invalid("TLS: secure random source unavailable"))?;
-    let config = ClientConfig::builder_with_provider(rustls_rustcrypto::provider().into())
+    let provider = Arc::new(rustls_rustcrypto::provider());
+    let verifier = certificates::verifier(roots, provider.clone()).map_err(io::Error::other)?;
+    let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(io::Error::other)?
-        .with_root_certificates(roots)
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
     Ok(Arc::new(config))
 }
@@ -594,9 +600,7 @@ fn configured() -> io::Result<Arc<ClientConfig>> {
     if let Some(config) = CONFIG.get() {
         return Ok(config.clone());
     }
-    let config = tls(RootCertStore::from_iter(
-        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-    ))?;
+    let config = tls(certificates::roots().map_err(io::Error::other)?)?;
     Ok(CONFIG.get_or_init(|| config).clone())
 }
 

@@ -1,4 +1,4 @@
-//! TLS 1.3 over the stack's nonblocking sockets. Rustls owns all record,
+//! TLS 1.3 and 1.2 over the stack's nonblocking sockets. Rustls owns all record,
 //! certificate and handshake processing. This adapter only moves bytes.
 mod stream;
 pub use stream::TlsStream;
@@ -47,7 +47,7 @@ fn message(error: Error) -> &'static str {
         },
         Error::FailedToGetCurrentTime => NO_CLOCK,
         Error::FailedToGetRandomBytes => NO_RANDOM,
-        Error::PeerIncompatible(_) => "Сервер не поддерживает доступные параметры TLS 1.3",
+        Error::PeerIncompatible(_) => "Сервер не поддерживает параметры TLS 1.2 или 1.3",
         Error::AlertReceived(_) => "Сервер отклонил соединение TLS",
         _ => BAD_RECORD,
     }
@@ -88,7 +88,7 @@ pub(super) struct Policy {
 impl Policy {
     fn roots() -> Result<RootCertStore, &'static str> {
         #[cfg(not(all(target_os = "uefi", feature = "https-probe")))]
-        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let roots = crate::certificates::roots().map_err(|_| CONFIG)?;
         #[cfg(all(target_os = "uefi", feature = "https-egress-probe", not(feature = "https-probe")))]
         let roots = {
             let mut store = roots;
@@ -121,12 +121,18 @@ impl Policy {
         roots: RootCertStore,
         alpn: &[Vec<u8>],
     ) -> Result<Arc<ClientConfig>, &'static str> {
-        let provider = rustls_rustcrypto::provider();
-        let mut cfg = ClientConfig::builder_with_details(Arc::new(provider), Arc::new(now))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| CONFIG)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let provider = Arc::new(rustls_rustcrypto::provider());
+        let builder = ClientConfig::builder_with_details(provider.clone(), Arc::new(now))
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+            .map_err(|_| CONFIG)?;
+        // The one-use probe has no public roots or bundled issuer cache.
+        #[cfg(all(target_os = "uefi", feature = "https-probe"))]
+        let verified = builder.with_root_certificates(roots);
+        #[cfg(not(all(target_os = "uefi", feature = "https-probe")))]
+        let verified = builder.dangerous().with_custom_certificate_verifier(
+            crate::certificates::verifier(roots, provider).map_err(|_| CONFIG)?,
+        );
+        let mut cfg = verified.with_no_client_auth();
         cfg.alpn_protocols = alpn.to_vec();
         cfg.resumption = rustls::client::Resumption::disabled();
         Ok(Arc::new(cfg))
@@ -377,6 +383,11 @@ mod tests {
     }
 
     pub(super) fn server_for(host: &str) -> (ServerConnection, RootCertStore) {
+        server_version(host, &rustls::version::TLS13)
+    }
+
+    fn server_version(host: &str, version: &'static rustls::SupportedProtocolVersion)
+        -> (ServerConnection, RootCertStore) {
         let pair = rcgen::generate_simple_self_signed(alloc::vec![host.into()]).unwrap();
         let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
         let mut roots = RootCertStore::empty();
@@ -389,7 +400,7 @@ mod tests {
         )]
         let server = rustls::crypto::ring::default_provider();
         let config = ServerConfig::builder_with_provider(Arc::new(server))
-            .with_protocol_versions(&[&rustls::version::TLS13])
+            .with_protocol_versions(&[version])
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(alloc::vec![pair.cert.der().clone()], key.into())
@@ -760,6 +771,17 @@ mod tests {
         let wire=super::super::request::Wire::new(&url,Some(body));
         let result=exchange_request(client,peer,b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",&wire).unwrap();
         assert_eq!(result,b"ok");
+    }
+
+    #[test]
+    fn verified_http_works_with_tls12_only_and_rejects_wrong_host() {
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        let (peer, roots) = server_version("notes.example", &rustls::version::TLS12);
+        let client = Client::connect("notes.example", Some(clock), roots).unwrap();
+        assert_eq!(exchange(client, peer, reply).unwrap(), b"hi");
+        let (peer, roots) = server_version("notes.example", &rustls::version::TLS12);
+        let client = Client::connect("other.example", Some(clock), roots).unwrap();
+        assert!(exchange(client, peer, b"").unwrap_err().contains("Имя сервера"));
     }
 
     #[test]

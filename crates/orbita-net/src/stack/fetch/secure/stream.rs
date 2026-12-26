@@ -18,7 +18,7 @@ const INVALID: &str = "Некорректный ответ VLESS";
 const ENDPOINT: &str = "Недопустимый адрес назначения VLESS";
 const UNSUPPORTED: &str = "Профиль не поддерживает TCP с TLS";
 
-/// A bidirectional TLS 1.3 byte stream over one native TCP socket.
+/// A bidirectional TLS 1.2 / 1.3 byte stream over one native TCP socket.
 ///
 /// Call `poll` from the network loop. The caller owns the connected TCP
 /// handle, its timer and cancellation. Short reads and writes are normal.

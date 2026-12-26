@@ -18,6 +18,12 @@
 
 extern crate alloc;
 
+#[cfg(all(
+    any(not(target_os = "uefi"), target_feature = "sse2"),
+    not(all(target_os = "uefi", feature = "https-probe"))
+))]
+#[path = "../certs/policy.rs"]
+mod certificates;
 pub mod arp;
 pub mod dhcp;
 pub mod dhcpv6;
