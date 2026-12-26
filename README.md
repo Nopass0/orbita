@@ -186,6 +186,13 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 | --- | --- |
 | ![Плеер в браузере](docs/media/orbita-dec24-prism-pc-player-ready.webp) | ![Переход к кадру](docs/media/orbita-dec24-prism-phone-player-seek-logical.webp) |
 
+[Telegram Desktop 7.5.4 в окне Orbita](docs/screenshots.md#dec26-telegram-linux)
+прошёл от приветствия до формы входа по клику. Проверяли официальный
+Linux-бинарник в госте x86-64 без сети. Используются системные вызовы
+и службы Orbita. Получение сообщений и вход в аккаунт ещё не проверены.
+[Доставка уведомления через D-Bus](docs/screenshots.md#dec26-linux-notify)
+проверена отдельно с GDBus.
+
 Для небольших [консольных программ Linux и Windows](docs/compat.md)
 доступна команда `compat run`. В QEMU проверены статический ELF64 и PE32+,
 включая две сборки `sbase echo`, [`gunzip` из Debian](docs/media/orbita-dec24-prism-debian-output.webp)

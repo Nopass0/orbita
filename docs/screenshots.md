@@ -1,5 +1,19 @@
 # Галерея Orbita OS
 
+<a id="dec26-telegram-linux"></a>
+
+### Telegram Desktop 7.5.4 в окне Orbita
+
+[![Официальный клиент Linux в гостевом окне Orbita с кнопкой Start Messaging](media/guest-telegram-orbita-welcome-2026-12-26.webp)](media/guest-telegram-orbita-welcome-2026-12-26.webp)
+
+[![После клика по Start Messaging появилось приглашение войти с телефона](media/guest-telegram-orbita-form-2026-12-26.webp)](media/guest-telegram-orbita-form-2026-12-26.webp)
+
+Один клик открывает «Scan From Mobile Telegram». Гость без сети. Вместо QR клиент ожидает подключения. Проверка остановлена перед вводом данных, в кадре видны обе панели управления окном.
+Оба кадра из гостя x86-64 UEFI, QEMU TCG, 1920×1080, штатный масштаб.
+Пакет передаёт поверхности Wayland через SDK. Снимки сделаны с UEFI GOP,
+сохранены в WebP без потерь. После нажатия изменилось 31,2 % контрольной
+области. Подробности есть в [журнале этапа](stages/stage-i-packages.md).
+
 <a id="dec26-linux-notify"></a>
 
 ### Уведомление Linux от GDBus
