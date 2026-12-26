@@ -4,6 +4,7 @@
 //! the corresponding device acknowledges a reset. All polling paths bound
 //! work per call and pass borrowed packet bytes directly to the IP stack.
 
+mod identity;
 mod orbita_vm;
 mod rtl8139;
 #[cfg(feature = "experimental-rtl816x")]
@@ -17,6 +18,7 @@ use core::mem::ManuallyDrop;
 
 use crate::pci::{PciAddress, PciBarKind, read_config_u32, read_device, write_config_u32};
 use crate::{E1000, E1000Stats};
+pub use identity::pci_name;
 pub use orbita_vm::VmNetworkIo;
 use rtl8139::Rtl8139;
 use virtio_net::VirtioNet;

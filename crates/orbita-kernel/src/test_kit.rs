@@ -15,6 +15,7 @@ pub(crate) struct Machine<'a> {
     pub(crate) outputs: &'a FirmwareOutputs,
     pub(crate) primary: FramebufferInfo,
     pub(crate) drivers: &'a BindReport,
+    pub(crate) pci: &'a orbita_hw::PciInventory,
     pub(crate) processors: u32,
     pub(crate) installed: Option<u64>,
     pub(crate) available: u64,
@@ -146,6 +147,11 @@ impl Machine<'_> {
                 format_args!("{}% · {:?} · {:?}", b.percent, b.direction, b.source),
             );
         }
+        // Static controller names and bind status must survive link refreshes.
+        // Both groups are displayed under Network in the Devices app.
+        crate::drivers::ethernet_inventory(self.pci, self.drivers, nic, |name, detail| {
+            line(&mut out, "Ethernet", name, format_args!("{detail}"));
+        });
         for record in &self.drivers.records {
             let label = field(record.driver);
             let status = match &record.status {

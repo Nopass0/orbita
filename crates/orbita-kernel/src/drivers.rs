@@ -227,6 +227,48 @@ impl EthernetDriver {
     }
 }
 
+/// One cold-path snapshot for the serial log and the engineering image.
+/// Do not read any registers or probe an adapter while formatting this list.
+pub(crate) fn ethernet_inventory(
+    pci: &orbita_hw::PciInventory,
+    report: &BindReport,
+    selected: Option<&NetworkDevice>,
+    mut emit: impl FnMut(&str, &str),
+) {
+    use orbita_drivers::BindStatus;
+
+    for card in pci.devices() {
+        if (card.class_code.class, card.class_code.subclass) != (2, 0) {
+            continue;
+        }
+        let (vendor, device) = card.vendor_device_id();
+        let addr = card.address;
+        let bdf = alloc::format!("{:02x}:{:02x}.{}", addr.bus, addr.device, addr.function);
+        let direct = NetworkDevice::matches_orbita_vm(crate::vm::active(), addr, (vendor, device));
+        let name = if direct {
+            "Orbita VM Ethernet"
+        } else {
+            orbita_hw::network::pci_name(vendor, device).unwrap_or("PCI Ethernet")
+        };
+        let record = report.records.iter().find(|r| r.driver == "ethernet" && r.device == bdf);
+        let state = if selected.is_some_and(|nic| nic.address() == addr && nic.pci_id() == (vendor, device)) {
+            "active"
+        } else if let Some(record) = record {
+            match &record.status {
+                BindStatus::Bound => "inactive",
+                BindStatus::AttachFailed(_) => "unbound · attach failed",
+                BindStatus::StartFailed(_) => "unbound · start failed",
+            }
+        } else if !direct && Model::from_pci(vendor, device).is_none() {
+            "unbound · no matching driver"
+        } else {
+            "unbound · not selected"
+        };
+        let detail = alloc::format!("{vendor:04x}:{device:04x} rev {:02x} · {bdf} · {state}", card.revision);
+        emit(name, &detail);
+    }
+}
+
 impl orbita_drivers::DriverTrait for EthernetDriver {
     fn name(&self) -> &'static str {
         "ethernet"

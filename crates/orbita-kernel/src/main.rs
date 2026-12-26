@@ -422,6 +422,9 @@ fn kernel_main(
         .by_name_any("ethernet")
         .and_then(|any| any.downcast_mut::<drivers::EthernetDriver>())
         .and_then(|driver| driver.take_nic());
+    drivers::ethernet_inventory(&pci_inventory, &bind_report, live_nic.as_ref(), |name, detail| {
+        println!("Orbita OS: ethernet PCI {name} · {detail}");
+    });
     if let Some(nic) = live_nic.as_mut() {
         LIVE_NIC.store(nic as *mut orbita_hw::network::NetworkDevice, Ordering::Relaxed);
         abi::install_net_transmit(transmit_live_batch);
@@ -1307,6 +1310,7 @@ fn kernel_main(
                 primary:framebuffer.info,
                 processors:started_cpus,
                 drivers:&bind_report,
+                pci:&pci_inventory,
                 installed:installed_memory,
                 available:summary.usable_memory_bytes,
                 battery,
