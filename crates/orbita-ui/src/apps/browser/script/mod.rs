@@ -858,6 +858,7 @@ impl Session {
                 Ok(Poll::Pending)
             }
             State::Complete(realm, mut change) => {
+                self.console.finish(self.now);
                 #[cfg(feature = "web-timing")]
                 if self.initial {
                     self.initial_cost = change.cost;

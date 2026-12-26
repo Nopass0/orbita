@@ -140,7 +140,7 @@ impl Inspector {
                 ui.p.rect(row, 0., Paint::Solid(ink.fade(0.08)));
             }
             let (mark, area) = row.inset_xy(10., 0.).split_left(16.);
-            let (area, clock) = area.split_right(if area.w > 296. { 57. } else { 0. });
+            let (area, clock) = area.split_right(if area.w > 296. { 70. } else { 0. });
             mono(ui, mark, marker, ink);
             mono(
                 ui,
@@ -153,11 +153,10 @@ impl Inspector {
                 },
             );
             if clock.w > 0. {
-                let time = session.now.saturating_sub(note.at) as f32 / 1000.;
                 ui.p.text_in(
                     clock,
                     &text::MONO_SM,
-                    &format!("{time:.1}s"),
+                    &note.stamp,
                     t.ink_faint,
                     1.,
                 );
