@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -15,6 +16,24 @@ static long long micros(void) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
     return (long long)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+}
+
+static int allocate_test(void) {
+    const char *path = "/tmp/allocate-test";
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0 || write(fd, "or", 2) != 2) return 41;
+    /* Linux FALLOC_FL_KEEP_SIZE reserves storage without extending EOF. */
+    if (syscall(SYS_fallocate, fd, 1, PAGE, PAGE)) return 42;
+    char byte;
+    if (pread(fd, &byte, 1, 2) != 0) return 43;
+    if (syscall(SYS_fallocate, fd, 0, PAGE, PAGE) ||
+        syscall(SYS_fallocate, fd, 0, 0, 1)) return 44;
+    if (lseek(fd, 0, SEEK_CUR) != 2 || lseek(fd, 0, SEEK_END) != 2 * PAGE) return 45;
+    if (pread(fd, &byte, 1, 1) != 1 || byte != 'r' ||
+        pread(fd, &byte, 1, 2 * PAGE - 1) != 1 || byte != 0) return 46;
+    if (close(fd) || unlink(path)) return 47;
+    puts("fallocate reserve and zero extension verified");
+    return 0;
 }
 
 static int sync_test(void) {
@@ -116,5 +135,6 @@ int main(void) {
     if (munmap(area, 2 * BLOCK)) return 14;
     puts("mprotect boundary and hole verified");
     int rc = alias_test();
-    return rc ? rc : sync_test();
+    if (!rc) rc = sync_test();
+    return rc ? rc : allocate_test();
 }

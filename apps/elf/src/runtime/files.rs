@@ -577,6 +577,41 @@ impl Machine<'_> {
                     Err(22)
                 }
             }
+            // fallocate(fd, mode, offset, len). Chrome and SQLite reserve
+            // large cache files before mapping them. Reserving capacity once
+            // avoids glibc's fallback of one pread/pwrite pair per block.
+            285 => {
+                const KEEP_SIZE: u64 = 1;
+                let desc = self.fd(fd)?;
+                if (c as i64) < 0 || (d as i64) <= 0 {
+                    return Err(22);
+                }
+                if b & !KEEP_SIZE != 0 {
+                    return Err(95);
+                }
+                if desc.status() & 3 == 0 {
+                    return Err(9);
+                }
+                if self.events.has(fd) {
+                    return Err(29);
+                }
+                if desc.console() {
+                    return Err(19);
+                }
+                let key = desc.current_path().into_owned();
+                let end = c.checked_add(d).filter(|&end| end <= 512 << 20).ok_or(27)? as usize;
+                let file = self.fs.files.get_mut(&key).ok_or(19)?;
+                if end <= file.len() {
+                    return Ok(0);
+                }
+                let bytes = Rc::make_mut(file);
+                bytes.try_reserve_exact(end - bytes.len()).map_err(|_| 12)?;
+                if b & KEEP_SIZE == 0 {
+                    bytes.resize(end, 0);
+                    self.changed(&key, false);
+                }
+                Ok(0)
+            }
             76 | 77 => {
                 let key = if n == 76 {
                     let key = self.fs.resolve(&self.key(CWD, &self.vm.string(a)?)?)?;
@@ -951,6 +986,53 @@ mod tests {
         m.files(3, [fd, 0, 0, 0, 0, 0]).unwrap();
         m.files(3, [private, 0, 0, 0, 0, 0]).unwrap();
         assert!(m.fs.modes.is_empty());
+    }
+
+    #[test]
+    fn fallocate_preserves_existing_bytes_and_file_position() {
+        let mut fs = Store::new();
+        fs.insert("/home/cache", b"cache".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"cache\0").unwrap();
+        let fd = m.files(2, [p, 2, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(8, [fd, 3, 0, 0, 0, 0]), Ok(3));
+        assert_eq!(m.files(285, [fd, 0, 1, 1, 0, 0]), Ok(0));
+        assert_eq!(m.files(285, [fd, 1, 8, 8192, 0, 0]), Ok(0));
+        assert_eq!(&**m.fs.file("/home/cache").unwrap(), b"cache");
+        let reserved = m.fs.files["/home/cache"].capacity();
+        assert!(reserved >= 8200);
+        assert_eq!(m.files(285, [fd, 0, 8, 8192, 0, 0]), Ok(0));
+        assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(3));
+        let file = m.fs.file("/home/cache").unwrap();
+        assert_eq!(file.len(), 8200);
+        assert_eq!(file.capacity(), reserved);
+        assert_eq!(&file[..5], b"cache");
+        assert!(file[5..].iter().all(|&x| x == 0));
+    }
+
+    #[test]
+    fn fallocate_rejects_unsupported_operations_without_changing_files() {
+        let mut fs = Store::new();
+        fs.insert("/home/data", b"data".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"data\0").unwrap();
+        let ro = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        let fd = m.files(2, [p, 1, 0, 0, 0, 0]).unwrap();
+        for (handle, mode, offset, len, expected) in [
+            (ro, 0, 0, 8, 9),
+            (u64::MAX, 0, 0, 8, 9),
+            (fd, 0, 0, 0, 22),
+            (fd, 0, u64::MAX, 1, 22),
+            (fd, 0, 0, u64::MAX, 22),
+            (fd, 3, 0, 8, 95),
+            (fd, 0, 512 << 20, 1, 27),
+            (fd, 1, 1, i64::MAX as u64, 27),
+        ] {
+            assert_eq!(m.files(285, [handle, mode, offset, len, 0, 0]), Err(expected));
+        }
+        assert_eq!(&**m.fs.file("/home/data").unwrap(), b"data");
     }
 
     #[test]
