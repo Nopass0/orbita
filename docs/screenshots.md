@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec26-terminal-checks"></a>
+
+### Терминал на телефоне и ПК
+
+Проверено на гостях x86-64 с `scripts/qemu-terminal-guide.py` и `--phone` на телефоне. На телефоне открыта «Справка», на ПК нажата F1. В обоих случаях Alt+→ показывает вторую страницу, Alt+← возвращает первую. Поиск `help fetch` оставляет четыре подходящие команды в новой таблице. Проверена команда `ps`, затем `sh run.sh > manual` со скриптом `help` и выгрузкой 16 разделов (5027 байт в этом образе). Конвейер `echo a,b | table -s , > result` дал точные четыре байта `a  b`. Оба прогона завершились `TERMINAL_GUIDE_PASS`.
+
+| Панель быстрых действий | Первая страница справки |
+| --- | --- |
+| [![Панель быстрых действий](media/orbita-dec26-69-terminal-touch.webp)](media/orbita-dec26-69-terminal-touch.webp) | [![Первая страница справки](media/orbita-dec26-69-terminal-guide.webp)](media/orbita-dec26-69-terminal-guide.webp) |
+
+| Поиск по командам | Справка на рабочем столе |
+| --- | --- |
+| [![Поиск по командам](media/orbita-dec26-69-terminal-search.webp)](media/orbita-dec26-69-terminal-search.webp) | [![Справка на рабочем столе](media/orbita-dec26-69-terminal-desktop.webp)](media/orbita-dec26-69-terminal-desktop.webp) |
+
+Телефон работает в режиме VirtIO 2D, 480×1040, масштаб 100%. На рабочем столе использован UEFI GOP, 1920×1080. Кадры сохранены из QEMU без изменения пикселей.
+
 <a id="dec26-telegram-linux"></a>
 
 ### Telegram Desktop 7.5.4 в окне Orbita
