@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Build an offline V8 probe for the x86-64 Orbita ELF fixture.
+
+This packages trusted, pinned Debian libraries. Only the guest runs the probe.
+Do not use this test-only image for normal system installation.
+"""
+
+import argparse
+import gzip
+import io
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tarfile
+import tempfile
+from urllib.parse import urlparse
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "elf"
+DOWNLOAD = runpy.run_path(str(Path(__file__).with_name("elf-fixture.py")))["download"]
+SONAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,95}")
+LOADER = "ld-linux-x86-64.so.2"
+ENGINE = "libnode.so.115"
+PACKAGES = frozenset("""
+    libnode-dev libnode115 libbrotli1 libc6 libcares2 libgcc-s1 libicu76
+    libnghttp2-14 libssl3t64 libstdc++6 libuv1t64 libzstd1 zlib1g
+""".split())
+
+
+def catalog():
+    rows = {}
+    for line in (FIXTURES / "v8-debs.lock").read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, group, length, digest, url = line.split()
+        name = key.removeprefix("deb-")
+        parts = urlparse(url)
+        if (key != "deb-" + name or group != "v8" or name not in PACKAGES
+                or name in rows or not 0 < int(length) < 20 << 20
+                or not re.fullmatch("[0-9a-f]{64}", digest)
+                or parts.scheme != "https" or parts.netloc != "deb.debian.org"
+                or parts.query or parts.params or parts.fragment
+                or not parts.path.startswith("/debian/pool/main/")
+                or ".." in Path(parts.path).parts
+                or not Path(parts.path).name.startswith(name + "_")
+                or not parts.path.endswith("_amd64.deb")):
+            raise ValueError("invalid V8 package entry")
+        rows[name] = int(length), digest, url
+    if rows.keys() != PACKAGES:
+        raise ValueError("incomplete V8 package set")
+    return rows
+
+
+def dependencies(path):
+    report = subprocess.check_output(
+        ["readelf", "-dW", path], env=dict(os.environ, LC_ALL="C"), text=True)
+    names = re.findall(r"\(NEEDED\)\s+Shared library: \[([^]]+)\]", report)
+    if not all(SONAME.fullmatch(name) and ".." not in name for name in names):
+        raise ValueError("unexpected ELF dependency")
+    return names
+
+
+def libraries(binary, folder):
+    pending = set(dependencies(binary))
+    if ENGINE not in pending:
+        raise ValueError("expected a direct V8 library dependency")
+    pending.add(LOADER)
+    found = {}
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        source = (folder / name).resolve(strict=True)
+        if source.parent != folder.resolve() or not source.is_file() or len(found) >= 32:
+            raise ValueError("invalid or excessive set of guest libraries")
+        found[name] = source
+        pending.update(dependencies(source))
+    return found
+
+
+def compile_probe(directory):
+    include = directory / "usr/include/node"
+    libs = directory / "usr/lib/x86_64-linux-gnu"
+    binary = directory / "v8"
+    subprocess.run([
+        "x86_64-linux-gnu-g++", "-std=c++17", "-O2", "-fPIE", "-pie", "-fno-rtti",
+        "-Wall", "-Wextra", "-Werror", "-isystem", include, FIXTURES / "v8.cc",
+        "-L" + str(libs), "-Wl,-rpath-link," + str(libs),
+        "-Wl,--build-id=none", "-Wl,-z,relro,-z,now", "-lnode", "-o", binary,
+    ], check=True)
+    data = binary.read_bytes()
+    if data[:7] != b"\x7fELF\x02\x01\x01" or data[16:20] != b"\x03\0\x3e\0":
+        raise ValueError("expected a position-independent x86-64 probe")
+    return data, libraries(binary, libs)
+
+
+def pack(output, binary, closure, trace=False):
+    with gzip.GzipFile(filename="", mode="wb", fileobj=output, compresslevel=1, mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as tar:
+            def write(name, contents):
+                item = tarfile.TarInfo(name)
+                item.size = len(contents)
+                tar.addfile(item, io.BytesIO(contents))
+
+            write("test.args", b"@offline\t/home/v8\n")
+            if trace:
+                write("debug.trace", b"")
+            write("home/v8", binary)
+            for name, source in sorted(closure.items()):
+                prefix = "lib64/" if name == LOADER else "lib/x86_64-linux-gnu/"
+                item = tarfile.TarInfo(prefix + name)
+                item.size = source.stat().st_size
+                with source.open("rb") as data:
+                    tar.addfile(item, data)
+
+
+def archive(output, cache, trace=False):
+    cache.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        for entry in catalog().values():
+            source = DOWNLOAD(cache, *entry)
+            subprocess.run(["dpkg-deb", "--extract", source, root], check=True)
+        binary, closure = compile_probe(root)
+        with output.open("wb") as dest:
+            pack(dest, binary, closure, trace)
+        print(f"x86-64 V8 probe · {len(closure)} shared objects · {output.stat().st_size} bytes")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--cache", type=Path, default=Path("target/elf-cache"))
+    parser.add_argument("--trace", action="store_true")
+    args = parser.parse_args()
+    archive(args.output, args.cache, args.trace)
+
+
+if __name__ == "__main__":
+    main()

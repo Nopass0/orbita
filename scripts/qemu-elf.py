@@ -36,7 +36,10 @@ TELEGRAM_LIBRARIES = frozenset("""
 """.split())
 TELEGRAM_PROBES = ("telegram-link", "telegram-quit", "telegram-window")
 
+v8 = runpy.run_path(str(Path(__file__).with_name("elf_v8.py")))
+
 REQUIRED = {
+    "v8": v8["REQUIRED"],
     **{f"{name}-dom": ["<output>42</output>", '<body class="live">', 'class="moon"',
                        f"[app] elf: @{name}-dom exit=0"] for name in CHROME_PROFILES},
     **{suite: [f"[app] elf: {name} PNG ", f"[app] elf: @{suite} exit=0"]
@@ -188,6 +191,8 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
+    if suite == "v8":
+        v8["timings"](log)
     if suite == "process-pidfd":
         lines = log.splitlines()
         markers = REQUIRED[suite]
@@ -303,12 +308,16 @@ def echo_server():
 
 
 def network_devices(suite):
+    if suite == "v8":
+        return ["-nic", "none", "-device", "virtio-rng-pci"]
     if suite in TELEGRAM_PROBES or suite in ("process-pidfd", "telegram-desktop", "gdbus-desktop"):
         return ["-nic", "none"]
     return ["-netdev", "user,id=net", "-device", "e1000,netdev=net"]
 
 
 def guest_timings(suite, log):
+    if suite == "v8":
+        return v8["timings"](log)
     browser = suite in CHROME_FRAMES or suite in ("chrome-dom", "chromium-dom", *CHROME_PROFILES)
     if not browser and suite not in (*TELEGRAM_PROBES, "telegram-desktop", "gdbus-desktop"):
         return None

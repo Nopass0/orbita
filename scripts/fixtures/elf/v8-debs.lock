@@ -1,0 +1,16 @@
+# Debian trixie 13.8 main/binary-amd64, signed Release 2026-11-21
+# SHA-256 Packages.xz be3d7d96a040eda0505c1808cccc67f183bbc05dff0842c50f88e6c396557412
+# package group bytes sha256 url
+deb-libbrotli1 v8 303640 db46824c60fee46aff3cc0be3e5f736bc606cae669b1fb17516a41e8073251a9 https://deb.debian.org/debian/pool/main/b/brotli/libbrotli1_1.1.0-2+deb13u1_amd64.deb
+deb-libc6 v8 2850108 b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_amd64.deb
+deb-libcares2 v8 102504 acbe0ab2f6e5b41aabf9e03b6a65ca3fb0d48aeccc4550c418e3349b3008360a https://deb.debian.org/debian/pool/main/c/c-ares/libcares2_1.34.9-1~deb13u1_amd64.deb
+deb-libgcc-s1 v8 72772 3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150 https://deb.debian.org/debian/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_amd64.deb
+deb-libicu76 v8 9722072 c1bf762996de9ecba9b9d871e4928a8090f023a3e9e7fa3240b3d90f892a01dc https://deb.debian.org/debian/pool/main/i/icu/libicu76_76.1-4_amd64.deb
+deb-libnghttp2-14 v8 75412 a5c10b427f9dc625754a9f323b07f2a76932a10161888e6e040c8f9448c13f05 https://deb.debian.org/debian/pool/main/n/nghttp2/libnghttp2-14_1.64.0-1.1+deb13u2_amd64.deb
+deb-libnode-dev v8 538476 01becbe539d14549b93abe6b27600dc86501445143a2a4697113db778b9d9f79 https://deb.debian.org/debian/pool/main/n/nodejs/libnode-dev_20.19.2+dfsg-1+deb13u3_amd64.deb
+deb-libnode115 v8 12093268 b459856250d6877cb528526aa3066eff78867fb041a8e8920a867b3f1bb8332f https://deb.debian.org/debian/pool/main/n/nodejs/libnode115_20.19.2+dfsg-1+deb13u3_amd64.deb
+deb-libssl3t64 v8 2464736 ffefb9af363e0e4592251b2533eb06453c8e470f7772e40263c4b2129251a6d5 https://deb.debian.org/debian/pool/main/o/openssl/libssl3t64_3.5.9-1~deb13u1_amd64.deb
+deb-libstdc++6 v8 713628 ab1fa05837aa7a92aae748fd07a18a35f7d18bb4a71c4724fe2bbf0e32089de0 https://deb.debian.org/debian/pool/main/g/gcc-14/libstdc++6_14.2.0-19_amd64.deb
+deb-libuv1t64 v8 153752 5fec8035002e0c745b64d1c5b3e1dc42790d1a77574315b976cf3e4aab9ddc0a https://deb.debian.org/debian/pool/main/libu/libuv1/libuv1t64_1.50.0-2_amd64.deb
+deb-libzstd1 v8 303836 2f6a2aeacfc925eba8b00ac9139bc4bfccf8cacb09eb93de067074b26948eef9 https://deb.debian.org/debian/pool/main/libz/libzstd/libzstd1_1.5.7+dfsg-1_amd64.deb
+deb-zlib1g v8 88720 8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb https://deb.debian.org/debian/pool/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb

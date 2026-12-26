@@ -66,6 +66,7 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 [Плеер и веб-страницы](docs/screenshots.md#dec24-63-web) · [Стекло и Vulkan](docs/screenshots.md#dec24-63-vulkan) ·
 [DevTools на ПК и телефоне](docs/screenshots.md#dec26-network) ·
 [Переход из APK и установка второго приложения](docs/screenshots.md#dec26-apk-links) ·
+[Первый запуск V8 в госте](docs/browser-v8.md) ·
 [Отладчик JavaScript](docs/screenshots.md#dec26-sources) ·
 [Полноэкранное видео](docs/screenshots.md#dec26-theatre) ·
 [Обновление подписанного APK](docs/screenshots.md#dec26-apk-update) ·
