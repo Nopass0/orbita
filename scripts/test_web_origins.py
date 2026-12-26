@@ -65,6 +65,29 @@ class OriginTests(TestCase):
         self.assertNotIn("assets", diagnostics(metrics))
         self.assertNotIn("assets", diagnostics(metrics + page.replace("100 2", "100 12")))
 
+    def test_transfer_overlap_and_frame_progress_use_guest_time(self):
+        log = ("web-online: timing 4 start 10000 0\nweb-online: timing 4 first_body 11500 0\n"
+               "web-online: timing 4 transfer 14000 512\nweb-online: done 4 200 512 secret.test text/css\n"
+               "web-online: timing 5 start 10500 0\nweb-online: timing 5 first_body 13000 0\n"
+               "web-online: timing 5 transfer 15000 554\n"
+               "web-online: done 5 200 554 secret.test application/x-javascript;charset=utf-8\n"
+               "web-online: done 6 200 125 secret.test application/vnd.apple.mpegurl\n"
+               "web-online: scripts 22000 3 published 2\n"
+               "web-online: page 24000 3 idle 10 8 1 5 0 1 0 2\n"
+               "web-online: video 29000 6 1 0 0\n")
+        sample = diagnostics(log, 4)
+        self.assertEqual(sample["overlap"]["css_js_ms"], 3.5)
+        self.assertEqual(sample["body_overlap"]["css_js_ms"], 1)
+        self.assertEqual(sample["responses"]["hls"]["count"], 1)
+        self.assertEqual(sample["script_sample"]["since_request_ms"], 12)
+        self.assertEqual(sample["page_sample"]["since_request_ms"], 14)
+        self.assertEqual(sample["videos"][0]["first_submission_ms"], 19)
+        self.assertNotIn("sample_fps", sample["videos"][0])
+        self.assertNotIn("secret.test", str(sample))
+        sample = diagnostics(log + "web-online: video 49000 6 2 20000 0\n"
+                                   "web-online: video 69000 6 3 40000 0\n", 4)
+        self.assertEqual(sample["videos"][0]["sample_fps"], 50)
+
     def test_watch_page_keycodes_preserve_case_and_query(self):
         codes = list(address_keys(HOSTS[0], WATCH[0]))
         self.assertIn(("shift", "slash"), codes)

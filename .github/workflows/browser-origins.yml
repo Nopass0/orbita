@@ -51,6 +51,11 @@ jobs:
           failed=0
           for mode in origins watch-pages; do
             for site in youtube twitch both; do
+              # Never re-request a page in this run after a cold HTTP 429.
+              if [ "$site" = both ] && grep -qs '"status": 429' target/public/"$mode"-*/origins.json; then
+                echo "Skipping repeated navigation after rate limit"
+                continue
+              fi
               timeout 205s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 \
                 --origin-site "$site" --out "target/public/$mode-$site" || failed=1
             done

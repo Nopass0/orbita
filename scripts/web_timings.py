@@ -117,6 +117,14 @@ def presentation(log, start):
     return dict(pages=list(pages(log, start)), scripts=scripts, videos=output)
 
 
+SCRIPT_MIMES = frozenset({
+    "application/javascript", "text/javascript", "application/ecmascript", "text/ecmascript",
+    "application/x-javascript", "application/x-ecmascript", "text/x-javascript",
+    "text/x-ecmascript", "text/jscript", "text/livescript",
+    *(f"text/javascript1.{i}" for i in range(6)),
+})
+
+
 def overlap(good, begin="start_us"):
     """Half-open guest intervals. Exclude cache hits, errors, and decode time."""
     events = []
@@ -124,10 +132,9 @@ def overlap(good, begin="start_us"):
         a, b = row.get(begin), row.get("transfer_us")
         if a is None or b is None or b <= a or a < row.get("start_us", a):
             continue
-        mime = row.get("mime", "").lower()
+        mime = row.get("mime", "").split(";", 1)[0].strip().lower()
         css = int(mime == "text/css")
-        js = int(mime in ("application/javascript", "text/javascript",
-                          "application/ecmascript", "text/ecmascript"))
+        js = int(mime in SCRIPT_MIMES)
         events.extend(((a, 1, css, js), (b, -1, -css, -js)))
     active = peak = styles = scripts = busy = parallel = mixed = last = 0
     for time, count, css, js in sorted(events):

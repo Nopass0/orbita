@@ -4,7 +4,7 @@ import json
 import re
 import time
 
-from web_timings import START, pages, script_profiles, timings
+from web_timings import SCRIPT_MIMES, START, overlap, presentation, script_profiles, timings
 
 
 HOSTS = ("www.youtube.com", "www.twitch.tv")
@@ -23,15 +23,19 @@ def plan(site, watch):
 
 def response_kind(mime):
     # These are fixed labels, never arbitrary header values. Separate legacy
-    # JavaScript and unrelated types from the four currently accepted types.
+    # MIME spellings to measure the impact of new JavaScript support.
     kind = mime.split(";", 1)[0].strip().lower()
     if kind in ("text/javascript", "application/javascript",
                 "application/ecmascript", "text/ecmascript"):
         return "js"
-    if kind in ("application/x-javascript", "application/x-ecmascript",
-                "text/x-javascript", "text/x-ecmascript", "text/jscript",
-                "text/livescript") or kind in {f"text/javascript1.{i}" for i in range(6)}:
+    if kind in SCRIPT_MIMES:
         return "legacy_js"
+    if kind in ("application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl"):
+        return "hls"
+    if kind == "application/dash+xml":
+        return "dash"
+    if kind.startswith(("audio/", "video/")):
+        return "media"
     if kind.startswith("image/"):
         return "image"
     return {"text/css": "css", "text/plain": "text", "text/html": "html",
@@ -65,14 +69,24 @@ ASSET_FIELDS = ("loaded_js", "single_js_limit", "total_js_limit", "css_limit",
 ASSETS = re.compile(r"web-online: assets (\d+)((?: \d+){16})(?=\r?$)", re.M)
 
 
-def diagnostics(log):
+def diagnostics(log, navigation=None):
     """Report only aggregate counters and numeric states from this navigation."""
     calls = timings(log)
-    rows = list(pages(log, None))
+    start = calls.get(navigation, {}).get("start_us")
+    # The snapshot is taken after page transfer. It can contain a poster or
+    # preview. Even moving samples cannot prove that a given title played.
+    view = presentation(log, start)
+    rows = view["pages"]
     result = dict(requests=len(calls),
                   replies=sum("status" in item for item in calls.values()),
                   errors=sum("error" in item for item in calls.values()),
                   cycles=log.count("gui stats updates_per_s="))
+    completed = [item for item in calls.values() if 200 <= item.get("status", 0) < 300]
+    result["overlap"] = overlap(completed)
+    result["body_overlap"] = overlap(completed, "first_body_us")
+    result["videos"] = view["videos"][:8]
+    if view["scripts"]:
+        result["script_sample"] = view["scripts"][-1]
     if groups := response_counts(calls):
         result["responses"] = groups
     if profiles := script_profiles(log):
@@ -168,7 +182,8 @@ def probe(qmp, out, root, verifier, args, open_browser):
             handset.frame(f"online-{name}")
         else:
             capture(name)
-        report["sample"] = diagnostics(serial.read_text(errors="replace")[len(before):])
+        report["sample"] = diagnostics(serial.read_text(errors="replace")[len(before):],
+                                       report.get("ticket"))
         # No arbitrary guest errors, paths, headers, keys or response bodies.
         print("BROWSER_ONLINE_ORIGIN", json.dumps(report, sort_keys=True), flush=True)
         (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
