@@ -476,7 +476,7 @@ pub(super) fn review(
     // Never abbreviate an identity to a short prefix. Wrap the 64 hex
     // digits on both narrow phones and a resized desktop window.
     let digit = cx.ui.p.measure(&text::MONO_SM, "0").max(1.);
-    let columns = (((content.w - 42.) / digit) as usize).clamp(1, 32);
+    let columns = (((content.w - 42.) / digit) as usize).clamp(1, s.certificate_columns);
     let signature_rows = match signature {
         Some(Signature::V2(_)) => 1 + 64usize.div_ceil(columns),
         Some(_) => 1,
@@ -547,44 +547,65 @@ pub(super) fn review(
         );
         row.y += s.fact;
     }
-    let source = format!("{} · {source}", l.text("Файл", "File"));
-    text_line(cx.ui, row, &text::MONO_SM, &source, t.ink_muted, 0.);
-    row.y += s.fact;
-    if let Some(old) = previous {
-        let versions = format!("{} · {old} → {}",
-            l.text("Обновление", "Update"), info.long_version_code());
-        text_line(cx.ui, row, &text::LABEL_MD, &versions, t.accent_text, 0.);
-        row.y += s.fact;
-    }
-    if let Some(status) = signature {
-        let (label, ink) = match status {
-            Signature::V2(_) => (
-                l.text("APK v2 · SHA-256 сертификата", "APK v2 · Certificate SHA-256"),
-                t.ink,
-            ),
-            Signature::NoV2 => (l.text("Нет подписи APK v2", "No APK v2 signature"), t.danger),
-            Signature::Unsupported => (
-                l.text("Неподдерживаемая подпись", "Unsupported signature"), t.danger,
-            ),
-            Signature::Invalid => (
-                l.text("Подпись APK v2 неверна", "Invalid APK v2 signature"), t.danger,
-            ),
-        };
-        text_line(cx.ui, row, &text::LABEL_MD, label, ink, 0.);
-        row.y += s.fact;
-        if let Signature::V2(hash) = status {
-            const HEX: &[u8] = b"0123456789abcdef";
-            let mut digits = [0; 64];
-            for (pair, byte) in digits.chunks_exact_mut(2).zip(hash) {
-                pair[0] = HEX[usize::from(byte >> 4)];
-                pair[1] = HEX[usize::from(byte & 15)];
-            }
-            for line in digits.chunks(columns) {
-                if !row.intersect(&content).is_empty() {
-                    let line = core::str::from_utf8(line).unwrap_or_default();
-                    text_line(cx.ui, row, &text::MONO_SM, line, t.ink_muted, 0.);
-                }
+    for origin in s.origin.iter() {
+        match origin {
+            0 => {
+                let source = format!("{} · {source}", l.text("Файл", "File"));
+                text_line(cx.ui, row, &text::MONO_SM, &source, t.ink_muted, 0.);
                 row.y += s.fact;
+            }
+            1 => {
+                if let Some(old) = previous {
+                    let versions = format!(
+                        "{} · {old} → {}",
+                        l.text("Обновление", "Update"),
+                        info.long_version_code()
+                    );
+                    text_line(cx.ui, row, &text::LABEL_MD, &versions, t.accent_text, 0.);
+                    row.y += s.fact;
+                }
+            }
+            _ => {
+                if let Some(status) = signature {
+                    let (label, ink) = match status {
+                        Signature::V2(_) => (
+                            l.text(
+                                "APK v2 · SHA-256 сертификата",
+                                "APK v2 · Certificate SHA-256",
+                            ),
+                            t.ink,
+                        ),
+                        Signature::NoV2 => (
+                            l.text("Нет подписи APK v2", "No APK v2 signature"),
+                            t.danger,
+                        ),
+                        Signature::Unsupported => (
+                            l.text("Неподдерживаемая подпись", "Unsupported signature"),
+                            t.danger,
+                        ),
+                        Signature::Invalid => (
+                            l.text("Подпись APK v2 неверна", "Invalid APK v2 signature"),
+                            t.danger,
+                        ),
+                    };
+                    text_line(cx.ui, row, &text::LABEL_MD, label, ink, 0.);
+                    row.y += s.fact;
+                    if let Signature::V2(hash) = status {
+                        const HEX: &[u8] = b"0123456789abcdef";
+                        let mut digits = [0; 64];
+                        for (pair, byte) in digits.chunks_exact_mut(2).zip(hash) {
+                            pair[0] = HEX[usize::from(byte >> 4)];
+                            pair[1] = HEX[usize::from(byte & 15)];
+                        }
+                        for line in digits.chunks(columns) {
+                            if !row.intersect(&content).is_empty() {
+                                let line = core::str::from_utf8(line).unwrap_or_default();
+                                text_line(cx.ui, row, &text::MONO_SM, line, t.ink_muted, 0.);
+                            }
+                            row.y += s.fact;
+                        }
+                    }
+                }
             }
         }
     }

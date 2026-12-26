@@ -54,7 +54,7 @@ impl<'a> File<'a> {
         Ok((start..start + count * width).step_by(width))
     }
     fn data(&self, p: usize, align: usize) -> Result<usize> {
-        if p < self.word(108)? || p >= self.0.len() || p % align != 0 {
+        if p < self.word(108)? || p >= self.0.len() || !p.is_multiple_of(align) {
             return Err(Bad);
         }
         Ok(p)
@@ -490,7 +490,7 @@ impl<'a> Tables<'a> {
                 {
                     return Err(Error::Version);
                 }
-                Some(io::parse(&d, p + 16, count, &types)?)
+                Some(io::parse(d, p + 16, count, &types)?)
             } else {
                 None
             };

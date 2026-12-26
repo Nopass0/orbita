@@ -314,14 +314,16 @@ impl Android {
             return;
         };
         let next = match result {
-            Err(Error::Limit) if !job.remove && job.candidate.is_none() => match cx.sys.android_metadata(&job.path) {
-                Ok((info, size)) => Page::Metadata {
-                    info,
-                    size,
-                    source: job.path.clone(),
-                },
-                Err(e) => Page::Failed(e),
-            },
+            Err(Error::Limit) if !job.remove && job.candidate.is_none() => {
+                match cx.sys.android_metadata(&job.path) {
+                    Ok((info, size)) => Page::Metadata {
+                        info,
+                        size,
+                        source: job.path.clone(),
+                    },
+                    Err(e) => Page::Failed(e),
+                }
+            }
             Err(e) => Page::Failed(e),
             Ok(package) => {
                 let tag = cx
@@ -390,8 +392,8 @@ impl Android {
                 self.armed_at = cx.ui.now + 0.55;
                 cx.notify(
                     Notice::new(title, &name, Status::Success)
-                    .from_app(AppKind::Packages)
-                    .with_file(&path),
+                        .from_app(AppKind::Packages)
+                        .with_file(&path),
                 );
             }
             (true, true) => {

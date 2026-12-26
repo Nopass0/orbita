@@ -60,8 +60,10 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
         return Err(Bad);
     }
     let name = raw[12..268]
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&b| u16::from_le_bytes(b))
         .take_while(|&c| c != 0);
     if !name.eq(package.encode_utf16()) || word(raw, 268)? as usize != pkg.header {
         return Err(Bad);

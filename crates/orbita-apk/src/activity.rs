@@ -909,8 +909,8 @@ impl State {
                     }
                     SetEnabled if !kind.container() => o.enabled = arg(1)?.int()? != 0,
                     SetPadding => {
-                        for i in 0..4 {
-                            o.padding[i] = arg(i + 1)?.int()?.clamp(0, 40) as u16
+                        for (i, side) in o.padding.iter_mut().enumerate() {
+                            *side = arg(i + 1)?.int()?.clamp(0, 40) as u16
                         }
                     }
                     SetGravity if !kind.container() => {

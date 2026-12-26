@@ -37,7 +37,7 @@ EXAMPLES = {
 
 
 def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
-          update=None):
+          update=None, legacy_cert=False):
     signer = ("java", "-Xmx128m", "-cp", tools / "apksig.jar", SRC / "Sign.java", output)
     if verify_only:
         run(*signer)
@@ -97,9 +97,22 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                 entry = "classes.dex" if n == 1 else f"classes{n}.dex"
                 apk.writestr(zipfile.ZipInfo(entry), (out / "classes.dex").read_bytes(),
                              compress_type=zipfile.ZIP_DEFLATED)
-        run("keytool", "-genkeypair", "-storetype", "PKCS12", "-alias", "counter",
-            "-keystore", keys, "-keyalg", "RSA", "-keysize", "2048", "-validity", "3650",
-            "-dname", f"CN=Orbita {EXAMPLES[example][0]} Example", "-storepass", "temporary-counter")
+        if legacy_cert:
+            # A single-use X.509 v1 test certificate, not APK v1/JAR signing.
+            # Android's ApkSigner selects SHA-512 for the 4096-bit RSA key.
+            private, cert = root / "key.pem", root / "cert.pem"
+            # Exclude machine-wide extension defaults that can force X.509 v3.
+            config = root / "empty.cnf"
+            config.touch()
+            run("openssl", "req", "-x509v1", "-config", config, "-newkey", "rsa:4096",
+                "-noenc", "-days", "3650", "-keyout", private,
+                "-subj", "/CN=Orbita X509 v1 Test", "-out", cert)
+            run("openssl", "pkcs12", "-export", "-inkey", private, "-in", cert,
+                "-name", "counter", "-out", keys, "-passout", "pass:temporary-counter")
+        else:
+            run("keytool", "-genkeypair", "-storetype", "PKCS12", "-alias", "counter",
+                "-keystore", keys, "-keyalg", "RSA", "-keysize", "2048", "-validity", "3650",
+                "-dname", f"CN=Orbita {EXAMPLES[example][0]} Example", "-storepass", "temporary-counter")
         run(*signer, keys, app)
         run(tools / "aapt2", "dump", "badging", output)
         if update:
@@ -156,10 +169,14 @@ if __name__ == "__main__":
     parser.add_argument("--multidex", action="store_true",
                         help="put the second Activity or static helper in classes2.dex")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--legacy-cert", action="store_true",
+                        help="use OpenSSL req -x509v1 to create a disposable RSA-4096 certificate")
     parser.add_argument("--update", type=Path,
                         help="with --jot sign a second APK as version 2 using the same test certificate")
     parser.add_argument("--verify-only", action="store_true", help="verify an existing --out APK")
     args = parser.parse_args()
+    if args.legacy_cert and args.verify_only:
+        parser.error("--legacy-cert creates a fresh certificate and requires a build")
     if args.alias and args.example != "counter":
         parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in {"jot", "basket"}:
@@ -180,4 +197,4 @@ if __name__ == "__main__":
             parser.error("choose a separate fresh --update file")
         args.update.parent.mkdir(parents=True, exist_ok=True)
     build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex,
-          args.alias, args.update.resolve() if args.update else None)
+          args.alias, args.update.resolve() if args.update else None, args.legacy_cert)

@@ -54,6 +54,25 @@ fn android_apksig_certificate_and_all_three_content_sections() {
 }
 
 #[test]
+fn android_x509_v1_with_sha512_rsa4096_is_still_an_apk_v2_signer() {
+    const LEGACY: &[u8] = include_bytes!("../../tests/links/Links-x509-v1.apk");
+    let zip = Archive::open_with_layout(LEGACY).unwrap().1;
+    assert_eq!(
+        verify(LEGACY, zip),
+        Signature::V2([
+            0x1e, 0x41, 0x54, 0xda, 0xb0, 0x60, 0xe8, 0x4c, 0x3c, 0x98, 0x85, 0xce, 0x83, 0x67,
+            0x56, 0xe2, 0x45, 0xc5, 0x91, 0x49, 0x4a, 0x33, 0xdc, 0xa6, 0xe6, 0x1a, 0x97, 0xaa,
+            0x09, 0x74, 0xf8, 0xbf,
+        ])
+    );
+    let mut altered = LEGACY.to_vec();
+    altered[10] ^= 1;
+    assert_eq!(verify(&altered, zip), Invalid);
+    let pkg = crate::Package::inspect(LEGACY.to_vec()).unwrap();
+    assert_eq!(pkg.installable(), Ok(()));
+}
+
+#[test]
 fn mismatched_certificate_algorithms_spki_signature_or_digest_is_not_verified() {
     let (_, bytes) = block();
     let mut signer = Input(Input(bytes).single().unwrap());

@@ -55,7 +55,7 @@ fn record(fs: &MemoryVolume, name: &str) -> Result<Option<Stamp>> {
     }
 }
 
-fn read<'a>(fs: &'a MemoryVolume, stamp: Stamp) -> Result<&'a [u8]> {
+fn read(fs: &MemoryVolume, stamp: Stamp) -> Result<&[u8]> {
     let bytes = fs
         .regular_file_range(orbita_fs::InodeId(stamp.0), 0, LIMIT + 1)
         .map_err(|_| Error::Storage)?;

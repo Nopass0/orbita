@@ -13,7 +13,7 @@ use rsa::{
     traits::PublicKeyParts,
 };
 use rustls_pki_types::CertificateDer;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512, digest::Output};
 use webpki::EndEntityCert;
 
 /// Outcome for precisely one immutable APK, not a trust-store assertion.
@@ -35,7 +35,9 @@ const V2: u32 = 0x7109871a;
 const V3: u32 = 0xf05368c0;
 const STRIPPING_PROTECTION: u32 = 0xbeeff00d;
 const RSA_PSS_SHA256: u32 = 0x0101;
+const RSA_PSS_SHA512: u32 = 0x0102;
 const RSA_PKCS1_SHA256: u32 = 0x0103;
+const RSA_PKCS1_SHA512: u32 = 0x0104;
 const CHUNK: usize = 1024 * 1024;
 const MAX_PAIRS: usize = 64;
 const MAX_SIGNER: usize = 128 * 1024;
@@ -161,15 +163,29 @@ fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
     }
     let wanted = digest.field()?;
     digest.end()?;
-    if !matches!(scheme, RSA_PSS_SHA256 | RSA_PKCS1_SHA256) {
-        return Err(Unsupported);
-    }
-    if wanted.len() != 32 || spki.len() > 1024 || leaf.len() > 16 * 1024 {
+    let hash_len = match scheme {
+        RSA_PSS_SHA256 | RSA_PKCS1_SHA256 => 32,
+        RSA_PSS_SHA512 | RSA_PKCS1_SHA512 => 64,
+        _ => return Err(Unsupported),
+    };
+    if wanted.len() != hash_len || spki.len() > 1024 || leaf.len() > 16 * 1024 {
         return Err(Invalid);
     }
     let der = CertificateDer::from(leaf);
-    let cert = EndEntityCert::try_from(&der).map_err(|_| Invalid)?;
-    if cert.subject_public_key_info().as_ref() != spki {
+    let cert_key = match EndEntityCert::try_from(&der) {
+        Ok(cert) => cert.subject_public_key_info(),
+        Err(webpki::Error::UnsupportedCertVersion) => {
+            // Older Android packages use X.509 v1 certificates even with
+            // APK v2. WebPKI exposes its v1 parser only via this extractor.
+            // Read the DER key and discard the temporary object. No trust
+            // anchor is registered, and nothing here configures TLS.
+            let fields = webpki::anchor_from_trusted_cert(&der).map_err(|_| Invalid)?;
+            webpki::spki_for_anchor(&fields)
+        }
+        Err(webpki::Error::UnsupportedCriticalExtension) => return Err(Unsupported),
+        Err(_) => return Err(Invalid),
+    };
+    if cert_key.as_ref() != spki {
         return Err(Invalid);
     }
     let key = RsaPublicKey::from_public_key_der(spki).map_err(|_| Invalid)?;
@@ -186,6 +202,18 @@ fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
                 .verify(signed, &proof)
                 .map_err(|_| Invalid)?;
         }
+        RSA_PKCS1_SHA512 => {
+            let proof = pkcs1v15::Signature::try_from(sig).map_err(|_| Invalid)?;
+            pkcs1v15::VerifyingKey::<Sha512>::new(key)
+                .verify(signed, &proof)
+                .map_err(|_| Invalid)?;
+        }
+        RSA_PSS_SHA512 => {
+            let proof = pss::Signature::try_from(sig).map_err(|_| Invalid)?;
+            pss::VerifyingKey::<Sha512>::new(key)
+                .verify(signed, &proof)
+                .map_err(|_| Invalid)?;
+        }
         RSA_PSS_SHA256 => {
             let proof = pss::Signature::try_from(sig).map_err(|_| Invalid)?;
             pss::VerifyingKey::<Sha256>::new(key)
@@ -195,7 +223,12 @@ fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
         _ => return Err(Unsupported),
     }
     attributes(attrs, v3)?;
-    if content(bytes, zip, start)? != wanted {
+    let matches = match scheme {
+        RSA_PSS_SHA256 | RSA_PKCS1_SHA256 => &content::<Sha256>(bytes, zip, start)?[..] == wanted,
+        RSA_PSS_SHA512 | RSA_PKCS1_SHA512 => &content::<Sha512>(bytes, zip, start)?[..] == wanted,
+        _ => return Err(Unsupported),
+    };
+    if !matches {
         return Err(Invalid);
     }
     Ok(Sha256::digest(leaf).into())
@@ -220,7 +253,7 @@ fn attributes(raw: &[u8], v3: bool) -> Result<()> {
     Err(Unsupported)
 }
 
-fn content(bytes: &[u8], zip: Layout, start: usize) -> Result<[u8; 32]> {
+fn content<D: Digest>(bytes: &[u8], zip: Layout, start: usize) -> Result<Output<D>> {
     let mut eocd = Vec::from(bytes.get(zip.eocd..).ok_or(Invalid)?);
     let offset = u32::try_from(start).map_err(|_| Invalid)?;
     eocd.get_mut(16..20)
@@ -231,22 +264,22 @@ fn content(bytes: &[u8], zip: Layout, start: usize) -> Result<[u8; 32]> {
         bytes.get(zip.central..zip.eocd).ok_or(Invalid)?,
         &eocd,
     ];
-    // ID 0x0103/0x0101 selects Android's 1 MiB chunked SHA-256 digest.
+    // Android's 1 MiB chunked digest uses the selected signature hash.
     // Start a new chunk at each of the three section boundaries.
     let count: usize = sections.iter().map(|s| s.len().div_ceil(CHUNK)).sum();
-    let mut all = Sha256::new();
+    let mut all = D::new();
     all.update([0x5a]);
     all.update(u32::try_from(count).map_err(|_| Invalid)?.to_le_bytes());
     for section in sections {
         for part in section.chunks(CHUNK) {
-            let mut chunk = Sha256::new();
+            let mut chunk = D::new();
             chunk.update([0xa5]);
             chunk.update((part.len() as u32).to_le_bytes());
             chunk.update(part);
             all.update(chunk.finalize());
         }
     }
-    Ok(all.finalize().into())
+    Ok(all.finalize())
 }
 
 #[cfg(test)]

@@ -12,6 +12,8 @@ use orbita_abi::shell_actions as sdk;
 pub(crate) struct Design {
     pub(super) tabs: Order<3>,
     pub(super) tools: Order<3>,
+    pub(super) origin: Order<3>,
+    pub(super) certificate_columns: usize,
     pub(super) facts: Order<5>,
     pub(super) review: Order<3>,
     pub(super) message: Order<2>,
@@ -52,6 +54,16 @@ impl Design {
         let design = Self {
             tabs: h.nav("packages-tabs", sdk::PACKAGES_TABS, &["orbita", "android"])?,
             tools: h.nav("packages-tools", sdk::PACKAGES_TOOLS, &["refresh"])?,
+            origin: h.nav_or_default(
+                "android-origin",
+                sdk::ANDROID_ORIGIN,
+                &sdk::ANDROID_ORIGIN,
+            )?,
+            certificate_columns: if c.has("--android-certificate-columns") {
+                c.count("--android-certificate-columns", 8, 64)?
+            } else {
+                32
+            },
             facts: h.nav("android-facts", sdk::ANDROID_FACTS, &["dex", "permissions"])?,
             review: h.nav("android-review", sdk::ANDROID_REVIEW, &sdk::ANDROID_REVIEW)?,
             message: h.nav_or_default(
@@ -197,6 +209,35 @@ mod tests {
         let prior = Design::parse(&prior, CSS).unwrap();
         assert!(!prior.tabs.contains(2));
         assert_eq!(prior.compat_review.iter().count(), 2);
+    }
+
+    #[test]
+    fn android_origin_is_customizable_but_cannot_omit_the_certificate() {
+        let default = Design::parse(HTML, CSS).unwrap();
+        assert!(sdk::allows("android-origin", "certificate"));
+        assert!(!sdk::allows("android-origin", "confirm"));
+        let label = "<button data-action=\"certificate\"></button>";
+        assert!(Design::parse(&HTML.replace(label, ""), CSS).is_err());
+        let source = "<button data-action=\"file\"></button>";
+        let moved = HTML
+            .replace(label, "")
+            .replace(source, &alloc::format!("{label}{source}"));
+        let width = "--android-certificate-columns: 32;";
+        let custom = Design::parse(
+            &moved,
+            &CSS.replace(width, "--android-certificate-columns: 16;"),
+        )
+        .unwrap();
+        assert_eq!(custom.origin.iter().next(), Some(2));
+        assert_eq!(custom.certificate_columns, 16);
+        let (before, tail) = HTML.split_once("<nav id=\"android-origin\">").unwrap();
+        let prior = String::from(before) + tail.split_once("</nav>").unwrap().1;
+        let old = Design::parse(&prior, &CSS.replace(width, "")).unwrap();
+        assert_eq!(old.origin, default.origin);
+        assert_eq!(old.certificate_columns, 32);
+        for bad in ["7", "65"] {
+            assert!(Design::parse(HTML, &CSS.replace(width, &width.replace("32", bad))).is_err());
+        }
     }
 
     #[test]

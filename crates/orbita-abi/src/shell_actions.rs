@@ -456,6 +456,9 @@ pub const PACKAGES_TABS: [&str; 3] = ["orbita", "android", "console"];
 /// Header controls shared by all program catalogs.
 pub const PACKAGES_TOOLS: [&str; 3] = ["files", "style", "refresh"];
 
+/// Reorderable, required rows describing the source and signer of an APK.
+pub const ANDROID_ORIGIN: [&str; 3] = ["file", "upgrade", "certificate"];
+
 /// Metadata fields on the Android review sheet.
 pub const ANDROID_FACTS: [&str; 5] = ["version", "sdk", "dex", "activity", "permissions"];
 
@@ -519,6 +522,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "settings-nav" => &SETTINGS,
         "packages-tabs" => &PACKAGES_TABS,
         "packages-tools" => &PACKAGES_TOOLS,
+        "android-origin" => &ANDROID_ORIGIN,
         "android-facts" => &ANDROID_FACTS,
         "android-review" => &ANDROID_REVIEW,
         "android-message" => &ANDROID_MESSAGE,

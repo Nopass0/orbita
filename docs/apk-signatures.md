@@ -43,6 +43,8 @@ flowchart TD
    блок v2 и одного подписанта с одним сертификатом и одной парой
    «подпись — хеш». В сборке 69e профиль включает сертификаты X.509 v3
    с ключами RSA 2048–4096 бит и SHA-256 для PKCS#1 v1.5 и PSS.
+   Следующая версия добавляет X.509 v1 и SHA-512. Это по-прежнему
+   схема **APK v2**, независимо от версии сертификата.
    WebPKI читает сертификат. Его открытый ключ должен в точности
    совпасть с объявленным в блоке. RustCrypto проверяет подпись
    и вычисляет хеши SHA-2.
@@ -72,6 +74,16 @@ flowchart TD
 метаданных без проверки подписи. В браузере перед сохранением ещё
 нет результата проверки установщика.
 
+## Оформление карточки
+
+[В шаблоне](../assets/apps/packages/v1/layout.html) `android-origin`
+управляет порядком файла, смены версии и сертификата. Если этого
+раздела в старой теме нет, используется стандартный порядок.
+Убрать один из трёх элементов нельзя. [В стилях](../assets/apps/packages/v1/style.css)
+`--android-certificate-columns` задаёт от 8 до 64 знаков отпечатка
+в строке. При узком окне строка переносится чаще, весь отпечаток
+остаётся доступен при прокрутке.
+
 ## Проверка на хосте
 
 ```sh
@@ -98,6 +110,27 @@ cargo run --locked -p orbita-apk --example inspect-apk -- \
 python3 -B scripts/build-android-example.py --tools /path/to/android-tools \
   --jot --out target/Jot-v1.apk --update target/Jot-v2.apk
 ```
+
+Для проверки X.509 v1 и RSA-4096 используется
+[вариант Links](../crates/orbita-apk/tests/links/Links-x509-v1.apk).
+Опция `--legacy-cert` требует OpenSSL с поддержкой `req -x509v1`.
+
+```sh
+python3 -B scripts/build-android-example.py --tools /path/to/android-tools \
+  --links --legacy-cert --out target/Links-x509-v1.apk
+```
+
+Для следующих оригинальных APK статический проверяющий модуль Orbita
+на хосте получил те же SHA-256 сертификатов, что Android ApkVerifier.
+Это проверка подписи. Код перечисленных приложений на хосте не запускался.
+
+| Выпуск | SHA-256 сертификата в DER |
+| --- | --- |
+| [Color Time Pass 1.1.0](https://github.com/Appliberated/ColorTimePass-Android/releases/tag/v1.1.0) | `32b64a530330b3e3677401e84c83c65ac03ef1f1d30e66d7cb7025ffa82bf9a0` |
+| [HTML Open 1.0.0](https://github.com/Gilzone/html-open/releases/tag/v1.0.0) | `3e35d75fec880880a71eab4dcfc012b328b9d961526b1405a05f3374865bee62` |
+| [App Updater 1.8](https://github.com/amirkhorasani08/app-updater/releases/tag/v1.8) | `908b37882581e821f01ae344f92847b122e12b4d17eef967cbd8e2ab18cbd75a` |
+| [Tiny Music Player 1.3](https://github.com/martinmimigames/tiny-music-player/releases/tag/v1.3) | `e7de6a6e56d431b54d6e7452a3c9b69f4f0d89115685b1e46c73dfb251c38806` |
+| [Little File Explorer 4.18](https://github.com/martinmimigames/little-file-explorer/releases/tag/v4.18) | `e7de6a6e56d431b54d6e7452a3c9b69f4f0d89115685b1e46c73dfb251c38806` |
 
 ## Проверка в виртуальном телефоне
 

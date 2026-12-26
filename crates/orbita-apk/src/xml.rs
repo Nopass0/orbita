@@ -47,8 +47,10 @@ fn decode(b: &[u8], utf8: bool) -> Result<String> {
         }
         char::decode_utf16(
             b[2..2 + n * 2]
-                .chunks_exact(2)
-                .map(|v| u16::from_le_bytes([v[0], v[1]])),
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&v| u16::from_le_bytes(v)),
         )
         .collect::<core::result::Result<String, _>>()
         .map_err(|_| Bad)
@@ -133,7 +135,7 @@ impl<'a> Attrs<'a> {
             return Err(Bad);
         }
         let mut map = BTreeMap::new();
-        for a in data[p..].chunks_exact(20) {
+        for a in data[p..].as_chunks::<20>().0 {
             let ns = word(a, 0)?;
             let name = get(word(a, 4)?)?;
             if !visible(name, 128) || short(a, 12)? != 8 || a[14] != 0 {

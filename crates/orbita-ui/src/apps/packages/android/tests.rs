@@ -105,10 +105,7 @@ fn android_update_waits_for_both_signed_snapshots_and_an_explicit_tap() {
     app.event(&mut cx, Event::Confirm);
     assert_eq!(cx.sys.read_file(&dest).unwrap(), V1);
 
-    for (bytes, failure) in [
-        (OTHER, Error::SignerChanged),
-        (V1, Error::VersionNotNewer),
-    ] {
+    for (bytes, failure) in [(OTHER, Error::SignerChanged), (V1, Error::VersionNotNewer)] {
         cx.sys.write_file(SOURCE, bytes).unwrap();
         app.select(String::from(SOURCE), false);
         app.poll(&mut cx);
@@ -122,8 +119,10 @@ fn android_update_waits_for_both_signed_snapshots_and_an_explicit_tap() {
         app.select(String::from(SOURCE), false);
         app.poll(&mut cx);
         app.poll(&mut cx);
-        assert!(matches!(&app.page, Page::Review{package, installed: false, ..}
-            if package.update_from() == Some(1)));
+        assert!(
+            matches!(&app.page, Page::Review{package, installed: false, ..}
+            if package.update_from() == Some(1))
+        );
         app.event(&mut cx, Event::Confirm); // Stale tap from the previous card.
         assert_eq!(cx.sys.read_file(&dest).unwrap(), V1);
         cx.ui.now += 1.;
@@ -135,8 +134,10 @@ fn android_update_waits_for_both_signed_snapshots_and_an_explicit_tap() {
         app.event(&mut cx, Event::Confirm);
         app.event(&mut cx, Event::Confirm); // Never launch via double-tap.
         assert_eq!(cx.sys.read_file(&dest).unwrap(), V2);
-        assert!(matches!(&app.page, Page::Review{package, installed: true, ..}
-            if package.update_from().is_none()));
+        assert!(
+            matches!(&app.page, Page::Review{package, installed: true, ..}
+            if package.update_from().is_none())
+        );
     }
 }
 

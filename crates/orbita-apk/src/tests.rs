@@ -318,7 +318,10 @@ mod stored {
         running.replace_text(1, "late").unwrap();
         running.click(2).unwrap();
         running.click(2).unwrap();
-        assert_eq!(storage::save_preferences(&mut fs, &mut running), Err(Error::Changed));
+        assert_eq!(
+            storage::save_preferences(&mut fs, &mut running),
+            Err(Error::Changed)
+        );
         next.finish_update();
         assert_eq!(next.update_from(), None);
         let prefs = storage::preferences(&fs, &next).unwrap();
@@ -334,15 +337,27 @@ mod stored {
         storage::install(&mut fs, &old).unwrap();
         let mut next = jot(JOT2);
         assert_eq!(storage::update(&mut fs, &next), Err(Error::Changed));
-        assert_eq!(next.prepare_update(jot(OTHER_JOT)), Err(Error::SignerChanged));
+        assert_eq!(
+            next.prepare_update(jot(OTHER_JOT)),
+            Err(Error::SignerChanged)
+        );
         assert_eq!(next.prepare_update(jot(COUNTER)), Err(Error::Changed));
         assert_eq!(next.prepare_update(jot(JOT2)), Err(Error::VersionNotNewer));
-        assert_eq!(jot(JOT1).prepare_update(jot(JOT2)), Err(Error::VersionNotNewer));
+        assert_eq!(
+            jot(JOT1).prepare_update(jot(JOT2)),
+            Err(Error::VersionNotNewer)
+        );
         let mut changed = JOT1.to_vec();
         changed[10] ^= 1;
-        assert_eq!(next.prepare_update(jot(&changed)), Err(Error::SignerInvalid));
+        assert_eq!(
+            next.prepare_update(jot(&changed)),
+            Err(Error::SignerInvalid)
+        );
         assert_eq!(next.update_from(), None);
-        assert_eq!(storage::install(&mut fs, &jot(&changed)), Err(Error::SignerInvalid));
+        assert_eq!(
+            storage::install(&mut fs, &jot(&changed)),
+            Err(Error::SignerInvalid)
+        );
 
         next.prepare_update(old).unwrap();
         fs.replace_file_path(&path, JOT1).unwrap();
