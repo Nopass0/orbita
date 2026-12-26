@@ -4,6 +4,7 @@
 The files are built from tests/examples without foreign libraries. By default the guest
 interprets them as data. --native-linux exercises direct ring-3 syscalls.
 --native-files also verifies the PE32+ entry and Linux argument vector.
+--import-files converts both inside Orbita and runs their ORBIMG versions.
 QEMU receives no network or external media.
 """
 from pathlib import Path
@@ -18,7 +19,7 @@ def require(value, detail):
         raise RuntimeError(detail)
 
 
-def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False):
+def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, imported=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "compat")
 
@@ -55,17 +56,28 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False):
 
     start = capture("terminal")
     if direct:
-        command("./hello.elf > direct; pwd")
+        linux, windows = "hello.elf", "hello.exe"
+        if imported:
+            for src, dst in [(linux, "lin.orbimg"), (windows, "win.orbimg")]:
+                command(f"compat import {src} {dst}; pwd")
+                image = persisted(dst)
+                require(image[:8] == b"ORBIMG\x02\x01", "expected native x64 console image")
+                if src == linux:
+                    require(b"\x7fELF" not in image, "source ELF header survived import")
+                (out / dst).write_bytes(image)
+            linux, windows = "lin.orbimg", "win.orbimg"
+            capture("imported")
+        command(f"./{linux} > direct; pwd")
         persisted("direct", b"Hello from Linux\n")
         command("cat direct")
         capture("direct")
         if win64:
-            command("./hello.exe > directwin; pwd")
+            command(f"./{windows} > directwin; pwd")
             persisted("directwin", b"Hello from Windows\r\n")
             command("cat directwin")
             capture("direct-win64")
             # Exercise Linux again after reclaiming the Windows memory map.
-            command("./hello.elf 42 > args; pwd")
+            command(f"./{linux} 42 > args; pwd")
             persisted("args", b"Hello from Linux42\n")
             command("cat args")
             capture("direct-args")
@@ -89,6 +101,8 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False):
         print("ORBITA_LINUX_DIRECT_PASS", flush=True)
         if win64:
             print("ORBITA_WIN64_DIRECT_PASS", flush=True)
+        if imported:
+            print("ORBITA_CONSOLE_IMPORT_PASS", flush=True)
         return
     command("compat inspect hello.exe > report")
     report = persisted("report")
@@ -142,7 +156,10 @@ if __name__ == "__main__":
                         help="run the local Linux program directly in ring 3")
     parser.add_argument("--native-files", action="store_true",
                         help="run Linux and Windows x64 files directly in ring 3")
+    parser.add_argument("--import-files", action="store_true",
+                        help="import Linux and Windows consoles inside the guest, then run them")
     args = parser.parse_args()
-    run(args, lambda *ctx: exercise(*ctx, portrait=args.phone, direct=args.native_linux or args.native_files,
-                                     win64=args.native_files),
+    both = args.native_files or args.import_files
+    run(args, lambda *ctx: exercise(*ctx, portrait=args.phone, direct=args.native_linux or both,
+                                     win64=both, imported=args.import_files),
         cpus=2, portrait=args.phone, seed="seed-compat")

@@ -1598,7 +1598,7 @@ fn command_run(
             Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
-    if name.contains('/') || name.ends_with(".elf")
+    if name.contains('/') || name.ends_with(".elf") || name.ends_with(".orbimg")
         || name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
     {
         if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background) {
@@ -2436,6 +2436,34 @@ mod file_command_tests {
         }
         assert_eq!(run_with_host(&mut fs, &mut host, "prefs previews").1.trim(), "hide");
         assert_ne!(run(&mut fs, "prefs previews").0, 0);
+    }
+
+    #[test]
+    fn imported_console_is_never_reinterpreted_as_a_script_or_linux_file() {
+        let mut fs = volume();
+        let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+        for (src, dest, code) in [
+            (include_bytes!("../../orbita-compat/tests/examples/hello.elf").as_slice(), "linux.orbimg", 23),
+            (include_bytes!("../../orbita-compat/tests/examples/hello.exe").as_slice(), "win.orbimg", 27),
+        ] {
+            let bytes = orbita_compat::native::image::import(src).unwrap();
+            let path = format!("/work/{dest}");
+            fs.create_file_path(&path, &bytes).unwrap();
+            let (status, out) = run_with_host(&mut fs, &mut host, &format!("run {dest} arg"));
+            assert_eq!(status, code, "{out}");
+            assert_eq!(out.trim_end(), format!("{path}|arg"));
+            for bad in [format!("bg ./{dest}"), format!("./{dest}")] {
+                host.console = bad.starts_with("bg");
+                let (status, out) = run_with_host(&mut fs, &mut host, &bad);
+                assert_ne!(status, 0);
+                assert!(out.contains("ORBIMG"), "{out}");
+            }
+            host.console = true;
+            fs.replace_file_path(&path, b"ORBIMG bad header").unwrap();
+            let (status, out) = run_with_host(&mut fs, &mut host, &format!("./{dest}"));
+            assert_ne!(status, 0);
+            assert!(out.contains("ORBIMG"));
+        }
     }
 
     #[test]

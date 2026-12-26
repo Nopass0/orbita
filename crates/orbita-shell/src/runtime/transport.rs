@@ -1,4 +1,4 @@
-//! Resolve Linux x86-64 executables without shell re-tokenisation, staging
+//! Resolve x86-64 console executables without shell re-tokenisation, staging
 //! their bytes in the terminal or looking up another application by name.
 use super::{
     CommandResult, MemoryVolume, ShellEnvironment, ShellHost, String, Vec, format, run_result,
@@ -51,10 +51,11 @@ pub(super) fn path(
 ) -> Option<CommandResult> {
     let data = fs.file_version(path).ok()?;
     let windows = data.starts_with(b"MZ");
-    if !windows && !data.starts_with(b"\x7fELF") {
+    let imported = data.starts_with(b"ORBIMG");
+    if !imported && !windows && !data.starts_with(b"\x7fELF") {
         return None;
     }
-    if !windows && !amd64(&data) {
+    if !imported && !windows && !amd64(&data) {
         return Some(CommandResult::err(
             "run: unsupported ELF image (expected x86-64)",
             None,
@@ -65,6 +66,12 @@ pub(super) fn path(
         && let Some(execution) = host.exec_console(env, path, &program, args, &data)
     {
         return Some(result(false, path, execution));
+    }
+    if imported {
+        return Some(CommandResult::err(
+            "run: invalid ORBIMG console file or direct foreground launch unavailable",
+            None,
+        ));
     }
     if windows {
         return Some(CommandResult::err(
@@ -124,7 +131,9 @@ fn prepared(fs: &MemoryVolume) -> bool {
 /// recorded by the installer. The loader still verifies SHA-256 at start.
 pub(super) fn installed(fs: &MemoryVolume, name: &str) -> Option<String> {
     if name == "telegram" && prepared(fs) {
-        return Some(String::from("telegram: Linux x86-64 · /pkg/telegram.ready (offline)"));
+        return Some(String::from(
+            "telegram: Linux x86-64 · /pkg/telegram.ready (offline)",
+        ));
     }
     let group = match name {
         "make" | "g++" | "ninja" => "gcc",
@@ -162,11 +171,19 @@ mod tests {
 
     #[test]
     fn process_status_is_separate_from_console_bytes() {
-        let run = result(false, "sample", Ok((23, String::from("Hello from Linux\n"))));
+        let run = result(
+            false,
+            "sample",
+            Ok((23, String::from("Hello from Linux\n"))),
+        );
         assert_eq!(run.stdout, "Hello from Linux\n");
         assert_eq!(run.status, 23);
         assert!(run.status_text.unwrap().ends_with("23"));
-        assert!(result(false, "quiet", Ok((0, String::new()))).stdout.is_empty());
+        assert!(
+            result(false, "quiet", Ok((0, String::new())))
+                .stdout
+                .is_empty()
+        );
     }
 
     #[test]

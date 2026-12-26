@@ -61,12 +61,12 @@ pub fn interactive_compat_job(
 
 pub(super) fn command(
     env: &mut ShellEnvironment,
-    fs: &MemoryVolume,
+    fs: &mut MemoryVolume,
     args: &[String],
 ) -> CommandResult {
     let usage = || {
         CommandResult::err(
-            "compat inspect FILE | compat open FILE | compat run [--stdin INPUT | --input INPUT] FILE [args]",
+            "compat import FILE DEST | compat inspect FILE | compat open FILE | compat run [--stdin INPUT | --input INPUT] FILE [args]",
             None,
         )
     };
@@ -74,6 +74,41 @@ pub(super) fn command(
         return usage();
     };
     match verb.as_str() {
+        "import" if tail.len() == 1 => {
+            let src = resolve_path(env.cwd(), file);
+            let dst = resolve_path(env.cwd(), &tail[0]);
+            if !orbita_compat::user_path(&dst)
+                || !(orbita_compat::user_path(&src) || src.starts_with("/pkg/"))
+            {
+                return CommandResult::err(
+                    "compat import: use a personal destination and a personal or delivery source",
+                    None,
+                );
+            }
+            if fs.metadata_literal_file(&src).is_err() {
+                return CommandResult::err(
+                    "compat import: expected a regular file without aliases",
+                    None,
+                );
+            }
+            let Ok(bytes) = fs.file_version(&src) else {
+                return CommandResult::err("compat import: cannot read the program", None);
+            };
+            let output = match orbita_compat::native::image::import(&bytes) {
+                Ok(data) => data,
+                Err(_) => {
+                    return CommandResult::err(
+                        "compat import: unsupported x86-64 executable",
+                        None,
+                    );
+                }
+            };
+            let len = output.len();
+            match fs.create_file_owned_exclusive(&dst, output) {
+                Ok(()) => CommandResult::ok(format!("{dst} ORBIMG x86-64 ({len} bytes)"), None),
+                Err(e) => CommandResult::err(&format!("compat import: {e:?}"), None),
+            }
+        }
         "open" if tail.is_empty() => {
             let path = resolve_path(env.cwd(), file);
             if !orbita_compat::user_path(&path) {
@@ -85,6 +120,27 @@ pub(super) fn command(
             }
         }
         "inspect" if tail.is_empty() => {
+            let path = resolve_path(env.cwd(), file);
+            if orbita_compat::user_path(&path)
+                && fs.metadata_literal_file(&path).is_ok()
+                && let Ok(data) = fs.file_version(&path)
+                && data.starts_with(b"ORBIMG")
+            {
+                return match orbita_compat::native::image::read(&data) {
+                    Ok(p) => CommandResult::ok(
+                        format!(
+                            "ORBIMG x86-64 {:?} ABI, {} regions, {} bytes, foreground only, signature unverified",
+                            p.platform(),
+                            p.regions().len(),
+                            data.len()
+                        ),
+                        None,
+                    ),
+                    Err(_) => {
+                        CommandResult::err("compat inspect: invalid ORBIMG console image", None)
+                    }
+                };
+            }
             let info = match prepare(fs, env.cwd(), file, tail).and_then(|t| t.inspect()) {
                 Ok(v) => v,
                 Err(e) => return CommandResult::err(&e.diagnostic(false), None),
@@ -157,6 +213,46 @@ mod tests {
         let mut out = CapturedOutput::default();
         ShellRuntime::new().execute_line(env, fs, &mut out, &mut NoopShellHost, line);
         (env.last_status(), out.text)
+    }
+
+    #[test]
+    fn import_keeps_original_and_never_replaces_files_or_follows_aliased_destinations() {
+        let (mut env, mut fs) = setup();
+        let original = fs.file_version("/home/user/hello").unwrap();
+        let (status, out) = run(&mut env, &mut fs, "compat import hello app.orbimg");
+        assert_eq!(status, 0, "{out}");
+        assert!(out.contains("ORBIMG"));
+        let image = fs.file_version("/home/user/app.orbimg").unwrap();
+        assert_eq!(
+            orbita_compat::native::image::read(&image)
+                .unwrap()
+                .platform(),
+            orbita_compat::Platform::Linux
+        );
+        assert!(
+            run(&mut env, &mut fs, "compat inspect app.orbimg")
+                .1
+                .contains("Linux ABI")
+        );
+        fs.create_dir_all("/outside").unwrap();
+        fs.create_symlink_path("/home/user/alias", "/outside")
+            .unwrap();
+        fs.create_symlink_path("/home/user/shortcut", "/home/user/hello")
+            .unwrap();
+        for bad in [
+            "compat import shortcut other.orbimg",
+            "compat import hello.exe app.orbimg",
+            "compat import hello hello",
+            "compat import hello /outside/app",
+            "compat import hello alias/app",
+            "compat import app.orbimg copy",
+            "compat import hello",
+        ] {
+            assert_ne!(run(&mut env, &mut fs, bad).0, 0, "{bad}");
+        }
+        assert!(fs.stat_path("/outside/app").is_err());
+        assert_eq!(fs.file_version("/home/user/hello").unwrap(), original);
+        assert_eq!(fs.file_version("/home/user/app.orbimg").unwrap(), image);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Host-side application build & packaging tool for Orbita OS.
 //!
 //! Subcommands:
+//! - `orbita-build import FILE NEW.orbimg` — prepare an x64 console image offline
 //! - `orbita-build verify FILE...` — validate packaged native images
 //! - `orbita-build repack OLD NEW` — convert a trusted legacy Orbita package
 //! - `orbita-build new <name>`     — scaffold a new application under `apps/<name>`
@@ -81,6 +82,12 @@ fn main() {
                 });
             }
         }
+        Some("import") if args.len() == 3 => {
+            native::import(Path::new(&args[1]), Path::new(&args[2])).unwrap_or_else(|e| {
+                eprintln!("import: {e}");
+                std::process::exit(1);
+            });
+        }
         Some("repack") if args.len() == 3 => {
             native::repack(Path::new(&args[1]), Path::new(&args[2])).unwrap_or_else(|e| {
                 eprintln!("repack: {e}");
@@ -129,7 +136,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <verify FILE... | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.tgz|--v8-browser WORKER.tgz|--telegram-ready ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <verify FILE... | import FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.tgz|--v8-browser WORKER.tgz|--telegram-ready ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }

@@ -7,5 +7,6 @@ authors.workspace = true
 description = "Host-side Orbita application build & packaging tool"
 
 [dependencies]
+orbita-compat = { path = "../orbita-compat" }
 orbita-fs = { path = "../orbita-fs" }
 orbita-sdk = { path = "../orbita-sdk" }

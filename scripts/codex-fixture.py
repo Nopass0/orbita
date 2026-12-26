@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a local Orbita test disk with the unmodified Linux x64 Codex CLI.
+"""Create a local test disk with the original Linux x64 Codex CLI or its Orbita image.
 
 The npm archive is only read. No program, package script or helper from it
 runs on the development machine. Supply a local archive or use --download.
@@ -72,16 +72,28 @@ def build(args):
         subprocess.run(["mkfs.fat", "-F", "16", "-C", disk, "360448"], check=True)
         subprocess.run(["mmd", "-i", disk, "::/pkg"], check=True)
         name = "codex" if args.short_name else "codex-linux"
+        expected = SIZE, BINARY
+        if args.import_using:
+            name = "codex.orbimg"
+            image = root / name
+            subprocess.run([args.import_using, "import", binary, image], check=True)
+            subprocess.run([args.import_using, "verify", image], check=True)
+            with image.open("rb") as stream:
+                if stream.read(8) != b"ORBIMG\x02\x01":
+                    raise ValueError("not a native console image")
+                stream.seek(0)
+                expected = copy_checked(stream, None, sha256(), (512 << 20) + 4096)
+            binary = image
         subprocess.run(["mcopy", "-i", disk, binary, "::/pkg/" + name], check=True)
         for app in ("hello.orbpkg", "sysinfo.orbpkg"):
             subprocess.run(["mcopy", "-i", disk, args.packages / app, "::/pkg/"], check=True)
         with subprocess.Popen(["mtype", "-i", disk, "::/pkg/" + name],
                               stdout=subprocess.PIPE) as readback:
-            result = copy_checked(readback.stdout, None, sha256(), SIZE)
-            if readback.wait() or result != (SIZE, BINARY):
+            result = copy_checked(readback.stdout, None, sha256(), expected[0])
+            if readback.wait() or result != expected:
                 raise ValueError("read-back verification failed")
         os.link(disk, out)
-        print(f"{out}: /pkg/{name} ({SIZE} bytes) SHA-256 {BINARY}")
+        print(f"{out}: /pkg/{name} ({expected[0]} bytes) SHA-256 {expected[1]}")
 
 
 if __name__ == "__main__":
@@ -90,6 +102,8 @@ if __name__ == "__main__":
     source.add_argument("--archive", type=Path, help=URL)
     source.add_argument("--download", action="store_true", help=f"fetch {URL}")
     parser.add_argument("--packages", type=Path, default=Path("target/orbita-pkg"))
-    parser.add_argument("--short-name", action="store_true", help="exercise short FAT name case flags")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--import-using", type=Path, help="path to orbita-build to ship only codex.orbimg")
+    kind.add_argument("--short-name", action="store_true", help="exercise short FAT name case flags")
     parser.add_argument("output", type=Path)
     build(parser.parse_args())

@@ -6,6 +6,7 @@ docs/abi-and-apps.md. The test runs --version, --help and optionally features li
 the exact bytes saved by shell redirection from the guest's data disk.
 """
 import re
+import subprocess
 from gui_fixture import actions, arguments, gui, run
 
 
@@ -80,8 +81,25 @@ def exercise(qmp, out, root, verifier, *, name, features):
 
 if __name__ == "__main__":
     parser = arguments(__doc__)
-    parser.add_argument("--short-name", action="store_true", help="use the short FAT name /pkg/codex")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--image", action="store_true", help="use only the imported /pkg/codex.orbimg")
+    kind.add_argument("--short-name", action="store_true", help="use the short FAT name /pkg/codex")
     parser.add_argument("--features-list", action="store_true", help="also load CLI configuration and list features")
     opts = parser.parse_args()
     name = "codex" if opts.short_name else "codex-linux"
+    if opts.image:
+        name = "codex.orbimg"
+        entries = subprocess.check_output(["mdir", "-b", "-i", opts.pkg, "::/pkg/"], text=True)
+        allowed = {"hello.orbpkg", "sysinfo.orbpkg", name}
+        paths = [line.rsplit("/", 1)[-1] for line in entries.splitlines()]
+        if len(paths) != len(allowed) or set(paths) != allowed:
+            raise RuntimeError(f"expected only the two boot packages and {name}, got {paths}")
+        with subprocess.Popen(["mtype", "-i", opts.pkg, "::/pkg/" + name],
+                              stdout=subprocess.PIPE) as stream:
+            header = stream.stdout.read(8)
+            while stream.stdout.read(1024 * 1024):
+                pass
+            if stream.wait() or header != b"ORBIMG\x02\x01":
+                raise RuntimeError("expected an ORBIMG v2 console file")
+        print("verified ORBIMG v2 without source executable or adapter on disk", flush=True)
     run(opts, lambda *ctx: exercise(*ctx, name=name, features=opts.features_list), cpus=1, memory_mib=3072)

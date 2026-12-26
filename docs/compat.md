@@ -10,6 +10,36 @@
 Полноценные оконные приложения, игры, установщики MSI и DEB, Steam и браузеры Chromium
 в этот профиль не входят. Обещать ускорение относительно исходной ОС нельзя.
 
+## Импорт в ORBIMG
+
+Для установки консольных программ x86-64 с поддерживаемыми функциями
+используйте команду в терминале Orbita. Например, поместите
+[оба образца](../crates/orbita-compat/tests/examples/) в домашнюю папку.
+
+```sh
+compat import hello.elf lin.orbimg
+compat import hello.exe win.orbimg
+compat inspect lin.orbimg
+./lin.orbimg 42
+run ./win.orbimg
+```
+
+Источник должен быть обычным файлом в личной папке или на диске
+`/pkg`. Команда создаёт новый файл в личной папке. Уже существующий файл
+не перезаписывается. Конвертация не запускает программу и не проверяет
+подпись издателя. Для установки с компьютера разработчика доступны
+`orbita-build import ИСТОЧНИК НОВЫЙ_ОБРАЗ` и `orbita-build verify ОБРАЗ`.
+В обоих случаях получается один и тот же [формат ORBIMG v2](abi-and-apps.md#консольный-образ-orbimg-v2).
+
+Запуск сохранённого образа не требует исходного файла и разбора
+заголовков ELF или PE. Он сохраняет исходный ABI программы, включая
+системные вызовы и таблицу запуска для самоперемещения Linux PIE.
+Программа, которая открывает собственный файл и ищет в нём исходные
+заголовки, может не работать. Ограничения прямого запуска описаны ниже.
+Пример проверки в QEMU есть в
+[`qemu-compat.py --import-files`](../scripts/qemu-compat.py).
+[Кадр из гостевой ОС](screenshots.md#dec26-orbimg).
+
 ## Прямой запуск из терминала
 
 Используйте явный путь к доверенному консольному файлу. На x86-64 с
@@ -117,6 +147,17 @@ flowchart LR
 python3 scripts/codex-fixture.py --download target/codex.img
 python3 scripts/qemu-codex.py --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi \
     --pkg target/codex.img --out target/codex-check
+```
+
+Для проверки только установленного образа соберите `orbita-build` и
+укажите путь к исполняемому файлу при подготовке диска. В этом варианте
+на диске только два системных пакета и `/pkg/codex.orbimg`.
+
+```sh
+cargo build --locked --release -p orbita-build
+python3 scripts/codex-fixture.py --download --import-using target/release/orbita-build target/codex-image.img
+python3 scripts/qemu-codex.py --image --features-list --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+    --pkg target/codex-image.img --out target/codex-image-check
 ```
 
 Для автономной подготовки замените `--download` на `--archive ПУТЬ.tgz`.
