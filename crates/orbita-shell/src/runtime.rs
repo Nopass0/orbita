@@ -244,6 +244,7 @@ pub trait ShellHost {
     fn exec_console(
         &mut self, _env: &ShellEnvironment, _path: &str,
         _program: &orbita_compat::native::Program<'_>, _args: &[String],
+        _image: &alloc::sync::Arc<Vec<u8>>,
     ) -> Option<Result<(i32, String), String>> {
         None
     }
@@ -2237,8 +2238,11 @@ mod file_command_tests {
         fn exec_console(
             &mut self, _: &ShellEnvironment, path: &str,
             program: &orbita_compat::native::Program<'_>, args: &[String],
+            image: &alloc::sync::Arc<Vec<u8>>,
         ) -> Option<Result<(i32, String), String>> {
             if !self.console { return None; }
+            let admitted = orbita_compat::native::Program::parse(image).unwrap();
+            assert_eq!(admitted.entry(), program.entry());
             assert!(!self.background);
             if self.fail { return Some(Err("run: private memory unavailable".into())); }
             let status = if program.platform() == orbita_compat::Platform::Linux { 23 } else { 27 };

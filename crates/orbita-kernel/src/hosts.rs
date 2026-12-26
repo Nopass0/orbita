@@ -116,6 +116,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     fn exec_console(
         &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
         program: &orbita_compat::native::Program<'_>, args: &[String],
+        image: &Arc<Vec<u8>>,
     ) -> Option<Result<(i32, String), String>> {
         Some((|| {
             let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
@@ -124,7 +125,11 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
                 env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())),
             )?.with_identity(uid, uid);
             startup.bounding_capabilities = 0;
-            crate::abi::foreign::launch(program, startup)
+            // A shell assignment to PWD is not authority over the cwd.
+            startup.cwd = env.cwd().as_bytes().to_vec();
+            let home = env.vars().get("HOME").map(String::as_str)
+                .filter(|home| home.starts_with('/')).unwrap_or("/home/user");
+            crate::abi::foreign::launch(program, startup, image.clone(), home)
         })())
     }
 

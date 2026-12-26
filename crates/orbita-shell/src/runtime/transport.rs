@@ -62,7 +62,7 @@ pub(super) fn path(
     }
     if !background
         && let Ok(program) = orbita_compat::native::Program::parse(&data)
-        && let Some(execution) = host.exec_console(env, path, &program, args)
+        && let Some(execution) = host.exec_console(env, path, &program, args, &data)
     {
         return Some(result(false, path, execution));
     }

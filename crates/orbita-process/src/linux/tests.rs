@@ -215,3 +215,133 @@ fn signal_stack_process_paths_and_masks_use_checked_per_thread_storage() {
         FAULT
     );
 }
+
+fn mounted() -> (Linux<u32>, Ram, Frame<u32>) {
+    let (mut l, mut mem, f) = init();
+    l.mount(
+        alloc::sync::Arc::new(b"original".to_vec()),
+        "/home/user",
+        4033,
+        4321,
+    )
+    .unwrap();
+    assert!(
+        l.mount(alloc::sync::Arc::new(Vec::new()), "/", 0, 0)
+            .is_err()
+    );
+    mem.write(20, b"/proc/self/exe\0");
+    mem.write(60, b"/home/user/test\0");
+    mem.write(90, b"/home/user/test/file\0");
+    mem.write(125, b"/home/user/test/alias\0");
+    mem.write(160, b"/bin/tool\0");
+    (l, mem, f)
+}
+
+#[test]
+fn executable_stat_readlink_and_read_only_contents_share_the_admitted_image() {
+    let (mut l, mut mem, f) = mounted();
+    macro_rules! run {
+        ($nr:expr, $args:expr) => {
+            call(&mut l, &mut mem, f, $nr, $args).value
+        };
+    }
+    assert_eq!(run!(89, [20, 200, 40, 0, 0, 0]), 9);
+    assert_eq!(mem.read(200, 9), Some(&b"/bin/tool"[..]));
+    assert_eq!(run!(89, [160, 200, 40, 0, 0, 0]), INVALID);
+    assert_eq!(run!(6, [20, 200, 0, 0, 0, 0]), 0);
+    assert_eq!(number(&mem.0[224..]) & 0o170000, 0o120000);
+    assert_eq!(run!(4, [20, 200, 0, 0, 0, 0]), 0);
+    assert_eq!(number(&mem.0[224..]), 0o100555);
+    assert_eq!(number(&mem.0[228..]), 4033);
+    assert_eq!(number(&mem.0[232..]), 4321);
+    assert_eq!(word(&mem.0[248..]), 8);
+    assert_eq!(run!(2, [20, 0x20000, 0, 0, 0, 0]), -40i64 as u64);
+    assert_eq!(run!(2, [20, 1, 0, 0, 0, 0]), -26i64 as u64);
+    assert_eq!(run!(76, [20, 0, 0, 0, 0, 0]), -26i64 as u64);
+    let fd = run!(2, [20, 0, 0, 0, 0, 0]);
+    assert_eq!(fd, 3);
+    assert_eq!(run!(0, [fd, 4094, 8, 0, 0, 0]), FAULT);
+    assert_eq!(run!(0, [fd, 200, 64, 0, 0, 0]), 8);
+    assert_eq!(mem.read(200, 8), Some(&b"original"[..]));
+    assert_eq!(run!(0, [fd, 200, 64, 0, 0, 0]), 0);
+    assert_eq!(run!(1, [fd, 200, 8, 0, 0, 0]), BAD_FD);
+    assert_eq!(run!(4, [20, 4095, 0, 0, 0, 0]), FAULT);
+    assert_eq!(run!(4, [u64::MAX, 200, 0, 0, 0, 0]), FAULT);
+}
+
+#[test]
+fn private_directory_handles_and_flock_release_on_last_close() {
+    let (mut l, mut mem, f) = mounted();
+    macro_rules! run {
+        ($nr:expr, $args:expr) => {
+            call(&mut l, &mut mem, f, $nr, $args).value
+        };
+    }
+    assert_eq!(run!(83, [90, 0o777, 0, 0, 0, 0]), NO_ENTRY);
+    assert_eq!(run!(83, [60, 0o777, 0, 0, 0, 0]), 0);
+    assert_eq!(run!(83, [60, 0o777, 0, 0, 0, 0]), -17i64 as u64);
+    assert_eq!(run!(4, [60, 200, 0, 0, 0, 0]), 0);
+    assert_eq!(number(&mem.0[224..]), 0o040755);
+    assert_eq!(run!(90, [60, 0o700, 0, 0, 0, 0]), 0);
+    let dir = run!(2, [60, 0x98000, 0, 0, 0, 0]);
+    assert_eq!(dir, 3);
+    assert_eq!(run!(217, [dir, 400, 1, 0, 0, 0]), INVALID);
+    assert_eq!(run!(217, [dir, 4090, 256, 0, 0, 0]), FAULT);
+    assert_eq!(run!(217, [dir, 400, 256, 0, 0, 0]), 48);
+    assert_eq!(run!(217, [dir, 400, 256, 0, 0, 0]), 0);
+    mem.write(300, b"file\0");
+    let fd = run!(257, [dir, 300, 0x80042, 0o666, 0, 0]);
+    assert_eq!(fd, 4);
+    let other = run!(2, [90, 2, 0, 0, 0, 0]);
+    assert_eq!(other, 5);
+    assert_eq!(run!(73, [fd, 6, 0, 0, 0, 0]), 0);
+    let dup = run!(32, [fd, 0, 0, 0, 0, 0]);
+    assert_eq!(run!(3, [fd, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(run!(73, [other, 6, 0, 0, 0, 0]), AGAIN);
+    assert_eq!(run!(3, [dup, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(run!(73, [other, 6, 0, 0, 0, 0]), 0);
+    assert_eq!(run!(88, [160, 125, 0, 0, 0, 0]), 0);
+    assert_eq!(run!(89, [125, 400, 5, 0, 0, 0]), 5);
+    assert_eq!(mem.read(400, 5), Some(&b"/bin/"[..]));
+    assert_eq!(run!(8, [dir, 0, 0, 0, 0, 0]), 0);
+    let len = run!(217, [dir, 400, 256, 0, 0, 0]);
+    assert!(len > 48 && len <= 256);
+    let names = mem.read(400, len as usize).unwrap();
+    assert!(names.windows(6).any(|s| s == b"alias\0"));
+    assert!(names.windows(5).any(|s| s == b"file\0"));
+    assert_eq!(run!(87, [125, 0, 0, 0, 0, 0]), 0);
+    assert_eq!(run!(89, [125, 400, 5, 0, 0, 0]), NO_ENTRY);
+    let (mut sibling, mut data, frame) = mounted();
+    assert_eq!(
+        call(&mut sibling, &mut data, frame, 4, [90, 200, 0, 0, 0, 0]).value,
+        NO_ENTRY
+    );
+}
+
+#[test]
+fn positional_io_checks_offsets_and_keeps_cursors_shared_only_on_dup() {
+    let (mut l, mut mem, f) = mounted();
+    macro_rules! run {
+        ($nr:expr, $args:expr) => {
+            call(&mut l, &mut mem, f, $nr, $args).value
+        };
+    }
+    assert_eq!(run!(83, [60, 0o700, 0, 0, 0, 0]), 0);
+    let fd = run!(2, [90, 0x42, 0o600, 0, 0, 0]);
+    assert_eq!(fd, 3);
+    let dup = run!(32, [fd, 0, 0, 0, 0, 0]);
+    assert_eq!(dup, 4);
+    mem.write(400, b"abc");
+    assert_eq!(run!(1, [fd, 400, 3, 0, 0, 0]), 3);
+    assert_eq!(run!(18, [fd, 400, 3, 5, 0, 0]), 3);
+    assert_eq!(run!(8, [dup, 0, 1, 0, 0, 0]), 3);
+    assert_eq!(run!(0, [dup, 410, 10, 0, 0, 0]), 5);
+    assert_eq!(mem.read(410, 5), Some(&b"\0\0abc"[..]));
+    assert_eq!(run!(0, [fd, 410, 10, 0, 0, 0]), 0);
+    assert_eq!(run!(17, [fd, 500, 8, 0, 0, 0]), 8);
+    assert_eq!(mem.read(500, 8), Some(&b"abc\0\0abc"[..]));
+    assert_eq!(run!(77, [fd, 1 << 35, 0, 0, 0, 0]), -28i64 as u64);
+    assert_eq!(run!(8, [fd, 0, 2, 0, 0, 0]), 8);
+    assert_eq!(run!(8, [dup, -9i64 as u64, 1, 0, 0, 0]), INVALID);
+    assert_eq!(run!(8, [fd, 0, 1, 0, 0, 0]), 8);
+}

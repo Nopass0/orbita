@@ -3,7 +3,7 @@
 //! the launched program's user address space.
 use super::{CloneFrames, NATIVE_EXECUTIONS, RING3_EXEC, StartupGuard};
 use crate::{paging_setup, scheduler};
-use alloc::string::String;
+use alloc::{string::String, sync::Arc, vec::Vec};
 use core::{
     arch::x86_64::__cpuid,
     ptr,
@@ -380,7 +380,12 @@ fn map(
     Ok(())
 }
 
-pub(crate) fn launch(program: &Program<'_>, startup: Startup) -> Result<(i32, String), String> {
+pub(crate) fn launch(
+    program: &Program<'_>,
+    startup: Startup,
+    image: Arc<Vec<u8>>,
+    home: &str,
+) -> Result<(i32, String), String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     if !user_timer::available() || super::monotonic_ms() == 0 || syscall::switch_pending() {
         return Err(String::from("run: foreground preemption unavailable"));
@@ -403,14 +408,18 @@ pub(crate) fn launch(program: &Program<'_>, startup: Startup) -> Result<(i32, St
         .map_err(|_| "run: invalid process arguments")?;
     let pid = startup.pid;
     let console = Console::new(program, pid, startup.uid, startup.gid);
-    let linux = (program.platform() == Platform::Linux).then(|| {
+    let linux = if program.platform() == Platform::Linux {
         let name = startup
             .arguments
             .split(|b| *b == 0)
             .next()
             .unwrap_or_default();
-        Linux::new(pid, name, &startup.cwd)
-    });
+        let mut linux = Linux::new(pid, name, &startup.cwd);
+        linux.mount(image, home, startup.uid, startup.gid)?;
+        Some(linux)
+    } else {
+        None
+    };
     let _startup = StartupGuard;
     // SAFETY: the foreground execution gate serializes entry on the BSP.
     // NXE is enabled before setting any NX leaf. The guard handles early

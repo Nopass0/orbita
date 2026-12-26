@@ -1,6 +1,7 @@
 //! Per-process, memory-backed Unix stream pairs and Linux readiness events.
 //! The table owns descriptions separately from descriptor numbers so closing
 //! one duplicate never removes a sibling's registration.
+pub(super) mod storage;
 use super::{AGAIN, BAD_FD, FAULT, INVALID, Memory, NO_ENTRY, copyout, number, word};
 use alloc::{collections::VecDeque, vec::Vec};
 
@@ -25,6 +26,7 @@ struct Watch {
 }
 
 enum Kind {
+    File(storage::Handle),
     Counter { count: u64, semaphore: bool },
     Pair { peer: u64, bytes: VecDeque<u8> },
     Queue(Vec<Watch>),
@@ -186,9 +188,22 @@ impl Files {
                 });
                 0
             }
-            3 => self.object(d.id).unwrap().flags | 2,
+            3 => {
+                let o = self.object(d.id).unwrap();
+                if matches!(o.kind, Kind::File(_)) {
+                    o.flags
+                } else {
+                    o.flags | 2
+                }
+            }
             4 => {
-                self.object_mut(d.id).unwrap().flags = arg & NONBLOCK;
+                let o = self.object_mut(d.id).unwrap();
+                let mask = if matches!(o.kind, Kind::File(_)) {
+                    NONBLOCK | 0x400
+                } else {
+                    NONBLOCK
+                };
+                o.flags = (o.flags & !mask) | (arg & mask);
                 0
             }
             _ => INVALID,
@@ -200,7 +215,7 @@ impl Files {
             return BAD_FD;
         };
         let result = match &mut self.object_mut(id).unwrap().kind {
-            Kind::Queue(_) => INVALID,
+            Kind::Queue(_) | Kind::File(_) => INVALID,
             Kind::Counter {
                 count: value,
                 semaphore,
@@ -255,7 +270,7 @@ impl Files {
             return BAD_FD;
         };
         match &mut self.object_mut(id).unwrap().kind {
-            Kind::Queue(_) => INVALID,
+            Kind::Queue(_) | Kind::File(_) => INVALID,
             Kind::Counter { count: value, .. } => {
                 if count != 8 {
                     return INVALID;
@@ -297,6 +312,7 @@ impl Files {
 
     fn ready(&self, id: u64) -> u32 {
         match self.object(id).map(|o| &o.kind) {
+            Some(Kind::File(_)) => IN | OUT,
             Some(Kind::Counter { count, .. }) => {
                 u32::from(*count != 0) * IN | u32::from(*count < u64::MAX - 1) * OUT
             }
@@ -317,6 +333,9 @@ impl Files {
         let (Some(ep), Some(id)) = (self.id(epfd), self.id(fd)) else {
             return BAD_FD;
         };
+        if matches!(self.object(id).unwrap().kind, Kind::File(_)) {
+            return -1i64 as u64;
+        }
         if matches!(self.object(id).unwrap().kind, Kind::Queue(_)) {
             return INVALID;
         }
@@ -462,6 +481,7 @@ impl Files {
             1 if a >= 3 => changed(self.write(mem, a, b, c)),
             3 => changed(self.close(a)),
             7 => Return(self.poll(mem, a, b)),
+            32 => Return(self.fcntl(a, 0, 0)),
             53 => Return(self.pair(mem, a, b, c, d)),
             72 => Return(self.fcntl(a, b, c)),
             213 if (a as i32) > 0 => Return(self.open(0, Kind::Queue(Vec::new()))),

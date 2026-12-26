@@ -2451,6 +2451,9 @@ dependencies = [
 [[package]]
 name = "orbita-process"
 version = "0.1.0"
+dependencies = [
+ "orbita-fs",
+]
 
 [[package]]
 name = "orbita-proto"

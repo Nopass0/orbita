@@ -203,7 +203,7 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 [Codex CLI 0.180.0](docs/compat.md#codex-cli-из-выпуска-linux) из выпуска
 Linux x86_64-musl запустился без пакета `elf`. Обе команды `--version`
 и `--help` вернули 0. Ядро обслужило три потока на одном vCPU.
-Создание псевдонимов в PATH требует доработки. Вход и работа с сервисом
+Псевдонимы в PATH создаются в томе процесса. Вход и работа с сервисом
 в автономную проверку не входят.
 
 [![Codex CLI в терминале](docs/media/orbita-dec26-codex-help.webp)](docs/screenshots.md#dec26-codex-kernel)

@@ -97,6 +97,7 @@ pub struct Linux<T> {
     current: usize,
     next_tid: u32,
     files: Files,
+    storage: Option<Box<descriptors::storage::Storage>>,
     actions: Vec<[u8; 32]>,
     path: Vec<u8>,
     cwd: Vec<u8>,
@@ -125,10 +126,32 @@ impl<T: Copy> Linux<T> {
             current: 0,
             next_tid: pid.saturating_add(1),
             files: Files::default(),
+            storage: None,
             actions: vec![[0; 32]; 64],
             path: path.to_vec(),
             cwd: cwd.to_vec(),
         }
+    }
+
+    /// Attach an isolated Orbita filesystem. The executable is a shared
+    /// immutable version of the exact file admitted at process creation.
+    /// No credentials or data from the caller's home are mounted.
+    pub fn mount(
+        &mut self,
+        image: alloc::sync::Arc<Vec<u8>>,
+        home: &str,
+        uid: u32,
+        gid: u32,
+    ) -> Result<(), &'static str> {
+        if self.storage.is_some() {
+            return Err("process volume already mounted");
+        }
+        let path = core::str::from_utf8(&self.path).map_err(|_| "invalid executable path")?;
+        let cwd = core::str::from_utf8(&self.cwd).map_err(|_| "invalid working directory")?;
+        let fs = descriptors::storage::Storage::new(path, image, cwd, home, uid, gid)
+            .map_err(|_| "cannot prepare process volume")?;
+        self.storage = Some(Box::new(fs));
+        Ok(())
     }
 
     /// Number of live threads, including blocked threads.
@@ -446,6 +469,12 @@ impl<T: Copy> Linux<T> {
     ) -> Option<Next<T>> {
         let [a, b, c, d, _, _] = args;
         frame.retry = false;
+        if let Some(storage) = &mut self.storage
+            && let Some(n) = storage.syscall(&mut self.files, &mut self.cwd, mem, nr, args)
+        {
+            frame.value = n;
+            return Some(Next::Resume(frame));
+        }
         frame.value = match nr {
             13 => self.signal_action(mem, a, b, c, d),
             14 => self.signal_mask(mem, a, b, c, d),
