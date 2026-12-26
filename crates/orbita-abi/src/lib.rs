@@ -28,6 +28,7 @@ pub const ABI_VERSION: u32 = 1;
 
 pub mod appearance;
 pub mod context;
+pub mod image;
 pub mod keyboard_layout;
 pub mod localization;
 pub mod notification;
@@ -958,20 +959,20 @@ impl SyscallReq {
 
 /// Ceiling of the classic SDK application image inside the user load region
 /// (`0x1000_0000 .. APP_IMAGE_LIMIT`): the SDK's bump heap starts exactly
-/// here, so the kernel loader must reject any ELF segment crossing it
+/// here, so the kernel loader must reject any image segment crossing it
 /// (an image that big would silently corrupt the application's own heap
 /// statics).
 ///
-/// Shared contract between `orbita-build` (linker base), the kernel ELF
+/// Shared contract between `orbita-build` (linker base), the kernel image
 /// loader and `orbita-sdk` (`RegionHeap::BASE`).
 pub const APP_IMAGE_LIMIT: u64 = 0x1008_0000;
 
 /// Fixed identity-mapped base for classic and extended applications.
 pub const APP_BASE: u64 = 0x1000_0000;
-/// End of the initial ELF and stack reservation. Private heap growth uses
+/// End of the initial image and stack reservation. Private heap growth uses
 /// a separate user range and never moves the original image.
 pub const APP_END: u64 = APP_BASE + (16 << 20);
-/// Earliest address for the zero-fill PT_LOAD in Rust std executables.
+/// Earliest address for the zero-fill heap in Rust std executables.
 pub const STD_HEAP_BASE: u64 = APP_BASE + (3 << 20);
 /// Bytes reserved by the std linker for heap allocations and worker stacks.
 pub const STD_HEAP_SIZE: u64 = 4 << 20;
