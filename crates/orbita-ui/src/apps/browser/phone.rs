@@ -23,6 +23,11 @@ impl Tab {
         if self.find.is_some() {
             top = bar;
         }
+        // With text focus the shell keeps a separate keyboard toggle below
+        // the browser. Continue the inspector's trusted color through it.
+        if self.inspector.is_some() && self.panel == Panel::Page && self.url() != location::HOME {
+            bottom = d.inspect_fill.color(t);
+        }
         if !d.toolbar_glass {
             if d.bottom {
                 bottom = bar;

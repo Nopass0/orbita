@@ -535,6 +535,10 @@ impl Tab {
             return;
         }
         let (header, viewport) = pane.split_top(if self.find.is_some() { 24. } else { 0. });
+        // Flow can be painted behind the glass, but fixed controls and
+        // window.innerHeight must agree on the unobscured viewport. A
+        // bottom:0 action must still be reachable without hiding chrome.
+        let reachable = viewport.split_bottom(under.min((viewport.h - 1.).max(0.))).0;
         let width = (viewport.w
             - if self.document.tree.nodes.is_empty() {
                 14.
@@ -545,7 +549,7 @@ impl Tab {
         let scale = self.prefs.zoom as f32 / 100.;
         let view = super::css::Viewport {
             width: width / scale,
-            height: viewport.h / scale,
+            height: reachable.h / scale,
             ratio: (ui.input.scale * scale).clamp(0.1, 8.),
             dark: t.mode == crate::tokens::ThemeMode::Dark,
             coarse: ui.touch,
@@ -633,9 +637,6 @@ impl Tab {
             cx.focused && self.find.is_none() && !self.session.hidden && ui.popup.is_none();
         let held = ui.keys_taken;
         ui.keys_taken |= !owns_keys;
-        // Keep the last link and the focused field reachable above chrome
-        // without reducing the CSS viewport or clipping the page background.
-        let reachable = viewport.split_bottom(under.min((viewport.h - 1.).max(0.))).0;
         self.forms.keyboard(
             ui,
             scope,

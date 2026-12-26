@@ -27,6 +27,10 @@ fn phone_status_matches_scrolling_css_clipping_gradients_and_active_library() {
     let (top, bottom) = t.phone_colors(&ui);
     close(top, 0x083e52);
     close(bottom, 0xffd1a4);
+    t.inspect_toggle(&mut ui, 1, None);
+    assert_eq!(t.phone_colors(&ui), (top, ui.views.browser.inspect_fill.color(ui.theme)));
+    t.inspect_toggle(&mut ui, 1, None);
+    assert_eq!(t.phone_colors(&ui), (top, bottom));
     t.scroll = 230.;
     frame(&mut t, &mut sys, &mut ui, 390, None, false);
     close(t.phone_colors(&ui).0, 0xffd1a4);

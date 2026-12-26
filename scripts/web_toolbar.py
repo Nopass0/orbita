@@ -5,6 +5,9 @@ def sources(folder):
     return {
         "/coast": ("text/html", (folder / "toolbar.html").read_bytes()),
         "/pier": ("text/html", b"<title>Pier</title><h1>Lighthouse pier</h1>"),
+        "/return": ("text/html", b"""<title>Harbour</title>
+            <style>body{background:#205756;color:white;padding:40px 22px}</style>
+            <h1>North harbour</h1><p>The walk is complete.</p>"""),
         "/arrival": ("text/html", b"""<title>Breakwater light</title>
             <style>body{background:#144960;color:white;padding:40px 22px}</style>
             <small>COASTAL ATLAS &nbsp; / &nbsp; 04</small>
@@ -75,6 +78,19 @@ def check(handset, key, server, command, capture, serial, base, wait_for, button
     require_area(capture("toolbar-arrival"), (20, 73, 96), 80000)
     if server.seen != ["/coast", "/arrival"]:
         raise RuntimeError("unexpected navigation from the covered link")
+    # Keep the finger down across repaints while the keyboard moves the
+    # address field. Typing must replace all of /arrival, even its suffix.
+    handset.move(146, 950)
+    handset.button(True)
+    handset.settle(2)
+    handset.button(False)
+    capture("toolbar-selected")
+    command(base + "/return")
+    handset.settle(2)
+    if server.seen != ["/coast", "/arrival", "/return"]:
+        raise RuntimeError("first contact did not select the whole URL for replacement")
+    require_area(capture("toolbar-replaced"), (32, 87, 86), 80000)
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("guest restarted")
-    print(f"BROWSER_TOOLBAR_PASS covered at 241,950, last link tapped at {x},{y}", flush=True)
+    print(f"BROWSER_TOOLBAR_PASS covered at 241,950, last link tapped at {x},{y}, full URL replaced",
+          flush=True)

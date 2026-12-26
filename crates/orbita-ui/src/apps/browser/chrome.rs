@@ -166,6 +166,18 @@ impl Tab {
         ui.open_keyboard_popup(owner, at, width, items);
     }
 
+    /// A press on the caption activates editing and selects the entire draft.
+    /// Its held frames still point at the old bar while the keyboard rises.
+    /// Keep this gesture separate from a later press inside the editor.
+    fn activate_address(&mut self, ui: &mut Ui, id: u64, phone: bool) {
+        ui.capture_gesture(id2(id, 102));
+        ui.focus = Some(id);
+        self.address.anchor = 0;
+        self.address.cursor = self.address.text.chars().count();
+        ui.show_keyboard |= phone;
+        ui.anims.mark_active();
+    }
+
     fn address_bar(&mut self, ui: &mut Ui, id: u64, r: Rect, phone: bool) -> bool {
         let t = ui.theme;
         let d = ui.views.browser;
@@ -271,11 +283,7 @@ impl Tab {
                 ui.cursor = CursorKind::Text;
             }
             if hit.pressed {
-                ui.focus = Some(id);
-                self.address.anchor = 0;
-                self.address.cursor = self.address.text.chars().count();
-                ui.show_keyboard |= phone;
-                ui.anims.mark_active();
+                self.activate_address(ui, id, phone);
             }
             let caption = if phone {
                 super::profile::short_title(self.url())
@@ -328,8 +336,7 @@ impl Tab {
             self.suggestions.anchor = r;
         }
         if hit.pressed && !focused {
-            self.address.anchor = 0;
-            self.address.cursor = self.address.text.chars().count();
+            self.activate_address(ui, id, phone);
         }
         hit.clicked
     }
@@ -595,6 +602,70 @@ impl Tab {
 #[cfg(test)]
 mod glass_tests {
     use super::*;
+
+    #[test]
+    fn activating_the_address_selects_the_whole_url_until_release() {
+        use crate::{FrameInput, MouseButtons};
+
+        for phone in [true, false] {
+            for draft in [false, true] {
+                let url = "http://10.0.2.2:43265/coast";
+                let mut t = Tab::blank(1);
+                if !draft {
+                    t.history[0] = url.into();
+                }
+                t.address.set(url);
+                let mut ui = Ui::new();
+                ui.touch = phone;
+                let field = 73;
+                let idle = Rect::new(76., 929., 326., 48.);
+                let editing = if phone {
+                    Rect::new(16., 686., 448., 48.)
+                } else {
+                    idle
+                };
+                let press = Vec2::new(241., 950.);
+                let mut draw = |t: &mut Tab, rect, mouse, down: bool, text: &str| {
+                    ui.begin(&FrameInput {
+                        time: ui.now + 0.03,
+                        width: 480,
+                        height: 1040,
+                        scale: 1.,
+                        mouse: Some(mouse),
+                        buttons: MouseButtons(if down { MouseButtons::LEFT } else { 0 }),
+                        text: text.into(),
+                        ..Default::default()
+                    });
+                    assert!(!t.address_bar(&mut ui, field, rect, phone));
+                    ui.end();
+                    ui.p.end_frame();
+                };
+                draw(&mut t, idle, press, true, "");
+                for down in [true, true, false] {
+                    draw(&mut t, editing, press, down, "");
+                    assert_eq!(
+                        (t.address.anchor, t.address.cursor),
+                        (0, url.chars().count()),
+                        "phone={phone}, draft={draft}"
+                    );
+                }
+                draw(&mut t, editing, press, false, "https://example.test/");
+                assert_eq!(t.address.text, "https://example.test/");
+
+                // Once focused, a second press places the caret. A real
+                // horizontal drag must still select a part of the text.
+                let start = Vec2::new(editing.x + 60., editing.center().y);
+                let end = Vec2::new(start.x + 48., start.y);
+                draw(&mut t, editing, start, true, "");
+                assert_eq!(t.address.anchor, t.address.cursor);
+                draw(&mut t, editing, end, true, "");
+                draw(&mut t, editing, end, false, "");
+                assert!(
+                    t.address.cursor > t.address.anchor && t.address.cursor < t.address.text.len()
+                );
+            }
+        }
+    }
 
     #[test]
     fn phone_bar_adapts_to_page_edges_and_solid_preferences() {

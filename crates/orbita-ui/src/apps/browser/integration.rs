@@ -2415,6 +2415,10 @@ fn pinned_forecast_reopens_layered_route_and_checks_computed_styles_on_desktop_a
                 let target = button(&tab, &ui, "jump");
                 assert_eq!(target.w, 192.);
                 assert_eq!(target.h, 48.);
+                if ui.touch && ui.views.browser.bottom {
+                    let bottom = ui.screen().bottom() - ui.views.browser.phone_height;
+                    assert!((target.bottom() + 18. - bottom).abs() <= 1., "{target:?}");
+                }
                 assert_eq!(Some(target), before.or(Some(target)));
                 before = Some(target);
                 click(&mut tab, &mut sys, &mut ui, w, target.center());

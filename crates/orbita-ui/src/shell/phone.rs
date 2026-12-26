@@ -591,6 +591,10 @@ impl Desktop {
             bar_color = bottom;
             bar_ink = crate::tokens::on_media(bottom);
         }
+        if phone.keyboard {
+            bar_color = t.surface_sunken;
+            bar_ink = t.ink;
+        }
         let grid = entering.or(leaving.map(|(_, pose)| pose))
             .map_or(0., |pose| pose.grid_visibility());
         let bar = if browsing { 0. } else if finding { search_phase } else { 1. - grid };
