@@ -1,0 +1,7 @@
+#ifndef ORBITA_CXX_CFLOAT
+#define ORBITA_CXX_CFLOAT
+
+/* <cfloat> exposes the C floating-point macros unchanged; they have no namespace. */
+#include <float.h>
+
+#endif

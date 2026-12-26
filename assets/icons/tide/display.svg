@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#54BCFF" data-night="#203142"/><stop offset="1" stop-color="#0463FF" data-night="#0F1520"/></linearGradient>
+    <linearGradient id="foot" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#A4D0FC" data-night="#213C6C"/>
+      <stop offset="1.000" stop-color="#E3F7FF" data-night="#6BCBFF"/>
+    </linearGradient>
+    <linearGradient id="case" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#9FEAFF"/>
+      <stop offset="1.000" stop-color="#E6F7FF" data-night="#2478DC"/>
+    </linearGradient>
+    <linearGradient id="panel" x1=".6" y1="0" x2=".2" y2="1">
+      <stop offset="0.000" stop-color="#9FF9F8" data-night="#95DBF7"/>
+      <stop offset="0.500" stop-color="#02ABFF" data-night="#168AF7"/>
+      <stop offset="1.000" stop-color="#056CEF" data-night="#206CDC"/>
+    </linearGradient>
+    <linearGradient id="shine" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" stop-opacity=".45"/>
+      <stop offset="1.000" stop-color="#148AF3" stop-opacity=".09"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <path fill="url(#foot)" d="M53 84h22v16h8q4 0 4 4t-4 4H45q-4 0-4-4t4-4h8Z"/>
+  <rect x="12" y="24" width="104" height="66" rx="10" fill="url(#case)"/>
+  <rect x="20" y="31" width="88" height="51" rx="4" fill="url(#panel)"/>
+  <path d="M20 64Q42 82 64 58T108 43V78q0 4-4 4H24q-4 0-4-4Z" fill="url(#shine)"/>
+</svg>

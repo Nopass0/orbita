@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="field" x2="0" y2="1"><stop stop-color="#FF7A93" data-night="#34252F"/><stop offset="1" stop-color="#EA1D5C" data-night="#170F16"/></linearGradient>
+    <linearGradient id="back" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FFCBCE" data-night="#FE5567"/>
+      <stop offset="1.000" stop-color="#FCA7BE" data-night="#E81358"/>
+    </linearGradient>
+    <linearGradient id="surface" x1=".6" y1="0" x2=".2" y2="1">
+      <stop offset="0.000" stop-color="#FFFFFF" data-night="#FF8991"/>
+      <stop offset="0.500" stop-color="#FFF0F3" data-night="#FC4476"/>
+      <stop offset="1.000" stop-color="#FFFFFF" data-night="#E71959"/>
+    </linearGradient>
+    <linearGradient id="play" x2="0" y2="1">
+      <stop offset="0.000" stop-color="#FF5273" data-night="#891738"/>
+      <stop offset="1.000" stop-color="#E2175C" data-night="#510F28"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#field)" d="M0 0h128v128H0z"/>
+  <rect x="26" y="30" width="76" height="60" rx="17" fill="#9D0647" data-night="#F63565" opacity=".55" transform="rotate(-13 64 64)"/>
+  <rect x="26" y="30" width="76" height="60" rx="17" fill="url(#back)" transform="rotate(8 64 64)"/>
+  <rect x="17" y="39" width="94" height="60" rx="16" fill="#7D1637" data-night="#160614" opacity=".23"/>
+  <rect x="17" y="37" width="94" height="60" rx="16" fill="url(#surface)" stroke="#FFFFFF" data-night="#FF889B" stroke-width="1.7"/>
+  <path fill="url(#play)" d="M52 52c0-4 3.7-5 6.8-3.1L85 64q5 3.3 0 6.3L59 85.4Q52 89 52 82Z"/>
+</svg>

@@ -3,7 +3,7 @@
 //! Like Wi-Fi this is the data/contract layer; HCI transport belongs to
 //! the driver backend.
 
-use orbita_std::{String, Vec, format};
+use alloc::{format, string::String, vec::Vec};
 
 /// A 48-bit Bluetooth address (displayed most-significant first).
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]

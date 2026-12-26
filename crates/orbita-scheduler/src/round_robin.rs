@@ -33,6 +33,23 @@ impl RoundRobinScheduler {
             .get_mut(&priority)
             .expect("priority queue must exist")
     }
+
+    /// Remove one thread from the highest nonempty priority queue.
+    pub fn take_one(&mut self) -> Option<(ThreadId, PriorityClass)> {
+        for priority in [
+            PriorityClass::Realtime,
+            PriorityClass::High,
+            PriorityClass::Normal,
+            PriorityClass::Low,
+            PriorityClass::Idle,
+        ] {
+            if let Some(thread) = self.queue_mut(priority).pop_front() {
+                self.len -= 1;
+                return Some((thread, priority));
+            }
+        }
+        None
+    }
 }
 
 impl Default for RoundRobinScheduler {

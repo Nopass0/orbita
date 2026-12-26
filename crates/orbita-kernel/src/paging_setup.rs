@@ -17,6 +17,56 @@ use orbita_mm::paging::{
 use orbita_mm::{BootstrapFrameAllocator, MemoryRegion, MemoryRegionKind};
 
 use crate::config;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+// Only follow the identity page tables built by this kernel. Firmware
+// mappings and process address spaces do not meet the same contract.
+static BOOT_ROOT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn mapped_device_pages(start: u64, len: u64) -> bool {
+    let root = BOOT_ROOT.load(Ordering::Acquire);
+    if root == 0
+        || root != orbita_arch_x86_64::cpu::read_cr3()
+        || start < 0x1_0000_0000
+        || start % 4096 != 0
+        || len == 0
+        || len > orbita_hw::virtio_gpu::venus::MAX_SHARED_BYTES
+        || len % 4096 != 0
+        || !start.checked_add(len).is_some_and(|end| end <= 1 << 47)
+    {
+        return false;
+    }
+    struct Active;
+    impl FrameMemory for Active {
+        fn alloc_frame(&mut self) -> Option<u64> {
+            None
+        }
+        fn frame_mut(&mut self, _: u64) -> Option<&mut [u64; ENTRIES]> {
+            None
+        }
+        fn frame(&self, at: u64) -> Option<&[u64; ENTRIES]> {
+            if at == 0 || at % 4096 != 0 {
+                return None;
+            }
+            // SAFETY: the root and its child pages are owned and identity
+            // mapped by build_full_address_space, with no concurrent edits.
+            Some(unsafe { &*(at as *const [u64; ENTRIES]) })
+        }
+    }
+    let mapper = PageTableMapper::new(root);
+    (start..start + len).step_by(4096).all(|address| {
+        mapper
+            .translate(&Active, Virt(address))
+            .is_some_and(|(Phys(base), flags)| {
+                let size = if flags & orbita_mm::paging::HUGE != 0 {
+                    PAGE_SIZE_2M
+                } else {
+                    4096
+                };
+                flags & (WRITABLE | USER) == WRITABLE && base == address & !(size - 1)
+            })
+    })
+}
 
 /// `FrameMemory` over the bootstrap frame allocator.
 ///
@@ -267,6 +317,7 @@ pub(crate) fn maybe_switch_cr3(
             // tables covered for the running kernel.
             unsafe { switch_cr3(report.pml4_phys) };
             let cr3_after = orbita_arch_x86_64::cpu::read_cr3();
+            BOOT_ROOT.store(report.pml4_phys,Ordering::Release);
             orbita_platform::log_line_fmt(format_args!(
                 "paging: cr3 switched to 0x{:x} huge_pages={} span={} cr4=0x{:x} cr3_now=0x{:x}",
                 report.pml4_phys,
@@ -308,18 +359,24 @@ pub(crate) fn maybe_switch_cr3(
 // which resumes the kernel context that entered the test.
 // ---------------------------------------------------------------------------
 
-/// Ring-3 stub machine code written to the app load base (25 bytes):
+/// Ring-3 stub machine code written to the app load base (32 bytes):
 /// ```text
 /// mov rax, SYSCALL_ECHO   ; 48 C7 C0 00 10 00 00
 /// mov rdi, 0x5A3CC35A     ; 48 C7 C7 5A C3 3C 5A   (SysV arg1 = magic)
 /// syscall                 ; 0F 05
+/// mov rdx, rax            ; 48 89 C2   (echo result)
+/// mov edi, ss             ; 8C D7      (saved user stack selector)
+/// mov esi, cs             ; 8C CE      (saved user code selector)
 /// mov rax, SYSCALL_DONE   ; 48 C7 C0 01 10 00 00
 /// syscall                 ; 0F 05   (kernel resumes; never returns here)
 /// ```
-const RING3_STUB: [u8; 25] = [
+const RING3_STUB: [u8; 32] = [
     0x48, 0xC7, 0xC0, 0x00, 0x10, 0x00, 0x00, // mov rax, 0x1000 (ECHO)
     0x48, 0xC7, 0xC7, 0x5A, 0xC3, 0x3C, 0x5A, // mov rdi, magic
     0x0F, 0x05, // syscall
+    0x48, 0x89, 0xC2, // mov rdx, rax
+    0x8C, 0xD7, // mov edi, ss
+    0x8C, 0xCE, // mov esi, cs
     0x48, 0xC7, 0xC0, 0x01, 0x10, 0x00, 0x00, // mov rax, 0x1001 (DONE)
     0x0F, 0x05, // syscall
 ];
@@ -341,8 +398,7 @@ const RING3_FAULT_STUB: [u8; 16] = [
 /// ```text
 /// user PML4[0]      -> user PDPT  (rest of PML4 copied from kernel)
 /// user PDPT[0]      -> user PD    (rest copied from kernel's first PDPT)
-/// user PD[0x80]     -> user PT    (rest copied from kernel's first PD)
-/// user PT[0..256]   -> 4 KiB USER pages over the 1 MiB app region
+/// user PD[0x80..0x84] -> 2 MiB USER leaves over the reserved 8 MiB
 /// ```
 ///
 /// Ring 3 therefore sees exactly one accessible window — the app region —
@@ -352,12 +408,28 @@ static USER_PML4: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64:
 static KERNEL_PML4: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// App load region geometry (matches the loader reservation).
-const APP_BASE: u64 = crate::abi::APP_LOAD_BASE; // 0x1000_0000, 1 MiB
-const APP_REGION_PAGES: usize = 256; // 256 * 4 KiB
-/// PD index of the app region inside the first 1 GiB (0x1000_0000 / 2 MiB).
-const APP_PD_INDEX: usize = 0x80;
+const APP_BASE: u64 = orbita_abi::APP_BASE;
+/// Base of the ring-3 application region (identity mapped in both spaces).
+pub(crate) const APP_REGION_BASE: u64 = APP_BASE;
+/// Size of the reservation saved and restored across nested application runs.
+pub(crate) const APP_REGION_SIZE: usize = (orbita_abi::APP_END - APP_BASE) as usize;
+/// Number of firmware pages to reserve before allocating the kernel heap.
+pub(crate) const APP_REGION_PAGES: usize = APP_REGION_SIZE / orbita_mm::PAGE_SIZE;
+const APP_PD_INDEX: usize = (APP_BASE / PAGE_SIZE_2M) as usize;
+const APP_LEAVES: usize = APP_REGION_SIZE / PAGE_SIZE_2M as usize;
+const _: () = {
+    assert!(APP_BASE % PAGE_SIZE_2M == 0);
+    assert!(APP_REGION_SIZE % PAGE_SIZE_2M as usize == 0);
+    assert!(APP_PD_INDEX + APP_LEAVES <= ENTRIES);
+};
 
 /// Whether the per-process user address space is built (ring-3 exec gate).
+/// Physical frame of the current ring-3 PML4, when built.
+pub(crate) fn current_user_pml4() -> Option<u64> {
+    let value = USER_PML4.load(core::sync::atomic::Ordering::Relaxed);
+    (value != 0).then_some(value)
+}
+
 pub(crate) fn app_region_is_user() -> bool {
     USER_PML4.load(core::sync::atomic::Ordering::Relaxed) != 0
 }
@@ -375,11 +447,10 @@ pub(crate) fn build_user_address_space(
     let k_pdpt_frame = memory.frame(kernel_pml4)?[0] & ADDR_MASK;
     let k_pd_frame = memory.frame(k_pdpt_frame)?[0] & ADDR_MASK;
 
-    // Four fresh zeroed frames for the user chain.
+    // Three fresh zeroed frames for the user chain.
     let user_pml4 = memory.alloc_frame()?;
     let user_pdpt = memory.alloc_frame()?;
     let user_pd = memory.alloc_frame()?;
-    let user_pt = memory.alloc_frame()?;
 
     // SAFETY: every frame below is identity-mapped kernel memory; the
     // freshly allocated ones are zeroed by the allocator contract.
@@ -397,18 +468,19 @@ pub(crate) fn build_user_address_space(
         // PDPT: clone the first 512 GiB except the first 1 GiB.
         clone(user_pdpt, k_pdpt_frame);
         (*(user_pdpt as *mut [u64; ENTRIES]))[0] = user_pd | PRESENT | WRITABLE | USER;
-        // PD: clone the first 1 GiB except the app region's 2 MiB.
+        // Private bootstrap PTs let fork protect individual APP pages.
         clone(user_pd, k_pd_frame);
-        (*(user_pd as *mut [u64; ENTRIES]))[APP_PD_INDEX] =
-            user_pt | PRESENT | WRITABLE | USER;
-        // PT: 256 USER pages covering the reserved app region.
-        let pt = &mut *(user_pt as *mut [u64; ENTRIES]);
-        for page in 0..APP_REGION_PAGES {
-            pt[page] = (APP_BASE + page as u64 * orbita_mm::PAGE_SIZE as u64)
-                | PRESENT
-                | WRITABLE
-                | USER;
+        for i in 0..APP_LEAVES {
+            let pt = memory.alloc_frame()?;
+            memory.frame_mut(user_pd)?[APP_PD_INDEX + i] = pt | PRESENT | WRITABLE | USER;
+            let base = APP_BASE + i as u64 * PAGE_SIZE_2M;
+            for (j, entry) in memory.frame_mut(pt)?.iter_mut().enumerate() {
+                *entry = (base + j as u64 * orbita_mm::PAGE_SIZE as u64)
+                    | PRESENT | WRITABLE | USER;
+            }
         }
+        // SAFETY: kernel CR3 is active and the BSP is still in boot setup.
+        orbita_arch_x86_64::cpu::install_page_handler(crate::scheduler::page_fault);
     }
 
     KERNEL_PML4.store(kernel_pml4, core::sync::atomic::Ordering::Relaxed);
@@ -457,9 +529,7 @@ pub(crate) fn maybe_ring3_selftest(
         orbita_platform::log_line("ring3: self-test skipped (kernel tables off)");
         return;
     }
-    const BASE: u64 = crate::abi::APP_LOAD_BASE; // 0x1000_0000, 1 MiB reserved
-    const REGION_PAGES: u64 = 256; // 256 * 4 KiB = the reserved app area
-    let _ = REGION_PAGES;
+    const BASE: u64 = APP_BASE;
 
     let user_pml4 = match build_user_address_space(allocator) {
         Some(frame) => frame,
@@ -476,7 +546,7 @@ pub(crate) fn maybe_ring3_selftest(
     // USER-mapped in the per-process tables; the OS owns every byte.
     unsafe {
         core::ptr::copy_nonoverlapping(RING3_STUB.as_ptr(), BASE as *mut u8, RING3_STUB.len());
-        let user_rsp = BASE + REGION_PAGES * orbita_mm::PAGE_SIZE as u64 - 0x100;
+        let user_rsp = orbita_abi::APP_END - 0x100;
         orbita_platform::log_line("ring3: stub+stack ready, installing gate");
         orbita_arch_x86_64::syscall::install_syscall_gate();
         orbita_platform::log_line("ring3: gate installed, entering ring 3 (user CR3)");
@@ -489,7 +559,7 @@ pub(crate) fn maybe_ring3_selftest(
         orbita_arch_x86_64::cpu::enable_interrupts();
         let count = orbita_arch_x86_64::syscall::syscall_count();
         orbita_platform::log_line_fmt(format_args!(
-            "ring3: roundtrip ok={} syscalls={}",
+            "ring3: roundtrip ok={} syscalls={} status={ok}",
             ok == 0,
             count
         ));

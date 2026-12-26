@@ -1,4 +1,9 @@
 //! Seed and verify a disposable OrbitaFS image for the QEMU desktop workflow.
+#[path = "../../../scripts/fixtures/large_media.rs"]
+mod large_media;
+#[path = "../../../scripts/fixtures/recording.rs"]
+mod recording;
+
 use std::{
     env,
     fs::{File, OpenOptions},
@@ -33,9 +38,305 @@ fn main() {
     let mut args = env::args().skip(1);
     let action = args.next().expect("seed or verify");
     let path = args.next().expect("disk image path");
+    if action == "read" {
+        let file = args.next().expect("absolute OrbitaFS file name");
+        assert!(file.starts_with('/') && args.next().is_none(), "expected one file");
+        let mut image = Image(File::open(path).unwrap());
+        let sectors = image.0.metadata().unwrap().len() / SECTOR as u64;
+        let fs = OrbitaDiskFs::mount_for_device(&mut image, sectors).unwrap();
+        let Some(bytes) = fs.read_file(&mut image, &file) else { std::process::exit(3) };
+        std::io::stdout().lock().write_all(&bytes).unwrap();
+        return;
+    }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
-        "seed" => {
+        "seed-web-crypto" => {
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let page = include_str!("../../../scripts/fixtures/web/crypto.html").replace(
+                "/* WEB_RANDOM_PROBE */",
+                include_str!("../../../tests/ports/web-random.js"),
+            );
+            let file = "/home/user/colors.html";
+            assert!(fs.write_file(&mut image, file, page.as_bytes()));
+            assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(page.as_bytes()));
+            image.0.sync_all().unwrap();
+        }
+        "seed-nearby-a" | "seed-nearby-b" => {
+            // Separate new volumes. The payload crosses packet, sector and
+            // per-frame I/O boundaries. The last packet is deliberately short.
+            let (name, size, salt) = if action == "seed-nearby-a" {
+                ("/home/user/!Orbit-A.bin", 95_017usize, 0x5a)
+            } else {
+                ("/home/user/!Orbit-B.bin", 333_017usize, 0xab)
+            };
+            let mut options = OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut image = Image(options.open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let bytes: Vec<u8> = (0..size)
+                .map(|i| ((i * 73 + i / 257) as u8) ^ salt)
+                .collect();
+            assert!(fs.write_file(&mut image, name, &bytes));
+            assert_eq!(fs.read_file(&mut image, name).unwrap(), bytes);
+            image.0.sync_all().unwrap();
+        }
+        _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=") => {
+            // Verified by qemu-apk-release.py or qemu-apk-commons.py. Copy
+            // only onto a new disposable volume. No APK code runs on the host.
+            let (file, sizes) = if action.starts_with("seed-commons-apk=") {
+                ("/home/user/Загрузки/List.apk", 20_480..=40_960)
+            } else {
+                ("/home/user/Загрузки/Hello.apk", 120_512..=120_512)
+            };
+            let input = std::path::Path::new(action.split_once('=').unwrap().1);
+            assert!(input.is_absolute() && input.symlink_metadata().unwrap().is_file());
+            let mut bytes = Vec::new();
+            File::open(input).unwrap().take(*sizes.end() as u64 + 1).read_to_end(&mut bytes).unwrap();
+            assert!(sizes.contains(&bytes.len()) && bytes.starts_with(b"PK\x03\x04"));
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, file, &bytes));
+            assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(bytes.as_slice()));
+            image.0.sync_all().unwrap();
+        }
+        "seed-invalid-account" => {
+            // Newly created test volume only. Never alter an existing login.
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            const BLOCKS: u32 = 32 * 2048;
+            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/.orbita-accounts.dat", b"truncated fixture"));
+            image.0.sync_all().unwrap();
+        }
+        _ if action.starts_with("seed-sbase=") || action.starts_with("seed-gunzip=") || action.starts_with("seed-w64=") => {
+            // Only the named fixtures on a fresh test disk. External programs
+            // are copied as bytes. No host command runs on the input files.
+            let (kind, dir) = action.split_once('=').unwrap();
+            let dir = std::path::Path::new(dir);
+            assert!(dir.is_absolute() && dir.is_dir(), "expected the test input directory");
+            let files: &[(&str, &[u8])] = if kind == "seed-sbase" {
+                &[("echo.elf", b"\x7fELF"), ("echo.exe", b"MZ")]
+            } else if kind == "seed-w64" {
+                &[("make2compdb.exe", b"MZ"), ("build.txt", b"gcc ")]
+            } else {
+                &[("gunzip", b"\x7fELF"), ("sample.gz", b"\x1f\x8b")]
+            };
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for &(name, magic) in files {
+                let input = dir.join(name);
+                assert!(input.symlink_metadata().unwrap().is_file());
+                let mut bytes = Vec::new();
+                File::open(input).unwrap().take(1_048_577).read_to_end(&mut bytes).unwrap();
+                assert!(bytes.len() <= 1_048_576 && bytes.starts_with(magic));
+                let target = format!("/home/user/{name}");
+                assert!(fs.write_file(&mut image, &target, &bytes));
+                assert_eq!(fs.read_file(&mut image, &target).as_deref(), Some(bytes.as_slice()));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "seed-java" | "seed-compat" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let programs: &[(&str,&[u8])] = if action == "seed-compat" {
+                &[
+                    ("/home/user/hello.elf", &include_bytes!("../../orbita-compat/tests/examples/hello.elf")[..]),
+                    ("/home/user/hello.exe", &include_bytes!("../../orbita-compat/tests/examples/hello.exe")[..]),
+                ]
+            } else {
+                &[
+                    ("/home/user/sum.class", &include_bytes!("../../orbita-jvm/tests/examples/Sum.class")[..]),
+                    ("/home/user/orbit.jar", &include_bytes!("../../orbita-jvm/tests/examples/orbit.jar")[..]),
+                    ("/home/user/order.jar", &include_bytes!("../../orbita-jvm/tests/examples/order.jar")[..]),
+                ]
+            };
+            for &(source, code) in programs {
+                assert!(fs.write_file(&mut image, source, code));
+                assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(code));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "seed-android" | "seed-android-desktop" | "seed-calculator" | "seed-calculator-desktop"
+        | "seed-words" | "seed-words-desktop" | "seed-android-drop" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let (source, apk): (&str, &[u8]) = if action == "seed-android-drop" {
+                let png = &include_bytes!("../../../assets/wallpapers/glacier-arc.png")[..];
+                let file = "/home/user/drop/Glacier.png";
+                assert!(fs.write_file(&mut image, file, png));
+                assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
+                ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
+            } else if action.starts_with("seed-words") {
+                let path = if action.ends_with("-desktop") {"/home/user/words.apk"} else {"/home/user/Загрузки/Words.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/words/Words.apk"))
+            } else if action.starts_with("seed-calculator") {
+                let path = if action.ends_with("-desktop") {"/home/user/integer.apk"} else {"/home/user/Загрузки/Integer.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/calculator/Integer.apk"))
+            } else {
+                let path = if action.ends_with("-desktop") {"/home/user/counter.apk"} else {"/home/user/Загрузки/Counter.apk"};
+                (path, include_bytes!("../../orbita-apk/tests/counter/Counter.apk"))
+            };
+            assert!(fs.write_file(&mut image, source, apk));
+            assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(apk));
+            image.0.sync_all().unwrap();
+        }
+        "seed-media" | "seed-audio" | "seed-large-media" | "seed-modern-video" => {
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let caption = "1\n00:00:00,000 --> 00:00:01,000\nСвет над водой\n\n2\n00:00:01,000 --> 00:00:03,900\nЦвет и движение\n";
+            let tagged;
+            let extended;
+            let files: &[(&str, &[u8])] = if action == "seed-large-media" {
+                extended = large_media::avi();
+                &[("large.avi", &extended)]
+            } else if action == "seed-modern-video" {
+                &[
+                    ("ava.mp4", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-av1.mp4")),
+                    ("vpa.mp4", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-vp9.mp4")),
+                    ("avo.webm", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-av1.webm")),
+                    ("vpo.webm", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-vp9.webm")),
+                ]
+            } else if action == "seed-audio" {
+                tagged = recording::chart();
+                &[
+                    ("chart.mp3", &tagged),
+                    ("spiral.flac", include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.flac")),
+                    ("chart.opus", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.opus")),
+                    ("chart.weba", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.weba")),
+                    ("chart.aac", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.aac")),
+                    ("chart.m4a", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.m4a")),
+                    ("spiral.wav", include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.wav")),
+                ]
+            } else { &[
+                ("light.avi", &include_bytes!("../../orbita-ui/src/apps/video/spiral.avi")[..]),
+                ("light.srt", caption.as_bytes()),
+                ("light.ru.vtt", "WEBVTT\n\n00:00.000 --> 00:01.000\nСвет над водой\n\n00:01.000 --> 00:03.900\nЦвет и движение\n".as_bytes()),
+                ("light.en.vtt", b"WEBVTT\n\n00:00.000 --> 00:01.000\nLight on water\n\n00:01.000 --> 00:03.900\nColour &amp; motion\n"),
+                ("chart.mp4", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart.mp4")[..]),
+                ("album/zz.mov", &include_bytes!("../../orbita-ui/src/apps/video/fixtures/spiral.mov")[..]),
+                ("album/alpine.png", &include_bytes!("../../../assets/wallpapers/alpine.png")[..]),
+                ("album/tide.jpg", &include_bytes!("../../../assets/wallpapers/tide-day.jpg")[..]),
+            ] };
+            for &(name, data) in files {
+                let file = format!("/home/user/{name}");
+                assert!(fs.write_file(&mut image, &file, data));
+                assert_eq!(fs.read_file(&mut image, &file).as_deref(), Some(data));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "seed-installed-layouts" | "seed-installed-layouts-mismatch" | "seed-installed-layouts-oversize" => {
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let fr = &include_bytes!("../../../docs/examples/keyboard-layouts/fr-demo.orblayout")[..];
+            let es = &include_bytes!("../../../docs/examples/keyboard-layouts/es-demo.orblayout")[..];
+            // Independent format fixture, not generated by the parser under test.
+            let encoded = b"OKI\x01\x02\x02\x07fr-demo\x07es-demo";
+            let mut oversize = [0; 271];
+            oversize[..encoded.len()].copy_from_slice(encoded);
+            let index = if action == "seed-installed-layouts-oversize" { &oversize[..] } else { encoded };
+            assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-installed.oki", index));
+            assert!(fs.write_file(&mut image, "/etc/orbita-keyboards/fr-demo.orblayout", fr));
+            assert!(fs.write_file(&mut image, "/etc/orbita-keyboards/es-demo.orblayout",
+                if action == "seed-installed-layouts-mismatch" { fr } else { es }));
+            assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-layout.dat", b"OKL\x02RU\x00"));
+            image.0.sync_all().unwrap();
+        }
+        "verify-installed-layouts" | "verify-installed-layouts-menu" | "verify-installed-preference-es" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (path, bytes) in [
+                ("/etc/orbita-keyboard-installed.oki", &b"OKI\x01\x02\x02\x07fr-demo\x07es-demo"[..]),
+                ("/etc/orbita-keyboards/fr-demo.orblayout",
+                    &include_bytes!("../../../docs/examples/keyboard-layouts/fr-demo.orblayout")[..]),
+                ("/etc/orbita-keyboards/es-demo.orblayout",
+                    &include_bytes!("../../../docs/examples/keyboard-layouts/es-demo.orblayout")[..]),
+                ("/etc/orbita-keyboard-layout.dat", &b"OKL\x02RU\x00"[..]),
+            ] {
+                assert_eq!(fs.read_file(&mut image, path).as_deref(), Some(bytes));
+            }
+            if action == "verify-installed-preference-es" {
+                // Verify independently of the production encoder and parser.
+                let mut expected = [0u8; 37];
+                expected[..12].copy_from_slice(b"OKS\x01\x07es-demo");
+                let saved = fs.read_file(&mut image, "/etc/orbita-keyboard-choice.oks").unwrap();
+                assert_eq!(saved, expected);
+                println!("Verified exact Spanish preference; packages, index and built-in RU unchanged");
+            }
+            if action == "verify-installed-layouts-menu" {
+                let text = fs.read_file(&mut image, "/home/user/installed-menu.txt").unwrap();
+                assert_eq!(text, "фqaф".as_bytes());
+                println!("Verified exact UTF-8 through RU, French, Spanish and RU again");
+            }
+        }
+        "seed-layout-read"
+        | "seed-layout-candidate"
+        | "seed-layout-candidate-malformed"
+        | "seed-layout-candidate-oversize"
+        | "seed-layout-candidate-reserved" => {
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let dir = "/home/user/!layout-probe";
+            let valid = "orbita-keyboard-layout-v1\r\nfr-demo\r\nFrançais\r\n1F\t00E9\t00C9\r\n";
+            let malformed = b"orbita-keyboard-layout-v1\ndemo\nDemo\n28\t0061\t0041\n";
+            let mut oversize = [b' '; 4097];
+            oversize[..valid.len()].copy_from_slice(valid.as_bytes());
+            let candidate_data = match action.as_str() {
+                "seed-layout-candidate" => Some(valid.as_bytes()),
+                "seed-layout-candidate-malformed" => Some(malformed.as_slice()),
+                "seed-layout-candidate-oversize" => Some(oversize.as_slice()),
+                "seed-layout-candidate-reserved" => {
+                    Some(b"orbita-keyboard-layout-v1\nen\nEnglish\n1F\t0061\t0041\n".as_slice())
+                }
+                _ => None,
+            };
+            if let Some(bytes) = candidate_data {
+                // A disposable test image only. No system preference is written.
+                assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-candidate.orblayout", bytes));
+            }
+            for (name, bytes) in [
+                ("valid", valid.as_bytes()),
+                ("es", &include_bytes!("../../../docs/examples/keyboard-layouts/es-demo.orblayout")[..]),
+                ("oversize", oversize.as_slice()),
+                ("malformed", malformed.as_slice()),
+            ] {
+                assert!(fs.write_file(&mut image, &format!("{dir}/{name}.orblayout"), bytes));
+            }
+            image.0.sync_all().unwrap();
+        }
+        "seed" | "seed-appearance" => {
             let mut image = Image(
                 OpenOptions::new()
                     .read(true)
@@ -47,16 +348,107 @@ fn main() {
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
-            assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+            if action == "seed-appearance" {
+                // Stored fixture intentionally exceeds the eight-byte record;
+                // the app must see the default, not a shell-visible shadow.
+                assert!(fs.write_file(&mut image, "/etc/orbita-appearance.dat", &[0x41; 4096]));
+            } else {
+                assert!(fs.write_file(&mut image, &format!("{DIR}/a.txt"), b"orbita-workflow\r\n"));
+                assert!(fs.write_file(&mut image, &format!("{DIR}/run.sh"), SCRIPT));
+            }
             image.0.sync_all().unwrap();
+        }
+        "verify-stored-layout-ru" | "verify-restored-layout-text" | "verify-invalid-layout" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let expected: &[u8] = match action.as_str() {
+                "verify-stored-layout-ru" => b"OKL\x02RU\x00",
+                "verify-restored-layout-text" => b"OKL\x02EN\x00",
+                _ => b"OKL\x01RU!!",
+            };
+            assert_eq!(fs.read_file(&mut image, "/etc/orbita-keyboard-layout.dat").as_deref(), Some(expected));
+            assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none(),
+                    "choosing a keyboard layout must not write appearance settings");
+            if action == "verify-restored-layout-text" {
+                let text = fs.read_file(&mut image, "/home/kbd.txt").unwrap();
+                assert_eq!(text, "а".as_bytes(), "actual PS/2 text after cold startup");
+            }
+        }
+        "seed-invalid-layout" => {
+            // Test harness only: alter a disposable guest image while it is off.
+            let mut image = Image(OpenOptions::new().read(true).write(true).open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.write_file(&mut image, "/etc/orbita-keyboard-layout.dat", b"OKL\x01RU!!"));
+            image.0.sync_all().unwrap();
+        }
+        "verify-alt-hotkey-editor" | "verify-hotkey-off" | "verify-hotkey-off-tray-ru" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let expected: &[u8] = match action.as_str() {
+                "verify-alt-hotkey-editor" => b"OKL\x02EN\x01",
+                "verify-hotkey-off" => b"OKL\x02EN\x02",
+                _ => b"OKL\x02RU\x02",
+            };
+            assert_eq!(fs.read_file(&mut image, "/etc/orbita-keyboard-layout.dat").as_deref(), Some(expected));
+            assert_eq!(fs.read_file(&mut image, "/home/user/hotkey.txt").as_deref(),
+                       Some("xааx".as_bytes()), "only deliberate keys reached the editor");
+            assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none());
+        }
+        "verify-candidate-session" | "verify-candidate-restart" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(fs.read_file(&mut image, "/home/user/session-layout.txt").as_deref(),
+                       Some("xéÉ32".as_bytes()));
+            if action == "verify-candidate-restart" {
+                assert_eq!(fs.read_file(&mut image, "/home/user/session-reboot.txt").as_deref(),
+                           Some(b"2".as_slice()));
+            }
+            assert!(fs.read_file(&mut image, "/etc/orbita-keyboard-layout.dat").is_none());
+            assert!(fs.read_file(&mut image, "/etc/orbita-appearance.dat").is_none());
+            let candidate = fs.read_file(&mut image, "/etc/orbita-keyboard-candidate.orblayout");
+            assert_eq!(candidate.as_deref(), Some("orbita-keyboard-layout-v1\r\nfr-demo\r\nFrançais\r\n1F\t00E9\t00C9\r\n".as_bytes()));
+        }
+        "verify-keyboard-layout" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let actual = fs.read_file(&mut image, &format!("{DIR}/a.txt")).unwrap();
+            assert_eq!(actual, "аxorbita-workflow\r\n".as_bytes());
+            println!("Verified Cyrillic and Latin bytes in the same editor window");
+        }
+        "verify-keyboard-menu" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let actual = fs.read_file(&mut image, &format!("{DIR}/a.txt")).unwrap();
+            assert_eq!(actual, "аxаorbita-workflow\r\n".as_bytes());
+            println!("Verified keyboard and mouse layout selection without lost editor input");
+        }
+        "verify-manual-installed" | "verify-manual-removed" | "verify-manual-reboot" => {
+            use orbita_fs::diskfs::manual_packages::{ManualPackageStore, PackageName};
+            let mut image = Image(File::open(path).unwrap());
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let name = PackageName::parse("terminal-session-probe").unwrap();
+            let installed = action == "verify-manual-installed";
+            let mut store = ManualPackageStore::new(&mut fs, &mut image);
+            let bytes = store.load(name).unwrap();
+            assert_eq!(store.names().iter().any(|entry| entry == name.as_str()), installed);
+            assert_eq!(bytes.is_some(), installed);
+            if let Some(bytes) = bytes {
+                assert!(bytes.starts_with(b"ORBEXEC\0"));
+            }
+            assert!(fs.read_file(&mut image, "/apps/terminal-session-probe.orbexec").is_none());
+            assert!(fs.read_file(&mut image, "/var/lib/orbita/pkg/installed.txt").is_none());
+            if !installed {
+                let status = if action == "verify-manual-reboot" { ("/home/last", b"1") } else { ("/home/del", b"0") };
+                assert_eq!(fs.read_file(&mut image, status.0).as_deref(), Some(&status.1[..]));
+            }
+            println!("Verified {action} against freshly mounted OrbitaFS");
         }
         "verify-calculator" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             let result = fs.read_file(&mut image, "/home/user/calc-proof.txt").unwrap();
-            assert_eq!(&result, b"calc:-14", "calculator clipboard result mismatch");
-            println!("Verified calculator clipboard: calc:-14");
+            assert_eq!(&result, b"calc:-13.676543210987654321098766", "calculator clipboard result mismatch");
+            println!("Verified calculator clipboard: calc:-13.676543210987654321098766");
         }
         "verify-terminal-history" => {
             let mut image = Image(File::open(path).unwrap());
@@ -82,14 +474,55 @@ fn main() {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             for (name, expected) in [("clip.txt", &b"echo payload"[..]),
+                ("hit.txt", &b"fromsec"[..]), ("draft.txt", &b"pending"[..]),
                 ("clip-run.txt", &b"payload"[..]), ("tab.txt", &b"zxorbita-workflow\r\n"[..])] {
                 let got = fs.read_file(&mut image, &format!("{DIR}/{name}"))
                     .unwrap_or_else(|| panic!("missing terminal input proof {name}"));
                 assert_eq!(got, expected, "wrong contents in {name}");
             }
-            println!("Verified terminal/editor clipboard, keypad Enter and Tab in {DIR}");
+            println!("Verified output search, session drafts, terminal/editor clipboard, keypad Enter and Tab in {DIR}");
         }
-        "verify" | "verify-editor" => {
+        "verify-explorer-tag" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(
+                fs.read_file(&mut image, "/home/user/.orbita-tags").as_deref(),
+                Some(format!("work\t{DIR}/run.sh\n").as_bytes()),
+                "the Work tag was not persisted for the selected script",
+            );
+            println!("Verified Explorer's persisted Work tag for {DIR}/run.sh");
+        }
+        // Test-only fixed-path readback, using a read-only handle. No arbitrary
+        // image paths from the guest are interpreted as host filenames.
+        "verify-screenshot-viewer-did-not-save" => {
+            use orbita_fs::diskfs::ReadFileError::NotFound;
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert!(fs.list_dir("/home/user/Screenshots").is_none_or(|names| names.is_empty()));
+            assert_eq!(fs.read_file_checked(&mut image, "/home/user/Screenshots/screenshot-01.png", 1),
+                Err(NotFound));
+        }
+        "read-screenshot-notice-proof" => {
+            const FIRST: &str = "/home/user/Screenshots/screenshot-01.png";
+            const SECOND: &str = "/home/user/Screenshots/screenshot-02.png";
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let png = fs.read_file_checked(&mut image, FIRST, 1024 * 1024).unwrap();
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(fs.read_file(&mut image, SECOND).is_none(), "extra save");
+            std::io::stdout().lock().write_all(&png).unwrap();
+        }
+        "verify-replacement" => {
+            let mut image = Image(File::open(path).unwrap());
+            let fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            assert_eq!(
+                fs.read_file(&mut image, &format!("{DIR}/a.txt")).as_deref(),
+                Some(&b"zxorbita-notes\r\n"[..]),
+                "the editor did not replace the selected match and preserve CRLF",
+            );
+            println!("Verified editor replacement in {DIR}/a.txt");
+        }
+        "verify" | "verify-editor" | "verify-explorer-pointer" => {
             let mut image = Image(File::open(path).unwrap());
             let fs = OrbitaDiskFs::mount(&mut image).unwrap();
             assert_eq!(
@@ -100,6 +533,12 @@ fn main() {
             if action == "verify-editor" {
                 println!("Verified editor save: {DIR}/a.txt");
                 return;
+            }
+            if action == "verify-explorer-pointer" {
+                assert_eq!(
+                    fs.read_file(&mut image, &format!("{DIR}/path.txt")).as_deref(),
+                    Some(&b"/home/user"[..]), "clipboard did not contain exact absolute path",
+                );
             }
             for (file, expected) in [
                 ("proof.txt", DIR),

@@ -1,0 +1,16 @@
+:root { padding: 20px; gap: 8px; background: var(--surface-base); }
+h1 { height: 24px; color: var(--ink); font-size: 21px; font-weight: 600; text-align: left; }
+p { height: 20px; color: var(--ink); font-size: 12px; text-align: left; padding: 4px; icon-color: var(--accent-text); }
+#subtitle { height: 14px; color: var(--ink-muted); font-size: 11px; padding: 0px; }
+#uptime { icon: i-clock; }
+#cpu { height: 48px; padding: 8px; icon: i-code; background: linear-gradient(110deg, var(--accent-soft), var(--surface-raised)); border-radius: 12px; font-weight: 600; text-overflow: shrink; }
+#memory { height: 48px; padding: 8px; icon: i-drive; background: var(--surface-raised); border-radius: 12px; font-weight: 600; text-overflow: shrink; }
+#renderer { icon: i-display; }
+#network { icon: i-globe; text-overflow: shrink; }
+#updates { icon: i-restore; color: var(--ink-muted); }
+#status { color: var(--accent-text); font-size: 11px; transition-duration: 130ms; }
+button { height: 30px; color: var(--ink); background: var(--surface-overlay); font-size: 12px; padding: 2px; border-radius: 10px; transition-duration: 135ms; }
+#key-refresh { icon: i-restore; color: var(--on-accent); background: linear-gradient(115deg, var(--accent), var(--accent-hover)); }
+#key-toggle { background: var(--accent-soft); color: var(--accent-text); }
+#key-save { icon: i-download; }
+#frames { height: 44px; font-size: 11px; color: var(--ink-muted); padding: 4px; }

@@ -15,7 +15,6 @@ const SECTOR: usize = 512;
 const ROOT_ENTRIES: usize = 224;
 const RESERVED_SECTORS: u64 = 1;
 const FAT_COPIES: u64 = 2;
-const SECTORS_PER_CLUSTER: u32 = 1;
 
 const ATTR_READ_ONLY: u8 = 0x01;
 #[allow(dead_code)]
@@ -31,40 +30,64 @@ pub struct PkgFile<'a> {
     pub data: &'a [u8],
 }
 
+/// A delivery image that borrows its payloads. Only FAT metadata and a
+/// bounded set of slice descriptors need additional memory.
+pub struct PackageImage<'a> {
+    prefix: Vec<u8>,
+    body: Vec<&'a [u8]>,
+    size: usize,
+}
+
+impl PackageImage<'_> {
+    /// Total byte length, including FAT and unused clusters.
+    pub fn byte_len(&self) -> usize { self.size }
+
+    /// Ordered, contiguous parts suitable for comparison or sequential output.
+    pub fn parts(&self) -> impl Iterator<Item = &[u8]> + Clone {
+        core::iter::once(self.prefix.as_slice()).chain(self.body.iter().copied())
+    }
+}
+
 /// Build a FAT16 image containing `files` under `/pkg`.
 ///
-/// Geometry: 512-byte sectors, 1 sector/cluster, one reserved sector,
+/// Geometry: 512-byte sectors, 1 to 64 sectors per cluster, one reserved sector,
 /// two FAT copies, 224 root entries — the classic floppy-style layout
 /// scaled up, mountable by any FAT implementation.
 pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
-    // --- size the image ----------------------------------------------------
-    let data_clusters = files.iter().map(|f| clusters_for(f.data.len())).sum::<u32>()
-        + 1; // the pkg directory itself
-    // FAT16 wants at least ~4085 clusters? No: FAT16 covers 4085..65524;
-    // smaller images are FAT12 — but our reader (and every reader) handles
-    // FAT16 regardless of cluster count, so keep a FAT16 table and size the
-    // image generously: at least 2 MiB.
-    let min_data_sectors = (data_clusters * SECTORS_PER_CLUSTER).max(4096);
-    let root_sectors = (ROOT_ENTRIES * 32 + SECTOR - 1) / SECTOR;
-    // Each FAT16 entry covers one cluster; iterate to a stable size.
-    let mut total_sectors = 1 + root_sectors as u64 + FAT_COPIES * 8 + min_data_sectors as u64;
-    loop {
-        let clusters = total_sectors - (1 + root_sectors as u64 + FAT_COPIES * fat_sectors_for(total_sectors));
-        let fat = fat_sectors_for(total_sectors);
-        let data_sectors = total_sectors - (RESERVED_SECTORS + FAT_COPIES * fat + root_sectors as u64);
-        let _ = clusters;
-        if fat == fat_sectors_for(total_sectors) && data_sectors >= min_data_sectors as u64 {
-            break;
+    let plan = plan_pkg_image(files);
+    let mut image = Vec::with_capacity(plan.byte_len());
+    for part in plan.parts() { image.extend_from_slice(part); }
+    image
+}
+
+/// Lay out a delivery image for streaming without allocating a second
+/// buffer the size of all packages. The returned plan borrows the payloads.
+pub fn plan_pkg_image<'a>(files: &[PkgFile<'a>]) -> PackageImage<'a> {
+    // FAT16 needs 4085..65524 data clusters. Increase the power-of-two
+    // cluster size for large optional runtimes. Leave room below the FAT16
+    // reserved cluster numbers, including the two special entries.
+    let directory_slots = files.iter().map(|f| directory_slots_for(f.name)).sum::<usize>() + 1;
+    let mut sectors_per_cluster = 1usize;
+    let (directory_clusters, data_clusters) = loop {
+        let bytes = sectors_per_cluster * SECTOR;
+        let directory = (directory_slots * 32).div_ceil(bytes);
+        let total = files.iter().map(|f| f.data.len().div_ceil(bytes).max(1)).sum::<usize>() + directory;
+        if total <= 65_000 {
+            break (directory as u32, total.max(4096));
         }
-        total_sectors += 64;
-    }
-    let fat_sectors = fat_sectors_for(total_sectors);
+        sectors_per_cluster *= 2;
+        assert!(sectors_per_cluster <= 64, "delivery image exceeds FAT16 capacity");
+    };
+    let cluster_bytes = sectors_per_cluster * SECTOR;
+    let root_sectors = (ROOT_ENTRIES * 32).div_ceil(SECTOR);
+    let fat_sectors = ((data_clusters + 2) * 2).div_ceil(SECTOR) as u64;
+    let total_sectors = RESERVED_SECTORS + FAT_COPIES * fat_sectors
+        + root_sectors as u64 + (data_clusters * sectors_per_cluster) as u64;
     let fat_start = RESERVED_SECTORS;
     let root_start = fat_start + FAT_COPIES * fat_sectors;
     let data_start = root_start + root_sectors as u64;
-    let cluster_count = ((total_sectors - data_start) / SECTORS_PER_CLUSTER as u64) as u32;
 
-    let mut image = vec![0u8; total_sectors as usize * SECTOR];
+    let mut image = vec![0u8; data_start as usize * SECTOR + directory_clusters as usize * cluster_bytes];
 
     // --- boot sector --------------------------------------------------------
     let boot = &mut image[..SECTOR];
@@ -73,7 +96,7 @@ pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
     boot[2] = 0x90;
     boot[3..11].copy_from_slice(b"ORBITA  ");
     boot[11..13].copy_from_slice(&(SECTOR as u16).to_le_bytes());
-    boot[13] = SECTORS_PER_CLUSTER as u8;
+    boot[13] = sectors_per_cluster as u8;
     boot[14..16].copy_from_slice(&(RESERVED_SECTORS as u16).to_le_bytes());
     boot[16] = FAT_COPIES as u8;
     boot[17..19].copy_from_slice(&(ROOT_ENTRIES as u16).to_le_bytes());
@@ -88,30 +111,20 @@ pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
     boot[510..512].copy_from_slice(&[0x55, 0xAA]);
 
     // --- FAT tables ---------------------------------------------------------
-    // Cluster 0/1 reserved; the pkg directory occupies cluster 2,
-    // each file's chain follows.
-    let fat_entry = |cluster: u32| -> u16 {
-        if cluster >= 2 && cluster < cluster_count + 2 {
-            0x0000
-        } else {
-            0xFFFF
-        }
-    };
-    let _ = fat_entry;
-    let mut chains: Vec<(u32, Vec<u32>)> = Vec::new(); // (first_cluster, clusters)
-    let mut next_cluster: u32 = 3;
+    // Cluster 0/1 are reserved; the contiguous /pkg directory begins at
+    // cluster 2, and each file's chain starts after the whole directory.
+    let mut next_cluster: u32 = 2 + directory_clusters;
     let chain_for = |clusters: u32, next: &mut u32| -> Vec<u32> {
         let chain: Vec<u32> = (*next..*next + clusters).collect();
         *next += clusters;
         chain
     };
-    let pkg_dir_chain = vec![2u32];
+    let pkg_dir_chain: Vec<u32> = (2..next_cluster).collect();
     let mut file_chains: Vec<(String, Vec<u32>, &[u8])> = Vec::new();
     for file in files {
-        let chain = chain_for(clusters_for(file.data.len()), &mut next_cluster);
+        let chain = chain_for(file.data.len().div_ceil(cluster_bytes).max(1) as u32, &mut next_cluster);
         file_chains.push((String::from(file.name), chain, file.data));
     }
-    chains.push((2, pkg_dir_chain.clone()));
 
     let write_fat = |image: &mut [u8], lba: u64, entries: &[(u32, u16)]| {
         let base = lba as usize * SECTOR;
@@ -120,8 +133,8 @@ pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
             image[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
         }
     };
-    let mut entries: Vec<(u32, u16)> = vec![(0, 0xFFF8), (1, 0xFFFF), (2, 0xFFFF)];
-    for (_, chain, _) in &file_chains {
+    let mut entries: Vec<(u32, u16)> = vec![(0, 0xFFF8), (1, 0xFFFF)];
+    for chain in core::iter::once(&pkg_dir_chain).chain(file_chains.iter().map(|(_, chain, _)| chain)) {
         for (index, cluster) in chain.iter().enumerate() {
             let next = chain.get(index + 1).copied().unwrap_or(0xFFFF) as u16;
             entries.push((*cluster, next));
@@ -136,11 +149,11 @@ pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
     write_dir_entry(root, 0, "pkg", ATTR_DIRECTORY, 2, 0);
 
     // --- pkg directory entries ----------------------------------------------
-    // The pkg directory occupies cluster 2; entry writing happens in its
-    // own sector slice, data writes afterwards.
+    // Write the directory in its contiguous chain, including a zero end
+    // marker even when the last file uses the final slot of a sector.
     let pkg_dir_lba = data_start as usize; // cluster 2 -> first data sector
     {
-        let pkg_dir = &mut image[pkg_dir_lba * SECTOR..(pkg_dir_lba + 1) * SECTOR];
+        let pkg_dir = &mut image[pkg_dir_lba * SECTOR..(pkg_dir_lba + directory_clusters as usize * sectors_per_cluster) * SECTOR];
         let mut dir_offset = 0usize;
         for (name, chain, data) in &file_chains {
             let size = data.len() as u32;
@@ -148,32 +161,28 @@ pub fn build_pkg_image(files: &[PkgFile<'_>]) -> Vec<u8> {
             let used = write_dir_entry(pkg_dir, dir_offset, name, ATTR_READ_ONLY, first, size);
             dir_offset += used;
         }
-        if dir_offset * 32 < SECTOR {
-            pkg_dir[dir_offset * 32] = DIR_END;
-        }
+        pkg_dir[dir_offset * 32] = DIR_END;
     }
-    // File data into cluster chains.
-    for (_name, chain, data) in &file_chains {
-        let mut offset = 0usize;
-        for cluster in chain {
-            let base = data_start as usize * SECTOR + (*cluster as usize - 2) * SECTOR;
-            let take = (data.len() - offset).min(SECTOR);
-            image[base..base + take].copy_from_slice(&data[offset..offset + take]);
-            offset += take;
-        }
+    // All chains were allocated in delivery order. Each needs at most one
+    // cluster of padding, including the allocated cluster of an empty file.
+    static ZERO: [u8; SECTOR * 64] = [0; SECTOR * 64];
+    let mut body = Vec::with_capacity(files.len() * 2);
+    let mut offset = image.len();
+    for (_, chain, data) in file_chains {
+        debug_assert_eq!(offset, data_start as usize * SECTOR + (chain[0] as usize - 2) * cluster_bytes);
+        if !data.is_empty() { body.push(data); }
+        let allocated = chain.len() * cluster_bytes;
+        let pad = allocated - data.len();
+        if pad != 0 { body.push(&ZERO[..pad]); }
+        offset += allocated;
     }
-
-    image
-}
-
-fn clusters_for(bytes: usize) -> u32 {
-    (bytes.div_ceil(SECTOR) as u32).max(1)
-}
-
-fn fat_sectors_for(total_sectors: u64) -> u64 {
-    // FAT16 entries = data clusters; sectors = entries*2/512, doubled for slack.
-    let approx_clusters = total_sectors.saturating_sub(64);
-    (approx_clusters * 2).div_ceil(SECTOR as u64).max(8)
+    let size = total_sectors as usize * SECTOR;
+    while offset < size {
+        let count = (size - offset).min(ZERO.len());
+        body.push(&ZERO[..count]);
+        offset += count;
+    }
+    PackageImage { prefix: image, body, size }
 }
 
 /// LFN checksum over the 8.3 name (per FAT spec).
@@ -183,6 +192,12 @@ fn lfn_checksum(short: &[u8; 11]) -> u8 {
         sum = sum.rotate_right(1).wrapping_add(*byte);
     }
     sum
+}
+
+/// Number of directory slots consumed by a name, including its short entry.
+fn directory_slots_for(name: &str) -> usize {
+    let short = short_name(name);
+    1 + if short_is_mangled(name, &short) { name.encode_utf16().count().div_ceil(13) } else { 0 }
 }
 
 /// Write one directory entry (LFN slots + 8.3 entry) at `slot_offset`
@@ -276,6 +291,28 @@ mod tests {
     }
 
     #[test]
+    fn streaming_layout_borrows_payloads_and_zero_pads_empty_and_partial_clusters() {
+        let a = vec![7u8; 2049];
+        let b = vec![9u8; SECTOR];
+        let files = [
+            PkgFile { name: "one.orbpkg", data: &a },
+            PkgFile { name: "empty", data: &[] },
+            PkgFile { name: "two.orbpkg", data: &b },
+        ];
+        let plan = plan_pkg_image(&files);
+        let parts: Vec<_> = plan.parts().collect();
+        assert_eq!(parts[1].as_ptr(), a.as_ptr());
+        assert_eq!(parts[2], &[0; SECTOR - 1]);
+        assert_eq!(parts[3], &[0; SECTOR]);
+        assert_eq!(parts[4].as_ptr(), b.as_ptr());
+        assert!(parts[5..].iter().all(|p| p.iter().all(|x| *x == 0)));
+        assert_eq!(plan.byte_len(), parts.iter().map(|p| p.len()).sum::<usize>());
+        assert_eq!(parts.concat(), build_pkg_image(&files));
+        let empty = plan_pkg_image(&[]);
+        assert_eq!(empty.byte_len(), empty.parts().map(<[u8]>::len).sum::<usize>());
+    }
+
+    #[test]
     fn pkg_image_round_trips_through_fat_reader() {
         let files = [
             PkgFile {
@@ -307,6 +344,24 @@ mod tests {
     }
 
     #[test]
+    fn package_directory_and_long_names_can_cross_cluster_boundaries() {
+        let names: Vec<String> = (0..24).map(|i| alloc::format!("pkg-{i:02}-directory.orbpkg")).collect();
+        let bytes: Vec<Vec<u8>> = (0..names.len()).map(|i| vec![i as u8; 3 + i * 83]).collect();
+        let files: Vec<PkgFile<'_>> = names.iter().zip(&bytes)
+            .map(|(name, data)| PkgFile { name, data }).collect();
+        // At least one LFN group straddles the 16-slot cluster boundary.
+        assert!(files.windows(2).all(|f| directory_slots_for(f[0].name) == directory_slots_for(f[1].name)));
+        assert_ne!(16 % directory_slots_for(files[0].name), 0);
+        let mut ram = RamImage(build_pkg_image(&files));
+        let mut fat = crate::fat::FatVolume::mount(&mut ram).expect("mount");
+        let listing = fat.list_dir("/pkg").unwrap();
+        assert_eq!(listing.iter().map(|entry| &entry.name).collect::<Vec<_>>(), names.iter().collect::<Vec<_>>());
+        for (name, expected) in names.iter().zip(&bytes) {
+            assert_eq!(fat.read_file(&alloc::format!("/pkg/{name}")).unwrap(), *expected, "{name}");
+        }
+    }
+
+    #[test]
     fn multi_cluster_files_round_trip() {
         let big: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
         let files = [PkgFile {
@@ -319,5 +374,60 @@ mod tests {
         let read = fat.read_file("/pkg/big.orbpkg").expect("read big");
         assert_eq!(read.len(), big.len());
         assert_eq!(read, big);
+    }
+
+    #[test]
+    fn reads_long_runs_in_bounded_batches_with_a_partial_tail() {
+        struct Counted(RamImage, Vec<usize>);
+        impl crate::diskfs::SectorDevice for Counted {
+            fn read_sector(&mut self,lba:u32,out:&mut [u8;SECTOR])->bool {
+                self.0.read_sector(lba,out)
+            }
+            fn write_sector(&mut self,_:u32,_:&[u8;SECTOR])->bool {panic!("read-only")}
+            fn read_sectors(&mut self,lba:u32,out:&mut[u8])->bool{
+                self.1.push(out.len());
+                self.0.read_sectors(lba,out)
+            }
+        }
+        let data:Vec<_>=(0..131_073).map(|n|(n%211) as u8).collect();
+        let mut device=Counted(RamImage(build_pkg_image(&[PkgFile{name:"app.bin",data:&data}])),Vec::new());
+        let mut fat=crate::fat::FatVolume::mount(&mut device).unwrap();
+        assert_eq!(fat.read_file("/pkg/app.bin").unwrap(),data);
+        assert_eq!(device.1,[65_536,65_536,512]);
+    }
+
+    #[test]
+    fn fragmented_chain_and_incomplete_chain() {
+        let data:Vec<_>=(0..1536).map(|n|(n%193) as u8).collect();
+        let mut img=build_pkg_image(&[PkgFile{name:"frag.bin",data:&data}]);
+        let root_sectors=(ROOT_ENTRIES*32).div_ceil(SECTOR);
+        let fat_size=u16::from_le_bytes(img[22..24].try_into().unwrap()) as usize;
+        let base=(1+2*fat_size+root_sectors)*SECTOR;
+        // Directory = 2. Rearrange 3,4,5 as 3,5,4 and swap the data sectors.
+        for (i,v) in [(3,5u16),(5,4),(4,0xffff)]{
+            img[SECTOR+i*2..SECTOR+i*2+2].copy_from_slice(&v.to_le_bytes());
+        }
+        for i in 0..SECTOR {img.swap(base+2*SECTOR+i,base+3*SECTOR+i)}
+        let mut dev=RamImage(img);
+        let mut fat=crate::fat::FatVolume::mount(&mut dev).unwrap();
+        assert_eq!(fat.read_file("/pkg/frag.bin").unwrap(),data);
+        for v in [0xffffu16,0xfff7]{
+            dev.0[SECTOR+6..SECTOR+8].copy_from_slice(&v.to_le_bytes());
+            let mut fat=crate::fat::FatVolume::mount(&mut dev).unwrap();
+            assert!(matches!(fat.read_file("/pkg/frag.bin"),Err(crate::fat::FatError::BadClusterChain)));
+        }
+    }
+
+    #[test]
+    fn fat16_large_archive_uses_multisector_clusters() {
+        let mut data=vec![0x5a;33*1024*1024+1];
+        data[33554432]=0x86;
+        let files=[PkgFile{name:"large.tgz",data:&data},PkgFile{name:"after",data:b"trailer"}];
+        let mut ram=RamImage(build_pkg_image(&files));
+        assert_eq!(ram.0[13],2);
+        let mut fat=crate::fat::FatVolume::mount(&mut ram).unwrap();
+        assert_eq!(fat.kind(),crate::fat::FatKind::Fat16);
+        assert_eq!(fat.read_file("/pkg/large.tgz").unwrap(),data);
+        assert_eq!(fat.read_file("/pkg/after").unwrap(),b"trailer");
     }
 }

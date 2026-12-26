@@ -1,0 +1,10 @@
+format=1
+name=setid-hello
+language=c
+source=setid.c
+version=0.1.0
+target=x86_64-orbita
+license=MIT
+permissions=none
+setuid=1234
+setgid=1234

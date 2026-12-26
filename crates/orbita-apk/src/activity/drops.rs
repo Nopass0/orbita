@@ -1,0 +1,390 @@
+//! One explicit, read-only transfer to a registered listener. The
+//! interpreter receives owned bytes and a MIME type, never a path, file
+//! descriptor, directory, callback into the filesystem or reusable token.
+use super::*;
+use crate::dex::DropOp;
+
+/// Maximum number of bytes in a single confirmed Android drop.
+pub const MAX_DROP_BYTES: usize = 4 * 1024 * 1024;
+const START: i32 = 1;
+const ENTER: i32 = 5;
+const DROP: i32 = 3;
+const END: i32 = 4;
+const STREAMS: usize = 4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Ref {
+    Event,
+    Description,
+    Clip,
+    Item,
+    Uri,
+    Stream(u8),
+}
+
+pub(super) struct Grant {
+    action: i32,
+    mime: &'static str,
+    bytes: Vec<u8>,
+    positions: [Option<usize>; STREAMS],
+    opened: usize,
+}
+
+impl Grant {
+    fn new(mime: &'static str, bytes: Vec<u8>) -> Result<Self> {
+        if bytes.len() > MAX_DROP_BYTES {
+            return Err(Error::Budget);
+        }
+        if !matches!(
+            mime,
+            "text/plain"
+                | "text/markdown"
+                | "text/csv"
+                | "image/png"
+                | "image/jpeg"
+                | "application/pdf"
+        ) {
+            return Err(Bad);
+        }
+        Ok(Self {
+            action: START,
+            mime,
+            bytes,
+            positions: [None; STREAMS],
+            opened: 0,
+        })
+    }
+
+    /// A real, previously opened stream may have been closed by Java.
+    /// Invalid or revoked grants and exhausted budgets remain hard errors.
+    pub(super) fn fault(&self, op: DropOp, args: &[Value]) -> Option<crate::dex::IoKind> {
+        let [Value::Transfer(Ref::Stream(slot))] = args else {
+            return None;
+        };
+        let pos = usize::from(*slot);
+        (self.action == DROP
+            && matches!(op, DropOp::Read | DropOp::Available)
+            && pos < self.opened
+            && self.positions.get(pos) == Some(&None))
+        .then_some(crate::dex::IoKind::Io)
+    }
+
+    fn read_op(&mut self, id: u8, op: DropOp) -> Result<Option<Value>> {
+        if self.action != DROP {
+            return Err(Bad);
+        }
+        let slot = self.positions.get_mut(usize::from(id)).ok_or(Bad)?;
+        if op == DropOp::Close && usize::from(id) < self.opened {
+            // Closeable.close() is idempotent for an issued stream.
+            *slot = None;
+            return Ok(None);
+        }
+        let cursor = slot.as_mut().ok_or(Bad)?;
+        match op {
+            DropOp::Read => {
+                let item = self.bytes.get(*cursor).map_or(-1, |b| i32::from(*b));
+                if item >= 0 {
+                    *cursor += 1;
+                }
+                Ok(Some(Value::Int(item)))
+            }
+            DropOp::Available => Ok(Some(Value::Int((self.bytes.len() - *cursor) as i32))),
+            _ => Err(Bad),
+        }
+    }
+}
+
+fn includes(mime: &str, requested: &str) -> bool {
+    mime == requested
+        || requested == "*/*"
+        || requested
+            .strip_suffix("/*")
+            .is_some_and(|prefix| mime.split_once('/').is_some_and(|(kind, _)| kind == prefix))
+}
+
+impl Activity {
+    // There is no positional ambiguity for a window-level drop. If two
+    // widgets want the same drop, decline until an exact target is known.
+    fn receiver(&self) -> Option<usize> {
+        if self.closed || self.state.screen.drag.is_none() {
+            return None;
+        }
+        let mut targets = self.views.iter().filter_map(|view| {
+            let control = self.state.objects.get(view.object)?;
+            (control.enabled && control.drag_listener).then_some(view.object)
+        });
+        let first = targets.next()?;
+        targets.next().is_none().then_some(first)
+    }
+
+    /// True for an active Activity with exactly one registered, enabled
+    /// receiver. No application code is invoked during hover or review.
+    pub fn accepts_drop(&self) -> bool {
+        self.receiver().is_some()
+    }
+
+    /// Deliver one confirmed snapshot. A listener can decline the MIME type
+    /// before gaining access to the data. All phases share one event budget.
+    /// Rejecting, failing or exceeding it leaves the old Activity untouched.
+    pub fn drop_file(&mut self, mime: &'static str, bytes: Vec<u8>) -> Result<bool> {
+        let id = self.receiver().ok_or(Bad)?;
+        let mut next = self.state.clone();
+        let handler = next.screen.drag.ok_or(Bad)?;
+        let mut b = Budget::new(&next)?;
+        b.transfer = Some(Grant::new(mime, bytes)?);
+        let args = [Value::This, Value::Object(id), Value::Transfer(Ref::Event)];
+        for action in [START, ENTER, DROP, END] {
+            b.transfer.as_mut().ok_or(Bad)?.action = action;
+            let frame = Frame::new(&self.program, handler, &args)?;
+            let result = next.run(&self.program, frame, &mut b)?.ok_or(Bad)?.int()?;
+            if !matches!(result, 0 | 1) {
+                return Err(Bad);
+            }
+            if result == 0 && matches!(action, START | DROP) {
+                return Ok(false);
+            }
+        }
+        drop(b);
+        self.publish(next)?;
+        Ok(true)
+    }
+}
+
+impl State {
+    pub(super) fn drop_call(
+        &mut self,
+        p: &Program,
+        op: DropOp,
+        args: &[Value],
+        b: &mut Budget,
+    ) -> Result<Option<Value>> {
+        use DropOp::*;
+        use Value::{Int, Transfer as Obj};
+        let grant = b.transfer.as_mut().ok_or(Bad)?;
+        let mime = grant.mime;
+        let out = match (op, args) {
+            (Action, [Obj(Ref::Event)]) => Int(grant.action),
+            (Local, [Obj(Ref::Event)]) => Int(0),
+            (Result, [Obj(Ref::Event)]) => Int(i32::from(grant.action == END)),
+            (Description, [Obj(Ref::Event | Ref::Clip)]) => Obj(Ref::Description),
+            (Data, [Obj(Ref::Event)]) if grant.action == DROP => Obj(Ref::Clip),
+            (Data, [Obj(Ref::Event)]) => Int(0),
+            (MimeCount, [Obj(Ref::Description)]) => Int(1),
+            (MimeAt, [Obj(Ref::Description), Int(0)]) => Value::Platform(mime),
+            (HasMime, [Obj(Ref::Description), kind]) => {
+                let wanted = kind.string_ref(p, self)?;
+                b.charge(wanted.len())?;
+                Int(i32::from(includes(mime, &wanted)))
+            }
+            _ if grant.action != DROP => return Err(Bad),
+            (Count, [Obj(Ref::Clip)]) => Int(1),
+            (ItemAt, [Obj(Ref::Clip), Int(0)]) => Obj(Ref::Item),
+            (Uri, [Obj(Ref::Item)]) => Obj(Ref::Uri),
+            (Scheme, [Obj(Ref::Uri)]) => Value::Platform("content"),
+            // The string cannot be turned back into a Ref::Uri.
+            (String, [Obj(Ref::Uri)]) => Value::Platform("content://orbita.local/selection"),
+            (Type, [Value::Resolver, Obj(Ref::Uri)]) => Value::Platform(mime),
+            (Text, [Obj(Ref::Item)]) => Int(0),
+            (Coerce, [Obj(Ref::Item), Value::This]) if mime.starts_with("text/") => {
+                let n = grant.bytes.len();
+                if n > 1024 {
+                    return Err(Error::Budget);
+                }
+                b.charge(n)?;
+                let raw = &b.transfer.as_ref().ok_or(Bad)?.bytes;
+                let s = core::str::from_utf8(raw).map_err(|_| Bad)?;
+                if s.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')
+                    || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
+                    return Err(Bad);
+                }
+                self.keep_text(s, &mut b.live)?
+            }
+            (Open, [Value::Resolver, Obj(Ref::Uri)]) => {
+                let id = grant.opened;
+                *grant.positions.get_mut(id).ok_or(Error::Budget)? = Some(0);
+                grant.opened += 1;
+                Obj(Ref::Stream(id as u8))
+            }
+            (Read | Close | Available, [Obj(Ref::Stream(id))]) => {
+                return grant.read_op(*id, op);
+            }
+            _ => return Err(Bad),
+        };
+        Ok(Some(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reader() -> Activity {
+        let package =
+            crate::Package::inspect(include_bytes!("../../tests/reader/Reader.apk").to_vec())
+                .unwrap();
+        assert_eq!(package.compatible(), Ok(()));
+        assert!(package.info().permissions.is_empty());
+        package.launch().unwrap()
+    }
+
+    fn inspector() -> Activity {
+        let package =
+            crate::Package::inspect(include_bytes!("../../tests/inspector/Inspector.apk").to_vec())
+                .unwrap();
+        assert_eq!(package.compatible(), Ok(()));
+        assert!(package.info().permissions.is_empty());
+        package.launch().unwrap()
+    }
+
+    #[test]
+    fn stream_inspector_reads_only_the_granted_descriptor_inside_its_drag_callback() {
+        let mut app = inspector();
+        assert!(app.accepts_drop());
+        for (mime, bytes, kind) in [
+            ("image/png", &b"\x89PNG\x0d\x0a\x1a\x0a"[..], "PNG prefix"),
+            ("image/jpeg", &b"\xff\xd8\xff\xe0"[..], "JPEG prefix"),
+            ("application/pdf", &b"%PDF-1.5"[..], "PDF prefix"),
+            ("text/plain", &b"sample"[..], "Other prefix"),
+            ("text/plain", &b""[..], "Empty file"),
+        ] {
+            assert_eq!(app.drop_file(mime, bytes.to_vec()), Ok(true));
+            assert_eq!(app.views()[0].text, kind);
+            assert_eq!(app.views()[1].text, bytes.len().to_string());
+            assert_eq!(app.views()[2].text, mime);
+        }
+    }
+
+    #[test]
+    fn stream_inspector_reads_the_prefix_of_a_maximum_size_file() {
+        let mut app = inspector();
+        let mut image = vec![0; MAX_DROP_BYTES];
+        image[..4].copy_from_slice(&[137, 80, 78, 71]);
+        assert_eq!(app.drop_file("image/png", image), Ok(true));
+        assert_eq!(app.views()[0].text, "PNG prefix");
+        assert_eq!(app.views()[1].text, MAX_DROP_BYTES.to_string());
+        assert_eq!(app.views()[2].text, "image/png");
+        assert_eq!(
+            app.drop_file("image/png", vec![0; MAX_DROP_BYTES + 1]),
+            Err(Error::Budget)
+        );
+        assert_eq!(app.views()[0].text, "PNG prefix");
+    }
+
+    #[test]
+    fn closed_stream_dispatches_only_to_a_matching_decline_handler() {
+        let mut app = inspector();
+        let id = app.state.screen.drag.unwrap();
+        let handler = app.program.methods[id].as_mut().unwrap();
+        // Simulate Java closing its own valid stream before the first read.
+        // The D8 exception table and all its handler code are unchanged.
+        let pos = handler
+            .ops
+            .iter()
+            .position(|op| {
+                matches!(
+                    op,
+                    Op::Invoke {
+                        target: Call::Drop(DropOp::Available),
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let Op::Invoke { target, .. } = &mut handler.ops[pos] else {
+            panic!()
+        };
+        *target = Call::Drop(DropOp::Close);
+        assert!(matches!(handler.ops[pos + 1], Op::Result(_)));
+        handler.ops[pos + 1] = Op::Nop;
+        assert_eq!(app.drop_file("image/png", vec![137, 80, 78, 71]), Ok(false));
+        assert_eq!(app.views()[1].text, "Waiting for one file");
+        let handler = app.program.methods[id].as_mut().unwrap();
+        handler.guard.as_mut().unwrap().kind = crate::dex::IoKind::Missing;
+        assert_eq!(app.drop_file("image/png", vec![137, 80, 78, 71]), Err(Bad));
+        assert_eq!(app.views()[1].text, "Waiting for one file");
+    }
+
+    #[test]
+    fn android_drop_invokes_registered_d8_listener_with_one_uri_then_ends() {
+        let mut app = reader();
+        assert!(app.accepts_drop());
+        assert_eq!(
+            app.drop_file("text/plain", "Тестовая строка".as_bytes().to_vec()),
+            Ok(true)
+        );
+        assert_eq!(app.views()[0].text, "Received once");
+        assert_eq!(app.views()[1].text, "Тестовая строка");
+        assert_eq!(app.views()[2].text, "text/plain");
+        assert_eq!(app.drop_file("image/png", vec![0, 1]), Ok(false));
+        assert_eq!(app.drop_file("text/plain", vec![0xff]), Err(Bad));
+        assert_eq!(
+            app.drop_file("text/plain", vec![b'a'; 1025]),
+            Err(Error::Budget)
+        );
+        assert_eq!(
+            app.drop_file("text/plain", vec![0; MAX_DROP_BYTES + 1]),
+            Err(Error::Budget)
+        );
+        assert_eq!(app.views()[1].text, "Тестовая строка");
+        let object = app.receiver().unwrap();
+        app.state.objects[object].enabled = false;
+        assert!(!app.accepts_drop());
+        assert_eq!(app.drop_file("text/plain", vec![]), Err(Bad));
+    }
+
+    #[test]
+    fn android_drop_uri_is_unforgeable_and_stream_cursors_cannot_escape() {
+        use Value::{Int, Transfer as Obj};
+        let mut a = reader();
+        let p = &a.program;
+        let s = &mut a.state;
+        let mut b = Budget::new(s).unwrap();
+        let resolver = [Value::Resolver, Obj(Ref::Uri)];
+        assert_eq!(s.drop_call(p, DropOp::Open, &resolver, &mut b), Err(Bad));
+        b.transfer = Some(Grant::new("image/png", vec![0, 255]).unwrap());
+        assert_eq!(s.drop_call(p, DropOp::Open, &resolver, &mut b), Err(Bad));
+        b.transfer.as_mut().unwrap().action = DROP;
+        assert_eq!(
+            s.drop_call(
+                p,
+                DropOp::Open,
+                &[
+                    Value::Resolver,
+                    Value::Platform("content://orbita.local/selection")
+                ],
+                &mut b
+            ),
+            Err(Bad)
+        );
+        let stream = s
+            .drop_call(p, DropOp::Open, &resolver, &mut b)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            s.drop_call(p, DropOp::Available, &[stream], &mut b),
+            Ok(Some(Int(2)))
+        );
+        for expected in [0, 255, -1, -1] {
+            assert_eq!(
+                s.drop_call(p, DropOp::Read, &[stream], &mut b),
+                Ok(Some(Int(expected)))
+            );
+        }
+        assert_eq!(s.drop_call(p, DropOp::Close, &[stream], &mut b), Ok(None));
+        assert_eq!(s.drop_call(p, DropOp::Close, &[stream], &mut b), Ok(None));
+        assert_eq!(s.drop_call(p, DropOp::Read, &[stream], &mut b), Err(Bad));
+        let second = s
+            .drop_call(p, DropOp::Open, &resolver, &mut b)
+            .unwrap()
+            .unwrap();
+        assert_ne!(stream, second);
+        b.transfer.as_mut().unwrap().action = END;
+        assert_eq!(s.drop_call(p, DropOp::Read, &[second], &mut b), Err(Bad));
+        assert_eq!(
+            s.drop_call(p, DropOp::Data, &[Obj(Ref::Event)], &mut b),
+            Ok(Some(Int(0)))
+        );
+        assert!(includes("image/png", "image/*"));
+        assert!(!includes("image/png", "text/*"));
+    }
+}

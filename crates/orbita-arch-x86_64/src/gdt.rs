@@ -8,7 +8,7 @@
 //! |---|---|
 //! | `0x08` | kernel code64 (L=1) |
 //! | `0x10` | kernel data |
-//! | `0x18` | user code32 (SYSRET base) |
+//! | `0x18` | user code32 (SYSRET base with RPL3: `0x1B`) |
 //! | `0x20` | user data (ring 3: `0x23`) |
 //! | `0x28` | user code64 (ring 3: `0x2B`) |
 //! | `0x30` | 64-bit TSS descriptor |
@@ -100,8 +100,9 @@ impl TaskStateSegment {
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
 /// Kernel DS/ES/SS selector.
 pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
-/// SYSRET user base (code32; +8 data, +16 code64).
-pub const USER_CODE32_SELECTOR: u16 = 0x18;
+/// SYSRET base is a selector, not the bare offset of the code32 descriptor.
+/// Include RPL so that base + 8 is already a valid user stack selector.
+pub const USER_CODE32_SELECTOR: u16 = 0x18 | 3;
 /// User data selector with RPL 3.
 pub const USER_DATA_SELECTOR: u16 = 0x20 | 3;
 /// User 64-bit code selector with RPL 3.

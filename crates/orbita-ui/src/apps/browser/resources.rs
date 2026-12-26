@@ -1,0 +1,1456 @@
+//! Subresources have distinct tickets and never enter history or Downloads.
+//! POST stays on the document origin. External GETs require anonymous
+//! HTTPS, explicit control of the destination, settings and CORS. Local HTML
+//! may use inline data. It cannot access sibling files or network hosts.
+mod backgrounds;
+pub(super) mod captions;
+pub(super) use captions::CaptionReply;
+mod integrity;
+mod live;
+mod origin;
+mod pictures;
+mod responses;
+mod scripts;
+use responses::{Body, Reply};
+mod sheets;
+pub(super) mod source;
+mod sources;
+mod stream;
+mod vector;
+use super::charset::Charset;
+use super::css::Viewport;
+use super::{
+    HttpProgress, SystemPort, document::Document, dom::Tree, location, profile::Preferences,
+    worker::Work,
+};
+use crate::{
+    apps::video::Embedded,
+    gfx::bitmap::photos::{Animation, web_motion, web_photo},
+    system::Thumbnail,
+};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    string::String,
+    vec::Vec,
+};
+use base64ct::{Base64, Encoding};
+use core::{
+    sync::atomic::{AtomicUsize, Ordering},
+    task::Poll,
+};
+use orbita_web::Address;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Preview {
+    pub extension: &'static str,
+    video: bool,
+}
+impl Preview {
+    /// Only recognized formats get a native preview or a media extension.
+    /// A remote path, header or suggested filename cannot select an executable.
+    pub fn detect(mime: &str, path: &str, data: &[u8]) -> Option<Self> {
+        let suggested = if mime.is_empty() || mime == "application/octet-stream" {
+            path.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("")
+        } else {
+            ""
+        };
+        let (extension, video) = if data.starts_with(b"\x89PNG\r\n\x1a\n")
+            && (mime == "image/png" || suggested == "png")
+        {
+            ("png", false)
+        } else if data.starts_with(&[255, 216, 255])
+            && (mime == "image/jpeg" || matches!(suggested, "jpg" | "jpeg"))
+        {
+            ("jpg", false)
+        } else if (data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"))
+            && (mime == "image/gif" || suggested == "gif")
+        {
+            ("gif", false)
+        } else if data.starts_with(b"RIFF")
+            && data.get(8..12) == Some(b"WEBP")
+            && (mime == "image/webp" || suggested == "webp")
+        {
+            ("webp", false)
+        } else if (mime == "image/svg+xml" || suggested == "svg") && vector::looks_like_svg(data) {
+            ("svg", false)
+        } else if data.starts_with(b"RIFF")
+            && data.get(8..12) == Some(b"AVI ")
+            && (mime == "video/x-msvideo" || suggested == "avi")
+        {
+            ("avi", true)
+        } else if data.get(4..8) == Some(b"ftyp") && (mime == "video/mp4" || suggested == "mp4") {
+            ("mp4", true)
+        } else if data.get(4..8) == Some(b"ftyp")
+            && (mime == "video/quicktime" || suggested == "mov")
+        {
+            ("mov", true)
+        } else if data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+            && (mime == "video/webm" || suggested == "webm")
+        {
+            ("webm", true)
+        } else if data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+            && (mime == "audio/webm" || suggested == "weba")
+        {
+            ("weba", true)
+        } else if data.starts_with(b"RIFF")
+            && data.get(8..12) == Some(b"WAVE")
+            && (matches!(mime, "audio/wav" | "audio/x-wav" | "audio/wave") || suggested == "wav")
+        {
+            ("wav", true)
+        } else if data.starts_with(b"OggS")
+            && (matches!(mime, "audio/ogg" | "audio/opus") || matches!(suggested, "ogg" | "opus"))
+        {
+            ("opus", true)
+        } else if data.get(4..8) == Some(b"ftyp")
+            && (matches!(mime, "audio/mp4" | "audio/x-m4a") || suggested == "m4a")
+        {
+            ("m4a", true)
+        } else if data.first() == Some(&0xff)
+            && data.get(1).is_some_and(|n| n & 0xf7 == 0xf1)
+            && (matches!(mime, "audio/aac" | "audio/aacp") || suggested == "aac")
+        {
+            ("aac", true)
+        } else if data.starts_with(b"fLaC")
+            && (matches!(mime, "audio/flac" | "audio/x-flac") || suggested == "flac")
+        {
+            ("flac", true)
+        } else if (data.starts_with(b"ID3")
+            || data.first() == Some(&0xff) && data.get(1).is_some_and(|n| n & 0xe6 == 0xe2))
+            && (matches!(mime, "audio/mpeg" | "audio/mp3") || suggested == "mp3")
+        {
+            ("mp3", true)
+        } else if (mime == "application/dash+xml" || suggested == "mpd")
+            && crate::apps::video::dash::recognizes(data)
+        {
+            ("mpd", true)
+        } else if data.starts_with(b"#EXTM3U")
+            && (matches!(
+                mime,
+                "application/vnd.apple.mpegurl" | "application/x-mpegurl"
+            ) || suggested == "m3u8")
+        {
+            ("m3u8", true)
+        } else {
+            return None;
+        };
+        Some(Self { extension, video })
+    }
+}
+
+const REQUESTS: usize = 48;
+const PARALLEL: usize = 2;
+const TOTAL: usize = 8 * 1024 * 1024;
+const STYLES: usize = 768 * 1024;
+const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+const INLINE_BYTES: usize = 384 * 1024;
+const PAGE_PIXELS: usize = 1536 * 1024;
+const ALL_PIXELS: usize = 4 * 1024 * 1024;
+const MAX_VIDEO: usize = 4 * 1024 * 1024;
+
+// Image memory is charged to the decoded surface, not the encoded body.
+// A hidden tab retains its charge until navigation or close.
+static PIXELS: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) struct Picture {
+    pub image: Thumbnail,
+    motion: Option<Animation>,
+    started: Option<f64>,
+    pixels: usize,
+}
+
+impl Picture {
+    fn decode(data: &[u8], budget: usize) -> Option<Self> {
+        let vector = vector::looks_like_svg(data);
+        let motion = if vector {
+            None
+        } else {
+            web_motion(data, budget, budget)
+        };
+        let (image, pixels) = if let Some(frames) = &motion {
+            (frames.at(0.).clone(), frames.pixels())
+        } else {
+            let image = if vector {
+                use crate::gfx::bitmap::{crc32, svg};
+                let bitmap = svg::render(
+                    data,
+                    svg::Options {
+                        pixels: budget,
+                        ..Default::default()
+                    },
+                )?;
+                (crc32(data) as usize, alloc::sync::Arc::new(bitmap))
+            } else {
+                web_photo(data, budget)?
+            };
+            let (w, h) = image.1.dimensions();
+            (image, w.checked_mul(h)?)
+        };
+        PIXELS
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_add(pixels).filter(|n| *n <= ALL_PIXELS)
+            })
+            .ok()?;
+        Some(Self {
+            image,
+            motion,
+            started: None,
+            pixels,
+        })
+    }
+    pub fn dimensions(&self) -> (usize, usize) {
+        self.motion
+            .as_ref()
+            .map_or_else(|| self.image.1.dimensions(), Animation::dimensions)
+    }
+    pub fn frame(&mut self, ui: &mut crate::ui::Ui) -> Thumbnail {
+        if ui.look.animations
+            && let Some(frames) = &self.motion
+        {
+            let elapsed = ui.now - *self.started.get_or_insert(ui.now);
+            if frames.playing(elapsed) {
+                ui.anims.mark_active();
+            }
+            frames.at(elapsed).clone()
+        } else {
+            self.image.clone()
+        }
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        PIXELS.fetch_sub(self.pixels, Ordering::Relaxed);
+    }
+}
+
+pub(super) enum Surface {
+    Picture(Picture),
+    Movie(alloc::boxed::Box<Embedded>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Role {
+    Sheet,
+    StyleImport,
+    Script,
+    Import,
+    Image,
+    Poster,
+    Background,
+    Caption,
+    Movie,
+    Part,
+    Fetch,
+}
+
+impl Role {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Sheet | Self::StyleImport => "CSS",
+            Self::Script | Self::Import => "JS",
+            Self::Image | Self::Poster | Self::Background => "Img",
+            Self::Movie => "Media",
+            Self::Caption => "VTT",
+            Self::Part => "Part",
+            Self::Fetch => "Fetch",
+        }
+    }
+}
+use integrity::{Integrity, Verify};
+use origin::Destination;
+use stream::Playlist;
+pub(super) use stream::Quality;
+
+#[derive(Debug)]
+struct Request {
+    key: u32,
+    role: Role,
+    url: String,
+    body: Option<orbita_web::Post>,
+    range: Option<orbita_web::ByteRange>,
+    anonymous: bool,
+    integrity: Option<Integrity>,
+}
+
+impl Request {
+    fn local(key: u32, role: Role, url: String) -> Self {
+        Self {
+            key,
+            role,
+            url,
+            body: None,
+            range: None,
+            anonymous: false,
+            integrity: None,
+        }
+    }
+}
+
+struct Loading {
+    method: &'static str,
+    started: u64,
+    request: Request,
+    ticket: u64,
+}
+
+struct Decode {
+    request: Request,
+    work: Work<Option<Picture>>,
+}
+
+#[derive(Default)]
+pub(super) struct Resources {
+    pub(super) pip: Option<super::pip::Overlay>,
+    pub network: super::inspect::Network,
+    group: u64,
+    pub(super) client: orbita_web::BrowserClient,
+    pub(super) now: u64,
+    queue: VecDeque<Request>,
+    loading: Vec<Loading>,
+    verifying: Vec<Verify>,
+    external: bool,
+    pub foreign_scripts: bool,
+    decode: Option<Decode>,
+    playlist: Option<Playlist>,
+    pub(super) captions: captions::Captions,
+    source: Option<source::Binding>,
+    pub(super) source_reply: Option<source::Reply>,
+    live: live::Dispatcher,
+    seen: BTreeMap<(Role, u32), String>,
+    // Policy refusals have no network request or canonical URL. Remember
+    // them by source so an error listener cannot form a redraw/error loop.
+    denied: BTreeMap<(Role, u32), String>,
+    pub surfaces: BTreeMap<u32, Surface>,
+    pub(super) posters: BTreeMap<u32, Picture>,
+    backgrounds: backgrounds::Pool,
+    pub scripts: BTreeMap<u32, (String, String)>,
+    // At most one suspended import per realm. The outer option denotes a
+    // ready reply. A missing source in a ready reply is a rejected request.
+    pub imported: Option<Option<(String, String)>>,
+    pub replies: VecDeque<Reply>,
+    bodies: BTreeMap<u32, Body>,
+    pub images: VecDeque<super::script::Event>,
+    pub failures: usize,
+    used: usize,
+    css_bytes: usize,
+    style_count: u32,
+    style_encodings: BTreeMap<u32, Charset>,
+    script_bytes: usize,
+    attempts: usize,
+    scanned: bool,
+    viewport: Option<Viewport>,
+    responsive: bool,
+    cancelled: bool,
+}
+
+fn data_image(source: &str) -> Option<Vec<u8>> {
+    if source.len() > INLINE_BYTES {
+        return None;
+    }
+    let (head, body) = source.split_once(',')?;
+    if matches!(
+        head,
+        "data:image/svg+xml" | "data:image/svg+xml;utf8" | "data:image/svg+xml;charset=utf-8"
+    ) {
+        return vector::unescape(body);
+    }
+    if !matches!(
+        head,
+        "data:image/png;base64"
+            | "data:image/jpeg;base64"
+            | "data:image/webp;base64"
+            | "data:image/gif;base64"
+            | "data:image/svg+xml;base64"
+    ) {
+        return None;
+    }
+    Base64::decode_vec(body).ok()
+}
+
+pub(super) fn same_origin(page: &str, value: &str) -> Option<String> {
+    if value.len() > location::LIMIT {
+        return None;
+    }
+    let address = Address::parse(page)?;
+    let url = address.resolve(value.trim())?;
+    if address.same_origin(&url) {
+        Some(url.into_string())
+    } else {
+        None
+    }
+}
+
+/// A poster is an independent, same-origin picture owned by a video.
+/// It may arrive before the video or exist without a playable source.
+fn poster(tree: &Tree, i: usize, page: &str) -> Option<String> {
+    let n = &tree.nodes[i];
+    if n.tag != "video" {
+        return None;
+    }
+    let raw = n.attr("poster")?.trim();
+    if raw.starts_with("data:image/") {
+        return (raw.len() <= INLINE_BYTES).then(|| String::from(raw));
+    }
+    if raw.is_empty() {
+        return None;
+    }
+    same_origin(page, raw)
+}
+
+fn candidate<'a>(
+    t: &'a Tree,
+    i: usize,
+    p: Preferences,
+    initial: bool,
+    view: Option<Viewport>,
+    inline: &'a BTreeMap<u32, String>,
+) -> Option<(Role, &'a str)> {
+    let n = &t.nodes[i];
+    let role = match n.tag.as_str() {
+        "link"
+            if p.css
+                && n.css_enabled()
+                && n.get("rel")
+                    .split_ascii_whitespace()
+                    .any(|s| s.eq_ignore_ascii_case("stylesheet")) =>
+        {
+            return Some((Role::Sheet, n.attr("href")?));
+        }
+        "script" if p.scripts && initial && n.script() => Role::Script,
+        "img" if p.images => return Some((Role::Image, pictures::url(t, i, view)?)),
+        "svg" if p.images => return Some((Role::Image, inline.get(&n.key)?)),
+        "video" | "audio" if p.images => return Some((Role::Movie, sources::url(t, i, view)?)),
+        _ => return None,
+    };
+    let url = n.attr("src")?;
+    (!url.is_empty()).then_some((role, url))
+}
+
+impl Resources {
+    pub fn preview(
+        &mut self,
+        media: Preview,
+        url: &str,
+        bytes: &[u8],
+    ) -> Result<Document, super::Problem> {
+        const CSS: &str = include_str!("../../../../../assets/apps/browser/v1/viewer.css");
+        if media.video && bytes.len() > MAX_VIDEO {
+            return Err(super::Problem::Binary);
+        }
+        let audio = crate::apps::video::audio_extension(media.extension);
+        let element = if audio {
+            "<audio controls></audio>"
+        } else if media.video {
+            "<video controls></video>"
+        } else {
+            "<img>"
+        };
+        let class = if audio {
+            "recording"
+        } else if media.video {
+            "movie"
+        } else {
+            "picture"
+        };
+        let mut doc = Document::html(
+            &alloc::format!("<style>{CSS}</style><body class={class}>{element}</body>"),
+            true,
+        )?;
+        let key = doc
+            .tree
+            .nodes
+            .iter()
+            .find(|n| matches!(n.tag.as_str(), "img" | "video" | "audio"))
+            .ok_or(super::Problem::Invalid)?
+            .key;
+        self.scanned = true;
+        let role = if media.video {
+            Role::Movie
+        } else {
+            Role::Image
+        };
+        self.seen.insert((role, key), url.into());
+        self.receive(
+            &mut doc,
+            Request::local(key, role, url.into()),
+            200,
+            url.into(),
+            if media.extension == "mpd" {
+                "application/dash+xml"
+            } else {
+                ""
+            },
+            bytes.to_vec(),
+        );
+        if !self.busy() && self.surfaces.is_empty() && self.live_key().is_none() {
+            return Err(super::Problem::Binary);
+        }
+        Ok(doc)
+    }
+
+    /// Use the first actual content viewport for picture selection, then
+    /// react to changes of width, density, theme and media conditions.
+    pub fn viewport(
+        &mut self,
+        sys: &mut dyn SystemPort,
+        doc: &mut Document,
+        page: &str,
+        prefs: Preferences,
+        mut view: Viewport,
+    ) {
+        view.hover = None;
+        view.active = None;
+        view.focus = None;
+        if self.viewport.replace(view) == Some(view)
+            || !self.responsive
+            || !prefs.images
+            || self.cancelled
+        {
+            return;
+        }
+        let before = doc.sizes.len();
+        self.scan(doc, page, prefs);
+        if before != doc.sizes.len() {
+            doc.invalidate_media();
+        }
+        let current = |request: &Request| {
+            !matches!(
+                request.role,
+                Role::Image | Role::Poster | Role::Movie | Role::Part | Role::Caption
+            ) || self.seen.get(&(request.role, request.key)) == Some(&request.url)
+        };
+        self.loading.retain(|pending| {
+            if current(&pending.request) {
+                true
+            } else {
+                sys.http_cancel(pending.ticket);
+                false
+            }
+        });
+        self.queue.retain(current);
+        if self
+            .decode
+            .as_ref()
+            .is_some_and(|decode| !current(&decode.request))
+        {
+            self.decode = None;
+        }
+    }
+
+    pub fn scan(&mut self, doc: &mut Document, page: &str, prefs: Preferences) {
+        self.scan_with_source(doc, page, prefs, None);
+    }
+
+    pub fn scan_with_source(
+        &mut self,
+        doc: &mut Document,
+        page: &str,
+        prefs: Preferences,
+        attaching: Option<u32>,
+    ) {
+        if self.cancelled {
+            return;
+        }
+        self.external = prefs.external;
+        // The page's origin stays authoritative. base[href] is confined
+        // to that origin and only affects relative resource names.
+        let base = doc.tree.base(page);
+        let page = base.as_ref();
+        let initial = !self.scanned;
+        self.scanned = true;
+        let view = self.viewport;
+        self.responsive = false;
+        let inline = if prefs.images {
+            vector::inline(doc, view)
+        } else {
+            BTreeMap::new()
+        };
+        // Reconcile old keys before admitting new requests. Removing a
+        // source also drops its frame budget and any active mixer stream.
+        if !initial {
+            self.seen.retain(|&(role, key), url| {
+                if matches!(role, Role::Part | Role::Caption | Role::Background) {
+                    return true;
+                }
+                let Some(i) = doc.tree.index(key) else {
+                    return false;
+                };
+                if role == Role::Poster {
+                    return prefs.images && poster(&doc.tree, i, page).as_ref() == Some(url);
+                }
+                let Some((candidate_role, value)) =
+                    candidate(&doc.tree, i, prefs, role == Role::Script, view, &inline)
+                else {
+                    return false;
+                };
+                let external = prefs.external
+                    && !doc.tree.nodes[i]
+                        .get("crossorigin")
+                        .trim()
+                        .eq_ignore_ascii_case("use-credentials");
+                candidate_role == role
+                    && ((role == Role::Image
+                        && value.starts_with("data:image/")
+                        && value == url.as_str())
+                        || (role == Role::Movie
+                            && prefs.scripts
+                            && value.starts_with("blob:")
+                            && value == url.as_str())
+                        || Destination::resolve(page, value, role, external)
+                            .is_some_and(|d| d.url == *url))
+            });
+            self.reconcile_source();
+            if let Some(playlist) = &self.playlist
+                && !self.seen.contains_key(&(Role::Movie, playlist.key))
+            {
+                self.seen.remove(&(Role::Part, playlist.key));
+                self.playlist = None;
+            }
+            self.scripts
+                .retain(|&key, _| self.seen.contains_key(&(Role::Script, key)));
+            self.denied.retain(|&(role, key), value| {
+                doc.tree
+                    .index(key)
+                    .and_then(|i| candidate(&doc.tree, i, prefs, false, view, &inline))
+                    .is_some_and(|(next_role, next)| role == next_role && value == next)
+            });
+            self.images.retain(|event| {
+                let role = if event.kind == "mediaerror" {
+                    Role::Movie
+                } else {
+                    Role::Image
+                };
+                self.denied.contains_key(&(role, event.target))
+                    || self
+                        .seen
+                        .get(&(role, event.target))
+                        .is_some_and(|url| event.value.as_ref().is_none_or(|s| s == url))
+            });
+            self.posters
+                .retain(|&key, _| self.seen.contains_key(&(Role::Poster, key)));
+            self.surfaces.retain(|&key, surface| {
+                let role = match surface {
+                    Surface::Picture(_) => Role::Image,
+                    Surface::Movie(_) => Role::Movie,
+                };
+                self.seen.contains_key(&(role, key))
+            });
+            if self.pip.is_some_and(|overlay| !self.seen.contains_key(&(Role::Movie, overlay.key))) {
+                // A new URL reusing the same DOM node needs its own activation.
+                self.pip = None;
+            }
+            doc.styles
+                .retain(|&key, _| self.seen.contains_key(&(Role::Sheet, key)));
+            doc.sizes.retain(|&key, _| {
+                self.surfaces.contains_key(&key) || self.posters.contains_key(&key)
+            });
+        }
+        doc.imports.retain(|&key, items| {
+            prefs.css
+                && match &items.inline {
+                    Some(source) => doc.tree.index(key).is_some_and(|i| {
+                        let n = &doc.tree.nodes[i];
+                        n.tag == "style" && n.css_enabled() && n.text == *source
+                    }),
+                    None => doc.styles.contains_key(&key),
+                }
+        });
+        for i in 0..doc.tree.nodes.len() {
+            let node = &doc.tree.nodes[i];
+            if prefs.css
+                && node.tag == "style"
+                && node.css_enabled()
+                && !doc.imports.contains_key(&node.key)
+                && let Some(items) = self.css_root(page, &node.text, true, doc.charset)
+            {
+                doc.imports.insert(node.key, items);
+            }
+            self.responsive |= node.tag == "svg"
+                || pictures::responsive(&doc.tree, i)
+                || sources::responsive(&doc.tree, i);
+            if prefs.images
+                && self.attempts < REQUESTS
+                && !self.seen.contains_key(&(Role::Poster, node.key))
+                && let Some(url) = poster(&doc.tree, i, page)
+            {
+                self.seen.insert((Role::Poster, node.key), url.clone());
+                self.attempts += 1;
+                self.queue
+                    .push_back(Request::local(node.key, Role::Poster, url));
+            }
+            let Some((role, value)) = candidate(&doc.tree, i, prefs, initial, view, &inline) else {
+                continue;
+            };
+            if self.attempts >= REQUESTS {
+                break;
+            }
+            let key = node.key;
+            if self.seen.contains_key(&(role, key)) {
+                continue;
+            }
+            // A pending attachment must pass a separate, exact-origin
+            // check. No object URL is submitted to the network stack.
+            if role == Role::Movie && value.starts_with("blob:") && attaching == Some(key) {
+                continue;
+            }
+            let destination = if role == Role::Image
+                && value.starts_with("data:image/")
+                && value.len() <= INLINE_BYTES
+            {
+                Some(Destination {
+                    url: String::from(value),
+                    anonymous: false,
+                })
+            } else {
+                let external = prefs.external
+                    && !node
+                        .get("crossorigin")
+                        .trim()
+                        .eq_ignore_ascii_case("use-credentials");
+                Destination::resolve(page, value, role, external)
+            };
+            let Some(Destination { url, anonymous }) = destination else {
+                if matches!(role, Role::Image | Role::Movie)
+                    && value.len() <= location::LIMIT
+                    && self.denied.len() < REQUESTS
+                {
+                    if self.denied.contains_key(&(role, key)) {
+                        continue;
+                    }
+                    self.denied.insert((role, key), String::from(value));
+                    if self.images.len() < REQUESTS {
+                        self.images.push_back(super::script::Event {
+                            kind: if role == Role::Image {
+                                "image"
+                            } else {
+                                "mediaerror"
+                            },
+                            target: key,
+                            ..Default::default()
+                        });
+                    }
+                }
+                self.failures += 1;
+                continue;
+            };
+            if self.denied.remove(&(role, key)).is_some() {
+                self.images.retain(|event| event.target != key);
+            }
+            let integrity = if matches!(role, Role::Sheet | Role::Script) {
+                let Ok(integrity) = Integrity::parse(node.get("integrity")) else {
+                    self.failures += 1;
+                    continue;
+                };
+                integrity
+            } else {
+                None
+            };
+            if matches!(role, Role::Movie | Role::Image) {
+                self.surfaces.remove(&key);
+                doc.sizes.remove(&key);
+            }
+            if role == Role::Sheet {
+                doc.styles.remove(&key);
+            }
+            self.seen.insert((role, key), url.clone());
+            self.attempts += 1;
+            self.queue.push_back(Request {
+                key,
+                role,
+                url,
+                body: None,
+                range: None,
+                anonymous,
+                integrity,
+            });
+        }
+        self.scan_captions(doc, page, prefs);
+        self.queue.make_contiguous().sort_by_key(|q| q.role);
+    }
+
+    pub fn module(&mut self, page: &str, value: &str) {
+        self.imported = None;
+        if !self.cancelled
+            && self.attempts < REQUESTS
+            && let Some(Destination { url, anonymous }) =
+                Destination::resolve(page, value, Role::Import, self.external)
+        {
+            self.attempts += 1;
+            self.queue.push_front(Request {
+                anonymous,
+                integrity: None,
+                key: 0,
+                role: Role::Import,
+                url,
+                body: None,
+                range: None,
+            });
+        } else {
+            self.imported = Some(None);
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.queue.is_empty()
+            || !self.loading.is_empty()
+            || !self.verifying.is_empty()
+            || self.captions.busy()
+            || self.decode.is_some()
+            || self.source.as_ref().is_some_and(source::Binding::busy)
+            || self.playlist.as_ref().is_some_and(Playlist::indexing)
+    }
+
+    pub fn blocking(&self) -> bool {
+        self.queue
+            .iter()
+            .chain(self.loading.iter().map(|a| &a.request))
+            .chain(self.verifying.iter().map(|a| &a.request))
+            .any(|r| matches!(r.role, Role::Sheet | Role::StyleImport | Role::Script))
+    }
+
+    /// A setting change revokes the queued and in-flight work it owns.
+    /// Keep unrelated network tickets, sources and script state alive.
+    pub fn restrict(&mut self, sys: &mut dyn SystemPort, prefs: Preferences) {
+        self.external = prefs.external;
+        self.revoke_fetches(prefs.external, prefs.scripts);
+        let allowed = |role: Role| match role {
+            Role::Script | Role::Import | Role::Fetch => prefs.scripts,
+            Role::Image | Role::Poster | Role::Movie | Role::Part | Role::Caption => prefs.images,
+            Role::Sheet | Role::StyleImport => prefs.css,
+            Role::Background => prefs.css && prefs.images,
+        };
+        let mut import_aborted = false;
+        let mut permitted = |r: &Request| {
+            let keep = allowed(r.role) && (!r.anonymous || prefs.external);
+            import_aborted |= !keep && r.role == Role::Import;
+            keep
+        };
+        self.loading.retain(|r| {
+            if permitted(&r.request) {
+                return true;
+            }
+            sys.http_cancel(r.ticket);
+            false
+        });
+        self.queue.retain(&mut permitted);
+        self.verifying.retain(|v| permitted(&v.request));
+        if import_aborted {
+            self.imported = Some(None);
+        }
+        if !prefs.external && self.decode.as_ref().is_some_and(|d| d.request.anonymous) {
+            self.decode = None;
+        }
+        if !prefs.images || !prefs.css {
+            self.backgrounds = Default::default();
+            if self
+                .decode
+                .as_ref()
+                .is_some_and(|d| d.request.role == Role::Background)
+            {
+                self.decode = None;
+            }
+        }
+        if !prefs.external {
+            for key in core::mem::take(&mut self.backgrounds.anonymous) {
+                self.backgrounds.images.remove(&key);
+                self.seen.remove(&(Role::Background, key));
+            }
+        }
+        self.seen.retain(|&(role, _), _| allowed(role));
+        if !prefs.images || !prefs.scripts {
+            self.drop_source(prefs.scripts);
+            self.images.clear();
+        }
+        if !prefs.images {
+            self.captions = Default::default();
+            self.freeze();
+            self.close_live(sys);
+            self.surfaces.clear();
+            self.posters.clear();
+            self.denied.clear();
+            self.decode = None;
+            self.playlist = None;
+        }
+        if !prefs.scripts {
+            self.scripts.clear();
+            self.imported = None;
+        }
+    }
+
+    pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
+        self.freeze();
+        self.captions = Default::default();
+        self.drop_source(false);
+        self.close_live(sys);
+        for pending in self.loading.drain(..) {
+            sys.http_cancel(pending.ticket);
+        }
+        self.queue.clear();
+        self.backgrounds = Default::default();
+        self.posters.clear();
+        self.verifying.clear();
+        self.images.clear();
+        self.denied.clear();
+        self.decode = None;
+        if let Some(stream) = self.playlist.take() {
+            self.surfaces.remove(&stream.key);
+            self.seen.remove(&(Role::Part, stream.key));
+        }
+        self.scripts.clear();
+        self.imported = None;
+        self.replies.clear();
+        self.bodies.clear();
+        self.cancelled = true;
+        if self.group != 0 {
+            sys.http_close_assets(core::mem::take(&mut self.group));
+        }
+    }
+
+    pub fn loaded_movie(&self) -> Option<(u32, &str, &Embedded)> {
+        self.surfaces.iter().find_map(|(&key, surface)| {
+            let Surface::Movie(player) = surface else {
+                return None;
+            };
+            let url = self.seen.get(&(Role::Movie, key))?;
+            Some((key, url.as_str(), player.as_ref()))
+        })
+    }
+
+    fn image_event(&mut self, request: &Request, dimensions: (usize, usize)) {
+        if self.images.len() >= REQUESTS
+            || self.seen.get(&(Role::Image, request.key)) != Some(&request.url)
+        {
+            return;
+        }
+        self.images.push_back(super::script::Event {
+            kind: "image",
+            target: request.key,
+            value: (request.url.len() <= location::LIMIT).then(|| request.url.clone()),
+            position: [dimensions.0 as i32, dimensions.1 as i32],
+            ..Default::default()
+        });
+    }
+
+    fn failed(&mut self, req: Request) {
+        if req.role == Role::Caption && self.seen.get(&(req.role, req.key)) == Some(&req.url) {
+            self.captions.failed(req.key);
+        }
+        if req.role == Role::Part
+            && self.seen.get(&(Role::Part, req.key)) == Some(&req.url)
+            && let Some(stream) = self.playlist.as_mut().filter(|p| p.key == req.key)
+            && stream.abandon()
+        {
+            self.seen.remove(&(Role::Part, req.key));
+            return;
+        }
+        if req.role == Role::Part
+            && self.seen.get(&(Role::Part, req.key)) == Some(&req.url)
+            && let Some(stream) = self.playlist.as_mut().filter(|p| p.key == req.key)
+            && stream.recover()
+            && self.next_part()
+        {
+            return;
+        }
+        if req.role == Role::Image {
+            self.image_event(&req, (0, 0));
+        }
+        if matches!(req.role, Role::Movie | Role::Part)
+            && self.images.len() < REQUESTS
+            && self.seen.get(&(req.role, req.key)) == Some(&req.url)
+            && let Some(url) = self.seen.get(&(Role::Movie, req.key))
+        {
+            self.images.push_back(super::script::Event {
+                kind: "mediaerror",
+                target: req.key,
+                value: Some(url.clone()),
+                ..Default::default()
+            });
+        }
+        if req.role == Role::Part
+            && self.playlist.as_ref().is_some_and(|s| s.key == req.key)
+            && self.seen.get(&(Role::Part, req.key)) == Some(&req.url)
+        {
+            self.playlist = None;
+            self.seen.remove(&(Role::Part, req.key));
+            self.surfaces.remove(&req.key);
+        }
+        if req.role == Role::Import {
+            self.imported = Some(None);
+        }
+        if req.role == Role::Fetch {
+            self.replies.push_back(Reply::rejected(req.key));
+        }
+        self.failures += 1;
+    }
+
+    fn current(&self, doc: &Document, req: &Request) -> bool {
+        if req.role == Role::Background {
+            return self.seen.get(&(Role::Background, req.key)) == Some(&req.url);
+        }
+        if req.role == Role::StyleImport {
+            return doc.imports.values().any(|root| {
+                root.rules
+                    .iter()
+                    .any(|rule| rule.current(req.key, &req.url))
+            });
+        }
+        matches!(req.role, Role::Fetch | Role::Import)
+            || doc.tree.index(req.key).is_some()
+                && self.seen.get(&(req.role, req.key)) == Some(&req.url)
+    }
+
+    fn budget(&self) -> usize {
+        let used = self
+            .surfaces
+            .values()
+            .map(|s| match s {
+                Surface::Picture(p) => p.pixels,
+                _ => 0,
+            })
+            .chain(self.posters.values().map(|p| p.pixels))
+            .chain(self.backgrounds.images.values().map(|p| p.pixels))
+            .sum();
+        PAGE_PIXELS
+            .saturating_sub(used)
+            .min(ALL_PIXELS.saturating_sub(PIXELS.load(Ordering::Relaxed)))
+    }
+
+    fn next_part(&mut self) -> bool {
+        let Some(playlist) = self.playlist.as_mut() else {
+            return false;
+        };
+        let Some(url) = playlist.urls.pop_front() else {
+            return false;
+        };
+        let key = playlist.key;
+        self.seen.insert((Role::Part, key), url.clone());
+        self.queue.push_front(Request::local(key, Role::Part, url));
+        true
+    }
+
+    fn receive(
+        &mut self,
+        doc: &mut Document,
+        mut req: Request,
+        status: u16,
+        url: String,
+        ty: &str,
+        body: Vec<u8>,
+    ) {
+        if !self.current(doc, &req) {
+            return;
+        }
+        let n = body.len();
+        self.used = self.used.saturating_add(n);
+        if self.used > TOTAL || !(200..300).contains(&status) {
+            self.failed(req);
+            return;
+        }
+        // Raw bytes must pass SRI before any legacy text conversion.
+        let mime = String::from(ty);
+        if let Some(metadata) = req.integrity.take() {
+            if (req.role == Role::Sheet && n + self.css_bytes > STYLES)
+                || (req.role == Role::Script
+                    && (n > orbita_js::MESSAGE_BYTES || n + self.script_bytes > SCRIPT_BYTES))
+            {
+                self.failed(req);
+            } else {
+                self.verifying
+                    .push(Verify::new(req, url, mime, body, metadata));
+            }
+            return;
+        }
+        self.install(doc, req, url, mime, body);
+    }
+    fn install(
+        &mut self,
+        doc: &mut Document,
+        req: Request,
+        url: String,
+        ty: String,
+        body: Vec<u8>,
+    ) {
+        let mime = ty
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let key = req.key;
+        let n = body.len();
+        match req.role {
+            Role::Caption
+                if matches!(
+                    mime.as_str(),
+                    "text/vtt" | "text/plain" | "application/octet-stream" | ""
+                ) && !req.anonymous
+                    && same_origin(&req.url, &url).is_some() =>
+            {
+                if self.captions.accept(key, body) {
+                    return;
+                }
+            }
+            Role::Sheet | Role::StyleImport
+                if ((!req.anonymous && mime.is_empty()) || mime == "text/css")
+                    && n + self.css_bytes <= STYLES =>
+            {
+                let inherited = if req.role == Role::StyleImport {
+                    self.style_encodings.remove(&key).unwrap_or(doc.charset)
+                } else {
+                    doc.charset
+                };
+                let charset = Charset::sheet(&body, &ty, inherited);
+                if let Ok(text) = charset.owned(body, STYLES - self.css_bytes) {
+                    self.css_bytes += text.len().max(n);
+                    if req.role == Role::StyleImport {
+                        if !self.css_response(doc, key, url, text, charset) {
+                            self.failed(req);
+                            return;
+                        }
+                    } else {
+                        let items = if req.anonymous {
+                            None
+                        } else {
+                            self.css_root(&url, &text, false, charset)
+                        };
+                        // Even without @import a file may refer to local artwork.
+                        // Remember its final URL without granting import access.
+                        let included = items.unwrap_or_else(|| super::css::imports::Included {
+                            base: url,
+                            inline: None,
+                            rules: Vec::new(),
+                        });
+                        doc.imports.insert(key, included);
+                        doc.styles.insert(key, text);
+                    }
+                    self.queue.make_contiguous().sort_by_key(|q| q.role);
+                    doc.restyle(true);
+                    return;
+                }
+            }
+            Role::Script | Role::Import
+                if n <= orbita_js::MESSAGE_BYTES
+                    && n + self.script_bytes <= SCRIPT_BYTES
+                    && matches!(
+                        mime.as_str(),
+                        "text/javascript"
+                            | "application/javascript"
+                            | "application/ecmascript"
+                            | "text/ecmascript"
+                    ) =>
+            {
+                // JavaScript modules always use UTF-8. Classic scripts
+                // may inherit their document's original character set.
+                let charset = if req.role == Role::Script
+                    && let Some(node) = doc.tree.nodes.iter().find(|node| node.key == key)
+                    && !node.get("type").trim().eq_ignore_ascii_case("module")
+                {
+                    Charset::classic(&body, &ty, node.get("charset"), doc.charset)
+                } else {
+                    Charset::default()
+                };
+                let limit = (SCRIPT_BYTES - self.script_bytes).min(orbita_js::MESSAGE_BYTES);
+                if let Ok(text) = charset.owned(body, limit) {
+                    self.script_bytes += text.len().max(n);
+                    self.foreign_scripts |= req.anonymous;
+                    if req.role == Role::Import {
+                        self.imported = Some(Some((url, text)));
+                    } else {
+                        self.scripts.insert(key, (url, text));
+                    }
+                    return;
+                }
+            }
+            Role::Image | Role::Poster | Role::Background
+                if self.decode.is_none()
+                    && (mime.starts_with("image/")
+                        || !req.anonymous
+                            && (mime.is_empty() || mime == "application/octet-stream")) =>
+            {
+                let budget = self.budget();
+                if budget > 0 {
+                    self.decode = Some(Decode {
+                        request: req,
+                        work: Work::new(move |_| Picture::decode(&body, budget)),
+                    });
+                    return;
+                }
+            }
+            Role::Movie
+                if n <= MAX_VIDEO
+                    && self.source.is_none()
+                    && self.playlist.is_none()
+                    && self.live_key().is_none()
+                    && !self
+                        .surfaces
+                        .values()
+                        .any(|v| matches!(v, Surface::Movie(_))) =>
+            {
+                if body.starts_with(b"#EXTM3U") {
+                    if self.begin_playlist(key, &url, &body) {
+                        return;
+                    }
+                } else if mime == "application/dash+xml"
+                    || url.split('?').next().is_some_and(|p| p.ends_with(".mpd"))
+                {
+                    if self.begin_dash(key, &url, &body) {
+                        return;
+                    }
+                } else {
+                    self.playlist = Some(Playlist::single(req, body));
+                    return;
+                }
+            }
+            Role::Part if self.playlist.as_ref().is_some_and(Playlist::selecting) => {
+                if self.begin_playlist(key, &url, &body) {
+                    return;
+                }
+            }
+            Role::Part => {
+                if let Some(stream) = self.playlist.as_mut().filter(|p| p.key == key)
+                    && stream.accept(&req, body)
+                    && (stream.indexing() || self.next_part())
+                {
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.failed(req);
+    }
+
+    pub(super) fn identity(&mut self) -> orbita_web::BrowserClient {
+        let mut identity = self.client;
+        identity.document = self.asset_group();
+        identity
+    }
+
+    fn asset_group(&mut self) -> u64 {
+        // Independent of element keys, URLs, and tab slots. Never
+        // allow a stale socket to migrate to a later document.
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if self.group == 0 {
+            self.group = NEXT
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .unwrap_or(0);
+        }
+        self.group
+    }
+
+    pub fn poll(&mut self, sys: &mut dyn SystemPort, doc: &mut Document, page: &str) -> bool {
+        if self.cancelled {
+            return false;
+        }
+        let rolling = self.poll_live(sys, doc, page);
+        if !self.busy() {
+            return rolling;
+        }
+        if !self.captions.poll(sys) {
+            self.failures += 1;
+        }
+        self.poll_source(sys, doc);
+        self.poll_prefix(sys, doc);
+        let mut index = 0;
+        while index < self.verifying.len() {
+            let Poll::Ready(body) = self.verifying[index].poll(sys) else {
+                index += 1;
+                continue;
+            };
+            let done = self.verifying.swap_remove(index);
+            if !self.current(doc, &done.request) {
+                continue;
+            }
+            if let Some(body) = body {
+                self.install(doc, done.request, done.url, done.mime, body);
+            } else {
+                self.failed(done.request);
+            }
+        }
+        if let Some(active) = &mut self.decode {
+            if let Poll::Ready(result) = active.work.poll(sys) {
+                let active = self.decode.take().unwrap();
+                if let Ok(Some(image)) = result
+                    && self.current(doc, &active.request)
+                {
+                    let key = active.request.key;
+                    if active.request.role == Role::Background {
+                        self.backgrounds.images.insert(key, image);
+                    } else if active.request.role == Role::Poster {
+                        if !self.surfaces.contains_key(&key) {
+                            doc.resize_media(key, image.dimensions());
+                        }
+                        self.posters.insert(key, image);
+                    } else {
+                        self.image_event(&active.request, image.dimensions());
+                        doc.resize_media(key, image.dimensions());
+                        self.surfaces.insert(key, Surface::Picture(image));
+                    }
+                } else {
+                    self.failed(active.request);
+                }
+            }
+        }
+        let mut index = 0;
+        while index < self.loading.len() {
+            if self.decode.is_some()
+                && matches!(
+                    self.loading[index].request.role,
+                    Role::Image | Role::Poster | Role::Background
+                )
+            {
+                index += 1;
+                continue;
+            }
+            let outcome = sys.http_poll(self.loading[index].ticket);
+            if matches!(outcome, Ok(HttpProgress::Receiving { .. })) {
+                index += 1;
+                continue;
+            }
+            let pending = self.loading.swap_remove(index);
+            let (code, bytes) = match &outcome {
+                Ok(HttpProgress::Complete {
+                    status, body, url, ..
+                }) if pending.request.valid_reply(page, url, self.external) => {
+                    (*status, body.len())
+                }
+                _ => (0, 0),
+            };
+            self.network.record(
+                &pending.request.url,
+                pending.request.role.label(),
+                pending.method,
+                code,
+                bytes,
+                (pending.started, self.now),
+            );
+            match outcome {
+                Ok(HttpProgress::Complete {
+                    status,
+                    url,
+                    content_type,
+                    body,
+                    content_range,
+                    wire_length,
+                }) if code != 0 => {
+                    if pending.request.role == Role::Fetch {
+                        self.finish_fetch(
+                            pending.request,
+                            status,
+                            url,
+                            content_type,
+                            wire_length,
+                            content_range,
+                            body,
+                        );
+                        continue;
+                    }
+                    if pending.request.role == Role::Part
+                        && status == 200
+                        && self.current(doc, &pending.request)
+                        && let Some(stream) = self
+                            .playlist
+                            .as_mut()
+                            .filter(|p| p.key == pending.request.key)
+                    {
+                        stream.transfer(self.now.saturating_sub(pending.started), body.len());
+                    }
+                    self.receive(doc, pending.request, status, url, &content_type, body)
+                }
+                _ => self.failed(pending.request),
+            }
+        }
+        while self.loading.len() + self.verifying.len() < PARALLEL {
+            if self.decode.is_some()
+                && self.queue.front().is_some_and(|q| {
+                    matches!(q.role, Role::Image | Role::Poster | Role::Background)
+                })
+            {
+                break;
+            }
+            let Some(mut request) = self.queue.pop_front() else {
+                break;
+            };
+            if !self.current(doc, &request) {
+                continue;
+            }
+            if self.used >= TOTAL {
+                self.failed(request);
+                continue;
+            }
+            if matches!(request.role, Role::Image | Role::Poster | Role::Background)
+                && request.url.starts_with("data:")
+            {
+                if let Some(bytes) = data_image(&request.url) {
+                    self.receive(doc, request, 200, String::new(), "image/", bytes);
+                } else {
+                    self.failed(request);
+                }
+                continue;
+            }
+            let client = self.identity();
+            let method = if request.body.is_some() {
+                "POST"
+            } else {
+                "GET"
+            };
+            let result = match (request.body.take(), request.range) {
+                (Some(post), None) if request.role == Role::Fetch && !request.anonymous => sys
+                    .http_browser(
+                        &request.url,
+                        client,
+                        orbita_web::BrowserRequest::Post(page, post),
+                    ),
+                (None, Some(range))
+                    if request.role == Role::Fetch && (!request.anonymous || self.external) =>
+                {
+                    sys.http_browser(
+                        &request.url,
+                        client,
+                        orbita_web::BrowserRequest::Range(page, range, request.anonymous),
+                    )
+                }
+                (None, None) if request.anonymous && self.external => sys.http_browser(
+                    &request.url,
+                    client,
+                    orbita_web::BrowserRequest::Anonymous(page),
+                ),
+                (None, None) if !request.anonymous && request.role == Role::Fetch => sys
+                    .http_browser(
+                        &request.url,
+                        client,
+                        orbita_web::BrowserRequest::Resource(page),
+                    ),
+                (None, None) if !request.anonymous => sys.http_browser(
+                    &request.url,
+                    client,
+                    orbita_web::BrowserRequest::Asset(page, client.document),
+                ),
+                _ => {
+                    self.failed(request);
+                    continue;
+                }
+            };
+            match result {
+                Ok(ticket) => self.loading.push(Loading {
+                    method,
+                    started: self.now,
+                    ticket,
+                    request,
+                }),
+                Err(_) => {
+                    self.network.record(
+                        &request.url,
+                        request.role.label(),
+                        method,
+                        0,
+                        0,
+                        (self.now, self.now),
+                    );
+                    self.failed(request)
+                }
+            }
+        }
+        true
+    }
+}

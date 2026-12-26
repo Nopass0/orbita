@@ -1,0 +1,842 @@
+#ifndef ORBITA_CXX_ALGORITHM
+#define ORBITA_CXX_ALGORITHM
+
+#include <utility>
+
+namespace std {
+
+template <class Type>
+constexpr const Type &min(const Type &left, const Type &right) {
+    return right < left ? right : left;
+}
+template <class Type>
+constexpr const Type &max(const Type &left, const Type &right) {
+    return left < right ? right : left;
+}
+template <class Type, class Compare>
+constexpr const Type &min(const Type &left, const Type &right, Compare compare) {
+    return compare(right, left) ? right : left;
+}
+template <class Type, class Compare>
+constexpr const Type &max(const Type &left, const Type &right, Compare compare) {
+    return compare(left, right) ? right : left;
+}
+
+template <class Iterator, class Type>
+Iterator find(Iterator first, Iterator last, const Type &value) {
+    for (; first != last; ++first) if (*first == value) return first;
+    return last;
+}
+template <class Iterator, class Predicate>
+Iterator find_if(Iterator first, Iterator last, Predicate predicate) {
+    for (; first != last; ++first) if (predicate(*first)) return first;
+    return last;
+}
+template <class Iterator, class Type>
+decltype(sizeof(0)) count(Iterator first, Iterator last, const Type &value) {
+    decltype(sizeof(0)) total = 0;
+    for (; first != last; ++first) if (*first == value) ++total;
+    return total;
+}
+template <class Iterator, class Predicate>
+decltype(sizeof(0)) count_if(Iterator first, Iterator last, Predicate predicate) {
+    decltype(sizeof(0)) total = 0;
+    for (; first != last; ++first) if (predicate(*first)) ++total;
+    return total;
+}
+template <class Iterator, class Output>
+Output copy(Iterator first, Iterator last, Output destination) {
+    for (; first != last; ++first, ++destination) *destination = *first;
+    return destination;
+}
+template <class Iterator, class Output>
+Output copy_n(Iterator first, decltype(sizeof(0)) count, Output destination) {
+    for (decltype(sizeof(0)) i = 0; i < count; ++i, ++first, ++destination)
+        *destination = *first;
+    return destination;
+}
+template <class Iterator, class Type>
+void fill(Iterator first, Iterator last, const Type &value) {
+    for (; first != last; ++first) *first = value;
+}
+template <class Iterator, class Type>
+void fill_n(Iterator first, decltype(sizeof(0)) count, const Type &value) {
+    for (decltype(sizeof(0)) i = 0; i < count; ++i, ++first) *first = value;
+}
+template <class Left, class Right>
+bool equal(Left first, Left last, Right other) {
+    for (; first != last; ++first, ++other) if (!(*first == *other)) return false;
+    return true;
+}
+template <class Iterator, class Function>
+Function for_each(Iterator first, Iterator last, Function function) {
+    for (; first != last; ++first) function(*first);
+    return function;
+}
+template <class Iterator>
+void reverse(Iterator first, Iterator last) {
+    while (first != last) {
+        --last;
+        if (first == last) break;
+        swap(*first, *last);
+        ++first;
+    }
+}
+template <class Iterator, class Compare>
+void sort(Iterator first, Iterator last, Compare compare) {
+    /* Insertion sort: predictable, allocation-free and adequate for the
+     * small startup/configuration arrays served by this freestanding STL. */
+    for (Iterator current = first; current != last; ++current) {
+        Iterator hole = current;
+        while (hole != first) {
+            Iterator previous = hole;
+            --previous;
+            if (!compare(*hole, *previous)) break;
+            swap(*hole, *previous);
+            hole = previous;
+        }
+    }
+}
+template <class Iterator>
+void sort(Iterator first, Iterator last) {
+    sort(first, last, [](const auto &left, const auto &right) { return left < right; });
+}
+template <class Iterator>
+Iterator min_element(Iterator first, Iterator last) {
+    if (first == last) return last;
+    Iterator best = first;
+    for (++first; first != last; ++first) if (*first < *best) best = first;
+    return best;
+}
+template <class Iterator>
+Iterator max_element(Iterator first, Iterator last) {
+    if (first == last) return last;
+    Iterator best = first;
+    for (++first; first != last; ++first) if (*best < *first) best = first;
+    return best;
+}
+template <class Iterator, class Type>
+Iterator lower_bound(Iterator first, Iterator last, const Type &value) {
+    decltype(sizeof(0)) length = 0;
+    for (Iterator cursor = first; cursor != last; ++cursor) ++length;
+    while (length > 0) {
+        const decltype(sizeof(0)) half = length / 2;
+        Iterator middle = first;
+        for (decltype(sizeof(0)) i = 0; i < half; ++i) ++middle;
+        if (*middle < value) {
+            first = middle;
+            ++first;
+            length -= half + 1;
+        } else {
+            length = half;
+        }
+    }
+    return first;
+}
+template <class Iterator, class Type>
+bool binary_search(Iterator first, Iterator last, const Type &value) {
+    Iterator found = lower_bound(first, last, value);
+    return found != last && !(value < *found);
+}
+template <class Iterator, class Type>
+Iterator upper_bound(Iterator first, Iterator last, const Type &value) {
+    decltype(sizeof(0)) length = 0;
+    for (Iterator cursor = first; cursor != last; ++cursor) ++length;
+    while (length > 0) {
+        const decltype(sizeof(0)) half = length / 2;
+        Iterator middle = first;
+        for (decltype(sizeof(0)) i = 0; i < half; ++i) ++middle;
+        if (value < *middle) {
+            length = half;
+        } else {
+            first = middle;
+            ++first;
+            length -= half + 1;
+        }
+    }
+    return first;
+}
+
+template <class Iterator, class Predicate>
+bool all_of(Iterator first, Iterator last, Predicate predicate) {
+    for (; first != last; ++first) if (!predicate(*first)) return false;
+    return true;
+}
+template <class Iterator, class Predicate>
+bool any_of(Iterator first, Iterator last, Predicate predicate) {
+    for (; first != last; ++first) if (predicate(*first)) return true;
+    return false;
+}
+template <class Iterator, class Predicate>
+bool none_of(Iterator first, Iterator last, Predicate predicate) {
+    return !any_of(first, last, predicate);
+}
+template <class Iterator, class Predicate>
+Iterator find_if_not(Iterator first, Iterator last, Predicate predicate) {
+    for (; first != last; ++first) if (!predicate(*first)) return first;
+    return last;
+}
+template <class Iterator, class Output, class Predicate>
+Output copy_if(Iterator first, Iterator last, Output destination, Predicate predicate) {
+    for (; first != last; ++first)
+        if (predicate(*first)) { *destination = *first; ++destination; }
+    return destination;
+}
+template <class Iterator, class Output>
+Output copy_backward(Iterator first, Iterator last, Output destination) {
+    while (first != last) { --last; --destination; *destination = *last; }
+    return destination;
+}
+template <class Iterator, class Output>
+Output move(Iterator first, Iterator last, Output destination) {
+    for (; first != last; ++first, ++destination) *destination = move(*first);
+    return destination;
+}
+template <class Iterator, class Output>
+Output move_backward(Iterator first, Iterator last, Output destination) {
+    while (first != last) { --last; --destination; *destination = move(*last); }
+    return destination;
+}
+template <class Iterator, class Output, class Function>
+Output transform(Iterator first, Iterator last, Output destination, Function function) {
+    for (; first != last; ++first, ++destination) *destination = function(*first);
+    return destination;
+}
+template <class Iterator1, class Iterator2, class Output, class Function>
+Output transform(Iterator1 first1, Iterator1 last1, Iterator2 first2, Output destination,
+                 Function function) {
+    for (; first1 != last1; ++first1, ++first2, ++destination)
+        *destination = function(*first1, *first2);
+    return destination;
+}
+template <class Iterator, class Output, class Type>
+Output replace_copy(Iterator first, Iterator last, Output destination,
+                    const Type &old_value, const Type &new_value) {
+    for (; first != last; ++first, ++destination)
+        *destination = (*first == old_value) ? new_value : *first;
+    return destination;
+}
+template <class Iterator, class Output, class Predicate, class Type>
+Output replace_copy_if(Iterator first, Iterator last, Output destination,
+                       Predicate predicate, const Type &new_value) {
+    for (; first != last; ++first, ++destination)
+        *destination = predicate(*first) ? new_value : *first;
+    return destination;
+}
+template <class Iterator, class Type>
+void replace(Iterator first, Iterator last, const Type &old_value,
+             const Type &new_value) {
+    for (; first != last; ++first) if (*first == old_value) *first = new_value;
+}
+template <class Iterator, class Predicate, class Type>
+void replace_if(Iterator first, Iterator last, Predicate predicate,
+                const Type &new_value) {
+    for (; first != last; ++first) if (predicate(*first)) *first = new_value;
+}
+template <class Iterator, class Type>
+Iterator remove(Iterator first, Iterator last, const Type &value) {
+    Iterator result = first;
+    for (; first != last; ++first)
+        if (!(*first == value)) {
+            *result = move(*first);
+            ++result;
+        }
+    return result;
+}
+template <class Iterator, class Predicate>
+Iterator remove_if(Iterator first, Iterator last, Predicate predicate) {
+    Iterator result = first;
+    for (; first != last; ++first)
+        if (!predicate(*first)) {
+            *result = move(*first);
+            ++result;
+        }
+    return result;
+}
+template <class Iterator, class Output, class Type>
+Output remove_copy(Iterator first, Iterator last, Output destination,
+                   const Type &value) {
+    for (; first != last; ++first)
+        if (!(*first == value)) { *destination = *first; ++destination; }
+    return destination;
+}
+template <class Iterator, class Output, class Predicate>
+Output remove_copy_if(Iterator first, Iterator last, Output destination,
+                      Predicate predicate) {
+    for (; first != last; ++first)
+        if (!predicate(*first)) { *destination = *first; ++destination; }
+    return destination;
+}
+template <class Iterator>
+Iterator unique(Iterator first, Iterator last) {
+    if (first == last) return last;
+    Iterator result = first;
+    while (++first != last)
+        if (!(*result == *first)) {
+            ++result;
+            *result = move(*first);
+        }
+    return ++result;
+}
+template <class Iterator, class Output>
+Output unique_copy(Iterator first, Iterator last, Output destination) {
+    if (first == last) return destination;
+    auto value = *first;
+    *destination = value;
+    ++destination;
+    while (++first != last)
+        if (!(value == *first)) {
+            value = *first;
+            *destination = value;
+            ++destination;
+        }
+    return destination;
+}
+template <class Iterator>
+Iterator rotate(Iterator first, Iterator middle, Iterator last) {
+    if (first == middle) return last;
+    if (middle == last) return first;
+    Iterator next = middle;
+    do {
+        swap(*first, *next);
+        ++first;
+        ++next;
+        if (first == middle) middle = next;
+    } while (next != last);
+    Iterator result = first;
+    while (middle != last) {
+        swap(*first, *middle);
+        ++first;
+        ++middle;
+        if (first == middle) middle = next;
+        else if (next == last) next = middle;
+    }
+    return result;
+}
+template <class Iterator, class Output>
+Output reverse_copy(Iterator first, Iterator last, Output destination) {
+    while (first != last) { --last; *destination = *last; ++destination; }
+    return destination;
+}
+template <class Iterator>
+Iterator is_sorted_until(Iterator first, Iterator last) {
+    if (first == last) return last;
+    Iterator previous = first;
+    while (++first != last) {
+        if (*first < *previous) return first;
+        previous = first;
+    }
+    return last;
+}
+template <class Iterator>
+bool is_sorted(Iterator first, Iterator last) {
+    return is_sorted_until(first, last) == last;
+}
+template <class Iterator, class Function>
+void generate(Iterator first, Iterator last, Function function) {
+    for (; first != last; ++first) *first = function();
+}
+template <class Iterator, class Size, class Function>
+Iterator generate_n(Iterator first, Size count, Function function) {
+    for (Size i = 0; i < count; ++i, ++first) *first = function();
+    return first;
+}
+template <class Iterator, class Size, class Function>
+Iterator for_each_n(Iterator first, Size count, Function function) {
+    for (Size i = 0; i < count; ++i, ++first) function(*first);
+    return first;
+}
+template <class Iterator1, class Iterator2>
+Iterator2 swap_ranges(Iterator1 first1, Iterator1 last1, Iterator2 first2) {
+    for (; first1 != last1; ++first1, ++first2) swap(*first1, *first2);
+    return first2;
+}
+template <class Left, class Right>
+pair<Left, Right> mismatch(Left first1, Left last1, Right first2) {
+    while (first1 != last1 && *first1 == *first2) { ++first1; ++first2; }
+    return pair<Left, Right>(first1, first2);
+}
+template <class Left, class Right, class Predicate>
+pair<Left, Right> mismatch(Left first1, Left last1, Right first2,
+                           Predicate predicate) {
+    while (first1 != last1 && predicate(*first1, *first2)) { ++first1; ++first2; }
+    return pair<Left, Right>(first1, first2);
+}
+template <class Type>
+constexpr const Type &clamp(const Type &value, const Type &low,
+                            const Type &high) {
+    return value < low ? low : (high < value ? high : value);
+}
+template <class Type, class Compare>
+constexpr const Type &clamp(const Type &value, const Type &low,
+                            const Type &high, Compare compare) {
+    return compare(value, low) ? low : (compare(high, value) ? high : value);
+}
+
+template <class Left, class Right, class Predicate>
+bool equal(Left first1, Left last1, Right first2, Predicate predicate) {
+    for (; first1 != last1; ++first1, ++first2)
+        if (!predicate(*first1, *first2)) return false;
+    return true;
+}
+
+template <class Left, class Right>
+bool lexicographical_compare(Left first1, Left last1, Right first2, Right last2) {
+    for (; first1 != last1 && first2 != last2; ++first1, ++first2) {
+        if (*first1 < *first2) return true;
+        if (*first2 < *first1) return false;
+    }
+    return first1 == last1 && first2 != last2;
+}
+template <class Left, class Right, class Compare>
+bool lexicographical_compare(Left first1, Left last1, Right first2, Right last2,
+                             Compare compare) {
+    for (; first1 != last1 && first2 != last2; ++first1, ++first2) {
+        if (compare(*first1, *first2)) return true;
+        if (compare(*first2, *first1)) return false;
+    }
+    return first1 == last1 && first2 != last2;
+}
+
+template <class Iterator>
+Iterator adjacent_find(Iterator first, Iterator last) {
+    if (first == last) return last;
+    Iterator previous = first;
+    for (++first; first != last; ++first, ++previous)
+        if (*previous == *first) return previous;
+    return last;
+}
+template <class Iterator, class Predicate>
+Iterator adjacent_find(Iterator first, Iterator last, Predicate predicate) {
+    if (first == last) return last;
+    Iterator previous = first;
+    for (++first; first != last; ++first, ++previous)
+        if (predicate(*previous, *first)) return previous;
+    return last;
+}
+
+template <class Left, class Right>
+Left search(Left first, Left last, Right first2, Right last2) {
+    if (first2 == last2) return first;
+    for (; first != last; ++first) {
+        Left candidate = first;
+        Right pattern = first2;
+        while (candidate != last && pattern != last2 && *candidate == *pattern) {
+            ++candidate;
+            ++pattern;
+        }
+        if (pattern == last2) return first;
+    }
+    return last;
+}
+template <class Left, class Right, class Predicate>
+Left search(Left first, Left last, Right first2, Right last2, Predicate predicate) {
+    if (first2 == last2) return first;
+    for (; first != last; ++first) {
+        Left candidate = first;
+        Right pattern = first2;
+        while (candidate != last && pattern != last2
+               && predicate(*candidate, *pattern)) {
+            ++candidate;
+            ++pattern;
+        }
+        if (pattern == last2) return first;
+    }
+    return last;
+}
+
+template <class Iterator, class Size, class Type>
+Iterator search_n(Iterator first, Iterator last, Size count, const Type &value) {
+    if (count <= 0) return first;
+    Size matched = 0;
+    for (; first != last; ++first) {
+        if (*first == value) {
+            if (++matched == count) {
+                for (Size i = 1; i < count; ++i) --first;
+                return first;
+            }
+        } else {
+            matched = 0;
+        }
+    }
+    return last;
+}
+template <class Iterator, class Size, class Type, class Predicate>
+Iterator search_n(Iterator first, Iterator last, Size count, const Type &value,
+                  Predicate predicate) {
+    if (count <= 0) return first;
+    Size matched = 0;
+    for (; first != last; ++first) {
+        if (predicate(*first, value)) {
+            if (++matched == count) {
+                for (Size i = 1; i < count; ++i) --first;
+                return first;
+            }
+        } else {
+            matched = 0;
+        }
+    }
+    return last;
+}
+
+template <class Left, class Right>
+Left find_end(Left first, Left last, Right first2, Right last2) {
+    if (first2 == last2) return last;
+    Left result = last;
+    for (;;) {
+        Left found = search(first, last, first2, last2);
+        if (found == last) return result;
+        result = found;
+        first = found;
+        ++first;
+    }
+}
+
+template <class Iterator, class Predicate>
+Iterator partition(Iterator first, Iterator last, Predicate predicate) {
+    first = find_if_not(first, last, predicate);
+    if (first == last) return first;
+    Iterator current = first;
+    ++current;
+    for (; current != last; ++current) {
+        if (predicate(*current)) {
+            swap(*current, *first);
+            ++first;
+        }
+    }
+    return first;
+}
+template <class Iterator, class Predicate>
+Iterator stable_partition(Iterator first, Iterator last, Predicate predicate) {
+    Iterator boundary = first;
+    while (boundary != last && predicate(*boundary)) ++boundary;
+    for (Iterator current = boundary; current != last; ++current) {
+        if (predicate(*current)) {
+            for (Iterator move = current; move != boundary; --move)
+                swap(*move, *(move - 1));
+            ++boundary;
+        }
+    }
+    return boundary;
+}
+template <class Iterator, class Predicate>
+bool is_partitioned(Iterator first, Iterator last, Predicate predicate) {
+    while (first != last && predicate(*first)) ++first;
+    for (; first != last; ++first) if (predicate(*first)) return false;
+    return true;
+}
+template <class Iterator, class Predicate>
+Iterator partition_point(Iterator first, Iterator last, Predicate predicate) {
+    while (first != last) {
+        Iterator middle = first + (last - first) / 2;
+        if (predicate(*middle)) first = middle + 1;
+        else last = middle;
+    }
+    return first;
+}
+
+template <class Iterator, class Compare>
+Iterator min_element(Iterator first, Iterator last, Compare compare) {
+    if (first == last) return last;
+    Iterator result = first;
+    for (++first; first != last; ++first)
+        if (compare(*first, *result)) result = first;
+    return result;
+}
+template <class Iterator, class Compare>
+Iterator max_element(Iterator first, Iterator last, Compare compare) {
+    if (first == last) return last;
+    Iterator result = first;
+    for (++first; first != last; ++first)
+        if (compare(*result, *first)) result = first;
+    return result;
+}
+template <class Iterator, class Type, class Compare>
+Iterator lower_bound(Iterator first, Iterator last, const Type &value,
+                     Compare compare) {
+    while (first != last) {
+        Iterator middle = first + (last - first) / 2;
+        if (compare(*middle, value)) first = middle + 1;
+        else last = middle;
+    }
+    return first;
+}
+template <class Iterator, class Type, class Compare>
+Iterator upper_bound(Iterator first, Iterator last, const Type &value,
+                     Compare compare) {
+    while (first != last) {
+        Iterator middle = first + (last - first) / 2;
+        if (compare(value, *middle)) last = middle;
+        else first = middle + 1;
+    }
+    return first;
+}
+template <class Iterator, class Type, class Compare>
+bool binary_search(Iterator first, Iterator last, const Type &value,
+                   Compare compare) {
+    Iterator found = lower_bound(first, last, value, compare);
+    return found != last && !compare(value, *found);
+}
+template <class Iterator, class Compare>
+Iterator is_sorted_until(Iterator first, Iterator last, Compare compare) {
+    if (first == last) return last;
+    Iterator next = first;
+    for (++next; next != last; ++next, ++first)
+        if (compare(*next, *first)) return next;
+    return last;
+}
+template <class Iterator, class Compare>
+bool is_sorted(Iterator first, Iterator last, Compare compare) {
+    return is_sorted_until(first, last, compare) == last;
+}
+
+template <class Iterator, class Compare>
+void stable_sort(Iterator first, Iterator last, Compare compare) {
+    for (Iterator current = first; current != last; ++current) {
+        auto value = *current;
+        Iterator position = current;
+        while (position != first) {
+            Iterator previous = position - 1;
+            if (!compare(value, *previous)) break;
+            *position = *previous;
+            position = previous;
+        }
+        *position = value;
+    }
+}
+template <class Iterator>
+void stable_sort(Iterator first, Iterator last) {
+    stable_sort(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Left, class Right, class Output>
+Output merge(Left first1, Left last1, Right first2, Right last2, Output out) {
+    while (first1 != last1 && first2 != last2) {
+        if (*first2 < *first1) *out++ = *first2++;
+        else *out++ = *first1++;
+    }
+    for (; first1 != last1; ++first1) *out++ = *first1;
+    for (; first2 != last2; ++first2) *out++ = *first2;
+    return out;
+}
+template <class Left, class Right, class Output, class Compare>
+Output merge(Left first1, Left last1, Right first2, Right last2, Output out,
+             Compare compare) {
+    while (first1 != last1 && first2 != last2) {
+        if (compare(*first2, *first1)) *out++ = *first2++;
+        else *out++ = *first1++;
+    }
+    for (; first1 != last1; ++first1) *out++ = *first1;
+    for (; first2 != last2; ++first2) *out++ = *first2;
+    return out;
+}
+
+template <class Left, class Right>
+bool includes(Left first1, Left last1, Right first2, Right last2) {
+    while (first1 != last1 && first2 != last2) {
+        if (*first2 < *first1) return false;
+        if (!(*first1 < *first2)) ++first2;
+        ++first1;
+    }
+    return first2 == last2;
+}
+template <class Left, class Right, class Compare>
+bool includes(Left first1, Left last1, Right first2, Right last2, Compare compare) {
+    while (first1 != last1 && first2 != last2) {
+        if (compare(*first2, *first1)) return false;
+        if (!compare(*first1, *first2)) ++first2;
+        ++first1;
+    }
+    return first2 == last2;
+}
+
+template <class Left, class Right, class Output>
+Output set_union(Left first1, Left last1, Right first2, Right last2, Output out) {
+    while (first1 != last1 && first2 != last2) {
+        if (*first1 < *first2) *out++ = *first1++;
+        else if (*first2 < *first1) *out++ = *first2++;
+        else { *out++ = *first1++; ++first2; }
+    }
+    for (; first1 != last1; ++first1) *out++ = *first1;
+    for (; first2 != last2; ++first2) *out++ = *first2;
+    return out;
+}
+template <class Left, class Right, class Output>
+Output set_intersection(Left first1, Left last1, Right first2, Right last2, Output out) {
+    while (first1 != last1 && first2 != last2) {
+        if (*first1 < *first2) ++first1;
+        else if (*first2 < *first1) ++first2;
+        else { *out++ = *first1++; ++first2; }
+    }
+    return out;
+}
+template <class Left, class Right, class Output>
+Output set_difference(Left first1, Left last1, Right first2, Right last2, Output out) {
+    while (first1 != last1 && first2 != last2) {
+        if (*first1 < *first2) *out++ = *first1++;
+        else if (*first2 < *first1) ++first2;
+        else { ++first1; ++first2; }
+    }
+    for (; first1 != last1; ++first1) *out++ = *first1;
+    return out;
+}
+template <class Left, class Right, class Output>
+Output set_symmetric_difference(Left first1, Left last1, Right first2, Right last2,
+                                Output out) {
+    while (first1 != last1 && first2 != last2) {
+        if (*first1 < *first2) *out++ = *first1++;
+        else if (*first2 < *first1) *out++ = *first2++;
+        else { ++first1; ++first2; }
+    }
+    for (; first1 != last1; ++first1) *out++ = *first1;
+    for (; first2 != last2; ++first2) *out++ = *first2;
+    return out;
+}
+
+template <class Iterator, class Type>
+void iota(Iterator first, Iterator last, Type value) {
+    for (; first != last; ++first, ++value) *first = value;
+}
+
+namespace __orbita_algorithm {
+
+template <class Iterator, class Difference, class Compare>
+void heap_sift_down(Iterator first, Difference root, Difference length,
+                    Compare compare) {
+    for (;;) {
+        const auto left = root * 2 + 1;
+        if (left >= length) return;
+        auto child = left;
+        if (left + 1 < length && compare(*(first + left), *(first + left + 1)))
+            child = left + 1;
+        if (!compare(*(first + root), *(first + child))) return;
+        swap(*(first + root), *(first + child));
+        root = child;
+    }
+}
+
+template <class Iterator, class Difference, class Compare>
+void heap_sift_up(Iterator first, Difference index, Compare compare) {
+    while (index > 0) {
+        const auto parent = (index - 1) / 2;
+        if (!compare(*(first + parent), *(first + index))) return;
+        swap(*(first + parent), *(first + index));
+        index = parent;
+    }
+}
+
+} // namespace __orbita_algorithm
+
+template <class Iterator, class Compare>
+void make_heap(Iterator first, Iterator last, Compare compare) {
+    auto length = last - first;
+    if (length < 2) return;
+    for (auto root = length / 2; root-- > 0;)
+        __orbita_algorithm::heap_sift_down(first, root, length, compare);
+}
+template <class Iterator>
+void make_heap(Iterator first, Iterator last) {
+    make_heap(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Iterator, class Compare>
+void push_heap(Iterator first, Iterator last, Compare compare) {
+    if (last - first < 2) return;
+    __orbita_algorithm::heap_sift_up(first, (last - first) - 1, compare);
+}
+template <class Iterator>
+void push_heap(Iterator first, Iterator last) {
+    push_heap(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Iterator, class Compare>
+void pop_heap(Iterator first, Iterator last, Compare compare) {
+    if (last - first < 2) return;
+    --last;
+    swap(*first, *last);
+    __orbita_algorithm::heap_sift_down(first, decltype(last - first)(0), last - first, compare);
+}
+template <class Iterator>
+void pop_heap(Iterator first, Iterator last) {
+    pop_heap(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Iterator, class Compare>
+void sort_heap(Iterator first, Iterator last, Compare compare) {
+    while (last - first > 1) pop_heap(first, last--, compare);
+}
+template <class Iterator>
+void sort_heap(Iterator first, Iterator last) {
+    sort_heap(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+
+template <class Iterator, class Compare>
+Iterator is_heap_until(Iterator first, Iterator last, Compare compare) {
+    const auto length = last - first;
+    for (auto child = decltype(length)(1); child < length; ++child) {
+        const auto parent = (child - 1) / 2;
+        if (compare(*(first + parent), *(first + child)))
+            return first + child;
+    }
+    return last;
+}
+template <class Iterator>
+Iterator is_heap_until(Iterator first, Iterator last) {
+    return is_heap_until(first, last, [](const auto &left, const auto &right) {
+        return left < right;
+    });
+}
+template <class Iterator, class Compare>
+bool is_heap(Iterator first, Iterator last, Compare compare) {
+    return is_heap_until(first, last, compare) == last;
+}
+template <class Iterator>
+bool is_heap(Iterator first, Iterator last) {
+    return is_heap_until(first, last) == last;
+}
+
+template <class Iterator, class Generator>
+void shuffle(Iterator first, Iterator last, Generator &&generator) {
+    auto length = last - first;
+    for (auto index = length; index > 1; --index) {
+        const auto chosen = generator() % static_cast<decltype(generator())>(index);
+        swap(*(first + chosen), *(first + (index - 1)));
+    }
+}
+
+template <class Population, class Sample, class Distance, class Generator>
+Sample sample(Population first, Population last, Sample out, Distance count,
+              Generator &&generator) {
+    const auto total = last - first;
+    if (count <= 0) return out;
+    if (static_cast<decltype(total)>(count) >= total) {
+        for (; first != last; ++first, ++out) *out = *first;
+        return out;
+    }
+    auto output = out;
+    auto input = first;
+    for (Distance index = 0; index < count; ++index, ++input, ++output)
+        *output = *input;
+    Distance consumed = count;
+    for (; input != last; ++input, ++consumed) {
+        const auto selected =
+            generator() % static_cast<decltype(generator())>(consumed + 1);
+        if (selected < static_cast<decltype(generator())>(count))
+            *(out + static_cast<Distance>(selected)) = *input;
+    }
+    return out + count;
+}
+
+} // namespace std
+
+#endif

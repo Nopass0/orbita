@@ -1,0 +1,523 @@
+// Network responses, input, layout and time only advance when the host
+// grants a new slice. There is no loop that waits on a device here.
+let now=0, serial=0, focus=null, nextLocation=null, prevented=false;
+let geometry=new Map(), geometryOrigin=0, handles=new Map(), env=[];
+let anchors=new Map(), levels=new Map(), paintOrder=[];
+const timers=new Map(), pending=new Map(), requests=[];
+const enqueueMicrotask=fn => Promise.resolve().then(fn);
+// Console messages and expressions stay in this one sandbox. Never invoke
+// toJSON or user getters just to display a value. No host handles, file
+// access or UI commands can be represented by a console entry.
+const globalEval = eval, consoleLines = [], consoleTimes = new Map();
+function inspectValue(value,depth=0) {
+    try {
+        if(value === null) return "null";
+        switch(typeof value) {
+            case "string": return value.slice(0,252);
+            case "bigint": return string(value).slice(0,240)+"n";
+            case "symbol": return string(value).slice(0,246);
+            case "function": return "ƒ()";
+            case "undefined": return "undefined";
+            case "object": {
+                if(value instanceof Element) {
+                    const name = Object.getOwnPropertyDescriptor(value,"localName")?.value;
+                    return typeof name==="string" ? "<"+name.slice(0,40)+">" : "<element>";
+                }
+                if(value instanceof Error) {
+                    const message=Object.getOwnPropertyDescriptor(value,"message")?.value;
+                    return typeof message==="string"?"Error: "+message.slice(0,240):"Error";
+                }
+                if(value instanceof Promise) return "Promise";
+                const array=Array.isArray(value);
+                if(depth>0) return array?"[…]":"{…}";
+                const parts=[];
+                for(const key in value) {
+                    if(parts.length===6){parts.push("…");break;}
+                    const prop=Object.getOwnPropertyDescriptor(value,key);
+                    if(prop) parts.push((array?"":key.slice(0,36)+": ")+
+                        (("value" in prop)?inspectValue(prop.value,1).slice(0,60):"Getter"));
+                }
+                return (array?"[":"{")+parts.join(", ")+(array?"]":"}");
+            }
+            default:return string(value);
+        }
+    } catch { return "…"; }
+}
+function recordConsole(level,args) {
+    if(consoleLines.length>=16) return;
+    try {
+        let line="";
+        for(let i=0;i<args.length && i<12 && line.length<248;i++){
+            if(i) line+=" ";
+            line+=inspectValue(args[i]);
+        }
+        // Avoid a lone surrogate at the truncation boundary.
+        if(line.length>250) line=line.slice(0,250)+"…";
+        line=line.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,"�");
+        consoleLines.push([level,line]);
+    } catch {}
+}
+function inspectExpression(code,selected) {
+    // Indirect eval in the inspected document's global scope only.
+    // Author code already has ordinary eval, without any host privileges.
+    if(typeof code!=="string" || code.length>2048) return;
+    if(selected && handles.has(selected)) {
+        try { Object.defineProperty(win,"$0",{value:handles.get(selected),configurable:true}); } catch {}
+    }
+    try {
+        const result=globalEval(code);
+        recordConsole(5,[result]);
+    } catch(e) { recordConsole(4,[e]); }
+}
+function schedule(fn, delay, repeat, frame, args) {
+    if (timers.size >= 96) throw RangeError("Timer limit");
+    if (typeof fn !== "function") fn=Function(string(fn));
+    const ms=Math.min(2147483647,Math.max(frame?16:4,Number(delay)||0));
+    const id=++serial;
+    timers.set(id,{fn,at:now+ms,ms,repeat,frame,args});
+    return id;
+}
+const cancel=id=>{timers.delete(id);};
+function runTimers() {
+    let quota=16;
+    for (const [id,t] of timers) {
+        if (now<t.at) continue;
+        if (t.repeat) t.at=now+t.ms;
+        else timers.delete(id);
+        safe(()=>t.fn.apply(win,t.frame?[now]:t.args));
+        if (--quota===0) break;
+    }
+}
+class Headers {
+    constructor(values=[]) {
+        this._m=new Map();
+        for (const [k,v] of (values[Symbol.iterator]?values:Object.entries(values))) this.append(k,v);
+    }
+    set(k,v) {
+        const key=string(k).toLowerCase(),value=string(v);
+        if (!key || /[^!#$%&'*+.^_~0-9a-z-]/.test(key) || /[\r\n\0]/.test(value))
+            throw TypeError("Invalid HTTP header");
+        this._m.set(key,value.trim());
+    }
+    append(k,v) { this.set(k,this.has(k)?this.get(k)+", "+v:v); }
+    forEach(fn,scope) { for(const [k,v] of this) fn.call(scope,v,k,this); }
+    has(k) { return this._m.has(string(k).toLowerCase()); }
+    get(k) { return this._m.get(string(k).toLowerCase()) ?? null; }
+    delete(k) { this._m.delete(string(k).toLowerCase()); }
+    entries() { return this._m.entries(); }
+    keys() { return this._m.keys(); }
+    values() { return this._m.values(); }
+    [Symbol.iterator]() { return this.entries(); }
+}
+class Response {
+    constructor(body=null,init={}) {
+        this.status=init.status ?? 200;
+        this.statusText=string(init.statusText??"");
+        this.type=init.type??"default";
+        this.ok=this.status>=200 && this.status<300;
+        this.url=init.url || "";
+        this.headers=new Headers(init.headers);
+        this._body=null;
+        if(body instanceof ReadableStream) {
+            if(body.locked || body._used) throw TypeError("Body already used");
+            this._body=body;
+        } else if(body!=null) {
+            this._body=memoryStream(typeof body==="string"?body:dataPart(body).slice());
+        }
+        if (!this.headers.has("content-type")) {
+            if (typeof body==="string") this.headers.set("content-type","text/plain;charset=UTF-8");
+            else if(blobBytes.has(body) && body.type) this.headers.set("content-type",body.type);
+        }
+    }
+    get body(){return this._body;}
+    get bodyUsed(){return !!this._body?._used;}
+    async _collect(text,report) {
+        if(!this.body) return text?"":new Uint8Array();
+        if(this.bodyUsed || this.body.locked) throw TypeError("Already read");
+        const chunks=[],decoder=text?new TextDecoder():null,reader=this.body.getReader();
+        let size=0;
+        try{
+            for(;;) {
+                const item=await reader.read();
+                if(item.done) break;
+                if(!(item.value instanceof Uint8Array)) throw TypeError("Expected bytes");
+                size+=item.value.byteLength;
+                if(size>2*1024*1024 || chunks.length>=128) throw RangeError("Response limit");
+                chunks.push(text?decoder.decode(item.value,{stream:true}):item.value);
+                if(report) report(size);
+            }
+        }catch(e) {
+            try{ await reader.cancel(e); }catch(_){}
+            throw e;
+        }finally{reader.releaseLock();}
+        if(text) return chunks.join("")+decoder.decode();
+        if(chunks.length===1 && chunks[0].byteLength===chunks[0].buffer.byteLength) return chunks[0];
+        const output=new Uint8Array(size);
+        let at=0;
+        for(const bytes of chunks) {output.set(bytes,at);at+=bytes.length;}
+        return output;
+    }
+    text(){return this._collect(true);}
+    bytes(){return this._collect(false);}
+    async arrayBuffer() { return (await this.bytes()).buffer; }
+    async blob() {
+        const value=new Blob([],{type:this.headers.get("content-type")??""});
+        blobBytes.set(value,await this.bytes());
+        return value;
+    }
+    async json() { return JSON.parse(await this.text()); }
+    clone() {
+        if(this.bodyUsed || this.body?.locked) throw TypeError("Already read");
+        let copy=null;
+        if(this.body) [this._body,copy]=this.body.tee();
+        return new Response(copy,this);
+    }
+    static json(data,init={}) {
+        const body=JSON.stringify(data);
+        if (body===undefined) throw TypeError("Value is not JSON");
+        const headers=new Headers(init.headers);
+        if(!headers.has("content-type")) headers.set("content-type","application/json");
+        return new Response(body,{...init,headers});
+    }
+}
+class Request {
+    constructor(resource, init={}) {
+        const raw=string(resource?.url ?? resource);
+        this.url=URL.parse(raw,doc.baseURI)?.href ?? raw;
+        this.method=string(init.method ?? resource?.method ?? "GET").toUpperCase();
+        this.headers=new Headers(init.headers ?? resource?.headers);
+        this.body=init.body ?? resource?.body ?? null;
+        this.bodyUsed=false;
+        this.signal=init.signal ?? resource?.signal ?? null;
+        this.credentials=init.credentials??resource?.credentials??"same-origin";
+        this.mode=init.mode??resource?.mode??"cors";
+        if(!["omit","same-origin"].includes(this.credentials) || !["cors","same-origin"].includes(this.mode))
+            throw TypeError("Unsupported fetch policy");
+        if (this.url.length>2048 || !["GET","POST"].includes(this.method))
+            throw TypeError("Unsupported request");
+        for (const [name,value] of this.headers) {
+            if (name==="accept" && value==="*/*") continue;
+            if (name==="range" && this.method==="GET") {
+                const m=/^bytes=(\d+)-(\d*)$/i.exec(value);
+                if(!m || value.length>128 || !Number.isSafeInteger(+m[1]) ||
+                    (m[2] && (!Number.isSafeInteger(+m[2]) || +m[2]<+m[1]))) throw TypeError("Invalid byte range");
+                continue;
+            }
+            if (name!=="content-type" || this.method!=="POST")
+                throw TypeError("Unsupported request header");
+        }
+        if (this.method==="GET") {
+            if (this.body!==null) throw TypeError("GET has no request body");
+            return;
+        }
+        const encoded=this.body instanceof URLSearchParams && !(this.body instanceof FormData);
+        if (!encoded && this.body!==null && typeof this.body!=="string")
+            throw TypeError("Expected text or URLSearchParams");
+        if (!this.headers.has("content-type")) this.headers.set("content-type",encoded?
+            "application/x-www-form-urlencoded;charset=UTF-8":"text/plain;charset=UTF-8");
+        const kind=this.headers.get("content-type");
+        if (kind.length>96 || !/^(text\/plain|application\/json|application\/x-www-form-urlencoded)(\s*;\s*charset\s*=\s*utf-8)?$/i.test(kind))
+            throw TypeError("Unsupported request media type");
+        this.body=string(this.body??"");
+        if (this.body.length>12288 || encodeURIComponent(this.body).replace(/%../g,".").length>12288)
+            throw RangeError("Request body too large");
+    }
+    clone() {
+        if (this.bodyUsed) throw TypeError("Already read");
+        return new Request(this);
+    }
+}
+function fetch(resource, init={}) {
+    return new Promise((resolve,reject)=>{
+        const req=new Request(resource,init);
+        if (pending.size>=16 || requests.length>=16) throw TypeError("Request limit");
+        if (resource instanceof Request && resource.body!==null) {
+            if (resource.bodyUsed) throw TypeError("Already read");
+            resource.bodyUsed=true;
+        }
+        const signal=req.signal;
+        signal?.throwIfAborted();
+        const id=++serial;
+        const stop=()=>{
+            if (!pending.delete(id)) return;
+            const index=requests.findIndex(row=>row[0]===id);
+            if(index!==-1) requests.splice(index,1);
+            else requests.push([id]);
+            reject(signal.reason);
+        };
+        signal?.addEventListener("abort",stop,{once:true});
+        pending.set(id,{resolve,reject,signal,stop});
+        const args=[id,req.url];
+        if (req.method==="POST") args.push(req.headers.get("content-type"),req.body);
+        else if(req.headers.has("range") || req.mode==="cors")
+            args.push(req.headers.get("range"),req.mode==="cors");
+        requests.push(args);
+    });
+}
+const receiving=new Map();
+function deferredBody(id,signal,total) {
+    let controller,resolve,left=total;
+    const clear=()=>{
+        receiving.delete(id);
+        signal?.removeEventListener("abort",stop);
+        resolve?.();
+        resolve=null;
+    };
+    const stop=()=>{
+        if(!receiving.has(id)) return;
+        if(signal?.aborted) controller.error(signal.reason);
+        const i=requests.findIndex(row=>row[0]===id);
+        if(i>=0) requests.splice(i,1);
+        if(requests.length<32) requests.push([id]);
+        clear();
+    };
+    const accept=(status,data)=>{
+        try {
+            if(!resolve || !status) throw TypeError("Network error");
+            const buf=base64(data,5);
+            if(!buf.length || buf.length>left) throw TypeError("Truncated response");
+            left-=buf.length;
+            controller.enqueue(buf);
+            if(!left) {controller.close();clear();}
+            else {resolve();resolve=null;}
+        } catch(e){controller.error(e);stop();}
+    };
+    return new ReadableStream({
+        type:"bytes",
+        start(c) {
+            controller=c;
+            receiving.set(id,accept);
+            signal?.addEventListener("abort",stop,{once:true});
+            if(signal?.aborted) stop();
+        },
+        pull() {
+            if(!receiving.has(id)) return;
+            if(requests.length>=16) {stop();throw TypeError("Request limit");}
+            requests.push([id,false]);
+            return new Promise(done=>{resolve=done;});
+        },
+        cancel:stop
+    });
+}
+function receive([id,status,url,mime,text,binary=false,range=null,total=null,foreign=false,wire=null]) {
+    const p=pending.get(id);
+    if(!p) {receiving.get(id)?.(status,text);return;}
+    pending.delete(id);
+    p.signal?.removeEventListener("abort",p.stop);
+    if (!status) return p.reject(TypeError("Network error"));
+    try {
+        const headers={"content-type":mime};
+        if(range) headers["content-range"]=range;
+        if(wire!=null) headers["content-length"]=string(wire);
+        const data=status===204 || status===304?null:
+            total>0 && text===""?deferredBody(id,p.signal,total):
+            binary?base64(text,5):text;
+        p.resolve(new Response(data,{status,url,headers,type:foreign?"cors":"basic"}));
+    } catch(e) { p.reject(e); }
+}
+class XMLHttpRequest extends EventTarget {
+    constructor() { super(); this.readyState=0; this.status=0; this.responseText=""; this.responseType=""; }
+    _ready(n) { this.readyState=n; this.dispatchEvent(new Event("readystatechange")); }
+    open(method,url,async=true) {
+        const verb=string(method).toUpperCase();
+        if (!async || !["GET","POST"].includes(verb)) throw Error("NotSupportedError");
+        this._run?.controller.abort();
+        this._run={method:verb,headers:new Headers(),sent:false,controller:new AbortController()};
+        this._url=string(url); this.status=0; this._headers=null;
+        this.response=null; this.responseText=""; this.responseURL="";
+        this._ready(1);
+    }
+    setRequestHeader(k,v) {
+        if (!this._run || this._run.sent) throw Error("InvalidStateError");
+        this._run.headers.append(k,v);
+    }
+    send(data=null) {
+        const run=this._run;
+        if (!run || run.sent || this.readyState!==1) throw Error("InvalidStateError");
+        run.sent=true;
+        this.dispatchEvent(new Event("loadstart"));
+        fetch(this._url,{credentials:this.withCredentials?"include":"same-origin",method:run.method,headers:run.headers,signal:run.controller.signal,body:run.method==="GET"?null:data})
+          .then(async response=>{
+            if (this._run!==run) return;
+            this.status=response.status; this.responseURL=response.url; this._headers=response.headers;
+            this._ready(2);
+            if(this._run!==run) return;
+            this._ready(3);
+            const kind=this.responseType;
+            const total=Number(response.headers.get("content-length"));
+            const data=await response._collect(kind!=="arraybuffer" && kind!=="blob",loaded=>{
+                if(this._run!==run) return;
+                const event=new Event("progress");
+                Object.assign(event,{lengthComputable:total>0 && total>=loaded,loaded,total:Math.max(total,0)});
+                this.dispatchEvent(event);
+            });
+            let body=data;
+            if(kind==="arraybuffer") body=data.buffer;
+            if(kind==="blob"){
+                body=new Blob([],{type:this._headers.get("content-type")??""});
+                blobBytes.set(body,data);
+            }
+            if (this._run!==run) return;
+            this.responseText=typeof body==="string"?body:"";
+            this.response=kind==="json"?safe(()=>JSON.parse(body))??null:body;
+            this._ready(4); this.dispatchEvent(new Event("load"));
+        }).catch(()=>{
+            if (this._run!==run) return;
+            this.status=0; this._headers=null; this.response=null; this.responseText="";
+            this._ready(4); this.dispatchEvent(new Event("error"));
+        }).finally(()=>{if(this._run===run)this.dispatchEvent(new Event("loadend"));});
+    }
+    getAllResponseHeaders() {
+        return this._headers?Array.from(this._headers,([k,v])=>k+": "+v+"\r\n").join(""):"";
+    }
+    getResponseHeader(k) { return this._headers?.get(k) ?? null; }
+    abort() {
+        this._run?.controller.abort();
+        this._run=null; this.status=0; this._ready(0);
+        this.dispatchEvent(new Event("abort"));
+    }
+}
+const formDecode=s=>decodeURIComponent(s.replace(/\+/g," "));
+const formEncode=s=>encodeURIComponent(s).replace(/%20/g,"+").replace(/[!'()~]/g,c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
+class URLSearchParams {
+    constructor(src="") {
+        this._items=[];
+        if (typeof src === "string") {
+            for (const p of src.replace(/^\?/,"").split("&")) if (p) {
+                const [key,...rest]=p.split("=");
+                this.append(formDecode(key),formDecode(rest.join("=")));
+            }
+        } else for (const [k,v] of src[Symbol.iterator]?src:Object.entries(src)) this.append(k,v);
+    }
+    get size() { return this._items.length; }
+    append(k,v) { this._items.push([string(k),string(v)]); this._change?.(); }
+    delete(k) { this._items=this._items.filter(([key])=>key!==string(k)); this._change?.(); }
+    set(k,v) {
+        const name=string(k);
+        const at=this._items.findIndex(row=>row[0]===name);
+        this._items=this._items.filter(([key])=>key!==name);
+        this._items.splice(at<0?this._items.length:at,0,[name,string(v)]);
+        this._change?.();
+    }
+    sort() {
+        this._items.sort(([a],[b])=>a<b?-1:a>b?1:0);
+        this._change?.();
+    }
+    getAll(k) { return this._items.filter(([key])=>key===string(k)).map(x=>x[1]); }
+    get(k) { return this.getAll(k)[0] ?? null; }
+    has(k) { return this.get(k) !== null; }
+    entries() { return this._items[Symbol.iterator](); }
+    keys() { return this._items.map(([k])=>k)[Symbol.iterator](); }
+    values() { return this._items.map(([,v])=>v)[Symbol.iterator](); }
+    [Symbol.iterator]() { return this.entries(); }
+    forEach(fn,ctx) { for (const [k,v] of this) fn.call(ctx,v,k,this); }
+    toString() { return this._items.map(a=>a.map(formEncode).join("=")).join("&"); }
+}
+class FormData extends URLSearchParams {
+    constructor(form) {
+        super();
+        if (form) for (const n of form.elements) {
+            if (!n.name || n.disabled || n.localName==="button" || /^(button|file|reset|submit)$/i.test(n.type)) continue;
+            if ((n.type==="checkbox" || n.type==="radio") && !n.checked) continue;
+            this.append(n.name,n.value);
+        }
+    }
+}
+// One navigator per global. A resize or language change updates its backing
+// state, not the identity observed by libraries that cache navigator.
+let languages, handset=false;
+const brands=Object.freeze([Object.freeze({brand:"Orbita",version:"1"})]);
+const hints=Object.freeze({
+    brands,
+    get mobile(){return handset;},
+    platform:"Orbita",
+    toJSON(){return {brands,mobile:handset,platform:"Orbita"};},
+    // No device model, architecture, build id or hardware identifiers.
+    async getHighEntropyValues(keys) {
+        if (!Array.isArray(keys)) throw new TypeError("Expected hints");
+        return this.toJSON();
+    }
+});
+function setClient(view) {
+    const first=!languages;
+    const lang=view[5] || "en", region=view[11];
+    const primary=region ? lang+"-"+region : lang;
+    handset=!!view[3];
+    const changed=first || languages[0]!==primary;
+    if (changed) {
+        languages=Object.freeze(region?[primary,lang]:[lang]);
+    }
+    if (first) {
+        const secure=installCrypto(win,DOMException,win.location);
+        const navigator={
+            get userAgent(){return "Mozilla/5.0 (Orbita"+(handset?"; Mobile":"")+") Orbita/1.0";},
+            get appVersion(){return this.userAgent.slice(8);},
+            get language(){return languages[0];},
+            get languages(){return languages;},
+            get maxTouchPoints(){return handset?5:0;},
+            platform:"Orbita",appCodeName:"Mozilla",appName:"Netscape",product:"Gecko",
+            vendor:"Orbita",cookieEnabled:false,hardwareConcurrency:1,
+            javaEnabled(){return false;}
+        };
+        if(secure) Object.defineProperty(navigator,"userAgentData",{value:hints,enumerable:true});
+        Object.defineProperty(win,"navigator",{value:navigator,enumerable:true});
+    } else if(changed) win.dispatchEvent(new Event("languagechange"));
+}
+function resize(view, rects) {
+    const change=env.length && env.slice(0,7).some((n,i)=>i!==5 && n!==view[i]);
+    const scrolled=env.length && (env[7]||0)!==(view[7]||0);
+    win.scrollX=win.pageXOffset=0;
+    win.scrollY=win.pageYOffset=view[7]||0;
+    env=view;
+    win.devicePixelRatio=(view[6] || 100)/100;
+    if(rects) {
+        if (rects[0]==="geometry") {
+            geometry=new Map(rects[1]);
+            anchors=new Map(rects[2]);
+            levels=new Map(rects[3]);
+            paintOrder=rects[4];
+        } else {
+            geometry=new Map(rects);
+            anchors=new Map();
+            levels=new Map();
+            paintOrder=[];
+        }
+        geometryOrigin=win.scrollY;
+    }
+    win.innerWidth=view[0]; win.innerHeight=view[1];
+    win.outerWidth=view[0]; win.outerHeight=view[1];
+    if (!win.screen || change) {
+        win.screen={width:view[0],height:view[1],availWidth:view[0],availHeight:view[1]};
+    }
+    setClient(view);
+    scheduleLayout(!rects && scrolled);
+    if (scrolled) doc.dispatchEvent(new Event("scroll",{bubbles:true}));
+    if (change) {
+        win.dispatchEvent(new Event("resize"));
+        for(const list of Array.from(observations)) safe(()=>list._check());
+    }
+}
+Object.assign(win, {
+    setTimeout:(fn,ms,...args)=>schedule(fn,ms,false,false,args),
+    setInterval:(fn,ms,...args)=>schedule(fn,ms,true,false,args),
+    requestAnimationFrame:fn=>schedule(fn,16,false,true,[]),
+    clearTimeout:cancel,clearInterval:cancel,cancelAnimationFrame:cancel,
+    queueMicrotask:enqueueMicrotask, performance:{now:()=>now}, devicePixelRatio:1,
+    URL, AbortController, AbortSignal, DOMException,
+    fetch, Headers, Request, Response, XMLHttpRequest, URLSearchParams, FormData, matchMedia,
+    console:{
+        log(...a){recordConsole(0,a);},info(...a){recordConsole(1,a);},
+        debug(...a){recordConsole(2,a);},warn(...a){recordConsole(3,a);},
+        error(...a){errors++;recordConsole(4,a);},dir(value){recordConsole(0,[value]);},
+        clear(){consoleLines.length=0;recordConsole(6,[]);},
+        assert(ok,...a){if(!ok){errors++;recordConsole(4,["Assertion failed",...a]);}},
+        time(id="default"){if(consoleTimes.size<16) consoleTimes.set(string(id).slice(0,48),now);},
+        timeEnd(id="default"){
+            id=string(id).slice(0,48);
+            if(consoleTimes.has(id)){
+                recordConsole(1,[id,(now-consoleTimes.get(id))+" ms"]);
+                consoleTimes.delete(id);
+            }
+        }
+    }
+});

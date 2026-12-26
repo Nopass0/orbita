@@ -22,6 +22,16 @@ const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_VOLUME_ID: u8 = 0x08;
 const DIR_END: u8 = 0x00;
 
+// A FAT long name uses at most 20 slots, carrying up to 255 UTF-16 units.
+const MAX_LFN_SLOTS: usize = 20;
+
+#[derive(Default)]
+struct DirectoryScan {
+    lfn: Vec<[u8; 32]>,
+    overflow: bool,
+    finished: bool,
+}
+
 /// Why a mount/read failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FatError {
@@ -114,12 +124,16 @@ impl<'d> FatVolume<'d> {
             return Err(FatError::NotFat);
         }
 
-        let root_dir_sectors = (root_entries * 32 + SECTOR - 1) / SECTOR as u64 as usize;
-        let root_dir_sectors = root_dir_sectors as u64;
+        if reserved_sectors == 0 || fat_copies == 0 {
+            return Err(FatError::UnsupportedGeometry);
+        }
+        let root_dir_sectors = (root_entries * 32).div_ceil(SECTOR) as u64;
         let fat_start_lba = reserved_sectors;
         let root_dir_lba = fat_start_lba + fat_copies * fat_sectors;
         let data_start_lba = root_dir_lba + root_dir_sectors;
-        let data_sectors = total_sectors - data_start_lba;
+        let data_sectors = total_sectors.checked_sub(data_start_lba)
+            .filter(|&count| count >= sectors_per_cluster)
+            .ok_or(FatError::UnsupportedGeometry)?;
         let total_clusters = (data_sectors / sectors_per_cluster) as u32;
 
         let (kind, root_cluster) = if total_clusters < 4085 {
@@ -128,8 +142,20 @@ impl<'d> FatVolume<'d> {
             (FatKind::Fat16, 0)
         } else {
             let cluster = u32::from_le_bytes(boot[44..48].try_into().unwrap());
-            (FatKind::Fat32, cluster.max(2))
+            if cluster < 2 || cluster - 2 >= total_clusters || total_clusters > 0x0fff_fff5 {
+                return Err(FatError::UnsupportedGeometry);
+            }
+            (FatKind::Fat32, cluster)
         };
+        let entries = u64::from(total_clusters) + 2;
+        let bytes = match kind {
+            FatKind::Fat12 => (entries * 3).div_ceil(2),
+            FatKind::Fat16 => entries * 2,
+            FatKind::Fat32 => entries * 4,
+        };
+        if bytes > fat_sectors * SECTOR as u64 {
+            return Err(FatError::UnsupportedGeometry);
+        }
 
         Ok(Self {
             device,
@@ -165,14 +191,15 @@ impl<'d> FatVolume<'d> {
             FatKind::Fat16 => (cluster as u64 * 2, 2),
             FatKind::Fat32 => (cluster as u64 * 4, 4),
         };
+        if cluster < 2 || cluster - 2 >= self.total_clusters {
+            return Err(FatError::BadClusterChain);
+        }
         let sector = self.fat_start_lba + fat_offset / SECTOR as u64;
         let offset = (fat_offset % SECTOR as u64) as usize;
         // FAT12 entries straddling a sector boundary read both bytes from
         // two adjacent sectors; read the second lazily.
         if self.cache_lba != sector {
-            let mut fresh = vec![0u8; SECTOR];
-            read_sector_of(self.device, sector, &mut fresh)?;
-            self.cache = fresh;
+            read_sector_of(self.device, sector, &mut self.cache)?;
             self.cache_lba = sector;
         }
         let value: u64 = if offset + entry_bytes <= SECTOR {
@@ -196,19 +223,19 @@ impl<'d> FatVolume<'d> {
             FatKind::Fat12 => {
                 let raw = if cluster & 1 == 1 { value >> 4 } else { value & 0x0FFF };
                 match raw {
-                    0x000 | 0x001 => return Err(FatError::BadClusterChain),
+                    0x000 | 0x001 | 0xFF7 => return Err(FatError::BadClusterChain),
                     0xFF8..=0xFFF => None,
                     n => Some(n as u32),
                 }
             }
             FatKind::Fat16 => match value as u32 {
-                0x0000 | 0x0001 => return Err(FatError::BadClusterChain),
+                0x0000 | 0x0001 | 0xFFF7 => return Err(FatError::BadClusterChain),
                 0xFFF8..=0xFFFF => None,
                 n => Some(n),
             },
             FatKind::Fat32 => match (value as u32) & 0x0FFF_FFFF {
-                0x0000 | 0x0001 => return Err(FatError::BadClusterChain),
-                0x0FFF_FF8..=0x0FFF_FFF => None,
+                0x0000 | 0x0001 | 0x0FFF_FFF7 => return Err(FatError::BadClusterChain),
+                0x0FFF_FFF8..=0x0FFF_FFFF => None,
                 n => Some(n),
             },
         };
@@ -224,25 +251,16 @@ impl<'d> FatVolume<'d> {
         let mut cluster = first;
         let mut hops = 0;
         loop {
-            f(self, self.cluster_lba(cluster), self.sectors_per_cluster)?;
-            hops += 1;
-            if hops > self.total_clusters {
+            if cluster < 2 || cluster - 2 >= self.total_clusters || hops >= self.total_clusters {
                 return Err(FatError::BadClusterChain);
             }
+            f(self, self.cluster_lba(cluster), self.sectors_per_cluster)?;
+            hops += 1;
             match self.next_cluster(cluster)? {
                 Some(next) => cluster = next,
                 None => return Ok(()),
             }
         }
-    }
-
-    /// Read one cluster into `out` (must be cluster-sized).
-    fn read_cluster(&mut self, cluster: u32, out: &mut [u8]) -> Result<(), FatError> {
-        let lba = self.cluster_lba(cluster);
-        for index in 0..self.sectors_per_cluster {
-            read_sector_of(self.device, lba + index, &mut out[(index as usize) * SECTOR..][..SECTOR])?;
-        }
-        Ok(())
     }
 
     /// Parse a raw 32-byte directory entry slot.
@@ -313,27 +331,37 @@ impl<'d> FatVolume<'d> {
         text
     }
 
-    fn read_dir_sectors(&mut self, lba: u64, sectors: u64, entries: &mut Vec<FatDirEntry>) -> Result<(), FatError> {
+    fn read_dir_sectors(
+        &mut self, lba: u64, sectors: u64, entries: &mut Vec<FatDirEntry>, scan: &mut DirectoryScan,
+    ) -> Result<(), FatError> {
+        if scan.finished {
+            return Ok(());
+        }
         for index in 0..sectors {
-            let mut sector = vec![0u8; SECTOR];
+            let mut sector = [0u8; SECTOR];
             self.read_sector(lba + index, &mut sector)?;
-            let mut lfn_slots: Vec<[u8; 32]> = Vec::new();
             let mut offset = 0;
             while offset + 32 <= SECTOR {
                 let raw: [u8; 32] = sector[offset..offset + 32].try_into().unwrap();
                 let Some((skip, name, size, cluster)) = Self::parse_entry(&raw) else {
+                    scan.finished = true;
                     return Ok(()); // end-of-directory marker
                 };
                 if raw[11] & ATTR_LFN == ATTR_LFN {
-                    lfn_slots.push(raw);
+                    if scan.lfn.len() == MAX_LFN_SLOTS {
+                        scan.overflow = true;
+                    } else if !scan.overflow {
+                        scan.lfn.push(raw);
+                    }
                 } else if !skip {
-                    let name = if lfn_slots.is_empty() {
+                    let name = if scan.lfn.is_empty() || scan.overflow {
                         name
                     } else {
-                        let decoded = Self::decode_lfn(&lfn_slots);
-                        lfn_slots.clear();
+                        let decoded = Self::decode_lfn(&scan.lfn);
                         if decoded.is_empty() { name } else { decoded }
                     };
+                    scan.lfn.clear();
+                    scan.overflow = false;
                     entries.push(FatDirEntry {
                         name,
                         is_dir: raw[11] & ATTR_DIRECTORY != 0,
@@ -341,7 +369,8 @@ impl<'d> FatVolume<'d> {
                         first_cluster: cluster,
                     });
                 } else {
-                    lfn_slots.clear();
+                    scan.lfn.clear();
+                    scan.overflow = false;
                 }
                 offset += 32;
             }
@@ -352,14 +381,15 @@ impl<'d> FatVolume<'d> {
     /// List a directory by absolute path (`/`-separated; `/` is the root).
     pub fn list_dir(&mut self, path: &str) -> Result<Vec<FatDirEntry>, FatError> {
         let mut entries = Vec::new();
+        let mut scan = DirectoryScan::default();
         if self.kind == FatKind::Fat32 {
             let root = self.root_cluster;
             self.for_each_cluster(root, |volume, lba, sectors| {
-                volume.read_dir_sectors(lba, sectors, &mut entries)
+                volume.read_dir_sectors(lba, sectors, &mut entries, &mut scan)
             })?;
         } else {
             let sectors = (self.root_entries * 32 + SECTOR - 1) / SECTOR;
-            self.read_dir_sectors(self.root_dir_lba, sectors as u64, &mut entries)?;
+            self.read_dir_sectors(self.root_dir_lba, sectors as u64, &mut entries, &mut scan)?;
         }
         for component in path.split('/').filter(|c| !c.is_empty()) {
             let target = component.to_ascii_lowercase();
@@ -371,11 +401,12 @@ impl<'d> FatVolume<'d> {
             };
             let cluster = found.first_cluster;
             entries.clear();
+            scan = DirectoryScan::default();
             if cluster == 0 {
                 return Ok(entries);
             }
             self.for_each_cluster(cluster, |volume, lba, sectors| {
-                volume.read_dir_sectors(lba, sectors, &mut entries)
+                volume.read_dir_sectors(lba, sectors, &mut entries, &mut scan)
             })?;
         }
         Ok(entries)
@@ -395,29 +426,115 @@ impl<'d> FatVolume<'d> {
             .ok_or(FatError::NotFound)?
             .clone();
 
-        let cluster_bytes = (self.sectors_per_cluster as usize) * SECTOR;
-        let mut out: Vec<u8> = Vec::with_capacity(found.size as usize);
-        if found.first_cluster == 0 {
-            return Ok(out);
+        let cluster_bytes = self.sectors_per_cluster as usize * SECTOR;
+        let size = found.size as usize;
+        if size == 0 { return Ok(Vec::new()); }
+        let mut remaining = size.div_ceil(cluster_bytes);
+        if remaining > self.total_clusters as usize {
+            return Err(FatError::BadClusterChain);
         }
+
+        // Read a maximal run of consecutive clusters directly into the
+        // destination. Even the final partial sector uses initialized bytes.
+        const BATCH: usize = 64 * 1024;
+        let max_run = (BATCH / cluster_bytes).max(1);
+        let padded = size.div_ceil(SECTOR) * SECTOR;
+        let mut out = Vec::new();
+        out.try_reserve_exact(padded).map_err(|_| FatError::Io)?;
+        out.resize(padded, 0);
+        let mut cursor = 0;
         let mut cluster = found.first_cluster;
-        let mut hops = 0;
-        loop {
-            let mut chunk = vec![0u8; cluster_bytes];
-            self.read_cluster(cluster, &mut chunk)?;
-            let remaining = (found.size as usize).saturating_sub(out.len());
-            let take = remaining.min(cluster_bytes);
-            out.extend_from_slice(&chunk[..take]);
-            hops += 1;
-            if hops > self.total_clusters as usize || out.len() >= found.size as usize {
-                break;
+        while remaining > 0 {
+            if cluster < 2 || cluster - 2 >= self.total_clusters {
+                return Err(FatError::BadClusterChain);
             }
-            match self.next_cluster(cluster)? {
-                Some(next) => cluster = next,
-                None => break,
+            let first = cluster;
+            let mut count = 1;
+            while count < remaining {
+                let next = self.next_cluster(cluster)?.ok_or(FatError::BadClusterChain)?;
+                if next < 2 || next - 2 >= self.total_clusters {
+                    return Err(FatError::BadClusterChain);
+                }
+                cluster = next;
+                if count == max_run || next != first + count as u32 { break; }
+                count += 1;
             }
+            let end = (cursor + count * cluster_bytes).min(padded);
+            let lba = u32::try_from(self.cluster_lba(first)).map_err(|_| FatError::BadClusterChain)?;
+            if !self.device.read_sectors(lba, &mut out[cursor..end]) {
+                return Err(FatError::Io);
+            }
+            cursor = end;
+            remaining -= count;
         }
+        out.truncate(size);
         Ok(out)
     }
 
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    // One 512-sector FAT supports 65534 data clusters. Only the boot
+    // sector, first table block and first root sector exist in this fake.
+    struct SparseDisk {
+        header: [u8; SECTOR],
+        next: u32,
+    }
+
+    fn disk() -> SparseDisk {
+        let mut header = [0; SECTOR];
+        header[11..13].copy_from_slice(&512u16.to_le_bytes());
+        header[13] = 1;
+        header[14] = 1;
+        header[16] = 1;
+        header[32..36].copy_from_slice(&(1u32 + 512 + 65530).to_le_bytes());
+        header[36..40].copy_from_slice(&512u32.to_le_bytes());
+        header[44] = 2;
+        header[510..].copy_from_slice(&[0x55, 0xaa]);
+        SparseDisk { header, next: 0x0fff_ffff }
+    }
+
+    impl SectorDevice for SparseDisk {
+        fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+            match lba {
+                0 => *out = self.header,
+                1 => out[8..12].copy_from_slice(&self.next.to_le_bytes()),
+                513 => out.fill(0),
+                _ => panic!("read beyond checked directory cluster {lba}"),
+            }
+            true
+        }
+        fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
+            panic!("mounts are read-only")
+        }
+    }
+
+    #[test]
+    fn fat32_eoc_and_out_of_range_links() {
+        for end in [0x0fff_fff8, 0x0fff_ffff, 0xffff_ffff] {
+            let mut d = disk();
+            d.next = end;
+            let mut fat = FatVolume::mount(&mut d).unwrap();
+            assert_eq!(fat.kind(), FatKind::Fat32);
+            assert!(fat.list_dir("/").unwrap().is_empty());
+        }
+        for bad in [0, 1, 0x0fff_fff7, 65532] {
+            let mut d = disk();
+            d.next = bad;
+            let mut fat = FatVolume::mount(&mut d).unwrap();
+            assert_eq!(fat.list_dir("/"), Err(FatError::BadClusterChain));
+        }
+    }
+
+    #[test]
+    fn invalid_geometry_fails_before_following_the_first_link() {
+        for (offset, value) in [(32, 1u32), (36, 2), (44, 1), (44, 999999)] {
+            let mut d = disk();
+            d.header[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(matches!(FatVolume::mount(&mut d), Err(FatError::UnsupportedGeometry)));
+        }
+    }
 }

@@ -1,0 +1,241 @@
+#ifndef ORBITA_CXX_SET
+#define ORBITA_CXX_SET
+
+#include <functional>
+#include <initializer_list>
+#include <stdlib.h>
+#include <utility>
+#include <vector>
+
+namespace std {
+
+namespace detail {
+
+/* Ordered set storage backed by a sorted vector, matching std::map.  This
+ * keeps the freestanding implementation allocation-light and predictable.
+ * Iterators are stable until the next insertion or erasure, unlike a
+ * node-based std::set; the trade-off is documented in docs/cxx-stl.md. */
+template <class Key, class Compare>
+class sorted_set_storage {
+public:
+    typedef Key key_type;
+    typedef Key value_type;
+    typedef Compare key_compare;
+    typedef Compare value_compare;
+    typedef const Key *iterator;
+    typedef const Key *const_iterator;
+    typedef decltype(sizeof(0)) size_type;
+    typedef decltype((char *)0 - (char *)0) difference_type;
+
+    iterator begin() noexcept { return values_.data(); }
+    const_iterator begin() const noexcept { return values_.data(); }
+    iterator end() noexcept { return values_.data() + values_.size(); }
+    const_iterator end() const noexcept { return values_.data() + values_.size(); }
+    size_type size() const noexcept { return values_.size(); }
+    bool empty() const noexcept { return values_.empty(); }
+    void clear() noexcept { values_.clear(); }
+    key_compare key_comp() const { return compare_; }
+    value_compare value_comp() const { return compare_; }
+
+    iterator lower_bound(const Key &key) {
+        return values_.data() + lower_index(key);
+    }
+    const_iterator lower_bound(const Key &key) const {
+        return values_.data() + lower_index(key);
+    }
+    iterator upper_bound(const Key &key) {
+        return values_.data() + upper_index(key);
+    }
+    const_iterator upper_bound(const Key &key) const {
+        return values_.data() + upper_index(key);
+    }
+    iterator find(const Key &key) {
+        const size_type position = lower_index(key);
+        if (position < values_.size() && same_key(values_[position], key))
+            return values_.data() + position;
+        return end();
+    }
+    const_iterator find(const Key &key) const {
+        const size_type position = lower_index(key);
+        if (position < values_.size() && same_key(values_[position], key))
+            return values_.data() + position;
+        return end();
+    }
+    pair<iterator, iterator> equal_range(const Key &key) {
+        return pair<iterator, iterator>(lower_bound(key), upper_bound(key));
+    }
+    pair<const_iterator, const_iterator> equal_range(const Key &key) const {
+        return pair<const_iterator, const_iterator>(lower_bound(key), upper_bound(key));
+    }
+    size_type count(const Key &key) const {
+        const size_type first = lower_index(key);
+        if (first >= values_.size() || !same_key(values_[first], key)) return 0;
+        size_type last = first + 1;
+        while (last < values_.size() && same_key(values_[last], key)) ++last;
+        return last - first;
+    }
+    bool contains(const Key &key) const { return find(key) != end(); }
+
+    size_type erase(const Key &key) {
+        const size_type first = lower_index(key);
+        if (first >= values_.size() || !same_key(values_[first], key)) return 0;
+        size_type last = first + 1;
+        while (last < values_.size() && same_key(values_[last], key)) ++last;
+        const size_type removed = last - first;
+        for (size_type i = first; i + removed < values_.size(); ++i)
+            values_[i] = move(values_[i + removed]);
+        for (size_type i = 0; i < removed; ++i) values_.pop_back();
+        return removed;
+    }
+    iterator erase(const_iterator position) {
+        if (values_.empty()) return end();
+        const Key *first = values_.data();
+        if (position == nullptr || position < first
+            || position >= first + values_.size()) return end();
+        const size_type index = static_cast<size_type>(position - first);
+        for (size_type i = index; i + 1 < values_.size(); ++i)
+            values_[i] = move(values_[i + 1]);
+        values_.pop_back();
+        return values_.data() + index;
+    }
+
+protected:
+    sorted_set_storage() = default;
+    explicit sorted_set_storage(const Compare &compare) : compare_(compare) {}
+
+    template <class Value>
+    pair<iterator, bool> insert_unique(Value &&value) {
+        const size_type position = lower_index(value);
+        if (position < values_.size() && same_key(values_[position], value))
+            return pair<iterator, bool>(values_.data() + position, false);
+        values_.push_back(forward<Value>(value));
+        for (size_type i = values_.size() - 1; i > position; --i)
+            swap(values_[i], values_[i - 1]);
+        return pair<iterator, bool>(values_.data() + position, true);
+    }
+    template <class Value>
+    iterator insert_multi(Value &&value) {
+        const size_type position = upper_index(value);
+        values_.push_back(forward<Value>(value));
+        for (size_type i = values_.size() - 1; i > position; --i)
+            swap(values_[i], values_[i - 1]);
+        return values_.data() + position;
+    }
+    bool equal_values(const sorted_set_storage &other) const {
+        if (values_.size() != other.values_.size()) return false;
+        for (size_type i = 0; i < values_.size(); ++i)
+            if (!(values_[i] == other.values_[i])) return false;
+        return true;
+    }
+
+private:
+    bool same_key(const Key &left, const Key &right) const {
+        return !compare_(left, right) && !compare_(right, left);
+    }
+    size_type lower_index(const Key &key) const {
+        size_type first = 0, last = values_.size();
+        while (first < last) {
+            const size_type middle = (first + last) / 2;
+            if (compare_(values_[middle], key)) first = middle + 1;
+            else last = middle;
+        }
+        return first;
+    }
+    size_type upper_index(const Key &key) const {
+        size_type position = lower_index(key);
+        while (position < values_.size() && !compare_(key, values_[position]))
+            ++position;
+        return position;
+    }
+
+    vector<Key> values_;
+    Compare compare_{};
+};
+
+} // namespace detail
+
+template <class Key, class Compare = less<Key>>
+class set : public detail::sorted_set_storage<Key, Compare> {
+private:
+    typedef detail::sorted_set_storage<Key, Compare> base_type;
+
+public:
+    typedef Key key_type;
+    typedef Key value_type;
+    typedef Compare key_compare;
+    typedef Compare value_compare;
+    typedef typename base_type::iterator iterator;
+    typedef typename base_type::const_iterator const_iterator;
+    typedef typename base_type::size_type size_type;
+    typedef typename base_type::difference_type difference_type;
+
+    set() = default;
+    explicit set(const Compare &compare) : base_type(compare) {}
+    set(initializer_list<Key> values) { insert(values); }
+    set(initializer_list<Key> values, const Compare &compare) : base_type(compare) {
+        insert(values);
+    }
+    set(const set &) = default;
+    set(set &&) = default;
+    set &operator=(const set &) = default;
+    set &operator=(set &&) = default;
+
+    pair<iterator, bool> insert(const Key &value) { return this->insert_unique(value); }
+    pair<iterator, bool> insert(Key &&value) { return this->insert_unique(move(value)); }
+    template <class... Arguments>
+    pair<iterator, bool> emplace(Arguments &&...arguments) {
+        return insert(Key(forward<Arguments>(arguments)...));
+    }
+    void insert(initializer_list<Key> values) {
+        for (const Key *item = values.begin(); item != values.end(); ++item)
+            insert(*item);
+    }
+
+    bool operator==(const set &other) const { return this->equal_values(other); }
+    bool operator!=(const set &other) const { return !(*this == other); }
+};
+
+template <class Key, class Compare = less<Key>>
+class multiset : public detail::sorted_set_storage<Key, Compare> {
+private:
+    typedef detail::sorted_set_storage<Key, Compare> base_type;
+
+public:
+    typedef Key key_type;
+    typedef Key value_type;
+    typedef Compare key_compare;
+    typedef Compare value_compare;
+    typedef typename base_type::iterator iterator;
+    typedef typename base_type::const_iterator const_iterator;
+    typedef typename base_type::size_type size_type;
+    typedef typename base_type::difference_type difference_type;
+
+    multiset() = default;
+    explicit multiset(const Compare &compare) : base_type(compare) {}
+    multiset(initializer_list<Key> values) { insert(values); }
+    multiset(initializer_list<Key> values, const Compare &compare) : base_type(compare) {
+        insert(values);
+    }
+    multiset(const multiset &) = default;
+    multiset(multiset &&) = default;
+    multiset &operator=(const multiset &) = default;
+    multiset &operator=(multiset &&) = default;
+
+    iterator insert(const Key &value) { return this->insert_multi(value); }
+    iterator insert(Key &&value) { return this->insert_multi(move(value)); }
+    template <class... Arguments>
+    iterator emplace(Arguments &&...arguments) {
+        return insert(Key(forward<Arguments>(arguments)...));
+    }
+    void insert(initializer_list<Key> values) {
+        for (const Key *item = values.begin(); item != values.end(); ++item)
+            insert(*item);
+    }
+
+    bool operator==(const multiset &other) const { return this->equal_values(other); }
+    bool operator!=(const multiset &other) const { return !(*this == other); }
+};
+
+} // namespace std
+
+#endif

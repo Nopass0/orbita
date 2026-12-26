@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Day trails</title>
+  <link rel="stylesheet" href="/pictures.css">
+  <script type="module" src="/pictures.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden="true">
+        <rect x="0" y="0" width="44" height="44" rx="13" fill="#c33350"/>
+        <path fill="none" stroke="white" stroke-width="3" stroke-linecap="round"
+              stroke-linejoin="round" d="M11 29L21 13L32 29H17"/>
+      </svg>
+      <h1>Day trails</h1>
+    </header>
+    <picture>
+      <source media="(max-width: 680px)" type="image/svg+xml" srcset="/cove.svg">
+      <source media="(min-width: 681px)" type="image/svg+xml" srcset="/ridge.svg">
+      <img src="/fallback.png" alt="Sunset on the coast">
+    </picture>
+    <p id="label">Finding a trail</p>
+    <h2 id="title">Along the coast</h2>
+    <button type="button" id="plan">View trail</button>
+  </main>
+</body>
+</html>

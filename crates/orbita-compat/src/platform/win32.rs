@@ -1,0 +1,152 @@
+//! A projection of the Win32 process parameters for this one program.
+//! The path is a fixed synthetic root with no files or backing device.
+use super::{Console, Error, INPUT_HANDLE, Memory, Reply, Result};
+use crate::memory::windows_line;
+use alloc::{string::String, vec::Vec};
+
+fn utf16(value: &str) -> Vec<u8> {
+    value
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[derive(Default)]
+pub(super) struct Arguments {
+    line: Vec<u8>,
+    args: Vec<Vec<u8>>,
+}
+
+impl Console {
+    pub fn prepare_argv(&mut self, argv: &[String]) {
+        self.arguments.line = utf16(&windows_line(argv));
+        self.arguments.args = argv.iter().map(|s| utf16(s)).collect();
+    }
+
+    // Only GetCommandLineW's unmodified command is supported. Preserve
+    // literal arguments, including embedded quotes and empty words.
+    pub(super) fn argv(&self, mem: &mut Memory, source: u64, count: u64) -> Result<Reply> {
+        let line = &self.arguments.line;
+        if source != self.unicode
+            || source == 0
+            || count == 0
+            || line.is_empty()
+            || mem.read(source, line.len())? != line
+        {
+            return Err(Error::Service);
+        }
+        let args = &self.arguments.args;
+        let header = 8 * (args.len() + 1);
+        let size = header + args.iter().map(Vec::len).sum::<usize>();
+        let base = mem.allocate(size as u64)?;
+        let mut cursor = base + header as u64;
+        for (i, arg) in args.iter().enumerate() {
+            mem.store(base + 8 * i as u64, 8, cursor)?;
+            mem.write(cursor, arg)?;
+            cursor += arg.len() as u64;
+        }
+        mem.store(count, 4, args.len() as u64)?;
+        Ok(Reply::Value(base))
+    }
+
+    pub(super) fn current_dir(mem: &mut Memory, capacity: u64, dest: u64) -> Result<Reply> {
+        const ROOT: &[u8] = b"C\0:\0\\\0\0\0";
+        let required = ROOT.len() as u64 / 2;
+        if u64::from(capacity as u32) < required {
+            return Ok(Reply::Value(required));
+        }
+        mem.write(dest, ROOT)?;
+        Ok(Reply::Value(required - 1))
+    }
+
+    pub(super) fn mode(handle: u64) -> Result<Reply> {
+        // The standard streams are always pipes. No console or attributes.
+        if !matches!(handle, 1 | 2 | INPUT_HANDLE) {
+            return Err(Error::Service);
+        }
+        Ok(Reply::Value(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Api;
+    use super::*;
+    use crate::{image::Plan, memory::STACK_BASE};
+
+    #[test]
+    fn argument_translation_requires_the_reviewed_text_and_count_pointer() {
+        let mut mem =
+            Memory::new(&Plan::read(include_bytes!("../../tests/examples/hello.exe")).unwrap())
+                .unwrap();
+        let args = ["hello.exe", r#"say "good day""#, "", "猫 🪐"].map(String::from);
+        let mut console = Console::default();
+        console.prepare_argv(&args);
+        let (_, _, ptr) = mem.windows(&args).unwrap();
+        console.unicode = ptr;
+        assert!(console.argv(&mut mem, ptr, 0).is_err());
+        assert!(console.argv(&mut mem, ptr + 2, STACK_BASE).is_err());
+        let Reply::Value(table) = console.argv(&mut mem, ptr, STACK_BASE).unwrap() else {
+            panic!()
+        };
+        assert_eq!(mem.number(STACK_BASE, 4).unwrap(), 4);
+        for (index, arg) in args.iter().enumerate() {
+            let word = mem.number(table + index as u64 * 8, 8).unwrap();
+            let bytes = utf16(arg);
+            assert_eq!(mem.read(word, bytes.len()).unwrap(), bytes);
+        }
+        assert_eq!(mem.number(table + 32, 8).unwrap(), 0);
+        mem.store(ptr, 2, 0x41).unwrap();
+        assert_eq!(console.argv(&mut mem, ptr, STACK_BASE), Err(Error::Service));
+        assert_eq!(
+            Api::parse(b"shell32.dll", b"CommandLineToArgvW"),
+            Ok(Api::ArgvW)
+        );
+        assert!(Api::parse(b"shell32.dll", b"ShellExecuteW").is_err());
+        assert!(Api::parse(b"kernel32.dll", b"CommandLineToArgvW").is_err());
+    }
+
+    #[test]
+    fn process_state_is_virtual_and_allocation_is_private_and_non_executable() {
+        let mut mem =
+            Memory::new(&Plan::read(include_bytes!("../../tests/examples/hello.exe")).unwrap())
+                .unwrap();
+        let mut console = Console::default();
+        let p = STACK_BASE;
+        assert_eq!(Console::current_dir(&mut mem, 0, 0), Ok(Reply::Value(4)));
+        assert_eq!(Console::current_dir(&mut mem, 4, p), Ok(Reply::Value(3)));
+        assert_eq!(mem.read(p, 8).unwrap(), utf16("C:\\"));
+        assert_eq!(Console::mode(INPUT_HANDLE), Ok(Reply::Value(0)));
+        assert!(Console::mode(0x1234).is_err());
+        for invalid in [
+            [1, 4096, 0x3000, 4],
+            [0, 4096, 0x3000, 0x40],
+            [0, 4096, 0x1000, 4],
+        ] {
+            assert_eq!(
+                console.windows(&mut mem, Api::VirtualAlloc, invalid, p),
+                Err(Error::Service)
+            )
+        }
+        let request = [0, 64 << 20, 0x3000, 4];
+        let Reply::Value(base) = console
+            .windows(&mut mem, Api::VirtualAlloc, request, p)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(mem.fetch(base).is_err());
+        assert_eq!(mem.number(base + 4094, 8).unwrap(), 0);
+        mem.store(base + 4094, 8, 0xaabbccdd).unwrap();
+        assert_eq!(mem.number(base + 4094, 8).unwrap(), 0xaabbccdd);
+        assert_eq!(
+            &*mem.console_bytes(base + 4094, 4).unwrap(),
+            &[0xdd, 0xcc, 0xbb, 0xaa]
+        );
+        assert!(mem.allocate(256 * 1024).is_err());
+        let _ = mem.allocate(248 * 1024).unwrap();
+        assert_eq!(mem.write(base + 16384, b"a"), Err(Error::Limit));
+        assert!(mem.release(base, 64 << 20).is_err());
+    }
+}

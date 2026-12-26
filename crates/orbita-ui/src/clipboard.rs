@@ -1,8 +1,10 @@
-//! Small in-memory text clipboard used by focused controls in the desktop.
+//! Small in-memory clipboard for text and separately typed screenshot PNGs.
 //!
 //! This service has no disk history, host sharing, or native-app ABI yet.
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
+
+use crate::screenshot::{CaptureError, CapturePreview, RegionImage};
 
 /// Maximum accepted text size, measured in UTF-8 bytes.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -11,13 +13,124 @@ pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextTooLarge;
 
-/// In-memory text clipboard for the current desktop session.
+/// Maximum encoded bytes in the screenshot clipboard slot.
+pub const MAX_PNG_BYTES: usize = 1024 * 1024;
+
+/// Why a trusted captured PNG was not accepted by the clipboard.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PngClipboardError {
+    /// The encoded PNG would exceed [MAX_PNG_BYTES].
+    TooLarge,
+    /// The capture could not be encoded.
+    Encode(CaptureError),
+    /// A requested bounded preview could not be prepared.
+    Preview(CaptureError),
+    /// No further unique image identifiers can be issued this session.
+    IdentifierExhausted,
+}
+
+/// Identifies one successful capture in its originating desktop session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureKey(u64);
+
+/// In-memory clipboard for the current desktop session.
 #[derive(Default)]
 pub struct Clipboard {
     text: String,
+    png: Option<Vec<u8>>,
+    preview: Option<CapturePreview>,
+    generation: u64,
 }
 
 impl Clipboard {
+    /// Borrow the exact opaque RGB8 image/png bytes, if present.
+    pub fn png(&self) -> Option<&[u8]> {
+        self.png.as_deref()
+    }
+
+    /// Return the identifier for the image that is currently available.
+    pub fn capture_key(&self) -> Option<CaptureKey> {
+        self.png.as_ref().map(|_| CaptureKey(self.generation))
+    }
+
+    /// Borrow PNG bytes only if the intended capture is still in this slot.
+    /// Replacing or clearing the image invalidates older identifiers.
+    pub fn png_for(&self, key: CaptureKey) -> Option<&[u8]> {
+        if self.capture_key() != Some(key) {
+            return None;
+        }
+        self.png()
+    }
+
+    /// Borrow this exact capture's bounded thumbnail without decoding a PNG.
+    ///
+    /// Replacing or clearing the image invalidates the old key. Ordinary PNG
+    /// writes intentionally have no thumbnail. Text edits do not change either.
+    pub fn preview_for(&self, key: CaptureKey) -> Option<&CapturePreview> {
+        (self.capture_key() == Some(key)).then_some(())?;
+        self.preview.as_ref()
+    }
+
+    /// Encode and replace the image slot with a trusted software capture.
+    ///
+    /// Rejects oversize data before allocation. Failure preserves both
+    /// slots. Success changes only the image, not the existing text.
+    /// This does not grant any process permission to inspect the clipboard.
+    ///
+    /// ```
+    /// use orbita_ui::{clipboard::Clipboard, screenshot::SoftwareFrame};
+    /// let mut clipboard = Clipboard::default();
+    /// let crop = SoftwareFrame::new(&[0x123456], 1, 1, 1).unwrap()
+    ///     .capture((0.0, 0.0), (1.0, 1.0), 1.0).unwrap();
+    /// clipboard.set_capture_png(&crop).unwrap();
+    /// assert!(clipboard.png().unwrap().starts_with(b"\x89PNG"));
+    /// ```
+    pub fn set_capture_png(&mut self, image: &RegionImage) -> Result<(), PngClipboardError> {
+        self.replace_capture(image, None)
+    }
+
+    /// Atomically replace PNG and thumbnail with data from the same trusted crop.
+    ///
+    /// The optional UI path supplies a physical-pixel viewport. Even a large
+    /// viewport is capped at 512×288 by [CapturePreview]. If either encoding or
+    /// thumbnail preparation fails, both prior image values and the key survive;
+    /// no text, file, notification or process clipboard permission is affected.
+    pub fn set_capture_png_with_preview(
+        &mut self,
+        image: &RegionImage,
+        viewport: (usize, usize),
+    ) -> Result<(), PngClipboardError> {
+        self.replace_capture(image, Some(viewport))
+    }
+
+    /// Check the cap and prepare all outputs before assigning a new key.
+    fn replace_capture(
+        &mut self,
+        image: &RegionImage,
+        viewport: Option<(usize, usize)>,
+    ) -> Result<(), PngClipboardError> {
+        if image.encoded_png_len() > MAX_PNG_BYTES {
+            return Err(PngClipboardError::TooLarge);
+        }
+        let next = self
+            .generation
+            .checked_add(1)
+            .ok_or(PngClipboardError::IdentifierExhausted)?;
+        let preview = viewport.map(|bounds| CapturePreview::from_region(image, bounds))
+            .transpose().map_err(PngClipboardError::Preview)?;
+        let encoded = image.encode_png().map_err(PngClipboardError::Encode)?;
+        self.generation = next;
+        self.png = Some(encoded);
+        self.preview = preview;
+        Ok(())
+    }
+
+    /// Remove the current image without touching text.
+    pub fn clear_png(&mut self) {
+        self.png = None;
+        self.preview = None;
+    }
+
     /// Returns the latest text as a borrowed slice. Empty means no text.
     pub fn text(&self) -> &str {
         &self.text
@@ -64,5 +177,73 @@ mod tests {
         assert_eq!(clipboard.text(), at_limit);
         assert_eq!(clipboard.set_text(""), Ok(()));
         assert_eq!(clipboard.text(), "");
+    }
+
+    #[test]
+    fn image_replacement_and_clear_never_retarget_older_keys() {
+        use crate::screenshot::SoftwareFrame;
+        let mut clipboard = Clipboard::default();
+        let crop = SoftwareFrame::new(&[0xabcdef], 1, 1, 1)
+            .unwrap()
+            .capture((0.0, 0.0), (1.0, 1.0), 1.0)
+            .unwrap();
+        assert_eq!(clipboard.capture_key(), None);
+        clipboard.set_capture_png(&crop).unwrap();
+        let first = clipboard.capture_key().unwrap();
+        assert_eq!(clipboard.png_for(first), clipboard.png());
+        clipboard.set_text("text").unwrap();
+        assert_eq!(clipboard.capture_key(), Some(first));
+        clipboard.set_capture_png(&crop).unwrap();
+        let second = clipboard.capture_key().unwrap();
+        assert_ne!(first, second, "identical pixels are still a new capture");
+        assert_eq!(clipboard.png_for(first), None);
+        clipboard.clear_png();
+        assert_eq!(clipboard.png_for(second), None);
+        clipboard.set_capture_png(&crop).unwrap();
+        assert_ne!(clipboard.capture_key(), Some(second));
+        clipboard.generation = u64::MAX;
+        let current = clipboard.capture_key().unwrap();
+        assert_eq!(
+            clipboard.set_capture_png(&crop),
+            Err(PngClipboardError::IdentifierExhausted)
+        );
+        assert_eq!(clipboard.capture_key(), Some(current));
+        assert_eq!(clipboard.text(), "text");
+    }
+
+    #[test]
+    fn typed_image_keeps_text_and_rejected_crop_preserves_both_slots() {
+        use crate::screenshot::SoftwareFrame;
+        use alloc::vec;
+
+        let mut clipboard = Clipboard::default();
+        clipboard.set_text("старый текст").unwrap();
+        let tiny = SoftwareFrame::new(&[0x12_3456, 0xa0_b1c2], 2, 1, 2)
+            .unwrap()
+            .capture((0.0, 0.0), (2.0, 1.0), 1.0)
+            .unwrap();
+        clipboard.set_capture_png(&tiny).unwrap();
+        let exact = tiny.encode_png().unwrap();
+        assert_eq!(clipboard.png(), Some(exact.as_slice()));
+        let mut decoder = png::Decoder::new(exact.as_slice()).read_info().unwrap();
+        let mut pixels = [0; 6];
+        decoder.next_frame(&mut pixels).unwrap();
+        assert_eq!(pixels, [0x12, 0x34, 0x56, 0xa0, 0xb1, 0xc2]);
+        assert_eq!(clipboard.text(), "старый текст");
+
+        let large = vec![0u32; 600 * 600];
+        let oversize = SoftwareFrame::new(&large, 600, 600, 600)
+            .unwrap()
+            .capture((0.0, 0.0), (600.0, 600.0), 1.0)
+            .unwrap();
+        assert_eq!(
+            clipboard.set_capture_png(&oversize),
+            Err(PngClipboardError::TooLarge)
+        );
+        clipboard.set_text("new text").unwrap();
+        assert_eq!(clipboard.png(), Some(exact.as_slice()));
+        clipboard.clear_png();
+        assert_eq!(clipboard.png(), None);
+        assert_eq!(clipboard.text(), "new text");
     }
 }

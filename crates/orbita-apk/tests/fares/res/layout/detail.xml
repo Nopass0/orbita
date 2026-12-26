@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:padding="12dp">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Estimated total" android:textSize="22sp" android:gravity="center" />
+    <TextView android:id="@+id/amount" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:textSize="34sp" android:gravity="center" />
+    <Button android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:onClick="show" android:text="Change group size" />
+</LinearLayout>

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Орбита · Ночная карта</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#e8f4ff;background:#081729;font:16px "DejaVu Sans",sans-serif}
+main{width:800px;height:450px;position:relative;overflow:hidden;padding:38px 46px;background:radial-gradient(ellipse at 87% 45%,#194669,transparent 58%)}
+header,footer,.metric{display:flex;align-items:center}
+header{gap:12px;font-weight:bold;font-size:17px}
+.logo{width:23px;height:23px;border:6px solid #6be4d2;border-radius:50%}
+figure{margin:0;position:absolute;inset:30px 12px auto auto;width:400px;height:400px;display:grid;place-items:center;transform:rotate(-30deg)}
+.orbit{border:1px solid #6de7dc69;border-radius:50%;position:absolute}
+.planet{height:194px;width:194px;border-radius:50%;background:radial-gradient(circle at 30% 15%,#fdf6ce,#fb9e6d 32%,#c85b59 48%,#742d51 63%,#152341 82%);box-shadow:0 12px 30px #040d214f}
+.moon{width:18px;height:18px;border-radius:50%;background:#79edda;position:absolute;right:60px;top:66px;box-shadow:0 0 16px #91ffe0}
+h1{font-size:45px;line-height:1.14;letter-spacing:-1.6px;margin:77px 0 20px}
+.metric{gap:11px;color:#acd0e6}
+output{font:bold 20px "DejaVu Sans";color:#6be4d2}
+footer{position:absolute;bottom:36px;font-size:12px;color:#9ebbd4;border-top:1px solid #ffffff25;width:708px;padding-top:15px;justify-content:space-between}
+#signal{height:8px;width:8px;background:#ae5471;display:inline-block;margin-right:8px;border-radius:50%}
+.live #signal{background:#6be4d2}
+</style>
+<main>
+<header><span class="logo"></span>Орбита</header>
+<h1>Ночная<br>карта неба</h1>
+<div class="metric"><output></output><span>объекта на карте</span></div>
+<figure><div class="planet"></div></figure>
+<footer><span><i id="signal"></i>Chromium</span><span>CSS · JavaScript · Canvas 2D</span></footer>
+</main>
+<script>
+const region = document.querySelector("figure")
+const map = document.createElement('canvas')
+map.width = map.height = 400
+map.style.position = "absolute"
+region.prepend(map)
+const ctx = map.getContext("2d")
+let stars = 0
+for (let i=0; i<6; i++) {
+    for (let j=0; j<7; j++) {
+        const angle = j * Math.PI * 2 / 7 + i * 0.73
+        const radius = 111 + i * 16
+        ctx.fillStyle = i % 2 ? "#75b5db" : "#b9e8ef"
+        ctx.fillRect(Math.round(200 + radius * Math.cos(angle)), Math.round(200 + radius * Math.sin(angle)), 2, 2)
+        stars++
+    }
+}
+for (const [width, height] of [[406,148],[358,282],[356,356]]) {
+    const ring = document.createElement("div")
+    ring.className = "orbit"
+    ring.style.width = width + "px"
+    ring.style.height = height + "px"
+    region.append(ring)
+}
+const moon = document.createElement("div")
+moon.className = "moon"
+region.append(moon)
+document.querySelector("output").textContent = stars
+document.body.classList.toggle("live", stars === 6 * 7)
+</script>
+</html>

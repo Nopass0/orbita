@@ -12,7 +12,6 @@
 extern crate alloc;
 
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, VariableFont, point};
-use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
@@ -114,14 +113,18 @@ pub struct Atlas {
 }
 
 impl Atlas {
-    fn new() -> Atlas {
-        Atlas {
-            pixels: vec![0u8; (ATLAS_SIZE * ATLAS_SIZE) as usize],
+    fn try_new() -> Option<Atlas> {
+        let mut pixels = Vec::new();
+        let len = (ATLAS_SIZE * ATLAS_SIZE) as usize;
+        pixels.try_reserve_exact(len).ok()?;
+        pixels.resize(len, 0);
+        Some(Atlas {
+            pixels,
             shelves: Vec::new(),
             next_y: 0,
             dirty: None,
             generation: 1,
-        }
+        })
     }
 
     fn clear(&mut self) {
@@ -167,6 +170,57 @@ impl Atlas {
         self.dirty.take()
     }
 
+    /// Keep an independently owned raster copy current using only changed rows.
+    pub fn sync_raster(&mut self, copy: &mut Option<Self>) {
+        let dirty = self.take_dirty();
+        let target = copy.get_or_insert_with(|| Self {
+            pixels: self.pixels.clone(), shelves: Vec::new(), next_y: 0,
+            dirty: None, generation: self.generation,
+        });
+        // Preserve the high-water mark for compact off-screen snapshots.
+        target.next_y = self.next_y;
+        if target.generation != self.generation {
+            target.pixels.copy_from_slice(&self.pixels);
+            target.generation = self.generation;
+        } else if let Some([x, y, right, bottom]) = dirty {
+            for row in y..bottom {
+                let range = (row * ATLAS_SIZE + x) as usize..(row * ATLAS_SIZE + right) as usize;
+                target.pixels[range.clone()].copy_from_slice(&self.pixels[range]);
+            }
+        }
+    }
+
+    /// Byte count of the exact glyph rows required by a preview.
+    pub(super) fn snapshot_len(&self, frame: &super::Frame) -> usize {
+        // Layout packs glyphs in contiguous shelves with a guard pixel.
+        // A hand-built frame may reference arbitrary UVs, in which case
+        // retain the complete atlas instead. One extra row covers rounding.
+        let mut rows = (self.next_y + 1).min(ATLAS_SIZE);
+        for g in &frame.instances {
+            if g.params[0] as u32 != super::Kind::Glyph as u32 { continue; }
+            let h = g.rect[3];
+            let (v0, v1) = (g.uv[1] * ATLAS_SIZE as f32, g.uv[3] * ATLAS_SIZE as f32);
+            if !(h >= 1. && h <= ATLAS_SIZE as f32 && v0 >= 0. && v1 - v0 == h
+                && v1 <= self.next_y as f32 && g.rect[1].abs() <= 65_536.) {
+                rows = ATLAS_SIZE;
+                break;
+            }
+        }
+        (rows * ATLAS_SIZE) as usize
+    }
+
+    /// Private, read-only copy for speculative off-screen work. The normal
+    /// renderer keeps both its dirty range and its existing glyph storage.
+    pub(super) fn try_snapshot(&self, frame: &super::Frame) -> Option<Self> {
+        let len = self.snapshot_len(frame);
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(len).ok()?;
+        pixels.extend_from_slice(self.pixels.get(..len)?);
+        Some(Self {
+            pixels, shelves: Vec::new(), next_y: self.next_y, dirty: None, generation: self.generation,
+        })
+    }
+
     /// Покрытие пикселя (для программного растеризатора).
     #[inline]
     pub fn sample(&self, x: u32, y: u32) -> u8 {
@@ -201,6 +255,11 @@ impl Fonts {
     /// assert!(fonts.measure(&orbita_ui::tokens::text::BODY_MD, "Проводник", 1.0) > 40.0);
     /// ```
     pub fn new() -> Fonts {
+        Self::try_new().expect("font atlas")
+    }
+
+    pub(super) fn try_new() -> Option<Fonts> {
+        let atlas = Atlas::try_new()?;
         let mut faces = Vec::new();
         let mut upem = [1000.0; 6];
         for (i, face) in Face::ALL.iter().enumerate() {
@@ -210,7 +269,7 @@ impl Fonts {
             upem[i] = f.units_per_em().unwrap_or(1000.0);
             faces.push(f);
         }
-        Fonts { faces, upem, cache: HashMap::new(), chars: HashMap::new(), atlas: Atlas::new() }
+        Some(Fonts { faces, upem, cache: HashMap::new(), chars: HashMap::new(), atlas })
     }
 
     fn font(&self, face: Face) -> &FontRef<'static> {
@@ -365,7 +424,9 @@ impl Fonts {
                     last_break = Some(idx);
                 }
                 let w = self.measure(style, &para[line_start..next], 1.0);
-                if w > max_w && next - line_start > 1 {
+                // Byte length is not a character count. Always admit the
+                // first scalar, even when a single glyph exceeds max_w.
+                if w > max_w && idx > line_start {
                     let cut = match last_break {
                         Some(b) if b > line_start => b,
                         _ => idx,
@@ -418,7 +479,10 @@ impl Fonts {
                 let entry = match self.cache.get(&key) {
                     Some(e) => *e,
                     None => {
-                        let e = self.rasterize(style.face, id, size, sub);
+                        // Rasterize the size encoded by the key. Otherwise a
+                        // transient scale during window opening determines
+                        // the cached coverage for all later frames.
+                        let e = self.rasterize(style.face, id, f32::from(size_q) * 0.25, sub);
                         self.cache.insert(key, e);
                         e
                     }
@@ -507,6 +571,37 @@ mod tests {
     use crate::tokens::text;
 
     #[test]
+    fn raster_snapshot_is_independent_and_catches_up() {
+        let mut atlas = Fonts::new().atlas;
+        let mut copy = None;
+        atlas.sync_raster(&mut copy);
+        let old = atlas.sample(1, 1);
+        atlas.pixels[ATLAS_SIZE as usize + 1] = !old;
+        atlas.mark_dirty(1, 1, 1, 1);
+        assert_eq!(copy.as_ref().unwrap().sample(1,1), old);
+        atlas.sync_raster(&mut copy);
+        assert_eq!(copy.unwrap().sample(1,1), !old);
+        assert!(atlas.take_dirty().is_none());
+    }
+
+    #[test]
+    fn animation_cannot_change_the_cached_glyph_at_rest() {
+        let mut cold = Fonts::new();
+        let mut warm = Fonts::new();
+        let mut style = text::BODY_MD;
+        style.size = 16.;
+        // 15.9 and 16 occupy the same quarter-pixel cache slot.
+        warm.layout(&style, "Я", 2.25, 20., 15.9 / 16., |_| {});
+        let mut before = None;
+        let mut after = None;
+        cold.layout(&style, "Я", 2.25, 20., 1., |g| before = Some(g.rect));
+        warm.layout(&style, "Я", 2.25, 20., 1., |g| after = Some(g.rect));
+        assert!(before.is_some());
+        assert_eq!(before, after);
+        assert!(cold.atlas.pixels == warm.atlas.pixels);
+    }
+
+    #[test]
     fn cyrillic_glyphs_rasterize() {
         let mut fonts = Fonts::new();
         let mut n = 0;
@@ -530,6 +625,19 @@ mod tests {
         let regular = fonts.measure(&text::BODY_MD, "Настройки", 1.0);
         let bold = fonts.measure(&text::BODY_MD.with_face(Face::Sans700), "Настройки", 1.0);
         assert!(bold > regular, "вариативная ось wght должна работать");
+    }
+
+    #[test]
+    fn wrap_makes_progress_for_wide_unicode_on_narrow_surfaces() {
+        let mut fonts = Fonts::new();
+        let s = "Я日🪐üA";
+        let lines = fonts.wrap(&text::BODY_MD, s, 0.);
+        assert_eq!(lines.len(), s.chars().count());
+        for ((a, b), ch) in lines.into_iter().zip(s.chars()) {
+            assert_eq!(&s[a..b], ch.encode_utf8(&mut [0; 4]));
+        }
+        let lines = fonts.wrap(&text::BODY_MD, "Я А\n🪐日", 0.5);
+        assert_eq!(lines, [(0, 2), (3, 5), (6, 10), (10, 13)]);
     }
 
     #[test]

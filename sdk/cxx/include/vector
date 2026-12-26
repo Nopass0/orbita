@@ -1,0 +1,193 @@
+#ifndef ORBITA_CXX_VECTOR
+#define ORBITA_CXX_VECTOR
+
+#include <initializer_list>
+#include <new>
+#include <stdlib.h>
+#include <utility>
+
+namespace std {
+
+template <class Type>
+class vector {
+public:
+    typedef Type value_type;
+    typedef Type *iterator;
+    typedef const Type *const_iterator;
+    typedef decltype(sizeof(0)) size_type;
+
+    vector() noexcept : data_(nullptr), size_(0), capacity_(0) {}
+    explicit vector(size_type count) : data_(nullptr), size_(0), capacity_(0) {
+        reserve(count);
+        for (; size_ < count; ++size_) new (data_ + size_) Type();
+    }
+    vector(size_type count, const Type &value) : data_(nullptr), size_(0), capacity_(0) {
+        reserve(count);
+        for (; size_ < count; ++size_) new (data_ + size_) Type(value);
+    }
+    vector(const vector &other) : data_(nullptr), size_(0), capacity_(0) {
+        reserve(other.size_);
+        for (; size_ < other.size_; ++size_) new (data_ + size_) Type(other.data_[size_]);
+    }
+    vector(vector &&other) noexcept
+        : data_(other.data_), size_(other.size_), capacity_(other.capacity_) {
+        other.data_ = nullptr;
+        other.size_ = 0;
+        other.capacity_ = 0;
+    }
+    vector(initializer_list<Type> values) : data_(nullptr), size_(0), capacity_(0) {
+        reserve(values.size());
+        for (const Type *item = values.begin(); item != values.end(); ++item)
+            new (data_ + size_++) Type(*item);
+    }
+    ~vector() {
+        destroy();
+        ::operator delete(data_);
+    }
+
+    vector &operator=(const vector &other) {
+        if (this == &other) return *this;
+        clear();
+        reserve(other.size_);
+        for (; size_ < other.size_; ++size_) new (data_ + size_) Type(other.data_[size_]);
+        return *this;
+    }
+    vector &operator=(vector &&other) noexcept {
+        if (this == &other) return *this;
+        destroy();
+        ::operator delete(data_);
+        data_ = other.data_;
+        size_ = other.size_;
+        capacity_ = other.capacity_;
+        other.data_ = nullptr;
+        other.size_ = 0;
+        other.capacity_ = 0;
+        return *this;
+    }
+    vector &operator=(initializer_list<Type> values) {
+        clear();
+        reserve(values.size());
+        for (const Type *item = values.begin(); item != values.end(); ++item)
+            new (data_ + size_++) Type(*item);
+        return *this;
+    }
+
+    void reserve(size_type requested) {
+        if (requested <= capacity_) return;
+        Type *replacement = requested
+            ? static_cast<Type *>(::operator new(requested * sizeof(Type)))
+            : nullptr;
+        for (size_type i = 0; i < size_; ++i)
+            new (replacement + i) Type(move(data_[i]));
+        destroy();
+        ::operator delete(data_);
+        data_ = replacement;
+        capacity_ = requested;
+    }
+    void shrink_to_fit() {
+        if (size_ == capacity_) return;
+        if (size_ == 0) {
+            ::operator delete(data_);
+            data_ = nullptr;
+            capacity_ = 0;
+            return;
+        }
+        Type *replacement = static_cast<Type *>(::operator new(size_ * sizeof(Type)));
+        for (size_type i = 0; i < size_; ++i) new (replacement + i) Type(move(data_[i]));
+        destroy();
+        ::operator delete(data_);
+        data_ = replacement;
+        capacity_ = size_;
+    }
+
+    void push_back(const Type &value) {
+        if (size_ == capacity_) reserve(capacity_ ? capacity_ * 2 : 4);
+        new (data_ + size_++) Type(value);
+    }
+    void push_back(Type &&value) {
+        if (size_ == capacity_) reserve(capacity_ ? capacity_ * 2 : 4);
+        new (data_ + size_++) Type(move(value));
+    }
+    template <class... Arguments>
+    Type &emplace_back(Arguments &&...arguments) {
+        if (size_ == capacity_) reserve(capacity_ ? capacity_ * 2 : 4);
+        new (data_ + size_) Type(forward<Arguments>(arguments)...);
+        return data_[size_++];
+    }
+    void pop_back() { data_[--size_].~Type(); }
+
+    void resize(size_type count) {
+        if (count < size_) {
+            while (size_ > count) data_[--size_].~Type();
+            return;
+        }
+        reserve(count);
+        while (size_ < count) new (data_ + size_++) Type();
+    }
+    void resize(size_type count, const Type &value) {
+        if (count < size_) {
+            while (size_ > count) data_[--size_].~Type();
+            return;
+        }
+        reserve(count);
+        while (size_ < count) new (data_ + size_++) Type(value);
+    }
+    void clear() {
+        destroy();
+        size_ = 0;
+    }
+    void assign(size_type count, const Type &value) {
+        clear();
+        reserve(count);
+        while (size_ < count) new (data_ + size_++) Type(value);
+    }
+
+    Type &operator[](size_type index) { return data_[index]; }
+    const Type &operator[](size_type index) const { return data_[index]; }
+    Type &at(size_type index) {
+        if (index >= size_) abort();
+        return data_[index];
+    }
+    const Type &at(size_type index) const {
+        if (index >= size_) abort();
+        return data_[index];
+    }
+    Type &front() { return data_[0]; }
+    const Type &front() const { return data_[0]; }
+    Type &back() { return data_[size_ - 1]; }
+    const Type &back() const { return data_[size_ - 1]; }
+    Type *data() noexcept { return data_; }
+    const Type *data() const noexcept { return data_; }
+    iterator begin() noexcept { return data_; }
+    const_iterator begin() const noexcept { return data_; }
+    iterator end() noexcept { return data_ + size_; }
+    const_iterator end() const noexcept { return data_ + size_; }
+    size_type size() const noexcept { return size_; }
+    size_type capacity() const noexcept { return capacity_; }
+    bool empty() const noexcept { return size_ == 0; }
+
+private:
+    void destroy() {
+        for (size_type i = 0; i < size_; ++i) data_[i].~Type();
+    }
+
+    Type *data_;
+    size_type size_;
+    size_type capacity_;
+};
+
+template <class Type>
+bool operator==(const vector<Type> &left, const vector<Type> &right) {
+    if (left.size() != right.size()) return false;
+    for (decltype(sizeof(0)) i = 0; i < left.size(); ++i)
+        if (!(left[i] == right[i])) return false;
+    return true;
+}
+template <class Type>
+bool operator!=(const vector<Type> &left, const vector<Type> &right) {
+    return !(left == right);
+}
+
+} // namespace std
+
+#endif

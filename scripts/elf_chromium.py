@@ -1,0 +1,103 @@
+"""Loopback-only HTTP fixture and pixel checks for Orbita's Chromium probe."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.server
+from pathlib import Path
+import threading
+
+SOURCE = Path(__file__).with_name("fixtures") / "chromium" / "test.html"
+DIGEST = "12fb0c6b383c9e0fa7962828877a9d4bfe806cd85ae5cfd32cef26e69d8ab830"
+PORT = 18166
+HOST = f"10.0.2.2:{PORT}"
+SIZE = (800, 450)
+
+
+def resources():
+    """Serve exactly the reviewed page, separating CSS and JS for three GETs."""
+    page = SOURCE.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(page).hexdigest() != DIGEST:
+        raise ValueError("Chromium test document differs from the checked fixture")
+    before, body = page.split(b"<style>", 1)
+    style, body = body.split(b"</style>", 1)
+    middle, body = body.split(b"<script>", 1)
+    script, after = body.split(b"</script>", 1)
+    html = (before + b'<link rel="stylesheet" href="/sky.css">' + middle
+            + b'<script src="/sky.js"></script>' + after)
+    return {
+        "/test.html": ("text/html", html),
+        "/sky.css": ("text/css", style),
+        "/sky.js": ("text/javascript", script),
+    }
+
+
+def handler(files, served):
+    """Reject extra paths, query parameters and requests to another authority."""
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get_all("host") != [HOST] or self.path not in files:
+                self.send_error(404)
+                return
+            mime, data = files[self.path]
+            self.send_response(200)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'none'; script-src 'self'; style-src 'self'; "
+                             "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+            self.end_headers()
+            self.wfile.write(data)
+            served.add(self.path)
+
+        def log_message(self, fmt, *args):
+            pass
+
+    return Page
+
+
+@contextlib.contextmanager
+def serve():
+    """Bind before boot. Fail closed if another service already owns the port."""
+    files = resources()
+    served = set()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", PORT), handler(files, served)) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield
+            if served != set(files):
+                raise ValueError("missing Chromium requests " + str(set(files) - served))
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def verify(log, graphics):
+    """Require a rendered CSS title and two independently scripted regions."""
+    blob = graphics["read_frame"](log, "chromium")
+    pixels, channels = graphics["pixels"](blob, expected=SIZE)
+
+    def count(color, left, top, right, bottom):
+        total = 0
+        for y in range(top, bottom):
+            for x in range(left, right):
+                i = (y * SIZE[0] + x) * channels
+                if (pixels[i:i+3] == color and
+                        (channels == 3 or pixels[i + 3] == 255)):
+                    total += 1
+        return total
+
+    # Text fill, the dynamic 42 in <output>, the scripted moon and the
+    # footer indicator set only after the canvas loop has drawn 42 stars.
+    for color, bounds, minimum, label in [
+        ("e8f4ff", (35, 122, 360, 276), 350, "title"),
+        ("6be4d2", (37, 258, 92, 328), 12, "script result"),
+        ("79edda", (570, 20, 711, 128), 80, "moon"),
+        ("6be4d2", (40, 371, 71, 425), 15, "canvas indicator"),
+    ]:
+        if count(bytes.fromhex(color), *bounds) < minimum:
+            raise ValueError(f"missing Chromium {label} pixels")
+    return blob

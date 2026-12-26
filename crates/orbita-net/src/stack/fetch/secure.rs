@@ -1,0 +1,524 @@
+//! TLS 1.3 over the stack's nonblocking sockets. Rustls owns all record,
+//! certificate and handshake processing. This adapter only moves bytes.
+use super::Decoder;
+use alloc::{sync::Arc, vec::Vec};
+use core::time::Duration;
+use rustls::{
+    CertificateError, ClientConfig, Error, RootCertStore,
+    client::UnbufferedClientConnection,
+    pki_types::{ServerName, UnixTime},
+    time_provider::TimeProvider,
+    unbuffered::ConnectionState,
+};
+
+const CONFIG: &str = "Не удалось настроить TLS";
+const BAD_RECORD: &str = "Некорректное сообщение TLS";
+const TOO_LARGE: &str = "Превышен размер буфера TLS";
+const NO_CLOCK: &str = "Для HTTPS нужны часы с датой UTC";
+const NO_RANDOM: &str = "Для HTTPS нужен источник случайных данных";
+const BUFFER: usize = 128 * 1024;
+const FLIGHT: usize = 18 * 1024;
+
+#[derive(Debug)]
+struct Clock(fn() -> Option<u64>);
+impl TimeProvider for Clock {
+    fn current_time(&self) -> Option<UnixTime> {
+        (self.0)().map(|s| UnixTime::since_unix_epoch(Duration::from_secs(s)))
+    }
+}
+
+fn message(error: Error) -> &'static str {
+    match error {
+        Error::InvalidCertificate(reason) => match reason {
+            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+                "Имя сервера не соответствует сертификату"
+            }
+            CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
+                "Истёк срок действия сертификата"
+            }
+            CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
+                "Срок действия сертификата ещё не наступил"
+            }
+            CertificateError::UnknownIssuer => "Неизвестный издатель сертификата",
+            _ => "Не удалось проверить сертификат сервера",
+        },
+        Error::FailedToGetCurrentTime => NO_CLOCK,
+        Error::FailedToGetRandomBytes => NO_RANDOM,
+        Error::PeerIncompatible(_) => "Сервер не поддерживает доступные параметры TLS 1.3",
+        Error::AlertReceived(_) => "Сервер отклонил соединение TLS",
+        _ => BAD_RECORD,
+    }
+}
+
+pub(super) enum Step {
+    Send,
+    Receive,
+    Yield,
+    Complete,
+}
+
+pub(super) struct Client {
+    engine: UnbufferedClientConnection,
+    incoming: Vec<u8>,
+    outgoing: Vec<u8>,
+    sent: usize,
+    ready: bool,
+    requested: bool,
+}
+
+impl core::fmt::Debug for Client {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TLS")
+            .field("received", &self.incoming.len())
+            .field("pending", &self.pending().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    pub(super) fn start(
+        host: &str,
+        clock: Option<fn() -> Option<u64>>,
+    ) -> Result<Self, &'static str> {
+        #[cfg(not(all(target_os = "uefi", feature = "https-probe")))]
+        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Only the isolated fixture (built in a private temporary target)
+        // knows the one-use CA. It cannot contact any other HTTPS origin.
+        #[cfg(all(target_os = "uefi", feature = "https-probe"))]
+        let roots = {
+            // The reference QEMU Ethernet peer and the explicit direct-VM
+            // loopback fixture are the only permitted test identities.
+            if !matches!(host, "10.0.2.101" | "host.orbita.test") {
+                return Err("Изолированный тест HTTPS");
+            }
+            let mut store = RootCertStore::empty();
+            let der = include_bytes!(env!("ORBITA_HTTPS_PROBE_DER"));
+            store
+                .add(rustls::pki_types::CertificateDer::from(der.as_slice()))
+                .map_err(|_| CONFIG)?;
+            store
+        };
+        Self::connect(host, clock, roots)
+    }
+
+    fn connect(
+        host: &str,
+        clock: Option<fn() -> Option<u64>>,
+        roots: RootCertStore,
+    ) -> Result<Self, &'static str> {
+        let now = Clock(clock.ok_or(NO_CLOCK)?);
+        now.current_time().ok_or(NO_CLOCK)?;
+        getrandom::getrandom(&mut [0u8; 1]).map_err(|_| NO_RANDOM)?;
+        let provider = rustls_rustcrypto::provider();
+        let mut cfg = ClientConfig::builder_with_details(Arc::new(provider), Arc::new(now))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|_| CONFIG)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        cfg.alpn_protocols.push(b"http/1.1".to_vec());
+        let name = ServerName::try_from(host)
+            .map_err(|_| "Недопустимое имя сервера HTTPS")?
+            .to_owned();
+        let engine = UnbufferedClientConnection::new(Arc::new(cfg), name).map_err(message)?;
+        Ok(Self {
+            engine,
+            incoming: Vec::new(),
+            outgoing: Vec::new(),
+            sent: 0,
+            ready: false,
+            requested: false,
+        })
+    }
+
+    pub(super) fn receive(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() > BUFFER.saturating_sub(self.incoming.len()) {
+            return Err(TOO_LARGE);
+        }
+        self.incoming.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    pub(super) fn pending(&self) -> &[u8] {
+        &self.outgoing[self.sent..]
+    }
+
+    pub(super) fn sent(&mut self, n: usize) {
+        self.sent += n;
+        if self.sent == self.outgoing.len() {
+            self.ready = false;
+            self.outgoing.clear();
+            self.sent = 0;
+        }
+    }
+
+    /// Only at a complete HTTP boundary and with neither ciphertext nor
+    /// an outbound flight pending. The same verified Rustls session stays
+    /// attached to its original TCP socket until the next request.
+    pub(super) fn restart(&mut self) -> bool {
+        if !self.requested || self.ready || !self.incoming.is_empty() || !self.outgoing.is_empty() {
+            return false;
+        }
+        self.requested = false;
+        true
+    }
+
+    pub(super) fn input_empty(&self) -> bool {
+        self.incoming.is_empty()
+    }
+
+    /// At most eight transitions per invocation. A partially transmitted
+    /// flight blocks further processing until the socket has accepted it.
+    pub(super) fn advance(
+        &mut self,
+        request: &[u8],
+        decoder: &mut Decoder,
+    ) -> Result<Step, &'static str> {
+        if self.ready {
+            return Ok(Step::Send);
+        }
+        for _ in 0..8 {
+            let status = self.engine.process_tls_records(&mut self.incoming);
+            let mut discard = status.discard;
+            let mut step = None;
+            match status.state.map_err(message)? {
+                ConnectionState::EncodeTlsData(mut record) => {
+                    let at = self.outgoing.len();
+                    if at > BUFFER - FLIGHT {
+                        return Err(TOO_LARGE);
+                    }
+                    self.outgoing.resize(at + FLIGHT, 0);
+                    let n = record
+                        .encode(&mut self.outgoing[at..])
+                        .map_err(|_| TOO_LARGE)?;
+                    self.outgoing.truncate(at + n);
+                }
+                ConnectionState::TransmitTlsData(tx) => {
+                    // Transmit before acknowledging, including ClientFinished.
+                    if self.outgoing.is_empty() {
+                        tx.done();
+                    } else {
+                        self.ready = true;
+                        step = Some(Step::Send);
+                    }
+                }
+                ConnectionState::BlockedHandshake => step = Some(Step::Receive),
+                ConnectionState::WriteTraffic(mut tx) => {
+                    if self.requested {
+                        step = Some(Step::Receive);
+                    } else {
+                        self.outgoing.resize(FLIGHT, 0);
+                        let n = tx
+                            .encrypt(request, &mut self.outgoing)
+                            .map_err(|_| TOO_LARGE)?;
+                        self.outgoing.truncate(n);
+                        self.requested = true;
+                        self.ready = true;
+                        step = Some(Step::Send);
+                    }
+                }
+                ConnectionState::ReadTraffic(mut rx) => {
+                    if !self.requested {
+                        return Err(BAD_RECORD);
+                    }
+                    while let Some(result) = rx.next_record() {
+                        let record = result.map_err(message)?;
+                        discard += record.discard;
+                        if decoder.feed(record.payload, false)? {
+                            // Consume all bytes of the authenticated record
+                            // before considering this connection reusable.
+                            step = Some(Step::Complete);
+                        }
+                    }
+                }
+                ConnectionState::PeerClosed | ConnectionState::Closed => {
+                    // Only authenticated close_notify can delimit a response
+                    // that lacks Content-Length or chunked framing.
+                    if self.requested && decoder.feed(&[], true)? {
+                        return Ok(Step::Complete);
+                    }
+                    return Err("Сервер завершил сеанс TLS до получения ответа");
+                }
+                _ => return Err(BAD_RECORD),
+            }
+            if discard > self.incoming.len() {
+                return Err(BAD_RECORD);
+            }
+            if discard > 0 {
+                self.incoming.drain(..discard);
+            }
+            if let Some(action) = step {
+                return Ok(action);
+            }
+        }
+        Ok(Step::Yield)
+    }
+}
+
+#[cfg(all(test, not(target_os = "uefi")))]
+mod tests {
+    extern crate std;
+    use super::*;
+    use rustls::{ServerConfig, ServerConnection, pki_types::PrivatePkcs8KeyDer};
+    use std::io::{Read, Write};
+
+    const REQUEST: &[u8] = b"GET /notes HTTP/1.1\r\nHost: notes.example\r\n\r\n";
+    fn clock() -> Option<u64> {
+        Some(1_800_000_000)
+    }
+
+    fn server() -> (ServerConnection, RootCertStore) {
+        server_for("notes.example")
+    }
+
+    fn server_for(host: &str) -> (ServerConnection, RootCertStore) {
+        let pair = rcgen::generate_simple_self_signed(alloc::vec![host.into()]).unwrap();
+        let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
+        let mut roots = RootCertStore::empty();
+        roots.add(pair.cert.der().clone()).unwrap();
+        // ring is independent of the no_std client and used only for
+        // this in-process test peer with an ephemeral ECDSA certificate.
+        #[expect(
+            deprecated,
+            reason = "TLS 1.3 interoperability with a pre-quantum test server"
+        )]
+        let server = rustls::crypto::ring::default_provider();
+        let config = ServerConfig::builder_with_provider(Arc::new(server))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(alloc::vec![pair.cert.der().clone()], key.into())
+            .unwrap();
+        (ServerConnection::new(Arc::new(config)).unwrap(), roots)
+    }
+
+    fn exchange(client:Client,peer:ServerConnection,reply:&[u8])->Result<Vec<u8>,&'static str>{
+        exchange_request(client,peer,reply,REQUEST)
+    }
+
+    fn exchange_request(
+        client: Client,
+        peer: ServerConnection,
+        reply: &[u8],
+        request: &[u8],
+    ) -> Result<Vec<u8>, &'static str> {
+        exchange_scoped(client, peer, reply, request, "notes.example", None)
+    }
+
+    fn exchange_scoped(
+        mut client: Client,
+        mut peer: ServerConnection,
+        reply: &[u8],
+        request: &[u8],
+        server_name: &str,
+        origin: Option<orbita_web::CorsOrigin>,
+    ) -> Result<Vec<u8>, &'static str> {
+        let mut decoder = Decoder::with_origin(origin);
+        let mut wire = Vec::new();
+        let mut got = Vec::new();
+        let mut replied = false;
+        for _ in 0..16_384 {
+            match client.advance(request, &mut decoder)? {
+                Step::Send => {
+                    let bytes = client.pending();
+                    assert!(!bytes.windows(request.len()).any(|data| data == request));
+                    let n = bytes.len().min(17);
+                    assert!(n > 0);
+                    let written = peer.read_tls(&mut &bytes[..n]).unwrap();
+                    client.sent(written);
+                    let ready = peer.process_new_packets().unwrap();
+                    if ready.plaintext_bytes_to_read() > 0 {
+                        let mut data = [0u8; 128];
+                        let mut left=ready.plaintext_bytes_to_read();
+                        while left>0{
+                            let n=peer.reader().read(&mut data).unwrap();
+                            assert!(n>0);
+                            got.extend_from_slice(&data[..n]);
+                            left-=n;
+                        }
+                    }
+                    if got == request && !replied {
+                        assert_eq!(peer.server_name(), Some(server_name));
+                        peer.writer().write_all(reply).unwrap();
+                        peer.send_close_notify();
+                        replied = true;
+                    }
+                }
+                Step::Receive => {
+                    while peer.wants_write() {
+                        peer.write_tls(&mut wire).unwrap();
+                    }
+                    assert!(!wire.is_empty(), "stalled TLS stream");
+                    client.receive(&wire[..1])?;
+                    wire.remove(0);
+                }
+                Step::Complete => {
+                    assert!(replied);
+                    assert_eq!(got, request);
+                    return Ok(decoder.body);
+                }
+                Step::Yield => {}
+            }
+        }
+        panic!("handshake did not complete")
+    }
+
+    #[test]
+    fn three_ordinary_gets_share_a_single_authenticated_tls_session() {
+        let (mut peer, roots) = server();
+        let mut client = Client::connect("notes.example", Some(clock), roots).unwrap();
+        for number in 0..3 {
+            let path = alloc::format!("/notes/{number}");
+            let request = alloc::format!(
+                "GET {path} HTTP/1.1\r\nHost: notes.example\r\nConnection: keep-alive\r\n\r\n"
+            );
+            let body = alloc::format!("notes {number}");
+            let response = alloc::format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let mut decoder = Decoder::default();
+            let mut plaintext = Vec::new();
+            let mut complete = false;
+            let mut responded = false;
+            for _ in 0..1024 {
+                match client.advance(request.as_bytes(), &mut decoder).unwrap() {
+                    Step::Send => {
+                        let src = client.pending();
+                        assert!(!src.windows(request.len()).any(|w| w == request.as_bytes()));
+                        let n = peer.read_tls(&mut &src[..src.len().min(43)]).unwrap();
+                        assert!(n > 0);
+                        client.sent(n);
+                        let pending = peer
+                            .process_new_packets()
+                            .unwrap()
+                            .plaintext_bytes_to_read();
+                        if pending > 0 {
+                            let at = plaintext.len();
+                            plaintext.resize(at + pending, 0);
+                            peer.reader().read_exact(&mut plaintext[at..]).unwrap();
+                        }
+                        if !responded && plaintext == request.as_bytes() {
+                            assert_eq!(peer.server_name(), Some("notes.example"));
+                            peer.writer().write_all(response.as_bytes()).unwrap();
+                            responded = true;
+                        }
+                    }
+                    Step::Receive => {
+                        let mut wire = Vec::new();
+                        while peer.wants_write() {
+                            peer.write_tls(&mut wire).unwrap();
+                        }
+                        assert!(!wire.is_empty());
+                        client.receive(&wire).unwrap();
+                    }
+                    Step::Yield => {}
+                    Step::Complete => {
+                        assert_eq!(decoder.body, body.as_bytes());
+                        assert!(decoder.reusable);
+                        assert!(client.input_empty());
+                        assert!(client.restart());
+                        complete = true;
+                        break;
+                    }
+                }
+            }
+            assert!(complete);
+        }
+    }
+
+    #[test]
+    fn cors_authenticated_tls_delivery_requires_explicit_access_on_every_response() {
+        use orbita_web::{Address, CorsOrigin};
+        let owner = Address::parse("https://read.example.org/view?name=local").unwrap();
+        let resource = Address::parse("https://static.example.net/site.css").unwrap();
+        let origin = CorsOrigin::between(&owner, &resource).unwrap();
+        let wire = super::super::request::Wire::anonymous(&resource, &origin);
+        for (header, allowed) in [
+            ("Access-Control-Allow-Origin: https://read.example.org\r\n", true),
+            ("Access-Control-Allow-Origin: *\r\n", true),
+            ("Access-Control-Allow-Origin: https://else.example.org\r\n", false),
+            ("", false),
+        ] {
+            let (peer, roots) = server_for(resource.host());
+            let client = Client::connect(resource.host(), Some(clock), roots).unwrap();
+            let response = alloc::format!(
+                "HTTP/1.1 200 OK\r\n{header}Content-Type: text/css\r\nContent-Length: 3\r\n\r\ncss"
+            );
+            let result = exchange_scoped(
+                client, peer, response.as_bytes(), &wire, resource.host(), Some(origin.clone()),
+            );
+            if allowed {
+                assert_eq!(result.unwrap(), b"css");
+            } else {
+                assert_eq!(result.unwrap_err(), super::super::scope::DENIED);
+            }
+        }
+    }
+
+    #[test]
+    fn post_maximal_utf8_body_and_long_target_fit_verified_tls_flight(){
+        let (peer,roots)=server();
+        let client=Client::connect("notes.example",Some(clock),roots).unwrap();
+        let url=orbita_web::Address::parse(&alloc::format!("https://notes.example/{}","p".repeat(2000))).unwrap();
+        let body=orbita_web::Post::new("text/plain","Я".repeat(orbita_web::POST_LIMIT/2)).unwrap();
+        let wire=super::super::request::Wire::new(&url,Some(body));
+        let result=exchange_request(client,peer,b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",&wire).unwrap();
+        assert_eq!(result,b"ok");
+    }
+
+    #[test]
+    fn verified_one_byte_fragments_support_chunking_and_authenticated_end() {
+        for reply in [
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"[..],
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi",
+            b"HTTP/1.1 200 OK\r\n\r\nhi",
+        ] {
+            let (peer, roots) = server();
+            let client = Client::connect("notes.example", Some(clock), roots).unwrap();
+            assert_eq!(exchange(client, peer, reply).unwrap(), b"hi");
+        }
+    }
+
+    #[test]
+    fn reject_untrusted_wrong_name_expired_and_invalid_clock_before_get() {
+        let (peer, roots) = server();
+        let client = Client::connect("wrong.example", Some(clock), roots).unwrap();
+        assert!(
+            exchange(client, peer, b"")
+                .unwrap_err()
+                .contains("Имя сервера")
+        );
+        let (peer, _) = server();
+        let client = Client::start("notes.example", Some(clock)).unwrap();
+        assert!(
+            exchange(client, peer, b"")
+                .unwrap_err()
+                .contains("издатель")
+        );
+        let (peer, roots) = server();
+        let client =
+            Client::connect("notes.example", Some(|| Some(100_000_000_000)), roots).unwrap();
+        assert!(exchange(client, peer, b"").unwrap_err().contains("Истёк"));
+        assert_eq!(
+            Client::start("notes.example", Some(|| None)).unwrap_err(),
+            NO_CLOCK
+        );
+    }
+
+    #[test]
+    fn no_plain_http_fallback_and_queue_budget() {
+        let mut client = Client::start("notes.example", Some(clock)).unwrap();
+        let mut decoder = Decoder::default();
+        assert!(matches!(
+            client.advance(REQUEST, &mut decoder).unwrap(),
+            Step::Send
+        ));
+        client.sent(client.pending().len());
+        client
+            .receive(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+            .unwrap();
+        assert!(client.advance(REQUEST, &mut decoder).is_err());
+        assert!(decoder.body.is_empty());
+        assert_eq!(client.receive(&alloc::vec![0;BUFFER+1]), Err(TOO_LARGE));
+    }
+}

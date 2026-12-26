@@ -1,0 +1,26 @@
+#ifndef ORBITA_CXX_EXCEPTION
+#define ORBITA_CXX_EXCEPTION
+
+#include <stdlib.h>
+
+namespace std {
+
+class exception {
+public:
+    virtual ~exception() {}
+    virtual const char *what() const noexcept { return "std::exception"; }
+};
+
+class bad_exception : public exception {
+public:
+    ~bad_exception() override {}
+    const char *what() const noexcept override { return "std::bad_exception"; }
+};
+
+[[noreturn]] inline void terminate() noexcept { abort(); }
+
+inline int uncaught_exceptions() noexcept { return 0; }
+
+} // namespace std
+
+#endif
