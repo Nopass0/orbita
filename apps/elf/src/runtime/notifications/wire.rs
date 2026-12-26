@@ -166,6 +166,16 @@ impl Writer {
         }
         self.patch(start, (self.0.len() - start - 4) as u32);
     }
+    /// The first dictionary entry starts on an 8-byte boundary. The
+    /// element padding is not included in the array byte count.
+    pub(super) fn dictionary(&mut self, write: impl FnOnce(&mut Self)) {
+        let offset = self.0.len().next_multiple_of(4);
+        self.u32(0);
+        self.align(8);
+        let start = self.0.len();
+        write(self);
+        self.patch(offset, (self.0.len() - start) as u32);
+    }
     pub(super) fn signature(&mut self, sig: &str) {
         self.0.push(sig.len() as u8);
         self.0.extend_from_slice(sig.as_bytes());

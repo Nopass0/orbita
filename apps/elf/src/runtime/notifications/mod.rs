@@ -9,6 +9,7 @@ use crate::store::Store;
 use session::Session;
 
 mod notice;
+mod portal;
 mod session;
 mod wire;
 
@@ -24,6 +25,7 @@ enum Error {
     Unknown,
     Invalid,
     Denied,
+    NotFound,
 }
 
 impl Error {
@@ -34,6 +36,7 @@ impl Error {
             Self::Unknown => "org.freedesktop.DBus.Error.UnknownMethod",
             Self::Invalid => "org.freedesktop.DBus.Error.InvalidArgs",
             Self::Denied => "org.freedesktop.DBus.Error.AccessDenied",
+            Self::NotFound => "org.freedesktop.portal.Error.NotFound",
         }
     }
 }

@@ -276,3 +276,121 @@ fn stream_carries_hello_and_notifications_without_shared_descriptors() {
 #[cfg(target_os = "linux")]
 #[path = "interop.rs"]
 mod interop;
+
+fn portal_call(
+    client: &mut Session,
+    interface: &str,
+    member: &str,
+    sig: &str,
+    args: Writer,
+) -> Vec<u8> {
+    let mut out = Writer::header(1, 13);
+    out.0[2] = 0;
+    out.field(1, portal::PATH);
+    out.field(2, interface);
+    out.field(6, portal::NAME);
+    out.field(3, member);
+    let mut center = TestCenter::default();
+    handle(client, &mut center, &out.finish(sig, args));
+    assert!(center.posted.is_empty() && center.closed.is_empty());
+    std::mem::take(&mut client.output)
+}
+
+#[test]
+fn portal_settings_are_read_only_and_use_the_documented_variant_depth() {
+    const SETTINGS: &str = "org.freedesktop.portal.Settings";
+    let mut client = connected(&mut TestCenter::default());
+    let read = |client: &mut Session, member, group, key, extra| {
+        let mut names = Writer::default();
+        names.string(group);
+        names.string(key);
+        if extra {
+            names.string("trailing");
+        }
+        portal_call(client, SETTINGS, member, "ss", names)
+    };
+    let group = "org.gnome.desktop.wm.preferences";
+    for method in ["ReadOne", "Read"] {
+        let bytes = read(&mut client, method, group, "button-layout", false);
+        let msg = Message::parse(&bytes).unwrap();
+        assert_eq!((msg.kind, msg.reply, msg.signature), (2, 13, "v"));
+        let mut r = Reader::new(msg.body);
+        if method == "Read" {
+            assert_eq!(r.signature(), Ok("v"));
+        }
+        assert_eq!(r.signature(), Ok("s"));
+        assert_eq!(r.string(), Ok(":"));
+        assert!(r.done());
+    }
+    for (method, group, key, extra) in [
+        ("ReadOne", group, "button-layout", true),
+        ("ReadOne", "untrusted", "button-layout", false),
+        ("ReadOne", group, "theme", false),
+        ("Set", group, "button-layout", false),
+    ] {
+        let bytes = read(&mut client, method, group, key, extra);
+        assert_eq!(Message::parse(&bytes).unwrap().kind, 3);
+    }
+    let bytes = portal_call(
+        &mut client,
+        "org.freedesktop.portal.FileChooser",
+        "OpenFile",
+        "",
+        Writer::default(),
+    );
+    assert_eq!(Message::parse(&bytes).unwrap().kind, 3);
+}
+
+#[test]
+fn settings_read_all_handles_padding_empty_list_and_trailing_glob() {
+    let mut client = connected(&mut TestCenter::default());
+    for (patterns, include) in [
+        (&[][..], true),
+        (&[""][..], true),
+        (&["*"][..], true),
+        (&["a", "org.gnome.*"][..], true),
+        (&["org.gnome.desktop.wm.preferences"][..], true),
+        (&["org.gnom*e"][..], false),
+        (&["org.other.*"][..], false),
+    ] {
+        let mut args = Writer::default();
+        args.strings(patterns);
+        let bytes = portal_call(
+            &mut client,
+            "org.freedesktop.portal.Settings",
+            "ReadAll",
+            "as",
+            args,
+        );
+        let msg = Message::parse(&bytes).unwrap();
+        assert_eq!((msg.kind, msg.reply, msg.signature), (2, 13, "a{sa{sv}}"));
+        let mut r = Reader::new(msg.body);
+        let mut groups = r.array(8).unwrap();
+        assert!(r.done());
+        if include {
+            assert_eq!(groups.string(), Ok("org.gnome.desktop.wm.preferences"));
+            let mut props = groups.array(8).unwrap();
+            assert_eq!(props.string(), Ok("button-layout"));
+            assert_eq!(props.signature(), Ok("s"));
+            assert_eq!(props.string(), Ok(":"));
+            assert!(props.done());
+        }
+        assert!(groups.done());
+    }
+    let mut args = Writer::default();
+    args.string("org.freedesktop.portal.Settings");
+    let bytes = portal_call(
+        &mut client,
+        "org.freedesktop.DBus.Properties",
+        "GetAll",
+        "s",
+        args,
+    );
+    let msg = Message::parse(&bytes).unwrap();
+    assert_eq!(msg.signature, "a{sv}");
+    let mut props = Reader::new(msg.body).array(8).unwrap();
+    assert_eq!(props.string(), Ok("version"));
+    assert_eq!(props.signature(), Ok("u"));
+    assert_eq!(props.u32(), Ok(2));
+    assert!(props.done());
+}

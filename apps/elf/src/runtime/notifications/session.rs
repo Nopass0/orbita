@@ -3,6 +3,7 @@
 use super::{
     Error, Result,
     notice::{self, Center, Notices},
+    portal,
     wire::{self, Message, Reader, Writer},
 };
 
@@ -141,6 +142,8 @@ impl Session {
                 notice::ID,
                 self.notify(&msg, center, &mut body, &mut closed),
             )
+        } else if matches!(msg.dest, portal::NAME | portal::ID) && msg.path == portal::PATH {
+            (portal::ID, portal::request(&msg, &mut body))
         } else {
             (BUS, Err(Error::Missing))
         };
@@ -199,7 +202,14 @@ impl Session {
                 Ok("s")
             }
             ("ListNames", "") if m.body.is_empty() => {
-                out.strings(&[BUS, notice::NAME, notice::ID, &self.name]);
+                out.strings(&[
+                    BUS,
+                    notice::NAME,
+                    notice::ID,
+                    portal::NAME,
+                    portal::ID,
+                    &self.name,
+                ]);
                 Ok("as")
             }
             ("ListActivatableNames", "") if m.body.is_empty() => {
@@ -211,6 +221,7 @@ impl Session {
                 let owner = match name {
                     BUS => Some(BUS),
                     notice::ID | notice::NAME => Some(notice::ID),
+                    portal::ID | portal::NAME => Some(portal::ID),
                     other if other == self.name => Some(other),
                     _ => None,
                 };
@@ -235,7 +246,7 @@ impl Session {
                 if r.u32() != Ok(0) || !r.done() {
                     return Err(Error::Invalid);
                 }
-                if name != notice::NAME {
+                if !matches!(name, notice::NAME | portal::NAME) {
                     return Err(Error::Missing);
                 }
                 out.u32(2); // Already running

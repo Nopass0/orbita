@@ -22,6 +22,56 @@ impl Drop for Socket {
 #[test]
 #[ignore = "requires Linux UID 1000 and /usr/bin/gdbus"]
 fn glib_gdbus_notify_uses_the_actual_dbus_wire() {
+    let (reply, center) = invoke(
+        notice::NAME,
+        notice::PATH,
+        "org.freedesktop.Notifications.Notify",
+        &[
+            "Guest name",
+            "0",
+            "untrusted-icon",
+            "Объявление",
+            "Текст в гостевой ОС",
+            "[]",
+            "{'urgency': <byte 1>, 'desktop-entry': <'foreign'>, 'resident': <false>}",
+            "-1",
+        ],
+    );
+    assert_eq!(reply, "(uint32 71,)");
+    assert_eq!(
+        center.posted,
+        [(0, "Объявление".into(), "Текст в гостевой ОС".into())]
+    );
+}
+
+#[test]
+#[ignore = "requires Linux UID 1000 and /usr/bin/gdbus"]
+fn glib_gdbus_can_read_the_private_settings_portal() {
+    for (member, names, expected) in [
+        (
+            "ReadOne",
+            &["org.gnome.desktop.wm.preferences", "button-layout"][..],
+            "(<':'>,)",
+        ),
+        (
+            "Read",
+            &["org.gnome.desktop.wm.preferences", "button-layout"][..],
+            "(<<':'>>,)",
+        ),
+        (
+            "ReadAll",
+            &["['org.gnome.*']"][..],
+            "({'org.gnome.desktop.wm.preferences': {'button-layout': <':'>}},)",
+        ),
+    ] {
+        let method = format!("org.freedesktop.portal.Settings.{member}");
+        let (reply, center) = invoke(portal::NAME, portal::PATH, &method, names);
+        assert_eq!(reply, expected);
+        assert!(center.posted.is_empty());
+    }
+}
+
+fn invoke(name: &str, path_name: &str, method: &str, args: &[&str]) -> (String, TestCenter) {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).unwrap();
     let root = std::path::PathBuf::from(format!(
@@ -44,23 +94,16 @@ fn glib_gdbus_notify_uses_the_actual_dbus_wire() {
             "--address",
             &format!("unix:path={}", path.display()),
             "--dest",
-            notice::NAME,
+            name,
             "--object-path",
-            notice::PATH,
+            path_name,
             "--method",
-            "org.freedesktop.Notifications.Notify",
+            method,
             "--timeout",
             "4",
             "--",
-            "Guest name",
-            "0",
-            "untrusted-icon",
-            "Объявление",
-            "Текст в гостевой ОС",
-            "[]",
-            "{'urgency': <byte 1>, 'desktop-entry': <'foreign'>, 'resident': <false>}",
-            "-1",
         ])
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -107,12 +150,8 @@ fn glib_gdbus_notify_uses_the_actual_dbus_wire() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap().trim(),
-        "(uint32 71,)"
-    );
-    assert_eq!(
-        center.posted,
-        [(0, "Объявление".into(), "Текст в гостевой ОС".into())]
-    );
+    (
+        String::from_utf8(output.stdout).unwrap().trim().to_owned(),
+        center,
+    )
 }
