@@ -671,7 +671,7 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 [инспектор документа](browser.md#инспектор-страницы). Действие
 `extensions` доступно также в `browser-library`.
 В конце разметки `browser-inspect` задаёт видимость и порядок разделов
-`elements`, `styles`, `console`, `network`, `sources` и `performance`. Раздел
+`elements`, `styles`, `console`, `network`, `sources`, `storage` и `performance`. Раздел
 `elements` обязателен. Для старого шаблона используется штатный порядок.
 `--inspect-position` принимает `auto`, `right` и `bottom`. Если справа мало
 места, панель ставится снизу. `--inspect-width` задаёт от 300 до 640 px,

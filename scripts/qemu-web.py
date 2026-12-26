@@ -545,7 +545,53 @@ def check_sources(key, server, command, capture, serial, base):
     print("BROWSER_SOURCES_PASS break, step, resume and fetch in one live realm", flush=True)
 
 
-def check_journal(key, server, command, capture, persisted, serial, base):
+def check_storage(tap, press, capture, serial):
+    """Inspect each guest-side table. Check changes in pixels without logging keys or values."""
+    press("ctrl", "shift", "m")
+    gui["wait_for_gui_cycles"](serial, 1)
+    local = capture("storage-local")
+    width, height, pixels = local
+    phone = width == 480
+    # Anchor on the uninterrupted first row of the native inspector. Its
+    # top-left corner varies with docking, keyboard and device orientation.
+    for y in range(height // 6, height):
+        row = pixels[y*width*3:(y+1)*width*3]
+        start = max(row.find(bytes.fromhex(color) * 320) for color in ("1b1d22", "fcfdff"))
+        if start >= 0 and start % 3 == 0:
+            break
+    else:
+        raise RuntimeError("storage inspector has no visible frame")
+    x = start // 3
+    w = width if phone else 392
+    top = y + (51 if phone else 41)
+    step = 44 if phone else 34
+    first = top + step + 29
+
+    def click(px, py, stage):
+        tap(px, py)
+        gui["wait_for_gui_cycles"](serial, 1)
+        return capture(stage)
+
+    def delta(a, b):
+        return sum(abs(a[2][i] - b[2][i]) > 28
+                   for row in range(first+2, min(height, first+step*3))
+                   for col in range(x+17, min(width, x+w-55))
+                   for i in [(row * width + col) * 3 + 1])
+
+    opened = click(x + 79, first + step // 2, "storage-value")
+    press("esc")
+    restored = capture("storage-hidden")
+    session = click(x + 3*w//4, top + step // 2, "storage-session")
+    selected = click(x + 79, first + step // 2, "storage-session-value")
+    opened_px = delta(local, opened)
+    if (opened_px < 130 or delta(local, restored) * 3 > opened_px or
+            delta(restored, session) < 130 or delta(session, selected) < 130):
+        raise RuntimeError("storage reveal, hide or area switch did not change the native list")
+    press("f12")
+    print("BROWSER_STORAGE_PASS reveal, hide and session switch", flush=True)
+
+
+def check_journal(tap, key, server, command, capture, persisted, serial, base):
     """Save two filtered diagnostic files and read exact guest bytes."""
     def press(*keys):
         key(*keys)
@@ -557,6 +603,16 @@ def check_journal(key, server, command, capture, persisted, serial, base):
     press("ctrl", "shift", "e")
     network = capture("network")
     require_area(network, (27, 90, 120), 4200)
+    if server.storage:
+        press("ctrl", "shift", "j")
+        capture("console")
+        press("f12")
+        check_storage(tap, press, capture, serial)
+        if server.seen != ["/journal", "/report?station=7", "/tide?ticket=private", "/ready"]:
+            raise RuntimeError("unexpected traffic while inspecting storage")
+        if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+            raise RuntimeError("guest restarted")
+        return
     press("ctrl", "f")
     command("404")
     gui["wait_for_gui_cycles"](serial, 2)
@@ -572,6 +628,8 @@ def check_journal(key, server, command, capture, persisted, serial, base):
     press("esc")
     press("esc")
     press("ctrl", "shift", "j")
+    gui["wait_for_gui_cycles"](serial, 4)
+    capture("console")
     press("ctrl", "f")
     command("warn")
     gui["wait_for_gui_cycles"](serial, 2)
@@ -826,7 +884,7 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
         check_sources(key, server, command, capture, serial, base)
         return
     if getattr(server, "journal", False):
-        check_journal(key, server, command, capture, persisted, serial, base)
+        check_journal(tap, key, server, command, capture, persisted, serial, base)
         return
     if server.inspect:
         check_inspector(tap, key, server, command, capture, serial, base)
@@ -1029,6 +1087,7 @@ def main():
     scenario.add_argument("--theatre", action="store_true", help="test native video fullscreen and MessageChannel")
     scenario.add_argument("--stack", action="store_true", help="inspect JS call stack and local values while paused")
     scenario.add_argument("--sources", action="store_true", help="step a real QuickJS program in DevTools")
+    scenario.add_argument("--storage", action="store_true", help="exercise local and session storage with DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
     scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
@@ -1070,10 +1129,25 @@ def main():
                 "/gauge.js": ("text/javascript", (TEST_SITE / ("stack.js" if args.stack else "gauge.js")).read_bytes()),
                 "/reading/6": ("text/plain", b"received"),
             }
-        server.journal = args.journal
+        server.storage = args.storage
+        server.journal = args.journal or args.storage
         if server.journal:
+            article = (TEST_SITE / "journal.html").read_bytes()
+            if server.storage:
+                # Only the test origin creates data. Reaching /ready confirms
+                # both DOM storage APIs worked before opening the inspector.
+                article = article.replace(b'<script>', b"""<script>
+                    localStorage.setItem("station", "North harbour");
+                    localStorage.setItem("wind.units", "knots");
+                    localStorage.setItem("weather.refresh", "5 min");
+                    sessionStorage.setItem("report.section", "Wind speed");
+                    if (localStorage.length !== 3 || sessionStorage.length !== 1 ||
+                        localStorage.getItem("wind.units") !== "knots" ||
+                        sessionStorage.getItem("report.section") !== "Wind speed")
+                        throw Error("Unexpected storage state");
+                """, 1)
             server.sources = {
-                "/journal": ("text/html", (TEST_SITE / "journal.html").read_bytes()),
+                "/journal": ("text/html", article),
                 "/report?station=7": ("application/json", b'{"wind":13}'),
                 "/ready": ("text/plain", b"ok"),
             }

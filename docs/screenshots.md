@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec26-storage-inspector"></a>
+
+### Хранилища страницы в мобильных DevTools
+
+Виртуальный телефон, 480 × 1040, масштаб 100 %, программный рендер.
+В [проверке](../scripts/qemu-web.py) страница создала тестовые записи.
+После тапа инспектор показывает значение выбранного ключа. Переключение
+на соседнее хранилище не перезагружает страницу.
+
+| localStorage | sessionStorage |
+|---|---|
+| [![Значение station](media/orbita-dec26-69-devtools-storage-value.webp)](media/orbita-dec26-69-devtools-storage-value.webp) | [![Значение report.section](media/orbita-dec26-69-devtools-storage-session-value.webp)](media/orbita-dec26-69-devtools-storage-session-value.webp) |
+
 <a id="dec26-telegram-wayland"></a>
 
 ### Первый кадр официального Telegram Desktop
