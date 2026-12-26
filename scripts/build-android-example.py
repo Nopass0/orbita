@@ -43,6 +43,7 @@ EXAMPLES = {
     "fetch": ("Fetch", "FetchActivity"),
     "details": ("Details", "DetailsActivity"),
     "envelope": ("Envelope", "EnvelopeActivity"),
+    "tint": ("Tint", "TintActivity"),
     "relay": ("Relay", "NoteActivity"),
     "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
@@ -231,6 +232,8 @@ if __name__ == "__main__":
                          help="compile an Android URI and DownloadManager metadata sample")
     samples.add_argument("--envelope", action="store_const", dest="example", const="envelope",
                          help="compile a two-Activity example with scalar Bundle snapshots")
+    samples.add_argument("--tint", action="store_const", dest="example", const="tint",
+                         help="compile a toast with Android foreground text colors")
     samples.add_argument("--links", action="store_const", dest="example", const="links",
                          help="compile the ACTION_VIEW link and APK handoff example")
     samples.add_argument("--reader", action="store_const", dest="example", const="reader",

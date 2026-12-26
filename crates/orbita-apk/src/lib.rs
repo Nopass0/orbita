@@ -22,8 +22,9 @@ mod xml;
 
 pub use activity::{
     APK_MIME, Activity, Battery, BatteryStatus, CameraRequest, CameraThumbnail, Download,
-    ExternalIntent, KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest,
-    Preferences, TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
+    ExternalIntent, Foreground, KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap,
+    MediaRequest, Preferences, TextInput, Toast, View, Viewport, VisiblePackage, WebRequest,
+    Widget,
 };
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;

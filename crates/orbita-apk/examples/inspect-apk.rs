@@ -5,11 +5,12 @@ use std::{fs::File, io::Read, path::PathBuf};
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--review | --android-api] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--review | --android-api | --java-api] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let manifest = first == "--manifest";
     let review = first == "--review";
-    let api = first == "--android-api";
+    let java = first == "--java-api";
+    let api = java || first == "--android-api";
     let path = PathBuf::from(if manifest || review || api {
         args.next().ok_or(usage)?
     } else {
@@ -50,8 +51,13 @@ fn main() -> Result<(), String> {
     }
     #[cfg(any(unix, windows))]
     if api {
-        let report = orbita_apk::AndroidApi::inspect(&data).map_err(|e| e.describe(false))?;
-        println!("Static Android method IDs. Signature, code and runtime permissions unverified.");
+        let (name, report) = if java {
+            ("Java in DEX", orbita_apk::AndroidApi::inspect_java(&data))
+        } else {
+            ("Android", orbita_apk::AndroidApi::inspect(&data))
+        };
+        let report = report.map_err(|e| e.describe(false))?;
+        println!("Static {name} method IDs. Signature, code and runtime permissions unverified.");
         println!(
             "DEX {} | distinct {} | known {} | missing {}",
             report.files,

@@ -1,5 +1,6 @@
 //! Long presses and foreground messages stay entirely in this Activity.
-//! The guest may supply plain text, never a system notification or an action.
+//! The guest may supply text and inert foreground colors only inside its
+//! own message row. The trusted caption and behavior stay in Orbita.
 use super::*;
 use crate::ui::Resp;
 use orbita_apk::Toast;
@@ -12,7 +13,14 @@ pub(super) struct Feedback {
 
 impl Feedback {
     pub(super) fn alert(&mut self, text: String, now: f64) {
-        self.message = Some((Toast { text, long: true }, now));
+        self.message = Some((
+            Toast {
+                text,
+                long: true,
+                colors: Vec::new(),
+            },
+            now,
+        ));
     }
 
     pub fn begin(&mut self, cx: &mut AppCx, app: &mut Activity) {
@@ -119,8 +127,18 @@ impl Feedback {
                 cx.ui
                     .p
                     .text_in(rect, &text::LABEL_13, &title, t.accent_text, 0.5);
-            } else {
+            } else if message.colors.is_empty() {
                 cx.ui.p.text_in(rect, &text::BODY_MD, &label, t.ink, 0.5);
+            } else {
+                let style = &text::BODY_MD;
+                let painter = &mut cx.ui.p;
+                let mut x = rect.center().x - painter.measure(style, &label) * 0.5;
+                let top = rect.center().y - style.line * 0.5;
+                painter.push_clip(rect, 0.);
+                runs(message, &label, t.ink, |part, ink| {
+                    x += painter.text(Vec2::new(x, top), style, part, ink);
+                });
+                painter.pop_clip();
             }
             y += row;
         }
@@ -131,4 +149,71 @@ impl Feedback {
     pub(in crate::apps::packages::android) fn message(&self) -> Option<&str> {
         self.message.as_ref().map(|(t, _)| t.text.as_str())
     }
+}
+
+// Paint at most two boundaries per annotation. The ellipsis belongs to
+// the shell and never inherits color from hidden characters.
+fn runs<'a>(message: &Toast, label: &'a str, default: Color, mut draw: impl FnMut(&'a str, Color)) {
+    let visible = if label == message.text {
+        label
+    } else {
+        label
+            .strip_suffix('…')
+            .filter(|s| message.text.starts_with(s))
+            .unwrap_or("")
+    };
+    let mut first = 0;
+    let mut current = default;
+    for (at, _) in label.char_indices() {
+        let color = message
+            .colors
+            .iter()
+            .rev()
+            .find(|span| at < visible.len() && (span.start..span.end).contains(&at))
+            .map_or(default, |span| Color::hex(span.argb.rotate_left(8)));
+        if color != current {
+            if at > first {
+                draw(&label[first..at], current);
+            }
+            first = at;
+            current = color;
+        }
+    }
+    if first < label.len() {
+        draw(&label[first..], current);
+    }
+}
+
+#[test]
+fn apk_toast_colors_preserve_utf8_overlap_alpha_and_ellipsis() {
+    use orbita_apk::Foreground;
+    let message = Toast {
+        text: "A🌍 Дом".into(),
+        long: false,
+        colors: alloc::vec![
+            Foreground {
+                start: 1,
+                end: 12,
+                argb: 0xff4080c0
+            },
+            Foreground {
+                start: 6,
+                end: 8,
+                argb: 0x80ff0000
+            },
+        ],
+    };
+    let mut output = Vec::new();
+    runs(&message, "A🌍 Д…", Color::WHITE, |text, color| {
+        output.push((text, color))
+    });
+    assert_eq!(
+        output,
+        [
+            ("A", Color::WHITE),
+            ("🌍 ", Color::hex(0x4080c0ff)),
+            ("Д", Color::hex(0xff000080)),
+            ("…", Color::WHITE)
+        ]
+    );
 }

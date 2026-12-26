@@ -44,6 +44,8 @@ mod power;
 pub use power::{Battery, BatteryStatus};
 pub(crate) mod preferences;
 mod radio;
+mod spans;
+pub use spans::Foreground;
 mod strings;
 mod watchers;
 mod web;
@@ -345,6 +347,8 @@ enum Value {
     Class(usize),
     Intent(u8),
     Bundle(u8),
+    Styled(u8),
+    ColorSpan(u8),
     Uri(u8),
     Document(documents::Folder),
     ArchiveUri,
@@ -544,6 +548,7 @@ struct Budget {
     archive: Option<Arc<VisiblePackage>>,
     clips: Vec<Value>,
     messages: Vec<Toast>,
+    styles: spans::Styles,
     live: [bool; input::SLOTS],
 }
 impl Budget {
@@ -571,6 +576,7 @@ impl Budget {
             archive: None,
             clips: Vec::new(),
             messages: Vec::new(),
+            styles: Default::default(),
             live: state.live_inputs()?,
         })
     }
@@ -1190,6 +1196,8 @@ impl State {
                 } => frame.put(dst, budget.captured(frame.get(actor)?, init, field)?),
                 Op::NewClient(dst) => frame.put(dst, self.web_client()?),
                 Op::NewIntent(dst) => frame.put(dst, budget.allocate_intent()?),
+                Op::NewStyled(dst) => frame.put(dst, budget.styles.new_string()?),
+                Op::NewColorSpan(dst) => frame.put(dst, budget.styles.new_color()?),
                 Op::NewBundle(dst) => frame.put(dst, budget.allocate_bundle(None)?),
                 Op::NewLayout(dst) => frame.put(dst, budget.allocate_layout()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
@@ -1334,6 +1342,11 @@ impl State {
                     for (slot, r) in params.iter_mut().zip(args) {
                         *slot = frame.get(r)?
                     }
+                    if matches!(target, Call::Snapshot | Call::Length | Call::CharAt)
+                        && let Some(Value::Styled(index)) = params.first().copied()
+                    {
+                        params[0] = budget.styles.plain(index)?;
+                    }
                     if budget.watching
                         && matches!(
                             target,
@@ -1423,6 +1436,10 @@ impl State {
                                 return Err(Bad);
                             }
                             budget.configuration = Some(true);
+                            None
+                        }
+                        Call::Span(op) => {
+                            frame.result = self.span_call(p, op, params, budget)?;
                             None
                         }
                         Call::Download(op) => {

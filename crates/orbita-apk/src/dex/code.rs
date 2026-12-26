@@ -132,6 +132,10 @@ impl Compiler<'_> {
                         Op::NewFilter(a()?)
                     } else if ty == download::REQUEST {
                         Op::NewDownload(a()?)
+                    } else if ty == spans::TEXT_CLASS {
+                        Op::NewStyled(a()?)
+                    } else if ty == spans::COLOR_CLASS {
+                        Op::NewColorSpan(a()?)
                     } else if ty == intents::bundle::CLASS {
                         Op::NewBundle(a()?)
                     } else if ty == intents::INTENT {

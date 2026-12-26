@@ -14,6 +14,8 @@ pub struct Toast {
     pub text: String,
     /// Whether Android's LENGTH_LONG was requested.
     pub long: bool,
+    /// Inert foreground colors confined to the message text.
+    pub colors: Vec<Foreground>,
 }
 
 impl Activity {
@@ -212,9 +214,15 @@ impl State {
                 if b.messages.len() >= ARRAY_COUNT {
                     return Err(Error::Budget);
                 }
+                let mut colors = Vec::new();
                 let text = match (call, value) {
                     (MakeToast, Value::Int(id)) => {
                         String::from(p.resources.text(p.resources.reference(*id as u32)?)?)
+                    }
+                    (MakeTextToast, Value::Styled(index)) => {
+                        let text = b.styles.plain(*index)?.string_ref(p, self)?;
+                        colors = b.styles.snapshot(*index)?;
+                        text.into_owned()
                     }
                     (MakeTextToast, v) if *v != Value::Int(0) => {
                         v.snapshot(self)?.string_ref(p, self)?.into_owned()
@@ -229,6 +237,7 @@ impl State {
                 b.messages.push(Toast {
                     text,
                     long: *duration == 1,
+                    colors,
                 });
                 Value::Toast(slot)
             }

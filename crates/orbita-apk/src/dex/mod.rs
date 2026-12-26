@@ -26,6 +26,8 @@ pub use read::AndroidApi;
 pub(crate) use read::SECTIONS;
 mod web;
 pub(crate) use web::WebCall;
+mod spans;
+pub(crate) use spans::SpanOp;
 mod strings;
 pub(crate) use strings::StringOp;
 
@@ -181,6 +183,7 @@ pub(super) enum Call {
     ListenerInit(usize),
     Web(WebCall),
     Camera(CameraOp),
+    Span(SpanOp),
     Catalog(CatalogOp),
     Display(DisplayOp),
     Power(PowerOp),
@@ -285,6 +288,8 @@ pub(super) enum Op {
     NewAdapter(u8),
     NewIntent(u8),
     NewBundle(u8),
+    NewStyled(u8),
+    NewColorSpan(u8),
     NewClient(u8),
     NewListener(u8, usize),
     NewLayout(u8),
@@ -475,6 +480,9 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if let Some(target) = spans::resolve(owner, name, p) {
+            return Ok(target);
+        }
         if let Some(target) = keys::resolve(owner, name, p) {
             return Ok(target);
         }

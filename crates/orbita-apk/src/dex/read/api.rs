@@ -10,7 +10,24 @@ const METHODS: usize = 512 * 1024;
 const SYMBOL_WORK: usize = 96 * 1024 * 1024;
 const OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
-/// Read-only, host-side comparison with the Android method resolver.
+#[derive(Clone, Copy)]
+enum Scope {
+    Android,
+    Java,
+}
+
+impl Scope {
+    fn includes(self, name: &str) -> bool {
+        match self {
+            Self::Android => {
+                name.starts_with("Landroid/") && !name.starts_with("Landroid/support/")
+            }
+            Self::Java => name.starts_with("Ljava/") || name.starts_with("Ljavax/"),
+        }
+    }
+}
+
+/// Read-only, host-side comparison with the Android DEX method resolver.
 /// Each signature is listed once even if referenced from several DEX files.
 /// A matching resolver entry does not prove that the method's arguments,
 /// return value, instructions or runtime permissions are supported.
@@ -20,7 +37,7 @@ pub struct AndroidApi {
     pub files: usize,
     /// Number of distinct platform descriptors for which a handler exists.
     pub matched: usize,
-    /// Android method references ordered by exact DEX signature.
+    /// Platform method references ordered by exact DEX signature.
     pub methods: BTreeMap<String, bool>,
 }
 
@@ -35,6 +52,16 @@ impl AndroidApi {
     /// This checks ZIP CRC and DEX header integrity, not publisher signatures.
     /// No Android code runs, no data is extracted to the host filesystem.
     pub fn inspect(bytes: &[u8]) -> Result<Self> {
+        Self::inspect_scope(bytes, Scope::Android)
+    }
+
+    /// Compare java.* and javax.* imports in DEX with the APK interpreter.
+    /// This does not measure the independent JVM used for desktop JARs.
+    pub fn inspect_java(bytes: &[u8]) -> Result<Self> {
+        Self::inspect_scope(bytes, Scope::Java)
+    }
+
+    fn inspect_scope(bytes: &[u8], scope: Scope) -> Result<Self> {
         let index = orbita_zip::Index::open(bytes)?;
         let files = index.names().filter(|s| crate::headers::is_dex(s)).count();
         if !index.names().any(|s| s == "AndroidManifest.xml") {
@@ -59,12 +86,12 @@ impl AndroidApi {
                 .android_dex(number, remaining)?
                 .ok_or(Error::Multidex)?;
             remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
-            report.add(&File(&data), &mut budget)?;
+            report.add(&File(&data), &mut budget, scope)?;
         }
         Ok(report)
     }
 
-    fn add(&mut self, d: &File<'_>, budget: &mut Limits) -> Result<()> {
+    fn add(&mut self, d: &File<'_>, budget: &mut Limits, scope: Scope) -> Result<()> {
         d.check_header(DEX_BYTES)?;
         // Read only table references. Per-table bounds here are independent
         // from the much smaller executable class and instruction budgets.
@@ -111,7 +138,7 @@ impl AndroidApi {
                 continue;
             }
             let owner = symbol(type_id(class)?)?;
-            if !owner.starts_with("Landroid/") || owner.starts_with("Landroid/support/") {
+            if !scope.includes(&owner) {
                 continue;
             }
             let name = symbol(d.word(row + 4)?)?;
@@ -208,7 +235,10 @@ mod tests {
                 methods,
                 output,
             };
-            assert_eq!(report.add(&File(&data), &mut budget), Err(Error::Limit));
+            assert_eq!(
+                report.add(&File(&data), &mut budget, Scope::Android),
+                Err(Error::Limit)
+            );
             assert!(report.methods.is_empty());
         }
     }

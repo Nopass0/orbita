@@ -50,3 +50,20 @@ fn android_api_rejects_missing_names_dex_corruption_and_truncation() {
     // ZIP CRC agrees with the new payload. The DEX checksum must still fail.
     assert_eq!(inspect(&[xml, ("classes.dex", &dex)]), Error::Integrity);
 }
+
+#[test]
+fn java_dex_symbols_are_a_separate_exact_scope() {
+    let bytes = include_bytes!("../../tests/envelope/Envelope.apk");
+    let java = AndroidApi::inspect_java(bytes).unwrap();
+    let android = AndroidApi::inspect(bytes).unwrap();
+    assert_eq!(java.files, android.files);
+    assert_eq!(
+        java.methods.get("Ljava/lang/String;->length()I"),
+        Some(&true)
+    );
+    assert!(
+        java.methods
+            .keys()
+            .all(|symbol| symbol.starts_with("Ljava/") && !android.methods.contains_key(symbol))
+    );
+}
