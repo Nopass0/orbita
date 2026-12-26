@@ -447,6 +447,51 @@ impl Selector {
         })
     }
 
+    // An ancestry path records the state of each node and the attributes
+    // the sheet reads. Sibling relationships and arbitrary nth expressions
+    // still need the original tree, as do shadow and slot selectors.
+    pub fn path_only(&self) -> bool {
+        fn plain(c: &Compound) -> bool {
+            c.tests.iter().all(|test| match test {
+                Test::Nth(..) => false,
+                // URLs commonly differ on every repeated card. Recheck the
+                // selector instead of keying the entire subtree on the URL.
+                Test::Attr { name, op, .. }
+                    if *op != 0 && matches!(name.as_str(), "href" | "src" | "action") =>
+                {
+                    false
+                }
+                Test::Group(options, _) => options.iter().all(plain),
+                _ => true,
+            })
+        }
+        !self.host
+            && self.slotted.is_none()
+            && self
+                .parts
+                .iter()
+                .all(|(c, r)| matches!(r, Relation::Child | Relation::Descendant) && plain(c))
+    }
+
+    pub fn path_attributes<'a>(&'a self, names: &mut alloc::collections::BTreeMap<&'a str, bool>) {
+        fn collect<'a>(c: &'a Compound, names: &mut alloc::collections::BTreeMap<&'a str, bool>) {
+            for test in &c.tests {
+                match test {
+                    Test::Attr { name, op, .. } => *names.entry(name).or_default() |= *op != 0,
+                    Test::Group(options, _) => {
+                        for part in options {
+                            collect(part, names)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (c, _) in &self.parts {
+            collect(c, names);
+        }
+    }
+
     pub fn bucket(&self) -> String {
         let mut class = None;
         let mut tag = None;

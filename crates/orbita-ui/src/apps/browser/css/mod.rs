@@ -10,6 +10,7 @@ mod grid;
 mod grouping;
 pub(super) mod imports;
 mod layers;
+mod paths;
 mod selector;
 mod syntax;
 mod values;
@@ -86,6 +87,7 @@ pub(super) struct Sheet {
 }
 
 struct Rule {
+    path_only: bool,
     selector: Selector,
     block: usize,
 }
@@ -365,6 +367,7 @@ impl Sheet {
             vars: Vec::new(),
             declarations: Vec::new(),
             candidates: Vec::new(),
+            paths: paths::Paths::default(),
             budget: 1_000_000,
             animated: 0,
             scope: 0,
@@ -380,13 +383,20 @@ pub(super) struct Cascade<'a> {
     matches: Vec<bool>,
     vars: Vec<(&'a str, &'a str)>,
     declarations: Vec<(u64, usize)>,
-    candidates: Vec<usize>,
+    candidates: Vec<paths::Candidate>,
+    paths: paths::Paths,
     budget: usize,
     animated: usize,
     scope: u16,
 }
 
 impl<'a> Cascade<'a> {
+    pub(super) fn index_paths(&mut self, tree: &Tree) {
+        if self.sheet.rules.len() > 64 && tree.nodes.len() >= 256 {
+            self.paths = paths::Paths::index(tree, self.sheet, self.view);
+        }
+    }
+
     pub fn pop(&mut self, depth: usize) {
         self.vars.truncate(depth);
     }
@@ -398,7 +408,8 @@ impl<'a> Cascade<'a> {
                 .and_then(|keys| keys.get(key))
             {
                 let room = CANDIDATES.saturating_sub(self.candidates.len());
-                self.candidates.extend(entries.iter().copied().take(room));
+                self.candidates
+                    .extend(entries.iter().take(room).map(|&i| paths::Candidate::new(i)));
             }
         };
         // Repeated component rules from another root must neither spend
@@ -464,37 +475,45 @@ impl<'a> Cascade<'a> {
         self.declarations.clear();
         self.candidates.clear();
         if !self.sheet.rules.is_empty() {
-            if let Some(id) = n.attr("id").filter(|s| s.len() <= 512) {
-                self.gather(&format!("#{id}"), generated, t, i);
+            let cached = self
+                .paths
+                .lookup(i, generated, &mut self.candidates, &mut self.budget);
+            if !cached {
+                if let Some(id) = n.attr("id").filter(|s| s.len() <= 512) {
+                    self.gather(&format!("#{id}"), generated, t, i);
+                }
+                for class in n.classes().take(60).filter(|s| s.len() <= 512) {
+                    self.gather(&format!(".{class}"), generated, t, i);
+                }
+                self.gather(&n.tag, generated, t, i);
+                self.gather("*", generated, t, i);
+                self.candidates.sort_unstable();
+                self.candidates.dedup();
             }
-            for class in n.classes().take(60).filter(|s| s.len() <= 512) {
-                self.gather(&format!(".{class}"), generated, t, i);
-            }
-            self.gather(&n.tag, generated, t, i);
-            self.gather("*", generated, t, i);
-            self.candidates.sort_unstable();
-            self.candidates.dedup();
             let mut best: Option<(usize, u64)> = None;
             for pos in 0..self.candidates.len() {
                 if self.budget == 0 {
                     break;
                 }
                 self.budget -= 1;
-                let rule = &self.sheet.rules[self.candidates[pos]];
-                if !self.sheet.blocks[rule.block]
-                    .query
-                    .is_none_or(|q| self.matches[q])
-                {
-                    continue;
-                }
-                let author = self.candidates[pos] >= self.sheet.defaults;
-                let scope = if author {
-                    self.sheet.blocks[rule.block].scope
-                } else {
-                    n.scope
-                };
-                if !rule.selector.scoped(t, i, self.view, scope) {
-                    continue;
+                let entry = &mut self.candidates[pos];
+                let index = entry.index();
+                let rule = &self.sheet.rules[index];
+                let author = index >= self.sheet.defaults;
+                if !entry.matched() {
+                    let block = &self.sheet.blocks[rule.block];
+                    if !block.query.is_none_or(|q| self.matches[q]) {
+                        entry.remember(false);
+                        continue;
+                    }
+                    let scope = if author { block.scope } else { n.scope };
+                    let matched = rule.selector.scoped(t, i, self.view, scope);
+                    if rule.path_only {
+                        entry.remember(matched);
+                    }
+                    if !matched {
+                        continue;
+                    }
                 }
                 let spec = u64::from(rule.selector.specificity) | if author { AUTHOR } else { 0 };
                 if let Some((id, last)) = best {
@@ -509,11 +528,25 @@ impl<'a> Cascade<'a> {
             if let Some((id, spec)) = best {
                 self.include(id, spec);
             }
+            if !cached {
+                self.paths.store(i, generated, &self.candidates);
+            }
         }
         if generated == 0
             && let Some(&id) = self.sheet.inline.get(&i)
         {
             self.include(id, INLINE);
+        }
+        // ::before/::after cannot generate a box without content. A
+        // universal reset (e.g. box-sizing) still consumes the same selector
+        // and declaration budgets, but needs no property evaluation.
+        if generated != 0
+            && !self
+                .declarations
+                .iter()
+                .any(|&(_, id)| self.sheet.declarations[id].name == "content")
+        {
+            return start;
         }
         self.declarations.sort_unstable();
         for &(_, id) in &self.declarations {

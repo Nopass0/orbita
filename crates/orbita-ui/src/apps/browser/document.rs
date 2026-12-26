@@ -415,6 +415,7 @@ impl Output<'_> {
         view: Viewport,
     ) -> Result<(), Problem> {
         let mut css = sheet.resolve(view);
+        css.index_paths(t);
         let mut stack = Vec::<Frame>::new();
         let mut root = 16.;
         let mut i = 0;

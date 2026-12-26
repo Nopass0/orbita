@@ -245,7 +245,11 @@ impl Sheet {
                 .entry(selector.bucket())
                 .or_default()
                 .push(self.rules.len());
-            self.rules.push(super::Rule { selector, block });
+            self.rules.push(super::Rule {
+                path_only: selector.path_only(),
+                selector,
+                block,
+            });
         }
     }
 }
