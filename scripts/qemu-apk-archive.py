@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Review a real downloaded APK from a second Android application in Orbita Phone.
 
-A local server normally supplies both files. With --public-release the phone
-itself retrieves the pinned first file from GitHub over HTTPS. The second
-file always comes from this repository. Only the local test reboots, without
-a network device, to execute the verified third-party application.
+The local test supplies both files, then reboots without networking to run
+the verified application. The --public-release variant checks GitHub HTTPS
+and manual installation alone, on a separate allow-listed browser build.
 """
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -54,12 +53,31 @@ def download(phone, site, read, expect, key, line, public):
     expect(source, site.body)
     expect(web["index"], source.encode())
     saved = phone.frame("release-saved", lambda f: fraction(f, offer, web["center"], 35) > 0.008)
+    if public:
+        # Keep the HTTPS-only profile restricted to the two upstream hosts.
+        # No local requests and no DEX execution on this networked image.
+        require(read(target) is None and not site.requests, "unapproved write or local request")
+        tap(phone, 239, 593, 2)
+        review = phone.frame("native-review", lambda f: primary(f, action))
+        require(read(target) is None, "native review triggered installation")
+        tap(phone, 340, 944, 2)
+        expect(target, site.body)
+        confirmed = phone.frame("installed", lambda f:
+                                fraction(f, review, android["SHEET"], 35) > 0.022)
+        require(not release["four_lines"](confirmed), "unexpected launch")
+        require(read(source) == read(target) == site.body, "changed public release")
+        android["check_log"](phone)
+        return
     site.endpoint, site.body = "/archive.apk", fixture.read_bytes()
     site.delivered.clear()
+    key("ctrl", "t")
+    phone.settle(3)
     key("ctrl", "l")
     phone.settle()
     line(f"http://10.0.2.2:{site.server_port}/archive.apk")
-    require(site.delivered.wait(40), "missing inspector request")
+    phone.settle(3)
+    phone.frame("archive-address")
+    require(site.delivered.wait(30), "missing inspector request")
     phone.settle(3)
     offer = phone.frame("archive-offer", lambda f: primary(f, button)
                         and fraction(f, saved, web["center"], 35) > 0.008)
@@ -76,6 +94,8 @@ def download(phone, site, read, expect, key, line, public):
 def exercise(phone, disk, site, key, line, expect, public):
     read = disk.read
     download(phone, site, read, expect, key, line, public)
+    if public:
+        return
     reviewed = phone.frame("archive-review", lambda f: primary(f, action))
     tap(phone, 340, 944, 2)
     expect(installed, site.body)
@@ -90,14 +110,15 @@ def exercise(phone, disk, site, key, line, expect, public):
     require(read(target) is None, "reading package metadata installed the file")
     tap(phone, 238, choices(info)[1], 3)
     review = phone.frame("native-review", lambda f: primary(f, action)
-                         and fraction(f, reviewed, android["SHEET"], 28) > 0.025)
+                         and fraction(f, info, android["SHEET"], 28) > 0.25
+                         and fraction(f, reviewed, (34, 121, 449, 220), 28) > 0.06)
     require(read(target) is None, "opening the review silently accepted it")
     tap(phone, 340, 944, 2)
     disk.expect(True)
     confirmed = phone.frame("installed", lambda f: fraction(f, review, android["SHEET"], 35) > 0.022)
     require(not release["four_lines"](confirmed), "unexpected launch")
     require(read(installed) == read(second) == site.body, "inspector changed")
-    require(site.requests == (["/archive.apk"] if public else ["/hello.apk", "/archive.apk"]),
+    require(site.requests == ["/hello.apk", "/archive.apk"],
             "unexpected HTTP requests")
     android["check_log"](phone)
 
@@ -137,8 +158,8 @@ def run(args):
             finally:
                 site.shutdown()
                 host.join(timeout=3)
-    mode = "GITHUB_HTTPS" if args.public_release else "LOCAL_HTTP_OFFLINE_OPEN"
-    print(f"X86_64_APK_ARCHIVE_{mode}_PASS", flush=True)
+    mode = "GITHUB_HTTPS" if args.public_release else "ARCHIVE_LOCAL_HTTP_OFFLINE_OPEN"
+    print(f"X86_64_APK_{mode}_PASS", flush=True)
 
 
 if __name__ == "__main__":
