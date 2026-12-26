@@ -1,0 +1,143 @@
+//! Resolve Linux x86-64 executables without shell re-tokenisation, staging
+//! their bytes in the terminal or looking up another application by name.
+use super::{
+    CommandResult, MemoryVolume, ShellEnvironment, ShellHost, String, Vec, format, run_result,
+};
+
+pub(super) fn profile(name: &str) -> bool {
+    matches!(
+        name,
+        "node"
+            | "bun"
+            | "tcc"
+            | "qjs"
+            | "chromium"
+            | "chrome"
+            | "servo"
+            | "zed"
+            | "gcc"
+            | "g++"
+            | "make"
+            | "ninja"
+            | "python3"
+            | "rustc"
+            | "cargo"
+            | "telegram"
+            | "dash"
+            | "gdbus"
+            | "servo-media"
+            | "steam-installer"
+    )
+}
+
+// This is format routing only. The user-mode image loader validates the
+// complete program table and interpreter before executing any instructions.
+fn amd64(file: &[u8]) -> bool {
+    file.len() >= 64
+        && file.starts_with(b"\x7fELF\x02\x01\x01")
+        && matches!(file[7], 0 | 3)
+        && matches!(&file[16..24], [2 | 3, 0, 62, 0, 1, 0, 0, 0])
+        && file[52..56] == [64, 0, 56, 0]
+        && file[56..58] != [0, 0]
+}
+
+pub(super) fn path(
+    env: &ShellEnvironment,
+    fs: &mut MemoryVolume,
+    host: &mut dyn ShellHost,
+    path: &str,
+    args: &[String],
+    background: bool,
+) -> Option<CommandResult> {
+    let data = fs.file_version(path).ok()?;
+    if !data.starts_with(b"\x7fELF") {
+        return None;
+    }
+    if !amd64(&data) {
+        return Some(CommandResult::err(
+            "run: unsupported ELF image (expected x86-64)",
+            None,
+        ));
+    }
+    drop(data);
+    Some(launch(env, fs, host, path, args, background))
+}
+
+pub(super) fn launch(
+    env: &ShellEnvironment,
+    fs: &mut MemoryVolume,
+    host: &mut dyn ShellHost,
+    program: &str,
+    args: &[String],
+    background: bool,
+) -> CommandResult {
+    // The prepared desktop is a read-only offline preview. Never combine
+    // it with user-supplied argv, overlay paths or an installed profile.
+    let mut argv = Vec::with_capacity(args.len() + 2);
+    if program == "telegram" && args.is_empty() && prepared(fs) {
+        argv.push(String::from("--bundle"));
+    }
+    argv.push(String::from(program));
+    argv.extend_from_slice(args);
+    let result = host.exec_linux(env, fs, &argv);
+    run_result(background, program, result)
+}
+
+fn prepared(fs: &MemoryVolume) -> bool {
+    fs.metadata_literal_file("/pkg/telegram.ready").is_ok()
+}
+
+/// Report a port only if all of its pinned artifacts exist at the sizes
+/// recorded by the installer. The loader still verifies SHA-256 at start.
+pub(super) fn installed(fs: &MemoryVolume, name: &str) -> Option<String> {
+    if name == "telegram" && prepared(fs) {
+        return Some(String::from("telegram: Linux x86-64 · /pkg/telegram.ready (offline)"));
+    }
+    let group = match name {
+        "make" | "g++" | "ninja" => "gcc",
+        "cargo" => "rustc",
+        other => other,
+    };
+    let mut found = false;
+    for row in include_str!("../../../../apps/elf/ports.lock").lines() {
+        if row.is_empty() || row.starts_with('#') {
+            continue;
+        }
+        let mut cols = row.split_whitespace();
+        let id = cols.next()?;
+        if !cols
+            .next()?
+            .split(',')
+            .any(|p| p == group || (group == "servo-media" && p == "servo"))
+        {
+            continue;
+        }
+        let size = cols.next()?.parse::<u64>().ok()?;
+        let hash = cols.next()?.get(..16)?;
+        let path = format!("/home/.ports/{id}-{hash}");
+        if fs.metadata_literal_file(&path).ok()?.size_bytes != size {
+            return None;
+        }
+        found = true;
+    }
+    found.then(|| format!("{name}: Linux x86-64 · /home/.ports"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_classification_uses_the_image_not_its_suffix() {
+        let sample = include_bytes!("../../../orbita-compat/tests/examples/hello.elf");
+        assert!(amd64(sample));
+        for len in 0..64 {
+            assert!(!amd64(&sample[..len]));
+        }
+        for (offset, value) in [(4, 1), (5, 2), (7, 9), (16, 1), (18, 183), (54, 0)] {
+            let mut header = sample[..64].to_vec();
+            header[offset] = value;
+            assert!(!amd64(&header));
+        }
+    }
+}

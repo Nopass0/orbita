@@ -3,6 +3,7 @@ mod vpn;
 pub use vpn::VpnCommand;
 mod android;
 mod compat;
+mod transport;
 pub use compat::{interactive_compat, interactive_compat_job};
 mod extensions;
 mod java;
@@ -237,6 +238,13 @@ pub trait ShellHost {
     /// code and captured stdout lines.
     fn exec_app(&mut self, env: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
         -> Result<(i32, String), String>;
+    /// Enter the system-provided x86-64 ABI handler. A downloaded image
+    /// must never choose the handler or replace it via a package alias.
+    fn exec_linux(&mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _args: &[String])
+        -> Result<(i32, String), String>
+    {
+        Err(String::from("run: Linux ABI unavailable in this image"))
+    }
     /// Select asynchronous launches for one command when the desktop owns a pump.
     fn background(&mut self, _enabled: bool) -> bool { false }
     /// Current native job or the most recently collected result.
@@ -522,25 +530,27 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args, env.can_administer())
             }
             "run" => command_run(env, fs, host, &args, false),
-            "elf" | "node" | "bun" | "tcc" | "qjs" | "chromium" | "chrome" | "servo" | "zed"
-            | "gcc" | "g++" | "make" | "ninja" | "python3" | "rustc" | "cargo" => {
+            "elf" => {
                 let mut launch = Vec::from([String::from("elf")]);
-                if name.word != "elf" {
-                    launch.push(name.word.clone());
-                }
                 launch.extend(args.iter().cloned());
                 command_run(env, fs, host, &launch, false)
             }
+            profile if transport::profile(profile) => {
+                let mut literal = Vec::with_capacity(args.len() + 1);
+                literal.push(name.word.clone());
+                literal.extend(args);
+                command_run(env, fs, host, &literal, false)
+            }
             "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes" | "native"))
                 || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && matches!(project.as_str(), "tcc" | "node" | "zed" | "bun" | "servo")) => {
-                let mut launch = Vec::from([String::from("elf")]);
+                let mut launch = Vec::with_capacity(args.len());
                 match args[0].as_str() {
                     "install" | "build" | "native" => launch.push(args[0].clone()),
                     "runtimes" => launch.push(String::from("list")),
                     _ => {}
                 }
                 launch.extend(args.iter().skip(1).cloned());
-                command_run(env, fs, host, &launch, false)
+                run_result(false, "ports", host.exec_linux(env, fs, &launch))
             }
             "cc" => {
                 let mut launch = Vec::from([String::from("cc")]);
@@ -607,13 +617,12 @@ impl ShellRuntime {
             }
             "source" | "." | "sh" | "bash" => command_source(self, env, fs, host, &args),
             other => {
-                // Script execution by path (like Linux `./script.sh`):
-                // any command naming an existing file runs it as a script.
                 if let Some(path) = script_by_path(env, fs, other) {
-                    return command_source(self, env, fs, host, &[path]);
-                }
-                if let Some(result) = command_path_dispatch(env, fs, other, &args, &stdin) {
-                    result
+                    if let Some(result) = transport::path(env, fs, host, &path, &args, false) {
+                        result
+                    } else {
+                        command_source(self, env, fs, host, &[path])
+                    }
                 } else {
                     CommandResult::err(
                         &format!("unknown command: {other}"),
@@ -1247,7 +1256,7 @@ pub(crate) fn script_by_path(env: &ShellEnvironment, fs: &mut MemoryVolume, name
         return None;
     }
     let path = resolve_path(env.cwd(), name);
-    fs.read_file_path(&path).is_ok().then_some(path)
+    fs.resolve_regular_file(&path).is_ok().then_some(path)
 }
 
 fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String]) -> CommandResult {
@@ -1258,19 +1267,28 @@ fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String])
     let mut out = Vec::new();
     let mut missing = false;
     for arg in args {
+        if transport::profile(arg) {
+            if let Some(location) = transport::installed(fs, arg) {
+                out.push(location);
+            } else {
+                out.push(format!("{arg}: not installed (ports install {arg})"));
+                missing = true;
+            }
+            continue;
+        }
         if builtin_command_names().contains(&arg.as_str()) {
             out.push(format!("{}: builtin", arg));
             continue;
         }
 
         let wrapper = format!("/usr/bin/{}", arg);
-        if fs.read_file_path(wrapper.as_str()).is_ok() {
+        if fs.resolve_regular_file(wrapper.as_str()).is_ok() {
             out.push(wrapper);
             continue;
         }
 
         let resolved = resolve_path(env.cwd(), arg);
-        if fs.read_file_path(resolved.as_str()).is_ok() {
+        if fs.resolve_regular_file(resolved.as_str()).is_ok() {
             out.push(resolved);
             continue;
         }
@@ -1284,19 +1302,6 @@ fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String])
     } else {
         CommandResult::ok(out.join("\n"), Some(String::from("ok")))
     }
-}
-
-fn command_path_dispatch(
-    _env: &ShellEnvironment,
-    _fs: &mut MemoryVolume,
-    command: &str,
-    _args: &[String],
-    _stdin: &str,
-) -> Option<CommandResult> {
-    // Real native application execution is provided by the kernel process
-    // loader (`run <name>`); the shell itself no longer fakes interpreters.
-    let _ = command;
-    None
 }
 
 /// Returns the static names recognized by `which` and `type`.
@@ -1314,6 +1319,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "chromium", "chrome", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
+        "telegram", "dash", "gdbus", "servo-media", "steam-installer",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -1581,6 +1587,11 @@ fn command_run(
             Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
+    if name.contains('/') || name.ends_with(".elf") {
+        if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background) {
+            return result;
+        }
+    }
     // Keep explicit file paths and manually installed packages literal. Old
     // desktop shortcuts launch a full workspace, even on upgraded volumes
     // that still contain the previous demonstration bundles.
@@ -1603,10 +1614,16 @@ fn command_run(
         format!("{PKG_APPS_DIR}/{stem}.orbpkg"),
         format!("/bin/{}.orbexec", stem),
     ];
-    for candidate in &candidates {
+    // A profile name must never pick up a file from the current directory.
+    // Managed or staged native packages still take precedence over a port.
+    let port = transport::profile(name);
+    for candidate in candidates.iter().skip(usize::from(port)) {
         if fs.resolve_regular_file(candidate).is_ok() {
             return run_result(background, &stem, host.exec_app(env, fs, candidate, &args[1..]));
         }
+    }
+    if port {
+        return transport::launch(env, fs, host, name, &args[1..], background);
     }
     CommandResult::err(
         &format!("run: application `{stem}` not found (pkg install it first)"),
@@ -2204,6 +2221,11 @@ mod file_command_tests {
             self.background = enabled;
             true
         }
+        fn exec_linux(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, args: &[String])
+            -> Result<(i32, String), String>
+        {
+            Ok((0, args.join("|")))
+        }
         fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
             -> Result<(i32, String), String>
         {
@@ -2387,6 +2409,37 @@ mod file_command_tests {
         }
         assert_eq!(run_with_host(&mut fs, &mut host, "prefs previews").1.trim(), "hide");
         assert_ne!(run(&mut fs, "prefs previews").0, 0);
+    }
+
+    #[test]
+    fn route_port_and_explicit_elfs_without_the_elf_app_or_shell_evaluation() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        let image = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+        fs.create_file_path("/work/hello tool", image).unwrap();
+        fs.create_file_path("/work/not-a-script", b"\x7fELFecho should-never-be-parsed").unwrap();
+        for (line, expected) in [
+            ("'./hello tool' 'x y' '-n'", "/work/hello tool|x y|-n"),
+            ("run './hello tool' 'hi there'", "/work/hello tool|hi there"),
+            ("bg '/work/hello tool' arg", "/work/hello tool|arg"),
+            ("bun --version", "bun|--version"),
+            ("bg bun --version", "bun|--version"),
+            ("bg telegram", "telegram"),
+        ] {
+            let (code, output) = run_with_host(&mut fs, &mut host, line);
+            assert_eq!(code, 0, "{line} {output}");
+            assert_eq!(output.lines().next(), Some(expected), "{line}");
+            assert!(!host.background);
+        }
+        assert!(run_with_host(&mut fs, &mut host, "./not-a-script").1.contains("unsupported ELF"));
+        assert!(run_with_host(&mut fs, &mut host, "which bun").1.contains("not installed"));
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "--bundle|telegram");
+        assert!(run_with_host(&mut fs, &mut host, "which telegram").1.contains("offline"));
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram -quit").1, "telegram|-quit");
+        fs.create_file_path("/work/bun", image).unwrap();
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg bun").1, "bun");
     }
 
     #[test]

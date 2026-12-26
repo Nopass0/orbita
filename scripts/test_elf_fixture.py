@@ -175,6 +175,11 @@ class PortableFixture(unittest.TestCase):
         desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
         launch = desktop["desktop_command"]
         self.assertEqual(launch("telegram"), "bg elf --bundle telegram")
+        self.assertEqual(launch("telegram", direct=True), "bg telegram")
+        with self.assertRaises(ValueError):
+            launch("telegram", stats=True, direct=True)
+        with self.assertRaises(ValueError):
+            launch("gdbus", direct=True)
         self.assertEqual(launch("telegram", True), "bg elf --stats --bundle telegram")
         self.assertEqual(launch("gdbus"), "bg elf --bundle gdbus")
         for profile in ("telegram --trace", "telegram\n", "", "gdbus"):

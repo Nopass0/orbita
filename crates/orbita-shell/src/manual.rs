@@ -156,6 +156,14 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("ports native FILE -o OUT", "Собрать для Orbita", "Build for Orbita"),
         ("ports build / test NAME", "Собрать или проверить", "Build or test"),
     ]),
+    (("Программы Linux", "Linux applications"), &[
+        ("./FILE [ARGS]", "Запустить ELF x86-64", "Run x86-64 ELF"),
+        ("bg telegram", "Открыть Telegram", "Open Telegram Desktop"),
+        ("which telegram", "Проверить установку", "Check installation"),
+        ("dash / gdbus", "Командные утилиты", "Command-line tools"),
+        ("servo-media", "Профиль Servo", "Servo media profile"),
+        ("steam-installer", "Профиль установщика", "Installer profile"),
+    ]),
     (("Сценарии", "Scripts"), &[
         ("env", "Окружение", "Environment"),
         ("set / export KEY=VALUE", "Переменная", "Set a variable"),

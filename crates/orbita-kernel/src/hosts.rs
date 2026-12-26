@@ -9,7 +9,8 @@ use orbita_shell::{ManualRemoval, ShellRuntime};
 use orbita_std::{format, println, String, Vec};
 
 // Preserve the original delivery version even if /pkg is later edited.
-// This labels notifications only. It never grants loader privileges.
+// Use it both for notification identity and direct ABI dispatch. It
+// never grants privileges and is never obtained from an application path.
 static DELIVERY_LOADER: spin::Mutex<Option<Arc<Vec<u8>>>> = spin::Mutex::new(None);
 
 pub(crate) fn pin_delivery_loader(image: Arc<Vec<u8>>) {
@@ -110,6 +111,22 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         let binary = orbita_process::OrbExec::parse_version(&bytes)
             .map_err(|_| format!("run: {path} is not a valid ORBEXEC binary"))?;
         self.launch(fs, &binary, &bytes, false, env, args)
+    }
+
+    fn exec_linux(
+        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
+        args: &[String],
+    ) -> Result<(i32, String), String> {
+        let image = DELIVERY_LOADER.lock().clone()
+            .ok_or_else(|| String::from("run: Linux ABI adapter missing from boot media"))?;
+        let binary = orbita_process::OrbExec::parse_version(&image)
+            .map_err(|_| String::from("run: invalid Linux ABI adapter"))?;
+        if binary.name() != "elf" || binary.requires_root() || binary.payload().is_empty() {
+            return Err(String::from("run: unsupported Linux ABI adapter"));
+        }
+        // Enforce ring 3 even for an unsigned-in live session. No lookup of
+        // /apps/elf or the manual package registry is involved here.
+        self.launch(fs, &binary, &image, true, env, args)
     }
 
     fn manual_packages(&mut self) -> Option<Vec<String>> {

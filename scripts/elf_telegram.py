@@ -342,7 +342,11 @@ def record_click(qmp, capture, out, before, button, *, name="welcome", target=No
     return press
 
 
-def desktop_command(profile, stats=False):
+def desktop_command(profile, stats=False, direct=False):
+    if direct:
+        if profile != "telegram" or stats:
+            raise ValueError("the direct desktop requires Telegram and no diagnostic flags")
+        return "bg telegram"
     # Only these fixed offline commands may receive generated keyboard input.
     if profile == "gdbus" and not stats:
         return "bg elf --bundle gdbus"
@@ -352,10 +356,10 @@ def desktop_command(profile, stats=False):
 
 
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
-            *, timings=None, stats=False, settings=False, record=False, preview=False):
+            *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False):
     if (settings or record or preview) and profile != "telegram":
         raise ValueError("settings proof is only available for offline Telegram")
-    launch_command = desktop_command(profile, stats)
+    launch_command = desktop_command(profile, stats, direct)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
 
@@ -404,10 +408,11 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     helper["wait_for"](serial, 90, lambda log: any(marker in log for marker in
         ("desktop: workspace terminal ", "desktop: builtin terminal opened ")), "terminal")
     gui["wait_for_gui_cycles"](serial, 1)
-    install = command("pkg install elf")
-    wait("pkg install finished Ok(100)", 95)
-    note("install_to_ready", install)
-    gui["wait_for_gui_cycles"](serial, 1)
+    if not direct:
+        install = command("pkg install elf")
+        wait("pkg install finished Ok(100)", 95)
+        note("install_to_ready", install)
+        gui["wait_for_gui_cycles"](serial, 1)
     launch = command(launch_command)
     wait("desktop: load elf pid=", 180)
     note("launch_to_load", launch)
@@ -431,6 +436,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     log = wait("[app] elf: Wayland view presented ", timeout)
     client = "[app] elf: Wayland client decorations negotiated" in log
     note("launch_to_frame", launch)
+    if direct and ("[app] elf: ready profile=telegram " not in log or "pkg install finished" in log):
+        raise ValueError("missing direct launch from the prepared disk")
 
     def settled():
         # Shell placement and the client's first configure can arrive on

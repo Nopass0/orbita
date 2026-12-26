@@ -342,6 +342,9 @@ def boot(args):
     stats = getattr(args, "elf_stats", False)
     if stats and args.suite != "telegram-desktop":
         raise ValueError("--elf-stats requires telegram-desktop")
+    direct = getattr(args, "telegram_direct", False)
+    if direct and (args.suite != "telegram-desktop" or stats):
+        raise ValueError("--telegram-direct requires telegram-desktop without --elf-stats")
     preview = getattr(args, "telegram_preview", False)
     if preview and args.suite != "telegram-desktop":
         raise ValueError("--telegram-preview requires telegram-desktop")
@@ -404,7 +407,7 @@ def boot(args):
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
-                                             record=record, preview=preview)
+                                             record=record, preview=preview, direct=direct)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -430,6 +433,8 @@ def boot(args):
     if timings:
         report["host_timings_ms"] = timings
         report["elf_stats"] = stats
+        if direct:
+            report["telegram_direct"] = True
         if settings:
             report["telegram_settings_closed"] = True
         if preview:
@@ -456,6 +461,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--elf-stats", action="store_true",
                         help="collect aggregate ABI and Wayland counters in telegram-desktop")
+    parser.add_argument("--telegram-direct", action="store_true",
+                        help="run bg telegram without installing the adapter on the prepared disk")
     parser.add_argument("--telegram-settings", action="store_true",
                         help="also open Settings after the offline welcome and close the Orbita window")
     parser.add_argument("--telegram-preview", action="store_true",
